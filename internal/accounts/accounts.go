@@ -45,6 +45,13 @@ type Wrapper interface {
 	LogoutAccount(ctx context.Context, id string) error
 }
 
+// accountPrioritySyncer is optionally implemented by *wrapper.Client so the
+// native engine routes region selectors in SQLite's position order and keeps
+// its persisted default account in step with position 0.
+type accountPrioritySyncer interface {
+	SetAccountOrder(ids []string)
+}
+
 // errNotReady is a discovery that found the wrapper not ready; it is tried
 // again soon.
 var errNotReady = errors.New("the wrapper is not ready; its accounts are read again shortly")
@@ -100,8 +107,9 @@ func (s *Service) changed() {
 	}
 }
 
-// Load hands the stored accounts to the token provider, so tokens and
-// storefronts are known before the first discovery answers.
+// Load hands the stored accounts to the token provider and native engine, so
+// tokens, storefronts and default-account priority are known before the first
+// discovery answers.
 func (s *Service) Load(ctx context.Context) error {
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
@@ -109,6 +117,7 @@ func (s *Service) Load(ctx context.Context) error {
 	}
 	if len(accounts) > 0 {
 		s.tokens.SetAccounts(providerAccounts(accounts))
+		s.syncWrapperOrder(accounts)
 	}
 	return nil
 }
@@ -200,6 +209,7 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 		return err
 	}
 	s.tokens.SetAccounts(providerAccounts(after))
+	s.syncWrapperOrder(after)
 	var extraRegions []string
 	if status.Remote != nil && status.Remote.Active && status.Remote.Ready {
 		extraRegions = status.Remote.Regions
@@ -319,14 +329,29 @@ func (s *Service) Delete(ctx context.Context, id string) (loggedOut bool, err er
 	return loggedOut, s.pushLocked(ctx)
 }
 
-// pushLocked hands the stored accounts to the token provider.
+// pushLocked hands the stored accounts to the token provider and wrapper client.
 func (s *Service) pushLocked(ctx context.Context) error {
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return err
 	}
 	s.tokens.SetAccounts(providerAccounts(accounts))
+	s.syncWrapperOrder(accounts)
 	return nil
+}
+
+func (s *Service) syncWrapperOrder(accounts []domain.Account) {
+	syncer, ok := s.wrapper.(accountPrioritySyncer)
+	if !ok || syncer == nil {
+		return
+	}
+	ids := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		if a.State == domain.AccountActive && a.ID != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	syncer.SetAccountOrder(ids)
 }
 
 func providerAccounts(accounts []domain.Account) []usertoken.Account {

@@ -63,11 +63,13 @@ func (f *loginForm) syncSignals() {
 }
 
 // settle forgets the password and the code once the step they went with has
-// its answer, and closes Add account once the login is through.
+// its answer, and closes Add account (clearing the Apple ID draft) once the
+// login is through.
 func (f *loginForm) settle(l store.Login) {
 	if f.sent && !l.Busy {
 		if l.Err == "" && l.LoginID == "" {
 			f.adding = false
+			f.user = ""
 		}
 		f.pass, f.code, f.sent = "", "", false
 	}

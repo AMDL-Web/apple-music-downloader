@@ -81,7 +81,12 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 								return
 							}
 							buttonRoom(k, buttonPlain, addLbl, cancelLbl, icPlus, false).OnClick(func() {
-								f.adding = true
+								f.ensureSignals()
+								f.adding, f.user, f.pass, f.code = true, "", "", ""
+								f.userSig.Set("")
+								f.passSig.Set("")
+								f.codeSig.Set("")
+								l.Err, l.Code = "", ""
 								a.Sync()
 							})
 						})

@@ -1094,3 +1094,79 @@ func TestRecordSlotSkipsTrackStandaloneCover(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountFatalErrorsStopRetryAndPreventCodecDowngrade(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "device_limit_3058", err: wrapper.ErrDeviceLimitReached},
+		{name: "session_expired", err: wrapper.ErrSessionExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var m3u8Calls atomic.Int32
+			cfg := aacLCRunConfig(t)
+			cfg.Download.MaxAttempts = 3
+			cfg.Download.QualityPriority = []string{"alac", "aac"}
+			cfg.Download.CodecAlternative = true
+			cfg.Download.EmbedCover = false
+			cfg.Download.EmbedLyrics = false
+
+			song := applemusic.Song{
+				ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1,
+				HiResLossless: true,
+			}
+			d := newTestDownloader(&Downloader{
+				cfg:     cfg,
+				catalog: fakeDownloaderCatalog{song: song},
+				wrapper: fakeDownloaderWrapper{
+					m3u8Hook: func(_ context.Context, _ string) (string, error) {
+						m3u8Calls.Add(1)
+						return "", tc.err
+					},
+				},
+			})
+			reporter := &recordingReporter{}
+			capture := &slotFailureCapture{}
+			target := trackTarget{
+				storefront: "cn", collectionType: applemusic.TypeAlbum,
+				collectionName: "Album", collectionID: "album-1", collectionIndex: 1,
+			}
+			run := d.newTrackRun(
+				domain.Job{ID: "job-1"},
+				domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+				song, target, newTrackMetadataResolver(d, "cn"), reporter,
+			)
+			run.slot = &jobs.PlannedSlot{
+				FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album-1", SongID: "song-1", Slot: domain.SlotMain},
+			}
+			run.record = capture
+
+			err := run.run(context.Background())
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("run() err = %v, want %v", err, tc.err)
+			}
+			if got := m3u8Calls.Load(); got != 1 {
+				t.Fatalf("M3U8 attempts = %d, want 1 (must not retry or downgrade codec)", got)
+			}
+			reporter.mu.Lock()
+			evs := append([]domain.Event(nil), reporter.events...)
+			reporter.mu.Unlock()
+			for _, ev := range evs {
+				if ev.Type == domain.EventCodecFallback {
+					t.Fatalf("unexpected codec_fallback event on %s: %+v", tc.name, ev)
+				}
+			}
+			// SlotFailed must keep the record slot failed (retriable in a later run
+			// after the user fixes their account), not permanently gave_up.
+			if capture.failedCause == nil || !errors.Is(capture.failedCause, tc.err) {
+				t.Fatalf("SlotFailed cause = %v, want %v", capture.failedCause, tc.err)
+			}
+			if jobs.IsNonRetryable(capture.failedCause) {
+				t.Fatalf("SlotFailed cause %v must not permanently give up the record slot", capture.failedCause)
+			}
+		})
+	}
+}

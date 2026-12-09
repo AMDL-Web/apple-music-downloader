@@ -53,6 +53,7 @@ const (
 	LoginStatusNeedsTwoStep = amcore.LoginStatusNeedsTwoStep
 
 	hybridRemoteStatusTimeout = 8 * time.Second
+	deviceLimitCooldown       = 5 * time.Minute
 )
 
 // SampleDecrypter decrypts a single FairPlay sample in place.
@@ -141,6 +142,8 @@ type Client struct {
 
 	stateMu          sync.RWMutex
 	expired          map[string]bool
+	deviceLimited    map[string]time.Time
+	accountOrder     []string
 	onSessionExpired func(accountID string)
 
 	remoteMu           sync.RWMutex
@@ -152,9 +155,19 @@ type Client struct {
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
 
-	// localAccountsFn is nil in production (using c.mgr.Accounts()) and may be
-	// overridden in unit tests to simulate ready local accounts without network login.
+	// Test seams (nil in production, where calls go to c.mgr / time.Now).
 	localAccountsFn func() []amcore.AccountInfo
+	nativeM3U8Fn    func(ctx context.Context, adamID string) (string, error)
+	nativeKeyFn     func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
+	nativeLyricsFn  func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
+	nowFn           func() time.Time
+}
+
+func (c *Client) now() time.Time {
+	if c != nil && c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
 }
 
 // SetSessionExpiredHandler registers a callback invoked whenever an account's
@@ -168,20 +181,110 @@ func (c *Client) SetSessionExpiredHandler(fn func(accountID string)) {
 	c.stateMu.Unlock()
 }
 
+// SetAccountOrder records the preferred account ID order (default first,
+// matching SQLite accounts.position) so region selectors honor user-chosen
+// defaults and fail over across same-region accounts in priority order. When
+// the in-process manager is present, its persisted default account is also
+// updated to the first known account ID.
+func (c *Client) SetAccountOrder(ids []string) {
+	if c == nil {
+		return
+	}
+	order := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		order = append(order, id)
+	}
+	c.stateMu.Lock()
+	c.accountOrder = order
+	c.stateMu.Unlock()
+
+	if c.mgr != nil {
+		for _, id := range order {
+			if c.mgr.SetDefault(id) == nil {
+				break
+			}
+		}
+	}
+}
+
+func accountMatchesExplicit(a amcore.AccountInfo, sel string) bool {
+	if strings.EqualFold(a.ID, sel) || strings.EqualFold(a.Name, sel) {
+		return true
+	}
+	return a.DSID != "" && a.DSID == sel
+}
+
+func (c *Client) orderedLocalAccounts() []amcore.AccountInfo {
+	accts := c.localAccounts()
+	if len(accts) <= 1 {
+		return accts
+	}
+	c.stateMu.RLock()
+	order := append([]string(nil), c.accountOrder...)
+	c.stateMu.RUnlock()
+	out := append([]amcore.AccountInfo(nil), accts...)
+	if len(order) == 0 {
+		for i, a := range out {
+			if a.Default && i > 0 {
+				copy(out[1:i+1], out[:i])
+				out[0] = a
+				break
+			}
+		}
+		return out
+	}
+	rank := make(map[string]int, len(order))
+	for i, id := range order {
+		rank[strings.ToLower(id)] = i
+	}
+	rankOf := func(id string) int {
+		if r, ok := rank[strings.ToLower(id)]; ok {
+			return r
+		}
+		return len(order)
+	}
+	for i := 1; i < len(out); i++ {
+		cur := out[i]
+		curRank := rankOf(cur.ID)
+		j := i
+		for j > 0 && rankOf(out[j-1].ID) > curRank {
+			out[j] = out[j-1]
+			j--
+		}
+		out[j] = cur
+	}
+	return out
+}
+
 func (c *Client) resolveAccountID(selector string) string {
-	if c == nil || c.mgr == nil {
+	if c == nil {
 		return strings.TrimSpace(selector)
 	}
 	sel := strings.TrimSpace(selector)
-	accts := c.mgr.Accounts()
+	accts := c.orderedLocalAccounts()
+	if len(accts) == 0 {
+		return sel
+	}
 	if sel == "" {
-		if len(accts) > 0 {
-			return accts[0].ID
-		}
-		return ""
+		return accts[0].ID
 	}
 	for _, a := range accts {
-		if strings.EqualFold(a.ID, sel) || strings.EqualFold(a.Name, sel) || strings.EqualFold(a.Region, sel) {
+		if accountMatchesExplicit(a, sel) {
+			return a.ID
+		}
+	}
+	for _, a := range accts {
+		if strings.EqualFold(a.Region, sel) {
 			return a.ID
 		}
 	}
@@ -209,19 +312,6 @@ func (c *Client) markSessionExpired(selector string) {
 	}
 }
 
-func (c *Client) clearSessionExpired(selector string) {
-	if c == nil {
-		return
-	}
-	id := c.resolveAccountID(selector)
-	if id == "" {
-		return
-	}
-	c.stateMu.Lock()
-	delete(c.expired, id)
-	c.stateMu.Unlock()
-}
-
 func (c *Client) isSessionExpired(id string) bool {
 	if c == nil {
 		return false
@@ -232,6 +322,55 @@ func (c *Client) isSessionExpired(id string) bool {
 	return exp
 }
 
+func (c *Client) markDeviceLimited(selector string) {
+	if c == nil {
+		return
+	}
+	id := c.resolveAccountID(selector)
+	if id == "" {
+		return
+	}
+	until := c.now().Add(deviceLimitCooldown)
+	c.stateMu.Lock()
+	if c.deviceLimited == nil {
+		c.deviceLimited = make(map[string]time.Time)
+	}
+	c.deviceLimited[id] = until
+	c.stateMu.Unlock()
+}
+
+func (c *Client) clearAccountFailures(selector string) {
+	if c == nil {
+		return
+	}
+	id := c.resolveAccountID(selector)
+	if id == "" {
+		return
+	}
+	c.stateMu.Lock()
+	delete(c.expired, id)
+	delete(c.deviceLimited, id)
+	c.stateMu.Unlock()
+}
+
+func (c *Client) isDeviceLimitedAt(id string, now time.Time) bool {
+	if c == nil {
+		return false
+	}
+	c.stateMu.RLock()
+	until, ok := c.deviceLimited[id]
+	c.stateMu.RUnlock()
+	return ok && now.Before(until)
+}
+
+func isAccountFailoverError(err error) bool {
+	return errors.Is(err, amcore.ErrDeviceLimitReached) ||
+		errors.Is(err, ErrDeviceLimitReached) ||
+		errors.Is(err, amcore.ErrSessionExpired) ||
+		errors.Is(err, ErrSessionExpired) ||
+		errors.Is(err, amcore.ErrSubscriptionInactive)
+}
+
 func (c *Client) observeError(ctx context.Context, selector string, err error) {
 	if c == nil {
 		return
@@ -240,11 +379,14 @@ func (c *Client) observeError(ctx context.Context, selector string, err error) {
 		selector = amcore.AccountFromContext(ctx)
 	}
 	if err == nil {
-		c.clearSessionExpired(selector)
+		c.clearAccountFailures(selector)
 		return
 	}
-	if errors.Is(err, amcore.ErrSessionExpired) {
+	if errors.Is(err, amcore.ErrSessionExpired) || errors.Is(err, ErrSessionExpired) {
 		c.markSessionExpired(selector)
+	}
+	if errors.Is(err, amcore.ErrDeviceLimitReached) || errors.Is(err, ErrDeviceLimitReached) {
+		c.markDeviceLimited(selector)
 	}
 }
 
@@ -401,21 +543,123 @@ func (c *Client) localAccounts() []amcore.AccountInfo {
 }
 
 // hasReadyLocalAccount reports whether the in-process Hiro engine has a ready,
-// non-expired account matching selector (or any ready account when selector is empty).
+// non-expired, non-device-limited account matching selector (or any healthy
+// account when selector is empty).
 func (c *Client) hasReadyLocalAccount(selector string) bool {
 	if c == nil {
 		return false
 	}
 	sel := strings.TrimSpace(selector)
+	now := c.now()
 	for _, a := range c.localAccounts() {
-		if !a.Ready || c.isSessionExpired(a.ID) {
+		if !a.Ready || c.isSessionExpired(a.ID) || c.isDeviceLimitedAt(a.ID, now) {
 			continue
 		}
-		if sel == "" || strings.EqualFold(a.ID, sel) || strings.EqualFold(a.Name, sel) || strings.EqualFold(a.Region, sel) {
+		if sel == "" || accountMatchesExplicit(a, sel) || strings.EqualFold(a.Region, sel) {
 			return true
 		}
 	}
 	return false
+}
+
+// localCandidates resolves the ordered local account IDs to try for selector.
+// An explicit account ID/name/DSID returns only that single account with
+// explicit=true (never failing over to a sibling). A region or empty selector
+// returns same-region accounts in priority order, preferring healthy accounts
+// and falling back to degraded ones only when no healthy candidate remains.
+func (c *Client) localCandidates(selector string) (ids []string, explicit bool) {
+	sel := strings.TrimSpace(selector)
+	accts := c.orderedLocalAccounts()
+	if len(accts) == 0 {
+		return nil, false
+	}
+	if sel != "" {
+		for _, a := range accts {
+			if accountMatchesExplicit(a, sel) {
+				return []string{a.ID}, true
+			}
+		}
+	}
+	targetRegion := sel
+	if targetRegion == "" {
+		targetRegion = accts[0].Region
+		if targetRegion == "" {
+			return []string{accts[0].ID}, false
+		}
+	}
+	now := c.now()
+	var healthy, degraded []string
+	for _, a := range accts {
+		if !strings.EqualFold(a.Region, targetRegion) {
+			continue
+		}
+		if a.Ready && !c.isSessionExpired(a.ID) && !c.isDeviceLimitedAt(a.ID, now) {
+			healthy = append(healthy, a.ID)
+		} else {
+			degraded = append(degraded, a.ID)
+		}
+	}
+	if len(healthy) > 0 {
+		return healthy, false
+	}
+	return degraded, false
+}
+
+func (c *Client) remoteFallbackFor(ctx context.Context, selector string) (*amwrapper.Client, bool) {
+	_, rc := c.remoteSnapshot()
+	if rc == nil {
+		return nil, false
+	}
+	sel := strings.TrimSpace(selector)
+	c.ensureRemoteRegions(ctx)
+	if c.remoteCovers(sel) {
+		return rc, true
+	}
+	return nil, false
+}
+
+func runLocalWithFailover[T any](
+	c *Client,
+	ctx context.Context,
+	localOp func(ctx context.Context) (T, error),
+	remoteOp func(ctx context.Context, rc *amwrapper.Client) (T, error),
+) (T, error) {
+	var zero T
+	if rc, ok := c.routeRemote(ctx); ok {
+		return remoteOp(forwardRemotePriority(ctx), rc)
+	}
+	sel := ""
+	if ctx != nil {
+		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
+	}
+	candidates, explicit := c.localCandidates(sel)
+	if len(candidates) == 0 {
+		v, err := localOp(ctx)
+		c.observeError(ctx, sel, err)
+		return v, err
+	}
+	var lastErr error
+	for _, id := range candidates {
+		acctCtx := amcore.WithAccount(ctx, id)
+		v, err := localOp(acctCtx)
+		c.observeError(acctCtx, id, err)
+		if err == nil {
+			return v, nil
+		}
+		lastErr = err
+		if ctx != nil && ctx.Err() != nil {
+			return zero, err
+		}
+		if explicit || !isAccountFailoverError(err) {
+			return zero, err
+		}
+	}
+	if !explicit && isAccountFailoverError(lastErr) {
+		if rc, ok := c.remoteFallbackFor(ctx, sel); ok {
+			return remoteOp(forwardRemotePriority(ctx), rc)
+		}
+	}
+	return zero, lastErr
 }
 
 const remoteRegionRetryCooldown = 15 * time.Second
@@ -578,7 +822,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 		return Status{}, ErrUnavailable
 	}
 	cfg, rc := c.remoteSnapshot()
-	accts := c.mgr.Accounts()
+	accts := c.orderedLocalAccounts()
 	localRegions := c.mgr.Regions()
 	if localRegions == nil {
 		localRegions = []string{}
@@ -688,9 +932,9 @@ func (c *Client) StartLogin(ctx context.Context, username, password string) (Log
 		return LoginResult{}, mapError(err)
 	}
 	if res.Status == LoginStatusLoggedIn {
-		c.clearSessionExpired(username)
+		c.clearAccountFailures(username)
 		if res.Account != nil && res.Account.ID != "" {
-			c.clearSessionExpired(res.Account.ID)
+			c.clearAccountFailures(res.Account.ID)
 		}
 	}
 	return LoginResult{
@@ -709,9 +953,9 @@ func (c *Client) SubmitTwoStepCode(ctx context.Context, loginID, code string) (L
 		return LoginResult{}, mapError(err)
 	}
 	if res.Status == LoginStatusLoggedIn {
-		c.clearSessionExpired(loginID)
+		c.clearAccountFailures(loginID)
 		if res.Account != nil && res.Account.ID != "" {
-			c.clearSessionExpired(res.Account.ID)
+			c.clearAccountFailures(res.Account.ID)
 		}
 	}
 	return LoginResult{
@@ -725,7 +969,7 @@ func (c *Client) Logout(_ context.Context, username string) error {
 	if c == nil || c.mgr == nil {
 		return ErrUnavailable
 	}
-	c.clearSessionExpired(username)
+	c.clearAccountFailures(username)
 	return mapError(c.mgr.RemoveAccount(username))
 }
 
@@ -734,7 +978,7 @@ func (c *Client) LogoutAccount(_ context.Context, id string) error {
 	if c == nil || c.mgr == nil {
 		return ErrUnavailable
 	}
-	c.clearSessionExpired(id)
+	c.clearAccountFailures(id)
 	return mapError(c.mgr.RemoveAccount(id))
 }
 
@@ -770,23 +1014,49 @@ func (c *Client) MusicTokenWithRefresh(ctx context.Context, instance string, for
 // interactive / decrypt-ready requests inside amcore's per-account StoreGate.
 const prefetchKeyPriority int64 = 1 << 30
 
+func (c *Client) nativeM3U8(ctx context.Context, adamID string) (string, error) {
+	if c.nativeM3U8Fn != nil {
+		return c.nativeM3U8Fn(ctx, adamID)
+	}
+	if c.mgr == nil {
+		return "", ErrUnavailable
+	}
+	return c.mgr.M3U8(ctx, adamID)
+}
+
+func (c *Client) nativeKey(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error) {
+	if c.nativeKeyFn != nil {
+		return c.nativeKeyFn(ctx, adamID, keyURI)
+	}
+	if c.mgr == nil {
+		return nil, ErrUnavailable
+	}
+	return c.mgr.Key(ctx, adamID, keyURI)
+}
+
+func (c *Client) nativeLyrics(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error) {
+	if c.nativeLyricsFn != nil {
+		return c.nativeLyricsFn(ctx, adamID, opts)
+	}
+	if c.mgr == nil {
+		return "", ErrUnavailable
+	}
+	return c.mgr.Lyrics(ctx, adamID, opts)
+}
+
 // M3U8 returns the device master HLS playlist URL for adamID.
 func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 	if c == nil {
 		return "", ErrUnavailable
 	}
-	if rc, ok := c.routeRemote(ctx); ok {
-		u, err := rc.M3U8(forwardRemotePriority(ctx), adamID)
-		if err != nil {
-			return "", mapError(err)
-		}
-		return u, nil
-	}
-	if c.mgr == nil {
-		return "", ErrUnavailable
-	}
-	u, err := c.mgr.M3U8(ctx, adamID)
-	c.observeError(ctx, "", err)
+	u, err := runLocalWithFailover(c, ctx,
+		func(callCtx context.Context) (string, error) {
+			return c.nativeM3U8(callCtx, adamID)
+		},
+		func(callCtx context.Context, rc *amwrapper.Client) (string, error) {
+			return rc.M3U8(callCtx, adamID)
+		},
+	)
 	if err != nil {
 		return "", mapError(err)
 	}
@@ -801,9 +1071,27 @@ func (c *Client) InvalidateM3U8(ctx context.Context, adamID string) {
 	if _, rc := c.remoteSnapshot(); rc != nil {
 		rc.InvalidateM3U8(adamID)
 	}
-	if c.mgr != nil {
-		c.mgr.InvalidateM3U8(ctx, adamID)
+	if c.mgr == nil {
+		return
 	}
+	sel := ""
+	if ctx != nil {
+		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
+	}
+	if sel != "" {
+		accts := c.orderedLocalAccounts()
+		invalidated := false
+		for _, a := range accts {
+			if accountMatchesExplicit(a, sel) || strings.EqualFold(a.Region, sel) {
+				c.mgr.InvalidateM3U8(amcore.WithAccount(ctx, a.ID), adamID)
+				invalidated = true
+			}
+		}
+		if invalidated {
+			return
+		}
+	}
+	c.mgr.InvalidateM3U8(ctx, adamID)
 }
 
 // PrepareKeys fetches any uncached keys for adamID concurrently at normal priority.
@@ -830,7 +1118,7 @@ func (c *Client) PrefetchKeys(ctx context.Context, adamID string, keys []string)
 }
 
 func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) error {
-	if c == nil || c.mgr == nil {
+	if c == nil {
 		return ErrUnavailable
 	}
 	if len(keys) == 0 {
@@ -853,9 +1141,8 @@ func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) er
 		return nil
 	}
 	if len(uniq) == 1 {
-		_, err := c.mgr.Key(ctx, adamID, uniq[0])
-		c.observeError(ctx, "", err)
-		return mapError(err)
+		_, err := c.Key(ctx, adamID, uniq[0])
+		return err
 	}
 	var (
 		wg       sync.WaitGroup
@@ -866,11 +1153,10 @@ func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) er
 		wg.Add(1)
 		go func(keyURI string) {
 			defer wg.Done()
-			if _, err := c.mgr.Key(ctx, adamID, keyURI); err != nil {
-				c.observeError(ctx, "", err)
+			if _, err := c.Key(ctx, adamID, keyURI); err != nil {
 				mu.Lock()
 				if firstErr == nil {
-					firstErr = mapError(err)
+					firstErr = err
 				}
 				mu.Unlock()
 			}
@@ -886,18 +1172,14 @@ func (c *Client) Key(ctx context.Context, adamID, keyURI string) (SampleDecrypte
 	if c == nil {
 		return nil, ErrUnavailable
 	}
-	if rc, ok := c.routeRemote(ctx); ok {
-		k, err := rc.Key(forwardRemotePriority(ctx), adamID, keyURI)
-		if err != nil {
-			return nil, mapError(err)
-		}
-		return k, nil
-	}
-	if c.mgr == nil {
-		return nil, ErrUnavailable
-	}
-	k, err := c.mgr.Key(ctx, adamID, keyURI)
-	c.observeError(ctx, "", err)
+	k, err := runLocalWithFailover(c, ctx,
+		func(callCtx context.Context) (SampleDecrypter, error) {
+			return c.nativeKey(callCtx, adamID, keyURI)
+		},
+		func(callCtx context.Context, rc *amwrapper.Client) (SampleDecrypter, error) {
+			return rc.Key(callCtx, adamID, keyURI)
+		},
+	)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -922,24 +1204,21 @@ func (c *Client) Lyrics(ctx context.Context, adamID string, opts LyricsRequestOp
 	if c == nil {
 		return "", ErrUnavailable
 	}
-	if rc, ok := c.routeRemote(ctx); ok {
-		doc, err := rc.Lyrics(forwardRemotePriority(ctx), adamID, amwrapper.LyricsRequestOptions{
-			Language: opts.Language,
-			Syllable: opts.Syllable,
-			Script:   opts.Script,
-		})
-		if err != nil {
-			return "", mapError(err)
-		}
-		return doc, nil
-	}
-	if c.mgr == nil {
-		return "", ErrUnavailable
-	}
-	doc, err := c.mgr.Lyrics(ctx, adamID, amcore.LyricsOptions{
-		Language: opts.Language,
-		Script:   opts.Script,
-	})
+	doc, err := runLocalWithFailover(c, ctx,
+		func(callCtx context.Context) (string, error) {
+			return c.nativeLyrics(callCtx, adamID, amcore.LyricsOptions{
+				Language: opts.Language,
+				Script:   opts.Script,
+			})
+		},
+		func(callCtx context.Context, rc *amwrapper.Client) (string, error) {
+			return rc.Lyrics(callCtx, adamID, amwrapper.LyricsRequestOptions{
+				Language: opts.Language,
+				Syllable: opts.Syllable,
+				Script:   opts.Script,
+			})
+		},
+	)
 	if err != nil {
 		var reqErr ampapi.RequestError
 		if errors.As(err, &reqErr) && reqErr.NotFound() {

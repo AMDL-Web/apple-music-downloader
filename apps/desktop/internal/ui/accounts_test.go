@@ -413,3 +413,54 @@ func TestAccountInlineLoginDividerFadesOutBeforeUnmount(t *testing.T) {
 		t.Fatalf("settled closed card diverged from initial closed card: max pixel diff = %d", maxClosed)
 	}
 }
+
+func TestAddAccountClearsPreviousLoginEmailWhileLogInAgainPrefills(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Successful login settle clears f.user, whereas a failed login keeps it
+	// so the user can correct the password without retyping their Apple ID.
+	var form loginForm
+	form.adding, form.user, form.pass, form.code, form.sent = true, "yuriik@126.com", "secret", "123456", true
+	form.settle(store.Login{Err: "wrong password"})
+	if form.user != "yuriik@126.com" || form.pass != "" || form.code != "" || form.sent || !form.adding {
+		t.Fatalf("failed settle state = %+v, want user preserved and pass/code/sent cleared", form)
+	}
+	form.pass, form.sent = "secret2", true
+	form.settle(store.Login{})
+	if form.user != "" || form.pass != "" || form.code != "" || form.sent || form.adding {
+		t.Fatalf("successful settle state = %+v, want user/pass/code/adding all cleared", form)
+	}
+
+	// 2. Clicking "Add account" clears any residual user draft (e.g. from a
+	// previous re-login attempt) so the Apple ID input starts empty.
+	accts := threeAccounts()[:2]
+	accts[1].NeedsLogin = true
+	a, tt := accountsSettings(accts)
+	tt.SetReduceMotion(true)
+	a.set.login.user = "yuriik@126.com"
+	a.set.login.syncSignals()
+	tt.Frame()
+
+	if err := tt.Click("Add account"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.login.user != "" || a.set.login.userSig.Peek() != "" {
+		t.Fatalf("Add account kept stale user draft: user=%q sig=%q", a.set.login.user, a.set.login.userSig.Peek())
+	}
+
+	// 3. Cancel sign-in, then clicking "Log in again" on an expired row must
+	// still intentionally prefill that account's Apple ID.
+	if err := tt.Click("Cancel sign-in"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Log in b@icloud.com · Japan again"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.login.user != "b@icloud.com" || a.set.login.userSig.Peek() != "b@icloud.com" {
+		t.Fatalf("Log in again did not prefill target Apple ID: user=%q sig=%q", a.set.login.user, a.set.login.userSig.Peek())
+	}
+}
