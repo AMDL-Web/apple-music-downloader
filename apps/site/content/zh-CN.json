@@ -48,7 +48,7 @@
     "sleeves": {
       "orchard": "The Velvet Orchard · 4 路并发 Range 分段与无损慢尾对冲",
       "tidal": "Mira Solenne · 2.81 ms 纯 Go 流式混流与内存逐包校验",
-      "glass": "Mira Solenne · 5000px 封面 · 逐字歌词 · 27.2× 尾部 moov 快写",
+      "glass": "Mira Solenne · 5000px 封面 · 逐字歌词 · 27.1× faststart",
       "tide": "Nightjar Coast · 纯 Go 渐进 M4A 封装与 CRC-16 逐帧校验",
       "summer": "青柠电台 · skip_existing 零上游请求跳过 · SQLite v10 索引"
     }
@@ -63,7 +63,7 @@
         "title": "纯 Go 混流与逐包快检",
         "ref": "0 个外部工具 · 堆分配 -74.7%",
         "heading": "24-bit / 48 kHz ALAC 流式混流与内存逐包校验",
-        "copy": "全编码（ALAC、杜比全景声 `ec3`、AC-3、AAC 与 HE-AAC）改用纯 Go 渐进 M4A 封装，取消外部 `ffmpeg` 子进程与落盘 `mdat` 回读，并保留 27.2× 尾部 `moov` 快写标签。",
+        "copy": "全编码（ALAC、杜比全景声 `ec3`、AC-3、AAC 与 HE-AAC）改用纯 Go 渐进 M4A 封装，取消外部 `ffmpeg` 子进程与落盘 `mdat` 回读，并实现 27.1× faststart 头置 `moov` 原地零拷贝打标。",
         "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB 堆分配",
         "bars": {
           "old": "历史 FFmpeg + 落盘回读",
@@ -136,7 +136,7 @@
         },
         {
           "name": "写入标签",
-          "text": "尾部 `moov` 快写标签、5000px 封面与同步歌词。"
+          "text": "faststart 头置 `moov` 零拷贝写标签、5000px 封面与歌词。"
         }
       ],
       "note": "零外部 wrapper 与 ffmpeg，失败自动回退下一顺位。"

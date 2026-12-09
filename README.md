@@ -13,7 +13,7 @@
 
 **The fastest Apple Music downloader — pure Go, zero CGO, zero FFmpeg, zero external wrapper.**
 
-Measured live: **0.94 s** for a Dolby Atmos track, **1.3 s** for Lossless ALAC, and **5.34 s** for a **24-bit/192 kHz Hi-Res** track.
+Measured live: **0.99 s** for a Dolby Atmos track, **1.3 s** for Lossless ALAC, and **4.49 s** for a **24-bit/192 kHz Hi-Res** track.
 
 Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 39 capabilities.
 
@@ -42,13 +42,13 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-pipeline-speed-en-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/download-pipeline-speed-en-light.svg">
-    <img src="./docs/assets/download-pipeline-speed-en-dark.svg" width="100%" alt="AMDL parallel download pipeline trace: 245 MiB Hotel California in 5.34 s and Dolby Atmos Blinding Lights in 0.94 s, with artwork, lyrics, FairPlay key prefetch, and live decrypt+verify all overlapping CDN transfer and only 4–9 ms of tail work">
+    <img src="./docs/assets/download-pipeline-speed-en-dark.svg" width="100%" alt="AMDL parallel download pipeline trace: 245.1 MiB Hotel California in 4.49 s and Dolby Atmos Blinding Lights in 0.99 s (median of 3 clean runs), with T=0ms cover prefetch warming the head free slot, lyrics, FairPlay key prefetch, and live decrypt+verify all overlapping CDN transfer and only 3.5–5.5 ms of zero-copy faststart tagging and commit">
   </picture>
 </p>
 
-- **Everything parallelizable hides behind CDN transfer:** The moment audio download starts, **FairPlay keys, 5000px artwork, and lyrics** fetch concurrently in the background while decryption and verification run **live as chunks arrive**; album metadata requests also pull track stream URLs in one round-trip, leaving `0 ms` extra wait when the download finishes.
+- **Everything parallelizable hides behind CDN transfer:** At job `T = 0 ms` right after metadata resolves, **5000px artwork prefetches into memory** so track 1 already knows the cover size before opening `.m4a`; meanwhile **FairPlay keys and lyrics** fetch concurrently in the background while decryption and verification run **live as chunks arrive**, leaving `0 ms` extra wait when the download finishes.
 - **Saturate your bandwidth:** Tracks ≥16 MiB automatically use **4-stream concurrent Range transfers** with slow-edge tail hedging, bypassing single-stream throttling and stall spikes while preserving resumable encrypted checkpoints.
-- **Millisecond local overhead:** In-process pure-Go engine via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) (no external wrapper or QEMU); hot paths for **FairPlay AES decryption, ALAC packet scanning, and Atmos CRC-16 verification** are hand-written zero-CGO `amd64` / `arm64` Plan 9 assembly (AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL); zero-FFmpeg streaming pure-Go M4A muxing + in-place tail-`moov` tagging avoids rewriting the whole track — atomic disk commit in **2–9 ms** after CDN finishes (full data in [docs/benchmarks.md](docs/benchmarks.md)).
+- **Millisecond local overhead & streaming-ready M4A:** In-process pure-Go engine via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) (no external wrapper or QEMU); hot paths for **FairPlay AES decryption, ALAC packet scanning, and Atmos CRC-16 verification** are hand-written zero-CGO `amd64` / `arm64` Plan 9 assembly (AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL); zero-FFmpeg streaming pure-Go M4A muxing reserves a head `free` slot and tags **faststart head-`moov` (`ftyp → moov → free → mdat`) in place** without rewriting `mdat` — atomic disk commit in **3.5–5.5 ms** after CDN finishes (full data in [docs/benchmarks.md](docs/benchmarks.md)).
 
 ## Other highlights
 
@@ -124,7 +124,7 @@ Measured performance summary (full methodology, hardware provenance, and histori
 | Area | Measured result |
 | --- | --- |
 | **Pure-Go in-process end-to-end download** | 4 full albums (`74 tracks / 3.94 GiB`) in **77.39 s** (99.4% of `55 MB/s` wire limit, **4.97×** vs G0), **308 MiB** local peak RSS; 5-track calibrated **13.11 s**; post-CDN tail **2–9 ms** |
-| **Pure-Go muxing & zero-CGO assembly kernels** | Hardware AES decrypt **12–46 GB/s** (`0 allocs/op`); ALAC Rice asm scan **1.1 GB/s**; Atmos CRC-16 asm verify up to **76 GB/s**; pure-Go M4A mux **8.6× faster** than FFmpeg, heap **-74.7%**, tail-`moov` tagging **27.2×** |
+| **Pure-Go muxing & zero-CGO assembly kernels** | Hardware AES decrypt **12–46 GB/s** (`0 allocs/op`); ALAC Rice asm scan **1.1 GB/s**; Atmos CRC-16 asm verify up to **76 GB/s**; pure-Go M4A mux **8.6× faster** than FFmpeg, heap **-74.7%**, faststart head-`moov` in-place tagging **27.1×** |
 | **Single-process runtime vs historical wrappers** | **0 external processes** (`CGO_ENABLED=0` static binary); cold start **49.7 ms** P50 (**98×** vs `v1` container, **188×** vs QEMU, **62×** vs `native-lite`); idle RSS **34.7–47.1 MiB** (**-81%** vs QEMU); 30s idle CPU **0.03 s** (**33×** less vs QEMU) |
 | **SQLite Schema v10 (133k rows)** | `43.1 ms` atomic migration; `canonical_key` `58.00 → 0.68 ms` (**85.3×**), `ListJobs` top 50 `479 → 17.5 µs` (**27.4×**), `MilestonesAfter(95k)` **5.7×**, per-track WAL commits **-50%** |
 | **Clients & I/O** | Web Console gzip `1,254 → 419 KiB` (**-66.6%**), Desktop tray hide frees up to **384 MiB** & `<= 3 allocs/row`, TUI ANSI **-4.7% to -18.5%** |

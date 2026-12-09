@@ -288,6 +288,8 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		stopOrDetachCovers()
 		return fmt.Errorf("no downloadable songs found")
 	}
+	stopCoverWarmup := d.prefetchEmbeddedCovers(ctx, parsed.Type, resolved)
+	defer stopCoverWarmup()
 	d.startMotionArtworkBackfill(ctx, job.ID, parsed, tracks, reporter)
 
 	targets := d.trackTargets(parsed, resolved)

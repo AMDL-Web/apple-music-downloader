@@ -26,6 +26,9 @@ type selectedDownloadMedia struct {
 	songID string
 	// estimatedBytes is the size info's bandwidth predicts for the track.
 	estimatedBytes int64
+	// reserve carries lightweight track hints for sizing the progressive
+	// muxer's leading free-box faststart slot.
+	reserve headReserveSpec
 	encryptedMedia
 }
 
@@ -222,6 +225,7 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
 			estimatedBytes: selected.estimatedBytes,
 			songID:         selected.songID, keys: selected.info.Keys, keyWait: keys,
+			reserve: selected.reserve,
 		}, onProgress)
 	}()
 	if err != nil {
@@ -438,6 +442,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		defer releaseDecrypt()
 		return backend.decrypt(ctx, decryptRequest{
 			codec: codec, songID: song.ID, input: input, size: inputSize, staged: staged, keys: selected.info.Keys,
+			reserve: selected.reserve,
 		}, decryptHooks{
 			ready: func() { set(domain.ItemDecrypting, "decrypting", nil) },
 			// The decrypt meter tracks encrypted bytes consumed; the total

@@ -17,7 +17,7 @@ queued → resolving → waiting_download → downloading → waiting_decrypt
 
 <p align="center">
   <img src="./assets/track-download.svg" width="100%"
-       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with amcore-hiro-go/fairplay hardware AES, pure-Go progressive M4A mux with inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
+       alt="Statechart of one track: resolve with T=0ms cover prefetch, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with amcore-hiro-go/fairplay hardware AES, pure-Go progressive M4A mux with head free reservation and inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, zero-copy faststart head-moov tag with 16 KiB free padding, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
 </p>
 
 Terminal item states are `completed`, `failed`, `skipped_existing` and `cancelled`.
@@ -25,15 +25,24 @@ Alongside the status, each item carries a durable stage breakdown — `resolved`
 `remuxed`, `verified`, `tagged`, `saved` — so a client reconnecting mid-job can redraw
 the same progress without replaying the stream.
 
-The normal path is: encrypted input → fragment-by-fragment decrypt → pure-Go streaming
-progressive M4A muxer (with inline bitstream verification) → container layout check →
-tagging → final save. No plaintext whole track is ever written to disk. Flatten, verify
-and tag all happen in `download.temp_dir`, so a possibly slow downloads volume only ever
-sees one sequential write.
+The normal path is: T=0ms job cover prefetch (warming the in-memory cover cache while
+metadata, manifests, and FairPlay keys resolve) → encrypted input → fragment-by-fragment
+decrypt → pure-Go streaming progressive M4A muxer (reserving a head `free` slot sized
+from the cached cover, track duration, and ~16 KiB cushion, with inline bitstream
+verification) → container layout check → zero-copy faststart head-`moov` tagging → final
+save. No plaintext whole track is ever written to disk. Flatten, verify and tag all happen
+in `download.temp_dir`, so a possibly slow downloads volume only ever sees one sequential
+write.
 
-Tagging rewrites only the smaller `moov` and artwork region for the tail-`moov` layout
-the progressive muxer produces, leaving the media in place; layouts that cannot be updated
-safely in place fall back to the old whole-track rewrite.
+Every finished `.m4a` uses the streaming-friendly Apple faststart layout
+`ftyp ("M4A ") → moov → free (~16 KiB) → mdat` with 32-bit `stco` below 4 GiB (upgrading
+to `co64` only when offsets cross `0xFFFFFFFF`). Tagging overwrites only the leading
+`[moov][free]` slot in place without reading or copying `mdat` or shifting chunk offsets;
+if a file overflows its head slot (or is an older tail-`moov` file), a pure-Go
+single-pass streaming remuxer emits the same faststart layout with refreshed 16 KiB `free`
+padding and accurate `stco`/`co64` offsets. Subsequent lyrics rewrites (`rewriteLyrics`)
+and downstream taggers (TagLib, Mutagen, Mp3tag, Apple Music.app) likewise update in place
+through the trailing `free` padding without copying `mdat`.
 
 If `temp_dir` and `downloads_dir` share a filesystem, the final move is an atomic rename;
 across filesystems it is one copy through a `.part` file, which preserves complete-file

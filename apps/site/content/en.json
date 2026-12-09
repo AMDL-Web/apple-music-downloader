@@ -48,7 +48,7 @@
     "sleeves": {
       "orchard": "The Velvet Orchard · 4-stream Range + lossless tail hedging",
       "tidal": "Mira Solenne · 2.81 ms pure-Go mux + inline packet check",
-      "glass": "Mira Solenne · 5000px cover · synced LRC · 27.2× tail-moov",
+      "glass": "Mira Solenne · 5000px cover · synced LRC · 27.1× faststart",
       "tide": "Nightjar Coast · pure-Go progressive M4A + CRC-16 frame check",
       "summer": "青柠电台 · early skip_existing (0 upstream calls) · SQLite v10"
     }
@@ -63,7 +63,7 @@
         "title": "Pure-Go mux + verify",
         "ref": "0 external tools · -74.7% heap",
         "heading": "24-bit / 48 kHz ALAC streaming mux and inline packet verification",
-        "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and HE-AAC — 0 post-mux `mdat` disk re-reads, with the 27.2× tail-`moov` fast tagger preserved.",
+        "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and HE-AAC — 0 post-mux `mdat` disk re-reads, with zero-copy 27.1× faststart head-`moov` tagging preserved.",
         "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB heap",
         "bars": {
           "old": "Historical FFmpeg + disk re-read",
@@ -136,7 +136,7 @@
         },
         {
           "name": "Tag",
-          "text": "Fast tail-`moov` embeds tags, 5000px cover, and synced lyrics."
+          "text": "Zero-copy faststart `moov` embeds tags, 5000px cover, and lyrics."
         }
       ],
       "note": "Zero external wrapper or ffmpeg; auto codec fallback."

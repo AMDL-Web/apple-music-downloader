@@ -7,6 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"math"
 	"os"
@@ -1469,6 +1472,152 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 		}
 		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
 			t.Fatalf("golden ffmpeg decode check failed: %v", err)
+		}
+	})
+}
+
+func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
+	t.Parallel()
+	raw := generateFragmentedAudio(t, "aac", "frag_keyframe+empty_moov+default_base_moof", "2", "500000")
+	// Encode a real valid JPEG so ffmpegDecodeVerify validates both audio and
+	// embedded artwork streams cleanly.
+	img := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for y := 0; y < 128; y++ {
+		for x := 0; x < 128; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x * 2), G: uint8(y * 2), B: 180, A: 255})
+		}
+	}
+	var coverBuf bytes.Buffer
+	if err := jpeg.Encode(&coverBuf, img, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatalf("encode test cover jpeg: %v", err)
+	}
+	cover := coverBuf.Bytes()
+	song := applemusic.Song{
+		ID:          "149257852",
+		Name:        "Faststart Song",
+		ArtistName:  "Artist",
+		AlbumName:   "Album",
+		TrackNumber: 1,
+		TrackCount:  10,
+	}
+	cfg := config.Default()
+	cfg.Download.EmbedCover = true
+	proc := newMP4Processor(cfg)
+
+	t.Run("head-reserve-hit-zero-copy-tag", func(t *testing.T) {
+		t.Parallel()
+		outPath := filepath.Join(t.TempDir(), "faststart-hit.m4a")
+		if _, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(raw), outPath, identityKeySource, decryptToFlatOptions{
+			verifyInline: true,
+			headReserveHint: &headReserveHint{
+				durationMS:  2000,
+				hasLyrics:   true,
+				embedCover:  true,
+				embedLyrics: true,
+				coverBytes:  len(cover),
+			},
+		}); err != nil {
+			t.Fatalf("decryptToFlatAudioFile: %v", err)
+		}
+
+		// Untagged output already places moov before mdat with trailing free padding.
+		preRaw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preBoxes, err := readTopLevelMP4Boxes(bytes.NewReader(preRaw), int64(len(preRaw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(preBoxes) != 4 || preBoxes[0].typ != "ftyp" || preBoxes[1].typ != "moov" || preBoxes[2].typ != "free" || preBoxes[3].typ != "mdat" {
+			t.Fatalf("pre-tag boxes = %+v, want [ftyp moov free mdat]", preBoxes)
+		}
+		preInfo, err := os.Stat(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Tagging must reuse the reserved head slot in place (same inode, untouched mdat).
+		if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]Hello", cover); err != nil {
+			t.Fatalf("writeMetadata: %v", err)
+		}
+		postInfo, err := os.Stat(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(preInfo, postInfo) {
+			t.Fatal("writeMetadata replaced file inode instead of zero-copy head in-place update")
+		}
+		postRaw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		postBoxes, err := readTopLevelMP4Boxes(bytes.NewReader(postRaw), int64(len(postRaw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(postBoxes) != 4 || postBoxes[0].typ != "ftyp" || postBoxes[1].typ != "moov" || postBoxes[2].typ != "free" || postBoxes[3].typ != "mdat" {
+			t.Fatalf("post-tag boxes = %+v, want [ftyp moov free mdat]", postBoxes)
+		}
+		if postBoxes[2].size < faststartFreePaddingBytes || postBoxes[2].size > 28<<10 {
+			t.Fatalf("post-tag free padding = %d, want [%d, %d]", postBoxes[2].size, faststartFreePaddingBytes, 28<<10)
+		}
+		if !bytes.Equal(postRaw[preBoxes[3].start:], preRaw[preBoxes[3].start:]) {
+			t.Fatal("zero-copy head tagging modified mdat bytes")
+		}
+		if err := checkMP4ContainerLayout(outPath, 0); err != nil {
+			t.Fatalf("checkMP4ContainerLayout: %v", err)
+		}
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("ffmpegDecodeVerify: %v", err)
+		}
+	})
+
+	t.Run("tiny-head-reserve-overflows-to-tail-then-streams-faststart", func(t *testing.T) {
+		t.Parallel()
+		outPath := filepath.Join(t.TempDir(), "faststart-overflow.m4a")
+		if _, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(raw), outPath, identityKeySource, decryptToFlatOptions{
+			verifyInline: true,
+			headReserve:  64, // intentionally smaller than untagged moov
+		}); err != nil {
+			t.Fatalf("decryptToFlatAudioFile(overflow): %v", err)
+		}
+
+		preRaw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preBoxes, err := readTopLevelMP4Boxes(bytes.NewReader(preRaw), int64(len(preRaw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(preBoxes) != 4 || preBoxes[0].typ != "ftyp" || preBoxes[1].typ != "free" || preBoxes[2].typ != "mdat" || preBoxes[3].typ != "moov" {
+			t.Fatalf("overflow pre-tag boxes = %+v, want [ftyp free mdat moov]", preBoxes)
+		}
+
+		// Tagging must stream-remux to canonical [ftyp moov free(16KiB) mdat].
+		if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]Hello", cover); err != nil {
+			t.Fatalf("writeMetadata(overflow): %v", err)
+		}
+		postRaw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		postBoxes, err := readTopLevelMP4Boxes(bytes.NewReader(postRaw), int64(len(postRaw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(postBoxes) != 4 || postBoxes[0].typ != "ftyp" || postBoxes[1].typ != "moov" || postBoxes[2].typ != "free" || postBoxes[3].typ != "mdat" {
+			t.Fatalf("post-tag boxes = %+v, want [ftyp moov free mdat]", postBoxes)
+		}
+		if postBoxes[2].size != faststartFreePaddingBytes {
+			t.Fatalf("free padding = %d, want %d", postBoxes[2].size, faststartFreePaddingBytes)
+		}
+		if err := checkMP4ContainerLayout(outPath, 0); err != nil {
+			t.Fatalf("checkMP4ContainerLayout: %v", err)
+		}
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("ffmpegDecodeVerify: %v", err)
 		}
 	})
 }

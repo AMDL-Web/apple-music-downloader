@@ -95,8 +95,10 @@ type mediaBackend interface {
 	// finalizeToOutput for why this is the only way a track reaches outPath.
 	commit(staged stagedFile, outPath string) (int64, error)
 	// rewriteLyrics replaces the embedded lyrics of the finished track at
-	// path, keeping every other tag: on a temp copy, committed over path
-	// once written, so a failure leaves the file as it was.
+	// path, keeping every other tag. Regular faststart files whose updated moov
+	// fits in the head [moov][free] slot are overwritten in place via a single
+	// WriteAt with error rollback; overflows, symlinks, and tail-moov files
+	// stream into a staging file and rename atomically over path.
 	rewriteLyrics(ctx context.Context, path, lyrics string) error
 }
 
@@ -106,6 +108,14 @@ func (d *Downloader) backend() mediaBackend {
 		return simulatedMedia{cfg: d.cfg, outputs: d.simulatedOutputs}
 	}
 	return realMedia{d: d}
+}
+
+// headReserveSpec carries lightweight, immutable track hints used to size the
+// progressive muxer's leading free-box slot before opening the staged M4A.
+type headReserveSpec struct {
+	durationMS int
+	hasLyrics  bool
+	coverURLs  []string
 }
 
 type fetchRequest struct {
@@ -123,6 +133,7 @@ type fetchRequest struct {
 	songID  string
 	keys    []string
 	keyWait *keyPrefetch
+	reserve headReserveSpec
 }
 
 // encryptedMedia is one codec attempt's still-encrypted track, held by the
@@ -223,7 +234,8 @@ type decryptRequest struct {
 	size   int64
 	staged stagedFile
 	// keys are the enhanced codec's FairPlay key URIs.
-	keys []string
+	keys    []string
+	reserve headReserveSpec
 }
 
 // decryptHooks let the pipeline publish the decrypt stage's transitions at
@@ -292,7 +304,7 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 		if keysDone, keysReady := req.keyWait.snapshot(req.keys); keysReady != nil {
 			onStreamReady = func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
 				stream := newCheckpointStream(path, initialPublished, total)
-				live := startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, keysDone, keysReady, stream)
+				live := startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, req.reserve, keysDone, keysReady, stream)
 				return stream, live
 			}
 		}
@@ -355,10 +367,26 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	repairMode := m.cfg().Download.ALACEscapeRepair
 	skipALACRepair := verifyInline && repairMode == config.ALACEscapeRepairNone
 	concealALACEscape := verifyInline && repairMode == config.ALACEscapeRepairConceal
+	var hint *headReserveHint
+	if req.reserve.durationMS > 0 || req.reserve.hasLyrics || len(req.reserve.coverURLs) > 0 {
+		dlCfg := m.cfg().Download
+		var coverBytes int
+		if dlCfg.EmbedCover && len(req.reserve.coverURLs) > 0 && m.d != nil && m.d.covers != nil {
+			coverBytes = m.d.covers.peekOrWaitSize(ctx, req.reserve.coverURLs, dlCfg.CoverFormat, dlCfg.CoverSize, headReserveCoverWaitBudget)
+		}
+		hint = &headReserveHint{
+			durationMS:  req.reserve.durationMS,
+			hasLyrics:   req.reserve.hasLyrics,
+			embedCover:  dlCfg.EmbedCover,
+			embedLyrics: dlCfg.EmbedLyrics,
+			coverBytes:  coverBytes,
+		}
+	}
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
 		verifyInline:      verifyInline,
 		skipALACRepair:    skipALACRepair,
 		concealALACEscape: concealALACEscape,
+		headReserveHint:   hint,
 		workers:           config.MaxParallelDecrypts,
 		onProgress:        onProgress,
 		afterInput:        hooks.afterInput,
@@ -458,7 +486,29 @@ func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.S
 }
 
 func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error {
+	// Sweep any crash-leftover "<track>.<digits>.part" for path itself while
+	// leaving staged lyrics sidecars untouched.
+	removeStagedFileParts(path)
 	if existing, ok := readMP4Lyrics(path); ok && existing == lyrics {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var (
+		commitLimit *limits.Semaphore
+		tempDir     string
+	)
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+		tempDir = m.d.cfg.Download.TempDir
+	}
+	cnIDAtom := readMP4CatalogIDAtom(path)
+	mode, err := writeMP4TagsFastMode(ctx, path, &mp4tag.MP4Tags{Lyrics: lyrics}, cnIDAtom, nil, commitLimit, tempDir)
+	if err != nil {
+		return err
+	}
+	if mode != mp4TagModeUnsupported {
 		return nil
 	}
 	staged, cleanup, err := m.stage(encryptedMedia{})
@@ -472,12 +522,8 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := writeMP4Tags(staged.path, &mp4tag.MP4Tags{Lyrics: lyrics}); err != nil {
+	if err := writeMP4TagsLegacyWithOptions(staged.path, &mp4tag.MP4Tags{Lyrics: lyrics}, cnIDAtom, nil); err != nil {
 		return err
-	}
-	var commitLimit *limits.Semaphore
-	if m.d != nil {
-		commitLimit = m.d.commitLimit
 	}
 	return finalizeToOutputWithLimit(staged.path, path, commitLimit)
 }

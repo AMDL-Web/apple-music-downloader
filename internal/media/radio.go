@@ -129,6 +129,9 @@ func (d *Downloader) processLiveStation(
 		_ = os.Remove(rawPath)
 	}()
 
+	stopCoverWarmup := d.prefetchEmbeddedCovers(ctx, parsed.Type, resolved)
+	defer stopCoverWarmup()
+
 	res, err := amhelper.StreamRadio(ctx, provider.RadioEngine(), parsed.ID, rawFile, amhelper.RadioStreamOptions{
 		Selector:   parsed.Storefront,
 		Storefront: parsed.Storefront,
@@ -155,12 +158,21 @@ func (d *Downloader) processLiveStation(
 	item.StatusMessage = "Flattening live radio recording"
 	_ = reporter.UpdateItem(ctx, item)
 
+	var coverBytes int
+	if d.cfg.Download.EmbedCover && info.ArtworkURL != "" && d.covers != nil {
+		coverBytes = d.covers.peekOrWaitSize(ctx, []string{info.ArtworkURL}, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize, headReserveCoverWaitBudget)
+	}
 	clearKeySource := func(int, bool) (ammp4.SampleDecrypter, error) {
 		return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
 	}
 	if _, err := d.mp4.decryptToFlatAudioFile(ctx, rawFile, staged.path, clearKeySource, decryptToFlatOptions{
 		verifyInline: d.cfg.Download.CheckIntegrity,
-		workers:      config.MaxParallelDecrypts,
+		headReserveHint: &headReserveHint{
+			durationMS: song.DurationInMillis,
+			embedCover: d.cfg.Download.EmbedCover,
+			coverBytes: coverBytes,
+		},
+		workers: config.MaxParallelDecrypts,
 	}); err != nil {
 		return d.failLiveStationItem(ctx, job, item, reporter, fmt.Errorf("flatten live radio capture: %w", err))
 	}

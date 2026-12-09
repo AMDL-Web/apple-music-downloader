@@ -390,7 +390,7 @@ func TestStreamOverlapSegmentedOutOfOrderParity(t *testing.T) {
 		context.Background(), d.http, server.URL+"?wait_range=1", cfg.Download.TempDir, "job-seg", outOverlap, mediaStallTimeout, segCfg, nil,
 		func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
 			stream := newCheckpointStream(path, initialPublished, total)
-			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg", []string{"skd://k1"}, keysDone, keysReady, stream)
+			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
 		},
 	)
 	if err != nil {
@@ -1045,7 +1045,7 @@ func TestStreamOverlapSegmentRejectedRestartsCleanly(t *testing.T) {
 		context.Background(), d.http, server.URL, cfg.Download.TempDir, "job-seg-reject", outPath, mediaStallTimeout, segCfg, nil,
 		func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
 			stream := newCheckpointStream(path, initialPublished, total)
-			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg-reject", []string{"skd://k1"}, keysDone, keysReady, stream)
+			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg-reject", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
 		},
 	)
 	if err != nil {

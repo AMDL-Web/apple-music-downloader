@@ -222,6 +222,11 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 		return err
 	}
 	r.startEnrich(ctx)
+	selected.reserve = headReserveSpec{
+		durationMS: r.song.DurationInMillis,
+		hasLyrics:  r.song.HasLyrics,
+		coverURLs:  trackCoverURLs(r.song, r.target.collectionType),
+	}
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
 	dlStart := time.Now()
 	selected, err = d.downloadSelectedEnhancedMedia(ctx, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)

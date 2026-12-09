@@ -45,13 +45,16 @@ func writeDirectChunked(bw *bufio.Writer, p []byte) error {
 }
 
 type decryptToFlatOptions struct {
-	verifyInline      bool
-	skipALACRepair    bool
-	concealALACEscape bool
-	forceCo64         bool
-	workers           int
-	onProgress        func(consumed uint64)
-	afterInput        func()
+	verifyInline       bool
+	skipALACRepair     bool
+	concealALACEscape  bool
+	forceCo64          bool
+	headReserve        uint64
+	headReserveHint    *headReserveHint
+	disableHeadReserve bool
+	workers            int
+	onProgress         func(consumed uint64)
+	afterInput         func()
 }
 
 type fragmentVerifyResult struct {
@@ -88,11 +91,14 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	}
 
 	sink := &progressiveMuxSink{
-		outPath:           outPath,
-		verifyInline:      opts.verifyInline,
-		skipALACRepair:    opts.skipALACRepair,
-		concealALACEscape: opts.concealALACEscape,
-		forceCo64:         opts.forceCo64,
+		outPath:            outPath,
+		verifyInline:       opts.verifyInline,
+		skipALACRepair:     opts.skipALACRepair,
+		concealALACEscape:  opts.concealALACEscape,
+		forceCo64:          opts.forceCo64,
+		headReserve:        opts.headReserve,
+		headReserveHint:    opts.headReserveHint,
+		disableHeadReserve: opts.disableHeadReserve,
 	}
 	defer sink.abort()
 

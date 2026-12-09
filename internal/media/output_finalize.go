@@ -623,6 +623,26 @@ func cleanupFailedOutput(outPath string) {
 // the name checked here. It is a leftover file, not a correctness problem, and
 // the alternative — matching on the trimmed prefix — would let two tracks
 // sharing a ~240-byte title prefix delete each other's staging files.
+// removeStagedFileParts drops crash-leftover staging files for outPath itself
+// (leaving lyrics sidecar staging files untouched).
+func removeStagedFileParts(outPath string) {
+	_ = os.Remove(outPath + partSuffix)
+	dir := filepath.Dir(outPath)
+	owner := filepath.Base(outPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if isStagedPart(entry.Name(), owner) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
 func removeStagedParts(outPath string) {
 	_ = os.Remove(outPath + partSuffix)
 	dir := filepath.Dir(outPath)

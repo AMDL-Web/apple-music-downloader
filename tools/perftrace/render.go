@@ -485,7 +485,7 @@ function stageClass(sp) {
       return "c-setup";
     case "select_stream": return "c-select";
     case "cdn_download": return "c-dl";
-    case "save_album_cover": case "save_playlist_cover": case "save_motion_cover": return "c-cover";
+    case "save_album_cover": case "save_playlist_cover": case "save_motion_cover": case "prefetch_cover": return "c-cover";
     case "save_artist_cover": return "c-artist";
     case "prefetch_keys": case "prepare_keys": return "c-key";
     case "enrich_cover": case "enrich_lyrics": case "enrich_wait": return "c-lyrics";

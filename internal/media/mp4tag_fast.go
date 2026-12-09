@@ -1,6 +1,9 @@
 package media
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"amdl/internal/limits"
 	"github.com/zhaarey/go-mp4tag"
 )
 
@@ -185,36 +189,87 @@ func hasAnyCustomKey(tags *mp4tag.MP4Tags, keys []string) bool {
 	return false
 }
 
-// writeMP4TagsFast rewrites only the final moov box when every media-data box
-// precedes it. It returns used=false without touching path when the layout (or
-// the metadata shell) is structurally unsuitable, allowing writeMP4Tags to use
-// the exact legacy fallback. Actual filesystem I/O failures are returned: a
-// full or unhealthy temp volume must not trigger an even larger legacy copy.
-//
-// go-mp4tag's output is deliberately not reimplemented here. Instead, a small
-// metadata shell containing the original ftyp and moov plus an empty mdat is
-// passed through go-mp4tag. Because the shell's mdat precedes its ilst, the
-// library leaves all stco values unchanged. The resulting moov is therefore
-// byte-for-byte the same metadata rewrite the library would have produced for
-// the real mdat-before-moov file (apart from irrelevant map iteration order),
-// while the potentially multi-gigabyte mdat is never read or copied.
-func writeMP4TagsFast(path string, tags *mp4tag.MP4Tags) (used bool, err error) {
-	return writeMP4TagsFastWithOptions(path, tags, nil, nil)
+type mp4TagWriteMode int
+
+const (
+	mp4TagModeUnsupported mp4TagWriteMode = iota
+	mp4TagModeInPlaceHead
+	mp4TagModeStreamFaststart
+)
+
+var zeroPadBuf [32 << 10]byte
+
+func writeZeroBytes(w io.Writer, n int64) error {
+	for n > 0 {
+		step := min(n, int64(len(zeroPadBuf)))
+		if _, err := w.Write(zeroPadBuf[:step]); err != nil {
+			return err
+		}
+		n -= step
+	}
+	return nil
 }
 
+// writeMP4TagsFast rewrites MP4 metadata to produce Apple/ecosystem faststart
+// layout (ftyp → moov → free → mdat):
+//
+//   - In-place zero-copy head fast path: when the target is not a symlink,
+//     already has ftyp → moov → [free...] → mdat, and the newly tagged moov
+//     fits inside oldMoov + adjacentFree with either 0 or >= 8 bytes remaining,
+//     the leading [moov][free] header (and zero padding up to 4 MiB) is written
+//     in a single WriteAt call with best-effort rollback on write failure; mdat
+//     is never read or copied and stco/co64 offsets stay untouched.
+//   - Pure-Go single-pass streaming faststart fallback: when the head slot
+//     overflows, leaves an illegal 1-7 byte gap, the target is a symlink, or
+//     the input is tail-moov (including > 4 GiB extended mdat and co64), it
+//     streams ftyp → moov(patched stco/co64) → free(16 KiB) → mdat atomically
+//     in one pass into a stagingPattern temp file without touching go-mp4tag's
+//     legacy /tmp whole-file writer.
+//
+// go-mp4tag's iTunes tag serialization is reused via a tiny disposable metadata
+// shell (ftyp + 8-byte empty mdat + moov). Because the shell's mdat precedes
+// ilst, go-mp4tag never modifies stco.
 func writeMP4TagsFastWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte) (used bool, err error) {
-	return writeMP4TagsFastWithOptions(path, tags, cnIDAtom, nil)
+	mode, err := writeMP4TagsFastMode(context.Background(), path, tags, cnIDAtom, nil, nil, "")
+	return mode != mp4TagModeUnsupported, err
 }
 
 func writeMP4TagsFastWithOptions(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string) (used bool, err error) {
-	source, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		return false, err
+	mode, err := writeMP4TagsFastMode(context.Background(), path, tags, cnIDAtom, replaceCustomKeys, nil, "")
+	return mode != mp4TagModeUnsupported, err
+}
+
+const maxSingleWriteHeadSlotBytes = 4 << 20
+
+func writeMP4TagsFastMode(ctx context.Context, path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string, streamLimit *limits.Semaphore, tempDir string) (mode mp4TagWriteMode, err error) {
+	if err := ctx.Err(); err != nil {
+		return mp4TagModeUnsupported, err
 	}
+	// Never overwrite through a file-level symlink: outputLockTable keys on
+	// the directory entry (not the symlink target), so symlink paths must take
+	// the atomic streaming rename path that replaces the directory entry.
+	lstat, lstatErr := os.Lstat(path)
+	if lstatErr != nil {
+		return mp4TagModeUnsupported, lstatErr
+	}
+	isSymlink := lstat.Mode()&os.ModeSymlink != 0
+
+	openFlags := os.O_RDWR
+	if isSymlink {
+		openFlags = os.O_RDONLY
+	}
+	source, err := os.OpenFile(path, openFlags, 0)
+	if err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	sourceClosed := false
 	defer func() {
+		if sourceClosed {
+			return
+		}
 		// Some filesystems report delayed writeback failures only when the file
-		// is closed. Do not let a successfully copied/truncated moov proceed to
-		// finalization when Close says the staging file was not committed.
+		// is closed. Do not let a successfully written moov proceed when Close
+		// says the file was not committed.
 		if closeErr := source.Close(); err == nil && closeErr != nil {
 			err = closeErr
 		}
@@ -222,115 +277,770 @@ func writeMP4TagsFastWithOptions(path string, tags *mp4tag.MP4Tags, cnIDAtom []b
 
 	stat, err := source.Stat()
 	if err != nil {
-		return false, err
+		return mp4TagModeUnsupported, err
 	}
 	boxes, err := readTopLevelMP4Boxes(source, stat.Size())
 	if err != nil {
 		if errors.Is(err, errInvalidTopLevelMP4) {
-			return false, nil
+			return mp4TagModeUnsupported, nil
 		}
-		return false, err
-	}
-	ftyp, moov, ok := metadataTailLayout(boxes, stat.Size())
-	if !ok {
-		// go-mp4tag only understands regular 32-bit box headers. Its recursive
-		// parser does not advance for a raw size of zero, and interprets the
-		// extended-size marker (one) as the complete box size. A normal layout
-		// can still use the compatible legacy rewrite, but never pass these
-		// encodings to it. Eligible tail-moov layouts may contain an extended
-		// mdat because the metadata shell deliberately replaces that box.
-		for _, box := range boxes {
-			if box.extendsToEOF || box.headerSize != 8 {
-				return false, fmt.Errorf("%w: top-level %s uses a non-32-bit size", errUnsupportedMP4TagLayout, box.typ)
-			}
-		}
-		return false, nil
+		return mp4TagModeUnsupported, err
 	}
 
-	shell, err := os.CreateTemp(filepath.Dir(path), ".mp4tag-shell-*")
+	layout, err := analyzeProgressiveMP4Layout(boxes)
 	if err != nil {
-		return false, err
+		return mp4TagModeUnsupported, err
+	}
+	if !layout.eligible {
+		// Reject unsafe non-32-bit top-level boxes before falling back to
+		// go-mp4tag's legacy parser, which mishandles size==0 and size==1.
+		for _, box := range boxes {
+			if box.extendsToEOF || box.headerSize != 8 {
+				return mp4TagModeUnsupported, fmt.Errorf("%w: top-level %s uses a non-32-bit size", errUnsupportedMP4TagLayout, box.typ)
+			}
+		}
+		return mp4TagModeUnsupported, nil
+	}
+
+	ftypBytes := make([]byte, layout.ftyp.size)
+	if _, err = io.ReadFull(io.NewSectionReader(source, layout.ftyp.start, layout.ftyp.size), ftypBytes); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	origMoovBytes := make([]byte, layout.moov.size)
+	if _, err = io.ReadFull(io.NewSectionReader(source, layout.moov.start, layout.moov.size), origMoovBytes); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+
+	shellDir := tempDir
+	if shellDir == "" {
+		shellDir = filepath.Dir(path)
+	}
+	newMoovBytes, formatErr, err := tagMoovViaShell(shellDir, ftypBytes, origMoovBytes, tags, cnIDAtom, replaceCustomKeys)
+	if err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	if formatErr {
+		return mp4TagModeUnsupported, nil
+	}
+	if err = ctx.Err(); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+
+	// Fast path 1: head-moov with adjacent free padding where newMoov fits
+	// with 0 or >= 8 bytes left (and target is not a symlink). Zero mdat reads,
+	// zero mdat copies, unchanged stco/co64.
+	if !isSymlink && layout.isHeadSlot {
+		slotSize := layout.headSlotEnd - layout.moov.start
+		rem := slotSize - int64(len(newMoovBytes))
+		if rem == 0 || (rem >= minMP4FreeBoxBytes && rem <= math.MaxUint32) {
+			if err = writeHeadSlotInPlace(source, layout, boxes, origMoovBytes, newMoovBytes, rem); err != nil {
+				return mp4TagModeInPlaceHead, err
+			}
+			sourceClosed = true
+			if err = source.Close(); err != nil {
+				return mp4TagModeInPlaceHead, err
+			}
+			return mp4TagModeInPlaceHead, nil
+		}
+	}
+
+	// Fast path 2: pure-Go single-pass streaming faststart remux
+	// (ftyp → moov(patched stco/co64) → free(16 KiB) → kept boxes).
+	if streamLimit != nil {
+		release, acqErr := streamLimit.Acquire(ctx)
+		if acqErr != nil {
+			return mp4TagModeUnsupported, acqErr
+		}
+		defer release()
+	}
+	if err = ctx.Err(); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	keptBoxes := keptBoxesForFaststart(boxes)
+	patchedMoov, err := remapMoovChunkOffsetsForFaststart(newMoovBytes, layout.ftyp.size, faststartFreePaddingBytes, keptBoxes)
+	if err != nil {
+		return mp4TagModeUnsupported, err
+	}
+
+	// Stage beside path using AMDL's standard "<name>.<digits>.part" pattern so
+	// both CleanupStaleTemp (when path is TempDir/flat-*.m4a) and
+	// removeStagedParts/removeStagedFileParts (when path is in the music
+	// library) sweep any crash-leftover partial file automatically.
+	tmp, err := os.CreateTemp(filepath.Dir(path), stagingPattern(path))
+	if err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	bw := bufio.NewWriterSize(tmp, progressiveMuxWriteBufSize)
+	if _, err = bw.Write(ftypBytes); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
+	if _, err = bw.Write(patchedMoov); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
+	var freeHdr [8]byte
+	binary.BigEndian.PutUint32(freeHdr[0:4], faststartFreePaddingBytes)
+	copy(freeHdr[4:8], "free")
+	if _, err = bw.Write(freeHdr[:]); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
+	if err = writeZeroBytes(bw, faststartFreePaddingBytes-minMP4FreeBoxBytes); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
+	copyBuf := make([]byte, progressiveMuxWriteBufSize)
+	for _, b := range keptBoxes {
+		if _, err = copyWithContext(ctx, bw, io.NewSectionReader(source, b.start, b.size), copyBuf); err != nil {
+			_ = tmp.Close()
+			return mp4TagModeUnsupported, err
+		}
+	}
+	if err = bw.Flush(); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
+	if err = tmp.Chmod(stat.Mode().Perm()); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
+	if err = tmp.Close(); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	if err = ctx.Err(); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+
+	// Close source before rename so Windows can replace path atomically.
+	sourceClosed = true
+	if err = source.Close(); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	if err = os.Rename(tmpPath, path); err != nil {
+		return mp4TagModeUnsupported, err
+	}
+	cleanupTmp = false
+	return mp4TagModeStreamFaststart, nil
+}
+
+// writeHeadSlotInPlace overwrites [moov][free...] at layout.moov.start in one
+// contiguous WriteAt (including trailing zeros up to maxSingleWriteHeadSlotBytes)
+// so newMoov and the new free header never land across separate syscalls. If
+// the write fails, it performs a best-effort rollback of origMoovBytes and the
+// original adjacent free box headers so a transient I/O error leaves the top-
+// level box structure intact.
+func writeHeadSlotInPlace(source *os.File, layout progressiveMP4Layout, boxes []topLevelMP4Box, origMoovBytes, newMoovBytes []byte, rem int64) error {
+	slotSize := layout.headSlotEnd - layout.moov.start
+	rollback := func() {
+		_, _ = source.WriteAt(origMoovBytes, layout.moov.start)
+		for i := layout.moovIdx + 1; i < len(boxes); i++ {
+			b := boxes[i]
+			if b.start >= layout.headSlotEnd {
+				break
+			}
+			var hdr [8]byte
+			binary.BigEndian.PutUint32(hdr[0:4], uint32(b.size))
+			copy(hdr[4:8], b.typ)
+			_, _ = source.WriteAt(hdr[:], b.start)
+		}
+	}
+
+	if rem == 0 {
+		if _, err := source.WriteAt(newMoovBytes, layout.moov.start); err != nil {
+			rollback()
+			return err
+		}
+		return nil
+	}
+
+	if slotSize <= maxSingleWriteHeadSlotBytes {
+		slotBuf := make([]byte, slotSize)
+		copy(slotBuf, newMoovBytes)
+		freeOff := len(newMoovBytes)
+		binary.BigEndian.PutUint32(slotBuf[freeOff:freeOff+4], uint32(rem))
+		copy(slotBuf[freeOff+4:freeOff+8], "free")
+		if _, err := source.WriteAt(slotBuf, layout.moov.start); err != nil {
+			rollback()
+			return err
+		}
+		return nil
+	}
+
+	headBuf := make([]byte, len(newMoovBytes)+minMP4FreeBoxBytes)
+	copy(headBuf, newMoovBytes)
+	binary.BigEndian.PutUint32(headBuf[len(newMoovBytes):len(newMoovBytes)+4], uint32(rem))
+	copy(headBuf[len(newMoovBytes)+4:len(newMoovBytes)+8], "free")
+	if _, err := source.WriteAt(headBuf, layout.moov.start); err != nil {
+		rollback()
+		return err
+	}
+	zeroOff := layout.moov.start + int64(len(headBuf))
+	if _, err := source.Seek(zeroOff, io.SeekStart); err != nil {
+		return err
+	}
+	return writeZeroBytes(source, rem-minMP4FreeBoxBytes)
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader, buf []byte) (int64, error) {
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			if err := ctx.Err(); err != nil {
+				return written, err
+			}
+			nw, werr := dst.Write(buf[:nr])
+			if nw > 0 {
+				written += int64(nw)
+			}
+			if werr != nil {
+				return written, werr
+			}
+			if nr != nw {
+				return written, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return written, nil
+			}
+			return written, rerr
+		}
+	}
+}
+
+type progressiveMP4Layout struct {
+	eligible    bool
+	ftyp        topLevelMP4Box
+	moov        topLevelMP4Box
+	moovIdx     int
+	isHeadSlot  bool
+	headSlotEnd int64
+}
+
+func analyzeProgressiveMP4Layout(boxes []topLevelMP4Box) (progressiveMP4Layout, error) {
+	var (
+		ftyp      topLevelMP4Box
+		moov      topLevelMP4Box
+		ftypCount int
+		moovCount int
+		moovIdx   int
+		mdatCount int
+		moofCount int
+	)
+	for i, box := range boxes {
+		switch box.typ {
+		case "ftyp":
+			ftyp, ftypCount = box, ftypCount+1
+		case "moov":
+			moov, moovCount, moovIdx = box, moovCount+1, i
+		case "mdat":
+			mdatCount++
+		case "moof":
+			moofCount++
+		}
+	}
+	if moofCount > 0 || ftypCount != 1 || moovCount != 1 || mdatCount == 0 || ftyp.start != 0 {
+		return progressiveMP4Layout{}, nil
+	}
+	// ftyp and moov must have standard 32-bit headers for go-mp4tag and fast
+	// header patching. mdat may use a 64-bit extended header (> 4 GiB) or
+	// extendsToEOF.
+	if ftyp.extendsToEOF || ftyp.headerSize != 8 {
+		return progressiveMP4Layout{}, fmt.Errorf("%w: top-level ftyp uses a non-32-bit size", errUnsupportedMP4TagLayout)
+	}
+	if moov.extendsToEOF || moov.headerSize != 8 {
+		return progressiveMP4Layout{}, fmt.Errorf("%w: top-level moov uses a non-32-bit size", errUnsupportedMP4TagLayout)
+	}
+	out := progressiveMP4Layout{
+		eligible: true,
+		ftyp:     ftyp,
+		moov:     moov,
+		moovIdx:  moovIdx,
+	}
+	if moovIdx == 1 {
+		allMdatAfter := true
+		for _, box := range boxes {
+			if box.typ == "mdat" && box.start < moov.start+moov.size {
+				allMdatAfter = false
+				break
+			}
+		}
+		if allMdatAfter {
+			out.isHeadSlot = true
+			end := moov.start + moov.size
+			for i := moovIdx + 1; i < len(boxes); i++ {
+				b := boxes[i]
+				if (b.typ == "free" || b.typ == "skip") && !b.extendsToEOF {
+					end = b.start + b.size
+					continue
+				}
+				break
+			}
+			out.headSlotEnd = end
+		}
+	}
+	return out, nil
+}
+
+// keptBoxesForFaststart returns the non-ftyp, non-moov top-level boxes in their
+// original relative order, stripping leading free/skip padding before the first
+// mdat (such as an overflowed head reservation or pre-mdat 8-byte placeholder).
+func keptBoxesForFaststart(boxes []topLevelMP4Box) []topLevelMP4Box {
+	firstMdat := -1
+	for i, b := range boxes {
+		if b.typ == "mdat" {
+			firstMdat = i
+			break
+		}
+	}
+	kept := make([]topLevelMP4Box, 0, len(boxes))
+	for i, b := range boxes {
+		if b.typ == "ftyp" || b.typ == "moov" {
+			continue
+		}
+		if (b.typ == "free" || b.typ == "skip") && (firstMdat < 0 || i < firstMdat) {
+			continue
+		}
+		kept = append(kept, b)
+	}
+	return kept
+}
+
+// tagMoovViaShell runs go-mp4tag against a minimal disposable shell file
+// (ftyp + empty 8-byte mdat + moov) and returns the newly tagged moov bytes
+// with cnIDAtom injected. When origMoov uses co64 instead of stco (which
+// go-mp4tag's checkBoxes rejects), a synthetic dummy stco track is used inside
+// the shell and the resulting udta box is spliced back into origMoov so co64
+// and all track tables remain untouched.
+func tagMoovViaShell(dir string, ftypBytes, origMoovBytes []byte, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string) (taggedMoov []byte, formatErr bool, err error) {
+	useDummyTrack := !moovHas32BitSTCO(origMoovBytes)
+	shellMoov := origMoovBytes
+	if useDummyTrack {
+		shellMoov, err = buildDummySTCOShellMoov(origMoovBytes)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+
+	shell, err := os.CreateTemp(dir, ".mp4tag-shell-*")
+	if err != nil {
+		return nil, false, err
 	}
 	shellPath := shell.Name()
 	defer os.Remove(shellPath)
 
-	if _, err = io.CopyN(shell, io.NewSectionReader(source, ftyp.start, ftyp.size), ftyp.size); err != nil {
-		shell.Close()
-		return false, err
+	if _, err = shell.Write(ftypBytes); err != nil {
+		_ = shell.Close()
+		return nil, false, err
 	}
-	// A real top-level mdat is required by go-mp4tag's parser. Its contents and
-	// size are immaterial for a tail-moov rewrite, so an empty box is enough.
+	// Placing an empty 8-byte mdat before moov keeps mdat.StartOffset <
+	// ilstStartOffset inside go-mp4tag, so it never rewrites stco.
 	if _, err = shell.Write([]byte{0, 0, 0, 8, 'm', 'd', 'a', 't'}); err != nil {
-		shell.Close()
-		return false, err
+		_ = shell.Close()
+		return nil, false, err
 	}
-	if _, err = io.CopyN(shell, io.NewSectionReader(source, moov.start, moov.size), moov.size); err != nil {
-		shell.Close()
-		return false, err
+	if _, err = shell.Write(shellMoov); err != nil {
+		_ = shell.Close()
+		return nil, false, err
 	}
 	if err = shell.Close(); err != nil {
-		return false, err
+		return nil, false, err
 	}
 
-	// All potentially fallible tag parsing/serialization happens against the
-	// disposable shell. The real staging file remains untouched until a complete
-	// replacement moov has been produced and validated below.
 	if err = writeMP4TagsLegacyWithOptions(shellPath, tags, nil, replaceCustomKeys); err != nil {
 		if isMP4TagFormatError(err) {
-			return false, nil
+			return nil, true, nil
 		}
-		return false, err
+		return nil, false, err
 	}
 
 	taggedShell, err := os.Open(shellPath)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	defer taggedShell.Close()
 	taggedStat, err := taggedShell.Stat()
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	taggedBoxes, err := readTopLevelMP4Boxes(taggedShell, taggedStat.Size())
 	if err != nil {
-		return false, fmt.Errorf("parse tagged metadata shell: %w", err)
+		return nil, false, fmt.Errorf("parse tagged metadata shell: %w", err)
 	}
-	_, taggedMoov, ok := metadataTailLayout(taggedBoxes, taggedStat.Size())
+	_, shellMoovBox, ok := metadataTailLayout(taggedBoxes, taggedStat.Size())
 	if !ok {
-		return false, errors.New("go-mp4tag produced an invalid metadata shell layout")
+		return nil, false, errors.New("go-mp4tag produced an invalid metadata shell layout")
+	}
+	shellMoovBytes := make([]byte, shellMoovBox.size)
+	if _, err = io.ReadFull(io.NewSectionReader(taggedShell, shellMoovBox.start, shellMoovBox.size), shellMoovBytes); err != nil {
+		return nil, false, err
 	}
 
-	var moovBytes []byte
-	taggedSize := taggedMoov.size
-	if len(cnIDAtom) > 0 {
-		moovBytes = make([]byte, taggedMoov.size)
-		if _, err = io.ReadFull(io.NewSectionReader(taggedShell, taggedMoov.start, taggedMoov.size), moovBytes); err != nil {
-			return false, err
+	outMoov := shellMoovBytes
+	if useDummyTrack {
+		udtaStart, udtaEnd, _, found, findErr := findMP4ChildBox(shellMoovBytes, 8, len(shellMoovBytes), "udta")
+		if findErr != nil || !found {
+			return nil, false, errors.New("go-mp4tag shell moov missing udta")
 		}
-		moovBytes, _, err = injectMP4CatalogIDAtom(moovBytes, cnIDAtom)
+		outMoov, err = replaceMoovUdtaBox(origMoovBytes, shellMoovBytes[udtaStart:udtaEnd])
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
-		taggedSize = int64(len(moovBytes))
 	}
 
-	// From this point the source may be partially changed if the filesystem
-	// reports an error, so signal used=true and never retry through the legacy
-	// whole-file writer on top of a possibly incomplete moov.
-	if _, err = source.Seek(moov.start, io.SeekStart); err != nil {
-		return true, err
-	}
 	if len(cnIDAtom) > 0 {
-		if _, err = source.Write(moovBytes); err != nil {
-			return true, err
+		outMoov, _, err = injectMP4CatalogIDAtom(outMoov, cnIDAtom)
+		if err != nil {
+			return nil, false, err
 		}
-	} else if _, err = io.CopyN(source, io.NewSectionReader(taggedShell, taggedMoov.start, taggedMoov.size), taggedMoov.size); err != nil {
-		return true, err
 	}
-	if err = source.Truncate(moov.start + taggedSize); err != nil {
-		return true, err
+	return outMoov, false, nil
+}
+
+func moovHas32BitSTCO(moov []byte) bool {
+	if len(moov) < 8 {
+		return false
 	}
-	return true, nil
+	for off := 8; off < len(moov); {
+		typ, trakEnd, trakHdr, err := nextMP4Box(moov, off, len(moov))
+		if err != nil {
+			return false
+		}
+		if typ == "trak" {
+			mdiaS, mdiaE, mdiaH, ok, err := findMP4ChildBox(moov, off+trakHdr, trakEnd, "mdia")
+			if err == nil && ok {
+				minfS, minfE, minfH, ok, err := findMP4ChildBox(moov, mdiaS+mdiaH, mdiaE, "minf")
+				if err == nil && ok {
+					stblS, stblE, stblH, ok, err := findMP4ChildBox(moov, minfS+minfH, minfE, "stbl")
+					if err == nil && ok {
+						_, _, _, hasSTCO, err := findMP4ChildBox(moov, stblS+stblH, stblE, "stco")
+						if err == nil && hasSTCO {
+							return true
+						}
+					}
+				}
+			}
+		}
+		off = trakEnd
+	}
+	return false
+}
+
+func makeRawMP4Box(typ string, payload []byte) []byte {
+	out := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	copy(out[4:8], typ)
+	copy(out[8:], payload)
+	return out
+}
+
+func buildDummySTCOShellMoov(origMoov []byte) ([]byte, error) {
+	udtaStart, udtaEnd, _, found, err := findMP4ChildBox(origMoov, 8, len(origMoov), "udta")
+	if err != nil {
+		return nil, err
+	}
+	var udtaBytes []byte
+	if found {
+		udtaBytes = origMoov[udtaStart:udtaEnd]
+	} else {
+		var buf bytes.Buffer
+		if err := newMetadataUdtaBox().Encode(&buf); err != nil {
+			return nil, err
+		}
+		udtaBytes = buf.Bytes()
+	}
+	// Minimal stco (0 entries) inside trak/mdia/minf/stbl so go-mp4tag's
+	// checkBoxes passes when the real moov uses co64.
+	stco := makeRawMP4Box("stco", make([]byte, 8))
+	stbl := makeRawMP4Box("stbl", stco)
+	minf := makeRawMP4Box("minf", stbl)
+	mdia := makeRawMP4Box("mdia", minf)
+	trak := makeRawMP4Box("trak", mdia)
+	payload := make([]byte, 0, len(trak)+len(udtaBytes))
+	payload = append(payload, trak...)
+	payload = append(payload, udtaBytes...)
+	return makeRawMP4Box("moov", payload), nil
+}
+
+func replaceMoovUdtaBox(origMoov, newUdta []byte) ([]byte, error) {
+	if len(origMoov) < 8 {
+		return nil, errInvalidTopLevelMP4
+	}
+	udtaStart, udtaEnd, _, found, err := findMP4ChildBox(origMoov, 8, len(origMoov), "udta")
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	if found {
+		out = make([]byte, 0, len(origMoov)-(udtaEnd-udtaStart)+len(newUdta))
+		out = append(out, origMoov[:udtaStart]...)
+		out = append(out, newUdta...)
+		out = append(out, origMoov[udtaEnd:]...)
+	} else {
+		out = make([]byte, 0, len(origMoov)+len(newUdta))
+		out = append(out, origMoov...)
+		out = append(out, newUdta...)
+	}
+	if len(out) > math.MaxUint32 {
+		return nil, fmt.Errorf("mp4 moov size overflow after udta splice")
+	}
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	return out, nil
+}
+
+type boxOffsetSpan struct {
+	oldStart int64
+	oldEnd   int64
+	newStart int64
+}
+
+// remapMoovChunkOffsetsForFaststart shifts every track's stco/co64 chunk
+// offsets from the source file's box positions to their new positions in
+// [ftyp][moov][free(freePadding)][keptBoxes...]. It automatically upgrades
+// stco → co64 when any offset crosses 0xFFFFFFFF and downgrades co64 → stco
+// when all offsets fit in 32 bits, iterating to a fixed point when box sizes
+// change.
+func remapMoovChunkOffsetsForFaststart(origMoov []byte, ftypSize, freePadding int64, keptBoxes []topLevelMP4Box) ([]byte, error) {
+	assumedMoovLen := int64(len(origMoov))
+	maxIters := max(8, countChunkOffsetTables(origMoov)+4)
+	for iter := 0; iter < maxIters; iter++ {
+		spans := make([]boxOffsetSpan, len(keptBoxes))
+		cursor := ftypSize + assumedMoovLen + freePadding
+		for i, b := range keptBoxes {
+			spans[i] = boxOffsetSpan{
+				oldStart: b.start,
+				oldEnd:   b.start + b.size,
+				newStart: cursor,
+			}
+			cursor += b.size
+		}
+		rebuilt, err := rebuildMoovWithRemappedOffsets(origMoov, spans)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(rebuilt)) == assumedMoovLen {
+			return rebuilt, nil
+		}
+		assumedMoovLen = int64(len(rebuilt))
+	}
+	return nil, errors.New("mp4: chunk offset table failed to converge during faststart remux")
+}
+
+func countChunkOffsetTables(box []byte) int {
+	if len(box) < 8 {
+		return 0
+	}
+	count := 0
+	var walk func(buf []byte, start, end int)
+	walk = func(buf []byte, start, end int) {
+		for off := start; off < end; {
+			typ, childEnd, hdr, err := nextMP4Box(buf, off, end)
+			if err != nil {
+				return
+			}
+			switch typ {
+			case "stco", "co64":
+				count++
+			case "trak", "mdia", "minf", "stbl":
+				walk(buf, off+hdr, childEnd)
+			}
+			off = childEnd
+		}
+	}
+	walk(box, 8, len(box))
+	return count
+}
+
+func mapChunkOffset(oldOff uint64, spans []boxOffsetSpan) (uint64, error) {
+	if oldOff > math.MaxInt64 {
+		return 0, fmt.Errorf("mp4: chunk offset %d overflows int64", oldOff)
+	}
+	off := int64(oldOff)
+	for _, sp := range spans {
+		if off >= sp.oldStart && off < sp.oldEnd {
+			mapped := sp.newStart + (off - sp.oldStart)
+			if mapped < 0 {
+				return 0, fmt.Errorf("mp4: remapped chunk offset %d underflow", mapped)
+			}
+			return uint64(mapped), nil
+		}
+	}
+	// Fallback for empty-mdat boundary offsets pointing exactly to box end.
+	for _, sp := range spans {
+		if off == sp.oldEnd {
+			mapped := sp.newStart + (off - sp.oldStart)
+			if mapped >= 0 {
+				return uint64(mapped), nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("mp4: chunk offset %d lies outside kept boxes", oldOff)
+}
+
+func rebuildMoovWithRemappedOffsets(moov []byte, spans []boxOffsetSpan) ([]byte, error) {
+	if len(moov) < 8 {
+		return nil, errInvalidTopLevelMP4
+	}
+	out := make([]byte, 8, len(moov))
+	copy(out[4:8], "moov")
+	for off := 8; off < len(moov); {
+		typ, childEnd, hdr, err := nextMP4Box(moov, off, len(moov))
+		if err != nil {
+			return nil, err
+		}
+		if typ == "trak" {
+			if hdr != 8 {
+				return nil, fmt.Errorf("%w: non-32-bit trak box", errUnsupportedMP4TagLayout)
+			}
+			rebuiltTrak, err := rebuildContainerWithRemappedChild(moov[off:childEnd], "mdia", func(mdia []byte) ([]byte, error) {
+				return rebuildContainerWithRemappedChild(mdia, "minf", func(minf []byte) ([]byte, error) {
+					return rebuildContainerWithRemappedChild(minf, "stbl", func(stbl []byte) ([]byte, error) {
+						return rebuildStblChunkOffsets(stbl, spans)
+					})
+				})
+			})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rebuiltTrak...)
+		} else {
+			out = append(out, moov[off:childEnd]...)
+		}
+		off = childEnd
+	}
+	if len(out) > math.MaxUint32 {
+		return nil, fmt.Errorf("mp4: moov exceeds 4 GiB after offset remap")
+	}
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	return out, nil
+}
+
+func rebuildContainerWithRemappedChild(box []byte, targetType string, transform func([]byte) ([]byte, error)) ([]byte, error) {
+	if len(box) < 8 {
+		return nil, errInvalidTopLevelMP4
+	}
+	out := make([]byte, 8, len(box))
+	copy(out[4:8], box[4:8])
+	for off := 8; off < len(box); {
+		typ, childEnd, hdr, err := nextMP4Box(box, off, len(box))
+		if err != nil {
+			return nil, err
+		}
+		if typ == targetType {
+			if hdr != 8 {
+				return nil, fmt.Errorf("%w: non-32-bit %s box", errUnsupportedMP4TagLayout, targetType)
+			}
+			transformed, err := transform(box[off:childEnd])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, transformed...)
+		} else {
+			out = append(out, box[off:childEnd]...)
+		}
+		off = childEnd
+	}
+	if len(out) > math.MaxUint32 {
+		return nil, fmt.Errorf("mp4: %s exceeds 4 GiB after offset remap", string(box[4:8]))
+	}
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	return out, nil
+}
+
+func rebuildStblChunkOffsets(stbl []byte, spans []boxOffsetSpan) ([]byte, error) {
+	if len(stbl) < 8 {
+		return nil, errInvalidTopLevelMP4
+	}
+	out := make([]byte, 8, len(stbl))
+	copy(out[4:8], "stbl")
+	for off := 8; off < len(stbl); {
+		typ, childEnd, hdr, err := nextMP4Box(stbl, off, len(stbl))
+		if err != nil {
+			return nil, err
+		}
+		if typ == "stco" || typ == "co64" {
+			if hdr != 8 || off+16 > childEnd {
+				return nil, errInvalidTopLevelMP4
+			}
+			count := binary.BigEndian.Uint32(stbl[off+12 : off+16])
+			entryWidth := int64(4)
+			if typ == "co64" {
+				entryWidth = 8
+			}
+			if int64(off)+16+int64(count)*entryWidth > int64(childEnd) {
+				return nil, errInvalidTopLevelMP4
+			}
+			mapped := make([]uint64, count)
+			var maxOff uint64
+			for i := uint32(0); i < count; i++ {
+				pos := off + 16 + int(i)*int(entryWidth)
+				var oldOff uint64
+				if typ == "stco" {
+					oldOff = uint64(binary.BigEndian.Uint32(stbl[pos : pos+4]))
+				} else {
+					oldOff = binary.BigEndian.Uint64(stbl[pos : pos+8])
+				}
+				newOff, err := mapChunkOffset(oldOff, spans)
+				if err != nil {
+					return nil, err
+				}
+				mapped[i] = newOff
+				if newOff > maxOff {
+					maxOff = newOff
+				}
+			}
+			if maxOff > math.MaxUint32 {
+				boxSize := int64(16) + int64(count)*8
+				if boxSize > math.MaxUint32 {
+					return nil, fmt.Errorf("mp4: co64 box exceeds 4 GiB")
+				}
+				co64 := make([]byte, boxSize)
+				binary.BigEndian.PutUint32(co64[0:4], uint32(boxSize))
+				copy(co64[4:8], "co64")
+				copy(co64[8:12], stbl[off+8:off+12]) // preserve version/flags
+				binary.BigEndian.PutUint32(co64[12:16], count)
+				for i, v := range mapped {
+					binary.BigEndian.PutUint64(co64[16+i*8:24+i*8], v)
+				}
+				out = append(out, co64...)
+			} else {
+				boxSize := int64(16) + int64(count)*4
+				if boxSize > math.MaxUint32 {
+					return nil, fmt.Errorf("mp4: stco box exceeds 4 GiB")
+				}
+				stco := make([]byte, boxSize)
+				binary.BigEndian.PutUint32(stco[0:4], uint32(boxSize))
+				copy(stco[4:8], "stco")
+				copy(stco[8:12], stbl[off+8:off+12]) // preserve version/flags
+				binary.BigEndian.PutUint32(stco[12:16], count)
+				for i, v := range mapped {
+					binary.BigEndian.PutUint32(stco[16+i*4:20+i*4], uint32(v))
+				}
+				out = append(out, stco...)
+			}
+		} else {
+			out = append(out, stbl[off:childEnd]...)
+		}
+		off = childEnd
+	}
+	if len(out) > math.MaxUint32 {
+		return nil, fmt.Errorf("mp4: stbl exceeds 4 GiB after offset remap")
+	}
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	return out, nil
 }
 
 func readTopLevelMP4Boxes(r io.ReaderAt, fileSize int64) ([]topLevelMP4Box, error) {

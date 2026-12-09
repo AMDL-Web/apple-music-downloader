@@ -154,6 +154,17 @@ func TestProcessLiveStationCapturesFlattensAndTags(t *testing.T) {
 	if err := ammp4.VerifyMP4FileLayout(context.Background(), outPath); err != nil {
 		t.Fatalf("VerifyMP4FileLayout: %v", err)
 	}
+	rawRadio, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read radio output: %v", err)
+	}
+	radioBoxes, err := readTopLevelMP4Boxes(bytes.NewReader(rawRadio), int64(len(rawRadio)))
+	if err != nil {
+		t.Fatalf("readTopLevelMP4Boxes: %v", err)
+	}
+	if len(radioBoxes) < 3 || radioBoxes[0].typ != "ftyp" || radioBoxes[1].typ != "moov" {
+		t.Fatalf("live radio output is not faststart: boxes=%+v", radioBoxes)
+	}
 	mp4f, err := mp4tag.Open(outPath)
 	if err != nil {
 		t.Fatalf("mp4tag.Open: %v", err)
