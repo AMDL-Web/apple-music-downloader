@@ -350,10 +350,10 @@ func SetupRemoteWrapperTitle() string {
 
 func SetupRemoteWrapperSubtitle() string {
 	return pickLang(
-		"Use a remote wrapper-lite, native-lite, or multi-region relay as your decryption backend.",
-		"将远程 wrapper-lite、native-lite 或多区中继作为解密后端，无需在本机登录 Apple ID。",
-		"將遠端 wrapper-lite、native-lite 或多區中繼作為解密後端，無需在本機登入 Apple ID。",
-		"wrapper-lite・native-lite・マルチーズリレーを復号バックエンドとして使用します。",
+		"Use a remote wrapper for decryption without signing in.",
+		"使用远程 Wrapper 作为解密后端，无需本机登录。",
+		"使用遠端 Wrapper 作為解密後端，無需本機登入。",
+		"本機サインイン不要でリモート Wrapper を復号に使用します。",
 	)
 }
 
@@ -376,4 +376,8 @@ func ActionConnect() string {
 
 func ActionConnecting() string {
 	return pickLang("Connecting…", "连接中…", "連線中…", "接続中…")
+}
+
+func ActionTestFailed() string {
+	return pickLang("Failed", "失败", "失敗", "失敗")
 }

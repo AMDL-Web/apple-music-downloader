@@ -165,15 +165,19 @@ func (a *App) setupScreen(k *Tokens) {
 						default:
 							a.setupLocal(k)
 						}
-						a.setupModeFootnote(k, m)
 					})
 				})
+				a.setupModeFootnote(k)
 			})
 		})
 	})
 }
 
 func (a *App) setupHero(k *Tokens, remote bool, title, subtitle string) {
+	a.setupHeroFn(k, remote, func() (string, string) { return title, subtitle })
+}
+
+func (a *App) setupHeroFn(k *Tokens, remote bool, copyFn func() (title, subtitle string)) {
 	ui.Column().Style(style.Align(style.Center), style.Gap(10), style.Padding(0, 8, 4, 8)).Children(func() {
 		if remote {
 			ui.Box().Style(
@@ -213,10 +217,64 @@ func (a *App) setupHero(k *Tokens, remote bool, title, subtitle string) {
 				})
 			})
 		}
-		display(title, 24).Style(style.TextAlign(style.Center), style.Padding(4, 0, 0, 0))
-		if subtitle != "" {
-			ui.Text(subtitle).Style(style.FontSize(13), style.TextColor(k.Muted), style.TextAlign(style.Center), style.LineHeight(1.5))
-		}
+		a.setupAnimatedHeight("setup-hero-copy", func() {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.DynamicOn(func() [2]string {
+					t, sub := copyFn()
+					return [2]string{t, sub}
+				}, func(v [2]string) {
+					display(v[0], 24).Style(style.TextAlign(style.Center), style.Padding(4, 0, 0, 0))
+					if v[1] != "" {
+						ui.Text(v[1]).Style(style.FontSize(13), style.TextColor(k.Muted), style.TextAlign(style.Center), style.LineHeight(1.5))
+					}
+				})
+			})
+		})
+	})
+}
+
+// setupAnimatedHeight wraps a setup card body in a clipped spring-animated
+// height container (matching Settings -> Account's 280ms inline login drawer)
+// so step switches and inline status/error lines glide smoothly without jumping.
+func (a *App) setupAnimatedHeight(key string, body func()) {
+	c := ui.Current()
+	heightAnim := ui.NewAnimated(0, ui.Animation{
+		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
+	})
+	seeded := ui.NewSignal(false)
+
+	clip := ui.Column().Key(key).Style(
+		style.Width(style.Fill),
+		style.Overflow(style.Clip),
+		style.Height(func() style.Length {
+			h := heightAnim.Get()
+			if !seeded.Get() || a.NoMotion || c.Preferences().ReduceMotion || h <= 0 {
+				return style.Auto
+			}
+			return style.Px(h)
+		}),
+	)
+	clip.Children(func() {
+		inner := ui.Column().Style(
+			style.Width(style.Fill),
+			style.NoShrink(true),
+		)
+		innerSize := inner.Size()
+		inner.Children(body)
+
+		ui.Watch(func() float32 {
+			return innerSize.Get().Height
+		}, func(h, _ float32) {
+			if h <= 0 {
+				return
+			}
+			if !seeded.Peek() || a.NoMotion || c.Preferences().ReduceMotion {
+				heightAnim.Jump(h)
+				seeded.Set(true)
+				return
+			}
+			heightAnim.Set(h)
+		})
 	})
 }
 
@@ -246,51 +304,111 @@ func setupInfoRow(k *Tokens, key string, ic *ui.SVG, wellBg, icColor style.Color
 	})
 }
 
+func setupFootnoteLink(k *Tokens, key, label string, onClick func()) {
+	ui.ButtonBase().Key(key).Label(label).Style(
+		style.Padding(4, 6), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(k.Raise)),
+	).OnClick(onClick).Children(func() {
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(k.Faint), style.SingleLine(true))
+	})
+}
+
 // setupModeFootnote keeps local standalone setup as the primary flow and
-// groups secondary remote options (decrypt-only remote wrapper when on the
-// credentials step, plus connecting to a remote AMDL server) in one quiet
-// centered row underneath.
-func (a *App) setupModeFootnote(k *Tokens, current mode.Kind) {
+// groups all secondary footer actions (Finish later, Apple ID <-> remote
+// wrapper switch, and remote AMDL server switch) into one quiet centered row.
+func (a *App) setupModeFootnote(k *Tokens) {
 	f := &a.su
-	if current == mode.Remote && a.Demo {
-		return
+	type footKey struct {
+		mode          mode.Kind
+		kind          setupAccountKind
+		remoteWrapper bool
 	}
-	target := mode.Remote
-	text := locales.SetupUseRemoteLink()
-	if current == mode.Remote {
-		target = mode.Standalone
-		text = locales.SetupUseLocalLink()
-	}
-	ui.DynamicOn(func() bool {
+	ui.DynamicOn(func() footKey {
 		_ = a.sig.rev.Get()
-		return current == mode.Standalone && a.setupAccountMode() == setupAccountCredentials && !f.remoteWrapperMode
-	}, func(showWrapperLink bool) {
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
-			if showWrapperLink {
-				rwText := locales.SetupUseRemoteWrapperLink()
-				ui.ButtonBase().Key("setup-use-remote-wrapper").Label(rwText).Style(
-					style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(k.Raise)),
-				).OnClick(func() {
-					f.remoteWrapperMode = true
-					f.rwErr = ""
-					a.Sync()
-				}).Children(func() {
-					ui.Text(rwText).Style(style.FontSize(12), style.TextColor(k.Faint))
-				})
-				ui.Text("·").Style(style.FontSize(12), style.TextColor(k.Faint))
-			}
-			ui.ButtonBase().Key("setup-switch-"+string(target)).Label(text).Style(
-				style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(k.Raise)),
-			).OnClick(func() {
-				if f.mode != target {
-					f.mode = target
-					a.Sync()
-				}
-			}).Children(func() {
-				ui.Text(text).Style(style.FontSize(12), style.TextColor(k.Faint))
+		var kind setupAccountKind
+		if f.mode != mode.Remote {
+			kind = a.setupAccountMode()
+		}
+		return footKey{
+			mode:          f.mode,
+			kind:          kind,
+			remoteWrapper: kind == setupAccountCredentials && f.remoteWrapperMode,
+		}
+	}, func(fk footKey) {
+		if fk.mode == mode.Remote && a.Demo {
+			return
+		}
+		type footItem struct {
+			key     string
+			label   string
+			onClick func()
+		}
+		var items []footItem
+		if fk.mode == mode.Remote {
+			items = append(items, footItem{
+				key:   "setup-switch-" + string(mode.Standalone),
+				label: locales.SetupUseLocalLink(),
+				onClick: func() {
+					if f.mode != mode.Standalone {
+						f.mode = mode.Standalone
+						a.Sync()
+					}
+				},
 			})
+		} else {
+			if fk.kind == setupAccountCredentials || fk.kind == setupAccountCode {
+				items = append(items, footItem{
+					key:   "setup-finish-later",
+					label: locales.SetupFinishLater(),
+					onClick: func() {
+						a.Go(ScreenHome)
+					},
+				})
+			}
+			if fk.kind == setupAccountCredentials {
+				if fk.remoteWrapper {
+					items = append(items, footItem{
+						key:   "setup-back-apple-id",
+						label: locales.SetupBackToAppleIDLink(),
+						onClick: func() {
+							f.remoteWrapperMode = false
+							f.rwErr = ""
+							a.Sync()
+						},
+					})
+				} else {
+					items = append(items, footItem{
+						key:   "setup-use-remote-wrapper",
+						label: locales.SetupUseRemoteWrapperLink(),
+						onClick: func() {
+							f.remoteWrapperMode = true
+							f.rwErr = ""
+							a.Sync()
+						},
+					})
+				}
+			}
+			items = append(items, footItem{
+				key:   "setup-switch-" + string(mode.Remote),
+				label: locales.SetupUseRemoteLink(),
+				onClick: func() {
+					if f.mode != mode.Remote {
+						f.mode = mode.Remote
+						a.Sync()
+					}
+				},
+			})
+		}
+		ui.Row().Style(
+			style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center),
+			style.Gap(4), style.Wrap(true), style.Padding(16, 0, 0, 0),
+		).Children(func() {
+			for i, it := range items {
+				if i > 0 {
+					ui.Text("·").Style(style.FontSize(12), style.TextColor(k.Faint))
+				}
+				setupFootnoteLink(k, it.key, it.label, it.onClick)
+			}
 		})
 	})
 }

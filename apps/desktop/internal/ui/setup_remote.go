@@ -37,72 +37,76 @@ func (a *App) setupRemote(k *Tokens) {
 	card(k).Style(
 		style.Padding(0), style.Gap(0), style.Radius(20),
 		style.BorderWidth(1), style.BorderColor(k.Line),
-	).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
-		ui.Row().Style(style.Padding(14, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
-			in := field(k, "setup-server", f.serverAddrSig, "http://192.168.3.5:18570", true)
-			in.OnChange(func() {
-				f.serverAddr = f.serverAddrSig.Peek()
-				a.Sync()
-			}).OnSubmit(runTest)
-			in.Style(style.Height(36))
-			button(k, buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
-				_ = a.sig.rev.Get()
-				addr := f.serverAddrSig.Get()
-				testing := s.Testing != "" && s.Testing == addr
-				return a.waited(testing, f.serverFrom) || addr == ""
-			}).OnClick(runTest)
-		})
-		type remoteBodyKey struct {
-			tested  bool
-			slow    bool
-			state   setup.State
-			reach   setup.Line
-			account setup.Line
-			folder  setup.Line
-		}
-		ui.DynamicOn(func() remoteBodyKey {
-			_ = a.sig.rev.Get()
-			sv := s.Server
-			tested := sv.Address != "" && sv.Address == f.serverAddr
-			testing := s.Testing != "" && s.Testing == f.serverAddr
-			slow := a.waited(testing, f.serverFrom)
-			if !tested {
-				return remoteBodyKey{slow: slow}
-			}
-			return remoteBodyKey{
-				tested:  true,
-				slow:    slow,
-				state:   sv.State,
-				reach:   sv.Reach,
-				account: sv.Account,
-				folder:  sv.Folder,
-			}
-		}, func(rk remoteBodyKey) {
-			switch {
-			case rk.tested:
-				attrs := []style.Attr{}
-				if rk.slow {
-					attrs = append(attrs, style.Opacity(0.5))
-				}
-				list := ui.Column().Dividers(style.Rule{Width: 1, Color: k.Line})
-				if len(attrs) > 0 {
-					list.Style(attrs...)
-				}
-				list.Children(func() {
-					if rk.slow {
-						setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
-					} else {
-						remoteRow(k, "server", locales.SetupServer(), rk.reach, true)
-					}
-					if rk.state != setup.Ready {
-						return
-					}
-					remoteRow(k, "account", locales.AccountAppleID(), rk.account, true)
-					remoteRow(k, "folder", locales.SetupFolder(), rk.folder, true)
+	).Children(func() {
+		a.setupAnimatedHeight("setup-remote-clip", func() {
+			ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+				ui.Row().Style(style.Padding(14, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+					in := field(k, "setup-server", f.serverAddrSig, "http://192.168.3.5:18570", true)
+					in.OnChange(func() {
+						f.serverAddr = f.serverAddrSig.Peek()
+						a.Sync()
+					}).OnSubmit(runTest)
+					in.Style(style.Height(36))
+					button(k, buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
+						_ = a.sig.rev.Get()
+						addr := f.serverAddrSig.Get()
+						testing := s.Testing != "" && s.Testing == addr
+						return a.waited(testing, f.serverFrom) || addr == ""
+					}).OnClick(runTest)
 				})
-			case rk.slow:
-				setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
-			}
+				type remoteBodyKey struct {
+					tested  bool
+					slow    bool
+					state   setup.State
+					reach   setup.Line
+					account setup.Line
+					folder  setup.Line
+				}
+				ui.DynamicOn(func() remoteBodyKey {
+					_ = a.sig.rev.Get()
+					sv := s.Server
+					tested := sv.Address != "" && sv.Address == f.serverAddr
+					testing := s.Testing != "" && s.Testing == f.serverAddr
+					slow := a.waited(testing, f.serverFrom)
+					if !tested {
+						return remoteBodyKey{slow: slow}
+					}
+					return remoteBodyKey{
+						tested:  true,
+						slow:    slow,
+						state:   sv.State,
+						reach:   sv.Reach,
+						account: sv.Account,
+						folder:  sv.Folder,
+					}
+				}, func(rk remoteBodyKey) {
+					switch {
+					case rk.tested:
+						attrs := []style.Attr{}
+						if rk.slow {
+							attrs = append(attrs, style.Opacity(0.5))
+						}
+						list := ui.Column().Dividers(style.Rule{Width: 1, Color: k.Line})
+						if len(attrs) > 0 {
+							list.Style(attrs...)
+						}
+						list.Children(func() {
+							if rk.slow {
+								setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
+							} else {
+								remoteRow(k, "server", locales.SetupServer(), rk.reach, true)
+							}
+							if rk.state != setup.Ready {
+								return
+							}
+							remoteRow(k, "account", locales.AccountAppleID(), rk.account, true)
+							remoteRow(k, "folder", locales.SetupFolder(), rk.folder, true)
+						})
+					case rk.slow:
+						setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
+					}
+				})
+			})
 		})
 	})
 

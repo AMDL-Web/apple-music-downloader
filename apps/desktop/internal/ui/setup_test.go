@@ -205,3 +205,92 @@ func TestSetupLocalPollsImmediatelyOnClientConnect(t *testing.T) {
 		t.Fatalf("sign-in form did not appear immediately after ready: %q", tt.Texts())
 	}
 }
+
+func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	a, _ := newTestApp(s)
+	a.OpenSetup("")
+	a.Settings.Mode = mode.Standalone
+	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
+
+	tt := ui.NewTester(a.View, 820, 620)
+	const step = time.Second / 60
+	for range 4 {
+		tt.Advance(step)
+		tt.Frame()
+	}
+
+	// All three footer links appear together on Apple ID sign-in.
+	for _, want := range []string{"Finish later", "Add decrypt-only remote wrapper", "Connect to remote AMDL server"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing footer link %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Switch to Remote Wrapper: Back link moves into the same footer row.
+	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+		t.Fatalf("click remote wrapper link: %v", err)
+	}
+	for range 24 {
+		tt.Advance(step)
+		tt.Frame()
+	}
+	for _, want := range []string{"Finish later", "Sign in with Apple ID instead", "Connect to remote AMDL server"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing remote-wrapper footer link %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Successful probe shows latency inside the Test button without expanding an error row.
+	a.su.rwAddr = "https://wrapper.example.com"
+	a.su.rwAddrSig.Set("https://wrapper.example.com")
+	a.Store.Config.Probes = map[string]store.NetworkProbe{
+		setupRemoteWrapperProbeKey: {
+			Value:     "https://wrapper.example.com",
+			Done:      true,
+			Succeeded: true,
+			LatencyMS: 38,
+			Detail:    "us, jp",
+		},
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("38 ms") {
+		t.Fatalf("probe latency not rendered inside Test button: %q", tt.Texts())
+	}
+	for range 24 {
+		tt.Advance(step)
+		tt.Frame()
+	}
+
+	// Failed probe tints Test button red and expands the error line below Connect via spring.
+	a.Store.Config.Probes[setupRemoteWrapperProbeKey] = store.NetworkProbe{
+		Value:     "https://wrapper.example.com",
+		Done:      true,
+		Succeeded: false,
+		Err:       "dial tcp: connection refused",
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Failed") || !tt.HasText("dial tcp: connection refused") {
+		t.Fatalf("probe failure not rendered on button and bottom slot: %q", tt.Texts())
+	}
+	for range 24 {
+		tt.Advance(step)
+		tt.Frame()
+	}
+
+	// Returning via footer link restores Apple ID sign-in cleanly.
+	if err := tt.Click("Sign in with Apple ID instead"); err != nil {
+		t.Fatalf("click back to Apple ID in footer: %v", err)
+	}
+	for range 24 {
+		tt.Advance(step)
+		tt.Frame()
+	}
+	if a.su.remoteWrapperMode || !tt.HasText("Add decrypt-only remote wrapper") {
+		t.Fatalf("expected return to Apple ID sign-in, mode=%v texts=%q", a.su.remoteWrapperMode, tt.Texts())
+	}
+}
