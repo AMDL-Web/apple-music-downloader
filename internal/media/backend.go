@@ -270,6 +270,7 @@ func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.Lyric
 			return doc, err
 		}
 	}
+	opts.Language = m.d.wrapperLyricsLanguage(ctx, opts.Language)
 	return m.d.wrapper.Lyrics(ctx, songID, opts)
 }
 
@@ -277,7 +278,10 @@ func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (st
 	if doc, handled, err := m.d.lyricsInProcess(ctx, songID, language, true); handled {
 		return doc, err
 	}
-	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{Language: language, Syllable: false})
+	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{
+		Language: m.d.wrapperLyricsLanguage(ctx, language),
+		Syllable: false,
+	})
 }
 
 func (m realMedia) resolveAACLC(ctx context.Context, songID string) (aacLCMedia, error) {
@@ -542,9 +546,10 @@ func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
 }
 
 // lyricsRequest builds the lyrics options: the translation comes in the
-// catalog language, and the romanization script stays wrapper-lite's default
-// (en-Latn, which applemusic.CatalogClient.SongLyrics sends too). Lyrics come
-// from the token account's storefront, whatever the job's.
+// catalog language (or the account storefront's default language when empty),
+// and the romanization script stays wrapper-lite's default (en-Latn, which
+// applemusic.CatalogClient.SongLyrics sends too). Lyrics come from the token
+// account's storefront, whatever the job's.
 func lyricsRequest(cfg config.Config, syllable bool) wrapper.LyricsRequestOptions {
 	return wrapper.LyricsRequestOptions{Language: cfg.Catalog.Language, Syllable: syllable}
 }

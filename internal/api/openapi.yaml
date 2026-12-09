@@ -3776,7 +3776,7 @@ components:
               description: logging.buffer_size; 0 keeps no log history.
             catalog_language:
               type: string
-              description: catalog.language.
+              description: catalog.language; empty follows each storefront's default language.
             max_parallel_requests:
               type: integer
               minimum: 1
@@ -4415,8 +4415,10 @@ components:
               type: string
               x-applies: restart
               description: >-
-                Catalog language tag. It goes into tags and output paths, so
-                changing it on an existing library can download albums again.
+                Optional catalog language tag (for example en-US, zh-Hans_CN, ja-JP).
+                Empty (the default) follows each storefront's default language. It goes
+                into tags and output paths, so changing it on an existing library can
+                download albums again.
             max_parallel_requests:
               type: integer
               maximum: 64
@@ -4625,7 +4627,8 @@ components:
               description: >-
                 Extra LRC lines under each line, with its timestamp, when Apple
                 has them and they differ from the line: `translation` (in
-                catalog.language) and `pronunciation` (the romanization). The
+                catalog.language, or the account storefront's default language
+                when empty) and `pronunciation` (the romanization). The
                 `ttml` sidecar always carries both.
               items:
                 type: string

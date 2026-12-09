@@ -65,9 +65,10 @@ export const FIELDS = [
     type: 'select',
     label: 'Catalog language',
     help: `Names in tags and folders, so a change downloads albums again. ${RESTART}`,
-    defaultValue: 'zh-Hans_CN',
+    defaultValue: '',
     restart: true,
     options: [
+      { value: '', label: 'Follow storefront' },
       { value: 'zh-Hans_CN', label: 'Chinese, Simplified' },
       { value: 'zh-Hant_TW', label: 'Chinese, Traditional' },
       { value: 'en-US', label: 'English (US)' },

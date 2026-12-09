@@ -313,7 +313,7 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 					{ID: "a2", Name: "someone.us@icloud.com", Region: "us", Position: 1, State: client.AccountActive, AddedAt: seen, SeenAt: &seen},
 				}
 			}
-			v.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": "zh-Hans_CN"}}
+			v.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
 			v.GoSettings("account")
 			tt := ui.NewTester(v.View, 1280, 800)
 			tt.SetLocale(locales.Current())

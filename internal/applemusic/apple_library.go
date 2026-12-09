@@ -127,7 +127,7 @@ func (c *CatalogClient) LibraryItems(ctx context.Context, mediaUserToken string,
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}
-	params.Set("l", c.cfg.Language)
+	c.setLanguage(params)
 	switch kind {
 	case LibraryAlbums, LibraryArtists:
 		params.Set("include", "catalog")
@@ -155,7 +155,7 @@ func (c *CatalogClient) LibraryPlaylistTracks(ctx context.Context, mediaUserToke
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}
-	params.Set("l", c.cfg.Language)
+	c.setLanguage(params)
 	endpoint := fmt.Sprintf("%s/v1/me/library/playlists/%s/tracks", ampAPIBase, url.PathEscape(playlistID))
 	page, err := c.libraryPage(ctx, endpoint, params, mediaUserToken)
 	if err != nil && IsNotFound(err) && offset > 0 {
