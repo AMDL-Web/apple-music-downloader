@@ -47,7 +47,7 @@ const (
 // bar that starts the links floating over them, laid out in page, the width
 // the sidebar leaves. Empty, the field waits at the page's optical center;
 // the first character docks it at the top.
-func (a *App) home(k *Ink, page func() float32) {
+func (a *App) home(page func() float32) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
@@ -216,7 +216,7 @@ func (a *App) home(k *Ink, page func() float32) {
 				style.Padding(homeTop, 0, 0, 0),
 				style.Align(style.Center),
 			).Children(func() {
-				a.homeField(k, fieldWidth)
+				a.homeField(fieldWidth)
 			})
 			ui.DynamicOn(bodyKind, func(kind homeBodyKind) {
 				switch kind {
@@ -229,7 +229,7 @@ func (a *App) home(k *Ink, page func() float32) {
 							style.Width(style.Fill), style.Align(style.Center),
 							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
 						).Children(func() {
-							a.linkCards(k, fieldWidth)
+							a.linkCards(fieldWidth)
 						})
 					}).Style(style.Grow(1), style.Width(style.Fill))
 					a.flyEdge(results)
@@ -240,12 +240,12 @@ func (a *App) home(k *Ink, page func() float32) {
 							style.Width(style.Fill), style.Align(style.Center),
 							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
 						).Children(func() {
-							searchMessage(k, icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
+							searchMessage(icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
 						})
 					}).Style(style.Grow(1), style.Width(style.Fill))
 					a.flyEdge(results)
 				case homeBodySearch:
-					a.searchStage(k, contentWidth, bottomPad)
+					a.searchStage(contentWidth, bottomPad)
 				}
 			})
 		})
@@ -254,7 +254,7 @@ func (a *App) home(k *Ink, page func() float32) {
 			_ = a.sig.revArtist.Get()
 			return a.dockShown()
 		}, func() {
-			a.dock(k, func() float32 { return min(contentWidth(), 600) })
+			a.dock(func() float32 { return min(contentWidth(), 600) })
 		})
 	})
 }
@@ -282,7 +282,7 @@ func (a *App) dockMotion() style.Attr {
 // the links, and Down moves keyboard focus into the results grid while
 // Left/Right edit text normally. It grows with its text, and its bottom
 // edge drags it taller or shorter.
-func (a *App) homeField(k *Ink, width func() float32) {
+func (a *App) homeField(width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	o := &s.Omni
@@ -320,7 +320,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 		return min(max(d, fieldHeight), tallest())
 	}
 
-	shade, deep := k.HomeShadowRest, k.HomeShadowLift
+	shade, deep := adaptiveInk.HomeShadowRest, adaptiveInk.HomeShadowLift
 
 	// Links dragged over the window land here: the field rises to them.
 	lift := ui.Box().Style(
@@ -356,7 +356,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 			style.Padding(padField),
 			style.Gap(12),
 			style.Radius(radiusCard),
-			style.Background(k.Raise),
+			style.Background(adaptiveInk.Raise),
 			style.Overflow(style.Clip),
 			style.BorderWidth(func() float32 {
 				if over() {
@@ -366,9 +366,9 @@ func (a *App) homeField(k *Ink, width func() float32) {
 			}),
 			style.BorderColor(func() style.Color {
 				if over() {
-					return k.Accent
+					return adaptiveInk.Accent
 				}
-				return k.Line2
+				return adaptiveInk.Line2
 			}),
 			style.BorderStyle(func() style.LineStyle {
 				if over() {
@@ -401,7 +401,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 			well := float32(fieldHeight - 2*padField)
 			ui.Box().Style(
 				style.Width(well), style.Height(well), style.NoShrink(true),
-				style.Radius(radiusWell), style.Background(k.Raise2),
+				style.Radius(radiusWell), style.Background(adaptiveInk.Raise2),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
 				ui.Icon(func() *ui.SVG {
@@ -413,9 +413,9 @@ func (a *App) homeField(k *Ink, width func() float32) {
 					style.FontSize(20),
 					style.TextColor(func() style.Color {
 						if hasLinksOrOver() {
-							return k.Accent
+							return adaptiveInk.Accent
 						}
-						return k.Muted
+						return adaptiveInk.Muted
 					}),
 				)
 			})
@@ -476,19 +476,19 @@ func (a *App) homeField(k *Ink, width func() float32) {
 					style.Width(32), style.Height(32), style.NoShrink(true),
 					style.Margin(8, 8, 0, 0), style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
-					style.Background(k.Raise2), style.Hover(style.Background(k.Track)),
+					style.Background(adaptiveInk.Raise2), style.Hover(style.Background(adaptiveInk.Track)),
 					style.Cursor(style.CursorPointer),
 				).Label(locales.HomeClearField()).OnClick(func() {
 					a.clearField()
 				}).Children(func() {
-					ui.Icon(icCross).Style(style.FontSize(14), style.TextColor(k.Muted))
+					ui.Icon(icCross).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				})
 			}, func() {
 				ui.Row().Style(
 					style.Padding(3, 7, 3, 7), style.Margin(0, 6, 0, 0),
-					style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(k.Line2),
+					style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 				).Children(func() {
-					mono(shortcutLabel, 11).Style(style.TextColor(k.Muted))
+					mono(shortcutLabel, 11).Style(style.TextColor(adaptiveInk.Muted))
 				})
 			})
 		})
@@ -570,7 +570,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 				style.When(dragging, style.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Snappy, Opacity: true}),
 			).PassThrough(true).Children(func() {
-				ui.Box().Style(style.Width(28), style.Height(4), style.Radius(radiusFull), style.Background(k.Line2))
+				ui.Box().Style(style.Width(28), style.Height(4), style.Radius(radiusFull), style.Background(adaptiveInk.Line2))
 			})
 		})
 	})

@@ -99,7 +99,7 @@ type heroSpec struct {
 // spec is read reactively inside targeted sub-slots so metadata arriving on
 // SearchReady fades newly added tags and stats in place without remounting
 // unchanged cover, title, artist, or quality elements.
-func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
+func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
 	labelCol := func() style.Color { return hcLive.label.Get() }
 	titleCol := func() style.Color { return hcLive.title.Get() }
 	metaCol := func() style.Color { return hcLive.meta.Get() }
@@ -133,7 +133,7 @@ func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroCol
 				ui.DynamicOn(func() string {
 					return spec().kicker
 				}, func(kicker string) {
-					kickerEl := label(k, kicker).Key("kicker:" + kicker).Style(style.TextColor(labelCol))
+					kickerEl := label(kicker).Key("kicker:" + kicker).Style(style.TextColor(labelCol))
 					a.restFadeTransition(kickerEl)
 					a.flyLabel(kickerEl, kicker, labelCol)
 				})
@@ -211,7 +211,7 @@ func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroCol
 								qEl, qText, qHi = ui.Element{}, "", false
 								return
 							}
-							quality := a.qualityTag(k, qk.text, qk.hi, metaCol)
+							quality := a.qualityTag(qk.text, qk.hi, metaCol)
 							quality.Style(style.Invisible(func() bool {
 								_ = a.sig.fly.Get()
 								return a.fly.moving && a.fly.paired[partTag] == morphs
@@ -252,7 +252,7 @@ func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroCol
 							ui.For(func() []string {
 								return spec().hints
 							}, func(q string) string { return q }, func(q string) {
-								el := tagFn(k, localizeQualityHint(q), q == "Hi-Res Lossless", metaCol).Key("tag:" + q)
+								el := tagFn(localizeQualityHint(q), q == "Hi-Res Lossless", metaCol).Key("tag:" + q)
 								a.restFadeTransition(el)
 							})
 							ui.DynamicOn(func() string {
@@ -261,7 +261,7 @@ func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroCol
 								if badge == "" {
 									return
 								}
-								el := warnTag(k, badge).Key("alac-damage")
+								el := warnTag(badge).Key("alac-damage")
 								a.restFadeTransition(el)
 								a.flyPill(el, partALAC, badge, true, metaCol)
 							})
@@ -278,9 +278,9 @@ func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroCol
 								}
 								var el ui.Element
 								if fb.warn {
-									el = warnTag(k, fb.badge).Key("codec-fallback")
+									el = warnTag(fb.badge).Key("codec-fallback")
 								} else {
-									el = tagFn(k, fb.badge, false, metaCol).Key("codec-fallback")
+									el = tagFn(fb.badge, false, metaCol).Key("codec-fallback")
 								}
 								a.restFadeTransition(el)
 								a.flyPill(el, partFallback, fb.badge, fb.warn, metaCol)
@@ -288,7 +288,7 @@ func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroCol
 							ui.Show(func() bool {
 								return spec().explicit
 							}, func() {
-								el := explicitBadge(k).Key("explicit")
+								el := explicitBadge().Key("explicit")
 								a.restFadeTransition(el)
 							})
 						})
@@ -341,8 +341,8 @@ var (
 // tag goes and the new one comes as a switch's content does (switchOut,
 // switchIn), not at once. While the tag itself flies from a match under the
 // page, flyTags owns it.
-func (a *App) qualityTag(k *Ink, q string, hi bool, fg func() style.Color) ui.Element {
-	el := tagFn(k, q, hi, fg).Key("quality:" + q)
+func (a *App) qualityTag(q string, hi bool, fg func() style.Color) ui.Element {
+	el := tagFn(q, hi, fg).Key("quality:" + q)
 	if a.PageMotion {
 		el.Style(style.Dynamic(func() style.Attr {
 			_ = a.sig.fly.Get()

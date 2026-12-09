@@ -38,7 +38,7 @@ func appleBulkTitle(kind string) string {
 // appleDownloadAllButton renders the Library header action that previews and
 // queues all (or currently filtered) cached Apple Music items of the active
 // kind.
-func (a *App) appleDownloadAllButton(k *Ink) {
+func (a *App) appleDownloadAllButton() {
 	s := a.Store
 	f := &a.lib
 	f.ensureSignals()
@@ -56,7 +56,7 @@ func (a *App) appleDownloadAllButton(k *Ink) {
 			_ = a.sig.revLibrary.Get()
 			return appleDownloadAllLabel(s.Library.AppleKind, curQ())
 		}, func(label string) {
-			button(k, buttonPlain, label, icDown).OnClick(func() {
+			button(buttonPlain, label, icDown).OnClick(func() {
 				q := strings.TrimSpace(f.filter)
 				if f.filterSig != nil {
 					q = strings.TrimSpace(f.filterSig.Peek())
@@ -86,7 +86,7 @@ type bulkDialogSnap struct {
 
 // libraryBulkDownloadDialog previews dry-run counts from
 // POST /api/v1/apple-library/download and confirms bulk queueing.
-func (a *App) libraryBulkDownloadDialog(k *Ink) {
+func (a *App) libraryBulkDownloadDialog() {
 	s := a.Store
 	f := &a.lib
 	f.ensureSignals()
@@ -130,8 +130,8 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("library-bulk-download").Style(
 			style.Width(460), style.Padding(padCard), style.Gap(16),
-			style.Radius(radiusCard), style.Background(k.Raise),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.DynamicOn(snap, func(st bulkDialogSnap) {
@@ -144,32 +144,32 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(appleBulkTitle(st.kind)).Style(style.FontSize(15.5), style.FontWeight(650), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					if st.q != "" {
-						ui.Text(locales.LibraryBulkFilterScope(st.q)).Style(style.FontSize(12), style.TextColor(k.Muted), style.NoShrink(true))
+						ui.Text(locales.LibraryBulkFilterScope(st.q)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
 					}
 				})
 				switch {
 				case !st.loading && st.hasPreview && st.eligible == 0:
-					ui.Text(locales.LibraryBulkNothingToQueue()).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
+					ui.Text(locales.LibraryBulkNothingToQueue()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 				case !st.loading && st.hasPreview && st.kind == "albums" && st.eligible > 0:
-					ui.Text(locales.LibraryBulkAlbumsNote()).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
+					ui.Text(locales.LibraryBulkAlbumsNote()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 				}
 			})
 
 			// Loading state.
 			if st.loading {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-					ui.Spinner().Style(style.FontSize(14), style.TextColor(k.Muted))
-					ui.Text(locales.LibraryBulkChecking()).Style(style.FontSize(12.5), style.TextColor(k.Muted))
+					ui.Spinner().Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
+					ui.Text(locales.LibraryBulkChecking()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted))
 				})
 			}
 
 			// Error state.
 			if st.err != "" {
 				ui.Column().Style(style.Gap(10)).Children(func() {
-					ui.Text(st.err).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.5))
+					ui.Text(st.err).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.5))
 					if !st.hasPreview {
 						ui.Row().Children(func() {
-							button(k, buttonPlain, locales.ActionRetry(), nil).OnClick(func() {
+							button(buttonPlain, locales.ActionRetry(), nil).OnClick(func() {
 								b := &s.Library.Bulk
 								s.PreviewAppleBulkDownload(b.Kind, b.Account, b.Q)
 								a.Sync()
@@ -189,24 +189,24 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 				}
 				var skipped []statRow
 				if st.skippedDownloaded > 0 {
-					skipped = append(skipped, statRow{locales.LibraryBulkLabelDownloaded(), st.skippedDownloaded, k.OK})
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelDownloaded(), st.skippedDownloaded, adaptiveInk.OK})
 				}
 				if st.skippedActive > 0 {
-					skipped = append(skipped, statRow{locales.LibraryBulkLabelActive(), st.skippedActive, k.Accent})
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelActive(), st.skippedActive, adaptiveInk.Accent})
 				}
 				if st.skippedUnavailable > 0 {
-					skipped = append(skipped, statRow{locales.LibraryBulkLabelUnavailable(), st.skippedUnavailable, k.Warn})
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelUnavailable(), st.skippedUnavailable, adaptiveInk.Warn})
 				}
 				if st.eligible > 0 || len(skipped) > 0 {
 					ui.Column().Style(
-						style.BorderWidth(1, 0, 1, 0), style.BorderColor(k.Line),
+						style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
 						style.Padding(12, 0), style.Gap(8),
 					).Children(func() {
 						if st.eligible > 0 {
 							ui.Row().Style(style.Align(style.Center)).Children(func() {
-								ui.Text(locales.LibraryBulkQueueLabel()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(k.Fg))
+								ui.Text(locales.LibraryBulkQueueLabel()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
 								ui.Spacer()
-								ui.Text(appleKindCount(st.kind, st.eligible)).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(k.Accent))
+								ui.Text(appleKindCount(st.kind, st.eligible)).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(adaptiveInk.Accent))
 							})
 						}
 						if len(skipped) > 0 {
@@ -217,7 +217,7 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 							ui.Column().Style(style.Padding(padTop, 0, 0, 0), style.Gap(5)).Children(func() {
 								for _, row := range skipped {
 									ui.Row().Style(style.Align(style.Center)).Children(func() {
-										ui.Text(row.label).Style(style.FontSize(12.5), style.TextColor(k.Muted))
+										ui.Text(row.label).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted))
 										ui.Spacer()
 										mono(strconv.Itoa(row.count), 12.5).Style(style.FontWeight(500), style.TextColor(row.color))
 									})
@@ -227,13 +227,13 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 					})
 				}
 				if st.syncing {
-					ui.Text(locales.LibraryBulkSyncingNote()).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
+					ui.Text(locales.LibraryBulkSyncingNote()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 				}
 			}
 
 			// Tier 3: Footer actions.
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
-				button(k, buttonPlain, locales.ActionCancel(), nil).Disabled(st.submitting).OnClick(func() {
+				button(buttonPlain, locales.ActionCancel(), nil).Disabled(st.submitting).OnClick(func() {
 					s.CloseAppleBulkDownload()
 					a.Sync()
 				})
@@ -242,7 +242,7 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 				if st.submitting {
 					confirmLabel, roomLabel = roomLabel, confirmLabel
 				}
-				buttonRoom(k, buttonPrimary, confirmLabel, roomLabel, nil, st.loading || st.submitting || !st.hasPreview || st.eligible == 0).OnClick(func() {
+				buttonRoom(buttonPrimary, confirmLabel, roomLabel, nil, st.loading || st.submitting || !st.hasPreview || st.eligible == 0).OnClick(func() {
 					s.ConfirmAppleBulkDownload()
 					a.Sync()
 				})

@@ -97,7 +97,7 @@ func (a *App) searchText() (term string, tooLong bool) {
 
 // searchStage hosts the search results and the inline artist view inside
 // home's scroll area, flying the artist's avatar between them on open/close.
-func (a *App) searchStage(k *Ink, width, bottom func() float32) {
+func (a *App) searchStage(width, bottom func() float32) {
 	q := &a.Store.Search
 	stage := ui.Box().Key("search-stage").Style(
 		style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip),
@@ -138,7 +138,7 @@ func (a *App) searchStage(k *Ink, width, bottom func() float32) {
 					style.Width(style.Fill), style.Align(style.Center),
 					style.Padding(func() style.Edges { return style.Pad(32, 0, bottom(), 0) }),
 				).Children(func() {
-					a.resultsBody(k, width)
+					a.resultsBody(width)
 				})
 			}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 			a.styleArtistResults(layer)
@@ -159,7 +159,7 @@ func (a *App) searchStage(k *Ink, width, bottom func() float32) {
 					style.Width(style.Fill), style.Align(style.Center),
 					style.Padding(func() style.Edges { return style.Pad(32, 0, bottom(), 0) }),
 				).Children(func() {
-					a.artistBody(k, width)
+					a.artistBody(width)
 				})
 			}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 			a.styleArtistView(layer)
@@ -184,7 +184,7 @@ const (
 // for them. A group shown alone with no hits answers inside its tab, never
 // as the whole search, so the tabs stay to leave it by; "Nothing found" is
 // for every group empty.
-func (a *App) resultsBody(k *Ink, width func() float32) {
+func (a *App) resultsBody(width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
@@ -295,9 +295,9 @@ func (a *App) resultsBody(k *Ink, width func() float32) {
 			return m == resultsLoading || m == resultsReady
 		}, func(showTabs bool) {
 			if showTabs {
-				a.groupTabs(k)
+				a.groupTabs()
 			} else {
-				a.regionRow(k)
+				a.regionRow()
 			}
 		})
 
@@ -313,13 +313,13 @@ func (a *App) resultsBody(k *Ink, width func() float32) {
 					_ = a.sig.revSearchUI.Get()
 					return q.Err
 				}, func(why string) {
-					searchFailed(k, why, func() {
+					searchFailed(why, func() {
 						s.RetrySearch()
 						a.Sync()
 					})
 				})
 			case resultsLoading:
-				skeletonGroups(k, ui.Untrack(width))
+				skeletonGroups(ui.Untrack(width))
 			case resultsEmpty:
 				ui.DynamicOn(func() string {
 					_ = a.sig.revSearch.Get()
@@ -330,7 +330,7 @@ func (a *App) resultsBody(k *Ink, width func() float32) {
 					_ = a.sig.revSearchUI.Get()
 					return q.Term
 				}, func(term string) {
-					searchMessage(k, icSearch, locales.SearchNothingFound(term), "")
+					searchMessage(icSearch, locales.SearchNothingFound(term), "")
 				})
 			case resultsReady:
 				ui.Box().Key("search-results-stage").Style(
@@ -356,7 +356,7 @@ func (a *App) resultsBody(k *Ink, width func() float32) {
 							}),
 						)
 						cur.Children(func() {
-							a.searchGroups(k, width)
+							a.searchGroups(width)
 						})
 					})
 				})
@@ -365,12 +365,12 @@ func (a *App) resultsBody(k *Ink, width func() float32) {
 	})
 }
 
-func (a *App) artistBody(k *Ink, width func() float32) {
+func (a *App) artistBody(width func() float32) {
 	ui.Column().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Gap(32),
 	).Children(func() {
-		a.artistView(k, width)
+		a.artistView(width)
 	})
 }
 
@@ -412,7 +412,7 @@ const (
 // of tiles or rows of song cards hold at width (overviewCount) under its
 // title, which opens its tab; or the focused group alone, its next page
 // read as the end comes near.
-func (a *App) searchGroups(k *Ink, width func() float32) {
+func (a *App) searchGroups(width func() float32) {
 	q := &a.Store.Search
 	shownGroups := func() []string {
 		_ = a.sig.revSearch.Get()
@@ -512,14 +512,14 @@ func (a *App) searchGroups(k *Ink, width func() float32) {
 
 		ui.Column().Key(g).Style(style.Gap(14)).Children(func() {
 			ui.Show(func() bool { return !alone() }, func() {
-				a.groupHead(k, g)
+				a.groupHead(g)
 			})
 			ui.DynamicOn(contentMode, func(cm groupContentMode) {
 				switch cm {
 				case groupContentGrid:
-					a.groupGrid(k, g, hitsFn, wholeFn, width)
+					a.groupGrid(g, hitsFn, wholeFn, width)
 				case groupContentSkeleton:
-					skeletonTiles(k, ui.Untrack(width), 5)
+					skeletonTiles(ui.Untrack(width), 5)
 				case groupContentEmpty:
 					ui.DynamicOn(func() string {
 						_ = a.sig.revSearch.Get()
@@ -530,7 +530,7 @@ func (a *App) searchGroups(k *Ink, width func() float32) {
 						_ = a.sig.revSearchUI.Get()
 						return q.Term
 					}, func(term string) {
-						searchMessage(k, icSearch, locales.SearchNoGroupForTerm(strings.ToLower(groupTitle(g)), term), "")
+						searchMessage(icSearch, locales.SearchNoGroupForTerm(strings.ToLower(groupTitle(g)), term), "")
 					})
 				}
 			})
@@ -547,7 +547,7 @@ func (a *App) searchGroups(k *Ink, width func() float32) {
 				hg := store.HitGroup(q.Result, g)
 				return hg != nil && hg.NextOffset > 0
 			}, func() {
-				a.groupMore(k, g)
+				a.groupMore(g)
 			})
 		})
 	})
@@ -563,7 +563,7 @@ func overviewCount(g string, width float32) int {
 }
 
 // groupHead is a group's title in the overview, which opens its tab.
-func (a *App) groupHead(_ *Ink, g string) {
+func (a *App) groupHead(g string) {
 	head := ui.ButtonBase().Key("head").Style(
 		style.Height(groupRow), style.Gap(4), style.Align(style.Center),
 		style.AlignSelf(style.Start), style.Cursor(style.CursorPointer),
@@ -579,7 +579,7 @@ func (a *App) groupHead(_ *Ink, g string) {
 
 // groupMore is the row under a group alone while its next page loads or
 // after it failed; it keeps one height whether it loads, failed or waits.
-func (a *App) groupMore(k *Ink, g string) {
+func (a *App) groupMore(g string) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
@@ -643,11 +643,11 @@ func (a *App) groupMore(k *Ink, g string) {
 					_ = a.sig.revSearchUI.Get()
 					return a.waited(true, a.groupsMoreAt[g])
 				}, func() {
-					ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(k.Muted))
+					ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 				})
 			case store.PageFailed:
-				ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(k.Bad))
-				button(k, buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
+				ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
+				button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
 					s.MoreSearch(g)
 					a.Sync()
 				})
@@ -658,14 +658,14 @@ func (a *App) groupMore(k *Ink, g string) {
 
 // groupGrid lays a group's hits out: songs as cards, the rest as tiles,
 // whole when they are all the group has (tileGrid).
-func (a *App) groupGrid(k *Ink, g string, hits func() []client.SearchHit, whole func() bool, width func() float32) {
+func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() bool, width func() float32) {
 	grid := ui.Column().Key("grid")
 	grid.Children(func() {
 		if g == "songs" {
-			a.songGrid(k, hits, width, false)
+			a.songGrid(hits, width, false)
 			return
 		}
-		a.tileGrid(k, g, hits, whole, width, false)
+		a.tileGrid(g, hits, whole, width, false)
 	})
 }
 
@@ -707,18 +707,18 @@ func (a *App) focusGroup(group string) {
 
 // groupTabs are Overview and the four groups as one segmented track, and
 // the search's region at the right (searchRegion).
-func (a *App) groupTabs(k *Ink) {
+func (a *App) groupTabs() {
 	q := &a.Store.Search
 	ui.Row().Key("tabs-row").Style(style.Width(style.Fill), style.Height(groupRow), style.Gap(8), style.Align(style.Center)).Children(func() {
-		a.groupPills(k, q)
+		a.groupPills(q)
 		ui.Spacer()
-		a.searchRegion(k)
+		a.searchRegion()
 	})
 }
 
 // regionRow is the region alone at the right of where the tabs go, for a
 // search with no results to show: another region may have them.
-func (a *App) regionRow(k *Ink) {
+func (a *App) regionRow() {
 	ui.Show(func() bool {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
@@ -730,7 +730,7 @@ func (a *App) regionRow(k *Ink) {
 	}, func() {
 		ui.Row().Key("tabs-row").Style(style.Width(style.Fill), style.Height(groupRow), style.Align(style.Center)).Children(func() {
 			ui.Spacer()
-			a.searchRegion(k)
+			a.searchRegion()
 		})
 	})
 }
@@ -738,7 +738,7 @@ func (a *App) regionRow(k *Ink) {
 // groupPills are the tabs of groupTabs, one horizontal segmented track:
 // Left/Right switch tabs, Up returns to the search field, and Down/Enter
 // enter the active tab's results grid.
-func (a *App) groupPills(k *Ink, q *store.Search) {
+func (a *App) groupPills(q *store.Search) {
 	groups := append([]string{""}, store.SearchGroups...)
 	names := make([]string, len(groups))
 	for i, g := range groups {
@@ -773,7 +773,7 @@ func (a *App) groupPills(k *Ink, q *store.Search) {
 	parts := ui.SegmentedBase(sel)
 	track := parts.Group.Key("tabs").Style(
 		style.Height(groupRow), style.Padding(3), style.Gap(4),
-		style.Radius(radiusFull), style.Background(k.Wash), style.Align(style.Center),
+		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
 	).FocusGroup(ui.Horizontal).Ref(&a.tabsTrack)
 	track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 	track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
@@ -797,8 +797,8 @@ func (a *App) groupPills(k *Ink, q *store.Search) {
 			seg := parts.Segment().Style(
 				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(k.Pill)),
-				style.When(func() bool { return !isSel() }, style.Hover(style.Background(k.Track))),
+				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(adaptiveInk.Pill)),
+				style.When(func() bool { return !isSel() }, style.Hover(style.Background(adaptiveInk.Track))),
 			)
 			seg.OnPress(func(down bool) {
 				if down {
@@ -818,9 +818,9 @@ func (a *App) groupPills(k *Ink, q *store.Search) {
 			segs[idx] = seg
 			ink := ui.AnimateColorTo(func() style.Color {
 				if isSel() {
-					return k.PillInk
+					return adaptiveInk.PillInk
 				}
-				return k.Muted
+				return adaptiveInk.Muted
 			}, segmentSlide)
 			seg.Children(func() {
 				ui.Text(name).Style(
@@ -898,12 +898,12 @@ func (a *App) groupPills(k *Ink, q *store.Search) {
 				chosen := segs[idx].LayoutBounds()
 				if chosen.W > 0 && at.W > 0 {
 					pillY, pillH = chosen.Y-at.Y, chosen.H
-					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, k.Pill, radiusFull)
+					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, adaptiveInk.Pill, radiusFull)
 				}
 			}
 			return
 		}
-		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, k.Pill, radiusFull)
+		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)
 	})
 }
 
@@ -923,7 +923,7 @@ type artistBackCopy struct {
 
 // artistView is the open artist: its round cover, name and Download all
 // over its albums.
-func (a *App) artistView(k *Ink, width func() float32) {
+func (a *App) artistView(width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
@@ -994,7 +994,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 			}
 			return artistBackCopy{locales.NavResults(), locales.SearchBackToResults()}
 		}, func(bc artistBackCopy) {
-			back := button(k, buttonGhost, bc.text, icBack).Label(bc.label).Style(style.AlignSelf(style.Start)).Ref(&a.artistBack)
+			back := button(buttonGhost, bc.text, icBack).Label(bc.label).Style(style.AlignSelf(style.Start)).Ref(&a.artistBack)
 			back.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 			back.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 			back.OnPress(func(down bool) {
@@ -1091,7 +1091,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 						facts = append(facts, albumCount(ar))
 					}
 					return strings.Join(facts, " · ")
-				}).Style(style.FontSize(13), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				}).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 			ui.DynamicOn(func() int {
 				_ = a.sig.revSearch.Get()
@@ -1112,11 +1112,11 @@ func (a *App) artistView(k *Ink, width func() float32) {
 				switch rightMode {
 				case 2:
 					ui.Column().Style(style.Height(96), style.Align(style.End), style.Justify(style.End), style.Gap(10)).Children(func() {
-						a.downloadAll(k, currentArtist)
-						a.artistShelfPills(k, currentArtist)
+						a.downloadAll(currentArtist)
+						a.artistShelfPills(currentArtist)
 					})
 				case 1:
-					a.downloadAll(k, currentArtist)
+					a.downloadAll(currentArtist)
 				}
 			})
 		})
@@ -1157,13 +1157,13 @@ func (a *App) artistView(k *Ink, width func() float32) {
 				_ = a.sig.revSearchUI.Get()
 				return currentArtist().Err
 			}, func(why string) {
-				searchFailed(k, why, func() {
+				searchFailed(why, func() {
 					s.RetryArtist()
 					a.Sync()
 				})
 			})
 		case artistContentLoading:
-			skeletonTiles(k, ui.Untrack(width), 5)
+			skeletonTiles(ui.Untrack(width), 5)
 		case artistContentSwitchingEmpty:
 			ui.Show(func() bool {
 				_ = a.sig.revSearch.Get()
@@ -1174,7 +1174,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 				_ = a.sig.revSearchUI.Get()
 				return a.waited(true, a.artistSlide.switchSent)
 			}, func() {
-				skeletonTiles(k, ui.Untrack(width), 5)
+				skeletonTiles(ui.Untrack(width), 5)
 			})
 		case artistContentEmpty:
 			ui.DynamicOn(func() string {
@@ -1187,7 +1187,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 				ar := currentArtist()
 				return activeArtistInclude(ar, artistShelfOptions(ar))
 			}, func(inc string) {
-				searchMessage(k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(inc, domain.ArtistSectionLabel(inc))), "")
+				searchMessage(icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(inc, domain.ArtistSectionLabel(inc))), "")
 			})
 		case artistContentGrid:
 			ui.Box().Key("artist-shelf-stage").Style(
@@ -1222,7 +1222,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 						}),
 					)
 					gridWrap.Children(func() {
-						a.tileGrid(k, "album", func() []client.SearchHit {
+						a.tileGrid("album", func() []client.SearchHit {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
 							_ = a.sig.revJobStatus.Get()
@@ -1253,7 +1253,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 							ar := currentArtist()
 							return moreKey{more: ar.Albums.NextOffset > 0, st: ar.More}
 						}, func(mk moreKey) {
-							morePage(k, "artist", mk.more, mk.st, func() {
+							morePage("artist", mk.more, mk.st, func() {
 								s.MoreArtist()
 								a.Sync()
 							})
@@ -1265,7 +1265,7 @@ func (a *App) artistView(k *Ink, width func() float32) {
 	})
 }
 
-func (a *App) artistShelfPills(k *Ink, currentArtist func() *store.ArtistPages) {
+func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 	c := ui.Current()
 	s := a.Store
 	ui.DynamicOn(func() string {
@@ -1341,7 +1341,7 @@ func (a *App) artistShelfPills(k *Ink, currentArtist func() *store.ArtistPages) 
 			s.SelectArtistInclude(opts[idx].id)
 			a.Sync()
 		})
-		segmented(k, "artist-shelf", selIdx, labels, nil)
+		segmented("artist-shelf", selIdx, labels, nil)
 	})
 }
 
@@ -1861,7 +1861,7 @@ type downloadAllState struct {
 
 // downloadAll renders the artist header download button following the currently
 // active shelf pill and opening a confirmation dialog before queuing bulk work.
-func (a *App) downloadAll(k *Ink, currentArtist func() *store.ArtistPages) {
+func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 	s := a.Store
 	ui.DynamicOn(func() downloadAllState {
 		_ = a.sig.revSearch.Get()
@@ -1895,11 +1895,11 @@ func (a *App) downloadAll(k *Ink, currentArtist func() *store.ArtistPages) {
 	}, func(st downloadAllState) {
 		switch {
 		case st.inQueue:
-			pill(k, pillRun, icDown, locales.TileInQueue())
+			pill(pillRun, icDown, locales.TileInQueue())
 		case st.waiting:
-			pill(k, pillWait, nil, locales.LinkStarting())
+			pill(pillWait, nil, locales.LinkStarting())
 		default:
-			button(k, buttonPlain, artistActionLabel(st.cur), nil).OnClick(func() {
+			button(buttonPlain, artistActionLabel(st.cur), nil).OnClick(func() {
 				ar := currentArtist()
 				a.askArtistDownload(ar.Artist, st.cur, st.curCount, st.hasAppearsOn)
 			})
@@ -1981,7 +1981,7 @@ func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string)
 }
 
 // artistConfirmDialog confirms a batch artist download before queuing it.
-func (a *App) artistConfirmDialog(k *Ink) {
+func (a *App) artistConfirmDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.artistConfirmOpen.Get, func(open, _ bool) {
 		if a.artistConfirmOpen != open {
@@ -1997,18 +1997,18 @@ func (a *App) artistConfirmDialog(k *Ink) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("artist-confirm").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12),
-			style.Radius(radiusCard), style.Background(k.Raise),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
-		ui.Text(body).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.5))
+		ui.Text(body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
 		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
-			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.artistConfirmOpen = false
 				a.Sync()
 			})
-			button(k, buttonPrimary, confirmBtn, nil).OnClick(func() {
+			button(buttonPrimary, confirmBtn, nil).OnClick(func() {
 				a.Store.SubmitHitWith(d.artist, nil, d.include)
 				a.artistConfirmOpen = false
 				a.Sync()
@@ -2019,21 +2019,21 @@ func (a *App) artistConfirmDialog(k *Ink) {
 
 // morePage is a group's "Show more", its loading line or its retry, one
 // height in every state.
-func morePage(k *Ink, key string, more bool, st store.PageState, load func()) {
+func morePage(key string, more bool, st store.PageState, load func()) {
 	if !more {
 		return
 	}
 	ui.Row().Key(key+"-more").Style(style.Height(30), style.Gap(10), style.Align(style.Center)).Children(func() {
 		switch st {
 		case store.PageLoading:
-			ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(k.Muted))
+			ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 		case store.PageFailed:
-			ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(k.Bad))
-			button(k, buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
+			ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
+			button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
 				load()
 			})
 		default:
-			button(k, buttonGhost, locales.ActionShowMore(), nil).OnClick(func() {
+			button(buttonGhost, locales.ActionShowMore(), nil).OnClick(func() {
 				load()
 			})
 		}
@@ -2041,23 +2041,23 @@ func morePage(k *Ink, key string, more bool, st store.PageState, load func()) {
 }
 
 // searchMessage stands for the results when there are none to show.
-func searchMessage(k *Ink, ic *ui.SVG, title, help string) {
+func searchMessage(ic *ui.SVG, title, help string) {
 	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-		ui.Icon(ic).Style(style.FontSize(26), style.TextColor(k.Faint))
+		ui.Icon(ic).Style(style.FontSize(26), style.TextColor(adaptiveInk.Faint))
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.TextAlign(style.Center))
 		if help != "" {
-			ui.Text(help).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center))
+			ui.Text(help).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.MaxWidth(420), style.TextAlign(style.Center))
 		}
 	})
 }
 
 // searchFailed stands for the results when their read failed, with a retry.
-func searchFailed(k *Ink, why string, retry func()) {
+func searchFailed(why string, retry func()) {
 	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(k.Bad))
+		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(adaptiveInk.Bad))
 		ui.Text(locales.SearchAppleNoAnswer()).Style(style.FontSize(15), style.FontWeight(650))
-		ui.Text(why).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
-		button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
+		ui.Text(why).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
+		button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 			retry()
 		})
 	})

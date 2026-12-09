@@ -36,29 +36,29 @@ func (a *App) OpenUpgrade(legacy *mode.LegacyWrapper) {
 	a.Sync()
 }
 
-func (a *App) setupUpgrade(k *Ink) {
+func (a *App) setupUpgrade() {
 	f := &a.su
 	legacy := f.upgrade
 	if legacy == nil {
 		return
 	}
 
-	a.setupHero(k, false, locales.SetupUpgradeTitle(), locales.SetupUpgradeSubtitle())
+	a.setupHero(false, locales.SetupUpgradeTitle(), locales.SetupUpgradeSubtitle())
 
-	card(k).Key("upgrade-legacy").Style(
+	card().Key("upgrade-legacy").Style(
 		style.Padding(0), style.Gap(0), style.Radius(20),
-		style.BorderWidth(1), style.BorderColor(k.Line),
-	).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+	).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 		if legacy.WrapperAddress != "" {
-			setupInfoRow(k, "upgrade-wrapper-addr", icServer, k.WarnSoft, k.Warn,
+			setupInfoRow("upgrade-wrapper-addr", icServer, adaptiveInk.WarnSoft, adaptiveInk.Warn,
 				locales.SetupUpgradeWrapperAddrTitle(), legacy.WrapperAddress, true, nil)
 		}
 		if len(legacy.Accounts) > 0 {
-			setupInfoRow(k, "upgrade-legacy-accounts", icPerson, k.WarnSoft, k.Warn,
+			setupInfoRow("upgrade-legacy-accounts", icPerson, adaptiveInk.WarnSoft, adaptiveInk.Warn,
 				locales.SetupUpgradeAccountsTitle(), legacyAccountsSummary(legacy.Accounts), false, nil)
 		}
 		if legacy.HasWrapperDir {
-			setupInfoRow(k, "upgrade-wrapper-dir", icDisk, k.Wash, k.Muted,
+			setupInfoRow("upgrade-wrapper-dir", icDisk, adaptiveInk.Wash, adaptiveInk.Muted,
 				locales.SetupUpgradeWrapperDirTitle(), locales.SetupUpgradeWrapperDirSub(), false, nil)
 		}
 	})
@@ -70,7 +70,7 @@ func (a *App) setupUpgrade(k *Ink) {
 		ui.Text(func() string {
 			_ = a.sig.revSetup.Get()
 			return f.upgradeErr
-		}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45), style.TextAlign(style.Center))
+		}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.TextAlign(style.Center))
 	})
 
 	busyFn := func() bool {
@@ -82,7 +82,7 @@ func (a *App) setupUpgrade(k *Ink) {
 		if busy {
 			label = locales.SetupUpgradeClearing()
 		}
-		button(k, buttonPrimary, label, nil).Disabled(busyFn).Style(
+		button(buttonPrimary, label, nil).Disabled(busyFn).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(12),
 		).OnClick(func() {
 			if f.upgradeBusy {

@@ -108,11 +108,11 @@ func lookupHit(url string, l client.Lookup, resource *domain.ResourceMark) clien
 
 // dropZone is where links dragged over the window land, on a screen
 // without home's field: a card lifted over the page.
-func (a *App) dropZone(k *Ink) {
+func (a *App) dropZone() {
 	veil := ui.Box().Key("drop").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 		s.Padding(24), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(k.Ground.Alpha(0.72)),
+		s.Background(adaptiveInk.Ground.Alpha(0.72)),
 		s.Enter(s.Opacity(0)),
 		s.Exit(s.Opacity(0)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
@@ -121,13 +121,13 @@ func (a *App) dropZone(k *Ink) {
 		ui.Column().Key("drop-card").Style(
 			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176), s.Gap(12),
 			s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
-			s.Background(k.Raise), s.BorderWidth(1.5), s.BorderColor(k.Accent), s.BorderStyle(s.Dashed),
+			s.Background(adaptiveInk.Raise), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
 			s.Shadow(s.BoxShadow{X: 0, Y: 24, Blur: 56, Spread: -12, Color: s.RGBA(0, 0, 0, 0.45)}),
 			s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(8)),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
 		).Children(func() {
-			ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(k.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(icLink).Style(s.FontSize(22), s.TextColor(k.Accent))
+			ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(adaptiveInk.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(icLink).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
 			})
 			ui.Text(locales.HomeDropToDownload()).Style(s.FontSize(15), s.FontWeight(650))
 		})

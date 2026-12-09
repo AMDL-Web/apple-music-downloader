@@ -39,7 +39,7 @@ const (
 // download's own tracks. Skeleton rows stand for them until either is
 // there; a failed read of the album says so only where no download lists
 // them. The stage bars show while the download runs.
-func (a *App) pageTracks(k *Ink, accent func() style.Color) {
+func (a *App) pageTracks(accent func() style.Color) {
 	s := a.Store
 	col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Padding(14, 24, 0, 32))
 	bar := ui.AnimateTo(func() float32 {
@@ -90,11 +90,11 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 				ui.DynamicOn(trackStateFn, func(state string) {
 					switch state {
 					case "ready":
-						a.albumTracks(k, accent, bar)
+						a.albumTracks(accent, bar)
 					case "items":
-						a.trackList(k, accent, bar)
+						a.trackList(accent, bar)
 					case "failed":
-						searchFailed(k, s.Search.Album.Err, func() {
+						searchFailed(s.Search.Album.Err, func() {
 							s.RetryAlbum()
 							a.Sync()
 						})
@@ -110,9 +110,9 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 						}, func(count int) {
 							for i := range count {
 								ui.Row().Key(i).Style(style.Height(trackHeight), style.Padding(0, 4, 0, 4), style.Gap(16), style.Align(style.Center)).Children(func() {
-									ui.Row().Style(style.Width(trackNumber), style.Justify(style.End)).Children(func() { skeleton(k, 18, 10) })
-									ui.Column().Style(style.Grow(1)).Children(func() { skeleton(k, float32(140+(i*53)%160), 10) })
-									skeleton(k, 32, 10)
+									ui.Row().Style(style.Width(trackNumber), style.Justify(style.End)).Children(func() { skeleton(18, 10) })
+									ui.Column().Style(style.Grow(1)).Children(func() { skeleton(float32(140+(i*53)%160), 10) })
+									skeleton(32, 10)
 								})
 							}
 						})
@@ -180,7 +180,7 @@ type albumRow struct {
 // albumTracks lists the album's songs by disc using a virtualized ui.List so
 // long albums and playlists only build visible rows each frame, with O(1)
 // AdamID lookup into the active job's items.
-func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
+func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
 	listKey := "album:" + s.Search.Album.ID
 	if a.pageKey != "" {
@@ -218,7 +218,7 @@ func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 						top = 4
 					}
 					ui.Row().Key(r.key).Style(style.Height(28), style.PaddingStart(trackLead), style.Margin(top, 0, 2, 0), style.Align(style.Center)).Children(func() {
-						label(k, locales.AlbumDiscNumber(r.disc))
+						label(locales.AlbumDiscNumber(r.disc))
 					})
 					return
 				}
@@ -235,7 +235,7 @@ func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 					return client.AlbumTrack{ID: r.trackID}
 				}
 				initial := ui.Untrack(lookupTrack)
-				a.trackLine(k, live, initial, func() client.AlbumTrack {
+				a.trackLine(live, initial, func() client.AlbumTrack {
 					t := lookupTrack()
 					if t.Name == "" && initial.Name != "" {
 						return initial
@@ -450,7 +450,7 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
+func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
 
 	rowState := func(watchNext bool) (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
@@ -504,40 +504,40 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 			mode = stateModeWord
 			if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
 				if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
-					disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: k.Warn}
+					disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
 					break
 				}
 				if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
 					if fb.IsLossyDowngrade() {
-						disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: k.Warn}
+						disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: adaptiveInk.Warn}
 					} else {
-						disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: k.Muted}
+						disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: adaptiveInk.Muted}
 					}
 					break
 				}
 			}
-			disp = trackStateDisplay(k, m.item)
+			disp = trackStateDisplay(m.item)
 		case m.mark == store.MarkDone:
 			mode = stateModeWord
 			if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
-				disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: k.Warn}
+				disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
 				break
 			}
 			if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
 				if fb.IsLossyDowngrade() {
-					disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: k.Warn}
+					disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: adaptiveInk.Warn}
 				} else {
-					disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: k.Muted}
+					disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: adaptiveInk.Muted}
 				}
 				break
 			}
-			disp = trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: k.OK}
+			disp = trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: adaptiveInk.OK}
 		case queued || m.mark == store.MarkActive && waiting(m.item):
 			mode = stateModeWord
-			disp = trackStateDisp{ic: icClock, text: locales.TrackStateWaiting(), col: k.Muted}
+			disp = trackStateDisp{ic: icClock, text: locales.TrackStateWaiting(), col: adaptiveInk.Muted}
 		case m.mark == store.MarkActive:
 			mode = stateModeWord
-			disp = trackStateDisp{ic: icDown, text: locales.TileInQueue(), col: k.Accent}
+			disp = trackStateDisp{ic: icDown, text: locales.TileInQueue(), col: adaptiveInk.Accent}
 		case wait:
 			mode = stateModeStarting
 		case th.URL != "":
@@ -602,7 +602,7 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 			if borderHidden.Get() {
 				return style.Transparent
 			}
-			return k.Line
+			return adaptiveInk.Line
 		}),
 		style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
@@ -611,40 +611,40 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 			style.Background(func() style.Color {
 				switch bgMemo.Get() {
 				case 2:
-					return k.WarnSoft.Alpha(0.55)
+					return adaptiveInk.WarnSoft.Alpha(0.55)
 				case 1:
-					return k.AccentSoft.Alpha(0.45)
+					return adaptiveInk.AccentSoft.Alpha(0.45)
 				default:
 					return style.Transparent
 				}
 			}),
-			style.When(hoverableMemo.Get, style.Hover(style.Background(k.Fg.Alpha(0.055)))),
+			style.When(hoverableMemo.Get, style.Hover(style.Background(adaptiveInk.Fg.Alpha(0.055)))),
 		).Group()
 		row.Children(func() {
 			mono(strconv.Itoa(initial.TrackNumber), 12).Style(
 				style.TextColor(func() style.Color {
 					if doneNumMemo.Get() {
-						return k.Muted
+						return adaptiveInk.Muted
 					}
-					return k.Faint
+					return adaptiveInk.Faint
 				}),
 				style.Width(trackNumber), style.TextAlign(style.End),
 			)
-			trackNamesColoredFn(k, titleMemo.Get, initial.ContentRating == "explicit", subTextMemo.Get, func() style.Color {
+			trackNamesColoredFn(titleMemo.Get, initial.ContentRating == "explicit", subTextMemo.Get, func() style.Color {
 				switch subColMemo.Get() {
 				case 1:
-					return k.Warn
+					return adaptiveInk.Warn
 				case 2:
-					return k.Bad
+					return adaptiveInk.Bad
 				default:
-					return k.Muted
+					return adaptiveInk.Muted
 				}
 			})
-			stageCellFn(k, func() *domain.JobItem {
+			stageCellFn(func() *domain.JobItem {
 				_, _, _, _, _, m, _, _, _, _ := rowState(false)
 				return m.item
 			}, accent, bar, a.listStill)
-			trackDuration(k, a.songLength(initial.DurationMS))
+			trackDuration(a.songLength(initial.DurationMS))
 			state := ui.Row().Style(style.Width(trackStateWidth), style.Height(trackControl), style.Gap(6), style.Justify(style.End), style.Align(style.Center))
 			state.Tooltip(tipMemo.Get)
 			state.Children(func() {
@@ -654,11 +654,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 						ui.Icon(stateIcMemo.Get).Style(style.FontSize(13), style.TextColor(stateColMemo.Get))
 						ui.Text(stateTextMemo.Get).Style(style.FontSize(12), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(stateColMemo.Get), style.SingleLine(true))
 					case stateModeStarting:
-						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(k.Muted))
+						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(adaptiveInk.Muted))
 					case stateModeDownload:
 						// A song of a library playlist that the catalog does not
 						// have has no download.
-						a.trackDownload(k, store.TrackHit(ui.Untrack(curTrack)))
+						a.trackDownload(store.TrackHit(ui.Untrack(curTrack)))
 					}
 				})
 			})
@@ -669,12 +669,12 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 // trackNamesFn is a row's title and reactive subtitle; a row without one
 // centers its title in the same height, which lines it up with its number
 // and keeps the rows' rhythm.
-func trackNamesColoredFn(k *Ink, title func() string, explicit bool, sub func() string, subCol func() style.Color) {
+func trackNamesColoredFn(title func() string, explicit bool, sub func() string, subCol func() style.Color) {
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(2), style.Justify(style.Center)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Text(title).Style(style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 			if explicit {
-				explicitBadge(k)
+				explicitBadge()
 			}
 		})
 		ui.Show(func() bool { return sub() != "" }, func() {
@@ -685,13 +685,13 @@ func trackNamesColoredFn(k *Ink, title func() string, explicit bool, sub func() 
 
 // trackDuration is a song's length in its column, "" where it is not
 // known (songLength).
-func trackDuration(k *Ink, length string) {
-	mono(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
+func trackDuration(length string) {
+	mono(length, 12).Style(style.TextColor(adaptiveInk.Muted), style.Width(trackLength), style.TextAlign(style.End))
 }
 
 // trackDurationFn is trackDuration for a reactive length closure.
-func trackDurationFn(k *Ink, length func() string) {
-	monoFn(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
+func trackDurationFn(length func() string) {
+	monoFn(length, 12).Style(style.TextColor(adaptiveInk.Muted), style.Width(trackLength), style.TextAlign(style.End))
 }
 
 // waiting reports a track of a running job that has not started yet; nil
@@ -703,7 +703,7 @@ func waiting(it *domain.JobItem) bool {
 // trackDownload downloads one song of the album alone; it sits faint at rest
 // and rises to full strength via engine GroupHover/GroupFocusWithin/Hover when
 // its row or button is pointed at or focused (0 Go bindings on hover).
-func (a *App) trackDownload(k *Ink, th client.SearchHit) {
+func (a *App) trackDownload(th client.SearchHit) {
 	b := ui.ButtonBase().Key("download").Style(
 		stTrackDownloadBtn,
 		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}}),
@@ -712,6 +712,6 @@ func (a *App) trackDownload(k *Ink, th client.SearchHit) {
 		a.download(th)
 	})
 	b.Children(func() {
-		ui.Icon(icDown).Style(style.FontSize(14), style.TextColor(k.Fg))
+		ui.Icon(icDown).Style(style.FontSize(14), style.TextColor(adaptiveInk.Fg))
 	})
 }

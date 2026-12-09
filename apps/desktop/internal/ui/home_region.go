@@ -16,7 +16,7 @@ import (
 // right of the group tabs, once the logged-in accounts serve two or more:
 // two regions side by side as one pill track, more in a pill that opens a
 // menu, both as tall as the tabs. With one region it draws nothing.
-func (a *App) searchRegion(k *Ink) {
+func (a *App) searchRegion() {
 	s := a.Store
 	ui.DynamicOn(func() string {
 		_ = a.sig.revSearch.Get()
@@ -60,19 +60,19 @@ func (a *App) searchRegion(k *Ink) {
 			a.Sync()
 		})
 		if len(regions) == 2 {
-			track, _ := segmented(k, "search-region", sel, labels, nil)
+			track, _ := segmented("search-region", sel, labels, nil)
 			track.FocusGroup(ui.Horizontal)
 			track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 			track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 		} else {
-			regionMenu(k, sel, regions, labels)
+			regionMenu(sel, regions, labels)
 		}
 	})
 }
 
 // regionMenu is the chosen region in a pill like a tab that opens a scrollable
 // list of storefronts, keeping built-in logged-in account regions first.
-func regionMenu(k *Ink, sel *ui.Signal[int], regions, labels []string) {
+func regionMenu(sel *ui.Signal[int], regions, labels []string) {
 	cur := ui.NewSignal(labels[sel.Peek()])
 	ui.Watch(sel.Get, func(idx, _ int) {
 		if idx >= 0 && idx < len(labels) && cur.Peek() != labels[idx] {
@@ -86,23 +86,23 @@ func regionMenu(k *Ink, sel *ui.Signal[int], regions, labels []string) {
 		style.Cursor(style.CursorPointer),
 		style.Background(func() style.Color {
 			if m.Open() {
-				return k.Track
+				return adaptiveInk.Track
 			}
-			return k.Wash
+			return adaptiveInk.Wash
 		}),
-		style.Hover(style.Background(k.Track)),
+		style.Hover(style.Background(adaptiveInk.Track)),
 	).OnChange(func() {
 		if idx := slices.Index(labels, cur.Peek()); idx >= 0 {
 			sel.Set(idx)
 		}
 	}).Children(func() {
-		ui.Text(cur).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(k.Fg), style.SingleLine(true))
-		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(k.Muted))
+		ui.Text(cur).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true))
+		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 	})
 	m.Popup(func(panel ui.Element) {
 		panel.Style(
 			style.Padding(padControl), style.Gap(1), style.Radius(radiusMenu), style.MinWidth(184),
-			style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 		)
 		renderItems := func() {
@@ -116,10 +116,10 @@ func regionMenu(k *Ink, sel *ui.Signal[int], regions, labels []string) {
 					style.Cursor(style.CursorPointer),
 					style.Background(func() style.Color {
 						if item.Focused() {
-							return k.Accent
+							return adaptiveInk.Accent
 						}
 						if cur.Get() == lbl {
-							return k.Raise
+							return adaptiveInk.Raise
 						}
 						return style.Color{}
 					}),
@@ -129,9 +129,9 @@ func regionMenu(k *Ink, sel *ui.Signal[int], regions, labels []string) {
 						style.FontSize(12.5), style.Grow(1), style.MinWidth(0),
 						style.TextColor(func() style.Color {
 							if item.Focused() {
-								return k.AccentInk
+								return adaptiveInk.AccentInk
 							}
-							return k.Fg
+							return adaptiveInk.Fg
 						}),
 						style.SingleLine(true), style.Ellipsis("…"),
 					)
@@ -139,9 +139,9 @@ func regionMenu(k *Ink, sel *ui.Signal[int], regions, labels []string) {
 						style.Font(MonoFont), style.FontSize(10.5), style.NoShrink(true),
 						style.TextColor(func() style.Color {
 							if item.Focused() {
-								return k.AccentInk
+								return adaptiveInk.AccentInk
 							}
-							return k.Faint
+							return adaptiveInk.Faint
 						}),
 					)
 				})

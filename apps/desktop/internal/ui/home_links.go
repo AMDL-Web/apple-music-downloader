@@ -36,7 +36,7 @@ func metaTextStyle(size float32) style.Attr {
 // linkCards preview the pasted links before they start: one row per link,
 // as wide as the field above them, with its catalog cover and facts and
 // whether it can start.
-func (a *App) linkCards(k *Ink, width func() float32) {
+func (a *App) linkCards(width func() float32) {
 	ui.Column().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Gap(12),
@@ -44,7 +44,7 @@ func (a *App) linkCards(k *Ink, width func() float32) {
 		ui.ForStore(a.omniLinksListStore(), func(l omniLinkSnap) string {
 			return l.URL
 		}, func(item *ui.Store[omniLinkSnap]) {
-			a.linkCard(k, item, width)
+			a.linkCard(item, width)
 		})
 	})
 }
@@ -70,7 +70,7 @@ const (
 	linkPillReady
 )
 
-func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float32) {
+func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 	url := item.Peek().URL
 	findLive := func() *store.Link {
 		for _, l := range a.Store.Omni.Links {
@@ -131,7 +131,7 @@ func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float3
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Padding(padTile), style.PaddingEnd(10), style.Gap(12),
 		style.Radius(radiusTile), style.Align(style.Center),
-		style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line),
+		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
 			if ck.ready {
@@ -148,7 +148,7 @@ func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float3
 							Size:        64,
 							Radius:      radiusControl,
 							Color:       1,
-							Border:      lightCoverBorder(k),
+							Border:      lightCoverBorder(),
 						}
 					})
 				}
@@ -178,10 +178,10 @@ func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float3
 			}
 			ui.Box().Style(
 				style.Width(64), style.Height(64),
-				style.Radius(radiusControl), style.Background(k.Raise2),
+				style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
-				ui.Icon(ic).Style(style.FontSize(20), style.TextColor(k.Faint))
+				ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
 			})
 		})
 
@@ -191,29 +191,29 @@ func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float3
 					return textMemo.Get()[0]
 				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
 				ui.Show(explicitMemo.Get, func() {
-					explicitBadge(k)
+					explicitBadge()
 				})
 			})
 			ui.Text(func() string {
 				return textMemo.Get()[1]
-			}).Style(metaTextStyle(11), style.TextColor(k.Faint), style.Ellipsis("…"), style.SingleLine(true))
+			}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
 			ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
-				ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(k.Bad), style.Ellipsis("…"), style.SingleLine(true))
+				ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
 			})
 		})
 
 		ui.DynamicOn(pillKeyMemo.Get, func(pk linkPillKey) {
 			switch pk.kind {
 			case linkPillNotConnected:
-				pill(k, pillWait, nil, locales.LinkNotConnected())
+				pill(pillWait, nil, locales.LinkNotConnected())
 			case linkPillLookingUp:
-				pill(k, pillWait, nil, locales.LinkLookingUp())
+				pill(pillWait, nil, locales.LinkLookingUp())
 			case linkPillUnsupported:
-				pill(k, pillBad, icCross, locales.LinkNotSupported())
+				pill(pillBad, icCross, locales.LinkNotSupported())
 			case linkPillFailed:
-				pill(k, pillBad, icCross, locales.LinkNotFound())
+				pill(pillBad, icCross, locales.LinkNotFound())
 			case linkPillRunning:
-				pill(k, pillWarn, icWarn, locales.LinkAlreadyRunning())
+				pill(pillWarn, icWarn, locales.LinkAlreadyRunning())
 			case linkPillHeld:
 				if pk.openable {
 					btn := ui.ButtonBase().Key("open-held").Style(
@@ -227,28 +227,28 @@ func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float3
 							}
 						}
 					})
-					btn.Children(func() { pill(k, pillWait, icCheck, locales.LinkInYourLibrary()) })
+					btn.Children(func() { pill(pillWait, icCheck, locales.LinkInYourLibrary()) })
 				} else {
-					pill(k, pillWait, icCheck, locales.LinkInYourLibrary())
+					pill(pillWait, icCheck, locales.LinkInYourLibrary())
 				}
 			case linkPillRefused:
-				pill(k, pillBad, icCross, locales.LinkRefused())
+				pill(pillBad, icCross, locales.LinkRefused())
 			default:
-				pill(k, pillOK, icCheck, locales.LinkReady())
+				pill(pillOK, icCheck, locales.LinkReady())
 			}
 		})
 
 		ui.ButtonBase().Key("remove").Style(
 			style.Width(28), style.Height(28), style.Radius(radiusFull),
 			style.Align(style.Center), style.Justify(style.Center),
-			style.Hover(style.Background(k.Track)),
+			style.Hover(style.Background(adaptiveInk.Track)),
 			style.Cursor(style.CursorPointer),
 		).Label(func() string {
 			return locales.LinkRemove(textMemo.Get()[0])
 		}).OnClick(func() {
 			a.removeLink(url)
 		}).Children(func() {
-			ui.Icon(icCross).Style(style.FontSize(13), style.TextColor(k.Muted))
+			ui.Icon(icCross).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
 		})
 	})
 }
@@ -443,7 +443,7 @@ func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int
 
 // dock is the glass bar over home's cards: what will start on the left,
 // the one button on the right.
-func (a *App) dock(k *Ink, width func() float32) {
+func (a *App) dock(width func() float32) {
 	s := a.Store
 	ui.Row().Key("dock-lane").Style(
 		style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(dockBottom),
@@ -453,7 +453,7 @@ func (a *App) dock(k *Ink, width func() float32) {
 			style.Width(func() style.Length { return style.Px(width()) }),
 			style.Height(dockHeight), style.Padding(dockPad), style.PaddingStart(14),
 			style.Gap(12), style.Radius(radiusFull), style.Align(style.Center),
-			style.BorderWidth(1), style.BorderColor(k.Line),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
 		).Material(glass.Glass{})
 		bar.Children(func() {
@@ -498,7 +498,7 @@ func (a *App) dock(k *Ink, width func() float32) {
 								Color:       1,
 							}
 						})
-						attrs := []style.Attr{style.BorderWidth(1.5), style.BorderColor(k.Raise)}
+						attrs := []style.Attr{style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Raise)}
 						if idx > 0 {
 							attrs = append(attrs, style.Margin(0, 0, 0, -12))
 						}
@@ -527,7 +527,7 @@ func (a *App) dock(k *Ink, width func() float32) {
 						_ = a.sig.revRecords.Get()
 						_, _, _, notes := a.dockStats()
 						return strings.Join(notes, " · ")
-					}).Style(metaTextStyle(11), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+					}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			})
 			ui.Spacer()
@@ -558,7 +558,7 @@ func (a *App) dock(k *Ink, width func() float32) {
 				style.Height(dockHeight-2*dockPad), style.MinWidth(180),
 				style.Padding(0, 20, 0, 20), style.Gap(10), style.Radius(radiusFull),
 				style.Align(style.Center), style.Justify(style.Center),
-				style.Background(k.Pill), style.Cursor(style.CursorPointer),
+				style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
 				style.Hover(style.Opacity(0.92)),
 				style.Disabled(style.Opacity(0.45)),
 			).Disabled(func() bool { return !isReady() }).DimDisabled(false).Label(buttonText)
@@ -569,8 +569,8 @@ func (a *App) dock(k *Ink, width func() float32) {
 				}
 			})
 			b.Children(func() {
-				ui.Text(buttonText).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(k.PillInk), style.SingleLine(true))
-				mono(submitLabel, 11).Style(style.TextColor(k.PillInk.Alpha(0.6)))
+				ui.Text(buttonText).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(adaptiveInk.PillInk), style.SingleLine(true))
+				mono(submitLabel, 11).Style(style.TextColor(adaptiveInk.PillInk.Alpha(0.6)))
 			})
 		})
 	})

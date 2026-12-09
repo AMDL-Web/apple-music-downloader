@@ -221,8 +221,8 @@ func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shad
 
 // lightCoverBorder returns the subtle 1 DIP hairline outline for covers on
 // light surfaces, resolving to transparent in dark mode at paint time.
-func lightCoverBorder(k *Ink) s.Color {
-	return k.CoverBorder
+func lightCoverBorder() s.Color {
+	return adaptiveInk.CoverBorder
 }
 
 // flySourceCoverFn is flySourceCover whose tone, dim, and shadow are read live

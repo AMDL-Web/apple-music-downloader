@@ -21,7 +21,7 @@ const serverEvery = 2 * time.Second
 // setupLocal is the primary native welcome & setup experience on this computer:
 // centered hero, direct Apple ID sign-in or connected summary, downloads folder,
 // and a prominent primary action button.
-func (a *App) setupLocal(k *Ink) {
+func (a *App) setupLocal() {
 	c := ui.Current()
 	f := &a.su
 	f.ensureSignals()
@@ -91,7 +91,7 @@ func (a *App) setupLocal(k *Ink) {
 		f.login.syncSignals()
 	}, nil)
 
-	a.setupHeroFn(k, false, func() (string, string) {
+	a.setupHeroFn(false, func() (string, string) {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
@@ -126,37 +126,37 @@ func (a *App) setupLocal(k *Ink) {
 		return kind
 	}, func(layoutKind setupAccountKind) {
 		if layoutKind == setupAccountCredentials {
-			a.setupSignInCard(k)
-			a.setupFolderCard(k, a.localApplied)
+			a.setupSignInCard()
+			a.setupFolderCard(a.localApplied)
 			return
 		}
-		card(k).Style(
+		card().Style(
 			style.Padding(0), style.Gap(0), style.Radius(20),
-			style.BorderWidth(1), style.BorderColor(k.Line),
-		).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
-			a.accountSummaryRow(k, layoutKind)
-			a.folderRow(k, a.localApplied)
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+		).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+			a.accountSummaryRow(layoutKind)
+			a.folderRow(a.localApplied)
 		})
-		a.setupLocalCTA(k, layoutKind)
+		a.setupLocalCTA(layoutKind)
 	})
 }
 
-func (a *App) setupLocalCTA(k *Ink, kind setupAccountKind) {
+func (a *App) setupLocalCTA(kind setupAccountKind) {
 	switch kind {
 	case setupAccountUnchecked:
-		button(k, buttonPrimary, locales.ActionStart(), nil).Style(
+		button(buttonPrimary, locales.ActionStart(), nil).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(12),
 		).OnClick(func() {
 			a.startLocal()
 		})
 	case setupAccountReady:
-		button(k, buttonPrimary, locales.ActionOpenAMDL(), nil).Style(
+		button(buttonPrimary, locales.ActionOpenAMDL(), nil).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(12),
 		).OnClick(func() {
 			a.Go(ScreenHome)
 		})
 	default:
-		button(k, buttonPlain, locales.SetupFinishLater(), nil).Style(
+		button(buttonPlain, locales.SetupFinishLater(), nil).Style(
 			style.Width(style.Fill), style.Height(40), style.Radius(12),
 		).OnClick(func() {
 			a.Go(ScreenHome)
@@ -220,18 +220,18 @@ func (a *App) setupAccountMode() setupAccountKind {
 	}
 }
 
-func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
+func (a *App) accountSummaryRow(kind setupAccountKind) {
 	title := locales.AccountAppleID()
 	switch kind {
 	case setupAccountUnchecked:
-		setupInfoRow(k, "account", icPerson, k.AccentSoft, k.Accent, title, locales.SetupStartAccountHint(), false, nil)
+		setupInfoRow("account", icPerson, adaptiveInk.AccentSoft, adaptiveInk.Accent, title, locales.SetupStartAccountHint(), false, nil)
 	case setupAccountStarting:
-		setupInfoRow(k, "account", icPerson, k.Wash, k.Muted, title, locales.SetupStartingAMDL(), false, func() {
-			ui.Spinner().Style(style.FontSize(16), style.TextColor(k.Accent))
+		setupInfoRow("account", icPerson, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.SetupStartingAMDL(), false, func() {
+			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountChecking:
-		setupInfoRow(k, "account", icPerson, k.Wash, k.Muted, title, locales.SetupStartingAMDL(), false, func() {
-			ui.Spinner().Style(style.FontSize(16), style.TextColor(k.Accent))
+		setupInfoRow("account", icPerson, adaptiveInk.Wash, adaptiveInk.Muted, title, locales.SetupStartingAMDL(), false, func() {
+			ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 		})
 	case setupAccountStartErr:
 		ui.Dynamic(func() {
@@ -240,8 +240,8 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 			_ = a.sig.revLogin.Get()
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.appRuntime.Get()
-			setupInfoRow(k, "account", icWarn, k.BadSoft, k.Bad, "AMDL", a.Act.StartErr(), false, func() {
-				button(k, buttonPlain, locales.ActionRestart(), nil).Style(style.Height(30)).OnClick(func() {
+			setupInfoRow("account", icWarn, adaptiveInk.BadSoft, adaptiveInk.Bad, "AMDL", a.Act.StartErr(), false, func() {
+				button(buttonPlain, locales.ActionRestart(), nil).Style(style.Height(30)).OnClick(func() {
 					a.Act.Reconnect()
 					a.Sync()
 				})
@@ -264,8 +264,8 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 				if len(w.Remote.Regions) > 0 {
 					sub += " · " + locales.RemoteWrapperRegionsCount(len(w.Remote.Regions))
 				}
-				setupInfoRow(k, "account", icServer, k.OKSoft, k.OK, locales.FieldGroupRemoteWrapper(), sub, true, func() {
-					pill(k, pillOK, icCheck, locales.RemoteWrapperConnected())
+				setupInfoRow("account", icServer, adaptiveInk.OKSoft, adaptiveInk.OK, locales.FieldGroupRemoteWrapper(), sub, true, func() {
+					pill(pillOK, icCheck, locales.RemoteWrapperConnected())
 				})
 				return
 			}
@@ -273,8 +273,8 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 			if w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(w.Remote.Regions) > 0 {
 				sub += " · " + locales.RemoteWrapperExtraRegions(len(w.Remote.Regions))
 			}
-			setupInfoRow(k, "account", icPerson, k.OKSoft, k.OK, title, sub, false, func() {
-				pill(k, pillOK, icCheck, locales.StatusSignedIn())
+			setupInfoRow("account", icPerson, adaptiveInk.OKSoft, adaptiveInk.OK, title, sub, false, func() {
+				pill(pillOK, icCheck, locales.StatusSignedIn())
 			})
 		})
 	}
@@ -288,7 +288,7 @@ const (
 	signInFaceCode
 )
 
-func (a *App) setupSignInCard(k *Ink) {
+func (a *App) setupSignInCard() {
 	c := ui.Current()
 	f := &a.su
 	faceFn := func() signInCardFace {
@@ -316,9 +316,9 @@ func (a *App) setupSignInCard(k *Ink) {
 		}
 	})
 
-	card(k).Key("account").Style(
+	card().Key("account").Style(
 		style.Padding(0), style.Gap(0), style.Radius(20),
-		style.BorderWidth(1), style.BorderColor(k.Line),
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		a.setupAnimatedHeight("setup-signin-clip", func() {
 			ui.Column().Style(
@@ -330,11 +330,11 @@ func (a *App) setupSignInCard(k *Ink) {
 				ui.DynamicOn(faceFn, func(face signInCardFace) {
 					switch face {
 					case signInFaceCode:
-						a.setupCode(k)
+						a.setupCode()
 					case signInFaceRemoteWrapper:
-						a.setupRemoteWrapper(k)
+						a.setupRemoteWrapper()
 					default:
-						a.setupCredentials(k)
+						a.setupCredentials()
 					}
 					if face != signInFaceRemoteWrapper {
 						ui.Show(func() bool {
@@ -352,7 +352,7 @@ func (a *App) setupSignInCard(k *Ink) {
 								_ = a.sig.revConfig.Get()
 								_ = a.sig.appRuntime.Get()
 								return loginError(a.Store.Login.Code, a.Store.Login.Err)
-							}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+							}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 						})
 					}
 				})
@@ -361,7 +361,7 @@ func (a *App) setupSignInCard(k *Ink) {
 	})
 }
 
-func (a *App) setupCredentials(k *Ink) {
+func (a *App) setupCredentials() {
 	f := &a.su.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -392,7 +392,7 @@ func (a *App) setupCredentials(k *Ink) {
 		a.Sync()
 	}
 	ui.Column().Style(style.Gap(10)).Children(func() {
-		userBox, user := fieldBox(k, "setup-apple-id", f.userSig, locales.AccountAppleID(), false)
+		userBox, user := fieldBox("setup-apple-id", f.userSig, locales.AccountAppleID(), false)
 		userBox.Style(style.Height(38), style.Width(style.Fill))
 		user.OnChange(func() {
 			f.user = f.userSig.Peek()
@@ -400,7 +400,7 @@ func (a *App) setupCredentials(k *Ink) {
 		}).OnSubmit(submit)
 		user.Disabled(waitFn)
 
-		box, pass := fieldBox(k, "setup-password", f.passSig, locales.AccountPassword(), false)
+		box, pass := fieldBox("setup-password", f.passSig, locales.AccountPassword(), false)
 		box.Style(style.Height(38), style.Width(style.Fill))
 		pass.Password(true).OnChange(func() {
 			f.pass = f.passSig.Peek()
@@ -414,12 +414,12 @@ func (a *App) setupCredentials(k *Ink) {
 				if wait {
 					text = locales.ActionLoggingIn()
 				}
-				button(k, buttonPrimary, text, nil).Disabled(func() bool {
+				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn() || !readyFn()
 				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
 			})
 			ui.Show(waitFn, func() {
-				button(k, buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+				button(buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
 					a.Store.CancelLogin()
 					a.Sync()
 				})
@@ -430,7 +430,7 @@ func (a *App) setupCredentials(k *Ink) {
 
 const setupRemoteWrapperProbeKey = "setup.wrapper.address"
 
-func (a *App) setupRemoteWrapper(k *Ink) {
+func (a *App) setupRemoteWrapper() {
 	f := &a.su
 	cf := &a.Store.Config
 	f.ensureSignals()
@@ -508,7 +508,7 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 
 	ui.Column().Style(style.Gap(10)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			urlBox, urlIn := fieldBox(k, "setup-rw-addr", f.rwAddrSig, "https://wrapper.example.com", true)
+			urlBox, urlIn := fieldBox("setup-rw-addr", f.rwAddrSig, "https://wrapper.example.com", true)
 			urlBox.Style(style.Height(38), style.Grow(1))
 			urlIn.OnChange(func() {
 				f.rwAddr = f.rwAddrSig.Peek()
@@ -527,35 +527,35 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 				style.Background(func() style.Color {
 					switch testVisualFn().state {
 					case 1:
-						return k.Raise2
+						return adaptiveInk.Raise2
 					case 2:
-						return k.OKSoft
+						return adaptiveInk.OKSoft
 					case 3:
-						return k.BadSoft
+						return adaptiveInk.BadSoft
 					default:
-						return k.Raise
+						return adaptiveInk.Raise
 					}
 				}),
 				style.BorderColor(func() style.Color {
 					switch testVisualFn().state {
 					case 2:
-						return k.OK.Alpha(0.32)
+						return adaptiveInk.OK.Alpha(0.32)
 					case 3:
-						return k.Bad.Alpha(0.32)
+						return adaptiveInk.Bad.Alpha(0.32)
 					default:
-						return k.Line2
+						return adaptiveInk.Line2
 					}
 				}),
 				style.TextColor(func() style.Color {
 					switch testVisualFn().state {
 					case 1:
-						return k.Muted
+						return adaptiveInk.Muted
 					case 2:
-						return k.OK
+						return adaptiveInk.OK
 					case 3:
-						return k.Bad
+						return adaptiveInk.Bad
 					default:
-						return k.Fg
+						return adaptiveInk.Fg
 					}
 				}),
 				style.Hover(style.Opacity(0.9)),
@@ -582,22 +582,22 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 				ui.DynamicOn(testVisualFn, func(v rwTestVisual) {
 					switch v.state {
 					case 1:
-						ui.Text(locales.ActionTesting()).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(k.Muted), style.SingleLine(true))
+						ui.Text(locales.ActionTesting()).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 					case 2:
-						ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(k.OK), style.NoShrink(true))
-						ui.Text(strconv.FormatInt(v.latency, 10)+" ms").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(k.OK), style.SingleLine(true))
+						ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.OK), style.NoShrink(true))
+						ui.Text(strconv.FormatInt(v.latency, 10)+" ms").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.OK), style.SingleLine(true))
 					case 3:
-						ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(k.Bad), style.NoShrink(true))
-						ui.Text(locales.ActionTestFailed()).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(k.Bad), style.SingleLine(true))
+						ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.NoShrink(true))
+						ui.Text(locales.ActionTestFailed()).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Bad), style.SingleLine(true))
 					default:
-						ui.Text(locales.ActionTest()).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(k.Fg), style.SingleLine(true))
+						ui.Text(locales.ActionTest()).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true))
 					}
 				})
 			})
 		})
 
 		tokShown := ui.NewSignal(false)
-		tokBox, tokIn := fieldBoxSecret(k, "setup-rw-token", f.rwTokenSig, tokShown, locales.SetupRemoteWrapperTokenPlaceholder(), true)
+		tokBox, tokIn := fieldBoxSecret("setup-rw-token", f.rwTokenSig, tokShown, locales.SetupRemoteWrapperTokenPlaceholder(), true)
 		tokBox.Style(style.Height(38), style.Width(style.Fill))
 		tokIn.OnChange(func() {
 			f.rwToken = f.rwTokenSig.Peek()
@@ -613,7 +613,7 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 				if saving {
 					text = locales.ActionConnecting()
 				}
-				button(k, buttonPrimary, text, nil).Disabled(func() bool {
+				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || saving || !readyFn()
 				}).Style(style.Width(style.Fill), style.Height(40), style.Radius(10)).OnClick(submit)
 			})
@@ -637,14 +637,14 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 				return
 			}
 			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
-				ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(k.Bad), style.NoShrink(true))
-				ui.Text(errText).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0))
+				ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.NoShrink(true))
+				ui.Text(errText).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0))
 			})
 		})
 	})
 }
 
-func (a *App) setupCode(k *Ink) {
+func (a *App) setupCode() {
 	f := &a.su.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -668,7 +668,7 @@ func (a *App) setupCode(k *Ink) {
 	}
 	ui.Column().Style(style.Gap(10)).Children(func() {
 		ui.Text(locales.AccountCodePrompt()).Style(style.FontSize(13), style.FontWeight(600))
-		box, in := fieldBox(k, "setup-code", f.codeSig, locales.AccountSixDigitCode(), true)
+		box, in := fieldBox("setup-code", f.codeSig, locales.AccountSixDigitCode(), true)
 		box.Style(style.Height(40), style.Width(style.Fill))
 		in.OnChange(func() {
 			f.code = f.codeSig.Peek()
@@ -682,14 +682,14 @@ func (a *App) setupCode(k *Ink) {
 				if wait {
 					text = locales.ActionVerifying()
 				}
-				button(k, buttonPrimary, text, nil).Disabled(func() bool {
+				button(buttonPrimary, text, nil).Disabled(func() bool {
 					return !sixDigits(f.codeSig.Get()) || waitFn()
 				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
 				again := locales.ActionStartOver()
 				if wait {
 					again = locales.ActionCancel()
 				}
-				button(k, buttonPlain, again, nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+				button(buttonPlain, again, nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
 					a.Store.CancelLogin()
 					f.code = ""
 					f.codeSig.Set("")
@@ -700,18 +700,18 @@ func (a *App) setupCode(k *Ink) {
 	})
 }
 
-func (a *App) setupFolderCard(k *Ink, appliedFn func() bool) {
-	card(k).Style(
+func (a *App) setupFolderCard(appliedFn func() bool) {
+	card().Style(
 		style.Padding(0), style.Gap(0), style.Radius(16),
-		style.BorderWidth(1), style.BorderColor(k.Line),
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
-		a.folderRow(k, appliedFn)
+		a.folderRow(appliedFn)
 	})
 }
 
 // folderRow is where downloads go and the room left there, as the running
 // backend reports it.
-func (a *App) folderRow(k *Ink, appliedFn func() bool) {
+func (a *App) folderRow(appliedFn func() bool) {
 	title := locales.SetupDownloads()
 	type folderRowKey struct {
 		path  string
@@ -739,15 +739,15 @@ func (a *App) folderRow(k *Ink, appliedFn func() bool) {
 		return folderRowKey{path: st.Path, state: line.State, text: line.Text}
 	}, func(fk folderRowKey) {
 		if fk.path == "" {
-			setupInfoRow(k, "folder", icDisk, k.Wash, k.Muted, title, fk.text, true, nil)
+			setupInfoRow("folder", icDisk, adaptiveInk.Wash, adaptiveInk.Muted, title, fk.text, true, nil)
 			return
 		}
-		wellBg, icColor := k.Wash, k.Muted
+		wellBg, icColor := adaptiveInk.Wash, adaptiveInk.Muted
 		if fk.state == setup.Failed {
-			wellBg, icColor = k.BadSoft, k.Bad
+			wellBg, icColor = adaptiveInk.BadSoft, adaptiveInk.Bad
 		}
-		setupInfoRow(k, "folder", icDisk, wellBg, icColor, title, fk.text, false, func() {
-			button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).Style(style.Height(30)).OnClick(func() {
+		setupInfoRow("folder", icDisk, wellBg, icColor, title, fk.text, false, func() {
+			button(buttonGhost, locales.ActionChangeEllipsis(), nil).Style(style.Height(30)).OnClick(func() {
 				a.Act.ChooseFolder(fk.path, func(dir string) {
 					a.Store.SetConfig("download.downloads_dir", dir)
 					a.Sync()

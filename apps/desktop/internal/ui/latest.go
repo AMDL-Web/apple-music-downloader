@@ -20,7 +20,7 @@ const wallTile, wallCompact, wallGap = 64, 44, 12
 // latestHero shows the download that finished last while nothing
 // downloads, where the "downloading now" hero goes and in its colors: its
 // motion cover, and how much landed where the percent would be.
-func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
+func (a *App) latestHero(initial *store.Job, compact bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {
@@ -88,7 +88,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 				}
 				return locales.LatestDownload()
 			}
-			a.heroNames(k, curJob, kickerFn, hcLive, compact, namesW)
+			a.heroNames(curJob, kickerFn, hcLive, compact, namesW)
 		})
 		if compact {
 			return
@@ -143,7 +143,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 						})
 						return
 					}
-					button(k, buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
+					button(buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
 					b := ui.ButtonBase().Style(
 						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
 						s.Align(s.Center), s.Justify(s.Center),
@@ -163,7 +163,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 // recentWall is the downloads that finished before the hero's, newest
 // first, as one row of covers as wide as the screen. A cover opens its
 // page, and its motion cover plays under the pointer.
-func (a *App) recentWall(k *Ink, compact func() bool) {
+func (a *App) recentWall(compact func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	type wallSnap struct {
@@ -245,7 +245,7 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 					ui.Spacer()
 					metaTextFn(func() string {
 						return locales.LatestDownloadedCount(doneCount())
-					}, 11).Style(s.TextColor(k.Muted))
+					}, 11).Style(s.TextColor(adaptiveInk.Muted))
 				})
 			})
 			ui.Row().Style(s.Gap(wallGap), s.Padding(2, 0, 4, 0)).Children(func() {
@@ -260,7 +260,7 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 					})
 				})
 				ui.ForStore(wallStore, func(st wallJobSnap) string { return st.ID }, func(item *ui.Store[wallJobSnap]) {
-					a.wallCover(k, item, mk.size)
+					a.wallCover(item, mk.size)
 				})
 			})
 		})
@@ -272,7 +272,7 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 // wallCover is one cover of the recent row, lifted and playing its motion
 // cover while hovered, and while the album page flies from or back to it,
 // so that the cover landing here goes on playing, then fades out.
-func (a *App) wallCover(k *Ink, item *ui.Store[wallJobSnap], size float32) {
+func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 	jobID := item.Peek().ID
 	nameMemo := item.Select(func(st *wallJobSnap) string { return st.asJob().Name() })
 	coverMemo := item.Select(func(st *wallJobSnap) struct {

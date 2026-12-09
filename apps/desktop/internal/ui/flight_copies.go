@@ -32,7 +32,7 @@ func (f *flight) wallShown() float32 {
 // page's, the one's text fading out in it as the other's fades in; and the
 // label as it swaps (flyLabel). Where they have not moved, they are their
 // matches, drawn as those are.
-func (a *App) flightCopies(k *Ink) {
+func (a *App) flightCopies() {
 	a.ensureSignals()
 	c := ui.Current()
 	f := &a.fly
@@ -90,7 +90,7 @@ func (a *App) flightCopies(k *Ink) {
 					g := lerp(gilt(src.hi), gilt(dst.hi), t)
 					fg := mixResolved(src.color, dst.fg, t, dark)
 					if fg.A == 0 {
-						fg = resolveColor(k.Muted, dark)
+						fg = resolveColor(adaptiveInk.Muted, dark)
 					}
 					return g, fg
 				}
@@ -169,15 +169,15 @@ func (a *App) flightCopies(k *Ink) {
 						dark := a.isDark(c)
 						col := mixResolved(f.src[p].color, f.pills[p].fg, f.travel(), dark)
 						if col.A == 0 {
-							return resolveColor(k.Muted, dark)
+							return resolveColor(adaptiveInk.Muted, dark)
 						}
 						return col
 					}
 					var el ui.Element
 					if pk.warn {
-						el = warnTag(k, pk.text)
+						el = warnTag(pk.text)
 					} else {
-						el = tagFn(k, pk.text, false, fgFn)
+						el = tagFn(pk.text, false, fgFn)
 					}
 					el.Key("pill-copy-"+strconv.Itoa(int(p))).Style(
 						style.Position(style.Absolute),
@@ -325,8 +325,8 @@ func (a *App) flightCopies(k *Ink) {
 						}),
 					)
 				}
-				placeKicker(label(k, kk.srcText), false)
-				placeKicker(label(k, kk.dstText), true)
+				placeKicker(label(kk.srcText), false)
+				placeKicker(label(kk.dstText), true)
 			})
 
 			// 5. Morphing text parts (title, artist, etc.) mounted once per

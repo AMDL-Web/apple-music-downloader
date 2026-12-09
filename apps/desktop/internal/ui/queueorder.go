@@ -163,7 +163,7 @@ func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[strin
 // upNext is the jobs that run and those that wait, in the order they will
 // run: the running ones first, which stay put, then the queued, which drag
 // to another place, or move with Option-Up and Option-Down.
-func (a *App) upNext(k *Ink, compact func() bool) {
+func (a *App) upNext(compact func() bool) {
 	d := &a.qd
 	d.ensureSignals()
 	d.compact = compact
@@ -195,17 +195,17 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 				nRun, nOrd := counts[0], counts[1]
 				switch {
 				case nRun > 0 && nOrd > 0:
-					ui.Text(locales.QueueOrderActive()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Muted))
-					metaText(locales.QueueOrderRunningQueued(nRun, nOrd), 11).Style(style.TextColor(k.Faint))
+					ui.Text(locales.QueueOrderActive()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
+					metaText(locales.QueueOrderRunningQueued(nRun, nOrd), 11).Style(style.TextColor(adaptiveInk.Faint))
 				case nRun > 0:
-					ui.Text(locales.QueueOrderDownloading()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Muted))
+					ui.Text(locales.QueueOrderDownloading()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
 					if nRun > 1 {
-						mono(fmt.Sprint(nRun), 11).Style(style.TextColor(k.Faint))
+						mono(fmt.Sprint(nRun), 11).Style(style.TextColor(adaptiveInk.Faint))
 					}
 				default:
-					ui.Text(locales.QueueOrderUpNext()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Muted))
+					ui.Text(locales.QueueOrderUpNext()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
 					if nOrd > 0 {
-						mono(fmt.Sprint(nOrd), 11).Style(style.TextColor(k.Faint))
+						mono(fmt.Sprint(nOrd), 11).Style(style.TextColor(adaptiveInk.Faint))
 					}
 				}
 			})
@@ -225,7 +225,7 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 			ui.ForStore(runStore, func(s upNextJobSnap) string { return s.ID }, func(item *ui.Store[upNextJobSnap]) {
 				id := item.Peek().ID
 				idxMemo := item.Select(func(s *upNextJobSnap) int { return s.Index })
-				a.jobRow(k, id, a.Store.Job(id), compact, func(row ui.Element) {
+				a.jobRow(id, a.Store.Job(id), compact, func(row ui.Element) {
 					row.Style(
 						style.Position(style.Absolute),
 						style.Top(func() style.Length {
@@ -239,8 +239,8 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 
 			ui.ForStore(queuedStore, func(s upNextJobSnap) string { return s.ID }, func(item *ui.Store[upNextJobSnap]) {
 				id := item.Peek().ID
-				a.jobRow(k, id, a.Store.Job(id), compact, func(row ui.Element) {
-					a.queuedRow(k, row, id, item)
+				a.jobRow(id, a.Store.Job(id), compact, func(row ui.Element) {
+					a.queuedRow(row, id, item)
 				})
 			})
 
@@ -262,8 +262,8 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 						return style.Px(float32(len(running)+idx)*queueRow + 4)
 					}),
 					style.Left(10), style.Right(10), style.Height(queueRow-8),
-					style.Radius(radiusControl), style.Background(k.AccentSoft),
-					style.BorderWidth(1.5), style.BorderColor(k.Accent), style.BorderStyle(style.Dashed),
+					style.Radius(radiusControl), style.Background(adaptiveInk.AccentSoft),
+					style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Accent), style.BorderStyle(style.Dashed),
 					queueSlide,
 				).PassThrough(true)
 			})
@@ -273,7 +273,7 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 
 // queuedRow makes row, a queued job's row below running ones, a row that
 // drags and moves with the keyboard.
-func (a *App) queuedRow(k *Ink, row ui.Element, id string, item *ui.Store[upNextJobSnap]) {
+func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]) {
 	c := ui.Current()
 	s, d := a.Store, &a.qd
 
@@ -518,7 +518,7 @@ func (a *App) bindQueueRoot(root ui.Element) {
 
 // queueDragGhost paints the lifted floating copy of the queued job currently
 // being dragged while its stationary row stays hidden in place.
-func (a *App) queueDragGhost(k *Ink) {
+func (a *App) queueDragGhost() {
 	d := &a.qd
 	d.ensureSignals()
 	ui.Show(func() bool {
@@ -547,8 +547,8 @@ func (a *App) queueDragGhost(k *Ink) {
 			}),
 			style.Height(queueRow),
 			style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
-			style.Background(k.Raise), style.Radius(radiusControl),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Background(adaptiveInk.Raise), style.Radius(radiusControl),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
 			style.Opacity(0.85),
 			style.ZIndex(50),
@@ -557,7 +557,7 @@ func (a *App) queueDragGhost(k *Ink) {
 				return style.Transform{X: p.X - d.grabX, Y: p.Y - d.grabY}
 			}),
 		).Children(func() {
-			a.rowCover(k, func() rowCoverState {
+			a.rowCover(func() rowCoverState {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revQueueDrag.Get()
 				j := curJob()
@@ -569,7 +569,7 @@ func (a *App) queueDragGhost(k *Ink) {
 					_ = a.sig.revQueueDrag.Get()
 					return curJob().Name()
 				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
-				a.rowSubFn(k, func() string {
+				a.rowSubFn(func() string {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revQueueDrag.Get()
 					return a.jobSubtitle(curJob())
@@ -589,13 +589,13 @@ func (a *App) queueDragGhost(k *Ink) {
 					al, _ := a.jobAlbum(j)
 					return widgets.AlbumBar{
 						Album:     al,
-						Completed: k.OK,
-						Skipped:   k.Skip,
-						Failed:    k.Bad,
-						Cancelled: k.Muted,
+						Completed: adaptiveInk.OK,
+						Skipped:   adaptiveInk.Skip,
+						Failed:    adaptiveInk.Bad,
+						Cancelled: adaptiveInk.Muted,
 						Working:   AccentFor(jobPalette(j, false), a.rawTokens(c)),
-						Live:      k.Fg.Alpha(0.32),
-						Track:     k.Track,
+						Live:      adaptiveInk.Fg.Alpha(0.32),
+						Track:     adaptiveInk.Track,
 						Still:     true,
 					}
 				})
@@ -605,19 +605,19 @@ func (a *App) queueDragGhost(k *Ink) {
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revQueueDrag.Get()
 						return a.jobCount(curJob())
-					}, 11).Style(style.TextColor(k.Muted))
+					}, 11).Style(style.TextColor(adaptiveInk.Muted))
 					ui.Spacer()
 					metaTextFn(func() string {
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revQueueDrag.Get()
 						j := curJob()
-						note, _ := rowNote(j, k, a.jobQualityText(j), isCompact())
+						note, _ := rowNote(j, a.jobQualityText(j), isCompact())
 						return note
 					}, 11).Style(style.TextColor(func() style.Color {
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revQueueDrag.Get()
 						j := curJob()
-						_, col := rowNote(j, k, a.jobQualityText(j), isCompact())
+						_, col := rowNote(j, a.jobQualityText(j), isCompact())
 						return col
 					}), style.Ellipsis("…"))
 				})
@@ -629,7 +629,7 @@ func (a *App) queueDragGhost(k *Ink) {
 						_ = a.sig.revQueueDrag.Get()
 						return curJob().Phase()
 					}, func(_ store.Phase) {
-						statusPill(k, curJob())
+						statusPill(curJob())
 					})
 				})
 			})
@@ -637,7 +637,7 @@ func (a *App) queueDragGhost(k *Ink) {
 				style.Width(28), style.Height(28), style.Radius(radiusControl),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
-				ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(k.Faint))
+				ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(adaptiveInk.Faint))
 			})
 		})
 	})

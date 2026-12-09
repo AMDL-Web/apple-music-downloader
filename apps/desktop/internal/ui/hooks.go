@@ -89,22 +89,22 @@ func (d *hookSheet) ensureSignals() {
 
 // hookLook is the icon and tile color of a hook: what kind of service it
 // calls, or a command.
-func hookLook(k *Ink, kind string, command bool) (*ui.SVG, style.Color) {
+func hookLook(kind string, command bool) (*ui.SVG, style.Color) {
 	switch {
 	case command:
-		return icTerminal, k.TileSettings
+		return icTerminal, adaptiveInk.TileSettings
 	case kind == "notify":
-		return icBell, k.TileDisk
+		return icBell, adaptiveInk.TileDisk
 	case kind == "library":
-		return icSync, k.TileSystem
+		return icSync, adaptiveInk.TileSystem
 	}
-	return icLink, k.TileQueue
+	return icLink, adaptiveInk.TileQueue
 }
 
 // hookList is the Hooks section: the master switch, then each hook of
 // hooks.yaml. A webhook is switched, tested, edited and deleted here; a
 // command shows where it is edited, the file.
-func (a *App) hookList(k *Ink) {
+func (a *App) hookList() {
 	ui.Show(func() bool {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
@@ -127,11 +127,11 @@ func (a *App) hookList(k *Ink) {
 		})
 		// The master switch is the card's first row, as a section's own switch
 		// is among its fields (fieldRow).
-		ui.Column().Key("hook-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+		ui.Column().Key("hook-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			// Built from the right, so the switch, not its title, is what
 			// "Run hooks" names first.
 			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.Align(style.Center)).Children(func() {
-				toggle(k, "hooks-on", onSig, locales.HookRunHooks()).OnChange(func() {
+				toggle("hooks-on", onSig, locales.HookRunHooks()).OnChange(func() {
 					a.Store.SetHooksEnabled(onSig.Peek())
 					a.Sync()
 				})
@@ -141,7 +141,7 @@ func (a *App) hookList(k *Ink) {
 					h := a.Store.Server.Hooks
 					return h != nil && len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0
 				}, func() {
-					button(k, buttonPlain, locales.HookAddHook(), icPlus).OnClick(func() {
+					button(buttonPlain, locales.HookAddHook(), icPlus).OnClick(func() {
 						a.openHookSheet(nil, "")
 					})
 				})
@@ -159,7 +159,7 @@ func (a *App) hookList(k *Ink) {
 					return len(a.Store.Server.HookPresets) > 0
 				}, func() {
 					ui.Column().Key("presets").Style(style.Padding(14, 0, 14, 0)).Children(func() {
-						a.presetGrid(k, func(id string) { a.openHookSheet(nil, id) })
+						a.presetGrid(func(id string) { a.openHookSheet(nil, id) })
 					})
 				})
 			}, func() {
@@ -169,14 +169,14 @@ func (a *App) hookList(k *Ink) {
 				ui.ForStore(a.hooksListStore(), func(h hookSnap) string {
 					return h.Key
 				}, func(item *ui.Store[hookSnap]) {
-					a.hookRow(k, item)
+					a.hookRow(item)
 				})
 			})
 		})
 	})
 }
 
-func (a *App) hookRow(k *Ink, item *ui.Store[hookSnap]) {
+func (a *App) hookRow(item *ui.Store[hookSnap]) {
 	initE := item.Peek()
 	entryName := initE.Name
 	command := initE.Type != "webhook"
@@ -224,7 +224,7 @@ func (a *App) hookRow(k *Ink, item *ui.Store[hookSnap]) {
 		if initE.PresetFound {
 			presetKind = initE.PresetKind
 		}
-		ic, tile := hookLook(k, presetKind, command)
+		ic, tile := hookLook(presetKind, command)
 		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 		})
@@ -234,14 +234,14 @@ func (a *App) hookRow(k *Ink, item *ui.Store[hookSnap]) {
 				style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
 				style.TextColor(func() style.Color {
 					if !activeMemo.Get() {
-						return k.Faint
+						return adaptiveInk.Faint
 					}
-					return k.Fg
+					return adaptiveInk.Fg
 				}),
 			)
 			ui.DynamicOn(func() hookSubKey {
 				h := subSnapMemo.Get()
-				sub, col := a.hookSubtitleSnap(k, h, h.Type != "webhook")
+				sub, col := a.hookSubtitleSnap(h, h.Type != "webhook")
 				return hookSubKey{sub: sub, col: col}
 			}, func(sk hookSubKey) {
 				metaText(sk.sub, 11).Style(style.TextColor(sk.col), style.SingleLine(true), style.Ellipsis("…"))
@@ -250,25 +250,25 @@ func (a *App) hookRow(k *Ink, item *ui.Store[hookSnap]) {
 		ui.DynamicOn(chipsMemo.Get, func(ck hookChipsKey) {
 			ui.Row().Style(style.Gap(6), style.Shrink(4), style.MinWidth(0)).Children(func() {
 				// One chip for the events, so a narrow row cuts one label.
-				chip(k, ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+				chip(ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 				if ck.types != "" {
-					chip(k, ck.types, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+					chip(ck.types, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 				}
 			})
 			if ck.runs != "" {
-				mono(ck.runs, 11.5).Style(style.TextColor(k.Muted), style.SingleLine(true))
+				mono(ck.runs, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 			}
 		})
 		// One width for either kind of row, so the chips end in a line.
 		ui.Row().Style(style.Width(hookControls), style.Gap(10), style.Align(style.Center), style.Justify(style.End)).Children(func() {
 			if command {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
-					ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(k.Faint))
-					mono("hooks.yaml", 11).Style(style.TextColor(k.Faint))
+					ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+					mono("hooks.yaml", 11).Style(style.TextColor(adaptiveInk.Faint))
 				})
 				return
 			}
-			a.webhookControls(k, entryName, item)
+			a.webhookControls(entryName, item)
 		})
 	})
 }
@@ -277,8 +277,8 @@ func (a *App) hookRow(k *Ink, item *ui.Store[hookSnap]) {
 // and menu.
 const hookControls = 150
 
-func (a *App) webhookControls(k *Ink, name string, item *ui.Store[hookSnap]) {
-	button(k, buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
+func (a *App) webhookControls(name string, item *ui.Store[hookSnap]) {
+	button(buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
 		a.Store.TestHook(name)
 		a.Sync()
 	})
@@ -287,7 +287,7 @@ func (a *App) webhookControls(k *Ink, name string, item *ui.Store[hookSnap]) {
 	ui.Watch(enabledMemo.Get, func(v, _ bool) {
 		onSig.Set(v)
 	})
-	toggle(k, "on-"+name, onSig, locales.HookToggleOn(name)).OnChange(func() {
+	toggle("on-"+name, onSig, locales.HookToggleOn(name)).OnChange(func() {
 		a.Store.SwitchHook(name, onSig.Peek())
 		a.Sync()
 	})
@@ -309,13 +309,13 @@ func (a *App) webhookControls(k *Ink, name string, item *ui.Store[hookSnap]) {
 
 // hookSubtitleSnap is the line under a hook's name: how its last test went for
 // a while after it, else what it calls.
-func (a *App) hookSubtitleSnap(k *Ink, h hookSnap, command bool) (string, style.Color) {
+func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color) {
 	c := a.uiCtx()
 	if h.TestHas {
 		at := time.Unix(0, h.TestAtNano)
 		switch {
 		case h.TestRunning && a.waited(true, at):
-			return locales.HookSendingTest(), k.Muted
+			return locales.HookSendingTest(), adaptiveInk.Muted
 		case !h.TestRunning && c.Now().Sub(at) < hookTestShown:
 			_ = waitedTick.Get()
 			cancel := c.After(hookTestShown-c.Now().Sub(at), func() {
@@ -323,13 +323,13 @@ func (a *App) hookSubtitleSnap(k *Ink, h hookSnap, command bool) (string, style.
 			})
 			ui.OnCleanup(cancel)
 			if h.TestSucceeded {
-				return locales.HookTestSent(), k.OK
+				return locales.HookTestSent(), adaptiveInk.OK
 			}
-			return locales.HookTestFailed(h.TestErr), k.Bad
+			return locales.HookTestFailed(h.TestErr), adaptiveInk.Bad
 		}
 	}
 	if command {
-		return locales.HookCommand(), k.Muted
+		return locales.HookCommand(), adaptiveInk.Muted
 	}
 	host := strings.TrimPrefix(strings.TrimPrefix(h.Origin, "https://"), "http://")
 	pKind, pName := "custom", locales.HookCustom()
@@ -337,9 +337,9 @@ func (a *App) hookSubtitleSnap(k *Ink, h hookSnap, command bool) (string, style.
 		pKind, pName = h.PresetKind, h.PresetName
 	}
 	if strings.EqualFold(h.Name, pName) || pKind == "custom" {
-		return host, k.Muted
+		return host, adaptiveInk.Muted
 	}
-	return pName + " · " + host, k.Muted
+	return pName + " · " + host, adaptiveInk.Muted
 }
 
 // findPreset is the backend's preset with id.
@@ -361,7 +361,7 @@ func (a *App) hookPreset(id string) client.HookPreset {
 }
 
 // presetGrid is the services a new hook can call, by kind.
-func (a *App) presetGrid(k *Ink, pick func(id string)) {
+func (a *App) presetGrid(pick func(id string)) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
@@ -383,7 +383,7 @@ func (a *App) presetGrid(k *Ink, pick func(id string)) {
 		ui.Column().Style(style.Gap(14)).Children(func() {
 			for _, g := range groups {
 				ui.Column().Style(style.Gap(8)).Children(func() {
-					label(k, g.label)
+					label(g.label)
 					// Up to three a row, one width; 1 takes the full row and 2 or 4
 					// split into two columns so a group does not leave a lone
 					// trailing button (e.g. 2+2 instead of 3+1).
@@ -393,14 +393,14 @@ func (a *App) presetGrid(k *Ink, pick func(id string)) {
 							if p.Kind != g.kind {
 								continue
 							}
-							ic, tile := hookLook(k, p.Kind, false)
+							ic, tile := hookLook(p.Kind, false)
 							id := p.ID
 							b := ui.ButtonBase().Key("preset-"+p.ID).Label(p.Name).Style(
 								style.Height(36), style.Padding(0, 12, 0, 12), style.Gap(8),
 								style.Radius(radiusControl), style.Align(style.Center),
-								style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
+								style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 								style.Cursor(style.CursorPointer),
-								style.Hover(style.Background(k.Track)),
+								style.Hover(style.Background(adaptiveInk.Track)),
 							)
 							b.OnClick(func() {
 								pick(id)
@@ -522,7 +522,7 @@ type hookBodyKey struct {
 }
 
 // hookDialog is the sheet, while one is open.
-func (a *App) hookDialog(k *Ink) {
+func (a *App) hookDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.hookOpen.Get, func(open, prev bool) {
 		if prev && !open && a.hookAsk != nil {
@@ -545,8 +545,8 @@ func (a *App) hookDialog(k *Ink) {
 		d.ensureSignals()
 		panel.Key("hook-sheet").Style(
 			style.Width(480), style.Padding(padCard+4), style.Gap(18),
-			style.Radius(radiusCard), style.Background(k.Raise),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		isPicking := func() bool {
@@ -563,7 +563,7 @@ func (a *App) hookDialog(k *Ink) {
 					style.Width(28), style.Height(28), style.Radius(radiusControl),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(k.Track)),
+					style.Hover(style.Background(adaptiveInk.Track)),
 				)
 				b.OnClick(func() {
 					if d.preset == "" && (d.editing == "" || d.replace) {
@@ -573,7 +573,7 @@ func (a *App) hookDialog(k *Ink) {
 					a.Sync()
 				})
 				b.Children(func() {
-					ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(k.Muted))
+					ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				})
 			})
 			ui.Text(func() string {
@@ -587,9 +587,9 @@ func (a *App) hookDialog(k *Ink) {
 			return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
 		}, func(bk hookBodyKey) {
 			if bk.picking {
-				a.presetGrid(k, func(id string) { a.choosePreset(d, id) })
+				a.presetGrid(func(id string) { a.choosePreset(d, id) })
 			} else {
-				a.hookForm(k, d)
+				a.hookForm(d)
 			}
 		})
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
@@ -598,8 +598,8 @@ func (a *App) hookDialog(k *Ink) {
 			ui.Text(func() string {
 				_ = a.sig.revHookForm.Get()
 				return d.err
-			}).Style(style.FontSize(12), style.TextColor(k.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				d.open = false
 				a.hookAsk = nil
 				a.sig.hookOpen.Set(false)
@@ -616,7 +616,7 @@ func (a *App) hookDialog(k *Ink) {
 					if slow {
 						verb = adding
 					}
-					buttonRoom(k, buttonPrimary, verb, adding, nil, slow).OnClick(func() {
+					buttonRoom(buttonPrimary, verb, adding, nil, slow).OnClick(func() {
 						a.saveHook(d)
 					})
 				})
@@ -637,16 +637,16 @@ func (a *App) hookSheetTitle(d *hookSheet) string {
 
 // hookForm is the sheet's fields: the name of a new hook, the service's
 // values, when the hook runs and for which downloads.
-func (a *App) hookForm(k *Ink, d *hookSheet) {
+func (a *App) hookForm(d *hookSheet) {
 	d.ensureSignals()
 	formLabel := func(s string) {
-		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(k.Muted))
+		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
 	}
 	ui.Column().Style(style.Gap(14)).Children(func() {
 		if d.editing == "" {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookName())
-				in := field(k, "hook-name", d.nameSig, "", true)
+				in := field("hook-name", d.nameSig, "", true)
 				in.OnChange(func() {
 					d.name = d.nameSig.Peek()
 					a.Sync()
@@ -656,11 +656,11 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 		if d.editing != "" && !d.replace {
 			p := a.hookPreset(d.kind)
 			e := a.hookEntry(d.editing)
-			ui.Row().Style(style.Gap(10), style.Padding(8, 8, 8, 12), style.Radius(radiusControl), style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Center)).Children(func() {
-				ic, tile := hookLook(k, p.Kind, false)
+			ui.Row().Style(style.Gap(10), style.Padding(8, 8, 8, 12), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
+				ic, tile := hookLook(p.Kind, false)
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				button(k, buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
+				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
 					d.replace, d.preset = true, ""
 					a.Sync()
 				})
@@ -679,7 +679,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 					case len(f.Choices) > 0:
 						chSig := d.choiceSigs[f.Key]
 						ui.Row().Children(func() {
-							track, _ := segmented(k, key, chSig, f.Choices, nil)
+							track, _ := segmented(key, chSig, f.Choices, nil)
 							track.OnChange(func() {
 								*d.choice[f.Key] = chSig.Peek()
 								a.Sync()
@@ -687,7 +687,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 						})
 					case f.Multiline:
 						fSig := d.fieldSigs[f.Key]
-						box := ui.Column().Style(style.Height(92), style.Padding(8, 10), style.Radius(radiusControl), style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2))
+						box := ui.Column().Style(style.Height(92), style.Padding(8, 10), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2))
 						focused := false
 						box.Children(func() {
 							in := ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
@@ -709,7 +709,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 						})
 					default:
 						fSig := d.fieldSigs[f.Key]
-						in := field(k, key, fSig, placeholder, true)
+						in := field(key, fSig, placeholder, true)
 						if f.Secret {
 							in.Password(true)
 						}
@@ -726,7 +726,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				for _, evItem := range hookEvents {
 					ev := evItem
-					choiceChip(k, "ev-"+ev.id, ev.label(), func() bool {
+					choiceChip("ev-"+ev.id, ev.label(), func() bool {
 						_ = a.sig.revHookForm.Get()
 						return d.events[ev.id]
 					}, func() {
@@ -745,7 +745,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			formLabel(locales.HookFor())
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-				choiceChip(k, "type-all", locales.HookAll(), func() bool {
+				choiceChip("type-all", locales.HookAll(), func() bool {
 					_ = a.sig.revHookForm.Get()
 					return len(d.types) == 0
 				}, func() {
@@ -754,7 +754,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 				})
 				for _, tItem := range hookTypes {
 					t := tItem
-					choiceChip(k, "type-"+t.id, t.label(), func() bool {
+					choiceChip("type-"+t.id, t.label(), func() bool {
 						_ = a.sig.revHookForm.Get()
 						return d.types[t.id]
 					}, func() {
@@ -784,7 +784,7 @@ func (a *App) hookEntry(name string) client.HookEntry {
 }
 
 // choiceChip is one choice of several that can be on together.
-func choiceChip(k *Ink, key, text string, on func() bool, onClick func()) {
+func choiceChip(key, text string, on func() bool, onClick func()) {
 	b := ui.ButtonBase().Key(key).Label(text).Style(
 		style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(radiusFull),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),
@@ -793,9 +793,9 @@ func choiceChip(k *Ink, key, text string, on func() bool, onClick func()) {
 			if on() {
 				// The border stays, in the fill's color: a chip's box is the same
 				// chosen or not, so the chips beside it do not move.
-				return style.Of(style.Background(k.Pill), style.BorderColor(k.Pill))
+				return style.Of(style.Background(adaptiveInk.Pill), style.BorderColor(adaptiveInk.Pill))
 			}
-			return style.Of(style.Background(k.Raise2), style.BorderColor(k.Line2), style.Hover(style.Background(k.Track)))
+			return style.Of(style.Background(adaptiveInk.Raise2), style.BorderColor(adaptiveInk.Line2), style.Hover(style.Background(adaptiveInk.Track)))
 		}),
 	)
 	b.OnClick(onClick)
@@ -813,9 +813,9 @@ func choiceChip(k *Ink, key, text string, on func() bool, onClick func()) {
 				}),
 				style.TextColor(func() style.Color {
 					if on() {
-						return k.PillInk
+						return adaptiveInk.PillInk
 					}
-					return k.Fg
+					return adaptiveInk.Fg
 				}),
 				style.SingleLine(true), style.TextAlign(style.Center),
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0),

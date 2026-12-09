@@ -116,7 +116,7 @@ func (a *App) closeSetup() {
 	a.Go(back)
 }
 
-func (a *App) setupScreen(k *Ink) {
+func (a *App) setupScreen() {
 	c := ui.Current()
 	a.ensureSignals()
 	f := &a.su
@@ -138,7 +138,7 @@ func (a *App) setupScreen(k *Ink) {
 	}, nil)
 
 	ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
-		widgets.ShowPrismBackdrop(k.Ground, a.FlatBackdrop)
+		widgets.ShowPrismBackdrop(adaptiveInk.Ground, a.FlatBackdrop)
 
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Row().Style(
@@ -151,7 +151,7 @@ func (a *App) setupScreen(k *Ink) {
 					_ = a.sig.revServer.Get()
 					return !a.su.first
 				}, func() {
-					button(k, buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
+					button(buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
 						a.closeSetup()
 					})
 				})
@@ -173,26 +173,26 @@ func (a *App) setupScreen(k *Ink) {
 					}, func(bk setupBodyKey) {
 						switch {
 						case bk.upgrade:
-							a.setupUpgrade(k)
+							a.setupUpgrade()
 						case bk.mode == mode.Remote:
-							a.setupHero(k, true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
-							a.setupRemote(k)
+							a.setupHero(true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
+							a.setupRemote()
 						default:
-							a.setupLocal(k)
+							a.setupLocal()
 						}
 					})
 				})
-				a.setupModeFootnote(k)
+				a.setupModeFootnote()
 			})
 		})
 	})
 }
 
-func (a *App) setupHero(k *Ink, remote bool, title, subtitle string) {
-	a.setupHeroFn(k, remote, func() (string, string) { return title, subtitle })
+func (a *App) setupHero(remote bool, title, subtitle string) {
+	a.setupHeroFn(remote, func() (string, string) { return title, subtitle })
 }
 
-func (a *App) setupHeroFn(k *Ink, remote bool, copyFn func() (title, subtitle string)) {
+func (a *App) setupHeroFn(remote bool, copyFn func() (title, subtitle string)) {
 	ui.Column().Style(style.Align(style.Center), style.Gap(10), style.Padding(0, 8, 4, 8)).Children(func() {
 		if remote {
 			ui.Box().Style(
@@ -211,7 +211,7 @@ func (a *App) setupHeroFn(k *Ink, remote bool, copyFn func() (title, subtitle st
 			})
 		} else {
 			// Native vector rendition of AMDL's signature four-bar spectrum app icon.
-			rim := k.SetupIconRim
+			rim := adaptiveInk.SetupIconRim
 			ui.Box().Style(
 				style.Width(60), style.Height(60), style.Radius(16),
 				style.Background(style.Hex("#0a0a0a")),
@@ -237,7 +237,7 @@ func (a *App) setupHeroFn(k *Ink, remote bool, copyFn func() (title, subtitle st
 				}, func(v [2]string) {
 					display(v[0], 24).Style(style.TextAlign(style.Center), style.Padding(4, 0, 0, 0))
 					if v[1] != "" {
-						ui.Text(v[1]).Style(style.FontSize(13), style.TextColor(k.Muted), style.TextAlign(style.Center), style.LineHeight(1.5))
+						ui.Text(v[1]).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.TextAlign(style.Center), style.LineHeight(1.5))
 					}
 				})
 			})
@@ -292,7 +292,7 @@ func (a *App) setupAnimatedHeight(key string, body func()) {
 
 // setupInfoRow renders a clean macOS-style welcome list item with a soft-tinted
 // icon well, title + subtitle, and optional right-side action or status badge.
-func setupInfoRow(k *Ink, key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
+func setupInfoRow(key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
 	ui.Row().Key(key).Style(style.MinHeight(64), style.Padding(12, 16, 12, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(
 			style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
@@ -303,7 +303,7 @@ func setupInfoRow(k *Ink, key string, ic *ui.SVG, wellBg, icColor style.Color, t
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
 			if sub != "" {
-				attrs := []style.Attr{style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…")}
+				attrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…")}
 				if monoSub {
 					attrs = append(attrs, style.Font(MonoFont), style.FontSize(11.5))
 				}
@@ -316,19 +316,19 @@ func setupInfoRow(k *Ink, key string, ic *ui.SVG, wellBg, icColor style.Color, t
 	})
 }
 
-func setupFootnoteLink(k *Ink, key, label string, onClick func()) {
+func setupFootnoteLink(key, label string, onClick func()) {
 	ui.ButtonBase().Key(key).Label(label).Style(
 		style.Padding(4, 6), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(k.Raise)),
+		style.Hover(style.Background(adaptiveInk.Raise)),
 	).OnClick(onClick).Children(func() {
-		ui.Text(label).Style(style.FontSize(12), style.TextColor(k.Faint), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.SingleLine(true))
 	})
 }
 
 // setupModeFootnote keeps local standalone setup as the primary flow and
 // groups all secondary footer actions (Finish later, Apple ID <-> remote
 // wrapper switch, and remote AMDL server switch) into one quiet centered row.
-func (a *App) setupModeFootnote(k *Ink) {
+func (a *App) setupModeFootnote() {
 	f := &a.su
 	type footKey struct {
 		mode          mode.Kind
@@ -436,9 +436,9 @@ func (a *App) setupModeFootnote(k *Ink) {
 		).Children(func() {
 			for i, it := range items {
 				if i > 0 {
-					ui.Text("·").Style(style.FontSize(12), style.TextColor(k.Faint))
+					ui.Text("·").Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 				}
-				setupFootnoteLink(k, it.key, it.label, it.onClick)
+				setupFootnoteLink(it.key, it.label, it.onClick)
 			}
 		})
 	})
@@ -446,26 +446,26 @@ func (a *App) setupModeFootnote(k *Ink) {
 
 // setupRow is one requirement: its state, title and status, the action at
 // its right, and below it, when body is set, what it needs now.
-func setupRow(k *Ink, key string, st setup.State, title, status string, mono bool, action, body func()) {
+func setupRow(key string, st setup.State, title, status string, mono bool, action, body func()) {
 	var statusFn func() string
 	if status != "" {
 		statusFn = func() string { return status }
 	}
-	setupRowFn(k, key, st, title, statusFn, mono, action, body)
+	setupRowFn(key, st, title, statusFn, mono, action, body)
 }
 
-func setupRowFn(k *Ink, key string, st setup.State, title string, statusFn func() string, mono bool, action, body func()) {
+func setupRowFn(key string, st setup.State, title string, statusFn func() string, mono bool, action, body func()) {
 	ui.Column().Key(key).Children(func() {
 		attrs := []style.Attr{style.MinHeight(60), style.Padding(12, 16, 12, 16), style.Gap(12), style.Align(style.Center)}
 		if st == setup.Unchecked {
 			attrs = append(attrs, style.Opacity(0.45))
 		}
 		ui.Row().Style(attrs...).Children(func() {
-			setupGlyph(k, st)
+			setupGlyph(st)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
 				if statusFn != nil {
-					tAttrs := []style.Attr{style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4)}
+					tAttrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.4)}
 					if mono {
 						tAttrs = append(tAttrs, style.Font(MonoFont), style.FontSize(11.5))
 					}
@@ -490,26 +490,26 @@ func setupRowFn(k *Ink, key string, st setup.State, title string, statusFn func(
 
 // setupGlyph is a requirement's state as a mark: met, needs an action,
 // failed, under way, or waiting on one before it.
-func setupGlyph(k *Ink, st setup.State) {
+func setupGlyph(st setup.State) {
 	box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 	switch st {
 	case setup.Ready:
-		box.Style(style.Background(k.OK)).Children(func() {
-			ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(k.Raise))
+		box.Style(style.Background(adaptiveInk.OK)).Children(func() {
+			ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Raise))
 		})
 	case setup.Missing:
-		box.Style(style.BorderWidth(2), style.BorderColor(k.Warn)).Children(func() {
-			ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(k.Warn))
+		box.Style(style.BorderWidth(2), style.BorderColor(adaptiveInk.Warn)).Children(func() {
+			ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn))
 		})
 	case setup.Failed:
-		box.Style(style.Background(k.Bad)).Children(func() {
-			ui.Icon(icCross).Style(style.FontSize(11), style.TextColor(k.Raise))
+		box.Style(style.Background(adaptiveInk.Bad)).Children(func() {
+			ui.Icon(icCross).Style(style.FontSize(11), style.TextColor(adaptiveInk.Raise))
 		})
 	case setup.Working, setup.Checking:
 		box.Children(func() {
-			ui.Spinner().Style(style.FontSize(18), style.TextColor(k.Accent))
+			ui.Spinner().Style(style.FontSize(18), style.TextColor(adaptiveInk.Accent))
 		})
 	default:
-		box.Style(style.BorderWidth(2), style.BorderColor(k.Line2))
+		box.Style(style.BorderWidth(2), style.BorderColor(adaptiveInk.Line2))
 	}
 }

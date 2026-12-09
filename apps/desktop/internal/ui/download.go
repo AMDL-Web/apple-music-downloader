@@ -141,7 +141,7 @@ func (a *App) start(d *downloadAsk) {
 
 // downloadSheet asks what download waits on: its quality, or whether to
 // replace the files on disk, or both in one sheet.
-func (a *App) downloadSheet(k *Ink) {
+func (a *App) downloadSheet() {
 	a.ensureSignals()
 	ui.Watch(a.sig.downloadOpen.Get, func(open, _ bool) {
 		if !open {
@@ -155,7 +155,7 @@ func (a *App) downloadSheet(k *Ink) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("download").Style(
 			style.Width(420), style.Padding(padCard), style.Gap(16), style.Radius(radiusCard),
-			style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.DynamicOn(a.sig.downloadAsk.Get, func(d *downloadAsk) {
@@ -175,28 +175,28 @@ func (a *App) downloadSheet(k *Ink) {
 			ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
 			if d.codecs != nil {
 				ui.Column().Style(style.Gap(8)).Children(func() {
-					label(k, locales.DownloadSheetQuality())
+					label(locales.DownloadSheetQuality())
 					names := make([]string, len(d.codecs))
 					for i, cd := range d.codecs {
 						names[i] = downloadCodecName(cd)
 					}
 					// A row, so the track is as wide as its choices.
-					ui.Row().Children(func() { segmented(k, "codec", codecSig, names, nil) })
+					ui.Row().Children(func() { segmented("codec", codecSig, names, nil) })
 				})
 			}
 			switch d.again {
 			case store.MarkPartial:
 				ui.Column().Style(style.Gap(8)).Children(func() {
-					label(k, locales.DownloadSheetInLibrary())
+					label(locales.DownloadSheetInLibrary())
 					ui.Row().Children(func() {
-						segmented(k, "all", allSig, []string{locales.DownloadSheetMissingTracks(), locales.DownloadSheetAllTracks()}, nil)
+						segmented("all", allSig, []string{locales.DownloadSheetMissingTracks(), locales.DownloadSheetAllTracks()}, nil)
 					})
 				})
 			case store.MarkDone:
-				ui.Text(locales.DownloadSheetReplacesFiles()).Style(style.FontSize(13), style.TextColor(k.Muted))
+				ui.Text(locales.DownloadSheetReplacesFiles()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
 			}
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-				button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+				button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 					d.open = false
 					a.asking = nil
 					a.Sync()
@@ -208,7 +208,7 @@ func (a *App) downloadSheet(k *Ink) {
 					if replaces {
 						text = locales.ActionDownloadAgain()
 					}
-					button(k, buttonPrimary, text, icDown).OnClick(func() {
+					button(buttonPrimary, text, icDown).OnClick(func() {
 						d.codec = codecSig.Peek()
 						d.all = allSig.Peek()
 						a.start(d)

@@ -248,7 +248,7 @@ func moveCodec(on, off []string, v string, by, least int) ([]string, []string, b
 // top, and below them the rest. A row drags to its place in either block,
 // or moves with the keyboard; a change applies once it lands, and a drag
 // let go outside the list, or given up with Escape, changes nothing.
-func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
+func (a *App) orderField(f *configField, locked func() bool) {
 	c := ui.Current()
 	d := &a.set.order
 	d.ensureSignals()
@@ -337,10 +337,10 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 		ui.Box().Key("in-use").Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 			s.Height(func() s.Length { return s.Px(onH.Get()) }),
-			s.Radius(radiusMenu), s.BorderWidth(1), s.BorderColor(k.Line),
+			s.Radius(radiusMenu), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
 		)
 		ui.Text(locales.FieldNotUsed()).Key("not-used").Style(
-			s.FontSize(11.5), s.TextColor(k.Faint),
+			s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
 			s.Position(s.Absolute),
 			s.Top(func() s.Length { return s.Px(blocks().onH + 9) }),
 			s.Left(0),
@@ -355,9 +355,9 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 			s.BorderColor(func() s.Color {
 				_, off := curLists()
 				if d.item != "" && slices.Contains(off, d.item) {
-					return k.Accent
+					return adaptiveInk.Accent
 				}
-				return k.Line2
+				return adaptiveInk.Line2
 			}),
 			ui.Animate(orderSlide),
 		)
@@ -366,7 +366,7 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 		for _, opt := range f.options {
 			v := valueText(opt.value)
 			lbl := opt.Label()
-			a.codecRow(k, f, box, lbl, v, locked, curLists, savedLists, scheduleLandClear)
+			a.codecRow(f, box, lbl, v, locked, curLists, savedLists, scheduleLandClear)
 		}
 		// Where the dragged codec goes, drawn over its own row, which only
 		// its copy shows.
@@ -387,8 +387,8 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 					return s.Px(blocksFor(len(d.on), len(d.off)).top(use, i))
 				}),
 				s.Left(padControl), s.Right(padControl), s.Height(orderRow),
-				s.Radius(radiusControl), s.Background(k.AccentSoft),
-				s.BorderWidth(1.5), s.BorderColor(k.Accent), s.BorderStyle(s.Dashed),
+				s.Radius(radiusControl), s.Background(adaptiveInk.AccentSoft),
+				s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
 				ui.Animate(orderSlide),
 			).PassThrough(true)
 		})
@@ -397,7 +397,7 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 
 // codecRow is the row of codec v inside the list box.
 func (a *App) codecRow(
-	k *Ink,
+
 	f *configField,
 	box ui.Element,
 	label, v string,
@@ -469,8 +469,8 @@ func (a *App) codecRow(
 			s.Top(func() s.Length { return s.Px(targetTop()) }),
 			s.Left(padControl), s.Right(padControl), s.Height(orderRow),
 			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
-			s.Align(s.Center), s.Background(k.Raise2),
-			s.BorderWidth(1), s.BorderColor(k.Line),
+			s.Align(s.Center), s.Background(adaptiveInk.Raise2),
+			s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
 			s.Cursor(s.CursorGrab),
 			s.ZIndex(func() int {
 				_ = a.sig.revConfig.Get()
@@ -493,7 +493,7 @@ func (a *App) codecRow(
 				_ = a.sig.revConfig.Get()
 				_ = a.sig.revOrderDrag.Get()
 				if d.item == "" {
-					return s.Hover(s.BorderColor(k.Line2))
+					return s.Hover(s.BorderColor(adaptiveInk.Line2))
 				}
 				return s.Of()
 			}),
@@ -578,16 +578,16 @@ func (a *App) codecRow(
 		}).Style(
 			s.Font(MonoFont), s.FontSize(11.5), s.FontWeight(500),
 			s.FontFeatures("tnum"), s.SingleLine(true),
-			s.TextColor(k.Faint), s.Width(14),
+			s.TextColor(adaptiveInk.Faint), s.Width(14),
 		)
 		ui.Text(label).Style(
 			s.FontSize(12.5),
 			s.TextColor(func() s.Color {
 				use, _, _, _ := pos()
 				if use {
-					return k.Fg
+					return adaptiveInk.Fg
 				}
-				return k.Muted
+				return adaptiveInk.Muted
 			}),
 			s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
 		)
@@ -609,7 +609,7 @@ func (a *App) codecRow(
 						if disabledFn() {
 							return s.Of()
 						}
-						return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(k.Track)))
+						return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(adaptiveInk.Track)))
 					}),
 				)
 				b.OnClick(func() {
@@ -623,7 +623,7 @@ func (a *App) codecRow(
 					}
 				})
 				b.Children(func() {
-					ui.Icon(ic).Style(s.FontSize(12), s.TextColor(k.Muted))
+					ui.Icon(ic).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 				})
 			}
 			moveBtn("up-"+v, locales.FieldOrderMoveUp(label), icChevronUp, -1, func() bool {
@@ -659,7 +659,7 @@ func (a *App) codecRow(
 				if togDisabled() {
 					return s.Of()
 				}
-				return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(k.Track)))
+				return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(adaptiveInk.Track)))
 			}),
 		)
 		tog.OnClick(func() {
@@ -683,9 +683,9 @@ func (a *App) codecRow(
 					return icMinus
 				}
 				return icPlus
-			}).Style(s.FontSize(12), s.TextColor(k.Muted))
+			}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 		})
-		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(k.Faint))
+		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
 	})
 }
 
@@ -711,7 +711,7 @@ func (a *App) bindOrderRoot(root ui.Element) {
 // dragged. MyGo 1.0 multiplies dragger.paint's 0.75 opacity by the source
 // element's own Opacity (0), so the lifted copy is rendered here at the
 // window root while the stationary row remains invisible in place.
-func (a *App) codecDragGhost(k *Ink) {
+func (a *App) codecDragGhost() {
 	d := &a.set.order
 	d.ensureSignals()
 	ui.Show(func() bool {
@@ -748,8 +748,8 @@ func (a *App) codecDragGhost(k *Ink) {
 			}),
 			s.Height(orderRow),
 			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
-			s.Align(s.Center), s.Background(k.Raise2),
-			s.BorderWidth(1), s.BorderColor(k.Line2),
+			s.Align(s.Center), s.Background(adaptiveInk.Raise2),
+			s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
 			s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
 			s.Opacity(0.85),
 			s.ZIndex(50),
@@ -767,16 +767,16 @@ func (a *App) codecDragGhost(k *Ink) {
 			}).Style(
 				s.Font(MonoFont), s.FontSize(11.5), s.FontWeight(500),
 				s.FontFeatures("tnum"), s.SingleLine(true),
-				s.TextColor(k.Faint), s.Width(14),
+				s.TextColor(adaptiveInk.Faint), s.Width(14),
 			)
 			ui.Text(labelOf).Style(
 				s.FontSize(12.5),
 				s.TextColor(func() s.Color {
 					_, use, _, _ := pos()
 					if use {
-						return k.Fg
+						return adaptiveInk.Fg
 					}
-					return k.Muted
+					return adaptiveInk.Muted
 				}),
 				s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
 			)
@@ -795,7 +795,7 @@ func (a *App) codecDragGhost(k *Ink) {
 							return 1
 						}),
 					).Children(func() {
-						ui.Icon(ic).Style(s.FontSize(12), s.TextColor(k.Muted))
+						ui.Icon(ic).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 					})
 				}
 				arrow(icChevronUp, func() bool { _, _, i, _ := pos(); return i == 0 })
@@ -818,9 +818,9 @@ func (a *App) codecDragGhost(k *Ink) {
 						return icMinus
 					}
 					return icPlus
-				}).Style(s.FontSize(12), s.TextColor(k.Muted))
+				}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted))
 			})
-			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(k.Faint))
+			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(adaptiveInk.Faint))
 		})
 	})
 }

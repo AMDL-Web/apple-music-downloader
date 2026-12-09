@@ -94,11 +94,10 @@ func (a *App) Panel() {
 	})
 	a.registerDarkMemo(c)
 
-	k := &adaptiveInk
 	vib := c.Vibrancy()
 	c.Root().Style(style.Background(func() style.Color {
 		if !vib.Get() && runtime.GOOS == "windows" {
-			return k.Raise
+			return adaptiveInk.Raise
 		}
 		return style.Transparent
 	}))
@@ -109,9 +108,9 @@ func (a *App) Panel() {
 			case vib.Get():
 				return style.Attr{}
 			case runtime.GOOS == "windows":
-				return style.Background(k.Raise)
+				return style.Background(adaptiveInk.Raise)
 			default:
-				return style.Of(style.Background(k.Raise), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(k.Line2))
+				return style.Of(style.Background(adaptiveInk.Raise), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2))
 			}
 		}),
 	)
@@ -135,7 +134,7 @@ func (a *App) Panel() {
 			}
 		}, func(headKey) {
 			sum := ui.Untrack(s.Summary)
-			a.panelHead(k, sum)
+			a.panelHead(sum)
 		})
 		type chipsKey struct {
 			hasNow bool
@@ -169,16 +168,16 @@ func (a *App) Panel() {
 			}
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				if ck.speed != "" {
-					chip(k, ck.speed, style.Color{})
+					chip(ck.speed, style.Color{})
 				}
 				if ck.rem != "" {
-					chip(k, locales.PanelTimeLeft(ck.rem), style.Color{})
+					chip(locales.PanelTimeLeft(ck.rem), style.Color{})
 				}
 				if ck.qual != "" {
-					chip(k, ck.qual, style.Color{})
+					chip(ck.qual, style.Color{})
 				}
 				if ck.failed > 0 {
-					chip(k, locales.PanelFailedToday(ck.failed), k.Bad)
+					chip(locales.PanelFailedToday(ck.failed), adaptiveInk.Bad)
 				}
 			})
 		})
@@ -197,7 +196,7 @@ func (a *App) Panel() {
 				j = ui.Untrack(func() *store.Job { return s.Summary().Now })
 			}
 			if j != nil {
-				a.panelNow(k, j, &closing)
+				a.panelNow(j, &closing)
 			}
 		})
 		tracksTodayMemo := ui.NewMemo(func() int {
@@ -227,50 +226,50 @@ func (a *App) Panel() {
 			}
 		})
 		ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
-			smallCard(k, "today", locales.PanelToday(), func() {
+			smallCard("today", locales.PanelToday(), func() {
 				ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
 					ui.Textf("%d", tracksTodayMemo).Style(displayStyle(22), style.SingleLine(true))
-					ui.Text(locales.PanelTracksUnit()).Style(style.FontSize(22*0.44), style.FontWeight(600), style.TextColor(k.Muted), style.SingleLine(true))
+					ui.Text(locales.PanelTracksUnit()).Style(style.FontSize(22*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 				})
 				metaTextFn(func() string {
 					return locales.PanelDownloadsFinished(completedTodayMemo.Get())
-				}, 10.5).Style(style.TextColor(k.Muted))
+				}, 10.5).Style(style.TextColor(adaptiveInk.Muted))
 			})
 			ui.DynamicOn(diskMemo.Get, func(dk diskCardKey) {
 				title := locales.PanelDisk()
 				if dk.remote {
 					title = locales.PanelServerDisk()
 				}
-				smallCard(k, "disk", title, func() {
+				smallCard("disk", title, func() {
 					if dk.total == 0 {
-						bigValue(k, "—", "", 22)
+						bigValue("—", "", 22)
 						return
 					}
 					v, unit := format.Scale(float64(dk.free))
-					bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
-					meter(k, 1-float64(dk.free)/float64(dk.total), 5)
+					bigValue(format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
+					meter(1-float64(dk.free)/float64(dk.total), 5)
 				})
 			})
 		})
 		ui.ForStore(a.panelMiniListStore(), func(s panelMiniSnap) string { return s.ID }, func(item *ui.Store[panelMiniSnap]) {
-			a.panelMini(k, item)
+			a.panelMini(item)
 		})
 		ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
-			button(k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Style(style.Grow(1)).OnClick(func() {
+			button(buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Style(style.Grow(1)).OnClick(func() {
 				closing = true
 				a.pasteLinkFromPanel()
 			})
 			b := ui.ButtonBase().Key("open").Style(
 				style.Grow(1), style.Height(30), style.Radius(radiusControl),
 				style.Align(style.Center), style.Justify(style.Center),
-				style.Background(k.Pill), style.Cursor(style.CursorPointer),
+				style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
 			)
 			b.OnClick(func() {
 				closing = true
 				a.Act.ShowWindow()
 			})
 			b.Children(func() {
-				ui.Text(locales.ActionOpenAMDL()).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(k.PillInk))
+				ui.Text(locales.ActionOpenAMDL()).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(adaptiveInk.PillInk))
 			})
 		})
 	})
@@ -343,14 +342,14 @@ func (a *App) clearSearchSelection() {
 	a.searchKeyed = false
 }
 
-func (a *App) panelHead(k *Ink, sum store.Summary) {
+func (a *App) panelHead(sum store.Summary) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Baseline)).Children(func() {
 		switch {
 		case sum.Running > 0:
-			bigValue(k, fmt.Sprint(sum.Running), "", 30)
+			bigValue(fmt.Sprint(sum.Running), "", 30)
 			ui.Text(locales.PanelDownloading()).Style(style.FontWeight(600))
 		case sum.Queued > 0:
-			bigValue(k, fmt.Sprint(sum.Queued), "", 30)
+			bigValue(fmt.Sprint(sum.Queued), "", 30)
 			ui.Text(locales.PanelQueued()).Style(style.FontWeight(600))
 		default:
 			display(locales.PanelAllDone(), 24).Style(style.SingleLine(true))
@@ -360,24 +359,24 @@ func (a *App) panelHead(k *Ink, sum store.Summary) {
 		switch a.Store.Conn.Phase {
 		case client.Live:
 			if local {
-				pill(k, pillOK, icCheck, locales.PanelLocalLive())
+				pill(pillOK, icCheck, locales.PanelLocalLive())
 			} else {
-				pill(k, pillOK, icCheck, locales.PanelServerLive())
+				pill(pillOK, icCheck, locales.PanelServerLive())
 			}
 		case client.Offline:
 			if local {
-				pill(k, pillBad, icCross, locales.PanelLocalOffline())
+				pill(pillBad, icCross, locales.PanelLocalOffline())
 			} else {
-				pill(k, pillBad, icCross, locales.PanelServerOffline())
+				pill(pillBad, icCross, locales.PanelServerOffline())
 			}
 		default:
-			pill(k, pillWait, nil, locales.SidebarConnecting())
+			pill(pillWait, nil, locales.SidebarConnecting())
 		}
 	})
 }
 
 // panelNow is the album downloading now, on a wash of its own colors.
-func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
+func (a *App) panelNow(initial *store.Job, closing *bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if cur := a.Store.Job(jobID); cur != nil {
@@ -414,7 +413,7 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 			if nc.pal.OK {
 				return ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: nc.light.Alpha(0.55), At: 0}, {Color: nc.deep.Alpha(0.55), At: 1}}})
 			}
-			return style.Background(k.Raise2)
+			return style.Background(adaptiveInk.Raise2)
 		}),
 	).Label(locales.SidebarDownloadingNow())
 	card.OnClick(func() {
@@ -447,7 +446,7 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 				_ = a.sig.revJobStatus.Get()
 				return curJob().By()
 			}, 10.5).Style(style.TextColor(func() style.Color { return colors.Get().t2 }), style.Ellipsis("…"))
-			albumProgressFn(k, func() *store.Job {
+			albumProgressFn(func() *store.Job {
 				_ = a.jobRev(jobID)
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.etaTick.Get()
@@ -464,7 +463,7 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 }
 
 // panelMini is one more running or queued job, small.
-func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
+func (a *App) panelMini(item *ui.Store[panelMiniSnap]) {
 	jobID := item.Peek().ID
 	curJob := func() *store.Job {
 		if cur := a.Store.Job(jobID); cur != nil {
@@ -516,12 +515,12 @@ func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(nameMemo.Get).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Children(func() {
-				monoFn(byMemo.Get, 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
+				monoFn(byMemo.Get, 10.5).Style(style.TextColor(adaptiveInk.Muted), style.Shrink(1), style.Ellipsis("…"))
 				ui.Spacer()
 				ui.Show(queuedMemo.Get, func() {
-					metaText(locales.PanelQueuedLower(), 10.5).Style(style.TextColor(k.Muted))
+					metaText(locales.PanelQueuedLower(), 10.5).Style(style.TextColor(adaptiveInk.Muted))
 				}, func() {
-					ui.Textf("%d/%d · %d%%", doneMemo, totalMemo, pctMemo).Style(metaStyle(10.5), style.TextColor(k.Muted))
+					ui.Textf("%d/%d · %d%%", doneMemo, totalMemo, pctMemo).Style(metaStyle(10.5), style.TextColor(adaptiveInk.Muted))
 				})
 			})
 			c := ui.Current()
@@ -533,8 +532,8 @@ func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
 				queued := j.Status == domain.JobQueued
 				al, resolving := a.jobAlbum(j)
 				return widgets.AlbumBar{
-					Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted,
-					Working: AccentFor(pal, a.rawTokens(c)), Live: k.Fg.Alpha(0.32), Track: k.Track,
+					Album: al, Completed: adaptiveInk.OK, Skipped: adaptiveInk.Skip, Failed: adaptiveInk.Bad, Cancelled: adaptiveInk.Muted,
+					Working: AccentFor(pal, a.rawTokens(c)), Live: adaptiveInk.Fg.Alpha(0.32), Track: adaptiveInk.Track,
 					Resolving: resolving && !queued, Height: 3,
 				}
 			})
@@ -543,7 +542,7 @@ func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
 }
 
 // smallCard is one of the panel's two small cards.
-func smallCard(_ *Ink, key, title string, body func()) {
+func smallCard(key, title string, body func()) {
 	ui.Column().Key(key).Style(stSmallCard).Children(func() {
 		ui.Text(title).Style(stSmallCardTitle)
 		body()

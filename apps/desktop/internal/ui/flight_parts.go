@@ -31,7 +31,7 @@ func (a *App) flyEdge(el ui.Element) {
 // turns opaque early, over that list, before its rows show (flyRows), and
 // turns from the screens' to its own, so that it does not show as a layer
 // of its own while it fades.
-func (a *App) flyPanel(el ui.Element, k *Ink) {
+func (a *App) flyPanel(el ui.Element) {
 	a.ensureSignals()
 	c := ui.Current()
 	f := &a.fly
@@ -39,18 +39,18 @@ func (a *App) flyPanel(el ui.Element, k *Ink) {
 		style.Background(func() style.Color {
 			_ = a.sig.fly.Get()
 			if !f.moving || f.growing() {
-				return detailGround(k)
+				return detailGround()
 			}
 			shown := f.groundShown()
-			return mixResolved(k.Ground, detailGround(k), f.light(), a.isDark(c)).Alpha(shown)
+			return mixResolved(adaptiveInk.Ground, detailGround(), f.light(), a.isDark(c)).Alpha(shown)
 		}),
 		style.BorderColor(func() style.Color {
 			_ = a.sig.fly.Get()
 			if !f.moving || f.growing() {
-				return k.Line
+				return adaptiveInk.Line
 			}
 			shown := f.groundShown()
-			return k.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined)))
+			return adaptiveInk.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined)))
 		}),
 		ui.LivePose(func() style.Transform {
 			_ = a.sig.fly.Get()

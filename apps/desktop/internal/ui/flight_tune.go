@@ -151,7 +151,7 @@ func (a *App) tuneReplay() {
 }
 
 // tunePanel is the tuning panel, over the window's bottom right corner.
-func (a *App) tunePanel(k *Ink) {
+func (a *App) tunePanel() {
 	a.ensureSignals()
 	t := &a.tune
 	ui.Show(a.sig.tuneOpen, func() {
@@ -161,19 +161,19 @@ func (a *App) tunePanel(k *Ink) {
 				style.Attach(style.AnchorBottomRight, style.AnchorBottomRight),
 				style.Right(16), style.Bottom(16), style.Width(300),
 				style.Padding(14), style.Gap(8), style.Radius(radiusCard),
-				style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2),
+				style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 				style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 			).Children(func() {
 				ms := func(v float32) string { return fmt.Sprintf("%.0f ms", v) }
 				f2 := func(v float32) string { return fmt.Sprintf("%.2f", v) }
-				a.tuneSlider(k, "In", &t.In, 150, 900, 10, ms)
-				a.tuneSlider(k, "Out", &t.Out, 150, 900, 10, ms)
-				a.tuneSlider(k, "Bounce", &t.Bounce, -0.3, 0.4, 0.01, f2)
-				a.tuneSlider(k, "Blur", &t.Blur, 0, 24, 0.5, func(v float32) string { return fmt.Sprintf("%.1f", v) })
-				a.tuneSlider(k, "Dim", &t.Dim, 0, 0.5, 0.01, f2)
-				a.tuneSlider(k, "Text from", &t.Text, 0.2, 0.95, 0.01, f2)
+				a.tuneSlider("In", &t.In, 150, 900, 10, ms)
+				a.tuneSlider("Out", &t.Out, 150, 900, 10, ms)
+				a.tuneSlider("Bounce", &t.Bounce, -0.3, 0.4, 0.01, f2)
+				a.tuneSlider("Blur", &t.Blur, 0, 24, 0.5, func(v float32) string { return fmt.Sprintf("%.1f", v) })
+				a.tuneSlider("Dim", &t.Dim, 0, 0.5, 0.01, f2)
+				a.tuneSlider("Text from", &t.Text, 0.2, 0.95, 0.01, f2)
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text("Slow").Style(style.FontSize(11.5), style.TextColor(k.Muted), style.Width(64))
+					ui.Text("Slow").Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.Width(64))
 					ui.Dynamic(func() {
 						_ = a.sig.revTune.Get()
 						for _, speed := range []float32{1, 0.5, 0.25, 0.1} {
@@ -182,7 +182,7 @@ func (a *App) tunePanel(k *Ink) {
 							if t.Slow == sp {
 								kind = buttonPlain
 							}
-							button(k, kind, fmt.Sprintf("%g×", sp), nil).Key(fmt.Sprintf("slow-%g", sp)).
+							button(kind, fmt.Sprintf("%g×", sp), nil).Key(fmt.Sprintf("slow-%g", sp)).
 								Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
 								t.Slow = sp
 								a.Sync()
@@ -197,12 +197,12 @@ func (a *App) tunePanel(k *Ink) {
 						if t.scrubbing {
 							kind = buttonPlain
 						}
-						button(k, kind, "Scrub", nil).Key("scrub").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+						button(kind, "Scrub", nil).Key("scrub").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
 							t.scrubbing = !t.scrubbing
 							t.Scrub = unit(a.fly.q)
 							a.Sync()
 						})
-						button(k, buttonGhost, "Replay", nil).Key("replay").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+						button(buttonGhost, "Replay", nil).Key("replay").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
 							t.scrubbing = false
 							a.tuneReplay()
 						})
@@ -211,11 +211,11 @@ func (a *App) tunePanel(k *Ink) {
 							if t.film != nil {
 								word = "Filming…"
 							}
-							button(k, buttonGhost, word, nil).Key("film").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+							button(buttonGhost, word, nil).Key("film").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
 								a.tuneFilm()
 							})
 						}
-						button(k, buttonGhost, "Defaults", nil).Key("defaults").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+						button(buttonGhost, "Defaults", nil).Key("defaults").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
 							slow, film := t.Slow, t.film
 							*t = tuneDefaults
 							t.Slow, t.loaded, t.open, t.dirty, t.film = slow, true, true, true, film
@@ -228,7 +228,7 @@ func (a *App) tunePanel(k *Ink) {
 					_ = a.sig.revTune.Get()
 					return t.scrubbing
 				}, func() {
-					a.tuneSlider(k, "q", &t.Scrub, 0, 1, 0.001, f2)
+					a.tuneSlider("q", &t.Scrub, 0, 1, 0.001, f2)
 				})
 			})
 		})
@@ -237,10 +237,10 @@ func (a *App) tunePanel(k *Ink) {
 
 // tuneSlider is a row of the panel: name, a track to press and drag along,
 // and v's value as format writes it.
-func (a *App) tuneSlider(k *Ink, name string, v *float32, lo, hi, step float32, format func(float32) string) {
+func (a *App) tuneSlider(name string, v *float32, lo, hi, step float32, format func(float32) string) {
 	const w = 150
 	ui.Row().Key(name).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(name).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.Width(64))
+		ui.Text(name).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.Width(64))
 		track := ui.Box().Style(style.Width(w), style.Height(20), style.Cursor(style.CursorPointer))
 		dragging := false
 		setAt := func(x float32) {
@@ -277,23 +277,23 @@ func (a *App) tuneSlider(k *Ink, name string, v *float32, lo, hi, step float32, 
 			return unit((*v - lo) / (hi - lo))
 		}
 		track.Children(func() {
-			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(8), style.Height(4), style.Radius(2), style.Background(k.Track))
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(8), style.Height(4), style.Radius(2), style.Background(adaptiveInk.Track))
 			ui.Box().Style(
 				style.Position(style.Absolute), style.Left(0), style.Top(8), style.Height(4),
 				style.Width(func() style.Length { return style.Px(frac() * w) }),
-				style.Radius(2), style.Background(k.Accent),
+				style.Radius(2), style.Background(adaptiveInk.Accent),
 			)
 			ui.Box().Style(
 				style.Position(style.Absolute),
 				style.Left(func() style.Length { return style.Offset(frac()*w - 7) }),
 				style.Top(3), style.Width(14), style.Height(14),
-				style.Radius(7), style.Background(k.Fg),
+				style.Radius(7), style.Background(adaptiveInk.Fg),
 			)
 		})
 		ui.Text(func() string {
 			_ = a.sig.revTune.Get()
 			_ = a.sig.fly.Get()
 			return format(*v)
-		}).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Fg))
+		}).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Fg))
 	})
 }

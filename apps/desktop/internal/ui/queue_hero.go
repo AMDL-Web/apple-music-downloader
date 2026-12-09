@@ -16,7 +16,7 @@ import (
 
 // hero is the band of the download under way: the cover, the album in big
 // type, its album bar and the percent, all in the album's colors.
-func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
+func (a *App) hero(initial *store.Job, compact bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {
@@ -79,7 +79,7 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 		})
 		names.Children(func() {
 			ui.Column().Style(s.Gap(10), s.MinWidth(0)).Children(func() {
-				a.heroNames(k, curJob, func() string { return "" }, hcLive, compact, namesW)
+				a.heroNames(curJob, func() string { return "" }, hcLive, compact, namesW)
 			})
 			ui.Column().Style(s.MaxWidth(600), s.Gap(6), s.Margin(6, 0, 0, 0)).Children(func() {
 				widgets.ShowAlbumBar("hero-bar", func() widgets.AlbumBar {
@@ -89,14 +89,14 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 					al, resolving := a.jobAlbum(j)
 					workCol := hcLive.accent.Get()
 					if jobWaitSummary(j, a.uiCtx().Now()) != "" {
-						workCol = k.Warn
+						workCol = adaptiveInk.Warn
 					}
 					return widgets.AlbumBar{
 						Album:     al,
-						Completed: k.OK,
-						Skipped:   k.Skip,
-						Failed:    k.Bad,
-						Cancelled: k.Muted,
+						Completed: adaptiveInk.OK,
+						Skipped:   adaptiveInk.Skip,
+						Failed:    adaptiveInk.Bad,
+						Cancelled: adaptiveInk.Muted,
 						Working:   workCol,
 						Live:      hcLive.title.Get().Alpha(0.38),
 						Track:     hcLive.title.Get().Alpha(0.16),
@@ -134,7 +134,7 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 					}, 11.5).Style(
 						s.TextColor(func() s.Color {
 							if progMemo.Get().warn {
-								return k.Warn
+								return adaptiveInk.Warn
 							}
 							return hcLive.meta.Get()
 						}),
@@ -173,7 +173,7 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 						_ = a.sig.revJobStatus.Get()
 						return cancelWord(curJob())
 					}, func(word string) {
-						button(k, buttonOnArt, word, nil).OnClick(func() {
+						button(buttonOnArt, word, nil).OnClick(func() {
 							a.Store.Cancel(jobID)
 							a.Sync()
 						})
@@ -220,13 +220,13 @@ func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 // heroNames are the queue hero's label, if it has one, title, artists and
 // tags, which fly to the album page's as it opens from the hero
 // (flySource); the title breaks at width (titleBreak).
-func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
+func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
 	from := heroFrom(curJob())
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		return kickerFn() != ""
 	}, func() {
-		el := labelFn(k, func() string {
+		el := labelFn(func() string {
 			_ = a.sig.revJobStatus.Get()
 			return kickerFn()
 		}).Style(s.TextColor(hc.label.Get))
@@ -278,19 +278,19 @@ func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string
 				j := curJob()
 				if q := vals.quality; q != "" {
 					hi := isHiRes(q)
-					a.flySourceTagFn(tagFn(k, q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
+					a.flySourceTagFn(tagFn(q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
 				}
 				if badge := vals.alac; badge != "" {
-					el := warnTag(k, badge)
+					el := warnTag(badge)
 					a.flySourcePillFn(el, from, partALAC, func() string { return badge }, func() bool { return true }, hc.meta.Get)
 					a.flyHeroUnpairedPill(el, from, partALAC)
 				}
 				if badge := vals.fb; badge != "" {
 					var el ui.Element
 					if vals.fbWarn {
-						el = warnTag(k, badge)
+						el = warnTag(badge)
 					} else {
-						el = tagFn(k, badge, false, hc.meta.Get)
+						el = tagFn(badge, false, hc.meta.Get)
 					}
 					fbWarn := vals.fbWarn
 					a.flySourcePillFn(el, from, partFallback, func() string { return badge }, func() bool { return fbWarn }, hc.meta.Get)
@@ -303,7 +303,7 @@ func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string
 					trail.Children(func() {
 						// The page has no place for it: it rides beside the
 						// preceding status pills and fades with the queue.
-						tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
+						tagFn(locales.CountTracks(n), false, hc.meta.Get)
 					})
 				}
 			})

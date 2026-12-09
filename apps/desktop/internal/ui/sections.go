@@ -18,20 +18,20 @@ import (
 // backendSection is one of the backend's sections in Settings: what was
 // fixed at startup, its fields and its actions. Its state is its tile on
 // the status board above.
-func (a *App) backendSection(k *Ink, id string) {
+func (a *App) backendSection(id string) {
 	switch id {
 	case "account":
-		a.accountSession(k)
+		a.accountSession()
 	case "hooks":
-		a.hookList(k)
+		a.hookList()
 	}
-	a.facts(k, id)
-	a.sectionFields(k, id)
+	a.facts(id)
+	a.sectionFields(id)
 	switch id {
 	case "library_sync":
-		a.syncAccounts(k)
+		a.syncAccounts()
 	case "server":
-		a.configFile(k)
+		a.configFile()
 	}
 }
 
@@ -59,7 +59,7 @@ type sectionFieldsKey struct {
 
 // sectionFields are the section's fields: those of no group first, then a
 // card per group under its name.
-func (a *App) sectionFields(k *Ink, id string) {
+func (a *App) sectionFields(id string) {
 	cf := &a.Store.Config
 	allFields := fieldsOf(id)
 	if len(allFields) == 0 {
@@ -96,15 +96,15 @@ func (a *App) sectionFields(k *Ink, id string) {
 				ui.Text(func() string {
 					_ = a.sig.revConfig.Get()
 					return locales.SettingsCouldNotRead(cf.Err)
-				}).Style(style.FontSize(12.5), style.TextColor(k.Bad))
+				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad))
 				return
 			}
-			card(k).Style(style.Gap(12)).Children(func() {
+			card().Style(style.Gap(12)).Children(func() {
 				pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 				for i := range min(len(fields), 6) {
 					ui.Box().Key(i).Style(
 						style.Height(14), style.Width(style.Percent(float32(40+9*(i%3)))),
-						style.Radius(radiusInner), style.Background(k.Track),
+						style.Radius(radiusInner), style.Background(adaptiveInk.Track),
 						ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
 					)
 				}
@@ -128,21 +128,21 @@ func (a *App) sectionFields(k *Ink, id string) {
 				continue
 			}
 			if g != "" {
-				label(k, fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
+				label(fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
 			}
 			if g == "Remote wrapper" {
-				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Children(func() {
-					a.remoteWrapperStatusRow(k)
-					ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
+					a.remoteWrapperStatusRow()
+					ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 						for _, f := range in {
-							a.fieldRow(k, f)
+							a.fieldRow(f)
 						}
 					})
 				})
 			} else {
-				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 					for _, f := range in {
-						a.fieldRow(k, f)
+						a.fieldRow(f)
 					}
 				})
 			}
@@ -150,7 +150,7 @@ func (a *App) sectionFields(k *Ink, id string) {
 	})
 }
 
-func (a *App) remoteWrapperStatusRow(k *Ink) {
+func (a *App) remoteWrapperStatusRow() {
 	type rwStatusKey struct {
 		show        bool
 		active      bool
@@ -276,18 +276,18 @@ func (a *App) remoteWrapperStatusRow(k *Ink) {
 					).Children(func() {
 						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								dotCol := k.OK
+								dotCol := adaptiveInk.OK
 								stateText := locales.RemoteWrapperConnected()
 								switch {
 								case !rk.active:
-									dotCol = k.Warn
+									dotCol = adaptiveInk.Warn
 									stateText = locales.RemoteWrapperPaused()
 								case !rk.ready:
-									dotCol = k.Bad
+									dotCol = adaptiveInk.Bad
 									stateText = locales.RemoteWrapperUnavailable()
 								}
 								ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(dotCol), style.NoShrink(true))
-								ui.Text(stateText).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(k.Fg), style.NoShrink(true))
+								ui.Text(stateText).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.NoShrink(true))
 								var meta []string
 								if rk.compactKey {
 									meta = append(meta, "aes128cbc")
@@ -297,23 +297,23 @@ func (a *App) remoteWrapperStatusRow(k *Ink) {
 								}
 								if len(meta) > 0 {
 									ui.Text("· "+strings.Join(meta, " · ")).Style(
-										style.FontSize(12), style.TextColor(k.Muted),
+										style.FontSize(12), style.TextColor(adaptiveInk.Muted),
 										style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0),
 									)
 								}
 							})
 							switch {
 							case rk.active && !rk.ready && rk.errText != "":
-								ui.Text(rk.errText).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+								ui.Text(rk.errText).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 							case rk.regionCount > 0:
 								summary := locales.RemoteWrapperRegionsCount(rk.regionCount)
 								if rk.regionsText != "" {
 									summary += " · " + rk.regionsText
 								}
-								ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
 							}
 						})
-						buttonOff(k, buttonGhost, locales.ActionClear(), nil, rk.locked).Style(style.Height(30), style.NoShrink(true)).OnClick(func() {
+						buttonOff(buttonGhost, locales.ActionClear(), nil, rk.locked).Style(style.Height(30), style.NoShrink(true)).OnClick(func() {
 							if rk.locked {
 								return
 							}
@@ -327,7 +327,7 @@ func (a *App) remoteWrapperStatusRow(k *Ink) {
 				ui.Box().Key("remote-wrapper-status-divider").Style(
 					style.Width(style.Fill),
 					style.Height(1),
-					style.Background(k.Line),
+					style.Background(adaptiveInk.Line),
 					ui.LiveOpacity(func() float32 {
 						return smoothstep(0.12, 0.55, drawerProg.Get())
 					}),
@@ -364,7 +364,7 @@ const (
 
 // facts are the section's startup values. A value the backend did not
 // report is left out rather than shown as a dash.
-func (a *App) facts(k *Ink, id string) {
+func (a *App) facts(id string) {
 	if id != "server" {
 		return
 	}
@@ -404,14 +404,14 @@ func (a *App) facts(k *Ink, id string) {
 		if fk.n == 0 {
 			return
 		}
-		ui.Column().Key("facts").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+		ui.Column().Key("facts").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			for _, f := range fk.items[:fk.n] {
 				ui.Row().Key(f.label).Style(style.Height(40), style.Gap(12), style.Align(style.Center)).Children(func() {
 					// The value takes the room the label leaves, so a long path
 					// shortens instead of pushing the label out.
 					ui.Text(f.label).Style(style.FontSize(13), style.FontWeight(500), style.NoShrink(true), style.SingleLine(true))
 					vAttrs := []style.Attr{
-						style.FontSize(12.5), style.TextColor(k.Muted), style.Grow(1),
+						style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.Grow(1),
 						style.Basis(0), style.MinWidth(0), style.TextAlign(style.End),
 						style.SingleLine(true), style.Ellipsis("…"),
 					}
@@ -421,15 +421,15 @@ func (a *App) facts(k *Ink, id string) {
 					ui.Text(f.value).Style(vAttrs...)
 					switch f.from {
 					case fromBuild:
-						chip(k, locales.SettingsBuiltIn(), style.Color{}).Style(style.NoShrink(true))
+						chip(locales.SettingsBuiltIn(), style.Color{}).Style(style.NoShrink(true))
 					case fromConfig:
 						lbl := locales.SettingsStartup()
 						if fk.configPath != "" {
 							lbl = "config.yaml"
 						}
 						ui.Row().Style(style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Tooltip(locales.SettingsConfigTooltip()).Children(func() {
-							ui.Icon(icLock).Style(style.FontSize(11), style.TextColor(k.Faint))
-							mono(lbl, 10.5).Style(style.TextColor(k.Faint))
+							ui.Icon(icLock).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
+							mono(lbl, 10.5).Style(style.TextColor(adaptiveInk.Faint))
 						})
 					}
 				})
@@ -441,7 +441,7 @@ func (a *App) facts(k *Ink, id string) {
 // folderState is the free space of a saved folder, or why it cannot be
 // read, placed directly under the field title to keep the uniform
 // title -> description -> input order across Settings.
-func (a *App) folderState(k *Ink, key string) {
+func (a *App) folderState(key string) {
 	type folderKey struct {
 		text string
 		warn bool
@@ -470,10 +470,10 @@ func (a *App) folderState(k *Ink, key string) {
 			return
 		}
 		if fk.warn {
-			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Warn), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
 			return
 		}
-		ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
+		ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 	})
 }
 
@@ -496,7 +496,7 @@ func boolPtrEqual(a, b *bool) bool {
 
 // storageAdviceCard renders the cross-volume topology & speed-probe advisory
 // directly beneath the Temporary folder field.
-func (a *App) storageAdviceCard(k *Ink) {
+func (a *App) storageAdviceCard() {
 	type adviceKey struct {
 		show      bool
 		title     string
@@ -609,33 +609,33 @@ func (a *App) storageAdviceCard(k *Ink) {
 			return
 		}
 		sv := &a.Store.Server
-		bg := k.Raise2
-		border := k.Line
+		bg := adaptiveInk.Raise2
+		border := adaptiveInk.Line
 		ic := icInfo
-		icCol := k.Muted
+		icCol := adaptiveInk.Muted
 		if ak.warn {
-			bg = k.Warn.Alpha(0.10)
-			border = k.Warn.Alpha(0.32)
+			bg = adaptiveInk.Warn.Alpha(0.10)
+			border = adaptiveInk.Warn.Alpha(0.32)
 			ic = icWarn
-			icCol = k.Warn
+			icCol = adaptiveInk.Warn
 		}
 
 		ui.Column().Key("storage-advice").Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusInner), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(icCol), style.NoShrink(true))
-				ui.Text(ak.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(k.Fg), style.Grow(1), style.Shrink(1))
+				ui.Text(ak.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1))
 			})
-			ui.Text(ak.body).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.45))
+			ui.Text(ak.body).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 			if ak.metrics != "" {
-				mono(ak.metrics, 11.5).Style(style.TextColor(k.Faint))
+				mono(ak.metrics, 11.5).Style(style.TextColor(adaptiveInk.Faint))
 			}
 			if ak.probeErr != "" {
-				ui.Text(ak.probeErr).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.4))
+				ui.Text(ak.probeErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4))
 			}
 			if ak.canMove || ak.canProbe {
 				ui.Row().Style(style.Gap(8), style.Padding(2, 0, 0, 0), style.Align(style.Center)).Children(func() {
 					if ak.canMove {
-						button(k, buttonPlain, locales.StorageActionMoveTemp(), nil).Style(style.Height(28)).OnClick(func() {
+						button(buttonPlain, locales.StorageActionMoveTemp(), nil).Style(style.Height(28)).OnClick(func() {
 							a.confirmMoveTempDir(ak.suggested)
 						})
 					}
@@ -649,7 +649,7 @@ func (a *App) storageAdviceCard(k *Ink) {
 							verb, room = room, idleVerb
 						}
 						force := ak.metrics != ""
-						buttonRoom(k, buttonGhost, verb, room, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
+						buttonRoom(buttonGhost, verb, room, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
 							if !sv.StorageProbe.Testing {
 								a.Store.ProbeStorage(force)
 								a.Sync()
@@ -663,10 +663,10 @@ func (a *App) storageAdviceCard(k *Ink) {
 }
 
 // actionRow is an action that is not a setting, beside what it does.
-func actionRow(k *Ink, what, verb string, do func()) {
-	ui.Row().Style(style.Padding(padCard), style.Gap(12), style.Radius(radiusCard), style.Background(k.Raise), style.Align(style.Center)).Children(func() {
+func actionRow(what, verb string, do func()) {
+	ui.Row().Style(style.Padding(padCard), style.Gap(12), style.Radius(radiusCard), style.Background(adaptiveInk.Raise), style.Align(style.Center)).Children(func() {
 		ui.Text(what).Style(style.FontSize(13), style.Grow(1), style.Shrink(1))
-		button(k, buttonPlain, verb, nil).OnClick(func() {
+		button(buttonPlain, verb, nil).OnClick(func() {
 			do()
 		})
 	})
@@ -674,7 +674,7 @@ func actionRow(k *Ink, what, verb string, do func()) {
 
 // configFile is Server's Configuration storage group: whether changes are
 // saved in amdl.db, any active config.yaml override path, and reloading.
-func (a *App) configFile(k *Ink) {
+func (a *App) configFile() {
 	cf := &a.Store.Config
 	type configFileKey struct {
 		hasValues  bool
@@ -705,25 +705,25 @@ func (a *App) configFile(k *Ink) {
 		if !ck.hasValues {
 			return
 		}
-		label(k, locales.SettingsConfigFile()).Style(style.Padding(6, 0, 0, 0))
-		ui.Column().Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(k.Raise)).Children(func() {
+		label(locales.SettingsConfigFile()).Style(style.Padding(6, 0, 0, 0))
+		ui.Column().Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
 			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
 					switch {
 					case !ck.persisted:
-						ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+						ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
 					case ck.configPath != "":
-						ui.Text(locales.SettingsSavedInDB()+" · "+ck.configPath).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+						ui.Text(locales.SettingsSavedInDB()+" · "+ck.configPath).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
 					default:
-						ui.Text(locales.SettingsSavedInDB()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+						ui.Text(locales.SettingsSavedInDB()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
 					}
 				})
 				text := locales.ActionReload()
 				if ck.wait {
 					text = locales.ActionReloading()
 				}
-				buttonRoom(k, buttonPlain, text, locales.ActionReloading(), nil, ck.wait).OnClick(func() {
+				buttonRoom(buttonPlain, text, locales.ActionReloading(), nil, ck.wait).OnClick(func() {
 					if !cf.Reloading {
 						a.Store.ReloadConfig()
 						a.Sync()
@@ -731,14 +731,14 @@ func (a *App) configFile(k *Ink) {
 				})
 			})
 			if ck.reloadErr != "" {
-				ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+				ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 			}
 		})
 	})
 }
 
 // logsCard is the backend's errors of the last day, by hour.
-func (a *App) logsCard(k *Ink, sv *store.Server, span int) ui.Element {
+func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 	type logsSnap struct {
 		mode  int // 0=nil, 1=off, 2=active
 		count int
@@ -781,31 +781,31 @@ func (a *App) logsCard(k *Ink, sv *store.Server, span int) ui.Element {
 		}
 		return ""
 	})
-	return moleCardLive(k, "logs", span, k.TileSettings, icClock, locales.SettingsNavLogging(), style.Color{}, func() {
-		chip(k, locales.SettingsLogs24h(), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+	return moleCardLive("logs", span, adaptiveInk.TileSettings, icClock, locales.SettingsNavLogging(), style.Color{}, func() {
+		chip(locales.SettingsLogs24h(), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 	}, func() {
 		ui.DynamicOn(modeMemo.Get, func(mode int) {
 			switch mode {
 			case 0:
-				bigValue(k, "—", "", 34)
-				cardFoot(k, locales.SettingsLogsNoSay())
+				bigValue("—", "", 34)
+				cardFoot(locales.SettingsLogsNoSay())
 			case 1:
 				display(locales.SettingsLogsOff(), 24)
-				cardFoot(k, locales.SettingsLogsBufferZero())
+				cardFoot(locales.SettingsLogsBufferZero())
 			default:
 				ui.Show(hasErrMemo.Get, func() {
 					ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
 						ui.Textf("%d%s", countMemo, plusMemo).Style(displayStyle(34), style.SingleLine(true))
-						ui.Text(locales.SettingsLogsErrorsUnit()).Style(style.FontSize(34*0.44), style.FontWeight(600), style.TextColor(k.Muted), style.SingleLine(true))
+						ui.Text(locales.SettingsLogsErrorsUnit()).Style(style.FontSize(34*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 					})
 				}, func() {
-					bigValue(k, locales.SettingsLogsNoErrors(), "", 34)
+					bigValue(locales.SettingsLogsNoErrors(), "", 34)
 				})
-				barsLive(k, 24, k.Bad, func(slot int) (float64, bool) {
+				barsLive(24, adaptiveInk.Bad, func(slot int) (float64, bool) {
 					ls := lm.Get()
 					return float64(ls.per[slot]) / float64(max(ls.top, 1)), true
 				})
-				cardFootFn(k, func() string {
+				cardFootFn(func() string {
 					if last := lm.Get().last; last != "" {
 						return locales.SettingsLogsLastError(last)
 					}

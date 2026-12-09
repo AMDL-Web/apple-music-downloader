@@ -29,7 +29,7 @@ import (
 // ground, and what sits on it fills with neutral washes (Wash, Track)
 // that darken or lighten it rather than cover it. Secondary text is Muted,
 // not Faint, to read over the material's darkest and lightest.
-func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
+func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	ui.Show(func() bool { return side.Get() >= 0.5 }, func() {
@@ -40,10 +40,10 @@ func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 			col := ui.Column().Style(
 				style.Width(sidebarWidth), style.Grow(1),
 				style.Padding(0, 10, 12, 10), style.Gap(14),
-				style.BorderColor(k.Line), style.BorderWidth(0, 1, 0, 0),
+				style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 				style.Dynamic(func() style.Attr {
 					if !vib.Get() || a.sig.opaque.Get() {
-						return style.Background(k.SidebarBg)
+						return style.Background(adaptiveInk.SidebarBg)
 					}
 					return style.Attr{}
 				}),
@@ -60,8 +60,8 @@ func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 					return a.navScreen()
 				}))
 				ui.Column().Style(style.Gap(2)).Children(func() {
-					a.navItem(k, navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
-					a.navItem(k, navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
+					a.navItem(navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
+					a.navItem(navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
 						_ = a.sig.revJobStatus.Get()
 						return countText(a.Store.Count(store.TabActive))
 					})
@@ -69,15 +69,15 @@ func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 						_ = a.sig.revServer.Get()
 						return a.Store.AppleLibraryOn()
 					}, func() {
-						a.navItem(k, navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
+						a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
 					})
-					a.navItem(k, navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
+					a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 				})
 				ui.Spacer()
 				ui.Column().Children(func() {
-					a.nowSlot(k)
-					a.updateSlot(k)
-					a.serverCard(k)
+					a.nowSlot()
+					a.updateSlot()
+					a.serverCard()
 				})
 			})
 		})
@@ -117,7 +117,7 @@ const toggleSize = 28
 // sidebarToggle is the sidebar button. It floats over the window's top-left
 // corner beside the traffic lights, so it stays put while the sidebar
 // opens and closes under it, as the system apps' does.
-func (a *App) sidebarToggle(k *Ink) {
+func (a *App) sidebarToggle() {
 	c := ui.Current()
 	bar := c.TitleBar()
 	labelFn := func() string {
@@ -131,7 +131,7 @@ func (a *App) sidebarToggle(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.appRuntime.Get()
 		if !a.sidebarOpen() {
-			if st := a.serverState(k); st.tone != toneOK {
+			if st := a.serverState(); st.tone != toneOK {
 				return st.host + ": " + st.word
 			}
 		}
@@ -143,20 +143,20 @@ func (a *App) sidebarToggle(k *Ink) {
 		style.Position(style.Absolute),
 		style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
 		style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
-		style.Hover(style.Background(k.Track)),
-		style.Pressed(style.Background(k.TrackPressed)),
+		style.Hover(style.Background(adaptiveInk.Track)),
+		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
 		style.Cursor(style.CursorPointer),
 	)
 	b.OnClick(func() {
 		a.ToggleSidebar()
 	})
 	b.Children(func() {
-		ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(k.Muted))
+		ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(adaptiveInk.Muted))
 		ui.Show(func() bool {
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revServer.Get()
 			_ = a.sig.appRuntime.Get()
-			return !a.sidebarOpen() && a.serverState(k).tone != toneOK
+			return !a.sidebarOpen() && a.serverState().tone != toneOK
 		}, func() {
 			ui.Box().Style(
 				style.Width(7), style.Height(7), style.Radius(radiusFull),
@@ -164,9 +164,9 @@ func (a *App) sidebarToggle(k *Ink) {
 					_ = a.sig.revConn.Get()
 					_ = a.sig.revServer.Get()
 					_ = a.sig.appRuntime.Get()
-					return a.serverState(k).fg
+					return a.serverState().fg
 				}),
-				style.BorderWidth(1.5), style.BorderColor(k.Ground),
+				style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Ground),
 				style.Position(style.Absolute), style.Top(3), style.Right(2),
 			)
 		})
@@ -215,7 +215,7 @@ func countText(n int) string {
 
 // navItem is a section of the sidebar: its icon bare, as Settings' own
 // navigation draws them, and its reading.
-func (a *App) navItem(k *Ink, navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, name string, reading func() string) {
+func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, name string, reading func() string) {
 	isOn := func() bool {
 		return navSel.Is(s)
 	}
@@ -223,9 +223,9 @@ func (a *App) navItem(k *Ink, navSel *ui.Selector[Screen], s Screen, ic *ui.SVG,
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(10),
 		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
 		style.Cursor(style.CursorPointer),
-		style.Pressed(style.Background(k.TrackPressed)),
-		style.When(isOn, style.Background(k.Track)),
-		style.When(func() bool { return !isOn() }, style.Hover(style.Background(k.Wash))),
+		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+		style.When(isOn, style.Background(adaptiveInk.Track)),
+		style.When(func() bool { return !isOn() }, style.Hover(style.Background(adaptiveInk.Wash))),
 	)
 	item.OnClick(func() {
 		a.Go(s)
@@ -234,15 +234,15 @@ func (a *App) navItem(k *Ink, navSel *ui.Selector[Screen], s Screen, ic *ui.SVG,
 		ui.Box().Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(14), style.TextColor(func() style.Color {
 				if isOn() {
-					return k.Fg
+					return adaptiveInk.Fg
 				}
-				return k.Muted
+				return adaptiveInk.Muted
 			}))
 		})
-		ui.Text(name).Style(style.FontSize(13), style.TextColor(k.Fg), style.Grow(1), style.SingleLine(true))
+		ui.Text(name).Style(style.FontSize(13), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.SingleLine(true))
 		if reading != nil {
 			ui.Show(func() bool { return reading() != "" }, func() {
-				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted))
+				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
 			})
 		}
 	})
@@ -267,7 +267,7 @@ type serverStatus struct {
 	fg, soft   style.Color
 }
 
-func (a *App) serverState(k *Ink) serverStatus {
+func (a *App) serverState() serverStatus {
 	st := serverStatus{icon: icServer, word: locales.SidebarLive(), tone: toneOK}
 	switch a.Settings.Mode {
 	case mode.Remote:
@@ -297,12 +297,12 @@ func (a *App) serverState(k *Ink) serverStatus {
 	case a.Store.Server.Health != nil && a.Store.Server.Health.Status != "ok":
 		st.word, st.tone = locales.SidebarCheck(), toneWait
 	}
-	st.fg, st.soft = k.OK, k.OKSoft
+	st.fg, st.soft = adaptiveInk.OK, adaptiveInk.OKSoft
 	switch st.tone {
 	case toneWait:
-		st.fg, st.soft = k.Warn, k.WarnSoft
+		st.fg, st.soft = adaptiveInk.Warn, adaptiveInk.WarnSoft
 	case toneBad:
-		st.fg, st.soft = k.Bad, k.BadSoft
+		st.fg, st.soft = adaptiveInk.Bad, adaptiveInk.BadSoft
 	}
 	return st
 }
@@ -310,7 +310,7 @@ func (a *App) serverState(k *Ink) serverStatus {
 // updateSlot shows a compact card above the connection card when an
 // unskipped desktop update is available or installed and waiting for a
 // restart. Clicking opens Settings → Updates.
-func (a *App) updateSlot(k *Ink) {
+func (a *App) updateSlot() {
 	type updateKey struct {
 		title string
 		sub   string
@@ -352,18 +352,18 @@ func (a *App) updateSlot(k *Ink) {
 					return
 				}
 				card := ui.ButtonBase().Key("update-prompt").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
-				paintSideFill(card, k, k.AccentSoft, k.Track)
+				paintSideFill(card, adaptiveInk.AccentSoft, adaptiveInk.Track)
 				card.OnClick(func() {
 					a.GoSettings("updates")
 				})
 				card.Children(func() {
-					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(k.AccentInk))
+					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(adaptiveInk.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(adaptiveInk.AccentInk))
 					})
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text(uk.title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 						if uk.sub != "" {
-							metaText(uk.sub, 10.5).Style(style.TextColor(k.Accent), style.SingleLine(true), style.Ellipsis("…"))
+							metaText(uk.sub, 10.5).Style(style.TextColor(adaptiveInk.Accent), style.SingleLine(true), style.Ellipsis("…"))
 						}
 					})
 				})
@@ -375,16 +375,16 @@ func (a *App) updateSlot(k *Ink) {
 // serverCard says where downloads run and whether that place answers; it
 // opens Settings at the connection, and shows selected while Settings is
 // up, as the sidebar's way there.
-func (a *App) serverCard(k *Ink) {
+func (a *App) serverCard() {
 	stateFn := func() serverStatus {
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.appRuntime.Get()
-		return a.serverState(k)
+		return a.serverState()
 	}
 	card := ui.ButtonBase().Key("server").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
 		Label(locales.SidebarConnectionSettings())
-	paintSideFill(card, k, k.Wash, k.Track)
+	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
 		if slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool {
 			return acc.DeviceLimitReached || acc.NeedsLogin
@@ -413,7 +413,7 @@ func (a *App) serverCard(k *Ink) {
 					if st.tone != toneOK {
 						return st.fg
 					}
-					return k.Muted
+					return adaptiveInk.Muted
 				}),
 				style.SingleLine(true),
 			)
@@ -439,7 +439,7 @@ const nowHeight, nowGap = 56, 8
 // sidebar's foot (MyGo 云音乐's now-playing card). It opens as a download
 // starts and closes after the last one, showing the job it last showed
 // while it closes.
-func (a *App) nowSlot(k *Ink) {
+func (a *App) nowSlot() {
 	nowJob := ui.NewSignal(a.Store.Now())
 	if j := nowJob.Peek(); j != nil {
 		a.nowShown = j
@@ -492,16 +492,16 @@ func (a *App) nowSlot(k *Ink) {
 				return
 			}
 			if j := nowJob.Peek(); j != nil {
-				a.nowCard(k, j)
+				a.nowCard(j)
 			}
 		})
 	})
 }
 
-func (a *App) nowCard(k *Ink, j *store.Job) {
+func (a *App) nowCard(j *store.Job) {
 	c := ui.Current()
 	card := ui.ButtonBase().Key("now").Style(style.Height(nowHeight), style.Padding(8), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(locales.SidebarDownloadingNow())
-	paintSideFill(card, k, k.Wash, k.Track)
+	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	a.flySourceCard(card, "now:"+j.ID, radiusControl)
 	card.OnClick(func() {
 		a.openingFrom("now:" + j.ID)
@@ -549,7 +549,7 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 				}
 				return line
 			})
-			ui.Text(subLine.Get).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted), style.Margin(0, 0, 4, 0))
+			ui.Text(subLine.Get).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted), style.Margin(0, 0, 4, 0))
 			widgets.ShowAlbumBar("now-bar", func() widgets.AlbumBar {
 				_ = a.jobRev(j.ID)
 				_ = a.sig.revJobStatus.Get()
@@ -559,8 +559,8 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 				}
 				pal := jobPalette(cur, false)
 				al, resolving := a.jobAlbum(cur)
-				return widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, a.rawTokens(c)),
-					Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
+				return widgets.AlbumBar{Album: al, Completed: adaptiveInk.OK, Skipped: adaptiveInk.Skip, Failed: adaptiveInk.Bad, Cancelled: adaptiveInk.Muted, Working: AccentFor(pal, a.rawTokens(c)),
+					Live: adaptiveInk.Fg.Alpha(0.32), Track: adaptiveInk.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
 			})
 		})
 	})
@@ -569,6 +569,6 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 // paintSideFill paints a sidebar row or card's resting, hover, and pressed
 // fills in a Draw callback so pointer movement across sidebar items takes
 // MyGo's paint-only fast path without rebuilding the whole view.
-func paintSideFill(b ui.Element, k *Ink, rest, hover style.Color) {
-	paintHoverBg(b, rest, hover, k.TrackPressed, radiusControl)
+func paintSideFill(b ui.Element, rest, hover style.Color) {
+	paintHoverBg(b, rest, hover, adaptiveInk.TrackPressed, radiusControl)
 }

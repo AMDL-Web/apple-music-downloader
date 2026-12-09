@@ -531,14 +531,13 @@ func TestVisualInvariantsScreensGeometryAndPixelVisibility(t *testing.T) {
 		var wIdle, wBusy float32
 		busy := ui.NewSignal(false)
 		btt := stillTester(func() {
-			k := &adaptiveInk
 			ui.Row().Children(func() {
 				ui.DynamicOn(busy.Get, func(on bool) {
 					verb := "Log in"
 					if on {
 						verb = "Logging in…"
 					}
-					el := buttonRoom(k, buttonPrimary, verb, "Logging in…", nil, on)
+					el := buttonRoom(buttonPrimary, verb, "Logging in…", nil, on)
 					ui.Effect(func() {
 						w := el.Size().Get().Width
 						if w > 0 {
