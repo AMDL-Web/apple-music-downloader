@@ -93,14 +93,14 @@ func TestLibraryBulkDownloadPreviewAndConfirm(t *testing.T) {
 		"Unavailable",
 		"1",
 		"Queues full albums.",
-		"Add to queue (5)",
+		"Add to queue",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
 		}
 	}
 
-	if err := tt.Click("Add to queue (5)"); err != nil {
+	if err := tt.Click("Add to queue"); err != nil {
 		t.Fatalf("click confirm: %v", err)
 	}
 	run(func() bool {
@@ -324,7 +324,7 @@ func TestLibraryBulkDownloadTotalSubmissionFailureKeepsDialogOpen(t *testing.T) 
 		return a.Store.Library.Bulk.Open && !a.Store.Library.Bulk.Loading && a.Store.Library.Bulk.Preview != nil
 	})
 	tt.Frame()
-	if err := tt.Click("Add to queue (5)"); err != nil {
+	if err := tt.Click("Add to queue"); err != nil {
 		t.Fatal(err)
 	}
 	run(func() bool {
@@ -335,7 +335,7 @@ func TestLibraryBulkDownloadTotalSubmissionFailureKeepsDialogOpen(t *testing.T) 
 	if !a.Store.Library.Bulk.Open {
 		t.Fatal("dialog closed despite total submission failure")
 	}
-	if !tt.HasText("Could not add 5 items to the download queue.") || !tt.HasText("Add to queue (5)") {
+	if !tt.HasText("Could not add 5 items to the download queue.") || !tt.HasText("Add to queue") {
 		t.Fatalf("expected failure banner with retryable confirm button, got %q", tt.Texts())
 	}
 }

@@ -432,7 +432,7 @@
   "libraryBulkSkippedUnavailable": "無目錄版權：{n}",
   "libraryBulkAlbumsNote": "按完整專輯加入佇列；僅下載收藏單曲請切換至「歌曲」頁。",
   "libraryBulkSyncingNote": "資料庫同步仍在進行中，目前僅統計已快取的項目。",
-  "libraryBulkConfirm": "加入佇列（{n}）",
+  "libraryBulkConfirm": "加入佇列",
   "libraryBulkQueueing": "正在加入佇列…",
   "storeLibraryBulkQueued": "已將 {items} 加入下載佇列",
   "storeLibraryBulkQueuedFailed": "已將 {items} 加入下載佇列（{failed} 項失敗）",

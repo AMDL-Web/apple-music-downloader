@@ -285,11 +285,15 @@ func buttonRoom(k *Tokens, kind buttonKind, text, room string, ic *ui.SVG, off b
 					return k.Muted
 				})
 			}
-			if room == text {
+			if room == "" || room == text {
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
 				return
 			}
-			minW := c.ShapeText(room, style.Of(style.FontSize(size), style.FontWeight(style.Weight(w))), 0).Width
+			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)))
+			minW := max(
+				c.ShapeText(text, fontStyle, 0).Width,
+				c.ShapeText(room, fontStyle, 0).Width,
+			)
 			ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true), style.TextAlign(style.Center), style.MinWidth(minW))
 		}
 	})

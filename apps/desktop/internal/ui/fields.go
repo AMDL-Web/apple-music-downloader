@@ -172,11 +172,6 @@ var configFields = []configField{
 			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
 			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
 		}},
-	{key: "catalog.album_track_url_mode", section: "quality", kind: fieldSelect, labelFn: locales.FieldAlbumTrackModeLabel,
-		options: []option{
-			{value: "song", labelFn: locales.FieldOptTrackOnly},
-			{value: "album", labelFn: locales.FieldOptWholeAlbum},
-		}},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},
@@ -242,6 +237,11 @@ var configFields = []configField{
 		min: 1, max: 10},
 	{key: "download.give_up_after_runs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
 		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
+	{key: "catalog.album_track_url_mode", section: "jobs", kind: fieldSelect, labelFn: locales.FieldAlbumTrackModeLabel,
+		options: []option{
+			{value: "song", labelFn: locales.FieldOptTrackOnly},
+			{value: "album", labelFn: locales.FieldOptWholeAlbum},
+		}},
 	{key: "download.media_cdn_ip", section: "jobs", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
 		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
 	{key: "catalog.proxy", section: "jobs", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,

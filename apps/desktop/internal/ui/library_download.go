@@ -185,16 +185,17 @@ func (a *App) libraryBulkDownloadDialog(k *Tokens) {
 				type statRow struct {
 					label string
 					count int
+					color style.Color
 				}
 				var skipped []statRow
 				if st.skippedDownloaded > 0 {
-					skipped = append(skipped, statRow{locales.LibraryBulkLabelDownloaded(), st.skippedDownloaded})
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelDownloaded(), st.skippedDownloaded, k.OK})
 				}
 				if st.skippedActive > 0 {
-					skipped = append(skipped, statRow{locales.LibraryBulkLabelActive(), st.skippedActive})
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelActive(), st.skippedActive, k.Accent})
 				}
 				if st.skippedUnavailable > 0 {
-					skipped = append(skipped, statRow{locales.LibraryBulkLabelUnavailable(), st.skippedUnavailable})
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelUnavailable(), st.skippedUnavailable, k.Warn})
 				}
 				if st.eligible > 0 || len(skipped) > 0 {
 					ui.Column().Style(
@@ -218,7 +219,7 @@ func (a *App) libraryBulkDownloadDialog(k *Tokens) {
 									ui.Row().Style(style.Align(style.Center)).Children(func() {
 										ui.Text(row.label).Style(style.FontSize(12.5), style.TextColor(k.Muted))
 										ui.Spacer()
-										mono(strconv.Itoa(row.count), 12).Style(style.TextColor(k.Muted))
+										mono(strconv.Itoa(row.count), 12.5).Style(style.FontWeight(500), style.TextColor(row.color))
 									})
 								}
 							})
@@ -236,13 +237,12 @@ func (a *App) libraryBulkDownloadDialog(k *Tokens) {
 					s.CloseAppleBulkDownload()
 					a.Sync()
 				})
-				confirmLabel := locales.LibraryBulkConfirm(st.eligible)
+				confirmLabel := locales.LibraryBulkConfirm()
+				roomLabel := locales.LibraryBulkQueueing()
 				if st.submitting {
-					confirmLabel = locales.LibraryBulkQueueing()
+					confirmLabel, roomLabel = roomLabel, confirmLabel
 				}
-				button(k, buttonPrimary, confirmLabel, nil).Disabled(
-					st.loading || st.submitting || !st.hasPreview || st.eligible == 0,
-				).OnClick(func() {
+				buttonRoom(k, buttonPrimary, confirmLabel, roomLabel, nil, st.loading || st.submitting || !st.hasPreview || st.eligible == 0).OnClick(func() {
 					s.ConfirmAppleBulkDownload()
 					a.Sync()
 				})

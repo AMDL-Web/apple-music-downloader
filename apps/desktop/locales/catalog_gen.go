@@ -5209,16 +5209,16 @@ func (msgs Messages) LibraryBulkSyncingNote() string {
 	return Catalog.Format(msgs.locale, "libraryBulkSyncingNote", nil)
 }
 
-// LibraryBulkConfirm says "Add to queue ({n})"
+// LibraryBulkConfirm says "Add to queue"
 // in the language the app shows.
-func LibraryBulkConfirm(n int) string {
-	return i18n.Say(func(l string) string { return In(l).LibraryBulkConfirm(n) })
+func LibraryBulkConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkConfirm() })
 }
 
-// LibraryBulkConfirm says "Add to queue ({n})"
+// LibraryBulkConfirm says "Add to queue"
 // in the language of msgs.
-func (msgs Messages) LibraryBulkConfirm(n int) string {
-	return Catalog.Format(msgs.locale, "libraryBulkConfirm", map[string]any{"n": n})
+func (msgs Messages) LibraryBulkConfirm() string {
+	return Catalog.Format(msgs.locale, "libraryBulkConfirm", nil)
 }
 
 // LibraryBulkQueueing says "Adding to queue…"

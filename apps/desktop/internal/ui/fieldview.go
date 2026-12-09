@@ -571,10 +571,11 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 		}, func(bk pathBtnsKey) {
 			if f.probeTarget != "" {
 				verb := locales.ActionTest()
+				room := locales.ActionTesting()
 				if bk.testing {
-					verb = locales.ActionTesting()
+					verb, room = room, verb
 				}
-				buttonOff(k, buttonPlain, verb, nil, bk.isOff || bk.testing).Style(style.Height(32)).OnClick(func() {
+				buttonRoom(k, buttonPlain, verb, room, nil, bk.isOff || bk.testing).Style(style.Height(32)).OnClick(func() {
 					if !cf.Probes[f.key].Testing {
 						curVal := valueText(cf.Value(f.key))
 						if draft, edited := e.text[f.key]; edited {

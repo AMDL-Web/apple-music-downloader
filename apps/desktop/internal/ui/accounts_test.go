@@ -114,12 +114,23 @@ func TestAddAccountOpensTheLoginAndCancelClosesIt(t *testing.T) {
 	a, tt := accountsSettings(threeAccounts()[:1])
 	tt.SetReduceMotion(true)
 	tt.Frame()
+	addRect, ok := tt.Find("Add account")
+	if !ok {
+		t.Fatalf("missing Add account button: %q", tt.Texts())
+	}
 	if err := tt.Click("Add account"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("Cancel sign-in") || !tt.HasText("Log in") || tt.HasText("Add account") {
 		t.Fatalf("Add account did not expand inline login with Cancel sign-in: %q", tt.Texts())
+	}
+	cancelRect, ok := tt.Find("Cancel sign-in")
+	if !ok {
+		t.Fatalf("missing Cancel sign-in button: %q", tt.Texts())
+	}
+	if diff := addRect.W - cancelRect.W; diff < -1 || diff > 1 {
+		t.Errorf("Add account button width shifted from %.1f to %.1f when toggling to Cancel sign-in", addRect.W, cancelRect.W)
 	}
 	if tt.HasText("Cancel") {
 		for _, txt := range tt.Texts() {

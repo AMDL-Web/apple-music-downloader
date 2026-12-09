@@ -432,7 +432,7 @@
   "libraryBulkSkippedUnavailable": "无目录版权：{n}",
   "libraryBulkAlbumsNote": "按完整专辑加入队列；仅下载收藏单曲请切换至“歌曲”页。",
   "libraryBulkSyncingNote": "资料库同步仍在进行中，当前仅统计已缓存的项目。",
-  "libraryBulkConfirm": "加入队列（{n}）",
+  "libraryBulkConfirm": "加入队列",
   "libraryBulkQueueing": "正在加入队列…",
   "storeLibraryBulkQueued": "已将 {items} 加入下载队列",
   "storeLibraryBulkQueuedFailed": "已将 {items} 加入下载队列（{failed} 项失败）",

@@ -1433,14 +1433,7 @@
   },
   "libraryBulkAlbumsNote": "Queues full albums. Switch to Songs to download individual tracks.",
   "libraryBulkSyncingNote": "Library sync is still running; counts reflect items cached so far.",
-  "libraryBulkConfirm": "Add to queue ({n})",
-  "@libraryBulkConfirm": {
-    "placeholders": {
-      "n": {
-        "type": "int"
-      }
-    }
-  },
+  "libraryBulkConfirm": "Add to queue",
   "libraryBulkQueueing": "Adding to queue…",
   "storeLibraryBulkQueued": "Added {items} to the download queue",
   "@storeLibraryBulkQueued": {

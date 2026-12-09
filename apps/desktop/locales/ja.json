@@ -432,7 +432,7 @@
   "libraryBulkSkippedUnavailable": "カタログ対象外：{n}",
   "libraryBulkAlbumsNote": "アルバム単位で追加されます。単曲のみの場合は「曲」タブへ切り替えてください。",
   "libraryBulkSyncingNote": "ライブラリ同期が進行中のため、これまでにキャッシュされた項目のみ集計しています。",
-  "libraryBulkConfirm": "キューに追加（{n}）",
+  "libraryBulkConfirm": "キューに追加",
   "libraryBulkQueueing": "キューに追加中…",
   "storeLibraryBulkQueued": "{items} をダウンロードキューに追加しました",
   "storeLibraryBulkQueuedFailed": "{items} をダウンロードキューに追加しました（{failed} 件失敗）",

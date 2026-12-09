@@ -69,14 +69,16 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 	ui.Column().Key("account-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
 		ui.Row().Key("account-head").Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.Show(canToggleAdd, func() {
+				addLbl := locales.AccountAdd()
+				cancelLbl := locales.AccountCancelSignIn()
 				ui.DynamicOn(isAdding, func(adding bool) {
 					if adding {
-						button(k, buttonPlain, locales.AccountCancelSignIn(), nil).OnClick(func() {
+						buttonRoom(k, buttonPlain, cancelLbl, addLbl, icCross, false).OnClick(func() {
 							a.cancelAccountAdd()
 						})
 						return
 					}
-					button(k, buttonPlain, locales.AccountAdd(), icPlus).OnClick(func() {
+					buttonRoom(k, buttonPlain, addLbl, cancelLbl, icPlus, false).OnClick(func() {
 						f.adding = true
 						a.Sync()
 					})

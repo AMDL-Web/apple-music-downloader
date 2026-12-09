@@ -431,14 +431,16 @@ func (a *App) storageAdviceCard(k *Tokens) {
 						})
 					}
 					if ak.canProbe {
-						verb := locales.StorageActionTestSpeed()
+						idleVerb := locales.StorageActionTestSpeed()
+						if ak.metrics != "" {
+							idleVerb = locales.StorageActionRetestSpeed()
+						}
+						verb, room := idleVerb, locales.StorageActionTesting()
 						if ak.testing {
-							verb = locales.StorageActionTesting()
-						} else if ak.metrics != "" {
-							verb = locales.StorageActionRetestSpeed()
+							verb, room = room, idleVerb
 						}
 						force := ak.metrics != ""
-						buttonOff(k, buttonGhost, verb, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
+						buttonRoom(k, buttonGhost, verb, room, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
 							if !sv.StorageProbe.Testing {
 								a.Store.ProbeStorage(force)
 								a.Sync()
