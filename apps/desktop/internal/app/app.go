@@ -200,6 +200,17 @@ func (a *App) initView() error {
 	switch {
 	case a.settings.Mode == "":
 		a.view.OpenSetup("")
+		if a.demo == nil && a.opts.Shots == "" {
+			// Default first launch straight into local Standalone mode so the
+			// embedded backend starts immediately and lands on Apple ID sign-in
+			// without an extra "Start" click. OpenSetup("") already recorded
+			// first=true before Mode is populated.
+			a.settings.Mode = mode.Standalone
+			a.view.Settings = a.settings
+			if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
+				a.log.Error("settings not saved", "error", err)
+			}
+		}
 	case a.demo != nil:
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)

@@ -31,6 +31,10 @@ func (a *App) setupLocal(k *Tokens) {
 		_ = a.sig.rev.Get()
 		return a.localApplied()
 	})
+	clientMemo := ui.NewMemo(func() *client.Client {
+		_ = a.sig.rev.Get()
+		return a.Store.Client()
+	})
 	pollTick := ui.NewSignal(uint64(0))
 	var cancelPoll func()
 	ui.OnCleanup(func() {
@@ -40,7 +44,7 @@ func (a *App) setupLocal(k *Tokens) {
 	})
 	ui.Watch(func() bool {
 		_ = a.sig.rev.Get()
-		return appliedMemo.Peek() && a.Store.Server.Stale()
+		return appliedMemo.Peek() && clientMemo.Peek() != nil && a.Store.Server.Stale()
 	}, func(stale, prev bool) {
 		if stale && !prev && !hidden.Peek() {
 			a.Store.WatchServerWithin(serverEvery)
@@ -49,12 +53,13 @@ func (a *App) setupLocal(k *Tokens) {
 	})
 	ui.Effect(func() {
 		applied := appliedMemo.Get()
+		cl := clientMemo.Get()
 		_ = pollTick.Get()
 		if cancelPoll != nil {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if applied && !hidden.Get() {
+		if applied && cl != nil && !hidden.Get() {
 			a.Store.WatchServerWithin(serverEvery)
 			cancelPoll = c.After(serverEvery, func() {
 				pollTick.Set(pollTick.Peek() + 1)
@@ -165,6 +170,11 @@ const (
 	setupAccountCredentials
 )
 
+func (a *App) localBackendReady() bool {
+	w := a.Store.Server.Wrapper
+	return !a.Act.Starting() && a.Act.StartErr() == "" && w != nil && w.Ready
+}
+
 func (a *App) setupAccountMode() setupAccountKind {
 	applied := a.Settings.Mode == mode.Standalone
 	w := a.Store.Server.Wrapper
@@ -172,16 +182,22 @@ func (a *App) setupAccountMode() setupAccountKind {
 	switch {
 	case !applied:
 		return setupAccountUnchecked
-	case a.Act.Starting():
-		return setupAccountStarting
 	case a.Act.StartErr() != "":
 		return setupAccountStartErr
-	case w == nil || !w.Ready:
-		return setupAccountChecking
-	case w.LoggedIn:
+	case w != nil && w.Ready && w.LoggedIn:
 		return setupAccountReady
 	case l.LoginID != "":
 		return setupAccountCode
+	case a.Act.Starting():
+		if a.su.first {
+			return setupAccountCredentials
+		}
+		return setupAccountStarting
+	case w == nil || !w.Ready:
+		if a.su.first {
+			return setupAccountCredentials
+		}
+		return setupAccountChecking
 	default:
 		return setupAccountCredentials
 	}
@@ -274,10 +290,14 @@ func (a *App) setupCredentials(k *Tokens) {
 		_ = a.sig.rev.Get()
 		return a.waited(l.Busy, l.Since)
 	}
+	readyFn := func() bool {
+		_ = a.sig.rev.Get()
+		return a.localBackendReady()
+	}
 	submit := func() {
 		u, p := f.userSig.Peek(), f.passSig.Peek()
 		f.user, f.pass = u, p
-		if u == "" || p == "" || l.Busy {
+		if u == "" || p == "" || l.Busy || !a.localBackendReady() {
 			return
 		}
 		a.Store.StartLogin(u, p)
@@ -308,7 +328,7 @@ func (a *App) setupCredentials(k *Tokens) {
 					text = locales.ActionLoggingIn()
 				}
 				button(k, buttonPrimary, text, nil).Disabled(func() bool {
-					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
+					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn() || !readyFn()
 				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
 			})
 			ui.Show(waitFn, func() {
@@ -331,11 +351,15 @@ func (a *App) setupRemoteWrapper(k *Tokens) {
 		_ = a.sig.rev.Get()
 		return f.rwSaving
 	}
+	readyFn := func() bool {
+		_ = a.sig.rev.Get()
+		return a.localBackendReady()
+	}
 	runTest := func() {
 		addr := strings.TrimSpace(f.rwAddrSig.Peek())
 		tok := strings.TrimSpace(f.rwTokenSig.Peek())
 		f.rwAddr, f.rwToken = addr, tok
-		if addr == "" {
+		if addr == "" || !a.localBackendReady() {
 			return
 		}
 		f.rwErr = ""
@@ -346,7 +370,7 @@ func (a *App) setupRemoteWrapper(k *Tokens) {
 		addr := strings.TrimSpace(f.rwAddrSig.Peek())
 		tok := strings.TrimSpace(f.rwTokenSig.Peek())
 		f.rwAddr, f.rwToken = addr, tok
-		if addr == "" || f.rwSaving {
+		if addr == "" || f.rwSaving || !a.localBackendReady() {
 			return
 		}
 		f.rwSaving = true
@@ -380,7 +404,7 @@ func (a *App) setupRemoteWrapper(k *Tokens) {
 					verb, room = room, verb
 				}
 				buttonRoom(k, buttonPlain, verb, room, nil, testing).Disabled(func() bool {
-					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || busyFn() || testing
+					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || busyFn() || testing || !readyFn()
 				}).Style(style.Height(38), style.Radius(10)).OnClick(runTest)
 			})
 		})
@@ -443,7 +467,7 @@ func (a *App) setupRemoteWrapper(k *Tokens) {
 				text = locales.ActionConnecting()
 			}
 			button(k, buttonPrimary, text, nil).Disabled(func() bool {
-				return strings.TrimSpace(f.rwAddrSig.Get()) == "" || saving
+				return strings.TrimSpace(f.rwAddrSig.Get()) == "" || saving || !readyFn()
 			}).Style(style.Width(style.Fill), style.Height(40), style.Radius(10)).OnClick(submit)
 		})
 

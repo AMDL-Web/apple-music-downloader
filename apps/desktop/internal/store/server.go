@@ -139,7 +139,8 @@ func (s *Store) WatchServer() { s.WatchServerWithin(ServerEvery) }
 // a booting wrapper, and reads when the last read is older than every.
 func (s *Store) WatchServerWithin(every time.Duration) {
 	sv := &s.Server
-	if s.client == nil || sv.reading || s.Config.Restarting || (!sv.stale && s.now().Sub(sv.Read) < every) {
+	now := s.now()
+	if s.client == nil || sv.reading || s.Config.Restarting || (!sv.stale && now.Sub(sv.Read) < every) {
 		return
 	}
 	sv.reading, sv.stale = true, false
@@ -170,7 +171,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				next.System, next.Startup = &v.SystemInfo, v.Startup
 			}
 		})
-		read(func(ctx context.Context) { next.Errors = readErrors(ctx, c, s.now()) })
+		read(func(ctx context.Context) { next.Errors = readErrors(ctx, c, now) })
 		read(func(ctx context.Context) {
 			if v, err := c.WrapperStatus(ctx); err == nil {
 				next.Wrapper = &v
