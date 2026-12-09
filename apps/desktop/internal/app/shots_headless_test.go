@@ -99,6 +99,75 @@ func TestRunValidatesHeadlessFlags(t *testing.T) {
 	if err := Run(Options{Shots: t.TempDir(), Size: "640x480"}); err == nil {
 		t.Fatal("expected error for headed -size below window minimum 820x560")
 	}
+	if err := Run(Options{Only: "queue"}); err == nil {
+		t.Fatal("expected error when -only is set without -shots")
+	}
+	if err := Run(Options{Headless: true, Shots: t.TempDir(), Only: " , "}); err == nil {
+		t.Fatal("expected error for blank -only filter")
+	}
+}
+
+func TestParseShotOnlyAndMatch(t *testing.T) {
+	t.Parallel()
+	empty, err := parseShotOnly("")
+	if err != nil || empty.active() || !empty.match("01-queue") {
+		t.Fatalf("empty parseShotOnly: filter=%v err=%v", empty, err)
+	}
+	if _, err := parseShotOnly(" , , "); err == nil {
+		t.Fatal("expected error for comma-only -only")
+	}
+	f, err := parseShotOnly(" Queue , 14-settings-account ")
+	if err != nil {
+		t.Fatalf("parseShotOnly: %v", err)
+	}
+	if !f.match("01-queue") || !f.match("14-settings-account") || f.match("02-detail") {
+		t.Fatalf("unexpected match results for %v", f)
+	}
+	if f.matchAny("setup-01-choose-dark-1280", "connection-remote-dark") {
+		t.Fatalf("expected setup shots not to match %v", f)
+	}
+}
+
+func TestHeadlessOnlyCapturesSingleStagedShot(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	dir := t.TempDir()
+	err := Run(Options{
+		Demo:     true,
+		Theme:    "dark",
+		Shots:    dir,
+		Only:     "setup-01-choose-dark-1280",
+		Headless: true,
+	})
+	if err != nil {
+		t.Fatalf("Run(-only setup-01-choose-dark-1280): %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "setup-01-choose-dark-1280.png" {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Fatalf("got files %v, want [setup-01-choose-dark-1280.png]", names)
+	}
+}
+
+func TestHeadlessOnlyRejectsUnmatchedFilter(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	err := Run(Options{
+		Demo:     true,
+		Theme:    "dark",
+		Shots:    t.TempDir(),
+		Only:     "definitely-no-such-shot",
+		Headless: true,
+	})
+	if err == nil {
+		t.Fatal("expected error when -only matches no shots")
+	}
 }
 
 func TestHeadlessCapturesExactSizeAndPanel(t *testing.T) {

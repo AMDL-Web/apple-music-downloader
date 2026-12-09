@@ -17,6 +17,7 @@ func main() {
 	flag.StringVar(&opts.Theme, "theme", "", "force light or dark")
 	flag.StringVar(&opts.Lang, "lang", "", "force UI language (BCP 47 tag, e.g. en, zh-Hans, zh-Hant, ja, or en-XA)")
 	flag.StringVar(&opts.Shots, "shots", "", "capture every screen into this directory, then quit")
+	flag.StringVar(&opts.Only, "only", "", "with -shots, comma-separated shot names or substrings to capture")
 	flag.BoolVar(&opts.Headless, "headless", false, "with -shots, render screens offscreen without opening a window")
 	flag.StringVar(&opts.Size, "size", "", "with -shots, live capture size as WxH in DIPs (default 1280x800; staged setup shots keep fixed sizes)")
 	flag.Float64Var(&opts.Scale, "scale", 2, "with -headless, live capture pixel scale factor in [0.25, 4] (default 2)")

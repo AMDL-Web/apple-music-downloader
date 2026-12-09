@@ -47,6 +47,8 @@ type Options struct {
 	Lang string
 	// Shots captures every screen into this directory as PNGs, then quits.
 	Shots string
+	// Only restricts -shots to comma-separated shot names or substrings.
+	Only string
 	// Headless renders -shots offscreen via MyGo's ui.Tester without opening
 	// a window, avoiding window-manager resizing or focus stealing.
 	Headless bool
@@ -70,6 +72,7 @@ type App struct {
 	shotW     int
 	shotH     int
 	shotScale float32
+	shotOnly  shotFilter
 	headless  *headlessLoop
 	log       *slog.Logger
 	dirs      mode.Dirs
@@ -118,6 +121,13 @@ func Run(opts Options) error {
 	if err != nil {
 		return err
 	}
+	shotOnly, err := parseShotOnly(opts.Only)
+	if err != nil {
+		return err
+	}
+	if shotOnly.active() && opts.Shots == "" {
+		return errors.New("-only requires -shots")
+	}
 	if opts.Lang != "" {
 		tag := i18n.Normalize(opts.Lang)
 		if tag == "" {
@@ -140,6 +150,7 @@ func Run(opts Options) error {
 		shotW:     shotW,
 		shotH:     shotH,
 		shotScale: shotScale,
+		shotOnly:  shotOnly,
 		quitCh:    make(chan struct{}),
 		log:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	}

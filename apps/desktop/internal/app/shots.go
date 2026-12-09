@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -18,6 +19,73 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+// shotFilter restricts -shots captures to shot names matching any lowercase
+// substring token. An empty filter matches every shot.
+type shotFilter []string
+
+func parseShotOnly(raw string) (shotFilter, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var out shotFilter
+	for part := range strings.SplitSeq(raw, ",") {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok != "" {
+			out = append(out, tok)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("invalid -only %q: want comma-separated shot names", raw)
+	}
+	return out, nil
+}
+
+func (f shotFilter) active() bool { return len(f) > 0 }
+
+func (f shotFilter) match(name string) bool {
+	if !f.active() {
+		return true
+	}
+	lower := strings.ToLower(name)
+	for _, tok := range f {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f shotFilter) matchAny(names ...string) bool {
+	if !f.active() {
+		return true
+	}
+	for _, name := range names {
+		if f.match(name) {
+			return true
+		}
+	}
+	return false
+}
+
+var liveShotNames = []string{
+	"09-panel",
+	"01-queue", "02-detail", "04-light", "05-compact", "16-compact-light", "17-files-compact",
+	"03-settings", "06-new", "08-status",
+	"14-settings-account", "14-settings-quality", "14-settings-files", "14-settings-lyrics_artwork",
+	"14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
+	"14-settings-server", "14-settings-appearance",
+	"10-new-light", "12-status-light", "15-files-light",
+	"42-library-apple", "43-library-apple-songs", "44-library-apple-playlists", "45-library-light",
+	"07-home", "11-home-light", "13-detail-done",
+	"14-search", "15-search-keys", "16-search-artist", "17-search-back", "18-search-jp",
+	"19-search-album", "20-search-chosen", "32-album-done", "33-album-back",
+	"21-search-start", "34-album-queued", "35-album-queued-back",
+	"36-album-long", "37-album-discs", "38-album-discs-light", "39-album-discs-compact", "40-album-discs-compact-light",
+	"22-search-taylor", "23-search-song", "24-search-none", "25-search-light", "26-search-compact",
+	"27-home-empty", "28-home-empty-light", "29-home-empty-compact",
+	"30-sidebar-hidden", "31-sidebar-hidden-light",
+}
 
 // shotTimeout bounds the wait for the first job list before capturing.
 const shotTimeout = 45 * time.Second
@@ -32,16 +100,33 @@ func (a *App) captureScreens(dir string) error {
 		return err
 	}
 	var errs []error
+	matched := 0
 	// renderSetupShots builds offscreen ui.Testers and must run on the UI
 	// goroutine so it never overlaps with headlessLoop's ui.Tester or the
 	// process-global MyGo reactive graph.
-	setupErr := make(chan error, 1)
-	if !a.tryPost(func() { setupErr <- renderSetupShots(dir, a.dirs) }) {
+	type setupRes struct {
+		wrote int
+		err   error
+	}
+	setupCh := make(chan setupRes, 1)
+	if !a.tryPost(func() {
+		n, err := renderSetupShots(dir, a.dirs, a.shotOnly)
+		setupCh <- setupRes{wrote: n, err: err}
+	}) {
 		return errors.New("ui loop stopped before setup shots")
 	}
-	if err := <-setupErr; err != nil {
-		a.log.Error("setup shots", "error", err)
-		errs = append(errs, fmt.Errorf("setup shots: %w", err))
+	if res := <-setupCh; res.err != nil {
+		a.log.Error("setup shots", "error", res.err)
+		errs = append(errs, fmt.Errorf("setup shots: %w", res.err))
+		matched += res.wrote
+	} else {
+		matched += res.wrote
+	}
+	if !a.shotOnly.matchAny(liveShotNames...) {
+		if a.shotOnly.active() && matched == 0 && len(errs) == 0 {
+			return fmt.Errorf("-only %q matched no shots", a.opts.Only)
+		}
+		return errors.Join(errs...)
 	}
 	// The window keeps the size it last had; the shots compare at the chosen
 	// size (1280×800 by default).
@@ -63,6 +148,10 @@ func (a *App) captureScreens(dir string) error {
 	// moving names the shots whose motion cover plays.
 	moving := map[string]bool{"07-home": true, "13-detail-done": true}
 	shot := func(name string, setup func(), settle time.Duration) {
+		if !a.shotOnly.match(name) {
+			return
+		}
+		matched++
 		a.runShotSetup(setup)
 		time.Sleep(settle)
 		path := filepath.Join(dir, name+".png")
@@ -80,23 +169,54 @@ func (a *App) captureScreens(dir string) error {
 	}
 	// The test album downloads in well under a minute: the shots of a
 	// download under way go first, while it still runs.
-	if err := a.shotPanel(filepath.Join(dir, "09-panel.png")); err != nil {
-		errs = append(errs, fmt.Errorf("shot panel: %w", err))
+	if a.shotOnly.match("09-panel") {
+		matched++
+		if err := a.shotPanel(filepath.Join(dir, "09-panel.png")); err != nil {
+			errs = append(errs, fmt.Errorf("shot panel: %w", err))
+		}
 	}
-	shot("01-queue", func() { a.view.Go(appui.ScreenQueue) }, 1500*time.Millisecond)
+	shot("01-queue", func() {
+		a.view.Theme = a.opts.Theme
+		a.setShotSize(a.shotW, a.shotH)
+		a.view.Go(appui.ScreenQueue)
+	}, 1500*time.Millisecond)
 	var job string
-	shot("02-detail", func() {
+	pickJob := func() string {
+		if job != "" {
+			return job
+		}
 		if j := a.store.Now(); j != nil {
 			job = j.ID
 		} else if len(a.store.Jobs) > 0 {
 			job = a.store.Jobs[0].ID
 		}
-		a.view.OpenJob(job)
+		return job
+	}
+	shot("02-detail", func() {
+		a.view.Theme = a.opts.Theme
+		a.setShotSize(a.shotW, a.shotH)
+		a.view.OpenJob(pickJob())
 	}, 3*time.Second)
-	shot("04-light", func() { a.view.Theme = "light"; a.view.Go(appui.ScreenQueue) }, 2000*time.Millisecond)
-	shot("05-compact", func() { a.view.Theme = a.opts.Theme; a.setShotSize(820, 560) }, 2500*time.Millisecond)
-	shot("16-compact-light", func() { a.view.Theme = "light" }, 2000*time.Millisecond)
-	shot("17-files-compact", func() { a.view.Theme = a.opts.Theme; a.view.GoSettings("files") }, 1500*time.Millisecond)
+	shot("04-light", func() {
+		a.view.Theme = "light"
+		a.setShotSize(a.shotW, a.shotH)
+		a.view.Go(appui.ScreenQueue)
+	}, 2000*time.Millisecond)
+	shot("05-compact", func() {
+		a.view.Theme = a.opts.Theme
+		a.setShotSize(820, 560)
+		a.view.Go(appui.ScreenQueue)
+	}, 2500*time.Millisecond)
+	shot("16-compact-light", func() {
+		a.view.Theme = "light"
+		a.setShotSize(820, 560)
+		a.view.Go(appui.ScreenQueue)
+	}, 2000*time.Millisecond)
+	shot("17-files-compact", func() {
+		a.view.Theme = a.opts.Theme
+		a.setShotSize(820, 560)
+		a.view.GoSettings("files")
+	}, 1500*time.Millisecond)
 	shot("03-settings", func() {
 		a.view.Theme = a.opts.Theme
 		a.setShotSize(a.shotW, a.shotH)
@@ -105,28 +225,69 @@ func (a *App) captureScreens(dir string) error {
 	// A lookup only reads the catalog; the music video shows the row of a
 	// link that cannot download.
 	shot("06-new", func() {
+		a.view.Theme = a.opts.Theme
+		a.setShotSize(a.shotW, a.shotH)
 		a.view.Go(appui.ScreenHome)
 		a.store.SetOmniText(shotAlbum + "\nhttps://music.apple.com/cn/album/halo-ep/1818784232\nhttps://music.apple.com/cn/music-video/clip/1")
 	}, 4*time.Second)
-	shot("08-status", func() { a.store.SetOmniText(""); a.view.GoSettings("") }, 3*time.Second)
+	shot("08-status", func() {
+		a.view.Theme = a.opts.Theme
+		a.setShotSize(a.shotW, a.shotH)
+		a.store.SetOmniText("")
+		a.view.GoSettings("")
+	}, 3*time.Second)
 	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
-		shot("14-settings-"+page, func() { a.view.GoSettings(page) }, 1500*time.Millisecond)
+		p := page
+		shot("14-settings-"+p, func() {
+			a.view.Theme = a.opts.Theme
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.GoSettings(p)
+		}, 1500*time.Millisecond)
 	}
 	shot("10-new-light", func() {
 		a.view.Theme = "light"
+		a.setShotSize(a.shotW, a.shotH)
 		a.view.Go(appui.ScreenHome)
 		a.store.SetOmniText(shotAlbum)
 	}, 3*time.Second)
-	shot("12-status-light", func() { a.view.GoSettings("") }, 2500*time.Millisecond)
-	shot("15-files-light", func() { a.view.GoSettings("files") }, 1500*time.Millisecond)
+	shot("12-status-light", func() {
+		a.view.Theme = "light"
+		a.setShotSize(a.shotW, a.shotH)
+		a.view.GoSettings("")
+	}, 2500*time.Millisecond)
+	shot("15-files-light", func() {
+		a.view.Theme = "light"
+		a.setShotSize(a.shotW, a.shotH)
+		a.view.GoSettings("files")
+	}, 1500*time.Millisecond)
 	a.libraryShots(shot)
-	a.waitFinished(job)
-	// With nothing downloading, the queue shows the album that just
-	// finished, playing its motion cover, over the covers of those before it.
-	shot("07-home", func() { a.store.SetOmniText(""); a.view.Theme = a.opts.Theme; a.view.Go(appui.ScreenQueue) }, 6*time.Second)
-	shot("11-home-light", func() { a.view.Theme = "light" }, 2500*time.Millisecond)
-	shot("13-detail-done", func() { a.view.Theme = a.opts.Theme; a.view.OpenJob(job) }, 3*time.Second)
+	if a.shotOnly.matchAny("07-home", "11-home-light", "13-detail-done") {
+		a.post(func() { _ = pickJob() })
+		a.waitFinished(job)
+		// With nothing downloading, the queue shows the album that just
+		// finished, playing its motion cover, over the covers of those before it.
+		shot("07-home", func() {
+			a.store.SetOmniText("")
+			a.view.Theme = a.opts.Theme
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.Go(appui.ScreenQueue)
+		}, 6*time.Second)
+		shot("11-home-light", func() {
+			a.store.SetOmniText("")
+			a.view.Theme = "light"
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.Go(appui.ScreenQueue)
+		}, 2500*time.Millisecond)
+		shot("13-detail-done", func() {
+			a.view.Theme = a.opts.Theme
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.OpenJob(pickJob())
+		}, 3*time.Second)
+	}
 	a.searchShots(shot)
+	if a.shotOnly.active() && matched == 0 && len(errs) == 0 {
+		return fmt.Errorf("-only %q matched no shots", a.opts.Only)
+	}
 	time.Sleep(500 * time.Millisecond)
 	return errors.Join(errs...)
 }
