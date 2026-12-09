@@ -349,7 +349,7 @@ func (a *App) flightCopies(k *Ink) {
 					if w := f.words[part]; w != nil {
 						return textCopyKey{mode: 1, from: f.from, text: f.src[part].text, words: len(w.src)}
 					}
-					if f.paired[part] != morphs || f.own[part] || f.src[part].build == nil {
+					if f.paired[part] != morphs || f.src[part].build == nil {
 						return textCopyKey{}
 					}
 					tk := textCopyKey{mode: 2, from: f.from, text: f.src[part].text}
@@ -385,7 +385,16 @@ func (a *App) flightCopies(k *Ink) {
 								artistFullDst = ui.ShapeText(src0.text, style.FontSize(dst0.size), 0).Width
 							}
 						}
-						ui.Box().Key(part).Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
+						ui.Box().Key(part).Style(
+							style.Position(style.Absolute), style.Top(0), style.Left(0),
+							ui.LiveOpacity(func() float32 {
+								_ = a.sig.fly.Get()
+								if f.own[part] {
+									return 0
+								}
+								return 1
+							}),
+						).Children(func() {
 							copyEl := src0.build().Style(
 								style.Position(style.Absolute),
 								style.Left(func() style.Length {

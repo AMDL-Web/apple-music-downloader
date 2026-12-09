@@ -41,9 +41,9 @@ func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 		})
 		ui.Text(func() string {
 			_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLibraryUI.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revLibraryUI.Get()
 			st := s.Library.AppleEntry()
 			if st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil {
 				lastSynced = locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
@@ -252,16 +252,16 @@ func (a *App) appleList(k *Ink) {
 		segmented(k, "apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		ui.Show(func() bool {
 			_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLibraryUI.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revLibraryUI.Get()
 			return len(l.Apple.Items) > 0
 		}, func() {
 			metaTextFn(func() string {
 				_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLibraryUI.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revLibraryUI.Get()
 				total := max(l.Apple.Total, len(l.Apple.Items))
 				if l.AppleLoadingMore && len(l.Apple.Items) < total {
 					return locales.LibraryLoadingMore(len(l.Apple.Items), total)
@@ -293,9 +293,9 @@ func (a *App) appleList(k *Ink) {
 	ui.Box().Key("apple-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 		ui.DynamicOn(func() appleStageKey {
 			_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLibraryUI.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revLibraryUI.Get()
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
 		}, func(sk appleStageKey) {
 			attrs := []style.Attr{
@@ -727,9 +727,9 @@ func (a *App) appleFilterField(k *Ink) {
 		})
 		ui.Show(func() bool {
 			_ = a.sig.revLibrary.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLibraryUI.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revLibraryUI.Get()
 			return f.filterSig.Get() != ""
 		}, func() {
 			clr := ui.ButtonBase().Key("apple-filter-clear").Style(

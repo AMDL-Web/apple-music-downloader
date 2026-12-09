@@ -83,9 +83,9 @@ type App struct {
 	panel      *mygo.Window
 	mainHidden bool
 	store      *store.Store
-	shell   *shell.Shell
-	updater *updater.Updater
-	view    *appui.App
+	shell      *shell.Shell
+	updater    *updater.Updater
+	view       *appui.App
 
 	// panelH is the height in DIPs the panel last fitted its content to,
 	// which the next one opens at, or 0 before the first.

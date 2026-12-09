@@ -100,7 +100,7 @@ func (a *App) connectionSettings(k *Ink) {
 
 		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			here := d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
 			return a.Act.Shared() != "" && here
 		}, func() {
@@ -110,7 +110,7 @@ func (a *App) connectionSettings(k *Ink) {
 					ui.Text(locales.SettingsUsingSharedTitle()).Style(style.FontSize(12.5), style.FontWeight(650))
 					ui.Text(func() string {
 						_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+						_ = a.sig.appRuntime.Get()
 						return locales.SettingsUsingSharedSub(a.Act.Shared())
 					}).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.5))
 				})
@@ -120,13 +120,13 @@ func (a *App) connectionSettings(k *Ink) {
 		// dimmed results: they would only flash.
 		slowFn := func() bool {
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			return a.waited(f.testing, f.testFrom)
 		}
 
 		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			return d.Mode == mode.Remote
 		}, func() {
 			card(k).Style(style.Gap(14)).Children(func() {
@@ -157,7 +157,7 @@ func (a *App) connectionSettings(k *Ink) {
 				})
 				ui.Show(func() bool {
 					_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+					_ = a.sig.appRuntime.Get()
 					return len(f.checks) > 0
 				}, func() {
 					ui.Column().Style(ui.LiveOpacity(func() float32 {
@@ -168,7 +168,7 @@ func (a *App) connectionSettings(k *Ink) {
 					})).Children(func() {
 						ui.Dynamic(func() {
 							_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+							_ = a.sig.appRuntime.Get()
 							if len(f.checks) > 0 {
 								a.checkList(k, f.checks)
 							}
@@ -178,7 +178,7 @@ func (a *App) connectionSettings(k *Ink) {
 			})
 			changedFn := func() bool {
 				_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+				_ = a.sig.appRuntime.Get()
 				return f.remoteURLSig.Get() != a.Settings.RemoteURL
 			}
 			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
@@ -199,13 +199,13 @@ func (a *App) connectionSettings(k *Ink) {
 
 		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			return d.Mode == mode.Standalone
 		}, func() {
 			awakeSig := ui.NewSignal(a.Settings.KeepAwake)
 			ui.Watch(func() bool {
 				_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+				_ = a.sig.appRuntime.Get()
 				return a.Settings.KeepAwake
 			}, func(v, _ bool) {
 				awakeSig.Set(v)
@@ -448,7 +448,7 @@ func (a *App) aboutSettings(k *Ink) {
 		metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(k.Faint))
 		ui.Text(func() string {
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			return locales.AboutWebConsole(a.consoleURL())
 		}).Style(func() style.Attr {
 			if isCJK() {

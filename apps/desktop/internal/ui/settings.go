@@ -383,7 +383,7 @@ func (a *App) settingsSections(k *Ink, width func() float32) {
 		ui.DynamicOn(func() downKey {
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			return downKey{
 				mode:     a.Settings.Mode,
 				remote:   a.Settings.RemoteURL,
@@ -631,7 +631,7 @@ func (a *App) settingsNavItem(k *Ink, pageSel *ui.Selector[string], p settingsPa
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revUpdater.Get()
 			_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.appRuntime.Get()
 			ic, mark := a.navMark(k, p.id)
 			return navMarkKey{ic: ic, col: mark}
 		}, func(mk navMarkKey) {

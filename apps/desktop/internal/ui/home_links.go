@@ -460,8 +460,8 @@ func (a *App) dock(k *Ink, width func() float32) {
 			ui.Row().Children(func() {
 				ui.DynamicOn(func() [3]string {
 					_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
 					var urls [3]string
 					start := s.Startable()
 					for i := 0; i < len(start) && i < 3; i++ {
@@ -477,8 +477,8 @@ func (a *App) dock(k *Ink, width func() float32) {
 						url := u
 						cv := widgets.ShowCover(func() widgets.Cover {
 							_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+							_ = a.sig.revJobStatus.Get()
+							_ = a.sig.revRecords.Get()
 							var artURL, bg string
 							for _, l := range s.Omni.Links {
 								if l.URL == url {
@@ -509,22 +509,22 @@ func (a *App) dock(k *Ink, width func() float32) {
 			ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 				ui.Text(func() string {
 					_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
 					_, tracks, kinds, _ := a.dockStats()
 					return summaryText(kinds, tracks)
 				}).Style(style.FontSize(13.5), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"))
 				ui.Show(func() bool {
 					_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
 					_, _, _, notes := a.dockStats()
 					return len(notes) > 0
 				}, func() {
 					ui.Text(func() string {
 						_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revRecords.Get()
 						_, _, _, notes := a.dockStats()
 						return strings.Join(notes, " · ")
 					}).Style(metaTextStyle(11), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
@@ -533,8 +533,8 @@ func (a *App) dock(k *Ink, width func() float32) {
 			ui.Spacer()
 			buttonText := func() string {
 				_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
 				start, _, kinds, _ := a.dockStats()
 				// A submit that answers within a frame shows no Starting… and no
 				// dimmed button.
@@ -548,8 +548,8 @@ func (a *App) dock(k *Ink, width func() float32) {
 			}
 			isReady := func() bool {
 				_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
 				wait := a.waited(s.Omni.Submitting, s.Omni.SubmitSince)
 				return len(s.Startable()) > 0 && !wait
 			}

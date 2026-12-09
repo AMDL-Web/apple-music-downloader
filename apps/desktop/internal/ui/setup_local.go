@@ -236,10 +236,10 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 	case setupAccountStartErr:
 		ui.Dynamic(func() {
 			_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLogin.Get()
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revLogin.Get()
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.appRuntime.Get()
 			setupInfoRow(k, "account", icWarn, k.BadSoft, k.Bad, "AMDL", a.Act.StartErr(), false, func() {
 				button(k, buttonPlain, locales.ActionRestart(), nil).Style(style.Height(30)).OnClick(func() {
 					a.Act.Reconnect()
@@ -250,10 +250,10 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 	case setupAccountReady:
 		ui.Dynamic(func() {
 			_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLogin.Get()
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revLogin.Get()
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.appRuntime.Get()
 			w := a.Store.Server.Wrapper
 			var regions []string
 			if w != nil {
@@ -339,18 +339,18 @@ func (a *App) setupSignInCard(k *Ink) {
 					if face != signInFaceRemoteWrapper {
 						ui.Show(func() bool {
 							_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLogin.Get()
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.appRuntime.Get()
+							_ = a.sig.revServer.Get()
+							_ = a.sig.revLogin.Get()
+							_ = a.sig.revConfig.Get()
+							_ = a.sig.appRuntime.Get()
 							return a.Store.Login.Err != ""
 						}, func() {
 							ui.Text(func() string {
 								_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLogin.Get()
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.appRuntime.Get()
+								_ = a.sig.revServer.Get()
+								_ = a.sig.revLogin.Get()
+								_ = a.sig.revConfig.Get()
+								_ = a.sig.appRuntime.Get()
 								return loginError(a.Store.Login.Code, a.Store.Login.Err)
 							}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
 						})
@@ -621,10 +621,10 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 
 		ui.DynamicOn(func() string {
 			_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLogin.Get()
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.appRuntime.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revLogin.Get()
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.appRuntime.Get()
 			if f.rwErr != "" {
 				return f.rwErr
 			}

@@ -372,14 +372,14 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 		// its copy shows.
 		ui.Show(func() bool {
 			_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+			_ = a.sig.revOrderDrag.Get()
 			return d.item != ""
 		}, func() {
 			ui.Box().Key("slot").Style(
 				s.Position(s.Absolute),
 				s.Top(func() s.Length {
 					_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+					_ = a.sig.revOrderDrag.Get()
 					if d.item == "" {
 						return s.Px(0)
 					}
@@ -474,7 +474,7 @@ func (a *App) codecRow(
 			s.Cursor(s.CursorGrab),
 			s.ZIndex(func() int {
 				_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+				_ = a.sig.revOrderDrag.Get()
 				if d.landed == v && c.Now().Sub(d.landAt) < orderLanding {
 					return 2
 				}
@@ -482,7 +482,7 @@ func (a *App) codecRow(
 			}),
 			ui.LiveOpacity(func() float32 {
 				_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+				_ = a.sig.revOrderDrag.Get()
 				if d.item == v {
 					return 0
 				}
@@ -491,7 +491,7 @@ func (a *App) codecRow(
 			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
 			s.Dynamic(func() s.Attr {
 				_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+				_ = a.sig.revOrderDrag.Get()
 				if d.item == "" {
 					return s.Hover(s.BorderColor(k.Line2))
 				}
@@ -721,14 +721,14 @@ func (a *App) codecDragGhost(k *Ink) {
 	}, func() {
 		pos := func() (v string, use bool, i int, on []string) {
 			_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+			_ = a.sig.revOrderDrag.Get()
 			v = d.item
 			use, i = where(d.on, d.off, v)
 			return v, use, i, d.on
 		}
 		labelOf := func() string {
 			_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+			_ = a.sig.revOrderDrag.Get()
 			if d.field == nil {
 				return d.item
 			}
@@ -743,7 +743,7 @@ func (a *App) codecDragGhost(k *Ink) {
 			s.Position(s.Absolute), s.Top(0), s.Left(0),
 			s.Width(func() s.Length {
 				_ = a.sig.revConfig.Get()
-		_ = a.sig.revOrderDrag.Get()
+				_ = a.sig.revOrderDrag.Get()
 				return s.Px(d.dragW)
 			}),
 			s.Height(orderRow),

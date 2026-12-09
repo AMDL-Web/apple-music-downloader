@@ -148,7 +148,7 @@ func (a *App) setupScreen(k *Ink) {
 			).DragWindow().Children(func() {
 				ui.Show(func() bool {
 					_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
+					_ = a.sig.revServer.Get()
 					return !a.su.first
 				}, func() {
 					button(k, buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
@@ -168,7 +168,7 @@ func (a *App) setupScreen(k *Ink) {
 					}
 					ui.DynamicOn(func() setupBodyKey {
 						_ = a.sig.revSetup.Get()
-		_ = a.sig.revServer.Get()
+						_ = a.sig.revServer.Get()
 						return setupBodyKey{mode: f.mode, upgrade: f.upgrade != nil}
 					}, func(bk setupBodyKey) {
 						switch {

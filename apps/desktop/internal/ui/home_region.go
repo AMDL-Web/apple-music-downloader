@@ -41,7 +41,7 @@ func (a *App) searchRegion(k *Ink) {
 		sel := ui.NewSignal(max(slices.Index(regions, s.SearchRegion()), 0))
 		ui.Watch(func() int {
 			_ = a.sig.revSearch.Get()
-		_ = a.sig.revServer.Get()
+			_ = a.sig.revServer.Get()
 			return max(slices.Index(regions, s.SearchRegion()), 0)
 		}, func(idx, _ int) {
 			if sel.Peek() != idx {

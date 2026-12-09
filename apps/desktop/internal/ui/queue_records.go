@@ -122,8 +122,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		}
 		cover := a.rowCover(k, func() rowCoverState {
 			_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revJobStatus.Get()
 			r := curRecord()
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 			color, dim := recordCoverTone(r)
@@ -137,19 +137,19 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revJobStatus.Get()
 				return recordName(*curRecord())
 			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
 				_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revJobStatus.Get()
 				return a.recordSub(curRecord())
 			}, func() string {
 				_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revJobStatus.Get()
 				return a.recordRegion(curRecord())
 			})
 		})
@@ -157,8 +157,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			c := ui.Current()
 			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
 				_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revJobStatus.Get()
 				r := curRecord()
 				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 				al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
@@ -176,8 +176,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			ui.Row().Children(func() {
 				monoFn(func() string {
 					_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
 					r := curRecord()
 					if r.TracksWanted > 0 {
 						return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
@@ -189,15 +189,15 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 				ui.Spacer()
 				metaTextFn(func() string {
 					_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
 					r := curRecord()
 					note, _ := a.recordNote(r, k, s.LastRun(ref))
 					return note
 				}, 11).Style(style.TextColor(func() style.Color {
 					_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
 					r := curRecord()
 					_, col := a.recordNote(r, k, s.LastRun(ref))
 					return col
@@ -208,8 +208,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() recordPillKey {
 					_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.revJobStatus.Get()
 					r := *curRecord()
 					return recordPillKey{
 						active:     r.ActiveJobID != "",
