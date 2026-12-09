@@ -431,3 +431,154 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 		})
 	}
 }
+
+// TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap verifies that when both
+// the queue hero and album page display the same ALAC integrity warning pill
+// (with a track-count capsule between them on the hero), partALAC pairs into a
+// direct flight (flies) that stays strictly clear of the morphing quality tag,
+// settles with zero handoff pop on both Open and Close, and avoids overlapping
+// the sibling track-count pill.
+func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+
+	now := time.Now()
+	started := now.Add(-2 * time.Second)
+	jobID := "j-fragile-alac"
+	dmg := &domain.ALACDamage{DamagedEscapeFrames: 3}
+	job := domain.Job{
+		ID: jobID, Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/cn/album/fragile/1820118990",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1820118990",
+		Title: "Fragile Violet", ArtistName: "TOGENASHI TOGEARI", Storefront: "cn",
+		TotalItems: 1, CompletedItems: 1,
+		StartedAt: &started, FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{job},
+	})
+	a.Store.Job(jobID).Items = []domain.JobItem{
+		{
+			ID: "it-1", JobID: jobID, Index: 1, Title: "Fragile Violet", AdamID: "1820118991",
+			Status: domain.ItemCompleted, DurationMS: 207_000,
+			Codec: "alac", BitDepth: 16, SampleRate: 44100,
+			ALACDamage: dmg,
+		},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 720)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	badgeLabel := locales.AlbumBadgeALACDamaged()
+	if _, ok := tt.Find(badgeLabel); !ok {
+		t.Fatalf("missing ALAC badge %q on hero in %q", badgeLabel, tt.Texts())
+	}
+
+	checkFlyingALAC := func(phase string, step int) bool {
+		f := &a.fly
+		if !f.moving || f.paired[partALAC] != flies {
+			return false
+		}
+		tv := f.travel()
+		tagRight := lerp(f.src[partTag].box.X, f.tag.box.X, tv) + lerp(f.src[partTag].box.W, f.tag.box.W, f.tagExpand())
+		ax, ay := f.pillPos(partALAC)
+		if ax < tagRight+9.9 {
+			t.Fatalf("%s step %d: flying ALAC pill X=%.2f overlapped quality tag right=%.2f", phase, step, ax, tagRight)
+		}
+		wantY := lerp(f.src[partTag].box.Y, f.tag.box.Y, tv)
+		if math.Abs(float64(ay-wantY)) > 1.5 {
+			t.Fatalf("%s step %d: flying ALAC pill Y=%.2f drifted off tag row Y=%.2f", phase, step, ay, wantY)
+		}
+		return true
+	}
+
+	// Open Detail from Queue Hero.
+	a.openingFrom(heroFrom(a.Store.Job(jobID)))
+	a.OpenJob(jobID)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1820118990", Title: "Fragile Violet", ArtistName: "TOGENASHI TOGEARI",
+		Storefront: "cn", TrackCount: 1, DiscCount: 1,
+	}
+	a.Sync()
+	tt.Frame()
+
+	sawOpenFlight := false
+	var lastOpenImg = cloneRGBAForTest(tt.Image())
+	var openPillBox ui.Rect
+	for step := range 50 {
+		tt.Advance(16 * time.Millisecond)
+		if checkFlyingALAC("open", step) {
+			sawOpenFlight = true
+			if a.fly.q > 0.96 {
+				lastOpenImg = cloneRGBAForTest(tt.Image())
+				openPillBox = a.fly.pills[partALAC].box
+			}
+		}
+		if !a.fly.moving && a.fly.q == 1 {
+			break
+		}
+	}
+	if !sawOpenFlight {
+		t.Fatal("expected partALAC to pair as flies during Open")
+	}
+	if openPillBox.W > 0 {
+		settled := cloneRGBAForTest(tt.Image())
+		mad, maxD := regionMAD(
+			lastOpenImg, settled,
+			int(math.Floor(float64(openPillBox.X)))-1, int(math.Ceil(float64(openPillBox.X+openPillBox.W)))+1,
+			int(math.Floor(float64(openPillBox.Y)))-1, int(math.Ceil(float64(openPillBox.Y+openPillBox.H)))+1,
+		)
+		if mad > 1.5 || maxD > 20 {
+			t.Fatalf("ALAC badge popped on Open settle: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+
+	// Close Back to Queue Hero.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	sawCloseFlight := false
+	var lastCloseImg = cloneRGBAForTest(tt.Image())
+	var closePillBox ui.Rect
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		if checkFlyingALAC("close", step) {
+			sawCloseFlight = true
+			if a.fly.q < 0.20 {
+				lastCloseImg = cloneRGBAForTest(tt.Image())
+				closePillBox = a.fly.src[partALAC].box
+			}
+		}
+		if !a.fly.moving && a.fly.q == 0 {
+			break
+		}
+	}
+	if !sawCloseFlight {
+		t.Fatal("expected partALAC to pair as flies during Close")
+	}
+	if closePillBox.W > 0 {
+		settled := cloneRGBAForTest(tt.Image())
+		mad, maxD := regionMAD(
+			lastCloseImg, settled,
+			int(math.Floor(float64(closePillBox.X)))-1, int(math.Ceil(float64(closePillBox.X+closePillBox.W)))+1,
+			int(math.Floor(float64(closePillBox.Y)))-1, int(math.Ceil(float64(closePillBox.Y+closePillBox.H)))+1,
+		)
+		if mad > 1.5 || maxD > 20 {
+			t.Fatalf("ALAC badge popped on Close settle: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+}

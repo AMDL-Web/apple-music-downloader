@@ -85,6 +85,11 @@ const (
 	partTitle
 	partArtist
 	partTag
+	// partALAC and partFallback are shared trailing status pills (such as ALAC
+	// integrity and codec fallback notices) that glide smoothly between the
+	// queue hero and the album page when both show the same badge.
+	partALAC
+	partFallback
 	// partHint and partMark are a search tile's quality hint and mark in
 	// its cover's corners, which ride the flying cover and fade
 	// (flySourceBadge): the page's own quality tag comes in apart.
@@ -216,6 +221,7 @@ type destKind uint8
 const (
 	destLabel destKind = iota
 	destTag
+	destPill
 	destText
 )
 
@@ -294,8 +300,10 @@ type flight struct {
 	// page break them into lines differently (wordMorph).
 	words [flightParts]*wordFlight
 	// tag is the page's quality tag, as this frame lays it out, when it
-	// morphs, and label its label, when it swaps.
+	// morphs, pills are shared trailing badges (partALAC, partFallback) when
+	// they fly, and label its label, when it swaps.
 	tag   flightTag
+	pills [flightParts]flightTag
 	label flightLabel
 	// closeDetail is set while Back waits for the page to leave before it
 	// closes the page's download, which the page shows until it is gone.
@@ -823,7 +831,7 @@ func (a *App) evaluateFlightParts() {
 	f := &a.fly
 	f.pairWas, f.paired = f.paired, [flightParts]pairing{}
 	f.srcWas = f.src
-	f.src, f.texts, f.words, f.tag, f.label, f.cover = [flightParts]flightSrc{}, [flightParts]flightText{}, [flightParts]*wordFlight{}, flightTag{}, flightLabel{}, ui.Rect{}
+	f.src, f.texts, f.words, f.tag, f.pills, f.label, f.cover = [flightParts]flightSrc{}, [flightParts]flightText{}, [flightParts]*wordFlight{}, flightTag{}, [flightParts]flightTag{}, flightLabel{}, ui.Rect{}
 	f.card = flightSrc{}
 	f.wall = f.wall[:0]
 
@@ -964,6 +972,42 @@ func (f *flight) travel() float32 {
 // open until departing pieces fade out when narrowing.
 func (f *flight) tagExpand() float32 {
 	return tagMorphExpand(f.src[partTag].box.W, f.tag.box.W, f.travel())
+}
+
+// pillPos returns the live window coordinates of a flying shared trailing pill
+// (partALAC or partFallback), gliding linearly between its hero and page rects
+// while clamping strictly clear of the morphing quality tag (and any preceding
+// flying pill) so badges never touch or overlap mid-flight.
+func (f *flight) pillPos(part flightPart) (float32, float32) {
+	src, dst := f.src[part].box, f.pills[part].box
+	t := f.travel()
+	x := lerp(src.X, dst.X, t)
+	y := lerp(src.Y, dst.Y, t)
+	if f.paired[partTag] == morphs && f.src[partTag].ok && f.tag.box.W > 0 {
+		tagRight := lerp(f.src[partTag].box.X, f.tag.box.X, t) + lerp(f.src[partTag].box.W, f.tag.box.W, f.tagExpand())
+		minX := tagRight + 10
+		if part == partFallback && f.paired[partALAC] == flies && f.src[partALAC].ok && f.pills[partALAC].box.W > 0 {
+			alacX, _ := f.pillPos(partALAC)
+			alacW := lerp(f.src[partALAC].box.W, f.pills[partALAC].box.W, t)
+			minX = max(minX, alacX+alacW+10)
+		}
+		if x < minX {
+			x = minX
+		}
+	}
+	return x, y
+}
+
+// firstFlyingTrailPillX returns the leftmost X of any shared trailing pill
+// currently flying beside the quality tag (partALAC or partFallback).
+func (f *flight) firstFlyingTrailPillX() (float32, bool) {
+	for _, p := range []flightPart{partALAC, partFallback} {
+		if f.paired[p] == flies && f.src[p].ok && f.pills[p].box.W > 0 {
+			x, _ := f.pillPos(p)
+			return x, true
+		}
+	}
+	return 0, false
 }
 
 // lead is how far the cover has gone, from 0 (where the screen under the

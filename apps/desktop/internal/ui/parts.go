@@ -146,9 +146,8 @@ func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
 // warnTag is a compact amber warning pill matching tag's height for source
 // integrity notices such as Apple Music ALAC escape-frame damage.
 func warnTag(k *Tokens, s string) ui.Element {
-	el := ui.Row().Style(style.Height(18), style.Padding(0, 6, 0, 6), style.Gap(4), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true), style.Background(k.Warn.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.55)))
+	el := ui.Row().Style(style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true), style.Background(k.Warn.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.55)))
 	el.Children(func() {
-		ui.Icon(icWarn).Style(style.FontSize(10), style.TextColor(k.Warn))
 		tagText(s, k.Warn)
 	})
 	return el

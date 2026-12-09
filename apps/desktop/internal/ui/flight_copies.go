@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -141,6 +142,55 @@ func (a *App) flightCopies(k *Tokens) {
 					).Children(func() { tagMorph(tk.fromText, tk.toText, tFn, expandFn, inkFn) })
 				})
 			})
+
+			// 1b. Shared trailing pills (ALAC integrity / codec fallback) glide
+			// directly from their queue hero box to their album page box.
+			for _, part := range []flightPart{partALAC, partFallback} {
+				p := part
+				type pillCopyKey struct {
+					active bool
+					text   string
+					warn   bool
+				}
+				ui.DynamicOn(func() pillCopyKey {
+					_ = a.sig.fly.Get()
+					if !f.moving || f.paired[p] != flies {
+						return pillCopyKey{}
+					}
+					return pillCopyKey{active: true, text: f.pills[p].text, warn: f.pills[p].hi}
+				}, func(pk pillCopyKey) {
+					if !pk.active {
+						return
+					}
+					fgFn := func() style.Color {
+						_ = a.sig.fly.Get()
+						c := f.src[p].color.Mix(f.pills[p].fg, f.travel())
+						if c.A == 0 {
+							return k.Muted
+						}
+						return c
+					}
+					var el ui.Element
+					if pk.warn {
+						el = warnTag(k, pk.text)
+					} else {
+						el = tagFn(k, pk.text, false, fgFn)
+					}
+					el.Key("pill-copy-"+strconv.Itoa(int(p))).Style(
+						style.Position(style.Absolute),
+						style.Left(func() style.Length {
+							_ = a.sig.fly.Get()
+							x, _ := f.pillPos(p)
+							return style.Offset(x - origin().X)
+						}),
+						style.Top(func() style.Length {
+							_ = a.sig.fly.Get()
+							_, y := f.pillPos(p)
+							return style.Offset(y - origin().Y)
+						}),
+					)
+				})
+			}
 
 			// 2. Cover badges (hint & mark, mounted once per flight).
 			a.flyBadges(origin)

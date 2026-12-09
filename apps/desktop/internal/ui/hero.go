@@ -261,6 +261,7 @@ func (a *App) collectionHero(k *Tokens, layoutFn func() heroLayout, hcLive *hero
 								}
 								el := warnTag(k, badge).Key("alac-damage")
 								a.restFadeTransition(el)
+								a.flyPill(el, partALAC, badge, true, metaCol)
 							})
 							type fallbackKey struct {
 								badge string
@@ -280,6 +281,7 @@ func (a *App) collectionHero(k *Tokens, layoutFn func() heroLayout, hcLive *hero
 									el = tagFn(k, fb.badge, false, metaCol).Key("codec-fallback")
 								}
 								a.restFadeTransition(el)
+								a.flyPill(el, partFallback, fb.badge, fb.warn, metaCol)
 							})
 							ui.Show(func() bool {
 								return spec().explicit

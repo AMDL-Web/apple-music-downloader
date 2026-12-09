@@ -292,6 +292,22 @@ func (a *App) flySourceTagFn(el ui.Element, from string, textFn func() string, h
 	})
 }
 
+// flySourcePillFn registers a shared trailing status pill (partALAC or
+// partFallback) on the queue hero so it can glide smoothly to its counterpart
+// on the album page.
+func (a *App) flySourcePillFn(el ui.Element, from string, part flightPart, textFn func() string, warnFn func() bool, fgFn func() s.Color) {
+	a.registerSource(&flightSourceReg{
+		el:      el,
+		from:    from,
+		part:    part,
+		textFn:  textFn,
+		hiFn:    warnFn,
+		colorFn: fgFn,
+		hide:    true,
+		tone:    1,
+	})
+}
+
 // flySourceCoverShown is flySourceCover for a cover that stays in view
 // beside the page, the sidebar card's: the page's cover leaves it and lands
 // on it, and it shows all the while.
