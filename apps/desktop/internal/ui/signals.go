@@ -47,7 +47,13 @@ type appSignals struct {
 	hookOpen          *ui.Signal[bool]
 	tuneOpen          *ui.Signal[bool]
 
-	fieldTxt *ui.Signal[string]
+	fieldTxt     *ui.Signal[string]
+	searchSel    *ui.Signal[string]
+	searchSelIdx *ui.Selector[string]
+	searchKeyed  *ui.Signal[bool]
+	searchReveal *ui.Signal[uint64]
+	artistActive *ui.Signal[bool]
+	gridFocusReq *ui.Signal[uint64]
 }
 
 func (a *App) ensureSignals() {
@@ -88,6 +94,12 @@ func (a *App) ensureSignals() {
 		txt = a.Store.Omni.Text
 	}
 	a.sig.fieldTxt = ui.NewSignal(txt)
+	a.sig.searchSel = ui.NewSignal(a.searchSel)
+	a.sig.searchSelIdx = ui.NewSelector(a.sig.searchSel)
+	a.sig.searchKeyed = ui.NewSignal(a.searchKeyed)
+	a.sig.searchReveal = ui.NewSignal(uint64(0))
+	a.sig.artistActive = ui.NewSignal(a.Store != nil && a.Store.Search.Artist.ID != "")
+	a.sig.gridFocusReq = ui.NewSignal(uint64(0))
 	a.set.order.ensureSignals()
 	a.qd.ensureSignals()
 }
@@ -127,7 +139,20 @@ func (a *App) Sync() {
 	if a.sig.fieldTxt.Peek() != a.fieldTxt {
 		a.sig.fieldTxt.Set(a.fieldTxt)
 	}
+	a.syncSearchSel()
 	a.sig.rev.Set(a.sig.rev.Peek() + 1)
+}
+
+// syncSearchSel mirrors search selection and artist-layer state into targeted
+// signals + O(1) Selector without bumping global sig.rev.
+func (a *App) syncSearchSel() {
+	a.ensureSignals()
+	a.sig.searchSel.Set(a.searchSel)
+	a.sig.searchKeyed.Set(a.searchKeyed)
+	a.sig.artistActive.Set(a.Store != nil && a.Store.Search.Artist.ID != "")
+	if a.searchReveal {
+		a.sig.searchReveal.Set(a.sig.searchReveal.Peek() + 1)
+	}
 }
 
 // Bump wakes reactive readers after a store, artwork, motion, setup, updater,

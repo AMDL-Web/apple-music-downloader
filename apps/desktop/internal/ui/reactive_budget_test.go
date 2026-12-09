@@ -39,15 +39,15 @@ const (
 	budgetS4cRestyled = 15
 
 	// S5: Pointer hover in+out on Ghost button, More icon button, Album track row.
-	// Final targets (Phase 2): Bindings == 0 for all three.
-	budgetS5GhostBindings = 12
-	budgetS5MoreBindings  = 12
-	budgetS5TrackBindings = 20
+	// Phase 2 tightened: pure engine .Group() + s.GroupHover + s.When (0 bindings).
+	budgetS5GhostBindings = 0
+	budgetS5MoreBindings  = 0
+	budgetS5TrackBindings = 0
 
 	// S6: Settings nav switch (14 items) and Home Search 2× ArrowDown.
-	// Final targets (Phase 2/4): S6a <= 25, S6b <= 20.
-	budgetS6aBindings = 600
-	budgetS6bBindings = 1100
+	// Phase 2 tightened: O(1) ui.NewSelector across nav items and search cards.
+	budgetS6aBindings = 25
+	budgetS6bBindings = 20
 )
 
 func statsDelta(before, after ui.Stats) ui.Stats {

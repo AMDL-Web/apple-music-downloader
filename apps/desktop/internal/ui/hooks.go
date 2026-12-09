@@ -291,15 +291,7 @@ func (a *App) webhookControls(k *Ink, name string) {
 		a.Store.SwitchHook(name, onSig.Peek())
 		a.Sync()
 	})
-	moreHot := ui.NewSignal(false)
-	more := ui.ButtonBase().Key("more-"+name).Label(locales.AccountMoreActionsFor(name)).Style(
-		style.Width(28), style.Height(28), style.Radius(radiusControl),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(k.Track)),
-	)
-	more.OnHover(func(in bool) { moreHot.Set(in) })
-	more.PopoverMenuButton(func(m *ui.Menu) {
+	moreIconButton("more-"+name, func(m *ui.Menu) {
 		m.Item(locales.HookEditEllipsis()).OnClick(func() {
 			entry := a.hookEntry(name)
 			a.openHookSheet(&entry, "")
@@ -312,15 +304,7 @@ func (a *App) webhookControls(k *Ink, name string) {
 				apply: func() { a.Store.DeleteHook(name) },
 			})
 		})
-	})
-	more.Children(func() {
-		ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(func() style.Color {
-			if moreHot.Get() {
-				return k.Fg
-			}
-			return k.Faint
-		}))
-	})
+	}).Label(locales.AccountMoreActionsFor(name))
 }
 
 // hookSubtitle is the line under a hook's name: how its last test went for

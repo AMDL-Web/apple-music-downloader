@@ -260,20 +260,13 @@ func buttonRoom(k *Ink, kind buttonKind, text, room string, ic *ui.SVG, off bool
 		btnStyle = stBtnPlain
 	}
 	b := ui.ButtonBase().Disabled(off).Style(btnStyle)
-	var ghostHot *ui.Signal[bool]
 	if kind == buttonGhost {
-		ghostHot = ui.NewSignal(false)
-		b.OnHover(func(in bool) { ghostHot.Set(in) })
+		b.Group()
 	}
 	b.Children(func() {
 		if ic != nil {
-			if ghostHot != nil {
-				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(func() style.Color {
-					if ghostHot.Get() {
-						return k.Fg
-					}
-					return k.Muted
-				}))
+			if kind == buttonGhost {
+				ui.Icon(ic).Style(style.FontSize(14), stGhostChildInk)
 			} else {
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg))
 			}
@@ -288,13 +281,8 @@ func buttonRoom(k *Ink, kind buttonKind, text, room string, ic *ui.SVG, off bool
 				size = 14
 			}
 			colAttr := style.TextColor(fg)
-			if ghostHot != nil {
-				colAttr = style.TextColor(func() style.Color {
-					if ghostHot.Get() {
-						return k.Fg
-					}
-					return k.Muted
-				})
+			if kind == buttonGhost {
+				colAttr = stGhostChildInk
 			}
 			if room == "" || room == text {
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
@@ -373,22 +361,17 @@ func segmentedTipsFn(k *Ink, key string, selected *ui.Signal[int], labels, room 
 	wAnim := ui.NewAnimated(0, segmentSlide)
 	pillX, pillW = xAnim, wAnim
 
+	selIdx := ui.NewSelector(selected)
 	track.Children(func() {
 		for i, lFn := range labels {
 			idx := i
 			labelFn := lFn
+			isSel := func() bool { return selIdx.Is(idx) }
 			seg := parts.Segment().Style(
 				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.Dynamic(func() style.Attr {
-					if selected.Get() == idx {
-						if !pillReady.Get() {
-							return style.Background(k.Pill)
-						}
-						return style.Attr{}
-					}
-					return style.Hover(style.Background(k.Track))
-				}),
+				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(k.Pill)),
+				style.When(func() bool { return !isSel() }, style.Hover(style.Background(k.Track))),
 			)
 			segs[idx] = seg
 			if idx < len(tips) && tips[idx] != "" {
@@ -398,7 +381,7 @@ func segmentedTipsFn(k *Ink, key string, selected *ui.Signal[int], labels, room 
 				active = seg
 			}
 			ink := ui.AnimateColorTo(func() style.Color {
-				if selected.Get() == idx {
+				if isSel() {
 					return k.PillInk
 				}
 				if colors != nil {
@@ -566,6 +549,17 @@ func toggle(k *Ink, key string, on *ui.Signal[bool], name string) ui.Element {
 		)
 	})
 	return sw
+}
+
+// moreIconButton renders the standard trailing overflow menu button using
+// engine-level Group + GroupHover (0 Go bindings on hover).
+func moreIconButton(key string, menu func(*ui.Menu)) ui.Element {
+	more := ui.ButtonBase().Key(key).Style(stMoreBtn).Group()
+	more.PopoverMenuButton(menu)
+	more.Children(func() {
+		ui.Icon(icMore).Style(stMoreIcon)
+	})
+	return more
 }
 
 // card is the Mole card: large radius, no border.

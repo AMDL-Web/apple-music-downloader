@@ -124,6 +124,28 @@ var (
 		style.Align(style.Center), style.Justify(style.Center),
 		style.Hover(style.Background(adaptiveInk.Track)), style.Cursor(style.CursorPointer),
 	)
+	stMoreIcon = style.Of(
+		style.FontSize(16), style.TextColor(adaptiveInk.Faint),
+		style.GroupHover(style.TextColor(adaptiveInk.Fg)),
+	)
+	stGhostChildInk = style.Of(
+		style.TextColor(adaptiveInk.Muted),
+		style.GroupHover(style.TextColor(adaptiveInk.Fg)),
+		style.GroupPressed(style.TextColor(adaptiveInk.Fg)),
+	)
+	stForwardChevron = style.Of(
+		style.FontSize(15), style.TextColor(adaptiveInk.Faint),
+		style.GroupHover(style.TextColor(adaptiveInk.Fg)),
+	)
+	stTrackDownloadBtn = style.Of(
+		style.Width(trackControl), style.Height(trackControl),
+		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Opacity(0.28), style.Background(style.Transparent),
+		style.GroupHover(style.Opacity(1), style.Background(adaptiveInk.Raise2)),
+		style.GroupFocusWithin(style.Opacity(1), style.Background(adaptiveInk.Raise2)),
+		style.Hover(style.Opacity(1), style.Background(adaptiveInk.Track)),
+	)
 
 	// Cards and high-frequency list rows.
 	stCard = style.Of(

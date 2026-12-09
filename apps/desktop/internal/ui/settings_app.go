@@ -41,24 +41,24 @@ func (a *App) connectionSettings(k *Ink) {
 		f.remoteURLSig.Set(d.RemoteURL)
 	}, nil)
 
+	modeSel := ui.NewSelector(ui.NewMemo(func() mode.Kind {
+		_ = a.sig.rev.Get()
+		return d.Mode
+	}))
+
 	ui.Column().Style(style.Gap(10)).Children(func() {
 		ui.Row().Style(style.Gap(14)).Children(func() {
 			modeCard := func(m mode.Kind, ic *ui.SVG, title string) {
 				off := a.Demo && m == mode.Standalone
 				isOn := func() bool {
-					_ = a.sig.rev.Get()
-					return d.Mode == m
+					return modeSel.Is(m)
 				}
 				attrs := []style.Attr{
 					style.Grow(1), style.Basis(0), style.Padding(padCard), style.Gap(8),
 					style.Radius(radiusCard), style.BorderWidth(1), style.Background(k.Raise),
 					style.Direction(style.Vertical), style.Align(style.Start), style.Justify(style.Start),
-					style.BorderColor(func() style.Color {
-						if isOn() {
-							return k.Accent
-						}
-						return k.Line2
-					}),
+					style.BorderColor(k.Line2),
+					style.When(isOn, style.BorderColor(k.Accent)),
 				}
 				if off {
 					attrs = append(attrs, style.Opacity(0.5))

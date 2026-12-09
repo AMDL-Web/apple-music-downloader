@@ -55,9 +55,13 @@ func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 					style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
 					style.Margin(0, -10, -6, -10),
 				).DragWindow()
+				navSel := ui.NewSelector(ui.NewMemo(func() Screen {
+					_ = a.sig.screen.Get()
+					return a.navScreen()
+				}))
 				ui.Column().Style(style.Gap(2)).Children(func() {
-					a.navItem(k, ScreenHome, icHome, "home", locales.NavHome(), nil)
-					a.navItem(k, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
+					a.navItem(k, navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
+					a.navItem(k, navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
 						_ = a.sig.rev.Get()
 						return countText(a.Store.Count(store.TabActive))
 					})
@@ -65,9 +69,9 @@ func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 						_ = a.sig.rev.Get()
 						return a.Store.AppleLibraryOn()
 					}, func() {
-						a.navItem(k, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
+						a.navItem(k, navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
 					})
-					a.navItem(k, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
+					a.navItem(k, navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 				})
 				ui.Spacer()
 				ui.Column().Children(func() {
@@ -205,27 +209,17 @@ func countText(n int) string {
 
 // navItem is a section of the sidebar: its icon bare, as Settings' own
 // navigation draws them, and its reading.
-func (a *App) navItem(k *Ink, s Screen, ic *ui.SVG, key, name string, reading func() string) {
+func (a *App) navItem(k *Ink, navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, name string, reading func() string) {
 	isOn := func() bool {
-		_ = a.sig.screen.Get()
-		return a.navScreen() == s
+		return navSel.Is(s)
 	}
 	item := ui.ButtonBase().Key(key).Label(name).Style(
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(10),
 		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
 		style.Cursor(style.CursorPointer),
-		style.Dynamic(func() style.Attr {
-			if isOn() {
-				return style.Of(
-					style.Background(k.Track),
-					style.Pressed(style.Background(k.TrackPressed)),
-				)
-			}
-			return style.Of(
-				style.Hover(style.Background(k.Wash)),
-				style.Pressed(style.Background(k.TrackPressed)),
-			)
-		}),
+		style.Pressed(style.Background(k.TrackPressed)),
+		style.When(isOn, style.Background(k.Track)),
+		style.When(func() bool { return !isOn() }, style.Hover(style.Background(k.Wash))),
 	)
 	item.OnClick(func() {
 		a.Go(s)

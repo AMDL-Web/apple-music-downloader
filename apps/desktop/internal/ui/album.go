@@ -423,7 +423,6 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // download of the song alone while the row is pointed at.
 func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
-	pointed := ui.NewSignal(false)
 
 	rowState := func() (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
 		t = curTrack()
@@ -452,20 +451,22 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 			stTrackRow,
 			style.Background(func() style.Color {
 				_ = a.sig.rev.Get()
-				_, _, _, _, _, m, _, queued, wait, lit := rowState()
+				_, _, _, _, _, m, _, _, _, lit := rowState()
 				switch {
 				case m.item != nil && itemWaitActive(m.item) != nil:
 					return k.WarnSoft.Alpha(0.55)
 				case lit:
 					return k.AccentSoft.Alpha(0.45)
-				case pointed.Get() && m.mark == store.MarkNone && m.item == nil && !wait && !queued:
-					return k.Fg.Alpha(0.055)
 				default:
 					return style.Transparent
 				}
 			}),
-		)
-		row.OnHover(func(in bool) { pointed.Set(in) })
+			style.When(func() bool {
+				_ = a.sig.rev.Get()
+				_, _, _, _, _, m, _, queued, wait, lit := rowState()
+				return !lit && m.mark == store.MarkNone && m.item == nil && !wait && !queued
+			}, style.Hover(style.Background(k.Fg.Alpha(0.055)))),
+		).Group()
 		row.Children(func() {
 			mono(strconv.Itoa(initial.TrackNumber), 12).Style(
 				style.TextColor(func() style.Color {
@@ -599,7 +600,7 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 					case sk.kind == "download":
 						// A song of a library playlist that the catalog does not
 						// have has no download.
-						a.trackDownload(k, store.TrackHit(ui.Untrack(curTrack)), pointed)
+						a.trackDownload(k, store.TrackHit(ui.Untrack(curTrack)))
 					case sk.kind != "":
 						it := ui.Untrack(func() *domain.JobItem {
 							_, _, _, _, _, m, _, _, _, _ := rowState()
@@ -657,33 +658,13 @@ func waiting(it *domain.JobItem) bool {
 }
 
 // trackDownload downloads one song of the album alone; it sits faint at rest
-// and rises to full strength when its row or button is pointed at.
-func (a *App) trackDownload(k *Ink, th client.SearchHit, rowHovered *ui.Signal[bool]) {
-	btnHovered := ui.NewSignal(false)
-	op := ui.AnimateTo(func() float32 {
-		if rowHovered.Get() || btnHovered.Get() {
-			return 1
-		}
-		return 0.28
-	}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
-
+// and rises to full strength via engine GroupHover/GroupFocusWithin/Hover when
+// its row or button is pointed at or focused (0 Go bindings on hover).
+func (a *App) trackDownload(k *Ink, th client.SearchHit) {
 	b := ui.ButtonBase().Key("download").Style(
-		style.Width(trackControl), style.Height(trackControl),
-		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
-		style.Background(func() style.Color {
-			switch {
-			case btnHovered.Get():
-				return k.Track
-			case rowHovered.Get():
-				return k.Raise2
-			default:
-				return style.Transparent
-			}
-		}),
-		ui.LiveOpacity(op),
+		stTrackDownloadBtn,
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}}),
 	).Label(locales.TileDownloadItem(th.Name))
-	b.OnHover(func(in bool) { btnHovered.Set(in) })
 	b.OnClick(func() {
 		a.download(th)
 	})

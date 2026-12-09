@@ -295,8 +295,6 @@ func (a *App) homeField(k *Ink, width func() float32) {
 
 	drawnSig := ui.NewSignal(a.fieldDrawn)
 	dragging := ui.NewSignal(false)
-	boxHover := ui.NewSignal(false)
-	edgeHover := ui.NewSignal(false)
 
 	// Clearing the field forgets any manually dragged height.
 	ui.Watch(func() bool {
@@ -306,7 +304,6 @@ func (a *App) homeField(k *Ink, width func() float32) {
 			a.fieldDrawn = 0
 			drawnSig.Set(0)
 			dragging.Set(false)
-			edgeHover.Set(false)
 		}
 	})
 
@@ -337,7 +334,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 			return style.Transform{}
 		}),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true, Shadow: true}),
-	)
+	).Group()
 
 	initH := float32(fieldHeight)
 	if d := ui.Untrack(effectiveDrawn); d > 0 {
@@ -384,12 +381,11 @@ func (a *App) homeField(k *Ink, width func() float32) {
 		// A click in the field's room around its text puts the caret in.
 		box.OnClick(func() {
 			a.searchKeyed = false
-			a.Sync()
+			a.syncSearchSel()
 			if a.field != nil && a.field.Valid() {
 				a.field.Focus()
 			}
 		})
-		box.OnHover(func(in bool) { boxHover.Set(in) })
 
 		var in *ui.TextAreaElement
 		box.Children(func() {
@@ -525,7 +521,6 @@ func (a *App) homeField(k *Ink, width func() float32) {
 				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(-4),
 				style.Height(10), style.Cursor(style.CursorResizeNS),
 			).Label(locales.HomeFieldHeight())
-			edge.OnHover(func(in bool) { edgeHover.Set(in) })
 			edge.OnPointer(func(ev ui.PointerEvent) {
 				if ev.Button != 0 && (ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove) {
 					return
@@ -561,14 +556,14 @@ func (a *App) homeField(k *Ink, width func() float32) {
 				}
 			})
 
-			// A grip shows where the edge drags while the pointer is near.
-			gripShown := ui.AnimateTo(func() float32 {
-				return pick[float32](boxHover.Get() || edgeHover.Get() || dragging.Get(), 1, 0)
-			}, ui.Snappy)
+			// A grip shows where the edge drags while the pointer is over lift or dragging.
 			ui.Row().Key("grip").Style(
 				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(4),
 				style.Justify(style.Center),
-				ui.LiveOpacity(gripShown),
+				style.Opacity(0),
+				style.GroupHover(style.Opacity(1)),
+				style.When(dragging, style.Opacity(1)),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy, Opacity: true}),
 			).PassThrough(true).Children(func() {
 				ui.Box().Style(style.Width(28), style.Height(4), style.Radius(radiusFull), style.Background(k.Line2))
 			})

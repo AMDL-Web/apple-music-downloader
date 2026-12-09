@@ -203,21 +203,7 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 				})
 			})
 		})
-		moreHot := ui.NewSignal(false)
-		more := ui.ButtonBase().Key("more").Style(
-			style.Width(28), style.Height(28), style.Radius(radiusControl),
-			style.Align(style.Center), style.Justify(style.Center),
-			style.Hover(style.Background(k.Track)), style.Cursor(style.CursorPointer),
-		).Label(a.moreActionsLabel()).OnHover(func(in bool) { moreHot.Set(in) })
-		more.PopoverMenuButton(menu)
-		more.Children(func() {
-			ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(func() style.Color {
-				if moreHot.Get() {
-					return k.Fg
-				}
-				return k.Faint
-			}))
-		})
+		moreIconButton("more", menu).Label(a.moreActionsLabel())
 	})
 }
 

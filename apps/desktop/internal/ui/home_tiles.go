@@ -161,11 +161,7 @@ func (a *App) hitTile(k *Ink, h client.SearchHit, key string, size func() float3
 		radius = radiusFull
 	}
 	isSelected := func() bool {
-		_ = a.sig.rev.Get()
-		if (a.Store.Search.Artist.ID != "") != inArtistLayer {
-			return false
-		}
-		return a.searchSel == hk
+		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
 	tile := ui.Column().Key(key).Style(
@@ -189,14 +185,19 @@ func (a *App) hitTile(k *Ink, h client.SearchHit, key string, size func() float3
 			).Label(h.Name)
 
 			focusRingWhen(open, radius, func() bool {
-				_ = a.sig.rev.Get()
+				if !isSelected() {
+					return false
+				}
 				_ = a.sig.fly.Get()
-				return isSelected() && a.keyedRing() && !a.artistFly.moving
+				return a.keyedRing() && !a.artistFly.moving
 			})
 			ui.Effect(func() {
-				_ = a.sig.rev.Get()
+				if !isSelected() {
+					return
+				}
+				_ = a.sig.searchReveal.Get()
 				_ = a.sig.fly.Get()
-				if isSelected() && a.searchReveal && !a.artistFly.moving {
+				if a.searchReveal && !a.artistFly.moving {
 					open.ScrollIntoView(ui.ScrollIntoViewOptions{})
 					a.searchReveal = false
 				}
@@ -654,11 +655,7 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 	s := a.Store
 	hk := a.hitKey(h)
 	isSelected := func() bool {
-		_ = a.sig.rev.Get()
-		if (a.Store.Search.Artist.ID != "") != inArtistLayer {
-			return false
-		}
-		return a.searchSel == hk
+		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
 	card := ui.Row().Key(key).Style(
@@ -666,13 +663,18 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
 	)
 	focusRingWhen(card, radiusTile, func() bool {
-		_ = a.sig.rev.Get()
+		if !isSelected() {
+			return false
+		}
 		_ = a.sig.fly.Get()
-		return isSelected() && a.keyedRing()
+		return a.keyedRing()
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
-		if isSelected() && a.searchReveal {
+		if !isSelected() {
+			return
+		}
+		_ = a.sig.searchReveal.Get()
+		if a.searchReveal {
 			card.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			a.searchReveal = false
 		}
@@ -715,7 +717,6 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 			})
 		})
 
-		actHover := ui.NewSignal(false)
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.rev.Get()
 			mark, job = s.HitMark(h)
@@ -738,12 +739,13 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 				case wait:
 					return k.Raise2
 				default:
-					if actHover.Get() {
-						return k.Track
-					}
 					return k.Raise2
 				}
 			}),
+			mygostyle.When(func() bool {
+				mark, _, wait, _ := songState()
+				return mark != store.MarkDone && mark != store.MarkActive && !wait
+			}, mygostyle.Hover(mygostyle.Background(k.Track))),
 			ui.Animate(&ui.Transition{Animation: orderMotion, Colors: true}),
 		).Label(func() string {
 			mark, _, wait, _ := songState()
@@ -774,7 +776,6 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 				return locales.ActionDownload()
 			}
 		})
-		act.OnHover(func(in bool) { actHover.Set(in) })
 		act.OnClick(func() {
 			mark, job := s.HitMark(h)
 			_, startingOn := s.Search.Starting[hk]

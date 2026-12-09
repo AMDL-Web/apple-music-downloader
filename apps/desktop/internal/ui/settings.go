@@ -208,6 +208,7 @@ func (a *App) settings(k *Ink) {
 	var area, contentEl ui.Element
 	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 		navSt := a.scrollState("settings-nav")
+		pageSel := ui.NewSelector(f.pageSig)
 		navScroll := ui.ScrollView().Key("settings-nav").Style(style.Width(196), style.BorderColor(k.Line), style.BorderWidth(0, 1, 0, 0)).TrackScroll(navSt)
 		a.bindScrollbar(navScroll)
 		navScroll.Children(func() {
@@ -220,7 +221,7 @@ func (a *App) settings(k *Ink) {
 						ui.Text(locales.SettingsNavThisApp()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(k.Faint), style.Padding(0, 10, 4, 10))
 					}
 					for _, p := range group {
-						a.settingsNavItem(k, p)
+						a.settingsNavItem(k, pageSel, p)
 					}
 				}
 			})
@@ -565,22 +566,18 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	}, nil)
 }
 
-func (a *App) settingsNavItem(k *Ink, p settingsPage) {
+func (a *App) settingsNavItem(k *Ink, pageSel *ui.Selector[string], p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
-		return f.pageSig.Get() == p.id
+		return pageSel.Is(p.id)
 	}
 	it := ui.ButtonBase().Key("nav-"+p.id).Label(title).Style(
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
-		style.Dynamic(func() style.Attr {
-			if active() {
-				return style.Background(k.Raise2)
-			}
-			return style.Hover(style.Background(k.Raise))
-		}),
+		style.When(active, style.Background(k.Raise2)),
+		style.When(func() bool { return !active() }, style.Hover(style.Background(k.Raise))),
 	)
 	it.OnClick(func() {
 		f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff = p.id, p.id, true, -1, false, 0
@@ -597,7 +594,6 @@ func (a *App) settingsNavItem(k *Ink, p settingsPage) {
 				}
 			}
 		}
-		a.Sync()
 	})
 	col := func() style.Color {
 		if active() {

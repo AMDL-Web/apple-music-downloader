@@ -113,10 +113,10 @@ func (a *App) searchStage(k *Ink, width, bottom func() float32) {
 		a.bindGridKeys(grid)
 		grid.OnFocusLeave(func() {
 			a.searchKeyed = false
-			a.Sync()
+			a.syncSearchSel()
 		})
 		ui.Effect(func() {
-			_ = a.sig.rev.Get()
+			_ = a.sig.gridFocusReq.Get()
 			if a.focusGrid && a.gridFocus.Valid() {
 				a.focusGrid = false
 				a.gridFocus.Focus()
@@ -498,27 +498,17 @@ func overviewCount(g string, width float32) int {
 }
 
 // groupHead is a group's title in the overview, which opens its tab.
-func (a *App) groupHead(k *Ink, g string) {
-	hot := ui.NewSignal(false)
+func (a *App) groupHead(_ *Ink, g string) {
 	head := ui.ButtonBase().Key("head").Style(
 		style.Height(groupRow), style.Gap(4), style.Align(style.Center),
 		style.AlignSelf(style.Start), style.Cursor(style.CursorPointer),
-	).Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g))))
-	head.OnHover(func(in bool) { hot.Set(in) })
+	).Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g)))).Group()
 	head.OnClick(func() {
 		a.focusGroup(g)
 	})
 	head.Children(func() {
 		display(groupTitle(g), 18)
-		ui.Icon(icForward).Style(
-			style.FontSize(15),
-			style.TextColor(func() style.Color {
-				if hot.Get() {
-					return k.Fg
-				}
-				return k.Faint
-			}),
-		)
+		ui.Icon(icForward).Style(stForwardChevron)
 	})
 }
 
@@ -709,21 +699,16 @@ func (a *App) groupPills(k *Ink, q *store.Search) {
 	var pillY, pillH float32
 	pillReady := ui.NewSignal(false)
 
+	selIdx := ui.NewSelector(sel)
 	track.Children(func() {
 		for i, name := range names {
 			idx := i
+			isSel := func() bool { return selIdx.Is(idx) }
 			seg := parts.Segment().Style(
 				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.Dynamic(func() style.Attr {
-					if sel.Get() == idx {
-						if !pillReady.Get() {
-							return style.Background(k.Pill)
-						}
-						return style.Attr{}
-					}
-					return style.Hover(style.Background(k.Track))
-				}),
+				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(k.Pill)),
+				style.When(func() bool { return !isSel() }, style.Hover(style.Background(k.Track))),
 			)
 			seg.OnPress(func(down bool) {
 				if down {
@@ -733,11 +718,11 @@ func (a *App) groupPills(k *Ink, q *store.Search) {
 			})
 			focusRingWhen(seg, radiusFull, func() bool {
 				_ = a.sig.rev.Get()
-				return sel.Get() == idx && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
+				return isSel() && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
 			})
 			segs[idx] = seg
 			ink := ui.AnimateColorTo(func() style.Color {
-				if sel.Get() == idx {
+				if isSel() {
 					return k.PillInk
 				}
 				return k.Muted
@@ -1186,7 +1171,7 @@ func (a *App) chosenHit(hits []client.SearchHit) *client.SearchHit {
 // while the results grid itself holds keyboard focus and no artist flight
 // is in progress, so at most one focus ring is ever shown.
 func (a *App) keyedRing() bool {
-	return a.searchKeyed && !a.artistFly.moving && a.gridFocus.Valid() && a.gridFocus.Focused()
+	return a.sig.searchKeyed.Get() && !a.artistFly.moving && a.gridFocus.Valid() && a.gridFocus.Focused()
 }
 
 // requestFieldFocus moves keyboard focus to home's search field and clears
@@ -1210,7 +1195,15 @@ func (a *App) requestGridFocus() {
 	a.focusArtistBack = false
 	a.tabsKeyed = false
 	a.backKeyed = false
-	a.Sync()
+	a.syncSearchSel()
+	if a.gridFocus.Valid() {
+		a.focusGrid = false
+		if !a.gridFocus.Focused() {
+			a.gridFocus.Focus()
+		}
+		return
+	}
+	a.sig.gridFocusReq.Set(a.sig.gridFocusReq.Peek() + 1)
 }
 
 // enterTabs moves keyboard focus up from the first row of results to the

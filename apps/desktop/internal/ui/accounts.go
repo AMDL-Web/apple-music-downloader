@@ -470,18 +470,7 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 					a.Sync()
 				})
 		})
-		moreHot := ui.NewSignal(false)
-		more := ui.ButtonBase().Key("more-"+id).Label(func() string {
-			acc, _ := lookup()
-			return locales.AccountMoreActionsFor(accountLabel(acc))
-		}).Style(
-			style.Width(28), style.Height(28), style.Radius(radiusControl),
-			style.Align(style.Center), style.Justify(style.Center),
-			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(k.Track)),
-		)
-		more.OnHover(func(in bool) { moreHot.Set(in) })
-		more.PopoverMenuButton(func(m *ui.Menu) {
+		moreIconButton("more-"+id, func(m *ui.Menu) {
 			acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
 			name := accountLabel(acc)
 			first := acc.Default || acc.Position == 0
@@ -506,14 +495,9 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 					apply: func() { s.DeleteAccount(id, name) },
 				})
 			})
-		})
-		more.Children(func() {
-			ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(func() style.Color {
-				if moreHot.Get() {
-					return k.Fg
-				}
-				return k.Faint
-			}))
+		}).Label(func() string {
+			acc, _ := lookup()
+			return locales.AccountMoreActionsFor(accountLabel(acc))
 		})
 	})
 }
