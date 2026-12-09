@@ -3,7 +3,6 @@ package ui
 import (
 	"testing"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -59,7 +58,7 @@ func TestCJKAndBrightCoverLayoutInvariants(t *testing.T) {
 
 			var wantTagW float32
 			measureTT := stillTester(func() {
-				wantTagW = ui.ShapeRichText([]ui.Span{tagSpan("ALAC 24/96")}, style.Attr{}, 0).Width
+				wantTagW = tagTextWidth("ALAC 24/96")
 			}, 400, 80)
 			measureTT.SetLocale(tc.locale)
 			measureTT.Frame()

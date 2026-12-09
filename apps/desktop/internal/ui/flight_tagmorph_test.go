@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"math"
 	"testing"
 	"time"
@@ -37,6 +38,110 @@ func TestTagSpanMatchesTagTextFont(t *testing.T) {
 			resolved := style.Resolve(got.Style)
 			if resolved.Font() != tc.wantFont || resolved.FontSize() != 10 || resolved.FontWeight() != 600 || resolved.FontFeatures() != "tnum" {
 				t.Fatalf("locale %q: tagSpan = %+v, want Font=%q Size=10 Weight=600 Features=\"tnum\"", tc.locale, got, tc.wantFont)
+			}
+			// Verify the base-style shaping path actually propagates "tnum" into
+			// text.Params.Style (ui.Span.Style drops FontFeatures in MyGo).
+			l := ui.ShapeRichText([]ui.Span{{Text: "ALAC 16/44.1"}}, tagTextStyle(), 0)
+			if l.Params.Style.Features != "tnum" || l.Params.Spans != "" {
+				t.Fatalf("locale %q: shaped tag layout Features=%q Spans=%q, want Features=\"tnum\" Spans=\"\"",
+					tc.locale, l.Params.Style.Features, l.Params.Spans)
+			}
+			if gotW := tagTextWidth("ALAC 16/44.1"); gotW != l.Width {
+				t.Fatalf("locale %q: tagTextWidth = %.2f, want %.2f", tc.locale, gotW, l.Width)
+			}
+		})
+	}
+}
+
+// TestTagMorphPreservesTabularNumeralAlignment is a regression test for
+// proportional system UI fonts (e.g. SF Pro on macOS, Adwaita Sans on Linux)
+// where '1' is narrower without OpenType "tnum". Before the fix, tagMorph
+// passed FontFeatures("tnum") only inside ui.Span.Style (which MyGo drops when
+// encoding text.Span), causing "/" in "ALAC 16/44.1" to collide with "6",
+// erasing the space in "44.1 kHz", and popping at every Open/Close handoff.
+func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Pick a font whose '1' width genuinely changes under "tnum", falling back
+	// to the system UI font if none of the candidates are installed.
+	var st style.Attr
+	for _, fam := range []string{"Adwaita Sans", "SF Pro Text", "Inter", ""} {
+		prop := ui.ShapeText("111111", style.Of(style.Font(fam), style.FontSize(10), style.FontWeight(600)), 0).Width
+		tnum := ui.ShapeText("111111", style.Of(style.Font(fam), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum")), 0).Width
+		st = style.Of(style.Font(fam), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+		if math.Abs(float64(tnum-prop)) >= 0.5 {
+			break
+		}
+	}
+
+	const (
+		fromText = "ALAC 16/44.1"
+		toText   = "ALAC 16-bit · 44.1 kHz"
+	)
+	ink := style.Hex("#18181b")
+
+	renderSingle := func(label string) (*image.RGBA, float32) {
+		var pillEl ui.Element
+		tt := stillTester(func() {
+			ui.Box().Style(style.Width(200), style.Height(40), style.Background(style.Hex("#ffffff"))).Children(func() {
+				pillEl = ui.Row().Style(
+					style.Position(style.Absolute), style.Left(10), style.Top(10),
+					style.Height(18), style.Padding(0, 6, 0, 6),
+					style.Radius(radiusInner), style.Align(style.Center),
+					style.BorderWidth(1), style.BorderColor(ink.Alpha(0.3)),
+				).Children(func() {
+					ui.Text(label).Style(st, style.SingleLine(true), style.TextColor(ink))
+				})
+			})
+		}, 200, 40)
+		tt.SetScale(2)
+		tt.Frame()
+		return cloneRGBAForTest(tt.Image()), pillEl.Bounds().W
+	}
+
+	renderMorph := func(tVal float32, boxW float32) *image.RGBA {
+		tt := stillTester(func() {
+			ui.Box().Style(style.Width(200), style.Height(40), style.Background(style.Hex("#ffffff"))).Children(func() {
+				ui.Row().Style(
+					style.Position(style.Absolute), style.Left(10), style.Top(10),
+					style.Width(boxW), style.Height(18), style.Padding(0, 6, 0, 6),
+					style.Radius(radiusInner), style.Align(style.Center),
+					style.BorderWidth(1), style.BorderColor(ink.Alpha(0.3)),
+					style.Overflow(style.Clip),
+				).Children(func() {
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Left(6), style.Right(4), style.Top(0), style.Bottom(0),
+						style.Overflow(style.Clip),
+					).Children(func() {
+						tagMorphStyled(fromText, toText, st,
+							func() float32 { return tVal },
+							func() float32 { return tVal },
+							func() style.Color { return ink },
+						)
+					})
+				})
+			})
+		}, 200, 40)
+		tt.SetScale(2)
+		tt.Frame()
+		return cloneRGBAForTest(tt.Image())
+	}
+
+	for _, tc := range []struct {
+		name  string
+		label string
+		tVal  float32
+	}{
+		{name: "from_endpoint_t0", label: fromText, tVal: 0},
+		{name: "to_endpoint_t1", label: toText, tVal: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, boxW := renderSingle(tc.label)
+			got := renderMorph(tc.tVal, boxW)
+			mad, maxD := regionMAD(want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
+			if mad > 0.5 || maxD > 12 {
+				t.Fatalf("%s (%q) diverged from real single-string tag: MAD=%.3f max=%d", tc.name, tc.label, mad, maxD)
 			}
 		})
 	}

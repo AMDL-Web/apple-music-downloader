@@ -138,7 +138,7 @@ func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
 		style.BorderColor(func() style.Color { return col().Alpha(0.3) }),
 	)
 	el.Children(func() {
-		metaText(s, 10).Style(style.FontWeight(600), style.TextColor(col))
+		ui.Text(s).Style(tagTextStyle(), style.SingleLine(true), style.TextColor(col))
 	})
 	return el
 }
@@ -172,17 +172,35 @@ func tagBox(k *Tokens, gold float32, fg style.Color) (el ui.Element, ink style.C
 	return el, fg.Mix(style.Hex("#2a2210"), gold)
 }
 
+// tagTextStyle returns the typography attributes shared by tagText, tagFn,
+// tagMorph, and tag width measurement, including OpenType tabular numerals
+// ("tnum") so proportional system UI fonts (e.g. SF Pro on macOS, Adwaita Sans
+// on Linux) render and measure identical digit advances.
+func tagTextStyle() style.Attr {
+	if !isCJK() {
+		return style.Of(style.Font(MonoFont), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+	}
+	return style.Of(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+}
+
 // tagText is what a tag says, in ink.
 func tagText(s string, ink style.Color) ui.Element {
-	return metaText(s, 10).Style(style.FontWeight(600), style.TextColor(ink))
+	return ui.Text(s).Style(tagTextStyle(), style.SingleLine(true), style.TextColor(ink))
 }
 
 // tagSpan is s set as tagText sets it, to measure.
 func tagSpan(s string) ui.Span {
-	if !isCJK() {
-		return ui.Span{Text: s, Style: style.Of(style.Font(MonoFont), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))}
+	return ui.Span{Text: s, Style: tagTextStyle()}
+}
+
+// tagTextWidth measures s with the exact typography of tagText. Passing
+// tagTextStyle as ShapeRichText's base style (with an unstyled span) preserves
+// both KeepSpaces and FontFeatures("tnum"), which ui.Span.Style alone drops.
+func tagTextWidth(s string) float32 {
+	if s == "" {
+		return 0
 	}
-	return ui.Span{Text: s, Style: style.Of(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))}
+	return ui.ShapeRichText([]ui.Span{{Text: s}}, tagTextStyle(), 0).Width
 }
 
 // chip is the Mole card's small tag at the right of a heading.
