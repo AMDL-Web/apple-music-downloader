@@ -480,25 +480,6 @@ func (a *App) runOnMain(fn func()) bool {
 	return ran
 }
 
-// postMaybe runs fn on the UI thread without unconditionally redrawing; it
-// invalidates the window and refreshes the shell only when fn reports a
-// visible state change.
-func (a *App) postMaybe(fn func() bool) {
-	if a.headless != nil {
-		_ = a.headless.tryPost(func() {
-			if fn() && a.view != nil {
-				a.view.Sync()
-			}
-		})
-		return
-	}
-	mygo.RunOnMain(func() {
-		if fn() {
-			a.afterStoreChange()
-		}
-	})
-}
-
 // postStore runs a store callback on the UI thread, waking only dirty store
 // domains in the view and refreshing the tray shell.
 func (a *App) postStore(fn func()) {

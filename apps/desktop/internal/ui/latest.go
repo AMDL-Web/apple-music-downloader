@@ -34,7 +34,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 		size = heroCoverCompact
 	}
 	c := ui.Current()
-	hcLive := newHeroColorsLive(func() heroColors {
+	hcLive := a.newHeroColorsLive(c, func() heroColors {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()

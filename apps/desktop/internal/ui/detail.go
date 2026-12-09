@@ -784,12 +784,6 @@ func trackStateDisplay(k *Ink, it *domain.JobItem) trackStateDisp {
 	}
 }
 
-func trackState(k *Ink, it *domain.JobItem) {
-	d := trackStateDisplay(k, it)
-	ui.Icon(d.ic).Style(s.FontSize(13), s.TextColor(d.col))
-	ui.Text(d.text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(d.col), s.SingleLine(true))
-}
-
 func (a *App) activityListState(key string) *ui.ScrollState {
 	if a.activityListKey != key || a.activityList == nil {
 		a.activityListKey = key

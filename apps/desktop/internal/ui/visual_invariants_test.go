@@ -337,6 +337,22 @@ func TestVisualInvariantsExtremeCoversAndProportionalMetrics(t *testing.T) {
 			if inkPx2 := regionDistinctPixels(img2, artistRect, cornerBg2, 60); inkPx2 < 25 {
 				t.Errorf("%s: post-switch artist ink pixels=%d (< 25)", tc.name, inkPx2)
 			}
+			// Also sample the right half of the hero title immediately on the
+			// first frame after theme flip (where the glow wash fades to ground)
+			// to catch slow color-crossfade dark-on-dark / light-on-light flashes.
+			if titleRect, ok := tt.Find(longTitle); ok {
+				rightHalf := ui.Rect{
+					X: titleRect.X + titleRect.W*0.5,
+					Y: titleRect.Y,
+					W: titleRect.W * 0.5,
+					H: titleRect.H,
+				}
+				rightBg := img2.RGBAAt(min(img2.Bounds().Max.X-1, int(titleRect.X+titleRect.W)-2), max(0, int(titleRect.Y)-3))
+				if titlePx := regionDistinctPixels(img2, rightHalf, rightBg, 90); titlePx < 40 {
+					t.Errorf("%s: post-switch hero title right-half ink pixels=%d (< 40) against %+v (heroColorsLive failed to snap on theme switch)",
+						tc.name, titlePx, rightBg)
+				}
+			}
 			assertZeroDiagnostics(t, tt, tc.name)
 		})
 	}

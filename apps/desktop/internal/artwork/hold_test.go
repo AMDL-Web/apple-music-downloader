@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -358,10 +357,7 @@ func TestBrowsing500HeldCoversTriggersReleasePixelsOnSweep(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	pic := pngBytes(t)
-	var mu sync.Mutex
 	cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		mu.Unlock()
 		_, _ = w.Write(pic)
 	})}
 

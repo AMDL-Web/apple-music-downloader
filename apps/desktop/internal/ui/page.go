@@ -236,7 +236,7 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 		s.WatchConfig()
 	})
 
-	hcLive := newHeroColorsLive(func() heroColors {
+	hcLive := a.newHeroColorsLive(c, func() heroColors {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()

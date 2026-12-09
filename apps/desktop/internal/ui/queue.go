@@ -160,14 +160,40 @@ type heroColorsLive struct {
 	title, meta, label, accent, ink *ui.AnimatedColor
 }
 
-func newHeroColorsLive(read func() heroColors) heroColorsLive {
-	return heroColorsLive{
-		title:  ui.AnimateColorTo(func() style.Color { return read().title }, ui.Smooth),
-		meta:   ui.AnimateColorTo(func() style.Color { return read().meta }, ui.Smooth),
-		label:  ui.AnimateColorTo(func() style.Color { return read().label }, ui.Smooth),
-		accent: ui.AnimateColorTo(func() style.Color { return read().accent }, ui.Smooth),
-		ink:    ui.AnimateColorTo(func() style.Color { return read().ink }, ui.Smooth),
+func (a *App) newHeroColorsLive(c *ui.Context, read func() heroColors) heroColorsLive {
+	type keyedHeroColors struct {
+		dark bool
+		hc   heroColors
 	}
+	initHC := ui.Untrack(read)
+	live := heroColorsLive{
+		title:  ui.NewAnimatedColor(initHC.title, ui.Smooth),
+		meta:   ui.NewAnimatedColor(initHC.meta, ui.Smooth),
+		label:  ui.NewAnimatedColor(initHC.label, ui.Smooth),
+		accent: ui.NewAnimatedColor(initHC.accent, ui.Smooth),
+		ink:    ui.NewAnimatedColor(initHC.ink, ui.Smooth),
+	}
+	ui.Watch(func() keyedHeroColors {
+		return keyedHeroColors{dark: a.isDark(c), hc: read()}
+	}, func(next, prev keyedHeroColors) {
+		if next.dark != prev.dark {
+			// Theme appearance flipped: snap hero text in 1 frame alongside
+			// style.LightDark backgrounds so text never flashes dark-on-dark or
+			// light-on-light during a 240ms crossfade.
+			live.title.Jump(next.hc.title)
+			live.meta.Jump(next.hc.meta)
+			live.label.Jump(next.hc.label)
+			live.accent.Jump(next.hc.accent)
+			live.ink.Jump(next.hc.ink)
+			return
+		}
+		live.title.Set(next.hc.title)
+		live.meta.Set(next.hc.meta)
+		live.label.Set(next.hc.label)
+		live.accent.Set(next.hc.accent)
+		live.ink.Set(next.hc.ink)
+	})
+	return live
 }
 
 func heroColorsFor(pal Palette, k *Tokens) heroColors {

@@ -694,13 +694,6 @@ func trackDurationFn(k *Ink, length func() string) {
 	monoFn(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
 }
 
-// stateWord is a state in the track lists' state column: its icon and word
-// in col, as trackState draws a job's.
-func stateWord(ic *ui.SVG, text string, col style.Color) {
-	ui.Icon(ic).Style(style.FontSize(13), style.TextColor(col))
-	ui.Text(text).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
-}
-
 // waiting reports a track of a running job that has not started yet; nil
 // is a song downloaded alone, whose job's tracks the screen does not read.
 func waiting(it *domain.JobItem) bool {

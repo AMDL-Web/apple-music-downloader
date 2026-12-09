@@ -588,15 +588,6 @@ func card(_ *Ink) ui.Element {
 	return ui.Column().Style(stCard)
 }
 
-// artButton is a solid button in an album's colors, as the hero's Details.
-func artButton(text string, bg, fg style.Color) ui.Element {
-	b := ui.ButtonBase().Style(stArtBtnBase, style.Background(bg))
-	b.Children(func() {
-		ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
-	})
-	return b
-}
-
 func artButtonFn(text string, bg, fg func() style.Color) ui.Element {
 	b := ui.ButtonBase().Style(stArtBtnBase, style.Background(bg))
 	b.Children(func() {

@@ -36,7 +36,7 @@ const (
 	budgetS4aRestyled = 5
 	budgetS4bMade     = 0
 	budgetS4bShaped   = 0
-	budgetS4bRestyled = 400
+	budgetS4bRestyled = 25
 	budgetS4cMade     = 0
 	budgetS4cShaped   = 0
 	budgetS4cRestyled = 15

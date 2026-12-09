@@ -29,7 +29,7 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 		size = heroCoverBarred
 	}
 	c := ui.Current()
-	hcLive := newHeroColorsLive(func() heroColors {
+	hcLive := a.newHeroColorsLive(c, func() heroColors {
 		_ = a.sig.revJobStatus.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)

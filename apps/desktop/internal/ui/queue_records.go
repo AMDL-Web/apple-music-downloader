@@ -97,8 +97,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		}
 	})
 	row := ui.Row().Key(a.rowKey(from)).Style(stQueueRow).Focusable().Label(func() string {
+		_ = a.recordRev(ref)
 		_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
 		return recordName(*curRecord())
 	})
@@ -121,8 +121,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			return color, dim
 		}
 		cover := a.rowCover(k, func() rowCoverState {
+			_ = a.recordRev(ref)
 			_ = a.sig.revQueue.Get()
-			_ = a.sig.revRecords.Get()
 			_ = a.sig.revJobStatus.Get()
 			r := curRecord()
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
@@ -136,19 +136,19 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
+				_ = a.recordRev(ref)
 				_ = a.sig.revQueue.Get()
-				_ = a.sig.revRecords.Get()
 				_ = a.sig.revJobStatus.Get()
 				return recordName(*curRecord())
 			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
+				_ = a.recordRev(ref)
 				_ = a.sig.revQueue.Get()
-				_ = a.sig.revRecords.Get()
 				_ = a.sig.revJobStatus.Get()
 				return a.recordSub(curRecord())
 			}, func() string {
+				_ = a.recordRev(ref)
 				_ = a.sig.revQueue.Get()
-				_ = a.sig.revRecords.Get()
 				_ = a.sig.revJobStatus.Get()
 				return a.recordRegion(curRecord())
 			})
@@ -156,8 +156,8 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
 			c := ui.Current()
 			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
+				_ = a.recordRev(ref)
 				_ = a.sig.revQueue.Get()
-				_ = a.sig.revRecords.Get()
 				_ = a.sig.revJobStatus.Get()
 				r := curRecord()
 				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)

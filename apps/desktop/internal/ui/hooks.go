@@ -342,20 +342,6 @@ func (a *App) hookSubtitleSnap(k *Ink, h hookSnap, command bool) (string, style.
 	return pName + " · " + host, k.Muted
 }
 
-// hookRuns is a hook's runs in the stats window, "" when it ran none.
-func (a *App) hookRuns(name string) string {
-	st := a.Store.Server.Stats
-	if st == nil {
-		return ""
-	}
-	for _, o := range st.Hooks {
-		if o.Name == name && o.Succeeded+o.Failed > 0 {
-			return fmt.Sprintf("%d ✓ · %d ✕", o.Succeeded, o.Failed)
-		}
-	}
-	return ""
-}
-
 // findPreset is the backend's preset with id.
 func (a *App) findPreset(id string) (client.HookPreset, bool) {
 	ps := a.Store.Server.HookPresets
@@ -372,20 +358,6 @@ func (a *App) hookPreset(id string) client.HookPreset {
 		return p
 	}
 	return client.HookPreset{ID: "custom", Name: locales.HookCustom(), Kind: "custom"}
-}
-
-// typesLabel names the job types a hook is limited to, "" for all of them.
-func typesLabel(types []string) string {
-	if len(types) == 0 || len(types) == len(hookTypes) {
-		return ""
-	}
-	var names []string
-	for _, t := range hookTypes {
-		if slices.Contains(types, t.id) {
-			names = append(names, t.label())
-		}
-	}
-	return strings.Join(names, ", ")
 }
 
 // presetGrid is the services a new hook can call, by kind.
