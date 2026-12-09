@@ -7,16 +7,13 @@ import (
 )
 
 // A segmented switch changes what a screen shows in one shared way across
-// Desktop: independent content views (Library kinds/accounts, Queue filters,
-// Home search single-group and region switches, Artist shelves) swap out
-// immediately (0 ms, no overlapping double-exposure) while the incoming view
-// performs a 140 ms directional micro-slide (switchSlide) from ±14 DIPs along
-// the clicked segment's direction and opacity 0.30 -> 1.0.
+// Desktop: every segmented view (Library kinds/accounts, Queue filters,
+// Home search tabs and region switches, Artist shelves) swaps out immediately
+// (0 ms, no overlapping double-exposure) while the incoming view performs a
+// 140 ms directional micro-slide (switchSlide) from ±14 DIPs along the clicked
+// segment's direction and opacity 0.30 -> 1.0.
 //
-// Search's Overview <-> single-group switches keep shared-element glide
-// (switchOut, switchIn, switchGlide) so hits present in both views move into
-// place rather than sliding as a block. hero.go also shares switchOut/switchIn
-// for resting metadata swaps.
+// hero.go shares switchOut/switchIn for resting metadata swaps.
 const (
 	switchSlideDuration = 140 * time.Millisecond
 	switchSlideOffset   = float32(14)
@@ -24,9 +21,8 @@ const (
 )
 
 var (
-	switchOut   = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
-	switchIn    = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
-	switchGlide = segmentSlide
+	switchOut = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
+	switchIn  = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
 )
 
 // switchSlide tracks an active single-layer directional micro-slide on a

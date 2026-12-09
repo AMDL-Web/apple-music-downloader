@@ -255,7 +255,7 @@ func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 				a.titleBar(k, sidebar, func() bool { return true })
 				ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 					ui.Column().Key(screenLayer(ScreenAlbum)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
-						Children(func() { a.albumScreen(k, page()) })
+						Children(func() { a.albumScreen(k, ui.Untrack(page)) })
 				})
 			})
 		})

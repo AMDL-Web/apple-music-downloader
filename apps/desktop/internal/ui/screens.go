@@ -70,7 +70,7 @@ func (a *App) screens(k *Tokens, page func() float32) {
 			_ = a.sig.fly.Get()
 			return !f.ready
 		}))
-		l.Children(func() { a.albumScreen(k, page()) })
+		l.Children(func() { a.albumScreen(k, ui.Untrack(page)) })
 	})
 
 	ui.Show(func() bool {
@@ -134,12 +134,12 @@ func (a *App) screen(k *Tokens, s Screen, page func() float32) {
 	case ScreenSettings:
 		a.settings(k)
 	case ScreenAlbum:
-		a.albumScreen(k, page())
+		a.albumScreen(k, ui.Untrack(page))
 	case ScreenQueue:
 		a.queueScreen(k, a.compact)
 	case ScreenLibrary:
 		a.libraryScreen(k, a.compact)
 	default:
-		a.home(k, page())
+		a.home(k, page)
 	}
 }
