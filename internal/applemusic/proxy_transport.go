@@ -35,9 +35,13 @@ func WithProxy(proxyURL func() string) CatalogOption {
 
 // catalogTransport wraps an *http.Transport so catalog.proxy can change at
 // runtime without restarting the server or rebuilding CatalogClient.
+// When gsaTransport is set, Apple's embedded private Root CAs are scoped
+// strictly to Apple GSA provisioning hosts (gsa.apple.com / gsas.apple.com)
+// rather than broadening root trust globally.
 type catalogTransport struct {
-	transport *http.Transport
-	proxyURL  func() string
+	transport    *http.Transport
+	gsaTransport *http.Transport
+	proxyURL     func() string
 
 	mu       sync.Mutex
 	inited   bool
@@ -46,12 +50,20 @@ type catalogTransport struct {
 	parseErr error
 }
 
+func isAppleGSAHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return h == "gsa.apple.com" || h == "gsas.apple.com" || strings.HasSuffix(h, ".gsa.apple.com")
+}
+
 // NewProxyHTTPClient builds an *http.Client that dynamically follows
 // catalog.proxy (evicting idle connections on change and redacting embedded
 // proxy passwords in errors) without AMP-only redirect restrictions. Used so
 // in-process native Apple Music requests (subPlaybackDispatch, /music/fps,
 // login, token exchange, radio) share the exact same proxy policy as catalog
 // requests while leaving media CDN transfers untouched.
+//
+// Embedded Apple Root CAs are applied strictly to Apple GSA provisioning hosts
+// (gsa.apple.com / gsas.apple.com); all other hosts use the system trust store.
 func NewProxyHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
 	if maxParallel <= 0 {
 		maxParallel = 1
@@ -64,25 +76,49 @@ func NewProxyHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
 	transport.MaxIdleConns = max(64, maxParallel*4)
 	transport.MaxIdleConnsPerHost = max(16, maxParallel*2)
 	transport.IdleConnTimeout = 90 * time.Second
-	transport.TLSClientConfig = amcore.WithAppleRootCAs(&tls.Config{MinVersion: tls.VersionTLS12})
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+
+	gsaTransport := transport.Clone()
+	gsaTransport.TLSClientConfig = amcore.WithAppleRootCAs(&tls.Config{MinVersion: tls.VersionTLS12})
+
 	return &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: newCatalogTransport(transport, proxyURL),
+		Transport: newCatalogTransportWithGSA(transport, gsaTransport, proxyURL),
 	}
 }
 
 func newCatalogTransport(base *http.Transport, proxyURL func() string) *catalogTransport {
+	return newCatalogTransportWithGSA(base, nil, proxyURL)
+}
+
+func newCatalogTransportWithGSA(base, gsa *http.Transport, proxyURL func() string) *catalogTransport {
 	ct := &catalogTransport{
-		transport: base,
-		proxyURL:  proxyURL,
+		transport:    base,
+		gsaTransport: gsa,
+		proxyURL:     proxyURL,
 	}
-	base.Proxy = ct.proxyForRequest
+	if base != nil {
+		base.Proxy = ct.proxyForRequest
+	}
+	if gsa != nil {
+		gsa.Proxy = ct.proxyForRequest
+	}
 	return ct
+}
+
+func (ct *catalogTransport) transportForRequest(req *http.Request) *http.Transport {
+	if ct.gsaTransport != nil && req != nil && req.URL != nil && isAppleGSAHost(req.URL.Hostname()) {
+		return ct.gsaTransport
+	}
+	return ct.transport
 }
 
 func (ct *catalogTransport) CloseIdleConnections() {
 	if ct.transport != nil {
 		ct.transport.CloseIdleConnections()
+	}
+	if ct.gsaTransport != nil {
+		ct.gsaTransport.CloseIdleConnections()
 	}
 }
 
@@ -94,7 +130,7 @@ func (ct *catalogTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if proxy != nil {
 		req = req.WithContext(context.WithValue(req.Context(), catalogProxyContextKey{}, proxy))
 	}
-	resp, err := ct.transport.RoundTrip(req)
+	resp, err := ct.transportForRequest(req).RoundTrip(req)
 	if err != nil {
 		return nil, sanitizeProxyError(err, proxy)
 	}

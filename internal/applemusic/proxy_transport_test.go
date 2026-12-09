@@ -230,15 +230,69 @@ func TestSanitizeProxyErrorRedactsPasswordAndPreservesChain(t *testing.T) {
 	}
 }
 
-func TestNewProxyHTTPClientTrustsAppleRootCAs(t *testing.T) {
+func TestNewProxyHTTPClientScopesAppleRootCAsToGSAHosts(t *testing.T) {
 	t.Parallel()
 
-	client := NewProxyHTTPClient(4, nil)
+	proxyAddr := "http://127.0.0.1:18080"
+	client := NewProxyHTTPClient(4, func() string { return proxyAddr })
 	ct, ok := client.Transport.(*catalogTransport)
 	if !ok || ct.transport == nil || ct.transport.TLSClientConfig == nil {
 		t.Fatalf("expected *catalogTransport with configured TLSClientConfig")
 	}
-	if ct.transport.TLSClientConfig.RootCAs != account.SystemAndAppleRootCAs() {
-		t.Fatalf("NewProxyHTTPClient RootCAs does not include embedded Apple Root CAs")
+	if ct.transport.TLSClientConfig.RootCAs != nil {
+		t.Fatalf("default transport should use system roots only, got non-nil RootCAs")
+	}
+	if ct.gsaTransport == nil || ct.gsaTransport.TLSClientConfig == nil {
+		t.Fatalf("expected dedicated gsaTransport with TLSClientConfig")
+	}
+	if ct.gsaTransport.TLSClientConfig.RootCAs != account.SystemAndAppleRootCAs() {
+		t.Fatalf("gsaTransport RootCAs does not include embedded Apple Root CAs")
+	}
+
+	// Verify host scoping: only Apple GSA hosts route to gsaTransport.
+	for _, raw := range []string{
+		"https://gsa.apple.com/grandslam/GsService2/lookup",
+		"https://GSA.APPLE.COM./grandslam/MidService/startMachineProvisioning",
+		"https://gsas.apple.com/grandslam",
+		"https://p01.gsa.apple.com/grandslam",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, raw, nil)
+		if got := ct.transportForRequest(req); got != ct.gsaTransport {
+			t.Errorf("transportForRequest(%q) did not select gsaTransport", raw)
+		}
+	}
+	for _, raw := range []string{
+		"https://auth.itunes.apple.com/auth/v1/native",
+		"https://init.itunes.apple.com/bag.xml?ix=6",
+		"https://amp-api.music.apple.com/v1/catalog/us/songs/1",
+		"https://gsa.apple.com.evil.com/",
+		"https://example.com/",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, raw, nil)
+		if got := ct.transportForRequest(req); got != ct.transport {
+			t.Errorf("transportForRequest(%q) unexpectedly used gsaTransport", raw)
+		}
+	}
+
+	// Verify gsaTransport shares dynamic catalog.proxy resolution.
+	parsedProxy, err := url.Parse(proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gsaReq, _ := http.NewRequest(http.MethodGet, "https://gsa.apple.com/grandslam/GsService2/lookup", nil)
+	gsaReq = gsaReq.WithContext(context.WithValue(gsaReq.Context(), catalogProxyContextKey{}, parsedProxy))
+	gotProxy, err := ct.gsaTransport.Proxy(gsaReq)
+	if err != nil || gotProxy == nil || gotProxy.String() != proxyAddr {
+		t.Fatalf("gsaTransport.Proxy = (%v, %v), want %s", gotProxy, err, proxyAddr)
+	}
+
+	// Verify catalog-only client never constructs a GSA transport.
+	catClient := newCatalogHTTPClient(4, nil)
+	catCT := catClient.Transport.(*catalogTransport)
+	if catCT.gsaTransport != nil {
+		t.Fatalf("newCatalogHTTPClient should not configure gsaTransport")
+	}
+	if catCT.transport.TLSClientConfig != nil && catCT.transport.TLSClientConfig.RootCAs != nil {
+		t.Fatalf("newCatalogHTTPClient should use system roots only")
 	}
 }
