@@ -101,8 +101,10 @@ const safeName = (v) => v.replace(/[/\\<>:"|?*]/g, '_').replace(/^[.\s]+|[.\s]+$
  * the line under the template field: "library/Frank Ocean/Blonde/01.
  * Nikes.m4a". Unknown variables stay as written, as on the server.
  */
-export function templateExample(template, kind = 'library') {
-  const values = { ...SAMPLE, SongNumber: '1', PlaylistName: '', PlaylistId: '', StationName: '', StationId: '', ...(COLLECTIONS[kind] || {}) };
+export function templateExample(template, kind = 'library', losslessFormat = 'alac') {
+  const isFLAC = losslessFormat === 'flac';
+  const ext = isFLAC ? '.flac' : '.m4a';
+  const values = { ...SAMPLE, Codec: isFLAC ? 'FLAC' : 'ALAC', SongNumber: '1', PlaylistName: '', PlaylistId: '', StationName: '', StationId: '', ...(COLLECTIONS[kind] || {}) };
   const segments = String(template || '').split('/');
   return segments
     .map((segment, i) => {
@@ -111,7 +113,7 @@ export function templateExample(template, kind = 'library') {
         const v = values[name];
         return pad ? String(Number.parseInt(v, 10) || 0).padStart(2, '0') : v;
       });
-      return safeName(formatted) + (i === segments.length - 1 ? '.m4a' : '');
+      return safeName(formatted) + (i === segments.length - 1 ? ext : '');
     })
     .join('/');
 }

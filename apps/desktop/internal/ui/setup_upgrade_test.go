@@ -199,6 +199,99 @@ func TestSetupUpgradeMultiVersionPipeline(t *testing.T) {
 	}
 }
 
+func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{
+		{
+			ID:         client.UpgradeToolFaststartM4A,
+			MinVersion: "2.5.0",
+			State:      client.UpgradeStateIdle,
+			Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 0, Compliant: 1420},
+		},
+		{
+			ID:         client.UpgradeToolALACToFLAC,
+			MinVersion: "2.5.0",
+			State:      client.UpgradeStateIdle,
+			Options: client.UpgradeOptions{
+				Scope:                 client.UpgradeScopeDB,
+				PreserveModTime:       client.UpgradeBoolPtr(true),
+				CompressionLevel:      client.UpgradeIntPtr(5),
+				RefetchOversizedCover: client.UpgradeBoolPtr(true),
+			},
+			Probe: &client.UpgradeProbeSummary{
+				Scanned:         1420,
+				Actionable:      588,
+				Compliant:       412,
+				Unsupported:     420,
+				OversizedCovers: 11,
+				EstimatedBytes:  342 * (1 << 30) / 10,
+				Scope:           client.UpgradeScopeDB,
+			},
+		},
+	}
+
+	a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
+	tt := stillTester(a.View, 1280, 800)
+	for _, want := range []string{
+		"ALAC to FLAC conversion",
+		"588 / 1420",
+		"11 tracks carry >16 MiB embedded PNG covers",
+		"FLAC frames (MD5)",
+		"Continue",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("flac step 1 -> 2: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Before you start",
+		"Bit-for-bit lossless with MD5 checksum",
+		"Only ALAC tracks are converted",
+		"16 MiB FLAC cover limit handled cleanly",
+		"Atomic DB sync, safe to cancel anytime",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 2 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("flac step 2 -> 3: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Choose scope & start",
+		"FLAC COMPRESSION LEVEL",
+		"Balanced (5)",
+		"Re-fetch >16 MiB PNG covers as JPEG",
+		"Convert 588 files to FLAC",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 3 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Switching scope while Probe.Scope is still "db" must show Rescan instead
+	// of allowing a full-dir run against stale DB probe counts.
+	a.su.upgradeScope = client.UpgradeScopeDir
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Scan again") || tt.HasText("Convert 588 files to FLAC") {
+		t.Fatalf("expected Scan again when scope != Probe.Scope, texts=%q", tt.Texts())
+	}
+}
+
 func TestUpgradeDisplayVersion(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

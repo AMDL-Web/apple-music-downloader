@@ -79,8 +79,24 @@ best-effort. A panic inside one track's pipeline fails that item with the panic 
 error, logs the stack, and leaves the other tracks running.
 
 No external media tools are required: streaming progressive M4A muxing,
+optional lossless ALAC-to-FLAC conversion (`download.lossless_format: "flac"`),
 ALAC/AAC/Dolby integrity verification, metadata, and cover art are all
 handled in-process in pure Go.
+
+When `download.lossless_format` is `"flac"`, decrypted ALAC streams are decoded
+in pure Go (`amcore-hiro-go/mp4#ALACDecoder`) and encoded in a single pass with
+`go-flac` (`download.flac_compression_level`, `0..8`, default `5`) into `.flac`
+files carrying `STREAMINFO` (with exact audio MD5), `SEEKTABLE`, full Vorbis
+Comments (including multi-value `ARTISTS`/`ALBUMARTISTS` and `LYRICS`),
+`METADATA_BLOCK_PICTURE`, and a `16 KiB` `PADDING` block so future lyrics
+refreshes rewrite in place. Lossy and spatial codecs (AAC, HE-AAC, Dolby Atmos,
+AC-3, Live Radio) stay `.m4a`. Because the FLAC specification caps any single
+metadata block at 16 MiB (`16,777,215` bytes) and ~10% of 5000px Apple Music
+PNG covers exceed this limit, `download.cover_format: "jpg"` is strongly
+recommended with FLAC; oversized covers skip embedding with a warning while
+keeping any standalone `cover.png` file intact. Existing ALAC libraries can be
+converted via the opt-in `alac-to-flac-v1` migration tool (**Settings →
+Migrations** or `amdl migrate run alac-to-flac-v1`).
 
 ## Retries and codec fallback
 

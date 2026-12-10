@@ -25,6 +25,7 @@ import {
   fieldErrors,
   validateDraft,
   savedWarnings,
+  crossFieldWarnings,
   changedSentence,
   firstErrorKey,
   labelOf,
@@ -98,11 +99,16 @@ export function SettingsPage({ route }) {
   const dirty = dirtyKeys.length > 0;
   const checks = useMemo(() => validateDraft(Object.fromEntries(dirtyKeys.map((k) => [k, draft[k]]))), [dirtyKeys, draft]);
   const errors = { ...(saveError ? saveError.fields : {}), ...checks.errors };
-  // A saved value keeps its warning; a field under edit has its own.
-  const warnings = useMemo(
-    () => ({ ...savedWarnings(cfg.base, Object.fromEntries(dirtyKeys.map((k) => [k, true]))), ...checks.warnings }),
-    [cfg.base, dirtyKeys, checks],
-  );
+  // A saved value keeps its warning; a field under edit has its own; cross-field
+  // combinations (such as FLAC output with PNG embedded cover) warn on both keys.
+  const warnings = useMemo(() => {
+    const valOf = (key) => (Object.hasOwn(draft, key) ? draft[key] : cfg.base[key]);
+    return {
+      ...crossFieldWarnings(valOf),
+      ...savedWarnings(cfg.base, Object.fromEntries(dirtyKeys.map((k) => [k, true]))),
+      ...checks.warnings,
+    };
+  }, [cfg.base, draft, dirtyKeys, checks]);
 
   // Every answer is also the status store's display-only config (System's summary).
   const apply = useCallback((res) => {

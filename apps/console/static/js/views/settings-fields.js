@@ -35,7 +35,7 @@ const LOCK_INFO = {
   cli: { label: 'CLI', title: 'Pinned by a startup flag; restart without it to unlock.' },
 };
 
-export function SettingsField({ field, value, probeToken, changed, error, warning, showKeys, lockedBy = '', disabled, after, onChange, onRevert }) {
+export function SettingsField({ field, value, probeToken, losslessFormat, changed, error, warning, showKeys, lockedBy = '', disabled, after, onChange, onRevert }) {
   const id = fieldId(field.key);
   const hasDefault = field.defaultValue !== undefined;
   const cur = value === undefined ? '' : String(value);
@@ -63,7 +63,7 @@ export function SettingsField({ field, value, probeToken, changed, error, warnin
   const picked = field.type === 'select' ? field.options.find((o) => o.value === value) : null;
   const hint = picked && picked.hint ? picked.hint : '';
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
-  const ctl = { field, id, value, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
+  const ctl = { field, id, value, losslessFormat, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
   const grouped = GROUPED.has(field.type);
   const lock = lockedBy ? LOCK_INFO[lockedBy] || { label: lockedBy, title: `Locked by ${lockedBy}` } : null;
   const resettable = !lockedBy && !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);

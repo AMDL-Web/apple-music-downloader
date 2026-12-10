@@ -14,15 +14,16 @@ import (
 type upgradePipelineStage string
 
 const (
-	upgradeStageLegacy    upgradePipelineStage = "legacy-wrapper"
-	upgradeStageFaststart upgradePipelineStage = client.UpgradeToolFaststartM4A
+	upgradeStageLegacy     upgradePipelineStage = "legacy-wrapper"
+	upgradeStageFaststart  upgradePipelineStage = client.UpgradeToolFaststartM4A
+	upgradeStageALACToFLAC upgradePipelineStage = client.UpgradeToolALACToFLAC
 )
 
 func (s upgradePipelineStage) stepCount() int {
 	switch s {
 	case upgradeStageLegacy:
 		return 2
-	case upgradeStageFaststart:
+	case upgradeStageFaststart, upgradeStageALACToFLAC:
 		return 3
 	default:
 		return 1
@@ -35,6 +36,8 @@ func (s upgradePipelineStage) label() string {
 		return locales.UpgradeStageLegacyLabel()
 	case upgradeStageFaststart:
 		return locales.UpgradeStageFaststartLabel()
+	case upgradeStageALACToFLAC:
+		return locales.UpgradeStageALACToFLACLabel()
 	default:
 		return string(s)
 	}
@@ -87,11 +90,11 @@ func (a *App) currentUpgradeStage() upgradePipelineStage {
 }
 
 func (a *App) upgradeWizardLocked() bool {
-	switch a.currentUpgradeStage() {
+	switch st := a.currentUpgradeStage(); st {
 	case upgradeStageLegacy:
 		return a.su.upgradeBusy
-	case upgradeStageFaststart:
-		t := a.primaryUpgradeTool()
+	case upgradeStageFaststart, upgradeStageALACToFLAC:
+		t := a.upgradeTool(string(st))
 		return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateDone)
 	default:
 		return false
@@ -128,9 +131,9 @@ func (a *App) advanceUpgradeStage() {
 		f.upgradeStageIdx++
 		f.upgradeStep = 0
 		next := f.upgradeStages[f.upgradeStageIdx]
-		if next == upgradeStageFaststart {
+		if next == upgradeStageFaststart || next == upgradeStageALACToFLAC {
 			f.upgradeTools = true
-			if t := a.primaryUpgradeTool(); t != nil && (t.State == client.UpgradeStateFailed || t.State == client.UpgradeStateCancelled) {
+			if t := a.upgradeTool(string(next)); t != nil && (t.State == client.UpgradeStateFailed || t.State == client.UpgradeStateCancelled) {
 				f.upgradeStep = 2
 			}
 			if !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
@@ -557,6 +560,64 @@ func legacyOverviewFacts() []upgradeAiryFact {
 			Title: locales.SetupUpgradeFactReloginTitle(),
 			Body:  locales.SetupUpgradeFactReloginBody(),
 			Tone:  "warn",
+		},
+	}
+}
+
+func alacToFLACCompareRows() []upgradeCompareRow {
+	return []upgradeCompareRow{
+		{
+			Badge:   locales.UpgradeFLACOldBadge(),
+			Tag:     locales.UpgradeFLACOldTag(),
+			TagTone: "muted",
+			Caption: locales.UpgradeFLACCompareOldCaption(),
+			Segments: []upgradeCompareSegment{
+				{Label: "ftyp", Weight: 0.7, Tone: "neutral"},
+				{Label: "moov", Weight: 1.1, Tone: "neutral"},
+				{Label: "mdat (ALAC)", Weight: 3.5, Tone: "muted"},
+			},
+		},
+		{
+			Badge:   locales.UpgradeFLACNewBadge(),
+			Tag:     locales.UpgradeFLACNewTag(),
+			TagTone: "ok",
+			Caption: locales.UpgradeFLACCompareNewCaption(),
+			Segments: []upgradeCompareSegment{
+				{Label: "fLaC", Weight: 0.65, Tone: "neutral"},
+				{Label: "VORBIS", Weight: 0.95, Tone: "accent"},
+				{Label: "PIC", Weight: 0.6, Tone: "accent"},
+				{Label: "PAD", Weight: 0.6, Tone: "ok"},
+				{Label: "FLAC frames (MD5)", Weight: 2.5, Tone: "muted"},
+			},
+		},
+	}
+}
+
+func alacToFLACEffectFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icCheck,
+			Title: locales.UpgradeFLACFactLosslessTitle(),
+			Body:  locales.UpgradeFLACFactLosslessBody(),
+			Tone:  "ok",
+		},
+		{
+			Icon:  icNote,
+			Title: locales.UpgradeFLACFactLossyTitle(),
+			Body:  locales.UpgradeFLACFactLossyBody(),
+			Tone:  "accent",
+		},
+		{
+			Icon:  icWarn,
+			Title: locales.UpgradeFLACFactCoverTitle(),
+			Body:  locales.UpgradeFLACFactCoverBody(),
+			Tone:  "warn",
+		},
+		{
+			Icon:  icDisk,
+			Title: locales.UpgradeFLACFactSafetyTitle(),
+			Body:  locales.UpgradeFLACFactSafetyBody(),
+			Tone:  "ok",
 		},
 	}
 }
