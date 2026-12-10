@@ -32,8 +32,9 @@ func (f *flight) wallShown() float32 {
 // page's, the one's text fading out in it as the other's fades in; and the
 // label as it swaps (flyLabel). Where they have not moved, they are their
 // matches, drawn as those are.
-func (a *App) flightCopies(k *Tokens) {
+func (a *App) flightCopies() {
 	a.ensureSignals()
+	c := ui.Current()
 	f := &a.fly
 	ui.Show(func() bool {
 		_ = a.sig.fly.Get()
@@ -84,17 +85,18 @@ func (a *App) flightCopies(k *Tokens) {
 				goldAndFg := func() (float32, style.Color) {
 					_ = a.sig.fly.Get()
 					t := f.travel()
+					dark := a.isDark(c)
 					src, dst := f.src[partTag], f.tag
 					g := lerp(gilt(src.hi), gilt(dst.hi), t)
-					fg := src.color.Mix(dst.fg, t)
+					fg := mixResolved(src.color, dst.fg, t, dark)
 					if fg.A == 0 {
-						fg = k.Muted
+						fg = resolveColor(adaptiveInk.Muted, dark)
 					}
 					return g, fg
 				}
 				inkFn := func() style.Color {
 					g, fg := goldAndFg()
-					return fg.Mix(style.Hex("#2a2210"), g)
+					return mixResolved(fg, style.Hex("#2a2210"), g, a.isDark(c))
 				}
 				box := ui.Row().Key("tag-copy").Style(
 					style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true),
@@ -164,17 +166,18 @@ func (a *App) flightCopies(k *Tokens) {
 					}
 					fgFn := func() style.Color {
 						_ = a.sig.fly.Get()
-						c := f.src[p].color.Mix(f.pills[p].fg, f.travel())
-						if c.A == 0 {
-							return k.Muted
+						dark := a.isDark(c)
+						col := mixResolved(f.src[p].color, f.pills[p].fg, f.travel(), dark)
+						if col.A == 0 {
+							return resolveColor(adaptiveInk.Muted, dark)
 						}
-						return c
+						return col
 					}
 					var el ui.Element
 					if pk.warn {
-						el = warnTag(k, pk.text)
+						el = warnTag(pk.text)
 					} else {
-						el = tagFn(k, pk.text, false, fgFn)
+						el = tagFn(pk.text, false, fgFn)
 					}
 					el.Key("pill-copy-"+strconv.Itoa(int(p))).Style(
 						style.Position(style.Absolute),
@@ -322,8 +325,8 @@ func (a *App) flightCopies(k *Tokens) {
 						}),
 					)
 				}
-				placeKicker(label(k, kk.srcText), false)
-				placeKicker(label(k, kk.dstText), true)
+				placeKicker(label(kk.srcText), false)
+				placeKicker(label(kk.dstText), true)
 			})
 
 			// 5. Morphing text parts (title, artist, etc.) mounted once per
@@ -346,7 +349,7 @@ func (a *App) flightCopies(k *Tokens) {
 					if w := f.words[part]; w != nil {
 						return textCopyKey{mode: 1, from: f.from, text: f.src[part].text, words: len(w.src)}
 					}
-					if f.paired[part] != morphs || f.own[part] || f.src[part].build == nil {
+					if f.paired[part] != morphs || f.src[part].build == nil {
 						return textCopyKey{}
 					}
 					tk := textCopyKey{mode: 2, from: f.from, text: f.src[part].text}
@@ -363,7 +366,7 @@ func (a *App) flightCopies(k *Tokens) {
 						if w0 == nil {
 							return
 						}
-						drawWords(part, w0, src0, func() (*wordFlight, flightSrc, flightText, ui.Rect, float32) {
+						drawWords(part, w0, src0, func() bool { return a.isDark(c) }, func() (*wordFlight, flightSrc, flightText, ui.Rect, float32) {
 							_ = a.sig.fly.Get()
 							return f.words[part], f.src[part], f.texts[part], origin(), f.travel()
 						})
@@ -382,7 +385,16 @@ func (a *App) flightCopies(k *Tokens) {
 								artistFullDst = ui.ShapeText(src0.text, style.FontSize(dst0.size), 0).Width
 							}
 						}
-						ui.Box().Key(part).Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
+						ui.Box().Key(part).Style(
+							style.Position(style.Absolute), style.Top(0), style.Left(0),
+							ui.LiveOpacity(func() float32 {
+								_ = a.sig.fly.Get()
+								if f.own[part] {
+									return 0
+								}
+								return 1
+							}),
+						).Children(func() {
 							copyEl := src0.build().Style(
 								style.Position(style.Absolute),
 								style.Left(func() style.Length {
@@ -408,7 +420,7 @@ func (a *App) flightCopies(k *Tokens) {
 								}),
 								style.TextColor(func() style.Color {
 									_ = a.sig.fly.Get()
-									return f.src[part].color.Mix(f.texts[part].color, f.travel())
+									return mixResolved(f.src[part].color, f.texts[part].color, f.travel(), a.isDark(c))
 								}),
 								ui.LivePose(func() style.Transform {
 									_ = a.sig.fly.Get()

@@ -13,7 +13,7 @@ import (
 // server lacks is fixed on the server. A test that answers quickly changes
 // nothing until its answer lands; a slow one dims the last results, which
 // stay, and the Server row says it is testing.
-func (a *App) setupRemote(k *Tokens) {
+func (a *App) setupRemote() {
 	c := ui.Current()
 	f := &a.su
 	s := a.Setup
@@ -34,21 +34,21 @@ func (a *App) setupRemote(k *Tokens) {
 		a.Sync()
 	}
 
-	card(k).Style(
+	card().Style(
 		style.Padding(0), style.Gap(0), style.Radius(20),
-		style.BorderWidth(1), style.BorderColor(k.Line),
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		a.setupAnimatedHeight("setup-remote-clip", func() {
-			ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+			ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 				ui.Row().Style(style.Padding(14, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
-					in := field(k, "setup-server", f.serverAddrSig, "http://192.168.3.5:18570", true)
+					in := field("setup-server", f.serverAddrSig, "http://192.168.3.5:18570", true)
 					in.OnChange(func() {
 						f.serverAddr = f.serverAddrSig.Peek()
 						a.Sync()
 					}).OnSubmit(runTest)
 					in.Style(style.Height(36))
-					button(k, buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
-						_ = a.sig.rev.Get()
+					button(buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
+						_ = a.sig.revSetup.Get()
 						addr := f.serverAddrSig.Get()
 						testing := s.Testing != "" && s.Testing == addr
 						return a.waited(testing, f.serverFrom) || addr == ""
@@ -63,7 +63,7 @@ func (a *App) setupRemote(k *Tokens) {
 					folder  setup.Line
 				}
 				ui.DynamicOn(func() remoteBodyKey {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revSetup.Get()
 					sv := s.Server
 					tested := sv.Address != "" && sv.Address == f.serverAddr
 					testing := s.Testing != "" && s.Testing == f.serverAddr
@@ -86,24 +86,24 @@ func (a *App) setupRemote(k *Tokens) {
 						if rk.slow {
 							attrs = append(attrs, style.Opacity(0.5))
 						}
-						list := ui.Column().Dividers(style.Rule{Width: 1, Color: k.Line})
+						list := ui.Column().Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line})
 						if len(attrs) > 0 {
 							list.Style(attrs...)
 						}
 						list.Children(func() {
 							if rk.slow {
-								setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
+								setupRow("server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 							} else {
-								remoteRow(k, "server", locales.SetupServer(), rk.reach, true)
+								remoteRow("server", locales.SetupServer(), rk.reach, true)
 							}
 							if rk.state != setup.Ready {
 								return
 							}
-							remoteRow(k, "account", locales.AccountAppleID(), rk.account, true)
-							remoteRow(k, "folder", locales.SetupFolder(), rk.folder, true)
+							remoteRow("account", locales.AccountAppleID(), rk.account, true)
+							remoteRow("folder", locales.SetupFolder(), rk.folder, true)
 						})
 					case rk.slow:
-						setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
+						setupRow("server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 					}
 				})
 			})
@@ -118,7 +118,7 @@ func (a *App) setupRemote(k *Tokens) {
 		total  int
 	}
 	ui.DynamicOn(func() remoteFootKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSetup.Get()
 		sv := s.Server
 		tested := sv.Address != "" && sv.Address == f.serverAddr
 		if !tested {
@@ -145,12 +145,12 @@ func (a *App) setupRemote(k *Tokens) {
 			return
 		}
 		if fk.same {
-			button(k, buttonPrimary, locales.ActionDone(), nil).Style(style.Width(style.Fill), style.Height(42), style.Radius(12)).OnClick(func() {
+			button(buttonPrimary, locales.ActionDone(), nil).Style(style.Width(style.Fill), style.Height(42), style.Radius(12)).OnClick(func() {
 				a.closeSetup()
 			})
 			return
 		}
-		buttonOff(k, buttonPrimary, locales.SetupUseThisServer(), nil, !fk.usable).Style(style.Width(style.Fill), style.Height(42), style.Radius(12)).OnClick(func() {
+		buttonOff(buttonPrimary, locales.SetupUseThisServer(), nil, !fk.usable).Style(style.Width(style.Fill), style.Height(42), style.Radius(12)).OnClick(func() {
 			next := a.Settings
 			next.Mode, next.RemoteURL = mode.Remote, f.serverAddr
 			a.Act.ApplySettings(next)
@@ -161,7 +161,7 @@ func (a *App) setupRemote(k *Tokens) {
 
 // remoteRow is one finding about the server; a required one that is not met
 // is marked as the server's to fix.
-func remoteRow(k *Tokens, key, title string, l setup.Line, required bool) {
+func remoteRow(key, title string, l setup.Line, required bool) {
 	st := l.State
 	if !required && st == setup.Missing {
 		// An optional part reads as absent, not as a fault.
@@ -169,7 +169,7 @@ func remoteRow(k *Tokens, key, title string, l setup.Line, required bool) {
 	}
 	var action func()
 	if required && st != setup.Ready && st != setup.Unchecked {
-		action = func() { pill(k, pillWarn, nil, locales.SetupOnTheServer()) }
+		action = func() { pill(pillWarn, nil, locales.SetupOnTheServer()) }
 	}
-	setupRow(k, key, st, title, l.Text, false, action, nil)
+	setupRow(key, st, title, l.Text, false, action, nil)
 }

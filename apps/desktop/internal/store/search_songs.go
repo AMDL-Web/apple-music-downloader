@@ -129,6 +129,7 @@ func (s *Store) songsMoved(ref domain.ResourceRef) {
 func (s *Store) applySongs(gen int, term string, read map[string]client.SearchHit, looked map[string]*domain.ResourceMark, err error) {
 	q := &s.Search
 	q.songReading = max(q.songReading-1, 0)
+	s.markDirty(DirtySearch)
 	if err != nil || q.gen != gen || q.Term != term || q.Result == nil || q.Result.Songs == nil {
 		return
 	}

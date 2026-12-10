@@ -94,6 +94,7 @@ func (s *Store) MoveJob(id string, to int) {
 	}
 	s.moveGen++
 	s.move = &queueMove{gen: s.moveGen, order: order}
+	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
 	gen, c, ctx := s.moveGen, s.client, s.ctx
 	go func() {
@@ -106,6 +107,7 @@ func (s *Store) applyMove(gen int, j domain.Job, err error) {
 	// A later move keeps its order on screen until its own answer.
 	if s.move != nil && s.move.gen == gen {
 		s.move = nil
+		s.markDirty(DirtyJobStatus)
 		s.bumpJobs()
 	}
 	switch {

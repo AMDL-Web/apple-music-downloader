@@ -24,6 +24,7 @@ func (s *Store) SetHooksEnabled(on bool) {
 	}
 	if h := s.Server.Hooks; h != nil {
 		h.Enabled = on
+		s.markDirty(DirtyHooks | DirtyServer)
 	}
 	go func() {
 		h, err := c.SetHooksEnabled(ctx, on)
@@ -34,6 +35,7 @@ func (s *Store) SetHooksEnabled(on bool) {
 				return
 			}
 			s.Server.Hooks = &h
+			s.markDirty(DirtyHooks | DirtyServer)
 		})
 	}()
 }
@@ -62,6 +64,7 @@ func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string
 			} else {
 				h.Entries = append(h.Entries, e)
 			}
+			s.markDirty(DirtyHooks | DirtyServer)
 			done("")
 		})
 	}()
@@ -72,6 +75,7 @@ func (s *Store) SwitchHook(name string, on bool) {
 	if h := s.Server.Hooks; h != nil {
 		if i := slices.IndexFunc(h.Entries, func(x client.HookEntry) bool { return x.Name == name }); i >= 0 {
 			h.Entries[i].Enabled = on
+			s.markDirty(DirtyHooks | DirtyServer)
 		}
 	}
 	s.PutHook(name, client.HookWrite{Enabled: &on}, func(reason string) {
@@ -99,6 +103,7 @@ func (s *Store) DeleteHook(name string) {
 				h.Entries = slices.DeleteFunc(h.Entries, func(x client.HookEntry) bool { return x.Name == name })
 			}
 			delete(s.HookTests, name)
+			s.markDirty(DirtyHooks | DirtyServer)
 			s.setNotice(locales.StoreDeletedItem(name), false)
 		})
 	}()
@@ -114,6 +119,7 @@ func (s *Store) TestHook(name string) {
 		s.HookTests = map[string]HookTest{}
 	}
 	s.HookTests[name] = HookTest{Running: true, At: s.now()}
+	s.markDirty(DirtyHooks)
 	go func() {
 		// The backend bounds the send itself; this bounds the answer.
 		wait, cancel := context.WithTimeout(ctx, 40*time.Second)
@@ -124,6 +130,7 @@ func (s *Store) TestHook(name string) {
 		}
 		s.postIf(ctx, func() {
 			s.HookTests[name] = HookTest{HookTest: r, At: s.now()}
+			s.markDirty(DirtyHooks)
 			if !r.Succeeded {
 				// The row has room for the start of the reason only.
 				s.setNotice(locales.StoreHookTestFailed(name, r.Error), true)

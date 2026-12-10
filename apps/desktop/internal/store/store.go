@@ -219,6 +219,9 @@ type Store struct {
 	queuedValid    bool
 	queuedCache    []*Job
 	queueRowsCache [TabFailed + 1]queueRowsCacheEntry
+
+	dirty        DirtyDelta
+	postObserver func(func())
 }
 
 // Notice is a short message about an action's outcome.
@@ -256,12 +259,17 @@ func (s *Store) reset() {
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
+	s.dirty = DirtyDelta{Domains: DirtyAll, AllJobs: true, Reset: true}
 }
 
-func (s *Store) bumpJobs() { s.jobsVer++ }
+func (s *Store) bumpJobs() {
+	s.jobsVer++
+	s.markDirty(DirtyJobs | DirtySummary)
+}
 func (s *Store) bumpQueue() {
 	s.queueVer++
 	s.Queue.byRefValid = false
+	s.markDirty(DirtyQueue)
 }
 
 func (s *Store) jobsStamp() jobsKey {
@@ -357,12 +365,20 @@ func (s *Store) Connect(c *client.Client) {
 // Close stops all background work.
 func (s *Store) Close() { s.Connect(nil) }
 
+func (s *Store) runObserved(fn func()) {
+	if s.postObserver != nil {
+		s.postObserver(fn)
+		return
+	}
+	fn()
+}
+
 // postIf posts fn unless ctx, the connection it belongs to, has ended by
 // the time it runs: results of a backend the store left are dropped.
 func (s *Store) postIf(ctx context.Context, fn func()) {
 	s.post(func() {
 		if ctx.Err() == nil {
-			fn()
+			s.runObserved(fn)
 		}
 	})
 }
@@ -375,13 +391,15 @@ func (s *Store) postMaybeIf(ctx context.Context, fn func() bool) {
 			if ctx.Err() != nil {
 				return false
 			}
-			return fn()
+			changed := false
+			s.runObserved(func() { changed = fn() })
+			return changed
 		})
 		return
 	}
 	s.post(func() {
 		if ctx.Err() == nil {
-			_ = fn()
+			s.runObserved(func() { _ = fn() })
 		}
 	})
 }
@@ -395,6 +413,7 @@ func (s *Store) setConn(st client.ConnState) {
 		s.LastLive = s.now()
 	}
 	s.Conn = st
+	s.markDirty(DirtyConn)
 	if prev != client.Live && st.Phase == client.Live {
 		if s.Config.Restarting || s.Config.stale {
 			s.Config.tried = time.Time{}
@@ -420,6 +439,7 @@ func (s *Store) OpenDetail(id string) {
 	}
 	prev := s.DetailID
 	s.DetailID = id
+	s.markDirty(DirtyJobs | DirtyJobStatus)
 	if prev != "" {
 		s.unfollowUnlessNeeded(prev)
 	}
@@ -433,6 +453,7 @@ func (s *Store) CloseDetail() {
 	prev := s.DetailID
 	s.DetailID = ""
 	if prev != "" {
+		s.markDirty(DirtyJobs | DirtyJobStatus)
 		s.unfollowUnlessNeeded(prev)
 	}
 }
@@ -451,6 +472,7 @@ func (s *Store) follow(j *Job, history bool) {
 		// The replay writes the log again from its start.
 		stop()
 		j.Activity = nil
+		s.markDirty(DirtyActivity)
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.followers[j.ID], s.histories[j.ID] = cancel, history
@@ -564,4 +586,5 @@ func (s *Store) act(id, okText string, call func(*client.Client, context.Context
 
 func (s *Store) setNotice(text string, isErr bool) {
 	s.Notice = Notice{Text: text, Error: isErr, At: s.now()}
+	s.markDirty(DirtyNotice)
 }

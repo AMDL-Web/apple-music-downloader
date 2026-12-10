@@ -127,20 +127,19 @@ func strs(v any) []string {
 // fieldOff reports a field that applies only while another value allows
 // it: shown dimmed, never hidden, so the section keeps its height.
 func (a *App) fieldOff(f *configField) bool {
-	cf := &a.Store.Config
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth":
-		return !slices.Contains(strs(cf.Value("download.quality_priority")), "alac")
+		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac")
 	case "download.alac_escape_repair":
-		on, _ := cf.Value("download.check_integrity").(bool)
+		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	case "download.motion_cover_quality":
-		return len(strs(cf.Value("download.motion_cover_files"))) == 0
+		return len(strs(a.configVal("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
-		on, _ := cf.Value("download.embed_lyrics").(bool)
-		return !on && !slices.Contains(strs(cf.Value("download.lyrics_files")), "lrc")
+		on, _ := a.configVal("download.embed_lyrics").(bool)
+		return !on && !slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc")
 	case "library_sync.interval_minutes":
-		on, _ := cf.Value("library_sync.enabled").(bool)
+		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on
 	}
 	return false
@@ -186,30 +185,30 @@ func lockTooltip(src string) string {
 }
 
 // lockChip renders the read-only source chip shown beside a locked field's label.
-func lockChip(k *Tokens, src string) {
+func lockChip(src string) {
 	row := ui.Row().Style(style.NoShrink(true), style.Gap(4), style.Align(style.Center))
 	if tip := lockTooltip(src); tip != "" {
 		row = row.Tooltip(tip)
 	}
 	row.Children(func() {
-		ui.Icon(icLock).Style(style.FontSize(11), style.TextColor(k.Faint))
-		mono(lockLabel(src), 10.5).Style(style.TextColor(k.Faint))
+		ui.Icon(icLock).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
+		mono(lockLabel(src), 10.5).Style(style.TextColor(adaptiveInk.Faint))
 	})
 }
 
 // fieldRow is one field: its label, and its help where it has one, on the
 // left, the control on the right, or under them for the wide ones.
-func (a *App) fieldRow(k *Tokens, f *configField) {
+func (a *App) fieldRow(f *configField) {
 	c := ui.Current()
 	a.ensureSignals()
 	a.set.edit.init()
 	cf := &a.Store.Config
 	lockedBy := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
 		return cf.LockedBy(f.key)
 	}
 	off := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
 		return a.fieldOff(f) || cf.LockedBy(f.key) != ""
 	}
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldText || f.kind == fieldToken || f.kind == fieldList
@@ -235,8 +234,9 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 						err       string
 					}
 					ui.DynamicOn(func() probeRowKey {
-						_ = a.sig.rev.Get()
-						curVal := valueText(cf.Value(f.key))
+						_ = a.sig.revConfig.Get()
+						_ = a.sig.revSettingsForm.Get()
+						curVal := valueText(a.configVal(f.key))
 						if draft, edited := a.set.edit.text[f.key]; edited {
 							curVal = draft
 						}
@@ -260,13 +260,13 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 										msg += " · " + pk.detail
 									}
 									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(msg).Children(func() {
-										ui.Icon(icCheck).Style(style.FontSize(11.5), style.TextColor(k.OK), style.NoShrink(true))
-										ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(k.OK), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+										ui.Icon(icCheck).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.OK), style.NoShrink(true))
+										ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.OK), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 									})
 								} else {
 									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(pk.err).Children(func() {
-										ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.NoShrink(true))
-										ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+										ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.NoShrink(true))
+										ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 									})
 								}
 							}
@@ -276,12 +276,12 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 							}
 							ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 								if help != "" {
-									ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45), style.NoShrink(true))
+									ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45), style.NoShrink(true))
 								}
 								renderBadge()
 							})
 						case !inline && help != "":
-							ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
+							ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 						}
 					})
 				}
@@ -289,20 +289,20 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 					ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
 					ui.DynamicOn(lockedBy, func(src string) {
 						if src != "" {
-							lockChip(k, src)
+							lockChip(src)
 						}
 					})
 					// A save that lands quickly shows nothing: the word would
 					// only flash.
 					ui.Show(func() bool {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revConfig.Get()
 						since, ok := cf.SavingFor(f.key, c.Now())
 						if !ok {
 							return false
 						}
 						return a.waited(true, c.Now().Add(-since))
 					}, func() {
-						ui.Text(locales.FieldSaving()).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.NoShrink(true))
+						ui.Text(locales.FieldSaving()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 					})
 					if f.probeTarget != "" && help == "" {
 						renderProbe(true)
@@ -311,50 +311,49 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 				if f.probeTarget != "" && help != "" {
 					renderProbe(false)
 				} else if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
-					a.folderState(k, f.key)
+					a.folderState(f.key)
 				} else if f.helpValFn != nil {
 					ui.Text(func() string {
-						_ = a.sig.rev.Get()
-						return f.helpValFn(cf.Value(f.key))
-					}).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
+						return f.helpValFn(a.configVal(f.key))
+					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 				} else if help != "" {
-					ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
+					ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 				}
 			})
 			if !wide {
-				a.fieldControl(k, f, off)
+				a.fieldControl(f, off)
 			}
 		})
 		if wide {
-			a.fieldControl(k, f, off)
+			a.fieldControl(f, off)
 		}
 		errMsg := func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.revSettingsForm.Get()
 			if msg := a.set.edit.errs[f.key]; msg != "" {
 				return msg
 			}
 			return cf.Failed[f.key]
 		}
 		ui.Show(func() bool { return errMsg() != "" }, func() {
-			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 		})
 	})
 }
 
-func (a *App) fieldControl(k *Tokens, f *configField, off func() bool) {
+func (a *App) fieldControl(f *configField, off func() bool) {
 	cf := &a.Store.Config
 	switch f.kind {
 	case fieldSwitch:
 		initOn, _ := cf.Value(f.key).(bool)
 		sig := ui.NewSignal(initOn)
 		ui.Watch(func() bool {
-			_ = a.sig.rev.Get()
-			on, _ := cf.Value(f.key).(bool)
+			on, _ := a.configVal(f.key).(bool)
 			return on
 		}, func(v, _ bool) {
 			sig.Set(v)
 		})
-		toggle(k, f.key, sig, f.Label()).Disabled(off).OnChange(func() {
+		toggle(f.key, sig, f.Label()).Disabled(off).OnChange(func() {
 			next := sig.Peek()
 			if f.key == "library_sync.enabled" && next {
 				sig.Set(false)
@@ -365,11 +364,10 @@ func (a *App) fieldControl(k *Tokens, f *configField, off func() bool) {
 			a.Sync()
 		})
 	case fieldSelect:
-		a.selectField(k, f, off)
+		a.selectField(f, off)
 	case fieldNumber:
-		a.textField(k, f, func() string {
-			_ = a.sig.rev.Get()
-			return valueText(cf.Value(f.key))
+		a.textField(f, func() string {
+			return valueText(a.configVal(f.key))
 		}, numberWidth(f), off, func(s string) {
 			n, err := strconv.Atoi(s)
 			switch {
@@ -380,13 +378,13 @@ func (a *App) fieldControl(k *Tokens, f *configField, off func() bool) {
 			}
 		})
 	case fieldPath, fieldTemplate, fieldText:
-		a.pathField(k, f, off)
+		a.pathField(f, off)
 	case fieldToken:
-		a.tokenField(k, f, off)
+		a.tokenField(f, off)
 	case fieldList:
-		a.orderField(k, f, off)
+		a.orderField(f, off)
 	case fieldSet:
-		a.setField(k, f, off)
+		a.setField(f, off)
 	}
 }
 
@@ -422,7 +420,7 @@ func rangeText(f *configField) string {
 // or when it loses the keyboard, unless it is the saved value. While it is
 // not edited it shows saved, or the change the backend refused, whose reason
 // shows under it until the text is edited.
-func (a *App) textField(k *Tokens, f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
+func (a *App) textField(f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
 	e, cf := &a.set.edit, &a.Store.Config
 	currentText := func() string {
 		if txt, editing := e.text[f.key]; editing {
@@ -435,12 +433,13 @@ func (a *App) textField(k *Tokens, f *configField, savedFn func() string, width 
 	}
 	sig := ui.NewSignal(ui.Untrack(currentText))
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return currentText()
 	}, func(v, _ string) {
 		sig.Set(v)
 	})
-	box, in := fieldBoxUnit(k, f.key, sig, f.placeholder, true, f.Unit())
+	box, in := fieldBoxUnit(f.key, sig, f.placeholder, true, f.Unit())
 	if width > 0 {
 		box.Style(style.Grow(0), style.Width(width))
 	}
@@ -474,11 +473,11 @@ func (a *App) textField(k *Tokens, f *configField, savedFn func() string, width 
 
 // selectField chooses among the options; a custom one also takes any other
 // value matching its pattern through a box under it.
-func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
+func (a *App) selectField(f *configField, off func() bool) {
 	customLabel := locales.FieldCustom()
-	e, cf := &a.set.edit, &a.Store.Config
+	e := &a.set.edit
 	computeCur := func() (cur string, showCustom bool) {
-		v := cf.Value(f.key)
+		v := a.configVal(f.key)
 		for _, o := range f.options {
 			if valueText(o.value) == valueText(v) {
 				cur = o.Label()
@@ -501,10 +500,13 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 		width = max(width, w)
 	}
 	width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
-	initCur, _ := computeCur()
+	initCur := ui.Untrack(func() string {
+		cur, _ := computeCur()
+		return cur
+	})
 	curSig := ui.NewSignal(initCur)
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSettingsForm.Get()
 		cur, _ := computeCur()
 		return cur
 	}, func(v, _ string) {
@@ -514,25 +516,25 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 		sel := ui.SelectBase(curSig)
 		trigger := sel.Trigger.Key(f.key).Label(f.Label()).Disabled(off).Style(
 			style.Width(width), style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
-			style.Radius(radiusControl), style.Background(k.Raise2), style.BorderWidth(1),
+			style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
 			style.BorderColor(func() style.Color {
 				if sel.Open() {
-					return k.Accent
+					return adaptiveInk.Accent
 				}
-				return k.Line2
+				return adaptiveInk.Line2
 			}),
 			style.Align(style.Center), style.Justify(style.SpaceBetween),
 			style.Cursor(style.CursorPointer),
 		)
 		trigger.Children(func() {
 			ui.Text(curSig).Style(style.FontSize(12.5), style.SingleLine(true))
-			ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(k.Muted))
+			ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 		})
 		sel.Popup(func(panel ui.Element) {
 			panel.Style(
 				style.MinWidth(width), style.Padding(padControl), style.Gap(1),
-				style.Radius(radiusMenu), style.Background(k.Raise2),
-				style.BorderWidth(1), style.BorderColor(k.Line2),
+				style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
+				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 				style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 			)
 			labels := make([]string, 0, len(f.options)+1)
@@ -544,7 +546,7 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 			}
 			for _, lbl := range labels {
 				l := lbl
-				styleSelectItem(k, sel.Item(l), l, func() bool { return curSig.Get() == l })
+				styleSelectItem(sel.Item(l), l, func() bool { return curSig.Get() == l })
 			}
 		})
 		trigger.OnChange(func() {
@@ -562,20 +564,20 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 			a.Sync()
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revSettingsForm.Get()
 			cur, showCustom := computeCur()
 			return showCustom || cur == customLabel
 		}, func() {
 			hint := f.Hint()
 			savedFn := func() string {
-				_ = a.sig.rev.Get()
-				saved := valueText(cf.Value(f.key))
+				_ = a.sig.revSettingsForm.Get()
+				saved := valueText(a.configVal(f.key))
 				if curSig.Peek() == customLabel && e.custom[f.key] && slices.ContainsFunc(f.options, func(o option) bool { return valueText(o.value) == saved }) {
 					return ""
 				}
 				return saved
 			}
-			in := a.textField(k, f, savedFn, 220, off, func(s string) {
+			in := a.textField(f, savedFn, 220, off, func(s string) {
 				if f.pattern != nil && !f.pattern.MatchString(s) {
 					if locales.IsCJK(locales.Current()) {
 						e.errs[f.key] = hint + "。"
@@ -597,14 +599,13 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 // apply on Return or when the field loses the keyboard. A change the backend
 // refused shows Revert, back to the saved value. In standalone mode the
 // folders are this computer's, so a folder chooser helps.
-func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
+func (a *App) pathField(f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
-		_ = a.sig.rev.Get()
-		return valueText(cf.Value(f.key))
+		return valueText(a.configVal(f.key))
 	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		a.textField(k, f, savedFn, 0, off, func(s string) {
+		a.textField(f, savedFn, 0, off, func(s string) {
 			if f.confirm {
 				a.confirmField(f, s)
 				return
@@ -619,8 +620,9 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 			choose    bool
 		}
 		ui.DynamicOn(func() pathBtnsKey {
-			_ = a.sig.rev.Get()
-			saved := valueText(cf.Value(f.key))
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.revSettingsForm.Get()
+			saved := valueText(a.configVal(f.key))
 			draft, edited := e.text[f.key]
 			_, refused := cf.Refused[f.key]
 			return pathBtnsKey{
@@ -628,7 +630,7 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 				testing:   f.probeTarget != "" && cf.Probes[f.key].Testing,
 				showApply: f.confirm && edited && draft != saved,
 				showRev:   refused && !edited,
-				choose:    f.kind == fieldPath && a.Settings.Mode == mode.Standalone,
+				choose:    f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
 			}
 		}, func(bk pathBtnsKey) {
 			if f.probeTarget != "" {
@@ -637,7 +639,7 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 				if bk.testing {
 					verb, room = room, verb
 				}
-				buttonRoom(k, buttonPlain, verb, room, nil, bk.isOff || bk.testing).Style(style.Height(32)).OnClick(func() {
+				buttonRoom(buttonPlain, verb, room, nil, bk.isOff || bk.testing).Style(style.Height(32)).OnClick(func() {
 					if !cf.Probes[f.key].Testing {
 						curVal := valueText(cf.Value(f.key))
 						if draft, edited := e.text[f.key]; edited {
@@ -657,7 +659,7 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 				})
 			}
 			if bk.choose {
-				buttonOff(k, buttonPlain, locales.ActionChooseEllipsis(), nil, bk.isOff).Style(style.Height(32)).OnClick(func() {
+				buttonOff(buttonPlain, locales.ActionChooseEllipsis(), nil, bk.isOff).Style(style.Height(32)).OnClick(func() {
 					start := valueText(cf.Value(f.key))
 					if draft, edited := e.text[f.key]; edited {
 						start = draft
@@ -679,18 +681,18 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 			}
 			switch {
 			case bk.showApply:
-				button(k, buttonPrimary, locales.ActionApplyEllipsis(), nil).Style(style.Height(32)).OnClick(func() {
+				button(buttonPrimary, locales.ActionApplyEllipsis(), nil).Style(style.Height(32)).OnClick(func() {
 					if draft, edited := e.text[f.key]; edited {
 						a.confirmField(f, draft)
 					}
 				})
-				button(k, buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
+				button(buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
 					delete(e.text, f.key)
 					a.Sync()
 				})
 			case bk.showRev:
 				// Applying it again would be refused again: edit it, or go back.
-				button(k, buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
+				button(buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
 					cf.ForgetRefusal(f.key)
 					a.Sync()
 				})
@@ -698,17 +700,16 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 		})
 	})
 	if f.key == "download.temp_dir" {
-		a.storageAdviceCard(k)
+		a.storageAdviceCard()
 	}
 }
 
 // tokenField is an editable one-line input masked by default with an inline eye
 // button to reveal or hide the value. Commits on Return or blur like textField.
-func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
+func (a *App) tokenField(f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
-		_ = a.sig.rev.Get()
-		return valueText(cf.Value(f.key))
+		return valueText(a.configVal(f.key))
 	}
 	currentText := func() string {
 		if txt, editing := e.text[f.key]; editing {
@@ -722,7 +723,8 @@ func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
 	sig := ui.NewSignal(ui.Untrack(currentText))
 	shown := ui.NewSignal(false)
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return currentText()
 	}, func(v, _ string) {
 		sig.Set(v)
@@ -740,7 +742,7 @@ func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
 		}
 	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		_, in := fieldBoxSecret(k, f.key, sig, shown, locales.FieldPasteKey(), true)
+		_, in := fieldBoxSecret(f.key, sig, shown, locales.FieldPasteKey(), true)
 		in.OnChange(func() {
 			e.text[f.key] = sig.Peek()
 			delete(e.errs, f.key)
@@ -758,12 +760,13 @@ func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
 		})
 		in.Label(f.Label()).Disabled(off)
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.revSettingsForm.Get()
 			_, refused := cf.Refused[f.key]
 			_, edited := e.text[f.key]
 			return refused && !edited
 		}, func() {
-			button(k, buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
+			button(buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
 				cf.ForgetRefusal(f.key)
 				a.Sync()
 			})
@@ -773,7 +776,7 @@ func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
 
 // setField is a row of options to switch on and off; each change applies at
 // once, in the options' order.
-func (a *App) setField(k *Tokens, f *configField, off func() bool) {
+func (a *App) setField(f *configField, off func() bool) {
 	cf := &a.Store.Config
 	ui.Row().Style(style.Gap(6)).Children(func() {
 		for _, opt := range f.options {
@@ -781,15 +784,14 @@ func (a *App) setField(k *Tokens, f *configField, off func() bool) {
 			v := valueText(o.value)
 			lbl := o.Label()
 			isOn := func() bool {
-				_ = a.sig.rev.Get()
-				return slices.Contains(strs(cf.Value(f.key)), v)
+				return slices.Contains(strs(a.configVal(f.key)), v)
 			}
 			b := ui.ButtonBase().Key(v).Label(lbl).Checked(isOn).Disabled(off).Style(
 				style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(radiusControl),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 				style.BorderWidth(1),
-				style.Background(k.Raise2), style.BorderColor(k.Line2),
-				style.Checked(style.Background(k.AccentSoft), style.BorderColor(k.Accent)),
+				style.Background(adaptiveInk.Raise2), style.BorderColor(adaptiveInk.Line2),
+				style.Checked(style.Background(adaptiveInk.AccentSoft), style.BorderColor(adaptiveInk.Accent)),
 			)
 			b.OnClick(func() {
 				items := strs(cf.Value(f.key))
@@ -814,9 +816,9 @@ func (a *App) setField(k *Tokens, f *configField, off func() bool) {
 					style.FontSize(12.5), style.FontWeight(600),
 					style.TextColor(func() style.Color {
 						if isOn() {
-							return k.Accent
+							return adaptiveInk.Accent
 						}
-						return k.Muted
+						return adaptiveInk.Muted
 					}),
 				)
 			})
@@ -826,11 +828,11 @@ func (a *App) setField(k *Tokens, f *configField, off func() bool) {
 
 // confirmDialog asks before a change that cannot be taken back, or that
 // makes libraries download again, applies.
-func (a *App) confirmDialog(k *Tokens) {
+func (a *App) confirmDialog() {
 	e := &a.set.edit
 	e.init()
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return e.confirm != nil && e.confirm.open
 	}, func(open, _ bool) {
 		e.confirmSig.Set(open)
@@ -850,17 +852,17 @@ func (a *App) confirmDialog(k *Tokens) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("confirm").Style(
 			style.Width(460), style.Padding(padCard), style.Gap(12),
-			style.Radius(radiusCard), style.Background(k.Raise),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Text(pc.title).Style(style.FontSize(15), style.FontWeight(650))
-		ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.5))
+		ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
 		if pc.detail != "" {
-			mono(pc.detail, 12).Style(style.TextColor(k.Fg), style.MaxLines(3), style.Ellipsis("…"))
+			mono(pc.detail, 12).Style(style.TextColor(adaptiveInk.Fg), style.MaxLines(3), style.Ellipsis("…"))
 		}
 		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
-			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				pc.open = false
 				if e.confirm == pc {
 					e.confirm = nil
@@ -868,9 +870,9 @@ func (a *App) confirmDialog(k *Tokens) {
 				e.confirmSig.Set(false)
 				a.Sync()
 			})
-			ok := button(k, buttonPrimary, pc.verb, nil)
+			ok := button(buttonPrimary, pc.verb, nil)
 			if pc.danger {
-				ok.Style(style.Background(k.Bad))
+				ok.Style(style.Background(adaptiveInk.Bad))
 			}
 			ok.OnClick(func() {
 				pc.apply()

@@ -555,6 +555,7 @@ func TestSettingsTogglesRetainAnimationOnStateChange(t *testing.T) {
 		})
 		a.Theme = "light"
 		a.FlatBackdrop = true
+		a.Sync()
 		tt.SetScale(1)
 		tt.SetDark(false)
 		for range 15 {

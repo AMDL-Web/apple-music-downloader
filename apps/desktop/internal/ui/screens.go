@@ -13,7 +13,7 @@ type screenLayer Screen
 
 // screens builds the screen shown, and while the album page moves, the
 // page over the screen it came from.
-func (a *App) screens(k *Tokens, page func() float32) {
+func (a *App) screens(page func() float32) {
 	f := &a.fly
 	layer := func(s Screen) ui.Element {
 		return ui.Column().Key(screenLayer(s)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
@@ -55,7 +55,7 @@ func (a *App) screens(k *Tokens, page func() float32) {
 				}
 				return 0
 			})
-			l.Children(func() { a.screen(k, u, page) })
+			l.Children(func() { a.screen(u, page) })
 		})
 	})
 
@@ -70,7 +70,7 @@ func (a *App) screens(k *Tokens, page func() float32) {
 			_ = a.sig.fly.Get()
 			return !f.ready
 		}))
-		l.Children(func() { a.albumScreen(k, ui.Untrack(page)) })
+		l.Children(func() { a.albumScreen(ui.Untrack(page)) })
 	})
 
 	ui.Show(func() bool {
@@ -129,17 +129,17 @@ func (a *App) reopen() {
 }
 
 // screen builds s.
-func (a *App) screen(k *Tokens, s Screen, page func() float32) {
+func (a *App) screen(s Screen, page func() float32) {
 	switch s {
 	case ScreenSettings:
-		a.settings(k)
+		a.settings()
 	case ScreenAlbum:
-		a.albumScreen(k, ui.Untrack(page))
+		a.albumScreen(ui.Untrack(page))
 	case ScreenQueue:
-		a.queueScreen(k, a.compact)
+		a.queueScreen(a.compact)
 	case ScreenLibrary:
-		a.libraryScreen(k, a.compact)
+		a.libraryScreen(a.compact)
 	default:
-		a.home(k, page)
+		a.home(page)
 	}
 }

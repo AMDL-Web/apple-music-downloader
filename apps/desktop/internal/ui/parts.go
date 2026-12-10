@@ -17,43 +17,53 @@ func isCJK() bool {
 
 // label is the design's small caps label: 11 px, uppercase, spaced out in
 // Latin locales; CJK locales keep natural casing and tighter tracking.
-func label(k *Tokens, s string) ui.Element {
+func label(s string) ui.Element {
 	if isCJK() {
-		return ui.Text(s).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.2), style.TextColor(k.Faint), style.SingleLine(true))
+		return ui.Text(s).Style(stLabelCJK)
 	}
-	return ui.Text(strings.ToUpper(s)).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77), style.TextColor(k.Faint), style.SingleLine(true))
+	return ui.Text(strings.ToUpper(s)).Style(stLabelLatin)
 }
 
-func labelFn(k *Tokens, text func() string) ui.Element {
+func labelFn(text func() string) ui.Element {
 	if isCJK() {
-		return ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.2), style.TextColor(k.Faint), style.SingleLine(true))
+		return ui.Text(text).Style(stLabelCJK)
 	}
-	return ui.Text(func() string { return strings.ToUpper(text()) }).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77), style.TextColor(k.Faint), style.SingleLine(true))
+	return ui.Text(func() string { return strings.ToUpper(text()) }).Style(stLabelLatin)
 }
 
 // mono sets an audio fact or a count in the monospace face with digits of
 // one width.
 func mono(s string, size float32) ui.Element {
-	return ui.Text(s).Style(style.Font(MonoFont), style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+	return ui.Text(s).Style(monoStyle(size))
+}
+
+// metaStyle returns the typography attributes of metaText at size.
+func metaStyle(size float32) style.Attr {
+	if isCJK() {
+		return metaCJKStyle(size)
+	}
+	return monoStyle(size)
 }
 
 // metaText sets short metadata or status prose with tabular digits: monospace
 // in Latin locales, and the system UI face in CJK locales so glyphs render
 // natively without falling back out of JetBrains Mono.
 func metaText(s string, size float32) ui.Element {
+	return ui.Text(s).Style(metaStyle(size))
+}
+
+// displayStyle returns the typography attributes of display at size.
+func displayStyle(size float32) style.Attr {
 	if isCJK() {
-		return ui.Text(s).Style(style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+		return style.Of(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
 	}
-	return mono(s, size)
+	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
 }
 
 // display is a big title in the system font's heaviest weight, tracked tight
 // in Latin locales and neutral in CJK locales so glyphs do not crowd.
 func display(s string, size float32) ui.Element {
-	if isCJK() {
-		return ui.Text(s).Style(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
-	}
-	return ui.Text(s).Style(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
+	return ui.Text(s).Style(displayStyle(size))
 }
 
 // displaySpan is s set as display sets it, to measure.
@@ -65,11 +75,11 @@ func displaySpan(s string, size float32) ui.Span {
 }
 
 // bigValue is a big number with its small unit after it, on one baseline.
-func bigValue(k *Tokens, value, unit string, size float32) ui.Element {
+func bigValue(value, unit string, size float32) ui.Element {
 	return ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
 		display(value, size).Style(style.SingleLine(true))
 		if unit != "" {
-			ui.Text(unit).Style(style.FontSize(size*0.44), style.FontWeight(600), style.TextColor(k.Muted), style.SingleLine(true))
+			ui.Text(unit).Style(style.FontSize(size*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 		}
 	})
 }
@@ -87,53 +97,52 @@ const (
 
 // pill is a status: icon, word and color together, never color alone. Its
 // corners are a tag's (radiusInner), as every label's in the app.
-func pill(k *Tokens, kind pillKind, ic *ui.SVG, text string) ui.Element {
-	bg, fg := k.AccentSoft, k.Accent
+func pill(kind pillKind, ic *ui.SVG, text string) ui.Element {
+	bg, fg := adaptiveInk.AccentSoft, adaptiveInk.Accent
 	switch kind {
 	case pillOK:
-		bg, fg = k.OKSoft, k.OK
+		bg, fg = adaptiveInk.OKSoft, adaptiveInk.OK
 	case pillBad:
-		bg, fg = k.BadSoft, k.Bad
+		bg, fg = adaptiveInk.BadSoft, adaptiveInk.Bad
 	case pillWait:
-		bg, fg = k.Track, k.Muted
+		bg, fg = adaptiveInk.Track, adaptiveInk.Muted
 	case pillWarn:
-		bg, fg = k.WarnSoft, k.Warn
+		bg, fg = adaptiveInk.WarnSoft, adaptiveInk.Warn
 	}
-	return ui.Row().Style(style.Height(20), style.Padding(0, 8, 0, 8), style.Gap(5), style.Radius(radiusInner), style.Background(bg), style.Align(style.Center)).Children(func() {
+	return ui.Row().Style(stPillBase, style.Background(bg)).Children(func() {
 		if ic != nil {
 			ui.Icon(ic).Style(style.FontSize(11), style.TextColor(fg))
 		}
-		ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+		ui.Text(text).Style(stPillText, style.TextColor(fg))
 	})
 }
 
 // tag is the small outlined label of an audio fact; hi gives Hi-Res its
 // gold.
-func tag(k *Tokens, s string, hi bool, fg style.Color) ui.Element {
+func tag(s string, hi bool, fg style.Color) ui.Element {
 	gold := float32(0)
 	if hi {
 		gold = 1
 	}
-	el, ink := tagBox(k, gold, fg)
+	el, ink := tagBox(gold, fg)
 	el.Children(func() { tagText(s, ink) })
 	return el
 }
 
 // tagFn is tag whose non-gilt outline and ink track a reactive color fg.
-func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
+func tagFn(s string, hi bool, fg func() style.Color) ui.Element {
 	if hi {
-		return tag(k, s, true, style.Color{})
+		return tag(s, true, style.Color{})
 	}
 	col := func() style.Color {
 		c := fg()
 		if c.A == 0 {
-			return k.Muted
+			return adaptiveInk.Muted
 		}
 		return c
 	}
 	el := ui.Row().Style(
-		style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner),
-		style.Align(style.Center), style.NoShrink(true),
+		stTagBase,
 		style.BorderWidth(1),
 		style.BorderColor(func() style.Color { return col().Alpha(0.3) }),
 	)
@@ -145,10 +154,10 @@ func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
 
 // warnTag is a compact amber warning pill matching tag's height for source
 // integrity notices such as Apple Music ALAC escape-frame damage.
-func warnTag(k *Tokens, s string) ui.Element {
-	el := ui.Row().Style(style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true), style.Background(k.Warn.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.55)))
+func warnTag(s string) ui.Element {
+	el := ui.Row().Style(stWarnTag)
 	el.Children(func() {
-		tagText(s, k.Warn)
+		tagText(s, adaptiveInk.Warn)
 	})
 	return el
 }
@@ -156,10 +165,10 @@ func warnTag(k *Tokens, s string) ui.Element {
 // tagBox is a tag's box, outlined in fg (Muted for none), gilt as gold
 // says, from 0 to 1, as the album page's flight turns one tag into
 // another; ink is the color its text takes.
-func tagBox(k *Tokens, gold float32, fg style.Color) (el ui.Element, ink style.Color) {
-	attrs := []style.Attr{style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true)}
+func tagBox(gold float32, fg style.Color) (el ui.Element, ink style.Color) {
+	attrs := []style.Attr{stTagBase}
 	if fg.A == 0 {
-		fg = k.Muted
+		fg = adaptiveInk.Muted
 	}
 	if gold > 0 {
 		attrs = append(attrs, ui.GradientFill(ui.LinearGradient{Stops: []ui.GradientStop{{Color: style.Hex("#c9b27a").Alpha(gold), At: 0}, {Color: style.Hex("#e9d7a6").Alpha(gold), At: 1}}, Angle: 90}))
@@ -168,7 +177,10 @@ func tagBox(k *Tokens, gold float32, fg style.Color) (el ui.Element, ink style.C
 		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(fg.Alpha(0.3*(1-gold))))
 	}
 	el = ui.Row().Style(attrs...)
-	return el, fg.Mix(style.Hex("#2a2210"), gold)
+	if gold >= 1 {
+		return el, style.Hex("#2a2210")
+	}
+	return el, fg
 }
 
 // tagTextStyle returns the typography attributes shared by tagText, tagFn,
@@ -177,9 +189,9 @@ func tagBox(k *Tokens, gold float32, fg style.Color) (el ui.Element, ink style.C
 // on Linux) render and measure identical digit advances.
 func tagTextStyle() style.Attr {
 	if !isCJK() {
-		return style.Of(style.Font(MonoFont), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+		return stTagTextMono
 	}
-	return style.Of(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+	return stTagTextCJK
 }
 
 // tagText is what a tag says, in ink.
@@ -203,12 +215,23 @@ func tagTextWidth(s string) float32 {
 }
 
 // chip is the Mole card's small tag at the right of a heading.
-func chip(k *Tokens, s string, fg style.Color) ui.Element {
+func chip(s string, fg style.Color) ui.Element {
 	if fg.A == 0 {
-		fg = k.Muted
+		fg = adaptiveInk.Muted
 	}
-	return ui.Row().Style(style.Padding(2, 7, 2, 7), style.Radius(radiusInner), style.Background(k.Track)).Children(func() {
+	return ui.Row().Style(stChipBase).Children(func() {
 		metaText(s, 11).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+	})
+}
+
+// chipF is chip formatted reactively via ui.Textf so numeric counters update
+// in place without rebuilding the chip element.
+func chipF(fg style.Color, format string, args ...any) ui.Element {
+	if fg.A == 0 {
+		fg = adaptiveInk.Muted
+	}
+	return ui.Row().Style(stChipBase).Children(func() {
+		ui.Textf(format, args...).Style(metaStyle(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 	})
 }
 
@@ -226,60 +249,45 @@ const (
 )
 
 // button is the design's button; attach an action with .OnClick.
-func button(k *Tokens, kind buttonKind, text string, ic *ui.SVG) ui.Element {
-	return buttonOff(k, kind, text, ic, false)
+func button(kind buttonKind, text string, ic *ui.SVG) ui.Element {
+	return buttonOff(kind, text, ic, false)
 }
 
 // buttonOff is button, disabled when off.
-func buttonOff(k *Tokens, kind buttonKind, text string, ic *ui.SVG, off bool) ui.Element {
-	return buttonRoom(k, kind, text, text, ic, off)
+func buttonOff(kind buttonKind, text string, ic *ui.SVG, off bool) ui.Element {
+	return buttonRoom(kind, text, text, ic, off)
 }
 
 // buttonRoom is buttonOff for a button whose words change, "Log in" and
 // "Logging in…": it keeps the room of room, the widest of them, so the
 // words changing moves neither the button's edges nor what sits beside it.
-func buttonRoom(k *Tokens, kind buttonKind, text, room string, ic *ui.SVG, off bool) ui.Element {
+func buttonRoom(kind buttonKind, text, room string, ic *ui.SVG, off bool) ui.Element {
 	c := ui.Current()
-	attrs := []style.Attr{
-		style.Height(30), style.Padding(0, 12, 0, 12), style.Gap(6),
-		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
-	}
-	fg := k.Fg
+	var btnStyle style.Attr
+	fg := adaptiveInk.Fg
 	switch kind {
 	case buttonPrimary:
-		attrs = append(attrs, style.Background(k.Accent), style.Hover(style.Opacity(0.92)))
-		fg = k.AccentInk
+		btnStyle = stBtnPrimary
+		fg = adaptiveInk.AccentInk
 	case buttonGhost:
-		fg = k.Muted
-		attrs = append(attrs,
-			style.TextColor(k.Muted),
-			style.Hover(style.Background(k.Track), style.TextColor(k.Fg)),
-			style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08)), style.TextColor(k.Fg)),
-		)
+		btnStyle = stBtnGhost
+		fg = adaptiveInk.Muted
 	case buttonPill:
-		attrs = append(attrs, style.Height(44), style.Padding(0, 34), style.Radius(radiusFull), style.Background(k.Pill), style.Hover(style.Opacity(0.92)))
-		fg = k.PillInk
+		btnStyle = stBtnPill
+		fg = adaptiveInk.PillInk
 	case buttonOnArt:
-		attrs = append(attrs, style.Background(style.RGBA(255, 255, 255, 0.08)), style.BorderWidth(1), style.BorderColor(style.RGBA(247, 235, 246, 0.16)), style.Hover(style.Opacity(0.92)))
+		btnStyle = stBtnOnArt
 	default:
-		attrs = append(attrs, style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2), style.Hover(style.Opacity(0.92)))
+		btnStyle = stBtnPlain
 	}
-	b := ui.ButtonBase().Disabled(off).Style(attrs...)
-	var ghostHot *ui.Signal[bool]
+	b := ui.ButtonBase().Disabled(off).Style(btnStyle)
 	if kind == buttonGhost {
-		ghostHot = ui.NewSignal(false)
-		b.OnHover(func(in bool) { ghostHot.Set(in) })
+		b.Group()
 	}
 	b.Children(func() {
 		if ic != nil {
-			if ghostHot != nil {
-				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(func() style.Color {
-					if ghostHot.Get() {
-						return k.Fg
-					}
-					return k.Muted
-				}))
+			if kind == buttonGhost {
+				ui.Icon(ic).Style(style.FontSize(14), stGhostChildInk)
 			} else {
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg))
 			}
@@ -294,13 +302,8 @@ func buttonRoom(k *Tokens, kind buttonKind, text, room string, ic *ui.SVG, off b
 				size = 14
 			}
 			colAttr := style.TextColor(fg)
-			if ghostHot != nil {
-				colAttr = style.TextColor(func() style.Color {
-					if ghostHot.Get() {
-						return k.Fg
-					}
-					return k.Muted
-				})
+			if kind == buttonGhost {
+				colAttr = stGhostChildInk
 			}
 			if room == "" || room == text {
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
@@ -320,16 +323,16 @@ func buttonRoom(k *Tokens, kind buttonKind, text, room string, ic *ui.SVG, off b
 // segmented is the design's segmented control, every switch between
 // options in the app: a capsule track whose chosen segment is filled, as
 // the search's tabs. colors may tint a segment's label, as Failed in red.
-func segmented(k *Tokens, key string, selected *ui.Signal[int], labels []string, colors map[int]style.Color) (track, active ui.Element) {
-	return segmentedRoom(k, key, selected, labels, labels, colors)
+func segmented(key string, selected *ui.Signal[int], labels []string, colors map[int]style.Color) (track, active ui.Element) {
+	return segmentedRoom(key, selected, labels, labels, colors)
 }
 
 // segmentedRoom is segmented for labels that carry a number: each segment
 // keeps the room of its room label, the widest the label gets, in tabular
 // digits, so a count changing moves neither the other segments nor the
 // track's edge.
-func segmentedRoom(k *Tokens, key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color) (track, active ui.Element) {
-	return segmentedTips(k, key, selected, labels, room, colors, nil)
+func segmentedRoom(key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color) (track, active ui.Element) {
+	return segmentedTips(key, selected, labels, room, colors, nil)
 }
 
 // segmentSlide is how the fill goes from the segment left to the one
@@ -340,7 +343,7 @@ var segmentSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Mi
 // one in tips. The fill is painted on the track, under the labels, and
 // slides to the chosen segment's box; a segment not laid out yet fills itself.
 // It returns the track and the currently selected segment.
-func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color, tips []string) (track, active ui.Element) {
+func segmentedTips(key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color, tips []string) (track, active ui.Element) {
 	labelFns := make([]func() string, len(labels))
 	roomFns := make([]func() string, len(labels))
 	for i, l := range labels {
@@ -355,21 +358,21 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 	if len(colors) > 0 {
 		colorFn = func(i int) style.Color { return colors[i] }
 	}
-	return segmentedTipsFn(k, key, selected, labelFns, roomFns, colorFn, tips)
+	return segmentedTipsFn(key, selected, labelFns, roomFns, colorFn, tips)
 }
 
 // segmentedRoomFn is segmentedRoom whose segment labels, room sizers, and tint
 // colors update reactively in place without remounting the track or
 // interrupting its pill slide animation.
-func segmentedRoomFn(k *Tokens, key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color) (track, active ui.Element) {
-	return segmentedTipsFn(k, key, selected, labels, room, colors, nil)
+func segmentedRoomFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color) (track, active ui.Element) {
+	return segmentedTipsFn(key, selected, labels, room, colors, nil)
 }
 
-func segmentedTipsFn(k *Tokens, key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string) (track, active ui.Element) {
+func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string) (track, active ui.Element) {
 	parts := ui.SegmentedBase(selected)
 	track = parts.Group.Key(key).Style(
 		style.Height(groupRow), style.Padding(3), style.Gap(4),
-		style.Radius(radiusFull), style.Background(k.Wash), style.Align(style.Center),
+		style.Radius(radiusFull), style.Background(adaptiveInk.Wash), style.Align(style.Center),
 	)
 	segs := make([]ui.Element, len(labels))
 	var pillX, pillW *ui.Animated
@@ -379,22 +382,17 @@ func segmentedTipsFn(k *Tokens, key string, selected *ui.Signal[int], labels, ro
 	wAnim := ui.NewAnimated(0, segmentSlide)
 	pillX, pillW = xAnim, wAnim
 
+	selIdx := ui.NewSelector(selected)
 	track.Children(func() {
 		for i, lFn := range labels {
 			idx := i
 			labelFn := lFn
+			isSel := func() bool { return selIdx.Is(idx) }
 			seg := parts.Segment().Style(
 				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.Dynamic(func() style.Attr {
-					if selected.Get() == idx {
-						if !pillReady.Get() {
-							return style.Background(k.Pill)
-						}
-						return style.Attr{}
-					}
-					return style.Hover(style.Background(k.Track))
-				}),
+				style.When(func() bool { return isSel() && !pillReady.Get() }, style.Background(adaptiveInk.Pill)),
+				style.When(func() bool { return !isSel() }, style.Hover(style.Background(adaptiveInk.Track))),
 			)
 			segs[idx] = seg
 			if idx < len(tips) && tips[idx] != "" {
@@ -404,15 +402,15 @@ func segmentedTipsFn(k *Tokens, key string, selected *ui.Signal[int], labels, ro
 				active = seg
 			}
 			ink := ui.AnimateColorTo(func() style.Color {
-				if selected.Get() == idx {
-					return k.PillInk
+				if isSel() {
+					return adaptiveInk.PillInk
 				}
 				if colors != nil {
 					if col := colors(idx); col.A > 0 {
 						return col
 					}
 				}
-				return k.Muted
+				return adaptiveInk.Muted
 			}, segmentSlide)
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
@@ -472,12 +470,12 @@ func segmentedTipsFn(k *Tokens, key string, selected *ui.Signal[int], labels, ro
 				chosen := segs[sel].LayoutBounds()
 				if chosen.W > 0 && at.W > 0 {
 					pillY, pillH = chosen.Y-at.Y, chosen.H
-					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, k.Pill, radiusFull)
+					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, adaptiveInk.Pill, radiusFull)
 				}
 			}
 			return
 		}
-		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, k.Pill, radiusFull)
+		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)
 	})
 	return track, active
 }
@@ -549,12 +547,12 @@ func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) 
 }
 
 // toggle is a switch in the design's look.
-func toggle(k *Tokens, key string, on *ui.Signal[bool], name string) ui.Element {
+func toggle(key string, on *ui.Signal[bool], name string) ui.Element {
 	trackCol := ui.AnimateColorTo(func() style.Color {
 		if on.Get() {
-			return k.Accent
+			return adaptiveInk.Accent
 		}
-		return k.Track
+		return adaptiveInk.Track
 	}, ui.Snappy)
 	knobX := ui.AnimateTo(func() float32 {
 		return pick[float32](on.Get(), 16, 2)
@@ -574,18 +572,24 @@ func toggle(k *Tokens, key string, on *ui.Signal[bool], name string) ui.Element 
 	return sw
 }
 
-// card is the Mole card: large radius, no border.
-func card(k *Tokens) ui.Element {
-	return ui.Column().Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(k.Raise))
+// moreIconButton renders the standard trailing overflow menu button using
+// engine-level Group + GroupHover (0 Go bindings on hover).
+func moreIconButton(key string, menu func(*ui.Menu)) ui.Element {
+	more := ui.ButtonBase().Key(key).Style(stMoreBtn).Group()
+	more.PopoverMenuButton(menu)
+	more.Children(func() {
+		ui.Icon(icMore).Style(stMoreIcon)
+	})
+	return more
 }
 
-// artButton is a solid button in an album's colors, as the hero's Details.
-func artButton(text string, bg, fg style.Color) ui.Element {
-	b := ui.ButtonBase().Style(
-		style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(radiusControl),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Background(bg), style.Hover(style.Opacity(0.92)), style.Cursor(style.CursorPointer),
-	)
+// card is the Mole card: large radius, no border.
+func card() ui.Element {
+	return ui.Column().Style(stCard)
+}
+
+func artButtonFn(text string, bg, fg func() style.Color) ui.Element {
+	b := ui.ButtonBase().Style(stArtBtnBase, style.Background(bg))
 	b.Children(func() {
 		ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 	})
@@ -596,17 +600,17 @@ func artButton(text string, bg, fg style.Color) ui.Element {
 // AccentInk) always wins over the checked fill (Raise + Fg); MyGo applies
 // style.Checked after style.Focused, which would otherwise paint Raise behind
 // AccentInk text when the currently selected option is focused.
-func styleSelectItem(k *Tokens, item ui.Element, label string, checked func() bool) {
+func styleSelectItem(item ui.Element, label string, checked func() bool) {
 	item.Style(
 		style.Height(28), style.Padding(0, 10, 0, 10),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
 		style.Background(func() style.Color {
 			if item.Focused() {
-				return k.Accent
+				return adaptiveInk.Accent
 			}
 			if checked() {
-				return k.Raise
+				return adaptiveInk.Raise
 			}
 			return style.Color{}
 		}),
@@ -616,9 +620,9 @@ func styleSelectItem(k *Tokens, item ui.Element, label string, checked func() bo
 			style.FontSize(12.5),
 			style.TextColor(func() style.Color {
 				if item.Focused() {
-					return k.AccentInk
+					return adaptiveInk.AccentInk
 				}
-				return k.Fg
+				return adaptiveInk.Fg
 			}),
 			style.SingleLine(true),
 		)

@@ -338,7 +338,7 @@ func TestHeldCoverSurvivesIdleSweepUntilReleased(t *testing.T) {
 
 	// Advance well past idleClose and run sweep: held player must stay open.
 	f.clock = f.clock.Add(idleClose + 2*time.Minute)
-	f.sweep(f.clock)
+	f.sweep(f.clock, true)
 	if isClosed(f.started()[0]) {
 		t.Fatal("held player was evicted while mounted")
 	}
@@ -358,7 +358,7 @@ func TestHeldCoverSurvivesIdleSweepUntilReleased(t *testing.T) {
 	// Releasing updates used timestamp; once idle past idleClose it closes cleanly.
 	release()
 	f.clock = f.clock.Add(idleClose + time.Second)
-	f.sweep(f.clock)
+	f.sweep(f.clock, true)
 	waitClosed(t, f.started()[0], "released idle player")
 }
 
@@ -612,5 +612,139 @@ func TestStartupTrimConcurrentGetStopAllAndClose(t *testing.T) {
 				t.Fatalf("round %d: leftover .part file %s after Close", round, e.Name())
 			}
 		}
+	}
+}
+
+// TestMotionReactiveSignalAndPauseResume verifies that motion.Cache notifies
+// mounted views via per-master reactive signals without a global Sync, and that
+// Pause prevents mounted views from immediately re-opening players while hidden
+// until Resume is called.
+func TestMotionReactiveSignalAndPauseResume(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	m := h.master("reactive")
+
+	var got *ui.VideoPlayer
+	runs := 0
+	tt := ui.NewTester(func() {
+		ui.Effect(func() {
+			runs++
+			if sig, rel := f.Subscribe(m); sig != nil {
+				ui.OnCleanup(rel)
+				_ = sig.Get()
+			}
+			got = f.Get(m, 512)
+		})
+	}, 16, 16)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if got != nil || runs != 1 {
+		t.Fatalf("initial mount: got=%v runs=%d, want nil, 1", got, runs)
+	}
+
+	// Settle background fetch: per-master signal wakes the Effect automatically.
+	f.settle(t)
+	tt.Frame()
+	if got == nil {
+		t.Fatal("Effect did not wake with opened VideoPlayer without manual Sync")
+	}
+	if runs < 2 {
+		t.Errorf("expected reactive wake on load, runs=%d", runs)
+	}
+	first := got
+
+	// Pause closes player and wakes the Effect to see nil without starting a new load.
+	f.Pause()
+	tt.Frame()
+	if got != nil {
+		t.Fatal("after Pause, Effect still sees non-nil player")
+	}
+	waitClosed(t, f.started()[0], "paused player")
+	// Drain any queued prune callback; no new fetch or player open may happen while paused.
+	for draining := true; draining; {
+		select {
+		case fn := <-f.posted:
+			fn()
+		default:
+			draining = false
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	if len(f.started()) != 1 || h.asked("reactive") != 1 || got != nil {
+		t.Fatalf("paused cache started a new fetch: started=%d asked=%d got=%v", len(f.started()), h.asked("reactive"), got)
+	}
+
+	// Resume wakes the Effect, which kicks off reload from disk cache.
+	f.Resume()
+	tt.Frame()
+	for got == nil {
+		f.settle(t)
+		tt.Frame()
+	}
+	if got == first {
+		t.Fatalf("after Resume, expected a fresh player, got=%p first=%p", got, first)
+	}
+}
+
+// TestMotionMasterSubscriptionsReclaimedAfterUnmount verifies that browsing
+// across albums reclaims unsubscribed master signals instead of growing
+// c.masters unboundedly until Close.
+func TestMotionMasterSubscriptionsReclaimedAfterUnmount(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+
+	drain := func() {
+		for {
+			select {
+			case fn := <-f.posted:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+
+	active := ui.NewSignal(h.master("alb-0"))
+	tt := ui.NewTester(func() {
+		ui.Effect(func() {
+			m := active.Get()
+			if sig, rel := f.Subscribe(m); sig != nil {
+				ui.OnCleanup(rel)
+				_ = sig.Get()
+			}
+			_ = f.Get(m, 512)
+		})
+	}, 16, 16)
+	tt.Frame()
+
+	for i := range 6 {
+		m := h.master(fmt.Sprintf("alb-%d", i))
+		active.Set(m)
+		tt.Frame()
+		f.ready(t, m)
+		f.clock = f.clock.Add(time.Second)
+		drain()
+		tt.Frame()
+		drain()
+	}
+
+	if got := len(f.masters); got != 1 {
+		t.Fatalf("len(masters) while viewing 1 cover after browsing 6 = %d, want 1", got)
+	}
+	if _, ok := f.masters[h.master("alb-5")]; !ok {
+		t.Fatal("active cover alb-5 missing from masters index")
+	}
+
+	// Unmounting the view releases the final subscriber and prunes masters to 0.
+	tt.Close()
+	drain()
+	if got := len(f.masters); got != 0 {
+		t.Fatalf("len(masters) after unmount + prune = %d, want 0", got)
+	}
+	// Pause/Resume on an idle cache must also keep masters empty.
+	f.Pause()
+	f.Resume()
+	if got := len(f.masters); got != 0 {
+		t.Fatalf("len(masters) after Pause/Resume = %d, want 0", got)
 	}
 }

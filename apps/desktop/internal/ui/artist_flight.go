@@ -305,7 +305,7 @@ func (a *App) artistFlightQ(stage ui.Element) {
 
 	ui.Watch(func() artistWatchKey {
 		return artistWatchKey{
-			rev:          a.sig.rev.Get(),
+			rev:          a.sig.revArtist.Get(),
 			reduceMotion: c.Preferences().ReduceMotion,
 		}
 	}, func(_, _ artistWatchKey) {
@@ -709,12 +709,11 @@ func (a *App) artistFlyDest(el ui.Element) {
 	}))
 }
 
-func (a *App) artistAvatarImage(h client.SearchHit) ui.ImageSource {
-	img := a.Art.Get(h.ArtworkURL, 192)
-	if img == nil && a.artistFly.srcPx > 0 {
-		img = a.Art.Get(h.ArtworkURL, a.artistFly.srcPx)
+func (a *App) artistAvatarFallback(h client.SearchHit) ui.ImageSource {
+	if a.artistFly.srcPx > 0 {
+		return a.peekArt(h.ArtworkURL, a.artistFly.srcPx)
 	}
-	return img
+	return nil
 }
 
 func (a *App) artistFlyOverlay(_ ui.Element) {
@@ -731,7 +730,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 			over := ui.Box().Key("artist-fly").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
 			over.Children(func() {
 				widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revArtist.Get()
 					_ = a.sig.fly.Get()
 					h := f.hit
 					if a.Store.Search.Artist.ID != "" && a.Store.Search.Artist.Artist.ID != "" {
@@ -740,7 +739,11 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						h = f.leaving.Artist
 					}
 					return widgets.Cover{
-						Image:       a.artistAvatarImage(h),
+						ArtTemplate: h.ArtworkURL,
+						ArtPx:       192,
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
+						Image:       a.artistAvatarFallback(h),
 						Placeholder: hitPalette(h).Bg,
 						Size:        f.dst.W,
 						Radius:      radiusFull,

@@ -397,6 +397,7 @@ func (a *App) flyHeroUnpairedPill(el ui.Element, from string, part flightPart) {
 // flyPage shows a part.
 func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func() style.Color, roomFn func() float32) {
 	a.ensureSignals()
+	c := ui.Current()
 	f := &a.fly
 	size := spanSize(span)
 	a.registerDest(&flightDestReg{
@@ -418,7 +419,7 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func
 			_ = a.sig.fly.Get()
 			col := colorFn()
 			if f.moving && f.paired[part] == morphs && f.words[part] == nil && f.own[part] {
-				return f.src[part].color.Mix(col, f.travel())
+				return mixResolved(f.src[part].color, col, f.travel(), a.isDark(c))
 			}
 			return col
 		}),

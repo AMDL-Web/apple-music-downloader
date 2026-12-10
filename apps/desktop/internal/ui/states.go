@@ -14,57 +14,57 @@ import (
 )
 
 // skeleton is a shimmering placeholder bar.
-func skeleton(k *Tokens, w, h float32) ui.Element {
+func skeleton(w, h float32) ui.Element {
 	widthAttr := style.Width(style.Fill)
 	if w > 0 {
 		widthAttr = style.Width(w)
 	}
 	pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 	return ui.Box().Style(
-		widthAttr, style.Height(h), style.Radius(radiusInner), style.Background(k.Track),
+		widthAttr, style.Height(h), style.Radius(radiusInner), style.Background(adaptiveInk.Track),
 		ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
 	)
 }
 
 // loadingState holds the queue's place while the first list loads: rows
 // keep their height so nothing jumps when covers and titles arrive.
-func (a *App) loadingState(k *Tokens) {
+func (a *App) loadingState() {
 	ui.DynamicOn(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Act.StartErr()
 	}, func(startErr string) {
 		if startErr != "" {
-			a.startFailed(k)
+			a.startFailed()
 			return
 		}
 		ui.Column().Style(style.Grow(1)).Children(func() {
 			ui.Row().Style(style.Padding(18, 28), style.Gap(18), style.Align(style.Center)).Children(func() {
-				skeleton(k, 120, 120).Style(style.Radius(radiusCover))
+				skeleton(120, 120).Style(style.Radius(radiusCover))
 				ui.Column().Style(style.Grow(1), style.Gap(10)).Children(func() {
-					skeleton(k, 140, 10)
-					skeleton(k, 360, 22)
-					skeleton(k, 0, 8)
+					skeleton(140, 10)
+					skeleton(360, 22)
+					skeleton(0, 8)
 				})
 			})
 			ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(10), style.Align(style.Center)).Children(func() {
 				display(locales.NavQueue(), 22)
 				ui.DynamicOn(func() bool {
-					_ = a.sig.rev.Get()
+					_ = a.sig.appRuntime.Get()
 					return a.Act.Starting()
 				}, func(starting bool) {
 					text := locales.SidebarConnecting()
 					if starting {
 						text = locales.StateStartingBackend()
 					}
-					pill(k, pillWait, nil, text)
+					pill(pillWait, nil, text)
 				})
 			})
 			for i := 0; i < 5; i++ {
-				ui.Row().Key(i).Style(style.Padding(10, 18), style.Gap(14), style.Align(style.Center), style.BorderColor(k.Line), style.BorderWidth(1, 0, 0, 0)).Children(func() {
-					skeleton(k, 44, 44)
+				ui.Row().Key(i).Style(style.Padding(10, 18), style.Gap(14), style.Align(style.Center), style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+					skeleton(44, 44)
 					ui.Column().Style(style.Grow(1), style.Gap(7)).Children(func() {
-						skeleton(k, float32(120+i*37%140), 10)
-						skeleton(k, 0, 5)
+						skeleton(float32(120+i*37%140), 10)
+						skeleton(0, 5)
 					})
 				})
 			}
@@ -74,7 +74,7 @@ func (a *App) loadingState(k *Tokens) {
 
 // offlineBanner says the backend stopped answering, when it is tried next,
 // and how old the list below it is.
-func (a *App) offlineBanner(k *Tokens) {
+func (a *App) offlineBanner() {
 	c := ui.Current()
 	s := a.Store
 	where := hostOf(a.Settings.RemoteURL)
@@ -90,7 +90,7 @@ func (a *App) offlineBanner(k *Tokens) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
 		_ = tick.Get()
 		if cancel != nil {
 			cancel()
@@ -104,10 +104,10 @@ func (a *App) offlineBanner(k *Tokens) {
 		style.Padding(10, 18, 0, 18),
 		a.revealMotion(),
 	).Children(func() {
-		ui.Column().Style(style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(k.BadSoft)).Children(func() {
-			ui.Text(heading).Style(style.FontWeight(600), style.TextColor(k.Bad))
+		ui.Column().Style(style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(adaptiveInk.BadSoft)).Children(func() {
+			ui.Text(heading).Style(style.FontWeight(600), style.TextColor(adaptiveInk.Bad))
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revConn.Get()
 				_ = tick.Get()
 				msg := locales.StateNoAnswerFrom(where)
 				if wait := s.Conn.RetryAt.Sub(c.Now()); wait > 0 {
@@ -119,7 +119,7 @@ func (a *App) offlineBanner(k *Tokens) {
 				return msg
 			}).Style(style.FontSize(12.5))
 			ui.Row().Style(style.Gap(8)).Children(func() {
-				button(k, buttonPlain, locales.StateChangeServer(), nil).OnClick(func() {
+				button(buttonPlain, locales.StateChangeServer(), nil).OnClick(func() {
 					a.GoSettings("connection")
 				})
 			})
@@ -128,11 +128,11 @@ func (a *App) offlineBanner(k *Tokens) {
 }
 
 // startFailed explains why the standalone backend did not start.
-func (a *App) startFailed(k *Tokens) {
-	ui.Column().Style(style.Margin(18), style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(k.BadSoft)).Children(func() {
-		ui.Text(locales.StateBackendDidNotStart()).Style(style.FontWeight(600), style.TextColor(k.Bad))
+func (a *App) startFailed() {
+	ui.Column().Style(style.Margin(18), style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(adaptiveInk.BadSoft)).Children(func() {
+		ui.Text(locales.StateBackendDidNotStart()).Style(style.FontWeight(600), style.TextColor(adaptiveInk.Bad))
 		ui.Text(a.Act.StartErr()).Style(style.FontSize(12.5), style.Font(MonoFont))
-		button(k, buttonPlain, locales.ActionCheckSetup(), nil).Style(style.AlignSelf(style.Start)).OnClick(func() {
+		button(buttonPlain, locales.ActionCheckSetup(), nil).Style(style.AlignSelf(style.Start)).OnClick(func() {
 			a.OpenSetup(a.Settings.Mode)
 		})
 	})
@@ -150,7 +150,7 @@ func (a *App) narrowTab() bool {
 
 // emptyQueue is the first launch, or a tab with nothing in it. quiet leaves
 // out the drawing, under a hero that already holds the eye.
-func (a *App) emptyQueue(k *Tokens, quiet bool) {
+func (a *App) emptyQueue(quiet bool) {
 	if quiet {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Padding(24)).Children(func() {
 			ui.Text(func() string {
@@ -177,7 +177,7 @@ func (a *App) emptyQueue(k *Tokens, quiet bool) {
 				if i == 2 {
 					attrs = append(attrs, ui.GradientFill(ui.LinearGradient{From: style.Hex("#7d93bd"), To: style.Hex("#05104b"), Angle: 160}))
 				} else {
-					attrs = append(attrs, style.BorderWidth(1.5), style.BorderColor(k.Line2), style.BorderStyle(style.Dashed))
+					attrs = append(attrs, style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Line2), style.BorderStyle(style.Dashed))
 				}
 				ui.Box().Key(i).Style(attrs...)
 			}
@@ -189,7 +189,7 @@ func (a *App) emptyQueue(k *Tokens, quiet bool) {
 			display(locales.LibraryNothingHere(), 24)
 		}, func() {
 			display(locales.StateNothingDownloading(), 24)
-			button(k, buttonPrimary, locales.StateNewDownload(), nil).Style(style.Height(36), style.Padding(0, 16, 0, 16)).OnClick(func() {
+			button(buttonPrimary, locales.StateNewDownload(), nil).Style(style.Height(36), style.Padding(0, 16, 0, 16)).OnClick(func() {
 				a.FocusField()
 			})
 		})
@@ -199,26 +199,26 @@ func (a *App) emptyQueue(k *Tokens, quiet bool) {
 // unreachable stands in for a screen that reads the backend and has read
 // nothing yet, when the backend did not start or does not answer. It
 // reports whether it showed anything.
-func (a *App) unreachable(k *Tokens) bool {
+func (a *App) unreachable() bool {
 	s := a.Store
 	switch {
 	case a.Act.StartErr() != "":
-		a.startFailed(k)
+		a.startFailed()
 	case s.Client() == nil:
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
 			text := locales.SidebarNotConnected()
 			if a.Act.Starting() {
 				text = locales.StateStartingBackend()
 			}
-			pill(k, pillWait, nil, text)
+			pill(pillWait, nil, text)
 			if a.Settings.Mode == "" {
-				button(k, buttonPrimary, locales.StateSetUpAMDL(), nil).OnClick(func() {
+				button(buttonPrimary, locales.StateSetUpAMDL(), nil).OnClick(func() {
 					a.OpenSetup("")
 				})
 			}
 		})
 	case s.Conn.Phase == client.Offline:
-		a.offlineBanner(k)
+		a.offlineBanner()
 	default:
 		return false
 	}

@@ -283,7 +283,13 @@ func (q *QueueList) Ready() bool {
 
 // noteLoaded sets Loaded once the snapshot and the queue's first reads are
 // in; it stays set.
-func (s *Store) noteLoaded() { s.Loaded = s.Loaded || (s.snapshotIn && s.Queue.Ready()) }
+func (s *Store) noteLoaded() {
+	was := s.Loaded
+	s.Loaded = s.Loaded || (s.snapshotIn && s.Queue.Ready())
+	if !was && s.Loaded {
+		s.markDirty(DirtyJobs | DirtyJobStatus | DirtyQueue | DirtySummary)
+	}
+}
 
 // QueueRows are the rows tab t lists after Up next, newest activity first:
 // as far as every stream not read to its end goes, so a row read later
@@ -419,6 +425,7 @@ func (s *Store) MoreQueue(t Tab) {
 	st := &l.streams[pick]
 	offset := len(st.items)
 	l.More, st.want = PageLoading, offset+queuePage
+	s.markDirty(DirtyQueue)
 	c, ctx, view := s.client, s.ctx, l.views[pick]
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
@@ -479,6 +486,7 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 	l.busy, l.stale = true, false
 	if !l.read {
 		l.Status, l.Err = SearchLoading, ""
+		s.markDirty(DirtyQueue)
 	}
 	var want [streamCount]int
 	for i := range want {
@@ -508,9 +516,11 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 			switch {
 			case err != nil && !l.read:
 				l.Status, l.Err = SearchFailed, Reason(err)
+				s.markDirty(DirtyQueue)
 			case err != nil:
 				// What the tab shows stays; the next change reads again.
 				l.stale = true
+				s.markDirty(DirtyQueue)
 			default:
 				for i := range streams {
 					if want[i] < l.streams[i].want {
@@ -656,6 +666,7 @@ func (q *QueueList) count(s *Store) {
 		return
 	}
 	q.countBusy = true
+	s.markDirty(DirtyQueue)
 	go func() {
 		var (
 			sum     client.LibrarySummary
@@ -726,6 +737,7 @@ func (q *QueueList) count(s *Store) {
 				q.countAgain = false
 				q.count(s)
 			}
+			s.markDirty(DirtyQueue)
 		})
 	}()
 }

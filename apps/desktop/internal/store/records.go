@@ -111,6 +111,8 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 	if had && old == mark {
 		return
 	}
+	s.markRecordDirty(ref)
+	s.markDirty(DirtyLibrary)
 	s.bumpJobs()
 	if ref.Kind == domain.ResourceAlbum || ref.Kind == domain.ResourcePlaylist {
 		s.albumMoved(ref)
@@ -127,8 +129,11 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	s.Records.gone[ref] = true
 	delete(s.Library.Kept, ref.ID)
 	delete(s.Library.Marks, ref)
+	s.markRecordDirty(ref)
+	s.markDirty(DirtyLibrary)
 	s.bumpJobs()
 	s.Queue.dropRecord(ref)
+	s.bumpQueue()
 	if ref.Kind == domain.ResourceAlbum || ref.Kind == domain.ResourcePlaylist {
 		s.albumMoved(ref)
 	}
@@ -149,6 +154,7 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 		// run for it: the Library marks it as kept.
 		if r.Status == domain.SubmitAccepted || r.Status == domain.SubmitAlreadyDownloaded || r.Status == domain.SubmitDuplicateActive {
 			s.Library.recordMoved(*r.Resource)
+			s.markDirty(DirtyLibrary)
 		}
 		job := ""
 		switch {
@@ -164,6 +170,7 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 		mark.Kind, mark.ID, mark.ActiveJobID = r.Resource.Kind, r.Resource.ID, job
 		s.Records.marks[*r.Resource] = mark
 		delete(s.Records.gone, *r.Resource)
+		s.markRecordDirty(*r.Resource)
 		s.bumpJobs()
 	}
 }
@@ -331,10 +338,11 @@ func (s *Store) Resume(ref domain.ResourceRef) {
 // markAction runs a record action that answers the record's mark, and
 // keeps the mark.
 func (s *Store) markAction(ref domain.ResourceRef, act func(*client.Client, context.Context, domain.ResourceKind, string) (domain.ResourceMark, error), done string) {
+	ctx := s.ctx
 	s.recordAction(ref, func(c *client.Client) error {
-		m, err := act(c, s.ctx, ref.Kind, ref.ID)
+		m, err := act(c, ctx, ref.Kind, ref.ID)
 		if err == nil && m.ID != "" {
-			s.post(func() { s.putMark(m) })
+			s.postIf(ctx, func() { s.putMark(m) })
 		}
 		return err
 	}, done)
@@ -386,10 +394,12 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				s.Records.marks[ref] = mark
+				s.markRecordDirty(ref)
 				for _, songID := range songs {
 					if songID != "" {
 						s.Search.sent[HitKey(client.SearchHit{Type: "song", ID: songID})] = job.ID
 						delete(s.Search.gone, job.ID)
+						s.markDirty(DirtySearch)
 					}
 				}
 				s.setNotice(locales.StoreDownloadingAgain(name), false)
@@ -397,6 +407,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 				for _, songID := range songs {
 					if songID != "" {
 						delete(s.Search.sent, HitKey(client.SearchHit{Type: "song", ID: songID}))
+						s.markDirty(DirtySearch)
 					}
 				}
 				s.setNotice(locales.StoreWaitsToDownloadAgain(name), false)

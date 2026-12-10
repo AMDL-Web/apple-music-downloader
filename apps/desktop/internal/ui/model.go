@@ -178,6 +178,7 @@ type App struct {
 	scrollSeen    map[string]float32
 	scrolledAt    time.Time
 	appliedThemes map[*ui.Context]appliedTheme
+	darkMemos     map[*ui.Context]*ui.Memo[bool]
 
 	albumList       *ui.ScrollState
 	albumListKey    string
@@ -280,27 +281,71 @@ type App struct {
 	panelH float32
 }
 
-// tokens returns the colors of the current appearance.
+// registerDarkMemo creates the single per-window Memo reading c.Theme().Dark
+// so non-dark theme updates (such as inactive-window dimming) never wake WCAG,
+// backdrop, or flight consumers.
+func (a *App) registerDarkMemo(c *ui.Context) *ui.Memo[bool] {
+	a.ensureSignals()
+	m := ui.NewMemo(func() bool {
+		return a.resolveDark(c)
+	})
+	if a.darkMemos == nil {
+		a.darkMemos = map[*ui.Context]*ui.Memo[bool]{}
+	}
+	a.darkMemos[c] = m
+	ui.OnCleanup(func() { delete(a.darkMemos, c) })
+	return m
+}
+
+func (a *App) resolveDark(c *ui.Context) bool {
+	dark := true
+	if c != nil {
+		dark = c.Theme().Dark
+	}
+	if a.sig.ready {
+		_ = a.sig.theme.Get()
+	}
+	switch a.effectiveTheme() {
+	case "light":
+		return false
+	case "dark":
+		return true
+	default:
+		return dark
+	}
+}
+
+// isDark reports whether c's window theme is dark, subscribing reactive
+// callers to the per-window dark Memo rather than raw c.Theme().
+func (a *App) isDark(c *ui.Context) bool {
+	if c != nil {
+		if m := a.darkMemos[c]; m != nil {
+			return m.Get()
+		}
+	}
+	return a.resolveDark(c)
+}
+
+func rawTokensFor(dark bool) *Tokens {
+	if dark {
+		return &DarkTokens
+	}
+	return &LightTokens
+}
+
+// rawTokens returns the concrete sRGB Tokens for c's active appearance (for
+// WCAG contrast, backdrop shaders, and per-frame flight color interpolation).
+func (a *App) rawTokens(c *ui.Context) *Tokens {
+	return rawTokensFor(a.isDark(c))
+}
+
+// tokens returns the concrete sRGB colors of the current appearance.
 func (a *App) tokens() *Tokens {
 	return a.tokensFor(a.uiCtx())
 }
 
 func (a *App) tokensFor(c *ui.Context) *Tokens {
-	dark := c.Theme().Dark
-	switch {
-	case a.Theme == "light":
-		dark = false
-	case a.Theme == "dark":
-		dark = true
-	case a.Settings.Theme == "light":
-		dark = false
-	case a.Settings.Theme == "dark":
-		dark = true
-	}
-	if dark {
-		return &DarkTokens
-	}
-	return &LightTokens
+	return a.rawTokens(c)
 }
 
 // Go switches the main window to a screen, forgetting where Back would
@@ -394,7 +439,12 @@ func (a *App) Back() {
 func (a *App) FocusField() { a.Go(ScreenHome) }
 
 // PanelClosed forgets the tray panel's size, so the next one fits again.
-func (a *App) PanelClosed() { a.panelH = 0 }
+func (a *App) PanelClosed() {
+	a.panelH = 0
+	if a.sig.ready {
+		a.sig.panelOpen = false
+	}
+}
 
 // ClearTextCache drops cached per-frame formatted strings, e.g. when the UI
 // language changes.

@@ -62,7 +62,7 @@ func (a *App) View() {
 	})
 
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		a.set.login.settle(a.Store.Login)
 		a.su.login.settle(a.Store.Login)
 	})
@@ -74,9 +74,14 @@ func (a *App) View() {
 	})
 	a.followWidth(winSize.Peek().Width)
 
+	// Pause high-frequency Store domain fanout while the main window is hidden.
+	ui.Watch(hidden.Get, func(h, _ bool) {
+		a.SetWindowHidden(h)
+	})
+
 	// Redirect away from Library if the last Apple Library account is disabled.
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		return a.sig.screen.Get() == ScreenLibrary && a.Store.Server.Accounts != nil && !a.Store.AppleLibraryOn()
 	}, func(leave, _ bool) {
 		if leave {
@@ -115,13 +120,18 @@ func (a *App) View() {
 			cancelETA()
 		}
 	})
+	nowRunning := ui.NewMemo(func() bool {
+		_ = a.sig.revJobStatus.Get()
+		return a.Store != nil && a.Store.Now() != nil
+	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		running := nowRunning.Get()
+		isHidden := hidden.Get()
 		if cancelETA != nil {
 			cancelETA()
 			cancelETA = nil
 		}
-		if a.Store != nil && a.Store.Now() != nil && !hidden.Get() {
+		if running && !isHidden {
 			var tick func()
 			tick = func() {
 				a.bumpETA()
@@ -132,134 +142,125 @@ func (a *App) View() {
 	})
 
 	ui.OnCleanup(func() { a.forgetTheme(c) })
-	a.syncThemeAlpha(c, a.scrollbarAlpha(c))
+	a.syncTheme(c)
 	ui.Watch(a.sig.theme.Get, func(string, string) {
-		a.syncThemeAlpha(c, a.scrollbarAlpha(c))
+		a.syncTheme(c)
 	})
+	a.registerDarkMemo(c)
 
-	ui.DynamicOn(func() bool {
-		_ = a.sig.theme.Get()
-		return a.tokensFor(c).Dark
-	}, func(dark bool) {
-		k := &LightTokens
-		if dark {
-			k = &DarkTokens
+	shown := func() bool {
+		return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
+	}
+	side := ui.AnimateTo(func() float32 {
+		if shown() {
+			return sidebarWidth
 		}
+		return 0
+	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
 
-		shown := func() bool {
-			return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
+	ui.Effect(func() {
+		_ = a.isCompact()
+	})
+	pageWidth := func() float32 {
+		sw := side.Get()
+		if sw < 0.5 {
+			sw = 0
 		}
-		side := ui.AnimateTo(func() float32 {
-			if shown() {
-				return sidebarWidth
-			}
-			return 0
-		}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+		return max(0, winSize.Get().Width-sw)
+	}
 
-		ui.Effect(func() {
-			_ = a.isCompact()
-		})
-		pageWidth := func() float32 {
-			sw := side.Get()
-			if sw < 0.5 {
-				sw = 0
-			}
-			return max(0, winSize.Get().Width-sw)
-		}
+	root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	a.linkTarget(root)
+	a.bindOrderRoot(root)
+	a.bindQueueRoot(root)
+	a.flightQ(root)
 
-		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
-		a.linkTarget(root)
-		a.bindOrderRoot(root)
-		a.bindQueueRoot(root)
-		a.flightQ(root)
-
-		root.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-				a.sidebar(k, vib, side)
-				main := ui.Box().Style(
-					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(k.Ground),
-					s.Overflow(func() s.OverflowMode {
-						_ = a.sig.fly.Get()
-						if !a.fly.overSidebar() {
-							return s.Clip
-						}
-						return s.Visible
-					}),
-				)
-				mainSize := main.Size()
-				ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
-					a.fly.main = main.LayoutBounds()
-					a.sig.mainSize.Set(sz)
-				})
-				ui.Effect(func() {
-					_ = mainSize.Get()
+	root.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			a.sidebar(vib, side)
+			main := ui.Box().Style(
+				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(adaptiveInk.Ground),
+				s.Overflow(func() s.OverflowMode {
 					_ = a.sig.fly.Get()
-					a.fly.main = main.LayoutBounds()
-				})
-				main.Children(func() {
-					// Absolute children paint above the flow, in the order they
-					// are built, so the content is a layer of its own over the
-					// backdrop.
-					a.backdrop(k)
-					content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
-					a.growUnder(content)
-					content.Children(func() {
-						ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
-							a.setupScreen(k)
-						}, func() {
-							a.titleBar(k, shown, func() bool {
-								_ = a.sig.fly.Get()
-								return !a.fly.grow
-							})
-							ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(k, pageWidth) })
+					if !a.fly.overSidebar() {
+						return s.Clip
+					}
+					return s.Visible
+				}),
+			)
+			mainSize := main.Size()
+			ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
+				a.fly.main = main.LayoutBounds()
+				a.sig.mainSize.Set(sz)
+			})
+			ui.Effect(func() {
+				_ = mainSize.Get()
+				_ = a.sig.fly.Get()
+				a.fly.main = main.LayoutBounds()
+			})
+			main.Children(func() {
+				// Absolute children paint above the flow, in the order they
+				// are built, so the content is a layer of its own over the
+				// backdrop.
+				a.backdrop()
+				content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+				a.growUnder(content)
+				content.Children(func() {
+					ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
+						a.setupScreen()
+					}, func() {
+						a.titleBar(shown, func() bool {
+							_ = a.sig.fly.Get()
+							return !a.fly.grow
 						})
+						ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(pageWidth) })
 					})
+				})
+				ui.Show(func() bool {
+					_ = a.sig.fly.Get()
+					sc := a.sig.screen.Get()
+					return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
+				}, func() {
+					a.growDim()
+					a.growSurface(shown, pageWidth)
 					ui.Show(func() bool {
 						_ = a.sig.fly.Get()
-						sc := a.sig.screen.Get()
-						return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
+						return a.fly.moving
 					}, func() {
-						a.growDim()
-						a.growSurface(k, shown, pageWidth)
-						ui.Show(func() bool {
-							_ = a.sig.fly.Get()
-							return a.fly.moving
-						}, func() {
-							a.flightGuard()
-						})
-					})
-					// Home's field is where links land there; elsewhere a card
-					// over the page shows it.
-					ui.Show(func() bool {
-						return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
-					}, func() {
-						a.dropZone(k)
+						a.flightGuard()
 					})
 				})
+				// Home's field is where links land there; elsewhere a card
+				// over the page shows it.
+				ui.Show(func() bool {
+					return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
+				}, func() {
+					a.dropZone()
+				})
 			})
-			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
-				a.sidebarToggle(k)
-			})
-			a.codecDragGhost(k)
-			a.queueDragGhost(k)
 		})
-		a.deleteDialog(k)
-		a.removeDialog(k)
-		a.clearDialog(k)
-		a.artistConfirmDialog(k)
-		a.downloadSheet(k)
-		a.hookDialog(k)
-		a.toast(k)
-		a.tunePanel(k)
-		a.scrollbars()
-		// Last: keep root transparent when vibrancy paints behind the sidebar.
-		c.Root().Style(s.Background(func() s.Color {
-			if vib.Get() {
-				return s.Transparent
-			}
-			return k.Ground
-		}))
+		ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
+			a.sidebarToggle()
+		})
+		a.codecDragGhost()
+		a.queueDragGhost()
 	})
+	a.deleteDialog()
+	a.removeDialog()
+	a.clearDialog()
+	a.artistConfirmDialog()
+	a.downloadSheet()
+	a.hookDialog()
+	a.toast()
+	a.tunePanel()
+	a.scrollbars()
+	// Last: keep root transparent when vibrancy paints behind the sidebar.
+	c.Root().Style(s.Background(func() s.Color {
+		if vib.Get() {
+			return s.Transparent
+		}
+		return adaptiveInk.Ground
+	}))
 }
 
 // shortcuts are the window's keys: Cmd+1 home, Cmd+2 the queue, Cmd+3 the
@@ -319,7 +320,7 @@ func captionGapFor(goos string) float32 {
 // titleBar is the content's top strip, which drags the window, clear of
 // the window controls; with the sidebar closed it keeps the traffic lights
 // and the sidebar button (sidebarToggle) on the content's own ground.
-func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
+func (a *App) titleBar(sidebar, page func() bool) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	ui.Row().Style(
@@ -352,14 +353,15 @@ func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
 				text string
 			}
 			ui.DynamicOn(func() backKey {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revSearch.Get()
+				_ = a.sig.revArtist.Get()
 				in := a.sig.screen.Get() == ScreenAlbum
 				if in {
 					a.fly.back = a.backLabel()
 				}
 				return backKey{in: in, text: a.fly.back}
 			}, func(bk backKey) {
-				b := button(k, buttonGhost, bk.text, icBack)
+				b := button(buttonGhost, bk.text, icBack)
 				a.flyFade(b)
 				b.OnClick(func() {
 					if a.Screen == ScreenAlbum {
@@ -371,14 +373,14 @@ func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
 			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
 			a.flyFadeClear(acts)
 			acts.Children(func() {
-				a.titleActionsBar(k, func() bool { return a.sig.screen.Get() == ScreenAlbum })
+				a.titleActionsBar(func() bool { return a.sig.screen.Get() == ScreenAlbum })
 			})
 		})
 	})
 }
 
 // toast shows the store's latest notice for a few seconds.
-func (a *App) toast(k *Tokens) {
+func (a *App) toast() {
 	c := ui.Current()
 	tick := ui.NewSignal(uint64(0))
 	var cancel func()
@@ -388,7 +390,9 @@ func (a *App) toast(k *Tokens) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revNotice.Get()
+		_ = a.sig.dropping.Get()
+		_ = a.sig.dropSinceNano.Get()
 		_ = tick.Get()
 		if cancel != nil {
 			cancel()
@@ -414,7 +418,9 @@ func (a *App) toast(k *Tokens) {
 		}
 	})
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revNotice.Get()
+		_ = a.sig.dropping.Get()
+		_ = a.sig.dropSinceNano.Get()
 		_ = tick.Get()
 		if a.waited(a.dropping != "", a.dropSince) {
 			return true
@@ -430,7 +436,12 @@ func (a *App) toast(k *Tokens) {
 				dock     bool
 			}
 			ui.DynamicOn(func() toastKey {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revNotice.Get()
+				_ = a.sig.dropping.Get()
+				_ = a.sig.dropSinceNano.Get()
+				_ = a.sig.screen.Get()
+				_ = a.sig.revOmni.Get()
+				_ = a.sig.artistActive.Get()
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
@@ -440,12 +451,12 @@ func (a *App) toast(k *Tokens) {
 				}
 				return toastKey{text: text, err: n.Error && !dropping, dropping: dropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
-				ic, col := icCheck, k.OK
+				ic, col := icCheck, adaptiveInk.ToastOK
 				if tk.err {
-					ic, col = icCross, k.Bad
+					ic, col = icCross, adaptiveInk.ToastBad
 				}
 				if tk.dropping {
-					ic, col = icLink, k.Accent
+					ic, col = icLink, adaptiveInk.ToastAccent
 				}
 				bottom := float32(24)
 				if tk.dock {
@@ -454,11 +465,11 @@ func (a *App) toast(k *Tokens) {
 				ui.Row().Style(
 					s.Attach(s.AnchorBottom, s.AnchorBottom), s.Bottom(bottom),
 					s.Padding(9, 14, 9, 14), s.Gap(8), s.Radius(radiusFull), s.Align(s.Center),
-					s.Background(k.Pill),
+					s.Background(adaptiveInk.Pill),
 					s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
 				).Children(func() {
-					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col.Mix(k.PillInk, 0.2)))
-					ui.Text(tk.text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(k.PillInk))
+					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col))
+					ui.Text(tk.text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(adaptiveInk.PillInk))
 				})
 			})
 		})

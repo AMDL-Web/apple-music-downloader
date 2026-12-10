@@ -80,7 +80,10 @@ type StorageProbeState struct {
 
 // refreshServer reads the server's state again on the next WatchServer,
 // keeping the last read on screen until the new one lands.
-func (s *Store) refreshServer() { s.Server.stale = true }
+func (s *Store) refreshServer() {
+	s.Server.stale = true
+	s.markDirty(DirtyServer)
+}
 
 // Stale reports whether a mutation marked the server snapshot stale and no
 // refresh is currently in flight, so retained views can kick off WatchServer
@@ -125,6 +128,7 @@ func (s *Store) WatchAccounts() {
 				return false
 			}
 			s.Server.Accounts = next
+			s.markDirty(DirtyServer | DirtySearch)
 			return true
 		})
 	}()
@@ -258,6 +262,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				}
 			}
 			*sv = next
+			s.markDirty(DirtyServer | DirtyHooks | DirtySearch)
 			if shouldAutoProbe {
 				s.ProbeStorage(false)
 			}
@@ -354,6 +359,7 @@ func (s *Store) ProbeStorage(refresh bool) {
 	sv.StorageProbe.Since = s.now()
 	sv.StorageProbe.Err = ""
 	sv.StorageProbe.seq = seq
+	s.markDirty(DirtyServer)
 	c, ctx := s.client, s.ctx
 	go func() {
 		res, err := c.ProbeStorage(ctx, refresh)
@@ -364,6 +370,7 @@ func (s *Store) ProbeStorage(refresh bool) {
 			sv.StorageProbe.Testing = false
 			if err != nil {
 				sv.StorageProbe.Err = Reason(err)
+				s.markDirty(DirtyServer)
 				return
 			}
 			cp := res

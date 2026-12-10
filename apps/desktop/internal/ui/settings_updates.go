@@ -15,7 +15,7 @@ import (
 
 // updatesSettings is Settings → Updates: the app's version, manual check and
 // install controls, and the user's automatic update preferences.
-func (a *App) updatesSettings(k *Tokens) {
+func (a *App) updatesSettings() {
 	c := ui.Current()
 	u := a.Updater
 	type updateCardKey struct {
@@ -35,9 +35,10 @@ func (a *App) updatesSettings(k *Tokens) {
 		installed  string
 		errMsg     string
 	}
-	ui.Column().Key("update-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(k.Line), style.Background(k.Raise)).Children(func() {
+	ui.Column().Key("update-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Background(adaptiveInk.Raise)).Children(func() {
 		ui.DynamicOn(func() updateCardKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revUpdater.Get()
+			_ = a.sig.appRuntime.Get()
 			cur := a.Updater
 			version := buildinfo.Get().Version
 			if cur != nil && cur.Current != "" {
@@ -73,10 +74,10 @@ func (a *App) updatesSettings(k *Tokens) {
 			}
 			return uk
 		}, func(_ updateCardKey) {
-			a.updateStatusCard(k, a.Updater)
+			a.updateStatusCard(a.Updater)
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revUpdater.Get()
 			return a.Updater != nil && a.Updater.State == updater.PhaseDownloading
 		}, func() {
 			lastProgress := ui.Untrack(func() float64 {
@@ -91,7 +92,7 @@ func (a *App) updatesSettings(k *Tokens) {
 				a.revealMotion(),
 			).Children(func() {
 				ui.ProgressBar(func() float64 {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revUpdater.Get()
 					cur := a.Updater
 					if cur == nil {
 						return lastProgress
@@ -114,14 +115,14 @@ func (a *App) updatesSettings(k *Tokens) {
 	})
 
 	skippedVer := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.appRuntime.Get()
 		return strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v")
 	}
 	ui.Show(func() bool { return skippedVer() != "" }, func() {
 		lastSkipped := ui.Untrack(skippedVer)
 		ui.Row().Key("update-skipped").Style(
 			style.Padding(10, 16), style.Gap(12), style.Radius(radiusControl),
-			style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Center),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
 			a.revealMotion(),
 		).Children(func() {
 			ui.Text(func() string {
@@ -129,8 +130,8 @@ func (a *App) updatesSettings(k *Tokens) {
 					lastSkipped = v
 				}
 				return locales.UpdatesSkippedMsg(lastSkipped)
-			}).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.Grow(1), style.Shrink(1))
-			button(k, buttonGhost, locales.ActionClear(), nil).OnClick(func() {
+			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.Shrink(1))
+			button(buttonGhost, locales.ActionClear(), nil).OnClick(func() {
 				next := a.Settings
 				next.SkippedVersion = ""
 				a.set.draft.SkippedVersion = ""
@@ -142,12 +143,12 @@ func (a *App) updatesSettings(k *Tokens) {
 
 	autoCheckSig := ui.NewSignal(a.Settings.AutoCheckUpdates)
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.AutoCheckUpdates
 	}, func(v, _ bool) {
 		autoCheckSig.Set(v)
 	})
-	settingRow(k, "auto-check-updates", autoCheckSig,
+	settingRow("auto-check-updates", autoCheckSig,
 		locales.UpdatesAutoCheckTitle(),
 		locales.UpdatesAutoCheckHelp()).OnChange(func() {
 		on := autoCheckSig.Peek()
@@ -160,20 +161,21 @@ func (a *App) updatesSettings(k *Tokens) {
 
 	autoDownloadSig := ui.NewSignal(a.Settings.AutoDownloadUpdates)
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.AutoDownloadUpdates
 	}, func(v, _ bool) {
 		autoDownloadSig.Set(v)
 	})
 	downloadOff := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.appRuntime.Get()
+		_ = a.sig.revUpdater.Get()
 		return !a.Settings.AutoCheckUpdates || (u != nil && !u.CanInstall)
 	}
 	downloadHelp := locales.UpdatesAutoDownloadHelp()
 	if u != nil && !u.CanInstall && !u.Demo {
 		downloadHelp = locales.UpdatesAutoDownloadUnavailableHelp()
 	}
-	settingRowDisabled(k, "auto-download-updates", autoDownloadSig,
+	settingRowDisabled("auto-download-updates", autoDownloadSig,
 		locales.UpdatesAutoDownloadTitle(), downloadHelp, downloadOff).OnChange(func() {
 		on := autoDownloadSig.Peek()
 		next := a.Settings
@@ -185,12 +187,12 @@ func (a *App) updatesSettings(k *Tokens) {
 
 	preSig := ui.NewSignal(a.Settings.IncludePrereleases)
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.IncludePrereleases
 	}, func(v, _ bool) {
 		preSig.Set(v)
 	})
-	settingRow(k, "include-prereleases", preSig,
+	settingRow("include-prereleases", preSig,
 		locales.UpdatesPrereleasesTitle(),
 		locales.UpdatesPrereleasesHelp()).OnChange(func() {
 		on := preSig.Peek()
@@ -202,7 +204,7 @@ func (a *App) updatesSettings(k *Tokens) {
 	})
 }
 
-func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
+func (a *App) updateStatusCard(u *updater.Updater) {
 	c := ui.Current()
 	version := buildinfo.Get().Version
 	if u != nil && u.Current != "" {
@@ -211,8 +213,8 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 	title := "AMDL " + updater.DisplayVersion(version)
 
 	if u == nil {
-		updateRow(k, updateGlyphIdle, title, locales.UpdatesReady(), func() {
-			button(k, buttonPlain, locales.ActionReleases(), nil).OnClick(func() {
+		updateRow(updateGlyphIdle, title, locales.UpdatesReady(), func() {
+			button(buttonPlain, locales.ActionReleases(), nil).OnClick(func() {
 				a.Act.OpenURL(updater.ReleaseURL(updater.DefaultRepo, ""))
 			})
 		})
@@ -230,8 +232,8 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 			label = locales.UpdatesCheckNow()
 			glyph = updateGlyphIdle
 		}
-		updateRow(k, glyph, title, status, func() {
-			buttonRoom(k, buttonPlain, label, locales.UpdatesCheckNow(), nil, true)
+		updateRow(glyph, title, status, func() {
+			buttonRoom(buttonPlain, label, locales.UpdatesCheckNow(), nil, true)
 		})
 
 	case updater.PhaseUpToDate:
@@ -243,8 +245,8 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 				status = locales.UpdatesUpToDateAt(format.Clock(u.CheckedAt))
 			}
 		}
-		updateRow(k, updateGlyphOK, title, status, func() {
-			buttonRoom(k, buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).OnClick(func() {
+		updateRow(updateGlyphOK, title, status, func() {
+			buttonRoom(buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).OnClick(func() {
 				u.CheckNow()
 				a.Sync()
 			})
@@ -268,22 +270,22 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 		default:
 			status = locales.UpdatesAvailable(ver)
 		}
-		updateRow(k, updateGlyphNew, title, status, func() {
+		updateRow(updateGlyphNew, title, status, func() {
 			if u.CanInstall && rel != nil && rel.Install != nil {
-				button(k, buttonPrimary, locales.UpdatesInstall(), nil).OnClick(func() {
+				button(buttonPrimary, locales.UpdatesInstall(), nil).OnClick(func() {
 					u.Install()
 					a.Sync()
 				})
-				button(k, buttonPlain, locales.ActionReleaseNotes(), nil).OnClick(func() {
+				button(buttonPlain, locales.ActionReleaseNotes(), nil).OnClick(func() {
 					a.Act.OpenURL(u.ReleaseURL())
 				})
 			} else {
-				button(k, buttonPrimary, locales.ActionOpenRelease(), nil).OnClick(func() {
+				button(buttonPrimary, locales.ActionOpenRelease(), nil).OnClick(func() {
 					a.Act.OpenURL(u.ReleaseURL())
 				})
 			}
 			if ver != "" && !skipped {
-				button(k, buttonGhost, locales.ActionSkip(), nil).OnClick(func() {
+				button(buttonGhost, locales.ActionSkip(), nil).OnClick(func() {
 					next := a.Settings
 					next.SkippedVersion = ver
 					a.set.draft.SkippedVersion = ver
@@ -298,14 +300,14 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 		if u.Available != nil {
 			ver = u.Available.Version
 		}
-		updateRowFn(k, updateGlyphSpin, title, func() string {
-			_ = a.sig.rev.Get()
+		updateRowFn(updateGlyphSpin, title, func() string {
+			_ = a.sig.revUpdater.Get()
 			if u.Total > 0 {
 				return locales.UpdatesDownloadingProgress(ver, format.Bytes(u.Downloaded), format.Bytes(u.Total))
 			}
 			return locales.UpdatesDownloading(ver)
 		}, func() {
-			button(k, buttonGhost, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonGhost, locales.ActionCancel(), nil).OnClick(func() {
 				u.Cancel()
 				a.Sync()
 			})
@@ -313,8 +315,8 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 
 	case updater.PhaseReadyToRestart:
 		status := locales.UpdatesInstalledRestart(u.Installed)
-		updateRow(k, updateGlyphOK, title, status, func() {
-			button(k, buttonPrimary, locales.UpdatesRestartNow(), nil).OnClick(func() {
+		updateRow(updateGlyphOK, title, status, func() {
+			button(buttonPrimary, locales.UpdatesRestartNow(), nil).OnClick(func() {
 				u.Restart()
 				a.Sync()
 			})
@@ -325,20 +327,20 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 		if status == "" {
 			status = locales.UpdatesCheckFailed()
 		}
-		updateRow(k, updateGlyphBad, title, status, func() {
+		updateRow(updateGlyphBad, title, status, func() {
 			switch {
 			case u.Available != nil && u.CanInstall && u.Available.Install != nil:
-				button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
+				button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 					u.Install()
 					a.Sync()
 				})
 			case u.CanCheck():
-				button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
+				button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 					u.CheckNow()
 					a.Sync()
 				})
 			}
-			button(k, buttonGhost, locales.ActionReleases(), nil).OnClick(func() {
+			button(buttonGhost, locales.ActionReleases(), nil).OnClick(func() {
 				a.Act.OpenURL(u.ReleaseURL())
 			})
 		})
@@ -355,14 +357,14 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 		default:
 			status = locales.UpdatesReady()
 		}
-		updateRow(k, updateGlyphIdle, title, status, func() {
+		updateRow(updateGlyphIdle, title, status, func() {
 			if u.CanCheck() {
-				buttonRoom(k, buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).OnClick(func() {
+				buttonRoom(buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).OnClick(func() {
 					u.CheckNow()
 					a.Sync()
 				})
 			} else {
-				button(k, buttonPlain, locales.ActionReleases(), nil).OnClick(func() {
+				button(buttonPlain, locales.ActionReleases(), nil).OnClick(func() {
 					a.Act.OpenURL(u.ReleaseURL())
 				})
 			}
@@ -380,41 +382,41 @@ const (
 	updateGlyphBad
 )
 
-func updateRow(k *Tokens, kind updateGlyphKind, title, status string, action func()) {
+func updateRow(kind updateGlyphKind, title, status string, action func()) {
 	var statusFn func() string
 	if status != "" {
 		statusFn = func() string { return status }
 	}
-	updateRowFn(k, kind, title, statusFn, action)
+	updateRowFn(kind, title, statusFn, action)
 }
 
-func updateRowFn(k *Tokens, kind updateGlyphKind, title string, statusFn func() string, action func()) {
+func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, action func()) {
 	ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
 		box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 		switch kind {
 		case updateGlyphOK:
-			box.Style(style.Background(k.OK)).Children(func() {
-				ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(k.Raise))
+			box.Style(style.Background(adaptiveInk.OK)).Children(func() {
+				ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Raise))
 			})
 		case updateGlyphNew:
-			box.Style(style.Background(k.Accent)).Children(func() {
-				ui.Icon(icDown).Style(style.FontSize(12), style.TextColor(k.AccentInk))
+			box.Style(style.Background(adaptiveInk.Accent)).Children(func() {
+				ui.Icon(icDown).Style(style.FontSize(12), style.TextColor(adaptiveInk.AccentInk))
 			})
 		case updateGlyphBad:
-			box.Style(style.Background(k.Bad)).Children(func() {
-				ui.Icon(icCross).Style(style.FontSize(11), style.TextColor(k.Raise))
+			box.Style(style.Background(adaptiveInk.Bad)).Children(func() {
+				ui.Icon(icCross).Style(style.FontSize(11), style.TextColor(adaptiveInk.Raise))
 			})
 		case updateGlyphSpin:
 			box.Children(func() {
-				ui.Spinner().Style(style.FontSize(18), style.TextColor(k.Accent))
+				ui.Spinner().Style(style.FontSize(18), style.TextColor(adaptiveInk.Accent))
 			})
 		default:
-			box.Style(style.BorderWidth(2), style.BorderColor(k.Line2))
+			box.Style(style.BorderWidth(2), style.BorderColor(adaptiveInk.Line2))
 		}
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
 			if statusFn != nil {
-				attrs := []style.Attr{style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4)}
+				attrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.4)}
 				if kind != updateGlyphBad {
 					attrs = append(attrs, style.SingleLine(true), style.Ellipsis("…"))
 				}

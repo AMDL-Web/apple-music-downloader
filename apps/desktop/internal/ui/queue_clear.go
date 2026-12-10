@@ -25,9 +25,10 @@ type queueClearAsk struct {
 
 // clearMenuButton renders the Queue toolbar's Clear popover menu button when
 // there is at least one queued, running, or historical entry to clear.
-func (a *App) clearMenuButton(k *Tokens, compact func() bool) {
+func (a *App) clearMenuButton(compact func() bool) {
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
 		counts := a.Store.QueueClearCounts()
 		queuedTotal := counts.Queued + counts.Pending
 		hasQueue := queuedTotal > 0 || counts.Running > 0
@@ -74,16 +75,16 @@ func (a *App) clearMenuButton(k *Tokens, compact func() bool) {
 		b := ui.ButtonBase().Key("queue-clear").Style(
 			s.Height(30), s.Padding(0, 10, 0, 10), s.Gap(5), s.Radius(radiusControl),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(k.Raise), s.BorderWidth(1), s.BorderColor(k.Line2),
+			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
 			s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
 		).Label(locales.ActionClear())
 		b.PopoverMenuButton(menu)
 		b.Children(func() {
-			ui.Icon(icTrash).Style(s.FontSize(13), s.TextColor(k.Muted))
+			ui.Icon(icTrash).Style(s.FontSize(13), s.TextColor(adaptiveInk.Muted))
 			ui.Show(func() bool { return !compact() }, func() {
-				ui.Text(locales.ActionClear()).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(k.Fg), s.SingleLine(true))
+				ui.Text(locales.ActionClear()).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(adaptiveInk.Fg), s.SingleLine(true))
 			})
-			ui.Icon(icChevron).Style(s.FontSize(11), s.TextColor(k.Muted))
+			ui.Icon(icChevron).Style(s.FontSize(11), s.TextColor(adaptiveInk.Muted))
 		})
 	})
 }
@@ -96,7 +97,7 @@ func (a *App) askClear(ask queueClearAsk) {
 
 // clearDialog confirms a bulk queue or history clear action; files on disk
 // are never deleted.
-func (a *App) clearDialog(k *Tokens) {
+func (a *App) clearDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.clearOpen.Get, func(open, _ bool) {
 		if !open {
@@ -115,7 +116,7 @@ func (a *App) clearDialog(k *Tokens) {
 		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
 		panel.Key("clear-queue-history").Style(
 			s.Width(440), s.Padding(padCard), s.Gap(12), s.Radius(radiusCard),
-			s.Background(k.Raise), s.BorderWidth(1), s.BorderColor(k.Line2),
+			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
 			s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: s.RGBA(0, 0, 0, 0.4)}),
 		)
 
@@ -146,22 +147,22 @@ func (a *App) clearDialog(k *Tokens) {
 		}
 
 		ui.Text(title).Style(s.FontSize(15), s.FontWeight(650), s.MaxLines(2), s.Ellipsis("…"))
-		ui.Text(body).Style(s.FontSize(12.5), s.TextColor(k.Muted), s.LineHeight(1.5))
+		ui.Text(body).Style(s.FontSize(12.5), s.TextColor(adaptiveInk.Muted), s.LineHeight(1.5))
 
 		if ask.kind == clearKindQueue && ask.running > 0 && counts.Queued+counts.Pending > 0 {
-			ui.Row().Style(s.Padding(8, 10), s.Gap(10), s.Radius(radiusControl), s.Background(k.Wash), s.Align(s.Center)).Children(func() {
-				ui.Text(locales.QueueClearIncludeRunning(ask.running)).Style(s.FontSize(12.5), s.TextColor(k.Fg), s.Grow(1))
-				toggle(k, "clear-include-running", includeSig, locales.QueueClearIncludeRunning(ask.running))
+			ui.Row().Style(s.Padding(8, 10), s.Gap(10), s.Radius(radiusControl), s.Background(adaptiveInk.Wash), s.Align(s.Center)).Children(func() {
+				ui.Text(locales.QueueClearIncludeRunning(ask.running)).Style(s.FontSize(12.5), s.TextColor(adaptiveInk.Fg), s.Grow(1))
+				toggle("clear-include-running", includeSig, locales.QueueClearIncludeRunning(ask.running))
 			})
 		}
 
 		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(6, 0, 0, 0)).Children(func() {
-			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.clearOpen = false
 				a.clearAsk = nil
 				a.Sync()
 			})
-			button(k, buttonPrimary, confirmLabel, nil).Style(s.Background(k.Bad)).OnClick(func() {
+			button(buttonPrimary, confirmLabel, nil).Style(s.Background(adaptiveInk.Bad)).OnClick(func() {
 				switch ask.kind {
 				case clearKindQueue:
 					a.Store.ClearQueue(includeSig.Peek())
