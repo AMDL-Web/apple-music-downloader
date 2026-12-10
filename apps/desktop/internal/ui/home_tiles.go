@@ -142,7 +142,13 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			return key + ":" + it.key + "\x00" + it.url
 		}, func(it keyedHitKey) {
 			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
-				a.hitTile(h, key+":"+it.key, sizeFn, inArtistLayer)
+				liveHit := func() client.SearchHit {
+					if cur, ok := a.hitByKey(hits(), it.key); ok {
+						return cur
+					}
+					return h
+				}
+				a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer)
 			}
 		})
 	})
@@ -153,7 +159,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 // and a playlist's downloads it, or opens the download a mark names; both
 // carry the best quality and one control, which downloads it or says it is
 // in the queue or the library (tileControl). An artist's opens its albums.
-func (a *App) hitTile(h client.SearchHit, key string, size func() float32, inArtistLayer bool) {
+func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
 	radius := float32(radiusCover)
@@ -204,17 +210,18 @@ func (a *App) hitTile(h client.SearchHit, key string, size func() float32, inArt
 			})
 
 			open.OnClick(func() {
-				switch h.Type {
+				cur := ui.Untrack(liveHit)
+				switch cur.Type {
 				case "artist":
 					a.artistOpenedByKeys = open.FocusVisible()
-					a.openArtist(h, open.Bounds(), int(2*ui.Untrack(size)))
+					a.openArtist(cur, open.Bounds(), int(2*ui.Untrack(size)))
 					a.Sync()
 				case "album", "playlist":
 					a.openingFrom("hit:" + hk)
-					a.OpenAlbum(h)
+					a.OpenAlbum(cur)
 				default:
 					a.openingFrom("hit:" + hk)
-					a.openOrDownload(h)
+					a.openOrDownload(cur)
 					a.Sync()
 				}
 			})
@@ -250,7 +257,7 @@ func (a *App) hitTile(h client.SearchHit, key string, size func() float32, inArt
 				return
 			}
 			ui.DynamicOn(func() string {
-				return a.tileHints(h, size())
+				return a.tileHints(liveHit(), size())
 			}, func(hints string) {
 				if hints == "" {
 					return
@@ -261,7 +268,7 @@ func (a *App) hitTile(h client.SearchHit, key string, size func() float32, inArt
 				).PassThrough(true)
 				a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
 			})
-			a.tileControlReactive(h, func() bool { return hover.Get() || isSelected() })
+			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() })
 		})
 
 		textAttrs := []mygostyle.Attr{mygostyle.Gap(3)}
@@ -321,7 +328,7 @@ type tileControlKey struct {
 // queue's mark while a download of the album runs, which opens its page;
 // the library's check, which turns into a download button while pointed at,
 // to fetch the tracks missing from disk (those on disk are skipped).
-func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
+func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.SearchHit, shown func() bool) {
 	s := a.Store
 	hk, from := a.hitKey(h), a.hitFrom(h)
 
@@ -331,7 +338,7 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		mark, _ := s.HitMark(h)
+		mark, _ := s.HitMark(liveHit())
 		_, starting := s.Search.Starting[hk]
 		if mark != store.MarkNone || shown() || starting {
 			return 1
@@ -343,7 +350,7 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		mark, _ := s.HitMark(h)
+		mark, _ := s.HitMark(liveHit())
 		if mark == store.MarkDone && !pointed.Get() {
 			return 1
 		}
@@ -357,11 +364,12 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 		if pointed.Get() {
 			return ""
 		}
-		r := s.HitRecord(h)
+		cur := liveHit()
+		r := s.HitRecord(cur)
 		if r == nil {
 			return ""
 		}
-		if total := store.MarkTotal(r, h.TrackCount); total > 0 {
+		if total := store.MarkTotal(r, cur.TrackCount); total > 0 {
 			return fmt.Sprintf("%d/%d", r.TracksDone, total)
 		}
 		return ""
@@ -371,7 +379,7 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		mark, _ := s.HitMark(h)
+		mark, _ := s.HitMark(liveHit())
 		startedAt, starting := s.Search.Starting[hk]
 		return tileControlKey{mark: mark, wait: a.waited(starting, startedAt)}
 	}, func(ck tileControlKey) {
@@ -432,12 +440,13 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 				case ck.mark == store.MarkPaused:
 					return a.tileActionLabel(tileLabelPaused, h.Name)
 				case ck.mark == store.MarkPartial:
-					r := s.HitRecord(h)
-					done, total := 0, h.TrackCount
+					cur := liveHit()
+					r := s.HitRecord(cur)
+					done, total := 0, cur.TrackCount
 					if r != nil {
-						done, total = r.TracksDone, store.MarkTotal(r, h.TrackCount)
+						done, total = r.TracksDone, store.MarkTotal(r, cur.TrackCount)
 					}
-					return locales.TilePartialLabel(h.Name, done, total)
+					return locales.TilePartialLabel(cur.Name, done, total)
 				case ck.mark == store.MarkDone:
 					return a.tileActionLabel(tileLabelInLibraryAgain, h.Name)
 				default:
@@ -455,8 +464,9 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 					return locales.TilePaused()
 				case store.MarkPartial:
 					if pointed.Get() {
-						if r := s.HitRecord(h); r != nil {
-							return locales.TilePartialTip(r.TracksDone, store.MarkTotal(r, h.TrackCount))
+						cur := liveHit()
+						if r := s.HitRecord(cur); r != nil {
+							return locales.TilePartialTip(r.TracksDone, store.MarkTotal(r, cur.TrackCount))
 						}
 					}
 					return ""
@@ -490,16 +500,17 @@ func (a *App) tileControlReactive(h client.SearchHit, shown func() bool) {
 			if _, starting := s.Search.Starting[hk]; starting {
 				return
 			}
-			mark, _ := s.HitMark(h)
+			cur := ui.Untrack(liveHit)
+			mark, _ := s.HitMark(cur)
 			switch {
-			case mark == store.MarkActive && (h.Type == "album" || h.Type == "playlist"):
+			case mark == store.MarkActive && (cur.Type == "album" || cur.Type == "playlist"):
 				a.openingFrom("hit:" + hk)
-				a.OpenAlbum(h)
+				a.OpenAlbum(cur)
 			case mark == store.MarkActive:
-				a.openOrDownload(h)
+				a.openOrDownload(cur)
 				a.Sync()
 			default:
-				a.download(h)
+				a.download(cur)
 				a.Sync()
 			}
 		})
@@ -658,7 +669,13 @@ func (a *App) songGrid(hits func() []client.SearchHit, width func() float32, inA
 			return "songs:" + it.key + "\x00" + it.url
 		}, func(it keyedHitKey) {
 			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
-				a.songCard(h, "songs:"+it.key, cw, inArtistLayer)
+				liveHit := func() client.SearchHit {
+					if cur, ok := a.hitByKey(hits(), it.key); ok {
+						return cur
+					}
+					return h
+				}
+				a.songCard(h, liveHit, "songs:"+it.key, cw, inArtistLayer)
 			}
 		})
 	})
@@ -666,7 +683,7 @@ func (a *App) songGrid(hits func() []client.SearchHit, width func() float32, inA
 
 // songCard is a song: its cover, title, artist and album, and its mark or
 // download button.
-func (a *App) songCard(h client.SearchHit, key string, width func() float32, inArtistLayer bool) {
+func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key string, width func() float32, inArtistLayer bool) {
 	s := a.Store
 	hk := a.hitKey(h)
 	isSelected := func() bool {
@@ -702,9 +719,10 @@ func (a *App) songCard(h client.SearchHit, key string, width func() float32, inA
 			mygostyle.Cursor(mygostyle.CursorPointer),
 		).Label(a.tileActionLabel(tileLabelOpen, h.Name))
 		openBtn.OnClick(func() {
-			mark, job := s.HitMark(h)
+			cur := ui.Untrack(liveHit)
+			mark, job := s.HitMark(cur)
 			a.openingFrom("song:" + hk)
-			a.openSongCard(h, mark, job)
+			a.openSongCard(cur, mark, job)
 			a.Sync()
 		})
 		openBtn.Children(func() {
@@ -736,7 +754,7 @@ func (a *App) songCard(h client.SearchHit, key string, width func() float32, inA
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revRecords.Get()
-			mark, job = s.HitMark(h)
+			mark, job = s.HitMark(liveHit())
 			startedAt, startingOn := s.Search.Starting[hk]
 			wait = a.waited(startingOn, startedAt)
 			return mark, job, wait, startingOn
@@ -794,21 +812,22 @@ func (a *App) songCard(h client.SearchHit, key string, width func() float32, inA
 			}
 		})
 		act.OnClick(func() {
-			mark, job := s.HitMark(h)
+			cur := ui.Untrack(liveHit)
+			mark, job := s.HitMark(cur)
 			_, startingOn := s.Search.Starting[hk]
 			switch {
 			case mark == store.MarkDone:
 				a.openingFrom("song:" + hk)
-				a.openSongPlace(h, job)
+				a.openSongPlace(cur, job)
 			case mark == store.MarkPaused:
-				a.download(h)
+				a.download(cur)
 				a.Sync()
 			case mark == store.MarkActive:
 				a.openingFrom("song:" + hk)
 				a.OpenJob(job)
 			default:
 				if !startingOn {
-					a.download(h)
+					a.download(cur)
 					a.Sync()
 				}
 			}

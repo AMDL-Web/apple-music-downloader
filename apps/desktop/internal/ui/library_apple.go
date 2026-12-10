@@ -1131,7 +1131,12 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 		switch ck.mode {
 		case "hit":
 			if h, ok := a.appleHit(kind, it); ok {
-				a.tileControlReactive(h, hover)
+				a.tileControlReactive(h, func() client.SearchHit {
+					if cur, ok := a.appleHit(kind, curItem()); ok {
+						return cur
+					}
+					return h
+				}, hover)
 			}
 			return
 		case "kept":

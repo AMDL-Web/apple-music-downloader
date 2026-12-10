@@ -280,6 +280,9 @@ func (s *Store) applyMore(gen int, term, group string, page *client.HitGroup, er
 
 // hitGroup is r's group of that name, or nil.
 func hitGroup(r *client.SearchResult, group string) *client.HitGroup {
+	if r == nil {
+		return nil
+	}
 	switch group {
 	case "songs":
 		return r.Songs
