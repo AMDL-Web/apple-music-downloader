@@ -171,6 +171,29 @@ func TestNewWithSendsThroughItsTransport(t *testing.T) {
 	}
 }
 
+func TestNewTransportBrowserUsesFetchContract(t *testing.T) {
+	t.Parallel()
+	browser := newTransport("js")
+	if browser.DialContext != nil || browser.DialTLSContext != nil {
+		t.Fatalf("js/wasm transport set custom dialer (breaks net/http Fetch API fallback): DialContext=%v DialTLSContext=%v",
+			browser.DialContext != nil, browser.DialTLSContext != nil)
+	}
+	// WithTimeout clones *http.Transport and must keep dialers nil.
+	c := newClient("http://localhost:18930", browser).WithTimeout(time.Minute)
+	cloned := c.api.Transport.(*http.Transport)
+	if cloned.DialContext != nil || cloned.DialTLSContext != nil {
+		t.Fatal("WithTimeout introduced a custom dialer on the js/wasm transport")
+	}
+
+	native := newTransport("linux")
+	if native.DialContext == nil {
+		t.Fatal("non-js transport lost its direct DialContext")
+	}
+	if native.Proxy != nil {
+		t.Fatal("non-js transport unexpectedly consulted a proxy")
+	}
+}
+
 func TestNormalizeBase(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
