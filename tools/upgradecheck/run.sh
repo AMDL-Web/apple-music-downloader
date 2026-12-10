@@ -43,13 +43,20 @@ stop() { kill "${pids[-1]}" && wait "${pids[-1]}" 2>/dev/null || true; }
 
 mkdir -p "$d/srv"
 serve "$old" "$d/old-serve.log" || { echo "FAIL: $prev did not start; see $d/old-serve.log"; exit 1; }
-# Edit a runtime setting through the old release's API (rewriting config.yaml
-# with the managed header) and add a legacy webhook in configs/hooks.yaml so
-# the upgrade exercises both config.yaml and hooks.yaml SQLite migration.
+# Edit a runtime setting through the old release's API and add a webhook.
+# Pre-2.5 releases persist to configs/config.yaml + configs/hooks.yaml (which
+# upgrading migrates into amdl.db with .migrated backups); 2.5+ releases already
+# persist both runtime config and webhooks in amdl.db.
 curl -fsS -X PUT -H "Content-Type: application/json" \
 	-d '{"download":{"max_attempts":5}}' "$url/api/v1/config" >/dev/null ||
 	{ echo "FAIL: $prev PUT /api/v1/config failed"; exit 1; }
-cat >"$d/srv/configs/hooks.yaml" <<'EOF'
+old_cfg_json=$(curl -fsS "$url/api/v1/config")
+had_yaml_config=1
+if printf '%s' "$old_cfg_json" | grep -q '"persisted":true'; then
+	had_yaml_config=0
+fi
+if [ "$had_yaml_config" -eq 1 ]; then
+	cat >"$d/srv/configs/hooks.yaml" <<'EOF'
 enabled: true
 entries:
   - name: upgrade-webhook
@@ -57,6 +64,14 @@ entries:
     events: [job_finished]
     url: "https://example.com/upgrade-hook"
 EOF
+else
+	curl -fsS -X PUT -H "Content-Type: application/json" \
+		-d '{"enabled":true}' "$url/api/v1/hooks" >/dev/null ||
+		{ echo "FAIL: $prev PUT /api/v1/hooks failed"; exit 1; }
+	curl -fsS -X PUT -H "Content-Type: application/json" \
+		-d '{"events":["job_finished"],"url":"https://example.com/upgrade-hook"}' "$url/api/v1/hooks/upgrade-webhook" >/dev/null ||
+		{ echo "FAIL: $prev PUT /api/v1/hooks/upgrade-webhook failed"; exit 1; }
+fi
 # Without the previous release's own download there is no old state to upgrade
 # from, and a check of nothing must not pass.
 "$old" --server "$url" download https://music.apple.com/us/album/1524443761 --wait --timeout 5m >/dev/null ||
@@ -65,23 +80,24 @@ stop
 if serve "$new" "$d/new-serve.log"; then
 	"$new" --server "$url" download https://music.apple.com/us/album/1524443761 --wait --timeout 5m >/dev/null &&
 		echo "ok: server install" || { echo "FAIL: server install starts, a download fails"; fail=1; }
-	# Verify config.yaml + hooks.yaml migrated into amdl.db with backups and no unexpected locked keys.
+	# Verify config + webhooks survived upgrade (and YAML backups exist when
+	# upgrading from a pre-2.5 YAML-backed release) with no unexpected locked keys.
 	cfg_json=$(curl -fsS "$url/api/v1/config")
 	hooks_json=$(curl -fsS "$url/api/v1/hooks")
-	if [ ! -f "$d/srv/configs/config.yaml.migrated" ] || [ ! -f "$d/srv/configs/hooks.yaml.migrated" ]; then
+	if [ "$had_yaml_config" -eq 1 ] && { [ ! -f "$d/srv/configs/config.yaml.migrated" ] || [ ! -f "$d/srv/configs/hooks.yaml.migrated" ]; }; then
 		echo "FAIL: expected config.yaml.migrated and hooks.yaml.migrated backups after upgrade"
 		fail=1
 		stop
 	elif ! printf '%s' "$cfg_json" | grep -q '"persisted":true' || ! printf '%s' "$cfg_json" | grep -q '"max_attempts":5'; then
-		echo "FAIL: migrated config did not preserve download.max_attempts=5: $cfg_json"
+		echo "FAIL: upgraded config did not preserve download.max_attempts=5: $cfg_json"
 		fail=1
 		stop
 	elif printf '%s' "$cfg_json" | grep -q '"locked_keys"'; then
-		echo "FAIL: migrated server config unexpectedly locked keys: $cfg_json"
+		echo "FAIL: upgraded server config unexpectedly locked keys: $cfg_json"
 		fail=1
 		stop
 	elif ! printf '%s' "$hooks_json" | grep -q '"upgrade-webhook"'; then
-		echo "FAIL: migrated hooks did not preserve upgrade-webhook: $hooks_json"
+		echo "FAIL: upgraded hooks did not preserve upgrade-webhook: $hooks_json"
 		fail=1
 		stop
 	else
@@ -91,14 +107,14 @@ if serve "$new" "$d/new-serve.log"; then
 		if serve "$new" "$d/new-serve-2.log"; then
 			cfg_json2=$(curl -fsS "$url/api/v1/config")
 			if printf '%s' "$cfg_json2" | grep -q '"level":"debug"'; then
-				echo "ok: SQLite config + webhook migration and restart persistence"
+				echo "ok: SQLite config + webhook upgrade and restart persistence"
 			else
-				echo "FAIL: setting edited after migration did not survive restart: $cfg_json2"
+				echo "FAIL: setting edited after upgrade did not survive restart: $cfg_json2"
 				fail=1
 			fi
 			stop
 		else
-			echo "FAIL: second start after migration failed:"; tail -5 "$d/new-serve-2.log"; fail=1
+			echo "FAIL: second start after upgrade failed:"; tail -5 "$d/new-serve-2.log"; fail=1
 		fi
 	fi
 else
