@@ -1780,7 +1780,7 @@
   "fieldOptALACEscapeEndOnly": "End tag only (preserve source)",
   "fieldOptALACEscapeConceal": "VAR(16)/AR24 click concealment (lossy)",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
-  "fieldMediaCDNIPHelp": "Pin Apple media CDN edge IP. Blank uses DNS.",
+  "fieldMediaCDNIPHelp": "Pin one or more edge IPs (comma-separated). Blank uses DNS.",
   "fieldCatalogProxyLabel": "Catalog proxy",
   "fieldCatalogProxyHelp": "HTTP/SOCKS5 proxy for Apple Music API & account requests (e.g. WARP); media downloads stay direct.",
   "fieldLibrarySyncEnabledLabel": "Watch my library",

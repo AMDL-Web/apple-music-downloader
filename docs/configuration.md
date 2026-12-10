@@ -177,13 +177,12 @@ resolves hostnames on the proxy side for both `socks5` and `socks5h`). It is pri
 for cloud/VPS hosts whose datacenter IPs hit `503` or rate limits on Apple control-plane
 endpoints (for example `socks5://127.0.0.1:40000` with a local Cloudflare WARP proxy, or
 `socks5://warp:1080` with the Compose WARP sidecar; see
-[Deployment](deployment.md#catalog-proxy-cloudflare-warp)). Media CDN audio transfers
-(`download.media_cdn_ip`) are never routed through `catalog.proxy`.
+[Deployment](deployment.md#catalog-proxy-cloudflare-warp)). Media CDN audio transfers (`download.media_cdn_ip`) are never routed through `catalog.proxy`; `download.media_cdn_ip` accepts a single IP or a comma-separated pool (up to 16 IPv4/IPv6 edge addresses) that rotates across concurrent connections and participates in bad-edge deprioritization and tail-hedge failover.
 When empty, the backend keeps Go's standard `HTTP_PROXY`/`HTTPS_PROXY` environment behavior
 (direct connections when unset). It is a runtime key: changing it evicts idle control-plane
 connections and applies to the next request without a restart. Both `catalog.proxy` and
 `download.media_cdn_ip` offer a **Test** button in Settings (`POST /api/v1/config/test-network`)
-that probes the candidate value without saving it; click **Save** after verifying to apply
+that probes the candidate value (HTTP/1.1 `HEAD` + TLS SNI for every configured CDN IP) without saving it; click **Save** after verifying to apply
 the change. If the URL carries a password, `GET /api/v1/config` redacts the password to `...`,
 and a `PUT` sending that redacted URL back keeps the saved credentials.
 

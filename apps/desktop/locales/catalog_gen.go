@@ -7441,13 +7441,13 @@ func (msgs Messages) FieldMediaCDNIPLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
 }
 
-// FieldMediaCDNIPHelp says "Pin Apple media CDN edge IP. Blank uses DNS."
+// FieldMediaCDNIPHelp says "Pin one or more edge IPs (comma-separated). Blank uses DNS."
 // in the language the app shows.
 func FieldMediaCDNIPHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNIPHelp() })
 }
 
-// FieldMediaCDNIPHelp says "Pin Apple media CDN edge IP. Blank uses DNS."
+// FieldMediaCDNIPHelp says "Pin one or more edge IPs (comma-separated). Blank uses DNS."
 // in the language of msgs.
 func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)

@@ -264,7 +264,7 @@ var configFields = []configField{
 			{value: "album", labelFn: locales.FieldOptWholeAlbum},
 		}},
 	{key: "download.media_cdn_ip", section: "jobs", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
-		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
+		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134, 17.253.85.138", probeTarget: "media_cdn_ip"},
 	{key: "catalog.proxy", section: "jobs", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
 		helpFn: locales.FieldCatalogProxyHelp, placeholder: "socks5://127.0.0.1:40000", probeTarget: "catalog_proxy"},
 

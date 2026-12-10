@@ -997,8 +997,9 @@ curl -X POST http://localhost:18080/api/v1/config/test-network \
 ```
 
 `POST /api/v1/config/test-network` probes a candidate `catalog_proxy` URL (`HEAD` to
-`amp-api.music.apple.com`) or `media_cdn_ip` address (TCP + TLS handshake with
-`aod.itunes.apple.com` SNI) without saving it, answering `200` with
+`amp-api.music.apple.com`) or `media_cdn_ip` address/pool (one or more comma-separated IPs
+probed concurrently via TLS + HTTP/1.1 `HEAD` with `aod.itunes.apple.com` SNI and `Host`)
+without saving it, answering `200` with
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 

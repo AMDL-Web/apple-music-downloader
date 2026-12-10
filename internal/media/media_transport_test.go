@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -657,5 +658,141 @@ func TestMediaTransportHedgeDialAvoidsPeerIPAndPreservesHealthyPool(t *testing.T
 	}
 	if edgeAHits.Load() != 3 || edgeBHits.Load() != 1 {
 		t.Fatalf("hits edgeA=%d edgeB=%d, want 3 and 1", edgeAHits.Load(), edgeBHits.Load())
+	}
+}
+
+func TestMediaTransportCDNIPPoolRotatesFailoversAndHedges(t *testing.T) {
+	t.Parallel()
+	const (
+		ipA = "17.253.85.134"
+		ipB = "17.253.85.138"
+	)
+
+	var edgeAFail atomic.Bool
+	edgeA := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("edge-a"))
+	}))
+	edgeB := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("edge-b"))
+	}))
+
+	var dialMu sync.Mutex
+	var dialed []string
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialMu.Lock()
+		dialed = append(dialed, addr)
+		dialMu.Unlock()
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var target string
+		switch host {
+		case ipA:
+			if edgeAFail.Load() {
+				return nil, &net.OpError{Op: "dial", Net: network, Addr: &net.TCPAddr{IP: net.ParseIP(ipA), Port: 443}, Err: errors.New("edge a unreachable")}
+			}
+			target = edgeA.Listener.Addr().String()
+		case ipB:
+			target = edgeB.Listener.Addr().String()
+		default:
+			return nil, errors.New("unexpected dial addr: " + addr)
+		}
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, target)
+		if err != nil {
+			return nil, err
+		}
+		return &fakeRemoteAddrConn{Conn: conn, remote: &net.TCPAddr{IP: net.ParseIP(host), Port: 443}}, nil
+	}
+	lookup := func(context.Context, string) ([]net.IPAddr, error) {
+		t.Error("DNS lookup must not run when download.media_cdn_ip pool is configured")
+		return nil, errors.New("unexpected lookup")
+	}
+
+	tr := newHTTP1TestTransport()
+	tr.DisableKeepAlives = true
+	mt := newMediaTransportWith(tr, baseDial, lookup, func() string { return ipA + ", " + ipB })
+	client := &http.Client{Transport: mt}
+
+	read := func(ctx context.Context, rawURL string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", rawURL, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", rawURL, err)
+		}
+		return string(body)
+	}
+
+	// 1. Round-robin distributes fresh connections across configured edges.
+	got1 := read(context.Background(), "https://aod.itunes.apple.com/1")
+	got2 := read(context.Background(), "https://aod.itunes.apple.com/2")
+	if got1 != "edge-a" || got2 != "edge-b" {
+		t.Fatalf("round-robin bodies = [%q, %q], want [edge-a, edge-b]", got1, got2)
+	}
+
+	// 2. Hedge dial avoiding ipA routes to healthy peer ipB within the pool.
+	for range 3 {
+		if got := read(withHedgeDial(context.Background(), ipA), "https://aod.itunes.apple.com/hedge"); got != "edge-b" {
+			t.Fatalf("hedge avoiding %s got %q, want edge-b", ipA, got)
+		}
+	}
+
+	// 3. Dial failure on ipA fails over to ipB and deprioritizes ipA for subsequent dials.
+	edgeAFail.Store(true)
+	// Run two requests so round-robin hits ipA at least once and triggers failover + markBadIP.
+	for range 2 {
+		if got := read(context.Background(), "https://aod.itunes.apple.com/failover"); got != "edge-b" {
+			t.Fatalf("failover body = %q, want edge-b", got)
+		}
+	}
+	dialMu.Lock()
+	dialed = nil
+	dialMu.Unlock()
+	for range 3 {
+		if got := read(context.Background(), "https://aod.itunes.apple.com/post-failover"); got != "edge-b" {
+			t.Fatalf("post-failover body = %q, want edge-b", got)
+		}
+	}
+	dialMu.Lock()
+	afterFailover := append([]string(nil), dialed...)
+	dialMu.Unlock()
+	if len(afterFailover) != 3 || afterFailover[0] != ipB+":443" || afterFailover[1] != ipB+":443" || afterFailover[2] != ipB+":443" {
+		t.Fatalf("post-failover dialed = %v, want 3x %s:443 (deprioritized %s)", afterFailover, ipB, ipA)
+	}
+
+	// 4. Family mismatch fails closed instead of silently falling back to DNS.
+	if _, err := mt.dialContext(context.Background(), "tcp6", "aod.itunes.apple.com:443"); err == nil || !strings.Contains(err.Error(), "download.media_cdn_ip") {
+		t.Fatalf("tcp6 mismatch with IPv4-only pool err = %v, want fail-closed download.media_cdn_ip error", err)
+	}
+}
+
+func TestDownloadTextRetriesTransientEOFOnce(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			if attempts.Add(1) == 1 {
+				return nil, io.EOF
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("#EXTM3U\n")),
+			}, nil
+		}),
+	}
+	got, err := downloadText(context.Background(), client, "https://aod.itunes.apple.com/test.m3u8")
+	if err != nil || got != "#EXTM3U\n" || attempts.Load() != 2 {
+		t.Fatalf("downloadText EOF retry = (%q, %v, attempts=%d), want (#EXTM3U\\n, nil, 2)", got, err, attempts.Load())
 	}
 }

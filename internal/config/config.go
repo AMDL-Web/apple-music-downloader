@@ -217,8 +217,10 @@ type DownloadConfig struct {
 	//     persisted either way.
 	ALACEscapeRepair string `yaml:"alac_escape_repair" json:"alac_escape_repair"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
-	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
-	// HTTP Host header. Empty uses normal DNS resolution.
+	// to one or more comma-separated IPv4 or IPv6 edge addresses while preserving
+	// TLS SNI and the HTTP Host header. Multiple IPs are rotated across concurrent
+	// connections and participate in bad-edge deprioritization and tail hedging.
+	// Empty uses normal DNS resolution.
 	MediaCDNIP string `yaml:"media_cdn_ip" json:"media_cdn_ip"`
 	// RadioDurationSeconds bounds how many seconds of audio a live radio
 	// station recording captures (1..3600). Default: 30.
