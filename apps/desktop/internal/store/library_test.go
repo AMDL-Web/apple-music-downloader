@@ -625,3 +625,205 @@ func TestSetAppleAccountAutoTriggersInitialSyncWhenNeverSynced(t *testing.T) {
 		t.Fatalf("auto sync calls = %v, want [jp:full]", got)
 	}
 }
+
+// Adding a song from Library -> Songs returns SubmitPending when its album has
+// no record yet. As the album record later transitions through queued, done,
+// failed, and deleted, the cached Apple Library song mark updates in place and
+// prunes stale Added entries without leaving Library -> Songs.
+func TestAppleLibrarySongUpdatesMarkInPlaceWhenRecordMoves(t *testing.T) {
+	t.Parallel()
+	const (
+		songID  = "900123"
+		albumID = "800456"
+		songURL = "https://music.apple.com/jp/song/x/" + songID
+	)
+	var (
+		mu        sync.Mutex
+		songState domain.AudioState = domain.AudioPending
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "jp", Default: true, Enabled: true, Available: true},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/apple-library/songs":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "songs", Total: 1,
+				Items: []domain.AppleLibraryItem{{
+					Kind: "songs", ID: "i.1", CatalogID: songID, URL: songURL, Name: "Night and Blue",
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{{
+				URL: songURL, Status: domain.SubmitPending,
+			}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/"+albumID:
+			mu.Lock()
+			st := songState
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": albumID,
+				"tracks": []map[string]any{{
+					"song_id": songID,
+					"files":   []map[string]any{{"slot": "main", "audio_state": st}},
+				}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	s.SetAppleKind("songs")
+	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 1 })
+
+	// 1. User clicks Add -> SubmitPending ("Adding").
+	s.AddApple(songURL, "Night and Blue")
+	settle(func() bool { return l.Added[songURL] == domain.SubmitPending })
+
+	// 2. Pending add resolves and queues an album run -> song flips to MarkActive and prunes Added.
+	s.putMark(domain.ResourceMark{
+		Kind: domain.ResourceAlbum, ID: albumID,
+		State: domain.RecordNone, TracksWanted: 1, ActiveJobID: "job-1",
+	})
+	settle(func() bool { return s.AppleSongMark(l.Apple.Items[0]) == MarkActive })
+	if _, stillAdded := l.Added[songURL]; stillAdded {
+		t.Fatalf("stale Added[%q] survived after song mark became active", songURL)
+	}
+
+	// 3. Album run completes -> song flips in place to MarkDone.
+	mu.Lock()
+	songState = domain.AudioDone
+	mu.Unlock()
+	s.putMark(domain.ResourceMark{
+		Kind: domain.ResourceAlbum, ID: albumID,
+		State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1,
+	})
+	settle(func() bool { return s.AppleSongMark(l.Apple.Items[0]) == MarkDone })
+	if cached := l.appleRead["jp\x00songs"]; len(cached.Items) != 1 || s.AppleSongMark(cached.Items[0]) != MarkDone {
+		t.Fatalf("cached appleRead songs did not update to MarkDone: %+v", cached.Items)
+	}
+
+	// 4. Record is deleted -> song returns cleanly to MarkNone without ghost Added state.
+	s.forgetRecord(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: albumID})
+	if got := s.AppleSongMark(l.Apple.Items[0]); got != MarkNone {
+		t.Fatalf("after forgetRecord, AppleSongMark = %v, want MarkNone", got)
+	}
+	if _, stillAdded := l.Added[songURL]; stillAdded {
+		t.Fatalf("after forgetRecord, Added[%q] still present", songURL)
+	}
+
+	// 5. Failed download after re-add clears Added so Add is offered again.
+	mu.Lock()
+	songState = domain.AudioFailed
+	mu.Unlock()
+	s.AddApple(songURL, "Night and Blue")
+	settle(func() bool { return l.Added[songURL] == domain.SubmitPending })
+	s.putMark(domain.ResourceMark{
+		Kind: domain.ResourceAlbum, ID: albumID,
+		State: domain.RecordNone, TracksWanted: 1,
+	})
+	settle(func() bool { _, ok := l.Added[songURL]; return !ok && l.Apple.Items[0].Resource != nil })
+	if got := s.AppleSongMark(l.Apple.Items[0]); got != MarkNone {
+		t.Fatalf("after failed download, AppleSongMark = %v, want MarkNone", got)
+	}
+}
+
+// While a finished album run's track states are still in flight, AppleSongMark
+// holds MarkActive instead of flashing back to Add for one frame, and an
+// out-of-order earlier response cannot overwrite a newer AudioDone state.
+func TestAppleLibrarySongHoldsActiveInFlightAndDropsOutOfOrderResponse(t *testing.T) {
+	t.Parallel()
+	const (
+		songID  = "900999"
+		albumID = "800999"
+		songURL = "https://music.apple.com/jp/song/x/" + songID
+	)
+	firstBlocked := make(chan struct{})
+	firstEntered := make(chan struct{})
+	var (
+		mu       sync.Mutex
+		calls    int
+		unblock1 sync.Once
+	)
+	releaseFirst := func() { unblock1.Do(func() { close(firstBlocked) }) }
+	t.Cleanup(releaseFirst)
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "jp", Default: true, Enabled: true, Available: true},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/apple-library/songs":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "songs", Total: 1,
+				Items: []domain.AppleLibraryItem{{
+					Kind: "songs", ID: "i.1", CatalogID: songID, URL: songURL, Name: "Race Song",
+					Resource: &domain.ResourceMark{
+						Kind: domain.ResourceAlbum, ID: albumID,
+						State: domain.RecordNone, TracksWanted: 1, ActiveJobID: "job-1", SongState: domain.AudioPending,
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/"+albumID:
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n == 1 {
+				close(firstEntered)
+				select {
+				case <-firstBlocked:
+				case <-r.Context().Done():
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": albumID,
+					"tracks": []map[string]any{{
+						"song_id": songID,
+						"files":   []map[string]any{{"slot": "main", "audio_state": domain.AudioPending}},
+					}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": albumID,
+				"tracks": []map[string]any{{
+					"song_id": songID,
+					"files":   []map[string]any{{"slot": "main", "audio_state": domain.AudioDone}},
+				}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	s.SetAppleKind("songs")
+	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 1 })
+
+	// First update triggers a slow RecordFiles read while the run just ended.
+	s.putMark(domain.ResourceMark{Kind: domain.ResourceAlbum, ID: albumID, State: domain.RecordPartial, TracksWanted: 1})
+	<-firstEntered
+	if got := s.AppleSongMark(l.Apple.Items[0]); got != MarkActive {
+		t.Fatalf("while track states are in flight, AppleSongMark = %v, want MarkActive", got)
+	}
+
+	// Second (newer) update completes immediately with AudioDone.
+	s.putMark(domain.ResourceMark{Kind: domain.ResourceAlbum, ID: albumID, State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1})
+	settle(func() bool { return s.AppleSongMark(l.Apple.Items[0]) == MarkDone })
+
+	// Release the older slow response; generation check must ignore it.
+	releaseFirst()
+	settle(func() bool { return l.songReading[albumID] == 0 })
+	if got := s.AppleSongMark(l.Apple.Items[0]); got != MarkDone {
+		t.Fatalf("out-of-order response regressed AppleSongMark to %v, want MarkDone", got)
+	}
+}

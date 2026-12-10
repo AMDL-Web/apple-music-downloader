@@ -396,6 +396,12 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 	}
 }
 
+// ApplyMessage applies one decoded download feed SSE message (used by tests to
+// drive the real SSE feed path without mocking Sync).
+func (s *Store) ApplyMessage(m domain.DownloadFeedMessage) {
+	s.applyMessage(m)
+}
+
 func (s *Store) applyMessage(m domain.DownloadFeedMessage) {
 	dm := decodedFeedMsg{msg: m}
 	if m.Type == "resource_updated" {
