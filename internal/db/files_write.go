@@ -570,6 +570,15 @@ func (s *Store) RecoverRunningFiles(ctx context.Context, now time.Time) (int, er
 	})
 }
 
+// UpdateFileSize updates the recorded byte size of a done file slot after an
+// in-place container migration (such as faststart M4A remuxing) without
+// altering its completion state or download history.
+func (s *Store) UpdateFileSize(ctx context.Context, key domain.FileKey, size int64, now time.Time) error {
+	args := append([]any{size, formatTime(now)}, fileKeyArgs(key)...)
+	res, err := s.db.ExecContext(ctx, `UPDATE files SET file_size = ?, updated_at = ? WHERE `+fileKeyWhere, args...)
+	return requireFileRow(res, err)
+}
+
 func requireFileRow(res sql.Result, err error) error {
 	if err != nil {
 		return err
