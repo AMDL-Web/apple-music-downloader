@@ -55,7 +55,7 @@ func (a *App) applyInitialDemoScenario(sc string) {
 	case "legacy":
 		a.demo.SetUpgradeScenario("ready")
 		a.view.DemoActiveScenario = "legacy"
-		a.view.OpenUpgrade(demoLegacyWrapperFixture())
+		a.view.OpenUpgradePipeline(demoLegacyWrapperFixture(), true, true)
 	default:
 		a.demo.SetUpgradeScenario(sc)
 		a.view.DemoActiveScenario = sc
@@ -92,8 +92,9 @@ func (a *App) applyDemoScenario(name string) {
 		a.view.Go(appui.ScreenQueue)
 		return
 	case "legacy":
+		a.demo.SetUpgradeScenario("ready")
 		a.view.DemoActiveScenario = "legacy"
-		a.view.OpenUpgrade(demoLegacyWrapperFixture())
+		a.view.OpenUpgradePipeline(demoLegacyWrapperFixture(), true, true)
 		return
 	default:
 		a.demo.SetUpgradeScenario(name)

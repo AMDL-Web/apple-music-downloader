@@ -1,0 +1,562 @@
+package ui
+
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+)
+
+// upgradePipelineStage identifies one logical upgrade or migration stage in a
+// unified multi-version pipeline (e.g. [LegacyWrapper, FaststartM4A] when
+// upgrading across v2.3 -> v2.5+).
+type upgradePipelineStage string
+
+const (
+	upgradeStageLegacy    upgradePipelineStage = "legacy-wrapper"
+	upgradeStageFaststart upgradePipelineStage = client.UpgradeToolFaststartM4A
+)
+
+func (s upgradePipelineStage) stepCount() int {
+	switch s {
+	case upgradeStageLegacy:
+		return 2
+	case upgradeStageFaststart:
+		return 3
+	default:
+		return 1
+	}
+}
+
+func (s upgradePipelineStage) label() string {
+	switch s {
+	case upgradeStageLegacy:
+		return locales.UpgradeStageLegacyLabel()
+	case upgradeStageFaststart:
+		return locales.UpgradeStageFaststartLabel()
+	default:
+		return string(s)
+	}
+}
+
+// upgradeCompareSegment is one contiguous slice in a sleek macOS-style
+// byte-stream track (such as MP4 container layout).
+type upgradeCompareSegment struct {
+	Label  string
+	Weight float32
+	Tone   string // "neutral", "accent", "ok", "muted"
+}
+
+type upgradeCompareRow struct {
+	Badge    string
+	Tag      string
+	TagTone  string // "muted", "ok", "accent"
+	Caption  string
+	Segments []upgradeCompareSegment
+}
+
+var (
+	icArrowHead = icon(`<path d="M5.5 3.5 10.5 8l-5 4.5"/>`)
+)
+
+// upgradeAiryFact is one unboxed macOS-style feature or impact row rendered
+// directly on the backdrop with generous spacing.
+type upgradeAiryFact struct {
+	Icon  *ui.SVG
+	Title string
+	Body  string
+	Tone  string // "ok", "warn", "accent", "muted"
+}
+
+func (a *App) upgradePipelineActive() bool {
+	return len(a.su.upgradeStages) > 0 || a.su.upgrade != nil || a.su.upgradeTools
+}
+
+func (a *App) currentUpgradeStage() upgradePipelineStage {
+	if a.su.upgradeStageIdx >= 0 && a.su.upgradeStageIdx < len(a.su.upgradeStages) {
+		return a.su.upgradeStages[a.su.upgradeStageIdx]
+	}
+	if a.su.upgrade != nil {
+		return upgradeStageLegacy
+	}
+	if a.su.upgradeTools {
+		return upgradeStageFaststart
+	}
+	return ""
+}
+
+func (a *App) upgradeWizardLocked() bool {
+	switch a.currentUpgradeStage() {
+	case upgradeStageLegacy:
+		return a.su.upgradeBusy
+	case upgradeStageFaststart:
+		t := a.primaryUpgradeTool()
+		return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateDone)
+	default:
+		return false
+	}
+}
+
+func (a *App) stepUpgradePipelineBack() bool {
+	f := &a.su
+	if f.upgradeStep > 0 {
+		f.upgradeStep--
+		a.Sync()
+		return true
+	}
+	// Allow stepping back into an earlier stage only if it has not been cleared
+	// away (e.g. skipped legacy wrapper still has legacy info or demo replay).
+	if f.upgradeStageIdx > 0 {
+		prev := f.upgradeStages[f.upgradeStageIdx-1]
+		if prev == upgradeStageLegacy && f.upgrade == nil {
+			return false
+		}
+		f.upgradeStageIdx--
+		f.upgradeStep = prev.stepCount() - 1
+		a.Sync()
+		return true
+	}
+	return false
+}
+
+// advanceUpgradeStage moves to the next stage in the unified pipeline, or exits
+// cleanly to AMDL when the final stage finishes or is skipped.
+func (a *App) advanceUpgradeStage() {
+	f := &a.su
+	if f.upgradeStageIdx+1 < len(f.upgradeStages) {
+		f.upgradeStageIdx++
+		f.upgradeStep = 0
+		next := f.upgradeStages[f.upgradeStageIdx]
+		if next == upgradeStageFaststart {
+			f.upgradeTools = true
+			if t := a.primaryUpgradeTool(); t != nil && (t.State == client.UpgradeStateFailed || t.State == client.UpgradeStateCancelled) {
+				f.upgradeStep = 2
+			}
+			if !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
+				a.Store.LoadUpgrades(nil)
+			}
+		}
+		a.Sync()
+		return
+	}
+	a.leaveUpgradeGuide()
+}
+
+// upgradeStageKicker returns a quiet eyebrow string ("Stage 1 of 2 · Retire
+// Legacy Wrapper") only when the pipeline spans multiple upgrade stages.
+func (a *App) upgradeStageKicker() string {
+	stages := a.su.upgradeStages
+	if len(stages) <= 1 {
+		return ""
+	}
+	idx := a.su.upgradeStageIdx
+	if idx < 0 || idx >= len(stages) {
+		return ""
+	}
+	return locales.UpgradeStageEyebrow(idx+1, len(stages), stages[idx].label())
+}
+
+// upgradePipelineHeader renders a spacious, left-aligned macOS editorial title
+// block with pure open air above it (no floating checkout bar above the icon).
+func upgradePipelineHeader(showIcon bool, kicker, title, subtitle string) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
+		if showIcon {
+			rim := adaptiveInk.SetupIconRim
+			ui.Box().Style(
+				style.Width(44), style.Height(44), style.Radius(12),
+				style.Background(style.Hex("#0a0a0a")),
+				style.BorderWidth(1), style.BorderColor(rim),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Margin(0, 0, 4, 0),
+			).Children(func() {
+				ui.Row().Style(style.Height(24), style.Gap(3), style.Align(style.End)).Children(func() {
+					bar := func(h float32, col style.Color) {
+						ui.Box().Style(style.Width(5), style.Height(h), style.Radius(radiusFull), style.Background(col))
+					}
+					bar(14, style.Hex("#ff4f79"))
+					bar(24, style.Hex("#ffaa33"))
+					bar(11, style.Hex("#32d583"))
+					bar(19, style.Hex("#7c8cff"))
+				})
+			})
+		}
+		if kicker != "" {
+			ui.Text(kicker).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Accent))
+		}
+		display(title, 25)
+		if subtitle != "" {
+			ui.Text(subtitle).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+		}
+	})
+}
+
+// upgradeFooterStepDots renders quiet, grouped step dots centered in the bottom
+// action bar. Prior stages show subtle green dots, the active step elongates in
+// Accent, and future steps stay faint.
+func (a *App) upgradeFooterStepDots() {
+	if a.upgradeWizardLocked() {
+		return
+	}
+	stages := a.su.upgradeStages
+	if len(stages) == 0 {
+		return
+	}
+	ui.Row().Style(style.Align(style.Center), style.Gap(12), style.NoShrink(true)).Children(func() {
+		for si, st := range stages {
+			n := st.stepCount()
+			ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+				for step := range n {
+					w := float32(5)
+					col := adaptiveInk.Line2
+					switch {
+					case si < a.su.upgradeStageIdx:
+						col = adaptiveInk.OK
+					case si == a.su.upgradeStageIdx && step < a.su.upgradeStep:
+						col = adaptiveInk.Accent.Alpha(0.45)
+					case si == a.su.upgradeStageIdx && step == a.su.upgradeStep:
+						w = 16
+						col = adaptiveInk.Accent
+					}
+					ui.Box().Style(
+						style.Width(w), style.Height(5), style.Radius(radiusFull),
+						style.Background(col),
+					)
+				}
+			})
+		}
+	})
+}
+
+// upgradeAiryFactList renders unboxed macOS feature/impact rows directly on the
+// open backdrop with generous breathing room (zero enclosing dark cage).
+func upgradeAiryFactList(facts []upgradeAiryFact) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(18), style.Padding(4, 0)).Children(func() {
+		for _, fact := range facts {
+			bg, fg := adaptiveInk.Wash, adaptiveInk.Muted
+			switch fact.Tone {
+			case "ok":
+				bg, fg = adaptiveInk.OKSoft, adaptiveInk.OK
+			case "warn":
+				bg, fg = adaptiveInk.WarnSoft, adaptiveInk.Warn
+			case "accent":
+				bg, fg = adaptiveInk.AccentSoft, adaptiveInk.Accent
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
+				ui.Box().Style(
+					style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true),
+					style.Background(bg), style.Align(style.Center), style.Justify(style.Center),
+					style.Margin(1, 0, 0, 0),
+				).Children(func() {
+					ui.Icon(fact.Icon).Style(style.FontSize(16), style.TextColor(fg))
+				})
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(fact.Title).Style(style.FontSize(14), style.FontWeight(600), style.LineHeight(1.35))
+					if fact.Body != "" {
+						ui.Text(fact.Body).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+					}
+				})
+			})
+		}
+	})
+}
+
+// upgradeMiniAppMark draws a crisp 18x18 miniature of AMDL's four-bar spectrum
+// icon for inline use inside architecture flow nodes.
+func upgradeMiniAppMark(muted bool) {
+	op := float32(1)
+	if muted {
+		op = 0.55
+	}
+	ui.Box().Style(
+		style.Width(20), style.Height(20), style.Radius(5.5), style.NoShrink(true),
+		style.Background(style.Hex("#0a0a0a")),
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.SetupIconRim),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Opacity(op),
+	).Children(func() {
+		ui.Row().Style(style.Height(11), style.Gap(1.5), style.Align(style.End)).Children(func() {
+			bar := func(h float32, col style.Color) {
+				ui.Box().Style(style.Width(2.2), style.Height(h), style.Radius(radiusFull), style.Background(col))
+			}
+			bar(6.5, style.Hex("#ff4f79"))
+			bar(11, style.Hex("#ffaa33"))
+			bar(5, style.Hex("#32d583"))
+			bar(8.8, style.Hex("#7c8cff"))
+		})
+	})
+}
+
+// upgradeFlowConnector draws a crisp horizontal hairline connector with an
+// integrated arrowhead between architecture nodes.
+func upgradeFlowConnector(accent bool) {
+	col := adaptiveInk.Line2
+	h := float32(1)
+	if accent {
+		col = adaptiveInk.Accent
+		h = 1.5
+	}
+	ui.Row().Style(style.Grow(1), style.MinWidth(20), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Grow(1), style.Height(h), style.Background(col))
+		ui.Icon(icArrowHead).Style(style.FontSize(11), style.TextColor(col), style.Margin(0, 0, 0, -5), style.NoShrink(true))
+	})
+}
+
+// upgradeFlowNode draws one clean architectural pill/chip with a leading icon.
+func upgradeFlowNode(iconEl func(), text string, bg, fg, border style.Color, faded bool) {
+	attrs := []style.Attr{
+		style.Height(34), style.Radius(9), style.Padding(0, 12), style.Gap(8),
+		style.Align(style.Center), style.NoShrink(true),
+		style.Background(bg),
+	}
+	if border != (style.Color{}) {
+		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(border))
+	}
+	if faded {
+		attrs = append(attrs, style.Opacity(0.62))
+	}
+	ui.Row().Style(attrs...).Children(func() {
+		if iconEl != nil {
+			iconEl()
+		}
+		ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(fg), style.SingleLine(true))
+	})
+}
+
+// upgradeAiryArchCompare renders a bespoke editorial node-and-arrow architecture
+// diagram directly on the open backdrop (zero opaque gray outer box).
+func upgradeAiryArchCompare() {
+	ui.Column().Key("upgrade-arch-diagram").Style(
+		style.Width(style.Fill),
+		style.Padding(4, 0), style.Gap(16),
+	).Children(func() {
+		// Row 1: v2.3 & earlier (3-hop, muted/retired middle hop).
+		ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+				ui.Text(locales.SetupUpgradeDetailOldBadge()).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
+				ui.Text(locales.SetupUpgradeDetailOldTag()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				upgradeFlowNode(
+					func() { upgradeMiniAppMark(true) },
+					"AMDL",
+					adaptiveInk.Wash, adaptiveInk.Muted, style.Color{}, true,
+				)
+				upgradeFlowConnector(false)
+				upgradeFlowNode(
+					func() { ui.Icon(icServer).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn)) },
+					"Wrapper",
+					adaptiveInk.WarnSoft, adaptiveInk.Warn, style.Color{}, true,
+				)
+				upgradeFlowConnector(false)
+				upgradeFlowNode(
+					func() { ui.Icon(icNote).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted)) },
+					"Apple Music",
+					adaptiveInk.Wash, adaptiveInk.Muted, style.Color{}, true,
+				)
+			})
+		})
+
+		// Row 2: Current AMDL (clean direct built-in path).
+		ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+				ui.Text(locales.SetupUpgradeDetailNewBadge()).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
+				ui.Text(locales.SetupUpgradeDetailNewTag()).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(adaptiveInk.OK))
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				upgradeFlowNode(
+					func() { upgradeMiniAppMark(false) },
+					locales.SetupUpgradeDetailSegNative(),
+					adaptiveInk.AccentSoft, adaptiveInk.Accent, style.Color{}, false,
+				)
+				upgradeFlowConnector(true)
+				upgradeFlowNode(
+					func() { ui.Icon(icNote).Style(style.FontSize(13), style.TextColor(adaptiveInk.OK)) },
+					"Apple Music",
+					adaptiveInk.OKSoft, adaptiveInk.OK, style.Color{}, false,
+				)
+			})
+		})
+	})
+}
+
+// upgradeAiryCompare renders a sleek macOS Storage-bar style continuous byte
+// track directly on the open backdrop (zero opaque gray outer box).
+func upgradeAiryCompare(rows []upgradeCompareRow) {
+	ui.Column().Key("upgrade-container-diagram").Style(
+		style.Width(style.Fill),
+		style.Padding(4, 0), style.Gap(18),
+	).Children(func() {
+		for _, row := range rows {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+					ui.Text(row.Badge).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
+					if row.Tag != "" {
+						tagCol := adaptiveInk.Faint
+						if row.TagTone == "ok" {
+							tagCol = adaptiveInk.OK
+						} else if row.TagTone == "accent" {
+							tagCol = adaptiveInk.Accent
+						}
+						ui.Text(row.Tag).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(tagCol))
+					}
+				})
+				// Continuous single-track bar with razor-clean 1px internal dividers.
+				ui.Row().Style(
+					style.Width(style.Fill), style.Height(30), style.Radius(8),
+					style.Overflow(style.Clip),
+					style.Background(adaptiveInk.Wash),
+				).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Ground}).Children(func() {
+					for _, seg := range row.Segments {
+						bg := adaptiveInk.Wash
+						fg := adaptiveInk.Muted
+						switch seg.Tone {
+						case "accent":
+							bg = adaptiveInk.AccentSoft
+							fg = adaptiveInk.Accent
+						case "ok":
+							bg = adaptiveInk.OKSoft
+							fg = adaptiveInk.OK
+						case "muted":
+							bg = adaptiveInk.Wash.Alpha(0.55)
+							fg = adaptiveInk.Faint
+						}
+						w := seg.Weight
+						if w <= 0 {
+							w = 1
+						}
+						ui.Box().Style(
+							style.Grow(w), style.MinWidth(0), style.Height(style.Fill),
+							style.Background(bg),
+							style.Padding(0, 8), style.Align(style.Center), style.Justify(style.Center),
+						).Children(func() {
+							ui.Text(seg.Label).Style(
+								style.Font(MonoFont), style.FontSize(11), style.FontWeight(600),
+								style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"),
+							)
+						})
+					}
+				})
+				if row.Caption != "" {
+					ui.Text(row.Caption).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+				}
+			})
+		}
+	})
+}
+
+// upgradePipelineFooter renders the calm, balanced macOS Setup Assistant action
+// bar: quiet Back / Skip on the left, grouped step dots in the center, and a
+// composed primary CTA on the right.
+func (a *App) upgradePipelineFooter(
+	showPrev bool, prevDisabled bool, onPrev func(),
+	skipLabel string, skipDisabled bool, onSkip func(),
+	primaryLabel string, primaryDisabled bool, onPrimary func(),
+) {
+	ui.Row().Style(
+		style.Width(style.Fill),
+		style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
+		style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0),
+		style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12),
+	).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+			if showPrev {
+				b := button(buttonGhost, locales.UpgradeStepPrev(), icBack).Disabled(prevDisabled).Style(style.Height(36))
+				if onPrev != nil {
+					b.OnClick(onPrev)
+				}
+			}
+			if skipLabel != "" {
+				b := button(buttonGhost, skipLabel, nil).Disabled(skipDisabled).Style(style.Height(36))
+				if onSkip != nil {
+					b.OnClick(onSkip)
+				}
+			}
+		})
+
+		a.upgradeFooterStepDots()
+
+		if primaryLabel != "" {
+			b := button(buttonPrimary, primaryLabel, nil).Disabled(primaryDisabled).Style(
+				style.Height(38), style.Padding(0, 22), style.Radius(10), style.NoShrink(true),
+			)
+			if onPrimary != nil {
+				b.OnClick(onPrimary)
+			}
+		}
+	})
+}
+
+func faststartCompareRows() []upgradeCompareRow {
+	return []upgradeCompareRow{
+		{
+			Badge:   locales.UpgradeFaststartDetailOldBadge(),
+			Tag:     locales.UpgradeFaststartOldTag(),
+			TagTone: "muted",
+			Caption: locales.UpgradeFaststartCompareOldCaption(),
+			Segments: []upgradeCompareSegment{
+				{Label: "ftyp", Weight: 0.7, Tone: "neutral"},
+				{Label: locales.UpgradeFaststartDetailSegMdat(), Weight: 3.3, Tone: "muted"},
+				{Label: locales.UpgradeFaststartDetailSegMoov(), Weight: 1.3, Tone: "neutral"},
+			},
+		},
+		{
+			Badge:   locales.UpgradeFaststartDetailNewBadge(),
+			Tag:     locales.UpgradeFaststartNewTag(),
+			TagTone: "ok",
+			Caption: locales.UpgradeFaststartCompareNewCaption(),
+			Segments: []upgradeCompareSegment{
+				{Label: "ftyp", Weight: 0.7, Tone: "neutral"},
+				{Label: locales.UpgradeFaststartDetailSegMoov(), Weight: 1.3, Tone: "accent"},
+				{Label: "free", Weight: 0.75, Tone: "ok"},
+				{Label: locales.UpgradeFaststartDetailSegMdat(), Weight: 2.55, Tone: "muted"},
+			},
+		},
+	}
+}
+
+func faststartEffectFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icCheck,
+			Title: locales.UpgradeFaststartFactLosslessTitle(),
+			Body:  locales.UpgradeFaststartFactLosslessBody(),
+			Tone:  "ok",
+		},
+		{
+			Icon:  icWarn,
+			Title: locales.UpgradeFaststartFactHashTitle(),
+			Body:  locales.UpgradeFaststartFactHashBody(),
+			Tone:  "warn",
+		},
+		{
+			Icon:  icClock,
+			Title: locales.UpgradeFaststartFactMtimeTitle(),
+			Body:  locales.UpgradeFaststartFactMtimeBody(),
+			Tone:  "accent",
+		},
+		{
+			Icon:  icDisk,
+			Title: locales.UpgradeFaststartFactSafetyTitle(),
+			Body:  locales.UpgradeFaststartFactSafetyBody(),
+			Tone:  "ok",
+		},
+	}
+}
+
+func legacyOverviewFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icCheck,
+			Title: locales.SetupUpgradeFactKeepTitle(),
+			Body:  locales.SetupUpgradeFactKeepBody(),
+			Tone:  "ok",
+		},
+		{
+			Icon:  icPerson,
+			Title: locales.SetupUpgradeFactReloginTitle(),
+			Body:  locales.SetupUpgradeFactReloginBody(),
+			Tone:  "warn",
+		},
+	}
+}

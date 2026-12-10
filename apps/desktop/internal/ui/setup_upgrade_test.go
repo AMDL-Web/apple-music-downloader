@@ -9,7 +9,7 @@ import (
 	"amdl/internal/client"
 )
 
-func TestSetupUpgradeGuideToolsStatesAndSkip(t *testing.T) {
+func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
@@ -34,32 +34,65 @@ func TestSetupUpgradeGuideToolsStatesAndSkip(t *testing.T) {
 		},
 	}}
 
+	// Single-stage Faststart pipeline: step 1 -> step 2 -> step 3.
 	a.OpenUpgradeGuide(true)
 	tt := stillTester(a.View, 1280, 800)
-
 	for _, want := range []string{
 		"Welcome to the new AMDL",
-		"Faststart M4A migration",
 		"312 / 1420",
-		"Upgrade 312 files",
-		"Migration options",
-		"Skip for now, run later in Settings",
+		"Previous layout",
+		"Golden layout",
+		"Continue",
+		"Skip this step",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("upgrade guide missing %q in %q", want, tt.Texts())
+			t.Fatalf("step 1 missing %q in %q", want, tt.Texts())
 		}
 	}
 
-	// Expand in-place options drawer (U-03) from the quiet footnote row (U-06).
-	if err := tt.Click("Migration options"); err != nil {
-		t.Fatalf("click Migration options: %v", err)
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("step 1 -> 2 Continue: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("SCAN SCOPE") || !tt.HasText("Keep original modified date") {
-		t.Fatalf("options drawer did not expand: %q", tt.Texts())
+	for _, want := range []string{
+		"Before you start",
+		"Zero audio re-encoding",
+		"File size & checksum change",
+		"Original modified time kept by default",
+		"Safe to cancel, minimal temp space",
+		"Back",
+		"Continue",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("step 2 missing %q in %q", want, tt.Texts())
+		}
 	}
 
-	// Transition to running state and verify background handoff CTA + cancel footnote.
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("step 2 -> 3 Continue: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Choose scope & start",
+		"SCAN SCOPE",
+		"Keep original modified date",
+		"Back",
+		"Upgrade 312 files",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("step 3 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("step 3 -> 2 Back: %v", err)
+	}
+	tt.Frame()
+	if a.su.upgradeStep != 1 || !tt.HasText("Before you start") {
+		t.Fatalf("expected step 2 after Back, step=%d texts=%q", a.su.upgradeStep, tt.Texts())
+	}
+
+	// Running stage: background handoff + cancel.
 	a.Store.Upgrades.Tools[0].State = client.UpgradeStateRunning
 	a.Store.Upgrades.Tools[0].Progress = &client.UpgradeProgress{
 		Phase:           "running",
@@ -83,18 +116,27 @@ func TestSetupUpgradeGuideToolsStatesAndSkip(t *testing.T) {
 		}
 	}
 
-	// Clicking Continue in background leaves setup for Home while keeping upgrade state.
 	if err := tt.Click("Continue in background"); err != nil {
 		t.Fatalf("click Continue in background: %v", err)
 	}
 	tt.Frame()
-	if a.Screen != ScreenHome || a.su.upgradeTools {
-		t.Fatalf("expected ScreenHome after background handoff, got screen=%v upgradeTools=%v", a.Screen, a.su.upgradeTools)
+	if a.Screen != ScreenHome || a.upgradePipelineActive() {
+		t.Fatalf("expected ScreenHome after background handoff, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
 	}
 
-	// Re-open in Done state.
-	a.Store.Upgrades.Tools[0].State = client.UpgradeStateDone
+	// Failed state re-entry lands directly on Step 3 (Confirm & Retry).
+	a.Store.Upgrades.Tools[0].State = client.UpgradeStateFailed
 	a.Store.Upgrades.Tools[0].Progress = nil
+	a.Store.Upgrades.Tools[0].LastError = "insufficient free disk space"
+	a.OpenUpgradeGuide(false)
+	tt.Frame()
+	if a.su.upgradeStep != 2 || !tt.HasText("Retry remaining 312 files") || !tt.HasText("insufficient free disk space") {
+		t.Fatalf("failed reopen mismatch: step=%d texts=%q", a.su.upgradeStep, tt.Texts())
+	}
+
+	// Done state.
+	a.Store.Upgrades.Tools[0].State = client.UpgradeStateDone
+	a.Store.Upgrades.Tools[0].LastError = ""
 	a.Store.Upgrades.Tools[0].Probe.Actionable = 0
 	a.Store.Upgrades.Tools[0].LastRun = &client.UpgradeRunSummary{
 		Migrated:   312,
@@ -105,6 +147,55 @@ func TestSetupUpgradeGuideToolsStatesAndSkip(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Migration Complete") || !tt.HasText("312 upgraded") || !tt.HasText("Open AMDL") {
 		t.Fatalf("done state mismatch: %q", tt.Texts())
+	}
+}
+
+func TestSetupUpgradeMultiVersionPipeline(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID:         client.UpgradeToolFaststartM4A,
+		MinVersion: "2.5.0",
+		State:      client.UpgradeStateIdle,
+		Probe: &client.UpgradeProbeSummary{
+			Scanned:    1420,
+			Actionable: 312,
+			Compliant:  1108,
+		},
+	}}
+
+	legacy := &mode.LegacyWrapper{
+		WrapperAddress: "http://127.0.0.1:20020",
+		HasWrapperDir:  true,
+		Accounts:       []mode.LegacyAccount{{ID: "1", Name: "demo@example.com"}},
+	}
+	a.OpenUpgradePipeline(legacy, true, true)
+	tt := stillTester(a.View, 1280, 800)
+
+	// Stage 1 (Retire Legacy Wrapper) shows quiet stage eyebrow across both stages.
+	for _, want := range []string{
+		"Stage 1 of 2 · Retire Legacy Wrapper",
+		"AMDL · Native Engine",
+		"Skip this step",
+		"Continue",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("pipeline stage 1 step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Skipping Stage 1 advances smoothly into Stage 2 (Faststart) without exiting.
+	if err := tt.Click("Skip this step"); err != nil {
+		t.Fatalf("skip stage 1: %v", err)
+	}
+	tt.Frame()
+	if a.su.upgradeStageIdx != 1 || !tt.HasText("Stage 2 of 2 · Faststart M4A") || !tt.HasText("Faststart M4A migration") {
+		t.Fatalf("expected pipeline stage 2, idx=%d texts=%q", a.su.upgradeStageIdx, tt.Texts())
 	}
 }
 

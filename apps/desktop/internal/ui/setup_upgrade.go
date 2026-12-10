@@ -65,96 +65,142 @@ func currentUpgradeTitle() string {
 	return locales.SetupUpgradeTitle(upgradeDisplayVersion(buildinfo.Get().Version))
 }
 
-// OpenUpgrade opens ScreenSetup on the one-time v2.3 -> v2.4 legacy wrapper
-// cleanup view. Clicking its primary button clears dead local wrapper config,
-// legacy account rows and retired wrapper files, starts the clean native
-// backend, and glides directly into the prefilled Apple ID sign-in card.
-func (a *App) OpenUpgrade(legacy *mode.LegacyWrapper) {
-	if legacy == nil || !legacy.HasAnything() {
+// OpenUpgradePipeline opens ScreenSetup on one unified multi-version upgrade
+// pipeline (for example [LegacyWrapper, FaststartM4A] when upgrading across
+// v2.3 -> v2.5+). Stages advance linearly without resetting step progress.
+func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart bool, first bool) {
+	var stages []upgradePipelineStage
+	if legacy != nil && legacy.HasAnything() {
+		stages = append(stages, upgradeStageLegacy)
+	}
+	if includeFaststart {
+		stages = append(stages, upgradeStageFaststart)
+	}
+	if len(stages) == 0 {
 		a.OpenSetup(mode.Standalone)
 		return
 	}
-	f := &a.su
-	*f = setupForm{
-		first:      true,
-		back:       ScreenHome,
-		mode:       mode.Standalone,
-		serverAddr: a.Settings.RemoteURL,
-		upgrade:    legacy,
-	}
-	if a.Setup != nil {
-		a.Setup.ForgetServer()
-	}
-	f.ensureSignals()
-	a.Store.CloseDetail()
-	a.Screen = ScreenSetup
-	a.Sync()
-}
-
-// OpenUpgradeGuide opens ScreenSetup on the generalized major-upgrade migration
-// tools screen (such as Faststart M4A lossless container migration). When first
-// is true it runs as the standalone launch guide; when false it behaves as a
-// re-enterable maintenance view that returns to back (typically Settings).
-func (a *App) OpenUpgradeGuide(first bool) {
 	back := a.Screen
 	if back == ScreenSetup || back == ScreenAlbum {
 		back = ScreenHome
 	}
 	scope := client.UpgradeScopeDB
 	preserveMtime := true
-	if tool := a.Store.Upgrades.Tool(client.UpgradeToolFaststartM4A); tool != nil {
-		if tool.Options.Scope == client.UpgradeScopeDir {
-			scope = client.UpgradeScopeDir
+	step := 0
+	if stages[0] == upgradeStageFaststart {
+		if tool := a.Store.Upgrades.Tool(client.UpgradeToolFaststartM4A); tool != nil {
+			if tool.Options.Scope == client.UpgradeScopeDir {
+				scope = client.UpgradeScopeDir
+			}
+			if tool.Options.PreserveModTime != nil {
+				preserveMtime = *tool.Options.PreserveModTime
+			}
+			if tool.State == client.UpgradeStateFailed || tool.State == client.UpgradeStateCancelled {
+				step = 2
+			}
 		}
-		if tool.Options.PreserveModTime != nil {
-			preserveMtime = *tool.Options.PreserveModTime
-		}
+	}
+	modeKind := a.Settings.Mode
+	if legacy != nil && legacy.HasAnything() {
+		modeKind = mode.Standalone
 	}
 	f := &a.su
 	*f = setupForm{
-		first:        first,
-		back:         back,
-		mode:         a.Settings.Mode,
-		serverAddr:   a.Settings.RemoteURL,
-		upgradeTools: true,
-		upgradeScope: scope,
-		upgradeMtime: preserveMtime,
+		first:           first,
+		back:            back,
+		mode:            modeKind,
+		serverAddr:      a.Settings.RemoteURL,
+		upgrade:         legacy,
+		upgradeStages:   stages,
+		upgradeStageIdx: 0,
+		upgradeTools:    includeFaststart,
+		upgradeStep:     step,
+		upgradeScope:    scope,
+		upgradeMtime:    preserveMtime,
+	}
+	if legacy != nil && legacy.HasAnything() && a.Setup != nil {
+		a.Setup.ForgetServer()
 	}
 	f.ensureSignals()
 	f.syncSignals()
 	a.Store.CloseDetail()
 	a.Screen = ScreenSetup
 	a.Sync()
-	if !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
+	if includeFaststart && !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
 		a.Store.LoadUpgrades(nil)
 	}
 }
 
-func (a *App) setupUpgrade() {
+// OpenUpgrade opens ScreenSetup on the legacy wrapper cleanup stage.
+func (a *App) OpenUpgrade(legacy *mode.LegacyWrapper) {
+	a.OpenUpgradePipeline(legacy, false, true)
+}
+
+// OpenUpgradeGuide opens ScreenSetup on the Faststart migration stage.
+func (a *App) OpenUpgradeGuide(first bool) {
+	a.OpenUpgradePipeline(nil, true, first)
+}
+
+// setupUpgradePipeline renders the unified multi-version upgrade pipeline:
+// spacious unboxed stage content + balanced macOS footer with centered dots.
+func (a *App) setupUpgradePipeline() {
+	f := &a.su
+	f.ensureSignals()
+
+	ui.DynamicOn(func() upgradePipelineStage {
+		_ = a.sig.revSetup.Get()
+		return a.currentUpgradeStage()
+	}, func(stage upgradePipelineStage) {
+		switch stage {
+		case upgradeStageLegacy:
+			a.setupLegacyPipelineStage()
+		case upgradeStageFaststart:
+			a.setupFaststartPipelineStage()
+		}
+	})
+}
+
+func (a *App) setupLegacyPipelineStage() {
 	f := &a.su
 	legacy := f.upgrade
 	if legacy == nil {
 		return
 	}
 
-	a.setupHero(false, currentUpgradeTitle(), locales.SetupUpgradeSubtitle())
-
-	card().Key("upgrade-legacy").Style(
-		style.Padding(0), style.Gap(0), style.Radius(20),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-	).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-		if legacy.WrapperAddress != "" {
-			setupInfoRow("upgrade-wrapper-addr", icServer, adaptiveInk.WarnSoft, adaptiveInk.Warn,
-				locales.SetupUpgradeWrapperAddrTitle(), legacy.WrapperAddress, true, nil)
-		}
-		if len(legacy.Accounts) > 0 {
-			setupInfoRow("upgrade-legacy-accounts", icPerson, adaptiveInk.WarnSoft, adaptiveInk.Warn,
-				locales.SetupUpgradeAccountsTitle(), legacyAccountsSummary(legacy.Accounts), false, nil)
-		}
-		if legacy.HasWrapperDir {
-			setupInfoRow("upgrade-wrapper-dir", icDisk, adaptiveInk.Wash, adaptiveInk.Muted,
-				locales.SetupUpgradeWrapperDirTitle(), locales.SetupUpgradeWrapperDirSub(), false, nil)
-		}
+	ui.DynamicOn(func() int {
+		_ = a.sig.revSetup.Get()
+		return f.upgradeStep
+	}, func(step int) {
+		ui.Column().Key(fmt.Sprintf("legacy-stage-%d", step)).Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+			kicker := a.upgradeStageKicker()
+			if step == 0 {
+				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, currentUpgradeTitle(), locales.SetupUpgradeStepOverviewSub())
+				upgradeAiryArchCompare()
+				upgradeAiryFactList(legacyOverviewFacts())
+				return
+			}
+			upgradePipelineHeader(false, kicker, locales.SetupUpgradeStepConfirmTitle(), locales.SetupUpgradeStepConfirmSub())
+			var detected []upgradeAiryFact
+			if legacy.WrapperAddress != "" {
+				detected = append(detected, upgradeAiryFact{
+					Icon: icServer, Title: locales.SetupUpgradeWrapperAddrTitle(),
+					Body: legacy.WrapperAddress, Tone: "warn",
+				})
+			}
+			if len(legacy.Accounts) > 0 {
+				detected = append(detected, upgradeAiryFact{
+					Icon: icPerson, Title: locales.SetupUpgradeAccountsTitle(),
+					Body: legacyAccountsSummary(legacy.Accounts), Tone: "warn",
+				})
+			}
+			if legacy.HasWrapperDir {
+				detected = append(detected, upgradeAiryFact{
+					Icon: icDisk, Title: locales.SetupUpgradeWrapperDirTitle(),
+					Body: locales.SetupUpgradeWrapperDirSub(), Tone: "muted",
+				})
+			}
+			upgradeAiryFactList(detected)
+		})
 	})
 
 	ui.Show(func() bool {
@@ -164,48 +210,108 @@ func (a *App) setupUpgrade() {
 		ui.Text(func() string {
 			_ = a.sig.revSetup.Get()
 			return f.upgradeErr
-		}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.TextAlign(style.Center))
+		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 	})
 
-	busyFn := func() bool {
-		_ = a.sig.revSetup.Get()
-		return f.upgradeBusy
+	type legacyNavKey struct {
+		step    int
+		busy    bool
+		hasMore bool
 	}
-	ui.DynamicOn(busyFn, func(busy bool) {
-		label := locales.SetupUpgradeClearAction()
-		if busy {
-			label = locales.SetupUpgradeClearing()
+	ui.DynamicOn(func() legacyNavKey {
+		_ = a.sig.revSetup.Get()
+		return legacyNavKey{
+			step:    f.upgradeStep,
+			busy:    f.upgradeBusy,
+			hasMore: f.upgradeStageIdx+1 < len(f.upgradeStages),
 		}
-		button(buttonPrimary, label, nil).Disabled(busyFn).Style(
-			style.Width(style.Fill), style.Height(42), style.Radius(12),
-		).OnClick(func() {
+	}, func(nk legacyNavKey) {
+		skipLbl := locales.SetupUpgradeKeepLink()
+		if nk.hasMore {
+			skipLbl = locales.UpgradeStepSkipStage()
+		}
+		onSkip := func() {
 			if f.upgradeBusy {
 				return
 			}
-			f.upgradeBusy = true
+			a.Act.SkipLegacyWrapper()
+			if f.upgradeStageIdx+1 < len(f.upgradeStages) {
+				a.advanceUpgradeStage()
+				return
+			}
+			f.upgrade = nil
 			f.upgradeErr = ""
-			prefill := strings.TrimSpace(legacy.PrefillEmail)
-			a.Sync()
-			a.Act.ClearLegacyWrapper(func(errMsg string) {
-				f.upgradeBusy = false
-				if errMsg != "" {
-					f.upgradeErr = errMsg
+			f.upgradeStages = nil
+			a.Go(ScreenHome)
+		}
+		if nk.step == 0 {
+			a.upgradePipelineFooter(
+				false, false, nil,
+				skipLbl, nk.busy, onSkip,
+				locales.UpgradeStepNext(), false, func() {
+					f.upgradeStep = 1
 					a.Sync()
+				},
+			)
+			return
+		}
+		label := locales.SetupUpgradeClearAction()
+		if nk.busy {
+			label = locales.SetupUpgradeClearing()
+		}
+		a.upgradePipelineFooter(
+			true, nk.busy, func() {
+				if f.upgradeBusy {
 					return
 				}
-				f.upgrade = nil
-				f.upgradeErr = ""
-				f.first = true
-				f.mode = mode.Standalone
-				if prefill != "" {
-					f.login.user = prefill
-					f.login.pass = ""
-					f.login.code = ""
-					f.login.syncSignals()
-				}
+				f.upgradeStep = 0
 				a.Sync()
-			})
-		})
+			},
+			skipLbl, nk.busy, onSkip,
+			label, nk.busy, func() {
+				a.triggerLegacyWrapperCleanup()
+			},
+		)
+	})
+}
+
+func (a *App) triggerLegacyWrapperCleanup() {
+	f := &a.su
+	legacy := f.upgrade
+	if legacy == nil || f.upgradeBusy {
+		return
+	}
+	f.upgradeBusy = true
+	f.upgradeErr = ""
+	prefill := strings.TrimSpace(legacy.PrefillEmail)
+	a.Sync()
+	a.Act.ClearLegacyWrapper(func(errMsg string) {
+		f.upgradeBusy = false
+		if errMsg != "" {
+			f.upgradeErr = errMsg
+			a.Sync()
+			return
+		}
+		f.upgrade = nil
+		f.upgradeErr = ""
+		// In a multi-stage demo pipeline, advance directly to the next stage
+		// inside the same pipeline so progress never resets.
+		if a.Demo && f.upgradeStageIdx+1 < len(f.upgradeStages) {
+			a.advanceUpgradeStage()
+			return
+		}
+		f.upgradeStages = nil
+		f.upgradeTools = false
+		f.upgradeStep = 0
+		f.first = true
+		f.mode = mode.Standalone
+		if prefill != "" {
+			f.login.user = prefill
+			f.login.pass = ""
+			f.login.code = ""
+			f.login.syncSignals()
+		}
+		a.Sync()
 	})
 }
 
@@ -219,85 +325,10 @@ func (a *App) primaryUpgradeTool() *client.UpgradeTool {
 	return nil
 }
 
-func (a *App) upgradeFootState() (state string, actionable int) {
-	t := a.primaryUpgradeTool()
-	if t == nil {
-		if a.Store.Upgrades.Loading {
-			return client.UpgradeStateScanning, 0
-		}
-		return client.UpgradeStateIdle, 0
-	}
-	if t.Probe != nil {
-		actionable = t.Probe.Actionable
-	}
-	return t.State, actionable
-}
-
 type setupFootItem struct {
 	key     string
 	label   string
 	onClick func()
-}
-
-// upgradeFootItems groups all secondary upgrade actions cleanly in the quiet
-// centered footnote below the primary CTA (U-06: primary card stays pure).
-func (a *App) upgradeFootItems(toolState string, actionable int, optsOpen bool) []setupFootItem {
-	f := &a.su
-	t := a.primaryUpgradeTool()
-	switch toolState {
-	case client.UpgradeStateScanning:
-		return []setupFootItem{{
-			key:   "upgrade-skip-scan",
-			label: locales.UpgradeSkipScanFootnote(),
-			onClick: func() {
-				if t != nil {
-					a.Store.DismissUpgrade(t.ID, true)
-					a.dismissUpgradeClient(t.ID)
-				}
-				a.leaveUpgradeGuide()
-			},
-		}}
-	case client.UpgradeStateRunning:
-		return []setupFootItem{{
-			key:   "upgrade-cancel-run",
-			label: locales.UpgradeCancelFootnote(),
-			onClick: func() {
-				if t != nil {
-					a.Store.CancelUpgrade(t.ID)
-				}
-			},
-		}}
-	case client.UpgradeStateDone:
-		return nil
-	default:
-		var items []setupFootItem
-		optsLabel := locales.UpgradeOptionsOpen()
-		if optsOpen {
-			optsLabel = locales.UpgradeOptionsClose()
-		}
-		items = append(items, setupFootItem{
-			key:   "upgrade-toggle-options",
-			label: optsLabel,
-			onClick: func() {
-				f.upgradeOptsOpen = !f.upgradeOptsOpen
-				a.Sync()
-			},
-		})
-		if actionable > 0 || toolState == client.UpgradeStateFailed || toolState == client.UpgradeStateCancelled {
-			items = append(items, setupFootItem{
-				key:   "upgrade-skip-later",
-				label: locales.UpgradeSkipFootnote(),
-				onClick: func() {
-					if t != nil {
-						a.Store.DismissUpgrade(t.ID, true)
-						a.dismissUpgradeClient(t.ID)
-					}
-					a.leaveUpgradeGuide()
-				},
-			})
-		}
-		return items
-	}
 }
 
 func (a *App) dismissUpgradeClient(id string) {
@@ -313,8 +344,11 @@ func (a *App) dismissUpgradeClient(id string) {
 }
 
 func (a *App) leaveUpgradeGuide() {
+	a.su.upgrade = nil
+	a.su.upgradeStages = nil
+	a.su.upgradeStageIdx = 0
 	a.su.upgradeTools = false
-	a.su.upgradeOptsOpen = false
+	a.su.upgradeStep = 0
 	if a.su.first || a.su.back == ScreenSetup {
 		if a.Demo {
 			a.Go(ScreenQueue)
@@ -326,34 +360,67 @@ func (a *App) leaveUpgradeGuide() {
 	a.Go(a.su.back)
 }
 
-func (a *App) setupUpgradeTools() {
+func (a *App) setupFaststartPipelineStage() {
 	f := &a.su
 	f.ensureSignals()
 
-	a.setupHeroFn(false, func() (string, string) {
+	type bodyKey struct {
+		step   int
+		locked bool
+		state  string
+	}
+	ui.DynamicOn(func() bodyKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		t := a.primaryUpgradeTool()
-		if t == nil {
-			return currentUpgradeTitle(), locales.UpgradeGuideScanningSubtitle()
+		st := client.UpgradeStateIdle
+		if t := a.primaryUpgradeTool(); t != nil {
+			st = t.State
 		}
-		switch t.State {
-		case client.UpgradeStateScanning:
-			return currentUpgradeTitle(), locales.UpgradeGuideScanningSubtitle()
-		case client.UpgradeStateRunning:
-			return locales.UpgradeGuideRunningTitle(), locales.UpgradeGuideRunningSubtitle()
-		case client.UpgradeStateDone:
-			return locales.UpgradeGuideDoneTitle(), locales.UpgradeGuideDoneSubtitle()
-		default:
-			return currentUpgradeTitle(), locales.UpgradeGuideSubtitle()
+		return bodyKey{step: f.upgradeStep, locked: a.upgradeWizardLocked(), state: st}
+	}, func(bk bodyKey) {
+		kicker := a.upgradeStageKicker()
+		if bk.state == client.UpgradeStateRunning {
+			ui.Column().Key("faststart-running").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+				upgradePipelineHeader(false, kicker, locales.UpgradeGuideRunningTitle(), locales.UpgradeGuideRunningSubtitle())
+				a.setupFaststartLiveProgressBlock()
+			})
+			return
 		}
-	})
+		if bk.state == client.UpgradeStateDone {
+			ui.Column().Key("faststart-done").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+				upgradePipelineHeader(false, kicker, locales.UpgradeGuideDoneTitle(), locales.UpgradeGuideDoneSubtitle())
+				a.setupFaststartStatusStrip()
+			})
+			return
+		}
 
-	card().Key("upgrade-tools-card").Style(
-		style.Padding(0), style.Gap(0), style.Radius(20),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-	).Children(func() {
-		a.setupFaststartToolRow()
+		switch bk.step {
+		case 0:
+			ui.Column().Key("faststart-step-0").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				title := currentUpgradeTitle()
+				sub := locales.UpgradeGuideSubtitle()
+				if bk.state == client.UpgradeStateScanning {
+					sub = locales.UpgradeGuideScanningSubtitle()
+				}
+				if f.upgradeStageIdx > 0 {
+					title = locales.UpgradeFaststartTitle()
+				}
+				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, title, sub)
+				a.setupFaststartStatusStrip()
+				upgradeAiryCompare(faststartCompareRows())
+			})
+		case 1:
+			ui.Column().Key("faststart-step-1").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				upgradePipelineHeader(false, kicker, locales.UpgradeStepEffectsTitle(), locales.UpgradeStepEffectsSub())
+				upgradeAiryFactList(faststartEffectFacts())
+			})
+		default:
+			ui.Column().Key("faststart-step-2").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				upgradePipelineHeader(false, kicker, locales.UpgradeStepConfirmTitle(), locales.UpgradeStepConfirmSub())
+				a.setupFaststartStatusStrip()
+				a.setupFaststartOptionsPanel()
+			})
+		}
 	})
 
 	ui.Show(func() bool {
@@ -370,58 +437,119 @@ func (a *App) setupUpgradeTools() {
 				return t.LastError
 			}
 			return ""
-		}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.TextAlign(style.Center))
+		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 	})
 
 	type ctaKey struct {
+		step       int
+		stageIdx   int
 		state      string
 		actionable int
 		busy       bool
+		canBack    bool
 	}
 	ui.DynamicOn(func() ctaKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
 		t := a.primaryUpgradeTool()
-		if t == nil {
-			return ctaKey{state: client.UpgradeStateScanning, busy: true}
-		}
+		st := client.UpgradeStateScanning
 		act := 0
-		if t.Probe != nil {
-			act = t.Probe.Actionable
+		if t != nil {
+			st = t.State
+			if t.Probe != nil {
+				act = t.Probe.Actionable
+			}
 		}
-		return ctaKey{state: t.State, actionable: act, busy: a.Store.Upgrades.Busy}
+		canBack := f.upgradeStep > 0 || (f.upgradeStageIdx > 0 && f.upgrade != nil)
+		return ctaKey{
+			step:       f.upgradeStep,
+			stageIdx:   f.upgradeStageIdx,
+			state:      st,
+			actionable: act,
+			busy:       a.Store.Upgrades.Busy,
+			canBack:    canBack,
+		}
 	}, func(ck ctaKey) {
 		t := a.primaryUpgradeTool()
+
+		if ck.state == client.UpgradeStateRunning {
+			a.upgradePipelineFooter(
+				false, false, nil,
+				locales.UpgradeCancelFootnote(), false, func() {
+					if t != nil {
+						a.Store.CancelUpgrade(t.ID)
+					}
+				},
+				locales.UpgradeMoveBackgroundAction(), false, func() {
+					a.leaveUpgradeGuide()
+				},
+			)
+			return
+		}
+		if ck.state == client.UpgradeStateDone {
+			a.upgradePipelineFooter(
+				false, false, nil,
+				"", false, nil,
+				locales.UpgradeEnterAMDLAction(), false, func() {
+					if t != nil {
+						a.Store.DismissUpgrade(t.ID, true)
+						a.dismissUpgradeClient(t.ID)
+					}
+					a.advanceUpgradeStage()
+				},
+			)
+			return
+		}
+
+		skipLbl := locales.UpgradeStepSkipStage()
+		if ck.state == client.UpgradeStateScanning {
+			skipLbl = locales.UpgradeSkipScanFootnote()
+		} else if ck.actionable == 0 && ck.state == client.UpgradeStateIdle && t != nil && t.Probe != nil {
+			skipLbl = ""
+		}
+		onSkip := func() {
+			if t != nil {
+				a.Store.DismissUpgrade(t.ID, true)
+				a.dismissUpgradeClient(t.ID)
+			}
+			a.advanceUpgradeStage()
+		}
+
+		if ck.step == 0 {
+			a.upgradePipelineFooter(
+				ck.canBack, false, func() { a.stepUpgradePipelineBack() },
+				skipLbl, false, onSkip,
+				locales.UpgradeStepNext(), false, func() {
+					f.upgradeStep = 1
+					a.Sync()
+				},
+			)
+			return
+		}
+		if ck.step == 1 {
+			a.upgradePipelineFooter(
+				true, false, func() { a.stepUpgradePipelineBack() },
+				skipLbl, false, onSkip,
+				locales.UpgradeStepNext(), false, func() {
+					f.upgradeStep = 2
+					a.Sync()
+				},
+			)
+			return
+		}
+
+		// Step 2: Confirm & Execute.
 		var label string
 		disabled := ck.busy
 		var onClick func()
-
 		switch ck.state {
 		case client.UpgradeStateScanning:
 			label = locales.UpgradeScanningBtn()
 			disabled = true
-		case client.UpgradeStateRunning:
-			label = locales.UpgradeMoveBackgroundAction()
-			disabled = false
-			onClick = func() {
-				a.leaveUpgradeGuide()
-			}
-		case client.UpgradeStateDone:
-			label = locales.UpgradeEnterAMDLAction()
-			disabled = false
-			onClick = func() {
-				if t != nil {
-					a.Store.DismissUpgrade(t.ID, true)
-					a.dismissUpgradeClient(t.ID)
-				}
-				a.leaveUpgradeGuide()
-			}
 		case client.UpgradeStateFailed, client.UpgradeStateCancelled:
 			label = locales.UpgradeRetryAction(ck.actionable)
 			onClick = func() {
 				if t != nil {
-					f.upgradeOptsOpen = false
-					a.Sync()
 					a.Store.RunUpgrade(t.ID, a.currentUpgradeOptions())
 				}
 			}
@@ -430,8 +558,6 @@ func (a *App) setupUpgradeTools() {
 				label = locales.UpgradeStartAction(ck.actionable)
 				onClick = func() {
 					if t != nil {
-						f.upgradeOptsOpen = false
-						a.Sync()
 						a.Store.RunUpgrade(t.ID, a.currentUpgradeOptions())
 					}
 				}
@@ -440,7 +566,7 @@ func (a *App) setupUpgradeTools() {
 				onClick = func() {
 					a.Store.DismissUpgrade(t.ID, true)
 					a.dismissUpgradeClient(t.ID)
-					a.leaveUpgradeGuide()
+					a.advanceUpgradeStage()
 				}
 			} else {
 				label = locales.UpgradeRescanAction()
@@ -452,12 +578,11 @@ func (a *App) setupUpgradeTools() {
 			}
 		}
 
-		btn := button(buttonPrimary, label, nil).Disabled(disabled).Style(
-			style.Width(style.Fill), style.Height(42), style.Radius(12),
+		a.upgradePipelineFooter(
+			true, false, func() { a.stepUpgradePipelineBack() },
+			skipLbl, false, onSkip,
+			label, disabled, onClick,
 		)
-		if onClick != nil {
-			btn.OnClick(onClick)
-		}
 	})
 }
 
@@ -473,17 +598,20 @@ func (a *App) currentUpgradeOptions() client.UpgradeOptions {
 	}
 }
 
-func (a *App) setupFaststartToolRow() {
-	f := &a.su
+// setupFaststartStatusStrip renders a clean unboxed live status strip directly
+// on the backdrop (no opaque gray box cage).
+func (a *App) setupFaststartStatusStrip() {
 	pctAnim := ui.AnimateTo(func() float32 {
 		_ = a.sig.revServer.Get()
 		return a.faststartProgressPct()
 	}, ui.Snappy)
 
-	ui.Column().Key("upgrade-tool-faststart").Children(func() {
-		// Primary tool row: clean icon well + 2-line title/sub + single right-aligned
-		// tabular metric (matching setupInfoRow; no competing button on this row).
-		ui.Row().Style(style.MinHeight(68), style.Padding(14, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
+	ui.Column().Key("faststart-status-strip").Style(
+		style.Width(style.Fill),
+		style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
+		style.Padding(12, 0), style.Gap(10),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
 				if t := a.primaryUpgradeTool(); t != nil {
@@ -507,30 +635,27 @@ func (a *App) setupFaststartToolRow() {
 					bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icBolt
 				}
 				ui.Box().Style(
-					style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
+					style.Width(30), style.Height(30), style.Radius(8), style.NoShrink(true),
 					style.Background(bg), style.Align(style.Center), style.Justify(style.Center),
 				).Children(func() {
 					if ic == nil {
-						ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
+						ui.Spinner().Style(style.FontSize(14), style.TextColor(adaptiveInk.Accent))
 					} else {
-						ui.Icon(ic).Style(style.FontSize(16), style.TextColor(fg))
+						ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg))
 					}
 				})
 			})
 
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-				ui.Text(locales.UpgradeFaststartTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Text(func() string {
-					_ = a.sig.revServer.Get()
-					return a.faststartSubText()
-				}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-			})
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				return a.faststartSubText()
+			}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(13), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
 
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
 				return a.faststartStatText()
 			}).Style(
-				style.Font(MonoFont), style.FontSize(12), style.FontWeight(600),
+				style.Font(MonoFont), style.FontSize(12.5), style.FontWeight(600),
 				style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true),
 				style.TextColor(func() style.Color {
 					_ = a.sig.revServer.Get()
@@ -539,16 +664,12 @@ func (a *App) setupFaststartToolRow() {
 			)
 		})
 
-		// Smooth full-width progress bar while scanning or migrating.
 		ui.Show(func() bool {
 			_ = a.sig.revServer.Get()
 			t := a.primaryUpgradeTool()
-			return t != nil && (t.State == client.UpgradeStateScanning || t.State == client.UpgradeStateRunning)
+			return t != nil && t.State == client.UpgradeStateScanning
 		}, func() {
-			ui.Column().Key("upgrade-progress-strip").Style(
-				style.Padding(0, 16, 14, 16), style.Gap(7),
-				a.revealMotion(),
-			).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 				ui.Box().Style(
 					style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
 					style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
@@ -556,12 +677,10 @@ func (a *App) setupFaststartToolRow() {
 					ui.Box().Style(
 						style.Height(style.Fill), style.Radius(radiusFull),
 						style.Background(adaptiveInk.Accent),
-						style.Width(func() style.Length {
-							return style.Percent(pctAnim.Get())
-						}),
+						style.Width(func() style.Length { return style.Percent(pctAnim.Get()) }),
 					)
 				})
-				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revServer.Get()
 						return a.faststartProgressLeft()
@@ -573,70 +692,114 @@ func (a *App) setupFaststartToolRow() {
 				})
 			})
 		})
+	})
+}
 
-		// In-place options drawer (U-01/U-03/U-07/U-08, matching sync_guide.go:
-		// full-width hairline-delimited sections, native AMDL segmented control +
-		// dynamic 1-line description, and right-aligned native switch).
-		ui.Show(func() bool {
-			_ = a.sig.revSetup.Get()
-			_ = a.sig.revServer.Get()
-			t := a.primaryUpgradeTool()
-			if t != nil && (t.State == client.UpgradeStateScanning || t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateDone) {
-				return false
-			}
-			return f.upgradeOptsOpen
-		}, func() {
-			ui.Column().Key("upgrade-options-drawer").Style(
-				style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
-				a.revealMotion(),
-			).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-				// Scope choice: Title -> native segmented -> 1-line dynamic description.
-				ui.Column().Style(style.Padding(14, 16), style.Gap(8)).Children(func() {
-					label(locales.UpgradeScopeLabel())
-					ui.Row().Children(func() {
-						segmented("upgrade-scope-seg", f.upgradeScopeSig, []string{
-							locales.UpgradeScopeDB(),
-							locales.UpgradeScopeDir(),
-						}, nil)
-					})
-					ui.Watch(func() int {
-						return f.upgradeScopeSig.Get()
-					}, func(idx, prev int) {
-						if idx == prev {
-							return
-						}
-						nextScope := client.UpgradeScopeDB
-						if idx == 1 {
-							nextScope = client.UpgradeScopeDir
-						}
-						if f.upgradeScope == nextScope {
-							return
-						}
-						f.upgradeScope = nextScope
-						a.Sync()
-						if t := a.primaryUpgradeTool(); t != nil {
-							a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptions())
-						}
-					})
-					ui.Text(func() string {
-						if f.upgradeScopeSig.Get() == 1 {
-							return locales.UpgradeScopeDirDesc()
-						}
-						return locales.UpgradeScopeDBDesc()
-					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4))
-				})
+// setupFaststartLiveProgressBlock renders the spacious running migration meter.
+func (a *App) setupFaststartLiveProgressBlock() {
+	pctAnim := ui.AnimateTo(func() float32 {
+		_ = a.sig.revServer.Get()
+		return a.faststartProgressPct()
+	}, ui.Snappy)
 
-				// Preserve mtime row: Title + concise sub on left, native toggle on right.
-				ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(locales.UpgradePreserveMtimeLabel()).Style(style.FontSize(13), style.FontWeight(550))
-						ui.Text(locales.UpgradePreserveMtimeDesc()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4))
-					})
-					toggle("upgrade-preserve-mtime", f.upgradeMtimeSig, locales.UpgradePreserveMtimeLabel()).Style(style.NoShrink(true)).OnChange(func() {
-						f.upgradeMtime = f.upgradeMtimeSig.Peek()
-						a.Sync()
-					})
-				})
+	ui.Column().Key("faststart-live-progress").Style(
+		style.Width(style.Fill), style.Radius(14),
+		style.Background(adaptiveInk.Raise), style.Padding(20, 22), style.Gap(14),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Spinner().Style(style.FontSize(15), style.TextColor(adaptiveInk.Accent))
+				ui.Text(func() string {
+					_ = a.sig.revServer.Get()
+					return a.faststartSubText()
+				}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(13.5), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"))
+			})
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				return a.faststartStatText()
+			}).Style(
+				style.Font(MonoFont), style.FontSize(13), style.FontWeight(600),
+				style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Accent), style.NoShrink(true),
+			)
+		})
+
+		ui.Box().Style(
+			style.Width(style.Fill), style.Height(6), style.Radius(radiusFull),
+			style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
+		).Children(func() {
+			ui.Box().Style(
+				style.Height(style.Fill), style.Radius(radiusFull),
+				style.Background(adaptiveInk.Accent),
+				style.Width(func() style.Length { return style.Percent(pctAnim.Get()) }),
+			)
+		})
+
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(12)).Children(func() {
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				return a.faststartProgressLeft()
+			}).Style(style.Font(MonoFont), style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				return a.faststartProgressRight()
+			}).Style(style.Font(MonoFont), style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
+		})
+	})
+}
+
+// setupFaststartOptionsPanel renders the spacious Step 3 configuration controls
+// directly on the backdrop without an enclosing gray box.
+func (a *App) setupFaststartOptionsPanel() {
+	f := &a.su
+	ui.Column().Key("faststart-options-panel").Style(
+		style.Width(style.Fill),
+		style.Padding(4, 0), style.Gap(20),
+	).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			label(locales.UpgradeScopeLabel())
+			ui.Row().Children(func() {
+				segmented("upgrade-scope-seg", f.upgradeScopeSig, []string{
+					locales.UpgradeScopeDB(),
+					locales.UpgradeScopeDir(),
+				}, nil)
+			})
+			ui.Watch(func() int {
+				return f.upgradeScopeSig.Get()
+			}, func(idx, prev int) {
+				if idx == prev {
+					return
+				}
+				nextScope := client.UpgradeScopeDB
+				if idx == 1 {
+					nextScope = client.UpgradeScopeDir
+				}
+				if f.upgradeScope == nextScope {
+					return
+				}
+				f.upgradeScope = nextScope
+				a.Sync()
+				if t := a.primaryUpgradeTool(); t != nil {
+					a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptions())
+				}
+			})
+			ui.Text(func() string {
+				if f.upgradeScopeSig.Get() == 1 {
+					return locales.UpgradeScopeDirDesc()
+				}
+				return locales.UpgradeScopeDBDesc()
+			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+		})
+
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+
+		ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Text(locales.UpgradePreserveMtimeLabel()).Style(style.FontSize(13.5), style.FontWeight(600))
+				ui.Text(locales.UpgradePreserveMtimeDesc()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+			})
+			toggle("upgrade-preserve-mtime", f.upgradeMtimeSig, locales.UpgradePreserveMtimeLabel()).Style(style.NoShrink(true)).OnChange(func() {
+				f.upgradeMtime = f.upgradeMtimeSig.Peek()
+				a.Sync()
 			})
 		})
 	})

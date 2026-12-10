@@ -197,13 +197,12 @@ func (a *App) SetLocale(tag string) {
 // done on the UI thread.
 func (a *App) ClearLegacyWrapper(done func(err string)) {
 	if a.demo != nil {
-		// In interactive demo / WASM mode, clearing the simulated v2.4 legacy
-		// wrapper smoothly advances into the v2.5 Faststart migration stage.
+		// In interactive demo / WASM mode, clearing the simulated legacy wrapper
+		// completes Stage 1 so the unified pipeline glides into Stage 2.
 		a.post(func() {
 			if done != nil {
 				done("")
 			}
-			a.applyDemoScenario("ready")
 		})
 		return
 	}

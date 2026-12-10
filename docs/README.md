@@ -15,6 +15,7 @@ here or its type here disagrees with the page.
 | --- | --- | --- |
 | [architecture.md](architecture.md) | reference | Process lifecycle, package responsibilities, API conventions (errors, events, streams), storage, output-path and hook rules |
 | [upgrading-to-2.0.md](upgrading-to-2.0.md) | runbook | Every breaking change from 1.x to 2.0, with old and new shapes and the clients affected |
+| [upgrade-migrations.md](upgrade-migrations.md) | runbook | Adding optional major-upgrade guides and migration tools (engineering workflow and user-facing explanation standard) |
 | [cli.md](cli.md) | reference | The `amdl` command line: commands, JSON output, exit statuses, confirmation, server selection, the MCP server and the terminal interface |
 | [api.md](api.md) | reference | Every endpoint with curl examples, job overrides, error codes, SSE stream semantics |
 | [configuration.md](configuration.md) | reference | Config file, runtime, restart and file-only keys, restart, simulate mode |

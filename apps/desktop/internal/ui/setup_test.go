@@ -320,15 +320,33 @@ func TestSetupUpgradeScreenClearTransitionsToPrefilledSignIn(t *testing.T) {
 	a.OpenUpgrade(legacy)
 	tt := stillTester(a.View, 1280, 800)
 
+	// Step 1: architecture overview + what stays intact.
 	for _, want := range []string{
 		"Welcome to the new AMDL",
+		"Music, history & settings stay intact",
+		"Continue",
+		"Keep current config",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("upgrade step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("click Continue: %v", err)
+	}
+	tt.Frame()
+
+	// Step 2: detected legacy items + confirm cleanup.
+	for _, want := range []string{
+		"Confirm legacy items to clear",
 		"http://127.0.0.1:10020",
 		"me@icloud.com and 1 more",
+		"Back",
 		"Clear legacy config and continue",
 		"Keep current config",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("upgrade screen missing %q in %q", want, tt.Texts())
+			t.Fatalf("upgrade step 2 missing %q in %q", want, tt.Texts())
 		}
 	}
 

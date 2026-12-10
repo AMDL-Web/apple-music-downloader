@@ -18,8 +18,12 @@ import (
 // again. It changes the settings only through its own buttons: Start for
 // this computer, Use this server for a remote one.
 
-// setupWidth is the focused welcome card column's width.
-const setupWidth = 456
+// setupWidth is the focused welcome card column's width; setupUpgradeWidth
+// gives the unified multi-version upgrade pipeline spacious macOS-style room.
+const (
+	setupWidth        = 456
+	setupUpgradeWidth = 580
+)
 
 // statusLine is the height of a row's one-line status, whichever face it is
 // in.
@@ -54,10 +58,13 @@ type setupForm struct {
 	upgradeBusy bool
 	upgradeErr  string
 
-	// upgradeTools switches ScreenSetup into the generalized post-backend
-	// major-upgrade migration guide (such as Faststart M4A lossless migration).
+	// upgradeStages drives a single unified multi-version upgrade pipeline
+	// (e.g. [legacy-wrapper, faststart-m4a] for v2.3 -> v2.5+ upgraders) so
+	// users step through every pending upgrade linearly without resets.
+	upgradeStages   []upgradePipelineStage
+	upgradeStageIdx int
 	upgradeTools    bool
-	upgradeOptsOpen bool
+	upgradeStep     int
 	upgradeScope    string
 	upgradeMtime    bool
 
@@ -149,6 +156,11 @@ func (a *App) setupScreen() {
 
 	bar := c.TitleBar()
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.upgradePipelineActive() && !a.upgradeWizardLocked() {
+			if a.stepUpgradePipelineBack() {
+				return
+			}
+		}
 		if !f.first {
 			a.closeSetup()
 		}
@@ -189,24 +201,28 @@ func (a *App) setupScreen() {
 			ui.Column().Style(
 				style.Grow(1), style.Width(style.Fill),
 				style.Align(style.Center), style.Justify(style.Center),
-				style.Padding(0, 24, 48, 24),
+				style.Padding(0, 32, 36, 32),
 			).Children(func() {
-				ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(20), style.Align(style.Stretch)).Children(func() {
+				widthFn := func() style.Length {
+					_ = a.sig.revSetup.Get()
+					if a.upgradePipelineActive() {
+						return style.Px(setupUpgradeWidth)
+					}
+					return style.Px(setupWidth)
+				}
+				ui.Column().Style(style.Width(widthFn), style.MaxWidth(widthFn), style.Gap(20), style.Align(style.Stretch)).Children(func() {
 					type setupBodyKey struct {
-						mode         mode.Kind
-						upgrade      bool
-						upgradeTools bool
+						mode     mode.Kind
+						pipeline bool
 					}
 					ui.DynamicOn(func() setupBodyKey {
 						_ = a.sig.revSetup.Get()
 						_ = a.sig.revServer.Get()
-						return setupBodyKey{mode: f.mode, upgrade: f.upgrade != nil, upgradeTools: f.upgradeTools}
+						return setupBodyKey{mode: f.mode, pipeline: a.upgradePipelineActive()}
 					}, func(bk setupBodyKey) {
 						switch {
-						case bk.upgrade:
-							a.setupUpgrade()
-						case bk.upgradeTools:
-							a.setupUpgradeTools()
+						case bk.pipeline:
+							a.setupUpgradePipeline()
 						case bk.mode == mode.Remote:
 							a.setupHero(true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
 							a.setupRemote()
@@ -367,21 +383,13 @@ func (a *App) setupModeFootnote() {
 		mode          mode.Kind
 		kind          setupAccountKind
 		remoteWrapper bool
-		upgrade       bool
-		upgradeTools  bool
-		toolState     string
-		actionable    int
-		optsOpen      bool
+		pipeline      bool
 	}
 	ui.DynamicOn(func() footKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		if f.upgrade != nil {
-			return footKey{upgrade: true}
-		}
-		if f.upgradeTools {
-			st, act := a.upgradeFootState()
-			return footKey{upgradeTools: true, toolState: st, actionable: act, optsOpen: f.upgradeOptsOpen}
+		if a.upgradePipelineActive() {
+			return footKey{pipeline: true}
 		}
 		var kind setupAccountKind
 		if f.mode != mode.Remote {
@@ -393,27 +401,11 @@ func (a *App) setupModeFootnote() {
 			remoteWrapper: kind == setupAccountCredentials && f.remoteWrapperMode,
 		}
 	}, func(fk footKey) {
-		if fk.mode == mode.Remote && a.Demo && !fk.upgrade && !fk.upgradeTools {
+		if fk.pipeline || (fk.mode == mode.Remote && a.Demo) {
 			return
 		}
 		var items []setupFootItem
-		if fk.upgrade {
-			items = append(items, setupFootItem{
-				key:   "setup-upgrade-keep",
-				label: locales.SetupUpgradeKeepLink(),
-				onClick: func() {
-					if f.upgradeBusy {
-						return
-					}
-					f.upgrade = nil
-					f.upgradeErr = ""
-					a.Act.SkipLegacyWrapper()
-					a.Go(ScreenHome)
-				},
-			})
-		} else if fk.upgradeTools {
-			items = a.upgradeFootItems(fk.toolState, fk.actionable, fk.optsOpen)
-		} else if fk.mode == mode.Remote {
+		if fk.mode == mode.Remote {
 			items = append(items, setupFootItem{
 				key:   "setup-switch-" + string(mode.Standalone),
 				label: locales.SetupUseLocalLink(),

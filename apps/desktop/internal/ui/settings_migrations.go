@@ -23,7 +23,7 @@ func (a *App) migrationsSettings() {
 		ui.Text(locales.SettingsMigrationsSub()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 
 		card().Key("settings-migrations-card").Style(
-			style.Padding(0), style.Gap(0),
+			style.Padding(0), style.Gap(0), style.Overflow(style.Clip),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 		).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			a.migrationSettingsFaststartRow()
