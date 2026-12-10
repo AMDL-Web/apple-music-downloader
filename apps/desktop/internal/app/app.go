@@ -238,6 +238,13 @@ func (a *App) initView() error {
 			}
 		}
 	case a.demo != nil:
+		if a.opts.Shots == "" {
+			if sc := normalizeDemoScenario(initialDemoUpgradeScenario()); sc != "" {
+				a.view.DemoScenario = a.applyDemoScenario
+				a.applyInitialDemoScenario(sc)
+				break
+			}
+		}
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)
 	case a.opts.Shots == "" && a.settings.Mode == mode.Standalone && !a.settings.V24UpgradeDismissed:
@@ -333,6 +340,11 @@ func (a *App) ready() {
 	})
 	if !a.pendingUpgrade {
 		a.connect()
+	}
+	if a.demo != nil && a.opts.Shots == "" {
+		a.store.LoadUpgrades(nil)
+	} else if a.demo == nil && a.opts.Shots == "" && !a.pendingUpgrade {
+		a.schedulePostBackendUpgradeCheck()
 	}
 	if a.updater != nil {
 		a.updater.Start()

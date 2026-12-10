@@ -62,6 +62,9 @@ type Deps struct {
 	// /system/restart); it must not block. Nil answers that route 503
 	// feature_unavailable.
 	Restart func()
+	// Upgrades hosts optional post-backend major-upgrade migration tools
+	// (/api/v1/system/upgrades*). Optional: nil answers an empty list.
+	Upgrades UpgradeService
 	// AccountStorefront is the default account's storefront
 	// (internal/media#Downloader.AccountStorefront): POST /lookup reads a
 	// song, album or playlist whose storefront no account serves there, as
@@ -95,6 +98,7 @@ type Server struct {
 	artistCache       map[string]cachedDiscography
 	hooks             HooksService
 	restart           func()
+	upgrades          UpgradeService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -150,6 +154,7 @@ func New(deps Deps) (*Server, error) {
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
 		restart:         deps.Restart,
+		upgrades:        deps.Upgrades,
 		storageProbeSem: make(chan struct{}, 1),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
@@ -190,6 +195,11 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/system", h(s.systemInfo)},
 		{http.MethodPost, "/api/v1/system/restart", h(s.restartSystem)},
 		{http.MethodPost, "/api/v1/system/storage-probe", h(s.probeStorage)},
+		{http.MethodGet, "/api/v1/system/upgrades", h(s.listUpgrades)},
+		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/scan", h(s.scanUpgrade)},
+		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/run", h(s.runUpgrade)},
+		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/cancel", h(s.cancelUpgrade)},
+		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/dismiss", h(s.dismissUpgrade)},
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},

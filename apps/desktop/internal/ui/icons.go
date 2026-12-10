@@ -58,6 +58,7 @@ var (
 	icVideo     = icon(`<rect x="2" y="4" width="12" height="8" rx="1.5"/><path d="M7 6.5v3l2.5-1.5z"/>`)
 	icPause     = icon(`<path d="M6 4.5v7M10 4.5v7"/>`)
 	icInfo      = icon(`<circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.5M8 5h.01"/>`)
+	icBolt      = icon(`<path d="M9 2 3.8 9H8l-.9 5 5.2-7H8.1L9 2z"/>`)
 	icTrash     = icon(`<path d="M3 4.5h10M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3"/>`)
 	icEye       = icon(`<path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4-6.2-4-6.2-4z"/><circle cx="8" cy="8" r="1.8"/>`)
 	icEyeOff    = icon(`<path d="M2.5 2.5l11 11"/><path d="M6.7 4.2A6.5 6.5 0 0 1 8 4c3.9 0 6.2 4 6.2 4a11 11 0 0 1-2.1 2.5"/><path d="M9.7 11.7A6.5 6.5 0 0 1 8 12c-3.9 0-6.2-4-6.2-4a11 11 0 0 1 2.7-2.9"/>`)

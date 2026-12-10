@@ -142,6 +142,201 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/upgrades:
+    get:
+      tags: [System]
+      summary: List registered major-upgrade migration tools and their status
+      operationId: listUpgrades
+      responses:
+        '200':
+          description: Registered upgrade migration tools.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeList'
+  /api/v1/system/upgrades/{tool_id}/scan:
+    post:
+      tags: [System]
+      summary: Start a read-only dry-run scan for an upgrade migration tool
+      operationId: scanUpgrade
+      parameters:
+        - name: tool_id
+          in: path
+          required: true
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpgradeOptions'
+      responses:
+        '202':
+          description: Scan started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeTool'
+        '400':
+          description: invalid_request or invalid_json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Unknown upgrade tool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Another upgrade task is already running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upgrade service unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/upgrades/{tool_id}/run:
+    post:
+      tags: [System]
+      summary: Start executing an upgrade migration tool
+      operationId: runUpgrade
+      parameters:
+        - name: tool_id
+          in: path
+          required: true
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpgradeOptions'
+      responses:
+        '202':
+          description: Migration run started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeTool'
+        '400':
+          description: invalid_request or invalid_json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Unknown upgrade tool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Another upgrade task is already running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upgrade service unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/upgrades/{tool_id}/cancel:
+    post:
+      tags: [System]
+      summary: Cancel an active scan or migration run
+      operationId: cancelUpgrade
+      parameters:
+        - name: tool_id
+          in: path
+          required: true
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Cancellation requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeTool'
+        '404':
+          description: Unknown upgrade tool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Tool is not currently running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upgrade service unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/upgrades/{tool_id}/dismiss:
+    post:
+      tags: [System]
+      summary: Persist dismissed state for an upgrade migration guide
+      operationId: dismissUpgrade
+      parameters:
+        - name: tool_id
+          in: path
+          required: true
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                dismissed:
+                  type: boolean
+                  description: True to mark the upgrade guide dismissed; false to restore it.
+      responses:
+        '200':
+          description: Updated tool snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeTool'
+        '400':
+          description: invalid_request or invalid_json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Unknown upgrade tool.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upgrade service unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/stats:
     get:
       tags: [System]
@@ -7467,3 +7662,117 @@ components:
       properties:
         removed:
           type: string
+    UpgradeOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        scope:
+          type: string
+          enum: [db, dir]
+          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all .m4a files under downloads_dir).
+        preserve_mtime:
+          type: boolean
+          description: Preserve original file modification times after atomic replacement so media servers keep Recently Added ordering.
+    UpgradeProbeSummary:
+      type: object
+      required: [scanned, actionable, compliant, unsupported, missing, estimated_bytes, scope]
+      properties:
+        scanned:
+          type: integer
+        actionable:
+          type: integer
+        compliant:
+          type: integer
+        unsupported:
+          type: integer
+        missing:
+          type: integer
+        estimated_bytes:
+          type: integer
+        scope:
+          type: string
+        completed_at:
+          type: string
+          format: date-time
+    UpgradeProgress:
+      type: object
+      required: [phase, processed, total, migrated, skipped, failed, bytes_done, bytes_total]
+      properties:
+        phase:
+          type: string
+        processed:
+          type: integer
+        total:
+          type: integer
+        migrated:
+          type: integer
+        skipped:
+          type: integer
+        failed:
+          type: integer
+        bytes_done:
+          type: integer
+        bytes_total:
+          type: integer
+        current_item:
+          type: string
+        rate_bytes_per_sec:
+          type: integer
+        started_at:
+          type: string
+          format: date-time
+    UpgradeRunSummary:
+      type: object
+      required: [migrated, skipped, failed, bytes_written, duration_ms]
+      properties:
+        migrated:
+          type: integer
+        skipped:
+          type: integer
+        failed:
+          type: integer
+        bytes_written:
+          type: integer
+        duration_ms:
+          type: integer
+        last_error:
+          type: string
+        cancelled:
+          type: boolean
+        completed_at:
+          type: string
+          format: date-time
+    UpgradeTool:
+      type: object
+      required: [id, min_version, state, dismissed, options]
+      properties:
+        id:
+          type: string
+        min_version:
+          type: string
+        state:
+          type: string
+          enum: [idle, scanning, running, done, cancelled, failed]
+        dismissed:
+          type: boolean
+        dismissed_at:
+          type: string
+          format: date-time
+        options:
+          $ref: '#/components/schemas/UpgradeOptions'
+        probe:
+          $ref: '#/components/schemas/UpgradeProbeSummary'
+        progress:
+          $ref: '#/components/schemas/UpgradeProgress'
+        last_run:
+          $ref: '#/components/schemas/UpgradeRunSummary'
+        last_error:
+          type: string
+    UpgradeList:
+      type: object
+      required: [tools]
+      properties:
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpgradeTool'

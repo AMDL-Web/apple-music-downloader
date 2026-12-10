@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Kind names a mode.
@@ -49,6 +50,44 @@ type Settings struct {
 	// V24UpgradeDismissed records that the one-time v2.3 -> v2.4 legacy
 	// wrapper cleanup guide has been completed or dismissed.
 	V24UpgradeDismissed bool `json:"v24_upgrade_dismissed,omitempty"`
+	// DismissedUpgrades holds comma-separated upgrade guide tool IDs dismissed
+	// on this client (kept as a comparable string so Settings stays comparable).
+	DismissedUpgrades string `json:"dismissed_upgrades,omitempty"`
+}
+
+// UpgradeDismissed reports whether upgrade guide id has been dismissed.
+func (s Settings) UpgradeDismissed(id string) bool {
+	if id == "v2.4-legacy-wrapper" && s.V24UpgradeDismissed {
+		return true
+	}
+	if id == "" || s.DismissedUpgrades == "" {
+		return false
+	}
+	for _, item := range strings.Split(s.DismissedUpgrades, ",") {
+		if strings.TrimSpace(item) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// DismissUpgrade records id in DismissedUpgrades without duplicates.
+func (s *Settings) DismissUpgrade(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	if id == "v2.4-legacy-wrapper" {
+		s.V24UpgradeDismissed = true
+	}
+	if s.UpgradeDismissed(id) {
+		return
+	}
+	if s.DismissedUpgrades == "" {
+		s.DismissedUpgrades = id
+	} else {
+		s.DismissedUpgrades += "," + id
+	}
 }
 
 // LegacyAccount is one pre-2.4 wrapper account entry found in the local DB.

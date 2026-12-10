@@ -60,6 +60,7 @@ type Backend struct {
 	// amdl; check is the last disk check.
 	paused, removed map[string]bool
 	check           *domain.CheckRun
+	upgrade         *demoUpgradeState
 }
 
 type job struct {
@@ -78,7 +79,7 @@ type job struct {
 // that moment: two running, one waiting, some finished, one failed.
 func New(now func() time.Time) *Backend {
 	b := &Backend{now: now, signedIn: true, pending: map[string]bool{}, feeds: map[chan domain.DownloadFeedMessage]bool{}, covers: map[string][]byte{}, hooks: demoHooks(),
-		paused: map[string]bool{}, removed: map[string]bool{}}
+		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade()}
 	view, err := config.MutableView(config.Default())
 	if err != nil {
 		panic("demo: the default config does not render: " + err.Error())
@@ -226,6 +227,7 @@ func (b *Backend) Step(dt time.Duration) {
 		}
 	}
 	b.startWaiting(now)
+	b.stepUpgrade(now)
 }
 
 func (b *Backend) startWaiting(now time.Time) {
