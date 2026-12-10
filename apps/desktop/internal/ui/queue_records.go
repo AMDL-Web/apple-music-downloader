@@ -150,6 +150,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 				_ = a.recordRev(ref)
 				_ = a.sig.revQueue.Get()
 				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revServer.Get()
 				return a.recordRegion(curRecord())
 			})
 		})
@@ -661,9 +662,10 @@ func (a *App) failedAdds() {
 		}).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Bad))
 		ui.ForStore(addsStore, func(p failedAddSnap) int64 { return p.ID }, func(item *ui.Store[failedAddSnap]) {
 			id := item.Peek().ID
+			sfMemo := item.Select(func(p *failedAddSnap) string { return p.Storefront })
 			regionMemo := ui.NewMemo(func() string {
-				sf := item.Select(func(p *failedAddSnap) string { return p.Storefront }).Get()
-				return a.region(sf)
+				_ = a.sig.revServer.Get()
+				return a.region(sfMemo.Get())
 			})
 			kindMemo := item.Select(func(p *failedAddSnap) string { return pendingWord(p.Kind) })
 			catIDMemo := item.Select(func(p *failedAddSnap) string { return p.CatalogID })

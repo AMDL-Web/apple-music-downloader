@@ -390,6 +390,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()
+		_ = a.sig.revServer.Get()
 		_ = a.sig.etaTick.Get()
 		p, j := &s.Search.Album, s.Detail()
 		if j != nil {

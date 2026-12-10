@@ -52,7 +52,11 @@ func (a *App) pageTracks(accent func() style.Color) {
 		return 0
 	}, orderMotion)
 
-	trackStateFn := func() string {
+	type trackPaneKey struct {
+		state string
+		id    string
+	}
+	trackStateFn := func() trackPaneKey {
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revJobStatus.Get()
 		p := &s.Search.Album
@@ -63,13 +67,13 @@ func (a *App) pageTracks(accent func() style.Color) {
 		}
 		switch {
 		case p.ID != "" && p.Status == store.SearchReady:
-			return "ready"
+			return trackPaneKey{state: "ready", id: p.ID}
 		case len(items) > 0:
-			return "items"
+			return trackPaneKey{state: "items", id: j.ID}
 		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
-			return "failed"
+			return trackPaneKey{state: "failed", id: p.ID}
 		default:
-			return "skeleton"
+			return trackPaneKey{state: "skeleton"}
 		}
 	}
 
@@ -78,7 +82,7 @@ func (a *App) pageTracks(accent func() style.Color) {
 		// so SearchReady enriches the existing rows in place instead of fading
 		// the whole list out and back in.
 		ui.DynamicOn(func() string {
-			st := trackStateFn()
+			st := trackStateFn().state
 			if st == "items" || st == "ready" {
 				return "tracks"
 			}
@@ -87,8 +91,8 @@ func (a *App) pageTracks(accent func() style.Color) {
 			pane := ui.Column().Key(paneKey).Style(style.Grow(1), style.MinHeight(0))
 			a.restFadeTransition(pane)
 			pane.Children(func() {
-				ui.DynamicOn(trackStateFn, func(state string) {
-					switch state {
+				ui.DynamicOn(trackStateFn, func(tk trackPaneKey) {
+					switch tk.state {
 					case "ready":
 						a.albumTracks(accent, bar)
 					case "items":

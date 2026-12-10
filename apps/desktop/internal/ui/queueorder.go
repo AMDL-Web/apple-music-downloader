@@ -576,6 +576,7 @@ func (a *App) queueDragGhost() {
 				}, func() string {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revQueueDrag.Get()
+					_ = a.sig.revServer.Get()
 					return a.region(curJob().Storefront)
 				})
 			})

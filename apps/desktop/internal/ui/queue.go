@@ -840,6 +840,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 				return a.jobSubtitle(curJob())
 			}, func() string {
 				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revServer.Get()
 				return a.region(curJob().Storefront)
 			})
 		})
