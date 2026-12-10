@@ -1,0 +1,476 @@
+package media
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/zhaarey/go-mp4tag"
+)
+
+// ALACToFLACProbeStatus classifies a local audio file for lossless ALAC-to-FLAC
+// library migration.
+type ALACToFLACProbeStatus string
+
+const (
+	// ALACToFLACCompliant means the file is already a valid FLAC stream.
+	ALACToFLACCompliant ALACToFLACProbeStatus = "compliant"
+	// ALACToFLACNeedsMigration means the file is an unencrypted progressive M4A
+	// carrying an ALAC audio track that can be losslessly transcoded to FLAC.
+	ALACToFLACNeedsMigration ALACToFLACProbeStatus = "needs_migration"
+	// ALACToFLACUnsupported means the file is left untouched (symlink, lossy
+	// AAC/Dolby Atmos/AC-3 track, fragmented moof, encrypted, or malformed).
+	ALACToFLACUnsupported ALACToFLACProbeStatus = "unsupported"
+)
+
+// ALACToFLACProbeResult describes one file's ALAC-to-FLAC migration eligibility
+// without reading mdat payload bytes.
+type ALACToFLACProbeResult struct {
+	Status         ALACToFLACProbeStatus
+	Reason         string
+	FileSize       int64
+	BitDepth       int
+	SampleRate     int
+	OversizedCover bool
+}
+
+// ALACToFLACMigrateOptions configures MigrateALACToFLAC.
+type ALACToFLACMigrateOptions struct {
+	// CompressionLevel selects FLAC encoder effort (0..8). Negative values
+	// default to 5.
+	CompressionLevel int
+	// PreserveModTime restores the source file's modification time on the
+	// resulting .flac file so media libraries keep "Recently Added" order.
+	PreserveModTime bool
+	// MinFreeSpaceBuffer is the extra free-space safety margin added on top of
+	// the source file size when FreeSpaceFn is set. Zero defaults to 64 MiB.
+	MinFreeSpaceBuffer int64
+	// FreeSpaceFn optionally returns available free bytes on the target volume
+	// before staging conversion.
+	FreeSpaceFn func(dir string) (uint64, error)
+	// RefetchCoverJPEG is optionally invoked when the source .m4a carries an
+	// embedded cover exceeding FLAC's 16 MiB METADATA_BLOCK_PICTURE limit. It
+	// receives the catalog song ID (from DB or MP4 cnID atom) and returns JPEG
+	// bytes to embed instead; returning nil/error falls back to skipping embed.
+	RefetchCoverJPEG func(ctx context.Context, songID string) ([]byte, error)
+	// SongID optionally supplies the Apple Music catalog track ID for
+	// RefetchCoverJPEG when known from amdl.db.
+	SongID string
+	// OnCommitted is called after the .flac file is atomically renamed into
+	// place and before the original .m4a file is removed. Returning an error
+	// keeps the original .m4a intact.
+	OnCommitted func(newPath string, newSize int64) error
+}
+
+// ALACToFLACMigrateResult summarizes one MigrateALACToFLAC invocation.
+type ALACToFLACMigrateResult struct {
+	Migrated              bool
+	Status                ALACToFLACProbeStatus
+	Reason                string
+	NewPath               string
+	OldSize               int64
+	NewSize               int64
+	CoverRefetchedJPEG    bool
+	CoverSkippedOversized bool
+}
+
+// ProbeALACToFLAC inspects path using headers only (never reading mdat payload
+// bytes) and reports whether it is an unencrypted ALAC .m4a eligible for
+// lossless FLAC conversion.
+func ProbeALACToFLAC(path string) (ALACToFLACProbeResult, error) {
+	lstat, err := os.Lstat(path)
+	if err != nil {
+		return ALACToFLACProbeResult{}, err
+	}
+	if lstat.Mode()&os.ModeSymlink != 0 {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "symlink", FileSize: lstat.Size()}, nil
+	}
+	if !lstat.Mode().IsRegular() {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_regular_file", FileSize: lstat.Size()}, nil
+	}
+	if isFLACFilePath(path) || isFLACMagic(path) {
+		if si, err := readFLACStreamInfo(path); err == nil {
+			return ALACToFLACProbeResult{
+				Status:     ALACToFLACCompliant,
+				FileSize:   lstat.Size(),
+				BitDepth:   si.BitsPerSample,
+				SampleRate: si.SampleRate,
+			}, nil
+		}
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_flac", FileSize: lstat.Size()}, nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return ALACToFLACProbeResult{}, err
+	}
+	defer func() { _ = f.Close() }()
+	stat, err := f.Stat()
+	if err != nil {
+		return ALACToFLACProbeResult{}, err
+	}
+
+	boxes, err := readTopLevelMP4Boxes(f, stat.Size())
+	if err != nil {
+		if errors.Is(err, errInvalidTopLevelMP4) {
+			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_mp4", FileSize: stat.Size()}, nil
+		}
+		return ALACToFLACProbeResult{}, err
+	}
+	var moov topLevelMP4Box
+	hasMoov := false
+	for _, b := range boxes {
+		switch b.typ {
+		case "moof":
+			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "fragmented", FileSize: stat.Size()}, nil
+		case "moov":
+			moov, hasMoov = b, true
+		}
+	}
+	if !hasMoov {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+	}
+
+	entries, err := readMP4AudioEntries(path)
+	if err != nil {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+	}
+	var alacEntry *mp4AudioEntry
+	for i := range entries {
+		if entries[i].codec == "enca" || entries[i].codec == "encv" {
+			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "encrypted", FileSize: stat.Size()}, nil
+		}
+		if entries[i].codec == "alac" {
+			alacEntry = &entries[i]
+		}
+	}
+	if alacEntry == nil {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_alac", FileSize: stat.Size()}, nil
+	}
+
+	// Only check whether an embedded cover exceeds 16 MiB when moov itself is
+	// larger than 16 MiB; for the vast majority of tracks moov is a few MiB and
+	// this adds zero I/O overhead.
+	oversizedCover := false
+	if moov.size > flacMaxMetadataBlockBytes {
+		oversizedCover = mp4HasOversizedCover(f, moov)
+	}
+	return ALACToFLACProbeResult{
+		Status:         ALACToFLACNeedsMigration,
+		FileSize:       stat.Size(),
+		BitDepth:       alacEntry.bitDepth,
+		SampleRate:     alacEntry.sampleRate,
+		OversizedCover: oversizedCover,
+	}, nil
+}
+
+// mp4HasOversizedCover walks moov -> udta -> meta -> ilst -> covr -> data using
+// ReadAt headers only and reports whether any embedded artwork data payload
+// exceeds FLAC's 16 MiB picture block limit.
+func mp4HasOversizedCover(r io.ReaderAt, moov topLevelMP4Box) bool {
+	udtaS, udtaE, udtaH, ok, err := findMP4ChildBoxAt(r, moov.start+moov.headerSize, moov.start+moov.size, "udta")
+	if err != nil || !ok {
+		return false
+	}
+	metaS, metaE, metaH, ok, err := findMP4ChildBoxAt(r, udtaS+udtaH, udtaE, "meta")
+	if err != nil || !ok || metaS+metaH+4 > metaE {
+		return false
+	}
+	ilstS, ilstE, ilstH, ok, err := findMP4ChildBoxAt(r, metaS+metaH+4, metaE, "ilst")
+	if err != nil || !ok {
+		return false
+	}
+	covrS, covrE, covrH, ok, err := findMP4ChildBoxAt(r, ilstS+ilstH, ilstE, "covr")
+	if err != nil || !ok {
+		return false
+	}
+	dataS, dataE, dataH, ok, err := findMP4ChildBoxAt(r, covrS+covrH, covrE, "data")
+	if err != nil || !ok {
+		return false
+	}
+	// data box body starts with 8 bytes (type + locale), followed by raw image bytes.
+	imgLen := (dataE - (dataS + dataH)) - 8
+	// Account for FLAC METADATA_BLOCK_PICTURE header (32 + len("image/png")).
+	return imgLen+42 > flacMaxMetadataBlockBytes
+}
+
+// MigrateALACToFLAC losslessly converts an existing ALAC .m4a file at path into
+// a tagged, MD5-verified .flac file next to it, updates DB via opts.OnCommitted,
+// and removes the superseded .m4a only after commit succeeds.
+func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateOptions) (ALACToFLACMigrateResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	dstPath := stripAudioExt(path) + ".flac"
+	if filepath.Clean(dstPath) == filepath.Clean(path) {
+		probe, err := ProbeALACToFLAC(path)
+		if err != nil {
+			return ALACToFLACMigrateResult{}, err
+		}
+		return ALACToFLACMigrateResult{Status: probe.Status, Reason: probe.Reason, NewPath: path, OldSize: probe.FileSize, NewSize: probe.FileSize}, nil
+	}
+
+	// Acquire output locks in canonical lexicographic order to avoid deadlock.
+	firstLock, secondLock := path, dstPath
+	if secondLock < firstLock {
+		firstLock, secondLock = secondLock, firstLock
+	}
+	releaseFirst, err := processOutputLocks.acquireContext(ctx, firstLock)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	defer releaseFirst()
+	releaseSecond, err := processOutputLocks.acquireContext(ctx, secondLock)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	defer releaseSecond()
+
+	probe, err := ProbeALACToFLAC(path)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	if probe.Status != ALACToFLACNeedsMigration {
+		return ALACToFLACMigrateResult{
+			Migrated: false,
+			Status:   probe.Status,
+			Reason:   probe.Reason,
+			NewPath:  path,
+			OldSize:  probe.FileSize,
+			NewSize:  probe.FileSize,
+		}, nil
+	}
+	// Refuse to clobber an unrelated pre-existing .flac file at dstPath.
+	if _, statErr := os.Lstat(dstPath); statErr == nil {
+		return ALACToFLACMigrateResult{
+			Migrated: false,
+			Status:   ALACToFLACUnsupported,
+			Reason:   "destination_exists",
+			NewPath:  dstPath,
+			OldSize:  probe.FileSize,
+			NewSize:  probe.FileSize,
+		}, nil
+	}
+
+	srcStat, err := os.Stat(path)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	oldSize := srcStat.Size()
+	oldMode := srcStat.Mode().Perm()
+	oldModTime := srcStat.ModTime()
+
+	if opts.FreeSpaceFn != nil {
+		buf := opts.MinFreeSpaceBuffer
+		if buf <= 0 {
+			buf = defaultFaststartFreeSpaceBuffer
+		}
+		freeBytes, ferr := opts.FreeSpaceFn(filepath.Dir(dstPath))
+		if ferr == nil {
+			needed := uint64(oldSize) + uint64(buf)
+			if freeBytes < needed {
+				return ALACToFLACMigrateResult{}, fmt.Errorf("%w: need %d bytes, available %d bytes", ErrInsufficientDiskSpace, needed, freeBytes)
+			}
+		}
+	}
+
+	tags, cover, catalogSongID := readMP4MetadataAsFLAC(path)
+	songID := firstNonEmpty(opts.SongID, catalogSongID)
+
+	coverRefetched := false
+	if len(cover) > 0 {
+		if _, oversized, _ := encodeFLACPicturePayload(cover); oversized && opts.RefetchCoverJPEG != nil && songID != "" {
+			if freshJPEG, rerr := opts.RefetchCoverJPEG(ctx, songID); rerr == nil && len(freshJPEG) > 0 {
+				if _, stillOversized, _ := encodeFLACPicturePayload(freshJPEG); !stillOversized {
+					cover = freshJPEG
+					coverRefetched = true
+				}
+			}
+		}
+	}
+
+	level := opts.CompressionLevel
+	if level < 0 {
+		level = 5
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), stagingPattern(dstPath))
+	if err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	transRes, err := transcodeALACToFLAC(ctx, path, tmpPath, level, tags, cover)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, fmt.Errorf("transcode ALAC to FLAC: %w", err)
+	}
+
+	// Pre-rename structural verification on staged FLAC.
+	si, err := readFLACStreamInfo(tmpPath)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, fmt.Errorf("verify staged FLAC header: %w", err)
+	}
+	if si.SampleRate != transRes.SampleRate || si.BitsPerSample != transRes.BitDepth || si.Channels != transRes.Channels || si.TotalSamples != transRes.TotalSamples {
+		return ALACToFLACMigrateResult{}, fmt.Errorf("staged FLAC header mismatch: got %+v", si)
+	}
+
+	if err := os.Chmod(tmpPath, oldMode); err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	if opts.PreserveModTime {
+		_ = os.Chtimes(tmpPath, oldModTime, oldModTime)
+	}
+	tmpStat, err := os.Stat(tmpPath)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	newSize := tmpStat.Size()
+
+	if err := ctx.Err(); err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return ALACToFLACMigrateResult{}, err
+	}
+	cleanupTmp = false
+	if opts.PreserveModTime {
+		_ = os.Chtimes(dstPath, oldModTime, oldModTime)
+	}
+
+	if opts.OnCommitted != nil {
+		if err := opts.OnCommitted(dstPath, newSize); err != nil {
+			// Roll back the new .flac file if DB update failed so the original
+			// .m4a and DB stay completely consistent.
+			_ = os.Remove(dstPath)
+			return ALACToFLACMigrateResult{}, err
+		}
+	}
+
+	// Source .m4a is removed only after .flac is committed and DB updated.
+	_ = os.Remove(path)
+	removeStagedFileParts(path)
+
+	return ALACToFLACMigrateResult{
+		Migrated:              true,
+		Status:                ALACToFLACCompliant,
+		NewPath:               dstPath,
+		OldSize:               oldSize,
+		NewSize:               newSize,
+		CoverRefetchedJPEG:    coverRefetched,
+		CoverSkippedOversized: transRes.CoverSkippedSize > 0,
+	}, nil
+}
+
+// readMP4MetadataAsFLAC reads iTunes/freeform tags, cnID, lyrics, and cover
+// artwork from an existing .m4a file and maps them into Vorbis Comment tags.
+func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSongID string) {
+	if cnAtom := readMP4CatalogIDAtom(path); len(cnAtom) >= 24 {
+		// cnID box layout: 8-byte cnID header + 16-byte data box header + 4-byte uint32 id.
+		if id := binary.BigEndian.Uint32(cnAtom[len(cnAtom)-4:]); id > 0 {
+			catalogSongID = strconv.FormatUint(uint64(id), 10)
+		}
+	}
+
+	unlock := lockMP4TagBasename(path)
+	track, err := mp4tag.Open(path)
+	if err != nil {
+		unlock()
+		return nil, nil, catalogSongID
+	}
+	mp4Tags, readErr := track.Read()
+	_ = track.Close()
+	unlock()
+	if readErr != nil || mp4Tags == nil {
+		return nil, nil, catalogSongID
+	}
+
+	add := func(k, v string) {
+		if v != "" {
+			tags = append(tags, flacTag{Key: k, Value: v})
+		}
+	}
+	addInt := func(k string, n int) {
+		if n > 0 {
+			tags = append(tags, flacTag{Key: k, Value: strconv.Itoa(n)})
+		}
+	}
+
+	add("TITLE", mp4Tags.Title)
+	add("ARTIST", mp4Tags.Artist)
+	add("ALBUM", mp4Tags.Album)
+	add("ALBUMARTIST", mp4Tags.AlbumArtist)
+	add("COMPOSER", mp4Tags.Composer)
+	add("GENRE", mp4Tags.CustomGenre)
+	addInt("TRACKNUMBER", int(mp4Tags.TrackNumber))
+	addInt("TRACKTOTAL", int(mp4Tags.TrackTotal))
+	addInt("DISCNUMBER", int(mp4Tags.DiscNumber))
+	addInt("DISCTOTAL", int(mp4Tags.DiscTotal))
+	date := mp4Tags.Date
+	if date == "" && mp4Tags.Year > 0 {
+		date = strconv.Itoa(int(mp4Tags.Year))
+	}
+	add("DATE", date)
+	add("COPYRIGHT", mp4Tags.Copyright)
+	add("PUBLISHER", mp4Tags.Publisher)
+	add("TITLESORT", mp4Tags.TitleSort)
+	add("ARTISTSORT", mp4Tags.ArtistSort)
+	add("ALBUMSORT", mp4Tags.AlbumSort)
+	add("ALBUMARTISTSORT", mp4Tags.AlbumArtistSort)
+	add("COMPOSERSORT", mp4Tags.ComposerSort)
+
+	switch mp4Tags.ItunesAdvisory {
+	case mp4tag.ItunesAdvisoryExplicit:
+		add("ITUNESADVISORY", "1")
+	case mp4tag.ItunesAdvisoryClean:
+		add("ITUNESADVISORY", "2")
+	}
+	if mp4Tags.ItunesAlbumID > 0 {
+		add("ITUNESALBUMID", strconv.FormatInt(int64(mp4Tags.ItunesAlbumID), 10))
+	}
+	if mp4Tags.ItunesArtistID > 0 {
+		add("ITUNESARTISTID", strconv.FormatInt(int64(mp4Tags.ItunesArtistID), 10))
+	}
+	add("ITUNESCATALOGID", catalogSongID)
+
+	// Deterministic order for custom freeform atoms (PERFORMER, ISRC, LABEL,
+	// UPC, RELEASETIME, multi-value ARTISTS / ALBUMARTISTS, etc.).
+	customKeys := make([]string, 0, len(mp4Tags.Custom))
+	for k := range mp4Tags.Custom {
+		customKeys = append(customKeys, k)
+	}
+	sort.Strings(customKeys)
+	for _, k := range customKeys {
+		upper := strings.ToUpper(strings.TrimSpace(k))
+		if upper == "" {
+			continue
+		}
+		if v := mp4Tags.Custom[k]; v != "" {
+			add(upper, v)
+		}
+		for _, extra := range mp4Tags.OtherCustom[k] {
+			if extra != "" {
+				add(upper, extra)
+			}
+		}
+	}
+	add("LYRICS", mp4Tags.Lyrics)
+
+	if len(mp4Tags.Pictures) > 0 && len(mp4Tags.Pictures[0].Data) > 0 {
+		cover = mp4Tags.Pictures[0].Data
+	}
+	return tags, cover, catalogSongID
+}

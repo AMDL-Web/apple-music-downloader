@@ -324,6 +324,23 @@ func Run(ctx context.Context, opts Options) (err error) {
 			Store:        store,
 			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
 		},
+		&upgrade.ALACToFLACTool{
+			Store:        store,
+			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+			RefetchCoverJPEG: func(ctx context.Context, songID string) ([]byte, error) {
+				cfgNow := cfgStore.Get()
+				sf, _ := downloader.AccountStorefront(ctx)
+				sf = strings.TrimSpace(sf)
+				if sf == "" {
+					sf = cfgNow.Catalog.DefaultStorefront
+				}
+				song, err := catalog.SongMetadata(ctx, sf, songID)
+				if err != nil || strings.TrimSpace(song.ArtworkURL) == "" {
+					return nil, err
+				}
+				return catalog.FetchCover(ctx, []string{song.ArtworkURL}, "jpg", cfgNow.Download.CoverSize)
+			},
+		},
 	)
 	defer upgradeManager.Close()
 	// POST /api/v1/system/restart signals here; the wait below then stops

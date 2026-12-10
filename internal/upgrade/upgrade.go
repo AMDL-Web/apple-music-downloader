@@ -17,11 +17,14 @@ const (
 	// ToolIDFaststartM4A is the stable identifier of the lossless faststart
 	// M4A container migration tool introduced alongside PR #344.
 	ToolIDFaststartM4A = "faststart-m4a-v1"
+	// ToolIDALACToFLAC is the stable identifier of the lossless ALAC-to-FLAC
+	// library migration tool introduced alongside #360.
+	ToolIDALACToFLAC = "alac-to-flac-v1"
 
 	// ScopeDB scans only files recorded as done in amdl.db.
 	ScopeDB = "db"
-	// ScopeDir scans all .m4a files under download.downloads_dir (and syncs
-	// file_size for any DB-tracked entries encountered).
+	// ScopeDir scans all matching audio files under download.downloads_dir (and
+	// syncs DB metadata for any DB-tracked entries encountered).
 	ScopeDir = "dir"
 )
 
@@ -49,6 +52,13 @@ type Options struct {
 	// PreserveModTime keeps source file modification times when rewriting files.
 	// Nil defaults to true.
 	PreserveModTime *bool `json:"preserve_mtime,omitempty"`
+	// CompressionLevel selects FLAC encoder effort (0..8) for alac-to-flac-v1.
+	// Nil defaults to 5.
+	CompressionLevel *int `json:"flac_compression_level,omitempty"`
+	// RefetchOversizedCover re-fetches embedded covers exceeding FLAC's 16 MiB
+	// picture block limit as JPEG from Apple Music during alac-to-flac-v1.
+	// Nil defaults to true.
+	RefetchOversizedCover *bool `json:"refetch_oversized_cover,omitempty"`
 }
 
 // EffectiveScope returns Scope normalized to ScopeDB or ScopeDir.
@@ -67,19 +77,39 @@ func (o Options) EffectivePreserveModTime() bool {
 	return *o.PreserveModTime
 }
 
+// EffectiveCompressionLevel returns CompressionLevel clamped to 0..8, defaulting to 5.
+func (o Options) EffectiveCompressionLevel() int {
+	if o.CompressionLevel == nil {
+		return 5
+	}
+	return min(8, max(0, *o.CompressionLevel))
+}
+
+// EffectiveRefetchOversizedCover returns true unless RefetchOversizedCover is explicitly false.
+func (o Options) EffectiveRefetchOversizedCover() bool {
+	if o.RefetchOversizedCover == nil {
+		return true
+	}
+	return *o.RefetchOversizedCover
+}
+
 // BoolPtr returns a pointer to b.
 func BoolPtr(b bool) *bool { return &b }
 
+// IntPtr returns a pointer to n.
+func IntPtr(n int) *int { return &n }
+
 // ProbeSummary is the result of a read-only dry-run scan.
 type ProbeSummary struct {
-	Scanned        int        `json:"scanned"`
-	Actionable     int        `json:"actionable"`
-	Compliant      int        `json:"compliant"`
-	Unsupported    int        `json:"unsupported"`
-	Missing        int        `json:"missing"`
-	EstimatedBytes int64      `json:"estimated_bytes"`
-	Scope          string     `json:"scope"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	Scanned         int        `json:"scanned"`
+	Actionable      int        `json:"actionable"`
+	Compliant       int        `json:"compliant"`
+	Unsupported     int        `json:"unsupported"`
+	Missing         int        `json:"missing"`
+	EstimatedBytes  int64      `json:"estimated_bytes"`
+	OversizedCovers int        `json:"oversized_covers,omitempty"`
+	Scope           string     `json:"scope"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 }
 
 // RunProgress captures live progress while scanning or migrating.
@@ -206,7 +236,7 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 				if json.Unmarshal([]byte(raw), &ps) == nil {
 					entry.dismissed = ps.Dismissed
 					entry.dismissedAt = ps.DismissedAt
-					if ps.Options.Scope != "" || ps.Options.PreserveModTime != nil {
+					if ps.Options.Scope != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.RefetchOversizedCover != nil {
 						entry.options = mergeOptions(entry.options, ps.Options)
 					}
 					entry.probe = ps.Probe
@@ -535,6 +565,12 @@ func mergeOptions(base, override Options) Options {
 	}
 	if override.PreserveModTime != nil {
 		out.PreserveModTime = BoolPtr(*override.PreserveModTime)
+	}
+	if override.CompressionLevel != nil {
+		out.CompressionLevel = IntPtr(min(8, max(0, *override.CompressionLevel)))
+	}
+	if override.RefetchOversizedCover != nil {
+		out.RefetchOversizedCover = BoolPtr(*override.RefetchOversizedCover)
 	}
 	if out.Scope == "" {
 		out.Scope = ScopeDB

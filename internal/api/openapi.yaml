@@ -163,7 +163,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       requestBody:
@@ -212,7 +212,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       requestBody:
@@ -261,7 +261,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       responses:
@@ -298,7 +298,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       requestBody:
@@ -7690,10 +7690,18 @@ components:
         scope:
           type: string
           enum: [db, dir]
-          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all .m4a files under downloads_dir).
+          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all matching audio files under downloads_dir).
         preserve_mtime:
           type: boolean
           description: Preserve original file modification times after atomic replacement so media servers keep Recently Added ordering.
+        flac_compression_level:
+          type: integer
+          minimum: 0
+          maximum: 8
+          description: FLAC compression level (0-8, default 5) used by alac-to-flac-v1.
+        refetch_oversized_cover:
+          type: boolean
+          description: When alac-to-flac-v1 encounters an embedded cover exceeding FLAC's 16 MiB picture block limit, re-fetch a JPEG cover from Apple Music (default true).
     UpgradeProbeSummary:
       type: object
       required: [scanned, actionable, compliant, unsupported, missing, estimated_bytes, scope]
@@ -7710,6 +7718,9 @@ components:
           type: integer
         estimated_bytes:
           type: integer
+        oversized_covers:
+          type: integer
+          description: Number of actionable tracks whose embedded artwork exceeds FLAC's 16 MiB picture block limit.
         scope:
           type: string
         completed_at:
