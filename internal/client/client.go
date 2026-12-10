@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -55,15 +56,23 @@ func New(base string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The backend is on the local network or loopback, so system proxies
-	// are not consulted: one set for the internet would only get in the way.
-	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	return newClient(origin, newTransport(runtime.GOOS)), nil
+}
+
+// newTransport builds the default HTTP transport for goos. Non-browser targets
+// dial loopback and LAN backends directly without consulting system proxies;
+// js/wasm leaves the custom dialers nil so net/http falls back to the browser
+// Fetch API instead of failing on raw DNS/TCP sockets.
+func newTransport(goos string) *http.Transport {
+	t := &http.Transport{
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
 		ResponseHeaderTimeout: headerTimeout,
 	}
-	return newClient(origin, transport), nil
+	if goos != "js" {
+		t.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	return t
 }
 
 // NewWith returns a client for base whose requests go through rt instead of
