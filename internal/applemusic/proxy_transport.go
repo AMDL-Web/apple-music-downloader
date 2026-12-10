@@ -71,6 +71,7 @@ func NewProxyHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
 	transport.MaxIdleConns = max(64, maxParallel*4)
 	transport.MaxIdleConnsPerHost = max(16, maxParallel*2)
 	transport.IdleConnTimeout = 90 * time.Second
+	transport.ForceAttemptHTTP2 = true
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 
 	gsaTransport := transport.Clone()

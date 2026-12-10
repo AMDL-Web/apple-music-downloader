@@ -437,21 +437,49 @@ type OpenOptions struct {
 	Wrapper     config.WrapperConfig
 }
 
+// PlaybackRouteObserver receives pooled playback routing events (same-region
+// load balancing and cross-region spillover) emitted by the in-process engine
+// for calls executing under a context tagged with [WithPlaybackRouteObserver].
+type PlaybackRouteObserver func(amcore.PlaybackRouteEvent)
+
+type playbackRouteObserverKey struct{}
+
+// WithPlaybackRouteObserver attaches fn to ctx so *Client forwards matching
+// amcore.PlaybackRouteEvent notifications for requests belonging to that job.
+func WithPlaybackRouteObserver(ctx context.Context, fn PlaybackRouteObserver) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, playbackRouteObserverKey{}, fn)
+}
+
 // Open opens (or initializes) a native Apple Music state directory and
 // configures any optional remote wrapper backend from opts.Wrapper.
 func Open(stateDir string, opts OpenOptions) (*Client, error) {
 	if opts.MigrateFrom != "" {
 		migrateLegacyHiroAccounts(opts.MigrateFrom, stateDir)
 	}
+	c := &Client{}
 	mgr, err := amcore.Open(stateDir, amcore.ManagerOptions{
-		KeyCacheDir: opts.KeyCacheDir,
-		HTTPClient:  opts.HTTPClient,
-		AMPClient:   opts.AMPClient,
+		KeyCacheDir:     opts.KeyCacheDir,
+		HTTPClient:      opts.HTTPClient,
+		AMPClient:       opts.AMPClient,
+		CrossRegionMode: amcore.CrossRegionSpillover,
+		OnAccountOutcome: func(accountID string, err error) {
+			c.observeError(context.Background(), accountID, err)
+		},
+		OnPlaybackRoute: func(callCtx context.Context, ev amcore.PlaybackRouteEvent) {
+			if callCtx != nil {
+				if obs, ok := callCtx.Value(playbackRouteObserverKey{}).(PlaybackRouteObserver); ok && obs != nil {
+					obs(ev)
+				}
+			}
+		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{mgr: mgr}
+	c.mgr = mgr
 	if err := c.ConfigureRemote(opts.Wrapper); err != nil {
 		_ = mgr.Close()
 		return nil, err
@@ -709,6 +737,48 @@ func runLocalWithFailover[T any](
 		return zero, fmt.Errorf("account %s: %w", strings.Join(failedAccounts, ", "), lastErr)
 	}
 	return zero, lastErr
+}
+
+// runPooledLocal delegates stateless playback calls (M3U8, Key) with region or
+// default selectors directly to *amcore.Manager so its built-in same-region
+// load balancing and cross-region spillover pools remain active. Explicit
+// single-account selectors and unit-test mock seams continue through
+// runLocalWithFailover.
+func runPooledLocal[T any](
+	c *Client,
+	ctx context.Context,
+	useNativePool bool,
+	localOp func(ctx context.Context) (T, error),
+	remoteOp func(ctx context.Context, rc *amwrapper.Client) (T, error),
+) (T, error) {
+	if !useNativePool || c.mgr == nil {
+		return runLocalWithFailover(c, ctx, localOp, remoteOp)
+	}
+	if rc, ok := c.routeRemote(ctx); ok {
+		return remoteOp(forwardRemotePriority(ctx), rc)
+	}
+	sel := ""
+	if ctx != nil {
+		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
+	}
+	if _, explicit := c.localCandidates(sel); explicit {
+		return runLocalWithFailover(c, ctx, localOp, remoteOp)
+	}
+	v, err := localOp(ctx)
+	if err == nil {
+		return v, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		var zero T
+		return zero, err
+	}
+	if isAccountFailoverError(err) {
+		if rc, ok := c.remoteFallbackFor(ctx, sel); ok {
+			return remoteOp(forwardRemotePriority(ctx), rc)
+		}
+	}
+	var zero T
+	return zero, err
 }
 
 const remoteRegionRetryCooldown = 15 * time.Second
@@ -1096,12 +1166,25 @@ func (c *Client) nativeLyrics(ctx context.Context, adamID string, opts amcore.Ly
 	return c.mgr.Lyrics(ctx, adamID, opts)
 }
 
+// WarmCrossRegionEligibility pre-checks catalog asset fingerprint parity across
+// loaded storefronts for targetSongs so the in-process engine can safely spill
+// over M3U8 and FairPlay Key requests when the target storefront is saturated.
+func (c *Client) WarmCrossRegionEligibility(ctx context.Context, storefront string, targetSongs []ampapi.Song) error {
+	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
+		return nil
+	}
+	if _, ok := c.routeRemote(amcore.WithAccount(ctx, storefront)); ok {
+		return nil
+	}
+	return c.mgr.WarmCrossRegionEligibilityWithTarget(ctx, storefront, targetSongs)
+}
+
 // M3U8 returns the device master HLS playlist URL for adamID.
 func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 	if c == nil {
 		return "", ErrUnavailable
 	}
-	u, err := runLocalWithFailover(c, ctx,
+	u, err := runPooledLocal(c, ctx, c.nativeM3U8Fn == nil,
 		func(callCtx context.Context) (string, error) {
 			return c.nativeM3U8(callCtx, adamID)
 		},
@@ -1224,7 +1307,7 @@ func (c *Client) Key(ctx context.Context, adamID, keyURI string) (SampleDecrypte
 	if c == nil {
 		return nil, ErrUnavailable
 	}
-	k, err := runLocalWithFailover(c, ctx,
+	k, err := runPooledLocal(c, ctx, c.nativeKeyFn == nil,
 		func(callCtx context.Context) (SampleDecrypter, error) {
 			return c.nativeKey(callCtx, adamID, keyURI)
 		},

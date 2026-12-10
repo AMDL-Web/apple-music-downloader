@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,9 @@ import (
 	"amdl/internal/config"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/account"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/fairplay"
 )
 
 type noopDecrypter struct{}
@@ -256,5 +261,128 @@ func TestExhaustedLocalAccountsFallBackToRemoteOrRecoverWhenRetried(t *testing.T
 	localBlocked.Store(false)
 	if u, err := c.M3U8(cnCtx, "song-3"); err != nil || u != "https://cdn.example/local-acct-cn-1.m3u8" {
 		t.Fatalf("recovered M3U8(cn) = (%q, %v), want local acct-cn-1", u, err)
+	}
+}
+
+type testRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func seedWrapperTestAccount(t *testing.T, stateDir, user, storefront, dsid string) {
+	t.Helper()
+	id := amcore.AccountID(user)
+	ad := filepath.Join(stateDir, "accounts", id)
+	devID, err := fairplay.IdentityFromUsername(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof := &account.DeviceProfile{
+		AndroidID:  devID.AndroidID,
+		GUID:       devID.GUID,
+		DeviceID:   devID.DeviceID,
+		Storefront: storefront,
+		State: account.StateBody{
+			Profile:       account.ProfileStore,
+			ProfileData:   make([]byte, 60),
+			Secondary:     make([]byte, 272),
+			EncryptedSeed: make([]byte, 32),
+			ExtraData:     make([]byte, 8),
+		},
+	}
+	sess := &account.StoreSession{
+		DSID:          dsid,
+		PasswordToken: "tok-" + dsid,
+		Storefront:    storefront,
+		GUID:          devID.GUID,
+		Cookies:       &account.CookieJar{},
+	}
+	if err := account.SaveProfile(filepath.Join(ad, "device.json"), prof); err != nil {
+		t.Fatal(err)
+	}
+	if err := account.SaveRunSession(filepath.Join(ad, "session.json"), sess); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenNativePoolCrossRegionSpilloverAndOutcomeObserver(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	seedWrapperTestAccount(t, dir, "jp@example.com", "143462-1,31", "20001")
+	seedWrapperTestAccount(t, dir, "cn@example.com", "143465-2,31", "30001")
+
+	baseHLS := "https://aod.itunes.apple.com/itunes-assets/HLSMusic221/v4/aa/bb/cc/uuid/P700_default.m3u8"
+	ampRT := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := `{"data":[{"id":"7001","type":"songs","attributes":{"name":"Track","isrc":"ISRC7001","durationInMillis":200000,"audioTraits":["lossless"],"extendedAssetUrls":{"enhancedHls":"` + baseHLS + `"}}}]}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	ampClient := ampapi.NewClient(ampapi.Config{
+		HTTPClient: &http.Client{Transport: ampRT},
+		DeveloperTokenProvider: func(context.Context, bool) (string, time.Time, error) {
+			return "dev-tok", time.Now().Add(time.Hour), nil
+		},
+	})
+
+	storeRT := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		// JP returns 401 -> amcore.Manager should fail over to warmed CN and
+		// fire OnAccountOutcome so wrapper.Client marks JP session expired.
+		if r.Header.Get("X-Dsid") == "20001" {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("unauthorized")),
+			}, nil
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>songList</key><array><dict><key>hls-playlist-url</key><string>https://cdn.example/cn-spill.m3u8</string></dict></array></dict></plist>`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/x-apple-plist"}},
+			Body:       io.NopCloser(strings.NewReader(plist)),
+		}, nil
+	})
+
+	c, err := Open(dir, OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		HTTPClient:  &http.Client{Transport: storeRT},
+		AMPClient:   ampClient,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	var expiredMu sync.Mutex
+	var expiredIDs []string
+	c.SetSessionExpiredHandler(func(id string) {
+		expiredMu.Lock()
+		expiredIDs = append(expiredIDs, id)
+		expiredMu.Unlock()
+	})
+
+	err = c.WarmCrossRegionEligibility(context.Background(), "jp", []ampapi.Song{{
+		ID:               "7001",
+		ISRC:             "ISRC7001",
+		DurationInMillis: 200000,
+		AudioTraits:      []string{"lossless"},
+		EnhancedHLS:      baseHLS,
+	}})
+	if err != nil {
+		t.Fatalf("WarmCrossRegionEligibility: %v", err)
+	}
+
+	u, err := c.M3U8(amcore.WithAccount(context.Background(), "jp"), "7001")
+	if err != nil || u != "https://cdn.example/cn-spill.m3u8" {
+		t.Fatalf("M3U8(jp) = (%q, %v), want CN spillover URL", u, err)
+	}
+
+	expiredMu.Lock()
+	gotExpired := append([]string(nil), expiredIDs...)
+	expiredMu.Unlock()
+	wantJPID := amcore.AccountID("jp@example.com")
+	if !slices.Equal(gotExpired, []string{wantJPID}) {
+		t.Fatalf("onSessionExpired = %v, want [%s]", gotExpired, wantJPID)
 	}
 }

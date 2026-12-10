@@ -89,6 +89,9 @@ const (
 	EventOperationRetry     EventType = "operation_retry"
 	EventOperationExhausted EventType = "operation_exhausted"
 	EventOperationRecovered EventType = "operation_recovered"
+	// EventLoadBalanced records same-region load balancing and cross-region
+	// spillover milestones (activation and end-of-job summary) for a job.
+	EventLoadBalanced EventType = "load_balanced"
 )
 
 // EventRecordChanged says a record changed outside its runs: it was paused,
@@ -120,7 +123,7 @@ var EventTypes = []EventType{
 	EventResolvedInput, EventMotionArtworkResolved, EventStandaloneCoverFailed,
 	EventItemProgress, EventItemCompleted, EventItemFailed, EventItemSkipped, EventItemUnavailable, EventLyricsRefreshed, EventItemOverwrite,
 	EventCodecSelected, EventCodecFallback, EventCodecFailed, EventALACRepaired, EventIntegrityOverruled,
-	EventOperationRetry, EventOperationExhausted, EventOperationRecovered,
+	EventOperationRetry, EventOperationExhausted, EventOperationRecovered, EventLoadBalanced,
 	EventHookStarted, EventHookSucceeded, EventHookFailed,
 	EventRecordChanged,
 }

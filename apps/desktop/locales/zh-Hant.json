@@ -955,5 +955,10 @@
   "actionExportLogs": "匯出",
   "actionExporting": "匯出中…",
   "dialogExportLogs": "匯出診斷日誌包",
-  "settingsExportLogsSaved": "已儲存 {name}"
+  "settingsExportLogsSaved": "已儲存 {name}",
+  "activityLoadBalancedSameRegion": "同區均衡 · {region} {count} 個帳號分流中",
+  "activityLoadBalancedCrossRegion": "跨區溢出 · 主區 {region} 繁忙，已借力 {peer}",
+  "activityLoadBalancedSummarySame": "同區均衡完成 · {region} {count} 個帳號共分流 {total} 次",
+  "activityLoadBalancedSummaryCross": "跨區均衡完成 · {region} {primary} 次 · {peers}",
+  "activityLoadBalancedSummaryMixed": "多帳號均衡完成 · {region}（{count} 號）{primary} 次 · {peers}"
 }

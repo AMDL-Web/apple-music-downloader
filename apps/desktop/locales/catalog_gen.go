@@ -11496,3 +11496,63 @@ func SettingsExportLogsSaved(name string) string {
 func (msgs Messages) SettingsExportLogsSaved(name string) string {
 	return Catalog.Format(msgs.locale, "settingsExportLogsSaved", map[string]any{"name": name})
 }
+
+// ActivityLoadBalancedSameRegion says "Same-region balance · {count} {region} accounts"
+// in the language the app shows.
+func ActivityLoadBalancedSameRegion(count int, region string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityLoadBalancedSameRegion(count, region) })
+}
+
+// ActivityLoadBalancedSameRegion says "Same-region balance · {count} {region} accounts"
+// in the language of msgs.
+func (msgs Messages) ActivityLoadBalancedSameRegion(count int, region string) string {
+	return Catalog.Format(msgs.locale, "activityLoadBalancedSameRegion", map[string]any{"count": count, "region": region})
+}
+
+// ActivityLoadBalancedCrossRegion says "Cross-region spillover · {region} busy, using {peer}"
+// in the language the app shows.
+func ActivityLoadBalancedCrossRegion(region string, peer string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityLoadBalancedCrossRegion(region, peer) })
+}
+
+// ActivityLoadBalancedCrossRegion says "Cross-region spillover · {region} busy, using {peer}"
+// in the language of msgs.
+func (msgs Messages) ActivityLoadBalancedCrossRegion(region string, peer string) string {
+	return Catalog.Format(msgs.locale, "activityLoadBalancedCrossRegion", map[string]any{"region": region, "peer": peer})
+}
+
+// ActivityLoadBalancedSummarySame says "Same-region balanced · {total} requests across {count} {region} accounts"
+// in the language the app shows.
+func ActivityLoadBalancedSummarySame(total int, count int, region string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityLoadBalancedSummarySame(total, count, region) })
+}
+
+// ActivityLoadBalancedSummarySame says "Same-region balanced · {total} requests across {count} {region} accounts"
+// in the language of msgs.
+func (msgs Messages) ActivityLoadBalancedSummarySame(total int, count int, region string) string {
+	return Catalog.Format(msgs.locale, "activityLoadBalancedSummarySame", map[string]any{"total": total, "count": count, "region": region})
+}
+
+// ActivityLoadBalancedSummaryCross says "Cross-region balanced · {region} {primary} · {peers}"
+// in the language the app shows.
+func ActivityLoadBalancedSummaryCross(region string, primary int, peers string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityLoadBalancedSummaryCross(region, primary, peers) })
+}
+
+// ActivityLoadBalancedSummaryCross says "Cross-region balanced · {region} {primary} · {peers}"
+// in the language of msgs.
+func (msgs Messages) ActivityLoadBalancedSummaryCross(region string, primary int, peers string) string {
+	return Catalog.Format(msgs.locale, "activityLoadBalancedSummaryCross", map[string]any{"region": region, "primary": primary, "peers": peers})
+}
+
+// ActivityLoadBalancedSummaryMixed says "Multi-account balanced · {region} ({count}) {primary} · {peers}"
+// in the language the app shows.
+func ActivityLoadBalancedSummaryMixed(region string, count int, primary int, peers string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityLoadBalancedSummaryMixed(region, count, primary, peers) })
+}
+
+// ActivityLoadBalancedSummaryMixed says "Multi-account balanced · {region} ({count}) {primary} · {peers}"
+// in the language of msgs.
+func (msgs Messages) ActivityLoadBalancedSummaryMixed(region string, count int, primary int, peers string) string {
+	return Catalog.Format(msgs.locale, "activityLoadBalancedSummaryMixed", map[string]any{"region": region, "count": count, "primary": primary, "peers": peers})
+}

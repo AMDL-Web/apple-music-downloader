@@ -16,7 +16,50 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
+
+type crossRegionEligibilityWarmer interface {
+	WarmCrossRegionEligibility(ctx context.Context, storefront string, targetSongs []ampapi.Song) error
+}
+
+func (d *Downloader) warmCrossRegionEligibilityAsync(ctx context.Context, storefront string, tracks []applemusic.Song) {
+	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
+		return
+	}
+	warmer, ok := d.wrapper.(crossRegionEligibilityWarmer)
+	if !ok {
+		return
+	}
+	targetSongs := make([]ampapi.Song, 0, len(tracks))
+	for _, t := range tracks {
+		if t.ID == "" {
+			continue
+		}
+		targetSongs = append(targetSongs, ampapi.Song{
+			ID:               t.ID,
+			ISRC:             t.ISRC,
+			ContentRating:    t.ContentRating,
+			DurationInMillis: t.DurationInMillis,
+			AudioTraits:      t.AudioTraits,
+			EnhancedHLS:      t.EnhancedHLS,
+		})
+	}
+	if len(targetSongs) == 0 {
+		return
+	}
+	d.background.Add(1)
+	go func() {
+		defer d.background.Done()
+		warmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := warmer.WarmCrossRegionEligibility(warmCtx, storefront, targetSongs); err != nil && warmCtx.Err() == nil {
+			logging.FromContext(ctx, d.logger).Debug("cross-region eligibility warmup skipped",
+				"storefront", storefront, "tracks", len(targetSongs), "error", err)
+		}
+	}()
+}
 
 // ProcessJob implements jobs.Processor: a record run downloads the slots its
 // record plans (processRecordRun), a one-off run every track of its input
@@ -172,6 +215,11 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	tracks := resolved.Tracks
+	ctx, flushRoutes := d.attachRouteTracker(ctx, job.ID, reporter)
+	defer flushRoutes()
+	if !d.cfg.Simulate.Enabled && len(tracks) > 0 {
+		d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, tracks)
+	}
 	collectionName := resolved.Name
 	collectionID := resolved.ID
 	job.TotalItems = len(tracks)

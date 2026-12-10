@@ -7448,6 +7448,7 @@ components:
         - operation_retry
         - operation_exhausted
         - operation_recovered
+        - load_balanced
         - hook_started
         - hook_succeeded
         - hook_failed

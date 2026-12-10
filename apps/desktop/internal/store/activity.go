@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -157,6 +158,14 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		return locales.ActivityTrackGaveUp(track) + detail(FriendlyDownloadError(raw)), ActivityFailed, true
 	case domain.EventOperationRecovered:
 		return locales.ActivityTrackRecovered(track), ActivityInfo, true
+	case domain.EventLoadBalanced:
+		if text := describeLoadBalanced(e); text != "" {
+			return text, ActivityInfo, true
+		}
+		if msg := strings.TrimSpace(e.Message); msg != "" {
+			return msg, ActivityInfo, true
+		}
+		return "", 0, false
 	case domain.EventHookStarted:
 		return locales.ActivityHookStarted(e.Phase), ActivityInfo, true
 	case domain.EventHookSucceeded:
@@ -171,6 +180,66 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		return locales.ActivityCancelled(), ActivityWarn, true
 	}
 	return "", 0, false
+}
+
+type loadBalancedPayload struct {
+	Mode                string         `json:"mode"`
+	TargetRegion        string         `json:"target_region"`
+	PeerRegion          string         `json:"peer_region"`
+	SameRegionAccounts  int            `json:"same_region_accounts"`
+	PrimaryRequests     int            `json:"primary_requests"`
+	CrossRegionRequests int            `json:"cross_region_requests"`
+	PeerCounts          map[string]int `json:"peer_counts"`
+}
+
+func describeLoadBalanced(e domain.Event) string {
+	var p loadBalancedPayload
+	if len(e.Payload) > 0 {
+		_ = json.Unmarshal(e.Payload, &p)
+	}
+	mode := p.Mode
+	if mode == "" {
+		mode = e.Phase
+	}
+	reg := strings.ToUpper(strings.TrimSpace(p.TargetRegion))
+	switch mode {
+	case "same_region":
+		if reg != "" && p.SameRegionAccounts >= 2 {
+			return locales.ActivityLoadBalancedSameRegion(p.SameRegionAccounts, reg)
+		}
+	case "cross_region":
+		peer := strings.ToUpper(strings.TrimSpace(p.PeerRegion))
+		if reg != "" && peer != "" {
+			return locales.ActivityLoadBalancedCrossRegion(reg, peer)
+		}
+	case "summary":
+		peers := formatPeerRegionSummary(p.PeerCounts)
+		switch {
+		case p.SameRegionAccounts >= 2 && p.CrossRegionRequests > 0 && reg != "" && peers != "":
+			return locales.ActivityLoadBalancedSummaryMixed(reg, p.SameRegionAccounts, p.PrimaryRequests, peers)
+		case p.CrossRegionRequests > 0 && reg != "" && peers != "":
+			return locales.ActivityLoadBalancedSummaryCross(reg, p.PrimaryRequests, peers)
+		case p.SameRegionAccounts >= 2 && reg != "":
+			return locales.ActivityLoadBalancedSummarySame(p.PrimaryRequests, p.SameRegionAccounts, reg)
+		}
+	}
+	return ""
+}
+
+func formatPeerRegionSummary(m map[string]int) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, strings.ToUpper(strings.TrimSpace(k))+" "+strconv.Itoa(m[k]))
+	}
+	return strings.Join(parts, " · ")
 }
 
 func formatALACDamageWhere(dmg *domain.ALACDamage, sampleRate int) string {

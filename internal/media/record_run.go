@@ -137,11 +137,17 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		stopCoverWarmup func()
 	)
 	if plan.Scope == jobs.ScopeAudio {
+		var flushRoutes func()
+		ctx, flushRoutes = d.attachRouteTracker(ctx, job.ID, reporter)
+		defer flushRoutes()
 		plannedTracks := make([]applemusic.Song, 0, len(runs))
 		for _, run := range runs {
 			if !run.isAlreadyOnDisk() {
 				plannedTracks = append(plannedTracks, run.initial)
 			}
+		}
+		if len(plannedTracks) > 0 {
+			d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, plannedTracks)
 		}
 		stopCoverWarmup = d.prefetchEmbeddedCoversForTracks(ctx, parsed.Type, plannedTracks, resolved.ArtworkURL)
 		defer stopCoverWarmup()
