@@ -2,6 +2,7 @@ package upgradecheck
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -16,10 +17,14 @@ import (
 	"amdl/internal/sysproc"
 )
 
-// The fake candidate is this test binary run as "amdl serve --local": a server
-// that behaves as UPGRADECHECK_FAKE says. legacy-guest.sh must pass the
-// well-behaved one and fail each of the others for its own reason.
+// The fake candidate is this test binary run as "amdl serve --local" (for
+// legacy-guest.sh via UPGRADECHECK_FAKE) or as old/new binaries for run.sh
+// (via UPGRADECHECK_RUN_FAKE).
 func TestMain(m *testing.M) {
+	if mode := os.Getenv("UPGRADECHECK_RUN_FAKE"); mode != "" {
+		runUpgradeFake(mode)
+		return
+	}
 	if mode := os.Getenv("UPGRADECHECK_FAKE"); mode != "" {
 		runFake(mode)
 		return
@@ -162,5 +167,209 @@ func TestLegacyGuestGateUsage(t *testing.T) {
 		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
 			t.Errorf("legacy-guest.sh %v: %v, want exit 2", args, err)
 		}
+	}
+}
+
+func runUpgradeFake(mode string) {
+	if len(os.Args) < 2 {
+		os.Exit(0)
+	}
+	if os.Args[1] != "serve" {
+		// Non-serve CLI invocations: download, system get --help, --server embedded system get.
+		os.Exit(0)
+	}
+	// legacy-guest.sh invokes `serve --local --listen <addr>`.
+	for _, a := range os.Args[2:] {
+		if a == "--local" {
+			runFake("good")
+			return
+		}
+	}
+
+	var addr string
+	for i, a := range os.Args {
+		if a == "--init" && i+1 < len(os.Args) && strings.HasPrefix(os.Args[i+1], "server.listen=") {
+			addr = strings.TrimPrefix(os.Args[i+1], "server.listen=")
+		}
+	}
+	if addr == "" {
+		fmt.Println("missing --init server.listen=...")
+		os.Exit(1)
+	}
+
+	cfgPath := filepath.Join("configs", "config.yaml")
+	hooksPath := filepath.Join("configs", "hooks.yaml")
+	dbMaxAttempts := filepath.Join("data", "max_attempts")
+	dbLogLevel := filepath.Join("data", "log_level")
+	dbHooks := filepath.Join("data", "hooks")
+
+	_ = os.MkdirAll("configs", 0o755)
+	_ = os.MkdirAll("data", 0o755)
+
+	switch mode {
+	case "old-legacy":
+		_ = os.WriteFile(cfgPath, []byte("# Configuration example.\nserver:\n  listen: "+addr+"\n"), 0o600)
+	case "old-sqlite":
+		_ = os.WriteFile(cfgPath, []byte("# Bootstrap configuration for amdl (server.listen / database.path).\nserver:\n  listen: "+addr+"\n"), 0o600)
+	case "new-ok", "new-spurious-config-backup", "new-missing-config-backup":
+		if raw, err := os.ReadFile(cfgPath); err == nil {
+			if strings.HasPrefix(string(raw), "# Managed by the amdl backend:") {
+				_ = os.WriteFile(dbMaxAttempts, []byte("5"), 0o600)
+				if mode != "new-missing-config-backup" {
+					_ = os.WriteFile(cfgPath+".migrated", raw, 0o600)
+					_ = os.WriteFile(cfgPath, []byte("# Bootstrap configuration for amdl (server.listen / database.path).\nserver:\n  listen: "+addr+"\n"), 0o600)
+				}
+			} else if mode == "new-spurious-config-backup" {
+				_ = os.WriteFile(cfgPath+".migrated", raw, 0o600)
+			}
+		}
+		if raw, err := os.ReadFile(hooksPath); err == nil {
+			_ = os.WriteFile(hooksPath+".migrated", raw, 0o600)
+			_ = os.Remove(hooksPath)
+			_ = os.WriteFile(dbHooks, []byte("upgrade-webhook"), 0o600)
+		}
+	default:
+		fmt.Println("unknown UPGRADECHECK_RUN_FAKE mode:", mode)
+		os.Exit(1)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/health", func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(200) })
+	mux.HandleFunc("/api/v1/config", func(rw http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			switch mode {
+			case "old-legacy":
+				_ = os.WriteFile(cfgPath, []byte("# Managed by the amdl backend:\ndownload:\n  max_attempts: 5\n"), 0o600)
+			case "old-sqlite":
+				if strings.Contains(string(body), `"max_attempts":5`) {
+					_ = os.WriteFile(dbMaxAttempts, []byte("5"), 0o600)
+				}
+			default:
+				if strings.Contains(string(body), `"level":"debug"`) {
+					_ = os.WriteFile(dbLogLevel, []byte("debug"), 0o600)
+				}
+			}
+			rw.WriteHeader(200)
+		case http.MethodGet:
+			ma := "3"
+			if b, err := os.ReadFile(dbMaxAttempts); err == nil {
+				ma = strings.TrimSpace(string(b))
+			}
+			lvl := "info"
+			if b, err := os.ReadFile(dbLogLevel); err == nil {
+				lvl = strings.TrimSpace(string(b))
+			}
+			_, _ = fmt.Fprintf(rw, `{"persisted":true,"config":{"download":{"max_attempts":%s},"logging":{"level":%q}}}`, ma, lvl)
+		}
+	})
+	mux.HandleFunc("/api/v1/hooks", func(rw http.ResponseWriter, _ *http.Request) {
+		name := ""
+		if b, err := os.ReadFile(dbHooks); err == nil {
+			name = strings.TrimSpace(string(b))
+		}
+		_, _ = fmt.Fprintf(rw, `{"enabled":true,"entries":[{"name":%q}]}`, name)
+	})
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	go func() { _ = http.Serve(ln, mux) }()
+	time.Sleep(time.Minute)
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+	return port
+}
+
+func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not installed")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		prev    string
+		oldMode string
+		newMode string
+		wantErr string // empty: run.sh must pass
+	}{
+		{
+			name:    "sqlite_baseline_passes_without_config_migrated",
+			prev:    "v2.5.0-rc.1",
+			oldMode: "old-sqlite",
+			newMode: "new-ok",
+		},
+		{
+			name:    "sqlite_baseline_rejects_spurious_config_migrated",
+			prev:    "v2.5.0-rc.1",
+			oldMode: "old-sqlite",
+			newMode: "new-spurious-config-backup",
+			wantErr: "unexpected config.yaml.migrated backup",
+		},
+		{
+			name:    "legacy_baseline_passes_with_config_migrated",
+			prev:    "v2.4.1",
+			oldMode: "old-legacy",
+			newMode: "new-ok",
+		},
+		{
+			name:    "legacy_baseline_requires_config_migrated",
+			prev:    "v2.4.1",
+			oldMode: "old-legacy",
+			newMode: "new-missing-config-backup",
+			wantErr: "expected config.yaml.migrated backup",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			oldBin := filepath.Join(dir, "old-amdl")
+			newBin := filepath.Join(dir, "new-amdl")
+			if err := sysproc.WriteExecutableFile(oldBin, []byte("#!/bin/sh\nUPGRADECHECK_RUN_FAKE="+tc.oldMode+" exec '"+self+"' \"$@\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := sysproc.WriteExecutableFile(newBin, []byte("#!/bin/sh\nUPGRADECHECK_RUN_FAKE="+tc.newMode+" exec '"+self+"' \"$@\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			work := filepath.Join(dir, "work")
+			if err := os.MkdirAll(work, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "run.sh", tc.prev, newBin)
+			cmd.Env = append(os.Environ(),
+				"UPGRADECHECK_OLD_BIN="+oldBin,
+				"UPGRADECHECK_WORK_DIR="+work,
+				"UPGRADECHECK_PORT="+freePort(t),
+				"LEGACY_PORT="+freePort(t),
+				"LEGACY_WAIT=1",
+			)
+			cmd.WaitDelay = 5 * time.Second
+			timer := time.AfterFunc(90*time.Second, func() { _ = cmd.Process.Kill() })
+			defer timer.Stop()
+			out, err := cmd.CombinedOutput()
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("run.sh failed unexpectedly: %v\n%s", err, out)
+			case tc.wantErr != "" && err == nil:
+				t.Fatalf("run.sh passed, want failure containing %q\n%s", tc.wantErr, out)
+			case tc.wantErr != "" && !strings.Contains(string(out), tc.wantErr):
+				t.Fatalf("run.sh failed, but output did not contain %q\n%s", tc.wantErr, out)
+			}
+		})
 	}
 }
