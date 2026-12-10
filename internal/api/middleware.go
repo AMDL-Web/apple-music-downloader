@@ -43,11 +43,12 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 					panic(recovered)
 				}
 			}
+			status := tracked.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			elapsed := time.Since(started)
 			if s.currentConfig().Logging.AccessLog {
-				status := tracked.status
-				if status == 0 {
-					status = http.StatusOK
-				}
 				level := slog.LevelInfo
 				if status >= 500 {
 					level = slog.LevelError
@@ -57,7 +58,16 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 				logger.Log(r.Context(), level, "http request",
 					"method", r.Method, "path", r.URL.Path, "route", r.Pattern,
 					"status", status, "bytes", tracked.bytes,
-					"duration_ms", time.Since(started).Milliseconds(), "remote_ip", remoteIP(r.RemoteAddr),
+					"duration_ms", elapsed.Milliseconds(), "remote_ip", remoteIP(r.RemoteAddr),
+				)
+			} else if status >= 400 || elapsed >= 5*time.Second {
+				// Always record failed or slow HTTP requests into the flight
+				// recorder at Debug level so post-mortem diagnostics never miss
+				// API errors even when access_log is off.
+				logger.Debug("http request diagnostic",
+					"method", r.Method, "path", r.URL.Path, "route", r.Pattern,
+					"status", status, "bytes", tracked.bytes,
+					"duration_ms", elapsed.Milliseconds(), "remote_ip", remoteIP(r.RemoteAddr),
 				)
 			}
 		}()

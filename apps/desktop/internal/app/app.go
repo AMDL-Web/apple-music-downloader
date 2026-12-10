@@ -30,6 +30,7 @@ import (
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
 	"amdl/internal/demo"
+	"amdl/internal/logging"
 )
 
 // Options are the command line's choices. The flags exist for development
@@ -68,15 +69,16 @@ type Options struct {
 
 // App is the running desktop app. Its fields belong to the UI thread.
 type App struct {
-	opts      Options
-	shotW     int
-	shotH     int
-	shotScale float32
-	shotOnly  shotFilter
-	headless  *headlessLoop
-	log       *slog.Logger
-	dirs      mode.Dirs
-	settings  mode.Settings
+	opts       Options
+	shotW      int
+	shotH      int
+	shotScale  float32
+	shotOnly   shotFilter
+	headless   *headlessLoop
+	clientLogs *logging.System
+	log        *slog.Logger
+	dirs       mode.Dirs
+	settings   mode.Settings
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
@@ -146,14 +148,16 @@ func Run(opts Options) error {
 	} else if opts.Size != "" && (shotW < minHeadedWidth || shotH < minHeadedHeight) {
 		return errors.New("headed -size must be at least 820x560; use -headless for smaller captures")
 	}
+	clientLogs := newClientLogging("")
 	a := &App{
-		opts:      opts,
-		shotW:     shotW,
-		shotH:     shotH,
-		shotScale: shotScale,
-		shotOnly:  shotOnly,
-		quitCh:    make(chan struct{}),
-		log:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		opts:       opts,
+		shotW:      shotW,
+		shotH:      shotH,
+		shotScale:  shotScale,
+		shotOnly:   shotOnly,
+		quitCh:     make(chan struct{}),
+		clientLogs: clientLogs,
+		log:        clientLogs.Logger,
 	}
 	mygo.App.SetName("AMDL")
 	if opts.DataDir != "" {
@@ -175,6 +179,14 @@ func Run(opts Options) error {
 func (a *App) initView() error {
 	if err := a.load(); err != nil {
 		return err
+	}
+	if a.demo == nil && a.dirs.Logs != "" {
+		nextLogs := newClientLogging(filepath.Join(a.dirs.Logs, "desktop.jsonl"))
+		if a.clientLogs != nil {
+			_ = a.clientLogs.Close()
+		}
+		a.clientLogs = nextLogs
+		a.log = nextLogs.Logger
 	}
 	if err := appui.RegisterFonts(); err != nil {
 		// The system's monospace face stands in; the app still works.
@@ -719,6 +731,9 @@ func (a *App) quit() {
 		// The backend saves its state and stops its workers; unfinished
 		// jobs resume on the next launch.
 		a.stopBackend(a.backend)
+	}
+	if a.clientLogs != nil {
+		_ = a.clientLogs.Close()
 	}
 	if a.demoCancel != nil {
 		a.demoCancel()

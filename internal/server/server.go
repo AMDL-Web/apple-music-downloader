@@ -123,14 +123,25 @@ func Run(ctx context.Context, opts Options) (err error) {
 	store := boot.store
 	cfg := boot.cfg
 
-	logSystem, err := logging.NewTo(cfg.Logging, logOut)
+	logSystem, err := logging.NewWithOptions(cfg.Logging, logging.Options{
+		Console:  logOut,
+		DiskPath: logging.DiagnosticLogPath(cfg.Database.Path),
+	})
 	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("initialize logging: %w", err)
 	}
 	slog.SetDefault(logSystem.Logger)
 	logger := logSystem.Logger.With("component", "main")
+	defer func() {
+		if cerr := logSystem.Close(); cerr != nil {
+			logger.Warn("close diagnostic log file", "error", cerr)
+		}
+	}()
 	defer closeLogged(logger, "close database", store.Close)
+	if derr := logSystem.Flight.DiskError(); derr != nil {
+		logger.Warn("diagnostic log persistence unavailable; keeping in-memory flight recorder only", "path", logSystem.Flight.DiskPath(), "error", derr)
+	}
 
 	if soft, limit, ok := sysproc.ApplyCgroupMemoryLimit(); ok {
 		logger.Info("applied cgroup memory limit", "soft_limit_bytes", soft, "cgroup_limit_bytes", limit)

@@ -73,6 +73,10 @@ type Actions interface {
 	// ChooseFile asks for a file of this computer and hands it to done on
 	// the UI thread unless the user cancels.
 	ChooseFile(title string, done func(path string))
+	// ExportDiagnostics opens the native save dialog and writes a sanitized
+	// troubleshooting .zip bundle off the UI thread, calling done on the UI
+	// thread with the saved path or an error message (both empty if cancelled).
+	ExportDiagnostics(done func(path, err string))
 	// OpenURL opens a web page in the browser.
 	OpenURL(url string)
 	// ChosenLocale returns the explicit locale chosen by the user, or "" while

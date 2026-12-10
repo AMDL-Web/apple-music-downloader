@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,6 +31,8 @@ func (a *App) backendSection(id string) {
 	switch id {
 	case "library_sync":
 		a.syncAccounts()
+	case "logging":
+		a.logExportRow()
 	case "server":
 		a.configFile()
 	}
@@ -668,6 +671,77 @@ func actionRow(what, verb string, do func()) {
 		ui.Text(what).Style(style.FontSize(13), style.Grow(1), style.Shrink(1))
 		button(buttonPlain, verb, nil).OnClick(func() {
 			do()
+		})
+	})
+}
+
+// logExportRow renders the one-click sanitized diagnostic bundle export card
+// below logging.level in Settings -> Logs.
+func (a *App) logExportRow() {
+	f := &a.set
+	type exportKey struct {
+		wait      bool
+		exporting bool
+		savedPath string
+		errText   string
+		canReveal bool
+	}
+	ui.DynamicOn(func() exportKey {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return exportKey{
+			wait:      a.waited(f.exporting, f.exportSince),
+			exporting: f.exporting,
+			savedPath: f.exportPath,
+			errText:   f.exportErr,
+			canReveal: !a.Demo && f.exportPath != "",
+		}
+	}, func(ek exportKey) {
+		ui.Column().Key("log-export").Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
+					ui.Text(locales.SettingsExportLogsTitle()).Style(style.FontSize(13), style.FontWeight(600))
+					ui.Text(locales.SettingsExportLogsHelp()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
+				})
+				verb, room := locales.ActionExportLogs(), locales.ActionExporting()
+				if ek.wait {
+					verb, room = room, locales.ActionExportLogs()
+				}
+				buttonRoom(buttonPlain, verb, room, nil, ek.wait || ek.exporting).Style(style.NoShrink(true)).OnClick(func() {
+					if f.exporting || a.Act == nil {
+						return
+					}
+					f.exporting = true
+					f.exportSince = a.uiCtx().Now()
+					f.exportErr = ""
+					a.Sync()
+					a.Act.ExportDiagnostics(func(savedPath, errText string) {
+						f.exporting = false
+						if errText != "" {
+							f.exportErr = errText
+						} else if savedPath != "" {
+							f.exportPath = savedPath
+							f.exportErr = ""
+						}
+						a.Sync()
+					})
+				})
+			})
+			if ek.errText != "" {
+				ui.Text(ek.errText).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+			} else if ek.savedPath != "" {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(locales.SettingsExportLogsSaved(filepath.Base(ek.savedPath))).Style(
+						style.FontSize(11.5), style.TextColor(adaptiveInk.Muted),
+						style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					)
+					if ek.canReveal {
+						button(buttonGhost, revealLabel(), nil).Style(style.Height(26), style.NoShrink(true)).OnClick(func() {
+							a.Act.Reveal(ek.savedPath)
+						})
+					}
+				})
+			}
 		})
 	})
 }

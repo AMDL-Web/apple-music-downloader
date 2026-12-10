@@ -949,5 +949,11 @@
   "trackWaitCatalog": "等待 Apple Music 目錄回應 ({sec}s)",
   "trackWaitDecrypt": "本機解密/驗證較慢 ({sec}s)",
   "trackWaitDisk": "目標儲存寫入較慢 ({sec}s)",
-  "queueHeroWaitSummary": "{count} 首 · {reason}"
+  "queueHeroWaitSummary": "{count} 首 · {reason}",
+  "settingsExportLogsTitle": "診斷日誌包",
+  "settingsExportLogsHelp": "包含背景排障日誌、去敏設定與近期失敗記錄",
+  "actionExportLogs": "匯出",
+  "actionExporting": "匯出中…",
+  "dialogExportLogs": "匯出診斷日誌包",
+  "settingsExportLogsSaved": "已儲存 {name}"
 }

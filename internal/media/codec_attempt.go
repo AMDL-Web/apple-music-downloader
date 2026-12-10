@@ -48,6 +48,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	if index > 0 {
 		reason := codecFailureReason(lastErr)
 		pendingFallback = domain.NewCodecFallback(codecs[0], codec, reason)
+		logging.FromContext(ctx, d.logger).Debug("track codec fallback",
+			"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
+			"from_codec", codecs[index-1], "to_codec", codec, "reason", reason)
 		item.StatusMessage = fmt.Sprintf("Codec %s failed; falling back to %s", strings.ToUpper(codecs[index-1]), codecName)
 		_ = r.reporter.UpdateItem(ctx, item)
 		_ = r.reporter.Event(ctx, domain.Event{JobID: r.job.ID, ItemID: item.ID, Type: domain.EventCodecFallback, Phase: codec, Message: item.StatusMessage, Payload: domain.MarshalEventPayload(*item, map[string]any{

@@ -254,6 +254,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/logs/export:
+    get:
+      tags: [System]
+      summary: Export sanitized diagnostic logs or full troubleshooting bundle
+      description: >-
+        Exports logs from the always-on flight recorder (in-memory debug+ ring,
+        protected warn/error ring, and rolling diagnostics.jsonl on disk) with
+        defense-in-depth credential redaction and home-directory anonymization.
+        With format=zip (the default), returns a troubleshooting archive
+        containing summary.txt, logs.jsonl, system.json, redacted config.json,
+        and recent_failures.json.
+      operationId: exportLogs
+      parameters:
+        - name: format
+          in: query
+          description: Export format (zip diagnostic bundle, jsonl, or text).
+          schema:
+            type: string
+            enum: [zip, jsonl, text]
+            default: zip
+        - $ref: '#/components/parameters/LogLevel'
+        - $ref: '#/components/parameters/LogComponent'
+        - $ref: '#/components/parameters/LogRequestID'
+        - $ref: '#/components/parameters/LogJobID'
+        - $ref: '#/components/parameters/LogQuery'
+        - $ref: '#/components/parameters/LogSince'
+        - $ref: '#/components/parameters/LogUntil'
+        - name: limit
+          in: query
+          description: Optional maximum number of newest matching entries to include (1..100000; omitted returns all retained records).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100000
+      responses:
+        '200':
+          description: Exported diagnostic bundle (.zip) or log stream (.jsonl / .log).
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            application/x-ndjson:
+              schema:
+                type: string
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          description: feature_unavailable; logging is not wired into this process.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/config:
     get:
       tags: [System]

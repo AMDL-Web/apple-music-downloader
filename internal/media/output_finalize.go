@@ -263,6 +263,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		return fmt.Errorf("%s: %w", out.labels.commitErr, err)
 	}
 	commitSpan.End("bytes", size)
+	logging.FromContext(ctx, d.logger).Debug("track output committed",
+		"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", out.codec,
+		"bytes", size, "alac_repaired", out.item.ALACDamage != nil)
 	if err := sidecars.install(); err != nil {
 		return fmt.Errorf("write lyrics file: %w", err)
 	}

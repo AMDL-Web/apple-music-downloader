@@ -11424,3 +11424,75 @@ func QueueHeroWaitSummary(count int, reason string) string {
 func (msgs Messages) QueueHeroWaitSummary(count int, reason string) string {
 	return Catalog.Format(msgs.locale, "queueHeroWaitSummary", map[string]any{"count": count, "reason": reason})
 }
+
+// SettingsExportLogsTitle says "Diagnostic bundle"
+// in the language the app shows.
+func SettingsExportLogsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsExportLogsTitle() })
+}
+
+// SettingsExportLogsTitle says "Diagnostic bundle"
+// in the language of msgs.
+func (msgs Messages) SettingsExportLogsTitle() string {
+	return Catalog.Format(msgs.locale, "settingsExportLogsTitle", nil)
+}
+
+// SettingsExportLogsHelp says "Includes background debug logs, redacted config, and recent failures"
+// in the language the app shows.
+func SettingsExportLogsHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsExportLogsHelp() })
+}
+
+// SettingsExportLogsHelp says "Includes background debug logs, redacted config, and recent failures"
+// in the language of msgs.
+func (msgs Messages) SettingsExportLogsHelp() string {
+	return Catalog.Format(msgs.locale, "settingsExportLogsHelp", nil)
+}
+
+// ActionExportLogs says "Export"
+// in the language the app shows.
+func ActionExportLogs() string {
+	return i18n.Say(func(l string) string { return In(l).ActionExportLogs() })
+}
+
+// ActionExportLogs says "Export"
+// in the language of msgs.
+func (msgs Messages) ActionExportLogs() string {
+	return Catalog.Format(msgs.locale, "actionExportLogs", nil)
+}
+
+// ActionExporting says "Exporting…"
+// in the language the app shows.
+func ActionExporting() string {
+	return i18n.Say(func(l string) string { return In(l).ActionExporting() })
+}
+
+// ActionExporting says "Exporting…"
+// in the language of msgs.
+func (msgs Messages) ActionExporting() string {
+	return Catalog.Format(msgs.locale, "actionExporting", nil)
+}
+
+// DialogExportLogs says "Export diagnostic bundle"
+// in the language the app shows.
+func DialogExportLogs() string {
+	return i18n.Say(func(l string) string { return In(l).DialogExportLogs() })
+}
+
+// DialogExportLogs says "Export diagnostic bundle"
+// in the language of msgs.
+func (msgs Messages) DialogExportLogs() string {
+	return Catalog.Format(msgs.locale, "dialogExportLogs", nil)
+}
+
+// SettingsExportLogsSaved says "Saved {name}"
+// in the language the app shows.
+func SettingsExportLogsSaved(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsExportLogsSaved(name) })
+}
+
+// SettingsExportLogsSaved says "Saved {name}"
+// in the language of msgs.
+func (msgs Messages) SettingsExportLogsSaved(name string) string {
+	return Catalog.Format(msgs.locale, "settingsExportLogsSaved", map[string]any{"name": name})
+}

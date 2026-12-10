@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -242,6 +243,35 @@ func decodeAPIError(status int, raw []byte) error {
 		apiErr.Code, apiErr.Message, apiErr.Details = body.Error.Code, body.Error.Message, body.Error.Details
 	}
 	return apiErr
+}
+
+// ExportLogs calls GET /api/v1/logs/export and returns the raw bytes (zip,
+// jsonl, or text), suggested filename from Content-Disposition (if any), and
+// Content-Type.
+func (c *Client) ExportLogs(ctx context.Context, query url.Values) (data []byte, filename string, contentType string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("/api/v1/logs/export", query), nil)
+	if err != nil {
+		return nil, "", "", err
+	}
+	resp, err := c.WithTimeout(60 * time.Second).api.Do(req)
+	if err != nil {
+		return nil, "", "", err
+	}
+	defer resp.Body.Close()
+	// Bound response size to 64 MiB so a misbehaving server cannot OOM a client.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, "", "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", "", decodeAPIError(resp.StatusCode, raw)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, perr := mime.ParseMediaType(cd); perr == nil {
+			filename = params["filename"]
+		}
+	}
+	return raw, filename, resp.Header.Get("Content-Type"), nil
 }
 
 // Health reads GET /api/v1/health. A degraded backend answers 503 with the

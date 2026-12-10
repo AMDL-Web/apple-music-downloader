@@ -193,6 +193,7 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},
+		{http.MethodGet, "/api/v1/logs/export", h(s.exportLogs)},
 		{http.MethodGet, "/api/v1/config", h(s.getConfig)},
 		{http.MethodPut, "/api/v1/config", h(s.updateConfig)},
 		{http.MethodPost, "/api/v1/config/reload", h(s.reloadConfig)},

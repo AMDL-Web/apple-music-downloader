@@ -15,7 +15,7 @@ import { Notice, ErrorNote, SkeletonRows, Unavailable, Button, CopyButton, Icon,
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { SettingsField } from './settings-fields.js';
 import { AccountPanel } from './settings-account.js';
-import { SyncResetAction, SyncAccountLines, ConfigFilePanel } from './settings-panels.js';
+import { SyncResetAction, SyncAccountLines, ConfigFilePanel, LogExportAction } from './settings-panels.js';
 import { FactRows } from './settings-facts.js';
 import { HooksPanel } from './settings-hooks.js';
 
@@ -289,7 +289,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         <${HooksPanel} hooks=${st.hooks && st.hooks.data} outcomes=${st.stats && st.stats.data ? st.stats.data.hooks : []} now=${now} offline=${offline} />`;
     }
     case 'logging':
-      return html`<${FactRows} section="logging" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />${fieldRows(fields)}`;
+      return html`<${FactRows} section="logging" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />${fieldRows(fields)}<${LogExportAction} disabled=${offline} />`;
     case 'server':
       return html`<${FactRows} section="server" system=${sys} pending=${sysPending} showKeys=${form.showKeys} extra=${serverFacts(sys, sysPending)} />
         ${SETTINGS_GROUPS.filter((g) => g.section === 'server').map(

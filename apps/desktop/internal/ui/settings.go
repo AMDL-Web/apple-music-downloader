@@ -64,6 +64,11 @@ type settingsForm struct {
 	order    orderDrag
 	// syncGuide is the open library-sync onboarding confirmation sheet.
 	syncGuide *syncGuideState
+	// Diagnostic bundle export state in Settings -> Logs.
+	exporting   bool
+	exportSince time.Time
+	exportPath  string
+	exportErr   string
 
 	// Reactive signals and mounted element references.
 	pageSig       *ui.Signal[string]
