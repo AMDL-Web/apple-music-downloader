@@ -139,6 +139,16 @@ type Library struct {
 	appleReading bool
 	syncPolling  bool
 	gen          int
+	// songReadGen tracks per-album GET /library/albums/{id} generations so
+	// out-of-order responses never regress a song's state.
+	songReadGen map[string]int
+	// songReading counts in-flight GET /library/albums/{id} reads per album ID
+	// so a song whose run just finished keeps MarkActive until its new
+	// SongState arrives instead of flashing Add for a frame.
+	songReading map[string]int
+	// inFlightSongMarks buffers song marks learned from resource_updated while
+	// a readApple pass is in flight so that older read never overwrites them.
+	inFlightSongMarks map[string]domain.ResourceMark
 }
 
 // AppleBulkDownload holds the preview and confirmation state for downloading
@@ -345,6 +355,307 @@ func (l *Library) Mark(kind domain.ResourceKind, catalogID string) *domain.Resou
 // recordMoved notes that amdl keeps record ref, marking its Apple item.
 func (l *Library) recordMoved(ref domain.ResourceRef) { l.Kept[ref.ID] = true }
 
+// AppleSongMark is how an Apple Music library song stands in amdl's records:
+// MarkDone / MarkActive / MarkPaused from its latest mark, holding MarkActive
+// while a record's run just ended and the album's updated track states are
+// still in flight.
+func (s *Store) AppleSongMark(it domain.AppleLibraryItem) MarkState {
+	r := s.Latest(it.Resource)
+	mark, _ := MarkOf(r, true, 0)
+	if mark != MarkNone {
+		return mark
+	}
+	if r != nil && s.Library.songReading[r.ID] > 0 {
+		switch r.SongState {
+		case domain.AudioPending, domain.AudioRunning:
+			return MarkActive
+		}
+	}
+	return MarkNone
+}
+
+func (l *Library) shouldRefreshAppleSongs() bool {
+	if l.open && l.AppleKind == "songs" && (len(l.Apple.Items) > 0 || l.appleReading) {
+		return true
+	}
+	if len(l.Added) == 0 {
+		return false
+	}
+	if l.AppleKind == "songs" {
+		for _, it := range l.Apple.Items {
+			if it.URL != "" {
+				if _, ok := l.Added[it.URL]; ok {
+					return true
+				}
+			}
+		}
+	}
+	for key, page := range l.appleRead {
+		_, kind, ok := cutNull(key)
+		if !ok || kind != "songs" {
+			continue
+		}
+		for _, it := range page.Items {
+			if it.URL != "" {
+				if _, ok := l.Added[it.URL]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// appleSongsMoved reads an album record's per-track main-slot states when an
+// album record moves and Apple library songs are shown or have pending adds,
+// so Library -> Songs rows transition from Adding / In queue to In library
+// without leaving the screen.
+func (s *Store) appleSongsMoved(ref domain.ResourceRef) {
+	if ref.Kind != domain.ResourceAlbum || s.client == nil {
+		return
+	}
+	l := &s.Library
+	if !l.shouldRefreshAppleSongs() {
+		return
+	}
+	if l.songReadGen == nil {
+		l.songReadGen = map[string]int{}
+	}
+	if l.songReading == nil {
+		l.songReading = map[string]int{}
+	}
+	l.songReadGen[ref.ID]++
+	l.songReading[ref.ID]++
+	gen, c, ctx := l.songReadGen[ref.ID], s.client, s.ctx
+	go func() {
+		files, err := c.RecordFiles(ctx, ref)
+		s.postIf(ctx, func() {
+			s.applyAppleSongStates(ref, gen, files.SongStates, err)
+		})
+	}()
+}
+
+func (l *Library) hasSongForAlbum(albumID string) bool {
+	if l.AppleKind == "songs" {
+		for _, it := range l.Apple.Items {
+			if it.Resource != nil && it.Resource.Kind == domain.ResourceAlbum && it.Resource.ID == albumID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Store) applyAppleSongStates(ref domain.ResourceRef, gen int, states map[string]domain.AudioState, err error) {
+	l := &s.Library
+	if n := l.songReading[ref.ID]; n > 1 {
+		l.songReading[ref.ID] = n - 1
+	} else {
+		delete(l.songReading, ref.ID)
+	}
+	if err != nil || l.songReadGen[ref.ID] != gen || s.Records.gone[ref] {
+		if l.songReading[ref.ID] == 0 && l.hasSongForAlbum(ref.ID) {
+			s.markDirty(DirtyLibrary)
+		}
+		return
+	}
+	base, ok := s.Records.marks[ref]
+	if !ok {
+		if l.songReading[ref.ID] == 0 && l.hasSongForAlbum(ref.ID) {
+			s.markDirty(DirtyLibrary)
+		}
+		return
+	}
+	if l.appleReading {
+		if l.inFlightSongMarks == nil {
+			l.inFlightSongMarks = map[string]domain.ResourceMark{}
+		}
+		for songID, state := range states {
+			m := base
+			m.SongState = state
+			if prev, had := l.inFlightSongMarks[songID]; had && prev.ID != ref.ID && prev.SongState == domain.AudioDone && state != domain.AudioDone {
+				continue
+			}
+			l.inFlightSongMarks[songID] = m
+		}
+	}
+	changed := false
+	if l.AppleKind == "songs" {
+		if next, ok := s.patchAppleSongItems(l.Apple.Items, ref, base, states); ok {
+			l.Apple.Items = next
+			changed = true
+		}
+	}
+	for key, page := range l.appleRead {
+		_, kind, ok := cutNull(key)
+		if !ok || kind != "songs" {
+			continue
+		}
+		if next, patched := s.patchAppleSongItems(page.Items, ref, base, states); patched {
+			page.Items = next
+			l.appleRead[key] = page
+			changed = true
+		}
+	}
+	if changed || (l.songReading[ref.ID] == 0 && l.hasSongForAlbum(ref.ID)) {
+		s.markDirty(DirtyLibrary)
+	}
+}
+
+func (s *Store) patchAppleSongItems(items []domain.AppleLibraryItem, ref domain.ResourceRef, base domain.ResourceMark, states map[string]domain.AudioState) ([]domain.AppleLibraryItem, bool) {
+	var out []domain.AppleLibraryItem
+	changed := false
+	for i, it := range items {
+		if it.CatalogID == "" {
+			continue
+		}
+		state, matched := states[it.CatalogID]
+		var nextRes *domain.ResourceMark
+		update := false
+		if matched {
+			if it.Resource != nil && it.Resource.ID != ref.ID && it.Resource.SongState == domain.AudioDone && state != domain.AudioDone {
+				continue
+			}
+			m := base
+			m.SongState = state
+			if it.Resource == nil || *it.Resource != m {
+				nextRes = &m
+				update = true
+			}
+			if s.pruneAppleAdded(it.URL, &m) {
+				changed = true
+			}
+		} else if it.Resource != nil && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID {
+			nextRes = nil
+			update = true
+			if s.pruneAppleAdded(it.URL, nil) {
+				changed = true
+			}
+		}
+		if update {
+			if out == nil {
+				out = slices.Clone(items)
+			}
+			out[i].Resource = nextRes
+			changed = true
+		}
+	}
+	if out == nil {
+		return items, changed
+	}
+	return out, changed
+}
+
+func (s *Store) pruneAppleAdded(url string, res *domain.ResourceMark) bool {
+	if url == "" {
+		return false
+	}
+	st, sent := s.Library.Added[url]
+	if !sent || st == "" {
+		return false
+	}
+	if res == nil {
+		delete(s.Library.Added, url)
+		return true
+	}
+	mark, _ := MarkOf(s.Latest(res), true, 0)
+	if mark != MarkNone ||
+		res.SongState == domain.AudioFailed ||
+		res.SongState == domain.AudioGivenUp ||
+		res.SongState == domain.AudioMissing {
+		delete(s.Library.Added, url)
+		return true
+	}
+	return false
+}
+
+func (s *Store) mergeInFlightSongMarks(items []domain.AppleLibraryItem) {
+	l := &s.Library
+	if len(l.inFlightSongMarks) == 0 {
+		return
+	}
+	for i, it := range items {
+		if it.CatalogID == "" {
+			continue
+		}
+		m, ok := l.inFlightSongMarks[it.CatalogID]
+		if !ok {
+			continue
+		}
+		ref := domain.ResourceRef{Kind: m.Kind, ID: m.ID}
+		if s.Records.gone[ref] {
+			continue
+		}
+		if fresh, has := s.Records.marks[ref]; has {
+			song := m.SongState
+			m = fresh
+			m.SongState = song
+		}
+		if it.Resource != nil && it.Resource.ID != m.ID && it.Resource.SongState == domain.AudioDone && m.SongState != domain.AudioDone {
+			continue
+		}
+		cp := m
+		items[i].Resource = &cp
+	}
+}
+
+// recordForgotten drops stale song marks and Added entries tied to a deleted
+// record so Library tiles and song rows return cleanly to Add.
+func (l *Library) recordForgotten(ref domain.ResourceRef) {
+	if ref.Kind == domain.ResourceAlbum {
+		if l.songReadGen != nil {
+			l.songReadGen[ref.ID]++
+		}
+		delete(l.songReading, ref.ID)
+		for songID, m := range l.inFlightSongMarks {
+			if m.Kind == ref.Kind && m.ID == ref.ID {
+				delete(l.inFlightSongMarks, songID)
+			}
+		}
+	}
+	drop := func(kind string, items []domain.AppleLibraryItem) []domain.AppleLibraryItem {
+		var out []domain.AppleLibraryItem
+		for i, it := range items {
+			matched := false
+			switch kind {
+			case "songs":
+				matched = it.Resource != nil && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID
+			case "albums":
+				matched = ref.Kind == domain.ResourceAlbum && it.CatalogID == ref.ID
+			case "playlists":
+				matched = ref.Kind == domain.ResourcePlaylist && it.CatalogID == ref.ID
+			}
+			if !matched {
+				continue
+			}
+			if it.URL != "" {
+				if st, sent := l.Added[it.URL]; sent && st != "" {
+					delete(l.Added, it.URL)
+				}
+			}
+			if it.Resource != nil {
+				if out == nil {
+					out = slices.Clone(items)
+				}
+				out[i].Resource = nil
+			}
+		}
+		if out != nil {
+			return out
+		}
+		return items
+	}
+	l.Apple.Items = drop(l.AppleKind, l.Apple.Items)
+	for key, page := range l.appleRead {
+		_, kind, ok := cutNull(key)
+		if !ok {
+			continue
+		}
+		page.Items = drop(kind, page.Items)
+		l.appleRead[key] = page
+	}
+}
+
 // refresh reads the Apple list again, keeping what it shows until the
 // answer.
 func (l *Library) refresh(s *Store) {
@@ -392,6 +703,7 @@ func playlistRecord(p client.PlaylistRecord) Record {
 func (l *Library) readApple(s *Store, gen int) {
 	c, ctx, kind, account := s.client, s.ctx, l.AppleKind, l.AppleAccount
 	l.appleReading = true
+	l.inFlightSongMarks = nil
 	l.AppleLoadingMore = false
 	l.AppleReadSince = s.now()
 	if l.AppleStatus != SearchReady {
@@ -442,6 +754,9 @@ func (l *Library) readApple(s *Store, gen int) {
 					}
 					// Never shrink an already-populated list during a background refresh.
 					if len(partial.Items) >= len(l.Apple.Items) {
+						if kind == "songs" {
+							s.mergeInFlightSongMarks(partial.Items)
+						}
 						l.Apple = partial
 						l.AppleErr = ""
 						l.AppleLoadingMore = len(partial.Items) < partial.Total
@@ -488,11 +803,21 @@ func (l *Library) readApple(s *Store, gen int) {
 			}
 			l.Kept, l.Marks = kept, marks
 			if err != nil {
+				l.inFlightSongMarks = nil
 				l.Apple = client.AppleLibraryPage{}
 				l.AppleStatus, l.AppleErr = SearchFailed, Reason(err)
 				s.markDirty(DirtyLibrary)
 				return
 			}
+			if kind == "songs" {
+				s.mergeInFlightSongMarks(page.Items)
+				for _, it := range page.Items {
+					if it.Resource != nil {
+						s.pruneAppleAdded(it.URL, it.Resource)
+					}
+				}
+			}
+			l.inFlightSongMarks = nil
 			l.AppleStatus, l.AppleErr, l.Apple = SearchReady, "", page
 			s.markDirty(DirtyLibrary)
 			key := account + "\x00" + kind
@@ -886,6 +1211,14 @@ func (s *Store) AddApple(url, name string) {
 			s.setNotice(res.Results[0].Error.Message, true)
 		default:
 			l.Added[url] = res.Results[0].Status
+			if l.AppleKind == "songs" {
+				for _, it := range l.Apple.Items {
+					if it.URL == url && it.Resource != nil {
+						s.pruneAppleAdded(url, it.Resource)
+						break
+					}
+				}
+			}
 			s.setNotice(submitNotice(res.Results[0], name), false)
 		}
 	})

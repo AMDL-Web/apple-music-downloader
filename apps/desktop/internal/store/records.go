@@ -119,6 +119,7 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 	}
 	s.songsMoved(ref)
 	s.Library.recordMoved(ref)
+	s.appleSongsMoved(ref)
 }
 
 // forgetRecord drops what the store holds of a removed record: its mark,
@@ -129,6 +130,7 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	s.Records.gone[ref] = true
 	delete(s.Library.Kept, ref.ID)
 	delete(s.Library.Marks, ref)
+	s.Library.recordForgotten(ref)
 	s.markRecordDirty(ref)
 	s.markDirty(DirtyLibrary)
 	s.bumpJobs()

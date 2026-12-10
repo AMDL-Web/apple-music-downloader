@@ -226,12 +226,14 @@ func (c *Client) ResetLibrary(ctx context.Context, what string, states, flags []
 
 // RecordFiles is what GET /api/v1/library/{kind}s/{id} says of a record's
 // files: Size is its tracks' main slots' bytes added up, Storefront is the one
-// it is pinned to (else the one it was read in), ALACDamage maps song IDs
-// whose downloaded ALAC file has persisted upstream escape-frame damage, and
+// it is pinned to (else the one it was read in), SongStates maps each track's
+// song ID to its main slot's audio state, ALACDamage maps song IDs whose
+// downloaded ALAC file has persisted upstream escape-frame damage, and
 // CodecFallback maps song IDs whose downloaded file landed on a fallback codec.
 type RecordFiles struct {
 	Size          int64
 	Storefront    string
+	SongStates    map[string]domain.AudioState
 	ALACDamage    map[string]RecordFileDamage
 	CodecFallback map[string]*domain.CodecFallback
 }
@@ -252,6 +254,7 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 			SongID string `json:"song_id"`
 			Files  []struct {
 				Slot          string                `json:"slot"`
+				AudioState    domain.AudioState     `json:"audio_state"`
 				FileSize      int64                 `json:"file_size"`
 				SampleRate    int                   `json:"sample_rate"`
 				ALACDamage    *domain.ALACDamage    `json:"alac_damage"`
@@ -274,6 +277,12 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		for _, f := range t.Files {
 			if f.Slot == "main" {
 				out.Size += f.FileSize
+				if t.SongID != "" && f.AudioState != "" {
+					if out.SongStates == nil {
+						out.SongStates = make(map[string]domain.AudioState)
+					}
+					out.SongStates[t.SongID] = f.AudioState
+				}
 			}
 			if f.ALACDamage.HasDamage() && t.SongID != "" {
 				if out.ALACDamage == nil {

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -712,5 +714,139 @@ func TestLibraryIdleOpenPicksUpScheduledSync(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("After Scheduled Sync") {
 		t.Fatalf("idle open Library missed scheduled sync refresh: %q", tt.Texts())
+	}
+}
+
+// Regression test: clicking Add on a song row in Library -> Songs whose submit
+// returns SubmitPending ("Adding") must transition in place to "In queue" and
+// then "In library" as the song's album record updates over the feed, without
+// leaving the Library screen.
+func TestAppleLibrarySongRowUpdatesFromAddingToInLibraryInPlace(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		songID  = "987654"
+		albumID = "123456"
+		songURL = "https://music.apple.com/jp/song/yoru-to-ao/" + songID
+	)
+	var (
+		mu        sync.Mutex
+		songState domain.AudioState = domain.AudioPending
+	)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/songs": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "songs", Total: 1,
+				Items: []domain.AppleLibraryItem{{
+					Kind:       "songs",
+					ID:         "i.yoru",
+					CatalogID:  songID,
+					URL:        songURL,
+					Name:       "Yoru to Ao",
+					ArtistName: "supercell",
+					AlbumName:  "Yoru to Ao - Single",
+				}},
+			})
+		},
+		"POST /api/v1/downloads": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results:  []domain.SubmitResult{{URL: songURL, Status: domain.SubmitPending}},
+			})
+		},
+		"GET /api/v1/library/albums/" + albumID: func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			st := songState
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"id": albumID,
+				"tracks": []map[string]any{{
+					"song_id": songID,
+					"files":   []map[string]any{{"slot": "main", "audio_state": st}},
+				}},
+			})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	a.AppleKind("songs")
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool {
+		tt.Frame()
+		return s.Library.AppleStatus == store.SearchReady && len(s.Library.Apple.Items) == 1
+	})
+	tt.Frame()
+
+	// Click "+ Add" on the song row.
+	if err := tt.Click("Add Yoru to Ao"); err != nil {
+		t.Fatalf("%v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		tt.Frame()
+		return s.Library.Added[songURL] == domain.SubmitPending
+	})
+	tt.Frame()
+	hasExact := func(want string) bool { return slices.Contains(tt.Texts(), want) }
+	if !hasExact(locales.LibraryAdding()) {
+		t.Fatalf("expected %q pill after pending song submit, got %q", locales.LibraryAdding(), tt.Texts())
+	}
+
+	// Simulate SSE resource_updated when pending add resolves and queues a run.
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   albumID,
+		Resource: client.AlbumRecord{
+			Album: domain.Album{
+				ID:     albumID,
+				Rollup: domain.Rollup{State: domain.RecordNone, TracksWanted: 1},
+			},
+			ActiveJobID: "job-yoru",
+		},
+	})
+	a.SyncStore()
+	run(func() bool {
+		tt.Frame()
+		return s.AppleSongMark(s.Library.Apple.Items[0]) == store.MarkActive
+	})
+	tt.Frame()
+	if !hasExact(locales.TileInQueue()) || hasExact(locales.LibraryAdding()) {
+		t.Fatalf("expected song row to transition from %q to %q, got %q", locales.LibraryAdding(), locales.TileInQueue(), tt.Texts())
+	}
+
+	// Simulate SSE resource_updated when the single-song download finishes.
+	mu.Lock()
+	songState = domain.AudioDone
+	mu.Unlock()
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   albumID,
+		Resource: client.AlbumRecord{
+			Album: domain.Album{
+				ID:     albumID,
+				Rollup: domain.Rollup{State: domain.RecordComplete, TracksWanted: 1, TracksDone: 1},
+			},
+		},
+	})
+	a.SyncStore()
+	run(func() bool {
+		tt.Frame()
+		return s.AppleSongMark(s.Library.Apple.Items[0]) == store.MarkDone
+	})
+	tt.Frame()
+	if !hasExact(locales.LibraryInLibraryBadge()) || hasExact(locales.LibraryAdding()) || hasExact(locales.TileInQueue()) {
+		t.Fatalf("expected song row to flip in place to %q, got %q", locales.LibraryInLibraryBadge(), tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("Untracked diagnostics: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OwnedWrites diagnostics: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("StaticEffects diagnostics: %v", st)
 	}
 }

@@ -1167,7 +1167,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 		case ck.sent && ck.status == "":
 			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
 			look.interactive = true
-		case ck.status == domain.SubmitAccepted:
+		case ck.status == domain.SubmitAccepted, ck.status == domain.SubmitDuplicateActive:
 			b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
 			look = markLook{bg: adaptiveInk.Accent, fg: adaptiveInk.AccentInk, ic: icDown}
 			// As a search tile's mark of a download under way, it opens the page.
@@ -1350,7 +1350,7 @@ func (a *App) appleRow(it domain.AppleLibraryItem) {
 			if cur.URL == "" {
 				return appleAddKey{name: cur.Name, noURL: true}
 			}
-			mark, _ := store.MarkOf(a.Store.Latest(cur.Resource), true, 0)
+			mark := a.Store.AppleSongMark(cur)
 			if mark != store.MarkNone {
 				return appleAddKey{name: cur.Name, url: cur.URL, mark: mark}
 			}
@@ -1370,7 +1370,7 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 		return
 	}
 	s := a.Store
-	if mark, _ := store.MarkOf(s.Latest(it.Resource), true, 0); mark != store.MarkNone {
+	if mark := s.AppleSongMark(it); mark != store.MarkNone {
 		switch mark {
 		case store.MarkDone:
 			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
@@ -1387,7 +1387,7 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 	switch {
 	case sent && st == "":
 		pill(pillWait, nil, locales.LibraryAddingEllipsis())
-	case st == domain.SubmitAccepted:
+	case st == domain.SubmitAccepted, st == domain.SubmitDuplicateActive:
 		pill(pillRun, icDown, locales.TileInQueue())
 	case st == domain.SubmitPending:
 		pill(pillWait, icClock, locales.LibraryAdding())
