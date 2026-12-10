@@ -49,11 +49,11 @@ func writeMP4Tags(path string, tags *mp4tag.MP4Tags) error {
 // ALBUMARTISTS never duplicates tail values or leaves stale entries behind.
 var multiValueArtistCustomKeys = []string{"ARTISTS", "ALBUMARTISTS"}
 
-// writeMP4MetadataWithCatalogID is writeMP4TagsWithCatalogID for a full
+// writeMP4MetadataWithCatalogIDContext is writeMP4TagsWithCatalogID for a full
 // metadata write: it replaces any pre-existing ARTISTS/ALBUMARTISTS freeform
 // atoms while preserving unrelated custom atoms and any existing cnID atom.
-func writeMP4MetadataWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int32) error {
-	return writeMP4TagsWithOptions(path, tags, catalogID, multiValueArtistCustomKeys)
+func writeMP4MetadataWithCatalogIDContext(ctx context.Context, path string, tags *mp4tag.MP4Tags, catalogID int32) error {
+	return writeMP4TagsWithOptionsContext(ctx, path, tags, catalogID, multiValueArtistCustomKeys)
 }
 
 // writeMP4TagsWithCatalogID writes tags and, when catalogID > 0 (or an existing
@@ -67,18 +67,28 @@ func writeMP4TagsWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int3
 }
 
 func writeMP4TagsWithOptions(path string, tags *mp4tag.MP4Tags, catalogID int32, replaceCustomKeys []string) error {
+	return writeMP4TagsWithOptionsContext(context.Background(), path, tags, catalogID, replaceCustomKeys)
+}
+
+func writeMP4TagsWithOptionsContext(ctx context.Context, path string, tags *mp4tag.MP4Tags, catalogID int32, replaceCustomKeys []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var cnIDAtom []byte
 	if catalogID > 0 {
 		cnIDAtom = encodeCatalogIDAtom(catalogID)
 	} else {
 		cnIDAtom = readMP4CatalogIDAtom(path)
 	}
-	usedFastPath, err := writeMP4TagsFastWithOptions(path, tags, cnIDAtom, replaceCustomKeys)
+	mode, err := writeMP4TagsFastMode(ctx, path, tags, cnIDAtom, replaceCustomKeys, nil, "")
 	if err != nil {
 		return err
 	}
-	if usedFastPath {
+	if mode != mp4TagModeUnsupported {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return writeMP4TagsLegacyWithOptions(path, tags, cnIDAtom, replaceCustomKeys)
 }
@@ -234,11 +244,6 @@ func writeMP4TagsFastWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnIDAt
 	return mode != mp4TagModeUnsupported, err
 }
 
-func writeMP4TagsFastWithOptions(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string) (used bool, err error) {
-	mode, err := writeMP4TagsFastMode(context.Background(), path, tags, cnIDAtom, replaceCustomKeys, nil, "")
-	return mode != mp4TagModeUnsupported, err
-}
-
 const maxSingleWriteHeadSlotBytes = 4 << 20
 
 func writeMP4TagsFastMode(ctx context.Context, path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string, streamLimit *limits.Semaphore, tempDir string) (mode mp4TagWriteMode, err error) {
@@ -292,12 +297,8 @@ func writeMP4TagsFastMode(ctx context.Context, path string, tags *mp4tag.MP4Tags
 		return mp4TagModeUnsupported, err
 	}
 	if !layout.eligible {
-		// Reject unsafe non-32-bit top-level boxes before falling back to
-		// go-mp4tag's legacy parser, which mishandles size==0 and size==1.
-		for _, box := range boxes {
-			if box.extendsToEOF || box.headerSize != 8 {
-				return mp4TagModeUnsupported, fmt.Errorf("%w: top-level %s uses a non-32-bit size", errUnsupportedMP4TagLayout, box.typ)
-			}
+		if err := rejectUnsafeLegacyTopLevelBoxes(boxes); err != nil {
+			return mp4TagModeUnsupported, err
 		}
 		return mp4TagModeUnsupported, nil
 	}
@@ -320,6 +321,9 @@ func writeMP4TagsFastMode(ctx context.Context, path string, tags *mp4tag.MP4Tags
 		return mp4TagModeUnsupported, err
 	}
 	if formatErr {
+		if err := rejectUnsafeLegacyTopLevelBoxes(boxes); err != nil {
+			return mp4TagModeUnsupported, err
+		}
 		return mp4TagModeUnsupported, nil
 	}
 	if err = ctx.Err(); err != nil {
@@ -413,6 +417,10 @@ func writeMP4TagsFastMode(ctx context.Context, path string, tags *mp4tag.MP4Tags
 		_ = tmp.Close()
 		return mp4TagModeUnsupported, err
 	}
+	if err = tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return mp4TagModeUnsupported, err
+	}
 	if err = tmp.Close(); err != nil {
 		return mp4TagModeUnsupported, err
 	}
@@ -432,6 +440,33 @@ func writeMP4TagsFastMode(ctx context.Context, path string, tags *mp4tag.MP4Tags
 	return mp4TagModeStreamFaststart, nil
 }
 
+// rejectUnsafeLegacyTopLevelBoxes blocks fallback to go-mp4tag's legacy parser
+// whenever any top-level box uses size==0 (extendsToEOF, which triggers an
+// infinite readBoxes stack overflow in go-mp4tag) or size==1 (64-bit extended
+// header, which go-mp4tag misparses as a 1-byte box).
+func rejectUnsafeLegacyTopLevelBoxes(boxes []topLevelMP4Box) error {
+	for _, box := range boxes {
+		if box.extendsToEOF || box.headerSize != 8 {
+			return fmt.Errorf("%w: top-level %s uses a non-32-bit size", errUnsupportedMP4TagLayout, box.typ)
+		}
+	}
+	return nil
+}
+
+func encodeTopLevelBoxHeader(b topLevelMP4Box) []byte {
+	if b.headerSize == 16 {
+		var hdr [16]byte
+		binary.BigEndian.PutUint32(hdr[0:4], 1)
+		copy(hdr[4:8], b.typ)
+		binary.BigEndian.PutUint64(hdr[8:16], uint64(b.size))
+		return hdr[:]
+	}
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], uint32(b.size))
+	copy(hdr[4:8], b.typ)
+	return hdr[:]
+}
+
 // writeHeadSlotInPlace overwrites [moov][free...] at layout.moov.start in one
 // contiguous WriteAt (including trailing zeros up to maxSingleWriteHeadSlotBytes)
 // so newMoov and the new free header never land across separate syscalls. If
@@ -447,10 +482,7 @@ func writeHeadSlotInPlace(source *os.File, layout progressiveMP4Layout, boxes []
 			if b.start >= layout.headSlotEnd {
 				break
 			}
-			var hdr [8]byte
-			binary.BigEndian.PutUint32(hdr[0:4], uint32(b.size))
-			copy(hdr[4:8], b.typ)
-			_, _ = source.WriteAt(hdr[:], b.start)
+			_, _ = source.WriteAt(encodeTopLevelBoxHeader(b), b.start)
 		}
 	}
 

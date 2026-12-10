@@ -1087,4 +1087,99 @@ func TestPrefetchEmbeddedCoversAndPeekOrWaitSize(t *testing.T) {
 			t.Fatalf("cover fetches = %d, want 1 (only due track #20)", gotCalls)
 		}
 	})
+
+	t.Run("prefetch respects coverCache budget and falls back to album artwork", func(t *testing.T) {
+		t.Parallel()
+		var primaryCalls atomic.Int32
+		primaryStarted := make(chan struct{}, 2)
+		catalog, _ := coverCatalog(func(ctx context.Context, url, _, _ string) ([]byte, error) {
+			if url == "https://art.test/hung-song.jpg" {
+				if primaryCalls.Add(1) == 1 {
+					primaryStarted <- struct{}{}
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return []byte("retry-ok"), nil
+			}
+			return []byte("fallback-album-art"), nil
+		})
+		cfg := config.Default()
+		cfg.Download.EmbedCover = true
+		cache := newCoverCache(catalog)
+		cache.budget = 60 * time.Millisecond
+		d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: cache})
+
+		tracks := []applemusic.Song{{
+			ID:              "1",
+			ArtworkURL:      "https://art.test/hung-song.jpg",
+			AlbumArtworkURL: "https://art.test/fast-album.jpg",
+		}}
+		stop := d.prefetchEmbeddedCoversForTracks(t.Context(), applemusic.TypePlaylist, tracks, "")
+		defer stop()
+		<-primaryStarted
+
+		// Wait past budget so prefetch times out primary and warms fallback album art.
+		gotFallback := cache.peekOrWaitSize(t.Context(), []string{"https://art.test/fast-album.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize, time.Second)
+		if gotFallback != len("fallback-album-art") {
+			// Poll briefly while prefetch transitions from timed-out primary to fallback.
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) && gotFallback == 0 {
+				time.Sleep(10 * time.Millisecond)
+				gotFallback = cache.peekOrWaitSize(t.Context(), []string{"https://art.test/fast-album.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize, 0)
+			}
+		}
+		if gotFallback != len("fallback-album-art") {
+			t.Fatalf("fallback album cover not warmed after primary budget expiry: got %d", gotFallback)
+		}
+		// Primary retry must not coalesce onto the stale timed-out pending.
+		data, err := d.fetchCover(t.Context(), []string{"https://art.test/hung-song.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize)
+		if err != nil || !bytes.Equal(data, []byte("retry-ok")) {
+			t.Fatalf("retry fetchCover = (%q, %v), want (retry-ok, nil)", data, err)
+		}
+		if got := primaryCalls.Load(); got != 2 {
+			t.Fatalf("primaryCalls = %d, want 2", got)
+		}
+	})
+
+	t.Run("stop detaches canceled pending so subsequent live fetchCover is never poisoned", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		started := make(chan struct{})
+		releaseCancel := make(chan struct{})
+		catalog, _ := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-ctx.Done()
+				<-releaseCancel
+				return nil, ctx.Err()
+			}
+			return []byte("live-ok"), nil
+		})
+		cfg := config.Default()
+		cfg.Download.EmbedCover = true
+		d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: newCoverCache(catalog)})
+
+		stop := d.prefetchEmbeddedCoversForTracks(t.Context(), applemusic.TypeAlbum, []applemusic.Song{
+			{ID: "1", ArtworkURL: "https://art.test/poison.jpg"},
+		}, "")
+		<-started
+		stop()
+
+		resCh := make(chan error, 1)
+		go func() {
+			data, err := d.fetchCover(t.Context(), []string{"https://art.test/poison.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize)
+			if err == nil && !bytes.Equal(data, []byte("live-ok")) {
+				err = errors.New("unexpected cover bytes")
+			}
+			resCh <- err
+		}()
+		time.Sleep(25 * time.Millisecond)
+		close(releaseCancel)
+		if err := <-resCh; err != nil {
+			t.Fatalf("live fetchCover after stop() was poisoned: %v (calls=%d)", err, calls.Load())
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls = %d, want 2", got)
+		}
+	})
 }

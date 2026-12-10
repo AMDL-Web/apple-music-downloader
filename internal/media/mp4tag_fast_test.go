@@ -1669,3 +1669,104 @@ func TestRewriteLyricsSweepsStaleTrackPartWithoutRemovingSidecarPart(t *testing.
 		}
 	}
 }
+
+func TestWriteMP4TagsFormatErrOnNon32BitMdatRejectsLegacyFallback(t *testing.T) {
+	t.Parallel()
+	ftyp := makeRawMP4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00"), []byte("M4A mp42isom")...))
+	payload := bytes.Repeat([]byte("non32-audio-"), 64)
+
+	buildMoovNoUdta := func(dataOff uint32) []byte {
+		stco := make([]byte, 12)
+		binary.BigEndian.PutUint32(stco[4:8], 1)
+		binary.BigEndian.PutUint32(stco[8:12], dataOff)
+		stbl := makeRawMP4Box("stbl", makeRawMP4Box("stco", stco))
+		minf := makeRawMP4Box("minf", stbl)
+		mdia := makeRawMP4Box("mdia", minf)
+		return makeRawMP4Box("moov", makeRawMP4Box("trak", mdia))
+	}
+
+	t.Run("size0_extendsToEOF_mdat_missing_udta", func(t *testing.T) {
+		t.Parallel()
+		moov0 := buildMoovNoUdta(0)
+		moov := buildMoovNoUdta(uint32(len(ftyp) + len(moov0) + 8))
+		var mdatHdr [8]byte
+		copy(mdatHdr[4:8], "mdat") // rawSize == 0 (extendsToEOF)
+		fileBytes := append(append(append(append([]byte(nil), ftyp...), moov...), mdatHdr[:]...), payload...)
+		path := filepath.Join(t.TempDir(), "size0.m4a")
+		if err := os.WriteFile(path, fileBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := writeMP4TagsFastMode(context.Background(), path, &mp4tag.MP4Tags{Title: "No Crash"}, nil, nil, nil, t.TempDir())
+		if !errors.Is(err, errUnsupportedMP4TagLayout) {
+			t.Fatalf("err = %v, want errUnsupportedMP4TagLayout", err)
+		}
+		if err := writeMP4Tags(path, &mp4tag.MP4Tags{Title: "No Crash"}); !errors.Is(err, errUnsupportedMP4TagLayout) {
+			t.Fatalf("writeMP4Tags err = %v, want errUnsupportedMP4TagLayout (must never fall into go-mp4tag infinite recursion)", err)
+		}
+	})
+
+	t.Run("size1_extended64_mdat_missing_udta", func(t *testing.T) {
+		t.Parallel()
+		moov0 := buildMoovNoUdta(0)
+		moov := buildMoovNoUdta(uint32(len(ftyp) + len(moov0) + 16))
+		var mdatHdr [16]byte
+		binary.BigEndian.PutUint32(mdatHdr[0:4], 1)
+		copy(mdatHdr[4:8], "mdat")
+		binary.BigEndian.PutUint64(mdatHdr[8:16], uint64(16+len(payload)))
+		fileBytes := append(append(append(append([]byte(nil), ftyp...), moov...), mdatHdr[:]...), payload...)
+		path := filepath.Join(t.TempDir(), "size1.m4a")
+		if err := os.WriteFile(path, fileBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := writeMP4TagsFastMode(context.Background(), path, &mp4tag.MP4Tags{Title: "No Legacy"}, nil, nil, nil, t.TempDir())
+		if !errors.Is(err, errUnsupportedMP4TagLayout) {
+			t.Fatalf("err = %v, want errUnsupportedMP4TagLayout", err)
+		}
+	})
+}
+
+func TestWriteMetadataRespectsContextCancelOnStreamingFaststart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cancel-meta.m4a")
+	orig := metadataTestMP4(bytes.Repeat([]byte("meta-cancel-"), 128), false)
+	if err := os.WriteFile(path, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := newMP4Processor(config.Default()).writeMetadata(ctx, path, applemusic.Song{ID: "123", Name: "Cancelled Track"}, "", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("writeMetadata err = %v, want context.Canceled", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, orig) {
+		t.Fatal("writeMetadata modified file despite canceled context")
+	}
+}
+
+func TestEncodeTopLevelBoxHeaderPreserves64BitExtendedFree(t *testing.T) {
+	t.Parallel()
+	const extSize = int64(1)<<32 + 64
+	extHdr := encodeTopLevelBoxHeader(topLevelMP4Box{typ: "free", size: extSize, headerSize: 16})
+	if len(extHdr) != 16 {
+		t.Fatalf("extended header len = %d, want 16", len(extHdr))
+	}
+	if got := binary.BigEndian.Uint32(extHdr[0:4]); got != 1 {
+		t.Fatalf("extended size marker = %d, want 1", got)
+	}
+	if got := string(extHdr[4:8]); got != "free" {
+		t.Fatalf("extended type = %q, want free", got)
+	}
+	if got := int64(binary.BigEndian.Uint64(extHdr[8:16])); got != extSize {
+		t.Fatalf("extended size = %d, want %d", got, extSize)
+	}
+
+	stdHdr := encodeTopLevelBoxHeader(topLevelMP4Box{typ: "skip", size: 256, headerSize: 8})
+	if len(stdHdr) != 8 || binary.BigEndian.Uint32(stdHdr[0:4]) != 256 || string(stdHdr[4:8]) != "skip" {
+		t.Fatalf("unexpected 32-bit box header: %x", stdHdr)
+	}
+}

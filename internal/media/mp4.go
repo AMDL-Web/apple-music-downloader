@@ -71,7 +71,7 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []*mp4tag.MP4Picture{{Format: mp4tag.ImageTypeAuto, Data: cover}}
 	}
-	return writeMP4MetadataWithCatalogID(path, tags, catalogID)
+	return writeMP4MetadataWithCatalogIDContext(ctx, path, tags, catalogID)
 }
 
 // setMultiValueCustom writes key as a single iTunes freeform atom containing

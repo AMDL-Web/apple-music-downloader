@@ -235,7 +235,7 @@ func (c *coverCache) runFetch(fetchCtx context.Context, pending *coverCacheResul
 		if c.results[pending.key] == pending {
 			delete(c.results, pending.key)
 		}
-	} else {
+	} else if c.results[pending.key] == pending {
 		pending.element = c.lru.PushBack(pending)
 		c.totalBytes += int64(len(data))
 		c.evict()
@@ -264,6 +264,9 @@ func (c *coverCache) wait(ctx context.Context, pending *coverCacheResult, subID 
 		}
 		pending.waiters--
 		if pending.waiters == 0 && !pending.complete {
+			if c.results[pending.key] == pending {
+				delete(c.results, pending.key)
+			}
 			pending.cancel()
 		}
 		c.mu.Unlock()
@@ -431,6 +434,10 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 
 	prefetchCtx, cancel := context.WithCancel(ctx)
 	format, size := d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize
+	budget := d.covers.budget
+	if budget <= 0 {
+		budget = applemusic.DefaultCoverTotalBudget
+	}
 	log := logging.FromContext(ctx, d.logger)
 	var wg sync.WaitGroup
 	for _, urls := range candidates {
@@ -460,8 +467,23 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 				err  error
 			)
 			if pending != nil {
+				if prefetchCtx.Err() != nil {
+					d.covers.mu.Lock()
+					pending.waiters--
+					if pending.waiters == 0 && !pending.complete {
+						if d.covers.results[pending.key] == pending {
+							delete(d.covers.results, pending.key)
+						}
+						pending.cancel()
+					}
+					d.covers.mu.Unlock()
+					span.End("err", prefetchCtx.Err().Error())
+					return
+				}
+				budgetCtx, cancelBudget := context.WithTimeout(prefetchCtx, budget)
+				defer cancelBudget()
 				go d.covers.runFetch(fetchCtx, pending)
-				data, err = d.covers.wait(prefetchCtx, pending, 0)
+				data, err = d.covers.wait(budgetCtx, pending, 0)
 				if err != nil && len(urls) > 1 && prefetchCtx.Err() == nil {
 					data, err = d.fetchCover(prefetchCtx, urls[1:], format, size)
 				}
