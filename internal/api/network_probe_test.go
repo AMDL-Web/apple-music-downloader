@@ -157,3 +157,92 @@ func TestProbeMediaCDNTargetTLSHandshake(t *testing.T) {
 		t.Fatalf("marshal NetworkTestResult = %s, %v", raw, err)
 	}
 }
+
+func TestProbeMediaCDNTargetHTTPViaPoolAndServerErrors(t *testing.T) {
+	t.Parallel()
+
+	// 1. 403 Forbidden with Apple Via header counts as reachable and extracts PoP.
+	appleEdge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			t.Errorf("probe method = %s, want HEAD", r.Method)
+		}
+		w.Header().Set("Via", "http/1.1 hkhkg1-edge-fx-014.ts.apple.com (acdn/29.17865)")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer appleEdge.Close()
+
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(appleEdge.URL, "https://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsCfg := &tls.Config{
+		RootCAs:    appleEdge.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
+		ServerName: "example.com",
+		MinVersion: tls.VersionTLS12,
+	}
+	res := probeMediaCDNTarget(context.Background(), "example.com", port, host, tlsCfg)
+	if !res.Succeeded || res.Detail != host+" (hkhkg1)" {
+		t.Fatalf("Apple Via probe = %+v, want Succeeded=true detail=%q", res, host+" (hkhkg1)")
+	}
+
+	// 2. 503 edge response counts as failure.
+	badEdge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer badEdge.Close()
+	badHost, badPort, err := net.SplitHostPort(strings.TrimPrefix(badEdge.URL, "https://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badRes := probeMediaCDNTarget(context.Background(), "example.com", badPort, badHost, &tls.Config{
+		RootCAs:    badEdge.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
+		ServerName: "example.com",
+		MinVersion: tls.VersionTLS12,
+	})
+	if badRes.Succeeded || !strings.Contains(badRes.Error, "503") {
+		t.Fatalf("503 edge probe = %+v, want Succeeded=false with 503", badRes)
+	}
+
+	// 3. Multi-IP pool probes every IP concurrently; full success reports best
+	// latency and PoP summary, while partial failure reports both ok detail and
+	// the failing IP.
+	poolAddrs, err := config.ParseMediaCDNIPs("17.253.85.134, 17.253.85.138")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allOK := probeMediaCDNPoolWith(poolAddrs, func(ip string) NetworkTestResult {
+		if ip == "17.253.85.134" {
+			return NetworkTestResult{Succeeded: true, LatencyMS: 65, Detail: ip + " (hkhkg1)"}
+		}
+		return NetworkTestResult{Succeeded: true, LatencyMS: 28, Detail: ip + " (cn7444)"}
+	})
+	if !allOK.Succeeded || allOK.LatencyMS != 28 || !strings.Contains(allOK.Detail, "2/2 ok") || !strings.Contains(allOK.Detail, "(28ms, cn7444)") {
+		t.Fatalf("all-ok pool probe = %+v, want Succeeded=true best=28ms with 2/2 ok and (28ms, cn7444)", allOK)
+	}
+
+	partial := probeMediaCDNPoolWith(poolAddrs, func(ip string) NetworkTestResult {
+		if ip == "17.253.85.134" {
+			return NetworkTestResult{Succeeded: true, LatencyMS: 42, Detail: ip + " (hkhkg1)"}
+		}
+		return NetworkTestResult{Succeeded: false, LatencyMS: 500, Error: "connection refused"}
+	})
+	if partial.Succeeded || partial.LatencyMS != 42 || !strings.Contains(partial.Detail, "1/2 ok") || !strings.Contains(partial.Error, "17.253.85.138") {
+		t.Fatalf("partial pool probe = %+v, want Succeeded=false with 1/2 ok and 17.253.85.138 error", partial)
+	}
+
+	// 4. Via PoP extraction covers Apple, ISP cache, 3rd-party origin, and Alibaba CDN formats.
+	for _, tc := range []struct {
+		via  string
+		want string
+	}{
+		{"http/1.1 hkhkg1-edge-fx-014.ts.apple.com (acdn/29.17865)", "hkhkg1"},
+		{"http/1.1 hkbn-hkhkg1a-fe-002.ec.edge.apple (acdn/302)", "hkbn-hkhkg1a"},
+		{"http/1.1 jptyo12-3p-pfe-012.ts.apple.com (acdn/29.17865)", "jptyo12-3p-pfe"},
+		{"ens-cache14.cn7444[,403666]", "cn7444"},
+		{"", ""},
+	} {
+		if got := extractMediaEdgePoP(tc.via); got != tc.want {
+			t.Errorf("extractMediaEdgePoP(%q) = %q, want %q", tc.via, got, tc.want)
+		}
+	}
+}

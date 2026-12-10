@@ -1,13 +1,16 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/internal/config"
@@ -158,21 +161,115 @@ func probeCatalogProxyURL(ctx context.Context, endpoint string, proxyURL *url.UR
 	}
 }
 
-func defaultProbeMediaCDNIP(ctx context.Context, ip string) NetworkTestResult {
-	return probeMediaCDNTarget(ctx, mediaCDNProbeHost, mediaCDNProbeDefaultPort, ip, nil)
+func defaultProbeMediaCDNIP(ctx context.Context, raw string) NetworkTestResult {
+	return probeMediaCDNTarget(ctx, mediaCDNProbeHost, mediaCDNProbeDefaultPort, raw, nil)
 }
 
-func probeMediaCDNTarget(ctx context.Context, serverName, port, ip string, tlsCfg *tls.Config) NetworkTestResult {
+func probeMediaCDNTarget(ctx context.Context, serverName, port, raw string, tlsCfg *tls.Config) NetworkTestResult {
+	addrs, err := config.ParseMediaCDNIPs(raw)
+	if err != nil {
+		return NetworkTestResult{Succeeded: false, Error: err.Error()}
+	}
+	if len(addrs) == 0 {
+		return probeSingleMediaCDNTarget(ctx, serverName, port, "", tlsCfg)
+	}
+	if len(addrs) == 1 {
+		return probeSingleMediaCDNTarget(ctx, serverName, port, addrs[0].String(), tlsCfg)
+	}
+	return probeMediaCDNPool(ctx, serverName, port, addrs, tlsCfg)
+}
+
+func probeMediaCDNPool(ctx context.Context, serverName, port string, addrs []netip.Addr, tlsCfg *tls.Config) NetworkTestResult {
+	return probeMediaCDNPoolWith(addrs, func(ip string) NetworkTestResult {
+		return probeSingleMediaCDNTarget(ctx, serverName, port, ip, tlsCfg)
+	})
+}
+
+func probeMediaCDNPoolWith(addrs []netip.Addr, probeOne func(ip string) NetworkTestResult) NetworkTestResult {
+	start := time.Now()
+	results := make([]NetworkTestResult, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Add(1)
+		go func(idx int, ip string) {
+			defer wg.Done()
+			results[idx] = probeOne(ip)
+		}(i, addr.String())
+	}
+	wg.Wait()
+
+	var okSummaries, failSummaries []string
+	bestMS := int64(-1)
+	for i, r := range results {
+		ip := addrs[i].String()
+		if r.Succeeded {
+			if bestMS < 0 || r.LatencyMS < bestMS {
+				bestMS = r.LatencyMS
+			}
+			label := fmt.Sprintf("%s (%dms)", ip, r.LatencyMS)
+			if pop := strings.TrimPrefix(strings.TrimPrefix(r.Detail, ip), " "); pop != "" {
+				pop = strings.TrimSuffix(strings.TrimPrefix(pop, "("), ")")
+				if pop != "" {
+					label = fmt.Sprintf("%s (%dms, %s)", ip, r.LatencyMS, pop)
+				}
+			}
+			okSummaries = append(okSummaries, label)
+		} else {
+			failSummaries = append(failSummaries, fmt.Sprintf("%s: %s", ip, r.Error))
+		}
+	}
+	if bestMS < 0 {
+		bestMS = time.Since(start).Milliseconds()
+	}
+
+	preview := okSummaries
+	suffix := ""
+	if len(preview) > 3 {
+		preview = preview[:3]
+		suffix = ", ..."
+	}
+	detail := ""
+	if len(okSummaries) > 0 {
+		detail = fmt.Sprintf("%d/%d ok · %s%s", len(okSummaries), len(addrs), strings.Join(preview, ", "), suffix)
+	}
+	if len(failSummaries) > 0 {
+		failPreview := failSummaries
+		failSuffix := ""
+		if len(failPreview) > 2 {
+			failPreview = failPreview[:2]
+			failSuffix = ", ..."
+		}
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: bestMS,
+			Detail:    detail,
+			Error:     fmt.Sprintf("%d/%d failed: %s%s", len(failSummaries), len(addrs), strings.Join(failPreview, "; "), failSuffix),
+		}
+	}
+	return NetworkTestResult{
+		Succeeded: true,
+		LatencyMS: bestMS,
+		Detail:    detail,
+	}
+}
+
+func probeSingleMediaCDNTarget(ctx context.Context, serverName, port, ip string, tlsCfg *tls.Config) NetworkTestResult {
 	targetHost := serverName
 	if ip != "" {
 		targetHost = ip
 	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
-	cfg := tlsCfg
-	if cfg == nil {
+	var cfg *tls.Config
+	if tlsCfg != nil {
+		cfg = tlsCfg.Clone()
+		if len(cfg.NextProtos) == 0 {
+			cfg.NextProtos = []string{"http/1.1"}
+		}
+	} else {
 		cfg = &tls.Config{
 			ServerName: serverName,
 			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
 		}
 	}
 
@@ -195,18 +292,103 @@ func probeMediaCDNTarget(ctx context.Context, serverName, port, ip string, tlsCf
 			Error:     err.Error(),
 		}
 	}
+
+	// Send a minimal HTTP/1.1 HEAD probe over the verified TLS connection so
+	// LatencyMS reflects real edge HTTP response time (not just local proxy/SYN
+	// or TLS handshake) and exposes Via edge PoP metadata when present.
+	deadline := time.Now().Add(8 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = tlsConn.SetDeadline(deadline)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = tlsConn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+serverName+"/", nil)
+	if err != nil {
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Error:     err.Error(),
+		}
+	}
+	req.Host = serverName
+	req.Close = true
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+
+	if err := req.Write(tlsConn); err != nil {
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Error:     err.Error(),
+		}
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), req)
 	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: latency,
+			Error:     err.Error(),
+		}
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode >= 500 {
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: latency,
+			Error:     fmt.Sprintf("%s returned %s", targetHost, resp.Status),
+		}
+	}
+
 	detail := serverName
-	if rawConn.RemoteAddr() != nil {
+	if ip != "" {
+		detail = ip
+	} else if rawConn.RemoteAddr() != nil {
 		if host, _, splitErr := net.SplitHostPort(rawConn.RemoteAddr().String()); splitErr == nil && host != "" {
 			detail = host
 		}
+	}
+	if pop := extractMediaEdgePoP(resp.Header.Get("Via")); pop != "" {
+		detail = fmt.Sprintf("%s (%s)", detail, pop)
 	}
 	return NetworkTestResult{
 		Succeeded: true,
 		LatencyMS: latency,
 		Detail:    detail,
 	}
+}
+
+// extractMediaEdgePoP pulls a short PoP identifier from Apple / 3rd-party CDN
+// Via headers (e.g. "hkhkg1-edge-fx-014.ts.apple.com" -> "hkhkg1",
+// "hkbn-hkhkg1a-fe-002.ec.edge.apple" -> "hkbn-hkhkg1a",
+// "ens-cache14.cn7444[,403666]" -> "cn7444").
+func extractMediaEdgePoP(via string) string {
+	for tok := range strings.FieldsSeq(via) {
+		lower := strings.ToLower(tok)
+		if idx := strings.Index(lower, "-edge-"); idx > 0 {
+			return lower[:idx]
+		}
+		if idx := strings.Index(lower, "-3p-pfe"); idx > 0 {
+			return lower[:idx+len("-3p-pfe")]
+		}
+		if idx := strings.Index(lower, "-fe-"); idx > 0 && strings.Contains(lower, ".edge.apple") {
+			return lower[:idx]
+		}
+		if strings.Contains(lower, ".cn") {
+			if _, after, ok := strings.Cut(lower, "."); ok {
+				code, _, _ := strings.Cut(after, "[")
+				code, _, _ = strings.Cut(code, ",")
+				if strings.HasPrefix(code, "cn") && len(code) > 2 {
+					return code
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func redactProxyErrMessage(msg string, proxyURL *url.URL) string {

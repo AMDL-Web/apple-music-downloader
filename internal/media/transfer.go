@@ -83,31 +83,47 @@ func drainResponseBody(body io.Reader) {
 // downloadText fetches a playlist or manifest. The whole request, body
 // included, is bounded by playlistRequestTimeout on a copy of client, so the
 // clock starts only once the request gate has admitted the request.
+// Idempotent GETs that fail with a transient edge EOF (e.g. a peer closing a
+// reused keep-alive connection) are retried once so mediaTransport can dial a
+// fresh connection or rotate to another healthy edge IP.
 func downloadText(ctx context.Context, client *http.Client, uri string, gates ...*limits.RequestGate) (string, error) {
 	bounded := *client
 	if bounded.Timeout <= 0 || bounded.Timeout > playlistRequestTimeout {
 		bounded.Timeout = playlistRequestTimeout
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
-	if err != nil {
-		return "", err
+	for attempt := range 2 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+		if err != nil {
+			return "", err
+		}
+		var resp *http.Response
+		if len(gates) > 0 && gates[0] != nil {
+			resp, err = gates[0].DoWith429Retry(ctx, &bounded, req, false, limits.DefaultRetryDelay)
+		} else {
+			resp, err = bounded.Do(req)
+		}
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+				continue
+			}
+			return "", err
+		}
+		if resp.StatusCode >= 300 {
+			drainResponseBody(resp.Body)
+			_ = resp.Body.Close()
+			return "", fmt.Errorf("download %s failed: %s", uri, resp.Status)
+		}
+		raw, readErr := readAllLimited(resp.Body, maxPlaylistBytes)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if attempt == 0 && ctx.Err() == nil && (errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF)) {
+				continue
+			}
+			return "", readErr
+		}
+		return string(raw), nil
 	}
-	var resp *http.Response
-	if len(gates) > 0 && gates[0] != nil {
-		resp, err = gates[0].DoWith429Retry(ctx, &bounded, req, false, limits.DefaultRetryDelay)
-	} else {
-		resp, err = bounded.Do(req)
-	}
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		drainResponseBody(resp.Body)
-		return "", fmt.Errorf("download %s failed: %s", uri, resp.Status)
-	}
-	raw, err := readAllLimited(resp.Body, maxPlaylistBytes)
-	return string(raw), err
+	return "", io.ErrUnexpectedEOF
 }
 
 func readAllLimited(r io.Reader, limit int64) ([]byte, error) {

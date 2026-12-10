@@ -350,20 +350,51 @@ func validateArtistSeparator(sep string) error {
 	return nil
 }
 
+// MaxMediaCDNIPs bounds how many edge IPs can be configured in
+// download.media_cdn_ip so probing and dial failover stay bounded.
+const MaxMediaCDNIPs = 16
+
+const mediaCDNIPHint = "download.media_cdn_ip must be one or more comma-separated IPv4 or IPv6 addresses without port or zone, for example 17.253.85.134 or 17.253.85.134, 17.253.85.138"
+
+// ParseMediaCDNIPs validates and parses download.media_cdn_ip into a
+// deduplicated slice of edge addresses preserving configured order.
+// Empty input returns (nil, nil) and falls back to normal DNS resolution.
+func ParseMediaCDNIPs(raw string) ([]netip.Addr, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.TrimSpace(raw) != raw {
+		return nil, fmt.Errorf("download.media_cdn_ip must not have leading or trailing spaces")
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > MaxMediaCDNIPs {
+		return nil, fmt.Errorf("download.media_cdn_ip accepts at most %d addresses", MaxMediaCDNIPs)
+	}
+	addrs := make([]netip.Addr, 0, len(parts))
+	seen := make(map[netip.Addr]struct{}, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			return nil, fmt.Errorf("%s", mediaCDNIPHint)
+		}
+		addr, err := netip.ParseAddr(token)
+		if err != nil || addr.Zone() != "" || addr.IsUnspecified() {
+			return nil, fmt.Errorf("%s", mediaCDNIPHint)
+		}
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		addrs = append(addrs, addr)
+	}
+	return addrs, nil
+}
+
 // ValidateMediaCDNIP validates download.media_cdn_ip. Empty input is allowed
 // and falls back to normal DNS resolution.
 func ValidateMediaCDNIP(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	if strings.TrimSpace(raw) != raw {
-		return fmt.Errorf("download.media_cdn_ip must be a valid IPv4 or IPv6 address without surrounding spaces, for example 17.253.85.134")
-	}
-	addr, err := netip.ParseAddr(raw)
-	if err != nil || addr.Zone() != "" || addr.IsUnspecified() {
-		return fmt.Errorf("download.media_cdn_ip must be a valid IPv4 or IPv6 address without port or zone, for example 17.253.85.134")
-	}
-	return nil
+	_, err := ParseMediaCDNIPs(raw)
+	return err
 }
 
 const catalogProxyHint = "catalog.proxy must be an http://, https://, socks5://, or socks5h:// URL with a host, for example socks5://127.0.0.1:40000"

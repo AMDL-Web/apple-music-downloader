@@ -244,13 +244,27 @@ func (b *Backend) testNetwork(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": true, "latency_ms": 42, "detail": "amp-api.music.apple.com"})
 	case "media_cdn_ip":
-		if err := config.ValidateMediaCDNIP(req.Value); err != nil {
+		addrs, err := config.ParseMediaCDNIPs(req.Value)
+		if err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_config", err.Error())
 			return
 		}
-		detail := req.Value
-		if detail == "" {
+		var detail string
+		switch len(addrs) {
+		case 0:
 			detail = "17.253.85.134"
+		case 1:
+			detail = addrs[0].String()
+		default:
+			parts := make([]string, 0, min(len(addrs), 3))
+			for _, a := range addrs[:min(len(addrs), 3)] {
+				parts = append(parts, a.String()+" (18ms)")
+			}
+			suffix := ""
+			if len(addrs) > 3 {
+				suffix = ", ..."
+			}
+			detail = fmt.Sprintf("%d/%d ok · %s%s", len(addrs), len(addrs), strings.Join(parts, ", "), suffix)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": true, "latency_ms": 18, "detail": detail})
 	default:

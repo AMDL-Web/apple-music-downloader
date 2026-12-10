@@ -618,7 +618,7 @@
   "fieldOptALACEscapeEndOnly": "僅補結尾（保留原取樣）",
   "fieldOptALACEscapeConceal": "VAR(16)/AR24 消噪（有損平滑）",
   "fieldMediaCDNIPLabel": "Apple 媒體 CDN IP",
-  "fieldMediaCDNIPHelp": "指定音訊 CDN 節點 IP，留空走 DNS。",
+  "fieldMediaCDNIPHelp": "指定一個或多個音訊 CDN IP（逗號分隔），留空走 DNS。",
   "fieldCatalogProxyLabel": "中繼資料代理",
   "fieldCatalogProxyHelp": "代理 Apple Music 中繼資料、封面與帳號請求（如 WARP），音訊直連。",
   "fieldLibrarySyncEnabledLabel": "監控我的資料庫",

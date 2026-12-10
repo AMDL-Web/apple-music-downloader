@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -130,12 +131,30 @@ func TestMediaCDNIPDefaultLoadAndValidate(t *testing.T) {
 	if err != nil || cfg.Download.MediaCDNIP != "" {
 		t.Fatalf("Load() config without media_cdn_ip = %q, %v; want empty", cfg.Download.MediaCDNIP, err)
 	}
-	for _, valid := range []string{"", "17.253.85.134", "2403:300:a0a:f000::136", "127.0.0.1", "::1"} {
+	for _, valid := range []string{
+		"",
+		"17.253.85.134",
+		"2403:300:a0a:f000::136",
+		"127.0.0.1",
+		"::1",
+		"17.253.85.134,17.253.85.138",
+		"17.253.85.134, 2403:300:a0a:f000::136, 17.253.85.138",
+	} {
 		c := Default()
 		c.Download.MediaCDNIP = valid
 		if err := c.Validate(); err != nil {
 			t.Errorf("Validate() rejected valid media_cdn_ip %q: %v", valid, err)
 		}
+	}
+	// Duplicate entries are deduplicated while preserving order.
+	parsed, err := ParseMediaCDNIPs("17.253.85.134, 17.253.85.138, 17.253.85.134")
+	if err != nil || len(parsed) != 2 || parsed[0].String() != "17.253.85.134" || parsed[1].String() != "17.253.85.138" {
+		t.Fatalf("ParseMediaCDNIPs deduplication = %v, %v; want [17.253.85.134 17.253.85.138]", parsed, err)
+	}
+
+	tooMany := make([]string, MaxMediaCDNIPs+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("17.253.85.%d", i+1)
 	}
 	for _, bad := range []string{
 		"aod.itunes.apple.com",
@@ -143,6 +162,12 @@ func TestMediaCDNIPDefaultLoadAndValidate(t *testing.T) {
 		"fe80::1%eth0",
 		"0.0.0.0",
 		" 17.253.85.134",
+		"17.253.85.134 ",
+		"17.253.85.134,",
+		",17.253.85.134",
+		"17.253.85.134,,17.253.85.138",
+		"17.253.85.134, not-an-ip",
+		strings.Join(tooMany, ","),
 	} {
 		c := Default()
 		c.Download.MediaCDNIP = bad

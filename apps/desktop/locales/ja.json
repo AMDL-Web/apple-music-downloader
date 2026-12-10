@@ -618,7 +618,7 @@
   "fieldOptALACEscapeEndOnly": "終端のみ補完（元サンプル維持）",
   "fieldOptALACEscapeConceal": "VAR(16)/AR24 クリック抑圧（非可逆補間）",
   "fieldMediaCDNIPLabel": "Apple メディア CDN IP",
-  "fieldMediaCDNIPHelp": "音声 CDN のエッジ IP を指定。空欄は DNS。",
+  "fieldMediaCDNIPHelp": "音声 CDN のエッジ IP を指定（カンマ区切り）。空欄は DNS。",
   "fieldCatalogProxyLabel": "カタログプロキシ",
   "fieldCatalogProxyHelp": "Apple Music のメタデータ・カバー・アカウント通信をプロキシ経由（WARP 等）、音声は直結。",
   "fieldLibrarySyncEnabledLabel": "ライブラリを自動監視",

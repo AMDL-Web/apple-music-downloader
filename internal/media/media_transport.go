@@ -9,11 +9,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"amdl/internal/config"
 )
 
 const (
@@ -70,6 +71,7 @@ type mediaTransport struct {
 	cdnIP          func() string
 	now            func() time.Time
 	badIPTTL       time.Duration
+	rrCounter      atomic.Uint64
 
 	mu        sync.Mutex
 	lastCDNIP string
@@ -224,17 +226,30 @@ func (mt *mediaTransport) dialContext(ctx context.Context, network, addr string)
 		return mt.baseDial(ctx, network, addr)
 	}
 	canonHost := canonicalHost(host)
+	hint, _ := hedgeDialFromContext(ctx)
 	if override := mt.currentCDNIP(); override != "" && isAppleMediaCDNHost(canonHost) {
-		parsed, parseErr := netip.ParseAddr(override)
-		if parseErr != nil || parsed.Zone() != "" || parsed.IsUnspecified() {
-			return nil, fmt.Errorf("invalid download.media_cdn_ip %q", override)
+		parsed, parseErr := config.ParseMediaCDNIPs(override)
+		if parseErr != nil || len(parsed) == 0 {
+			return nil, fmt.Errorf("invalid download.media_cdn_ip %q: %w", override, parseErr)
 		}
-		// Dial the pinned edge IP directly. Go's http.Transport keeps the
+		addrs := make([]net.IPAddr, len(parsed))
+		start := 0
+		if len(parsed) > 1 {
+			start = int((mt.rrCounter.Add(1) - 1) % uint64(len(parsed)))
+		}
+		for i := range parsed {
+			ip := parsed[(start+i)%len(parsed)]
+			addrs[i] = net.IPAddr{IP: net.IP(ip.AsSlice())}
+		}
+		ordered := mt.orderIPs(canonHost, network, addrs, hint.avoidIP)
+		if len(ordered) == 0 {
+			return nil, fmt.Errorf("download.media_cdn_ip %q has no address matching network %s", override, network)
+		}
+		// Dial the pinned edge IP pool directly. Go's http.Transport keeps the
 		// original hostname from req.URL for both TLS SNI verification and
 		// the HTTP Host header.
-		return mt.baseDial(ctx, network, net.JoinHostPort(parsed.String(), port))
+		return mt.dialOrderedIPs(ctx, network, canonHost, port, ordered)
 	}
-	hint, _ := hedgeDialFromContext(ctx)
 	if hint.avoidIP == "" && !mt.hasBadIPForHost(canonHost) {
 		// Fast path: no degraded edges known for host and no hedge avoid hint,
 		// preserve stdlib Happy Eyeballs and default DNS resolution directly.
@@ -249,7 +264,10 @@ func (mt *mediaTransport) dialContext(ctx context.Context, network, addr string)
 	if len(ordered) == 0 {
 		return mt.baseDial(ctx, network, addr)
 	}
+	return mt.dialOrderedIPs(ctx, network, canonHost, port, ordered)
+}
 
+func (mt *mediaTransport) dialOrderedIPs(ctx context.Context, network, canonHost, port string, ordered []net.IPAddr) (net.Conn, error) {
 	var lastErr error
 	for _, ipAddr := range ordered {
 		if ctx.Err() != nil {

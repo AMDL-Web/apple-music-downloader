@@ -429,11 +429,12 @@ paths:
       summary: Test catalog proxy or media CDN IP connectivity
       description: >-
         Probes connectivity for a candidate catalog.proxy URL (HEAD request to
-        amp-api.music.apple.com) or download.media_cdn_ip address (TCP + TLS
-        handshake with aod.itunes.apple.com SNI) without saving the value. An
-        empty value tests the default direct/environment route or system DNS.
-        When catalog_proxy matches the redacted form of the saved proxy URL,
-        the saved credentials are used.
+        amp-api.music.apple.com) or download.media_cdn_ip address/pool (one or
+        more comma-separated IPs probed concurrently via TLS + HTTP/1.1 HEAD to
+        aod.itunes.apple.com) without saving the value. An empty value tests the
+        default direct/environment route or system DNS. When catalog_proxy
+        matches the redacted form of the saved proxy URL, the saved credentials
+        are used.
       operationId: testNetworkConfig
       requestBody:
         required: true
@@ -4855,13 +4856,15 @@ components:
             media_cdn_ip:
               type: string
               description: >-
-                Optional IPv4 or IPv6 edge address used instead of DNS when dialing
-                Apple's media CDN hostnames (aod.itunes.apple.com,
-                aod-ssl.itunes.apple.com, audio.itunes.apple.com,
+                Optional IPv4 or IPv6 edge address (or comma-separated pool of up to 16
+                addresses) used instead of DNS when dialing Apple's media CDN hostnames
+                (aod.itunes.apple.com, aod-ssl.itunes.apple.com, audio.itunes.apple.com,
                 audio-ssl.itunes.apple.com, mvod.itunes.apple.com), for example
-                17.253.85.134. TLS SNI and the HTTP Host header still carry the real
-                hostname, and proxy or non-media connections are untouched. Empty uses
-                system DNS. Applies immediately to subsequent media transfers.
+                "17.253.85.134, 17.253.85.138". Multiple addresses rotate across
+                concurrent connections and participate in bad-edge deprioritization and
+                tail-hedge failover. TLS SNI and the HTTP Host header still carry the
+                real hostname, and proxy or non-media connections are untouched. Empty
+                uses system DNS. Applies immediately to subsequent media transfers.
         logging:
           type: object
           properties:
