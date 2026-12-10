@@ -321,7 +321,7 @@ func TestSetupUpgradeScreenClearTransitionsToPrefilledSignIn(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 
 	for _, want := range []string{
-		"Welcome to AMDL 2.4",
+		"Welcome to the new AMDL",
 		"http://127.0.0.1:10020",
 		"me@icloud.com and 1 more",
 		"Clear legacy config and continue",

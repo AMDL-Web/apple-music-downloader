@@ -1,0 +1,177 @@
+package app
+
+import (
+	"time"
+
+	"amdl/apps/desktop/internal/mode"
+	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+)
+
+func demoLegacyWrapperFixture() *mode.LegacyWrapper {
+	return &mode.LegacyWrapper{
+		WrapperAddress:  "http://127.0.0.1:20020",
+		HasWrapperToken: true,
+		HasWrapperDir:   true,
+		Accounts: []mode.LegacyAccount{
+			{ID: "legacy-1", Name: "demo@example.com", Region: "jp"},
+			{ID: "legacy-2", Name: "us@example.com", Region: "us"},
+		},
+		PrefillEmail: "demo@example.com",
+	}
+}
+
+func normalizeDemoScenario(raw string) string {
+	switch raw {
+	case "from-2.3", "legacy":
+		return "legacy"
+	case "from-2.4", "ready":
+		return "ready"
+	case "large-library", "scanning":
+		return "scanning"
+	case "disk-full", "error":
+		return "error"
+	case "clean-library":
+		return "clean-library"
+	case "running", "done", "compliant", "home":
+		return raw
+	default:
+		return raw
+	}
+}
+
+func (a *App) applyInitialDemoScenario(sc string) {
+	switch sc {
+	case "home":
+		a.view.DemoActiveScenario = "home"
+		a.view.Go(appui.ScreenQueue)
+	case "clean-library":
+		// Simulates a fresh install or already-golden library: zero upgrade
+		// interruption on launch, while Settings -> Migrations reports All compliant.
+		a.demo.SetUpgradeScenario("compliant")
+		a.view.DemoActiveScenario = "compliant"
+		a.view.Go(appui.ScreenQueue)
+	case "legacy":
+		a.demo.SetUpgradeScenario("ready")
+		a.view.DemoActiveScenario = "legacy"
+		a.view.OpenUpgrade(demoLegacyWrapperFixture())
+	default:
+		a.demo.SetUpgradeScenario(sc)
+		a.view.DemoActiveScenario = sc
+		a.view.OpenUpgradeGuide(true)
+	}
+}
+
+// applyDemoScenario drives the interactive WASM / -demo upgrade guide switcher.
+func (a *App) applyDemoScenario(name string) {
+	if a.demo == nil || a.view == nil {
+		return
+	}
+	switch name {
+	case "toggle-theme":
+		if a.view.Theme == "light" {
+			a.view.Theme = "dark"
+		} else {
+			a.view.Theme = "light"
+		}
+		a.syncAppearance()
+		a.view.Sync()
+		return
+	case "toggle-lang":
+		if locales.Current() == "zh-Hans" {
+			a.SetLocale("en")
+		} else {
+			a.SetLocale("zh-Hans")
+		}
+		a.view.ClearTextCache()
+		a.view.Sync()
+		return
+	case "home":
+		a.view.DemoActiveScenario = "home"
+		a.view.Go(appui.ScreenQueue)
+		return
+	case "legacy":
+		a.view.DemoActiveScenario = "legacy"
+		a.view.OpenUpgrade(demoLegacyWrapperFixture())
+		return
+	default:
+		a.demo.SetUpgradeScenario(name)
+		a.view.DemoActiveScenario = name
+		a.view.OpenUpgradeGuide(true)
+		a.store.LoadUpgrades(nil)
+	}
+}
+
+// schedulePostBackendUpgradeCheck performs a non-blocking, data-driven check
+// for optional post-backend migration tools once the backend connects. Fresh
+// installs (0 actionable files) or dismissed tools never interrupt the user.
+func (a *App) schedulePostBackendUpgradeCheck() {
+	go func() {
+		// Wait briefly for standalone backend startup / connection.
+		time.Sleep(600 * time.Millisecond)
+		a.post(func() {
+			if a.quitting || a.store == nil || a.store.Client() == nil || a.view == nil {
+				return
+			}
+			a.store.LoadUpgrades(func() {
+				if a.quitting || a.view == nil {
+					return
+				}
+				t := a.store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
+				if t == nil || t.Dismissed || a.settings.UpgradeDismissed(t.ID) {
+					return
+				}
+				// If already probed and actionable, show standalone guide immediately.
+				if t.Probe != nil {
+					if t.Probe.Actionable > 0 && a.view.Screen == appui.ScreenHome {
+						a.view.OpenUpgradeGuide(true)
+					}
+					return
+				}
+				// Never probed yet: kick off a fast header-only scan silently;
+				// if actionable > 0 after <= 1.8s (or still scanning a huge library),
+				// open the upgrade guide cleanly without blocking startup.
+				a.store.ScanUpgrade(t.ID, t.Options)
+				go func() {
+					deadline := time.Now().Add(1800 * time.Millisecond)
+					for time.Now().Before(deadline) {
+						time.Sleep(180 * time.Millisecond)
+						done := false
+						a.post(func() {
+							if a.quitting || a.store == nil || a.view == nil {
+								done = true
+								return
+							}
+							cur := a.store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
+							if cur == nil || cur.Dismissed || a.settings.UpgradeDismissed(cur.ID) {
+								done = true
+								return
+							}
+							if cur.State != client.UpgradeStateScanning {
+								done = true
+								if cur.Probe != nil && cur.Probe.Actionable > 0 && a.view.Screen == appui.ScreenHome {
+									a.view.OpenUpgradeGuide(true)
+								}
+							}
+						})
+						if done {
+							return
+						}
+					}
+					// Still scanning a large library after 1.8s: surface the guide
+					// in scanning state so the user sees transparent progress or skips.
+					a.post(func() {
+						if a.quitting || a.store == nil || a.view == nil {
+							return
+						}
+						cur := a.store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
+						if cur != nil && cur.State == client.UpgradeStateScanning && !cur.Dismissed && !a.settings.UpgradeDismissed(cur.ID) && a.view.Screen == appui.ScreenHome {
+							a.view.OpenUpgradeGuide(true)
+						}
+					})
+				}()
+			})
+		})
+	}()
+}

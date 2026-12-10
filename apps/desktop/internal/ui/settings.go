@@ -153,7 +153,7 @@ var settingsNav = [][]settingsPage{
 	},
 	{
 		{"library_sync", locales.SettingsNavLibrarySync, icSync}, {"hooks", locales.SettingsNavHooks, icLink}, {"logging", locales.SettingsNavLogging, icClock},
-		{"server", locales.SettingsNavServer, icServer},
+		{"server", locales.SettingsNavServer, icServer}, {"migrations", locales.SettingsNavMigrations, icBolt},
 	},
 	{{"connection", locales.SettingsNavConnection, icLaptop}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
 }
@@ -416,6 +416,10 @@ func (a *App) settingsSections(width func() float32) {
 				a.settingsSection(page, func() { a.updatesSettings() })
 			case "about":
 				a.settingsSection(page, func() { a.aboutSettings() })
+			case "migrations":
+				ui.Show(func() bool { return !down() }, func() {
+					a.settingsSection(page, func() { a.migrationsSettings() })
+				})
 			case "":
 				ui.Show(func() bool { return !down() }, func() {
 					a.settingsSection(page, func() { a.statusBoard(width) })

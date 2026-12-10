@@ -76,6 +76,7 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 				ui.Spacer()
 				ui.Column().Children(func() {
 					a.nowSlot()
+					a.upgradeProgressSlot()
 					a.updateSlot()
 					a.serverCard()
 				})
