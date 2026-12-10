@@ -280,10 +280,10 @@ func TestQualityQueryHiResTrackReadsDeviceManifest(t *testing.T) {
 		wantErr       bool
 		wantM3U8Calls int
 	}{
-		{name: "hi-res track takes the device manifest", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 88200, wantM3U8Calls: 1},
+		{name: "hi-res track takes the device manifest when web lacks top tier", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 88200, wantM3U8Calls: 1},
 		{name: "wrapper error propagates instead of falling back to web", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: errors.New("wrapper m3u8: no session")}, wantErr: true, wantM3U8Calls: 1},
-		{name: "non-hi-res track also reads the native device manifest", hiRes: false, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 88200, wantM3U8Calls: 1},
-		{name: "a 48 kHz cap selects 48 kHz from the device manifest", hiRes: true, maxRate: 48000, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 1},
+		{name: "non-hi-res track reuses catalog enhancedHls without device dispatch", hiRes: false, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 0},
+		{name: "a 48 kHz cap reuses catalog enhancedHls without device dispatch", hiRes: true, maxRate: 48000, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -562,7 +562,7 @@ func TestQualityQueryReadsTheTokenOnEveryQuery(t *testing.T) {
 	}
 }
 
-func TestQualityQueryCollectionAsksTheWrapperForEveryTrack(t *testing.T) {
+func TestQualityQueryCollectionUsesWebFastPathForNonHiResTracks(t *testing.T) {
 	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeQualityTestPlaylist(w, r, qualityTestMaster)
@@ -593,8 +593,8 @@ func TestQualityQueryCollectionAsksTheWrapperForEveryTrack(t *testing.T) {
 	}
 	got := wrapperCalls.with("wrapper m3u8 ")
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"s1", "s2"}) {
-		t.Fatalf("wrapper.M3U8 calls = %#v, want every track [s1 s2]", got)
+	if !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("wrapper.M3U8 calls = %#v, want only hi-res track [s1]", got)
 	}
 }
 

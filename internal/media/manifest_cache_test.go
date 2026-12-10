@@ -154,17 +154,20 @@ func TestSelectEnhancedStreamReusesExtendedAssetURLsForNonHiResAndCappedALAC(t *
 		}
 	})
 
-	t.Run("he codec always uses native device m3u8", func(t *testing.T) {
+	t.Run("he and spatial codecs reuse catalog enhancedHls while uncapped hires alac checks device", func(t *testing.T) {
 		t.Parallel()
 		d := newTestDownloader(&Downloader{cfg: config.Default()})
-		if !d.wantsDeviceManifest(applemusic.Song{ID: "song-he", EnhancedHLS: webMaster, HiResLossless: false}, "he") {
-			t.Fatal("wantsDeviceManifest(he) = false, want true")
+		if d.wantsDeviceManifest(applemusic.Song{ID: "song-he", EnhancedHLS: webMaster, HiResLossless: false}, "he") {
+			t.Fatal("wantsDeviceManifest(he) = true, want false")
 		}
 		if !d.wantsDeviceManifest(applemusic.Song{ID: "song-hires", EnhancedHLS: webMaster, HiResLossless: true}, "alac") {
 			t.Fatal("wantsDeviceManifest(hires alac) = false, want true")
 		}
 		if d.wantsDeviceManifest(applemusic.Song{ID: "song-atmos", EnhancedHLS: webMaster, HiResLossless: true}, "ec3") {
 			t.Fatal("wantsDeviceManifest(ec3) = true, want false")
+		}
+		if d.wantsDeviceManifest(applemusic.Song{ID: "song-ac3", EnhancedHLS: webMaster, HiResLossless: true}, "ac3") {
+			t.Fatal("wantsDeviceManifest(ac3) = true, want false")
 		}
 	})
 

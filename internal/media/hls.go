@@ -54,11 +54,18 @@ func extractMedia(ctx context.Context, httpClient *http.Client, masterURL, codec
 }
 
 func extractMediaFromMaster(ctx context.Context, httpClient *http.Client, masterURL, masterBody, codec string, maxSampleRate, maxBitDepth int, gates ...*limits.RequestGate) (selectedMediaInfo, error) {
-	variants := parseMaster(masterBody, masterURL)
+	return extractMediaFromVariants(ctx, httpClient, parseMaster(masterBody, masterURL), codec, maxSampleRate, maxBitDepth, gates...)
+}
+
+func extractMediaFromVariants(ctx context.Context, httpClient *http.Client, variants []variant, codec string, maxSampleRate, maxBitDepth int, gates ...*limits.RequestGate) (selectedMediaInfo, error) {
 	selected, err := selectVariant(variants, codec, maxSampleRate, maxBitDepth)
 	if err != nil {
 		return selectedMediaInfo{}, err
 	}
+	return extractMediaForVariant(ctx, httpClient, selected, codec, gates...)
+}
+
+func extractMediaForVariant(ctx context.Context, httpClient *http.Client, selected variant, codec string, gates ...*limits.RequestGate) (selectedMediaInfo, error) {
 	media, err := downloadText(ctx, httpClient, selected.URI, gates...)
 	if err != nil {
 		return selectedMediaInfo{}, err

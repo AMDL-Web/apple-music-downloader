@@ -131,19 +131,7 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 
 func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
 	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]variant, error) {
-		masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
-		if err != nil {
-			if errors.Is(err, applemusic.ErrNoEnhancedHLS) && strings.TrimSpace(song.EnhancedHLS) != "" {
-				return fetchMasterVariants(ctx, d.http, song.EnhancedHLS, d.requestGate)
-			}
-			return nil, err
-		}
-		variants, err := fetchMasterVariants(ctx, d.http, masterURL, d.requestGate)
-		if err != nil && d.wrapper != nil {
-			// Evict a potentially stale master URL so the next attempt asks afresh.
-			d.wrapper.InvalidateM3U8(amcore.WithAccount(ctx, storefront), song.ID)
-		}
-		return variants, err
+		return d.resolveQualityMasterVariants(ctx, storefront, song)
 	}, nil)
 	if errors.Is(err, applemusic.ErrNoEnhancedHLS) {
 		// amp-api lists no Enhanced HLS master for this song: it is offered in
@@ -180,6 +168,60 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 		qualities = append(qualities, option)
 	}
 	return qualities, nil
+}
+
+// resolveQualityMasterVariants fetches the master playlist variants for quality
+// inventory, using catalog extendedAssetUrls.enhancedHls directly whenever the
+// track does not require a native device manifest (or when enhancedHls already
+// satisfies the configured ALAC Hi-Res ceiling) to avoid unnecessary Store
+// subPlaybackDispatch traffic during album/playlist quality queries.
+func (d *Downloader) resolveQualityMasterVariants(ctx context.Context, storefront string, song applemusic.Song) ([]variant, error) {
+	webURL := strings.TrimSpace(song.EnhancedHLS)
+	var (
+		webVariants []variant
+		webErr      error
+	)
+	if webURL != "" {
+		webVariants, webErr = fetchMasterVariants(ctx, d.http, webURL, d.requestGate)
+		if !d.wantsDeviceManifest(song, "alac") {
+			if webErr == nil {
+				return webVariants, nil
+			}
+			if ctx.Err() != nil || d.wrapper == nil {
+				return nil, webErr
+			}
+		} else if webErr == nil {
+			maxRate := d.cfg.Download.ALACMaxSampleRate
+			maxBits := d.cfg.Download.ALACMaxBitDepth
+			if selected, selErr := selectVariant(webVariants, "alac", maxRate, maxBits); selErr == nil && alacSatisfiesCeiling(selected, maxRate, maxBits) {
+				return webVariants, nil
+			}
+		} else if ctx.Err() != nil {
+			return nil, webErr
+		}
+	}
+	masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
+	if err != nil {
+		if errors.Is(err, applemusic.ErrNoEnhancedHLS) && webURL != "" {
+			if webErr == nil {
+				return webVariants, nil
+			}
+			return nil, webErr
+		}
+		return nil, err
+	}
+	if masterURL == webURL && webURL != "" {
+		if webErr == nil {
+			return webVariants, nil
+		}
+		return nil, webErr
+	}
+	variants, err := fetchMasterVariants(ctx, d.http, masterURL, d.requestGate)
+	if err != nil && d.wrapper != nil {
+		// Evict a potentially stale master URL so the next attempt asks afresh.
+		d.wrapper.InvalidateM3U8(amcore.WithAccount(ctx, storefront), song.ID)
+	}
+	return variants, err
 }
 
 func qualitySong(song applemusic.Song) QualitySong {

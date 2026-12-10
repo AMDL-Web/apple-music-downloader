@@ -170,3 +170,155 @@ func TestEnhancedKeySourceFallbackAndFresh(t *testing.T) {
 		t.Fatal("empty key list succeeded, want error")
 	}
 }
+
+func TestSelectEnhancedStreamFastPathAndHiResCeilingFallback(t *testing.T) {
+	t.Parallel()
+	const (
+		heMaster = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-HE-stereo-64",NAME="HE-AAC"
+#EXT-X-STREAM-INF:BANDWIDTH=75000,AVERAGE-BANDWIDTH=64000,CODECS="mp4a.40.5",AUDIO="audio-HE-stereo-64"
+he/media.m3u8
+`
+		aacOnlyMaster = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="AAC"
+#EXT-X-STREAM-INF:BANDWIDTH=281000,AVERAGE-BANDWIDTH=256000,CODECS="mp4a.40.2",AUDIO="audio-stereo-256"
+aac/media.m3u8
+`
+		alac48Master = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-48000-24",NAME="ALAC",BIT-DEPTH=24,SAMPLE-RATE=48000
+#EXT-X-STREAM-INF:BANDWIDTH=2400000,AVERAGE-BANDWIDTH=2000000,CODECS="alac",AUDIO="audio-alac-stereo-48000-24"
+alac48/media.m3u8
+`
+		alac96Master = alac48Master + `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-96000-24",NAME="ALAC",BIT-DEPTH=24,SAMPLE-RATE=96000
+#EXT-X-STREAM-INF:BANDWIDTH=4600000,AVERAGE-BANDWIDTH=3900000,CODECS="alac",AUDIO="audio-alac-stereo-96000-24"
+alac96/media.m3u8
+`
+		alac192Master = alac96Master + `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-192000-24",NAME="ALAC",BIT-DEPTH=24,SAMPLE-RATE=192000
+#EXT-X-STREAM-INF:BANDWIDTH=9200000,AVERAGE-BANDWIDTH=7800000,CODECS="alac",AUDIO="audio-alac-stereo-192000-24"
+alac192/media.m3u8
+`
+		mediaBody = `#EXTM3U
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://itunes.apple.com/P000000000/s1/e1/c23"
+#EXT-X-MAP:URI="encrypted.mp4"
+`
+	)
+
+	var web96Hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/he.m3u8":
+			_, _ = w.Write([]byte(heMaster))
+		case "/aac-only.m3u8":
+			_, _ = w.Write([]byte(aacOnlyMaster))
+		case "/alac48.m3u8":
+			_, _ = w.Write([]byte(alac48Master))
+		case "/alac96.m3u8":
+			web96Hits.Add(1)
+			_, _ = w.Write([]byte(alac96Master))
+		case "/alac192.m3u8":
+			_, _ = w.Write([]byte(alac192Master))
+		default:
+			if strings.HasSuffix(r.URL.Path, "/media.m3u8") {
+				_, _ = w.Write([]byte(mediaBody))
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		name          string
+		song          applemusic.Song
+		codec         string
+		maxRate       int
+		deviceMaster  string
+		wantCodecID   string
+		wantRate      int
+		wantM3U8Calls int
+	}{
+		{
+			name:          "he uses catalog enhancedHls without device dispatch",
+			song:          applemusic.Song{ID: "s-he", EnhancedHLS: srv.URL + "/he.m3u8"},
+			codec:         "he",
+			deviceMaster:  srv.URL + "/he.m3u8",
+			wantCodecID:   "audio-HE-stereo-64",
+			wantM3U8Calls: 0,
+		},
+		{
+			name:          "he falls back to device dispatch when catalog enhancedHls omits HE-AAC",
+			song:          applemusic.Song{ID: "s-he-fb", EnhancedHLS: srv.URL + "/aac-only.m3u8"},
+			codec:         "he",
+			deviceMaster:  srv.URL + "/he.m3u8",
+			wantCodecID:   "audio-HE-stereo-64",
+			wantM3U8Calls: 1,
+		},
+		{
+			name:          "hi-res uncapped skips dispatch when catalog enhancedHls already lists 192kHz/24-bit",
+			song:          applemusic.Song{ID: "s-192", EnhancedHLS: srv.URL + "/alac192.m3u8", HiResLossless: true},
+			codec:         "alac",
+			deviceMaster:  srv.URL + "/alac192.m3u8",
+			wantCodecID:   "audio-alac-stereo-192000-24",
+			wantRate:      192000,
+			wantM3U8Calls: 0,
+		},
+		{
+			name:          "hi-res capped at 96kHz skips dispatch when catalog enhancedHls already lists 96kHz/24-bit",
+			song:          applemusic.Song{ID: "s-96-cap", EnhancedHLS: srv.URL + "/alac96.m3u8", HiResLossless: true},
+			codec:         "alac",
+			maxRate:       96000,
+			deviceMaster:  srv.URL + "/alac192.m3u8",
+			wantCodecID:   "audio-alac-stereo-96000-24",
+			wantRate:      96000,
+			wantM3U8Calls: 0,
+		},
+		{
+			name:          "hi-res uncapped with 96kHz in web falls back to dispatch and upgrades to 192kHz",
+			song:          applemusic.Song{ID: "s-96-to-192", EnhancedHLS: srv.URL + "/alac96.m3u8", HiResLossless: true},
+			codec:         "alac",
+			deviceMaster:  srv.URL + "/alac192.m3u8",
+			wantCodecID:   "audio-alac-stereo-192000-24",
+			wantRate:      192000,
+			wantM3U8Calls: 1,
+		},
+		{
+			name:          "hi-res uncapped reuses web variants when dispatch returns the identical URL",
+			song:          applemusic.Song{ID: "s-96-same-url", EnhancedHLS: srv.URL + "/alac96.m3u8", HiResLossless: true},
+			codec:         "alac",
+			deviceMaster:  srv.URL + "/alac96.m3u8",
+			wantCodecID:   "audio-alac-stereo-96000-24",
+			wantRate:      96000,
+			wantM3U8Calls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Download.ALACMaxSampleRate = tt.maxRate
+			calls := &callLog{}
+			d := newTestDownloader(&Downloader{
+				cfg:     cfg,
+				http:    srv.Client(),
+				wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: tt.deviceMaster, calls: calls},
+			})
+			before96 := web96Hits.Load()
+			info, err := d.selectEnhancedStream(context.Background(), "jp", tt.song, tt.codec)
+			if err != nil {
+				t.Fatalf("selectEnhancedStream: %v", err)
+			}
+			if got := len(calls.with("wrapper m3u8 ")); got != tt.wantM3U8Calls {
+				t.Fatalf("wrapper.M3U8 calls = %d, want %d", got, tt.wantM3U8Calls)
+			}
+			if info.CodecID != tt.wantCodecID {
+				t.Fatalf("CodecID = %q, want %q", info.CodecID, tt.wantCodecID)
+			}
+			if tt.wantRate > 0 && info.SampleRate != tt.wantRate {
+				t.Fatalf("SampleRate = %d, want %d", info.SampleRate, tt.wantRate)
+			}
+			if tt.song.ID == "s-96-same-url" && web96Hits.Load()-before96 != 1 {
+				t.Fatalf("same-URL fallback fetched /alac96.m3u8 %d times, want 1 (reused)", web96Hits.Load()-before96)
+			}
+		})
+	}
+}
