@@ -51,16 +51,16 @@ func threadAppOn(t *testing.T, s mode.Settings, c *client.Client, covers http.Ro
 	t.Helper()
 	a, _ := newTestApp(s)
 	th := testkit.NewThread(t)
-	post := func(fn func()) {
+	storePost := func(fn func()) {
 		th.Post(func() {
 			fn()
-			a.Sync()
+			a.SyncStore()
 		})
 	}
-	a.Store = store.New(post, nil)
+	a.Store = store.New(storePost, nil)
 	a.Store.SetAfter(testkit.Soon)
 	if covers != nil {
-		a.Art = artwork.NewWith(post, covers)
+		a.Art = artwork.NewWith(th.Post, covers)
 	}
 	a.Store.Connect(c)
 	t.Cleanup(a.Store.Close)

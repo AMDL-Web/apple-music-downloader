@@ -56,34 +56,67 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 	}
 }
 
+func albumProgressSnapEqual(a, b albumProgressSnap) bool {
+	if a.done != b.done || a.failed != b.failed || a.total != b.total ||
+		a.short != b.short || a.resolving != b.resolving {
+		return false
+	}
+	if a.album.Percent != b.album.Percent || a.album.Ticks != b.album.Ticks ||
+		a.album.Live != b.album.Live || a.album.Done != b.album.Done ||
+		a.album.Total != b.album.Total || a.album.OnDisk != b.album.OnDisk ||
+		a.album.Failed != b.album.Failed || len(a.album.Runs) != len(b.album.Runs) {
+		return false
+	}
+	for i := range a.album.Runs {
+		if a.album.Runs[i] != b.album.Runs[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // albumProgressFn is a reactive job album bar with its finished count and
 // overall percent, keeping widgets.ShowAlbumBar mounted across progress ticks
 // so live and done fills ease smoothly instead of snapping.
-func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
+func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
 	c := ui.Current()
-	snap := func() albumProgressSnap {
+	snap := ui.NewMemoFunc(func() albumProgressSnap {
 		return computeAlbumProgress(readJob(), page)
-	}
-	waitText := func() string {
+	}, albumProgressSnapEqual)
+	waitText := ui.NewMemo(func() string {
 		j := readJob()
 		if j == nil {
 			return ""
 		}
 		return jobWaitSummary(j, c.Now())
-	}
+	})
+	resolvingMemo := ui.NewMemo(func() bool { return snap.Get().resolving })
+	finishedText := ui.NewMemo(func() string {
+		st := snap.Get()
+		if st.failed > 0 {
+			return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
+		}
+		return locales.DetailFinishedCount(st.done, st.total)
+	})
+	hasWait := ui.NewMemo(func() bool { return waitText.Get() != "" })
+	showPct := ui.NewMemo(func() bool {
+		st := snap.Get()
+		return !st.short || page
+	})
+	pctVal := ui.NewMemo(func() int { return snap.Get().album.Percent })
 	ui.Column().Style(s.Gap(5)).Children(func() {
 		widgets.ShowAlbumBar(key, func() widgets.AlbumBar {
-			st := snap()
+			st := snap.Get()
 			workCol := working()
-			if waitText() != "" {
-				workCol = k.Warn
+			if hasWait.Get() {
+				workCol = adaptiveInk.Warn
 			}
 			return widgets.AlbumBar{
 				Album:     st.album,
-				Completed: k.OK,
-				Skipped:   k.Skip,
-				Failed:    k.Bad,
-				Cancelled: k.Muted,
+				Completed: adaptiveInk.OK,
+				Skipped:   adaptiveInk.Skip,
+				Failed:    adaptiveInk.Bad,
+				Cancelled: adaptiveInk.Muted,
 				Working:   workCol,
 				Live:      ink().Alpha(0.38),
 				Track:     track(),
@@ -94,31 +127,22 @@ func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32
 		// Strictly single-line caption row so slow/timeout notices never
 		// change container height (0px layout shift).
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Show(func() bool { return snap().resolving }, func() {
+			ui.Show(resolvingMemo.Get, func() {
 				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text), s.SingleLine(true))
 			}, func() {
-				metaTextFn(func() string {
-					st := snap()
-					if st.failed > 0 {
-						return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
-					}
-					return locales.DetailFinishedCount(st.done, st.total)
-				}, size).Style(s.TextColor(text), s.SingleLine(true), s.NoShrink(true))
-				ui.Show(func() bool { return waitText() != "" }, func() {
+				metaTextFn(finishedText.Get, size).Style(s.TextColor(text), s.SingleLine(true), s.NoShrink(true))
+				ui.Show(hasWait.Get, func() {
 					metaTextFn(func() string {
-						if w := waitText(); w != "" {
+						if w := waitText.Get(); w != "" {
 							return "· " + w
 						}
 						return ""
-					}, size).Style(s.TextColor(k.Warn), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+					}, size).Style(s.TextColor(adaptiveInk.Warn), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 				})
 				ui.Spacer()
-				ui.Show(func() bool {
-					st := snap()
-					return !st.short || page
-				}, func() {
+				ui.Show(showPct.Get, func() {
 					monoFn(func() string {
-						return fmt.Sprintf("%d%%", snap().album.Percent)
+						return fmt.Sprintf("%d%%", pctVal.Get())
 					}, size).Style(s.TextColor(text), s.NoShrink(true))
 				})
 			})
@@ -311,7 +335,7 @@ func stageWidth(page float32) float32 {
 // trackList lists a download's own tracks using a virtualized ui.List, as
 // the album's songs are listed until the album is read, or where it is not
 // an album's.
-func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
+func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 	listKey := "items:" + a.detailJobID()
 	if a.pageKey != "" {
 		listKey = "page:" + a.pageKey
@@ -321,7 +345,7 @@ func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 	// on domain.JobItem never make ui.List drop and remount rows (which would
 	// recreate StageBar's animated springs at the new value and lose easing).
 	itemIDs := ui.NewMemoFunc(func() []string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		j := a.Store.Detail()
 		if j == nil {
 			return nil
@@ -347,10 +371,11 @@ func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 		list := ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
 			initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
-				a.trackRow(k, initial, r, accent, bar)
+				a.trackRow(initial, r, accent, bar)
 			})
 		}).EstimatedRowHeight(56)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
+		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
 		a.fadeEdges(listEl, st)
 	})
@@ -387,119 +412,163 @@ func trackLit(it *domain.JobItem) bool {
 // hairline, so adjacent highlighted rows read as two, and the hairline
 // beside one is hidden rather than removed, so a row keeps its height
 // either way.
-func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent func() s.Color, bar *ui.Animated) {
+func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Color, bar *ui.Animated) {
 	itemID := initial.ID
-	curItem := func() (domain.JobItem, bool) {
+	findItem := func() (jobID string, it domain.JobItem, nextID string, nextLit bool) {
 		j := a.Store.Detail()
 		if j == nil {
-			return initial, false
+			return "", initial, "", false
 		}
 		items := a.Store.JobItems(j.ID)
 		idx := r.Index()
 		if idx >= 0 && idx < len(items) && items[idx].ID == itemID {
-			nextLit := idx+1 < len(items) && trackLit(&items[idx+1])
-			return items[idx], nextLit
+			if idx+1 < len(items) {
+				nextID = items[idx+1].ID
+				nextLit = trackLit(&items[idx+1])
+			}
+			return j.ID, items[idx], nextID, nextLit
 		}
 		for i := range items {
 			if items[i].ID == itemID {
-				nextLit := i+1 < len(items) && trackLit(&items[i+1])
-				return items[i], nextLit
+				if i+1 < len(items) {
+					nextID = items[i+1].ID
+					nextLit = trackLit(&items[i+1])
+				}
+				return j.ID, items[i], nextID, nextLit
 			}
 		}
-		return initial, false
+		return j.ID, initial, "", false
 	}
+	subSelf := func() domain.JobItem {
+		_ = a.sig.revJobStatus.Get()
+		jobID, it, _, _ := findItem()
+		if jobID != "" {
+			_ = a.itemRev(jobID, itemID)
+		}
+		return it
+	}
+	borderHidden := ui.NewMemo(func() bool {
+		_ = a.sig.revJobStatus.Get()
+		jobID, it, nextID, nextLit := findItem()
+		if jobID != "" {
+			_ = a.itemRev(jobID, itemID)
+			if nextID != "" {
+				_ = a.itemRev(jobID, nextID)
+			}
+		}
+		return trackLit(&it) || nextLit
+	})
+	type trackRowMeta struct {
+		bgKind   uint8 // 0 none, 1 lit, 2 wait
+		tooltip  string
+		index    int
+		title    string
+		duration string
+		subCol   uint8 // 0 muted, 1 warn, 2 bad
+		state    trackStateDisp
+	}
+	metaMemo := ui.NewMemo(func() trackRowMeta {
+		it := subSelf()
+		var bg uint8
+		if itemWaitActive(&it) != nil {
+			bg = 2
+		} else if trackLit(&it) {
+			bg = 1
+		}
+		var tip string
+		if it.Status == domain.ItemFailed {
+			tip = a.trackSubText(&it)
+		}
+		var subCol uint8
+		if itemWaitActive(&it) != nil {
+			subCol = 1
+		} else if it.Status == domain.ItemFailed {
+			subCol = 2
+		}
+		return trackRowMeta{
+			bgKind:   bg,
+			tooltip:  tip,
+			index:    it.Index,
+			title:    it.Title,
+			duration: a.songLength(it.DurationMS),
+			subCol:   subCol,
+			state:    trackStateDisplay(&it),
+		}
+	})
+	subTextMemo := ui.NewMemo(func() string {
+		_ = a.sig.etaTick.Get()
+		it := subSelf()
+		return a.trackSubText(&it)
+	})
+	stateTipMemo := ui.NewMemo(func() string {
+		_ = a.sig.etaTick.Get()
+		it := subSelf()
+		if n := itemWaitActive(&it); n != nil {
+			return waitNoticeTooltip(n, a.uiCtx().Now())
+		}
+		if it.Status == domain.ItemCompleted {
+			return trackWarningTooltip(it.ALACDamage, it.SampleRate, it.CodecFallback)
+		}
+		return ""
+	})
+	bgMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().bgKind })
+	tipMemo := ui.NewMemo(func() string { return metaMemo.Get().tooltip })
+	idxMemo := ui.NewMemo(func() int { return metaMemo.Get().index })
+	titleMemo := ui.NewMemo(func() string { return metaMemo.Get().title })
+	durMemo := ui.NewMemo(func() string { return metaMemo.Get().duration })
+	subColMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().subCol })
+	stateMemo := ui.NewMemo(func() trackStateDisp { return metaMemo.Get().state })
+	stateIcMemo := ui.NewMemo(func() *ui.SVG { return stateMemo.Get().ic })
+	stateTextMemo := ui.NewMemo(func() string { return stateMemo.Get().text })
+	stateColMemo := ui.NewMemo(func() s.Color { return stateMemo.Get().col })
 
 	ui.Column().Key(itemID).Style(
 		s.Padding(trackInset, 0, trackInset, 0),
 		s.BorderColor(func() s.Color {
-			_ = a.sig.rev.Get()
-			it, nextLit := curItem()
-			if trackLit(&it) || nextLit {
+			if borderHidden.Get() {
 				return s.Transparent
 			}
-			return k.Line
+			return adaptiveInk.Line
 		}),
 		s.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		row := ui.Row().Style(
-			s.Gap(16), s.Padding(trackPadY, 4), s.Align(s.Center), s.Radius(radiusControl),
+			stTrackRow,
 			s.Background(func() s.Color {
-				_ = a.sig.rev.Get()
-				it, _ := curItem()
-				if itemWaitActive(&it) != nil {
-					return k.WarnSoft.Alpha(0.55)
+				switch bgMemo.Get() {
+				case 2:
+					return adaptiveInk.WarnSoft.Alpha(0.55)
+				case 1:
+					return adaptiveInk.AccentSoft.Alpha(0.45)
+				default:
+					return s.Transparent
 				}
-				if trackLit(&it) {
-					return k.AccentSoft.Alpha(0.45)
-				}
-				return s.Transparent
 			}),
-		).Tooltip(func() string {
-			_ = a.sig.rev.Get()
-			it, _ := curItem()
-			if it.Status == domain.ItemFailed {
-				return a.trackSubText(&it)
-			}
-			return ""
-		})
+		).Tooltip(tipMemo.Get)
 		row.Children(func() {
 			monoFn(func() string {
-				_ = a.sig.rev.Get()
-				it, _ := curItem()
-				return fmt.Sprint(it.Index)
-			}, 12).Style(s.TextColor(k.Faint), s.Width(trackNumber), s.TextAlign(s.End))
-			trackNamesColoredFn(k, func() string {
-				_ = a.sig.rev.Get()
-				it, _ := curItem()
-				return it.Title
-			}, false, func() string {
-				_ = a.sig.rev.Get()
-				_ = a.sig.etaTick.Get()
-				it, _ := curItem()
-				return a.trackSubText(&it)
-			}, func() s.Color {
-				_ = a.sig.rev.Get()
-				it, _ := curItem()
-				if itemWaitActive(&it) != nil {
-					return k.Warn
+				return fmt.Sprint(idxMemo.Get())
+			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumber), s.TextAlign(s.End))
+			trackNamesColoredFn(titleMemo.Get, false, subTextMemo.Get, func() s.Color {
+				switch subColMemo.Get() {
+				case 1:
+					return adaptiveInk.Warn
+				case 2:
+					return adaptiveInk.Bad
+				default:
+					return adaptiveInk.Muted
 				}
-				if it.Status == domain.ItemFailed {
-					return k.Bad
-				}
-				return k.Muted
 			})
-			stageCellFn(k, func() *domain.JobItem {
-				_ = a.sig.rev.Get()
-				it, _ := curItem()
+			stageCellFn(func() *domain.JobItem {
+				it := subSelf()
 				return &it
 			}, accent, bar, a.listStill)
-			trackDurationFn(k, func() string {
-				_ = a.sig.rev.Get()
-				it, _ := curItem()
-				return a.songLength(it.DurationMS)
-			})
+			trackDurationFn(durMemo.Get)
 			state := ui.Row().Style(s.Width(trackStateWidth), s.Height(trackControl), s.Gap(6), s.Justify(s.End), s.Align(s.Center))
-			state.Tooltip(func() string {
-				_ = a.sig.rev.Get()
-				_ = a.sig.etaTick.Get()
-				it, _ := curItem()
-				if n := itemWaitActive(&it); n != nil {
-					return waitNoticeTooltip(n, a.uiCtx().Now())
-				}
-				if it.Status == domain.ItemCompleted {
-					return trackWarningTooltip(it.ALACDamage, it.SampleRate, it.CodecFallback)
-				}
-				return ""
-			})
+			state.Tooltip(stateTipMemo.Get)
 			state.Children(func() {
-				ui.DynamicOn(func() trackStateDisp {
-					_ = a.sig.rev.Get()
-					it, _ := curItem()
-					return trackStateDisplay(k, &it)
-				}, func(d trackStateDisp) {
-					ui.Icon(d.ic).Style(s.FontSize(13), s.TextColor(d.col))
-					ui.Text(d.text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(d.col), s.SingleLine(true))
-				})
+				ui.Icon(stateIcMemo.Get).Style(s.FontSize(13), s.TextColor(stateColMemo.Get))
+				ui.Text(stateTextMemo.Get).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(stateColMemo.Get), s.SingleLine(true))
 			})
 		})
 	})
@@ -589,7 +658,7 @@ func trackWarningTooltip(dmg *domain.ALACDamage, sampleRate int, fb *domain.Code
 // stageCellFn is a track's stage bar in a column bar wide, which grows while
 // a download runs and shrinks away after it; it is empty for a song the
 // download has not listed.
-func stageCellFn(k *Tokens, itemFn func() *domain.JobItem, accent func() s.Color, bar *ui.Animated, still func() bool) {
+func stageCellFn(itemFn func() *domain.JobItem, accent func() s.Color, bar *ui.Animated, still func() bool) {
 	ui.Show(func() bool { return bar.Get() >= 0.5 }, func() {
 		ui.Box().Style(s.Width(func() s.Length { return s.Px(bar.Get()) }), s.Overflow(s.Clip)).Children(func() {
 			ui.Show(func() bool { return itemFn() != nil }, func() {
@@ -600,19 +669,19 @@ func stageCellFn(k *Tokens, itemFn func() *domain.JobItem, accent func() s.Color
 					}
 					col := accent()
 					if itemWaitActive(it) != nil {
-						col = k.Warn
+						col = adaptiveInk.Warn
 					}
 					return widgets.StageBar{
 						Stages:        progress.ItemStages(*it),
 						Color:         col,
-						Track:         k.Track,
+						Track:         adaptiveInk.Track,
 						Running:       itemRunning(it),
 						Still:         still(),
 						Indeterminate: progress.Indeterminate(*it),
 						Failed:        it.Status == domain.ItemFailed,
-						Bad:           k.Bad,
+						Bad:           adaptiveInk.Bad,
 						Finished:      true,
-						Done:          k.Fg.Alpha(0.85),
+						Done:          adaptiveInk.Fg.Alpha(0.85),
 					}
 				})
 			})
@@ -682,43 +751,37 @@ type trackStateDisp struct {
 	col  s.Color
 }
 
-func trackStateDisplay(k *Tokens, it *domain.JobItem) trackStateDisp {
+func trackStateDisplay(it *domain.JobItem) trackStateDisp {
 	switch it.Status {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
-			return trackStateDisp{ic: icWarn, text: alacStateLabel(it.ALACDamage), col: k.Warn}
+			return trackStateDisp{ic: icWarn, text: alacStateLabel(it.ALACDamage), col: adaptiveInk.Warn}
 		} else if it.CodecFallback.HasFallback() {
 			if it.CodecFallback.IsLossyDowngrade() {
-				return trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: k.Warn}
+				return trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: adaptiveInk.Warn}
 			}
-			return trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: k.Muted}
+			return trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: adaptiveInk.Muted}
 		}
-		return trackStateDisp{ic: icCheck, text: locales.TrackStateSaved(), col: k.OK}
+		return trackStateDisp{ic: icCheck, text: locales.TrackStateSaved(), col: adaptiveInk.OK}
 	case domain.ItemSkipped:
-		return trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: k.Skip}
+		return trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: adaptiveInk.Skip}
 	case domain.ItemUnavailable:
-		return trackStateDisp{ic: icCross, text: locales.TrackStateNotOffered(), col: k.Skip}
+		return trackStateDisp{ic: icCross, text: locales.TrackStateNotOffered(), col: adaptiveInk.Skip}
 	case domain.ItemFailed:
-		return trackStateDisp{ic: icCross, text: locales.TrackStateFailed(), col: k.Bad}
+		return trackStateDisp{ic: icCross, text: locales.TrackStateFailed(), col: adaptiveInk.Bad}
 	case domain.ItemCancelled:
-		return trackStateDisp{ic: icCross, text: locales.TrackStateCancelled(), col: k.Muted}
+		return trackStateDisp{ic: icCross, text: locales.TrackStateCancelled(), col: adaptiveInk.Muted}
 	default:
 		if n := itemWaitActive(it); n != nil {
-			return trackStateDisp{ic: icWarn, text: locales.WaitStateLabel(n.Code), col: k.Warn}
+			return trackStateDisp{ic: icWarn, text: locales.WaitStateLabel(n.Code), col: adaptiveInk.Warn}
 		}
 		ic, text, working := stateLabel(it)
-		col := k.Muted
+		col := adaptiveInk.Muted
 		if working {
-			col = k.Accent
+			col = adaptiveInk.Accent
 		}
 		return trackStateDisp{ic: ic, text: text, col: col}
 	}
-}
-
-func trackState(k *Tokens, it *domain.JobItem) {
-	d := trackStateDisplay(k, it)
-	ui.Icon(d.ic).Style(s.FontSize(13), s.TextColor(d.col))
-	ui.Text(d.text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(d.col), s.SingleLine(true))
 }
 
 func (a *App) activityListState(key string) *ui.ScrollState {
@@ -739,7 +802,7 @@ type activityEntry struct {
 	ev  store.Activity
 }
 
-func (a *App) activity(k *Tokens, jobID string, width func() float32) {
+func (a *App) activity(jobID string, width func() float32) {
 	st := a.activityListState(jobID)
 	curJob := func() *store.Job {
 		if j := a.Store.Detail(); j != nil && j.ID == jobID {
@@ -748,7 +811,8 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 		return a.Store.Job(jobID)
 	}
 	items := ui.NewMemoFunc(func() []activityEntry {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revJobStatus.Get()
 		j := curJob()
 		if j == nil {
 			return nil
@@ -771,20 +835,20 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 
 	ui.Column().Style(
 		s.Width(func() s.Length { return s.Px(width()) }),
-		s.Padding(16, 20), s.Gap(4), s.BorderColor(k.Line), s.BorderWidth(0, 0, 0, 1),
+		s.Padding(16, 20), s.Gap(4), s.BorderColor(adaptiveInk.Line), s.BorderWidth(0, 0, 0, 1),
 	).Children(func() {
-		label(k, locales.DetailActivity()).Style(s.Margin(0, 0, 6, 0))
+		label(locales.DetailActivity()).Style(s.Margin(0, 0, 6, 0))
 		ui.Box().Key("activity-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			list := ui.List(items, func(e activityEntry) int64 { return e.key }, func(e activityEntry, _ ui.ListRow) {
 				ev := e.ev
 				ui.Row().Key(e.key).Style(s.Width(s.Fill), s.Padding(6, scrollGutter, 6, 0), s.Gap(10), s.Align(s.Start)).Children(func() {
-					mono(format.Seconds(ev.At), 11).Style(s.TextColor(k.Faint), s.Width(62), s.NoShrink(true))
-					col := k.Fg
+					mono(format.Seconds(ev.At), 11).Style(s.TextColor(adaptiveInk.Faint), s.Width(62), s.NoShrink(true))
+					col := adaptiveInk.Fg
 					switch ev.Kind {
 					case store.ActivityWarn:
-						col = k.Warn
+						col = adaptiveInk.Warn
 					case store.ActivityFailed:
-						col = k.Bad
+						col = adaptiveInk.Bad
 					}
 					// Long lines, as a retry's error with its URL, wrap
 					// inside the column.
@@ -792,24 +856,25 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 				})
 			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(36)
 			listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("activity").TrackScroll(st)
+			a.bindScrollbar(listEl)
 			a.watchScroll("activity", st)
 			a.fadeEdges(listEl, st)
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			j := curJob()
 			return j != nil && savedDir(j) != ""
 		}, func() {
-			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(k.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
-				label(k, locales.DetailSavedTo())
+			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(adaptiveInk.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
+				label(locales.DetailSavedTo())
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
 					j := curJob()
 					if j == nil {
 						return ""
 					}
 					return savedDir(j)
-				}).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(k.Muted))
+				}).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(adaptiveInk.Muted))
 			})
 		})
 	})
@@ -830,4 +895,4 @@ func revealLabel() string {
 // the ground, and detailGround the color that makes.
 const detailInk = 0.72
 
-func detailGround(k *Tokens) s.Color { return k.Ground.Mix(k.Ink, detailInk) }
+func detailGround() s.Color { return adaptiveInk.DetailGround }

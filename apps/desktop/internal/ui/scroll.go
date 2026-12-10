@@ -53,8 +53,22 @@ func (a *App) noteScrolled(c *ui.Context) {
 	a.scrolledAt = c.Now()
 	if !a.sig.scrolling.Peek() {
 		a.sig.scrolling.Set(true)
+		a.sig.scrollAlpha.Set(a.scrollbarAlpha(c))
 		a.bumpScrolled()
 	}
+}
+
+// bindScrollbar attaches overlay scrollbar thumb styling to el so hold/fade
+// opacity updates repaint only el (never invoking window-wide SetTheme).
+func (a *App) bindScrollbar(el ui.Element) {
+	a.ensureSignals()
+	ui.Effect(func() {
+		alpha := a.sig.scrollAlpha.Get()
+		el.ScrollbarStyle(ui.ScrollbarStyle{
+			Thumb:      adaptiveInk.Fg.Alpha(alpha),
+			ThumbWidth: scrollThumb,
+		})
+	})
 }
 
 // watchScroll tracks movement on a ScrollState bound inside a retained view,
@@ -107,6 +121,7 @@ func (a *App) scrollArea(key string, gutter float32, children func()) ui.Element
 	area := ui.Box().Key(key + "-area").Style(s.MinHeight(0))
 	area.Children(func() {
 		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
+		a.bindScrollbar(sc)
 		a.watchScroll(key, st)
 		a.fadeEdges(sc, st)
 		if key != "album" && key != "activity" {
@@ -191,8 +206,9 @@ func (a *App) scrollbarAlpha(c *ui.Context) float32 {
 	}
 }
 
-// scrollbars installs an effect that updates the scrollbar thumb opacity as
-// scroll containers move and fade out after scrollHold.
+// scrollbars installs a watch that updates sig.scrollAlpha as scroll
+// containers move and fade out after scrollHold, repainting only scroll
+// containers via Element.ScrollbarStyle instead of calling SetTheme.
 func (a *App) scrollbars() {
 	a.ensureSignals()
 	c := ui.Current()
@@ -202,7 +218,6 @@ func (a *App) scrollbars() {
 			cancel()
 			cancel = nil
 		}
-		a.forgetTheme(c)
 	})
 	var onTimer func()
 	onTimer = func() {
@@ -220,9 +235,7 @@ func (a *App) scrollbars() {
 		a.sig.scrolling.Set(false)
 		a.bumpScrolled()
 	}
-	ui.Effect(func() {
-		_ = a.sig.scrolled.Get()
-		_ = a.sig.theme.Get()
+	ui.Watch(a.sig.scrolled.Get, func(_, _ uint64) {
 		if cancel != nil {
 			cancel()
 			cancel = nil
@@ -238,7 +251,7 @@ func (a *App) scrollbars() {
 				cancel = c.After(0, onTimer)
 			}
 		}
-		a.syncThemeAlpha(c, a.scrollbarAlpha(c))
+		a.sig.scrollAlpha.Set(a.scrollbarAlpha(c))
 	})
 }
 

@@ -45,7 +45,7 @@ func (f *libraryForm) ensureSignals() {
 
 // libraryScreen is the Apple Music account library to add from. What amdl
 // keeps is in the queue.
-func (a *App) libraryScreen(k *Tokens, _ bool) {
+func (a *App) libraryScreen(_ bool) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
@@ -62,10 +62,10 @@ func (a *App) libraryScreen(k *Tokens, _ bool) {
 		s.OpenLibrary()
 	}
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
 		return s.Conn.Phase == client.Offline
 	}, func() {
-		a.offlineBanner(k)
+		a.offlineBanner()
 	})
 	// The Library paints no ground of its own, the main column's shows: the
 	// light of the screen left fades over it as over the title bar, with no
@@ -73,10 +73,10 @@ func (a *App) libraryScreen(k *Tokens, _ bool) {
 	ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center)).Children(func() {
 		display(locales.NavLibrary(), 22).Style(style.SingleLine(true))
 		ui.Spacer()
-		a.appleSyncBar(k, isCompact)
+		a.appleSyncBar(isCompact)
 	})
-	a.appleList(k)
-	a.libraryBulkDownloadDialog(k)
+	a.appleList()
+	a.libraryBulkDownloadDialog()
 }
 
 func joinParts(parts []string) string {

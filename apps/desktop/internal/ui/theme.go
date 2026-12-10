@@ -68,6 +68,103 @@ var LightTokens = Tokens{
 	TileSettings: style.Hex("#8a8f9e"), TileDisk: style.Hex("#c08a3e"),
 }
 
+// Ink holds the paint-time adaptive color tokens used by retained views.
+// Every field resolves light vs. dark at paint time via style.LightDark (never
+// style.Palette, so inactive-window dimming never greys out AMDL's accent UI
+// when the tray panel opens, and static .Mix calls never mix as black).
+//
+// Deliberately omits Dark bool: raw RGB / WCAG / shader / per-frame mix
+// consumers must accept concrete *Tokens via a.rawTokens(c), letting the Go
+// compiler catch any accidental themed-token RGB read.
+type Ink struct {
+	Ink, Ground, Raise, Raise2                                           style.Color
+	Line, Line2                                                          style.Color
+	Fg, Muted, Faint                                                     style.Color
+	Accent, AccentInk, AccentSoft                                        style.Color
+	OK, Warn, Bad                                                        style.Color
+	OKSoft, WarnSoft, BadSoft                                            style.Color
+	Skip                                                                 style.Color
+	Wash, Track                                                          style.Color
+	Pill, PillInk                                                        style.Color
+	TileHome, TileQueue, TileLibrary, TileSystem, TileSettings, TileDisk style.Color
+
+	// Derived paint-time adaptive mixes precomputed once as LightDark pairs so
+	// view code never allocates LightDark slots on render or animation frames.
+	TrackPressed    style.Color
+	SidebarBg       style.Color
+	DetailGround    style.Color
+	ToastOK         style.Color
+	ToastBad        style.Color
+	ToastAccent     style.Color
+	CoverBorder     style.Color
+	SetupIconRim    style.Color
+	HomeShadowRest  style.Color
+	HomeShadowLift  style.Color
+	PlanetAccentMid style.Color
+	PlanetWarnMid   style.Color
+	PlanetBadMid    style.Color
+}
+
+var (
+	// adaptiveInk is the single package-level adaptive color table (~35
+	// deduplicated style.LightDark pairs out of MyGo's 224-pair cap).
+	adaptiveInk = makeAdaptiveInk()
+
+	lightThemeRef = themeFromTokens(&LightTokens, 0)
+	darkThemeRef  = themeFromTokens(&DarkTokens, 0)
+)
+
+func makeAdaptiveInk() Ink {
+	l, d := &LightTokens, &DarkTokens
+	ld := style.LightDark
+	planetDeep := style.Hex("#05104b")
+	return Ink{
+		Ink: ld(l.Ink, d.Ink), Ground: ld(l.Ground, d.Ground), Raise: ld(l.Raise, d.Raise), Raise2: ld(l.Raise2, d.Raise2),
+		Line: ld(l.Line, d.Line), Line2: ld(l.Line2, d.Line2),
+		Fg: ld(l.Fg, d.Fg), Muted: ld(l.Muted, d.Muted), Faint: ld(l.Faint, d.Faint),
+		Accent: ld(l.Accent, d.Accent), AccentInk: ld(l.AccentInk, d.AccentInk), AccentSoft: ld(l.AccentSoft, d.AccentSoft),
+		OK: ld(l.OK, d.OK), Warn: ld(l.Warn, d.Warn), Bad: ld(l.Bad, d.Bad),
+		OKSoft: ld(l.OKSoft, d.OKSoft), WarnSoft: ld(l.WarnSoft, d.WarnSoft), BadSoft: ld(l.BadSoft, d.BadSoft),
+		Skip: ld(l.Skip, d.Skip),
+		Wash: ld(l.Wash, d.Wash), Track: ld(l.Track, d.Track),
+		Pill: ld(l.Pill, d.Pill), PillInk: ld(l.PillInk, d.PillInk),
+		TileHome: l.TileHome, TileQueue: l.TileQueue, TileLibrary: l.TileLibrary,
+		TileSystem: l.TileSystem, TileSettings: l.TileSettings, TileDisk: l.TileDisk,
+
+		TrackPressed:    ld(l.Track.Mix(l.Fg, 0.08), d.Track.Mix(d.Fg, 0.08)),
+		SidebarBg:       ld(l.Ground.Mix(l.Raise, 0.55), d.Ground.Mix(d.Raise, 0.55)),
+		DetailGround:    ld(l.Ground.Mix(l.Ink, detailInk), d.Ground.Mix(d.Ink, detailInk)),
+		ToastOK:         ld(l.OK.Mix(l.PillInk, 0.2), d.OK.Mix(d.PillInk, 0.2)),
+		ToastBad:        ld(l.Bad.Mix(l.PillInk, 0.2), d.Bad.Mix(d.PillInk, 0.2)),
+		ToastAccent:     ld(l.Accent.Mix(l.PillInk, 0.2), d.Accent.Mix(d.PillInk, 0.2)),
+		CoverBorder:     ld(l.Line, style.Transparent),
+		SetupIconRim:    ld(style.RGB(0, 0, 0).Alpha(0.10), style.RGB(255, 255, 255).Alpha(0.14)),
+		HomeShadowRest:  ld(style.RGBA(20, 22, 34, 0.12), style.RGBA(0, 0, 0, 0.32)),
+		HomeShadowLift:  ld(style.RGBA(20, 22, 34, 0.18), style.RGBA(0, 0, 0, 0.45)),
+		PlanetAccentMid: ld(l.Accent.Mix(planetDeep, 0.7), d.Accent.Mix(planetDeep, 0.7)),
+		PlanetWarnMid:   ld(l.Warn.Mix(planetDeep, 0.7), d.Warn.Mix(planetDeep, 0.7)),
+		PlanetBadMid:    ld(l.Bad.Mix(planetDeep, 0.7), d.Bad.Mix(planetDeep, 0.7)),
+	}
+}
+
+// resolveColor turns a themed color (LightDark/Palette) into concrete sRGB for
+// dark mode so per-frame .Mix interpolation never allocates LightDark slots.
+func resolveColor(c style.Color, dark bool) style.Color {
+	if !c.Themed() {
+		return c
+	}
+	if dark {
+		return darkThemeRef.Resolve(c)
+	}
+	return lightThemeRef.Resolve(c)
+}
+
+// mixResolved interpolates a -> b at t in concrete sRGB without allocating
+// LightDark pairs or mixing Palette tokens as black.
+func mixResolved(a, b style.Color, t float32, dark bool) style.Color {
+	return resolveColor(a, dark).Mix(resolveColor(b, dark), t)
+}
+
 // Fonts. The interface and the big titles use the system font; only audio
 // facts (codec, resolution, counts) are set in the monospace face the app
 // embeds.
@@ -144,9 +241,14 @@ func applyTheme(k *Tokens) {
 // syncTheme configures MyGo's window theme to match the app's appearance
 // preference: an explicit "light"/"dark" override pins that theme, while
 // "system" (or unset) uses SetThemes so the window follows OS appearance
-// changes (and ui.Tester.SetDark) live.
+// changes (and ui.Tester.SetDark) live. Scrollbar fade is handled per scroll
+// container via Element.ScrollbarStyle so scrolling never invokes SetTheme.
 func (a *App) syncTheme(c *ui.Context) {
-	a.syncThemeAlpha(c, 0.34)
+	alpha := float32(0)
+	if a.ScrollbarsAlways {
+		alpha = 0.34
+	}
+	a.syncThemeAlpha(c, alpha)
 }
 
 type appliedTheme struct {

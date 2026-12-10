@@ -91,7 +91,7 @@ const (
 // logs in over the API, for the first account or one more. A backend
 // without the list offers log out by Apple ID; otherwise the next step is
 // on the wrapper's machine.
-func (a *App) accountSession(k *Tokens) {
+func (a *App) accountSession() {
 	sv := &a.Store.Server
 	l := &a.Store.Login
 	f := &a.set.login
@@ -100,7 +100,8 @@ func (a *App) accountSession(k *Tokens) {
 	f.passSig = ui.NewSignal(f.pass)
 	f.codeSig = ui.NewSignal(f.code)
 	ui.WatchFunc(func() struct{} {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		f.settle(a.Store.Login)
@@ -108,11 +109,11 @@ func (a *App) accountSession(k *Tokens) {
 	}, nil)
 
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		return sv.Wrapper != nil && len(sv.Accounts) > 0
 	}, func() {
-		a.accountList(k, func() bool {
-			_ = a.sig.rev.Get()
+		a.accountList(func() bool {
+			_ = a.sig.revServer.Get()
 			w := sv.Wrapper
 			if w == nil {
 				return false
@@ -123,7 +124,9 @@ func (a *App) accountSession(k *Tokens) {
 	})
 
 	ui.DynamicOn(func() loginCardMode {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revSettingsForm.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return loginCardNone
@@ -151,28 +154,28 @@ func (a *App) accountSession(k *Tokens) {
 		if m == loginCardNone {
 			return
 		}
-		card(k).Key("account-login").Style(style.Gap(12)).Children(func() {
+		card().Key("account-login").Style(style.Gap(12)).Children(func() {
 			switch m {
 			case loginCardCode:
-				a.codeStep(k)
+				a.codeStep()
 			case loginCardCreds:
-				a.credentials(k, false)
+				a.credentials(false)
 			case loginCardSignedIn:
-				a.signedIn(k)
+				a.signedIn()
 			}
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLogin.Get()
 				return l.Err != ""
 			}, func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revLogin.Get()
 					return loginError(l.Code, l.Err)
-				}).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 			})
 		})
 	})
-	a.logoutDialog(k)
-	a.deviceSlotsDialog(k)
+	a.logoutDialog()
+	a.deviceSlotsDialog()
 }
 
 func (a *App) cancelAccountAdd() {
@@ -192,13 +195,15 @@ func (a *App) cancelAccountAdd() {
 
 // accountInlineLoginBody renders the credentials/2FA step and errors inside
 // the expanded drawer of account-list when accounts are already listed.
-func (a *App) accountInlineLoginBody(k *Tokens) {
+func (a *App) accountInlineLoginBody() {
 	sv := &a.Store.Server
 	l := &a.Store.Login
 	f := &a.set.login
 	lastMode := loginCardNone
 	ui.DynamicOn(func() loginCardMode {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revSettingsForm.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return lastMode
@@ -224,30 +229,30 @@ func (a *App) accountInlineLoginBody(k *Tokens) {
 	}, func(m loginCardMode) {
 		switch m {
 		case loginCardCode:
-			a.codeStep(k)
+			a.codeStep()
 		case loginCardCredsAdding:
-			a.credentials(k, true)
+			a.credentials(true)
 		}
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLogin.Get()
 			return l.Err != ""
 		}, func() {
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLogin.Get()
 				return loginError(l.Code, l.Err)
-			}).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 		})
 	})
 }
 
 // credentials is the login's first step; another names a login while
 // accounts are logged in, which Cancel closes.
-func (a *App) credentials(k *Tokens, another bool) {
+func (a *App) credentials(another bool) {
 	f := &a.set.login
 	l := &a.Store.Login
 	f.ensureSignals()
 	waitFn := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	submit := func() {
@@ -264,13 +269,13 @@ func (a *App) credentials(k *Tokens, another bool) {
 		ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600))
 	}
 	ui.Row().Style(style.Gap(8)).Children(func() {
-		user := field(k, "apple-id", f.userSig, locales.AccountAppleID(), false)
+		user := field("apple-id", f.userSig, locales.AccountAppleID(), false)
 		user.OnChange(func() {
 			f.user = f.userSig.Peek()
 			a.Sync()
 		}).OnSubmit(submit)
 		user.Disabled(waitFn)
-		box, pass := fieldBox(k, "password", f.passSig, locales.AccountPassword(), false)
+		box, pass := fieldBox("password", f.passSig, locales.AccountPassword(), false)
 		pass.Password(true).OnChange(func() {
 			f.pass = f.passSig.Peek()
 			a.Sync()
@@ -283,7 +288,7 @@ func (a *App) credentials(k *Tokens, another bool) {
 		ui.Show(func() bool {
 			return waitFn() && !another
 		}, func() {
-			button(k, buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
+			button(buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
 				if l.Busy {
 					a.Store.CancelLogin()
 				}
@@ -295,19 +300,19 @@ func (a *App) credentials(k *Tokens, another bool) {
 			if wait {
 				text = locales.ActionLoggingIn()
 			}
-			buttonRoom(k, buttonPrimary, text, locales.ActionLoggingIn(), nil, false).Disabled(func() bool {
+			buttonRoom(buttonPrimary, text, locales.ActionLoggingIn(), nil, false).Disabled(func() bool {
 				return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
 			}).Style(style.Height(32)).OnClick(submit)
 		})
 	})
 }
 
-func (a *App) codeStep(k *Tokens) {
+func (a *App) codeStep() {
 	f := &a.set.login
 	l := &a.Store.Login
 	f.ensureSignals()
 	waitFn := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	submit := func() {
@@ -322,7 +327,7 @@ func (a *App) codeStep(k *Tokens) {
 	}
 	ui.Text(locales.AccountCodePrompt()).Style(style.FontSize(13), style.FontWeight(600))
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		box, in := fieldBox(k, "code", f.codeSig, locales.AccountSixDigitCode(), true)
+		box, in := fieldBox("code", f.codeSig, locales.AccountSixDigitCode(), true)
 		box.Style(style.Grow(0), style.Width(160))
 		in.OnChange(func() {
 			f.code = f.codeSig.Peek()
@@ -334,7 +339,7 @@ func (a *App) codeStep(k *Tokens) {
 			if wait {
 				text = locales.ActionVerifying()
 			}
-			buttonRoom(k, buttonPrimary, text, locales.ActionVerifying(), nil, false).Disabled(func() bool {
+			buttonRoom(buttonPrimary, text, locales.ActionVerifying(), nil, false).Disabled(func() bool {
 				return !sixDigits(f.codeSig.Get()) || waitFn()
 			}).Style(style.Height(32)).OnClick(submit)
 			// While the code is checked, Cancel ends that check; either way the
@@ -343,7 +348,7 @@ func (a *App) codeStep(k *Tokens) {
 			if wait {
 				again = locales.ActionCancel()
 			}
-			buttonRoom(k, buttonGhost, again, locales.ActionStartOver(), nil, false).Style(style.Height(32)).OnClick(func() {
+			buttonRoom(buttonGhost, again, locales.ActionStartOver(), nil, false).Style(style.Height(32)).OnClick(func() {
 				a.Store.CancelLogin()
 				f.code = ""
 				f.codeSig.Set("")
@@ -355,17 +360,17 @@ func (a *App) codeStep(k *Tokens) {
 
 // signedIn is a logged-in wrapper's log out where the backend does not list
 // the accounts: the Apple ID is typed.
-func (a *App) signedIn(k *Tokens) {
+func (a *App) signedIn() {
 	f := &a.set.login
 	l := &a.Store.Login
 	f.ensureSignals()
 	waitFn := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 		ui.Text(locales.AccountLoggedIn()).Style(style.FontSize(13), style.Grow(1))
-		button(k, buttonPlain, locales.ActionLogOutEllipsis(), nil).Disabled(waitFn).OnClick(func() {
+		button(buttonPlain, locales.ActionLogOutEllipsis(), nil).Disabled(waitFn).OnClick(func() {
 			f.logout, f.logoutAsk, f.logoutOpen = "", true, true
 			f.logoutSig.Set("")
 			f.logoutOpenSig.Set(true)
@@ -376,7 +381,7 @@ func (a *App) signedIn(k *Tokens) {
 
 // logoutDialog confirms a log out; the wrapper names no account, so the
 // Apple ID is typed when it is not known.
-func (a *App) logoutDialog(k *Tokens) {
+func (a *App) logoutDialog() {
 	f := &a.set.login
 	f.ensureSignals()
 	ui.Watch(f.logoutOpenSig.Get, func(open, prev bool) {
@@ -389,8 +394,8 @@ func (a *App) logoutDialog(k *Tokens) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("logout").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12),
-			style.Radius(radiusCard), style.Background(k.Raise),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		named := !f.logoutAsk && f.logout != ""
@@ -399,7 +404,7 @@ func (a *App) logoutDialog(k *Tokens) {
 			title = locales.AccountLogOutUserTitle(f.logout)
 		}
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650))
-		ui.Text(locales.AccountLogOutBody()).Style(style.FontSize(12.5), style.TextColor(k.Muted))
+		ui.Text(locales.AccountLogOutBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted))
 		submit := func() {
 			id := f.logoutSig.Peek()
 			f.logout = id
@@ -412,31 +417,31 @@ func (a *App) logoutDialog(k *Tokens) {
 			a.Sync()
 		}
 		if !named {
-			in := field(k, "logout-id", f.logoutSig, locales.AccountAppleID(), false)
+			in := field("logout-id", f.logoutSig, locales.AccountAppleID(), false)
 			in.OnChange(func() {
 				f.logout = f.logoutSig.Peek()
 				a.Sync()
 			}).OnSubmit(submit)
 		}
 		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
-			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				f.logoutOpen = false
 				f.logoutOpenSig.Set(false)
 				a.Sync()
 			})
-			button(k, buttonPrimary, locales.ActionLogOut(), nil).Disabled(func() bool {
+			button(buttonPrimary, locales.ActionLogOut(), nil).Disabled(func() bool {
 				return f.logoutSig.Get() == ""
-			}).Style(style.Background(k.Bad)).OnClick(submit)
+			}).Style(style.Background(adaptiveInk.Bad)).OnClick(submit)
 		})
 	})
 }
 
 // deviceSlotsDialog lists the Apple ID's remote device slots (10 max) and lets
 // the user unbind removable devices without leaving Settings -> Account.
-func (a *App) deviceSlotsDialog(k *Tokens) {
+func (a *App) deviceSlotsDialog() {
 	openSig := ui.NewSignal(a.Store.DeviceSlots.Open)
 	ui.WatchFunc(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		return a.Store.DeviceSlots.Open
 	}, func(open, _ bool) {
 		if openSig.Peek() != open {
@@ -453,35 +458,35 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("device-slots").Style(
 			style.Width(540), style.Padding(padCard), style.Gap(12),
-			style.Radius(radiusCard), style.Background(k.Raise),
-			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Dynamic(func() {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revServer.Get()
 			ds := a.Store.DeviceSlots
 			ui.Text(locales.AccountDevicesTitle(ds.Label)).Style(style.FontSize(15), style.FontWeight(650))
 			if ds.List != nil {
-				ui.Text(locales.AccountDevicesSummary(ds.List.Total, ds.List.Limit)).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
+				ui.Text(locales.AccountDevicesSummary(ds.List.Total, ds.List.Limit)).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 			}
 			if ds.Err != "" {
-				errColor := k.Bad
+				errColor := adaptiveInk.Bad
 				if ds.ReauthRequired {
-					errColor = k.Warn
+					errColor = adaptiveInk.Warn
 				}
 				ui.Text(ds.Err).Style(style.FontSize(12.5), style.TextColor(errColor), style.LineHeight(1.45))
 			}
 			switch {
 			case ds.Loading && ds.List == nil:
-				ui.Text(locales.AccountDevicesLoading()).Style(style.FontSize(13), style.TextColor(k.Muted), style.Padding(12, 0))
+				ui.Text(locales.AccountDevicesLoading()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.Padding(12, 0))
 			case ds.List != nil && len(ds.List.Slots) == 0:
-				ui.Text(locales.AccountDevicesEmpty()).Style(style.FontSize(13), style.TextColor(k.Muted), style.Padding(12, 0))
+				ui.Text(locales.AccountDevicesEmpty()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.Padding(12, 0))
 			case ds.List != nil:
 				ui.ScrollView().Style(style.MaxHeight(320)).Children(func() {
 					ui.Column().Style(style.Gap(6)).Children(func() {
 						for _, slot := range ds.List.Slots {
 							sl := slot
-							a.deviceSlotRow(k, sl, ds.RemovingGUID)
+							a.deviceSlotRow(sl, ds.RemovingGUID)
 						}
 					})
 				})
@@ -489,7 +494,7 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 				if ds.ReauthRequired {
 					appleID := ds.AppleID
-					button(k, buttonPrimary, locales.AccountReauthAction(), nil).OnClick(func() {
+					button(buttonPrimary, locales.AccountReauthAction(), nil).OnClick(func() {
 						a.Store.ArmReopenDeviceSlots()
 						openSig.Set(false)
 						a.set.login.adding = true
@@ -502,8 +507,8 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 						a.Sync()
 					})
 				}
-				button(k, buttonPlain, locales.ActionRefresh(), nil).Disabled(func() bool {
-					_ = a.sig.rev.Get()
+				button(buttonPlain, locales.ActionRefresh(), nil).Disabled(func() bool {
+					_ = a.sig.revServer.Get()
 					return a.Store.DeviceSlots.Loading || a.Store.DeviceSlots.RemovingGUID != ""
 				}).OnClick(func() {
 					a.Store.RefreshDeviceSlots()
@@ -513,7 +518,7 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 				if ds.ReauthRequired {
 					closeKind = buttonPlain
 				}
-				button(k, closeKind, locales.ActionClose(), nil).OnClick(func() {
+				button(closeKind, locales.ActionClose(), nil).OnClick(func() {
 					a.Store.CloseDeviceSlots()
 					openSig.Set(false)
 					a.Sync()
@@ -523,7 +528,7 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 	})
 }
 
-func (a *App) deviceSlotRow(k *Tokens, sl client.DeviceSlot, removingGUID string) {
+func (a *App) deviceSlotRow(sl client.DeviceSlot, removingGUID string) {
 	title := strings.TrimSpace(sl.DeviceName)
 	if title == "" {
 		title = strings.TrimSpace(sl.ProductName)
@@ -543,19 +548,19 @@ func (a *App) deviceSlotRow(k *Tokens, sl client.DeviceSlot, removingGUID string
 	}
 	ui.Row().Key("slot-"+sl.GUID).Style(
 		style.Padding(8, 10), style.Gap(10), style.Align(style.Center),
-		style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(k.Line),
+		style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 				if sl.IsCurrentDevice {
-					chip(k, locales.AccountDeviceCurrent(), k.OK).Style(style.NoShrink(true))
+					chip(locales.AccountDeviceCurrent(), adaptiveInk.OK).Style(style.NoShrink(true))
 				}
 				if !sl.Removable {
-					chip(k, locales.AccountDeviceLocked(sl.DaysRemaining), k.Warn).Style(style.NoShrink(true))
+					chip(locales.AccountDeviceLocked(sl.DaysRemaining), adaptiveInk.Warn).Style(style.NoShrink(true))
 				}
 			})
-			ui.Text(strings.Join(meta, " · ")).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(strings.Join(meta, " · ")).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 		})
 		if sl.Removable {
 			busy := removingGUID == sl.GUID
@@ -563,7 +568,7 @@ func (a *App) deviceSlotRow(k *Tokens, sl client.DeviceSlot, removingGUID string
 			if busy {
 				label = locales.AccountDeviceUnbinding()
 			}
-			button(k, buttonPlain, label, nil).Disabled(func() bool {
+			button(buttonPlain, label, nil).Disabled(func() bool {
 				return removingGUID != ""
 			}).OnClick(func() {
 				a.Store.RemoveDeviceSlot(sl.GUID, title)

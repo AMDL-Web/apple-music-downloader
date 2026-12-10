@@ -165,11 +165,17 @@ func (l *Library) Open() bool { return l.open }
 // OpenLibrary reads the Apple library list.
 func (s *Store) OpenLibrary() {
 	s.Library.open = true
+	s.markDirty(DirtyLibrary)
 	s.Library.refresh(s)
 }
 
 // CloseLibrary stops the Library screen from following the Apple library.
-func (s *Store) CloseLibrary() { s.Library.open = false }
+func (s *Store) CloseLibrary() {
+	if s.Library.open {
+		s.Library.open = false
+		s.markDirty(DirtyLibrary)
+	}
+}
 
 // SetAppleKind shows the Apple library's list of kind.
 func (s *Store) SetAppleKind(kind string) {
@@ -179,6 +185,7 @@ func (s *Store) SetAppleKind(kind string) {
 	}
 	l.AppleKind = kind
 	l.showApple()
+	s.markDirty(DirtyLibrary)
 	l.refresh(s)
 }
 
@@ -324,6 +331,7 @@ func (s *Store) SetAppleAccount(id string) {
 	}
 	l.AppleAccount = id
 	l.showApple()
+	s.markDirty(DirtyLibrary)
 	l.refresh(s)
 }
 
@@ -389,6 +397,7 @@ func (l *Library) readApple(s *Store, gen int) {
 	if l.AppleStatus != SearchReady {
 		l.AppleStatus, l.AppleErr = SearchLoading, ""
 	}
+	s.markDirty(DirtyLibrary)
 	go func() {
 		st, stErr := c.AppleLibraryStatus(ctx)
 		if stErr == nil {
@@ -413,6 +422,7 @@ func (l *Library) readApple(s *Store, gen int) {
 					return
 				}
 				l.reconcileAccountStatus(statusCopy)
+				s.markDirty(DirtyLibrary)
 			})
 		}
 		var (
@@ -435,6 +445,7 @@ func (l *Library) readApple(s *Store, gen int) {
 						l.Apple = partial
 						l.AppleErr = ""
 						l.AppleLoadingMore = len(partial.Items) < partial.Total
+						s.markDirty(DirtyLibrary)
 					}
 				})
 			})
@@ -479,9 +490,11 @@ func (l *Library) readApple(s *Store, gen int) {
 			if err != nil {
 				l.Apple = client.AppleLibraryPage{}
 				l.AppleStatus, l.AppleErr = SearchFailed, Reason(err)
+				s.markDirty(DirtyLibrary)
 				return
 			}
 			l.AppleStatus, l.AppleErr, l.Apple = SearchReady, "", page
+			s.markDirty(DirtyLibrary)
 			key := account + "\x00" + kind
 			if l.appleRead == nil {
 				l.appleRead = map[string]client.AppleLibraryPage{}
@@ -539,6 +552,7 @@ func (s *Store) maybeAutoSyncApple() {
 				for i := range l.AppleSync.Accounts {
 					if l.AppleSync.Accounts[i].AccountID == st.AccountID {
 						l.AppleSync.Accounts[i] = st
+						s.markDirty(DirtyLibrary)
 					}
 				}
 			} else {
@@ -661,6 +675,7 @@ func (s *Store) PollAppleSync() {
 			prevRunID := appleSyncRunID(prevEntry)
 
 			acctChanged := l.reconcileAccountStatus(st)
+			s.markDirty(DirtyLibrary)
 			curEntry := l.AppleEntry()
 			nowSyncing := curEntry != nil && curEntry.Current != nil
 			curRunID := appleSyncRunID(curEntry)
@@ -712,6 +727,7 @@ func (s *Store) SyncApple() {
 				for i := range l.AppleSync.Accounts {
 					if l.AppleSync.Accounts[i].AccountID == st.AccountID {
 						l.AppleSync.Accounts[i] = st
+						s.markDirty(DirtyLibrary)
 					}
 				}
 			} else {
@@ -741,6 +757,7 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 	b.Submitting = false
 	b.Err = ""
 	b.Preview = nil
+	s.markDirty(DirtyLibrary)
 	req := client.AppleLibraryDownloadRequest{
 		Kind:    kind,
 		Account: account,
@@ -756,9 +773,11 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 			b.Loading = false
 			if err != nil {
 				b.Err = Reason(err)
+				s.markDirty(DirtyLibrary)
 				return
 			}
 			b.Preview = &res
+			s.markDirty(DirtyLibrary)
 		})
 	}()
 }
@@ -773,6 +792,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 	gen := b.gen
 	b.Submitting = true
 	b.Err = ""
+	s.markDirty(DirtyLibrary)
 	req := client.AppleLibraryDownloadRequest{
 		Kind:    b.Kind,
 		Account: b.Account,
@@ -786,6 +806,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				if b.gen == gen {
 					b.Submitting = false
 					b.Err = Reason(err)
+					s.markDirty(DirtyLibrary)
 				} else {
 					s.setNotice(Reason(err), true)
 				}
@@ -796,6 +817,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				if b.gen == gen {
 					b.Submitting = false
 					b.Err = msg
+					s.markDirty(DirtyLibrary)
 				} else {
 					s.setNotice(msg, true)
 				}
@@ -806,6 +828,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				b.Open = false
 				b.Preview = nil
 				b.Err = ""
+				s.markDirty(DirtyLibrary)
 			}
 			switch {
 			case res.Queued == 0:
@@ -830,6 +853,7 @@ func (s *Store) CloseAppleBulkDownload() {
 	b.Submitting = false
 	b.Err = ""
 	b.Preview = nil
+	s.markDirty(DirtyLibrary)
 }
 
 func bulkKindCount(kind string, n int) string {
@@ -850,8 +874,10 @@ func (s *Store) AddApple(url, name string) {
 		return
 	}
 	l.Added[url] = ""
+	s.markDirty(DirtyLibrary)
 	s.submit([]string{url}, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		delete(l.Added, url)
+		s.markDirty(DirtyLibrary)
 		switch {
 		case err != nil && res.Rejected == 0:
 			s.setNotice(err.Error(), true)
@@ -890,10 +916,11 @@ func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
 
 // RemoveRecord removes record ref from amdl; its files stay.
 func (s *Store) RemoveRecord(ref domain.ResourceRef, name string) {
+	ctx := s.ctx
 	s.recordAction(ref, func(c *client.Client) error {
-		err := c.DeleteRecord(s.ctx, ref.Kind, ref.ID)
+		err := c.DeleteRecord(ctx, ref.Kind, ref.ID)
 		if err == nil {
-			s.post(func() { s.forgetRecord(ref) })
+			s.postIf(ctx, func() { s.forgetRecord(ref) })
 		}
 		return err
 	}, locales.StoreRemovedItem(name))

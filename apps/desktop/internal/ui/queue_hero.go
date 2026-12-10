@@ -16,7 +16,7 @@ import (
 
 // hero is the band of the download under way: the cover, the album in big
 // type, its album bar and the percent, all in the album's colors.
-func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
+func (a *App) hero(initial *store.Job, compact bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {
@@ -28,18 +28,19 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 	if compact {
 		size = heroCoverBarred
 	}
-	hcLive := newHeroColorsLive(func() heroColors {
-		_ = a.sig.rev.Get()
+	c := ui.Current()
+	hcLive := a.newHeroColorsLive(c, func() heroColors {
+		_ = a.sig.revJobStatus.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
-		return heroColorsFor(jobPalette(j, hasVideo), k)
+		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
 		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
 				j := curJob()
 				var video *ui.VideoPlayer
 				if !compact {
@@ -47,7 +48,10 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 				}
 				pal := jobPalette(j, video != nil)
 				return widgets.Cover{
-					Image:       a.Art.Get(j.ArtworkURL, int(size*2)),
+					ArtTemplate: j.ArtworkURL,
+					ArtPx:       int(size * 2),
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
 					Placeholder: pal.Bg,
 					Size:        size,
 					Radius:      radiusCover,
@@ -75,23 +79,24 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 		})
 		names.Children(func() {
 			ui.Column().Style(s.Gap(10), s.MinWidth(0)).Children(func() {
-				a.heroNames(k, curJob, func() string { return "" }, hcLive, compact, namesW)
+				a.heroNames(curJob, func() string { return "" }, hcLive, compact, namesW)
 			})
 			ui.Column().Style(s.MaxWidth(600), s.Gap(6), s.Margin(6, 0, 0, 0)).Children(func() {
 				widgets.ShowAlbumBar("hero-bar", func() widgets.AlbumBar {
-					_ = a.sig.rev.Get()
+					_ = a.jobRev(jobID)
+					_ = a.sig.revJobStatus.Get()
 					j := curJob()
 					al, resolving := a.jobAlbum(j)
 					workCol := hcLive.accent.Get()
 					if jobWaitSummary(j, a.uiCtx().Now()) != "" {
-						workCol = k.Warn
+						workCol = adaptiveInk.Warn
 					}
 					return widgets.AlbumBar{
 						Album:     al,
-						Completed: k.OK,
-						Skipped:   k.Skip,
-						Failed:    k.Bad,
-						Cancelled: k.Muted,
+						Completed: adaptiveInk.OK,
+						Skipped:   adaptiveInk.Skip,
+						Failed:    adaptiveInk.Bad,
+						Cancelled: adaptiveInk.Muted,
 						Working:   workCol,
 						Live:      hcLive.title.Get().Alpha(0.38),
 						Track:     hcLive.title.Get().Alpha(0.16),
@@ -103,27 +108,40 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 				// Single-line caption row (0px height change): append active
 				// slow/timeout summary inline beside finished count with
 				// single-line ellipsis.
+				type progressLine struct {
+					text string
+					warn bool
+				}
+				progMemo := ui.NewMemo(func() progressLine {
+					_ = a.jobRev(jobID)
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.etaTick.Get()
+					j := curJob()
+					return progressLine{
+						text: a.heroProgressText(j),
+						warn: jobWaitSummary(j, a.uiCtx().Now()) != "",
+					}
+				})
+				rateMemo := ui.NewMemo(func() string {
+					_ = a.jobRev(jobID)
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.etaTick.Get()
+					return a.heroRateText(curJob())
+				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					metaTextFn(func() string {
-						_ = a.sig.rev.Get()
-						_ = a.sig.etaTick.Get()
-						return a.heroProgressText(curJob())
+						return progMemo.Get().text
 					}, 11.5).Style(
 						s.TextColor(func() s.Color {
-							_ = a.sig.rev.Get()
-							if jobWaitSummary(curJob(), a.uiCtx().Now()) != "" {
-								return k.Warn
+							if progMemo.Get().warn {
+								return adaptiveInk.Warn
 							}
 							return hcLive.meta.Get()
 						}),
 						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
 					)
 					ui.Spacer()
-					metaTextFn(func() string {
-						_ = a.sig.rev.Get()
-						_ = a.sig.etaTick.Get()
-						return a.heroRateText(curJob())
-					}, 11.5).Style(s.TextColor(hcLive.meta.Get), s.SingleLine(true), s.NoShrink(true))
+					metaTextFn(rateMemo.Get, 11.5).Style(s.TextColor(hcLive.meta.Get), s.SingleLine(true), s.NoShrink(true))
 				})
 			})
 		})
@@ -132,6 +150,11 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 		ui.Show(func() bool {
 			return !a.isCompact()
 		}, func() {
+			pctMemo := ui.NewMemo(func() int {
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
+				return curJob().Percent()
+			})
 			ui.Column().Style(s.Align(s.End), s.Gap(10), s.Justify(s.SpaceBetween), s.NoShrink(true)).Children(func() {
 				// The number keeps the room of three digits, so reaching 100
 				// takes nothing from the title beside it.
@@ -141,19 +164,16 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700))
 					})
 					ui.Row().Style(s.Align(s.Baseline), s.Position(s.Absolute), s.Top(0), s.Right(0)).Children(func() {
-						displayFn(func() string {
-							_ = a.sig.rev.Get()
-							return fmt.Sprint(curJob().Percent())
-						}, 64).Style(s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
+						ui.Textf("%d", pctMemo).Style(displayStyle(64), s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
 					})
 				})
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.DynamicOn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
 						return cancelWord(curJob())
 					}, func(word string) {
-						button(k, buttonOnArt, word, nil).OnClick(func() {
+						button(buttonOnArt, word, nil).OnClick(func() {
 							a.Store.Cancel(jobID)
 							a.Sync()
 						})
@@ -200,14 +220,14 @@ func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 // heroNames are the queue hero's label, if it has one, title, artists and
 // tags, which fly to the album page's as it opens from the hero
 // (flySource); the title breaks at width (titleBreak).
-func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
+func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
 	from := heroFrom(curJob())
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		return kickerFn() != ""
 	}, func() {
-		el := labelFn(k, func() string {
-			_ = a.sig.rev.Get()
+		el := labelFn(func() string {
+			_ = a.sig.revJobStatus.Get()
 			return kickerFn()
 		}).Style(s.TextColor(hc.label.Get))
 		a.flySourceLabelFn(el, from, partKicker, kickerFn, hc.label.Get)
@@ -218,7 +238,7 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 	}
 	a.flySourceTextFn(func() ui.Element {
 		return displayFn(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			name := curJob().Name()
 			if compact {
 				return name
@@ -231,7 +251,7 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		a.flySourceTextFn(func() ui.Element {
 			return ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
 				return curJob().By()
 			}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 		}, func() ui.Span {
@@ -243,7 +263,8 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 				fbWarn                    bool
 			}
 			ui.DynamicOn(func() heroTagsKey {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
 				j := curJob()
 				fb, fbWarn := jobFallbackBadge(j)
 				return heroTagsKey{
@@ -257,19 +278,19 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 				j := curJob()
 				if q := vals.quality; q != "" {
 					hi := isHiRes(q)
-					a.flySourceTagFn(tagFn(k, q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
+					a.flySourceTagFn(tagFn(q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
 				}
 				if badge := vals.alac; badge != "" {
-					el := warnTag(k, badge)
+					el := warnTag(badge)
 					a.flySourcePillFn(el, from, partALAC, func() string { return badge }, func() bool { return true }, hc.meta.Get)
 					a.flyHeroUnpairedPill(el, from, partALAC)
 				}
 				if badge := vals.fb; badge != "" {
 					var el ui.Element
 					if vals.fbWarn {
-						el = warnTag(k, badge)
+						el = warnTag(badge)
 					} else {
-						el = tagFn(k, badge, false, hc.meta.Get)
+						el = tagFn(badge, false, hc.meta.Get)
 					}
 					fbWarn := vals.fbWarn
 					a.flySourcePillFn(el, from, partFallback, func() string { return badge }, func() bool { return fbWarn }, hc.meta.Get)
@@ -282,7 +303,7 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 					trail.Children(func() {
 						// The page has no place for it: it rides beside the
 						// preceding status pills and fades with the queue.
-						tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
+						tagFn(locales.CountTracks(n), false, hc.meta.Get)
 					})
 				}
 			})
@@ -353,15 +374,7 @@ func (a *App) heroProgressText(j *store.Job) string {
 		parts = append(parts, wait)
 		return strings.Join(parts, " · ")
 	}
-	var down, dec int
-	for _, it := range j.Items {
-		switch it.Status {
-		case domain.ItemDownloading:
-			down++
-		case domain.ItemDecrypting:
-			dec++
-		}
-	}
+	down, dec := j.ActiveCounts()
 	if down > 0 {
 		parts = append(parts, locales.QueueHeroDownloadingCount(down))
 	}
@@ -392,7 +405,7 @@ func (a *App) heroCover(curJob func() *store.Job, show func() ui.Element) {
 	jobID := j0.ID
 	from := heroFrom(j0)
 	b := ui.ButtonBase().Key("hero-cover:"+jobID).Label(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		return locales.TileOpenItem(curJob().Name())
 	}).Style(
 		s.AlignSelf(s.Center), s.Cursor(s.CursorPointer),

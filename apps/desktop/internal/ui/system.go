@@ -15,122 +15,18 @@ import (
 )
 
 // statusBoard is Settings' first page: one tile per domain of the backend,
-// each opening its section, as the web console's board.
-func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
+// each opening its section, as the web console's board. Each card owns its own
+// domain-scoped Memo so updating one metric never rebuilds sibling cards.
+func (a *App) statusBoard(widthFn func() float32) {
 	sv := &a.Store.Server
 	type boardLayoutKey struct {
 		ready  bool
 		cols   int
 		narrow bool
 	}
-	type boardSnapKey struct {
-		readAt      int64
-		healthErr   string
-		wrapperErr  string
-		wPresent    bool
-		wReady      bool
-		wLoggedIn   bool
-		wLoginSup   bool
-		wRegions    string
-		activeLen   int
-		activeLast  int
-		accSummary  string
-		hooksN      int
-		hooksOn     bool
-		syncPresent bool
-		syncOn      bool
-		syncInt     int
-		syncFoot    string
-		firstCodec  string
-		dlFree      int64
-		dlBytes     int64
-		dlPath      string
-		dlErr       string
-		tmpFree     int64
-		jobsActive  int
-		jobsWorkers int
-		jobsDepth   int
-		jobsCap     int
-		statsTracks int
-		statsFailed int
-		statsBytes  int64
-		hooksRan    int
-		errPresent  bool
-		errOff      bool
-		errFull     bool
-		errN        int
-		errLast     string
-	}
-	snapKeyFn := func() boardSnapKey {
-		_ = a.sig.rev.Get()
-		sk := boardSnapKey{
-			readAt:     sv.Read.UnixNano(),
-			healthErr:  sv.HealthErr,
-			wrapperErr: sv.WrapperErr,
-			activeLen:  len(sv.Active),
-		}
-		if len(sv.Active) > 0 {
-			sk.activeLast = sv.Active[len(sv.Active)-1]
-		}
-		if w := sv.Wrapper; w != nil {
-			sk.wPresent = true
-			sk.wReady = w.Ready
-			sk.wLoggedIn = w.LoggedIn
-			sk.wLoginSup = w.LoginSupported
-			sk.wRegions = strings.Join(w.Regions, ",")
-		}
-		if len(sv.Accounts) > 0 {
-			var sb strings.Builder
-			for _, acc := range sv.Accounts {
-				fmt.Fprintf(&sb, "%s:%s:%s:%s;", acc.ID, acc.Name, acc.Region, acc.State)
-			}
-			sk.accSummary = sb.String()
-		}
-		if sv.System != nil {
-			sk.jobsActive = sv.System.Jobs.Active
-			sk.jobsWorkers = sv.System.Jobs.Workers
-			sk.jobsDepth = sv.System.Jobs.QueueDepth
-			sk.jobsCap = sv.System.Jobs.QueueCapacity
-		}
-		if st := sv.DownloadsStorage(); st != nil {
-			sk.dlFree, sk.dlBytes, sk.dlPath, sk.dlErr = st.FreeBytes, st.TotalBytes, st.Path, st.Error
-		}
-		if st := sv.TempStorage(); st != nil {
-			sk.tmpFree = st.FreeBytes
-		}
-		if sv.Stats != nil {
-			for _, d := range sv.Stats.Daily {
-				sk.statsTracks += d.TracksCompleted
-				sk.statsFailed += d.JobsFailed
-				sk.statsBytes += d.BytesWritten
-			}
-			for _, h := range sv.Stats.Hooks {
-				sk.hooksRan += h.Succeeded + h.Failed
-			}
-		}
-		if sv.Errors != nil {
-			sk.errPresent = true
-			sk.errOff = sv.Errors.Off
-			sk.errFull = sv.Errors.Full
-			sk.errN = len(sv.Errors.Times)
-			sk.errLast = sv.Errors.Last
-		}
-		if sv.Hooks != nil {
-			sk.hooksN, sk.hooksOn = len(sv.Hooks.Entries), sv.Hooks.Enabled
-		}
-		if sv.Sync != nil {
-			sk.syncPresent = true
-			sk.syncOn = sv.Sync.Enabled
-			sk.syncInt = sv.Sync.IntervalMinutes
-			sk.syncFoot = syncFoot(syncShown(sv.Sync))
-		}
-		if first := strs(a.Store.Config.Value("download.quality_priority")); len(first) > 0 {
-			sk.firstCodec = first[0]
-		}
-		return sk
-	}
 	ui.DynamicOn(func() boardLayoutKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
 		width := widthFn()
 		cols := 2
 		if width >= 960 {
@@ -149,7 +45,7 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 				pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 				for i := range 8 {
 					ui.Box().Key(i).Style(
-						style.Height(148), style.Radius(radiusCard), style.Background(k.Track),
+						style.Height(148), style.Radius(radiusCard), style.Background(adaptiveInk.Track),
 						ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
 					)
 				}
@@ -166,24 +62,9 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 					// Side by side, the server's word would be cut short.
 					span = 2
 				}
-				if id == "server" {
-					el := a.healthCard(k, sv, span)
-					el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Raise2))).OnClick(func() {
-						a.showSection(id)
-					})
-					continue
-				}
-				cell := ui.Box().Key("cell-" + id)
-				if span > 1 {
-					cell.Style(style.ColumnSpan(span))
-				}
-				cell.Children(func() {
-					ui.DynamicOn(snapKeyFn, func(_ boardSnapKey) {
-						el := a.domainCard(k, id, 1)
-						el.Style(style.Width(style.Fill), style.Height(style.Fill), style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Raise2))).OnClick(func() {
-							a.showSection(id)
-						})
-					})
+				el := a.domainCard(id, span)
+				el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Raise2))).OnClick(func() {
+					a.showSection(id)
 				})
 			}
 		})
@@ -192,38 +73,38 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 
 // domainCard is a domain's state: a tile of the board, and the head of its
 // section.
-func (a *App) domainCard(k *Tokens, id string, span int) ui.Element {
+func (a *App) domainCard(id string, span int) ui.Element {
 	sv := &a.Store.Server
 	switch id {
 	case "server":
-		return a.healthCard(k, sv, span)
+		return a.healthCard(sv, span)
 	case "account":
-		return a.accountCard(k, sv, span)
+		return a.accountCard(sv, span)
 	case "quality":
-		return a.downloadedCard(k, sv, span)
+		return a.downloadedCard(sv, span)
 	case "files":
-		return a.filesCard(k, sv, span)
+		return a.filesCard(sv, span)
 	case "jobs":
-		return a.workersCard(k, sv, span)
+		return a.workersCard(sv, span)
 	case "library_sync":
-		return syncCard(k, sv, span)
+		return a.syncCard(sv, span)
 	case "hooks":
-		return hooksCard(k, sv, span)
+		return a.hooksCard(sv, span)
 	case "logging":
-		return logsCard(k, sv, span)
+		return a.logsCard(sv, span)
 	}
 	return ui.Element{}
 }
 
-// moleCard is a card of the system screen: a colored icon square, the
-// title, chips at the right, then body.
-func moleCard(k *Tokens, key string, span int, tile style.Color, ic *ui.SVG, title string, titleColor style.Color, chips []string, body func()) ui.Element {
-	el := card(k).Key(key).Label(title)
+// moleCardLive is a retained card of the system screen: a colored icon square,
+// the title, reactive chips at the right, then reactive body.
+func moleCardLive(key string, span int, tile style.Color, ic *ui.SVG, title string, titleColor style.Color, chips func(), body func()) ui.Element {
+	el := card().Key(key).Label(title)
 	if span > 1 {
 		el.Style(style.ColumnSpan(span))
 	}
 	if titleColor.A == 0 {
-		titleColor = k.Muted
+		titleColor = adaptiveInk.Muted
 	}
 	el.Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -234,10 +115,8 @@ func moleCard(k *Tokens, key string, span int, tile style.Color, ic *ui.SVG, tit
 			// tile is narrow.
 			ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(titleColor), style.SingleLine(true), style.NoShrink(true))
 			ui.Spacer()
-			for _, ch := range chips {
-				if ch != "" {
-					chip(k, ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
-				}
+			if chips != nil {
+				chips()
 			}
 		})
 		body()
@@ -246,10 +125,10 @@ func moleCard(k *Tokens, key string, span int, tile style.Color, ic *ui.SVG, tit
 }
 
 // cardFoot is a card's last lines of detail, two at most.
-func cardFoot(k *Tokens, s string) {
+func cardFoot(s string) {
 	attrs := []style.Attr{
 		style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"),
-		style.LineHeight(1.45), style.TextColor(k.Muted), style.MaxLines(2), style.Ellipsis("…"),
+		style.LineHeight(1.45), style.TextColor(adaptiveInk.Muted), style.MaxLines(2), style.Ellipsis("…"),
 	}
 	if !isCJK() {
 		attrs = append(attrs, style.Font(MonoFont))
@@ -257,7 +136,19 @@ func cardFoot(k *Tokens, s string) {
 	ui.Text(s).Style(attrs...)
 }
 
-func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
+// cardFootFn is cardFoot bound to a reactive text getter.
+func cardFootFn(text func() string) {
+	attrs := []style.Attr{
+		style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"),
+		style.LineHeight(1.45), style.TextColor(adaptiveInk.Muted), style.MaxLines(2), style.Ellipsis("…"),
+	}
+	if !isCJK() {
+		attrs = append(attrs, style.Font(MonoFont))
+	}
+	ui.Text(text).Style(attrs...)
+}
+
+func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 	type healthState struct {
 		word string
 		col  style.Color
@@ -266,18 +157,19 @@ func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
 		rev  string
 		foot string
 	}
-	readHealth := func() healthState {
-		_ = a.sig.rev.Get()
+	healthMemo := ui.NewMemo(func() healthState {
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
 		hs := healthState{
 			word: locales.StatusAllGood(),
-			col:  k.OK,
-			glow: k.Accent,
+			col:  adaptiveInk.OK,
+			glow: adaptiveInk.Accent,
 			foot: locales.StatusAllAnswer(),
 		}
 		var problems []string
 		switch {
 		case sv.Health == nil:
-			hs.word, hs.col, hs.glow = locales.StatusUnreachable(), k.Bad, k.Bad
+			hs.word, hs.col, hs.glow = locales.StatusUnreachable(), adaptiveInk.Bad, adaptiveInk.Bad
 			problems = append(problems, sv.HealthErr)
 		default:
 			if sv.Health.DatabaseError != "" {
@@ -287,7 +179,7 @@ func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
 				problems = append(problems, p)
 			}
 			if sv.Health.Status != "ok" || len(problems) > 0 {
-				hs.word, hs.col, hs.glow = locales.StatusNeedsLook(), k.Warn, k.Warn
+				hs.word, hs.col, hs.glow = locales.StatusNeedsLook(), adaptiveInk.Warn, adaptiveInk.Warn
 			}
 		}
 		if sv.System != nil {
@@ -298,46 +190,39 @@ func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
 			hs.foot = strings.Join(problems, " · ")
 		}
 		return hs
-	}
-	el := card(k).Key("health").Label(locales.SettingsNavServer())
+	})
+	el := card().Key("health").Label(locales.SettingsNavServer())
 	if span > 1 {
 		el.Style(style.ColumnSpan(span))
 	}
 	el.Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Box().Style(style.Width(18), style.Height(18), style.Radius(radiusInner), style.Background(k.TileSystem), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(18), style.Height(18), style.Radius(radiusInner), style.Background(adaptiveInk.TileSystem), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Icon(icCheck).Style(style.FontSize(11), style.TextColor(style.RGB(255, 255, 255)))
 			})
 			ui.Text(locales.SettingsNavServer()).Style(
 				style.FontSize(12), style.FontWeight(600),
-				style.TextColor(func() style.Color { return readHealth().col }),
+				style.TextColor(func() style.Color { return healthMemo.Get().col }),
 				style.SingleLine(true), style.NoShrink(true),
 			)
 			ui.Spacer()
 			ui.DynamicOn(func() [2]string {
-				hs := readHealth()
+				hs := healthMemo.Get()
 				return [2]string{hs.ver, hs.rev}
 			}, func(chips [2]string) {
 				for _, ch := range chips {
 					if ch != "" {
-						chip(k, ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+						chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 					}
 				}
 			})
 		})
 		ui.Row().Style(style.Gap(18), style.Align(style.Center)).Children(func() {
-			displayFn(func() string { return readHealth().word }, 44).Style(style.SingleLine(true))
+			displayFn(func() string { return healthMemo.Get().word }, 44).Style(style.SingleLine(true))
 			ui.Spacer()
-			planetFn(k, func() style.Color { return readHealth().glow })
+			planetFn(func() style.Color { return healthMemo.Get().glow })
 		})
-		footAttrs := []style.Attr{
-			style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"),
-			style.LineHeight(1.45), style.TextColor(k.Muted), style.MaxLines(2), style.Ellipsis("…"),
-		}
-		if !isCJK() {
-			footAttrs = append(footAttrs, style.Font(MonoFont))
-		}
-		ui.Text(func() string { return readHealth().foot }).Style(footAttrs...)
+		cardFootFn(func() string { return healthMemo.Get().foot })
 	})
 	return el
 }
@@ -345,7 +230,7 @@ func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
 // planetFn is the health card's glowing sphere, lit from the top left in
 // glowFn()'s color. It breathes slowly unless the system asks for less motion,
 // responding live to ReduceMotion preference changes.
-func planetFn(k *Tokens, glowFn func() style.Color) {
+func planetFn(glowFn func() style.Color) {
 	c := ui.Current()
 	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
@@ -357,12 +242,19 @@ func planetFn(k *Tokens, glowFn func() style.Color) {
 			breathAnim = ui.Loop(5*time.Second, ui.Bounce(ui.EaseInOut))
 		}
 		ui.DynamicOn(glowFn, func(glow style.Color) {
+			mid := adaptiveInk.PlanetAccentMid
+			switch glow {
+			case adaptiveInk.Warn:
+				mid = adaptiveInk.PlanetWarnMid
+			case adaptiveInk.Bad:
+				mid = adaptiveInk.PlanetBadMid
+			}
 			attrs := []style.Attr{
 				style.Width(92), style.Height(92), style.Radius(radiusFull), style.Overflow(style.Clip),
 				ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
 					{Color: style.Hex("#f7ebf6"), At: 0},
 					{Color: glow, At: 0.3},
-					{Color: glow.Mix(deep, 0.7), At: 0.75},
+					{Color: mid, At: 0.75},
 					{Color: deep, At: 1},
 				}}),
 				style.Shadow(func() []style.BoxShadow {
@@ -375,9 +267,7 @@ func planetFn(k *Tokens, glowFn func() style.Color) {
 						inset,
 					}
 				}),
-			}
-			if !k.Dark {
-				attrs = append(attrs, style.BorderWidth(1), style.BorderColor(k.Line))
+				style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
 			}
 			// The light's reflection, high on the left.
 			ui.Box().Style(attrs...).Children(func() {
@@ -391,135 +281,275 @@ func planetFn(k *Tokens, glowFn func() style.Color) {
 	})
 }
 
-func (a *App) workersCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	var chips []string
-	if sv.System != nil {
-		chips = []string{locales.StatusQueueDepth(sv.System.Jobs.QueueDepth, sv.System.Jobs.QueueCapacity)}
+func (a *App) workersCard(sv *store.Server, span int) ui.Element {
+	type workersSnap struct {
+		hasSys   bool
+		active   int
+		workers  int
+		depth    int
+		capacity int
+		poolDL   int
+		nSamples int
+		samples  [12]int
 	}
-	return moleCard(k, "workers", span, k.TileQueue, icQueue, locales.SettingsNavJobs(), style.Color{}, chips, func() {
+	wm := ui.NewMemo(func() workersSnap {
+		_ = a.sig.revServer.Get()
 		if sv.System == nil {
-			bigValue(k, "—", "", 34)
-			cardFoot(k, locales.SettingsLogsNoSay())
-			return
+			return workersSnap{}
 		}
 		j := sv.System.Jobs
-		bigValue(k, fmt.Sprint(j.Active), locales.StatusOfBusy(j.Workers), 34)
-		vals := make([]float64, len(sv.Active))
-		for i, v := range sv.Active {
-			vals[i] = float64(v) / float64(max(j.Workers, 1))
+		ws := workersSnap{
+			hasSys:   true,
+			active:   j.Active,
+			workers:  j.Workers,
+			depth:    j.QueueDepth,
+			capacity: j.QueueCapacity,
+			poolDL:   sv.System.Pools.Downloads,
 		}
-		if busyBefore(vals) {
-			bars(k, vals, 12, k.Accent)
-		} else {
-			// The chart's room stays, so the card keeps its height.
-			ui.Box().Style(style.Height(barsHeight))
+		act := sv.Active
+		if len(act) > len(ws.samples) {
+			act = act[len(act)-len(ws.samples):]
 		}
-		p := sv.System.Pools
-		cardFoot(k, locales.StatusDownloadPool(p.Downloads))
+		ws.nSamples = len(act)
+		copy(ws.samples[:], act)
+		return ws
+	})
+	depthChipMemo := ui.NewMemo(func() string {
+		ws := wm.Get()
+		if !ws.hasSys {
+			return ""
+		}
+		return locales.StatusQueueDepth(ws.depth, ws.capacity)
+	})
+	hasSysMemo := ui.NewMemo(func() bool { return wm.Get().hasSys })
+	activeMemo := ui.NewMemo(func() int { return wm.Get().active })
+	ofBusyMemo := ui.NewMemo(func() string { return locales.StatusOfBusy(wm.Get().workers) })
+	busyBeforeMemo := ui.NewMemo(func() bool {
+		ws := wm.Get()
+		if ws.nSamples <= 1 {
+			return false
+		}
+		for i := 0; i < ws.nSamples-1; i++ {
+			if ws.samples[i] > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	return moleCardLive("workers", span, adaptiveInk.TileQueue, icQueue, locales.SettingsNavJobs(), style.Color{}, func() {
+		ui.DynamicOn(depthChipMemo.Get, func(ch string) {
+			if ch != "" {
+				chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+			}
+		})
+	}, func() {
+		ui.Show(hasSysMemo.Get, func() {
+			ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
+				ui.Textf("%d", activeMemo).Style(displayStyle(34), style.SingleLine(true))
+				ui.Text(ofBusyMemo.Get).Style(style.FontSize(34*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+			})
+			ui.Show(busyBeforeMemo.Get, func() {
+				barsLive(12, adaptiveInk.Accent, func(slot int) (float64, bool) {
+					ws := wm.Get()
+					j := slot - (12 - ws.nSamples)
+					if j < 0 || j >= ws.nSamples {
+						return 0, false
+					}
+					return float64(ws.samples[j]) / float64(max(ws.workers, 1)), true
+				})
+			}, func() {
+				// The chart's room stays, so the card keeps its height.
+				ui.Box().Style(style.Height(barsHeight))
+			})
+			cardFootFn(func() string { return locales.StatusDownloadPool(wm.Get().poolDL) })
+		}, func() {
+			bigValue("—", "", 34)
+			cardFoot(locales.SettingsLogsNoSay())
+		})
 	})
 }
 
-func (a *App) downloadedCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	chips := []string{locales.StatusDays(store.StatsDays)}
-	if first := strs(a.Store.Config.Value("download.quality_priority")); len(first) > 0 {
-		chips = append([]string{locales.StatusCodecFirst(codecName(first[0]))}, chips...)
+func (a *App) downloadedCard(sv *store.Server, span int) ui.Element {
+	firstCodecMemo := ui.NewMemo(func() string {
+		if first := strs(a.configVal("download.quality_priority")); len(first) > 0 {
+			return locales.StatusCodecFirst(codecName(first[0]))
+		}
+		return ""
+	})
+	type dlStatsSnap struct {
+		hasStats bool
+		tracks   int
+		failed   int
+		written  int64
+		top      int
+		nDays    int
+		days     [store.StatsDays]int
 	}
-	return moleCard(k, "downloaded", span, k.TileLibrary, icNote, locales.SettingsNavQuality(), style.Color{}, chips, func() {
+	dm := ui.NewMemo(func() dlStatsSnap {
+		_ = a.sig.revServer.Get()
 		if sv.Stats == nil {
-			bigValue(k, "—", "", 34)
-			cardFoot(k, locales.StatusNoStats())
-			return
+			return dlStatsSnap{}
 		}
-		tracks, failed, written := 0, 0, int64(0)
-		top := 1
-		for _, d := range sv.Stats.Daily {
-			tracks += d.TracksCompleted
-			failed += d.JobsFailed
-			written += d.BytesWritten
-			top = max(top, d.TracksCompleted)
+		ds := dlStatsSnap{hasStats: true, top: 1}
+		daily := sv.Stats.Daily
+		for _, d := range daily {
+			ds.tracks += d.TracksCompleted
+			ds.failed += d.JobsFailed
+			ds.written += d.BytesWritten
+			ds.top = max(ds.top, d.TracksCompleted)
 		}
-		bigValue(k, fmt.Sprint(tracks), locales.PanelTracksUnit(), 34)
-		vals := make([]float64, len(sv.Stats.Daily))
-		for i, d := range sv.Stats.Daily {
-			vals[i] = float64(d.TracksCompleted) / float64(top)
+		if len(daily) > len(ds.days) {
+			daily = daily[len(daily)-len(ds.days):]
 		}
-		bars(k, vals, len(vals), k.TileLibrary)
-		foot := locales.StatusWritten(format.Bytes(written))
-		if failed > 0 {
-			foot = locales.StatusWrittenFailed(format.Bytes(written), locales.CountJobs(failed))
+		ds.nDays = len(daily)
+		for i, d := range daily {
+			ds.days[i] = d.TracksCompleted
 		}
-		cardFoot(k, foot)
+		return ds
+	})
+	hasStatsMemo := ui.NewMemo(func() bool { return dm.Get().hasStats })
+	tracksMemo := ui.NewMemo(func() int { return dm.Get().tracks })
+	nDaysMemo := ui.NewMemo(func() int { return dm.Get().nDays })
+	return moleCardLive("downloaded", span, adaptiveInk.TileLibrary, icNote, locales.SettingsNavQuality(), style.Color{}, func() {
+		ui.DynamicOn(firstCodecMemo.Get, func(ch string) {
+			if ch != "" {
+				chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+			}
+		})
+		chip(locales.StatusDays(store.StatsDays), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+	}, func() {
+		ui.Show(hasStatsMemo.Get, func() {
+			ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
+				ui.Textf("%d", tracksMemo).Style(displayStyle(34), style.SingleLine(true))
+				ui.Text(locales.PanelTracksUnit()).Style(style.FontSize(34*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+			})
+			ui.DynamicOn(nDaysMemo.Get, func(slots int) {
+				barsLive(slots, adaptiveInk.TileLibrary, func(slot int) (float64, bool) {
+					ds := dm.Get()
+					if slot >= ds.nDays {
+						return 0, false
+					}
+					return float64(ds.days[slot]) / float64(max(ds.top, 1)), true
+				})
+			})
+			cardFootFn(func() string {
+				ds := dm.Get()
+				if ds.failed > 0 {
+					return locales.StatusWrittenFailed(format.Bytes(ds.written), locales.CountJobs(ds.failed))
+				}
+				return locales.StatusWritten(format.Bytes(ds.written))
+			})
+		}, func() {
+			bigValue("—", "", 34)
+			cardFoot(locales.StatusNoStats())
+		})
 	})
 }
 
 // barsHeight is the height of a card's column chart.
 const barsHeight = 26
 
-// busyBefore reports whether any sample but the latest is above zero: with
-// none, the chart would be a row of empty slots.
-func busyBefore(vals []float64) bool {
-	for _, v := range vals[:max(len(vals)-1, 0)] {
-		if v > 0 {
-			return true
-		}
+// barsLive is a retained column chart of slots bars whose normalized values
+// (0..1) update reactively without recreating bar elements. Per-slot Memos
+// ensure unchanged bars skip style bindings on updates.
+func barsLive(slots int, col style.Color, valueAt func(slot int) (val float64, present bool)) {
+	type barState struct {
+		h      float32
+		active bool
 	}
-	return false
-}
-
-// bars is a card's small column chart of vals (0..1), oldest first, in
-// slots columns; slots without a value yet stay empty on the left.
-func bars(k *Tokens, vals []float64, slots int, col style.Color) {
 	ui.Row().Style(style.Height(barsHeight), style.Gap(3), style.Align(style.End)).Children(func() {
 		for i := range slots {
-			v, empty := 0.0, true
-			if j := i - (slots - len(vals)); j >= 0 {
-				v, empty = vals[j], false
-			}
-			bg := col.Alpha(0.85)
-			if empty || v == 0 {
-				bg = k.Track
-			}
-			ui.Box().Key(i).Style(style.Grow(1), style.Radius(radiusInner), style.Height(max(2, float32(v)*barsHeight)), style.Background(bg))
+			slot := i
+			bm := ui.NewMemo(func() barState {
+				v, ok := valueAt(slot)
+				if !ok || v == 0 {
+					return barState{h: 2, active: false}
+				}
+				return barState{h: max(2, float32(v)*barsHeight), active: true}
+			})
+			ui.Box().Key(slot).Style(
+				style.Grow(1),
+				style.Radius(radiusInner),
+				style.Height(func() style.Length { return style.Px(bm.Get().h) }),
+				style.Background(func() style.Color {
+					if !bm.Get().active {
+						return adaptiveInk.Track
+					}
+					return col.Alpha(0.85)
+				}),
+			)
 		}
 	})
 }
 
 // filesCard is the free space of the downloads folder's disk, and of the
 // temporary folder's when it says another.
-func (a *App) filesCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	st := sv.DownloadsStorage()
-	var total string
-	if st != nil && st.TotalBytes > 0 {
-		total = format.Bytes(st.TotalBytes)
+func (a *App) filesCard(sv *store.Server, span int) ui.Element {
+	type filesSnap struct {
+		hasDL    bool
+		dlFree   int64
+		dlTotal  int64
+		dlPath   string
+		dlErr    string
+		showTemp bool
+		tempFree int64
 	}
-	return moleCard(k, "files", span, k.TileDisk, icDisk, locales.SettingsNavFiles(), style.Color{}, []string{total}, func() {
-		if st == nil || st.Error != "" || st.TotalBytes == 0 {
-			bigValue(k, "—", "", 34)
-			why := locales.SettingsLogsNoSay()
-			if st != nil && st.Error != "" {
-				why = st.Error
-			}
-			cardFoot(k, why)
-			return
+	fm := ui.NewMemo(func() filesSnap {
+		_ = a.sig.revServer.Get()
+		var fs filesSnap
+		if st := sv.DownloadsStorage(); st != nil {
+			fs.hasDL = true
+			fs.dlFree, fs.dlTotal, fs.dlPath, fs.dlErr = st.FreeBytes, st.TotalBytes, st.Path, st.Error
 		}
-		v, unit := format.Scale(float64(st.FreeBytes))
-		bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 34)
-		used := 1 - float64(st.FreeBytes)/float64(st.TotalBytes)
-		meter(k, used, 8)
-		foot := locales.StatusUsed(st.Path, int(used*100+0.5))
 		sameVol, known := sv.SameVolume()
 		if t := sv.TempStorage(); t != nil && t.Error == "" && (!known || !sameVol) {
-			foot = locales.StatusTempFree(foot, format.Bytes(t.FreeBytes))
+			fs.showTemp = true
+			fs.tempFree = t.FreeBytes
 		}
-		cardFoot(k, foot)
+		return fs
+	})
+	totalChipMemo := ui.NewMemo(func() string {
+		fs := fm.Get()
+		if fs.hasDL && fs.dlTotal > 0 {
+			return format.Bytes(fs.dlTotal)
+		}
+		return ""
+	})
+	return moleCardLive("files", span, adaptiveInk.TileDisk, icDisk, locales.SettingsNavFiles(), style.Color{}, func() {
+		ui.DynamicOn(totalChipMemo.Get, func(ch string) {
+			if ch != "" {
+				chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+			}
+		})
+	}, func() {
+		ui.DynamicOn(fm.Get, func(fs filesSnap) {
+			if !fs.hasDL || fs.dlErr != "" || fs.dlTotal == 0 {
+				bigValue("—", "", 34)
+				why := locales.SettingsLogsNoSay()
+				if fs.dlErr != "" {
+					why = fs.dlErr
+				}
+				cardFoot(why)
+				return
+			}
+			v, unit := format.Scale(float64(fs.dlFree))
+			bigValue(format.Number(v, 2), locales.PanelFreeUnit(unit), 34)
+			used := 1 - float64(fs.dlFree)/float64(fs.dlTotal)
+			meter(used, 8)
+			foot := locales.StatusUsed(fs.dlPath, int(used*100+0.5))
+			if fs.showTemp {
+				foot = locales.StatusTempFree(foot, format.Bytes(fs.tempFree))
+			}
+			cardFoot(foot)
+		})
 	})
 }
 
 // meter is a bar of free space, filled to used (0..1) in the disk tiles'
 // gold.
-func meter(k *Tokens, used float64, h float32) {
+func meter(used float64, h float32) {
 	used = min(max(used, 0), 1)
-	ui.Row().Style(style.Height(h), style.Radius(radiusFull), style.Background(k.Track), style.Overflow(style.Clip)).Children(func() {
+	ui.Row().Style(style.Height(h), style.Radius(radiusFull), style.Background(adaptiveInk.Track), style.Overflow(style.Clip)).Children(func() {
 		// Rows do not stretch their children's height: each part sets it.
 		if used > 0 {
 			ui.Box().Style(style.Grow(float32(used)), style.Height(h), style.Radius(radiusFull), ui.GradientFill(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
@@ -584,102 +614,178 @@ func wrapperWords(w *client.WrapperStatus) account {
 	return account{word: locales.StatusSignedIn(), state: locales.SetupReady(), kind: pillOK, icon: icCheck, note: note}
 }
 
-func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	w := sv.Wrapper
-	st := accountState(w, sv.WrapperErr)
-	var chips []string
-	if w != nil && w.Ready {
-		switch {
-		case w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(sv.Accounts) == 0:
-			chips = []string{locales.StatusEngineRemote()}
-		case w.Remote != nil && w.Remote.Active && w.Remote.Ready:
-			chips = []string{locales.StatusEngineHybrid()}
-		default:
-			chips = []string{locales.StatusEngineNative()}
-		}
+func (a *App) accountCard(sv *store.Server, span int) ui.Element {
+	type accountSnap struct {
+		engineChip string
+		word       string
+		state      string
+		kind       pillKind
+		icon       *ui.SVG
+		note       string
+		hasWrapper bool
+		accSummary string
 	}
-	return moleCard(k, "account", span, k.TileSettings, icPerson, locales.SettingsNavAccount(), style.Color{}, chips, func() {
-		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-			display(st.word, 24).Style(style.SingleLine(true))
-			pill(k, st.kind, st.icon, st.state)
-		})
+	am := ui.NewMemo(func() accountSnap {
+		_ = a.sig.revServer.Get()
+		w := sv.Wrapper
+		st := accountState(w, sv.WrapperErr)
+		as := accountSnap{
+			word:       st.word,
+			state:      st.state,
+			kind:       st.kind,
+			icon:       st.icon,
+			note:       st.note,
+			hasWrapper: w != nil,
+		}
+		if w != nil && w.Ready {
+			switch {
+			case w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(sv.Accounts) == 0:
+				as.engineChip = locales.StatusEngineRemote()
+			case w.Remote != nil && w.Remote.Active && w.Remote.Ready:
+				as.engineChip = locales.StatusEngineHybrid()
+			default:
+				as.engineChip = locales.StatusEngineNative()
+			}
+		}
 		if w != nil && len(sv.Accounts) > 0 {
-			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-				for _, acc := range sv.Accounts {
-					col := k.Faint
-					if acc.State == client.AccountActive {
-						col = k.OK
+			var sb strings.Builder
+			for _, acc := range sv.Accounts {
+				fmt.Fprintf(&sb, "%s:%s:%s:%s;", acc.ID, acc.Name, acc.Region, acc.State)
+			}
+			as.accSummary = sb.String()
+		}
+		return as
+	})
+	engineChipMemo := ui.NewMemo(func() string { return am.Get().engineChip })
+	return moleCardLive("account", span, adaptiveInk.TileSettings, icPerson, locales.SettingsNavAccount(), style.Color{}, func() {
+		ui.DynamicOn(engineChipMemo.Get, func(ch string) {
+			if ch != "" {
+				chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+			}
+		})
+	}, func() {
+		ui.DynamicOn(am.Get, func(as accountSnap) {
+			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+				display(as.word, 24).Style(style.SingleLine(true))
+				pill(as.kind, as.icon, as.state)
+			})
+			if as.hasWrapper && len(sv.Accounts) > 0 {
+				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+					for _, acc := range sv.Accounts {
+						col := adaptiveInk.Faint
+						if acc.State == client.AccountActive {
+							col = adaptiveInk.OK
+						}
+						ui.Row().Key(acc.ID).Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Gap(7), style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(radiusFull), style.Background(col))
+							metaText(accountLabel(acc), 12).Style(style.SingleLine(true), style.Ellipsis("…"))
+						})
 					}
-					ui.Row().Key(acc.ID).Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Gap(7), style.Radius(radiusControl), style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2), style.Align(style.Center)).Children(func() {
-						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(radiusFull), style.Background(col))
-						metaText(accountLabel(acc), 12).Style(style.SingleLine(true), style.Ellipsis("…"))
-					})
+				})
+			}
+			if as.note != "" {
+				cardFoot(as.note)
+			}
+		})
+	})
+}
+
+func (a *App) syncCard(sv *store.Server, span int) ui.Element {
+	type syncSnap struct {
+		hasSync  bool
+		enabled  bool
+		interval int
+		foot     string
+	}
+	sm := ui.NewMemo(func() syncSnap {
+		_ = a.sig.revServer.Get()
+		l := sv.Sync
+		if l == nil {
+			return syncSnap{}
+		}
+		var foot string
+		if l.Enabled {
+			foot = syncFoot(syncShown(l))
+		}
+		return syncSnap{
+			hasSync:  true,
+			enabled:  l.Enabled,
+			interval: l.IntervalMinutes,
+			foot:     foot,
+		}
+	})
+	intervalChipMemo := ui.NewMemo(func() string {
+		ss := sm.Get()
+		if ss.hasSync && ss.interval > 0 {
+			return locales.StatusIntervalMin(ss.interval)
+		}
+		return ""
+	})
+	return moleCardLive("sync", span, adaptiveInk.TileSystem, icSync, locales.SettingsNavLibrarySync(), style.Color{}, func() {
+		ui.DynamicOn(intervalChipMemo.Get, func(ch string) {
+			if ch != "" {
+				chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+			}
+		})
+	}, func() {
+		ui.DynamicOn(sm.Get, func(ss syncSnap) {
+			if !ss.hasSync {
+				display("—", 24)
+				cardFoot(locales.StatusNoLibrarySync())
+				return
+			}
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				if ss.enabled {
+					display(locales.StatusOn(), 24)
+				} else {
+					display(locales.StatusOff(), 24)
 				}
 			})
-		}
-		if st.note != "" {
-			cardFoot(k, st.note)
-		}
-	})
-}
-
-func syncCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	l := sv.Sync
-	var chips []string
-	if l != nil && l.IntervalMinutes > 0 {
-		chips = []string{locales.StatusIntervalMin(l.IntervalMinutes)}
-	}
-	return moleCard(k, "sync", span, k.TileSystem, icSync, locales.SettingsNavLibrarySync(), style.Color{}, chips, func() {
-		if l == nil {
-			display("—", 24)
-			cardFoot(k, locales.StatusNoLibrarySync())
-			return
-		}
-		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-			if l.Enabled {
-				display(locales.StatusOn(), 24)
-			} else {
-				display(locales.StatusOff(), 24)
+			if ss.enabled {
+				cardFoot(ss.foot)
 			}
 		})
-		if l.Enabled {
-			cardFoot(k, syncFoot(syncShown(l)))
-		}
 	})
 }
 
-func hooksCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	h := sv.Hooks
-	var chips []string
-	if h != nil {
-		chips = []string{fmt.Sprint(len(h.Entries))}
+func (a *App) hooksCard(sv *store.Server, span int) ui.Element {
+	type hooksSnap struct {
+		hasHooks bool
+		enabled  bool
+		count    int
+		ran      int
+		foot     string
 	}
-	return moleCard(k, "hooks", span, k.TileQueue, icLink, locales.SettingsNavHooks(), style.Color{}, chips, func() {
-		if h == nil || len(h.Entries) == 0 || !h.Enabled {
-			display(locales.StatusNone(), 24)
-			foot := locales.StatusNoHooks()
-			if h != nil && len(h.Entries) > 0 {
-				foot = locales.StatusHooksOff()
-			}
-			cardFoot(k, foot)
-			return
+	hm := ui.NewMemo(func() hooksSnap {
+		_ = a.sig.revHooks.Get()
+		_ = a.sig.revServer.Get()
+		h := sv.Hooks
+		if h == nil {
+			return hooksSnap{foot: locales.StatusNoHooks()}
 		}
-		ran := 0
+		hs := hooksSnap{
+			hasHooks: true,
+			enabled:  h.Enabled,
+			count:    len(h.Entries),
+		}
+		if len(h.Entries) == 0 {
+			hs.foot = locales.StatusNoHooks()
+			return hs
+		}
+		if !h.Enabled {
+			hs.foot = locales.StatusHooksOff()
+			return hs
+		}
 		var parts []string
 		if sv.Stats != nil {
 			for _, o := range sv.Stats.Hooks {
-				ran += o.Succeeded + o.Failed
+				hs.ran += o.Succeeded + o.Failed
 				if o.Failed > 0 {
 					parts = append(parts, fmt.Sprintf("%s ✗ %d", o.Name, o.Failed))
 				} else {
 					parts = append(parts, o.Name+" ✓")
 				}
 			}
-		}
-		if ran > 0 {
-			display(locales.StatusRanCount(ran), 24)
-		} else {
-			display(locales.StatusIdle(), 24)
 		}
 		if len(parts) == 0 {
 			names := make([]string, 0, len(h.Entries))
@@ -688,7 +794,27 @@ func hooksCard(k *Tokens, sv *store.Server, span int) ui.Element {
 			}
 			parts = []string{strings.Join(names, " · ")}
 		}
-		cardFoot(k, strings.Join(parts, " · "))
+		hs.foot = strings.Join(parts, " · ")
+		return hs
+	})
+	hasHooksMemo := ui.NewMemo(func() bool { return hm.Get().hasHooks })
+	countMemo := ui.NewMemo(func() int { return hm.Get().count })
+	return moleCardLive("hooks", span, adaptiveInk.TileQueue, icLink, locales.SettingsNavHooks(), style.Color{}, func() {
+		ui.Show(hasHooksMemo.Get, func() {
+			chipF(style.Color{}, "%d", countMemo).Style(style.Shrink(1), style.MinWidth(0))
+		})
+	}, func() {
+		displayFn(func() string {
+			hs := hm.Get()
+			if !hs.hasHooks || hs.count == 0 || !hs.enabled {
+				return locales.StatusNone()
+			}
+			if hs.ran > 0 {
+				return locales.StatusRanCount(hs.ran)
+			}
+			return locales.StatusIdle()
+		}, 24)
+		cardFootFn(func() string { return hm.Get().foot })
 	})
 }
 

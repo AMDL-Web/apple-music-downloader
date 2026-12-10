@@ -20,7 +20,7 @@ const wallTile, wallCompact, wallGap = 64, 44, 12
 // latestHero shows the download that finished last while nothing
 // downloads, where the "downloading now" hero goes and in its colors: its
 // motion cover, and how much landed where the percent would be.
-func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
+func (a *App) latestHero(initial *store.Job, compact bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {
@@ -33,16 +33,23 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 	if compact {
 		size = heroCoverCompact
 	}
-	hcLive := newHeroColorsLive(func() heroColors {
-		_ = a.sig.rev.Get()
+	c := ui.Current()
+	hcLive := a.newHeroColorsLive(c, func() heroColors {
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.appRuntime.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
-		return heroColorsFor(jobPalette(j, hasVideo), k)
+		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
 	ui.Row().Style(s.Padding(18, 28, 20, 28), s.Gap(28), s.Align(s.End)).Children(func() {
 		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revQueue.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.appRuntime.Get()
 				j := curJob()
 				var video *ui.VideoPlayer
 				if !compact {
@@ -50,7 +57,10 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 				}
 				pal := jobPalette(j, video != nil)
 				return widgets.Cover{
-					Image:       a.Art.Get(j.ArtworkURL, int(size*2)),
+					ArtTemplate: j.ArtworkURL,
+					ArtPx:       int(size * 2),
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
 					Placeholder: pal.Bg,
 					Size:        size,
 					Radius:      radiusCover,
@@ -78,24 +88,33 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 				}
 				return locales.LatestDownload()
 			}
-			a.heroNames(k, curJob, kickerFn, hcLive, compact, namesW)
+			a.heroNames(curJob, kickerFn, hcLive, compact, namesW)
 		})
 		if compact {
 			return
 		}
 		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true)).Children(func() {
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revQueue.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.appRuntime.Get()
 				return curJob().Bytes() > 0
 			}, func() {
 				ui.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
 					displayFn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revQueue.Get()
+						_ = a.sig.revRecords.Get()
+						_ = a.sig.appRuntime.Get()
 						num, _, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
 						return num
 					}, 52).Style(s.LetterSpacing(-1.5), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
 					ui.Text(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+						_ = a.sig.revQueue.Get()
+						_ = a.sig.revRecords.Get()
+						_ = a.sig.appRuntime.Get()
 						_, unit, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
 						return unit
 					}).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
@@ -103,7 +122,10 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.DynamicOn(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revQueue.Get()
+					_ = a.sig.revRecords.Get()
+					_ = a.sig.appRuntime.Get()
 					return a.revealDir(curJob())
 				}, func(dir string) {
 					openDetails := func() {
@@ -121,7 +143,7 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 						})
 						return
 					}
-					button(k, buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
+					button(buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
 					b := ui.ButtonBase().Style(
 						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
 						s.Align(s.Center), s.Justify(s.Center),
@@ -141,7 +163,7 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 // recentWall is the downloads that finished before the hero's, newest
 // first, as one row of covers as wide as the screen. A cover opens its
 // page, and its motion cover plays under the pointer.
-func (a *App) recentWall(k *Tokens, compact func() bool) {
+func (a *App) recentWall(compact func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	type wallSnap struct {
@@ -188,7 +210,10 @@ func (a *App) recentWall(k *Tokens, compact func() bool) {
 		size float32
 	}
 	ui.DynamicOn(func() wallMountKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.appRuntime.Get()
 		ws := wallInfo()
 		if len(ws.jobs) == 0 {
 			return wallMountKey{}
@@ -199,7 +224,10 @@ func (a *App) recentWall(k *Tokens, compact func() bool) {
 			return
 		}
 		doneCount := func() int {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revQueue.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.appRuntime.Get()
 			if a.Store.Queue.Summary != nil {
 				return a.Store.QueueCount(store.TabDone)
 			}
@@ -207,40 +235,32 @@ func (a *App) recentWall(k *Tokens, compact func() bool) {
 		}
 		ui.Column().Style(s.Padding(0, 28, 10, 28), s.Gap(8)).Children(func() {
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revQueue.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.appRuntime.Get()
 				return doneCount() > wallInfo().shown
 			}, func() {
 				ui.Row().Children(func() {
 					ui.Spacer()
 					metaTextFn(func() string {
 						return locales.LatestDownloadedCount(doneCount())
-					}, 11).Style(s.TextColor(k.Muted))
+					}, 11).Style(s.TextColor(adaptiveInk.Muted))
 				})
 			})
 			ui.Row().Style(s.Gap(wallGap), s.Padding(2, 0, 4, 0)).Children(func() {
-				findJob := func(id string) *store.Job {
-					if j := a.Store.Job(id); j != nil {
-						return j
-					}
-					for _, j := range a.Store.Jobs {
-						if j.ID == id {
-							return j
-						}
-					}
-					return nil
-				}
-				ui.For(func() []string {
-					_ = a.sig.rev.Get()
-					ws := wallInfo()
-					ids := make([]string, len(ws.jobs))
-					for i, j := range ws.jobs {
-						ids[i] = j.ID
-					}
-					return ids
-				}, func(id string) string { return id }, func(id string) {
-					if j := findJob(id); j != nil {
-						a.wallCover(k, j, mk.size)
-					}
+				wallStore := ui.NewStore(makeWallJobSnaps(ui.Untrack(func() []*store.Job { return wallInfo().jobs })))
+				ui.Watch(func() [3]uint64 {
+					_ = compact()
+					return [3]uint64{a.sig.revJobStatus.Get(), uint64(winSize.Get().Width), a.sig.revQueue.Get()}
+				}, func(_, _ [3]uint64) {
+					fresh := makeWallJobSnaps(wallInfo().jobs)
+					wallStore.Update(func(dst *[]wallJobSnap) {
+						ui.Reconcile(dst, fresh, func(st wallJobSnap) string { return st.ID })
+					})
+				})
+				ui.ForStore(wallStore, func(st wallJobSnap) string { return st.ID }, func(item *ui.Store[wallJobSnap]) {
+					a.wallCover(item, mk.size)
 				})
 			})
 		})
@@ -252,29 +272,27 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 // wallCover is one cover of the recent row, lifted and playing its motion
 // cover while hovered, and while the album page flies from or back to it,
 // so that the cover landing here goes on playing, then fades out.
-func (a *App) wallCover(k *Tokens, initial *store.Job, size float32) {
-	jobID := initial.ID
-	curJob := func() *store.Job {
-		if j := a.Store.Job(jobID); j != nil {
-			return j
+func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
+	jobID := item.Peek().ID
+	nameMemo := item.Select(func(st *wallJobSnap) string { return st.asJob().Name() })
+	coverMemo := item.Select(func(st *wallJobSnap) struct {
+		artURL, motionURL, bg string
+	} {
+		return struct {
+			artURL, motionURL, bg string
+		}{
+			artURL:    st.ArtworkURL,
+			motionURL: st.MotionArtworkURL,
+			bg:        st.BgColor,
 		}
-		for _, j := range a.Store.Jobs {
-			if j.ID == jobID {
-				return j
-			}
-		}
-		return initial
-	}
+	})
 	hover := ui.NewSignal(false)
 	lift := ui.AnimateTo(func() float32 {
 		return pick[float32](hover.Get(), 1, 0)
 	}, ui.Snappy)
 	t := ui.ButtonBase().Key(jobID).Style(
 		s.Width(size), s.Height(size), s.Cursor(s.CursorPointer),
-	).Label(func() string {
-		_ = a.sig.rev.Get()
-		return curJob().Name()
-	}).OnHover(func(in bool) {
+	).Label(nameMemo.Get).OnHover(func(in bool) {
 		hover.Set(in)
 	}).OnClick(func() {
 		a.openingFrom("wall:" + jobID)
@@ -309,16 +327,18 @@ func (a *App) wallCover(k *Tokens, initial *store.Job, size float32) {
 		a.flySourceCoverFn(frame, "wall:"+jobID, radiusControl, nil, nil, lift.Peek)
 		cover := func() {
 			widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
 				_ = a.sig.fly.Get()
-				j := curJob()
+				cv := coverMemo.Get()
 				var video *ui.VideoPlayer
 				if hover.Get() || (a.fly.moving && a.fly.from == "wall:"+jobID) {
-					video = a.motionPlayer(j.MotionArtworkURL)
+					video = a.motionPlayer(cv.motionURL)
 				}
 				return widgets.Cover{
-					Image:       a.Art.Get(j.ArtworkURL, int(size*2)),
-					Placeholder: jobPalette(j, false).Bg,
+					ArtTemplate: cv.artURL,
+					ArtPx:       int(size * 2),
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
+					Placeholder: ParsePalette(cv.bg, "", "", "", "").Bg,
 					Size:        size,
 					Radius:      radiusControl,
 					Color:       1,

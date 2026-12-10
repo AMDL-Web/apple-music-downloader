@@ -74,12 +74,13 @@ const (
 )
 
 // drawGlow fills r with the backdrop's discs in light and deep over
-// ground, all three straight colors.
+// ground, resolving any themed colors against the active painter theme.
 func drawGlow(p *ui.Painter, r ui.Rect, ground, light, deep s.Color) {
+	th := p.Theme()
 	v := glow.NewValues()
-	setColor(v, glowGround, ground)
-	setColor(v, glowLight, light)
-	setColor(v, glowDeep, deep)
+	setColor(v, glowGround, th.Resolve(ground))
+	setColor(v, glowLight, th.Resolve(light))
+	setColor(v, glowDeep, th.Resolve(deep))
 	v.Vec3(glowLightDisc, lightX, lightY, lightR).Vec3(glowDeepDisc, r.W-deepRight, deepY, deepR).Float(glowSigma, glowSigmaDIPs)
 	glow.Draw(p, r, shader.Options{Values: v})
 }

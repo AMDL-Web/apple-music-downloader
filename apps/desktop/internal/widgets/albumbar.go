@@ -49,38 +49,75 @@ func ShowAlbumBar(key any, read func() AlbumBar) ui.Element {
 	d.doneAnim = ui.NewAnimated(float32(b0.Album.Done), stageAnimation)
 	d.live = float32(b0.Album.Live)
 	d.done = float32(b0.Album.Done)
+	heightSig := ui.NewSignal(d.h)
 	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill),
 		style.Height(func() style.Length {
-			h := read().Height
-			if h == 0 {
-				h = 6
-			}
-			return style.Px(h)
+			return style.Px(heightSig.Get())
 		}),
 	)
-	ui.Watch(func() [2]float32 {
-		a := read().Album
-		return [2]float32{float32(a.Live), float32(a.Done)}
-	}, func(v, _ [2]float32) {
-		d.liveAnim.Set(v[0])
-		// The solid fill eases out to its new end, so a newly lit cell sweeps in.
-		d.doneAnim.Set(v[1])
-	})
-	ui.Effect(func() {
+	ui.WatchFunc(func() albumBarFrame {
 		b := read()
 		h := b.Height
 		if h == 0 {
 			h = 6
 		}
-		d.b, d.h = b, h
-		d.live = d.liveAnim.Get()
-		d.done = d.doneAnim.Get()
-		d.reduce = b.Still || c.Preferences().ReduceMotion
+		return albumBarFrame{
+			b:      b,
+			h:      h,
+			reduce: b.Still || c.Preferences().ReduceMotion,
+		}
+	}, func(next, _ albumBarFrame) {
+		if next.h != d.h {
+			heightSig.Set(next.h)
+		}
+		d.b, d.h, d.reduce = next.b, next.h, next.reduce
+		d.liveAnim.Set(float32(next.b.Album.Live))
+		// The solid fill eases out to its new end, so a newly lit cell sweeps in.
+		d.doneAnim.Set(float32(next.b.Album.Done))
+		d.live = d.liveAnim.Peek()
+		d.done = d.doneAnim.Peek()
+		el.Repaint()
+	}, albumBarFrameEqual)
+	ui.Watch(func() [2]float32 {
+		return [2]float32{d.liveAnim.Get(), d.doneAnim.Get()}
+	}, func(v, _ [2]float32) {
+		if d.live == v[0] && d.done == v[1] {
+			return
+		}
+		d.live, d.done = v[0], v[1]
 		el.Repaint()
 	})
 	el.Draw(d.fn)
 	return el
+}
+
+type albumBarFrame struct {
+	b      AlbumBar
+	h      float32
+	reduce bool
+}
+
+func albumBarEqual(a, b AlbumBar) bool {
+	if a.Completed != b.Completed || a.Skipped != b.Skipped || a.Failed != b.Failed ||
+		a.Cancelled != b.Cancelled || a.Working != b.Working || a.Live != b.Live ||
+		a.Track != b.Track || a.Resolving != b.Resolving || a.Still != b.Still || a.Height != b.Height {
+		return false
+	}
+	if a.Album.Percent != b.Album.Percent || a.Album.Ticks != b.Album.Ticks ||
+		a.Album.Live != b.Album.Live || a.Album.Done != b.Album.Done || len(a.Album.Runs) != len(b.Album.Runs) {
+		return false
+	}
+	for i := range a.Album.Runs {
+		if a.Album.Runs[i] != b.Album.Runs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func albumBarFrameEqual(a, b albumBarFrame) bool {
+	return a.h == b.h && a.reduce == b.reduce && albumBarEqual(a.b, b.b)
 }
 
 // albumDraw is an AlbumBar's drawing state, retained with its element.

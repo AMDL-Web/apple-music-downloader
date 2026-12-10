@@ -47,7 +47,7 @@ const (
 // bar that starts the links floating over them, laid out in page, the width
 // the sidebar leaves. Empty, the field waits at the page's optical center;
 // the first character docks it at the top.
-func (a *App) home(k *Tokens, page func() float32) {
+func (a *App) home(page func() float32) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
@@ -57,7 +57,7 @@ func (a *App) home(k *Tokens, page func() float32) {
 	// A download's sheet reads the server's codec priority (download).
 	s.WatchConfig()
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
 		return s.Client() != nil
 	}, func(connected, _ bool) {
 		if connected {
@@ -67,7 +67,7 @@ func (a *App) home(k *Tokens, page func() float32) {
 
 	// Keep the retained field signal aligned with any programmatic Omni.Text writes.
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
 		return s.Omni.Text
 	}, func(txt, _ string) {
 		a.fieldTxt = txt
@@ -80,7 +80,7 @@ func (a *App) home(k *Tokens, page func() float32) {
 	// start catalog searches without remounting home.
 	firstTerm := true
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
 		term, _ := a.searchText()
 		return term
 	}, func(term, _ string) {
@@ -101,7 +101,8 @@ func (a *App) home(k *Tokens, page func() float32) {
 	})
 
 	isDocked := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		return strings.TrimSpace(s.Omni.Text) != "" || s.Search.Artist.ID != ""
 	}
 	ui.Watch(isDocked, func(docked, _ bool) {
@@ -128,7 +129,8 @@ func (a *App) home(k *Tokens, page func() float32) {
 		return winSize.Get().Width
 	}
 	contentWidth := func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		pw := pageWidth()
 		padX := float32(32)
 		if a.isCompact() {
@@ -140,7 +142,8 @@ func (a *App) home(k *Tokens, page func() float32) {
 		return min(contentWidth(), fieldMaxWidth)
 	}
 	bottomPad := func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		if a.dockShown() {
 			return dockBottom + dockHeight + 24
 		}
@@ -180,7 +183,8 @@ func (a *App) home(k *Tokens, page func() float32) {
 	})
 
 	bodyKind := func() homeBodyKind {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		inArtist := s.Search.Artist.ID != ""
 		if strings.TrimSpace(s.Omni.Text) == "" && !inArtist {
 			return homeBodyNone
@@ -212,7 +216,7 @@ func (a *App) home(k *Tokens, page func() float32) {
 				style.Padding(homeTop, 0, 0, 0),
 				style.Align(style.Center),
 			).Children(func() {
-				a.homeField(k, fieldWidth)
+				a.homeField(fieldWidth)
 			})
 			ui.DynamicOn(bodyKind, func(kind homeBodyKind) {
 				switch kind {
@@ -225,7 +229,7 @@ func (a *App) home(k *Tokens, page func() float32) {
 							style.Width(style.Fill), style.Align(style.Center),
 							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
 						).Children(func() {
-							a.linkCards(k, fieldWidth)
+							a.linkCards(fieldWidth)
 						})
 					}).Style(style.Grow(1), style.Width(style.Fill))
 					a.flyEdge(results)
@@ -236,20 +240,21 @@ func (a *App) home(k *Tokens, page func() float32) {
 							style.Width(style.Fill), style.Align(style.Center),
 							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
 						).Children(func() {
-							searchMessage(k, icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
+							searchMessage(icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
 						})
 					}).Style(style.Grow(1), style.Width(style.Fill))
 					a.flyEdge(results)
 				case homeBodySearch:
-					a.searchStage(k, contentWidth, bottomPad)
+					a.searchStage(contentWidth, bottomPad)
 				}
 			})
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revArtist.Get()
 			return a.dockShown()
 		}, func() {
-			a.dock(k, func() float32 { return min(contentWidth(), 600) })
+			a.dock(func() float32 { return min(contentWidth(), 600) })
 		})
 	})
 }
@@ -277,7 +282,7 @@ func (a *App) dockMotion() style.Attr {
 // the links, and Down moves keyboard focus into the results grid while
 // Left/Right edit text normally. It grows with its text, and its bottom
 // edge drags it taller or shorter.
-func (a *App) homeField(k *Tokens, width func() float32) {
+func (a *App) homeField(width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	o := &s.Omni
@@ -295,8 +300,6 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 
 	drawnSig := ui.NewSignal(a.fieldDrawn)
 	dragging := ui.NewSignal(false)
-	boxHover := ui.NewSignal(false)
-	edgeHover := ui.NewSignal(false)
 
 	// Clearing the field forgets any manually dragged height.
 	ui.Watch(func() bool {
@@ -306,7 +309,6 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 			a.fieldDrawn = 0
 			drawnSig.Set(0)
 			dragging.Set(false)
-			edgeHover.Set(false)
 		}
 	})
 
@@ -318,10 +320,7 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 		return min(max(d, fieldHeight), tallest())
 	}
 
-	shade, deep := style.RGBA(0, 0, 0, 0.32), style.RGBA(0, 0, 0, 0.45)
-	if !k.Dark {
-		shade, deep = style.RGBA(20, 22, 34, 0.12), style.RGBA(20, 22, 34, 0.18)
-	}
+	shade, deep := adaptiveInk.HomeShadowRest, adaptiveInk.HomeShadowLift
 
 	// Links dragged over the window land here: the field rises to them.
 	lift := ui.Box().Style(
@@ -340,7 +339,7 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 			return style.Transform{}
 		}),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true, Shadow: true}),
-	)
+	).Group()
 
 	initH := float32(fieldHeight)
 	if d := ui.Untrack(effectiveDrawn); d > 0 {
@@ -357,7 +356,7 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 			style.Padding(padField),
 			style.Gap(12),
 			style.Radius(radiusCard),
-			style.Background(k.Raise),
+			style.Background(adaptiveInk.Raise),
 			style.Overflow(style.Clip),
 			style.BorderWidth(func() float32 {
 				if over() {
@@ -367,9 +366,9 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 			}),
 			style.BorderColor(func() style.Color {
 				if over() {
-					return k.Accent
+					return adaptiveInk.Accent
 				}
-				return k.Line2
+				return adaptiveInk.Line2
 			}),
 			style.BorderStyle(func() style.LineStyle {
 				if over() {
@@ -387,23 +386,22 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 		// A click in the field's room around its text puts the caret in.
 		box.OnClick(func() {
 			a.searchKeyed = false
-			a.Sync()
+			a.syncSearchSel()
 			if a.field != nil && a.field.Valid() {
 				a.field.Focus()
 			}
 		})
-		box.OnHover(func(in bool) { boxHover.Set(in) })
 
 		var in *ui.TextAreaElement
 		box.Children(func() {
 			hasLinksOrOver := func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revOmni.Get()
 				return len(o.Links) > 0 || over()
 			}
 			well := float32(fieldHeight - 2*padField)
 			ui.Box().Style(
 				style.Width(well), style.Height(well), style.NoShrink(true),
-				style.Radius(radiusWell), style.Background(k.Raise2),
+				style.Radius(radiusWell), style.Background(adaptiveInk.Raise2),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
 				ui.Icon(func() *ui.SVG {
@@ -415,9 +413,9 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 					style.FontSize(20),
 					style.TextColor(func() style.Color {
 						if hasLinksOrOver() {
-							return k.Accent
+							return adaptiveInk.Accent
 						}
-						return k.Muted
+						return adaptiveInk.Muted
 					}),
 				)
 			})
@@ -465,7 +463,7 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 				)
 
 			ui.Effect(func() {
-				_ = a.sig.rev.Get()
+				_ = a.sig.focusFieldReq.Get()
 				if a.focusField && a.field != nil && a.field.Valid() {
 					a.focusField = false
 					a.field.Focus()
@@ -478,19 +476,19 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 					style.Width(32), style.Height(32), style.NoShrink(true),
 					style.Margin(8, 8, 0, 0), style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
-					style.Background(k.Raise2), style.Hover(style.Background(k.Track)),
+					style.Background(adaptiveInk.Raise2), style.Hover(style.Background(adaptiveInk.Track)),
 					style.Cursor(style.CursorPointer),
 				).Label(locales.HomeClearField()).OnClick(func() {
 					a.clearField()
 				}).Children(func() {
-					ui.Icon(icCross).Style(style.FontSize(14), style.TextColor(k.Muted))
+					ui.Icon(icCross).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				})
 			}, func() {
 				ui.Row().Style(
 					style.Padding(3, 7, 3, 7), style.Margin(0, 6, 0, 0),
-					style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(k.Line2),
+					style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 				).Children(func() {
-					mono(shortcutLabel, 11).Style(style.TextColor(k.Muted))
+					mono(shortcutLabel, 11).Style(style.TextColor(adaptiveInk.Muted))
 				})
 			})
 		})
@@ -528,7 +526,6 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(-4),
 				style.Height(10), style.Cursor(style.CursorResizeNS),
 			).Label(locales.HomeFieldHeight())
-			edge.OnHover(func(in bool) { edgeHover.Set(in) })
 			edge.OnPointer(func(ev ui.PointerEvent) {
 				if ev.Button != 0 && (ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove) {
 					return
@@ -564,16 +561,16 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 				}
 			})
 
-			// A grip shows where the edge drags while the pointer is near.
-			gripShown := ui.AnimateTo(func() float32 {
-				return pick[float32](boxHover.Get() || edgeHover.Get() || dragging.Get(), 1, 0)
-			}, ui.Snappy)
+			// A grip shows where the edge drags while the pointer is over lift or dragging.
 			ui.Row().Key("grip").Style(
 				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(4),
 				style.Justify(style.Center),
-				ui.LiveOpacity(gripShown),
+				style.Opacity(0),
+				style.GroupHover(style.Opacity(1)),
+				style.When(dragging, style.Opacity(1)),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy, Opacity: true}),
 			).PassThrough(true).Children(func() {
-				ui.Box().Style(style.Width(28), style.Height(4), style.Radius(radiusFull), style.Background(k.Line2))
+				ui.Box().Style(style.Width(28), style.Height(4), style.Radius(radiusFull), style.Background(adaptiveInk.Line2))
 			})
 		})
 	})
@@ -651,7 +648,8 @@ func (a *App) homeKeys() {
 		a.Sync()
 	})
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		term, long := a.searchText()
 		return (term != "" && !long) || s.Search.Artist.ID != ""
 	}, func() {

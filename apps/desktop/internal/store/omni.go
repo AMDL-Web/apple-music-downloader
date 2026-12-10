@@ -110,6 +110,7 @@ func (s *Store) SetOmniText(text string) {
 	// A new array: a view ranging over the links when one of its rows'
 	// remove buttons changes the text goes on over the links it began with.
 	o.Links = nil
+	s.markDirty(DirtyOmni)
 	var fresh []*Link
 	if _, singleISRC := StandaloneISRC(text); !singleISRC {
 		for _, u := range FindLinks(text) {
@@ -154,6 +155,7 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 			default:
 				l.State, l.Err = LinkFailed, Reason(err)
 			}
+			s.markDirty(DirtyOmni)
 		})
 	}()
 }
@@ -261,6 +263,7 @@ func (s *Store) Submit() {
 	}
 	o := &s.Omni
 	o.Submitting, o.SubmitSince = true, s.now()
+	s.markDirty(DirtyOmni)
 	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		o.Submitting = false
 		o.Result = &res
@@ -273,6 +276,7 @@ func (s *Store) Submit() {
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
+		s.markDirty(DirtyOmni)
 	})
 }
 
