@@ -201,9 +201,11 @@ type DownloadConfig struct {
 	LyricsFiles        []string `yaml:"lyrics_files" json:"lyrics_files"`
 	LyricsTiming       string   `yaml:"lyrics_timing" json:"lyrics_timing"`
 	LyricsExtras       []string `yaml:"lyrics_extras" json:"lyrics_extras"`
-	ALACMaxSampleRate  int      `yaml:"alac_max_sample_rate" json:"alac_max_sample_rate"`
-	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
-	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
+	ALACMaxSampleRate    int    `yaml:"alac_max_sample_rate" json:"alac_max_sample_rate"`
+	ALACMaxBitDepth      int    `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
+	LosslessFormat       string `yaml:"lossless_format" json:"lossless_format"`
+	FLACCompressionLevel int    `yaml:"flac_compression_level" json:"flac_compression_level"`
+	CheckIntegrity       bool   `yaml:"check_integrity" json:"check_integrity"`
 	// ALACEscapeRepair controls how upstream-damaged Apple Music ALAC escape
 	// frames are handled when CheckIntegrity is enabled:
 	//   - "none": keep decrypted ALAC packets bit-identical without patching
@@ -228,6 +230,16 @@ type DownloadConfig struct {
 }
 
 const (
+	// LosslessFormatALAC keeps downloaded ALAC streams in their native Apple
+	// Lossless .m4a container (default).
+	LosslessFormatALAC = "alac"
+	// LosslessFormatFLAC losslessly transcodes downloaded ALAC streams into
+	// native .flac files in pure Go while leaving lossy/Dolby codecs as .m4a.
+	LosslessFormatFLAC = "flac"
+
+	// DefaultFLACCompressionLevel matches libFLAC's default effort level (5).
+	DefaultFLACCompressionLevel = 5
+
 	// ALACEscapeRepairNone leaves decrypted ALAC packets completely untouched
 	// (no TYPE_END patching and no concealment) while still verifying integrity
 	// and reporting upstream-damaged escape frames.
@@ -319,7 +331,9 @@ func Default() Config {
 			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
 			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
-			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
+			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,
+			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
+			CheckIntegrity: true,
 			ALACEscapeRepair:     ALACEscapeRepairEndOnly,
 			MediaCDNIP:           "",
 			RadioDurationSeconds: 30,

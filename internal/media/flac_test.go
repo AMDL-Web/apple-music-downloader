@@ -273,6 +273,88 @@ func TestRewriteFLACLyricsInPlaceAndOverflow(t *testing.T) {
 	}
 }
 
+func TestFLACPathsAndResetRetarget(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = "/music"
+	cfg.Download.LosslessFormat = config.LosslessFormatFLAC
+	cfg.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec}]"
+
+	song := applemusic.Song{
+		ID: "1", Name: "Nikes", ArtistName: "Frank Ocean", AlbumName: "Blonde", AlbumArtist: "Frank Ocean", TrackNumber: 1,
+	}
+	album := applemusic.Collection{ID: "a1", Name: "Blonde", Artist: "Frank Ocean", Tracks: []applemusic.Song{song}}
+	p := libraryPlacement{Album: album, Index: 1, Number: 1}
+
+	if got := libraryTrackPathFor(cfg, p, "alac", "24-bit/96 kHz"); got != filepath.Join("/music", "library", "Frank Ocean", "Blonde", "01. Nikes [FLAC].flac") {
+		t.Fatalf("ALAC->FLAC path = %q", got)
+	}
+	if got := libraryTrackPathFor(cfg, p, "aac", "256Kbps"); got != filepath.Join("/music", "library", "Frank Ocean", "Blonde", "01. Nikes [AAC].m4a") {
+		t.Fatalf("AAC fallback path = %q, want .m4a", got)
+	}
+	if got := lyricsSidecarPath("/music/01. Nikes.flac", "lrc"); got != "/music/01. Nikes.lrc" {
+		t.Fatalf("lyricsSidecarPath(.flac, lrc) = %q", got)
+	}
+	if got := lyricsSidecarPath("/music/01. Nikes.flac", "ttml"); got != "/music/01. Nikes.ttml" {
+		t.Fatalf("lyricsSidecarPath(.flac, ttml) = %q", got)
+	}
+
+	// Extra quality suffix off a .flac main path must strip .flac cleanly.
+	cfg.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}"
+	extraTarget := trackTarget{collectionType: applemusic.TypeAlbum, extra: true, mainPath: "/music/library/Frank Ocean/Blonde/01. Nikes.flac"}
+	if got := extraTarget.outputPath(cfg, song, "ec3", "768Kbps"); got != "/music/library/Frank Ocean/Blonde/01. Nikes [EC3 768Kbps].m4a" {
+		t.Fatalf("extra ec3 off .flac main = %q", got)
+	}
+
+	// Resetting a previously completed .m4a slot under lossless_format=flac
+	// retargets the extension to .flac while keeping folder and stem intact.
+	resetTarget := trackTarget{
+		collectionType: applemusic.TypeAlbum,
+		fixedPath:      "/music/library/Frank Ocean/Blonde/01. Nikes.m4a",
+		replace:        true,
+	}
+	if got := resetTarget.outputPath(cfg, song, "alac", "24-bit/96 kHz"); got != "/music/library/Frank Ocean/Blonde/01. Nikes.flac" {
+		t.Fatalf("reset retarget .m4a -> .flac = %q", got)
+	}
+	// Non-replacing fixedPath stays pinned to the existing file.
+	pinnedTarget := trackTarget{
+		collectionType: applemusic.TypeAlbum,
+		fixedPath:      "/music/library/Frank Ocean/Blonde/01. Nikes.m4a",
+		replace:        false,
+	}
+	if got := pinnedTarget.outputPath(cfg, song, "alac", "24-bit/96 kHz"); got != "/music/library/Frank Ocean/Blonde/01. Nikes.m4a" {
+		t.Fatalf("non-replacing fixedPath changed = %q", got)
+	}
+}
+
+func TestReadAdoptedAudioInfoFLAC(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "in.wav")
+	m4aPath := filepath.Join(dir, "in.m4a")
+	flacPath := filepath.Join(dir, "out.flac")
+	if err := writeFLACTestWAV(wavPath, 96000, 2, 24, synthFLACTestPCM(5000, 2, 24)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", "-sample_fmt", "s32p", m4aPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg alac: %v (%s)", err, string(out))
+	}
+	if _, err := transcodeALACToFLAC(context.Background(), m4aPath, flacPath, 5, nil, nil); err != nil {
+		t.Fatalf("transcode: %v", err)
+	}
+	info := readAdoptedAudioInfo(flacPath)
+	if info.entry != "flac" || info.codec != "flac" || info.bitDepth != 24 || info.sampleRate != 96000 || info.quality != "24-bit/96 kHz" {
+		t.Fatalf("readAdoptedAudioInfo(flac) = %+v", info)
+	}
+	if codec, same := adoptedCodec(info.entry, "alac"); codec != "flac" || !same {
+		t.Fatalf("adoptedCodec(flac, alac) = (%q, %v), want (flac, true)", codec, same)
+	}
+}
+
 func makeTestJPEG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

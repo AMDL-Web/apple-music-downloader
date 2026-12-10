@@ -258,9 +258,24 @@ func readSampleEntry(path string) (string, error) {
 	return info.entry, nil
 }
 
-// readAdoptedAudioInfo reads the audio sample entry and (for ALAC) exact bit
-// depth / sample rate from path using box headers only.
+// readAdoptedAudioInfo reads the container codec and (for ALAC/FLAC) exact bit
+// depth / sample rate from path using headers only.
 func readAdoptedAudioInfo(path string) adoptedAudioInfo {
+	if isFLACFilePath(path) || isFLACMagic(path) {
+		if si, err := readFLACStreamInfo(path); err == nil {
+			info := adoptedAudioInfo{
+				entry:      "flac",
+				codec:      "flac",
+				bitDepth:   si.BitsPerSample,
+				sampleRate: si.SampleRate,
+			}
+			if si.BitsPerSample > 0 && si.SampleRate > 0 {
+				info.quality = fmt.Sprintf("%d-bit/%d kHz", si.BitsPerSample, si.SampleRate/1000)
+			}
+			return info
+		}
+		return adoptedAudioInfo{}
+	}
 	entries, err := readMP4AudioEntries(path)
 	if err != nil {
 		return adoptedAudioInfo{}

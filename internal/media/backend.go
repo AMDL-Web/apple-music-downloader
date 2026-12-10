@@ -91,6 +91,11 @@ type mediaBackend interface {
 	stageFile(path string, data []byte) (install func() error, discard func(), err error)
 	// tag writes metadata, lyrics and cover art into the staged file.
 	tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error
+	// transcodeToFLAC losslessly converts a verified staged ALAC file into a
+	// tagged native FLAC staging file (with Vorbis Comment, optional picture
+	// block, and 16 KiB padding) and returns a cleanup callback for the new
+	// staging file.
+	transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error)
 	// commit moves the staged file to outPath and returns its final size; see
 	// finalizeToOutput for why this is the only way a track reaches outPath.
 	commit(staged stagedFile, outPath string) (int64, error)
@@ -485,10 +490,42 @@ func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.S
 	return m.d.mp4.writeMetadata(ctx, staged.path, song, lyrics, cover)
 }
 
+func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error) {
+	f, err := os.CreateTemp(m.cfg().Download.TempDir, "flat-*.flac")
+	if err != nil {
+		return stagedFile{}, flacTranscodeResult{}, nil, err
+	}
+	flacPath := f.Name()
+	_ = f.Close()
+	cleanup := func() { _ = os.Remove(flacPath) }
+
+	embedCover := cover
+	if !m.cfg().Download.EmbedCover {
+		embedCover = nil
+	}
+	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	res, err := transcodeALACToFLAC(ctx, staged.path, flacPath, compressionLevel, tags, embedCover)
+	if err != nil {
+		cleanup()
+		return stagedFile{}, flacTranscodeResult{}, nil, err
+	}
+	outStaged := staged
+	outStaged.path = flacPath
+	outStaged.codec = "flac"
+	return outStaged, res, cleanup, nil
+}
+
 func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error {
 	// Sweep any crash-leftover "<track>.<digits>.part" for path itself while
 	// leaving staged lyrics sidecars untouched.
 	removeStagedFileParts(path)
+	if isFLACFilePath(path) || isFLACMagic(path) {
+		var commitLimit *limits.Semaphore
+		if m.d != nil {
+			commitLimit = m.d.commitLimit
+		}
+		return rewriteFLACLyrics(ctx, path, lyrics, commitLimit)
+	}
 	if existing, ok := readMP4Lyrics(path); ok && existing == lyrics {
 		return nil
 	}

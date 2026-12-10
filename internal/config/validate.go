@@ -222,6 +222,14 @@ func (c Config) Validate() error {
 	if c.Download.ProgressEventIntervalMS > maxProgressEventIntervalMSLimit {
 		return fmt.Errorf("download.progress_event_interval_ms must be at most %d", maxProgressEventIntervalMSLimit)
 	}
+	switch c.Download.LosslessFormat {
+	case LosslessFormatALAC, LosslessFormatFLAC:
+	default:
+		return fmt.Errorf("download.lossless_format must be %s or %s", LosslessFormatALAC, LosslessFormatFLAC)
+	}
+	if c.Download.FLACCompressionLevel < 0 || c.Download.FLACCompressionLevel > 8 {
+		return fmt.Errorf("download.flac_compression_level must be between 0 and 8")
+	}
 	switch c.Download.ALACEscapeRepair {
 	case ALACEscapeRepairNone, ALACEscapeRepairEndOnly, ALACEscapeRepairConceal:
 	default:

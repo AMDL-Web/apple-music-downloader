@@ -94,6 +94,23 @@ func TestDownloadOverridesApplyValidated(t *testing.T) {
 	if !reflect.DeepEqual(got.Download.QualityPriority, []string{"alac", "aac"}) {
 		t.Fatalf("legacy override quality_priority = %v, want [alac aac]", got.Download.QualityPriority)
 	}
+	flacFmt := LosslessFormatFLAC
+	level := 8
+	gotFLAC, err := (&DownloadOverrides{LosslessFormat: &flacFmt, FLACCompressionLevel: &level}).ApplyValidated(Default())
+	if err != nil {
+		t.Fatalf("valid FLAC overrides rejected: %v", err)
+	}
+	if gotFLAC.Download.LosslessFormat != LosslessFormatFLAC || gotFLAC.Download.FLACCompressionLevel != 8 {
+		t.Fatalf("FLAC overrides not applied: %+v", gotFLAC.Download)
+	}
+	badFmt := "wav"
+	if _, err := (&DownloadOverrides{LosslessFormat: &badFmt}).ApplyValidated(Default()); err == nil || !strings.Contains(err.Error(), "lossless_format") {
+		t.Fatalf("invalid lossless_format error = %v, want lossless_format error", err)
+	}
+	badLevel := 9
+	if _, err := (&DownloadOverrides{FLACCompressionLevel: &badLevel}).ApplyValidated(Default()); err == nil || !strings.Contains(err.Error(), "flac_compression_level") {
+		t.Fatalf("invalid flac_compression_level error = %v, want flac_compression_level error", err)
+	}
 }
 
 func TestLoadBytesMigratesLegacyAACLC(t *testing.T) {

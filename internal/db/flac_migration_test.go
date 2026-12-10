@@ -1,0 +1,79 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"amdl/internal/domain"
+)
+
+func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
+	store, err := OpenWith(t.TempDir()+"/amdl.db", Options{DownloadsDir: "/music"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddAlbum(ctx, AlbumAdd{ID: "alb1", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatalf("AddAlbum: %v", err)
+	}
+	if err := store.ApplyAlbumRead(ctx, AlbumRead{
+		Album: domain.Album{ID: "alb1", Name: "Blonde", ArtistName: "Frank Ocean"},
+		Tracks: []domain.Track{
+			{SongID: "s1", Name: "Nikes", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available},
+		},
+		Storefront: "us",
+		Now:        now,
+	}); err != nil {
+		t.Fatalf("ApplyAlbumRead: %v", err)
+	}
+
+	key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
+	if err := store.ClaimPath(ctx, key, "/music/library/Frank Ocean/Blonde/01. Nikes.m4a", "run1", now); err != nil {
+		t.Fatalf("ClaimPath: %v", err)
+	}
+	if err := store.MarkFileDone(ctx, key, FileOutcome{
+		Path:       "/music/library/Frank Ocean/Blonde/01. Nikes.m4a",
+		Codec:      "alac",
+		BitDepth:   24,
+		SampleRate: 96000,
+		FileSize:   40000000,
+		RunID:      "run1",
+		Now:        now,
+	}); err != nil {
+		t.Fatalf("MarkFileDone: %v", err)
+	}
+
+	// Migrate slot to .flac and verify DB state + DoneFiles.
+	flacPath := "/music/library/Frank Ocean/Blonde/01. Nikes.flac"
+	if err := store.UpdateFileMigrated(ctx, key, flacPath, "flac", 36000000, now.Add(time.Minute)); err != nil {
+		t.Fatalf("UpdateFileMigrated: %v", err)
+	}
+	doneFiles, err := store.DoneFiles(ctx, domain.ResourceAlbum, "alb1")
+	if err != nil || len(doneFiles) != 1 {
+		t.Fatalf("DoneFiles = %+v, %v", doneFiles, err)
+	}
+	if doneFiles[0].Path != flacPath {
+		t.Fatalf("DoneFiles[0].Path = %q, want %q", doneFiles[0].Path, flacPath)
+	}
+
+	// Requesting extra quality "alac" when main slot is already "flac" must
+	// return ErrQualityPresent instead of duplicating lossless audio.
+	alacExtra := key
+	alacExtra.Slot = "alac"
+	if err := store.RequestSlot(ctx, alacExtra, now.Add(2*time.Minute)); !errors.Is(err, ErrQualityPresent) {
+		t.Fatalf("RequestSlot(alac) on flac main = %v, want ErrQualityPresent", err)
+	}
+	// Requesting a different codec ("ec3") still succeeds.
+	ec3Extra := key
+	ec3Extra.Slot = "ec3"
+	if err := store.RequestSlot(ctx, ec3Extra, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("RequestSlot(ec3) on flac main = %v, want nil", err)
+	}
+}

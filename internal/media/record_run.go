@@ -623,7 +623,7 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 		out := db.FileOutcome{
 			Path: r.item.OutputPath, FileSize: r.item.FileSize, LyricsState: r.item.LyricsStatus,
 		}
-		if r.item.Codec == "alac" {
+		if r.item.Codec == "alac" || r.item.Codec == "flac" {
 			out.ALACDamage = r.item.ALACDamage.Clone()
 		}
 		if r.item.Status == domain.ItemCompleted && r.item.CodecFallback.HasFallback() {

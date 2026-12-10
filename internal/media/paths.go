@@ -52,19 +52,47 @@ func safeNameCapped(v string, limit int) string {
 	return v
 }
 
+// outputCodecAndExt returns the effective output codec id (used by {Codec},
+// quality suffixes, and DB/UI display) and filename extension (".m4a" or
+// ".flac") for a download stream of streamCodec under cfg.
+func outputCodecAndExt(cfg config.DownloadConfig, streamCodec string) (outCodec, ext string) {
+	c := strings.ToLower(strings.TrimSpace(streamCodec))
+	if c == "flac" || (c == "alac" && cfg.LosslessFormat == config.LosslessFormatFLAC) {
+		return "flac", ".flac"
+	}
+	return streamCodec, ".m4a"
+}
+
+// stripAudioExt strips a trailing ".m4a" or ".flac" extension (case-insensitive)
+// from path.
+func stripAudioExt(path string) string {
+	ext := filepath.Ext(path)
+	if strings.EqualFold(ext, ".m4a") || strings.EqualFold(ext, ".flac") {
+		return path[:len(path)-len(ext)]
+	}
+	return path
+}
+
 // qualitySuffixedPath is where another quality of the track at mainPath
 // lands: next to it, named after it plus " [CODEC label]", or
 // " [CODEC]" without a label. The codec is in the suffix because aac and
 // aac-binaural share a label. The base name is capped so the suffix always
 // survives maxSegmentBytes.
 func qualitySuffixedPath(mainPath, codec, label string) string {
+	return qualitySuffixedPathWithExt(mainPath, codec, label, ".m4a")
+}
+
+func qualitySuffixedPathWithExt(mainPath, codec, label, ext string) string {
+	if ext == "" {
+		ext = ".m4a"
+	}
 	inner := strings.ToUpper(codec)
 	if label != "" {
 		inner += " " + label
 	}
 	suffix := " [" + safeName(inner) + "]"
-	base := strings.TrimSuffix(filepath.Base(mainPath), ".m4a")
-	return filepath.Join(filepath.Dir(mainPath), safeNameCapped(base, maxSegmentBytes-len(suffix))+suffix+".m4a")
+	base := stripAudioExt(filepath.Base(mainPath))
+	return filepath.Join(filepath.Dir(mainPath), safeNameCapped(base, maxSegmentBytes-len(suffix))+suffix+ext)
 }
 
 // fileNamesQuality reports whether the file-name segment of pattern names
@@ -77,18 +105,20 @@ func fileNamesQuality(pattern string) bool {
 
 func isDotOrSpace(r rune) bool { return r == '.' || unicode.IsSpace(r) }
 
-// outputPath expands the task type's path template into the final .m4a path.
+// outputPath expands the task type's path template into the final audio path
+// (.m4a, or .flac when ALAC-to-FLAC conversion is active for an ALAC stream).
 // The template is split on "/"; every segment is expanded and sanitized
 // independently, so template values can never introduce extra directories.
 // A song, album or artist track the job placed in the library takes
 // libraryTrackPath instead (trackTarget.outputPath).
 func outputPath(cfg config.Config, song applemusic.Song, collectionType applemusic.URLType, collectionIndex int, playlistName, playlistID, codec, quality string) string {
+	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
 	ctx := pathTemplateContext{
 		song:            song,
 		collectionIndex: collectionIndex,
 		playlistName:    playlistName,
 		playlistID:      playlistID,
-		codec:           codec,
+		codec:           outCodec,
 		quality:         quality,
 		artistSeparator: cfg.Download.ArtistSeparator,
 	}
@@ -98,7 +128,7 @@ func outputPath(cfg config.Config, song applemusic.Song, collectionType applemus
 	for i, segment := range segments {
 		name := safeName(formatPattern(segment, ctx))
 		if i == len(segments)-1 {
-			name += ".m4a"
+			name += ext
 		}
 		parts = append(parts, name)
 	}
@@ -256,5 +286,5 @@ func lyricsSidecarPath(outPath, format string) string {
 	if format == "ttml" {
 		ext = ".ttml"
 	}
-	return strings.TrimSuffix(outPath, ".m4a") + ext
+	return stripAudioExt(outPath) + ext
 }

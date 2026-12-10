@@ -3,6 +3,8 @@ package media
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -97,6 +99,10 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 
 	// Decrypt phase: decrypt, remux, verify, tag and commit the bytes fetched
 	// above. A retry re-runs only this phase.
+	replaceOldPath := ""
+	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(attempt.outPath) {
+		replaceOldPath = r.target.fixedPath
+	}
 	_, decryptAttempts, decryptErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
 		item.ALACDamage = nil
 		attempts := clampAttempts(maxAttempts)
@@ -126,23 +132,32 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	if decryptAttempts > 1 {
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "decrypt", codec, decryptAttempts)
 	}
+	// When a Reset retargeted an existing file to a different container
+	// extension (for example .m4a -> .flac), remove the superseded source file
+	// only after the new output has committed cleanly.
+	if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
+		_ = os.Remove(replaceOldPath)
+		removeStagedFileParts(replaceOldPath)
+	}
 
+	outCodec := firstNonEmpty(item.Codec, codec)
+	outCodecName := strings.ToUpper(outCodec)
 	item.CodecFallback = pendingFallback
 	switch {
 	case index > 0:
-		item.StatusMessage = fmt.Sprintf("Completed after fallback to %s", codecName)
+		item.StatusMessage = fmt.Sprintf("Completed after fallback to %s", outCodecName)
 	case fetchAttempts > 1 && decryptAttempts > 1:
-		item.StatusMessage = fmt.Sprintf("%s completed (download took %d attempts, decrypt took %d attempts)", codecName, fetchAttempts, decryptAttempts)
+		item.StatusMessage = fmt.Sprintf("%s completed (download took %d attempts, decrypt took %d attempts)", outCodecName, fetchAttempts, decryptAttempts)
 	case fetchAttempts > 1:
-		item.StatusMessage = fmt.Sprintf("%s completed (download took %d attempts)", codecName, fetchAttempts)
+		item.StatusMessage = fmt.Sprintf("%s completed (download took %d attempts)", outCodecName, fetchAttempts)
 	case decryptAttempts > 1:
-		item.StatusMessage = fmt.Sprintf("%s completed (decrypt took %d attempts)", codecName, decryptAttempts)
+		item.StatusMessage = fmt.Sprintf("%s completed (decrypt took %d attempts)", outCodecName, decryptAttempts)
 	default:
-		item.StatusMessage = fmt.Sprintf("%s download completed", codecName)
+		item.StatusMessage = fmt.Sprintf("%s download completed", outCodecName)
 	}
 	d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
 		return domain.Event{JobID: r.job.ID, ItemID: item.ID, Type: domain.EventItemCompleted, Message: item.StatusMessage, Payload: domain.MarshalEventPayload(*item, map[string]any{
-			"codec": codec, "download_attempts": fetchAttempts, "decrypt_attempts": decryptAttempts,
+			"codec": outCodec, "download_attempts": fetchAttempts, "decrypt_attempts": decryptAttempts,
 			"max_attempts": clampAttempts(maxAttempts), "fallback_from": fallbackCodec(codecs, index),
 		})}
 	})

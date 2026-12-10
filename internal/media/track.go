@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,9 +50,17 @@ type trackTarget struct {
 
 // outputPath is the path of the attempt with codec and its quality label.
 // Every attempt expands the template again, so a template that names {Codec}
-// or {Quality} gives each codec its own name.
+// or {Quality} gives each codec its own name. On a replacing reset whose target
+// container extension changed (e.g. .m4a -> .flac after enabling FLAC output),
+// fixedPath keeps its folder and base name while updating only the extension.
 func (t trackTarget) outputPath(cfg config.Config, song applemusic.Song, codec, quality string) string {
 	if t.fixedPath != "" {
+		if t.replace && codec != "" {
+			_, wantExt := outputCodecAndExt(cfg.Download, codec)
+			if curExt := filepath.Ext(t.fixedPath); curExt != "" && !strings.EqualFold(curExt, wantExt) {
+				return stripAudioExt(t.fixedPath) + wantExt
+			}
+		}
 		return t.fixedPath
 	}
 	if t.extra && !fileNamesQuality(pathPattern(cfg, t.collectionType)) {
@@ -58,7 +68,8 @@ func (t trackTarget) outputPath(cfg config.Config, song applemusic.Song, codec, 
 		if main == "" {
 			main = t.templatePath(cfg, song, "", "")
 		}
-		return qualitySuffixedPath(main, codec, quality)
+		outCodec, ext := outputCodecAndExt(cfg.Download, codec)
+		return qualitySuffixedPathWithExt(main, outCodec, quality, ext)
 	}
 	return t.templatePath(cfg, song, codec, quality)
 }
@@ -313,6 +324,10 @@ func (r *trackRun) maxAttempts() int { return r.d.cfg.Download.MaxAttempts }
 // placed library track whose template does not name {Codec} or {Quality}) and
 // an existing file would be adopted rather than overwritten.
 func (t trackTarget) earlySkipPath(cfg config.Config, initial applemusic.Song) (string, bool) {
+	return t.earlySkipPathForCodec(cfg, initial, "")
+}
+
+func (t trackTarget) earlySkipPathForCodec(cfg config.Config, initial applemusic.Song, prefCodec string) (string, bool) {
 	if t.replace || cfg.Download.OverwriteExisting {
 		return "", false
 	}
@@ -325,11 +340,18 @@ func (t trackTarget) earlySkipPath(cfg config.Config, initial applemusic.Song) (
 	if fileNamesQuality(pathPattern(cfg, t.collectionType)) {
 		return "", false
 	}
-	return t.outputPath(cfg, initial, "", ""), true
+	if prefCodec == "" && len(cfg.Download.QualityPriority) > 0 {
+		prefCodec = cfg.Download.QualityPriority[0]
+	}
+	return t.outputPath(cfg, initial, prefCodec, ""), true
 }
 
 func (r *trackRun) earlySkipPath() (string, bool) {
-	return r.target.earlySkipPath(r.d.cfg, r.initial)
+	prefCodec := ""
+	if codecs, err := r.slotCodecs(); err == nil && len(codecs) > 0 {
+		prefCodec = codecs[0]
+	}
+	return r.target.earlySkipPathForCodec(r.d.cfg, r.initial, prefCodec)
 }
 
 // isAlreadyOnDisk reports whether this track qualifies for early skip-existing

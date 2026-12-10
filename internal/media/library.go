@@ -134,8 +134,9 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 	if track.DiscCount < discCount {
 		track.DiscCount = discCount
 	}
+	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
-	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: codec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ".m4a"
+	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: outCodec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ext
 	dir := libraryAlbumDir(cfg, p.Album)
 	if cfg.Download.DiscFolderFormat != "" && discCount > 1 {
 		discDir := safeName(formatPattern(cfg.Download.DiscFolderFormat, pathTemplateContext{song: track}))
