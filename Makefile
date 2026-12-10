@@ -158,17 +158,40 @@ check: fmt-check build vet i18n-check lint tui-web test race vuln node-test ## T
 console-e2e: ## Run the console's browser tests (Playwright)
 	cd apps/console/e2e && npm ci && GO=$(GO) npm test
 
-# Starts the build on the files the newest release wrote (a server install, the
-# embedded backend, a desktop install with a retired guest); see
-# tools/upgradecheck/run.sh. Downloads that release with gh. CI runs it as its
-# own job and the release process before every release candidate, so
-# `make check` leaves it out.
-# perl's alarm bounds the query the same on Linux and macOS, which has no timeout.
-PREV ?= $(shell perl -e 'alarm shift; exec @ARGV' 60 gh release list -L 1 --exclude-drafts --json tagName -q '.[0].tagName' 2>/dev/null)
+# Starts the build on the files the previous release wrote (a server install,
+# the embedded backend, a desktop install with a retired guest); see
+# tools/upgradecheck/run.sh. Downloads releases with gh. When the newest release
+# is a prerelease, runs against both the newest stable release and that
+# prerelease so RC cycles still exercise upgrades from the latest stable
+# release; set PREV=<tag> to pin a single baseline. CI runs it as its own job
+# and the release process before every release candidate, so `make check` leaves
+# it out.
+# perl's alarm bounds each gh query the same on Linux and macOS, which has no timeout.
+PREV ?=
 
-upgradecheck: build ## Start this build on the files the newest release wrote (needs gh; its own CI job)
-	@test -n "$(PREV)" || { echo "upgradecheck: no release found (gh release list failed or took over 60 s); set PREV=<tag>" >&2; exit 1; }
-	tools/upgradecheck/run.sh "$(PREV)" bin/amdl
+upgradecheck: build ## Start this build on the previous release's files (needs gh; its own CI job)
+	@set -e; \
+	tags="$(PREV)"; \
+	if [ -z "$$tags" ]; then \
+		latest="$$(perl -e 'alarm shift; exec @ARGV' 60 gh release list -L 1 --exclude-drafts --json tagName,isPrerelease -q 'if length > 0 then "\(.[0].tagName) \(.[0].isPrerelease)" else empty end' 2>/dev/null)" || latest=""; \
+		set -- $$latest; \
+		latest_tag="$${1:-}"; \
+		latest_pre="$${2:-}"; \
+		test -n "$$latest_tag" || { echo "upgradecheck: no release found (gh release list failed or took over 60 s); set PREV=<tag>" >&2; exit 1; }; \
+		tags="$$latest_tag"; \
+		if [ "$$latest_pre" = "true" ]; then \
+			stable="$$(perl -e 'alarm shift; exec @ARGV' 60 gh release list -L 1 --exclude-drafts --exclude-pre-releases --json tagName -q '.[0].tagName // empty' 2>/dev/null)" || { echo "upgradecheck: failed to query latest stable release; set PREV=<tag>" >&2; exit 1; }; \
+			if [ -n "$$stable" ] && [ "$$stable" != "$$latest_tag" ]; then \
+				tags="$$stable $$latest_tag"; \
+			fi; \
+		fi; \
+	fi; \
+	rc=0; \
+	for tag in $$tags; do \
+		echo "=== upgradecheck: $$tag ==="; \
+		tools/upgradecheck/run.sh "$$tag" bin/amdl || rc=1; \
+	done; \
+	exit $$rc
 
 docker: ## Build the pure-Go server image locally (single arch, not pushed)
 	docker build -f deploy/server/Dockerfile -t $(DOCKER_IMAGE) .
