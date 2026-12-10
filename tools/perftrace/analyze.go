@@ -701,7 +701,7 @@ func laneForStage(stage string) string {
 	switch stage {
 	case "pending_resolve", "job_queue_wait", "record_resolve", "collection_resolve", "plan_run", "prefetch_metadata":
 		return "job_setup"
-	case "save_album_cover", "save_artist_cover", "save_playlist_cover", "save_motion_cover":
+	case "save_album_cover", "save_artist_cover", "save_playlist_cover", "save_motion_cover", "prefetch_cover":
 		return "standalone_cover"
 	case "track_resolve", "select_stream", "cdn_download", "decrypt_tail", "decrypt_mux", "verify", "alac_repair", "enrich_wait", "tag", "commit":
 		return "audio_main"

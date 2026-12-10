@@ -304,6 +304,7 @@ func startLiveDecrypt(
 	backend mediaBackend,
 	codec, songID string,
 	keys []string,
+	reserve headReserveSpec,
 	keysDone <-chan struct{},
 	keysReady func() bool,
 	stream *checkpointStream,
@@ -319,7 +320,7 @@ func startLiveDecrypt(
 		progressCh: make(chan struct{}, 1),
 	}
 
-	go s.run(d, backend, codec, songID, keys, keysDone, keysReady)
+	go s.run(d, backend, codec, songID, keys, reserve, keysDone, keysReady)
 	return s
 }
 
@@ -328,6 +329,7 @@ func (s *liveDecryptSession) run(
 	backend mediaBackend,
 	codec, songID string,
 	keys []string,
+	reserve headReserveSpec,
 	keysDone <-chan struct{},
 	keysReady func() bool,
 ) {
@@ -413,12 +415,13 @@ func (s *liveDecryptSession) run(
 
 	workStart := time.Now()
 	decErr := backend.decrypt(s.ctx, decryptRequest{
-		codec:  codec,
-		songID: songID,
-		input:  reader,
-		size:   s.stream.totalBytes(),
-		staged: staged,
-		keys:   keys,
+		codec:   codec,
+		songID:  songID,
+		input:   reader,
+		size:    s.stream.totalBytes(),
+		staged:  staged,
+		keys:    keys,
+		reserve: reserve,
 	}, decryptHooks{
 		progress: func(p float64) {
 			s.progressBits.Store(math.Float64bits(clampFrac(p)))

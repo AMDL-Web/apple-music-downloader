@@ -126,12 +126,26 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	if len(plan.Slots) == 0 {
 		return nil
 	}
+	runs, err := d.slotRuns(job, plan, items, parsed, resolved, record, reporter)
+	if err != nil {
+		return err
+	}
 	var (
-		coverDone     chan error
-		cancelCover   context.CancelCauseFunc
-		coverDetached bool
+		coverDone       chan error
+		cancelCover     context.CancelCauseFunc
+		coverDetached   bool
+		stopCoverWarmup func()
 	)
 	if plan.Scope == jobs.ScopeAudio {
+		plannedTracks := make([]applemusic.Song, 0, len(runs))
+		for _, run := range runs {
+			if !run.isAlreadyOnDisk() {
+				plannedTracks = append(plannedTracks, run.initial)
+			}
+		}
+		stopCoverWarmup = d.prefetchEmbeddedCoversForTracks(ctx, parsed.Type, plannedTracks, resolved.ArtworkURL)
+		defer stopCoverWarmup()
+
 		// Detach cancellation from ctx so a slow standalone cover (such as
 		// saveArtistCover on a degraded CDN edge) can finish in d.background
 		// after all audio tracks complete, while explicit job cancellation or
@@ -149,15 +163,6 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		go func() {
 			coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
 		}()
-	}
-
-	runs, err := d.slotRuns(job, plan, items, parsed, resolved, record, reporter)
-	if err != nil {
-		if cancelCover != nil {
-			cancelCover(err)
-			<-coverDone
-		}
-		return err
 	}
 	if plan.Scope == jobs.ScopeLyrics {
 		var needMeta []applemusic.Song
@@ -720,8 +725,8 @@ func (r *trackRun) refreshLyrics(ctx context.Context) error {
 }
 
 // writeLyrics writes the fetched lyrics into the file at path (embed_lyrics)
-// and its sidecars (lyrics_files). The tag is rewritten on a copy first; the
-// sidecars are installed only once it landed.
+// and its sidecars (lyrics_files). Sidecars are installed only after the
+// embedded tag rewrite succeeds.
 func (r *trackRun) writeLyrics(ctx context.Context, path string) error {
 	cfg := r.d.cfg.Download
 	var sidecars stagedSidecars

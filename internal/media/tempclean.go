@@ -8,8 +8,9 @@ import (
 )
 
 // tempArtifactPrefixes are the basename prefixes of scratch files and
-// directories under Download.TempDir: the flattened/tagged staging files the
-// pipeline creates (flat-), fast tail-moov tag shells (.mp4tag-shell-), and
+// directories under Download.TempDir: the flattened/tagged staging files (and
+// their flat-*.m4a.*.part streaming faststart remux siblings), faststart
+// metadata shells (.mp4tag-shell-), and
 // leftovers of earlier builds (raw- encrypted downloads, dec- decrypt output,
 // fix- and check- ffmpeg working dirs). Resumable encrypted downloads use the
 // separate resume- prefix and intentionally survive startup cleanup so

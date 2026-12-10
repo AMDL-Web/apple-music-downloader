@@ -13,7 +13,7 @@
 
 **最快的 Apple Music 下载器——纯 Go 零 CGO 引擎，零 FFmpeg、零外置 wrapper。**
 
-实测下载一首 Dolby Atmos 单曲仅 **0.94 秒**，无损 ALAC **仅1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 5.34 秒**。
+实测下载一首 Dolby Atmos 单曲仅 **0.99 秒**，无损 ALAC **仅 1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 4.49 秒**。
 
 将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 39 项能力的 4 工具渐进式 MCP 服务。
 
@@ -42,13 +42,13 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/download-pipeline-speed-zh-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/download-pipeline-speed-zh-light.svg">
-    <img src="./docs/assets/download-pipeline-speed-zh-dark.svg" width="100%" alt="AMDL 并行下载流水线实测泳道图：245 MiB Hotel California 5.34 s、Dolby Atmos Blinding Lights 0.94 s，封面、歌词、密钥预取与边下边解全部与 CDN 下载重叠，收尾仅 4–9 ms">
+    <img src="./docs/assets/download-pipeline-speed-zh-dark.svg" width="100%" alt="AMDL 并行下载流水线实测泳道图：245.1 MiB Hotel California 4.49 s、Dolby Atmos Blinding Lights 0.99 s（3 轮干净实测中位值），任务 T=0ms 封面抢跑预热命中头部预留槽，歌词、密钥预取与边下边解全部与 CDN 下载重叠，faststart 零拷贝打标与落盘收尾仅 3.5–5.5 ms">
   </picture>
 </p>
 
-- **能并行的全藏进下载时间：** 音频开下的同一刻，**FairPlay 密钥、5000px 封面与歌词** 在后台同步拉取，解密与校验也**边下边跑**；同时单次专辑元数据请求即带回曲目流信息，减少多余网络往返，下载结束时额外等待为 `0 ms`。
+- **能并行的全藏进下载时间：** 任务拿到元数据的 `T = 0 ms` 即异步**抢跑预热 5000px 封面**入缓存，首曲开写 `.m4a` 前即命中封面体积；同时 **FairPlay 密钥与歌词** 在后台并行拉取，解密与校验也**边下边跑**，下载结束时额外等待为 `0 ms`。
 - **拉流吃满带宽：** ≥16 MiB 曲目自动 **4 路并发 Range 分段** + 慢节点尾部对冲，绕开单流限速与慢边缘卡顿，同时保留可断点续传的加密检查点。
-- **本地开销压进毫秒级：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）；零 FFmpeg 纯 Go 流式封装 + 尾部 `moov` 原地打标不重写整首歌——下载完成 **2–9 ms** 原子落盘（详见 [完整实测数据](docs/benchmarks.md)）。
+- **本地开销压进毫秒级，默认输出 faststart 黄金布局：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）；零 FFmpeg 纯 Go 流式封装头部预留 `free` 槽位 + **faststart 头置 `moov`（`ftyp → moov → free → mdat`）原地零拷贝打标**不重写整首歌——下载完成 **3.5–5.5 ms** 原子落盘（详见 [完整实测数据](docs/benchmarks.md)）。
 
 ## 其它亮点
 
@@ -124,7 +124,7 @@ AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程
 | 维度 | 实测表现 |
 | --- | --- |
 | **纯 Go 进程内端到端下载** | 4 张完整专辑（`74 首 / 3.94 GiB`）**77.39 s**（吃满 `55 MB/s` 理论线速 99.4%，较 G0 **快 4.97×**）、本地峰值 RSS **308 MiB**；5 首单曲标定 **13.11 s**；下载结束收尾 **2–9 ms** |
-| **纯 Go 封装与零 CGO 汇编加速** | 硬件 AES 解密 **12–46 GB/s**（`0 allocs/op`）；ALAC Rice 汇编扫描 **1.1 GB/s**；Atmos CRC-16 汇编校验最高 **76 GB/s**；纯 Go M4A 封装较 FFmpeg **快 8.6×**、堆内存 **-74.7%**，尾部 `moov` 快写 **27.2×** |
+| **纯 Go 封装与零 CGO 汇编加速** | 硬件 AES 解密 **12–46 GB/s**（`0 allocs/op`）；ALAC Rice 汇编扫描 **1.1 GB/s**；Atmos CRC-16 汇编校验最高 **76 GB/s**；纯 Go M4A 封装较 FFmpeg **快 8.6×**、堆内存 **-74.7%**，faststart 头置 `moov` 原地打标 **27.1×** |
 | **单进程运行时对比历史 wrapper** | **0 外部进程**（`CGO_ENABLED=0` 静态二进制）；冷启动 P50 **49.7 ms**（较 `v1` 容器 **快 98×**、较 QEMU **快 188×**、较 `native-lite` **快 62×**）；空转 RSS **34.7–47.1 MiB**（较 QEMU **-81%**）；30 秒空转 CPU **0.03 s**（较 QEMU **省 33×**） |
 | **SQLite Schema v10（13.3 万行库）** | `43.1 ms` 原子迁移；`canonical_key` `58.00 → 0.68 ms`（**85.3×**），`ListJobs` 前 50 条 `479 → 17.5 µs`（**27.4×**），`MilestonesAfter(95k)` **5.7×**，单曲 WAL 提交 **-50%** |
 | **客户端与 I/O 优化** | 网页控制台预压缩 gzip `1,254 → 419 KiB`（**-66.6%**），桌面端隐藏至托盘最高释放 **384 MiB** 且列表虚拟化 `<= 3 allocs/row`，TUI ANSI 输出 **-4.7% 至 -18.5%** |

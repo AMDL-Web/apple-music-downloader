@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/logging"
 	"amdl/internal/sysproc"
 )
 
@@ -234,7 +235,7 @@ func (c *coverCache) runFetch(fetchCtx context.Context, pending *coverCacheResul
 		if c.results[pending.key] == pending {
 			delete(c.results, pending.key)
 		}
-	} else {
+	} else if c.results[pending.key] == pending {
 		pending.element = c.lru.PushBack(pending)
 		c.totalBytes += int64(len(data))
 		c.evict()
@@ -263,6 +264,9 @@ func (c *coverCache) wait(ctx context.Context, pending *coverCacheResult, subID 
 		}
 		pending.waiters--
 		if pending.waiters == 0 && !pending.complete {
+			if c.results[pending.key] == pending {
+				delete(c.results, pending.key)
+			}
 			pending.cancel()
 		}
 		c.mu.Unlock()
@@ -307,4 +311,194 @@ func trackCoverURLs(song applemusic.Song, collectionType applemusic.URLType) []s
 		return []string{song.AlbumArtworkURL}
 	}
 	return nil
+}
+
+const (
+	// maxJobCoverPrefetch caps distinct covers pre-warmed at job T=0ms for
+	// playlists/stations/artists so a large multi-album playlist never evicts
+	// active covers from the 12-24 MiB coverCache LRU.
+	maxJobCoverPrefetch = 4
+
+	// headReserveCoverWaitBudget bounds how long a track waits for an already
+	// in-flight cover fetch before opening its staged M4A file. Normal T=0ms
+	// prefetches are already warm (0ms wait); a slow CDN edge must never stall
+	// audio decryption or block the main download.
+	headReserveCoverWaitBudget = 300 * time.Millisecond
+)
+
+// peekOrWaitSize returns the cached byte size for the first matching URL in
+// artworkURLs. When a fetch for a candidate URL is already in flight in c, it
+// waits up to maxWait (bounded by ctx) without joining as a cancellable waiter
+// so timing out never aborts the background cover download. Returns 0 when no
+// cover is ready in time.
+func (c *coverCache) peekOrWaitSize(ctx context.Context, artworkURLs []string, format, size string, maxWait time.Duration) int {
+	if c == nil || len(artworkURLs) == 0 {
+		return 0
+	}
+	var (
+		inflight *coverCacheResult
+		deadline time.Time
+	)
+	if maxWait > 0 {
+		deadline = time.Now().Add(maxWait)
+	}
+	for _, artworkURL := range artworkURLs {
+		if artworkURL == "" {
+			continue
+		}
+		key := coverCacheKey{url: artworkURL, format: format, size: size}
+		c.mu.Lock()
+		pending, ok := c.results[key]
+		if ok && pending.complete {
+			if pending.element != nil {
+				c.lru.MoveToBack(pending.element)
+			}
+			n := len(pending.data)
+			err := pending.err
+			c.mu.Unlock()
+			if err == nil && n > 0 {
+				return n
+			}
+			continue
+		}
+		if ok && !pending.complete && inflight == nil {
+			inflight = pending
+		}
+		c.mu.Unlock()
+	}
+	if inflight == nil || maxWait <= 0 {
+		return 0
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return 0
+	}
+	timer := time.NewTimer(rem)
+	defer timer.Stop()
+	select {
+	case <-inflight.done:
+		// data and err are published before close(inflight.done).
+		if inflight.err == nil && len(inflight.data) > 0 {
+			return len(inflight.data)
+		}
+		return 0
+	case <-timer.C:
+		return 0
+	case <-ctx.Done():
+		return 0
+	}
+}
+
+// prefetchEmbeddedCovers warms Downloader.covers asynchronously at job T=0ms
+// (right after collection resolution, before song metadata prefetch, /m3u8
+// stream selection, and FairPlay key acquisition) whenever embed_cover is
+// enabled. That 600-1500ms window lets track 1 hit coverCache before opening
+// its progressive M4A output so head free reservation is sized accurately for
+// zero-copy faststart tagging. The returned stop function cancels any still-
+// running prefetch goroutines and waits for them to exit.
+func (d *Downloader) prefetchEmbeddedCovers(ctx context.Context, collectionType applemusic.URLType, resolved resolvedCollection) func() {
+	return d.prefetchEmbeddedCoversForTracks(ctx, collectionType, resolved.Tracks, resolved.ArtworkURL)
+}
+
+func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collectionType applemusic.URLType, tracks []applemusic.Song, fallbackArtworkURL string) func() {
+	if !d.cfg.Download.EmbedCover || d.cfg.Simulate.Enabled || d.covers == nil || len(tracks) == 0 {
+		return func() {}
+	}
+	capURLs := maxJobCoverPrefetch
+	if collectionType == applemusic.TypeAlbum {
+		capURLs = 1
+	}
+	seen := make(map[string]struct{}, capURLs)
+	candidates := make([][]string, 0, capURLs)
+	for _, track := range tracks {
+		urls := trackCoverURLs(track, collectionType)
+		if len(urls) == 0 && fallbackArtworkURL != "" {
+			urls = []string{fallbackArtworkURL}
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		primary := urls[0]
+		if _, dup := seen[primary]; dup {
+			continue
+		}
+		seen[primary] = struct{}{}
+		candidates = append(candidates, urls)
+		if len(candidates) >= capURLs {
+			break
+		}
+	}
+	if len(candidates) == 0 {
+		return func() {}
+	}
+
+	prefetchCtx, cancel := context.WithCancel(ctx)
+	format, size := d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize
+	budget := d.covers.budget
+	if budget <= 0 {
+		budget = applemusic.DefaultCoverTotalBudget
+	}
+	log := logging.FromContext(ctx, d.logger)
+	var wg sync.WaitGroup
+	for _, urls := range candidates {
+		// Pre-register the primary cover key synchronously so an immediate
+		// peekOrWaitSize call never misses an in-flight T=0ms prefetch due to
+		// goroutine scheduling latency.
+		primaryKey := coverCacheKey{url: urls[0], format: format, size: size}
+		var (
+			pending  *coverCacheResult
+			fetchCtx context.Context
+		)
+		d.covers.mu.Lock()
+		if _, exists := d.covers.results[primaryKey]; !exists {
+			var cancelFetch context.CancelFunc
+			fetchCtx, cancelFetch = context.WithCancel(context.WithoutCancel(prefetchCtx))
+			pending = &coverCacheResult{key: primaryKey, done: make(chan struct{}), cancel: cancelFetch, waiters: 1}
+			d.covers.results[primaryKey] = pending
+		}
+		d.covers.mu.Unlock()
+
+		wg.Add(1)
+		go func(urls []string, pending *coverCacheResult, fetchCtx context.Context) {
+			defer wg.Done()
+			span := logging.BeginPerfSpan(prefetchCtx, log, "prefetch_cover")
+			var (
+				data []byte
+				err  error
+			)
+			if pending != nil {
+				if prefetchCtx.Err() != nil {
+					d.covers.mu.Lock()
+					pending.waiters--
+					if pending.waiters == 0 && !pending.complete {
+						if d.covers.results[pending.key] == pending {
+							delete(d.covers.results, pending.key)
+						}
+						pending.cancel()
+					}
+					d.covers.mu.Unlock()
+					span.End("err", prefetchCtx.Err().Error())
+					return
+				}
+				budgetCtx, cancelBudget := context.WithTimeout(prefetchCtx, budget)
+				defer cancelBudget()
+				go d.covers.runFetch(fetchCtx, pending)
+				data, err = d.covers.wait(budgetCtx, pending, 0)
+				if err != nil && len(urls) > 1 && prefetchCtx.Err() == nil {
+					data, err = d.fetchCover(prefetchCtx, urls[1:], format, size)
+				}
+			} else {
+				data, err = d.fetchCover(prefetchCtx, urls, format, size)
+			}
+			if err != nil {
+				span.End("err", err.Error())
+				return
+			}
+			span.End("bytes", len(data))
+		}(urls, pending, fetchCtx)
+	}
+	return func() {
+		cancel()
+		wg.Wait()
+	}
 }

@@ -291,9 +291,9 @@ download:
   # checkpoint and the flattened output can coexist, so peak usage is roughly two times
   # one track's size per held track (see max_parallel_downloads above). A temp_dir on a tmpfs keeps the checkpoints in RAM instead,
   # which then needs room for that peak.
-  # The common metadata rewrite briefly uses only moov-plus-artwork sized shells in temp_dir and the operating
-  # system temp directory; a compatible non-tail-moov layout can still use one track-sized legacy rewrite file
-  # in the operating system temp directory.
+  # The common faststart metadata rewrite updates the leading [moov][free] region in place using only a tiny
+  # moov-plus-artwork shell (.mp4tag-shell-*) in temp_dir; if metadata exceeds the reserved head slot or upgrades
+  # an older tail-moov file, a single-pass streaming remux (.mp4tag-faststart-*) writes beside the file and renames atomically.
   # Assumed single-writer: stale non-resumable scratch
   # in temp_dir is swept on startup. Encrypted HLS checkpoints are grouped by
   # task: failed/recoverable tasks retain them for retry, while completed, cancelled,

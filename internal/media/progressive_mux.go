@@ -41,7 +41,27 @@ const (
 	// for group_description_index values referencing a fragment-local sgpd box
 	// (0x10001 = entry 1 in traf/sgpd).
 	sbgpFragmentIndexBase = 65536
+
+	// faststartFreePaddingBytes is the trailing free-box cushion kept right
+	// after moov (ftyp → moov → free → mdat) so AMDL's rewriteLyrics and
+	// downstream taggers (TagLib, Mutagen, Mp3tag, Apple Music.app) can update
+	// metadata in place without shifting mdat.
+	faststartFreePaddingBytes = 16 << 10
+	minMP4FreeBoxBytes        = 8
+	defaultHeadReserveBytes   = 64 << 10
+	maxHeadReserveBytes       = 64 << 20
 )
+
+// headReserveHint gives progressiveMuxSink enough metadata to size the leading
+// free reservation slot before opening the output M4A, keeping muxing strictly
+// decoupled from tag serialization.
+type headReserveHint struct {
+	durationMS  int
+	hasLyrics   bool
+	embedCover  bool
+	embedLyrics bool
+	coverBytes  int
+}
 
 var progressiveMuxBufWriterPool = sync.Pool{
 	New: func() any { return bufio.NewWriterSize(nil, progressiveMuxWriteBufSize) },
@@ -231,11 +251,14 @@ type pendingEscapeSample struct {
 }
 
 type progressiveMuxSink struct {
-	outPath           string
-	verifyInline      bool
-	skipALACRepair    bool
-	concealALACEscape bool
-	forceCo64         bool
+	outPath            string
+	verifyInline       bool
+	skipALACRepair     bool
+	concealALACEscape  bool
+	forceCo64          bool
+	headReserve        uint64
+	headReserveHint    *headReserveHint
+	disableHeadReserve bool
 
 	initMoov         *mp4ff.MoovBox
 	codec            string
@@ -249,6 +272,7 @@ type progressiveMuxSink struct {
 	outFile          *os.File
 	outBuf           *bufio.Writer
 	outFtypSize      uint64
+	outHeadReserve   uint64
 	outMdatDataPos   uint64
 	outMdatWritten   uint64
 	sampleSizes      []uint32
@@ -573,6 +597,79 @@ func parseALACMagicCookie(cookie []byte) (ammp4.ALACParams, uint32, error) {
 	return params, rate, nil
 }
 
+func (s *progressiveMuxSink) resolveHeadReserve() uint64 {
+	if s.disableHeadReserve {
+		return 0
+	}
+	if s.headReserve > 0 {
+		reserve := s.headReserve
+		if reserve < minMP4FreeBoxBytes {
+			reserve = minMP4FreeBoxBytes
+		}
+		if reserve > maxHeadReserveBytes {
+			reserve = maxHeadReserveBytes
+		}
+		return reserve
+	}
+	if s.headReserveHint == nil {
+		return defaultHeadReserveBytes
+	}
+	return estimateHeadReserve(*s.headReserveHint, s.initMoov, s.codec, s.alacParams.MaxSamplesPerFrame)
+}
+
+func estimateHeadReserve(hint headReserveHint, initMoov *mp4ff.MoovBox, codec string, alacMaxSamples uint32) uint64 {
+	// Base covers mvhd/tkhd/mdhd/stsd/sgpd/sbgp/edts + iTunes text tags + cnID.
+	// Tight budgets keep post-tag free padding close to faststartFreePaddingBytes
+	// (~16-24 KiB) across both short tracks and long Hi-Res ALAC tracks.
+	const (
+		baseMoovBytes      uint64 = 4 << 10
+		lyricsReserveBytes uint64 = 4 << 10
+		coverAtomOverhead  uint64 = 512
+		fallbackStblBytes  uint64 = 16 << 10
+	)
+	var stblEst uint64
+	if hint.durationMS > 0 {
+		timescale := uint64(48000)
+		if initMoov != nil && len(initMoov.Traks) > 0 && initMoov.Traks[0].Mdia != nil && initMoov.Traks[0].Mdia.Mdhd != nil && initMoov.Traks[0].Mdia.Mdhd.Timescale > 0 {
+			timescale = uint64(initMoov.Traks[0].Mdia.Mdhd.Timescale)
+		}
+		var samplesPerFrame uint64
+		switch codec {
+		case "alac":
+			samplesPerFrame = uint64(alacMaxSamples)
+			if samplesPerFrame == 0 {
+				samplesPerFrame = 4096
+			}
+		case "ec-3", "ac-3":
+			samplesPerFrame = 1536
+		default:
+			samplesPerFrame = 1024
+		}
+		estSamples := (uint64(hint.durationMS)*timescale)/(1000*samplesPerFrame) + 32
+		// 4 bytes/sample for stsz + ~0.5 bytes/sample for stco/stts/stsc + 512 B slack.
+		stblEst = estSamples*4 + estSamples/2 + 512
+	} else {
+		stblEst = fallbackStblBytes
+	}
+
+	total := baseMoovBytes + stblEst + faststartFreePaddingBytes
+	if hint.embedLyrics && hint.hasLyrics {
+		total += lyricsReserveBytes
+	}
+	if hint.embedCover && hint.coverBytes > 0 {
+		total += uint64(hint.coverBytes) + coverAtomOverhead
+	}
+	// Round up to an 8-byte boundary so natural slot margins stay cleanly aligned.
+	total = (total + 7) &^ 7
+	if total < minMP4FreeBoxBytes {
+		total = minMP4FreeBoxBytes
+	}
+	if total > maxHeadReserveBytes {
+		total = maxHeadReserveBytes
+	}
+	return total
+}
+
 func (s *progressiveMuxSink) beginPureGoOutput() error {
 	if len(s.initSgpds) > 0 {
 		s.sampleGroups = make(map[string]*sampleGroupState, len(s.initSgpds))
@@ -598,10 +695,37 @@ func (s *progressiveMuxSink) beginPureGoOutput() error {
 		_ = f.Close()
 		return fmt.Errorf("progressive mux: write ftyp: %w", err)
 	}
+	ftypSize := ftyp.Size()
+	headReserve := s.resolveHeadReserve()
+	if headReserve > 0 {
+		// Write an initial free-box header at ftypSize and seek past the
+		// reserved span so OS zero-filling backs the slot without upfront I/O.
+		var freeHdr [8]byte
+		binary.BigEndian.PutUint32(freeHdr[0:4], uint32(headReserve))
+		copy(freeHdr[4:8], "free")
+		if _, err := bw.Write(freeHdr[:]); err != nil {
+			releaseMuxBufWriter(bw)
+			_ = f.Close()
+			return fmt.Errorf("progressive mux: write head free placeholder: %w", err)
+		}
+		if err := bw.Flush(); err != nil {
+			releaseMuxBufWriter(bw)
+			_ = f.Close()
+			return fmt.Errorf("progressive mux: flush head free placeholder: %w", err)
+		}
+		if _, err := f.Seek(int64(ftypSize+headReserve), io.SeekStart); err != nil {
+			releaseMuxBufWriter(bw)
+			_ = f.Close()
+			return fmt.Errorf("progressive mux: seek past head reserve: %w", err)
+		}
+		bw.Reset(f)
+	}
+
 	// Reserve 8-byte free box + 8-byte mdat header placeholder. If mdat stays
-	// <= 4 GiB, only the 8-byte mdat header is patched on finalize; if it grows
-	// past 4 GiB, both slots become a single 16-byte extended mdat header with
-	// zero payload shifting and unchanged sample offsets.
+	// <= 4 GiB, only the 8-byte mdat header is patched on finalize (and its
+	// leading 8-byte free box merges into the head slot); if it grows past
+	// 4 GiB, both slots become a single 16-byte extended mdat header with zero
+	// payload shifting and unchanged sample offsets.
 	placeholder := [16]byte{
 		0, 0, 0, 8, 'f', 'r', 'e', 'e',
 		0, 0, 0, 0, 'm', 'd', 'a', 't',
@@ -614,8 +738,9 @@ func (s *progressiveMuxSink) beginPureGoOutput() error {
 
 	s.outFile = f
 	s.outBuf = bw
-	s.outFtypSize = ftyp.Size()
-	s.outMdatDataPos = s.outFtypSize + 16
+	s.outFtypSize = ftypSize
+	s.outHeadReserve = headReserve
+	s.outMdatDataPos = ftypSize + headReserve + 16
 	return nil
 }
 
@@ -755,8 +880,11 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 	}
 
 	// Patch mdat box header in place.
-	if s.outMdatWritten+8 <= math.MaxUint32 {
-		if _, err := s.outFile.Seek(int64(s.outFtypSize+8), io.SeekStart); err != nil {
+	extendedMdat := s.outMdatWritten+8 > math.MaxUint32
+	var mdatBoxStart uint64
+	if !extendedMdat {
+		mdatBoxStart = s.outFtypSize + s.outHeadReserve + 8
+		if _, err := s.outFile.Seek(int64(mdatBoxStart), io.SeekStart); err != nil {
 			return progressiveMuxResult{}, fmt.Errorf("progressive mux: seek mdat header: %w", err)
 		}
 		var hdr [8]byte
@@ -766,7 +894,8 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 			return progressiveMuxResult{}, fmt.Errorf("progressive mux: patch mdat header: %w", err)
 		}
 	} else {
-		if _, err := s.outFile.Seek(int64(s.outFtypSize), io.SeekStart); err != nil {
+		mdatBoxStart = s.outFtypSize + s.outHeadReserve
+		if _, err := s.outFile.Seek(int64(mdatBoxStart), io.SeekStart); err != nil {
 			return progressiveMuxResult{}, fmt.Errorf("progressive mux: seek extended mdat header: %w", err)
 		}
 		var hdr [16]byte
@@ -778,20 +907,86 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 		}
 	}
 
-	if _, err := s.outFile.Seek(0, io.SeekEnd); err != nil {
-		return progressiveMuxResult{}, fmt.Errorf("progressive mux: seek moov tail: %w", err)
-	}
-
 	moov, err := s.buildProgressiveMoov()
 	if err != nil {
 		return progressiveMuxResult{}, err
 	}
-	s.outBuf.Reset(s.outFile)
-	if err := moov.Encode(s.outBuf); err != nil {
-		return progressiveMuxResult{}, fmt.Errorf("progressive mux: write moov: %w", err)
+	var moovBuf bytes.Buffer
+	if err := moov.Encode(&moovBuf); err != nil {
+		return progressiveMuxResult{}, fmt.Errorf("progressive mux: encode moov: %w", err)
 	}
-	if err := s.outBuf.Flush(); err != nil {
-		return progressiveMuxResult{}, fmt.Errorf("progressive mux: flush moov: %w", err)
+	moovBytes := moovBuf.Bytes()
+	moovLen := uint64(len(moovBytes))
+
+	headSlotSize := uint64(0)
+	if s.outHeadReserve > 0 {
+		headSlotSize = mdatBoxStart - s.outFtypSize
+	}
+	fitsHead := headSlotSize > 0 && moovLen <= headSlotSize &&
+		(headSlotSize-moovLen == 0 || (headSlotSize-moovLen >= minMP4FreeBoxBytes && headSlotSize-moovLen <= math.MaxUint32))
+
+	if fitsHead {
+		if _, err := s.outFile.Seek(int64(s.outFtypSize), io.SeekStart); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive mux: seek head moov slot: %w", err)
+		}
+		s.outBuf.Reset(s.outFile)
+		if _, err := s.outBuf.Write(moovBytes); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive mux: write head moov: %w", err)
+		}
+		rem := headSlotSize - moovLen
+		if rem >= minMP4FreeBoxBytes {
+			var freeHdr [8]byte
+			binary.BigEndian.PutUint32(freeHdr[0:4], uint32(rem))
+			copy(freeHdr[4:8], "free")
+			if _, err := s.outBuf.Write(freeHdr[:]); err != nil {
+				return progressiveMuxResult{}, fmt.Errorf("progressive mux: write head free box: %w", err)
+			}
+		}
+		if err := s.outBuf.Flush(); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive mux: flush head moov: %w", err)
+		}
+		// Clear the stale 8-byte pre-mdat free header at [ftyp+headReserve .. mdatBoxStart)
+		// whenever it was absorbed inside the new free box's payload.
+		if !extendedMdat && rem >= minMP4FreeBoxBytes {
+			zeroFrom := max(s.outFtypSize+moovLen+minMP4FreeBoxBytes, s.outFtypSize+s.outHeadReserve)
+			if zeroFrom < mdatBoxStart {
+				var zeros [8]byte
+				if _, err := s.outFile.WriteAt(zeros[:mdatBoxStart-zeroFrom], int64(zeroFrom)); err != nil {
+					return progressiveMuxResult{}, fmt.Errorf("progressive mux: clear merged free header: %w", err)
+				}
+			}
+		}
+	} else {
+		// Untagged moov overflowed the reserved head slot (or left an illegal
+		// 1-7 byte gap): keep a valid leading free box and append moov at EOF;
+		// mp4tag_fast will stream-remux to canonical faststart during tagging.
+		if headSlotSize >= minMP4FreeBoxBytes && headSlotSize <= math.MaxUint32 {
+			var freeHdr [8]byte
+			binary.BigEndian.PutUint32(freeHdr[0:4], uint32(headSlotSize))
+			copy(freeHdr[4:8], "free")
+			if _, err := s.outFile.WriteAt(freeHdr[:], int64(s.outFtypSize)); err != nil {
+				return progressiveMuxResult{}, fmt.Errorf("progressive mux: update fallback head free: %w", err)
+			}
+			if !extendedMdat && s.outFtypSize+minMP4FreeBoxBytes < mdatBoxStart {
+				zeroFrom := max(s.outFtypSize+minMP4FreeBoxBytes, s.outFtypSize+s.outHeadReserve)
+				if zeroFrom < mdatBoxStart {
+					var zeros [8]byte
+					if _, err := s.outFile.WriteAt(zeros[:mdatBoxStart-zeroFrom], int64(zeroFrom)); err != nil {
+						return progressiveMuxResult{}, fmt.Errorf("progressive mux: clear fallback free header: %w", err)
+					}
+				}
+			}
+		}
+		if _, err := s.outFile.Seek(0, io.SeekEnd); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive mux: seek moov tail: %w", err)
+		}
+		s.outBuf.Reset(s.outFile)
+		if _, err := s.outBuf.Write(moovBytes); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive mux: write tail moov: %w", err)
+		}
+		if err := s.outBuf.Flush(); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive mux: flush tail moov: %w", err)
+		}
 	}
 	releaseMuxBufWriter(s.outBuf)
 	s.outBuf = nil

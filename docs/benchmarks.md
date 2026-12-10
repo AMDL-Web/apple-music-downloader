@@ -2,19 +2,22 @@
 
 > Type: record
 >
-> Verified at 99406277 on 2026-12-08 (v2.3.0 3-run clean live perftrace downloads & zero-CGO Plan 9
-> assembly kernels), at 71b51d3b on 2026-12-06 (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS
-> overlap benchmarks), at a1c1a39c on 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on
-> 2026-11-01 (memory modes after in-process decryption), and at a6a6b46 on 2026-08-10 (earlier
-> baseline sections); snapshot, not maintained.
+> Verified at 638055be on 2026-12-10 (faststart M4A branch on in-process `amcore-hiro-go`:
+> live 3-run `perftrace` & `BenchmarkWriteMP4TagsIO`), at 99406277 on 2026-12-08 (v2.3.0 3-run
+> clean live perftrace downloads & zero-CGO Plan 9 assembly kernels), at 71b51d3b on 2026-12-06
+> (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS overlap benchmarks), at a1c1a39c on
+> 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on 2026-11-01 (memory modes after
+> in-process decryption), and at a6a6b46 on 2026-08-10 (earlier baseline sections); snapshot, not
+> maintained.
 
-Verified performance measurements across v2.3.0 (3-run clean live end-to-end `perftrace`
-benchmarks with the historical `native-lite` runtime, `extend[songs]=extendedAssetUrls`
-album fast path, and all three zero-CGO Plan 9 `amd64`/`arm64` assembly kernels), v2.2.1
-(fused fragment decryption, parallel ALAC Rice verification, converged Enhanced HLS
-download/decrypt overlap across 5 hosts and 6 storage tiers), v2.2.0 (pure-Go
-muxing/verification, live CDN adaptive concurrent Range downloading, 3-OS wrapper soak,
-SQLite Schema v10, and Synology DS923+ weak-CPU NAS benchmarks), followed by the
+Verified performance measurements across v2.4.x (default faststart M4A `ftyp → moov → free → mdat`,
+`T = 0ms` job cover prefetch, and zero-copy head-`moov` tagging on in-process `amcore-hiro-go`),
+v2.3.0 (3-run clean live end-to-end `perftrace` benchmarks with the historical `native-lite`
+runtime, `extend[songs]=extendedAssetUrls` album fast path, and all three zero-CGO Plan 9
+`amd64`/`arm64` assembly kernels), v2.2.1 (fused fragment decryption, parallel ALAC Rice
+verification, converged Enhanced HLS download/decrypt overlap across 5 hosts and 6 storage
+tiers), v2.2.0 (pure-Go muxing/verification, live CDN adaptive concurrent Range downloading, 3-OS
+wrapper soak, SQLite Schema v10, and Synology DS923+ weak-CPU NAS benchmarks), followed by the
 historical v2.0 and v1.x baseline snapshots.
 
 > **Current pure-Go in-process (`amcore-hiro-go`, G4) benchmarks**: AMDL now embeds
@@ -23,6 +26,55 @@ historical v2.0 and v1.x baseline snapshots.
 > Plan 9 assembly kernels below). For full 4-album (`4,036.5 MiB` / 74-track) multi-generation
 > comparisons (`G0`–`G4`), cold start (`49.7 ms`), RSS, and live Hiro download traces, see
 > [docs/hiro-benchmarks.md](hiro-benchmarks.md).
+
+## v2.4.x faststart M4A & `T = 0ms` cover prefetch benchmarks (in-process `amcore-hiro-go`)
+
+Measured on 2026-12-10 on an AMD Ryzen 9 9900X (24 threads, Linux `amd64`, Btrfs NVMe) running
+the pure-Go in-process `amcore-hiro-go` backend (`embed_cover: true`, `embed_lyrics: true`,
+`save_album_cover: false`, `check_integrity: true`, zero external wrapper, zero FFmpeg).
+
+### 1. Zero-copy head-`moov` faststart tagger (`BenchmarkWriteMP4TagsIO`, 3 rounds)
+
+Workload: `64 MiB` media payload + `1 MiB` embedded JPEG cover (`go test -run=^$ -bench=BenchmarkWriteMP4TagsIO -benchmem -count=3 ./internal/media`):
+
+| Implementation | 3 Rounds (`ns/op`) | Median | Mean | Throughput (Median) | Speed-up |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `legacy-whole-file` (`go-mp4tag` `/tmp` copy) | `37.70 / 37.66 / 38.65 ms` | `37.70 ms` | `38.00 ms` | `1,780 MB/s` | `1.0×` |
+| `head-moov-inplace-fast` (`ftyp → moov → free → mdat`) | `1.393 / 1.403 / 1.409 ms` | **`1.40 ms`** | **`1.40 ms`** | **`47,839 MB/s`** | **`26.9×` median (`27.1×` mean)** |
+
+### 2. Live 3-run clean end-to-end `perftrace` downloads (JP storefront, README traces)
+
+Methodology: 1 CDN warmup pass followed by **3 independent clean runs** per track (fresh backend
+process, empty SQLite DB, empty output/temp directory on Btrfs NVMe), traced end-to-end with
+`tools/perftrace -submit`. Every finished `.m4a` was verified on disk for canonical faststart
+box order (`ftyp ('M4A ') → moov → free → mdat`, 32-bit `stco`, zero `co64`) and full
+`ffmpeg -v error -f null -` decode (0 errors).
+
+| Track | Codec / Size | 3 Runs (Wall from `record_resolve`) | Median | Mean | `T = 0ms` `prefetch_cover` (Median) | Post-CDN Tail (Median) | Verified Faststart Layout |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| *Hotel California* (Eagles) | ALAC 24-bit/192 kHz (`245.1 MiB`) | `4.44 / 4.49 / 5.50 s` | **`4.49 s`** | `4.81 s` | `175.3 ms` *(0.02 ms `enrich_cover`)* | **`3.5 ms`** (`tag 2.3 ms`) | `ftyp (28 B) → moov (1.02 MiB) → free (28.0 KiB) → mdat (244.0 MiB)` (`stco`) |
+| *Blinding Lights* (The Weeknd) | Dolby Atmos E-AC-3 (`22.4 MiB`) | `1.04 / 0.86 / 0.99 s` | **`0.99 s`** | `0.96 s` | `145.4 ms` *(4.1 MiB 5000px art)* | **`5.5 ms`** (`tag 4.5 ms`) | `ftyp (28 B) → moov (4.09 MiB) → free (24.5 KiB) → mdat (18.3 MiB)` (`stco`, `edts`) |
+
+> Note: On *Blinding Lights* Run 1, the `mzstatic` CDN edge stalled for `984.7 ms` on the `4.1 MiB`
+> 5000×5000px cover; `peekOrWaitSize` respected its `300 ms` probe cap without deadlocking the mux
+> and `mp4tag_fast` transparently completed via the pure-Go single-pass streaming faststart fallback
+> (`tag = 9.98 ms`). On Runs 2 and 3 (including the `0.99 s` median run), `prefetch_cover` finished
+> `118–145 ms` after `record_resolve` and both tracks hit the zero-copy head-`moov` in-place fast
+> path (`tag = 4.48–4.75 ms`, `commit = 0.04–0.07 ms`).
+
+These exact median-run spans back the transparent dark/light swimlane SVGs in
+[`README.md`](../README.md) and [`README.zh-CN.md`](../README.zh-CN.md):
+
+| Stage | *Hotel California* (`245.1 MiB`, `4.49 s` median, Run 2) | *Blinding Lights* (`22.4 MiB`, `0.99 s` median, Run 3) | Path |
+| --- | ---: | ---: | --- |
+| `record_resolve` + `plan_run` | `37.7 ms` (`0 → 38 ms`) | `36.9 ms` (`0 → 37 ms`) | Critical path |
+| `select_stream` (`/m3u8`) | `712.0 ms` (`38 → 750 ms`) | `130.6 ms` (`37 → 168 ms`) | Critical path |
+| `cdn_download` (4-stream Range) | `3,737.3 ms` (`65.3 MiB/s`, `750 → 4,488 ms`) | `815.4 ms` (`22.5 MiB/s`, `168 → 983 ms`) | Critical path |
+| `prefetch_cover` (`T = 0ms` warmup) | `175.3 ms` (`38 → 213 ms`, `enrich_cover 0.02 ms`) | `145.4 ms` (`37 → 183 ms`, 4.1 MiB art) | Parallel (hidden before mux) |
+| `enrich_lyrics` | *(no lyrics)* | `260.4 ms` (`168 → 428 ms`, `0 ms` wait) | Parallel (hidden) |
+| `prefetch_keys` (in-process Hiro) | `341.7 ms` (`750 → 1,092 ms`, `0 ms` wait) | `418.8 ms` (`168 → 587 ms`, `0 ms` wait) | Parallel (hidden) |
+| `live_decrypt_mux` (head `free` reserve) | `144 ms` compute (`1,092 → 4,458 ms`) | `5 ms` compute (`587 → 977 ms`, finished `6 ms` before CDN) | Parallel (hidden) |
+| `decrypt_tail` + `verify` + `tag` + `commit` | `0.29 + 0.07 + 2.29 + 0.05 ms` = **`3.5 ms`** *(incl. inter-stage)* | `0.22 + 0.08 + 4.48 + 0.04 ms` = **`5.5 ms`** *(incl. inter-stage)* | Post-CDN tail (zero-copy faststart) |
 
 ## v2.3.0 live end-to-end download & zero-CGO assembly benchmarks
 
