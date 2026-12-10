@@ -269,3 +269,92 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 		t.Fatalf("expected refetched JPEG picture block in migrated FLAC")
 	}
 }
+
+func TestProbeALACToFLACRejectsMultiTrackAndTruncatedFLAC(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "src.wav")
+	multiPath := filepath.Join(dir, "multi.m4a")
+	pcm := synthFLACTestPCM(2048, 2, 16)
+	if err := writeFLACTestWAV(wavPath, 44100, 2, 16, pcm); err != nil {
+		t.Fatal(err)
+	}
+	// Mux one ALAC track + one AAC track into the same .m4a container.
+	if out, err := exec.Command(
+		ffmpegPath, "-v", "error", "-y",
+		"-i", wavPath, "-i", wavPath,
+		"-map", "0:a", "-map", "1:a",
+		"-c:a:0", "alac", "-c:a:1", "aac", "-b:a:1", "128k",
+		multiPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg multi-track: %v (%s)", err, string(out))
+	}
+
+	probe, err := ProbeALACToFLAC(multiPath)
+	if err != nil {
+		t.Fatalf("ProbeALACToFLAC(multi): %v", err)
+	}
+	if probe.Status != ALACToFLACUnsupported || probe.Reason != "multi_track" {
+		t.Fatalf("multi-track probe = %+v, want unsupported/multi_track", probe)
+	}
+	res, err := MigrateALACToFLAC(context.Background(), multiPath, ALACToFLACMigrateOptions{CompressionLevel: 5})
+	if err != nil {
+		t.Fatalf("MigrateALACToFLAC(multi): %v", err)
+	}
+	if res.Migrated || res.Reason != "multi_track" {
+		t.Fatalf("expected multi-track skip, got %+v", res)
+	}
+	if _, err := os.Stat(multiPath); err != nil {
+		t.Fatalf("multi-track source must stay intact: %v", err)
+	}
+
+	// Verify truncated 42-byte FLAC (STREAMINFO only, no audio frames) is NOT compliant.
+	alacPath := filepath.Join(dir, "valid.m4a")
+	flacPath := filepath.Join(dir, "valid.flac")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", alacPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg alac: %v (%s)", err, string(out))
+	}
+	if _, err := transcodeALACToFLAC(context.Background(), alacPath, flacPath, 5, nil, nil); err != nil {
+		t.Fatalf("transcode: %v", err)
+	}
+	raw, err := os.ReadFile(flacPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncPath := filepath.Join(dir, "truncated.flac")
+	// Keep 42 bytes and set last-metadata-block bit on STREAMINFO to mimic a header-only truncated FLAC.
+	trunc := append([]byte(nil), raw[:42]...)
+	trunc[4] |= 0x80
+	if err := os.WriteFile(truncPath, trunc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	truncProbe, err := ProbeALACToFLAC(truncPath)
+	if err != nil {
+		t.Fatalf("ProbeALACToFLAC(truncated): %v", err)
+	}
+	if truncProbe.Status != ALACToFLACUnsupported {
+		t.Fatalf("truncated FLAC probe = %+v, want unsupported", truncProbe)
+	}
+
+	// Verify installFileNoOverwrite refuses to clobber an existing target.
+	tmpFile := filepath.Join(dir, "staged.flac")
+	existing := filepath.Join(dir, "existing.flac")
+	if err := os.WriteFile(tmpFile, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFileNoOverwrite(tmpFile, existing); !os.IsExist(err) {
+		t.Fatalf("installFileNoOverwrite err = %v, want os.ErrExist", err)
+	}
+	got, _ := os.ReadFile(existing)
+	if string(got) != "keep" {
+		t.Fatalf("existing file clobbered: %q", string(got))
+	}
+}

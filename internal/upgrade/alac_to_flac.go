@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"amdl/internal/db"
@@ -357,7 +358,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 				switch {
 				case merr != nil && errors.Is(merr, context.Canceled):
 					processed--
-				case merr != nil && errors.Is(merr, media.ErrInsufficientDiskSpace):
+				case merr != nil && isDiskFullError(merr):
 					summary.Failed++
 					summary.LastError = merr.Error()
 					if fatalErr == nil {
@@ -403,4 +404,15 @@ runLoop:
 		return summary, context.Canceled
 	}
 	return summary, nil
+}
+
+// isDiskFullError reports whether err indicates an exhausted target volume
+// (pre-flight guard or OS ENOSPC / Windows ERROR_DISK_FULL).
+func isDiskFullError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, media.ErrInsufficientDiskSpace) ||
+		errors.Is(err, syscall.ENOSPC) ||
+		errors.Is(err, syscall.Errno(112))
 }

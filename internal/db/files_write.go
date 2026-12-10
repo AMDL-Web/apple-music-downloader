@@ -63,15 +63,23 @@ func (s *Store) ClaimPath(ctx context.Context, key domain.FileKey, path, runID s
 		if err := checkPathFree(ctx, tx, key, stored); err != nil {
 			return struct{}{}, err
 		}
-		var prevState string
-		if err := tx.QueryRowContext(ctx, `SELECT audio_state FROM files WHERE `+fileKeyWhere, fileKeyArgs(key)...).Scan(&prevState); err != nil {
+		var prevState, prevPath, completedAt string
+		if err := tx.QueryRowContext(ctx, `SELECT audio_state, path, COALESCE(completed_at, '') FROM files WHERE `+fileKeyWhere, fileKeyArgs(key)...).Scan(&prevState, &prevPath, &completedAt); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return struct{}{}, ErrFileNotFound
 			}
 			return struct{}{}, err
 		}
+		// On a cross-extension Reset of an already-completed track (e.g. .m4a ->
+		// .flac), keep the old completed path in SQLite until MarkFileDone
+		// commits the replacement so a failed/cancelled attempt never loses the
+		// old path on retry.
+		claimPath := stored
+		if completedAt != "" && prevPath != "" && prevPath != stored {
+			claimPath = prevPath
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, audio_state = 'running', last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere,
-			append([]any{stored, runID, formatTime(now)}, fileKeyArgs(key)...)...)
+			append([]any{claimPath, runID, formatTime(now)}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}

@@ -323,10 +323,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 		&upgrade.FaststartTool{
 			Store:        store,
 			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+			FreeSpaceFn:  api.FreeDiskSpace,
 		},
 		&upgrade.ALACToFLACTool{
 			Store:        store,
 			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+			FreeSpaceFn:  api.FreeDiskSpace,
 			RefetchCoverJPEG: func(ctx context.Context, songID string) ([]byte, error) {
 				cfgNow := cfgStore.Get()
 				sf, _ := downloader.AccountStorefront(ctx)

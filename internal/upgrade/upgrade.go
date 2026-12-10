@@ -427,7 +427,7 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		summary.CompletedAt = &doneAt
 		summary.DurationMS = doneAt.Sub(started).Milliseconds()
 		switch {
-		case err == nil && !summary.Cancelled:
+		case err == nil && !summary.Cancelled && summary.Failed == 0:
 			cp := summary
 			e.lastRun = &cp
 			e.state = StateDone
@@ -440,6 +440,20 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 				if p.Actionable == 0 {
 					p.EstimatedBytes = 0
 				}
+				e.probe = &p
+			}
+		case err == nil && !summary.Cancelled && summary.Failed > 0:
+			cp := summary
+			e.lastRun = &cp
+			e.state = StateFailed
+			e.lastError = summary.LastError
+			if e.lastError == "" {
+				e.lastError = fmt.Sprintf("%d file(s) failed to migrate", summary.Failed)
+			}
+			if e.probe != nil && summary.Migrated > 0 {
+				p := *e.probe
+				p.Actionable = max(0, p.Actionable-summary.Migrated)
+				p.Compliant += summary.Migrated
 				e.probe = &p
 			}
 		case errors.Is(err, context.Canceled) || summary.Cancelled:

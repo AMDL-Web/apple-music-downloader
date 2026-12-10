@@ -71,6 +71,15 @@ type directoryInspection struct {
 	fsid string
 }
 
+// FreeDiskSpace returns the available free bytes on the volume holding dir.
+func FreeDiskSpace(dir string) (uint64, error) {
+	details, err := inspectDisk(domain.AbsolutePath(dir))
+	if err != nil {
+		return 0, err
+	}
+	return details.FreeBytes, nil
+}
+
 func inspectDirectory(name, path string) directoryInspection {
 	absPath := ""
 	if path != "" {

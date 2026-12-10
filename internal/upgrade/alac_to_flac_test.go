@@ -179,3 +179,53 @@ func TestALACToFLACToolProbeAndRunUpdatesDB(t *testing.T) {
 		t.Fatalf("unexpected second probe: %+v", probe2)
 	}
 }
+
+type partialFailTool struct{}
+
+func (partialFailTool) ID() string              { return "partial-fail-test" }
+func (partialFailTool) MinVersion() string      { return "2.5.0" }
+func (partialFailTool) DefaultOptions() Options { return Options{Scope: ScopeDB} }
+func (partialFailTool) Probe(context.Context, Options, func(RunProgress)) (ProbeSummary, error) {
+	return ProbeSummary{Scanned: 3, Actionable: 3, Scope: ScopeDB}, nil
+}
+func (partialFailTool) Run(context.Context, Options, func(RunProgress)) (RunSummary, error) {
+	return RunSummary{Migrated: 2, Failed: 1, LastError: "corrupt track"}, nil
+}
+
+func TestManagerPartialFailureTransitionsToFailedNotDone(t *testing.T) {
+	t.Parallel()
+	mgr := NewManager(nil, nil, partialFailTool{})
+	defer mgr.Close()
+
+	if _, err := mgr.StartScan("partial-fail-test", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, _ := mgr.Get("partial-fail-test")
+		if snap.State == StateIdle && snap.Probe != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := mgr.StartRun("partial-fail-test", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for time.Now().Before(deadline) {
+		snap, _ := mgr.Get("partial-fail-test")
+		if snap.State != StateRunning {
+			if snap.State != StateFailed {
+				t.Fatalf("partial failure state = %q, want %q", snap.State, StateFailed)
+			}
+			if snap.LastRun == nil || snap.LastRun.Migrated != 2 || snap.LastRun.Failed != 1 {
+				t.Fatalf("unexpected LastRun: %+v", snap.LastRun)
+			}
+			if snap.Probe == nil || snap.Probe.Actionable != 1 {
+				t.Fatalf("expected Actionable decremented to 1 for retry, got %+v", snap.Probe)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for partialFailTool run")
+}

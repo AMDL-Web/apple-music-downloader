@@ -11,7 +11,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
 
@@ -137,22 +139,32 @@ func ProbeALACToFLAC(path string) (ALACToFLACProbeResult, error) {
 	if !hasMoov {
 		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
 	}
+	if traks, err := countMP4TracksAt(f, moov); err != nil {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+	} else if traks != 1 {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "multi_track", FileSize: stat.Size()}, nil
+	}
 
 	entries, err := readMP4AudioEntries(path)
 	if err != nil {
 		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
 	}
-	var alacEntry *mp4AudioEntry
-	for i := range entries {
-		if entries[i].codec == "enca" || entries[i].codec == "encv" {
-			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "encrypted", FileSize: stat.Size()}, nil
-		}
-		if entries[i].codec == "alac" {
-			alacEntry = &entries[i]
-		}
+	if len(entries) != 1 {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "multi_track", FileSize: stat.Size()}, nil
 	}
-	if alacEntry == nil {
+	if entries[0].codec == "enca" || entries[0].codec == "encv" {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "encrypted", FileSize: stat.Size()}, nil
+	}
+	if entries[0].codec != "alac" {
 		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_alac", FileSize: stat.Size()}, nil
+	}
+	alacEntry := &entries[0]
+	layout, err := ammp4.InspectMP4Layout(f, stat.Size())
+	if err != nil || len(layout.Tracks) != 1 || layout.Tracks[0].ALAC == nil {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+	}
+	if _, ok := alacToFLACChannelOrder(int(layout.Tracks[0].ALAC.Channels)); !ok {
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "unsupported_channel_layout", FileSize: stat.Size()}, nil
 	}
 
 	// Only check whether an embedded cover exceeds 16 MiB when moov itself is
@@ -169,6 +181,54 @@ func ProbeALACToFLAC(path string) (ALACToFLACProbeResult, error) {
 		SampleRate:     alacEntry.sampleRate,
 		OversizedCover: oversizedCover,
 	}, nil
+}
+
+// countMP4TracksAt counts direct "trak" children of moov using box headers only.
+func countMP4TracksAt(r io.ReaderAt, moov topLevelMP4Box) (int, error) {
+	pos := moov.start + moov.headerSize
+	end := moov.start + moov.size
+	count := 0
+	var hdr [16]byte
+	for pos+8 <= end {
+		n, err := r.ReadAt(hdr[:8], pos)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if n < 8 {
+			return 0, errInvalidTopLevelMP4
+		}
+		size32 := binary.BigEndian.Uint32(hdr[0:4])
+		typ := string(hdr[4:8])
+		var boxSize int64
+		switch size32 {
+		case 0:
+			boxSize = end - pos
+		case 1:
+			if pos+16 > end {
+				return 0, errInvalidTopLevelMP4
+			}
+			if _, err := r.ReadAt(hdr[8:16], pos+8); err != nil {
+				return 0, err
+			}
+			boxSize = int64(binary.BigEndian.Uint64(hdr[8:16]))
+			if boxSize < 16 {
+				return 0, errInvalidTopLevelMP4
+			}
+		default:
+			boxSize = int64(size32)
+			if boxSize < 8 {
+				return 0, errInvalidTopLevelMP4
+			}
+		}
+		if pos+boxSize > end {
+			return 0, errInvalidTopLevelMP4
+		}
+		if typ == "trak" {
+			count++
+		}
+		pos += boxSize
+	}
+	return count, nil
 }
 
 // mp4HasOversizedCover walks moov -> udta -> meta -> ilst -> covr -> data using
@@ -281,7 +341,10 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 		}
 	}
 
-	tags, cover, catalogSongID := readMP4MetadataAsFLAC(path)
+	tags, cover, catalogSongID, err := readMP4MetadataAsFLAC(path)
+	if err != nil {
+		return ALACToFLACMigrateResult{}, fmt.Errorf("read source MP4 tags: %w", err)
+	}
 	songID := firstNonEmpty(opts.SongID, catalogSongID)
 
 	coverRefetched := false
@@ -343,7 +406,17 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 	if err := ctx.Err(); err != nil {
 		return ALACToFLACMigrateResult{}, err
 	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
+	if err := installFileNoOverwrite(tmpPath, dstPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ALACToFLACMigrateResult{
+				Migrated: false,
+				Status:   ALACToFLACUnsupported,
+				Reason:   "destination_exists",
+				NewPath:  dstPath,
+				OldSize:  oldSize,
+				NewSize:  oldSize,
+			}, nil
+		}
 		return ALACToFLACMigrateResult{}, err
 	}
 	cleanupTmp = false
@@ -375,9 +448,30 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 	}, nil
 }
 
+// installFileNoOverwrite atomically installs tmpPath at dstPath without
+// clobbering a concurrent file created at dstPath. Uses os.Link + os.Remove on
+// POSIX filesystems; falls back to Lstat+Rename only when the underlying volume
+// does not support hardlinks (such as FAT/exFAT/SMB).
+func installFileNoOverwrite(tmpPath, dstPath string) error {
+	if err := os.Link(tmpPath, dstPath); err == nil {
+		_ = os.Remove(tmpPath)
+		return nil
+	} else if errors.Is(err, os.ErrExist) {
+		return os.ErrExist
+	} else if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.EXDEV) && !errors.Is(err, syscall.EACCES) {
+		return err
+	}
+	if _, statErr := os.Lstat(dstPath); statErr == nil {
+		return os.ErrExist
+	}
+	return os.Rename(tmpPath, dstPath)
+}
+
 // readMP4MetadataAsFLAC reads iTunes/freeform tags, cnID, lyrics, and cover
 // artwork from an existing .m4a file and maps them into Vorbis Comment tags.
-func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSongID string) {
+// Returns an error instead of silently stripping metadata when the container
+// cannot be parsed.
+func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSongID string, err error) {
 	if cnAtom := readMP4CatalogIDAtom(path); len(cnAtom) >= 24 {
 		// cnID box layout: 8-byte cnID header + 16-byte data box header + 4-byte uint32 id.
 		if id := binary.BigEndian.Uint32(cnAtom[len(cnAtom)-4:]); id > 0 {
@@ -386,16 +480,19 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 	}
 
 	unlock := lockMP4TagBasename(path)
-	track, err := mp4tag.Open(path)
-	if err != nil {
+	track, openErr := mp4tag.Open(path)
+	if openErr != nil {
 		unlock()
-		return nil, nil, catalogSongID
+		return nil, nil, catalogSongID, openErr
 	}
 	mp4Tags, readErr := track.Read()
 	_ = track.Close()
 	unlock()
-	if readErr != nil || mp4Tags == nil {
-		return nil, nil, catalogSongID
+	if readErr != nil {
+		return nil, nil, catalogSongID, readErr
+	}
+	if mp4Tags == nil {
+		return nil, nil, catalogSongID, nil
 	}
 
 	add := func(k, v string) {
@@ -472,5 +569,5 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 	if len(mp4Tags.Pictures) > 0 && len(mp4Tags.Pictures[0].Data) > 0 {
 		cover = mp4Tags.Pictures[0].Data
 	}
-	return tags, cover, catalogSongID
+	return tags, cover, catalogSongID, nil
 }

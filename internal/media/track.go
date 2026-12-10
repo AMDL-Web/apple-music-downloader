@@ -130,9 +130,12 @@ type trackRun struct {
 	record jobs.RecordReporter
 	// owner owns the resume checkpoints (resumeOwner). quality is the label
 	// of the attempt that last named the output, lastOutPath that path.
-	owner       string
-	quality     string
-	lastOutPath string
+	// replaceOldPath holds a superseded file path (for example an .m4a replaced
+	// by .flac on Reset) to remove only after SlotDone commits the new path.
+	owner          string
+	quality        string
+	lastOutPath    string
+	replaceOldPath string
 	// lyricsOnly makes the run a lyrics refresh of the slot's file
 	// (refreshLyrics) instead of a download.
 	lyricsOnly bool

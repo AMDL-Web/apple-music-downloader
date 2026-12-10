@@ -106,8 +106,41 @@ func isFLACMagic(path string) bool {
 	return string(magic[:]) == "fLaC"
 }
 
-// readFLACStreamInfo reads the mandatory 34-byte STREAMINFO block at the start
-// of a FLAC file without scanning audio frames or artwork.
+// alacToFLACChannelOrder maps RFC 9639 §9.1.3 FLAC channel indices to source
+// ALAC channel indices (Apple ALAC default element order). Returns ok=false for
+// layouts that have no lossless standard RFC 9639 mapping (such as 4-channel
+// ALAC C/L/R/Cs vs. FLAC quad FL/FR/BL/BR) so callers reject rather than swap
+// speakers silently.
+func alacToFLACChannelOrder(channels int) ([]int, bool) {
+	switch channels {
+	case 1:
+		return []int{0}, true
+	case 2:
+		return []int{0, 1}, true
+	case 3:
+		// ALAC: C, L, R -> FLAC: L, R, C
+		return []int{1, 2, 0}, true
+	case 5:
+		// ALAC: C, L, R, Ls, Rs -> FLAC: FL, FR, FC, BL, BR
+		return []int{1, 2, 0, 3, 4}, true
+	case 6:
+		// ALAC 5.1: C, L, R, Ls, Rs, LFE -> FLAC 5.1: FL, FR, FC, LFE, BL, BR
+		return []int{1, 2, 0, 5, 3, 4}, true
+	case 7:
+		// ALAC 6.1: C, L, R, Ls, Rs, Cs, LFE -> FLAC 6.1: FL, FR, FC, LFE, BC, SL, SR
+		return []int{1, 2, 0, 6, 5, 3, 4}, true
+	case 8:
+		// ALAC 7.1: C, L, R, Ls, Rs, Rls, Rrs, LFE -> FLAC 7.1: FL, FR, FC, LFE, BL, BR, SL, SR
+		return []int{1, 2, 0, 7, 5, 6, 3, 4}, true
+	default:
+		return nil, false
+	}
+}
+
+// readFLACStreamInfo validates the FLAC file structure (fLaC magic, exact
+// 34-byte STREAMINFO block, complete metadata block chain within file bounds,
+// and first audio frame sync word when audio samples are declared) without
+// scanning audio frames or decoding artwork.
 func readFLACStreamInfo(path string) (flacStreamInfo, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -115,19 +148,22 @@ func readFLACStreamInfo(path string) (flacStreamInfo, error) {
 	}
 	defer f.Close()
 
-	var hdr [42]byte
-	if _, err := io.ReadFull(f, hdr[:]); err != nil {
-		return flacStreamInfo{}, fmt.Errorf("read FLAC header: %w", err)
+	st, err := f.Stat()
+	if err != nil {
+		return flacStreamInfo{}, err
 	}
-	if string(hdr[0:4]) != "fLaC" {
-		return flacStreamInfo{}, errors.New("not a FLAC stream")
+	fileSize := st.Size()
+	blocks, audioStart, err := readFLACMetadataBlocks(f, fileSize)
+	if err != nil {
+		return flacStreamInfo{}, err
 	}
-	blockType := hdr[4] & 0x7f
-	blockLen := int(hdr[5])<<16 | int(hdr[6])<<8 | int(hdr[7])
-	if blockType != flacBlockStreamInfo || blockLen < 34 {
-		return flacStreamInfo{}, fmt.Errorf("invalid FLAC STREAMINFO header (type=%d len=%d)", blockType, blockLen)
+	if len(blocks) == 0 || blocks[0].typ != flacBlockStreamInfo || blocks[0].payloadLen != 34 {
+		return flacStreamInfo{}, errors.New("invalid or missing FLAC STREAMINFO block")
 	}
-	body := hdr[8:42]
+	var body [34]byte
+	if _, err := f.ReadAt(body[:], blocks[0].payloadOff); err != nil {
+		return flacStreamInfo{}, fmt.Errorf("read FLAC STREAMINFO body: %w", err)
+	}
 	// Bytes 10..17 of STREAMINFO body pack:
 	//   sample_rate   (20 bits)
 	//   channels - 1  ( 3 bits)
@@ -138,8 +174,20 @@ func readFLACStreamInfo(path string) (flacStreamInfo, error) {
 	channels := int((packed>>41)&0x7) + 1
 	bps := int((packed>>36)&0x1F) + 1
 	totalSamples := packed & 0xFFFFFFFFF
-	if sampleRate <= 0 || channels <= 0 || bps <= 0 {
+	if sampleRate <= 0 || channels < 1 || channels > 8 || bps < 4 || bps > 32 {
 		return flacStreamInfo{}, errors.New("invalid FLAC STREAMINFO parameters")
+	}
+	// Reject truncated FLAC files that only hold metadata headers without any
+	// audio frame bytes or without a valid RFC 9639 frame sync code (0xFFF8/9).
+	if audioStart+2 > fileSize {
+		return flacStreamInfo{}, errors.New("truncated FLAC stream: missing audio frames")
+	}
+	var syncHdr [2]byte
+	if _, err := f.ReadAt(syncHdr[:], audioStart); err != nil {
+		return flacStreamInfo{}, fmt.Errorf("read FLAC first frame header: %w", err)
+	}
+	if syncHdr[0] != 0xFF || (syncHdr[1]&0xFE) != 0xF8 {
+		return flacStreamInfo{}, errors.New("invalid FLAC first frame sync code")
 	}
 	return flacStreamInfo{
 		SampleRate:    sampleRate,
@@ -404,6 +452,10 @@ func transcodeALACToFLAC(
 	}
 	bitDepth := int(params.SampleSize)
 	channels := int(params.Channels)
+	chanOrder, ok := alacToFLACChannelOrder(channels)
+	if !ok {
+		return flacTranscodeResult{}, fmt.Errorf("unsupported ALAC channel layout for FLAC (%d channels)", channels)
+	}
 
 	alacDec, err := ammp4.NewALACDecoder(params)
 	if err != nil {
@@ -578,7 +630,7 @@ func transcodeALACToFLAC(
 			pcmBuf = make([]byte, needBytes)
 		}
 		pcmBytes := pcmBuf[:needBytes]
-		packInterleavedLE(pcmBytes, chans, n, bytesPerSample)
+		packInterleavedLE(pcmBytes, chans, chanOrder, n, bytesPerSample)
 		if _, err := frameEnc.Write(pcmBytes, emitFrame); err != nil {
 			return flacTranscodeResult{}, fmt.Errorf("encode FLAC frames at ALAC sample %d: %w", i, err)
 		}
@@ -616,11 +668,12 @@ func transcodeALACToFLAC(
 }
 
 // packInterleavedLE packs planar int32 channel buffers into little-endian
-// interleaved PCM bytes expected by go-flac/pcm.FrameEncoder.
-func packInterleavedLE(dst []byte, chans [][]int32, n, bytesPerSample int) {
-	chCount := len(chans)
+// interleaved PCM bytes expected by go-flac/pcm.FrameEncoder, reordering source
+// ALAC channels according to chanOrder (FLAC RFC 9639 §9.1.3).
+func packInterleavedLE(dst []byte, chans [][]int32, chanOrder []int, n, bytesPerSample int) {
+	chCount := len(chanOrder)
 	switch {
-	case chCount == 2 && bytesPerSample == 2:
+	case chCount == 2 && bytesPerSample == 2 && chanOrder[0] == 0 && chanOrder[1] == 1:
 		l, r := chans[0][:n], chans[1][:n]
 		off := 0
 		for i := 0; i < n; i++ {
@@ -631,7 +684,7 @@ func packInterleavedLE(dst []byte, chans [][]int32, n, bytesPerSample int) {
 			dst[off+3] = byte(rv >> 8)
 			off += 4
 		}
-	case chCount == 2 && bytesPerSample == 3:
+	case chCount == 2 && bytesPerSample == 3 && chanOrder[0] == 0 && chanOrder[1] == 1:
 		l, r := chans[0][:n], chans[1][:n]
 		off := 0
 		for i := 0; i < n; i++ {
@@ -644,7 +697,7 @@ func packInterleavedLE(dst []byte, chans [][]int32, n, bytesPerSample int) {
 			dst[off+5] = byte(rv >> 16)
 			off += 6
 		}
-	case chCount == 1 && bytesPerSample == 2:
+	case chCount == 1 && bytesPerSample == 2 && chanOrder[0] == 0:
 		l := chans[0][:n]
 		off := 0
 		for i := 0; i < n; i++ {
@@ -653,7 +706,7 @@ func packInterleavedLE(dst []byte, chans [][]int32, n, bytesPerSample int) {
 			dst[off+1] = byte(lv >> 8)
 			off += 2
 		}
-	case chCount == 1 && bytesPerSample == 3:
+	case chCount == 1 && bytesPerSample == 3 && chanOrder[0] == 0:
 		l := chans[0][:n]
 		off := 0
 		for i := 0; i < n; i++ {
@@ -666,8 +719,8 @@ func packInterleavedLE(dst []byte, chans [][]int32, n, bytesPerSample int) {
 	default:
 		off := 0
 		for i := 0; i < n; i++ {
-			for ch := 0; ch < chCount; ch++ {
-				v := chans[ch][i]
+			for _, srcCh := range chanOrder {
+				v := chans[srcCh][i]
 				for b := 0; b < bytesPerSample; b++ {
 					dst[off] = byte(v >> uint(b*8))
 					off++

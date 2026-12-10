@@ -132,7 +132,11 @@ func TestTranscodeALACToFLACRoundTrip(t *testing.T) {
 			}
 			bytesPerSample := tc.bitDepth / 8
 			wantInterleaved := make([]byte, frames*tc.channels*bytesPerSample)
-			packInterleavedLE(wantInterleaved, wantPCM, frames, bytesPerSample)
+			ident := make([]int, tc.channels)
+			for ch := range tc.channels {
+				ident[ch] = ch
+			}
+			packInterleavedLE(wantInterleaved, wantPCM, ident, frames, bytesPerSample)
 			if !bytes.Equal(decodedPCM, wantInterleaved) {
 				t.Fatalf("decoded FLAC PCM differs from source ALAC PCM")
 			}
@@ -405,7 +409,50 @@ func writeFLACTestWAV(path string, sampleRate, channels, bitDepth int, pcm [][]i
 	buf.WriteString("data")
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataSize))
 	interleaved := make([]byte, dataSize)
-	packInterleavedLE(interleaved, pcm, frames, bytesPerSample)
+	ident := make([]int, channels)
+	for ch := range channels {
+		ident[ch] = ch
+	}
+	packInterleavedLE(interleaved, pcm, ident, frames, bytesPerSample)
 	buf.Write(interleaved)
 	return os.WriteFile(path, buf.Bytes(), 0o644)
+}
+
+func TestTranscodeALACToFLAC51ChannelOrder(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "51.wav")
+	alacPath := filepath.Join(dir, "51.m4a")
+	flacPath := filepath.Join(dir, "51.flac")
+
+	// Generate 6 distinct per-channel waveforms (FL, FR, FC, LFE, BL, BR).
+	pcm := synthFLACTestPCM(4096, 6, 16)
+	if err := writeFLACTestWAV(wavPath, 48000, 6, 16, pcm); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-channel_layout", "5.1", "-c:a", "alac", alacPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg 5.1 alac: %v (%s)", err, string(out))
+	}
+	if _, err := transcodeALACToFLAC(context.Background(), alacPath, flacPath, 5, nil, nil); err != nil {
+		t.Fatalf("transcodeALACToFLAC 5.1: %v", err)
+	}
+
+	// Decode both source ALAC and output FLAC with ffmpeg's reference decoders
+	// and verify bit-for-bit equality across all 6 speaker channels.
+	alacRaw, err := exec.Command(ffmpegPath, "-v", "error", "-i", alacPath, "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1").Output()
+	if err != nil {
+		t.Fatalf("ffmpeg decode alac 5.1: %v", err)
+	}
+	flacRaw, err := exec.Command(ffmpegPath, "-v", "error", "-i", flacPath, "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1").Output()
+	if err != nil {
+		t.Fatalf("ffmpeg decode flac 5.1: %v", err)
+	}
+	if !bytes.Equal(alacRaw, flacRaw) {
+		t.Fatalf("5.1 channel order/PCM mismatch vs ffmpeg reference (alac=%d bytes, flac=%d bytes)", len(alacRaw), len(flacRaw))
+	}
 }

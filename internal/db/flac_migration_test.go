@@ -76,4 +76,18 @@ func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 	if err := store.RequestSlot(ctx, ec3Extra, now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("RequestSlot(ec3) on flac main = %v, want nil", err)
 	}
+
+	// Cross-extension Reset: ClaimPath targeting .m4a on an already-completed
+	// .flac slot must preserve the completed .flac path in SQLite until
+	// MarkFileDone commits, so a failed/cancelled Reset never loses the old path.
+	if err := store.ClaimPath(ctx, key, "/music/library/Frank Ocean/Blonde/01. Nikes.m4a", "run2", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("ClaimPath cross-ext reset: %v", err)
+	}
+	var curPath string
+	if err := store.db.QueryRowContext(ctx, `SELECT path FROM files WHERE owner_id = 'alb1' AND song_id = 's1' AND slot = 'main'`).Scan(&curPath); err != nil {
+		t.Fatal(err)
+	}
+	if curPath != "library/Frank Ocean/Blonde/01. Nikes.flac" {
+		t.Fatalf("ClaimPath overwrote completed path early: got %q, want old .flac path preserved", curPath)
+	}
 }

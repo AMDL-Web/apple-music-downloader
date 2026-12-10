@@ -133,11 +133,16 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "decrypt", codec, decryptAttempts)
 	}
 	// When a Reset retargeted an existing file to a different container
-	// extension (for example .m4a -> .flac), remove the superseded source file
-	// only after the new output has committed cleanly.
+	// extension (for example .m4a -> .flac), defer removal for record runs until
+	// SlotDone commits the new path in amdl.db; remove immediately only for
+	// standalone non-record runs.
 	if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
-		_ = os.Remove(replaceOldPath)
-		removeStagedFileParts(replaceOldPath)
+		if r.slot != nil {
+			r.replaceOldPath = replaceOldPath
+		} else {
+			_ = os.Remove(replaceOldPath)
+			removeStagedFileParts(replaceOldPath)
+		}
 	}
 
 	outCodec := firstNonEmpty(item.Codec, codec)
