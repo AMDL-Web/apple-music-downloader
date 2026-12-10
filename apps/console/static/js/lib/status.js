@@ -408,6 +408,7 @@ const ACTIVITY_VIEWS = {
   operation_retry: ['Retrying', 'warning'],
   operation_exhausted: ['Gave up', 'danger'],
   operation_recovered: ['Recovered', 'neutral'],
+  load_balanced: ['Load balanced', 'info'],
   hook_started: ['Hook started', 'info'],
   hook_succeeded: ['Hook succeeded', 'success'],
   hook_failed: ['Hook failed', 'danger'],
@@ -437,6 +438,37 @@ export function activityView(entry) {
       role = downgrade ? 'warning' : 'info';
       const why = errorSummary(payload && payload.reason);
       text = `${fallbackCodecLabel(from)} → ${fallbackCodecLabel(to)}${why ? `: ${why}` : ''}`;
+    }
+  }
+  if (type === 'load_balanced') {
+    const payload = parseEventPayload(entry && entry.payload);
+    const mode = (payload && payload.mode) || (entry && entry.phase) || '';
+    const reg = (payload && payload.target_region) || '';
+    if (mode === 'cross_region') {
+      label = 'Cross-region';
+      const peer = (payload && payload.peer_region) || '';
+      if (reg && peer) text = `${reg} busy, spilling over to ${peer}`;
+    } else if (mode === 'same_region') {
+      label = 'Same-region';
+      const count = Number(payload && payload.same_region_accounts) || 0;
+      if (reg && count > 1) text = `${count} ${reg} accounts`;
+    } else if (mode === 'summary') {
+      const same = Number(payload && payload.same_region_accounts) || 0;
+      const primary = Number(payload && payload.primary_requests) || 0;
+      const cross = Number(payload && payload.cross_region_requests) || 0;
+      const peers = payload && payload.peer_counts && typeof payload.peer_counts === 'object'
+        ? Object.keys(payload.peer_counts).sort().map((k) => `${k} ${payload.peer_counts[k]}`).join(' · ')
+        : '';
+      if (same >= 2 && cross > 0) {
+        label = 'Multi-account';
+        text = `${reg} (${same}) ${primary}${peers ? ` · ${peers}` : ''}`;
+      } else if (cross > 0) {
+        label = 'Cross-region';
+        text = `${reg} ${primary}${peers ? ` · ${peers}` : ''}`;
+      } else if (same >= 2) {
+        label = 'Same-region';
+        text = `${primary} requests across ${same} ${reg} accounts`;
+      }
     }
   }
   return { label, role, text };

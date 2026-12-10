@@ -3060,5 +3060,72 @@
         "type": "String"
       }
     }
+  },
+  "activityLoadBalancedSameRegion": "Same-region balance · {count} {region} accounts",
+  "@activityLoadBalancedSameRegion": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "region": {
+        "type": "String"
+      }
+    }
+  },
+  "activityLoadBalancedCrossRegion": "Cross-region spillover · {region} busy, using {peer}",
+  "@activityLoadBalancedCrossRegion": {
+    "placeholders": {
+      "region": {
+        "type": "String"
+      },
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "activityLoadBalancedSummarySame": "Same-region balanced · {total} requests across {count} {region} accounts",
+  "@activityLoadBalancedSummarySame": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      },
+      "region": {
+        "type": "String"
+      }
+    }
+  },
+  "activityLoadBalancedSummaryCross": "Cross-region balanced · {region} {primary} · {peers}",
+  "@activityLoadBalancedSummaryCross": {
+    "placeholders": {
+      "region": {
+        "type": "String"
+      },
+      "primary": {
+        "type": "int"
+      },
+      "peers": {
+        "type": "String"
+      }
+    }
+  },
+  "activityLoadBalancedSummaryMixed": "Multi-account balanced · {region} ({count}) {primary} · {peers}",
+  "@activityLoadBalancedSummaryMixed": {
+    "placeholders": {
+      "region": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "primary": {
+        "type": "int"
+      },
+      "peers": {
+        "type": "String"
+      }
+    }
   }
 }

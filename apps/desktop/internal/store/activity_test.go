@@ -240,3 +240,59 @@ func TestDescribeActivitySanitizesErrorsAndRetries(t *testing.T) {
 		}
 	})
 }
+
+func TestDescribeLoadBalancedSameAndCrossRegion(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		phase   string
+		payload map[string]any
+		wants   []string
+	}{
+		{
+			name:    "same_region_activation",
+			phase:   "same_region",
+			payload: map[string]any{"mode": "same_region", "target_region": "JP", "same_region_accounts": 2},
+			wants:   []string{"2", "JP"},
+		},
+		{
+			name:    "cross_region_activation",
+			phase:   "cross_region",
+			payload: map[string]any{"mode": "cross_region", "target_region": "JP", "peer_region": "CN"},
+			wants:   []string{"JP", "CN"},
+		},
+		{
+			name:    "cross_region_summary",
+			phase:   "summary",
+			payload: map[string]any{"mode": "summary", "target_region": "JP", "same_region_accounts": 1, "primary_requests": 49, "cross_region_requests": 47, "peer_counts": map[string]int{"CN": 47}},
+			wants:   []string{"JP", "49", "CN 47"},
+		},
+		{
+			name:    "mixed_summary",
+			phase:   "summary",
+			payload: map[string]any{"mode": "summary", "target_region": "JP", "same_region_accounts": 2, "primary_requests": 40, "cross_region_requests": 20, "peer_counts": map[string]int{"CN": 20}},
+			wants:   []string{"JP", "2", "40", "CN 20"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, kind, ok := describe(&Job{}, domain.Event{
+				Type:    domain.EventLoadBalanced,
+				Phase:   tc.phase,
+				Payload: raw,
+			})
+			if !ok || kind != ActivityInfo {
+				t.Fatalf("describe = (%q, %v, %v), want ok ActivityInfo", text, kind, ok)
+			}
+			for _, w := range tc.wants {
+				if !strings.Contains(text, w) {
+					t.Errorf("text = %q, missing %q", text, w)
+				}
+			}
+		})
+	}
+}

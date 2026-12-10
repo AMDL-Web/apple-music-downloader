@@ -955,5 +955,10 @@
   "actionExportLogs": "エクスポート",
   "actionExporting": "エクスポート中…",
   "dialogExportLogs": "診断ログパッケージを保存",
-  "settingsExportLogsSaved": "{name} を保存しました"
+  "settingsExportLogsSaved": "{name} を保存しました",
+  "activityLoadBalancedSameRegion": "同一地域分散 · {region} {count} アカウントで分散中",
+  "activityLoadBalancedCrossRegion": "クロスリージョン補助 · {region} 混雑のため {peer} を併用",
+  "activityLoadBalancedSummarySame": "同一地域分散完了 · {region} {count} アカウントで計 {total} 回",
+  "activityLoadBalancedSummaryCross": "クロスリージョン分散完了 · {region} {primary} 回 · {peers}",
+  "activityLoadBalancedSummaryMixed": "マルチアカウント分散完了 · {region}（{count} 件）{primary} 回 · {peers}"
 }
