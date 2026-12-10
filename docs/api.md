@@ -47,8 +47,7 @@ write it lists the offending keys, on a failed `POST /lookup` it holds the parse
 An unknown path under `/api/` answers `404 route_not_found`; a path that exists with other
 methods answers `405 method_not_allowed`. `feature_unavailable` comes from
 `GET /logs` and `GET /logs/stream`, when `logging.buffer_size` is `0` and no log history
-is kept, and from the hook routes that write `hooks.yaml` in a process started without
-its path. A job lookup answers `404 job_not_found` only
+is kept. A job lookup answers `404 job_not_found` only
 when the job does not exist; a store failure is `500 store_error`, so a client never drops
 a job because of a transient error.
 
@@ -109,8 +108,8 @@ Returns what is running and what it has to work with:
 - `pools`: the startup sizes of the download, decrypt and wrapper-request pools.
 - `storage`: the absolute `path`, `free_bytes` and `total_bytes` of the file systems
   holding `download.downloads_dir` and `download.temp_dir`, or an `error` when a directory
-  cannot be inspected (it does not exist yet, or the platform is not Linux, macOS or
-  FreeBSD).
+  cannot be inspected (it does not exist yet, or the platform is not Linux, macOS,
+  Windows, or FreeBSD).
 - `startup`: the configuration this process read when it started, as it runs (a restart
   key saved since then shows here after the next start):
   `config_path` (the absolute path of the config file the file-only keys are edited in, `""`
@@ -126,7 +125,8 @@ curl -X POST http://localhost:18080/api/v1/system/restart
 ```
 
 Answers `202` with `{"restarting": true}`, then stops every component the way a shutdown
-does and starts again in the same process, on the same address, from `config.yaml`: the
+does and starts again in the same process, on the same address, reloading configuration
+from `amdl.db` and any optional `config.yaml` / `AMDL_*` overrides: the
 keys in `pending_restart` apply. Running jobs are interrupted and resume after the
 start, as after any restart. The process keeps its start time, so `started_at` and
 `uptime_seconds` of `GET /api/v1/system` do not reset. The API does not answer for the few seconds this takes;
@@ -535,7 +535,8 @@ is `422 invalid_overrides`.
 
 Everything else comes from the runtime config for every job: directories, path templates,
 lyrics, covers, `max_attempts`, `check_integrity`, and the media-user-token
-(from the signed-in account or manual token). Every enabled hook in `hooks.yaml` whose `events` and
+(from the signed-in account or manual token). Every enabled hook (webhooks stored in
+`amdl.db` and any `exec` hooks in `hooks.yaml`) whose `events` and
 `job_types` match runs for every job. Any other field, at the top level (`force`,
 `media_user_token`) or inside `overrides` (`force_overwrite`, `hooks`, `downloads_dir`,
 `media_user_token`, ...), is `400 invalid_request` naming the unknown field. To download
@@ -561,8 +562,9 @@ curl -X POST http://localhost:18080/api/v1/downloads \
   -d '{"urls":["https://music.apple.com/us/station/example/ra.978194965"]}'
 ```
 
-Live stations such as Apple Music 1 have no static track list and end with an explicit
-error. Station tracks come from Apple's rolling "next tracks" list, so one download
+Live stations such as Apple Music 1 have no static track list; they record a time-bounded
+`.m4a` clip controlled by `download.radio_duration_seconds` (default 30 s, range 1–3600 s).
+Personalised and curated station tracks come from Apple's rolling "next tracks" list, so one download
 captures whatever is offered at that moment rather than a fixed catalogue. Output goes to
 its own directory per `download.station_path_format`, outside the library that songs,
 albums and artists share (`download.library_path_format`).

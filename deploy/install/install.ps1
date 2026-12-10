@@ -51,7 +51,8 @@ if (-not $Version) {
     $Version = (Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repo/releases/latest").tag_name
     if (-not $Version) { throw 'the latest release has no tag; pass -Version' }
 }
-# Releases build amd64 only; Windows on ARM runs it under emulation.
+# Install the amd64 binary by default (Windows on ARM also runs it under
+# emulation; native windows_arm64 archives are attached to Releases as well).
 $name = "amdl_${Version}_windows_amd64"
 if ($BaseUrl) { $base = $BaseUrl.TrimEnd('/', '\') } else { $base = "https://github.com/$repo/releases/download/$Version" }
 $sep = '/'

@@ -238,7 +238,7 @@
       "steps": [
         {
           "title": "下载对应系统的安装包",
-          "text": "前往 [GitHub Releases]({repo}/releases/latest) 下载安装包（`macOS arm64/amd64 .dmg`、`Windows setup.exe`、`Linux .deb/.tar.gz`），无需外部 wrapper、QEMU 或 `ffmpeg`。"
+          "text": "前往 [GitHub Releases]({repo}/releases/latest) 下载安装包（`macOS arm64/amd64 .dmg` 已获 Apple 签名公证；`Windows setup.exe`、`Linux .deb/.tar.gz`），无需外部 wrapper 或 `ffmpeg`。"
         },
         {
           "title": "选择本机引擎或远程 NAS",
@@ -295,7 +295,7 @@
       "text": "单一非特权 `CGO_ENABLED=0` Alpine 容器原生兼容 `linux/amd64` 与 `linux/arm64`，包括群晖 DSM 与旧内核——无 glibc 门槛，无需用户命名空间或 `/dev/kvm`。",
       "link": "阅读部署指南"
     },
-    "more": "完整选项请参阅[安装指南]({blob}/docs/install.md)与[部署指南]({blob}/docs/deployment.md)。升级 Schema v10 前会自动备份 `amdl.db.v9.bak`；从 1.x 升级请先读 [2.0 升级指南]({blob}/docs/upgrading-to-2.0.md)。"
+    "more": "完整选项请参阅[安装指南]({blob}/docs/install.md)与[部署指南]({blob}/docs/deployment.md)。数据库迁移前会自动生成 `amdl.db.v*.bak` 备份；从 1.x 升级请先读 [2.0 升级指南]({blob}/docs/upgrading-to-2.0.md)。"
   },
   "cta": {
     "title": "在你自己的磁盘上归档 Apple Music",

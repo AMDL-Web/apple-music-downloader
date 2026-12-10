@@ -23,7 +23,7 @@ Open `http://localhost:18080/console/`, go to **Account**, and sign in with your
 Signed-in accounts and the disk FairPlay key cache persist under `./data/db/` alongside
 the SQLite database.
 
-Image tags follow the release version — `v1.2.3` publishes `1.2.3`, `1.2` and `latest`.
+Image tags follow the release version — `v2.4.0` publishes `2.4.0`, `2.4` and `latest`.
 Pin a version by replacing `:latest` in the compose file with a concrete tag.
 
 > Anonymous pulls need the GHCR package to be public. This repository's is. If you fork
@@ -472,7 +472,7 @@ wrapper container, sidecar, QEMU VM, `/dev/kvm`, or Linux user namespaces are ne
 Releases are cut from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.3`):
 
-- **Stable releases** run the full parallel CI gate (with a 2-shard race
+- **Stable releases** run the full parallel CI gate (with a 4-shard race
   detector), CLI cross-builds, and desktop packaging from the selected commit,
   verify all binaries, installers, and signed update manifests on a draft
   release before publishing atomically, and then cascade into `Docker Publish`.

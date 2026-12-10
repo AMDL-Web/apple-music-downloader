@@ -233,10 +233,11 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
 ### 3.4 Config
 
 - `GET /config` returns the in-memory snapshot and has no side effects.
-- `POST /config/reload` re-reads the file; the response is the same shape as
-  `GET`, with `reload_error` set if the file is invalid (the previous snapshot stays).
-- `PUT /config` re-reads the file under the same lock before applying the patch, so a
-  hand edit made since the last reload is not overwritten.
+- `POST /config/reload` re-reads the optional `config.yaml` override file and refreshes
+  `locked_keys`; the response is the same shape as `GET`, with `reload_error` set if the
+  file is invalid (the previous snapshot stays).
+- `PUT /config` validates against active overrides (`config.yaml` / `AMDL_*` / CLI flags)
+  and persists unlocked keys into SQLite (`amdl.db`) without modifying `config.yaml`.
 
 ### 3.5 System and stats
 
@@ -301,6 +302,10 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   `resource_sources`, `deleted_resources`, `check_runs` and the Apple library cache.
   It imports the 1.x jobs tables in the same transaction (`internal/db#import1x`) and
   drops them. Versions 2 to 5 belonged to the release candidates; `Open` refuses them.
+- Migrations 7 through 13 evolve the 2.x schema incrementally (v7–v9 multi-account and
+  backfills, v10 indexes and `runs.scope`, v11 `alac_damage`, v12 `codec_fallback`, v13
+  SQLite SSOT `runtime_config` / `config_meta` / `webhook_hooks`). Before running any
+  migration, `Open` writes an automatic backup (`amdl.db.v<N>.bak`).
 - Migrations preserve every row of user data (runs, items, milestone events, records,
   files, the library-sync anchor). A test builds a database from the frozen 1.x schema
   SQL, inserts rows, migrates, and asserts the counts per table, that every row
@@ -334,9 +339,9 @@ one records at most the last 4 KiB of its stderr. Webhook URLs must be absolute
 `http`/`https` URLs; an invalid one fails startup naming the entry. A webhook's optional
 `method` and `body` template shape its request. Attempts run on a
 dispatcher-owned context, so shutdown can stop retries and cancel running attempts.
-`hooks.Editor` writes the master switch and webhook entries for the API by editing the
-file's YAML tree, validating the result as a startup would and swapping the dispatcher's
-config; it refuses every write and test of an exec entry.
+`hooks.Editor` persists the master switch and webhook entries in SQLite (`amdl.db`),
+validating the result as startup does and swapping the dispatcher's config; it keeps
+`exec` entries from `hooks.yaml` read-only and refuses every write or test of them.
 
 ## 7. Web console
 

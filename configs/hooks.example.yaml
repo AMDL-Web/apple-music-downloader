@@ -167,7 +167,7 @@ entries:
 #       "album": "Album Name",
 #       "status": "completed",
 #       "codec": "alac",
-#       "output_path": "/app/data/downloads/albums/Album Name/01. Song 1.m4a"
+#       "output_path": "/app/data/downloads/library/Artist Name/Album Name/01. Song 1.m4a"
 #     }
 #   ]
 # }

@@ -61,8 +61,8 @@ Run the same gate CI runs before you push:
 make check
 ```
 
-It runs, in order: `gofmt` check, build, vet, staticcheck, tests, the race detector,
-`govulncheck` and the Node script tests. `make verify` is the quicker subset to run
+It runs, in order: `gofmt` check, build, vet, staticcheck, `i18n-check`, `tui-web`,
+tests, the race detector, `govulncheck` and the Node script tests. `make verify` is the quicker subset to run
 before a commit. CI runs the tests with a coverage summary (`make cover`) and the race
 detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
@@ -101,7 +101,7 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
 
 - **Stable releases (`vX.Y.Z`)**: run the full parallel CI gate (including the
-  2-shard race detector), cross-build CLI and desktop packages from `github.sha`,
+  4-shard race detector), cross-build CLI and desktop packages from `github.sha`,
   verify every staged binary and signed update manifest on a draft release before
   publishing atomically, and publish the multi-arch image to GHCR.
 - **Prereleases / RCs (`vX.Y.Z-rc.N`)**: fast-track directly from `main` with no
