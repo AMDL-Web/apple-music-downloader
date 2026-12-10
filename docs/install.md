@@ -69,8 +69,8 @@ which Windows on ARM also runs, or grab `windows_arm64` from Releases).
 ### Homebrew and Scoop
 
 Each release renders a Homebrew formula and a Scoop manifest that install the standalone
-`amdl` binary (`deploy/packaging/`). They reach users through a tap and a bucket
-from 2.0.1 on; 2.0.0 installs with the scripts above or Docker. Once they are published:
+`amdl` binary (`deploy/packaging/`). Once the `AMDL-Web/homebrew-tap` and
+`AMDL-Web/scoop-bucket` repositories are published:
 
 ```bash
 brew install amdl-web/tap/amdl
@@ -100,17 +100,14 @@ version. A prerelease's Debian package is versioned with its suffix after a `~`,
 | System | File | Install |
 | --- | --- | --- |
 | macOS, Apple silicon or Intel | `amdl-desktop-<version>-arm64.dmg` or `-amd64.dmg` | Open the disk image and drag AMDL to Applications |
-| Windows | `amdl-desktop-setup-<version>-amd64.exe` | Run it: it installs for the current user in `%LOCALAPPDATA%\Programs\AMDL Desktop`, apart from the command line's `Programs\amdl` |
-| Debian, Ubuntu | `amdl-desktop_<version>_amd64.deb` | `sudo apt install ./amdl-desktop_<version>_amd64.deb`, which brings GTK 3 |
-| Other Linux | `amdl-desktop-<version>-linux-amd64.tar.gz` | Unpack it and run `amdl-desktop`; it needs GTK 3 |
+| Windows, x64 or ARM64 | `amdl-desktop-setup-<version>-amd64.exe` or `-arm64.exe` (portable `.tar.gz` also attached) | Run the installer: it installs for the current user in `%LOCALAPPDATA%\Programs\AMDL Desktop`, apart from the command line's `Programs\amdl` |
+| Debian, Ubuntu | `amdl-desktop_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./amdl-desktop_<version>_<arch>.deb`, which brings GTK 4 (`libgtk-4-1 >= 4.14`) |
+| Other Linux | `amdl-desktop-<version>-linux-amd64.tar.gz` or `-arm64.tar.gz` | Unpack it and run `amdl-desktop`; it needs GTK 4.14 or later |
 
-The packages are not signed yet, so each system stops the first launch once:
-
-- **macOS** says it cannot check AMDL for malicious software. Open System Settings ›
-  Privacy & Security, choose Open Anyway beside the line about AMDL, and confirm. Or
-  clear the quarantine flag the browser set, before or after that first try:
-  `xattr -dr com.apple.quarantine /Applications/AMDL.app`.
-- **Windows** SmartScreen says it protected the PC: choose More info, then Run anyway.
+- **macOS** packages are signed with an Apple Developer ID certificate and notarized,
+  so they open directly without clearing quarantine attributes.
+- **Windows** installers are not signed yet; SmartScreen says it protected the PC —
+  choose More info, then Run anyway.
 
 On its first launch the app asks where downloads run: a remote AMDL server on your
 network, or this computer (standalone mode). In standalone mode the app runs the full

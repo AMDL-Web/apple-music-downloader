@@ -238,7 +238,7 @@
       "steps": [
         {
           "title": "Download the installer",
-          "text": "Get the installer for your OS from [GitHub Releases]({repo}/releases/latest) (`macOS arm64/amd64 .dmg`, `Windows setup.exe`, `Linux .deb/.tar.gz`) — zero external wrapper, QEMU, or `ffmpeg`."
+          "text": "Get the installer for your OS from [GitHub Releases]({repo}/releases/latest) (`macOS arm64/amd64 .dmg`, Apple Developer ID signed and notarized; `Windows setup.exe`, `Linux .deb/.tar.gz`) — zero `ffmpeg`."
         },
         {
           "title": "Pick local or remote mode",
@@ -295,7 +295,7 @@
       "text": "One unprivileged `CGO_ENABLED=0` Alpine container runs natively on `linux/amd64` and `linux/arm64`, including Synology DSM and older kernels — zero glibc floor, user namespaces, or `/dev/kvm`.",
       "link": "Read deployment guide"
     },
-    "more": "See the [install guide]({blob}/docs/install.md) and [deployment guide]({blob}/docs/deployment.md). Schema v10 backs up `amdl.db.v9.bak` automatically; from 1.x, read the [2.0 upgrade guide]({blob}/docs/upgrading-to-2.0.md) first."
+    "more": "See the [install guide]({blob}/docs/install.md) and [deployment guide]({blob}/docs/deployment.md). Database migrations back up `amdl.db.v*.bak` automatically; from 1.x, read the [2.0 upgrade guide]({blob}/docs/upgrading-to-2.0.md) first."
   },
   "cta": {
     "title": "Archive Apple Music on your own disk",

@@ -64,7 +64,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
-| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
+| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
 | **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`419 KiB` pre-compressed gzip), desktop & mobile responsive | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 39 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
@@ -75,7 +75,7 @@ You need an active Apple Music subscription. Pick whichever setup fits your mach
 
 ### 1. Desktop app (recommended for macOS / Windows)
 
-Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). On first launch, sign straight into your Apple Music account in-app — no external wrapper, Docker, QEMU, or `ffmpeg` needed. See [docs/install.md](docs/install.md#the-desktop-app).
+Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). macOS builds (Apple Silicon and Intel) are signed with an Apple Developer ID certificate and notarized by Apple, so they open directly and stay current via Ed25519-verified in-app auto-updates (Windows installers are not signed yet; choose *More info › Run anyway* on SmartScreen). On first launch, sign straight into your Apple Music account in-app — no external wrapper, Docker, QEMU, or `ffmpeg` needed. See [docs/install.md](docs/install.md#the-desktop-app).
 
 <a id="linux-install"></a>
 
@@ -95,7 +95,7 @@ For the Linux desktop GUI, download the `.deb` package (Debian / Ubuntu) from [G
 sudo apt install ./amdl-desktop_<version>_amd64.deb
 ```
 
-On other distros, unpack `amdl-desktop-<version>-linux-amd64.tar.gz` and run `amdl-desktop` (requires GTK 3, with in-app delta auto-updates). PowerShell, Homebrew, Scoop, simulate mode (`make dev`, no Apple ID required), and running from source (`go run ./apps/amdl serve`): [docs/install.md](docs/install.md).
+On other distros, unpack `amdl-desktop-<version>-linux-<arch>.tar.gz` (`amd64` or `arm64`) and run `amdl-desktop` (requires GTK 4.14+, with in-app delta auto-updates). PowerShell, Homebrew, Scoop, simulate mode (`make dev`, no Apple ID required), and running from source (`go run ./apps/amdl serve`): [docs/install.md](docs/install.md).
 
 <a id="docker-compose"></a>
 
@@ -114,7 +114,7 @@ Open `http://localhost:18080/`, go to **Settings › Account**, and sign in dire
 ## Architecture & verified performance
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v10, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v13, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
 </p>
 
 AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
@@ -163,7 +163,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 
 - **Audio only.** Music videos are not supported: under L3 the pipeline can only reach low-resolution video.
 - **Single user, no auth.** Every API endpoint is intentionally unauthenticated. Place access control in a reverse proxy or gateway in front of it.
-- **Radio is a rolling list.** Stations resolve to the tracks Apple offers right now, not a fixed tracklist; live broadcasts such as Apple Music 1 fail explicitly.
+- **Radio has no fixed tracklist.** Curated and personalized stations resolve to whatever rolling tracks Apple offers right now; live broadcasts such as Apple Music 1 record a time-bounded `.m4a` clip controlled by `download.radio_duration_seconds` (default 30 s, 1–3600 s).
 - **Undocumented Apple catalog.** `amp-api.music.apple.com` serves Enhanced HLS manifests and motion covers with a scraped web token and may change without notice.
 
 ## Contributing

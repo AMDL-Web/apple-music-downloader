@@ -31,6 +31,18 @@ on:
     secrets:
       MYGO_UPDATER_PRIVATE_KEY:
         required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
 
 permissions:
   contents: read
@@ -40,7 +52,7 @@ jobs:
     name: macOS (${{ inputs.arch }} race)
     if: ${{ inputs.use_self_hosted }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: write
       actions: write
@@ -76,6 +88,7 @@ jobs:
           ARTIFACT_NAME: desktop-macOS-${{ inputs.arch }}
           RACE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.arch }}
           STATE_FILE: ${{ runner.temp }}/macos-race-state-${{ inputs.arch }}.json
+          MAX_WAIT_MS: '2100000'
         run: node .github/scripts/race-macos-builds.mjs
 
       - name: Cancel lingering macOS worker runs
@@ -146,7 +159,7 @@ jobs:
     needs: race
     if: ${{ !cancelled() && (!inputs.use_self_hosted || needs.race.outputs.fallback_direct == 'true') }}
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: write
     steps:
@@ -172,3 +185,9 @@ jobs:
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
+          macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-notary-key: ${{ secrets.APPLE_NOTARY_KEY }}
+          apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}

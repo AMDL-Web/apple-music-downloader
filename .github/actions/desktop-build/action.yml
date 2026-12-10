@@ -59,6 +59,30 @@ inputs:
     description: 'Private key for signed desktop updater manifests'
     required: false
     default: ''
+  macos-signing-identity:
+    description: 'Apple Developer ID Application signing identity name'
+    required: false
+    default: ''
+  macos-certificate:
+    description: 'Base64-encoded Developer ID Application .p12 certificate'
+    required: false
+    default: ''
+  macos-certificate-password:
+    description: 'Password for the Developer ID Application .p12 certificate'
+    required: false
+    default: ''
+  apple-notary-key:
+    description: 'Base64-encoded App Store Connect API .p8 key for notarization'
+    required: false
+    default: ''
+  apple-notary-key-id:
+    description: 'App Store Connect API Key ID for notarization'
+    required: false
+    default: ''
+  apple-notary-issuer-id:
+    description: 'App Store Connect API Issuer ID for notarization'
+    required: false
+    default: ''
 
 outputs:
   built:
@@ -114,6 +138,104 @@ runs:
         sudo -E apt-get "${apt_opts[@]}" update -q
         sudo -E apt-get "${apt_opts[@]}" install -y -q --no-install-recommends nsis 7zip
 
+    - name: Set up macOS signing and notarization
+      id: macos-sign
+      if: inputs.target-os == 'macOS'
+      shell: bash
+      env:
+        MACOS_SIGNING_IDENTITY: ${{ inputs.macos-signing-identity }}
+        MACOS_CERTIFICATE: ${{ inputs.macos-certificate }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ inputs.macos-certificate-password }}
+        APPLE_NOTARY_KEY: ${{ inputs.apple-notary-key }}
+        APPLE_NOTARY_KEY_ID: ${{ inputs.apple-notary-key-id }}
+        APPLE_NOTARY_ISSUER_ID: ${{ inputs.apple-notary-issuer-id }}
+      run: |
+        set -euo pipefail
+        present=0
+        missing=()
+        for var in \
+          MACOS_SIGNING_IDENTITY \
+          MACOS_CERTIFICATE \
+          MACOS_CERTIFICATE_PASSWORD \
+          APPLE_NOTARY_KEY \
+          APPLE_NOTARY_KEY_ID \
+          APPLE_NOTARY_ISSUER_ID; do
+          if [ -n "${!var:-}" ]; then
+            present=$((present + 1))
+          else
+            missing+=("$var")
+          fi
+        done
+
+        if [ "$present" -eq 0 ]; then
+          if [ "$GITHUB_REPOSITORY" = "AMDL-Web/apple-music-downloader" ]; then
+            echo "::error::macOS signing secrets are missing on official repository (${missing[*]})."
+            exit 1
+          fi
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ "${#missing[@]}" -gt 0 ]; then
+          echo "::error::Incomplete macOS signing configuration; missing: ${missing[*]}"
+          exit 1
+        fi
+
+        sign_dir=$(mktemp -d "${RUNNER_TEMP}/amdl-macos-sign.XXXXXX")
+        chmod 700 "$sign_dir"
+        keychain="$sign_dir/signing.keychain-db"
+        p12="$sign_dir/certificate.p12"
+        p8="$sign_dir/notary.p8"
+        trap 'rm -f "$p12" "$p8"' EXIT
+        profile="amdl-notary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+        echo "sign_dir=$sign_dir" >> "$GITHUB_OUTPUT"
+        echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+        echo "profile=$profile" >> "$GITHUB_OUTPUT"
+
+        kc_pass=$(openssl rand -base64 24 | tr -d '\n')
+        echo "::add-mask::$kc_pass"
+
+        security create-keychain -p "$kc_pass" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$kc_pass" "$keychain"
+
+        printf '%s' "$MACOS_CERTIFICATE" | tr -d '\r\n ' | openssl base64 -d -A > "$p12"
+        chmod 600 "$p12"
+        security import "$p12" -k "$keychain" \
+          -P "$MACOS_CERTIFICATE_PASSWORD" \
+          -T /usr/bin/codesign -T /usr/bin/security
+        rm -f "$p12"
+
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain"
+
+        # Prepend the temporary keychain while preserving existing user keychains
+        # so concurrent or subsequent jobs on a self-hosted Mac stay isolated.
+        existing=()
+        while IFS= read -r line; do
+          kc=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+          if [ -n "$kc" ] && [ "$kc" != "$keychain" ]; then
+            existing+=("$kc")
+          fi
+        done < <(security list-keychains -d user)
+        security list-keychains -d user -s "$keychain" "${existing[@]}"
+
+        if ! security find-identity -v -p codesigning "$keychain" | grep -Fq "$MACOS_SIGNING_IDENTITY"; then
+          echo "::error::Signing identity not found as valid in temporary keychain."
+          security find-identity -v -p codesigning "$keychain" || true
+          exit 1
+        fi
+
+        printf '%s' "$APPLE_NOTARY_KEY" | tr -d '\r\n ' | openssl base64 -d -A > "$p8"
+        chmod 600 "$p8"
+        xcrun notarytool store-credentials "$profile" \
+          --key "$p8" \
+          --key-id "$APPLE_NOTARY_KEY_ID" \
+          --issuer "$APPLE_NOTARY_ISSUER_ID" \
+          --keychain "$keychain"
+        rm -f "$p8"
+
+        echo "enabled=true" >> "$GITHUB_OUTPUT"
+
     - name: Package
       shell: bash
       env:
@@ -124,6 +246,9 @@ runs:
         GH_TOKEN: ${{ inputs.gh-token }}
         MYGO_UPDATER_PUBLIC_KEY: ${{ inputs.mygo-updater-public-key }}
         MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.mygo-updater-private-key }}
+        MACOS_SIGNING_IDENTITY: ${{ steps.macos-sign.outputs.enabled == 'true' && inputs.macos-signing-identity || '' }}
+        MACOS_NOTARY_PROFILE: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.profile || '' }}
+        NOTARY_KEYCHAIN: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.keychain || '' }}
       run: |
         set -eu
         rm -rf apps/desktop/build apps/desktop/out
@@ -189,6 +314,7 @@ runs:
         TARGET_OS: ${{ inputs.target-os }}
         PLATFORMS: ${{ inputs.platforms }}
         SIGNED_UPDATES: ${{ inputs.mygo-updater-private-key != '' }}
+        MACOS_SIGNED: ${{ steps.macos-sign.outputs.enabled == 'true' }}
       run: |
         set -eu
         WORK=$(mktemp -d)
@@ -217,7 +343,13 @@ runs:
               mkdir -p "$WORK/mnt"
               hdiutil attach -nobrowse -readonly -mountpoint "$WORK/mnt" "$dmg" >/dev/null
               app="$WORK/mnt/AMDL.app"
-              codesign --verify --deep --strict "$app"
+              codesign --verify --deep --strict --verbose=2 "$app"
+              if [ "$MACOS_SIGNED" = "true" ]; then
+                codesign --verify --verbose=2 "$dmg"
+                spctl -a -vv -t exec "$app"
+                xcrun stapler validate "$app"
+                xcrun stapler validate "$dmg"
+              fi
               if [ -e "$app/Contents/Resources/bin/ffmpeg" ]; then
                 echo "::error::$dmg unexpectedly bundles ffmpeg"
                 exit 1
@@ -292,6 +424,29 @@ runs:
           # whose archive or delta is still uploading.
           gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
         fi
+
+    - name: Clean up macOS signing keychain
+      if: always() && inputs.target-os == 'macOS' && steps.macos-sign.outputs.keychain != ''
+      shell: bash
+      env:
+        KEYCHAIN: ${{ steps.macos-sign.outputs.keychain }}
+        SIGN_DIR: ${{ steps.macos-sign.outputs.sign_dir }}
+      run: |
+        set -euo pipefail
+        remaining=()
+        while IFS= read -r line; do
+          kc=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+          if [ -n "$kc" ] && [ "$kc" != "$KEYCHAIN" ]; then
+            remaining+=("$kc")
+          fi
+        done < <(security list-keychains -d user)
+        if [ "${#remaining[@]}" -gt 0 ]; then
+          security list-keychains -d user -s "${remaining[@]}"
+        else
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
+        fi
+        security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+        rm -rf "$SIGN_DIR"
 
     - name: Record completion
       id: done
