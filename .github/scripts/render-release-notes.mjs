@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Renders the final bilingual GitHub Release body in a single pass during
+// Renders the final GitHub Release body in a single pass during
 // release.yml's prepare job:
 //   1. Uses .github/release-notes/<version>.md when present and non-empty,
 //      else uses an explicit --notes override when provided,

@@ -493,7 +493,7 @@ first:
 
 `v2.2.0-rc.1` uses `.github/release-notes/v2.2.0-rc.1.md`. When that file is
 missing or empty, the workflow uses an optional `notes` dispatch input or falls
-back to generating a bilingual changelog from commits via
+back to generating a changelog from commits via
 `.github/scripts/generate-changelog.js`. In every case,
 `render-release-notes.mjs` appends the bilingual packages and install
 footer (omitting the Docker image

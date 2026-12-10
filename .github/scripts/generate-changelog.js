@@ -8,12 +8,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const changelogPath = path.join(__dirname, '..', '..', 'CHANGELOG.md');
 
 const SECTIONS = [
-  { key: 'breaking', en: 'Breaking Changes', zh: '破坏性变更' },
-  { key: 'feat', en: 'New Features', zh: '新增功能' },
-  { key: 'fix', en: 'Fixes', zh: '问题修复' },
-  { key: 'improved', en: 'Improvements', zh: '体验与性能优化' },
-  { key: 'docs', en: 'Documentation', zh: '文档更新' },
-  { key: 'maintenance', en: 'Maintenance & CI', zh: '工程与 CI' },
+  { key: 'breaking', title: 'Breaking Changes' },
+  { key: 'feat', title: 'New Features' },
+  { key: 'fix', title: 'Fixes' },
+  { key: 'improved', title: 'Improvements' },
+  { key: 'docs', title: 'Documentation' },
+  { key: 'maintenance', title: 'Maintenance & CI' },
 ];
 
 const typeMap = {
@@ -366,23 +366,19 @@ function generateMd(classifiedData, tagName, latest, withHash = false, repoUrl =
   lines.push(tagName ? `# ${tagName}` : `# Changelog (${now})`);
   lines.push('');
 
-  const nav = ['[English](#english)', '[简体中文](#简体中文)'];
   if (latest && repoUrl) {
     const endTag = tagName || 'HEAD';
-    nav.push(`[Full Changelog](${repoUrl}/compare/${latest}...${endTag})`);
+    lines.push(`[Full Changelog](${repoUrl}/compare/${latest}...${endTag})`);
+    lines.push('');
   } else if (latest) {
-    nav.push(`\`${latest}...${tagName || 'HEAD'}\``);
+    lines.push(`\`${latest}...${tagName || 'HEAD'}\``);
+    lines.push('');
   }
-  lines.push(nav.join(' · '));
-  lines.push('');
 
-  // English section
-  lines.push('## English');
-  lines.push('');
   for (const section of SECTIONS) {
     const items = categories[section.key] || [];
     if (items.length === 0) continue;
-    lines.push(`### ${section.en}`);
+    lines.push(`## ${section.title}`);
     lines.push('');
     for (const item of items) {
       lines.push(formatEntryLine(item, { withHash, repoUrl }));
@@ -391,29 +387,6 @@ function generateMd(classifiedData, tagName, latest, withHash = false, repoUrl =
   }
   if (contributors.length > 0) {
     lines.push(`**Contributors:** ${contributors.join(', ')}`);
-    lines.push('');
-  }
-
-  lines.push('---');
-  lines.push('');
-
-  // Simplified Chinese section
-  lines.push('## 简体中文');
-  lines.push('');
-  lines.push('> 以下条目由提交记录自动汇总，保留原始提交标题以便对照查阅。');
-  lines.push('');
-  for (const section of SECTIONS) {
-    const items = categories[section.key] || [];
-    if (items.length === 0) continue;
-    lines.push(`### ${section.zh}`);
-    lines.push('');
-    for (const item of items) {
-      lines.push(formatEntryLine(item, { withHash, repoUrl }));
-    }
-    lines.push('');
-  }
-  if (contributors.length > 0) {
-    lines.push(`**贡献者：** ${contributors.join('、')}`);
     lines.push('');
   }
 
