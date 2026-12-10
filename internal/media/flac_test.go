@@ -1,0 +1,329 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/config"
+
+	flacpcm "github.com/tphakala/go-flac/pcm"
+)
+
+func TestTranscodeALACToFLACRoundTrip(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH; skipping ALAC-to-FLAC reference round-trip")
+	}
+
+	coverJPEG := makeTestJPEG(t, 64, 64)
+
+	cases := []struct {
+		name       string
+		sampleRate int
+		channels   int
+		bitDepth   int
+		level      int
+	}{
+		{"16bit_44k1_stereo_L5", 44100, 2, 16, 5},
+		{"24bit_96k_stereo_L5", 96000, 2, 24, 5},
+		{"24bit_192k_stereo_L8", 192000, 2, 24, 8},
+		{"16bit_44k1_mono_L0", 44100, 1, 16, 0},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			wavPath := filepath.Join(dir, "in.wav")
+			m4aPath := filepath.Join(dir, "in.m4a")
+			flacPath := filepath.Join(dir, "out.flac")
+
+			frames := tc.sampleRate / 2
+			if frames < 5000 {
+				frames = 5000
+			}
+			wantPCM := synthFLACTestPCM(frames, tc.channels, tc.bitDepth)
+			if err := writeFLACTestWAV(wavPath, tc.sampleRate, tc.channels, tc.bitDepth, wantPCM); err != nil {
+				t.Fatalf("write wav: %v", err)
+			}
+
+			sampleFmt := "s16p"
+			if tc.bitDepth == 24 {
+				sampleFmt = "s32p"
+			}
+			if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", "-sample_fmt", sampleFmt, m4aPath).CombinedOutput(); err != nil {
+				t.Fatalf("ffmpeg alac encode: %v (%s)", err, string(out))
+			}
+
+			song := applemusic.Song{
+				ID:            "1234567890",
+				Name:          "Test Track",
+				ArtistName:    "Artist A & Artist B",
+				Artists:       []string{"Artist A", "Artist B"},
+				AlbumName:     "Test Album",
+				AlbumArtist:   "Artist A & Artist B",
+				AlbumArtists:  []string{"Artist A", "Artist B"},
+				ComposerName:  "Composer One",
+				GenreNames:    []string{"Electronic"},
+				TrackNumber:   3,
+				TrackCount:    12,
+				DiscNumber:    1,
+				DiscCount:     2,
+				AlbumRelease:  "2026-04-01",
+				ReleaseDate:   "2026-04-01T00:00:00Z",
+				Copyright:     "℗ 2026 Test Label",
+				RecordLabel:   "Test Label",
+				ISRC:          "USTEST2600001",
+				UPC:           "190296384646",
+				ContentRating: "explicit",
+				AlbumID:       "987654321",
+				ArtistID:      "555555",
+			}
+			cfg := config.Default().Download
+			cfg.ArtistSeparator = "; "
+			tags := buildFLACTags(cfg, song, "[00:01.00]Hello FLAC")
+
+			res, err := transcodeALACToFLAC(context.Background(), m4aPath, flacPath, tc.level, tags, coverJPEG)
+			if err != nil {
+				t.Fatalf("transcodeALACToFLAC: %v", err)
+			}
+			if res.SampleRate != tc.sampleRate || res.BitDepth != tc.bitDepth || res.Channels != tc.channels {
+				t.Fatalf("result format = %+v, want %dHz/%dbit/%dch", res, tc.sampleRate, tc.bitDepth, tc.channels)
+			}
+			if int(res.TotalSamples) != frames {
+				t.Fatalf("TotalSamples = %d, want %d", res.TotalSamples, frames)
+			}
+			if res.CoverSkippedSize != 0 {
+				t.Fatalf("unexpected CoverSkippedSize = %d", res.CoverSkippedSize)
+			}
+
+			// 1. Verify header-only STREAMINFO parser.
+			si, err := readFLACStreamInfo(flacPath)
+			if err != nil {
+				t.Fatalf("readFLACStreamInfo: %v", err)
+			}
+			if si.SampleRate != tc.sampleRate || si.BitsPerSample != tc.bitDepth || si.Channels != tc.channels || int(si.TotalSamples) != frames {
+				t.Fatalf("STREAMINFO = %+v, want %dHz/%dbit/%dch/%d", si, tc.sampleRate, tc.bitDepth, tc.channels, frames)
+			}
+
+			// 2. Verify FLAC decodes bit-identically with MD5 verification via go-flac/pcm.
+			f, err := os.Open(flacPath)
+			if err != nil {
+				t.Fatalf("open flac: %v", err)
+			}
+			decodedPCM, _, err := flacpcm.DecodeInterleaved(f)
+			_ = f.Close()
+			if err != nil {
+				t.Fatalf("go-flac DecodeInterleaved (including MD5 check): %v", err)
+			}
+			bytesPerSample := tc.bitDepth / 8
+			wantInterleaved := make([]byte, frames*tc.channels*bytesPerSample)
+			packInterleavedLE(wantInterleaved, wantPCM, frames, bytesPerSample)
+			if !bytes.Equal(decodedPCM, wantInterleaved) {
+				t.Fatalf("decoded FLAC PCM differs from source ALAC PCM")
+			}
+
+			// 3. Verify ffmpeg decodes FLAC with zero errors/warnings.
+			if out, err := exec.Command(ffmpegPath, "-v", "error", "-i", flacPath, "-f", "null", "-").CombinedOutput(); err != nil || len(out) > 0 {
+				t.Fatalf("ffmpeg decode check failed: err=%v out=%q", err, string(out))
+			}
+
+			// 4. Verify Vorbis Comments (including multi-value ARTISTS/ALBUMARTISTS & LYRICS) and PICTURE block.
+			f2, err := os.Open(flacPath)
+			if err != nil {
+				t.Fatalf("reopen flac: %v", err)
+			}
+			st2, _ := f2.Stat()
+			blocks, _, err := readFLACMetadataBlocks(f2, st2.Size())
+			if err != nil {
+				_ = f2.Close()
+				t.Fatalf("readFLACMetadataBlocks: %v", err)
+			}
+			var gotPic, gotVC, gotPad, gotSeek bool
+			var gotTags []flacTag
+			for _, b := range blocks {
+				switch b.typ {
+				case flacBlockSeekTable:
+					gotSeek = true
+				case flacBlockPicture:
+					gotPic = true
+				case flacBlockPadding:
+					gotPad = true
+				case flacBlockVorbisComment:
+					gotVC = true
+					raw := make([]byte, b.payloadLen)
+					_, _ = f2.ReadAt(raw, b.payloadOff)
+					_, gotTags, err = parseVorbisCommentPayload(raw)
+					if err != nil {
+						_ = f2.Close()
+						t.Fatalf("parseVorbisCommentPayload: %v", err)
+					}
+				}
+			}
+			_ = f2.Close()
+			if !gotSeek || !gotPic || !gotVC || !gotPad {
+				t.Fatalf("missing expected blocks: seek=%v pic=%v vc=%v pad=%v", gotSeek, gotPic, gotVC, gotPad)
+			}
+			var gotArtists []string
+			for _, tag := range gotTags {
+				if tag.Key == "ARTISTS" {
+					gotArtists = append(gotArtists, tag.Value)
+				}
+			}
+			if !reflect.DeepEqual(gotArtists, []string{"Artist A", "Artist B"}) {
+				t.Fatalf("ARTISTS = %v, want [Artist A Artist B]", gotArtists)
+			}
+			lyrics, ok := readFLACLyrics(flacPath)
+			if !ok || lyrics != "[00:01.00]Hello FLAC" {
+				t.Fatalf("readFLACLyrics = (%q, %v), want ([00:01.00]Hello FLAC, true)", lyrics, ok)
+			}
+		})
+	}
+}
+
+func TestFLACCoverExceeds16MiBSkipped(t *testing.T) {
+	t.Parallel()
+	oversized := make([]byte, flacMaxMetadataBlockBytes+1024)
+	payload, skipped, err := encodeFLACPicturePayload(oversized)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !skipped || payload != nil {
+		t.Fatalf("expected oversized cover to be skipped cleanly, got skipped=%v len=%d", skipped, len(payload))
+	}
+}
+
+func TestRewriteFLACLyricsInPlaceAndOverflow(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "in.wav")
+	m4aPath := filepath.Join(dir, "in.m4a")
+	flacPath := filepath.Join(dir, "out.flac")
+
+	pcm := synthFLACTestPCM(5000, 2, 16)
+	if err := writeFLACTestWAV(wavPath, 44100, 2, 16, pcm); err != nil {
+		t.Fatalf("write wav: %v", err)
+	}
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", m4aPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg alac: %v (%s)", err, string(out))
+	}
+
+	tags := []flacTag{{Key: "TITLE", Value: "Lyrics Test"}, {Key: "LYRICS", Value: "[00:01.00]v1"}}
+	if _, err := transcodeALACToFLAC(context.Background(), m4aPath, flacPath, 5, tags, makeTestJPEG(t, 32, 32)); err != nil {
+		t.Fatalf("transcode: %v", err)
+	}
+
+	// Capture initial file size: in-place rewrite inside 16 KiB PADDING must not change file size!
+	stBefore, err := os.Stat(flacPath)
+	if err != nil {
+		t.Fatalf("stat before: %v", err)
+	}
+
+	// 1. In-place lyrics rewrite (fits inside 16 KiB padding).
+	if err := rewriteFLACLyrics(context.Background(), flacPath, "[00:02.00]v2 updated in place", nil); err != nil {
+		t.Fatalf("in-place rewriteFLACLyrics: %v", err)
+	}
+	stAfterInPlace, err := os.Stat(flacPath)
+	if err != nil {
+		t.Fatalf("stat after in-place: %v", err)
+	}
+	if stAfterInPlace.Size() != stBefore.Size() {
+		t.Fatalf("in-place rewrite changed file size: %d -> %d", stBefore.Size(), stAfterInPlace.Size())
+	}
+	if got, ok := readFLACLyrics(flacPath); !ok || got != "[00:02.00]v2 updated in place" {
+		t.Fatalf("lyrics after in-place = (%q, %v)", got, ok)
+	}
+
+	// 2. Overflow lyrics rewrite (> 20 KiB, exceeds 16 KiB padding -> streaming fallback).
+	bigLyrics := strings.Repeat("[00:10.00]Overflowing lyrics line for streaming rewrite test.\n", 400)
+	if err := rewriteFLACLyrics(context.Background(), flacPath, bigLyrics, nil); err != nil {
+		t.Fatalf("overflow rewriteFLACLyrics: %v", err)
+	}
+	if got, ok := readFLACLyrics(flacPath); !ok || got != bigLyrics {
+		t.Fatalf("lyrics after overflow mismatch (len got=%d want=%d)", len(got), len(bigLyrics))
+	}
+
+	// Verify audio still decodes cleanly with MD5 verification after both rewrites.
+	f, err := os.Open(flacPath)
+	if err != nil {
+		t.Fatalf("open after rewrites: %v", err)
+	}
+	defer f.Close()
+	if _, _, err := flacpcm.DecodeInterleaved(f); err != nil {
+		t.Fatalf("FLAC integrity failed after lyrics rewrites: %v", err)
+	}
+}
+
+func makeTestJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 4), G: uint8(y * 4), B: 180, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func synthFLACTestPCM(frames, channels, bitDepth int) [][]int32 {
+	out := make([][]int32, channels)
+	for ch := range out {
+		out[ch] = make([]int32, frames)
+	}
+	maxVal := float64((int64(1) << (bitDepth - 1)) - 2)
+	for i := 0; i < frames; i++ {
+		t := float64(i) / 44100.0
+		for ch := 0; ch < channels; ch++ {
+			freq := 330.0 + float64(ch)*165.0 + 200.0*t
+			out[ch][i] = int32(math.Round(0.7 * math.Sin(2*math.Pi*freq*t) * maxVal))
+		}
+	}
+	return out
+}
+
+func writeFLACTestWAV(path string, sampleRate, channels, bitDepth int, pcm [][]int32) error {
+	bytesPerSample := bitDepth / 8
+	frames := len(pcm[0])
+	dataSize := frames * channels * bytesPerSample
+	var buf bytes.Buffer
+	buf.Grow(44 + dataSize)
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVEfmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(channels))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*channels*bytesPerSample))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(channels*bytesPerSample))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(bitDepth))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataSize))
+	interleaved := make([]byte, dataSize)
+	packInterleavedLE(interleaved, pcm, frames, bytesPerSample)
+	buf.Write(interleaved)
+	return os.WriteFile(path, buf.Bytes(), 0o644)
+}
