@@ -104,13 +104,10 @@ version. A prerelease's Debian package is versioned with its suffix after a `~`,
 | Debian, Ubuntu | `amdl-desktop_<version>_amd64.deb` | `sudo apt install ./amdl-desktop_<version>_amd64.deb`, which brings GTK 3 |
 | Other Linux | `amdl-desktop-<version>-linux-amd64.tar.gz` | Unpack it and run `amdl-desktop`; it needs GTK 3 |
 
-The packages are not signed yet, so each system stops the first launch once:
-
-- **macOS** says it cannot check AMDL for malicious software. Open System Settings ›
-  Privacy & Security, choose Open Anyway beside the line about AMDL, and confirm. Or
-  clear the quarantine flag the browser set, before or after that first try:
-  `xattr -dr com.apple.quarantine /Applications/AMDL.app`.
-- **Windows** SmartScreen says it protected the PC: choose More info, then Run anyway.
+- **macOS** packages are signed with an Apple Developer ID certificate and notarized,
+  so they open directly without clearing quarantine attributes.
+- **Windows** installers are not signed yet; SmartScreen says it protected the PC —
+  choose More info, then Run anyway.
 
 On its first launch the app asks where downloads run: a remote AMDL server on your
 network, or this computer (standalone mode). In standalone mode the app runs the full

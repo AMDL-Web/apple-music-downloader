@@ -1,8 +1,8 @@
 name: Desktop
 
-# Package the desktop app (make desktop): two macOS disk images, the Windows
-# installer, and the Linux archive and Debian package. They are not signed
-# (ad hoc on macOS) until there is a signing account. release.yml calls this
+# Package the desktop app (make desktop): two macOS disk images (signed and
+# notarized with Developer ID when signing secrets are configured), the Windows
+# installer, and the Linux archive and Debian package. release.yml calls this
 # in parallel with the release gates (with upload=false, building github.sha),
 # then verifies and uploads all platform artifacts atomically in its publish
 # job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
@@ -174,3 +174,9 @@ jobs:
       use_self_hosted: ${{ needs.macos-probe.outputs.use_self_hosted == 'true' }}
     secrets:
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}

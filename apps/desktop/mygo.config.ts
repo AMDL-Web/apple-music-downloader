@@ -13,6 +13,21 @@ const updaterPublicKey = (() => {
   return raw.length === 64 ? raw.subarray(32).toString("base64") : "";
 })();
 
+const macosSigningIdentity = process.env.MACOS_SIGNING_IDENTITY?.trim() || "";
+const macosNotaryProfile = process.env.MACOS_NOTARY_PROFILE?.trim() || "";
+const macosNotaryKeychain = process.env.NOTARY_KEYCHAIN?.trim() || "";
+const macosConfig = {
+  ...(macosSigningIdentity ? { signingIdentity: macosSigningIdentity } : {}),
+  ...(macosNotaryProfile
+    ? {
+        notarize: {
+          keychainProfile: macosNotaryProfile,
+          ...(macosNotaryKeychain ? { keychain: macosNotaryKeychain } : {}),
+        },
+      }
+    : {}),
+};
+
 export default {
   name: "AMDL",
   // The packages' file names: apart from the amdl command line's release
@@ -36,6 +51,7 @@ export default {
         },
       }
     : {}),
+  ...(Object.keys(macosConfig).length > 0 ? { macos: macosConfig } : {}),
   linux: {
     comment: "Download music from Apple Music",
     categories: ["AudioVideo", "Audio"],

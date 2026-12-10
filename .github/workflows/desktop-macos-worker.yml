@@ -57,7 +57,7 @@ jobs:
     name: macOS (hosted)
     if: ${{ inputs.runner == 'hosted' }}
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Checkout workflow tooling
         uses: actions/checkout@v7
@@ -83,12 +83,18 @@ jobs:
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
+          macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-notary-key: ${{ secrets.APPLE_NOTARY_KEY }}
+          apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
 
   build-selfhosted:
     name: macOS (self-hosted)
     if: ${{ inputs.runner == 'self-hosted' && github.repository == 'AMDL-Web/apple-music-downloader' }}
     runs-on: [self-hosted, macOS, amdl-macos]
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout workflow tooling
         uses: actions/checkout@v7
@@ -114,3 +120,9 @@ jobs:
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
+          macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-notary-key: ${{ secrets.APPLE_NOTARY_KEY }}
+          apple-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          apple-notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
