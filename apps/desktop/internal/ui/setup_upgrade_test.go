@@ -1,0 +1,222 @@
+package ui
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/mode"
+	"amdl/internal/client"
+)
+
+func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID:         client.UpgradeToolFaststartM4A,
+		MinVersion: "2.5.0",
+		State:      client.UpgradeStateIdle,
+		Options: client.UpgradeOptions{
+			Scope:           client.UpgradeScopeDB,
+			PreserveModTime: client.UpgradeBoolPtr(true),
+		},
+		Probe: &client.UpgradeProbeSummary{
+			Scanned:        1420,
+			Actionable:     312,
+			Compliant:      1108,
+			EstimatedBytes: 184 * (1 << 30) / 10,
+			Scope:          client.UpgradeScopeDB,
+		},
+	}}
+
+	// Single-stage Faststart pipeline: step 1 -> step 2 -> step 3.
+	a.OpenUpgradeGuide(true)
+	tt := stillTester(a.View, 1280, 800)
+	for _, want := range []string{
+		"Welcome to the new AMDL",
+		"312 / 1420",
+		"Previous layout",
+		"Golden layout",
+		"Continue",
+		"Skip this step",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("step 1 -> 2 Continue: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Before you start",
+		"Zero audio re-encoding",
+		"File size & checksum change",
+		"Original modified time kept by default",
+		"Safe to cancel, minimal temp space",
+		"Back",
+		"Continue",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("step 2 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("step 2 -> 3 Continue: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Choose scope & start",
+		"SCAN SCOPE",
+		"Keep original modified date",
+		"Back",
+		"Upgrade 312 files",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("step 3 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("step 3 -> 2 Back: %v", err)
+	}
+	tt.Frame()
+	if a.su.upgradeStep != 1 || !tt.HasText("Before you start") {
+		t.Fatalf("expected step 2 after Back, step=%d texts=%q", a.su.upgradeStep, tt.Texts())
+	}
+
+	// Running stage: background handoff + cancel.
+	a.Store.Upgrades.Tools[0].State = client.UpgradeStateRunning
+	a.Store.Upgrades.Tools[0].Progress = &client.UpgradeProgress{
+		Phase:           "running",
+		Processed:       120,
+		Total:           312,
+		Migrated:        120,
+		CurrentItem:     "01. Hotel California.m4a",
+		RateBytesPerSec: 468 << 20,
+	}
+	a.Sync()
+	tt.Frame()
+	for _, want := range []string{
+		"Upgrading Library Containers",
+		"120 / 312",
+		"01. Hotel California.m4a",
+		"Continue in background",
+		"Cancel migration",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("running state missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue in background"); err != nil {
+		t.Fatalf("click Continue in background: %v", err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenHome || a.upgradePipelineActive() {
+		t.Fatalf("expected ScreenHome after background handoff, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
+	}
+
+	// Failed state re-entry lands directly on Step 3 (Confirm & Retry).
+	a.Store.Upgrades.Tools[0].State = client.UpgradeStateFailed
+	a.Store.Upgrades.Tools[0].Progress = nil
+	a.Store.Upgrades.Tools[0].LastError = "insufficient free disk space"
+	a.OpenUpgradeGuide(false)
+	tt.Frame()
+	if a.su.upgradeStep != 2 || !tt.HasText("Retry remaining 312 files") || !tt.HasText("insufficient free disk space") {
+		t.Fatalf("failed reopen mismatch: step=%d texts=%q", a.su.upgradeStep, tt.Texts())
+	}
+
+	// Done state.
+	a.Store.Upgrades.Tools[0].State = client.UpgradeStateDone
+	a.Store.Upgrades.Tools[0].LastError = ""
+	a.Store.Upgrades.Tools[0].Probe.Actionable = 0
+	a.Store.Upgrades.Tools[0].LastRun = &client.UpgradeRunSummary{
+		Migrated:   312,
+		Skipped:    1108,
+		DurationMS: 42000,
+	}
+	a.OpenUpgradeGuide(false)
+	tt.Frame()
+	if !tt.HasText("Migration Complete") || !tt.HasText("312 upgraded") || !tt.HasText("Open AMDL") {
+		t.Fatalf("done state mismatch: %q", tt.Texts())
+	}
+}
+
+func TestSetupUpgradeMultiVersionPipeline(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID:         client.UpgradeToolFaststartM4A,
+		MinVersion: "2.5.0",
+		State:      client.UpgradeStateIdle,
+		Probe: &client.UpgradeProbeSummary{
+			Scanned:    1420,
+			Actionable: 312,
+			Compliant:  1108,
+		},
+	}}
+
+	legacy := &mode.LegacyWrapper{
+		WrapperAddress: "http://127.0.0.1:20020",
+		HasWrapperDir:  true,
+		Accounts:       []mode.LegacyAccount{{ID: "1", Name: "demo@example.com"}},
+	}
+	a.OpenUpgradePipeline(legacy, true, true)
+	tt := stillTester(a.View, 1280, 800)
+
+	// Stage 1 (Retire Legacy Wrapper) shows quiet stage eyebrow across both stages.
+	for _, want := range []string{
+		"Stage 1 of 2 · Retire Legacy Wrapper",
+		"AMDL · Native Engine",
+		"Skip this step",
+		"Continue",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("pipeline stage 1 step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Skipping Stage 1 advances smoothly into Stage 2 (Faststart) without exiting.
+	if err := tt.Click("Skip this step"); err != nil {
+		t.Fatalf("skip stage 1: %v", err)
+	}
+	tt.Frame()
+	if a.su.upgradeStageIdx != 1 || !tt.HasText("Stage 2 of 2 · Faststart M4A") || !tt.HasText("Faststart M4A migration") {
+		t.Fatalf("expected pipeline stage 2, idx=%d texts=%q", a.su.upgradeStageIdx, tt.Texts())
+	}
+}
+
+func TestUpgradeDisplayVersion(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"v2.5.0", "2.5"},
+		{"2.5.1", "2.5"},
+		{"v2.5.0-rc.1", "2.5"},
+		{"v3.0.0", "3.0"},
+		{"v2.4.1-25-gbee19190-dirty", ""},
+		{"v2.4.1-25-gbee19190", ""},
+		{"dev", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := upgradeDisplayVersion(tc.in); got != tc.want {
+			t.Errorf("upgradeDisplayVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

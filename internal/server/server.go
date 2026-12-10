@@ -32,6 +32,7 @@ import (
 	"amdl/internal/logging"
 	"amdl/internal/media"
 	"amdl/internal/sysproc"
+	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 
@@ -316,6 +317,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer cancelHTTPHandlers()
 	var activeHTTPHandlers sync.WaitGroup
 	hooksEditor := hooks.NewEditor(dbHooksStore{s: store}, boot.execHooks, hookDispatcher)
+	upgradeManager := upgrade.NewManager(
+		store,
+		logSystem.Logger.With("component", "upgrade"),
+		&upgrade.FaststartTool{
+			Store:        store,
+			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+		},
+	)
+	defer upgradeManager.Close()
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
 	restart := make(chan struct{}, 1)
@@ -324,6 +334,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Logger: logSystem.Logger, Logging: logSystem,
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, Hooks: hooksEditor,
+		Upgrades:          upgradeManager,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
 			select {

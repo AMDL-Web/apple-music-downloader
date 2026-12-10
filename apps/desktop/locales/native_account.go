@@ -438,12 +438,20 @@ func ActionTestFailed() string {
 	return pickLang("Failed", "失败", "失敗", "失敗")
 }
 
-func SetupUpgradeTitle() string {
+func SetupUpgradeTitle(version string) string {
+	if version != "" {
+		return fmt.Sprintf(pickLang(
+			"Welcome to AMDL %s",
+			"欢迎升级到 AMDL %s",
+			"歡迎升級到 AMDL %s",
+			"AMDL %s へようこそ",
+		), version)
+	}
 	return pickLang(
-		"Welcome to AMDL 2.4",
-		"欢迎升级到 AMDL 2.4",
-		"歡迎升級到 AMDL 2.4",
-		"AMDL 2.4 へようこそ",
+		"Welcome to the new AMDL",
+		"欢迎升级到新版 AMDL",
+		"歡迎升級到新版 AMDL",
+		"新しい AMDL へようこそ",
 	)
 }
 
@@ -570,4 +578,439 @@ func StatusRemoteWrapperUnreachable(reason string) string {
 		"遠端 Wrapper 無法連線：%s",
 		"リモート Wrapper に接続できません: %s",
 	), reason)
+}
+
+func UpgradeGuideSubtitle() string {
+	return pickLang(
+		"New downloads default to faststart M4A. Upgrade your existing library losslessly.",
+		"新下载已默认流式秒开，可顺手无损升级存量曲库。",
+		"新下載已預設串流秒開，可順手無損升級現有曲庫。",
+		"新規ダウンロードは faststart M4A が標準になりました。既存ライブラリも無劣化で移行できます。",
+	)
+}
+
+func UpgradeGuideScanningSubtitle() string {
+	return pickLang(
+		"Inspecting M4A box headers in your library without decoding audio.",
+		"正在检查曲库封装盒头，仅读文件头，不解码音频。",
+		"正在檢查曲庫封裝盒頭，僅讀取檔頭，不解碼音訊。",
+		"音声をデコードせず、M4A ヘッダーのみ高速に検査しています。",
+	)
+}
+
+func UpgradeGuideRunningTitle() string {
+	return pickLang("Upgrading Library Containers", "正在迁移曲库封装", "正在遷移曲庫封裝", "ライブラリを最適化中")
+}
+
+func UpgradeGuideRunningSubtitle() string {
+	return pickLang(
+		"Completed tracks apply immediately. You can continue in the background anytime.",
+		"已完成曲目实时生效，可随时转入后台继续。",
+		"已完成曲目即時生效，可隨時轉入背景繼續。",
+		"完了した曲から即時反映されます。バックグラウンドで続行できます。",
+	)
+}
+
+func UpgradeGuideDoneTitle() string {
+	return pickLang("Migration Complete", "迁移已完成", "遷移已完成", "移行が完了しました")
+}
+
+func UpgradeGuideDoneSubtitle() string {
+	return pickLang(
+		"Existing tracks now use head-placed moov for instant streaming and zero-copy tagging.",
+		"存量曲库已升级为黄金格式，后续歌词与标签更新将直接原地零拷贝完成。",
+		"現有曲庫已升級為黃金格式，後續歌詞與標籤更新將直接原地零拷貝完成。",
+		"既存ライブラリが最適化され、今後のタグ・歌詞更新もゼロコピーで完了します。",
+	)
+}
+
+func UpgradeFaststartTitle() string {
+	return pickLang("Faststart M4A migration", "Faststart M4A 封装迁移", "Faststart M4A 封裝遷移", "Faststart M4A 移行")
+}
+
+func UpgradeFaststartSub(sizeText string) string {
+	return fmt.Sprintf(pickLang(
+		"Head moov + tag buffer · %s",
+		"头置 moov 与标签缓冲 · 预计重写 %s",
+		"頭置 moov 與標籤緩衝 · 預計重寫 %s",
+		"moov 先頭配置 + バッファ · %s",
+	), sizeText)
+}
+
+func UpgradeFaststartAllCompliantSub(total int) string {
+	return fmt.Sprintf(pickLang(
+		"All %d M4A files already use the golden faststart layout",
+		"全部 %d 首 M4A 均已符合黄金格式，无需迁移",
+		"全部 %d 首 M4A 皆已符合黃金格式，無需遷移",
+		"全 %d 件の M4A はすでに faststart 形式です",
+	), total)
+}
+
+func UpgradeFaststartStat(actionable, total int) string {
+	return fmt.Sprintf(pickLang("%d / %d", "%d / %d 首", "%d / %d 首", "%d / %d 曲"), actionable, total)
+}
+
+func UpgradeFaststartAllCompliantStat() string {
+	return pickLang("Up to date", "全部合规", "全部合規", "適合済み")
+}
+
+func UpgradeFaststartInterruptedStat() string {
+	return pickLang("Stopped", "已中断", "已中斷", "中断")
+}
+
+func UpgradeFaststartMigratedStat(migrated int) string {
+	return fmt.Sprintf(pickLang("%d upgraded", "%d 首已升级", "%d 首已升級", "%d 曲完了"), migrated)
+}
+
+func UpgradeScanningStat() string {
+	return pickLang("Scanning", "扫描中", "掃描中", "スキャン中")
+}
+
+func UpgradeScanningMeta(processed, total int) string {
+	if total > 0 {
+		return fmt.Sprintf(pickLang("Scanned %d / %d files", "已扫描 %d / %d 个文件", "已掃描 %d / %d 個檔案", "%d / %d 件をスキャン済み"), processed, total)
+	}
+	return pickLang("Reading top-level MP4 box headers", "正在读取顶层盒头", "正在讀取頂層盒頭", "MP4 ボックスヘッダーを読み取り中")
+}
+
+func UpgradeDoneSub(skipped, failed int, durationText string, preserveMtime bool) string {
+	suffix := ""
+	if preserveMtime {
+		suffix = pickLang(" · timestamps kept", " · 已保留修改时间", " · 已保留修改時間", " · 更新日時を保持")
+	}
+	return fmt.Sprintf(pickLang(
+		"%d already compliant · %d failed · %s%s",
+		"%d 首原已合规 · %d 失败 · %s%s",
+		"%d 首原已合規 · %d 失敗 · %s%s",
+		"%d 曲は既存適合 · %d 失敗 · %s%s",
+	), skipped, failed, durationText, suffix)
+}
+
+func UpgradeOptionsOpen() string {
+	return pickLang("Migration options", "迁移选项", "遷移選項", "移行オプション")
+}
+
+func UpgradeOptionsClose() string {
+	return pickLang("Hide options", "收起选项", "收合選項", "オプションを閉じる")
+}
+
+func UpgradeScopeLabel() string {
+	return pickLang("Scan scope", "扫描范围", "掃描範圍", "スキャン対象")
+}
+
+func UpgradeScopeDB() string {
+	return pickLang("AMDL library", "AMDL 曲库", "AMDL 曲庫", "AMDL ライブラリ")
+}
+
+func UpgradeScopeDir() string {
+	return pickLang("Full folder", "整个目录", "整個目錄", "フォルダ全体")
+}
+
+func UpgradeScopeDBDesc() string {
+	return pickLang("Only completed tracks recorded in amdl.db", "仅处理 AMDL 已记录的完成曲目", "僅處理 AMDL 已記錄的完成曲目", "amdl.db に記録された完了トラックのみ")
+}
+
+func UpgradeScopeDirDesc() string {
+	return pickLang("Walk all .m4a files in your downloads folder", "遍历下载目录内全部 .m4a 文件", "遍歷下載目錄內全部 .m4a 檔案", "保存先フォルダ内の全 .m4a を走査")
+}
+
+func UpgradePreserveMtimeLabel() string {
+	return pickLang("Keep original modified date", "保留原文件修改时间", "保留原檔案修改時間", "元の更新日時を保持")
+}
+
+func UpgradePreserveMtimeDesc() string {
+	return pickLang("Prevents media servers from reordering Recently Added", "避免媒体库打乱「最近添加」排序", "避免媒體庫打亂「最近加入」排序", "メディアサーバーの「最近追加」順を崩しません")
+}
+
+func UpgradeStartAction(count int) string {
+	return fmt.Sprintf(pickLang("Upgrade %d files", "开始迁移 %d 首文件", "開始遷移 %d 首檔案", "%d 件のファイルを移行"), count)
+}
+
+func UpgradeRetryAction(count int) string {
+	if count > 0 {
+		return fmt.Sprintf(pickLang("Retry remaining %d files", "继续迁移剩余 %d 首", "繼續遷移剩餘 %d 首", "残り %d 件を再試行"), count)
+	}
+	return pickLang("Retry migration", "重新尝试迁移", "重新嘗試遷移", "移行を再試行")
+}
+
+func UpgradeRescanAction() string {
+	return pickLang("Scan again", "重新扫描", "重新掃描", "再スキャン")
+}
+
+func UpgradeScanningBtn() string {
+	return pickLang("Scanning library…", "正在扫描曲库…", "正在掃描曲庫…", "ライブラリをスキャン中…")
+}
+
+func UpgradeMoveBackgroundAction() string {
+	return pickLang("Continue in background", "转入后台并进入 AMDL", "轉入背景並進入 AMDL", "バックグラウンドで続行して開く")
+}
+
+func UpgradeEnterAMDLAction() string {
+	return pickLang("Open AMDL", "进入 AMDL", "進入 AMDL", "AMDL を開く")
+}
+
+func UpgradeSkipFootnote() string {
+	return pickLang("Skip for now, run later in Settings", "暂时跳过，稍后在设置中运行", "暫時略過，稍後在設定中執行", "今はスキップして後で設定から実行")
+}
+
+func UpgradeSkipScanFootnote() string {
+	return pickLang("Skip scan and open AMDL", "跳过扫描并进入 AMDL", "略過掃描並進入 AMDL", "スキャンをスキップして開く")
+}
+
+func UpgradeCancelFootnote() string {
+	return pickLang("Cancel migration", "取消迁移", "取消遷移", "移行をキャンセル")
+}
+
+func SettingsMaintenanceTitle() string {
+	return pickLang("Library migration tools", "资料库迁移工具", "資料庫遷移工具", "ライブラリ移行ツール")
+}
+
+func SettingsMaintenanceAction() string {
+	return pickLang("Open", "打开", "開啟", "開く")
+}
+
+func SettingsMaintenanceRunning(processed, total int) string {
+	return fmt.Sprintf(pickLang("Migrating %d / %d", "后台迁移中 %d / %d", "背景遷移中 %d / %d", "移行中 %d / %d"), processed, total)
+}
+
+func SettingsMaintenancePending(count int) string {
+	return fmt.Sprintf(pickLang("%d to upgrade", "%d 首待升级", "%d 首待升級", "%d 曲移行可"), count)
+}
+
+func SettingsNavMigrations() string {
+	return pickLang("Migrations", "迁移工具", "遷移工具", "移行ツール")
+}
+
+func SettingsMigrationsSub() string {
+	return pickLang(
+		"Optional tools to upgrade existing library files and configuration to newer formats.",
+		"按需将存量曲库或配置迁移到新版本格式，支持随时转入后台运行。",
+		"按需將現有曲庫或設定遷移到新版本格式，支援隨時轉入背景執行。",
+		"既存のライブラリや設定を新しい形式へ移行します。バックグラウンド実行に対応。",
+	)
+}
+
+func SettingsMigrationsOpenGuide() string {
+	return pickLang("Open guide", "打开引导", "開啟引導", "ガイドを開く")
+}
+
+func SettingsMigrationsViewProgress() string {
+	return pickLang("View progress", "查看进度", "檢視進度", "進捗を見る")
+}
+
+func UpgradeStepNext() string {
+	return pickLang("Continue", "继续", "繼續", "続ける")
+}
+
+func UpgradeStepPrev() string {
+	return pickLang("Back", "上一步", "上一步", "戻る")
+}
+
+func UpgradeStepSkipStage() string {
+	return pickLang("Skip this step", "跳过此项", "略過此項", "この項目をスキップ")
+}
+
+func UpgradeStageLegacyLabel() string {
+	return pickLang("Retire Legacy Wrapper", "移除旧版 Wrapper", "移除舊版 Wrapper", "旧 Wrapper を解除")
+}
+
+func UpgradeStageFaststartLabel() string {
+	return pickLang("Faststart M4A", "Faststart 封装迁移", "Faststart 封裝遷移", "Faststart 移行")
+}
+
+func UpgradeStageEyebrow(current, total int, name string) string {
+	return fmt.Sprintf(pickLang(
+		"Stage %d of %d · %s",
+		"阶段 %d / %d · %s",
+		"階段 %d / %d · %s",
+		"ステップ %d / %d · %s",
+	), current, total, name)
+}
+
+func UpgradeFaststartCompareOldCaption() string {
+	return pickLang(
+		"Index sits at the tail — NAS, Plex/Jellyfin, and car players must read to the end before starting.",
+		"索引在文件末尾，NAS / Emby / Plex 与车载播放器需先读到末尾才能起播或拖动。",
+		"索引在檔案尾端，NAS / Emby / Plex 與車載播放器需先讀至尾端才能起播或拖曳。",
+		"インデックスが末尾にあるため、NAS や車載機では再生前に末尾読み込みが必要です。",
+	)
+}
+
+func UpgradeFaststartCompareNewCaption() string {
+	return pickLang(
+		"Index moves to byte 0 with ~16 KiB of free tag headroom — instant playback and in-place tagging.",
+		"索引移至开头并预留 16 KiB 标签缓冲，播放秒开，日后改标签也无需整首重写。",
+		"索引移至開頭並預留 16 KiB 標籤緩衝，播放秒開，日後改標籤也無需整首重寫。",
+		"先頭にインデックスと 16 KiB のタグ余白を配置し、即座に再生・その場タグ編集できます。",
+	)
+}
+
+func UpgradeFaststartDetailOldBadge() string {
+	return pickLang("Previous layout", "旧布局", "舊佈局", "旧レイアウト")
+}
+
+func UpgradeFaststartDetailNewBadge() string {
+	return pickLang("Golden layout", "黄金格式", "黃金格式", "ゴールデン形式")
+}
+
+func UpgradeFaststartDetailSegMdat() string {
+	return pickLang("mdat · audio", "mdat · 音频数据", "mdat · 音訊資料", "mdat · 音声データ")
+}
+
+func UpgradeFaststartDetailSegMoov() string {
+	return pickLang("moov · index", "moov · 索引", "moov · 索引", "moov · 索引")
+}
+
+func UpgradeStepEffectsTitle() string {
+	return pickLang("Before you start", "迁移前了解这些影响", "遷移前了解這些影響", "開始前の確認")
+}
+
+func UpgradeStepEffectsSub() string {
+	return pickLang(
+		"Container headers are reordered losslessly — review how this affects files and sync tools.",
+		"仅调整容器结构、不重编码音频；先看清对文件与同步工具的实际影响再决定。",
+		"僅調整容器結構、不重編碼音訊；先看清對檔案與同步工具的實際影響再決定。",
+		"コンテナ構造のみを無劣化で最適化します。ファイルや同期ツールへの影響を確認してから進められます。",
+	)
+}
+
+func UpgradeStepConfirmTitle() string {
+	return pickLang("Choose scope & start", "确认范围并开始", "確認範圍並開始", "範囲を確認して開始")
+}
+
+func UpgradeStepConfirmSub() string {
+	return pickLang(
+		"Pick which files to scan and whether to keep original timestamps. You can move it to the background anytime.",
+		"选好扫描范围与时间选项即可开始，过程可随时转入后台继续。",
+		"選好掃描範圍與時間選項即可開始，過程可隨時轉入背景繼續。",
+		"スキャン範囲と更新日時の扱いを選んで開始します。いつでもバックグラウンドへ切り替えられます。",
+	)
+}
+
+func UpgradeFaststartFactLosslessTitle() string {
+	return pickLang("Zero audio re-encoding", "音频零重编码，音质与封面不变", "音訊零重編碼，音質與封面不變", "音声の再エンコードなし（完全ロスレス）")
+}
+
+func UpgradeFaststartFactLosslessBody() string {
+	return pickLang(
+		"ALAC / Atmos audio data, embedded artwork, and lyrics are copied byte-for-byte.",
+		"仅重排 MP4 索引位置，ALAC / 杜比音频、封面与歌词逐字节原样复制。",
+		"僅重排 MP4 索引位置，ALAC / 杜比音訊、封面與歌詞逐位元組原樣複製。",
+		"MP4 インデックス位置のみ変更。ALAC / Atmos 音声・ジャケット・歌詞は 1 バイトも変えません。",
+	)
+}
+
+func UpgradeFaststartFactHashTitle() string {
+	return pickLang("File size & checksum change", "文件大小与校验值会变化", "檔案大小與校驗值會變化", "ファイルサイズとハッシュ値が変化")
+}
+
+func UpgradeFaststartFactHashBody() string {
+	return pickLang(
+		"Adds ~16 KiB per track and changes MD5/SHA256; Syncthing, rclone, or hash backups will re-sync migrated tracks once.",
+		"每首约增 16 KiB 且 MD5/SHA256 改变，Syncthing / rclone 等增量同步会重传一次。",
+		"每首約增 16 KiB 且 MD5/SHA256 改變，Syncthing / rclone 等增量同步會重傳一次。",
+		"1 曲あたり約 16 KiB 増え MD5/SHA256 が変わるため、Syncthing や rclone 等では初回のみ再同期されます。",
+	)
+}
+
+func UpgradeFaststartFactMtimeTitle() string {
+	return pickLang("Original modified time kept by default", "默认保留原修改时间", "預設保留原修改時間", "更新日時（mtime）は既定で保持")
+}
+
+func UpgradeFaststartFactMtimeBody() string {
+	return pickLang(
+		"Preserves “Recently Added” order in media libraries; turn off on the next step if your scanner watches mtime.",
+		"避免打乱媒体库「最近添加」排序；若需按修改时间扫描，下一步可关闭。",
+		"避免打亂媒體庫「最近新增」排序；若需依修改時間掃描，下一步可關閉。",
+		"「最近追加した項目」の並び替えを防ぎます。mtime 監視スキャナ向けに次ステップでオフにもできます。",
+	)
+}
+
+func UpgradeFaststartFactSafetyTitle() string {
+	return pickLang("Safe to cancel, minimal temp space", "无需双倍空间，随时安全中止与续跑", "無需雙倍空間，隨時安全中止與續跑", "一時容量は最小限・いつでも中断再開")
+}
+
+func UpgradeFaststartFactSafetyBody() string {
+	return pickLang(
+		"Peaks at one largest track + 64 MiB via atomic swap; compliant, symlinked, or encrypted files are skipped automatically.",
+		"逐首原子替换，峰值仅需单首 + 64 MiB；已合规、软链接与加密文件自动跳过，可续跑。",
+		"逐首原子替換，峰值僅需單首 + 64 MiB；已合規、符號連結與加密檔案自動略過，可續跑。",
+		"1 曲ずつ安全に置換（必要空き容量は最大曲 + 64 MiB）。対応済み・暗号化ファイルは自動スキップされます。",
+	)
+}
+
+func SetupUpgradeStepOverviewSub() string {
+	return pickLang(
+		"AMDL now ships a built-in native engine, replacing the external Wrapper service from v2.3 and earlier.",
+		"新版 AMDL 已内置原生解密引擎，不再依赖 2.3 及以前的外部 Wrapper。",
+		"新版 AMDL 已內建原生解密引擎，不再依賴 2.3 及以前的外部 Wrapper。",
+		"新しい AMDL はネイティブ復号エンジンを内蔵し、v2.3 以前の外部 Wrapper を置き換えました。",
+	)
+}
+
+func SetupUpgradeStepConfirmTitle() string {
+	return pickLang("Confirm legacy items to clear", "确认清理旧版配置", "確認清理舊版設定", "クリアする旧項目の確認")
+}
+
+func SetupUpgradeStepConfirmSub() string {
+	return pickLang(
+		"These retired local files and settings will be removed before signing in with your Apple ID.",
+		"将清除以下本地旧版残留项并释放空间，随后直接进入 Apple ID 登录。",
+		"將清除以下本機舊版殘留項並釋放空間，隨後直接進入 Apple ID 登入。",
+		"以下の不要になったローカル設定とファイルを削除し、Apple ID サインインへ進みます。",
+	)
+}
+
+func SetupUpgradeDetailOldBadge() string {
+	return pickLang("v2.3 & earlier", "2.3 及以前", "2.3 及以前", "v2.3 以前")
+}
+
+func SetupUpgradeDetailOldTag() string {
+	return pickLang("External service", "需独立维护外部进程", "需獨立維護外部程序", "外部プロセスが必要")
+}
+
+func SetupUpgradeDetailNewBadge() string {
+	return pickLang("Current AMDL", "当前新版", "目前新版", "現在の AMDL")
+}
+
+func SetupUpgradeDetailNewTag() string {
+	return pickLang("Built-in direct", "原生内置直连", "原生內建直連", "内蔵エンジン直結")
+}
+
+func SetupUpgradeDetailSegNative() string {
+	return pickLang("AMDL · Native Engine", "AMDL · 原生引擎", "AMDL · 原生引擎", "AMDL · 内蔵エンジン")
+}
+
+func UpgradeFaststartOldTag() string {
+	return pickLang("Seeks to end first", "起播需先读至末尾", "起播需先讀至尾端", "再生前に末尾読込")
+}
+
+func UpgradeFaststartNewTag() string {
+	return pickLang("Starts at 0 B · +16 KiB headroom", "从 0 B 秒开 · 预留 16 KiB", "從 0 B 秒開 · 預留 16 KiB", "0 B 即再生 · 16 KiB 余白")
+}
+
+func SetupUpgradeFactKeepTitle() string {
+	return pickLang("Music, history & settings stay intact", "歌曲、下载历史与资料库设置完整保留", "歌曲、下載歷史與資料庫設定完整保留", "楽曲・履歴・設定はそのまま保持")
+}
+
+func SetupUpgradeFactKeepBody() string {
+	return pickLang(
+		"Your downloaded files, database records, naming templates, codec preferences, and hooks are never touched.",
+		"音乐目录、已下载数据库、命名模板、音质偏好与 Hook 配置均不会删改。",
+		"音樂目錄、已下載資料庫、命名範本、音質偏好與 Hook 設定均不會刪改。",
+		"音楽フォルダ、履歴 DB、命名規則、音質設定、フック設定には一切触れません。",
+	)
+}
+
+func SetupUpgradeFactReloginTitle() string {
+	return pickLang("One-time Apple ID sign-in required", "旧版账号缓存需清除并重登一次", "舊版帳號快取需清除並重登一次", "Apple ID の再ログインが 1 回必要")
+}
+
+func SetupUpgradeFactReloginBody() string {
+	return pickLang(
+		"Legacy Wrapper sessions aren't compatible with the built-in engine; sign in once on the next screen (or skip if using a remote Wrapper).",
+		"旧版 Wrapper 凭据与原生引擎不兼容，清理后重新登录一次即可；若仍连接远程 Wrapper 可点底部跳过。",
+		"舊版 Wrapper 憑證與原生引擎不相容，清理後重新登入一次即可；若仍連接遠端 Wrapper 可點底部略過。",
+		"旧 Wrapper セッションは互換性がないため再サインインが必要です（リモート Wrapper 利用時はスキップ可）。",
+	)
 }

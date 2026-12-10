@@ -196,6 +196,16 @@ func (a *App) SetLocale(tag string) {
 // persists V24UpgradeDismissed, starts the clean embedded backend, and notifies
 // done on the UI thread.
 func (a *App) ClearLegacyWrapper(done func(err string)) {
+	if a.demo != nil {
+		// In interactive demo / WASM mode, clearing the simulated legacy wrapper
+		// completes Stage 1 so the unified pipeline glides into Stage 2.
+		a.post(func() {
+			if done != nil {
+				done("")
+			}
+		})
+		return
+	}
 	go func() {
 		err := a.clearLegacyWrapper(context.Background())
 		a.post(func() {
@@ -217,6 +227,9 @@ func (a *App) ClearLegacyWrapper(done func(err string)) {
 				}
 			}
 			a.connect()
+			if a.demo == nil && a.opts.Shots == "" {
+				a.schedulePostBackendUpgradeCheck()
+			}
 			if done != nil {
 				done("")
 			}
@@ -236,6 +249,9 @@ func (a *App) SkipLegacyWrapper() {
 		if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
 			a.log.Error("settings not saved", "error", err)
 		}
+		a.connect()
+		if a.opts.Shots == "" {
+			a.schedulePostBackendUpgradeCheck()
+		}
 	}
-	a.connect()
 }

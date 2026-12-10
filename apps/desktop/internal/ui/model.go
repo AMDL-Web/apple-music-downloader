@@ -122,6 +122,11 @@ type App struct {
 	// Demo is set while the app runs the demo (package demo): there is no
 	// backend of this computer to offer.
 	Demo bool
+	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
+	// -shots or tests), handles switching upgrade guide showcase scenarios.
+	DemoScenario func(name string)
+	// DemoActiveScenario names the active interactive demo scenario pill.
+	DemoActiveScenario string
 	// PageMotion moves the album page in and out over the screen it opens
 	// from (flight.go), and slides segmented views between tabs
 	// (switch_motion.go); without it the screens change at once, as tests
