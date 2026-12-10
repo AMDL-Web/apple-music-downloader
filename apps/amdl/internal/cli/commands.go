@@ -22,6 +22,7 @@ func custom() map[string]func(fs *flag.FlagSet) func(e *env, args []string) erro
 		"jobs watch":        jobsWatchCmd,
 		"jobs wait":         jobsWaitCmd,
 		"logs tail":         logsTailCmd,
+		"logs export":       logsExportCmd,
 		"config get":        configGetCmd,
 		"config set":        configSetCmd,
 		"accounts set":      accountsSetCmd,

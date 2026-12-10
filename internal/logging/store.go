@@ -73,10 +73,33 @@ func NewStore(capacity int) *Store {
 }
 
 func (s *Store) append(entry Entry) {
+	_ = s.appendAndReturnSeq(entry)
+}
+
+func (s *Store) appendAndReturnSeq(entry Entry) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.next++
 	entry.Sequence = s.next
+	s.pushLocked(entry)
+	return entry.Sequence
+}
+
+// appendWithSeq stores entry while preserving an already-assigned Sequence
+// (used by the protected error ring so its sequences match the flight ring).
+func (s *Store) appendWithSeq(entry Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry.Sequence == 0 {
+		s.next++
+		entry.Sequence = s.next
+	} else if entry.Sequence > s.next {
+		s.next = entry.Sequence
+	}
+	s.pushLocked(entry)
+}
+
+func (s *Store) pushLocked(entry Entry) {
 	if s.capacity > 0 {
 		if len(s.ring) < s.capacity {
 			s.ring = append(s.ring, entry)

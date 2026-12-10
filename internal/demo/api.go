@@ -1,6 +1,8 @@
 package demo
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -66,6 +68,36 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("POST /api/v1/hooks/{name}/test", b.testHook)
 	m.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"logs": []any{}})
+	})
+	m.HandleFunc("GET /api/v1/logs/export", func(w http.ResponseWriter, r *http.Request) {
+		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+		if format == "" {
+			format = "zip"
+		}
+		stamp := b.now().UTC().Format("20060102-150405")
+		switch format {
+		case "jsonl":
+			w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="amdl-logs-%s.jsonl"`, stamp))
+			_, _ = w.Write([]byte(`{"sequence":1,"time":"` + b.now().UTC().Format(time.RFC3339) + `","level":"info","message":"demo backend ready"}` + "\n"))
+		case "text":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="amdl-logs-%s.log"`, stamp))
+			_, _ = w.Write([]byte(b.now().UTC().Format("2006-01-02T15:04:05.000Z") + " INFO demo backend ready\n"))
+		default:
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			if fw, err := zw.Create("summary.txt"); err == nil {
+				_, _ = fw.Write([]byte("AMDL Demo Diagnostic Bundle\nGenerated: " + b.now().UTC().Format(time.RFC3339) + "\n"))
+			}
+			if fw, err := zw.Create("logs.jsonl"); err == nil {
+				_, _ = fw.Write([]byte(`{"sequence":1,"time":"` + b.now().UTC().Format(time.RFC3339) + `","level":"info","message":"demo backend ready"}` + "\n"))
+			}
+			_ = zw.Close()
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="amdl-diagnostics-%s.zip"`, stamp))
+			_, _ = w.Write(buf.Bytes())
+		}
 	})
 	m.HandleFunc("GET /api/v1/config", b.getConfig)
 	m.HandleFunc("PUT /api/v1/config", b.putConfig)

@@ -2,13 +2,13 @@
 // a live tail with pause, expandable rows, and follow-bottom scrolling.
 
 import { html, useState, useEffect, useRef, useLayoutEffect, useCallback, useMemo } from '../ui/preact.js';
-import { listLogs, listDownloads, getDownload, logStreamUrl, parseData } from '../api.js';
+import { listLogs, listDownloads, getDownload, logStreamUrl, logExportUrl, parseData } from '../api.js';
 import { shortId, count, linkLabel } from '../lib/format.js';
 import { logLevelView } from '../lib/status.js';
 import { appendLogs, emptyLogs, LOG_CAP } from '../lib/store.js';
 import { StreamClient, claimSecondary, releaseSecondary, createCoalescer, isFeatureUnavailable } from '../lib/stream.js';
 import { buildHash, logFilters, logParams, logQuery, LOG_LEVELS, LOG_COMPONENTS } from '../lib/route.js';
-import { useApp, Icon, Button, Empty, ErrorNote, SkeletonRows, StatusText } from '../ui/components.js';
+import { useApp, Icon, Button, LinkButton, Empty, ErrorNote, SkeletonRows, StatusText } from '../ui/components.js';
 import { useDebounced, useLate, useMedia } from '../ui/hooks.js';
 import { LogRow } from './logs-row.js';
 import { connectionView, LOG_RETENTION_OFF } from '../lib/status.js';
@@ -306,6 +306,13 @@ export function LogsPage({ route }) {
       }),
     ];
 
+  const exportQuery = { format: 'zip' };
+  if (filters.component) exportQuery.component = filters.component;
+  if (filters.job_id) exportQuery.job_id = filters.job_id;
+  if (filters.request_id) exportQuery.request_id = filters.request_id;
+  if (filters.q) exportQuery.q = filters.q;
+  const exportHref = logExportUrl(exportQuery);
+
   return html`<div class="page page-logs" data-pending=${loading ? '' : undefined}>
     <div class="toolbar toolbar-logs">
       <${Button}
@@ -340,6 +347,7 @@ export function LogsPage({ route }) {
       <div class="toolbar-right">
         <${StatusText} view=${sv} />
         <${Button} size="sm" icon=${live ? 'pause' : 'play'} aria-pressed=${String(!live)} onClick=${() => setLive((v) => !v)}>${live ? 'Pause' : 'Resume'}</${Button}>
+        <${LinkButton} size="sm" icon="download" href=${exportHref} download title="Export sanitized diagnostic bundle (includes background debug logs, system info, config, and recent failures)">Export</${LinkButton}>
         <button type="button" class="wrap-switch" aria-pressed=${String(wrap)} onClick=${() => setWrap((w) => !w)}>
           <span class="wrap-switch-track" aria-hidden="true"></span>Wrap lines
         </button>

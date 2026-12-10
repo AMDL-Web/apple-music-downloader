@@ -62,6 +62,10 @@ type systemPools struct {
 // systemInfo reports the build, the runtime capacity and the host resources
 // the pipeline depends on. It reads no secret.
 func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildSystemInfo())
+}
+
+func (s *Server) buildSystemInfo() systemInfo {
 	cfg := s.currentConfig()
 	build := buildinfo.Get()
 	queue := s.manager.QueueStats()
@@ -69,7 +73,7 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 	tmp := s.inspectDirFn()("temp_dir", cfg.Download.TempDir)
 	cached := s.lookupCachedStorageProbe(makeStorageProbeKey(dl, tmp))
 	rel := evaluateStorageRelation(dl, tmp, cached, s.pathVolumeIDFn(), s.dirWritableFunc())
-	writeJSON(w, http.StatusOK, systemInfo{
+	return systemInfo{
 		Version:              build.Version,
 		Commit:               build.Commit,
 		BuildDate:            build.BuildDate,
@@ -104,7 +108,7 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 			MaxParallelRequests: max(1, cfg.Catalog.MaxParallelRequests),
 		},
 		PendingRestart: s.pendingRestart(s.savedConfig()),
-	})
+	}
 }
 
 // configPath is the absolute path of the config file this process reads and

@@ -69,7 +69,9 @@ func (c *CatalogClient) scrapeWebToken(ctx context.Context) (string, time.Durati
 		candidates := jwtPattern.FindAllString(string(jsBody), -1)
 		for _, tok := range candidates {
 			if hasWebPlayKid(tok) {
-				return tok, clampTokenTTL(tok, c.cfg.TokenTTL()), nil
+				ttl := clampTokenTTL(tok, c.cfg.TokenTTL())
+				c.logger.Debug("scraped Apple Music web token", "kid", "WebPlayKid", "ttl_s", int(ttl.Seconds()))
+				return tok, ttl, nil
 			}
 			if fallbackToken == "" {
 				fallbackToken = tok
@@ -79,7 +81,9 @@ func (c *CatalogClient) scrapeWebToken(ctx context.Context) (string, time.Durati
 	if fallbackToken == "" {
 		return "", 0, fmt.Errorf("cannot find Apple Music authorization token")
 	}
-	return fallbackToken, clampTokenTTL(fallbackToken, c.cfg.TokenTTL()), nil
+	ttl := clampTokenTTL(fallbackToken, c.cfg.TokenTTL())
+	c.logger.Debug("scraped Apple Music web token", "kid", "fallback", "ttl_s", int(ttl.Seconds()))
+	return fallbackToken, ttl, nil
 }
 
 func uniqueStrings(in []string) []string {

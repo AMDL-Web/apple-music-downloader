@@ -949,5 +949,11 @@
   "trackWaitCatalog": "Apple Music応答を待機中 ({sec}秒)",
   "trackWaitDecrypt": "復号・検証に時間がかかっています ({sec}秒)",
   "trackWaitDisk": "保存先への書き込みが遅延中 ({sec}秒)",
-  "queueHeroWaitSummary": "{count}曲・{reason}"
+  "queueHeroWaitSummary": "{count}曲・{reason}",
+  "settingsExportLogsTitle": "診断ログパッケージ",
+  "settingsExportLogsHelp": "バックグラウンドのデバッグログ・マスク済み設定・最近の失敗を含みます",
+  "actionExportLogs": "エクスポート",
+  "actionExporting": "エクスポート中…",
+  "dialogExportLogs": "診断ログパッケージを保存",
+  "settingsExportLogsSaved": "{name} を保存しました"
 }

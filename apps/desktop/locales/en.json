@@ -3047,5 +3047,18 @@
         "type": "String"
       }
     }
+  },
+  "settingsExportLogsTitle": "Diagnostic bundle",
+  "settingsExportLogsHelp": "Includes background debug logs, redacted config, and recent failures",
+  "actionExportLogs": "Export",
+  "actionExporting": "Exporting…",
+  "dialogExportLogs": "Export diagnostic bundle",
+  "settingsExportLogsSaved": "Saved {name}",
+  "@settingsExportLogsSaved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   }
 }

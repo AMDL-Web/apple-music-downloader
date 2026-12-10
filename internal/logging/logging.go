@@ -15,28 +15,45 @@ import (
 )
 
 // System is the process logger: an slog.Logger writing text lines to stdout
-// when the console output is on, with every record also captured into Store
-// for the log API. Sensitive attribute keys and groups are redacted on both
-// paths.
+// when the console output is on and capturing visible records into Store for
+// the live log API, while always recording debug+ troubleshooting breadcrumbs
+// into Flight (the always-on flight recorder). Sensitive attribute keys,
+// groups and inline credential strings are redacted on every path.
 type System struct {
 	Logger *slog.Logger
 	Store  *Store
+	Flight *FlightRecorder
 	level  slog.LevelVar
+}
+
+// Options configures optional logging outputs such as console destination and
+// the rolling flight-recorder disk file.
+type Options struct {
+	Console        io.Writer
+	DiskPath       string
+	DiskMaxBytes   int64
+	FlightCapacity int
+	ErrorCapacity  int
 }
 
 // New builds the logging system from cfg, with the console output on stdout.
 func New(cfg config.LoggingConfig) (*System, error) {
-	return newSystem(cfg, os.Stdout)
+	return NewWithOptions(cfg, Options{Console: os.Stdout})
 }
 
 // NewTo is New with the console output on w, for a process that embeds the
 // backend and keeps stdout for itself.
 func NewTo(cfg config.LoggingConfig, w io.Writer) (*System, error) {
-	return newSystem(cfg, w)
+	return NewWithOptions(cfg, Options{Console: w})
 }
 
-// newSystem is New with the console output as a parameter, for tests.
-func newSystem(cfg config.LoggingConfig, console io.Writer) (*System, error) {
+// NewWithOptions builds the logging system with explicit console and
+// flight-recorder persistence options.
+func NewWithOptions(cfg config.LoggingConfig, opts Options) (*System, error) {
+	console := opts.Console
+	if console == nil {
+		console = os.Stdout
+	}
 	level, err := parseLevel(cfg.Level)
 	if err != nil {
 		return nil, err
@@ -45,7 +62,16 @@ func newSystem(cfg config.LoggingConfig, console io.Writer) (*System, error) {
 	if cfg.Console {
 		output = console
 	}
-	system := &System{Store: NewStore(cfg.BufferSize)}
+	flight := NewFlightRecorder(FlightOptions{
+		FlightCapacity: opts.FlightCapacity,
+		ErrorCapacity:  opts.ErrorCapacity,
+		DiskPath:       opts.DiskPath,
+		DiskMaxBytes:   opts.DiskMaxBytes,
+	})
+	system := &System{
+		Store:  NewStore(cfg.BufferSize),
+		Flight: flight,
+	}
 	system.level.Set(level)
 	base := slog.NewTextHandler(output, &slog.HandlerOptions{
 		Level: &system.level,
@@ -57,8 +83,34 @@ func newSystem(cfg config.LoggingConfig, console io.Writer) (*System, error) {
 			return redactAttr(attr)
 		},
 	})
-	system.Logger = slog.New(&captureHandler{next: base, store: system.Store})
+	system.Logger = slog.New(&captureHandler{
+		next:   base,
+		store:  system.Store,
+		flight: system.Flight,
+		level:  &system.level,
+	})
 	return system, nil
+}
+
+// newSystem is New with the console output as a parameter, for tests.
+func newSystem(cfg config.LoggingConfig, console io.Writer) (*System, error) {
+	return NewWithOptions(cfg, Options{Console: console})
+}
+
+// Close flushes and closes the flight recorder's rolling disk file, if open.
+func (s *System) Close() error {
+	if s == nil || s.Flight == nil {
+		return nil
+	}
+	return s.Flight.Close()
+}
+
+// Level returns the currently active visible log level name.
+func (s *System) Level() string {
+	if s == nil {
+		return "info"
+	}
+	return levelName(s.level.Level())
 }
 
 // SetLevel changes the minimum level of every output at runtime.
@@ -105,6 +157,8 @@ func parseLevel(value string) (slog.Level, error) {
 type captureHandler struct {
 	next   slog.Handler
 	store  *Store
+	flight *FlightRecorder
+	level  *slog.LevelVar
 	attrs  []boundAttr
 	groups []string
 }
@@ -114,7 +168,37 @@ type boundAttr struct {
 	groups []string
 }
 
+type verboseHandler interface {
+	VerboseEnabled(ctx context.Context, level slog.Level) bool
+}
+
+// VerboseEnabled reports whether logger's visible output level enables level.
+// For AMDL's dual-sink System, Enabled(ctx, LevelDebug) is always true so the
+// flight recorder captures diagnostic debug logs, whereas VerboseEnabled only
+// returns true for LevelDebug when logging.level is explicitly set to "debug".
+// Heavyweight telemetry such as PerfSpan gates on VerboseEnabled so default
+// info runs remain zero-cost.
+func VerboseEnabled(ctx context.Context, logger *slog.Logger, level slog.Level) bool {
+	if logger == nil {
+		return false
+	}
+	if vh, ok := logger.Handler().(verboseHandler); ok {
+		return vh.VerboseEnabled(ctx, level)
+	}
+	return logger.Enabled(ctx, level)
+}
+
+func (h *captureHandler) VerboseEnabled(ctx context.Context, level slog.Level) bool {
+	if h.level != nil {
+		return level >= h.level.Level()
+	}
+	return h.next.Enabled(ctx, level)
+}
+
 func (h *captureHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	if h.flight != nil && level >= slog.LevelDebug {
+		return true
+	}
 	return h.next.Enabled(ctx, level)
 }
 
@@ -127,7 +211,23 @@ func (h *captureHandler) Handle(ctx context.Context, record slog.Record) error {
 		addAttr(attrs, h.groups, redactCaptured(h.groups, attr))
 		return true
 	})
-	h.store.append(Entry{Time: record.Time, Level: levelName(record.Level), Message: record.Message, Attributes: attrs})
+	msg := RedactString(record.Message)
+	entry := Entry{Time: record.Time, Level: levelName(record.Level), Message: msg, Attributes: attrs}
+	if h.flight != nil {
+		h.flight.Append(entry)
+	}
+	if !h.VerboseEnabled(ctx, record.Level) {
+		return nil
+	}
+	h.store.append(entry)
+	if msg != record.Message {
+		redactedRecord := slog.NewRecord(record.Time, record.Level, msg, record.PC)
+		record.Attrs(func(a slog.Attr) bool {
+			redactedRecord.AddAttrs(a)
+			return true
+		})
+		return h.next.Handle(ctx, redactedRecord)
+	}
 	return h.next.Handle(ctx, record)
 }
 
@@ -183,20 +283,30 @@ func redactAttr(attr slog.Attr) slog.Attr {
 		attr.Value = slog.StringValue("[REDACTED]")
 		return attr
 	}
-	if attr.Value.Kind() == slog.KindGroup {
+	switch attr.Value.Kind() {
+	case slog.KindString:
+		s := attr.Value.String()
+		if red := RedactString(s); red != s {
+			attr.Value = slog.StringValue(red)
+		}
+	case slog.KindGroup:
 		children := attr.Value.Group()
 		for i := range children {
 			children[i] = redactAttr(children[i])
 		}
 		attr.Value = slog.GroupValue(children...)
-	} else if attr.Value.Kind() == slog.KindAny {
+	case slog.KindAny:
 		attr.Value = slog.AnyValue(sanitizeAny(attr.Value.Any()))
 	}
 	return attr
 }
 
 func sanitizeAny(value any) any {
-	if _, ok := value.(error); ok {
+	if err, ok := value.(error); ok {
+		raw := err.Error()
+		if red := RedactString(raw); red != raw {
+			return errors.New(red)
+		}
 		return value
 	}
 	raw, err := json.Marshal(value)
@@ -212,6 +322,8 @@ func sanitizeAny(value any) any {
 
 func sanitizeValue(value any) any {
 	switch typed := value.(type) {
+	case string:
+		return RedactString(typed)
 	case map[string]any:
 		for key, child := range typed {
 			if sensitiveKey(key) {

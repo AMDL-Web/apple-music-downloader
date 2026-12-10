@@ -9,6 +9,7 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/config"
+	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 )
 
@@ -82,9 +83,11 @@ func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.wrapper.StartLogin(r.Context(), req.Username, req.Password)
 	if err != nil {
+		logging.FromContext(r.Context(), s.logger).Debug("wrapper login failed", "error", err)
 		writeWrapperError(w, err)
 		return
 	}
+	logging.FromContext(r.Context(), s.logger).Debug("wrapper login step completed", "status", result.Status)
 	status := http.StatusOK
 	if result.Status == wrapper.LoginStatusNeedsTwoStep {
 		status = http.StatusAccepted
@@ -109,9 +112,11 @@ func (s *Server) wrapperTwoStep(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.wrapper.SubmitTwoStepCode(r.Context(), r.PathValue("login_id"), req.Code)
 	if err != nil {
+		logging.FromContext(r.Context(), s.logger).Debug("wrapper 2fa failed", "error", err)
 		writeWrapperError(w, err)
 		return
 	}
+	logging.FromContext(r.Context(), s.logger).Debug("wrapper 2fa completed", "status", result.Status)
 	s.tokens.RefreshSoon()
 	s.syncAccountsNow(r.Context())
 	writeJSON(w, http.StatusOK, result)
@@ -142,9 +147,11 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 		err = s.wrapper.Logout(r.Context(), req.Username)
 	}
 	if err != nil {
+		logging.FromContext(r.Context(), s.logger).Debug("wrapper logout failed", "account_id", req.AccountID, "error", err)
 		writeWrapperError(w, err)
 		return
 	}
+	logging.FromContext(r.Context(), s.logger).Debug("wrapper logout completed", "account_id", req.AccountID)
 	s.tokens.RefreshSoon()
 	s.syncAccountsNow(r.Context())
 	out := map[string]string{"status": "logged_out"}

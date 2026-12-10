@@ -3,10 +3,10 @@
 
 import { html, useState } from '../ui/preact.js';
 import { flattenConfig, diffConfig, reloadSummary, splitReloadError } from '../lib/settings-draft.js';
-import { resetLibrarySync, reloadConfig } from '../api.js';
+import { resetLibrarySync, reloadConfig, logExportUrl } from '../api.js';
 import { count } from '../lib/format.js';
 import { librarySyncLines } from '../lib/accounts.js';
-import { useApp, Button, Icon, Notice } from '../ui/components.js';
+import { useApp, Button, LinkButton, Icon, Notice } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { invalidateStatus } from '../ui/system-status.js';
 
@@ -71,6 +71,19 @@ export function SyncAccountLines({ sync }) {
       <span class="account-name"><span class="mono">${l.label}</span> · <span data-role=${l.role}>${l.text}</span></span>
     </li>`)}
   </ul>`;
+}
+
+/**
+ * One-click sanitized diagnostic bundle download (GET /api/v1/logs/export?format=zip)
+ * containing background debug logs, system snapshot, redacted config, and recent failures.
+ */
+export function LogExportAction({ disabled }) {
+  return html`<div class="settings-actions" data-action="log-export">
+    <span class="settings-actions-label">Diagnostic bundle</span>
+    ${disabled
+      ? html`<${Button} variant="secondary" icon="download" aria-disabled="true" title="Offline">Export Logs</${Button}>`
+      : html`<${LinkButton} variant="secondary" icon="download" href=${logExportUrl({ format: 'zip' })} download>Export Logs</${LinkButton}>`}
+  </div>`;
 }
 
 /**

@@ -223,6 +223,14 @@ func (r *trackRun) finish(ctx context.Context, err error) error {
 	if r.item.StatusMessage == "" || r.item.Attempt == 0 {
 		r.item.StatusMessage = "Download failed: " + err.Error()
 	}
+	failAttrs := []any{
+		"job_id", r.job.ID, "item_id", r.item.ID, "adam_id", r.item.AdamID,
+		"title", r.item.Title, "codec", r.item.Codec, "error", err,
+	}
+	if body := logging.UpstreamBody(err); body != "" {
+		failAttrs = append(failAttrs, "upstream_body", body)
+	}
+	logging.FromContext(ctx, r.d.logger).Debug("track failed", failAttrs...)
 	r.d.persistTerminal(ctx, r.reporter, &r.item, func() domain.Event {
 		return domain.Event{JobID: r.job.ID, ItemID: r.item.ID, Type: domain.EventItemFailed, Message: err.Error(), Payload: domain.MarshalEventPayload(r.item, map[string]any{"message": err.Error()})}
 	})

@@ -238,6 +238,7 @@ export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-libr
 export const feedStreamUrl = () => resolveUrl('/api/v1/downloads/events');
 export const jobStreamUrl = (id) => resolveUrl(`/api/v1/downloads/${encodeURIComponent(id)}/events`);
 export const logStreamUrl = (query) => resolveUrl('/api/v1/logs/stream', query);
+export const logExportUrl = (query) => resolveUrl('/api/v1/logs/export', query);
 
 /** Parses SSE data as JSON, or null. */
 export function parseData(ev) {

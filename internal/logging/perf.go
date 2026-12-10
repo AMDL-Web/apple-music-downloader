@@ -58,7 +58,7 @@ type PerfSpan struct {
 // active on ctx's logger (or fallback). Call End when the stage finishes.
 func BeginPerfSpan(ctx context.Context, fallback *slog.Logger, stage string, attrs ...any) PerfSpan {
 	log := FromContext(ctx, fallback)
-	if !log.Enabled(ctx, slog.LevelDebug) {
+	if !VerboseEnabled(ctx, log, slog.LevelDebug) {
 		return PerfSpan{}
 	}
 	return PerfSpan{
@@ -89,7 +89,7 @@ func (s PerfSpan) End(extra ...any) {
 // [start, end] interval when debug logging is active.
 func RecordPerfSpan(ctx context.Context, fallback *slog.Logger, stage string, start, end time.Time, attrs ...any) {
 	log := FromContext(ctx, fallback)
-	if !log.Enabled(ctx, slog.LevelDebug) || start.IsZero() {
+	if !VerboseEnabled(ctx, log, slog.LevelDebug) || start.IsZero() {
 		return
 	}
 	dur := end.Sub(start)

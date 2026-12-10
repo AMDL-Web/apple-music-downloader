@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -589,5 +591,62 @@ func logsTailCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return nil // the --timeout ran out
 		}
 		return err
+	}
+}
+
+func logsExportCmd(fs *flag.FlagSet) func(e *env, args []string) error {
+	op := capability.Lookup("exportLogs")
+	values := specFlags(fs, op, nil)
+	var outPath string
+	fs.StringVar(&outPath, "output", "", "destination file path (default: suggested filename in current directory, or '-' for stdout)")
+	fs.StringVar(&outPath, "o", "", "shorthand for --output")
+	return func(e *env, args []string) error {
+		if len(args) > 0 {
+			return usageErr("usage: amdl logs export [-o path] [--format zip|jsonl|text] [--level ...] [--component ...] [--job-id ...]")
+		}
+		req, err := op.Build(values)
+		if err != nil {
+			return usageErr("%v", err)
+		}
+		data, filename, _, err := e.c.ExportLogs(e.ctx, req.Query)
+		if err != nil {
+			return err
+		}
+		if outPath == "-" {
+			_, err = e.Stdout.Write(data)
+			return err
+		}
+		dest := outPath
+		if dest == "" {
+			if filename != "" {
+				dest = filepath.Base(filename)
+			} else {
+				formatName, _ := values["format"].(string)
+				switch formatName {
+				case "jsonl":
+					dest = "amdl-logs.jsonl"
+				case "text":
+					dest = "amdl-logs.log"
+				default:
+					dest = "amdl-diagnostics.zip"
+				}
+			}
+		}
+		if dir := filepath.Dir(dest); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(dest, data, 0o600); err != nil {
+			return err
+		}
+		abs, _ := filepath.Abs(dest)
+		if abs == "" {
+			abs = dest
+		}
+		return e.out.result(map[string]any{
+			"path":  abs,
+			"bytes": len(data),
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"amdl/internal/config"
+	"amdl/internal/logging"
 )
 
 const secretMask = "..."
@@ -70,14 +71,11 @@ func (s *Server) lockedKeys() map[string]string {
 	return s.cfg.LockedKeys()
 }
 
-// writeConfigResponse answers GET, PUT and POST /config/reload alike: the
-// ConfigResponse schema for cfg, the configuration as saved, with
-// wrapper.token hidden.
-func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, reloadErr error) {
+// redactedConfigView builds the mutable config view with secrets masked.
+func redactedConfigView(cfg config.Config) (map[string]any, error) {
 	view, err := config.MutableView(cfg)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, CodeInternalError, "render config: "+err.Error())
-		return
+		return nil, err
 	}
 	if wrapperView, ok := view["wrapper"].(map[string]any); ok {
 		if _, ok := wrapperView["address"]; ok {
@@ -95,6 +93,18 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 		if _, ok := catalogView["proxy"]; ok {
 			catalogView["proxy"] = config.RedactProxyURL(cfg.Catalog.Proxy)
 		}
+	}
+	return view, nil
+}
+
+// writeConfigResponse answers GET, PUT and POST /config/reload alike: the
+// ConfigResponse schema for cfg, the configuration as saved, with
+// wrapper.token hidden.
+func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, reloadErr error) {
+	view, err := redactedConfigView(cfg)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, CodeInternalError, "render config: "+err.Error())
+		return
 	}
 	resp := map[string]any{
 		"config":          view,
@@ -133,6 +143,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	var reject func(http.ResponseWriter)
 	var prevTempDir string
 	var prevWrapper config.WrapperConfig
+	var changedKeys []string
 	mutated := false
 	updated, err := s.cfg.UpdateAndSaveWithLocks(func(current config.Config, lockedMap map[string]string) (config.Config, error) {
 		mutated = true
@@ -223,6 +234,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			return config.Config{}, err
 		}
+		changedKeys = config.ChangedKeys(current, merged, func(string) bool { return true })
 		return merged, nil
 	})
 	switch {
@@ -252,6 +264,12 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	s.applyLoggingConfig()
 	if updated.Wrapper != prevWrapper {
 		s.applyWrapperConfig(r.Context())
+	}
+	if len(changedKeys) > 0 {
+		logging.FromContext(r.Context(), s.logger).Debug("runtime config updated",
+			"keys", changedKeys,
+			"pending_restart", s.pendingRestart(updated),
+		)
 	}
 	s.writeConfigResponse(w, updated, nil)
 }
