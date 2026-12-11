@@ -83,7 +83,7 @@ func (a *App) beginAppleSlide(dir int) {
 		f.slide.reset()
 		return
 	}
-	f.slide.start(a.PageMotion, dir)
+	a.startSwitchSlide(&f.slide, dir, "Library switch")
 }
 
 type appleStageKey struct {

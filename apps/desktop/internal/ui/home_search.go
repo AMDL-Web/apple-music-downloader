@@ -102,7 +102,7 @@ func (a *App) beginOverviewGlide(focusGroup, snugGroup string, snugFromCols int,
 	a.overviewGlide.snugNewSize = snugNewSize
 	a.sig.overviewGlide.Set(true)
 	if c != nil {
-		a.overviewGlide.cancel = c.After(overviewGlideWindow, func() {
+		a.overviewGlide.cancel = c.After(a.tune.scaleDuration(overviewGlideWindow), func() {
 			a.finishOverviewGlide(gen)
 		})
 	}
@@ -325,6 +325,9 @@ func (a *App) resultsBody(width func() float32) {
 			case a.searchSlide.pendingRegionTrm != q.Term:
 				a.searchSlide.pendingRegionDir = 0
 			case !q.Stale && (q.Result != a.searchSlide.pendingRegionRes || curRegion != a.searchSlide.pendingRegion):
+				if a.PageMotion {
+					a.beginMotionCapture("Region → "+strings.ToUpper(curRegion), 260*time.Millisecond)
+				}
 				if a.searchSlide.markExiting != nil {
 					a.searchSlide.markExiting()
 				}
@@ -470,7 +473,7 @@ func (a *App) resultsBody(width func() float32) {
 							style.Gap(32),
 						}
 						if a.PageMotion {
-							curAttrs = append(curAttrs, searchStageMotion(a.searchSlide.slideDir))
+							curAttrs = append(curAttrs, a.searchStageMotion(a.searchSlide.slideDir))
 						}
 						cur := ui.Column().Key(searchCurKey(gen)).Style(curAttrs...)
 						cur.Children(func() {
@@ -526,114 +529,115 @@ var (
 	// exiting layer is already blurred out.
 	searchExitBlur = style.Of(style.Opacity(0), style.Blur(searchSwitchBlur))
 
+	searchStageExitTransition = ui.Transition{
+		Animation:    searchSwitchOut,
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	searchStageEnterTransition = ui.Transition{
+		Animation:    searchSlideIn,
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	searchStageExitAttr = style.Of(
 		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSwitchOut,
-			Opacity:      true,
-			Pose:         true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&searchStageExitTransition),
 	)
 	searchStageEnterLeftAttr = style.Of(
 		style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
 		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSlideIn,
-			Opacity:      true,
-			Pose:         true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&searchStageEnterTransition),
 	)
 	searchStageEnterRightAttr = style.Of(
 		style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
 		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSlideIn,
-			Opacity:      true,
-			Pose:         true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&searchStageEnterTransition),
 	)
 	// hitBlurOutAttr blurs individual visible cards (each well under
 	// maxEffectLayer) as their parent subtab cur slides and fades out.
+	hitBlurOutTransition = ui.Transition{
+		Animation: searchSwitchOut,
+		Opacity:   true,
+	}
 	hitBlurOutAttr = style.Of(
 		style.Blur(searchSwitchBlur),
-		ui.Animate(&ui.Transition{
-			Animation: searchSwitchOut,
-			Opacity:   true,
-		}),
+		ui.Animate(&hitBlurOutTransition),
 	)
 
 	// groupRestExitAttr keeps Exit(Opacity(0), Blur) resolved at rest so
 	// Overview -> single-group switches dissolve departing sibling groups
 	// smoothly over searchSwitchOut (140 ms) even before style.Dynamic flushes,
 	// without animating Position/Size during window resizes and sidebar slides.
+	groupRestExitTransition = ui.Transition{
+		Animation:    searchSwitchOut,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	groupRestExitAttr = style.Of(
 		style.Exit(searchExitBlur),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSwitchOut,
-			Opacity:      true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&groupRestExitTransition),
 	)
 	// groupGlideAttr glides the retained shared group and its grid immediately
 	// on switchGlide during Overview <-> single-group switches while keeping a
 	// smooth fade+blur Exit for rapid reverse switches.
+	groupGlideTransition = ui.Transition{
+		Animation:    switchGlide,
+		Position:     true,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	groupGlideAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(searchExitBlur),
-		ui.Animate(&ui.Transition{
-			Animation:    switchGlide,
-			Position:     true,
-			Opacity:      true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&groupGlideTransition),
 	)
 	// groupEnterAttr fades newly appearing sibling groups in crisp (no blur)
 	// over searchSwitchIn (55 ms delay, matching groupHead) once departing
 	// content is already blurred, and blurs them out on reverse switches.
+	groupEnterTransition = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	groupEnterAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(searchExitBlur),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSwitchIn,
-			Opacity:      true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&groupEnterTransition),
 	)
+	titleMotionEnterTransition = ui.Transition{
+		Animation: searchSwitchIn,
+		Opacity:   true,
+	}
 	titleMotionEnterAttr = style.Of(
 		style.Enter(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation: searchSwitchIn,
-			Opacity:   true,
-		}),
+		ui.Animate(&titleMotionEnterTransition),
 	)
 	// titleMotionBothAttr dissolves a focused group's Overview heading with
 	// opacity + progressive blur over searchSwitchOut (140 ms, starting at t=0
 	// via ExitDelay: -1) and fades it back in crisp over searchSwitchIn.
+	titleMotionBothTransition = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	titleMotionBothAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(searchExitBlur),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSwitchIn,
-			Opacity:      true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&titleMotionBothTransition),
 	)
 	// hitMotionTransition animates shared tiles/song cards in lockstep with
 	// switchGlide using ScaleContent so layout immediately receives final widths
@@ -671,54 +675,89 @@ var (
 	// hitEnterDelayExitAttr delays newly entering extra rows during Overview ->
 	// Subtab by 55 ms (searchSwitchIn) so crisp incoming rows never overlap
 	// crisp departing sibling groups, while keeping a 0-delay fade+blur Exit.
+	hitEnterDelayExitTransition = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	hitEnterDelayExitAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(searchExitBlur),
-		ui.Animate(&ui.Transition{
-			Animation:    searchSwitchIn,
-			Opacity:      true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&hitEnterDelayExitTransition),
 	)
 	// hitRestExitAttr keeps crisp Enter + blur Exit resolved while viewing a
 	// single-group subtab at rest: paginated rows fade in cleanly when loaded,
 	// returning to Overview blurs departing rows out smoothly, and omitting
 	// Position/Size keeps window resizes free of card-reflow lag.
+	hitRestExitTransition = ui.Transition{
+		Animation:    groupFade,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
 	hitRestExitAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(searchExitBlur),
-		ui.Animate(&ui.Transition{
-			Animation:    groupFade,
-			Opacity:      true,
-			ExitDuration: searchSwitchOut.Duration,
-			ExitEase:     searchSwitchOut.Ease,
-			ExitDelay:    -1,
-		}),
+		ui.Animate(&hitRestExitTransition),
 	)
 )
 
-func searchStageMotion(dir int) style.Attr {
-	switch {
-	case dir > 0:
-		return searchStageEnterRightAttr
-	case dir < 0:
-		return searchStageEnterLeftAttr
-	default:
-		return searchStageExitAttr
+func (a *App) scaledAttr(base style.Attr, tr ui.Transition, prefix ...style.Attr) style.Attr {
+	if a.tune.slow() == 1 {
+		return base
 	}
+	scaled := a.tune.slowedTransition(tr)
+	attrs := make([]style.Attr, 0, len(prefix)+1)
+	attrs = append(attrs, prefix...)
+	attrs = append(attrs, ui.Animate(&scaled))
+	return style.Of(attrs...)
 }
 
-func (a *App) overviewMotionAttr(attr style.Attr) style.Attr {
+func (a *App) searchStageMotion(dir int) style.Attr {
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		switch {
+		case dir > 0:
+			return a.scaledAttr(
+				searchStageEnterRightAttr,
+				searchStageEnterTransition,
+				style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
+				style.Exit(style.Opacity(0)),
+			)
+		case dir < 0:
+			return a.scaledAttr(
+				searchStageEnterLeftAttr,
+				searchStageEnterTransition,
+				style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
+				style.Exit(style.Opacity(0)),
+			)
+		default:
+			return a.scaledAttr(
+				searchStageExitAttr,
+				searchStageExitTransition,
+				style.Exit(style.Opacity(0)),
+			)
+		}
+	})
+}
+
+func (a *App) hitBlurOutStyle() style.Attr {
+	return a.scaledAttr(hitBlurOutAttr, hitBlurOutTransition, style.Blur(searchSwitchBlur))
+}
+
+func (a *App) overviewMotionAttr(attr style.Attr, tr ui.Transition, prefix ...style.Attr) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
 	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
 		if !a.overviewGlideActive() {
 			return ui.Animate(nil)
 		}
-		return attr
+		return a.scaledAttr(attr, tr, prefix...)
 	})
 }
 
@@ -727,18 +766,19 @@ func (a *App) groupColumnMotion(g string) style.Attr {
 		return style.Attr{}
 	}
 	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
 		if !a.overviewGlideActive() {
-			return groupRestExitAttr
+			return a.scaledAttr(groupRestExitAttr, groupRestExitTransition, style.Exit(searchExitBlur))
 		}
 		if a.overviewGlide.focusGroup != "" && a.overviewGlide.focusGroup != g {
-			return groupEnterAttr
+			return a.scaledAttr(groupEnterAttr, groupEnterTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 		}
-		return groupGlideAttr
+		return a.scaledAttr(groupGlideAttr, groupGlideTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 	})
 }
 
 func (a *App) groupMotion() style.Attr {
-	return a.overviewMotionAttr(groupGlideAttr)
+	return a.overviewMotionAttr(groupGlideAttr, groupGlideTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 }
 
 // titleMotion attaches opacity-only Enter/Exit to groupHead (and Enter-only to
@@ -751,9 +791,12 @@ func (a *App) titleMotion(withExit bool) style.Attr {
 		return style.Attr{}
 	}
 	if withExit {
-		return titleMotionBothAttr
+		return style.Dynamic(func() style.Attr {
+			_ = a.sig.revTune.Get()
+			return a.scaledAttr(titleMotionBothAttr, titleMotionBothTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		})
 	}
-	return a.overviewMotionAttr(titleMotionEnterAttr)
+	return a.overviewMotionAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0)))
 }
 
 func (a *App) hitMotion(enterX float32, stageExiting *ui.Signal[bool]) style.Attr {
@@ -763,50 +806,52 @@ func (a *App) hitMotion(enterX float32, stageExiting *ui.Signal[bool]) style.Att
 	var mountGlideGen uint64
 	if ui.Untrack(a.overviewGlideActive) {
 		c := a.uiCtx()
-		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < 60*time.Millisecond {
+		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
 			mountGlideGen = a.overviewGlide.gen
 		}
 	}
-	var snugAttr style.Attr
+	var snugBase style.Attr
+	var snugTr ui.Transition
 	if enterX != 0 {
 		snugAnim := switchGlide
 		snugAnim.Delay = 35 * time.Millisecond
-		snugTr := hitMotionExitTransition
+		snugTr = hitMotionExitTransition
 		snugTr.Animation = snugAnim
-		snugAttr = style.Of(
+		snugBase = style.Of(
 			style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
 			style.Exit(searchExitBlur),
 			ui.Animate(&snugTr),
 		)
 	}
 	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
 		if stageExiting != nil && stageExiting.Get() {
-			return hitBlurOutAttr
+			return a.hitBlurOutStyle()
 		}
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revSearchUI.Get()
 		inSubtab := a.Store.Search.Focus != ""
 		if a.overviewGlideActive() {
 			if enterX != 0 {
-				return snugAttr
+				return a.scaledAttr(snugBase, snugTr, style.Enter(style.Of(style.Opacity(0), style.X(enterX))), style.Exit(searchExitBlur))
 			}
 			if inSubtab {
 				if mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
-					return hitEnterDelayExitAttr
+					return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 				}
 				// Async paginated rows arriving mid-glide crossfade directly
 				// over their in-place blurring skeleton slots with 0 delay.
 				if !a.overviewGlide.startedAt.IsZero() {
-					if c := a.uiCtx(); c != nil && c.Now().Sub(a.overviewGlide.startedAt) >= 60*time.Millisecond {
-						return hitRestExitAttr
+					if c := a.uiCtx(); c != nil && c.Now().Sub(a.overviewGlide.startedAt) >= a.tune.scaleDuration(60*time.Millisecond) {
+						return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 					}
 				}
-				return hitMotionExitAttr
+				return a.scaledAttr(hitMotionExitAttr, hitMotionExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 			}
-			return hitMotionAttr
+			return a.scaledAttr(hitMotionAttr, hitMotionTransition, style.Enter(style.Opacity(0)))
 		}
 		if inSubtab {
-			return hitRestExitAttr
+			return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 		}
 		return ui.Animate(nil)
 	})
@@ -824,18 +869,19 @@ func (a *App) skeletonMotion(stageExiting *ui.Signal[bool]) style.Attr {
 	var mountGlideGen uint64
 	if ui.Untrack(a.overviewGlideActive) {
 		c := a.uiCtx()
-		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < 60*time.Millisecond {
+		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
 			mountGlideGen = a.overviewGlide.gen
 		}
 	}
 	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
 		if stageExiting != nil && stageExiting.Get() {
-			return hitBlurOutAttr
+			return a.hitBlurOutStyle()
 		}
 		if a.overviewGlideActive() && mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
-			return hitEnterDelayExitAttr
+			return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 		}
-		return hitRestExitAttr
+		return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 	})
 }
 
@@ -1157,12 +1203,22 @@ const groupGlideMax = 400
 // focused group's heading fades away and shared elements glide into place;
 // switches between two distinct single groups keep the unified directional
 // micro-slide (switchSlide).
+func searchGroupDebugName(g string) string {
+	if g == "" {
+		return locales.SearchOverview()
+	}
+	return groupTitle(g)
+}
+
 func (a *App) focusGroup(group string) {
 	prev := a.Store.Search.Focus
 	if prev == group {
 		return
 	}
 	if prev != "" && group != "" {
+		if a.PageMotion && a.Store.Search.Result != nil {
+			a.beginMotionCapture(searchGroupDebugName(prev)+" → "+searchGroupDebugName(group), 360*time.Millisecond)
+		}
 		a.stopOverviewGlide()
 		a.Store.FocusGroup(group)
 		a.searchSel = ""
@@ -1180,6 +1236,9 @@ func (a *App) focusGroup(group string) {
 		}
 		a.Sync()
 		return
+	}
+	if a.PageMotion && a.Store.Search.Result != nil {
+		a.beginMotionCapture(searchGroupDebugName(prev)+" → "+searchGroupDebugName(group), 420*time.Millisecond)
 	}
 	a.searchSlide.slideDir = 0
 	a.searchSlide.pendingGroupDir = 0
@@ -1213,7 +1272,7 @@ func (a *App) focusGroup(group string) {
 	a.searchKeyed = false
 	if st := a.scrolls["home-body"]; st != nil {
 		if a.PageMotion && group != "" && st.Y() <= groupGlideMax {
-			st.ScrollTo(0, 0, switchGlide)
+			st.ScrollTo(0, 0, a.tune.slowed(switchGlide))
 		} else {
 			st.ScrollTo(0, 0)
 		}
@@ -1332,12 +1391,16 @@ func (a *App) groupPills(q *store.Search) {
 				return isSel() && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
 			})
 			segs[idx] = seg
-			ink := ui.AnimateColorTo(func() style.Color {
+			targetInk := func() style.Color {
 				if isSel() {
 					return adaptiveInk.PillInk
 				}
 				return adaptiveInk.Muted
-			}, segmentSlide)
+			}
+			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), segmentSlide)
+			ui.Watch(targetInk, func(col, _ style.Color) {
+				ink.Animate(col, a.tune.slowed(segmentSlide))
+			})
 			seg.Children(func() {
 				ui.Text(name).Style(
 					style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"),
@@ -1374,8 +1437,9 @@ func (a *App) groupPills(q *store.Search) {
 			pillX.Jump(v[0])
 			pillW.Jump(v[1])
 		} else {
-			pillX.Set(v[0])
-			pillW.Set(v[1])
+			anim := a.tune.slowed(segmentSlide)
+			pillX.Animate(v[0], anim)
+			pillW.Animate(v[1], anim)
 		}
 	})
 
@@ -1473,7 +1537,7 @@ func (a *App) artistView(width func() float32) {
 				a.artistSlide.pendingDir = 0
 			case !ar.Switching && curInclude != a.artistSlide.pendingInclude:
 				a.artistSlide.gen++
-				a.artistSlide.slide.start(a.PageMotion, dir)
+				a.startSwitchSlide(&a.artistSlide.slide, dir, "Artist shelf")
 				artistGen.Set(a.artistSlide.gen)
 				a.artistSlide.pendingDir = 0
 			}

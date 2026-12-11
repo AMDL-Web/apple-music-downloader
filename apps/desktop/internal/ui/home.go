@@ -175,7 +175,8 @@ func (a *App) home(page func() float32) {
 	}, func(st, _ liftState) {
 		if st.docked != wasDocked && a.PageMotion {
 			wasDocked = st.docked
-			liftAnim.Set(st.target)
+			a.beginMotionCapture("Search dock", heroGlide+40*time.Millisecond)
+			liftAnim.Animate(st.target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 			return
 		}
 		wasDocked = st.docked
@@ -267,13 +268,13 @@ var dockFade = ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}
 // one motion.
 func (a *App) dockMotion() style.Attr {
 	c := ui.Current()
-	if !a.PageMotion || c.Now().Sub(a.dockedAt) >= heroGlide {
+	if !a.PageMotion || c.Now().Sub(a.dockedAt) >= a.tune.scaleDuration(heroGlide) {
 		return style.Attr{}
 	}
 	// Only its opacity: it moves with the field, at once.
 	return style.Of(
 		style.Enter(style.Opacity(0)),
-		ui.Animate(&ui.Transition{Animation: dockFade, Opacity: true}),
+		ui.Animate(&ui.Transition{Animation: a.tune.slowed(dockFade), Opacity: true}),
 	)
 }
 
@@ -510,7 +511,7 @@ func (a *App) homeField(width func() float32) {
 				heightAnim.Jump(target)
 				return
 			}
-			heightAnim.Set(target)
+			heightAnim.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 		})
 
 		focusRingWhen(box, radiusCard, func() bool {

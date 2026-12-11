@@ -65,6 +65,8 @@ type Options struct {
 	// Demo runs the app on a made-up backend in memory (package demo), as
 	// the browser build always does: it reads and writes no files.
 	Demo bool
+	// Tune opens the motion debugger overlay automatically on launch.
+	Tune bool
 }
 
 // App is the running desktop app. Its fields belong to the UI thread.
@@ -316,7 +318,10 @@ func (a *App) ready() {
 		mygo.App.Quit()
 		return
 	}
-	a.view.Capture = func() ([]byte, error) { return a.win.CapturePage() }
+	a.wireCapture()
+	if a.opts.Tune || initialTuneOpen() {
+		a.view.SetTuneOpen(true)
+	}
 	mygo.Theme.SetSource(a.appearance)
 	winW, winH := defaultShotWidth, defaultShotHeight
 	if a.opts.Shots != "" {

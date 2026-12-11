@@ -21,27 +21,23 @@ var (
 	revealEase = ui.CubicBezier(0.25, 0.1, 0.25, 1)
 	revealGone = style.Of(style.Opacity(0), style.Collapse(true))
 
+	revealTransition = ui.Transition{
+		Animation:    ui.Animation{Duration: revealInDuration, Ease: revealEase},
+		Opacity:      true,
+		ExitDuration: revealOutDuration,
+		ExitEase:     revealEase,
+	}
 	revealMotionAttr = style.Of(
 		style.Enter(revealGone),
 		style.Exit(revealGone),
-		ui.Animate(&ui.Transition{
-			Animation:    ui.Animation{Duration: revealInDuration, Ease: revealEase},
-			Opacity:      true,
-			ExitDuration: revealOutDuration,
-			ExitEase:     revealEase,
-		}),
+		ui.Animate(&revealTransition),
 	)
 
 	fadePresenceGone = style.Opacity(0)
 	fadePresenceAttr = style.Of(
 		style.Enter(fadePresenceGone),
 		style.Exit(fadePresenceGone),
-		ui.Animate(&ui.Transition{
-			Animation:    ui.Animation{Duration: revealInDuration, Ease: revealEase},
-			Opacity:      true,
-			ExitDuration: revealOutDuration,
-			ExitEase:     revealEase,
-		}),
+		ui.Animate(&revealTransition),
 	)
 )
 
@@ -55,10 +51,19 @@ func (a *App) revealMotion() style.Attr {
 	}
 	c := ui.Current()
 	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
 		if c.Preferences().ReduceMotion {
 			return style.Attr{}
 		}
-		return revealMotionAttr
+		if a.tune.slow() == 1 {
+			return revealMotionAttr
+		}
+		tr := a.tune.slowedTransition(revealTransition)
+		return style.Of(
+			style.Enter(revealGone),
+			style.Exit(revealGone),
+			ui.Animate(&tr),
+		)
 	})
 }
 
@@ -70,9 +75,18 @@ func (a *App) fadePresence() style.Attr {
 	}
 	c := ui.Current()
 	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
 		if c.Preferences().ReduceMotion {
 			return style.Attr{}
 		}
-		return fadePresenceAttr
+		if a.tune.slow() == 1 {
+			return fadePresenceAttr
+		}
+		tr := a.tune.slowedTransition(revealTransition)
+		return style.Of(
+			style.Enter(fadePresenceGone),
+			style.Exit(fadePresenceGone),
+			ui.Animate(&tr),
+		)
 	})
 }

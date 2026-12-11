@@ -21,10 +21,11 @@ import (
 // same blur-out / crisp-fade-in rule with ±14 DIP directional slide via
 // ChildExit. hero.go shares switchOut/switchIn for resting metadata swaps.
 const (
-	switchSlideDuration = 140 * time.Millisecond
-	switchSlideOffset   = float32(14)
-	switchSlideMinAlpha = float32(0.30)
-	searchSwitchBlur    = float32(6)
+	switchSlideDuration      = 140 * time.Millisecond
+	switchSlideCaptureWindow = 340 * time.Millisecond
+	switchSlideOffset        = float32(14)
+	switchSlideMinAlpha      = float32(0.30)
+	searchSwitchBlur         = float32(6)
 )
 
 var (
@@ -40,10 +41,18 @@ var (
 // segmented switch's incoming view.
 type switchSlide struct {
 	at   time.Time
+	dur  time.Duration
 	dir  int // +1 entering from right (moved right), -1 entering from left
 	ctx  *ui.Context
 	rev  *ui.Signal[uint64]
 	loop *ui.FrameLoop
+}
+
+func (s *switchSlide) duration() time.Duration {
+	if s.dur > 0 {
+		return s.dur
+	}
+	return switchSlideDuration
 }
 
 // switchDir returns +1 when moving to a higher segment index, -1 for a lower
@@ -77,7 +86,7 @@ func (s *switchSlide) bind(c *ui.Context) {
 		}
 		since := f.Now.Sub(s.at)
 		s.rev.Set(s.rev.Peek() + 1)
-		if since < 0 || since >= switchSlideDuration {
+		if since < 0 || since >= s.duration() {
 			s.at = time.Time{}
 			s.dir = 0
 			return false
@@ -100,19 +109,30 @@ func (s *switchSlide) bind(c *ui.Context) {
 	})
 }
 
-func (s *switchSlide) start(pageMotion bool, dir int) {
+func (s *switchSlide) start(pageMotion bool, dir int, dur time.Duration) {
 	s.ensureSignal()
 	c := s.ctx
 	if !pageMotion || c == nil || c.Preferences().ReduceMotion || dir == 0 {
 		s.reset()
 		return
 	}
+	if dur <= 0 {
+		dur = switchSlideDuration
+	}
 	s.at = c.Now()
+	s.dur = dur
 	s.dir = dir
 	s.rev.Set(s.rev.Peek() + 1)
 	if s.loop != nil {
 		s.loop.Start()
 	}
+}
+
+func (a *App) startSwitchSlide(s *switchSlide, dir int, label string) {
+	if a.PageMotion && dir != 0 {
+		a.beginMotionCapture(label, switchSlideCaptureWindow)
+	}
+	s.start(a.PageMotion, dir, a.tune.scaleDuration(switchSlideDuration))
 }
 
 func (s *switchSlide) reset() {
@@ -142,10 +162,11 @@ func (s *switchSlide) eval(pageMotion bool) (active bool, alpha, offsetX float32
 		return false, 1, 0
 	}
 	since := c.Now().Sub(s.at)
-	if since < 0 || since >= switchSlideDuration {
+	dur := s.duration()
+	if since < 0 || since >= dur {
 		return false, 1, 0
 	}
-	p := float32(since) / float32(switchSlideDuration)
+	p := float32(since) / float32(dur)
 	inv := 1 - p
 	e := 1 - inv*inv*inv*inv // ease-out quart
 	alpha = switchSlideMinAlpha + (1-switchSlideMinAlpha)*e

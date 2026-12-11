@@ -49,6 +49,7 @@ func (a *App) View() {
 	}
 	c := ui.Current()
 	a.attachCtx(c)
+	bindContextTune(c, &a.tune)
 	a.syncTextsLocale()
 	winSize := c.Size()
 	vib := c.Vibrancy()
@@ -280,9 +281,7 @@ func (a *App) shortcuts() {
 		}
 		k.settings = func() { a.Go(ScreenSettings) }
 		k.tune = func() {
-			a.tune.load()
-			a.tune.open = !a.tune.open
-			a.Sync()
+			a.SetTuneOpen(!a.tune.open)
 		}
 	}
 	if runtime.GOOS != "darwin" {
@@ -296,6 +295,10 @@ func (a *App) shortcuts() {
 	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM, k.tune)
 	ui.Show(func() bool { return a.sig.screen.Get() == ScreenAlbum }, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
+			if a.tune.rec.viewing {
+				a.exitMotionPlayback()
+				return
+			}
 			a.Back()
 		})
 	})
