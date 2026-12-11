@@ -500,12 +500,14 @@ func groupTitle(g string) string {
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
 var (
-	// searchFadeBlur is the shared dissolved state for departing and incoming
-	// search sections, headings, and cards (opacity 0 + progressive blur).
-	searchFadeBlur = style.Of(style.Opacity(0), style.Blur(searchSwitchBlur))
+	// searchExitBlur is the dissolved state for departing search layers,
+	// headings, and cards (fade out + progressive blur). Entering layers stay
+	// crisp (Opacity(0) only, no blur) and start after a 55 ms delay once the
+	// exiting layer is already blurred out.
+	searchExitBlur = style.Of(style.Opacity(0), style.Blur(searchSwitchBlur))
 
 	searchStageExitAttr = style.Of(
-		style.Exit(searchFadeBlur),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    searchSwitchOut,
 			Opacity:      true,
@@ -516,8 +518,8 @@ var (
 		}),
 	)
 	searchStageEnterLeftAttr = style.Of(
-		style.Enter(style.Of(style.Opacity(0), style.Blur(searchSwitchBlur), style.X(-switchSlideOffset))),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    searchSlideIn,
 			Opacity:      true,
@@ -528,8 +530,8 @@ var (
 		}),
 	)
 	searchStageEnterRightAttr = style.Of(
-		style.Enter(style.Of(style.Opacity(0), style.Blur(searchSwitchBlur), style.X(switchSlideOffset))),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    searchSlideIn,
 			Opacity:      true,
@@ -545,7 +547,7 @@ var (
 	// smoothly over searchSwitchOut (140 ms) even before style.Dynamic flushes,
 	// without animating Position/Size during window resizes and sidebar slides.
 	groupRestExitAttr = style.Of(
-		style.Exit(searchFadeBlur),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    searchSwitchOut,
 			Opacity:      true,
@@ -558,8 +560,8 @@ var (
 	// on switchGlide during Overview <-> single-group switches while keeping a
 	// smooth fade+blur Exit for rapid reverse switches.
 	groupGlideAttr = style.Of(
-		style.Enter(searchFadeBlur),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    switchGlide,
 			Position:     true,
@@ -569,12 +571,12 @@ var (
 			ExitDelay:    -1,
 		}),
 	)
-	// groupEnterAttr fades and sharpens newly appearing sibling groups over
-	// searchSwitchIn (matching groupHead) as the previously focused group glides
-	// down to its Overview slot, and blurs them back out on reverse switches.
+	// groupEnterAttr fades newly appearing sibling groups in crisp (no blur)
+	// over searchSwitchIn (55 ms delay, matching groupHead) once departing
+	// content is already blurred, and blurs them out on reverse switches.
 	groupEnterAttr = style.Of(
-		style.Enter(searchFadeBlur),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    searchSwitchIn,
 			Opacity:      true,
@@ -584,7 +586,7 @@ var (
 		}),
 	)
 	titleMotionEnterAttr = style.Of(
-		style.Enter(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
 		ui.Animate(&ui.Transition{
 			Animation: searchSwitchIn,
 			Opacity:   true,
@@ -592,10 +594,10 @@ var (
 	)
 	// titleMotionBothAttr dissolves a focused group's Overview heading with
 	// opacity + progressive blur over searchSwitchOut (140 ms, starting at t=0
-	// via ExitDelay: -1) and sharpens it back in over searchSwitchIn.
+	// via ExitDelay: -1) and fades it back in crisp over searchSwitchIn.
 	titleMotionBothAttr = style.Of(
-		style.Enter(searchFadeBlur),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    searchSwitchIn,
 			Opacity:      true,
@@ -616,10 +618,10 @@ var (
 		Opacity:      true,
 	}
 	hitMotionAttr = style.Of(
-		style.Enter(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
 		ui.Animate(&hitMotionTransition),
 	)
-	// hitMotionExitTransition adds a fade+blur Exit for tiles/cards mounted in
+	// hitMotionExitTransition adds a fade+blur Exit for retained tiles/cards in
 	// a single-group subtab so returning to Overview dissolves departing rows
 	// smoothly instead of popping them out on frame 0.
 	hitMotionExitTransition = ui.Transition{
@@ -633,17 +635,31 @@ var (
 		ExitDelay:    -1,
 	}
 	hitMotionExitAttr = style.Of(
-		style.Enter(searchFadeBlur),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
 		ui.Animate(&hitMotionExitTransition),
 	)
-	// hitRestExitAttr keeps Enter/Exit fade+blur resolved while viewing a
-	// single-group subtab at rest: new paginated rows sharpen in together when
-	// loaded, returning to Overview blurs departing rows out smoothly, and
-	// omitting Position/Size keeps window resizes free of card-reflow lag.
+	// hitEnterDelayExitAttr delays newly entering extra rows during Overview ->
+	// Subtab by 55 ms (searchSwitchIn) so crisp incoming rows never overlap
+	// crisp departing sibling groups, while keeping a 0-delay fade+blur Exit.
+	hitEnterDelayExitAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&ui.Transition{
+			Animation:    searchSwitchIn,
+			Opacity:      true,
+			ExitDuration: searchSwitchOut.Duration,
+			ExitEase:     searchSwitchOut.Ease,
+			ExitDelay:    -1,
+		}),
+	)
+	// hitRestExitAttr keeps crisp Enter + blur Exit resolved while viewing a
+	// single-group subtab at rest: paginated rows fade in cleanly when loaded,
+	// returning to Overview blurs departing rows out smoothly, and omitting
+	// Position/Size keeps window resizes free of card-reflow lag.
 	hitRestExitAttr = style.Of(
-		style.Enter(searchFadeBlur),
-		style.Exit(searchFadeBlur),
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
 		ui.Animate(&ui.Transition{
 			Animation:    groupFade,
 			Opacity:      true,
@@ -715,6 +731,10 @@ func (a *App) hitMotion(enterX float32) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
+	var mountGlideGen uint64
+	if ui.Untrack(a.overviewGlideActive) {
+		mountGlideGen = a.overviewGlide.gen
+	}
 	var snugAttr style.Attr
 	if enterX != 0 {
 		snugAnim := switchGlide
@@ -722,8 +742,8 @@ func (a *App) hitMotion(enterX float32) style.Attr {
 		snugTr := hitMotionExitTransition
 		snugTr.Animation = snugAnim
 		snugAttr = style.Of(
-			style.Enter(style.Of(style.Opacity(0), style.Blur(searchSwitchBlur), style.X(enterX))),
-			style.Exit(searchFadeBlur),
+			style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
+			style.Exit(searchExitBlur),
 			ui.Animate(&snugTr),
 		)
 	}
@@ -736,6 +756,9 @@ func (a *App) hitMotion(enterX float32) style.Attr {
 				return snugAttr
 			}
 			if inSubtab {
+				if mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
+					return hitEnterDelayExitAttr
+				}
 				return hitMotionExitAttr
 			}
 			return hitMotionAttr

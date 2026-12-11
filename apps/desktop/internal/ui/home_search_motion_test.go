@@ -141,8 +141,9 @@ func assertTilesOneRowNoOverlap(t *testing.T, tt *ui.Tester, names []string, sta
 //     one row with zero horizontal overlap and zero wrap-and-fly jump;
 //   - Overview <-> Songs glides the shared Songs group smoothly up/down while
 //     dissolving departing Albums / extra song rows over searchSwitchOut;
-//   - Subtab <-> Subtab (Albums <-> Songs <-> Artists) slides and dissolves
-//     both the departing (via ChildExit) and incoming layers with fade + blur.
+//   - Subtab <-> Subtab (Albums <-> Songs <-> Artists) slides and blurs the
+//     departing view out (via ChildExit) while fading the incoming view in
+//     crisp (no blur) after a 55 ms delay so crisp layers never overlap.
 func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
