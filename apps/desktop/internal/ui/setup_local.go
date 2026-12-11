@@ -337,22 +337,13 @@ func (a *App) setupSignInCard() {
 						a.setupCredentials()
 					}
 					if face != signInFaceRemoteWrapper {
-						ui.Show(func() bool {
+						a.loginErrorBlock(12, false, func() (string, string) {
 							_ = a.sig.revSetup.Get()
 							_ = a.sig.revServer.Get()
 							_ = a.sig.revLogin.Get()
 							_ = a.sig.revConfig.Get()
 							_ = a.sig.appRuntime.Get()
-							return a.Store.Login.Err != ""
-						}, func() {
-							ui.Text(func() string {
-								_ = a.sig.revSetup.Get()
-								_ = a.sig.revServer.Get()
-								_ = a.sig.revLogin.Get()
-								_ = a.sig.revConfig.Get()
-								_ = a.sig.appRuntime.Get()
-								return loginError(a.Store.Login.Code, a.Store.Login.Err)
-							}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+							return a.Store.Login.Code, a.Store.Login.Err
 						})
 					}
 				})

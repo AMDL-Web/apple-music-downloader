@@ -44,6 +44,34 @@ func RedactString(s string) string {
 	return s
 }
 
+// MaskAccount masks an Apple ID or username for diagnostic logs, keeping at
+// most the first rune of the local part (and the domain when it looks like a
+// plain host/domain) while never exposing the full identifier or any pasted
+// credential text.
+func MaskAccount(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if at := strings.IndexByte(s, '@'); at >= 0 {
+		local, domain := s[:at], s[at+1:]
+		prefix := ""
+		for _, r := range local {
+			prefix = string(r)
+			break
+		}
+		if domain == "" || strings.ContainsAny(domain, " \t\r\n:/?") {
+			return prefix + "***"
+		}
+		return prefix + "***@" + domain
+	}
+	runes := []rune(s)
+	if len(runes) <= 1 {
+		return "***"
+	}
+	return string(runes[0]) + "***"
+}
+
 // AnonymizePath replaces the local OS home directory prefix (and common
 // /home/<user>/, /Users/<user>/, C:\Users\<user>\ prefixes) with "~" so
 // exported diagnostic bundles do not expose the host OS username.

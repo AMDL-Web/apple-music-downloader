@@ -19,6 +19,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/limits"
+	"amdl/internal/logging"
 
 	"github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
@@ -1046,12 +1047,31 @@ func mergeRegions(primary, secondary []string) []string {
 
 // StartLogin authenticates an Apple ID natively in-process.
 func (c *Client) StartLogin(ctx context.Context, username, password string) (LoginResult, error) {
+	started := time.Now()
+	maskedAccount := logging.MaskAccount(username)
 	if c == nil || c.mgr == nil {
+		logging.FromContext(ctx, nil).Warn("native wrapper login unavailable",
+			"account", maskedAccount,
+			"error", ErrUnavailable.Error(),
+		)
 		return LoginResult{}, ErrUnavailable
 	}
 	res, err := c.mgr.StartLogin(ctx, username, password)
 	if err != nil {
-		return LoginResult{}, mapError(err)
+		mapped := mapError(err)
+		cfg, _ := c.remoteSnapshot()
+		attrs := []any{
+			"account", maskedAccount,
+			"local_accounts", len(c.localAccounts()),
+			"remote_configured", cfg.Address != "",
+			"duration_ms", time.Since(started).Milliseconds(),
+			"error", logging.RedactString(mapped.Error()),
+		}
+		if trimmed := strings.TrimSpace(username); trimmed != "" {
+			attrs = append(attrs, "account_id", amcore.AccountID(trimmed))
+		}
+		logging.FromContext(ctx, nil).Debug("native wrapper login failed", attrs...)
+		return LoginResult{}, mapped
 	}
 	if res.Status == LoginStatusLoggedIn {
 		c.clearAccountFailures(username)
@@ -1067,12 +1087,24 @@ func (c *Client) StartLogin(ctx context.Context, username, password string) (Log
 
 // SubmitTwoStepCode completes a pending two-factor authentication flow.
 func (c *Client) SubmitTwoStepCode(ctx context.Context, loginID, code string) (LoginResult, error) {
+	started := time.Now()
+	safeLoginID := logging.RedactString(strings.TrimSpace(loginID))
 	if c == nil || c.mgr == nil {
+		logging.FromContext(ctx, nil).Warn("native wrapper 2fa unavailable",
+			"login_id", safeLoginID,
+			"error", ErrUnavailable.Error(),
+		)
 		return LoginResult{}, ErrUnavailable
 	}
 	res, err := c.mgr.SubmitTwoFactor(ctx, loginID, code)
 	if err != nil {
-		return LoginResult{}, mapError(err)
+		mapped := mapError(err)
+		logging.FromContext(ctx, nil).Debug("native wrapper 2fa failed",
+			"login_id", safeLoginID,
+			"duration_ms", time.Since(started).Milliseconds(),
+			"error", logging.RedactString(mapped.Error()),
+		)
+		return LoginResult{}, mapped
 	}
 	if res.Status == LoginStatusLoggedIn {
 		c.clearAccountFailures(loginID)

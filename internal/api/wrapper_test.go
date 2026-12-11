@@ -2,11 +2,13 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
 	"amdl/internal/config"
+	"amdl/internal/logging"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 )
@@ -180,5 +182,85 @@ func TestWrapperLogoutResponses(t *testing.T) {
 				t.Fatalf("username = %q", fake.username)
 			}
 		})
+	}
+}
+
+func TestWrapperLoginAndTwoStepFailuresEmitSanitizedWarnLogs(t *testing.T) {
+	t.Parallel()
+	logCfg := config.Default().Logging
+	logCfg.Level = "info"
+	logCfg.Console = false
+	logCfg.BufferSize = 64
+	logSys, err := logging.New(logCfg)
+	if err != nil {
+		t.Fatalf("logging.New: %v", err)
+	}
+	defer func() { _ = logSys.Close() }()
+
+	fake := &fakeWrapperService{
+		startErr:  fmt.Errorf("%w: amcore: authentication failed: auth: store authentication rejected for jamshbk@icloud.com: failure -5000, errorCode -22406", wrapper.ErrAuthenticationFailed),
+		verifyErr: fmt.Errorf("%w: amcore: authentication failed: auth: store login verification code rejected", wrapper.ErrAuthenticationFailed),
+	}
+	routes := newServer(t, Deps{Wrapper: fake, Logger: logSys.Logger, Logging: logSys}).Routes()
+
+	const rawEmail = "jamshbk@icloud.com"
+	const secretPass = "TopSecretPass!42"
+	const secretCode = "654321"
+
+	rec := requestJSON(t, routes, http.MethodPost, "/api/v1/wrapper/login",
+		fmt.Sprintf(`{"username":%q,"password":%q}`, rawEmail, secretPass))
+	assertErrorCode(t, rec, http.StatusUnauthorized, CodeAuthenticationFailed)
+
+	rec2 := requestJSON(t, routes, http.MethodPost, "/api/v1/wrapper/login/"+rawEmail+"/2fa",
+		fmt.Sprintf(`{"two_step_code":%q}`, secretCode))
+	assertErrorCode(t, rec2, http.StatusUnauthorized, CodeAuthenticationFailed)
+
+	// Failures must be recorded at warn level so default logging.level=info
+	// surfaces them in the live log store and protects them in Flight.Errors.
+	entries := logSys.Store.List(logging.Filter{Levels: []string{"warn"}, Limit: 10}).Entries
+	var loginEntry, twoFAEntry *logging.Entry
+	for i := range entries {
+		switch entries[i].Message {
+		case "wrapper login failed":
+			loginEntry = &entries[i]
+		case "wrapper 2fa failed":
+			twoFAEntry = &entries[i]
+		}
+	}
+	if loginEntry == nil {
+		t.Fatalf("expected warn log for wrapper login failed at level=info; got %#v", entries)
+	}
+	if got := loginEntry.Attributes["account"]; got != "j***@icloud.com" {
+		t.Errorf("login account attr = %#v, want j***@icloud.com", got)
+	}
+	if got := loginEntry.Attributes["code"]; got != string(CodeAuthenticationFailed) {
+		t.Errorf("login code attr = %#v, want %q", got, CodeAuthenticationFailed)
+	}
+	if got := loginEntry.Attributes["status"]; got != int64(http.StatusUnauthorized) {
+		t.Errorf("login status attr = %#v, want %d", got, http.StatusUnauthorized)
+	}
+	errAttr, _ := loginEntry.Attributes["error"].(string)
+	if !strings.Contains(errAttr, "errorCode -22406") || !strings.Contains(errAttr, "j***@icloud.com") {
+		t.Errorf("login error attr = %q, want redacted detail with errorCode -22406", errAttr)
+	}
+
+	if twoFAEntry == nil {
+		t.Fatalf("expected warn log for wrapper 2fa failed at level=info; got %#v", entries)
+	}
+	if got := twoFAEntry.Attributes["login_id"]; got != "j***@icloud.com" {
+		t.Errorf("2fa login_id attr = %#v, want j***@icloud.com", got)
+	}
+	if got := twoFAEntry.Attributes["code"]; got != string(CodeAuthenticationFailed) {
+		t.Errorf("2fa code attr = %#v, want %q", got, CodeAuthenticationFailed)
+	}
+
+	// Ensure neither live store nor flight recorder leaked raw email, password, or 2FA code.
+	for _, entry := range logSys.Flight.Snapshot(logging.Filter{}) {
+		line := logging.FormatTextLine(entry)
+		for _, secret := range []string{rawEmail, secretPass, secretCode} {
+			if strings.Contains(line, secret) {
+				t.Errorf("flight log leaked %q: %s", secret, line)
+			}
+		}
 	}
 }

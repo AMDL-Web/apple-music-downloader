@@ -29,6 +29,25 @@ export function unreachableText(u) {
   return `The Apple Music engine ${u.address ? `at ${u.address} ` : ''}is not reachable.`;
 }
 
+function cleanLoginDetail(raw, redundantPrefixes = []) {
+  let s = String(raw || '').trim();
+  while (s) {
+    const lower = s.toLowerCase();
+    let trimmed = false;
+    for (const p of redundantPrefixes) {
+      const lp = p.toLowerCase();
+      if (lower === lp) return '';
+      if (lower.startsWith(`${lp}:`)) {
+        s = s.slice(p.length + 1).trim();
+        trimmed = true;
+        break;
+      }
+    }
+    if (!trimmed) break;
+  }
+  return s;
+}
+
 /**
  * Text for a failed account call (an ApiError). `step` is login, code (the
  * two-step code), logout or status. {message, detail}: detail is the
@@ -45,9 +64,15 @@ export function wrapperErrorText(err, step = 'login') {
   }
   switch (code) {
     case 'authentication_failed':
-      return { message: step === 'code' ? 'Apple did not accept this code. Enter your password to start again.' : 'Apple did not accept this Apple ID and password.', detail: '' };
+      return {
+        message: step === 'code' ? 'Apple did not accept this code. Enter your password to start again.' : 'Apple did not accept this Apple ID and password.',
+        detail: cleanLoginDetail(raw, ['authentication failed', 'amcore: authentication failed', 'amcore']),
+      };
     case 'session_expired':
-      return { message: 'This Apple ID session expired. Log in again to refresh it.', detail: '' };
+      return {
+        message: 'This Apple ID session expired. Log in again to refresh it.',
+        detail: cleanLoginDetail(raw, ['session expired', 'amcore: session expired', 'amcore']),
+      };
     case 'reauth_required':
       return { message: 'Apple requires a fresh sign-in to view or unbind authorized devices.', detail: '' };
     case 'device_limit_reached':
@@ -76,7 +101,7 @@ export function wrapperErrorText(err, step = 'login') {
       break;
   }
   if (status === 400) return { message: raw || 'The request was not valid.', detail: '' };
-  if (status === 401) return wrapperErrorText({ status, code: 'authentication_failed' }, step);
+  if (status === 401) return wrapperErrorText({ status, code: 'authentication_failed', message: raw }, step);
   if (status === 404) return { message: step === 'code' ? 'This sign-in expired or already finished. Start again.' : 'Not found.', detail: raw };
   if (status === 409) return { message: 'This account is currently busy.', detail: raw };
   if (status === 502) return { message: 'The Apple Music request could not be completed.', detail: raw };

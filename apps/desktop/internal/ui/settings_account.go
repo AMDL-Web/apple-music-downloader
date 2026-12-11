@@ -163,14 +163,9 @@ func (a *App) accountSession() {
 			case loginCardSignedIn:
 				a.signedIn()
 			}
-			ui.Show(func() bool {
+			a.loginErrorBlock(12.5, true, func() (string, string) {
 				_ = a.sig.revLogin.Get()
-				return l.Err != ""
-			}, func() {
-				ui.Text(func() string {
-					_ = a.sig.revLogin.Get()
-					return loginError(l.Code, l.Err)
-				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+				return l.Code, l.Err
 			})
 		})
 	})
@@ -233,14 +228,9 @@ func (a *App) accountInlineLoginBody() {
 		case loginCardCredsAdding:
 			a.credentials(true)
 		}
-		ui.Show(func() bool {
+		a.loginErrorBlock(12.5, true, func() (string, string) {
 			_ = a.sig.revLogin.Get()
-			return l.Err != ""
-		}, func() {
-			ui.Text(func() string {
-				_ = a.sig.revLogin.Get()
-				return loginError(l.Code, l.Err)
-			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+			return l.Code, l.Err
 		})
 	})
 }
@@ -578,28 +568,107 @@ func (a *App) deviceSlotRow(sl client.DeviceSlot, removingGUID string) {
 	})
 }
 
-// loginError says why a login step failed, in the user's terms where the
-// backend's code says enough.
-func loginError(code, reason string) string {
+type loginErrDisplay struct {
+	summary string
+	detail  string
+}
+
+func (a *App) loginErrorBlock(fontSize float32, animate bool, read func() (code, reason string)) {
+	ui.DynamicOn(func() loginErrDisplay {
+		code, reason := read()
+		if reason == "" {
+			return loginErrDisplay{}
+		}
+		summary, detail := loginErrorParts(code, reason)
+		return loginErrDisplay{summary: summary, detail: detail}
+	}, func(d loginErrDisplay) {
+		if d.summary == "" && d.detail == "" {
+			return
+		}
+		attrs := []style.Attr{style.Gap(3), style.Width(style.Fill)}
+		if animate {
+			attrs = append(attrs, a.revealMotion())
+		}
+		ui.Column().Style(attrs...).Children(func() {
+			if d.summary != "" {
+				ui.Text(d.summary).Style(style.FontSize(fontSize), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+			}
+			if d.detail != "" {
+				mono(d.detail, fontSize-1).Style(
+					style.TextColor(adaptiveInk.Muted),
+					style.LineHeight(1.4),
+					style.Width(style.Fill),
+					style.MinWidth(0),
+					style.MaxLines(3),
+					style.Ellipsis("…"),
+				).Tooltip(d.detail)
+			}
+		})
+	})
+}
+
+// loginErrorParts splits a failed login step into its localized user summary
+// and any cleaned backend diagnostic detail that adds actionable context
+// (Apple rejection codes, TLS/network failures, provisioning errors) beyond
+// generic sentinel wrappers.
+func loginErrorParts(code, reason string) (summary, detail string) {
 	switch code {
 	case "authentication_failed":
-		return locales.LoginErrInvalid()
+		return locales.LoginErrInvalid(), cleanLoginErrorDetail(reason,
+			"authentication failed",
+			"amcore: authentication failed",
+			"amcore",
+		)
 	case "session_expired":
-		return locales.LoginErrSessionExpired()
+		return locales.LoginErrSessionExpired(), cleanLoginErrorDetail(reason,
+			"session expired",
+			"amcore: session expired",
+			"amcore",
+		)
 	case "device_limit_reached":
-		return locales.LoginErrDeviceLimit()
+		return locales.LoginErrDeviceLimit(), cleanLoginErrorDetail(reason,
+			"device slot limit reached",
+			"amcore: device slot limit reached",
+			"amcore",
+		)
 	case "already_logged_in":
-		return locales.LoginErrAlreadyIn()
+		return locales.LoginErrAlreadyIn(), ""
 	case "login_pending":
-		return locales.LoginErrInProgress()
+		return locales.LoginErrInProgress(), ""
 	case "login_not_found":
-		return locales.LoginErrExpired()
+		return locales.LoginErrExpired(), ""
 	case "login_unsupported":
-		return locales.LoginErrLocalOnly()
+		return locales.LoginErrLocalOnly(), ""
 	case "wrapper_unavailable":
-		return locales.LoginErrWrapperStopped()
+		return locales.LoginErrWrapperStopped(), cleanLoginErrorDetail(reason,
+			"native Apple Music engine unavailable",
+			"amcore",
+		)
 	}
-	return reason
+	return strings.TrimSpace(reason), ""
+}
+
+func cleanLoginErrorDetail(reason string, redundantPrefixes ...string) string {
+	s := strings.TrimSpace(reason)
+	for s != "" {
+		trimmed := false
+		lower := strings.ToLower(s)
+		for _, p := range redundantPrefixes {
+			lp := strings.ToLower(p)
+			if lower == lp {
+				return ""
+			}
+			if strings.HasPrefix(lower, lp+":") {
+				s = strings.TrimSpace(s[len(p)+1:])
+				trimmed = true
+				break
+			}
+		}
+		if !trimmed {
+			break
+		}
+	}
+	return s
 }
 
 // sixDigits reports a two-step code as Apple sends it.

@@ -870,3 +870,104 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 		t.Fatalf("migration prompt should hide when Probe.Actionable == 0")
 	}
 }
+
+func TestLoginErrorPartsCleansRedundantPrefixes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		code       string
+		reason     string
+		wantDetail string
+	}{
+		{
+			name:       "wrapped store rejection strips boilerplate prefixes",
+			code:       "authentication_failed",
+			reason:     "authentication failed: amcore: authentication failed: auth: store authentication rejected: failure -5000, errorCode -22406",
+			wantDetail: "auth: store authentication rejected: failure -5000, errorCode -22406",
+		},
+		{
+			name:       "bare sentinel produces no redundant detail",
+			code:       "authentication_failed",
+			reason:     "authentication failed: amcore: authentication failed",
+			wantDetail: "",
+		},
+		{
+			name:       "tls or network failure preserved under authentication_failed",
+			code:       "authentication_failed",
+			reason:     "authentication failed: amcore: authentication failed: auth: load bag: dial tcp: no such host",
+			wantDetail: "auth: load bag: dial tcp: no such host",
+		},
+		{
+			name:       "wrapper_unavailable hides generic sentinel and keeps dial detail",
+			code:       "wrapper_unavailable",
+			reason:     "dial tcp 127.0.0.1:20020: connect: connection refused",
+			wantDetail: "dial tcp 127.0.0.1:20020: connect: connection refused",
+		},
+		{
+			name:       "wrapper_unavailable generic sentinel has empty detail",
+			code:       "wrapper_unavailable",
+			reason:     "native Apple Music engine unavailable",
+			wantDetail: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			summary, detail := loginErrorParts(tc.code, tc.reason)
+			if summary == "" {
+				t.Fatalf("loginErrorParts(%q, %q) returned empty summary", tc.code, tc.reason)
+			}
+			if detail != tc.wantDetail {
+				t.Errorf("loginErrorParts(%q, %q) detail = %q, want %q", tc.code, tc.reason, detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+func TestAccountAndSetupScreensShowBackendLoginErrorDetail(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const backendErr = "authentication failed: amcore: authentication failed: auth: load bag: dial tcp: lookup init.itunes.apple.com: no such host"
+	const wantDetail = "auth: load bag: dial tcp: lookup init.itunes.apple.com: no such host"
+
+	t.Run("settings account screen", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		a.GoSettings("account")
+		a.Store.Server.Read = time.Now()
+		a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true}
+		a.Store.Login.Code = "authentication_failed"
+		a.Store.Login.Err = backendErr
+		tt := ui.NewTester(a.View, 1280, 800)
+		tt.Frame()
+		if !tt.HasText("Apple did not accept the Apple ID, the password or the code.") {
+			t.Fatalf("missing friendly summary: %q", tt.Texts())
+		}
+		if !tt.HasText(wantDetail) {
+			t.Fatalf("missing backend diagnostic detail %q in %q", wantDetail, tt.Texts())
+		}
+		a.Store.Login.Err = "authentication failed"
+		a.Sync()
+		tt.Frame()
+		if tt.HasText("authentication failed") {
+			t.Fatalf("bare sentinel should not render as redundant detail: %q", tt.Texts())
+		}
+	})
+
+	t.Run("setup local sign-in card", func(t *testing.T) {
+		s := mode.DefaultSettings()
+		s.Mode = mode.Standalone
+		a, _ := newTestApp(s)
+		a.Go(ScreenSetup)
+		a.Store.Server.Read = time.Now()
+		a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true}
+		a.Store.Login.Code = "authentication_failed"
+		a.Store.Login.Err = backendErr
+		tt := ui.NewTester(a.View, 1280, 800)
+		tt.Frame()
+		if !tt.HasText("Apple did not accept the Apple ID, the password or the code.") {
+			t.Fatalf("setup missing friendly summary: %q", tt.Texts())
+		}
+		if !tt.HasText(wantDetail) {
+			t.Fatalf("setup missing backend diagnostic detail %q in %q", wantDetail, tt.Texts())
+		}
+	})
+}
