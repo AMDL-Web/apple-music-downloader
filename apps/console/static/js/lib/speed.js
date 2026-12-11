@@ -3,7 +3,7 @@
 // TestETAConstantsMatchConsole in tools/repocheck and apps/console/jstest/speed.test.mjs
 // keep both implementations aligned against the same shared golden vectors.
 
-import { STAGE_WEIGHTS } from './status.js';
+import { OVERALL_WEIGHTS } from './status.js';
 
 /** How far back rolling-window samples reach (internal/progress RateWindow). */
 export const RATE_WINDOW_MS = 30000;
@@ -87,14 +87,14 @@ function singleTrackProgress(it) {
   const rank = Object.prototype.hasOwnProperty.call(STATUS_RANK, status) ? STATUS_RANK[status] : -1;
   const done = (flag, past) => (flag || (rank >= 0 && rank >= STATUS_RANK[past]) ? 1 : 0);
   const frac = (v, past) => (rank >= 0 && rank >= STATUS_RANK[past] ? 1 : clamp01(v));
-  const postResolveWeight = 1 - STAGE_WEIGHTS.resolve;
+  const postResolveWeight = 1 - OVERALL_WEIGHTS.resolve;
   const sum =
-    STAGE_WEIGHTS.download * frac(p.download, 'waiting_decrypt') +
-    STAGE_WEIGHTS.decrypt * frac(p.decrypt, 'remuxing') +
-    STAGE_WEIGHTS.remux * done(Boolean(p.remuxed), 'saving') +
-    STAGE_WEIGHTS.verify * done(Boolean(p.verified), 'tagging') +
-    STAGE_WEIGHTS.tag * done(Boolean(p.tagged), 'completed') +
-    STAGE_WEIGHTS.save * done(Boolean(p.saved), 'completed');
+    OVERALL_WEIGHTS.download * frac(p.download, 'waiting_decrypt') +
+    OVERALL_WEIGHTS.decrypt * frac(p.decrypt, 'remuxing') +
+    OVERALL_WEIGHTS.remux * done(Boolean(p.remuxed), 'saving') +
+    OVERALL_WEIGHTS.verify * done(Boolean(p.verified), 'tagging') +
+    OVERALL_WEIGHTS.tag * done(Boolean(p.tagged), 'completed') +
+    OVERALL_WEIGHTS.save * done(Boolean(p.saved), 'completed');
   return postResolveWeight > 0 ? clamp01(sum / postResolveWeight) : clamp01(sum);
 }
 
@@ -169,8 +169,8 @@ function jobWorkFromSummary(job) {
       return work;
     }
     const inFlight = clamp01(p * total - skipped - (failed + cancelled) - slack);
-    const postResolveWeight = 1 - STAGE_WEIGHTS.resolve;
-    work.singleProgress = postResolveWeight > 0 ? clamp01((inFlight - STAGE_WEIGHTS.resolve) / postResolveWeight) : inFlight;
+    const postResolveWeight = 1 - OVERALL_WEIGHTS.resolve;
+    work.singleProgress = postResolveWeight > 0 ? clamp01((inFlight - OVERALL_WEIGHTS.resolve) / postResolveWeight) : inFlight;
     work.downloadDone = work.singleProgress;
     return work;
   }
@@ -179,8 +179,8 @@ function jobWorkFromSummary(job) {
     return work;
   }
   const inFlightWeighted = p * total - skipped - done - (failed + cancelled) - slack;
-  const dlWeighted = inFlightWeighted - nonDone * STAGE_WEIGHTS.resolve;
-  const dlAhead = STAGE_WEIGHTS.download > 0 && dlWeighted > 0 ? Math.min(nonDone, dlWeighted / STAGE_WEIGHTS.download) : 0;
+  const dlWeighted = inFlightWeighted - nonDone * OVERALL_WEIGHTS.resolve;
+  const dlAhead = OVERALL_WEIGHTS.download > 0 && dlWeighted > 0 ? Math.min(nonDone, dlWeighted / OVERALL_WEIGHTS.download) : 0;
   work.downloadDone = done + dlAhead;
   work.backlog = Math.floor(dlAhead);
   return work;

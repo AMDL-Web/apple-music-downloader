@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -36,11 +37,12 @@ func (m *model) overall() (int, bool) {
 }
 
 func (m *model) album(st *jobState) progress.Album {
-	if st.detail != nil {
+	if st.detail != nil && len(st.detail.Items) > 0 && len(st.detail.Items) >= st.job.TotalItems {
 		return progress.AlbumProgress(st.job.Status, st.detail.Items)
 	}
-	// A job not followed has only its counters: its finished tracks fill the
-	// bar in outcome order.
+	// A job not followed (or still waiting for its full item list) has its
+	// counters: its finished tracks fill the bar in outcome order, and its
+	// server-computed progress drives Live/Percent when running.
 	j := st.job
 	var items []domain.JobItem
 	add := func(n int, s domain.ItemStatus) {
@@ -53,7 +55,19 @@ func (m *model) album(st *jobState) progress.Album {
 	add(j.FailedItems, domain.ItemFailed)
 	add(j.CancelledItems, domain.ItemCancelled)
 	add(j.TotalItems-len(items), domain.ItemQueued)
-	return progress.AlbumProgress(j.Status, items)
+	al := progress.AlbumProgress(j.Status, items)
+	if j.Status == domain.JobRunning && al.Total > 0 && j.Progress != nil {
+		p := min(0.99, max(0, *j.Progress))
+		if al.Total == 1 && al.Lit == 0 {
+			al.Runs = []progress.Run{{Status: domain.ItemDownloading, Share: p}}
+			al.Done = p
+			al.Live = p
+		} else {
+			al.Live = max(al.Done, p)
+		}
+		al.Percent = min(99, int(math.Round(max(al.Done, p)*100)))
+	}
+	return al
 }
 
 // cardTheme is the palette of the cards: greyed out while the server is not

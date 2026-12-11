@@ -5,7 +5,7 @@
 // internal/progress#AlbumProgress is the Go version for the CLI, TUI and
 // desktop app; keep the two in step.
 
-import { STAGE_WEIGHTS } from './status.js';
+import { OVERALL_WEIGHTS } from './status.js';
 
 /** Above this many tracks the bar is not cut into cells (iOS `segmentedTicks`). */
 export const TICK_MAX = 24;
@@ -19,7 +19,7 @@ const OUTCOME_RANK = { completed: 0, skipped_existing: 1, unavailable: 1, failed
 const clamp01 = (v) => (typeof v === 'number' && v > 0 ? Math.min(1, v) : 0);
 
 /**
- * One track's progress, 0..1, weighted by STAGE_WEIGHTS. Completed,
+ * One track's progress, 0..1, weighted by OVERALL_WEIGHTS. Completed,
  * already-on-disk and not-offered tracks count as 1; a failed or cancelled
  * track stays where it stopped.
  */
@@ -28,7 +28,7 @@ export function itemFraction(item) {
   if (status === 'completed' || status === 'skipped_existing' || status === 'unavailable') return 1;
   const p = (item && item.progress) || {};
   if (p.saved) return 1;
-  const w = STAGE_WEIGHTS;
+  const w = OVERALL_WEIGHTS;
   return clamp01(
     (p.resolved ? w.resolve : 0) +
       w.download * clamp01(p.download) +

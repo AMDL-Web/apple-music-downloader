@@ -691,10 +691,10 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 }
 
 // jobTracks is how many of a run's tracks are on disk and how many it
-// holds, from its album bar, or its counters before the tracks arrive.
+// holds, from its album bar, or its counters before all tracks arrive.
 func jobTracks(j *store.Job) (done, total int) {
 	al := j.Album()
-	if al.Total == 0 {
+	if al.Total == 0 || len(j.Items) < j.TotalItems {
 		return j.Done(), j.TotalItems
 	}
 	return al.OnDisk, al.Total

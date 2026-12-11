@@ -254,7 +254,7 @@ export function jobProgress(job) {
   const working = Boolean(job) && job.status === 'running' && c.total > 0;
   // Never below the tracks already finished, should a snapshot lack progress.
   const fraction = working ? Math.max(clamp01(job.progress), c.total ? (c.done + c.failed + c.cancelled) / c.total : 0) : 0;
-  const percent = Math.floor(fraction * 100);
+  const percent = working ? Math.min(99, Math.round(fraction * 100)) : 0;
   let aria = `${c.done} of ${c.total} tracks`;
   if (c.skipped) aria += `, ${c.skipped} already on disk`;
   if (c.failed) aria += `, ${c.failed} failed`;
@@ -334,6 +334,13 @@ const STAGE_LABELS = { resolve: 'Resolve', download: 'Download', decrypt: 'Decry
  * keeps them equal.
  */
 export const STAGE_WEIGHTS = Object.freeze({ resolve: 0.13, download: 0.8, decrypt: 0.014, remux: 0.014, verify: 0.014, tag: 0.014, save: 0.014 });
+
+/**
+ * Per-stage weights for job/album overall progress (albumProgress / job.progress).
+ * Mirrors internal/progress#OverallWeights; TestWeightsMatchConsole keeps both in step.
+ * Resolve is 0 because prefetched lookahead tracks resolve before acquiring download slots.
+ */
+export const OVERALL_WEIGHTS = Object.freeze({ resolve: 0, download: 0.9, decrypt: 0.02, remux: 0.02, verify: 0.02, tag: 0.02, save: 0.02 });
 
 /**
  * The seven pipeline stages of one item. Download and decrypt carry their

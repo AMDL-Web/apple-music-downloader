@@ -26,15 +26,24 @@ const (
 	StageCount
 )
 
-// Weights are each stage's share of a track's wall time, summing to 1. They
-// follow the measured shares of a typical ALAC track on a home connection:
-// download dominates and depends on the network, so it takes more of the bar
-// on a slow link and less on a fast one. Decrypt (its key fetched during the
-// download) and the four short stages after it measure under 1% each, so all
-// five share one equal floor (0.014 each, 0.07 total). The web console keeps
-// the same values as STAGE_WEIGHTS in apps/console/static/js/lib/status.js;
-// TestWeightsMatchConsole in tools/repocheck holds them together.
+// Weights are each stage's share of a track's seven-segment stage bar, summing
+// to 1. Download dominates; resolve keeps a visible leading segment on the
+// per-track bar; decrypt (its key fetched during the download) and the four
+// short stages after it share one equal floor (0.014 each, 0.07 total). The
+// web console keeps the same values as STAGE_WEIGHTS in
+// apps/console/static/js/lib/status.js; TestWeightsMatchConsole in
+// tools/repocheck holds them together.
 var Weights = [StageCount]float64{0.13, 0.80, 0.014, 0.014, 0.014, 0.014, 0.014}
+
+// OverallWeights are each stage's share of a track's contribution to job/album
+// overall progress (ItemFraction, Overall, AlbumProgress, and summary ETA).
+// Catalog metadata is batch-prefetched across lookahead tracks, so Resolve gets
+// weight 0 here: tracks sitting in waiting_download with zero bytes transferred
+// stay at 0% instead of jumping an album straight to 13%. The remaining stages
+// sum to 1 (download 0.90 + five equal post-download stages at 0.02 each). The
+// web console mirrors these values as OVERALL_WEIGHTS in
+// apps/console/static/js/lib/status.js; TestWeightsMatchConsole enforces parity.
+var OverallWeights = [StageCount]float64{0, 0.90, 0.02, 0.02, 0.02, 0.02, 0.02}
 
 // Stages is how far each stage has come, each in [0,1].
 type Stages [StageCount]float64
@@ -80,12 +89,12 @@ var statusRank = map[domain.ItemStatus]int{
 	domain.ItemCompleted:       9,
 }
 
-// ItemStages returns how far one track has come. A completed or
-// skipped_existing track is done in every stage: a skipped one reports only
-// Resolved because its file was already on disk. A failed or cancelled track
-// keeps the stages it reached.
+// ItemStages returns how far one track has come. A completed,
+// skipped_existing, or unavailable track is done in every stage: a skipped one
+// reports only Resolved because its file was already on disk. A failed or
+// cancelled track keeps the stages it reached.
 func ItemStages(it domain.JobItem) Stages {
-	if it.Status == domain.ItemCompleted || it.Status == domain.ItemSkipped {
+	if it.Status == domain.ItemCompleted || it.Status == domain.ItemSkipped || it.Status == domain.ItemUnavailable {
 		return Stages{1, 1, 1, 1, 1, 1, 1}
 	}
 	p := it.Progress

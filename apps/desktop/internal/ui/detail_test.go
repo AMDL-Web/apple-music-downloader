@@ -461,9 +461,12 @@ func TestAlbumTrackListScrollDuringDownloadAvoidsFullWindowRepaints(t *testing.T
 		t.Fatalf("after Sync+Scroll(-24), %q moved %.1f DIPs (want +24.0)", anchorTitle, got)
 	}
 
-	// Re-invoking syncThemeAlpha via bumpScrolled while alpha stays at 0.34
-	// must short-circuit without marking the whole window dirty.
-	tt.Frame()
+	// Settle the 240ms AlbumBar live-progress animation from the SSE tick above
+	// while remaining well inside scrollHold (700ms, alpha still 0.34), then
+	// verify re-invoking syncThemeAlpha via bumpScrolled repaints zero nodes.
+	for range 10 {
+		tt.Advance(30 * time.Millisecond)
+	}
 	paintedBeforeBump := tt.Stats().Painted
 	a.bumpScrolled()
 	tt.Frame()
@@ -471,9 +474,9 @@ func TestAlbumTrackListScrollDuringDownloadAvoidsFullWindowRepaints(t *testing.T
 		t.Errorf("bumpScrolled with unchanged alpha repainted %d nodes (want 0)", got-paintedBeforeBump)
 	}
 
-	// Scrolling again at 500ms (< scrollHold) must re-arm the hold timer so
-	// scrolling stays true past 700ms from the first scroll.
-	tt.Advance(500 * time.Millisecond)
+	// Scrolling again at 500ms (< scrollHold) from the previous scroll must
+	// re-arm the hold timer so scrolling stays true past 700ms.
+	tt.Advance(200 * time.Millisecond)
 	tt.Scroll(scrollPt, 0, 12)
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)

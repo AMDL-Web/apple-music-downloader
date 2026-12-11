@@ -42,25 +42,45 @@ func TestWeightsSumToOneAndTheShortStagesMatch(t *testing.T) {
 	if Weights[StageDownload] <= Weights[StageResolve] {
 		t.Errorf("download weight %v is not wider than resolve (%v)", Weights[StageDownload], Weights[StageResolve])
 	}
+	overallSum := 0.0
+	for _, w := range OverallWeights {
+		overallSum += w
+	}
+	near(t, overallSum, 1)
+	if OverallWeights[StageResolve] != 0 {
+		t.Errorf("overall resolve weight = %v, want 0 so resolved-but-waiting tracks stay at 0%%", OverallWeights[StageResolve])
+	}
 }
 
 func TestItemFraction(t *testing.T) {
 	if ItemFraction(item(1, domain.ItemCompleted, domain.ItemProgress{})) != 1 ||
 		ItemFraction(item(1, domain.ItemSkipped, domain.ItemProgress{})) != 1 ||
+		ItemFraction(item(1, domain.ItemUnavailable, domain.ItemProgress{})) != 1 ||
 		ItemFraction(item(1, domain.ItemQueued, domain.ItemProgress{})) != 0 {
 		t.Error("finished tracks count whole, a queued one as nothing")
 	}
-	near(t, ItemFraction(item(1, domain.ItemDownloading, domain.ItemProgress{Resolved: true, Download: 0.5})), Weights[StageResolve]+Weights[StageDownload]*0.5)
-	near(t, ItemFraction(item(1, domain.ItemTagging, domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true})), Weights[StageResolve]+Weights[StageDownload]+Weights[StageDecrypt]+Weights[StageRemux])
+	// Resolved tracks waiting for a download slot have transferred zero bytes and stay at 0.
+	near(t, ItemFraction(item(1, domain.ItemWaitingDownload, domain.ItemProgress{Resolved: true})), 0)
+	near(t, ItemFraction(item(1, domain.ItemDownloading, domain.ItemProgress{Resolved: true, Download: 0.5})), OverallWeights[StageDownload]*0.5)
+	near(t, ItemFraction(item(1, domain.ItemTagging, domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true})), OverallWeights[StageDownload]+OverallWeights[StageDecrypt]+OverallWeights[StageRemux])
 	// Saved ends the pipeline even with integrity checks off.
 	near(t, ItemFraction(item(1, domain.ItemSaving, domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Tagged: true, Saved: true})), 1)
-	near(t, ItemFraction(item(1, domain.ItemFailed, domain.ItemProgress{Resolved: true, Download: 0.25})), Weights[StageResolve]+Weights[StageDownload]*0.25)
+	near(t, ItemFraction(item(1, domain.ItemFailed, domain.ItemProgress{Resolved: true, Download: 0.25})), OverallWeights[StageDownload]*0.25)
 }
 
 func TestAlbumPercent(t *testing.T) {
+	// An 8-track album whose tracks all resolved from batch prefetch and are
+	// waiting on download slots must stay at 0% with zero live fill.
+	waiting := make([]domain.JobItem, 8)
+	for i := range waiting {
+		waiting[i] = item(i+1, domain.ItemWaitingDownload, domain.ItemProgress{Resolved: true})
+	}
+	if w := AlbumProgress(domain.JobRunning, waiting); w.Percent != 0 || w.Live != 0 || w.Done != 0 {
+		t.Errorf("resolved-only waiting album = %+v, want 0%% and empty live bar", w)
+	}
 	half := domain.ItemProgress{Resolved: true, Download: 1}
 	p := AlbumProgress(domain.JobRunning, []domain.JobItem{item(1, domain.ItemCompleted, domain.ItemProgress{}), item(2, domain.ItemDownloading, half)})
-	if want := int(math.Round((1 + Weights[StageResolve] + Weights[StageDownload]) / 2 * 100)); p.Percent != want {
+	if want := int(math.Round((1 + OverallWeights[StageDownload]) / 2 * 100)); p.Percent != want {
 		t.Errorf("percent = %d, want %d", p.Percent, want)
 	}
 	full := domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true}
@@ -153,7 +173,7 @@ func TestAlbumSingleTrack(t *testing.T) {
 	if len(p.Runs) != 1 {
 		t.Fatalf("runs = %+v", p.Runs)
 	}
-	near(t, p.Done, Weights[StageResolve]+Weights[StageDownload]*0.5)
+	near(t, p.Done, OverallWeights[StageDownload]*0.5)
 	near(t, p.Live, p.Done)
 	f := AlbumProgress(domain.JobFailed, []domain.JobItem{item(1, domain.ItemFailed, domain.ItemProgress{})})
 	if len(f.Runs) != 1 || f.Runs[0].Status != domain.ItemFailed || f.Runs[0].Share != 1 {
@@ -169,6 +189,9 @@ func TestItemStagesCountsPassedStages(t *testing.T) {
 		t.Errorf("current = %v, want tag", s.Current())
 	}
 	near(t, s.Weighted(), Weights[StageResolve]+Weights[StageDownload]+Weights[StageDecrypt]+Weights[StageRemux]+Weights[StageVerify])
+	if u := ItemStages(domain.JobItem{Status: domain.ItemUnavailable}); u != (Stages{1, 1, 1, 1, 1, 1, 1}) {
+		t.Errorf("unavailable stages = %v, want all 1", u)
+	}
 }
 
 // The pipeline publishes saving (verify) before tagging

@@ -318,34 +318,39 @@ func TestLogComponentsMatchBackend(t *testing.T) {
 	}
 }
 
-// TestWeightsMatchConsole keeps the console's STAGE_WEIGHTS (lib/status.js)
-// and TICK_MAX (lib/album-progress.js) equal to internal/progress's Weights
-// and TickMax, so the Go and JavaScript bars agree.
+// TestWeightsMatchConsole keeps the console's STAGE_WEIGHTS, OVERALL_WEIGHTS
+// (lib/status.js), and TICK_MAX (lib/album-progress.js) equal to
+// internal/progress's Weights, OverallWeights, and TickMax, so the Go and
+// JavaScript bars agree.
 func TestWeightsMatchConsole(t *testing.T) {
 	t.Parallel()
 	raw := readConsole(t, "js/lib/status.js")
-	m := regexp.MustCompile(`STAGE_WEIGHTS = Object\.freeze\(\{([^}]*)\}\)`).FindStringSubmatch(raw)
-	if m == nil {
-		t.Fatal("STAGE_WEIGHTS not found in status.js")
-	}
 	keys := map[string]progress.Stage{"resolve": progress.StageResolve, "download": progress.StageDownload, "decrypt": progress.StageDecrypt,
 		"remux": progress.StageRemux, "verify": progress.StageVerify, "tag": progress.StageTag, "save": progress.StageSave}
-	seen := 0
-	for _, kv := range regexp.MustCompile(`(\w+):\s*([0-9.]+)`).FindAllStringSubmatch(m[1], -1) {
-		s, ok := keys[kv[1]]
-		if !ok {
-			t.Errorf("console stage %q has no Go stage", kv[1])
-			continue
+	checkWeights := func(jsName string, want [progress.StageCount]float64) {
+		m := regexp.MustCompile(jsName + ` = Object\.freeze\(\{([^}]*)\}\)`).FindStringSubmatch(raw)
+		if m == nil {
+			t.Fatalf("%s not found in status.js", jsName)
 		}
-		v, _ := strconv.ParseFloat(kv[2], 64)
-		if v != progress.Weights[s] {
-			t.Errorf("weight of %s: console %v, Go %v", kv[1], v, progress.Weights[s])
+		seen := 0
+		for _, kv := range regexp.MustCompile(`(\w+):\s*([0-9.]+)`).FindAllStringSubmatch(m[1], -1) {
+			s, ok := keys[kv[1]]
+			if !ok {
+				t.Errorf("%s console stage %q has no Go stage", jsName, kv[1])
+				continue
+			}
+			v, _ := strconv.ParseFloat(kv[2], 64)
+			if v != want[s] {
+				t.Errorf("%s weight of %s: console %v, Go %v", jsName, kv[1], v, want[s])
+			}
+			seen++
 		}
-		seen++
+		if seen != int(progress.StageCount) {
+			t.Errorf("%s console lists %d stages, Go has %d", jsName, seen, progress.StageCount)
+		}
 	}
-	if seen != int(progress.StageCount) {
-		t.Errorf("console lists %d stages, Go has %d", seen, progress.StageCount)
-	}
+	checkWeights("STAGE_WEIGHTS", progress.Weights)
+	checkWeights("OVERALL_WEIGHTS", progress.OverallWeights)
 
 	tm := regexp.MustCompile(`TICK_MAX = (\d+);`).FindStringSubmatch(readConsole(t, "js/lib/album-progress.js"))
 	if tm == nil || tm[1] != strconv.Itoa(progress.TickMax) {
