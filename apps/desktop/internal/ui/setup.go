@@ -61,14 +61,15 @@ type setupForm struct {
 	// upgradeStages drives a single unified multi-version upgrade pipeline
 	// (e.g. [legacy-wrapper, faststart-m4a] for v2.3 -> v2.5+ upgraders) so
 	// users step through every pending upgrade linearly without resets.
-	upgradeStages     []upgradePipelineStage
-	upgradeStageIdx   int
-	upgradeTools      bool
-	upgradeStep       int
-	upgradeScope      string
-	upgradeMtime      bool
-	upgradeCoverMode  string
-	upgradePreviewTab string
+	upgradeStages      []upgradePipelineStage
+	upgradeStageIdx    int
+	upgradeWelcomeFlow bool
+	upgradeTools       bool
+	upgradeStep        int
+	upgradeScope       string
+	upgradeMtime       bool
+	upgradeCoverMode   string
+	upgradePreviewTab  string
 
 	serverAddrSig       *ui.Signal[string]
 	rwAddrSig           *ui.Signal[string]
@@ -217,14 +218,28 @@ func (a *App) setupScreen() {
 				} else {
 					ui.Box()
 				}
-				ui.Show(func() bool {
+				ui.DynamicOn(func() string {
 					_ = a.sig.revSetup.Get()
 					_ = a.sig.revServer.Get()
-					return !a.su.first
-				}, func() {
-					button(buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
-						a.closeSetup()
-					})
+					if !a.su.first {
+						return "close"
+					}
+					if a.su.upgradeWelcomeFlow && !a.upgradeWizardLocked() && a.currentUpgradeStage() != upgradeStageLegacy && a.currentUpgradeStage() != upgradeStageWelcome {
+						return "skip-welcome"
+					}
+					return ""
+				}, func(action string) {
+					switch action {
+					case "close":
+						button(buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
+							a.closeSetup()
+						})
+					case "skip-welcome":
+						button(buttonGhost, locales.UpgradeWelcomeSkip(), nil).Style(style.Height(30)).OnClick(func() {
+							a.markReleaseWelcomeSeen()
+							a.leaveUpgradeGuide()
+						})
+					}
 				})
 			})
 			ui.Column().Style(

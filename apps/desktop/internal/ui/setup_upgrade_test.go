@@ -422,3 +422,183 @@ func TestUpgradeDisplayVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	fullTools := func() []client.UpgradeTool {
+		return []client.UpgradeTool{
+			{
+				ID:         client.UpgradeToolFaststartM4A,
+				MinVersion: "2.5.0",
+				State:      client.UpgradeStateIdle,
+				Options:    client.UpgradeOptions{Scope: client.UpgradeScopeDB, PreserveModTime: client.UpgradeBoolPtr(true)},
+				Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, Scope: client.UpgradeScopeDB},
+			},
+			{
+				ID:         client.UpgradeToolALACToFLAC,
+				MinVersion: "2.5.0",
+				State:      client.UpgradeStateIdle,
+				Options:    client.UpgradeOptions{Scope: client.UpgradeScopeDB, PreserveModTime: client.UpgradeBoolPtr(true), CoverMode: client.UpgradeCoverModeAllJPEG},
+				Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 588, Compliant: 412, Unsupported: 420, Scope: client.UpgradeScopeDB},
+			},
+		}
+	}
+
+	t.Run("Faststart leads before More in AMDL 2.5; FLAC stays opt-in tool button", func(t *testing.T) {
+		s := mode.DefaultSettings()
+		s.Mode = mode.Standalone
+		s.PendingWelcomeVersion = "2.5"
+		a, act := newTestApp(s)
+		a.AppVersion = "v2.5.0"
+		a.Store.Upgrades.Loaded = true
+		a.Store.Upgrades.Tools = fullTools()
+
+		a.OpenReleaseWelcome(true, true)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+
+		// Stage 1: Faststart M4A (recommended) leads with app icon & welcome title.
+		for _, want := range []string{
+			"Stage 1 of 2 · Faststart M4A",
+			"Welcome to AMDL 2.5",
+			"312 / 1420",
+			"Skip guide",
+			"Skip this step",
+			"Continue",
+		} {
+			if !tt.HasText(want) {
+				t.Fatalf("stage 1 (Faststart) missing %q in %q", want, tt.Texts())
+			}
+		}
+
+		// Skipping Faststart goes directly to Stage 2: More in AMDL 2.5 (FLAC is NOT auto-expanded).
+		if err := tt.Click("Skip this step"); err != nil {
+			t.Fatalf("skip Faststart -> What's New: %v", err)
+		}
+		tt.Frame()
+		for _, want := range []string{
+			"Stage 2 of 2 · What's New",
+			"More in AMDL 2.5",
+			"Native lossless FLAC & library converter",
+			"Smoother, rebuilt desktop app",
+			"Multi-account balancing & faster downloads",
+			"Readable errors & one-click diagnostics",
+			"Back",
+			"Open AMDL",
+		} {
+			if !tt.HasText(want) {
+				t.Fatalf("stage 2 (What's New) missing %q in %q", want, tt.Texts())
+			}
+		}
+		if tt.HasText("Skip guide") {
+			t.Fatalf("final What's New page should not show redundant top-right Skip guide")
+		}
+
+		if err := tt.Click("Open AMDL"); err != nil {
+			t.Fatalf("click Open AMDL: %v", err)
+		}
+		tt.Frame()
+		if a.Screen != ScreenHome || a.upgradePipelineActive() {
+			t.Fatalf("expected ScreenHome after welcome completion, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
+		}
+		if act.applied.LastSeenVersion != "2.5" || act.applied.PendingWelcomeVersion != "" {
+			t.Fatalf("expected LastSeenVersion=2.5 and cleared PendingWelcomeVersion, got %+v", act.applied)
+		}
+	})
+
+	t.Run("top-right Skip guide exits the entire flow immediately and marks version seen", func(t *testing.T) {
+		s := mode.DefaultSettings()
+		s.Mode = mode.Standalone
+		a, act := newTestApp(s)
+		a.AppVersion = "v2.5.0"
+		a.Store.Upgrades.Loaded = true
+		a.Store.Upgrades.Tools = fullTools()
+
+		a.OpenReleaseWelcome(true, true)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+
+		if err := tt.Click("Skip guide"); err != nil {
+			t.Fatalf("click Skip guide: %v", err)
+		}
+		tt.Frame()
+		if a.Screen != ScreenHome || a.upgradePipelineActive() {
+			t.Fatalf("Skip guide should exit directly to ScreenHome, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
+		}
+		if act.applied.LastSeenVersion != "2.5" {
+			t.Fatalf("Skip guide should persist LastSeenVersion=2.5, got %+v", act.applied)
+		}
+	})
+
+	t.Run("moving running Faststart to background advances to What's New instead of skipping it", func(t *testing.T) {
+		s := mode.DefaultSettings()
+		s.Mode = mode.Standalone
+		a, act := newTestApp(s)
+		a.AppVersion = "v2.5.0"
+		a.Store.Upgrades.Loaded = true
+		tools := fullTools()
+		tools[0].State = client.UpgradeStateRunning
+		tools[0].Progress = &client.UpgradeProgress{
+			Phase:       "running",
+			Processed:   40,
+			Total:       312,
+			Migrated:    40,
+			CurrentItem: "01. Hotel California.m4a",
+		}
+		a.Store.Upgrades.Tools = tools
+
+		a.OpenReleaseWelcome(true, true)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+
+		if !tt.HasText("Background & continue") {
+			t.Fatalf("expected Background & continue when more stages follow, texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Background & continue"); err != nil {
+			t.Fatalf("click Background & continue: %v", err)
+		}
+		tt.Frame()
+		if a.currentUpgradeStage() != upgradeStageWelcome || !tt.HasText("More in AMDL 2.5") {
+			t.Fatalf("expected What's New stage after moving running Faststart to background, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
+		}
+		if err := tt.Click("Open AMDL"); err != nil {
+			t.Fatalf("click Open AMDL: %v", err)
+		}
+		tt.Frame()
+		if a.Screen != ScreenHome || act.applied.LastSeenVersion != "2.5" {
+			t.Fatalf("expected ScreenHome and LastSeenVersion=2.5, screen=%v settings=%+v", a.Screen, act.applied)
+		}
+	})
+
+	t.Run("blocking legacy wrapper leads the 3-stage pipeline before Faststart and highlights", func(t *testing.T) {
+		s := mode.DefaultSettings()
+		s.Mode = mode.Standalone
+		a, _ := newTestApp(s)
+		a.AppVersion = "v2.5.0"
+		a.Store.Upgrades.Loaded = true
+		a.Store.Upgrades.Tools = fullTools()
+		legacy := &mode.LegacyWrapper{
+			WrapperAddress: "http://127.0.0.1:20020",
+			HasWrapperDir:  true,
+			Accounts:       []mode.LegacyAccount{{ID: "1", Name: "demo@example.com"}},
+		}
+
+		a.OpenReleaseUpgrade(true, legacy, true, true)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+
+		// Blocking legacy cleanup must be Stage 1 of 3 and hide Skip guide until resolved.
+		if !tt.HasText("Stage 1 of 3 · Retire Legacy Wrapper") || tt.HasText("Skip guide") {
+			t.Fatalf("expected blocking legacy stage 1 of 3 without Skip guide, texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Skip this step"); err != nil {
+			t.Fatalf("skip legacy to faststart: %v", err)
+		}
+		tt.Frame()
+		if a.currentUpgradeStage() != upgradeStageFaststart || !tt.HasText("Stage 2 of 3 · Faststart M4A") || !tt.HasText("Skip guide") {
+			t.Fatalf("expected stage 2 Faststart with Skip guide available, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
+		}
+	})
+}

@@ -76,6 +76,7 @@ func storage(sv *store.Server) {
 
 var setupStages = []setupStage{
 	{name: "00-upgrade", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
+		v.AppVersion = "v2.5.0"
 		v.OpenUpgrade(&mode.LegacyWrapper{
 			WrapperAddress:  "http://127.0.0.1:10020",
 			HasWrapperToken: true,
@@ -83,6 +84,36 @@ var setupStages = []setupStage{
 			Accounts:        []mode.LegacyAccount{{ID: "legacy-1", Name: "someone@icloud.com", Region: "cn"}},
 			PrefillEmail:    "someone@icloud.com",
 		})
+	}},
+	{name: "00b-welcome-1", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
+		v.AppVersion = "v2.5.0"
+		v.Store.Upgrades.Loaded = true
+		v.Store.Upgrades.Tools = []client.UpgradeTool{
+			{
+				ID:         client.UpgradeToolFaststartM4A,
+				MinVersion: "2.5.0",
+				State:      client.UpgradeStateIdle,
+				Options:    client.UpgradeOptions{Scope: client.UpgradeScopeDB, PreserveModTime: client.UpgradeBoolPtr(true)},
+				Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, EstimatedBytes: 184 * (1 << 30) / 10, Scope: client.UpgradeScopeDB},
+			},
+		}
+		v.OpenReleaseWelcome(true, true)
+	}},
+	{name: "00b-welcome-2", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
+		v.AppVersion = "v2.5.0"
+		v.Store.Upgrades.Loaded = true
+		v.Store.Upgrades.Tools = []client.UpgradeTool{
+			{
+				ID:         client.UpgradeToolFaststartM4A,
+				MinVersion: "2.5.0",
+				State:      client.UpgradeStateIdle,
+				Options:    client.UpgradeOptions{Scope: client.UpgradeScopeDB, PreserveModTime: client.UpgradeBoolPtr(true)},
+				Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, EstimatedBytes: 184 * (1 << 30) / 10, Scope: client.UpgradeScopeDB},
+			},
+		}
+		v.OpenReleaseWelcome(true, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepSkipStage())
 	}},
 	{name: "01-choose", show: ""},
 	{name: "02-local", show: mode.Standalone},

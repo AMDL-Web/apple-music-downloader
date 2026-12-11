@@ -53,6 +53,115 @@ type Settings struct {
 	// DismissedUpgrades holds comma-separated upgrade guide tool IDs dismissed
 	// on this client (kept as a comparable string so Settings stays comparable).
 	DismissedUpgrades string `json:"dismissed_upgrades,omitempty"`
+	// LastSeenVersion records the latest release major.minor (e.g. "2.5") whose
+	// post-update welcome guide has been completed or skipped (or initialized on
+	// a fresh install).
+	LastSeenVersion string `json:"last_seen_version,omitempty"`
+	// PendingWelcomeVersion records a release major.minor written right before
+	// an in-app updater relaunch so the restarted process opens directly onto
+	// the release welcome guide on frame 1.
+	PendingWelcomeVersion string `json:"pending_welcome_version,omitempty"`
+}
+
+// ReleaseMinor extracts "major.minor" (e.g. "2.5") from clean release or
+// prerelease tags (v2.5.0, 2.5.1, v2.5.0-rc.1) and returns "" for dev, 0.0.0,
+// or git-describe snapshots.
+func ReleaseMinor(raw string) string {
+	v := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if v == "" || v == "dev" || strings.Contains(v, "-dirty") || hasGitDescribeSuffix(v) {
+		return ""
+	}
+	core := v
+	if i := strings.IndexAny(core, "-+"); i >= 0 {
+		core = core[:i]
+	}
+	if core == "0.0.0" {
+		return ""
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	for _, p := range parts[:2] {
+		if p == "" {
+			return ""
+		}
+		for _, ch := range p {
+			if ch < '0' || ch > '9' {
+				return ""
+			}
+		}
+	}
+	return parts[0] + "." + parts[1]
+}
+
+// IsPrerelease reports whether raw is a prerelease version such as v2.5.0-rc.5.
+func IsPrerelease(raw string) bool {
+	v := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if ReleaseMinor(v) == "" {
+		return false
+	}
+	if idx := strings.IndexByte(v, '+'); idx >= 0 {
+		v = v[:idx]
+	}
+	return strings.ContainsRune(v, '-')
+}
+
+func hasGitDescribeSuffix(v string) bool {
+	idx := strings.Index(v, "-g")
+	if idx <= 1 {
+		return false
+	}
+	prev := strings.LastIndexByte(v[:idx], '-')
+	if prev < 0 || prev+1 >= idx {
+		return false
+	}
+	for _, ch := range v[prev+1 : idx] {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ShouldForceWelcomeOnUpdate reports whether relaunching from currentRaw into
+// installedRaw should open directly onto the release welcome guide (either a
+// new major.minor release, or graduating from a prerelease to a stable build).
+func ShouldForceWelcomeOnUpdate(currentRaw, installedRaw string) bool {
+	nextMinor := ReleaseMinor(installedRaw)
+	if nextMinor == "" {
+		return false
+	}
+	curMinor := ReleaseMinor(currentRaw)
+	if curMinor != nextMinor {
+		return true
+	}
+	return IsPrerelease(currentRaw) && !IsPrerelease(installedRaw)
+}
+
+// ShouldShowReleaseWelcome reports whether an existing configured install
+// should land directly on the post-update welcome guide on launch.
+func (s Settings) ShouldShowReleaseWelcome(currentVersion string) bool {
+	if s.Mode == "" {
+		return false
+	}
+	minor := ReleaseMinor(currentVersion)
+	if minor == "" {
+		return false
+	}
+	if s.PendingWelcomeVersion != "" && s.PendingWelcomeVersion == minor {
+		return true
+	}
+	return s.LastSeenVersion != minor
+}
+
+// MarkReleaseWelcomeSeen records currentVersion's minor release as seen and
+// clears any pending relaunch welcome marker.
+func (s *Settings) MarkReleaseWelcomeSeen(currentVersion string) {
+	if minor := ReleaseMinor(currentVersion); minor != "" {
+		s.LastSeenVersion = minor
+	}
+	s.PendingWelcomeVersion = ""
 }
 
 // UpgradeDismissed reports whether upgrade guide id has been dismissed.

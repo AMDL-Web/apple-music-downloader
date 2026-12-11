@@ -14,6 +14,7 @@ import (
 type upgradePipelineStage string
 
 const (
+	upgradeStageWelcome    upgradePipelineStage = "release-welcome"
 	upgradeStageLegacy     upgradePipelineStage = "legacy-wrapper"
 	upgradeStageFaststart  upgradePipelineStage = client.UpgradeToolFaststartM4A
 	upgradeStageALACToFLAC upgradePipelineStage = client.UpgradeToolALACToFLAC
@@ -21,6 +22,8 @@ const (
 
 func (s upgradePipelineStage) stepCount() int {
 	switch s {
+	case upgradeStageWelcome:
+		return 1
 	case upgradeStageLegacy:
 		return 2
 	case upgradeStageFaststart:
@@ -34,6 +37,8 @@ func (s upgradePipelineStage) stepCount() int {
 
 func (s upgradePipelineStage) label() string {
 	switch s {
+	case upgradeStageWelcome:
+		return locales.UpgradeStageWelcomeLabel()
 	case upgradeStageLegacy:
 		return locales.UpgradeStageLegacyLabel()
 	case upgradeStageFaststart:
@@ -135,15 +140,35 @@ func (a *App) advanceUpgradeStage() {
 		next := f.upgradeStages[f.upgradeStageIdx]
 		if next == upgradeStageFaststart || next == upgradeStageALACToFLAC {
 			f.upgradeTools = true
-			if t := a.upgradeTool(string(next)); t != nil && (t.State == client.UpgradeStateFailed || t.State == client.UpgradeStateCancelled) {
-				f.upgradeStep = next.stepCount() - 1
+			if t := a.upgradeTool(string(next)); t != nil {
+				if t.Options.Scope == client.UpgradeScopeDir {
+					f.upgradeScope = client.UpgradeScopeDir
+				}
+				if t.Options.PreserveModTime != nil {
+					f.upgradeMtime = *t.Options.PreserveModTime
+				}
+				if t.Options.CoverMode != "" {
+					f.upgradeCoverMode = t.Options.CoverMode
+				}
+				if t.State == client.UpgradeStateFailed || t.State == client.UpgradeStateCancelled {
+					f.upgradeStep = next.stepCount() - 1
+				}
 			}
+			f.syncSignals()
 			if !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
 				a.Store.LoadUpgrades(nil)
+			}
+			if next == upgradeStageALACToFLAC {
+				if t := a.Store.Upgrades.Tool(client.UpgradeToolALACToFLAC); t != nil && t.State == client.UpgradeStateIdle && t.Probe == nil && !a.Store.Upgrades.HasActive() {
+					a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(t.ID))
+				}
 			}
 		}
 		a.Sync()
 		return
+	}
+	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome {
+		a.markReleaseWelcomeSeen()
 	}
 	a.leaveUpgradeGuide()
 }
@@ -236,7 +261,11 @@ func (a *App) upgradeFooterStepDots() {
 // upgradeAiryFactList renders unboxed macOS feature/impact rows directly on the
 // open backdrop with generous breathing room (zero enclosing dark cage).
 func upgradeAiryFactList(facts []upgradeAiryFact) {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(18), style.Padding(4, 0)).Children(func() {
+	upgradeAiryFactListCompact(facts, 18, 4)
+}
+
+func upgradeAiryFactListCompact(facts []upgradeAiryFact, gap, padY float32) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(gap), style.Padding(padY, 0)).Children(func() {
 		for _, fact := range facts {
 			bg, fg := adaptiveInk.Wash, adaptiveInk.Muted
 			switch fact.Tone {
@@ -621,6 +650,35 @@ func alacToFLACEffectFacts() []upgradeAiryFact {
 			Icon:  icDisk,
 			Title: locales.UpgradeFLACFactSafetyTitle(),
 			Body:  locales.UpgradeFLACFactSafetyBody(),
+			Tone:  "ok",
+		},
+	}
+}
+
+func welcomeHighlightFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icNote,
+			Title: locales.UpgradeWelcomeFactFLACTitle(),
+			Body:  locales.UpgradeWelcomeFactFLACBody(),
+			Tone:  "accent",
+		},
+		{
+			Icon:  icLaptop,
+			Title: locales.UpgradeWelcomeFactDesktopTitle(),
+			Body:  locales.UpgradeWelcomeFactDesktopBody(),
+			Tone:  "ok",
+		},
+		{
+			Icon:  icServer,
+			Title: locales.UpgradeWelcomeFactSpeedTitle(),
+			Body:  locales.UpgradeWelcomeFactSpeedBody(),
+			Tone:  "accent",
+		},
+		{
+			Icon:  icTerminal,
+			Title: locales.UpgradeWelcomeFactDiagTitle(),
+			Body:  locales.UpgradeWelcomeFactDiagBody(),
 			Tone:  "ok",
 		},
 	}

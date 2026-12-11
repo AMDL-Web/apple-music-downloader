@@ -51,3 +51,54 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 		t.Fatalf("upgraded settings clobbered saved fields: %+v", got)
 	}
 }
+
+func TestReleaseWelcomeVersionLifecycle(t *testing.T) {
+	t.Parallel()
+
+	// Fresh install (Mode == "") never intercepts with the post-update welcome.
+	fresh := DefaultSettings()
+	if fresh.ShouldShowReleaseWelcome("v2.5.0") {
+		t.Fatal("fresh install should not trigger post-update welcome")
+	}
+
+	// Existing install upgrading from v2.4.1 (no LastSeenVersion) lands directly on welcome.
+	existing := DefaultSettings()
+	existing.Mode = Standalone
+	if !existing.ShouldShowReleaseWelcome("v2.5.0") {
+		t.Fatal("existing install without LastSeenVersion should show 2.5 welcome")
+	}
+	if existing.ShouldShowReleaseWelcome("dev") || existing.ShouldShowReleaseWelcome("0.0.0") || existing.ShouldShowReleaseWelcome("v2.4.1-10-gabcdef0") {
+		t.Fatal("dev/snapshot builds must not trigger release welcome")
+	}
+
+	// Marking 2.5 seen prevents repeat prompts on 2.5.0 or 2.5.1, while 2.6.0 prompts again.
+	existing.MarkReleaseWelcomeSeen("v2.5.0")
+	if existing.LastSeenVersion != "2.5" || existing.PendingWelcomeVersion != "" {
+		t.Fatalf("unexpected seen state: %+v", existing)
+	}
+	if existing.ShouldShowReleaseWelcome("v2.5.0") || existing.ShouldShowReleaseWelcome("v2.5.1") {
+		t.Fatal("seen 2.5 welcome should not repeat on 2.5.x")
+	}
+	if !existing.ShouldShowReleaseWelcome("v2.6.0") {
+		t.Fatal("2.6.0 should trigger welcome after 2.5")
+	}
+
+	// Graduating from RC to stable sets PendingWelcomeVersion and triggers frame-1 welcome.
+	if !ShouldForceWelcomeOnUpdate("v2.5.0-rc.5", "2.5.0") {
+		t.Fatal("RC -> stable should force welcome")
+	}
+	if !ShouldForceWelcomeOnUpdate("2.4.1", "2.5.0") {
+		t.Fatal("minor bump should force welcome")
+	}
+	if ShouldForceWelcomeOnUpdate("2.5.0", "2.5.1") {
+		t.Fatal("patch bump within same stable minor should not force welcome")
+	}
+	existing.PendingWelcomeVersion = "2.5"
+	if !existing.ShouldShowReleaseWelcome("v2.5.0") {
+		t.Fatal("PendingWelcomeVersion matching minor should force welcome")
+	}
+	existing.MarkReleaseWelcomeSeen("v2.5.0")
+	if existing.PendingWelcomeVersion != "" || existing.ShouldShowReleaseWelcome("v2.5.0") {
+		t.Fatalf("MarkReleaseWelcomeSeen did not clear pending welcome: %+v", existing)
+	}
+}

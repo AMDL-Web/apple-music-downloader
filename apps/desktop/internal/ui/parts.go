@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -52,6 +53,17 @@ func metaText(s string, size float32) ui.Element {
 	return ui.Text(s).Style(metaStyle(size))
 }
 
+// hasCJK reports whether s contains Han, Hiragana, Katakana, or Hangul runes
+// so CJK titles in Latin UI locales avoid tight negative Latin tracking.
+func hasCJK(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return true
+		}
+	}
+	return false
+}
+
 // displayStyle returns the typography attributes of display at size.
 func displayStyle(size float32) style.Attr {
 	if isCJK() {
@@ -60,18 +72,32 @@ func displayStyle(size float32) style.Attr {
 	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
 }
 
+// displayStyleFor returns display typography tailored to s's script so CJK
+// album titles in a Latin UI locale keep clean neutral tracking and weight.
+func displayStyleFor(s string, size float32) style.Attr {
+	if isCJK() || hasCJK(s) {
+		return style.Of(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
+	}
+	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
+}
+
 // display is a big title in the system font's heaviest weight, tracked tight
-// in Latin locales and neutral in CJK locales so glyphs do not crowd.
+// in Latin locales and neutral for CJK locales or CJK text so glyphs do not crowd.
 func display(s string, size float32) ui.Element {
-	return ui.Text(s).Style(displayStyle(size))
+	return ui.Text(s).Style(displayStyleFor(s, size))
+}
+
+// displaySpanStyle returns the span style used by displaySpan and titleWidth.
+func displaySpanStyle(size float32, cjk bool) style.Attr {
+	if cjk {
+		return style.Of(style.FontSize(size), style.FontWeight(700))
+	}
+	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size))
 }
 
 // displaySpan is s set as display sets it, to measure.
 func displaySpan(s string, size float32) ui.Span {
-	if locales.IsCJK(locales.Current()) {
-		return ui.Span{Text: s, Style: style.Of(style.FontSize(size), style.FontWeight(700))}
-	}
-	return ui.Span{Text: s, Style: style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size))}
+	return ui.Span{Text: s, Style: displaySpanStyle(size, locales.IsCJK(locales.Current()) || hasCJK(s))}
 }
 
 // bigValue is a big number with its small unit after it, on one baseline.

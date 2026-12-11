@@ -332,6 +332,7 @@ func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, k
 	backend, log := d.backend(), logging.FromContext(ctx, d.logger)
 	go func() {
 		defer close(done)
+		waitCrossRegionWarmup(ctx)
 		span := logging.BeginPerfSpan(ctx, log, "prefetch_keys")
 		ok, err := backend.prefetchKeys(ctx, songID, keys)
 		if err != nil {

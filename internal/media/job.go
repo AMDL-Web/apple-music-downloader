@@ -24,13 +24,51 @@ type crossRegionEligibilityWarmer interface {
 	WarmCrossRegionEligibility(ctx context.Context, storefront string, targetSongs []ampapi.Song) error
 }
 
-func (d *Downloader) warmCrossRegionEligibilityAsync(ctx context.Context, storefront string, tracks []applemusic.Song) {
-	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
+type crossRegionWarmupKey struct{}
+
+type crossRegionWarmupWait struct {
+	done    <-chan struct{}
+	timeout time.Duration
+}
+
+const (
+	crossRegionWarmupMinTracks = 5
+	crossRegionWarmupWaitCap   = 1500 * time.Millisecond
+)
+
+func waitCrossRegionWarmup(ctx context.Context) {
+	if ctx == nil {
 		return
+	}
+	w, ok := ctx.Value(crossRegionWarmupKey{}).(crossRegionWarmupWait)
+	if !ok || w.done == nil {
+		return
+	}
+	select {
+	case <-w.done:
+		return
+	default:
+	}
+	timeout := w.timeout
+	if timeout <= 0 {
+		timeout = crossRegionWarmupWaitCap
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-w.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func (d *Downloader) warmCrossRegionEligibilityAsync(ctx context.Context, storefront string, tracks []applemusic.Song) context.Context {
+	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
+		return ctx
 	}
 	warmer, ok := d.wrapper.(crossRegionEligibilityWarmer)
 	if !ok {
-		return
+		return ctx
 	}
 	targetSongs := make([]ampapi.Song, 0, len(tracks))
 	for _, t := range tracks {
@@ -47,18 +85,38 @@ func (d *Downloader) warmCrossRegionEligibilityAsync(ctx context.Context, storef
 		})
 	}
 	if len(targetSongs) == 0 {
-		return
+		return ctx
 	}
-	d.background.Add(1)
-	go func() {
-		defer d.background.Done()
+	done := make(chan struct{})
+	run := func() {
+		defer close(done)
 		warmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
+		span := logging.BeginPerfSpan(ctx, d.logger, "cross_region_warmup", "storefront", storefront, "tracks", len(targetSongs))
 		if err := warmer.WarmCrossRegionEligibility(warmCtx, storefront, targetSongs); err != nil && warmCtx.Err() == nil {
+			span.End("err", err.Error())
 			logging.FromContext(ctx, d.logger).Debug("cross-region eligibility warmup skipped",
 				"storefront", storefront, "tracks", len(targetSongs), "error", err)
+			return
 		}
-	}()
+		span.End()
+	}
+	if d.background != nil {
+		d.background.Add(1)
+		go func() {
+			defer d.background.Done()
+			run()
+		}()
+	} else {
+		go run()
+	}
+	if len(targetSongs) < crossRegionWarmupMinTracks {
+		return ctx
+	}
+	return context.WithValue(ctx, crossRegionWarmupKey{}, crossRegionWarmupWait{
+		done:    done,
+		timeout: crossRegionWarmupWaitCap,
+	})
 }
 
 // ProcessJob implements jobs.Processor: a record run downloads the slots its
@@ -218,7 +276,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	ctx, flushRoutes := d.attachRouteTracker(ctx, job.ID, reporter)
 	defer flushRoutes()
 	if !d.cfg.Simulate.Enabled && len(tracks) > 0 {
-		d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, tracks)
+		ctx = d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, tracks)
 	}
 	collectionName := resolved.Name
 	collectionID := resolved.ID
