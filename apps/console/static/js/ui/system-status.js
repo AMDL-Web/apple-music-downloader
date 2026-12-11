@@ -10,7 +10,7 @@
 // first answer.
 
 import { useEffect, useRef, useState } from './preact.js';
-import { getHealth, getSystem, getWrapperStatus, getAccounts, getLibrarySync, getHooks, getStats, getConfig, listLogs } from '../api.js';
+import { getHealth, getSystem, getWrapperStatus, getAccounts, getLibrarySync, getHooks, getStats, getConfig, listLogs, listUpgrades } from '../api.js';
 import { createStatusStore } from '../lib/status-store.js';
 import { STATS_DAYS, logsQuery, mergeLogs } from '../lib/sysdata.js';
 
@@ -43,8 +43,9 @@ const store = createStatusStore({
     stats: () => getStats(STATS_DAYS),
     logs: readLogs,
     config: getConfig,
+    upgrades: listUpgrades,
   },
-  every: { health: 30000, system: 30000, wrapper: 30000, accounts: 30000, librarySync: 30000, hooks: 30000, stats: 60000, logs: 60000 },
+  every: { health: 30000, system: 30000, wrapper: 30000, accounts: 30000, librarySync: 30000, hooks: 30000, upgrades: 30000, stats: 60000, logs: 60000 },
   visible: () => document.visibilityState === 'visible',
 });
 

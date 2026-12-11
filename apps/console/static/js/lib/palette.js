@@ -55,6 +55,7 @@ const SECTION_WORDS = {
   hooks: 'webhook exec notify',
   logging: 'logs errors',
   server: 'version uptime build database health status',
+  migrations: 'upgrade faststart flac alac convert migrate library',
   config_file: 'reload yaml config locked startup restart keys defaults',
 };
 

@@ -14,6 +14,7 @@ import { groupByDisk, diskRole } from './storage.js';
 import { HOUR, pct, plural, savedConfig, frame, roleOf } from './domain-frame.js';
 import { account } from './domain-account.js';
 import { librarySync } from './domain-library-sync.js';
+import { migrationDomainView } from './migrations.js';
 import { firstChoiceShare, workerCells, hourBuckets, peakHour, errorCountLabel, STATS_DAYS } from './sysdata.js';
 import { settingsHash } from './route.js';
 
@@ -285,7 +286,7 @@ function server(s, ctx) {
   };
 }
 
-const VIEWS = { account, quality, files, jobs, library_sync: librarySync, hooks, logging, server };
+const VIEWS = { account, quality, files, jobs, library_sync: librarySync, hooks, logging, server, migrations: migrationDomainView };
 
 /** The view of one domain (a Settings section id with a status). */
 export function domainView(id, s, ctx) {

@@ -345,6 +345,10 @@ copying gracefully when `/app/configs` is mounted read-only `:ro`).
 - Because a container must not listen on loopback, the entrypoint passes
   `--init server.listen=:18080` to `amdl serve`, which defaults to `:18080` and overrides a
   loopback `server.listen` left in an older `config.yaml` with a startup warning.
+- Optional library migration tools (**Faststart M4A layout** and **ALAC to FLAC conversion**)
+  are available directly in the embedded Web Console under **Settings → Migrations** as well as
+  inside the container via CLI (for example
+  `docker exec amdl-backend /app/amdl --server http://127.0.0.1:18080 migrate scan alac-to-flac-v1 --scope db --wait`).
 
 ## Environment variables
 

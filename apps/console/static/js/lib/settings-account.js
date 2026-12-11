@@ -84,3 +84,59 @@ export function wrapperErrorText(err, step = 'login') {
   if (status === 504) return { message: 'Apple Music did not answer in time. Try again.', detail: raw };
   return { message: raw || `The request failed with HTTP ${status}.`, detail: '' };
 }
+
+/**
+ * Compact badge view for GET /api/v1/accounts/{id}/subscription, or null when
+ * subscription state is unknown/unavailable.
+ */
+export function subscriptionBadgeView(sub) {
+  if (!sub || typeof sub !== 'object') return null;
+  const exp = sub.expires_at ? String(sub.expires_at).slice(0, 10) : '';
+  if (sub.active === true || sub.state === 'active') {
+    return {
+      role: 'success',
+      icon: 'circle-check',
+      label: 'Subscribed',
+      title: exp ? `Apple Music subscription active (renews/expires ${exp})` : 'Apple Music subscription active',
+    };
+  }
+  if (sub.state === 'expired') {
+    return {
+      role: 'danger',
+      icon: 'circle-x',
+      label: 'Expired',
+      title: exp ? `Apple Music subscription expired on ${exp}` : 'Apple Music subscription expired',
+    };
+  }
+  if (sub.active === false || sub.state === 'inactive' || sub.state === 'none') {
+    return {
+      role: 'warning',
+      icon: 'triangle-alert',
+      label: 'No subscription',
+      title: sub.reason || 'No active Apple Music subscription on this Apple ID',
+    };
+  }
+  return null;
+}
+
+/** Whether a device-slots error requires a fresh Apple ID sign-in. */
+export function isDeviceReauthError(err) {
+  if (!err) return false;
+  return err.code === 'reauth_required' || err.code === 'session_expired' || err.status === 401;
+}
+
+/** Display title for one Apple ID authorized device slot. */
+export function deviceSlotTitle(slot) {
+  if (!slot) return '';
+  return (slot.device_name || '').trim() || (slot.product_name || '').trim() || slot.guid || '';
+}
+
+/** Concise one-line metadata for one Apple ID authorized device slot. */
+export function deviceSlotMeta(slot) {
+  if (!slot) return '';
+  const title = deviceSlotTitle(slot);
+  const parts = [];
+  if (slot.product_name && slot.product_name.trim().toLowerCase() !== title.toLowerCase()) parts.push(slot.product_name.trim());
+  if (slot.register_date) parts.push(slot.register_date);
+  return parts.length ? parts.join(' · ') : slot.guid || '';
+}

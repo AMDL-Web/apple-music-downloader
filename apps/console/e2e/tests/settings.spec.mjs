@@ -69,3 +69,24 @@ test('an account logs out, and another logs in with its two-step code', async ({
   await expect(accounts.getByText('demo@example.com · US')).toBeVisible();
   await expect(library).toBeVisible();
 });
+
+test('switching lossless format to FLAC offers the migration guide and steps through it', async ({ page }) => {
+  await open(page, '#/settings?section=quality');
+  const fmt = page.getByRole('combobox', { name: 'Lossless output format' });
+  await fmt.selectOption({ value: 'flac' });
+
+  const openGuide = page.getByRole('button', { name: 'Open migration guide' });
+  await expect(openGuide).toBeVisible();
+  await openGuide.click();
+
+  const dialog = page.getByRole('dialog', { name: 'ALAC to FLAC conversion' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await expect(dialog.getByText('Pure-Go lossless conversion')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await expect(dialog.getByText('Embedded covers')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await expect(dialog.getByText('Scope:')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close migration guide' }).click();
+  await expect(dialog).toBeHidden();
+});

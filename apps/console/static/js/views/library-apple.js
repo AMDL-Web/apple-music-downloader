@@ -8,11 +8,22 @@
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { defaultAppleAccount } from '../lib/accounts.js';
-import { getAppleLibraryStatus, syncAppleLibrary, listAppleLibrary, listAppleLibraryTracks, listAlbumRecords, listPlaylistRecords, createDownload } from '../api.js';
+import {
+  getAppleLibraryStatus,
+  syncAppleLibrary,
+  downloadAppleLibrary,
+  listAppleLibrary,
+  listAppleLibraryTracks,
+  listAlbumRecords,
+  listPlaylistRecords,
+  createDownload,
+} from '../api.js';
+import { appleBulkButtonLabel, appleBulkTitle, appleKindCount, appleBulkToast } from '../lib/library-actions.js';
 import { libraryHash, recordHash, buildHash, settingsHash } from '../lib/route.js';
 import { count, trackLength } from '../lib/format.js';
 import { resultView } from '../lib/submit.js';
 import { useApp, Icon, Segmented, ErrorNote, SkeletonJobRows, Button, Empty, Notice, Artwork, RelTime } from '../ui/components.js';
+import { Dialog } from '../ui/dialogs.js';
 import { useDebounced } from '../ui/hooks.js';
 
 const PAGE = 50;
@@ -190,11 +201,13 @@ export function AppleLibrary({ filters }) {
     reloadStatus();
   };
   const [open, setOpen] = useState('');
+  const [bulkOpen, setBulkOpen] = useState(false);
 
   const st = status.data;
   const unavailable = (st && !st.available) || (page.error && page.error.code === 'apple_library_unavailable');
   const last = st && st.last_sync;
   const left = Math.max(0, page.total - page.items.length);
+  const canBulk = kind !== 'artists' && page.items.length > 0;
   if (unavailable) {
     return html`<${Notice} role="warning" icon="key" action=${html`<a class="link" href=${settingsHash('account')}>Account settings</a>`}>
       ${st && st.reason === 'disabled' ? 'The Apple Music library is turned off for this account.' : st && st.reason === 'token_refused' ? 'Apple refused the account’s token.' : 'No signed-in account to read the Apple Music library with.'}
@@ -217,10 +230,25 @@ export function AppleLibrary({ filters }) {
           <span>${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}</span>
         </span>
         <span class="library-check-actions">
+          ${canBulk
+            ? html`<${Button} variant="secondary" size="sm" icon="download" onClick=${() => setBulkOpen(true)}>${appleBulkButtonLabel(kind, filters.q)}</${Button}>`
+            : null}
           <${Button} size="sm" icon="rotate" room=${syncing ? 'Sync now' : 'Syncing…'} disabled=${syncing} aria-busy=${syncing ? 'true' : undefined} onClick=${sync}>${syncing ? 'Syncing…' : 'Sync now'}</${Button}>
         </span>
       </div>
     </div>
+    ${bulkOpen
+      ? html`<${AppleBulkDownloadDialog}
+          kind=${kind}
+          q=${filters.q}
+          syncing=${syncing}
+          onClose=${() => setBulkOpen(false)}
+          onQueued=${() => {
+            setBulkOpen(false);
+            reloadIds();
+          }}
+        />`
+      : null}
     <div class="card card-flush" data-section="apple-items"><div class="card-body">
           ${page.error && page.items.length === 0
             ? html`<${ErrorNote} title="Couldn't load the Apple Music library" error=${page.error} onRetry=${() => load(0)} />`
@@ -301,4 +329,106 @@ function PlaylistTracks({ id, sent, add }) {
       </li>`;
     })}
   </ol>`;
+}
+
+/** Preview & confirm bulk download of cached Apple Music library items. */
+function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
+  const app = useApp();
+  const [state, setState] = useState({ loading: true, preview: null, error: null });
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadPreview = async () => {
+    setState({ loading: true, preview: null, error: null });
+    try {
+      const body = { kind, preview: true, ...(q ? { q } : {}) };
+      const preview = await downloadAppleLibrary(body);
+      setState({ loading: false, preview, error: null });
+    } catch (error) {
+      setState({ loading: false, preview: null, error });
+    }
+  };
+
+  useEffect(() => {
+    loadPreview();
+  }, [kind, q]);
+
+  const confirm = async () => {
+    if (submitting || !state.preview || state.preview.eligible === 0) return;
+    setSubmitting(true);
+    try {
+      const body = { kind, preview: false, ...(q ? { q } : {}) };
+      const res = await downloadAppleLibrary(body);
+      app.toast(appleBulkToast(kind, res));
+      onQueued();
+    } catch (error) {
+      setState((s) => ({ ...s, error }));
+      setSubmitting(false);
+    }
+  };
+
+  const p = state.preview;
+  const skipped = p
+    ? [
+        p.skipped_downloaded > 0 ? { label: 'Already downloaded', value: p.skipped_downloaded, role: 'success' } : null,
+        p.skipped_active > 0 ? { label: 'Already queued or active', value: p.skipped_active, role: 'info' } : null,
+        p.skipped_unavailable > 0 ? { label: 'Unavailable in catalog', value: p.skipped_unavailable, role: 'warning' } : null,
+      ].filter(Boolean)
+    : [];
+
+  return html`<${Dialog}
+    name="apple-bulk-download"
+    className="sheet apple-bulk-dialog"
+    labelledBy="apple-bulk-title"
+    onClose=${submitting ? undefined : onClose}
+  >
+    <div class="apple-bulk-head">
+      <div class="apple-bulk-title-row">
+        <h2 id="apple-bulk-title" class="card-title apple-bulk-title">${appleBulkTitle(kind)}</h2>
+        ${q ? html`<span class="apple-bulk-filter">Filter: “${q}”</span>` : null}
+      </div>
+      ${!state.loading && p && p.eligible === 0
+        ? html`<p class="apple-bulk-sub">Every matching item is already downloaded, queued, or unavailable.</p>`
+        : !state.loading && p && kind === 'albums' && p.eligible > 0
+          ? html`<p class="apple-bulk-sub">Albums are queued individually so existing tracks are skipped automatically.</p>`
+          : null}
+    </div>
+
+    ${state.loading ? html`<p class="apple-bulk-sub">Checking eligible items…</p>` : null}
+    ${state.error
+      ? html`<${Notice} role="danger" icon="circle-x">
+          <span>${state.error.message || 'Could not inspect the Apple Music library.'}</span>
+        </${Notice}>`
+      : null}
+
+    ${!state.loading && p && (p.eligible > 0 || skipped.length > 0)
+      ? html`<div class="apple-bulk-stats">
+          ${p.eligible > 0
+            ? html`<div class="apple-bulk-row apple-bulk-row-primary">
+                <span>Queue to download</span>
+                <span class="num" data-role="info">${appleKindCount(kind, p.eligible)}</span>
+              </div>`
+            : null}
+          ${skipped.map(
+            (row) => html`<div key=${row.label} class="apple-bulk-row">
+              <span>${row.label}</span>
+              <span class="num" data-role=${row.role}>${count(row.value)}</span>
+            </div>`,
+          )}
+        </div>`
+      : null}
+
+    ${syncing ? html`<p class="apple-bulk-note">Library sync is still running; newly synced items will appear after it finishes.</p>` : null}
+
+    <div class="apple-bulk-foot">
+      <${Button} variant="secondary" disabled=${submitting} onClick=${onClose}>Cancel</${Button}>
+      ${state.error && !p
+        ? html`<${Button} variant="primary" onClick=${loadPreview}>Retry</${Button}>`
+        : html`<${Button}
+            variant="primary"
+            room=${['Queue downloads', 'Queueing…']}
+            disabled=${state.loading || submitting || !p || p.eligible === 0}
+            onClick=${confirm}
+          >${submitting ? 'Queueing…' : 'Queue downloads'}</${Button}>`}
+    </div>
+  </${Dialog}>`;
 }

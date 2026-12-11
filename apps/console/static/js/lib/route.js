@@ -201,9 +201,17 @@ export function settingsField(params = {}) {
   return typeof f === 'string' && /^[a-z][a-z0-9_.]*$/.test(f) ? f : '';
 }
 
-/** The #/settings hash for a section ('' for the page itself), optionally naming a field in it. */
-export function settingsHash(section = '', field = '') {
-  return buildHash('settings', { section, field });
+/**
+ * The migration tool #/settings?section=migrations&tool= names, or ''.
+ */
+export function settingsTool(params = {}) {
+  const t = params.tool;
+  return typeof t === 'string' && /^[a-z0-9-]+$/.test(t) ? t : '';
+}
+
+/** The #/settings hash for a section ('' for the page itself), optionally naming a field or extra params. */
+export function settingsHash(section = '', field = '', extra = {}) {
+  return buildHash('settings', { section, field, ...extra });
 }
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];

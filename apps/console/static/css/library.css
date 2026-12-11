@@ -303,3 +303,84 @@
     margin-left: 0;
   }
 }
+
+/* Apple Music bulk download preview dialog. */
+.apple-bulk-dialog {
+  width: min(460px, calc(100vw - 2 * var(--s-4)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-5);
+}
+
+.apple-bulk-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.apple-bulk-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.apple-bulk-title {
+  margin: 0;
+}
+
+.apple-bulk-filter,
+.apple-bulk-sub,
+.apple-bulk-note {
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--text-secondary);
+}
+
+.apple-bulk-note {
+  font-size: var(--fs-12);
+}
+
+.apple-bulk-stats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1_5);
+  padding: var(--s-3) 0;
+  border-top: var(--row-divider);
+  border-bottom: var(--row-divider);
+}
+
+.apple-bulk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  font-size: var(--fs-13);
+  color: var(--text-secondary);
+}
+
+.apple-bulk-row-primary {
+  font-weight: var(--w-semibold);
+  color: var(--text-primary);
+  padding-bottom: var(--s-1);
+}
+
+.apple-bulk-row [data-role="info"] {
+  color: var(--info-text);
+}
+
+.apple-bulk-row [data-role="success"] {
+  color: var(--success-text);
+}
+
+.apple-bulk-row [data-role="warning"] {
+  color: var(--warning-text);
+}
+
+.apple-bulk-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  padding-top: var(--s-1);
+}
