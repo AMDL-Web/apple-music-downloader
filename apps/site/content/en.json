@@ -113,7 +113,7 @@
   },
   "how": {
     "title": "From a link to a verified file, entirely in Go",
-    "lead": "Resolve links, 5-shelf artist pages, or `isrc:` queries. AMDL downloads with concurrent Range streams, decrypts in-process via `amcore-hiro-go`, and muxes `.m4a` with zero `ffmpeg`.",
+    "lead": "Resolve links, 5-shelf artist pages, or `isrc:` queries. AMDL downloads with concurrent Range streams, decrypts in-process via `amcore-hiro-go`, and writes `.m4a` or `.flac` with zero `ffmpeg`.",
     "link": {
       "title": "A link, search, or ISRC",
       "text": "Pass a song, album, playlist, 5-shelf artist, or station link, search the catalog, or look up by `isrc:`.",
@@ -132,7 +132,7 @@
         },
         {
           "name": "Mux & verify",
-          "text": "Pure-Go progressive `.m4a` + inline packet checks; zero `ffmpeg`."
+          "text": "Pure-Go `.m4a` / `.flac` output + inline packet checks; zero `ffmpeg`."
         },
         {
           "name": "Tag",
@@ -187,7 +187,7 @@
     },
     "console": {
       "tab": "Web console",
-      "caption": "Served at `/console/` with zero client install. Zero-build pre-compressed gzip (`419 KiB`, `-66.6%`), one-click Clear Queue and History, and balanced 2×2 hook presets.",
+      "caption": "Served at `/console/` with zero client install (`454 KiB` pre-compressed gzip), guided library migrations, account device management, and balanced 2×2 hook presets.",
       "doc": "Read console docs",
       "label": "Web console Overview page with one failed link under Needs attention, three albums downloading as cards tinted in their cover colors, and one queued link."
     },

@@ -124,7 +124,9 @@ built with an Ed25519 update signing key (`MYGO_UPDATER_PRIVATE_KEY` from
 `go tool mygo keygen`) attach signed update archives, delta patches, and per-platform
 `update-<os>-<arch>.json` manifests so writable installs (the Windows installer, Linux
 `.tar.gz` unpacked to a user folder, and writable macOS `.app` bundles) update in place
-and restart. System-wide installs such as the `.deb` package still check GitHub Releases
+and restart. Upgrading across minor releases (or from a prerelease to stable) opens
+directly onto the frame-1 post-update welcome guide (priority-ordered migration steps
+followed by release highlights, with a top-right **Skip guide** option). System-wide installs such as the `.deb` package still check GitHub Releases
 and open the release page to upgrade through the package manager.
 
 `make desktop` builds the packages from a clone, for this machine or the
@@ -206,7 +208,9 @@ amdl service status
 amdl wrapper login
 ```
 
-`service install --dry-run` prints what it would register and writes nothing.
+`service install --dry-run` prints what it would register and writes nothing. Pass
+`--listen 0.0.0.0:18080` (or another `host:port`) when you want the service on a fixed
+or LAN-reachable address instead of the default loopback port.
 `status` prints the URL of the web console and API; the command line, the MCP server and
 the terminal interface find the service without `--server`. The service, how it restarts
 and how to stop it: [cli.md](cli.md#background-service).
