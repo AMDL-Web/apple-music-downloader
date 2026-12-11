@@ -372,18 +372,28 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 
 var (
 	bandGlideAttr = ui.Animate(&ui.Transition{Animation: barIn, Position: true})
+	barTransition = ui.Transition{
+		Animation:    barIn,
+		Opacity:      true,
+		Pose:         true,
+		Size:         true,
+		ExitDuration: switchOut.Duration,
+		ExitEase:     switchOut.Ease,
+	}
+	fadeSwapTransition = ui.Transition{
+		Animation:    switchIn,
+		Opacity:      true,
+		Pose:         true,
+		Colors:       true,
+		ExitDuration: switchOut.Duration,
+		ExitEase:     switchOut.Ease,
+		ExitDelay:    -1,
+	}
 	fadeSwapAttr  = fadeSwapMotion()
 	barMotionAttr = style.Of(
 		style.Enter(barGone),
 		style.Exit(barGone),
-		ui.Animate(&ui.Transition{
-			Animation:    barIn,
-			Opacity:      true,
-			Pose:         true,
-			Size:         true,
-			ExitDuration: switchOut.Duration,
-			ExitEase:     switchOut.Ease,
-		}),
+		ui.Animate(&barTransition),
 	)
 )
 
@@ -399,8 +409,17 @@ func (a *App) qualityTag(q string, hi bool, fg func() style.Color) ui.Element {
 		el.Style(style.Dynamic(func() style.Attr {
 			_ = a.sig.fly.Get()
 			_ = a.sig.screen.Get()
+			_ = a.sig.revTune.Get()
 			if a.pageCanSwapFade() && !a.tagFlies() {
-				return fadeSwapAttr
+				if a.tune.slow() == 1 {
+					return fadeSwapAttr
+				}
+				tr := a.tune.slowedTransition(fadeSwapTransition)
+				return style.Of(
+					style.Enter(style.Opacity(0)),
+					style.Exit(style.Opacity(0)),
+					ui.Animate(&tr),
+				)
 			}
 			return ui.Animate(nil)
 		}))
@@ -411,7 +430,18 @@ func (a *App) qualityTag(q string, hi bool, fg func() style.Color) ui.Element {
 // barMotion returns the style attributes animating the head's progress bar in
 // and out under the figures as a download of the page's record starts or ends.
 func (a *App) barMotion() style.Attr {
-	return barMotionAttr
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if a.tune.slow() == 1 {
+			return barMotionAttr
+		}
+		tr := a.tune.slowedTransition(barTransition)
+		return style.Of(
+			style.Enter(barGone),
+			style.Exit(barGone),
+			ui.Animate(&tr),
+		)
+	})
 }
 
 // barIn is how the head's bar opens: switchIn's time and ease, at once.

@@ -329,3 +329,75 @@ func TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash(t *testing.T) {
 		t.Errorf("expected 512px hold to be released on unmount, got %d", released[512])
 	}
 }
+
+// TestCoverRevealsSmoothlyFromPlaceholderColor verifies that asynchronously
+// decoded artwork fades in smoothly over its palette Placeholder color instead
+// of popping in on 1 frame, while covers already cached at mount render at
+// full opacity immediately.
+func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	artSig := ui.NewSignal[ui.ImageSource](nil)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{
+				ArtTemplate: "https://cdn.test/uncached/{w}x{h}bb.jpg",
+				ArtPx:       128,
+				HoldArt:     func(string, int) (*ui.Signal[ui.ImageSource], func()) { return artSig, nil },
+				Placeholder: style.RGB(0, 0, 255),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	tt.SetScale(1)
+	tt.Frame()
+
+	// Before artwork arrives, placeholder blue fills the cover.
+	if c := tt.Image().RGBAAt(20, 20); c.B < 220 || c.R > 20 {
+		t.Fatalf("before decode pixel = %v, want placeholder blue", c)
+	}
+
+	// Artwork arrives asynchronously: early frame must blend between blue and red
+	// rather than snapping to 100% red on frame 1.
+	artSig.Set(solidBitmap(color.RGBA{255, 0, 0, 255}))
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 20); c.R > 180 {
+		t.Fatalf("first frame after decode pixel = %v, popped to red instead of fading in over coverReveal", c)
+	}
+
+	// Mid-reveal blends visibly between placeholder blue and red artwork.
+	tt.Advance(coverReveal / 3)
+	if c := tt.Image().RGBAAt(20, 20); c.R < 30 || c.B < 30 {
+		t.Fatalf("mid-reveal pixel = %v, expected smooth blend between blue placeholder and red artwork", c)
+	}
+
+	// After coverReveal settles, artwork shows at full opacity.
+	tt.Advance(coverReveal + 40*time.Millisecond)
+	if c := tt.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
+		t.Fatalf("settled pixel = %v, want full red artwork", c)
+	}
+	tt.Close()
+
+	// A cover whose artwork is already cached on mount must show immediately
+	// with zero fade-in delay.
+	cachedSig := ui.NewSignal[ui.ImageSource](solidBitmap(color.RGBA{255, 0, 0, 255}))
+	ttCached := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{
+				ArtTemplate: "https://cdn.test/cached/{w}x{h}bb.jpg",
+				ArtPx:       128,
+				HoldArt:     func(string, int) (*ui.Signal[ui.ImageSource], func()) { return cachedSig, nil },
+				Placeholder: style.RGB(0, 0, 255),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	ttCached.SetScale(1)
+	ttCached.Frame()
+	if c := ttCached.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
+		t.Fatalf("cached-at-mount pixel = %v, want immediate full red without fade-in flash", c)
+	}
+}

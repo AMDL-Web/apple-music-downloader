@@ -79,6 +79,10 @@ type Search struct {
 	// lays it out for its width (SetOverview); a group without one shows
 	// every hit read.
 	Overview map[string]int
+	// FocusedCount is how many hits of a focused group are rendered while more
+	// pages are still available (SetFocusedCount), holding back a trailing
+	// partial row until the next page arrives.
+	FocusedCount map[string]int
 	// Artist is the artist whose albums show instead of the hits.
 	Artist ArtistPages
 	// Region is the storefront the person chose to search, "" until they do;
@@ -351,6 +355,22 @@ func (q *Search) SetOverview(group string, n int) {
 	q.Overview[group] = n
 }
 
+// SetFocusedCount records how many hits of focused group are currently shown
+// (0 means all loaded hits).
+func (q *Search) SetFocusedCount(group string, n int) {
+	if q.FocusedCount == nil {
+		if n <= 0 {
+			return
+		}
+		q.FocusedCount = map[string]int{}
+	}
+	if n <= 0 {
+		delete(q.FocusedCount, group)
+		return
+	}
+	q.FocusedCount[group] = n
+}
+
 // ShownHits are the hits in the order the rows show them and the arrow keys
 // move through: the open artist's albums, else the focused group's hits,
 // else the overview's of every group.
@@ -363,6 +383,9 @@ func (q *Search) ShownHits() []client.SearchHit {
 	}
 	if q.Focus != "" {
 		if hg := hitGroup(q.Result, q.Focus); hg != nil {
+			if n := q.FocusedCount[q.Focus]; n > 0 && n < len(hg.Items) {
+				return hg.Items[:n]
+			}
 			return hg.Items
 		}
 		return nil

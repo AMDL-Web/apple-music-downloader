@@ -6,6 +6,7 @@
 package ui
 
 import (
+	"image"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -132,13 +133,17 @@ type App struct {
 	// DemoActiveScenario names the active interactive demo scenario pill.
 	DemoActiveScenario string
 	// PageMotion moves the album page in and out over the screen it opens
-	// from (flight.go), and slides segmented views between tabs
-	// (switch_motion.go); without it the screens change at once, as tests
-	// need, whose clock stands still between Advances.
+	// from (flight.go), glides shared search groups between Overview and a
+	// single group (groupMotion), and slides independent segmented views
+	// between tabs (switch_motion.go); without it the screens change at once,
+	// as tests need, whose clock stands still between Advances.
 	PageMotion bool
 	// Capture renders the window as it shows, as PNG, for the tuning
-	// panel's film (tuneFilm); nil where there is no window.
+	// panel's film (tuneFilm) and fallback frame capture; nil where there is no window.
 	Capture func() ([]byte, error)
+	// CaptureFrame returns the window's current frame as RGBA directly (used by
+	// WASM canvas bridge and headless tests for zero-PNG-overhead scrubbing).
+	CaptureFrame func() (*image.RGBA, error)
 	// EdgeFades fades the scroll containers' edges (scrollArea) through a
 	// shader, which a GPU draws in no time and a headless Tester runs on
 	// the CPU many times slower than the rest of a frame: tests that look
@@ -245,13 +250,13 @@ type App struct {
 	searchWidth float32
 	// keys are the window and panel shortcuts' actions (shortcuts, Panel).
 	keys struct{ toggle, field, home, queue, library, settings, tune, panelPaste func() }
-	// groupsMoreAt is when each group shown alone began to read its next
-	// page (groupMore).
-	groupsMoreAt map[string]time.Time
 	// searchSlide and artistSlide drive unified 140 ms directional micro-slides
-	// for search tab/region switches and artist shelf switches.
-	searchSlide searchSlideState
-	artistSlide artistSlideState
+	// for search single-group/region switches and artist shelf switches;
+	// overviewGlide scopes Overview <-> single-group shared-element transitions
+	// to active tab switches so resizes and sidebar slides never lag or overlap.
+	searchSlide   searchSlideState
+	overviewGlide overviewGlideState
+	artistSlide   artistSlideState
 	// artistFly moves an artist's avatar between its search tile and the
 	// inline artist header while the two views crossfade.
 	artistFly artistFlight
@@ -434,6 +439,9 @@ func (a *App) Back() {
 		a.trail = a.trail[:n-1]
 	}
 	if a.PageMotion && a.Screen == ScreenAlbum {
+		if !a.tune.replay {
+			a.beginMotionCapture("Album close", max(650*time.Millisecond, time.Duration(a.tune.Out*2.2)*time.Millisecond))
+		}
 		a.fly.under, a.fly.closeDetail = to, true
 	} else {
 		a.Store.CloseDetail()

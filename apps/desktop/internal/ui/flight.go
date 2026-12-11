@@ -775,7 +775,11 @@ func (a *App) stepFlight(now time.Time) bool {
 	if f.animStarted && f.anim.Settled() {
 		f.animStarted = false
 	}
+	wasMoving := f.moving
 	f.moving = waitingClose || f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && !a.tune.scrubbing && f.animStarted)
+	if wasMoving && !f.moving && !a.tune.replay {
+		a.finishMotionCapture()
+	}
 
 	if f.moving {
 		// Re-run part visibility and text own-line transitions with the

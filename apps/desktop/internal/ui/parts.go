@@ -412,6 +412,7 @@ func segmentedRoomFn(key string, selected *ui.Signal[int], labels, room []func()
 }
 
 func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string) (track, active ui.Element) {
+	c := ui.Current()
 	parts := ui.SegmentedBase(selected)
 	track = parts.Group.Key(key).Style(
 		style.Height(groupRow), style.Padding(3), style.Gap(4),
@@ -444,7 +445,7 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 			if idx == selected.Peek() {
 				active = seg
 			}
-			ink := ui.AnimateColorTo(func() style.Color {
+			targetInk := func() style.Color {
 				if isSel() {
 					return adaptiveInk.PillInk
 				}
@@ -454,7 +455,11 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 					}
 				}
 				return adaptiveInk.Muted
-			}, segmentSlide)
+			}
+			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), segmentSlide)
+			ui.Watch(targetInk, func(col, _ style.Color) {
+				ink.Animate(col, ctxSlowed(c, segmentSlide))
+			})
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
 				if idx >= len(room) || room[idx] == nil {
@@ -493,8 +498,9 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 			pillX.Jump(v[0])
 			pillW.Jump(v[1])
 		} else {
-			pillX.Set(v[0])
-			pillW.Set(v[1])
+			anim := ctxSlowed(c, segmentSlide)
+			pillX.Animate(v[0], anim)
+			pillW.Animate(v[1], anim)
 		}
 	})
 

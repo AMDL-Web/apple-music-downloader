@@ -34,6 +34,10 @@ type artistDownloadConfirm struct {
 
 type searchSlideState struct {
 	gen              int
+	slideDir         int
+	markExiting      func()
+	wasLoading       bool
+	loadedAt         time.Time
 	shownTerm        string
 	shownRegion      string
 	shownResult      *client.SearchResult
@@ -43,20 +47,104 @@ type searchSlideState struct {
 	pendingRegion    string
 	pendingRegionRes *client.SearchResult
 	pendingRegionTrm string
-	slide            switchSlide
 }
 
 func (s *searchSlideState) clearKeepingSignal() {
-	s.slide.reset()
-	slide := s.slide
 	gen := s.gen
-	*s = searchSlideState{gen: gen, slide: slide}
+	*s = searchSlideState{gen: gen}
 }
 
 type searchCurKey int
 
+// overviewGlideState scopes Overview <-> single-group shared-element glide
+// transitions to active tab switches so window resizes, sidebar slides, and
+// subtab <-> subtab switches never run lingering card/group transitions.
+type overviewGlideState struct {
+	gen          uint64
+	startedAt    time.Time
+	cancel       func()
+	focusGroup   string
+	snugGroup    string
+	snugFromCols int
+	snugOldSize  float32
+	snugNewSize  float32
+}
+
+const overviewGlideWindow = 850 * time.Millisecond
+
+func (a *App) overviewGlideActive() bool {
+	if !a.PageMotion || !a.sig.ready {
+		return false
+	}
+	return a.sig.overviewGlide.Get()
+}
+
+func (a *App) beginOverviewGlide(focusGroup, snugGroup string, snugFromCols int, snugOldSize, snugNewSize float32) {
+	a.ensureSignals()
+	if a.overviewGlide.cancel != nil {
+		a.overviewGlide.cancel()
+		a.overviewGlide.cancel = nil
+	}
+	c := a.uiCtx()
+	if !a.PageMotion || (c != nil && c.Preferences().ReduceMotion) {
+		a.stopOverviewGlide()
+		return
+	}
+	a.overviewGlide.gen++
+	gen := a.overviewGlide.gen
+	if c != nil {
+		a.overviewGlide.startedAt = c.Now()
+	} else {
+		a.overviewGlide.startedAt = time.Time{}
+	}
+	a.overviewGlide.focusGroup = focusGroup
+	a.overviewGlide.snugGroup = snugGroup
+	a.overviewGlide.snugFromCols = snugFromCols
+	a.overviewGlide.snugOldSize = snugOldSize
+	a.overviewGlide.snugNewSize = snugNewSize
+	a.sig.overviewGlide.Set(true)
+	if c != nil {
+		a.overviewGlide.cancel = c.After(a.tune.scaleDuration(overviewGlideWindow), func() {
+			a.finishOverviewGlide(gen)
+		})
+	}
+}
+
+func (a *App) finishOverviewGlide(gen uint64) {
+	if a.overviewGlide.gen != gen {
+		return
+	}
+	a.overviewGlide.cancel = nil
+	a.overviewGlide.focusGroup = ""
+	a.overviewGlide.snugGroup = ""
+	a.overviewGlide.snugFromCols = 0
+	a.overviewGlide.snugOldSize = 0
+	a.overviewGlide.snugNewSize = 0
+	if a.sig.ready && a.sig.overviewGlide.Peek() {
+		a.sig.overviewGlide.Set(false)
+	}
+}
+
+func (a *App) stopOverviewGlide() {
+	if a.overviewGlide.cancel != nil {
+		a.overviewGlide.cancel()
+		a.overviewGlide.cancel = nil
+	}
+	a.overviewGlide.gen++
+	a.overviewGlide.focusGroup = ""
+	a.overviewGlide.snugGroup = ""
+	a.overviewGlide.snugFromCols = 0
+	a.overviewGlide.snugOldSize = 0
+	a.overviewGlide.snugNewSize = 0
+	if a.sig.ready && a.sig.overviewGlide.Peek() {
+		a.sig.overviewGlide.Set(false)
+	}
+}
+
 type artistSlideState struct {
 	gen            int
+	wasLoading     bool
+	loadedAt       time.Time
 	shownArtistID  string
 	shownInclude   string
 	pendingArtist  string
@@ -77,10 +165,11 @@ type artistCurKey int
 
 func (a *App) beginSearchRegionSlide(dir int) {
 	c := a.uiCtx()
+	a.stopOverviewGlide()
 	a.searchSlide.pendingGroupDir = 0
 	if !a.PageMotion || c.Preferences().ReduceMotion || dir == 0 || a.searchSlide.shownResult == nil {
 		a.searchSlide.pendingRegionDir = 0
-		a.searchSlide.slide.reset()
+		a.searchSlide.slideDir = 0
 		return
 	}
 	a.searchSlide.pendingRegionDir = dir
@@ -173,9 +262,8 @@ type resultsMode int
 
 const (
 	resultsFailed resultsMode = iota
-	resultsLoading
 	resultsEmpty
-	resultsReady
+	resultsStage
 )
 
 // resultsBody is home's answer to words: the tabs, Overview and the four
@@ -188,32 +276,60 @@ func (a *App) resultsBody(width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
-	a.searchSlide.slide.bind(c)
 
 	if q.Result != nil && !q.Stale {
 		a.searchSlide.shownTerm = q.Term
 		a.searchSlide.shownRegion = s.SearchRegion()
 		a.searchSlide.shownResult = q.Result
+		a.searchSlide.wasLoading = false
+	} else if q.Result == nil && q.Status != store.SearchFailed {
+		a.searchSlide.wasLoading = true
 	}
 	searchGen := ui.NewSignal(a.searchSlide.gen)
+	ui.OnCleanup(a.stopOverviewGlide)
+	winSize := c.Size()
+	lastWinW := winSize.Peek().Width
+	lastWidth := ui.Untrack(width)
+	ui.Watch(func() [2]float32 {
+		return [2]float32{winSize.Get().Width, width()}
+	}, func(cur, _ [2]float32) {
+		if cur[0] != lastWinW || cur[1] != lastWidth {
+			lastWinW, lastWidth = cur[0], cur[1]
+			a.stopOverviewGlide()
+		}
+	})
 	ui.Watch(func() uint64 {
 		return a.sig.revSearch.Get() ^ (a.sig.revArtist.Get() << 16) ^ (a.sig.revSearchUI.Get() << 32)
 	}, func(_, _ uint64) {
 		switch {
 		case q.Status == store.SearchFailed || (q.Result != nil && store.NoHits(q.Result)):
+			a.stopOverviewGlide()
 			a.searchSlide.clearKeepingSignal()
 			return
 		case q.Result == nil:
+			a.stopOverviewGlide()
+			a.searchSlide.wasLoading = true
+			a.searchSlide.loadedAt = time.Time{}
 			a.searchSlide.shownResult = nil
 			a.searchSlide.pendingGroupDir = 0
-			a.searchSlide.slide.reset()
+			a.searchSlide.slideDir = 0
 			return
+		}
+		if a.searchSlide.wasLoading {
+			a.searchSlide.wasLoading = false
+			a.searchSlide.loadedAt = c.Now()
+			if a.PageMotion {
+				a.beginMotionCapture("Search loaded", 280*time.Millisecond)
+			}
 		}
 		curRegion := s.SearchRegion()
 		if dir := a.searchSlide.pendingGroupDir; dir != 0 {
 			if a.searchSlide.pendingGroupTerm == q.Term {
+				if a.searchSlide.markExiting != nil {
+					a.searchSlide.markExiting()
+				}
+				a.searchSlide.slideDir = dir
 				a.searchSlide.gen++
-				a.searchSlide.slide.start(a.PageMotion, dir)
 				searchGen.Set(a.searchSlide.gen)
 			}
 			a.searchSlide.pendingGroupDir = 0
@@ -224,15 +340,22 @@ func (a *App) resultsBody(width func() float32) {
 			case a.searchSlide.pendingRegionTrm != q.Term:
 				a.searchSlide.pendingRegionDir = 0
 			case !q.Stale && (q.Result != a.searchSlide.pendingRegionRes || curRegion != a.searchSlide.pendingRegion):
+				if a.PageMotion {
+					a.beginMotionCapture("Region → "+strings.ToUpper(curRegion), 260*time.Millisecond)
+				}
+				if a.searchSlide.markExiting != nil {
+					a.searchSlide.markExiting()
+				}
+				a.searchSlide.slideDir = dir
 				a.searchSlide.gen++
-				a.searchSlide.slide.start(a.PageMotion, dir)
 				searchGen.Set(a.searchSlide.gen)
 				a.searchSlide.pendingRegionDir = 0
 				regionBumped = true
 			}
 		}
 		if a.searchSlide.shownTerm != "" && a.searchSlide.shownTerm != q.Term {
-			a.searchSlide.slide.reset()
+			a.stopOverviewGlide()
+			a.searchSlide.slideDir = 0
 			if st := a.scrolls["home-body"]; st != nil {
 				st.ScrollTo(0, 0)
 			}
@@ -242,6 +365,8 @@ func (a *App) resultsBody(width func() float32) {
 			// a committed storefront switch still needs to remount retained
 			// tiles/song cards so localized titles and storefront URLs update.
 			if !regionBumped && a.searchSlide.shownRegion != "" && a.searchSlide.shownRegion != curRegion {
+				a.stopOverviewGlide()
+				a.searchSlide.slideDir = 0
 				a.searchSlide.gen++
 				searchGen.Set(a.searchSlide.gen)
 			}
@@ -261,18 +386,17 @@ func (a *App) resultsBody(width func() float32) {
 		switch {
 		case q.Status == store.SearchFailed:
 			return resultsFailed
-		case q.Result == nil:
-			return resultsLoading
-		case store.NoHits(q.Result):
+		case q.Result != nil && store.NoHits(q.Result):
 			return resultsEmpty
 		default:
-			return resultsReady
+			return resultsStage
 		}
 	}
 
 	// A quick answer shows in place of the last: the results dim only once
-	// the read is slow. The first search's skeleton is the screen's layout,
-	// there from the frame the field rises (dockMotion).
+	// the read is slow. The first search's skeleton lives inside the same
+	// results stage so skeletons dissolve with fade+blur in place when real
+	// results arrive rather than hard-swapping containers.
 	body := ui.Column().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Gap(32),
@@ -291,8 +415,7 @@ func (a *App) resultsBody(width func() float32) {
 	)
 	body.Children(func() {
 		ui.DynamicOn(func() bool {
-			m := mode()
-			return m == resultsLoading || m == resultsReady
+			return mode() == resultsStage
 		}, func(showTabs bool) {
 			if showTabs {
 				a.groupTabs()
@@ -318,8 +441,6 @@ func (a *App) resultsBody(width func() float32) {
 						a.Sync()
 					})
 				})
-			case resultsLoading:
-				skeletonGroups(ui.Untrack(width))
 			case resultsEmpty:
 				ui.DynamicOn(func() string {
 					_ = a.sig.revSearch.Get()
@@ -332,31 +453,42 @@ func (a *App) resultsBody(width func() float32) {
 				}, func(term string) {
 					searchMessage(icSearch, locales.SearchNothingFound(term), "")
 				})
-			case resultsReady:
-				ui.Box().Key("search-results-stage").Style(
+			case resultsStage:
+				stage := ui.Box().Key("search-results-stage").Style(
 					style.Width(func() style.Length { return style.Px(width()) }),
-				).Children(func() {
+				)
+				if a.PageMotion {
+					// Keep stage ChildExit to Opacity + X only (never Blur on the
+					// unbounded scrollable cur column, which can exceed MyGo's
+					// 8192 px maxEffectLayer on tall paginated lists at 2x DPR);
+					// visible cards inside cur animate Blur(0 -> 6) individually.
+					stage.ChildExit(style.Dynamic(func() style.Attr {
+						dir := a.searchSlide.slideDir
+						if dir == 0 {
+							return style.Opacity(0)
+						}
+						return style.Of(
+							style.Opacity(0),
+							style.X(-float32(dir)*switchSlideOffset),
+						)
+					}))
+				}
+				stage.Children(func() {
 					ui.DynamicOn(searchGen.Get, func(gen int) {
-						cur := ui.Column().Key(searchCurKey(gen)).Style(
+						exiting := ui.NewSignal(false)
+						a.searchSlide.markExiting = func() {
+							exiting.Set(true)
+						}
+						curAttrs := []style.Attr{
 							style.Width(func() style.Length { return style.Px(width()) }),
 							style.Gap(32),
-							ui.LiveOpacity(func() float32 {
-								sliding, alpha, _ := a.searchSlide.slide.eval(a.PageMotion)
-								if sliding {
-									return alpha
-								}
-								return 1
-							}),
-							ui.LivePose(func() style.Transform {
-								sliding, _, offsetX := a.searchSlide.slide.eval(a.PageMotion)
-								if sliding {
-									return style.Transform{X: offsetX}
-								}
-								return style.Transform{}
-							}),
-						)
+						}
+						if a.PageMotion {
+							curAttrs = append(curAttrs, a.searchStageMotion(a.searchSlide.slideDir))
+						}
+						cur := ui.Column().Key(searchCurKey(gen)).Style(curAttrs...)
 						cur.Children(func() {
-							a.searchGroups(width)
+							a.searchGroups(width, exiting)
 						})
 					})
 				})
@@ -396,23 +528,442 @@ func groupTitle(g string) string {
 	}
 }
 
-// The fade animation for initial async content loads; segmented tab switches
-// use switchSlide (switch_motion.go).
+// The fade animation for initial async content loads; Overview <-> single-group
+// switches use scoped shared-element glide (groupMotion/titleMotion/hitMotion)
+// while independent segmented switches use switchSlide (switch_motion.go).
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
+
+var (
+	// searchExitBlur is the dissolved state for departing search layers,
+	// headings, and cards (fade out + progressive blur). Entering layers stay
+	// crisp (Opacity(0) only, no blur) and start after a 55 ms delay once the
+	// exiting layer is already blurred out.
+	searchExitBlur = style.Of(style.Opacity(0), style.Blur(searchSwitchBlur))
+
+	searchStageExitTransition = ui.Transition{
+		Animation:    searchSwitchOut,
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	searchStageEnterTransition = ui.Transition{
+		Animation:    searchSlideIn,
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	searchStageExitAttr = style.Of(
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&searchStageExitTransition),
+	)
+	searchStageEnterLeftAttr = style.Of(
+		style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&searchStageEnterTransition),
+	)
+	searchStageEnterRightAttr = style.Of(
+		style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&searchStageEnterTransition),
+	)
+	// hitBlurOutAttr blurs individual visible cards (each well under
+	// maxEffectLayer) as their parent subtab cur slides and fades out.
+	hitBlurOutTransition = ui.Transition{
+		Animation: searchSwitchOut,
+		Opacity:   true,
+	}
+	hitBlurOutAttr = style.Of(
+		style.Blur(searchSwitchBlur),
+		ui.Animate(&hitBlurOutTransition),
+	)
+
+	// groupRestExitAttr keeps Exit(Opacity(0), Blur) resolved at rest so
+	// Overview -> single-group switches dissolve departing sibling groups
+	// smoothly over searchSwitchOut (140 ms) even before style.Dynamic flushes,
+	// without animating Position/Size during window resizes and sidebar slides.
+	groupRestExitTransition = ui.Transition{
+		Animation:    searchSwitchOut,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	groupRestExitAttr = style.Of(
+		style.Exit(searchExitBlur),
+		ui.Animate(&groupRestExitTransition),
+	)
+	// groupGlideAttr glides the retained shared group and its grid immediately
+	// on switchGlide during Overview <-> single-group switches while keeping a
+	// smooth fade+blur Exit for rapid reverse switches.
+	groupGlideTransition = ui.Transition{
+		Animation:    switchGlide,
+		Position:     true,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	groupGlideAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&groupGlideTransition),
+	)
+	// groupEnterAttr fades newly appearing sibling groups in crisp (no blur)
+	// over searchSwitchIn (55 ms delay, matching groupHead) once departing
+	// content is already blurred, and blurs them out on reverse switches.
+	groupEnterTransition = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	groupEnterAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&groupEnterTransition),
+	)
+	titleMotionEnterTransition = ui.Transition{
+		Animation: searchSwitchIn,
+		Opacity:   true,
+	}
+	titleMotionEnterAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		ui.Animate(&titleMotionEnterTransition),
+	)
+	// titleMotionBothAttr dissolves a focused group's Overview heading with
+	// opacity + progressive blur over searchSwitchOut (140 ms, starting at t=0
+	// via ExitDelay: -1) and fades it back in crisp over searchSwitchIn.
+	titleMotionBothTransition = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	titleMotionBothAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&titleMotionBothTransition),
+	)
+	// hitMotionTransition animates shared tiles/song cards in lockstep with
+	// switchGlide using ScaleContent so layout immediately receives final widths
+	// (preventing 6-up snug flex-wrap jumps and cover overflows). Overview tiles
+	// omit Exit so window resizes and sidebar slides drop columns at 0 ms.
+	hitMotionTransition = ui.Transition{
+		Animation:    switchGlide,
+		Position:     true,
+		Size:         true,
+		ScaleContent: true,
+		Opacity:      true,
+	}
+	hitMotionAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		ui.Animate(&hitMotionTransition),
+	)
+	// hitMotionExitTransition adds a fade+blur Exit for retained tiles/cards in
+	// a single-group subtab so returning to Overview dissolves departing rows
+	// smoothly instead of popping them out on frame 0.
+	hitMotionExitTransition = ui.Transition{
+		Animation:    switchGlide,
+		Position:     true,
+		Size:         true,
+		ScaleContent: true,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	hitMotionExitAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&hitMotionExitTransition),
+	)
+	// hitEnterDelayExitAttr delays newly entering extra rows during Overview ->
+	// Subtab by 55 ms (searchSwitchIn) so crisp incoming rows never overlap
+	// crisp departing sibling groups, while keeping a 0-delay fade+blur Exit.
+	hitEnterDelayExitTransition = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	hitEnterDelayExitAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&hitEnterDelayExitTransition),
+	)
+	// hitEnterDelayOnlyAttr fades Overview cards arriving from cache-miss
+	// loading skeletons in crisp after a 55 ms delay (no blur, no Exit or
+	// Position/Size so Overview window resizes stay 0 ms instant).
+	hitEnterDelayOnlyTransition = ui.Transition{
+		Animation: searchSwitchIn,
+		Opacity:   true,
+	}
+	hitEnterDelayOnlyAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		ui.Animate(&hitEnterDelayOnlyTransition),
+	)
+	// hitRestExitAttr keeps crisp Enter + blur Exit resolved while viewing a
+	// single-group subtab at rest: paginated rows fade in cleanly when loaded,
+	// returning to Overview blurs departing rows out smoothly, and omitting
+	// Position/Size keeps window resizes free of card-reflow lag.
+	hitRestExitTransition = ui.Transition{
+		Animation:    groupFade,
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	hitRestExitAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&hitRestExitTransition),
+	)
+)
+
+func (a *App) scaledAttr(base style.Attr, tr ui.Transition, prefix ...style.Attr) style.Attr {
+	if a.tune.slow() == 1 {
+		return base
+	}
+	scaled := a.tune.slowedTransition(tr)
+	attrs := make([]style.Attr, 0, len(prefix)+1)
+	attrs = append(attrs, prefix...)
+	attrs = append(attrs, ui.Animate(&scaled))
+	return style.Of(attrs...)
+}
+
+func (a *App) searchStageMotion(dir int) style.Attr {
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		switch {
+		case dir > 0:
+			return a.scaledAttr(
+				searchStageEnterRightAttr,
+				searchStageEnterTransition,
+				style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
+				style.Exit(style.Opacity(0)),
+			)
+		case dir < 0:
+			return a.scaledAttr(
+				searchStageEnterLeftAttr,
+				searchStageEnterTransition,
+				style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
+				style.Exit(style.Opacity(0)),
+			)
+		default:
+			return a.scaledAttr(
+				searchStageExitAttr,
+				searchStageExitTransition,
+				style.Exit(style.Opacity(0)),
+			)
+		}
+	})
+}
+
+func (a *App) hitBlurOutStyle() style.Attr {
+	return a.scaledAttr(hitBlurOutAttr, hitBlurOutTransition, style.Blur(searchSwitchBlur))
+}
+
+func (a *App) overviewMotionAttr(attr style.Attr, tr ui.Transition, prefix ...style.Attr) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if !a.overviewGlideActive() {
+			return ui.Animate(nil)
+		}
+		return a.scaledAttr(attr, tr, prefix...)
+	})
+}
+
+func (a *App) fromSearchLoad() bool {
+	if a.searchSlide.loadedAt.IsZero() {
+		return false
+	}
+	c := a.uiCtx()
+	if c == nil {
+		return false
+	}
+	return c.Now().Sub(a.searchSlide.loadedAt) < a.tune.scaleDuration(120*time.Millisecond)
+}
+
+func (a *App) fromArtistLoad() bool {
+	if a.artistSlide.loadedAt.IsZero() {
+		return false
+	}
+	c := a.uiCtx()
+	if c == nil {
+		return false
+	}
+	return c.Now().Sub(a.artistSlide.loadedAt) < a.tune.scaleDuration(120*time.Millisecond)
+}
+
+func (a *App) groupColumnMotion(g string) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	mountedFromLoad := a.fromSearchLoad()
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if !a.overviewGlideActive() {
+			if mountedFromLoad {
+				return a.scaledAttr(groupEnterAttr, groupEnterTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+			}
+			return a.scaledAttr(groupRestExitAttr, groupRestExitTransition, style.Exit(searchExitBlur))
+		}
+		if a.overviewGlide.focusGroup != "" && a.overviewGlide.focusGroup != g {
+			return a.scaledAttr(groupEnterAttr, groupEnterTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		}
+		return a.scaledAttr(groupGlideAttr, groupGlideTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+	})
+}
+
+func (a *App) groupMotion() style.Attr {
+	return a.overviewMotionAttr(groupGlideAttr, groupGlideTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+}
+
+// titleMotion attaches opacity-only Enter/Exit to groupHead (and Enter-only to
+// groupMore). Keeping titleMotionBothAttr directly attached (not gated on the
+// overviewGlide signal) ensures the heading's Exit is already resolved when
+// ui.Show removes it inside a batched focusGroup watch, while departing groups
+// and searchGen remounts unmount their parents at 0 ms without firing it.
+func (a *App) titleMotion(withExit bool) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	if withExit {
+		return style.Dynamic(func() style.Attr {
+			_ = a.sig.revTune.Get()
+			return a.scaledAttr(titleMotionBothAttr, titleMotionBothTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		})
+	}
+	return a.overviewMotionAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0)))
+}
+
+func (a *App) hitMotion(enterX float32, stageExiting *ui.Signal[bool]) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	mountedFromLoad := a.fromSearchLoad()
+	var mountGlideGen uint64
+	if ui.Untrack(a.overviewGlideActive) {
+		c := a.uiCtx()
+		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
+			mountGlideGen = a.overviewGlide.gen
+		}
+	}
+	var snugBase style.Attr
+	var snugTr ui.Transition
+	if enterX != 0 {
+		snugAnim := switchGlide
+		snugAnim.Delay = 35 * time.Millisecond
+		snugTr = hitMotionExitTransition
+		snugTr.Animation = snugAnim
+		snugBase = style.Of(
+			style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
+			style.Exit(searchExitBlur),
+			ui.Animate(&snugTr),
+		)
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if stageExiting != nil && stageExiting.Get() {
+			return a.hitBlurOutStyle()
+		}
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revSearchUI.Get()
+		inSubtab := a.Store.Search.Focus != ""
+		if a.overviewGlideActive() {
+			if enterX != 0 {
+				return a.scaledAttr(snugBase, snugTr, style.Enter(style.Of(style.Opacity(0), style.X(enterX))), style.Exit(searchExitBlur))
+			}
+			if inSubtab {
+				if mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
+					return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+				}
+				// Async paginated rows arriving mid-glide crossfade directly
+				// over their in-place blurring skeleton slots with 0 delay.
+				if !a.overviewGlide.startedAt.IsZero() {
+					if c := a.uiCtx(); c != nil && c.Now().Sub(a.overviewGlide.startedAt) >= a.tune.scaleDuration(60*time.Millisecond) {
+						return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+					}
+				}
+				return a.scaledAttr(hitMotionExitAttr, hitMotionExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+			}
+			return a.scaledAttr(hitMotionAttr, hitMotionTransition, style.Enter(style.Opacity(0)))
+		}
+		if inSubtab {
+			if mountedFromLoad {
+				return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+			}
+			return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		}
+		if mountedFromLoad {
+			return a.scaledAttr(hitEnterDelayOnlyAttr, hitEnterDelayOnlyTransition, style.Enter(style.Opacity(0)))
+		}
+		return ui.Animate(nil)
+	})
+}
+
+func (a *App) artistHitMotion() style.Attr {
+	if !a.PageMotion || !a.fromArtistLoad() {
+		return style.Attr{}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		return a.scaledAttr(hitEnterDelayOnlyAttr, hitEnterDelayOnlyTransition, style.Enter(style.Opacity(0)))
+	})
+}
+
+// skeletonMotion gives trailing grid placeholders inside tileGrid/songGrid the
+// same fade+blur exit (when replaced in place by real paginated hits, when
+// returning to Overview, or when the parent subtab slides out) and a 55 ms
+// crisp fade-in when entering during an Overview -> subtab glide so crisp
+// skeletons never overlap crisp outgoing rows.
+func (a *App) skeletonMotion(stageExiting *ui.Signal[bool]) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	var mountGlideGen uint64
+	if ui.Untrack(a.overviewGlideActive) {
+		c := a.uiCtx()
+		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
+			mountGlideGen = a.overviewGlide.gen
+		}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if stageExiting != nil && stageExiting.Get() {
+			return a.hitBlurOutStyle()
+		}
+		if a.overviewGlideActive() && mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
+			return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		}
+		return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+	})
+}
 
 type groupContentMode int
 
 const (
 	groupContentGrid groupContentMode = iota
-	groupContentSkeleton
 	groupContentEmpty
 )
 
 // searchGroups are the overview, every group with hits cut to what one row
 // of tiles or rows of song cards hold at width (overviewCount) under its
 // title, which opens its tab; or the focused group alone, its next page
-// read as the end comes near.
-func (a *App) searchGroups(width func() float32) {
+// read as the end comes near. While q.Result is nil (cache miss), the same
+// groups host inline skeleton cards that dissolve with fade+blur in place
+// when real hits arrive.
+func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) {
 	q := &a.Store.Search
 	shownGroups := func() []string {
 		_ = a.sig.revSearch.Get()
@@ -422,6 +973,12 @@ func (a *App) searchGroups(width func() float32) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revSearchUI.Get()
 		focus := q.Focus
+		if q.Result == nil {
+			if focus != "" {
+				return []string{focus}
+			}
+			return []string{"albums", "songs"}
+		}
 		var out []string
 		for _, g := range store.SearchGroups {
 			hg := store.HitGroup(q.Result, g)
@@ -445,17 +1002,37 @@ func (a *App) searchGroups(width func() float32) {
 			_ = a.sig.revSearchUI.Get()
 			return q.Focus == g
 		}
-
-		// Keep q.Overview[g] synced with the rendered overview count so
-		// q.ShownHits() matches the visible cards.
-		if !ui.Untrack(alone) {
-			q.SetOverview(g, overviewCount(g, ui.Untrack(width)))
+		hasResult := func() bool {
+			_ = a.sig.revSearch.Get()
+			_ = a.sig.revArtist.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revSearchUI.Get()
+			return q.Result != nil
 		}
-		ui.Effect(func() {
-			w := width()
-			if !alone() {
+
+		// Keep q.Overview[g] and q.FocusedCount[g] synced with the rendered
+		// counts so q.ShownHits() matches the visible cards.
+		syncCount := func(w float32, isAlone bool) {
+			if !isAlone {
 				q.SetOverview(g, overviewCount(g, w))
+				q.SetFocusedCount(g, 0)
+				return
 			}
+			hg := store.HitGroup(q.Result, g)
+			if hg == nil || len(hg.Items) == 0 {
+				q.SetFocusedCount(g, 0)
+				return
+			}
+			hasMore := hg.NextOffset > 0 && q.More[g] != store.PageFailed
+			q.SetFocusedCount(g, focusedGroupCount(g, len(hg.Items), hasMore, w))
+		}
+		syncCount(ui.Untrack(width), ui.Untrack(alone))
+		ui.Effect(func() {
+			_ = a.sig.revSearch.Get()
+			_ = a.sig.revSearchUI.Get()
+			syncCount(width(), alone())
 		})
 
 		contentMode := func() groupContentMode {
@@ -465,18 +1042,14 @@ func (a *App) searchGroups(width func() float32) {
 			_ = a.sig.revRecords.Get()
 			_ = a.sig.revServer.Get()
 			_ = a.sig.revSearchUI.Get()
+			if q.Result == nil || !alone() {
+				return groupContentGrid
+			}
 			hg := store.HitGroup(q.Result, g)
-			if !alone() {
+			if hg != nil && (len(hg.Items) > 0 || hg.NextOffset > 0) {
 				return groupContentGrid
 			}
-			switch {
-			case hg != nil && len(hg.Items) > 0:
-				return groupContentGrid
-			case hg != nil && hg.NextOffset > 0:
-				return groupContentSkeleton
-			default:
-				return groupContentEmpty
-			}
+			return groupContentEmpty
 		}
 
 		hitsFn := func() []client.SearchHit {
@@ -494,7 +1067,9 @@ func (a *App) searchGroups(width func() float32) {
 				n := overviewCount(g, width())
 				return hg.Items[:min(n, len(hg.Items))]
 			}
-			return hg.Items
+			hasMore := hg.NextOffset > 0 && q.More[g] != store.PageFailed
+			n := focusedGroupCount(g, len(hg.Items), hasMore, width())
+			return hg.Items[:min(n, len(hg.Items))]
 		}
 		wholeFn := func() bool {
 			_ = a.sig.revSearch.Get()
@@ -510,16 +1085,63 @@ func (a *App) searchGroups(width func() float32) {
 			return hg != nil && hg.NextOffset == 0
 		}
 
-		ui.Column().Key(g).Style(style.Gap(14)).Children(func() {
+		skelCountFn := func() int {
+			_ = a.sig.revSearch.Get()
+			_ = a.sig.revArtist.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revSearchUI.Get()
+			w := width()
+			if q.Result == nil {
+				if !alone() {
+					return overviewCount(g, w)
+				}
+				if g == "songs" {
+					return skeletonMoreRows(g) * songColumns(w)
+				}
+				return skeletonMoreRows(g) * tileColumns(w)
+			}
+			if !alone() || q.More[g] == store.PageFailed {
+				return 0
+			}
+			hg := store.HitGroup(q.Result, g)
+			if hg == nil || hg.NextOffset == 0 {
+				return 0
+			}
+			if g == "songs" {
+				return skeletonMoreRows(g) * songColumns(w)
+			}
+			return skeletonMoreRows(g) * tileColumns(w)
+		}
+
+		ui.Column().Key(g).Style(style.Gap(14), a.groupColumnMotion(g)).Children(func() {
 			ui.Show(func() bool { return !alone() }, func() {
-				a.groupHead(g)
+				ui.Box().Key("head-slot").Style(
+					style.Height(groupRow), style.Width(style.Fill),
+					a.titleMotion(true),
+				).Children(func() {
+					ui.Show(func() bool { return !hasResult() }, func() {
+						sw := float32(72)
+						if g == "songs" {
+							sw = 64
+						}
+						ui.Box().Key("head-sk").Style(
+							style.Position(style.Absolute), style.Left(0), style.Top(8),
+							a.skeletonMotion(stageExiting),
+						).Children(func() {
+							skeleton(sw, 14)
+						})
+					})
+					ui.Show(hasResult, func() {
+						a.groupHead(g)
+					})
+				})
 			})
 			ui.DynamicOn(contentMode, func(cm groupContentMode) {
 				switch cm {
 				case groupContentGrid:
-					a.groupGrid(g, hitsFn, wholeFn, width)
-				case groupContentSkeleton:
-					skeletonTiles(ui.Untrack(width), 5)
+					a.groupGrid(g, hitsFn, wholeFn, skelCountFn, width, stageExiting)
 				case groupContentEmpty:
 					ui.DynamicOn(func() string {
 						_ = a.sig.revSearch.Get()
@@ -547,7 +1169,7 @@ func (a *App) searchGroups(width func() float32) {
 				hg := store.HitGroup(q.Result, g)
 				return hg != nil && hg.NextOffset > 0
 			}, func() {
-				a.groupMore(g)
+				a.groupMore(g, width)
 			})
 		})
 	})
@@ -562,12 +1184,39 @@ func overviewCount(g string, width float32) int {
 	return tileColumns(width)
 }
 
+// focusedGroupCount returns how many loaded hits of a focused single-group
+// subtab to show at width. While more pages remain (hasMore), trailing partial
+// rows (such as a lone 6th album from an initial overview fetch wrapping onto
+// row 2 of a 5-column grid) are held back until the next page arrives so full
+// rows appear together.
+func focusedGroupCount(g string, total int, hasMore bool, width float32) int {
+	if !hasMore {
+		return total
+	}
+	cols := tileColumns(width)
+	if g == "songs" {
+		cols = songColumns(width)
+	}
+	if cols <= 1 || total <= cols {
+		return total
+	}
+	return (total / cols) * cols
+}
+
 // groupHead is a group's title in the overview, which opens its tab.
 func (a *App) groupHead(g string) {
-	head := ui.ButtonBase().Key("head").Style(
+	headAttrs := []style.Attr{
+		style.Position(style.Absolute), style.Left(0), style.Top(0),
 		style.Height(groupRow), style.Gap(4), style.Align(style.Center),
-		style.AlignSelf(style.Start), style.Cursor(style.CursorPointer),
-	).Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g)))).Group()
+		style.Cursor(style.CursorPointer),
+	}
+	if a.PageMotion && a.fromSearchLoad() {
+		headAttrs = append(headAttrs, style.Dynamic(func() style.Attr {
+			_ = a.sig.revTune.Get()
+			return a.scaledAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0)))
+		}))
+	}
+	head := ui.ButtonBase().Key("head").Style(headAttrs...).Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g)))).Group()
 	head.OnClick(func() {
 		a.focusGroup(g)
 	})
@@ -577,16 +1226,18 @@ func (a *App) groupHead(g string) {
 	})
 }
 
-// groupMore is the row under a group alone while its next page loads or
-// after it failed; it keeps one height whether it loads, failed or waits.
-func (a *App) groupMore(g string) {
+// groupMore drives automatic pagination under a focused group (counting the
+// inline skeleton rows in lookahead) and renders only the retry row if loading
+// the next page fails; trailing skeleton placeholders live directly inside
+// tileGrid/songGrid so they glide with the grid and crossfade in place.
+func (a *App) groupMore(g string, width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
 	st := a.scrollState("home-body")
 
-	// Track slow pagination starts and automatically load the next page as
-	// the user scrolls near the bottom.
+	// Automatically load the next page as the user approaches the bottom of
+	// the loaded results (accounting for the trailing skeleton block height).
 	ui.Effect(func() {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
@@ -596,76 +1247,50 @@ func (a *App) groupMore(g string) {
 		_ = a.sig.revSearchUI.Get()
 		_ = a.sig.fly.Get()
 		y, maxY := st.Y(), st.MaxY()
-		if q.More[g] != store.PageLoading {
-			delete(a.groupsMoreAt, g)
-		} else if _, ok := a.groupsMoreAt[g]; !ok {
-			if a.groupsMoreAt == nil {
-				a.groupsMoreAt = map[string]time.Time{}
-			}
-			a.groupsMoreAt[g] = c.Now()
-		}
 		if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
-			if maxY-y < loadAhead {
+			if maxY-y < loadAhead+skeletonMoreHeight(g, ui.Untrack(width)) {
 				s.MoreSearch(g)
 				if q.More[g] == store.PageLoading {
-					if a.groupsMoreAt == nil {
-						a.groupsMoreAt = map[string]time.Time{}
-					}
-					a.groupsMoreAt[g] = c.Now()
 					c.After(0, a.Sync)
 				}
 			}
 		}
 	})
 
-	more := ui.Row().Key("more").Style(
-		style.Height(groupRow), style.Gap(10),
-		style.Justify(style.Center), style.Align(style.Center),
-	)
-	more.Children(func() {
-		ui.DynamicOn(func() store.PageState {
-			_ = a.sig.revSearch.Get()
-			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
-			_ = a.sig.revSearchUI.Get()
-			return q.More[g]
-		}, func(ps store.PageState) {
-			switch ps {
-			case store.PageLoading:
-				ui.Show(func() bool {
-					_ = a.sig.revSearch.Get()
-					_ = a.sig.revArtist.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revServer.Get()
-					_ = a.sig.revSearchUI.Get()
-					return a.waited(true, a.groupsMoreAt[g])
-				}, func() {
-					ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-				})
-			case store.PageFailed:
-				ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
-				button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
-					s.MoreSearch(g)
-					a.Sync()
-				})
-			}
+	ui.Show(func() bool {
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revSearchUI.Get()
+		return q.More[g] == store.PageFailed
+	}, func() {
+		ui.Row().Key("more-failed").Style(
+			style.Height(groupRow), style.Gap(10),
+			style.Justify(style.Center), style.Align(style.Center),
+			a.titleMotion(false),
+		).Children(func() {
+			ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
+			button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
+				s.MoreSearch(g)
+				a.Sync()
+			})
 		})
 	})
 }
 
 // groupGrid lays a group's hits out: songs as cards, the rest as tiles,
-// whole when they are all the group has (tileGrid).
-func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() bool, width func() float32) {
-	grid := ui.Column().Key("grid")
+// whole when they are all the group has (tileGrid). It moves as its group
+// does when the title over it fades away.
+func (a *App) groupGrid(g string, hits func() []client.SearchHit, whole func() bool, skelCount func() int, width func() float32, stageExiting *ui.Signal[bool]) {
+	grid := ui.Column().Key("grid").Style(a.groupMotion())
 	grid.Children(func() {
 		if g == "songs" {
-			a.songGrid(hits, width, false)
+			a.songGrid(hits, skelCount, width, false, stageExiting)
 			return
 		}
-		a.tileGrid(g, hits, whole, width, false)
+		a.tileGrid(g, hits, whole, skelCount, width, false, stageExiting)
 	})
 }
 
@@ -679,28 +1304,88 @@ func searchGroupTabIndex(group string) int {
 	return 0
 }
 
+// groupGlideMax is how far down, in DIPs, the search glides back to its
+// top as a tab opens from Overview; from further it jumps there.
+const groupGlideMax = 400
+
 // focusGroup shows group alone from its top, or the overview for "".
-// Every tab switch in the search segmented control uses the unified single-layer
-// directional micro-slide (switchSlide) so outgoing content unmounts cleanly
-// without overlapping tiles, wrap jumps, or ghost fades.
+// Overview <-> single-group switches keep scoped shared-element glide so the
+// focused group's heading fades away and shared elements glide into place;
+// switches between two distinct single groups keep the unified directional
+// micro-slide (switchSlide).
+func searchGroupDebugName(g string) string {
+	if g == "" {
+		return locales.SearchOverview()
+	}
+	return groupTitle(g)
+}
+
 func (a *App) focusGroup(group string) {
 	prev := a.Store.Search.Focus
 	if prev == group {
 		return
 	}
+	if prev != "" && group != "" {
+		if a.PageMotion && a.Store.Search.Result != nil {
+			a.beginMotionCapture(searchGroupDebugName(prev)+" → "+searchGroupDebugName(group), 360*time.Millisecond)
+		}
+		a.stopOverviewGlide()
+		a.Store.FocusGroup(group)
+		a.searchSel = ""
+		a.searchKeyed = false
+		a.searchSlide.pendingRegionDir = 0
+		if a.Store.Search.Result != nil {
+			a.searchSlide.pendingGroupDir = switchDir(searchGroupTabIndex(prev), searchGroupTabIndex(group))
+			a.searchSlide.pendingGroupTerm = a.Store.Search.Term
+		} else {
+			a.searchSlide.pendingGroupDir = 0
+			a.searchSlide.slideDir = 0
+		}
+		if st := a.scrolls["home-body"]; st != nil {
+			st.ScrollTo(0, 0)
+		}
+		a.Sync()
+		return
+	}
+	if a.PageMotion && a.Store.Search.Result != nil {
+		a.beginMotionCapture(searchGroupDebugName(prev)+" → "+searchGroupDebugName(group), 420*time.Millisecond)
+	}
+	a.searchSlide.slideDir = 0
+	a.searchSlide.pendingGroupDir = 0
+	a.searchSlide.pendingRegionDir = 0
+	if a.Store.Search.Result != nil {
+		focusGroup := group
+		if focusGroup == "" {
+			focusGroup = prev
+		}
+		var snugGroup string
+		var snugFromCols int
+		var snugOldSize, snugNewSize float32
+		if prev == "" && group != "" && group != "songs" && a.searchWidth > 0 {
+			if hg := store.HitGroup(a.Store.Search.Result, group); hg != nil && hg.NextOffset == 0 && len(hg.Items) > 0 {
+				oldCols := tileColumns(a.searchWidth)
+				newCols := tileGridColumns(a.searchWidth, len(hg.Items))
+				if newCols > oldCols {
+					snugGroup = group
+					snugFromCols = oldCols
+					snugOldSize = tileSize(a.searchWidth, 0)
+					snugNewSize = tileSize(a.searchWidth, len(hg.Items))
+				}
+			}
+		}
+		a.beginOverviewGlide(focusGroup, snugGroup, snugFromCols, snugOldSize, snugNewSize)
+	} else {
+		a.stopOverviewGlide()
+	}
 	a.Store.FocusGroup(group)
 	a.searchSel = ""
 	a.searchKeyed = false
-	a.searchSlide.pendingRegionDir = 0
-	if a.Store.Search.Result != nil {
-		a.searchSlide.pendingGroupDir = switchDir(searchGroupTabIndex(prev), searchGroupTabIndex(group))
-		a.searchSlide.pendingGroupTerm = a.Store.Search.Term
-	} else {
-		a.searchSlide.pendingGroupDir = 0
-		a.searchSlide.slide.reset()
-	}
 	if st := a.scrolls["home-body"]; st != nil {
-		st.ScrollTo(0, 0)
+		if a.PageMotion && group != "" && st.Y() <= groupGlideMax {
+			st.ScrollTo(0, 0, a.tune.slowed(switchGlide))
+		} else {
+			st.ScrollTo(0, 0)
+		}
 	}
 	a.Sync()
 }
@@ -816,12 +1501,16 @@ func (a *App) groupPills(q *store.Search) {
 				return isSel() && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
 			})
 			segs[idx] = seg
-			ink := ui.AnimateColorTo(func() style.Color {
+			targetInk := func() style.Color {
 				if isSel() {
 					return adaptiveInk.PillInk
 				}
 				return adaptiveInk.Muted
-			}, segmentSlide)
+			}
+			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), segmentSlide)
+			ui.Watch(targetInk, func(col, _ style.Color) {
+				ink.Animate(col, a.tune.slowed(segmentSlide))
+			})
 			seg.Children(func() {
 				ui.Text(name).Style(
 					style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"),
@@ -858,8 +1547,9 @@ func (a *App) groupPills(q *store.Search) {
 			pillX.Jump(v[0])
 			pillW.Jump(v[1])
 		} else {
-			pillX.Set(v[0])
-			pillW.Set(v[1])
+			anim := a.tune.slowed(segmentSlide)
+			pillX.Animate(v[0], anim)
+			pillW.Animate(v[1], anim)
 		}
 	})
 
@@ -911,8 +1601,6 @@ type artistContentMode int
 
 const (
 	artistContentFailed artistContentMode = iota
-	artistContentLoading
-	artistContentSwitchingEmpty
 	artistContentEmpty
 	artistContentGrid
 )
@@ -937,6 +1625,10 @@ func (a *App) artistView(width func() float32) {
 		return ar
 	}
 
+	if cur := ui.Untrack(currentArtist); cur.Status == store.SearchLoading {
+		a.artistSlide.wasLoading = true
+	}
+
 	artistGen := ui.NewSignal(a.artistSlide.gen)
 	ui.Watch(func() uint64 {
 		return a.sig.revSearch.Get() ^ (a.sig.revArtist.Get() << 16) ^ (a.sig.revSearchUI.Get() << 32)
@@ -945,9 +1637,21 @@ func (a *App) artistView(width func() float32) {
 		if a.artistSlide.shownArtistID != "" && a.artistSlide.shownArtistID != ar.ID {
 			a.artistSlide.clearKeepingSignal()
 		}
-		if ar.Status == store.SearchFailed || ar.Status == store.SearchLoading {
+		if ar.Status == store.SearchFailed {
 			a.artistSlide.clearKeepingSignal()
 			return
+		}
+		if ar.Status == store.SearchLoading {
+			a.artistSlide.clearKeepingSignal()
+			a.artistSlide.wasLoading = true
+			return
+		}
+		if a.artistSlide.wasLoading && len(ar.Albums.Items) > 0 {
+			a.artistSlide.wasLoading = false
+			a.artistSlide.loadedAt = c.Now()
+			if a.PageMotion {
+				a.beginMotionCapture("Artist loaded", 280*time.Millisecond)
+			}
 		}
 		opts := artistShelfOptions(ar)
 		curInclude := activeArtistInclude(ar, opts)
@@ -957,7 +1661,7 @@ func (a *App) artistView(width func() float32) {
 				a.artistSlide.pendingDir = 0
 			case !ar.Switching && curInclude != a.artistSlide.pendingInclude:
 				a.artistSlide.gen++
-				a.artistSlide.slide.start(a.PageMotion, dir)
+				a.startSwitchSlide(&a.artistSlide.slide, dir, "Artist shelf")
 				artistGen.Set(a.artistSlide.gen)
 				a.artistSlide.pendingDir = 0
 			}
@@ -1134,12 +1838,9 @@ func (a *App) artistView(width func() float32) {
 		case store.SearchFailed:
 			return artistContentFailed
 		case store.SearchLoading:
-			return artistContentLoading
+			return artistContentGrid
 		}
-		if len(ar.Albums.Items) == 0 {
-			if ar.Switching {
-				return artistContentSwitchingEmpty
-			}
+		if len(ar.Albums.Items) == 0 && !ar.Switching {
 			return artistContentEmpty
 		}
 		return artistContentGrid
@@ -1161,20 +1862,6 @@ func (a *App) artistView(width func() float32) {
 					s.RetryArtist()
 					a.Sync()
 				})
-			})
-		case artistContentLoading:
-			skeletonTiles(ui.Untrack(width), 5)
-		case artistContentSwitchingEmpty:
-			ui.Show(func() bool {
-				_ = a.sig.revSearch.Get()
-				_ = a.sig.revArtist.Get()
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revRecords.Get()
-				_ = a.sig.revServer.Get()
-				_ = a.sig.revSearchUI.Get()
-				return a.waited(true, a.artistSlide.switchSent)
-			}, func() {
-				skeletonTiles(ui.Untrack(width), 5)
 			})
 		case artistContentEmpty:
 			ui.DynamicOn(func() string {
@@ -1229,7 +1916,11 @@ func (a *App) artistView(width func() float32) {
 							_ = a.sig.revRecords.Get()
 							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
-							return currentArtist().Albums.Items
+							ar := currentArtist()
+							if ar.Status == store.SearchLoading {
+								return nil
+							}
+							return ar.Albums.Items
 						}, func() bool {
 							_ = a.sig.revSearch.Get()
 							_ = a.sig.revArtist.Get()
@@ -1237,8 +1928,24 @@ func (a *App) artistView(width func() float32) {
 							_ = a.sig.revRecords.Get()
 							_ = a.sig.revServer.Get()
 							_ = a.sig.revSearchUI.Get()
-							return currentArtist().Albums.NextOffset == 0
-						}, width, true)
+							ar := currentArtist()
+							return ar.Status != store.SearchLoading && ar.Albums.NextOffset == 0
+						}, func() int {
+							_ = a.sig.revSearch.Get()
+							_ = a.sig.revArtist.Get()
+							_ = a.sig.revJobStatus.Get()
+							_ = a.sig.revRecords.Get()
+							_ = a.sig.revServer.Get()
+							_ = a.sig.revSearchUI.Get()
+							ar := currentArtist()
+							if ar.Status == store.SearchLoading {
+								return tileColumns(width())
+							}
+							if len(ar.Albums.Items) == 0 && ar.Switching && a.waited(true, a.artistSlide.switchSent) {
+								return tileColumns(width())
+							}
+							return 0
+						}, width, true, nil)
 						type moreKey struct {
 							more bool
 							st   store.PageState
@@ -1498,15 +2205,19 @@ func (a *App) searchSections() []searchSection {
 		if hg == nil || len(hg.Items) == 0 {
 			return nil
 		}
+		items := hg.Items
+		if n := q.FocusedCount[q.Focus]; n > 0 && n < len(items) {
+			items = items[:n]
+		}
 		cols := songColumns(w)
 		if q.Focus != "songs" {
 			count := 0
 			if hg.NextOffset == 0 {
-				count = len(hg.Items)
+				count = len(items)
 			}
 			cols = tileGridColumns(w, count)
 		}
-		return []searchSection{{items: hg.Items, cols: cols}}
+		return []searchSection{{items: items, cols: cols}}
 	}
 	var out []searchSection
 	for _, g := range store.SearchGroups {

@@ -201,13 +201,14 @@ type appSignals struct {
 	hookOpen          *ui.Signal[bool]
 	tuneOpen          *ui.Signal[bool]
 
-	fieldTxt     *ui.Signal[string]
-	searchSel    *ui.Signal[string]
-	searchSelIdx *ui.Selector[string]
-	searchKeyed  *ui.Signal[bool]
-	searchReveal *ui.Signal[uint64]
-	artistActive *ui.Signal[bool]
-	gridFocusReq *ui.Signal[uint64]
+	fieldTxt      *ui.Signal[string]
+	searchSel     *ui.Signal[string]
+	searchSelIdx  *ui.Selector[string]
+	searchKeyed   *ui.Signal[bool]
+	searchReveal  *ui.Signal[uint64]
+	artistActive  *ui.Signal[bool]
+	gridFocusReq  *ui.Signal[uint64]
+	overviewGlide *ui.Signal[bool]
 }
 
 func (a *App) ensureSignals() {
@@ -295,6 +296,7 @@ func (a *App) ensureSignals() {
 	a.sig.searchReveal = ui.NewSignal(uint64(0))
 	a.sig.artistActive = ui.NewSignal(a.Store != nil && a.Store.Search.Artist.ID != "")
 	a.sig.gridFocusReq = ui.NewSignal(uint64(0))
+	a.sig.overviewGlide = ui.NewSignal(false)
 	a.set.order.ensureSignals()
 	a.qd.ensureSignals()
 }

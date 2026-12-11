@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"testing"
 	"time"
@@ -73,6 +74,39 @@ func searchMotionFixture(t *testing.T) (*App, *ui.Tester, []client.SearchHit, []
 	return a, tt, albums, songs
 }
 
+// rectMeanAbsDiff returns the mean per-channel RGB difference (0..255)
+// between a and b over r, clamped to both images' bounds.
+func rectMeanAbsDiff(a, b *image.RGBA, r ui.Rect) float64 {
+	bnds := a.Bounds().Intersect(b.Bounds())
+	x0 := max(bnds.Min.X, int(math.Floor(float64(r.X))))
+	y0 := max(bnds.Min.Y, int(math.Floor(float64(r.Y))))
+	x1 := min(bnds.Max.X, int(math.Ceil(float64(r.X+r.W))))
+	y1 := min(bnds.Max.Y, int(math.Ceil(float64(r.Y+r.H))))
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	var sum float64
+	var count int
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			ia := a.PixOffset(x, y)
+			ib := b.PixOffset(x, y)
+			for c := range 3 {
+				d := int(a.Pix[ia+c]) - int(b.Pix[ib+c])
+				if d < 0 {
+					d = -d
+				}
+				sum += float64(d)
+			}
+			count += 3
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return sum / float64(count)
+}
+
 func assertTilesOneRowNoOverlap(t *testing.T, tt *ui.Tester, names []string, stage string) {
 	t.Helper()
 	if len(names) == 0 {
@@ -98,12 +132,18 @@ func assertTilesOneRowNoOverlap(t *testing.T, tt *ui.Tester, names []string, sta
 	}
 }
 
-// Regression test for Overview <-> single-group search tab transitions:
-//   - switching from 5-column Overview to a 6-card snug Albums tab must keep
-//     all 6 tiles on one row with zero horizontal overlap or wrap-and-fly jump,
-//     and immediately unmount outgoing Songs/Artists content with zero ghosting;
-//   - switching back from 6-card Albums to 5-column Overview must never let
-//     enlarged covers overlap horizontally mid-transition.
+// Regression test for Overview <-> single-group vs single-group <-> single-group
+// search tab transitions:
+//   - Overview <-> Albums (5-column <-> 6-card snug) uses scoped shared-element
+//     glide without remounting searchGen: departing groups, headings, and extra
+//     tiles dissolve with fade + blur over searchSwitchOut (140 ms) instead of
+//     disappearing on frame 0, while the album row glides smoothly up/down on
+//     one row with zero horizontal overlap and zero wrap-and-fly jump;
+//   - Overview <-> Songs glides the shared Songs group smoothly up/down while
+//     dissolving departing Albums / extra song rows over searchSwitchOut;
+//   - Subtab <-> Subtab (Albums <-> Songs <-> Artists) slides and blurs the
+//     departing view out (via ChildExit) while fading the incoming view in
+//     crisp (no blur) after a 55 ms delay so crisp layers never overlap.
 func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -114,43 +154,308 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 		all6[i] = h.Name
 	}
 
-	// Overview -> Albums (snug 6-up single row).
+	overviewAlbum0, ok := tt.Find(all6[0])
+	if !ok {
+		t.Fatalf("initial Overview missing %q", all6[0])
+	}
+	overviewSong0, ok := tt.Find(songs[0].Name)
+	if !ok {
+		t.Fatalf("initial Overview missing %q", songs[0].Name)
+	}
+	initialGen := a.searchSlide.gen
+
+	initialOverviewImg := tt.Image()
+	// Overview -> Albums (snug 6-up single row, shared-element glide).
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatalf("click Albums: %v", err)
 	}
-	if a.searchSlide.slide.dir != 1 {
-		t.Fatalf("Overview -> Albums slide dir = %d, want +1", a.searchSlide.slide.dir)
+	// tt.Click runs one 16.67ms frame; departing Songs must be mid-fade-out
+	// (strictly between 0 and its initial full opacity), not vanished at 0 ms.
+	oaFirstFrameImg := tt.Image()
+	if a.searchSlide.slideDir != 0 {
+		t.Fatalf("Overview -> Albums should use shared-element glide, got slide dir = %d", a.searchSlide.slideDir)
 	}
-	for frame := range 10 {
+	if a.searchSlide.gen != initialGen {
+		t.Fatalf("Overview -> Albums remounted searchGen (%d -> %d)", initialGen, a.searchSlide.gen)
+	}
+	if !a.overviewGlideActive() {
+		t.Fatalf("Overview -> Albums did not activate overviewGlide")
+	}
+	var midAlbumY float32
+	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		if tt.HasText(songs[0].Name) {
-			t.Fatalf("frame %d (Overview->Albums): outgoing song %q still visible (double-exposure ghost)", frame, songs[0].Name)
-		}
 		assertTilesOneRowNoOverlap(t, tt, all6, fmt.Sprintf("Overview->Albums frame %d", frame))
+		if frame == 1 {
+			r, _ := tt.Find(all6[0])
+			midAlbumY = r.Y
+		}
+		if frame == 8 {
+			if _, ok := tt.Find("See all albums"); ok {
+				t.Fatalf("frame %d (Overview->Albums): Albums heading still lingering past switchOut", frame)
+			}
+		}
+	}
+	settledAlbumsImg := tt.Image()
+	initSongDiff := rectMeanAbsDiff(initialOverviewImg, settledAlbumsImg, overviewSong0)
+	firstSongDiff := rectMeanAbsDiff(oaFirstFrameImg, settledAlbumsImg, overviewSong0)
+	if firstSongDiff < 5 || firstSongDiff >= initSongDiff*0.95 {
+		t.Fatalf("Overview -> Albums first frame: departing Songs diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstSongDiff, initSongDiff)
+	}
+	settledAlbum0, _ := tt.Find(all6[0])
+	if settledAlbum0.Y >= overviewAlbum0.Y-20 {
+		t.Fatalf("Overview -> Albums did not move album row up: overview=%.1f settled=%.1f", overviewAlbum0.Y, settledAlbum0.Y)
+	}
+	if midAlbumY <= settledAlbum0.Y+5 || midAlbumY >= overviewAlbum0.Y-0.5 {
+		t.Fatalf("Overview -> Albums did not glide smoothly (frame1 Y=%.1f, overview=%.1f, settled=%.1f)", midAlbumY, overviewAlbum0.Y, settledAlbum0.Y)
 	}
 
-	// Albums -> Overview (back to 5-column single row).
+	// Albums -> Overview (back to 5-column single row, shared-element glide).
+	album6Rect, ok := tt.Find(all6[5])
+	if !ok {
+		t.Fatalf("settled Albums missing 6th album %q", all6[5])
+	}
 	if err := tt.Click("Overview"); err != nil {
 		t.Fatalf("click Overview: %v", err)
 	}
-	if a.searchSlide.slide.dir != -1 {
-		t.Fatalf("Albums -> Overview slide dir = %d, want -1", a.searchSlide.slide.dir)
+	aoFirstFrameImg := tt.Image()
+	if a.searchSlide.slideDir != 0 {
+		t.Fatalf("Albums -> Overview should use shared-element glide, got slide dir = %d", a.searchSlide.slideDir)
+	}
+	if a.searchSlide.gen != initialGen {
+		t.Fatalf("Albums -> Overview remounted searchGen (%d -> %d)", initialGen, a.searchSlide.gen)
 	}
 	first5 := all6[:5]
-	for frame := range 10 {
+	var backMidY float32
+	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		if tt.HasText(all6[5]) {
-			t.Fatalf("frame %d (Albums->Overview): 6th album %q lingered as exit ghost", frame, all6[5])
-		}
 		assertTilesOneRowNoOverlap(t, tt, first5, fmt.Sprintf("Albums->Overview frame %d", frame))
+		if frame == 1 {
+			r, _ := tt.Find(first5[0])
+			backMidY = r.Y
+		}
+	}
+	returnedOverviewImg := tt.Image()
+	initAlbum6Diff := rectMeanAbsDiff(settledAlbumsImg, returnedOverviewImg, album6Rect)
+	firstAlbum6Diff := rectMeanAbsDiff(aoFirstFrameImg, returnedOverviewImg, album6Rect)
+	if firstAlbum6Diff < 1.5 || firstAlbum6Diff >= initAlbum6Diff*0.95 {
+		t.Fatalf("Albums -> Overview first frame: departing 6th album diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstAlbum6Diff, initAlbum6Diff)
+	}
+	returnedAlbum0, _ := tt.Find(first5[0])
+	if math.Abs(float64(returnedAlbum0.Y-overviewAlbum0.Y)) > 1.5 {
+		t.Fatalf("Albums -> Overview settled Y=%.1f, want %.1f", returnedAlbum0.Y, overviewAlbum0.Y)
+	}
+	if backMidY >= overviewAlbum0.Y-5 || backMidY <= settledAlbum0.Y+0.5 {
+		t.Fatalf("Albums -> Overview did not glide smoothly (frame1 Y=%.1f, start=%.1f, settled=%.1f)", backMidY, settledAlbum0.Y, overviewAlbum0.Y)
+	}
+
+	// Overview -> Songs (shared Songs group glides smoothly up from below Albums).
+	if err := tt.Click("Songs"); err != nil {
+		t.Fatalf("click Songs: %v", err)
+	}
+	osFirstFrameImg := tt.Image()
+	if a.searchSlide.slideDir != 0 {
+		t.Fatalf("Overview -> Songs should use shared-element glide, got slide dir = %d", a.searchSlide.slideDir)
+	}
+	if a.searchSlide.gen != initialGen {
+		t.Fatalf("Overview -> Songs remounted searchGen (%d -> %d)", initialGen, a.searchSlide.gen)
+	}
+	var midSongY float32
+	for frame := range 35 {
+		tt.Advance(16 * time.Millisecond)
+		if frame == 1 {
+			r, ok := tt.Find(songs[0].Name)
+			if !ok {
+				t.Fatalf("frame 1 (Overview->Songs): missing %q", songs[0].Name)
+			}
+			midSongY = r.Y
+		}
+	}
+	settledSong0, ok := tt.Find(songs[0].Name)
+	if !ok {
+		t.Fatalf("settled Songs missing %q", songs[0].Name)
+	}
+	settledSongsImg := tt.Image()
+	initAlbumDiff := rectMeanAbsDiff(returnedOverviewImg, settledSongsImg, overviewAlbum0)
+	firstAlbumDiff := rectMeanAbsDiff(osFirstFrameImg, settledSongsImg, overviewAlbum0)
+	if firstAlbumDiff < 5 || firstAlbumDiff >= initAlbumDiff*0.95 {
+		t.Fatalf("Overview -> Songs first frame: departing Albums diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstAlbumDiff, initAlbumDiff)
+	}
+	if settledSong0.Y >= overviewSong0.Y-100 {
+		t.Fatalf("Overview -> Songs did not move Songs up: overview=%.1f settled=%.1f", overviewSong0.Y, settledSong0.Y)
+	}
+	if midSongY <= settledSong0.Y+20 || midSongY >= overviewSong0.Y-1 {
+		t.Fatalf("Overview -> Songs did not glide smoothly (frame1 Y=%.1f, overview=%.1f, settled=%.1f)", midSongY, overviewSong0.Y, settledSong0.Y)
+	}
+
+	// Songs -> Overview: extra songs fade out over switchOut (not 0 ms pop)
+	// and incoming Albums is already visibly fading in by ~80 ms.
+	extraSongRect, ok := tt.Find(songs[7].Name)
+	if !ok {
+		t.Fatalf("settled Songs missing extra song %q", songs[7].Name)
+	}
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatalf("click Overview from Songs: %v", err)
+	}
+	soFirstFrameImg := tt.Image()
+	var so80msImg *image.RGBA
+	for frame := range 35 {
+		tt.Advance(16 * time.Millisecond)
+		// tt.Click (+16.7ms) + 2 Advance(16ms) calls (+65.3ms) ~= 82 ms.
+		if frame == 1 {
+			so80msImg = tt.Image()
+		}
+	}
+	settledOverviewImg := tt.Image()
+	initExtraDiff := rectMeanAbsDiff(settledSongsImg, settledOverviewImg, extraSongRect)
+	firstExtraDiff := rectMeanAbsDiff(soFirstFrameImg, settledOverviewImg, extraSongRect)
+	if firstExtraDiff < 5 || firstExtraDiff >= initExtraDiff*0.95 {
+		t.Fatalf("Songs -> Overview first frame: departing extra song diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstExtraDiff, initExtraDiff)
+	}
+	if diff := rectMeanAbsDiff(so80msImg, settledSongsImg, overviewAlbum0); diff < 5 {
+		t.Fatalf("Songs -> Overview (~82 ms): incoming Albums region still blank (diff=%.2f)", diff)
+	}
+
+	// Overview -> Songs -> Artists: subtab <-> subtab slides and dissolves
+	// BOTH the departing view (via ChildExit) and the incoming view instead of
+	// snapping the departing subtab away in one frame.
+	if err := tt.Click("Songs"); err != nil {
+		t.Fatalf("click Songs before Artists: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	songsBeforeArtistsRect, ok := tt.Find(songs[7].Name)
+	if !ok {
+		t.Fatalf("Songs before Artists missing %q", songs[7].Name)
+	}
+	songsBeforeArtistsImg := tt.Image()
+	if err := tt.Click("Artists"); err != nil {
+		t.Fatalf("click Artists: %v", err)
+	}
+	saFirstFrameImg := tt.Image()
+	if a.searchSlide.slideDir != 1 {
+		t.Fatalf("Songs -> Artists slide dir = %d, want +1", a.searchSlide.slideDir)
+	}
+	if a.overviewGlideActive() {
+		t.Fatalf("Songs -> Artists left overviewGlide active")
+	}
+	if a.searchSlide.gen != initialGen+1 {
+		t.Fatalf("Songs -> Artists searchGen = %d, want %d", a.searchSlide.gen, initialGen+1)
+	}
+	tt.Advance(250 * time.Millisecond)
+	settledArtistsImg := tt.Image()
+	initSubtabDiff := rectMeanAbsDiff(songsBeforeArtistsImg, settledArtistsImg, songsBeforeArtistsRect)
+	firstSubtabDiff := rectMeanAbsDiff(saFirstFrameImg, settledArtistsImg, songsBeforeArtistsRect)
+	if firstSubtabDiff < 5 || firstSubtabDiff >= initSubtabDiff*0.95 {
+		t.Fatalf("Songs -> Artists first frame: departing Songs diff=%.2f (init=%.2f), expected smooth directional blur+fade exit", firstSubtabDiff, initSubtabDiff)
+	}
+	if tt.HasText(songs[0].Name) {
+		t.Fatalf("Songs -> Artists: outgoing song %q still visible after settle", songs[0].Name)
+	}
+
+	// Artists -> Albums (reverse subtab <-> subtab keeps -1 directional exit/enter).
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatalf("click Albums: %v", err)
+	}
+	if a.searchSlide.slideDir != -1 {
+		t.Fatalf("Artists -> Albums slide dir = %d, want -1", a.searchSlide.slideDir)
+	}
+	if a.overviewGlideActive() {
+		t.Fatalf("Artists -> Albums left overviewGlide active")
+	}
+	tt.Advance(250 * time.Millisecond)
+	assertTilesOneRowNoOverlap(t, tt, all6, "Artists->Albums settled")
+
+	// Let overviewGlide auto-expire after an Overview switch.
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatalf("click Overview after Artists->Albums: %v", err)
+	}
+	if !a.overviewGlideActive() {
+		t.Fatalf("Albums -> Overview did not activate overviewGlide")
+	}
+	tt.Advance(overviewGlideWindow + 50*time.Millisecond)
+	if a.overviewGlideActive() {
+		t.Fatalf("overviewGlide remained active after settle window")
 	}
 }
 
-// Regression test for dragging the window narrower/wider on Search Overview:
-// home must read live page width synchronously on the resize frame without
-// one-frame root.Size() lag or lingering Size/Position/Exit tile transitions,
-// keeping the overview's album row single-line and clear of the Songs section
-// on every intermediate resize step.
+// Regression test: when an initial Overview fetch returns 6 albums with
+// NextOffset > 0 (more pages still loading) on a 5-column grid, opening the
+// Albums subtab must hold back the lone 6th album instead of rendering a
+// solitary orphan card on row 2, then reveal row 2 together once the next page
+// arrives (or once pagination finishes).
+func TestSearchSubtabHoldsPartialTrailingRowWhileMorePagesLoad(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, tt, albums, _ := searchMotionFixture(t)
+	a.Store.Search.Result.Albums.NextOffset = len(albums)
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatalf("click Albums: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+
+	// 6 loaded items on a 5-column grid with NextOffset > 0: hold back item 6,
+	// render skeleton placeholders in row 2 immediately, and omit "Loading more".
+	if tt.HasText(albums[5].Name) {
+		t.Fatalf("Albums subtab rendered orphan 6th album %q on row 2 while NextOffset > 0", albums[5].Name)
+	}
+	if tt.HasText("Loading more") {
+		t.Fatalf("Albums subtab should render skeleton placeholders instead of 'Loading more' text")
+	}
+	row1, ok := tt.Find(albums[0].Name)
+	if !ok {
+		t.Fatalf("Albums subtab missing 1st album %q on row 1", albums[0].Name)
+	}
+	if !tt.HasText(albums[4].Name) {
+		t.Fatalf("Albums subtab missing 5th album %q on row 1", albums[4].Name)
+	}
+	if got := len(a.Store.Search.ShownHits()); got != 5 {
+		t.Fatalf("ShownHits() = %d while holding partial trailing row, want 5", got)
+	}
+	// Verify skeleton placeholders actually occupy the row-2 area below row 1
+	// while NextOffset > 0, then disappear when NextOffset drops to 0.
+	row2SkelRect := ui.Rect{X: row1.X, Y: row1.Y + row1.H + 56, W: row1.W, H: row1.W}
+	withSkeletonImg := tt.Image()
+	a.Store.Search.Result.Albums = &client.HitGroup{Items: albums[:5], NextOffset: 0}
+	a.Sync()
+	tt.Advance(250 * time.Millisecond)
+	withoutSkeletonImg := tt.Image()
+	if diff := rectMeanAbsDiff(withSkeletonImg, withoutSkeletonImg, row2SkelRect); diff < 1.5 {
+		t.Fatalf("Albums subtab row-2 placeholder diff=%.2f (expected visible skeleton tiles while NextOffset > 0)", diff)
+	}
+	a.Store.Search.Result.Albums = &client.HitGroup{Items: albums, NextOffset: len(albums)}
+	a.Sync()
+	tt.Advance(50 * time.Millisecond)
+
+	// Next page arrives (total 10, still more pages): full 2 rows appear together.
+	more := make([]client.SearchHit, 0, 10)
+	more = append(more, albums...)
+	for i := 7; i <= 10; i++ {
+		more = append(more, client.SearchHit{
+			Type: "album", ID: fmt.Sprintf("alb-%d", i),
+			Name: fmt.Sprintf("Album Motion %d", i), ArtistName: "MyGO!!!!!",
+			ReleaseDate: "2024", URL: fmt.Sprintf("https://music.apple.com/jp/album/a/%d", i),
+		})
+	}
+	a.Store.Search.Result.Albums = &client.HitGroup{Items: more, NextOffset: 10}
+	a.Sync()
+	tt.Advance(250 * time.Millisecond)
+
+	if !tt.HasText(albums[5].Name) || !tt.HasText("Album Motion 10") {
+		t.Fatalf("Albums subtab did not reveal full row 2 once next page arrived (texts=%q)", tt.Texts())
+	}
+	if got := len(a.Store.Search.ShownHits()); got != 10 {
+		t.Fatalf("ShownHits() = %d after 10 items loaded, want 10", got)
+	}
+}
+
+// Regression test for dragging the window narrower/wider and toggling the
+// sidebar on Search Overview (including cancelling an in-flight overviewGlide):
+// home must read live page width synchronously without one-frame lag or
+// lingering Size/Position/Exit tile transitions, keeping the overview's album
+// row single-line and clear of the Songs section on every intermediate frame.
 func TestSearchOverviewResizeStaysSingleRowWithoutOverlap(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -166,6 +471,9 @@ func TestSearchOverviewResizeStaysSingleRowWithoutOverlap(t *testing.T) {
 	checkStep := func(label string, w float32) {
 		tt.Resize(w, 800)
 		tt.Advance(16 * time.Millisecond)
+		if a.overviewGlideActive() {
+			t.Fatalf("%s (w=%.0f): overviewGlide must be inactive during resize", label, w)
+		}
 
 		var visible []string
 		for _, h := range albums {
@@ -188,10 +496,133 @@ func TestSearchOverviewResizeStaysSingleRowWithoutOverlap(t *testing.T) {
 		}
 	}
 
+	// Start an Overview -> Albums -> Overview glide, then resize mid-glide to
+	// verify resize immediately cancels overviewGlide with zero overlap.
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatalf("click Albums: %v", err)
+	}
+	tt.Advance(32 * time.Millisecond)
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatalf("click Overview: %v", err)
+	}
+	tt.Advance(16 * time.Millisecond)
+	if !a.overviewGlideActive() {
+		t.Fatalf("expected overviewGlide active before mid-glide resize")
+	}
+
 	for w := float32(1260); w >= 860; w -= 20 {
 		checkStep("narrowing", w)
 	}
 	for w := float32(880); w <= 1280; w += 20 {
 		checkStep("widening", w)
+	}
+
+	// Toggle sidebar closed and open again, checking every animation frame.
+	for _, wantOpen := range []bool{false, true} {
+		a.sig.sidebar.Set(wantOpen)
+		a.Sync()
+		for frame := range 16 {
+			tt.Advance(16 * time.Millisecond)
+			var visible []string
+			for _, h := range albums {
+				if _, ok := tt.Find(h.Name); ok {
+					visible = append(visible, h.Name)
+				}
+			}
+			if len(visible) < 3 {
+				t.Fatalf("sidebar open=%v frame %d: expected >=3 tiles, found %d", wantOpen, frame, len(visible))
+			}
+			assertTilesOneRowNoOverlap(t, tt, visible, fmt.Sprintf("sidebar open=%v frame %d", wantOpen, frame))
+		}
+	}
+}
+
+// TestSearchCacheMissSkeletonTransition verifies that a cache-miss search
+// renders inline skeletons inside the unified searchGroups stage and, when
+// results arrive, dissolves skeletons smoothly (fade+blur) while fading real
+// cards in crisp after the 55 ms enter delay instead of hard-swapping frames.
+func TestSearchCacheMissSkeletonTransition(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+
+	s := a.Store
+	s.SetOmniText("mygo")
+	s.WantSearch("mygo")
+	s.Search.Term = "mygo"
+	s.Search.Status = store.SearchLoading
+	s.Search.Result = nil
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	loadingImg := cloneRGBA(tt.Image())
+	if tt.HasText("Album Motion 1") {
+		t.Fatalf("unexpected real hit while search is still loading")
+	}
+
+	albums := make([]client.SearchHit, 5)
+	for i := range albums {
+		albums[i] = client.SearchHit{
+			Type:        "album",
+			ID:          fmt.Sprintf("alb-%d", i+1),
+			Name:        fmt.Sprintf("Album Motion %d", i+1),
+			ArtistName:  "MyGO!!!!!",
+			ReleaseDate: "2024",
+			URL:         fmt.Sprintf("https://music.apple.com/jp/album/a/%d", i+1),
+		}
+	}
+	songs := make([]client.SearchHit, 6)
+	for i := range songs {
+		songs[i] = client.SearchHit{
+			Type:       "song",
+			ID:         fmt.Sprintf("song-%d", i+1),
+			Name:       fmt.Sprintf("Song Motion %d", i+1),
+			ArtistName: "MyGO!!!!!",
+			AlbumName:  "Album Motion 1",
+			DurationMS: 210_000,
+			URL:        fmt.Sprintf("https://music.apple.com/jp/song/s/%d", i+1),
+		}
+	}
+
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{
+		Albums: &client.HitGroup{Items: albums, NextOffset: 0},
+		Songs:  &client.HitGroup{Items: songs, NextOffset: 0},
+	}
+	a.Sync()
+
+	// Frame 1 (16ms): real cards are still inside the 55ms enter delay while
+	// departing skeletons begin fading+blurring out, so the viewport must NOT
+	// have snapped straight to the final settled frame.
+	tt.Frame()
+	earlyImg := cloneRGBA(tt.Image())
+
+	// Advance past 55ms enter delay + 200ms fade-in to settled state.
+	for range 25 {
+		tt.Frame()
+	}
+	settledImg := cloneRGBA(tt.Image())
+
+	if !tt.HasText("Album Motion 1") || !tt.HasText("Song Motion 1") {
+		t.Fatalf("expected loaded search results to render after transition")
+	}
+	gridRect := ui.Rect{X: 250, Y: 140, W: 980, H: 520}
+	loadingVsSettled := rectMeanAbsDiff(loadingImg, settledImg, gridRect)
+	earlyVsSettled := rectMeanAbsDiff(earlyImg, settledImg, gridRect)
+	if loadingVsSettled < 2 {
+		t.Fatalf("expected clear visual difference between skeleton and loaded results, got %.2f", loadingVsSettled)
+	}
+	if earlyVsSettled < loadingVsSettled*0.5 {
+		t.Fatalf("cache-miss arrival snapped too abruptly on frame 1: earlyVsSettled=%.2f vs loadingVsSettled=%.2f", earlyVsSettled, loadingVsSettled)
 	}
 }

@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -69,6 +70,37 @@ type Placement struct {
 // static still underneath: a clean opacity-only transition without blur or scale.
 const coverSwap = 450 * time.Millisecond
 
+// coverReveal is how long newly decoded artwork takes to fade in over its
+// palette Placeholder color when arriving asynchronously. Covers already
+// cached at mount time show immediately at full opacity without flashing.
+const coverReveal = 220 * time.Millisecond
+
+var ctxMotionScalers sync.Map // map[*ui.Context]func(ui.Animation) ui.Animation
+
+// BindMotionScaler registers an optional per-context animation speed scaler
+// (used by Ctrl+Option+M's global playback speed) and removes it on cleanup.
+func BindMotionScaler(c *ui.Context, scale func(ui.Animation) ui.Animation) {
+	if c == nil || scale == nil {
+		return
+	}
+	ctxMotionScalers.Store(c, scale)
+	ui.OnCleanup(func() {
+		ctxMotionScalers.Delete(c)
+	})
+}
+
+func scaleAnim(c *ui.Context, a ui.Animation) ui.Animation {
+	if c == nil {
+		return a
+	}
+	if v, ok := ctxMotionScalers.Load(c); ok {
+		if fn, ok := v.(func(ui.Animation) ui.Animation); ok && fn != nil {
+			return fn(a)
+		}
+	}
+	return a
+}
+
 // Show builds the cover. For static covers (Place == nil), it avoids reactive
 // Watch/binding overhead on fixed properties while still supporting reactive
 // HoldArt and Video playback.
@@ -80,6 +112,7 @@ func (cv Cover) Show() ui.Element {
 }
 
 func showStaticCover(cv Cover) ui.Element {
+	c := ui.Current()
 	var heldSig *ui.Signal[ui.ImageSource]
 	if cv.ArtTemplate != "" && cv.HoldArt != nil {
 		sig, rel := cv.HoldArt(cv.ArtTemplate, cv.ArtPx)
@@ -95,6 +128,28 @@ func showStaticCover(cv Cover) ui.Element {
 			}
 		}
 		return cv.Image
+	}
+
+	var revealAnim *ui.Animated
+	if heldSig != nil {
+		hasImg := func() bool { return resolvedImage() != nil }
+		initReveal := float32(0)
+		if ui.Untrack(hasImg) {
+			initReveal = 1
+		}
+		revealAnim = ui.NewAnimated(initReveal, ui.Animation{Duration: coverReveal, Ease: ui.EaseOut})
+		wasHasImg := initReveal > 0.5
+		ui.Watch(hasImg, func(has, _ bool) {
+			if has == wasHasImg {
+				return
+			}
+			wasHasImg = has
+			if has {
+				revealAnim.Animate(1, scaleAnim(c, ui.Animation{Duration: coverReveal, Ease: ui.EaseOut}))
+			} else {
+				revealAnim.Jump(0)
+			}
+		})
 	}
 
 	videoAlive := func(p *ui.VideoPlayer) bool {
@@ -130,7 +185,7 @@ func showStaticCover(cv Cover) ui.Element {
 			}
 			return st
 		}, func(next, _ staticVideoState) {
-			videoAnim.Set(next.target)
+			videoAnim.Animate(next.target, scaleAnim(c, ui.Animation{Duration: coverSwap, Ease: ui.EaseInOut, NonMotion: true}))
 			if next.active {
 				shownPlayer.Set(cv.Video)
 			} else {
@@ -200,10 +255,11 @@ func showStaticCover(cv Cover) ui.Element {
 			} else {
 				imgAttrs = append(imgAttrs, s.Radius(cv.Radius))
 			}
-			if opacity < 0.999 {
-				imgAttrs = append(imgAttrs, s.Opacity(opacity))
-			}
 			if heldSig != nil {
+				op := opacity
+				imgAttrs = append(imgAttrs, ui.LiveOpacity(func() float32 {
+					return op * revealAnim.Get()
+				}))
 				ui.Show(func() bool { return resolvedImage() != nil }, func() {
 					img := ui.Image(resolvedImage).Fit(ui.Cover)
 					if gray {
@@ -212,6 +268,9 @@ func showStaticCover(cv Cover) ui.Element {
 					img.Style(imgAttrs...)
 				})
 			} else if cv.Image != nil {
+				if opacity < 0.999 {
+					imgAttrs = append(imgAttrs, s.Opacity(opacity))
+				}
 				img := ui.Image(func() ui.ImageSource { return cv.Image }).Fit(ui.Cover)
 				if gray {
 					img = img.Grayscale(true)
@@ -317,6 +376,7 @@ type artIdentity struct {
 }
 
 func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Element {
+	c := ui.Current()
 	videoAlive := func(p *ui.VideoPlayer) bool {
 		return p != nil && p.Playing() && p.Err() == nil
 	}
@@ -414,6 +474,25 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		return read().Image
 	}
 
+	hasImg := func() bool { return resolvedImage() != nil }
+	initReveal := float32(0)
+	if ui.Untrack(hasImg) {
+		initReveal = 1
+	}
+	revealAnim := ui.NewAnimated(initReveal, ui.Animation{Duration: coverReveal, Ease: ui.EaseOut})
+	wasHasImg := initReveal > 0.5
+	ui.Watch(hasImg, func(has, _ bool) {
+		if has == wasHasImg {
+			return
+		}
+		wasHasImg = has
+		if has {
+			revealAnim.Animate(1, scaleAnim(c, ui.Animation{Duration: coverReveal, Ease: ui.EaseOut}))
+		} else {
+			revealAnim.Jump(0)
+		}
+	})
+
 	ui.Watch(func() coverState {
 		cv := read()
 		active := videoAlive(cv.Video)
@@ -429,7 +508,7 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		st.active = active
 		return st
 	}, func(next, _ coverState) {
-		videoAnim.Set(next.videoTarget)
+		videoAnim.Animate(next.videoTarget, scaleAnim(c, ui.Animation{Duration: coverSwap, Ease: ui.EaseInOut, NonMotion: true}))
 		if next.active {
 			shownPlayer.Set(next.player)
 		} else {
@@ -511,11 +590,11 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				ui.LiveOpacity(func() float32 {
-					dim := read().Dim
-					if dim <= 0 {
-						return 1
+					op := float32(1)
+					if dim := read().Dim; dim > 0 {
+						op = 1 - dim*(1-colorAnim.Get())
 					}
-					return 1 - dim*(1-colorAnim.Get())
+					return op * revealAnim.Get()
 				}),
 			)
 		})
@@ -525,7 +604,9 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 			ui.Image(resolvedImage).Fit(ui.Cover).Style(
 				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
-				ui.LiveOpacity(colorAnim),
+				ui.LiveOpacity(func() float32 {
+					return colorAnim.Get() * revealAnim.Get()
+				}),
 			)
 		})
 		ui.DynamicOn(shownPlayer.Get, func(p *ui.VideoPlayer) {
