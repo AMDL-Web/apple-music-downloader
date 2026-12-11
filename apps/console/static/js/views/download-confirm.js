@@ -44,19 +44,19 @@ function scopeTitle(include, names, count) {
 function scopeNote(include, hasAppearsOn) {
   switch (include) {
     case 'albums':
-      return "Albums only: full-length releases from Apple Music's Albums shelf.";
+      return 'Only full-length releases from the Albums shelf.';
     case 'singles':
-      return "Singles and EPs only: releases from Apple Music's Singles & EPs shelf.";
+      return 'Only releases from the Singles & EPs shelf.';
     case 'live':
-      return "Live only: concert recordings from Apple Music's Live shelf.";
+      return 'Only concert recordings from the Live shelf.';
     case 'compilations':
-      return "Compilations only: releases from Apple Music's Compilations shelf.";
+      return 'Only releases from the Compilations shelf.';
     case 'appears_on':
-      return "Appears On only: guest releases from Apple Music's Appears On shelf.";
+      return 'Only guest releases from the Appears On shelf.';
     default:
       return hasAppearsOn
-        ? "Queues all releases across the artist's primary shelves (Albums, Singles & EPs, Live, and Compilations), leaving Appears On out."
-        : "Queues all releases across the artist's primary Apple Music shelves.";
+        ? 'Queues all primary shelves, excluding Appears On.'
+        : 'Queues all primary Apple Music shelves.';
   }
 }
 

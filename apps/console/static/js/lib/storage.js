@@ -116,8 +116,8 @@ export function storageAdvice(sys, liveProbe = null) {
         title: 'Different volumes on the same physical disk',
         body:
           rel.same_filesystem && !rel.same_volume
-            ? 'Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks must be copied instead of moved atomically. Put both under one shared mount or move the temporary folder onto the Downloads volume.'
-            : 'Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur a full extra copy and double disk writes with no speed benefit — move the temporary folder to the Downloads volume for instant moves.',
+            ? 'Separate mounts force full copies — share one mount or move Temp to Downloads.'
+            : 'Extra full copy and double writes with no speed gain — move Temp to Downloads volume.',
         metrics,
         probeError,
         activeDownloads,
@@ -132,8 +132,8 @@ export function storageAdvice(sys, liveProbe = null) {
         icon: 'info',
         title: dlNetwork ? 'Cross-volume: keeping fast local temporary folder' : 'Cross-volume: temporary folder is much faster',
         body: dlNetwork
-          ? 'Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is recommended so decryption, remuxing and tagging stay fast and the network share sees one sequential write per track.'
-          : 'Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryption, remuxing and tagging stay fast while Downloads receives a single sequential copy.',
+          ? 'Keep Temp local so remuxing and tagging avoid extra network round-trips.'
+          : 'Keep separate so processing stays fast and Downloads sees one sequential write.',
         metrics,
         probeError,
         activeDownloads,
@@ -147,7 +147,7 @@ export function storageAdvice(sys, liveProbe = null) {
         role: 'warning',
         icon: 'triangle-alert',
         title: 'Cross-volume: consider moving the temporary folder',
-        body: 'Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Moving the temporary folder onto the Downloads volume enables instant atomic moves and avoids extra cross-disk copies.',
+        body: 'Speeds are similar — move Temp to Downloads volume for instant zero-copy moves.',
         metrics,
         probeError,
         activeDownloads,
@@ -161,7 +161,7 @@ export function storageAdvice(sys, liveProbe = null) {
         role: 'neutral',
         icon: 'info',
         title: 'Downloads and temporary folders are on different volumes',
-        body: 'Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a faster temporary drive helps or whether moving it to the Downloads volume is better.',
+        body: 'Cross-volume copies are slower; test speed to decide whether to move Temp.',
         metrics,
         probeError,
         activeDownloads,

@@ -380,7 +380,7 @@ func TestALACEscapeRepairHelpFollowsSelectedOption(t *testing.T) {
 	}}
 	tt := ui.NewTester(a.View, 1280, 1400)
 	tt.Frame()
-	if !tt.HasText("Leaves damaged ALAC packets untouched.") {
+	if !tt.HasText("Keeps raw decrypted packets; damaged frames may click.") {
 		t.Fatalf("none mode missing expected help: %q", tt.Texts())
 	}
 	if tt.HasText("VAR(16)/AR24") {

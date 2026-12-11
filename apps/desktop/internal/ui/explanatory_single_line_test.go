@@ -1,0 +1,342 @@
+package ui
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+)
+
+// TestExplanatoryTextSingleLine enforces the UI constraint that every
+// explanatory text (wizard subtitles, diagram captions, impact fact bodies,
+// option descriptions, settings help lines, account notices, storage advice,
+// sync guide copy, and dialog/empty-state explanations) must stay on a single
+// line at standard desktop width (1280 DIP) across all 4 locales
+// (en, zh-Hans, zh-Hant, ja).
+func TestExplanatoryTextSingleLine(t *testing.T) {
+	// Not t.Parallel(): setTestLocale mutates process-wide MYGO_LOCALE.
+	ui.TakeTurn(t)
+
+	const stdW float32 = 1280
+
+	type fontSpec struct {
+		size float32
+		lh   float32
+	}
+
+	measureSingleLine := func(locale string, fs fontSpec) float32 {
+		sample := "Ag"
+		if locales.IsCJK(locale) {
+			sample = "中文"
+		}
+		var h float32
+		mtt := stillTester(func() {
+			el := ui.Text(sample).Style(style.FontSize(fs.size), style.LineHeight(fs.lh))
+			ui.Effect(func() {
+				if sz := el.Size().Get(); sz.Height > 0 {
+					h = sz.Height
+				}
+			})
+		}, 400, 80)
+		mtt.SetLocale(locale)
+		mtt.Frame()
+		mtt.Close()
+		if h <= 0 {
+			h = fs.size * fs.lh
+		}
+		return h
+	}
+
+	for _, loc := range []string{"en", "zh-Hans", "zh-Hant", "ja"} {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+
+			// Measure single-line baselines once per font spec for this locale.
+			refH := map[fontSpec]float32{}
+			getRef := func(size, lh float32) float32 {
+				spec := fontSpec{size: size, lh: lh}
+				if h, ok := refH[spec]; ok {
+					return h
+				}
+				h := measureSingleLine(loc, spec)
+				refH[spec] = h
+				return h
+			}
+
+			assertOneLine := func(tt *ui.Tester, where, text string, size, lh float32) {
+				t.Helper()
+				if text == "" {
+					return
+				}
+				r, ok := tt.Find(text)
+				if !ok {
+					t.Errorf("[%s] %s: text not found: %q", loc, where, text)
+					return
+				}
+				single := getRef(size, lh)
+				if r.H > single*1.45 {
+					t.Errorf("[%s] %s: wrapped past 1 line (h=%.1f > 1.45*%.1f, w=%.1f): %q", loc, where, r.H, single, r.W, text)
+				}
+			}
+
+			// assertOneLineInBox lays out explanatory text inside its real container
+			// width (for dialogs, notices, and advice cards with fixed max widths).
+			assertOneLineInBox := func(where, text string, boxW, size, lh float32) {
+				t.Helper()
+				if text == "" {
+					return
+				}
+				var h float32
+				btt := stillTester(func() {
+					ui.Box().Style(style.Width(boxW)).Children(func() {
+						el := ui.Text(text).Style(style.Width(style.Fill), style.FontSize(size), style.LineHeight(lh))
+						ui.Effect(func() {
+							if sz := el.Size().Get(); sz.Height > 0 {
+								h = sz.Height
+							}
+						})
+					})
+				}, boxW+40, 200)
+				btt.SetLocale(loc)
+				btt.Frame()
+				btt.Close()
+				single := getRef(size, lh)
+				if h > single*1.45 {
+					t.Errorf("[%s] %s: wrapped past 1 line in %.0fpx box (h=%.1f > 1.45*%.1f): %q", loc, where, boxW, h, single, text)
+				}
+			}
+
+			// --- 1. Upgrade Wizards (Faststart M4A & Legacy Wrapper) ---
+			s := mode.DefaultSettings()
+			s.Mode = mode.Standalone
+			a, _ := newTestApp(s)
+			a.Store.Upgrades.Loaded = true
+			a.Store.Upgrades.Tools = []client.UpgradeTool{
+				{
+					ID:         client.UpgradeToolFaststartM4A,
+					MinVersion: "2.5.0",
+					State:      client.UpgradeStateIdle,
+					Options: client.UpgradeOptions{
+						Scope:           client.UpgradeScopeDB,
+						PreserveModTime: client.UpgradeBoolPtr(true),
+					},
+					Probe: &client.UpgradeProbeSummary{
+						Scanned:        1420,
+						Actionable:     312,
+						Compliant:      1108,
+						EstimatedBytes: 184 * (1 << 30) / 10,
+						Scope:          client.UpgradeScopeDB,
+					},
+				},
+			}
+
+			tt := stillTester(a.View, stdW, 800)
+			t.Cleanup(func() {
+				tt.SetLocale("")
+				tt.Close()
+			})
+			tt.SetLocale(loc)
+
+			// 1a. Faststart M4A wizard: Steps 1, 2, 3, Scanning, Running, Done.
+			a.OpenUpgradeGuide(true)
+			tt.Frame()
+			assertOneLine(tt, "faststart-step1-sub", locales.UpgradeGuideSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, "faststart-step1-old-cap", locales.UpgradeFaststartCompareOldCaption(), 12, 1.45)
+			assertOneLine(tt, "faststart-step1-new-cap", locales.UpgradeFaststartCompareNewCaption(), 12, 1.45)
+
+			a.Store.Upgrades.Tools[0].State = client.UpgradeStateScanning
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "faststart-scanning-sub", locales.UpgradeGuideScanningSubtitle(), 13.5, 1.55)
+			a.Store.Upgrades.Tools[0].State = client.UpgradeStateIdle
+
+			a.su.upgradeStep = 1
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "faststart-step2-sub", locales.UpgradeStepEffectsSub(), 13.5, 1.55)
+			for _, f := range faststartEffectFacts() {
+				assertOneLine(tt, "faststart-step2-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			a.su.upgradeStep = 2
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "faststart-step3-sub", locales.UpgradeStepConfirmSub(), 13.5, 1.55)
+			assertOneLine(tt, "faststart-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
+			assertOneLine(tt, "faststart-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
+
+			a.su.upgradeScopeSig.Set(1)
+			tt.Frame()
+			assertOneLine(tt, "faststart-step3-scope-dir", locales.UpgradeScopeDirDesc(), 12.5, 1.45)
+			a.su.upgradeScopeSig.Set(0)
+
+			a.Store.Upgrades.Tools[0].State = client.UpgradeStateRunning
+			a.Store.Upgrades.Tools[0].Progress = &client.UpgradeProgress{Phase: "running", Processed: 10, Total: 312, CurrentItem: "01. Track.m4a"}
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "faststart-running-sub", locales.UpgradeGuideRunningSubtitle(), 13.5, 1.55)
+
+			a.Store.Upgrades.Tools[0].State = client.UpgradeStateDone
+			a.Store.Upgrades.Tools[0].LastRun = &client.UpgradeRunSummary{Migrated: 312, DurationMS: 12000}
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
+
+			// 1b. Legacy Wrapper upgrade wizard: Steps 1, 2.
+			legacy := &mode.LegacyWrapper{
+				WrapperAddress: "http://127.0.0.1:20020",
+				HasWrapperDir:  true,
+				Accounts:       []mode.LegacyAccount{{ID: "1", Name: "demo@example.com"}},
+			}
+			a.OpenUpgrade(legacy)
+			tt.Frame()
+			assertOneLine(tt, "legacy-step1-sub", locales.SetupUpgradeStepOverviewSub(), 13.5, 1.55)
+			for _, f := range legacyOverviewFacts() {
+				assertOneLine(tt, "legacy-step1-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			a.su.upgradeStep = 1
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "legacy-step2-sub", locales.SetupUpgradeStepConfirmSub(), 13.5, 1.55)
+			assertOneLine(tt, "legacy-step2-dir", locales.SetupUpgradeWrapperDirSub(), 13, 1.55)
+
+			// --- 2. Settings screens (Migrations + all configField helps) ---
+			sa, _ := newTestApp(remoteSettings())
+			sa.Store.Server.Read = time.Now()
+			sa.Store.Server.Wrapper = &client.WrapperStatus{}
+			sa.Store.Upgrades.Loaded = true
+			sa.Store.Upgrades.Tools = a.Store.Upgrades.Tools
+			sa.Store.Config.Values = map[string]any{
+				"catalog": map[string]any{
+					"language": "",
+				},
+				"download": map[string]any{
+					"quality_priority":     []any{"alac", "aac"},
+					"check_integrity":      true,
+					"alac_escape_repair":   "end_only",
+					"cover_format":         "jpg",
+					"embed_cover":          true,
+					"motion_cover_files":   []any{"square"},
+					"embed_lyrics":         true,
+					"downloads_dir":        "/music",
+					"temp_dir":             "/music/.tmp",
+					"library_path_format":  "library/{AlbumName}/{SongNumber}",
+					"playlist_path_format": "playlists/{PlaylistName}",
+					"station_path_format":  "stations/{StationName}",
+				},
+				"library_sync": map[string]any{
+					"enabled": true,
+				},
+			}
+			sa.GoSettings("quality")
+			stt := stillTester(sa.View, stdW, 5600)
+			t.Cleanup(func() {
+				stt.SetLocale("")
+				stt.Close()
+			})
+			stt.SetLocale(loc)
+			stt.Frame()
+
+			assertOneLine(stt, "settings-migrations-sub", locales.SettingsMigrationsSub(), 12.5, 1.45)
+			for i := range configFields {
+				f := &configFields[i]
+				if sa.fieldHidden(f) {
+					continue
+				}
+				if help := f.Help(); help != "" {
+					assertOneLine(stt, "settings-field-help:"+f.key, help, 11.5, 1.45)
+				}
+				if f.helpValFn != nil {
+					if f.key == "download.alac_escape_repair" {
+						dl := sa.Store.Config.Values["download"].(map[string]any)
+						for _, modeVal := range []string{"none", "end_only", "conceal"} {
+							dl["alac_escape_repair"] = modeVal
+							sa.Sync()
+							stt.Frame()
+							if help := f.helpValFn(modeVal); help != "" {
+								assertOneLine(stt, "settings-field-valhelp:"+f.key+"="+modeVal, help, 11.5, 1.45)
+							}
+						}
+					} else if help := f.helpValFn(sa.configVal(f.key)); help != "" {
+						assertOneLine(stt, "settings-field-valhelp:"+f.key, help, 11.5, 1.45)
+					}
+				}
+			}
+
+			// --- 3. Setup Hero Subtitles (440px = setupWidth - 16, fs 13) ---
+			for name, txt := range map[string]string{
+				"setup-welcome":       locales.SetupWelcomeSubtitle(),
+				"setup-signin":        locales.SetupSignInSubtitle(),
+				"setup-ready":         locales.SetupReadySubtitle(),
+				"setup-remote":        locales.SetupRemoteSubtitle(),
+				"setup-remotewrapper": locales.SetupRemoteWrapperSubtitle(),
+				"setup-ready-rw":      locales.SetupReadyRemoteWrapperSubtitle(),
+			} {
+				assertOneLineInBox(name, txt, 440, 13, 1.5)
+			}
+
+			// --- 4. Sync Guide Dialog (428px inner, fs 12.5 / 11.5) ---
+			assertOneLineInBox("sync-guide-how", locales.SyncGuideHowItWorks(), 428, 12.5, 1.45)
+			assertOneLineInBox("sync-guide-master", locales.SyncGuideAlsoEnableMasterHelp(), 382, 11.5, 1.45)
+			assertOneLineInBox("sync-guide-fresh", locales.SyncGuideStartFreshDesc(), 428, 12, 1.45)
+			assertOneLineInBox("sync-guide-continue", locales.SyncGuideContinueOldDesc(), 428, 12, 1.45)
+
+			// --- 5. Account Notices & Storage Advice Cards (742px / 738px, fs 12) ---
+			assertOneLineInBox("account-notice-limit", locales.AccountNoticeDeviceLimit(), 742, 12, 1.45)
+			assertOneLineInBox("account-notice-login", locales.AccountNoticeNeedsLogin(), 742, 12, 1.45)
+			for name, txt := range map[string]string{
+				"storage-same-disk":    locales.StorageSameDiskBody(),
+				"storage-same-fs":      locales.StorageSameFSBody(),
+				"storage-keep-network": locales.StorageKeepNetworkTempBody(),
+				"storage-keep-fast":    locales.StorageKeepFastTempBody(),
+				"storage-move-dl":      locales.StorageMoveToDownloadsBody(),
+				"storage-untested":     locales.StorageUntestedBody(),
+			} {
+				assertOneLineInBox(name, txt, 738, 12, 1.45)
+			}
+
+			// --- 6. Confirmation Dialogs, Device Sheet, Library & Artist Dialogs ---
+			for name, txt := range map[string]string{
+				"confirm-folder":      locales.FieldConfirmFolderBody(),
+				"confirm-names":       locales.FieldConfirmNamesBody(),
+				"confirm-move-temp":   locales.StorageConfirmMoveBody(),
+				"account-remove":      locales.AccountRemoveBody(),
+				"account-sync-reset":  locales.AccountSyncResetAccountBody("demo@example.com"),
+				"library-bulk-albums": locales.LibraryBulkAlbumsNote(),
+			} {
+				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
+			}
+			assertOneLineInBox("library-bulk-syncing", locales.LibraryBulkSyncingNote(), 428, 11.5, 1.45)
+			assertOneLineInBox("devices-summary", locales.AccountDevicesSummary(10, 10), 508, 12.5, 1.45)
+			assertOneLineInBox("devices-reauth", locales.AccountDevicesReauthRequired(), 508, 12.5, 1.45)
+
+			for name, txt := range map[string]string{
+				"queue-delete":          locales.QueueDeleteBody(),
+				"queue-clear-queue":     locales.QueueClearQueueBody(),
+				"queue-clear-history":   locales.QueueClearHistoryBody(),
+				"artist-confirm-excl":   locales.ArtistConfirmAllBodyExcluding(),
+				"artist-confirm-all":    locales.ArtistConfirmAllBodyAll(),
+				"artist-confirm-albums": locales.ArtistConfirmAlbumsBody(),
+				"artist-confirm-single": locales.ArtistConfirmSinglesBody(),
+				"artist-confirm-live":   locales.ArtistConfirmLiveBody(),
+				"artist-confirm-comp":   locales.ArtistConfirmCompilationsBody(),
+				"artist-confirm-appear": locales.ArtistConfirmAppearsOnBody(),
+			} {
+				assertOneLineInBox(name, txt, 408, 12.5, 1.45)
+			}
+			for name, txt := range map[string]string{
+				"library-reason-disabled": locales.LibraryReasonDisabled(),
+				"library-reason-notoken":  locales.LibraryReasonNoToken(),
+				"library-reason-refused":  locales.LibraryReasonTokenRefused(),
+			} {
+				assertOneLineInBox(name, txt, 420, 12.5, 1.45)
+			}
+		})
+	}
+}
