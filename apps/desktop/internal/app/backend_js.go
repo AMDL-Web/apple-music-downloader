@@ -8,9 +8,9 @@ import (
 	"amdl/apps/desktop/internal/mode"
 )
 
-// A browser runs no backend of its own: the build for it is the demo
-// (Options.Demo), which offers no standalone mode, and asking for one says
-// so.
+// A browser runs no backend of its own: it offers no standalone mode, and
+// connects either to the in-memory demo (default) or to a remote backend named
+// by ?remote=. Asking for standalone mode says so.
 
 type standaloneBackend struct{ backend *ownBackend }
 

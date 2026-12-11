@@ -1,0 +1,71 @@
+package app
+
+import (
+	"net/url"
+	"runtime"
+	"strings"
+
+	"amdl/apps/desktop/internal/mode"
+)
+
+// loadBrowserRemote configures an in-memory remote session for a js/wasm
+// build pointed at a real backend via ?remote=, skipping local filesystem
+// paths and desktop upgrade wizards.
+func (a *App) loadBrowserRemote() {
+	a.settings = mode.DefaultSettings()
+	a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
+	a.settings.V24UpgradeDismissed = true
+	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
+}
+
+// ResolveBrowserOptions applies browser-specific defaults to opts. In a
+// js/wasm build, ?remote= in window.location.search points the app at a real
+// backend (with ?remote=/ or ?remote=same-origin resolving to the page's own
+// origin); otherwise the browser build falls back to the in-memory demo.
+func ResolveBrowserOptions(opts Options) Options {
+	return resolveBrowserOptions(opts, runtime.GOOS, browserRemoteURL)
+}
+
+func resolveBrowserOptions(opts Options, goos string, readRemote func() string) Options {
+	if goos != "js" || opts.Demo || opts.Remote != "" {
+		return opts
+	}
+	if readRemote != nil {
+		if remote := strings.TrimSpace(readRemote()); remote != "" {
+			opts.Remote = remote
+			return opts
+		}
+	}
+	opts.Demo = true
+	return opts
+}
+
+// resolveBrowserRemote parses ?remote=<target> from a browser query string.
+// "/", "same-origin", "origin", or any root-relative path resolves against
+// pageOrigin so a local preview shell can reverse-proxy /api/v1 on the same
+// origin without CORS.
+func resolveBrowserRemote(rawQuery, pageOrigin string) string {
+	rawQuery = strings.TrimPrefix(strings.TrimSpace(rawQuery), "?")
+	if rawQuery == "" {
+		return ""
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return ""
+	}
+	remote := strings.TrimSpace(q.Get("remote"))
+	if remote == "" {
+		return ""
+	}
+	origin := strings.TrimRight(strings.TrimSpace(pageOrigin), "/")
+	if remote == "/" || strings.EqualFold(remote, "same-origin") || strings.EqualFold(remote, "origin") {
+		return origin
+	}
+	if strings.HasPrefix(remote, "/") {
+		if origin == "" {
+			return ""
+		}
+		return origin
+	}
+	return remote
+}
