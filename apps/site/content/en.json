@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AMDL — Self-hosted Apple Music downloader",
-    "description": "Self-hosted pure-Go Apple Music downloader with zero external wrapper or FFmpeg. Saves tagged ALAC, Dolby Atmos, and AAC files via desktop app, web console, TUI, CLI, and MCP.",
+    "description": "Self-hosted pure-Go Apple Music downloader with zero external wrapper or FFmpeg. Saves tagged ALAC, FLAC, Dolby Atmos, and AAC via desktop app, web console, TUI, CLI, and MCP.",
     "ogAlt": "The AMDL headline beside three album covers, showing Apple Music on your own disk."
   },
   "ui": {
@@ -38,7 +38,7 @@
   "hero": {
     "eyebrow": "Self-hosted · Zero external tools · AGPL-3.0",
     "title": "Apple Music,\non your own disk",
-    "lead": "Pass a link, search, or query `isrc:`. AMDL downloads, decrypts, verifies, and tags tracks into **finished .m4a files on your disk** in pure Go — via the native desktop app, web console, terminal UI, CLI, or MCP.",
+    "lead": "Pass a link, search, or query `isrc:`. AMDL downloads, decrypts, verifies, and tags tracks into **finished .m4a or .flac files on your disk** in pure Go — via the native desktop app, web console, terminal UI, CLI, or MCP.",
     "primaryCta": "Get AMDL",
     "secondaryCta": "GitHub Releases",
     "source": "View source",
@@ -151,7 +151,7 @@
   },
   "formats": {
     "title": "Formats and codec priority",
-    "lead": "Download ALAC up to 24-bit / 192 kHz by default, or order a fallback chain across Dolby Atmos, Dolby Digital, and AAC — every codec muxed and packet-verified in pure Go.",
+    "lead": "Download ALAC up to 24-bit / 192 kHz (or convert losslessly to FLAC in pure Go), or order a fallback chain across Dolby Atmos, Dolby Digital, and AAC — all packet-verified in Go.",
     "file": {
       "codec": "Quality",
       "cover": "Cover art",
@@ -166,7 +166,7 @@
       "head": "Tried in your priority order"
     },
     "rows": {
-      "alac": "Apple Lossless up to 24-bit / 192 kHz; Rice & terminator checks.",
+      "alac": "Lossless up to 24-bit / 192 kHz (optional pure-Go FLAC output).",
       "ec3": "Dolby Atmos spatial audio; ETSI CRC-16 frame verification.",
       "aac": "256 kbps stereo audio; AAC raw_data_block header checks.",
       "he": "Efficient low-bitrate AAC fallback; explicit and reorderable."
@@ -303,7 +303,7 @@
     "releases": "GitHub Releases"
   },
   "footer": {
-    "tagline": "Self-hosted pure-Go AGPL-3.0 tool that saves Apple Music to your own disk as .m4a files.",
+    "tagline": "Self-hosted pure-Go AGPL-3.0 tool that saves Apple Music to your disk as .m4a or .flac.",
     "notice": "Requires your own Apple Music subscription. Each install is self-hosted for one person, with no accounts or built-in auth. Catalog reads use Apple's undocumented web-player API, which can change without notice.",
     "docs": {
       "title": "Documentation",

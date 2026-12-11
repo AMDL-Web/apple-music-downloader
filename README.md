@@ -15,7 +15,7 @@
 
 Measured live: **0.99 s** for a Dolby Atmos track, **1.3 s** for Lossless ALAC, and **4.49 s** for a **24-bit/192 kHz Hi-Res** track.
 
-Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 39 capabilities.
+Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 39 capabilities.
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon (.dmg)"></a>
@@ -52,9 +52,9 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 
 ## Other highlights
 
-- **Full-fidelity audio, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), Dolby Atmos (`ec3` / `ac3`), AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
+- **Full-fidelity audio, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion (`download.lossless_format: "flac"` + opt-in library migration wizard, zero `ffmpeg`), Dolby Atmos (`ec3` / `ac3`), AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
 - **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
-- **Hands-free automation:** Automated Apple Music library sync plus 7 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **Telegram**, **Bark**, **ntfy**) and custom exec hooks.
+- **Hands-free automation & diagnostics:** Automated Apple Music library sync, 7 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **Telegram**, **Bark**, **ntfy**) plus custom exec hooks, and an always-on Flight Recorder with one-click sanitized diagnostic ZIP export.
 
 <a id="web-console"></a>
 
@@ -137,12 +137,12 @@ Songs, albums, and artists converge into one deduplicated library under `downloa
 downloads/
 ├── library/{PrimaryAlbumArtist}/{AlbumName}/
 │   ├── cover.jpg
-│   └── 01. {SongName}.m4a        # + optional .lrc / .ttml and CD1/ disc subfolders
+│   └── 01. {SongName}.m4a        # or .flac (lossless_format=flac) + optional .lrc / .ttml and CD1/ disc subfolders
 ├── playlists/{PlaylistName}/
 └── stations/{StationName}/
 ```
 
-Configure path templates and runtime settings in [`configs/config.example.yaml`](configs/config.example.yaml) ([docs/configuration.md](docs/configuration.md) · [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)). Trigger media-server refreshes or notifications on job events with [`configs/hooks.example.yaml`](configs/hooks.example.yaml) and 7 built-in presets, or auto-download newly added Apple Music library songs via **Library sync** ([docs/automation.md](docs/automation.md)).
+Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial overrides in `configs/config.yaml` (full reference in [`configs/config.example.yaml`](configs/config.example.yaml), [docs/configuration.md](docs/configuration.md), and [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)). Trigger media-server refreshes or notifications on job events with 7 built-in webhook presets or optional exec hooks ([`configs/hooks.example.yaml`](configs/hooks.example.yaml)), or auto-download newly added Apple Music library songs via **Library sync** ([docs/automation.md](docs/automation.md)).
 
 ## Documentation
 
@@ -150,7 +150,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 | --- | --- |
 | [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, in-process account login, background service |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose, single-container NAS/VPS image, Cloudflare WARP `catalog.proxy`, mounts, `PUID`/`PGID`, reverse proxies |
-| [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` reference, live vs restart vs file-only keys, reload & restart |
+| [docs/configuration.md](docs/configuration.md) | SQLite runtime config (`amdl.db`), optional `config.yaml` overrides, `AMDL_*` env vars, live vs restart keys |
 | [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 4-tool progressive-disclosure MCP server |
 | [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |
 | [docs/architecture.md](docs/architecture.md) | Process lifecycle, package boundaries, storage, [repository layout](docs/architecture.md#repository-layout), and [reading map](docs/architecture.md#reading-map) |
