@@ -117,15 +117,20 @@ type ALACToFLACMigrateResult struct {
 // bytes) and reports whether it is an unencrypted ALAC .m4a eligible for
 // lossless FLAC conversion.
 func ProbeALACToFLAC(path string) (ALACToFLACProbeResult, error) {
+	res, _, err := probeALACToFLACWithLayout(path)
+	return res, err
+}
+
+func probeALACToFLACWithLayout(path string) (ALACToFLACProbeResult, *ammp4.MP4Layout, error) {
 	lstat, err := os.Lstat(path)
 	if err != nil {
-		return ALACToFLACProbeResult{}, err
+		return ALACToFLACProbeResult{}, nil, err
 	}
 	if lstat.Mode()&os.ModeSymlink != 0 {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "symlink", FileSize: lstat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "symlink", FileSize: lstat.Size()}, nil, nil
 	}
 	if !lstat.Mode().IsRegular() {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_regular_file", FileSize: lstat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_regular_file", FileSize: lstat.Size()}, nil, nil
 	}
 	if isFLACFilePath(path) || isFLACMagic(path) {
 		if si, err := readFLACStreamInfo(path); err == nil {
@@ -134,67 +139,67 @@ func ProbeALACToFLAC(path string) (ALACToFLACProbeResult, error) {
 				FileSize:   lstat.Size(),
 				BitDepth:   si.BitsPerSample,
 				SampleRate: si.SampleRate,
-			}, nil
+			}, nil, nil
 		}
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_flac", FileSize: lstat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_flac", FileSize: lstat.Size()}, nil, nil
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return ALACToFLACProbeResult{}, err
+		return ALACToFLACProbeResult{}, nil, err
 	}
 	defer func() { _ = f.Close() }()
 	stat, err := f.Stat()
 	if err != nil {
-		return ALACToFLACProbeResult{}, err
+		return ALACToFLACProbeResult{}, nil, err
 	}
 
 	boxes, err := readTopLevelMP4Boxes(f, stat.Size())
 	if err != nil {
 		if errors.Is(err, errInvalidTopLevelMP4) {
-			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_mp4", FileSize: stat.Size()}, nil
+			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_mp4", FileSize: stat.Size()}, nil, nil
 		}
-		return ALACToFLACProbeResult{}, err
+		return ALACToFLACProbeResult{}, nil, err
 	}
 	var moov topLevelMP4Box
 	hasMoov := false
 	for _, b := range boxes {
 		switch b.typ {
 		case "moof":
-			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "fragmented", FileSize: stat.Size()}, nil
+			return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "fragmented", FileSize: stat.Size()}, nil, nil
 		case "moov":
 			moov, hasMoov = b, true
 		}
 	}
 	if !hasMoov {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil, nil
 	}
 	if traks, err := countMP4TracksAt(f, moov); err != nil {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil, nil
 	} else if traks != 1 {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "multi_track", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "multi_track", FileSize: stat.Size()}, nil, nil
 	}
 
 	entries, err := readMP4AudioEntries(path)
 	if err != nil {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil, nil
 	}
 	if len(entries) != 1 {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "multi_track", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "multi_track", FileSize: stat.Size()}, nil, nil
 	}
 	if entries[0].codec == "enca" || entries[0].codec == "encv" {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "encrypted", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "encrypted", FileSize: stat.Size()}, nil, nil
 	}
 	if entries[0].codec != "alac" {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_alac", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "not_alac", FileSize: stat.Size()}, nil, nil
 	}
 	alacEntry := &entries[0]
 	layout, err := ammp4.InspectMP4Layout(f, stat.Size())
 	if err != nil || len(layout.Tracks) != 1 || layout.Tracks[0].ALAC == nil {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "invalid_layout", FileSize: stat.Size()}, nil, nil
 	}
 	if _, ok := alacToFLACChannelOrder(int(layout.Tracks[0].ALAC.Channels)); !ok {
-		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "unsupported_channel_layout", FileSize: stat.Size()}, nil
+		return ALACToFLACProbeResult{Status: ALACToFLACUnsupported, Reason: "unsupported_channel_layout", FileSize: stat.Size()}, nil, nil
 	}
 
 	// Only check whether an embedded cover exceeds 16 MiB when moov itself is
@@ -210,7 +215,7 @@ func ProbeALACToFLAC(path string) (ALACToFLACProbeResult, error) {
 		BitDepth:       alacEntry.bitDepth,
 		SampleRate:     alacEntry.sampleRate,
 		OversizedCover: oversizedCover,
-	}, nil
+	}, &layout, nil
 }
 
 // countMP4TracksAt counts direct "trak" children of moov using box headers only.
@@ -323,7 +328,7 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 	}
 	defer releaseSecond()
 
-	probe, err := ProbeALACToFLAC(path)
+	probe, layout, err := probeALACToFLACWithLayout(path)
 	if err != nil {
 		return ALACToFLACMigrateResult{}, err
 	}
@@ -426,7 +431,7 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 		}
 	}()
 
-	transRes, err := transcodeALACToFLAC(ctx, path, tmpPath, level, tags, cover)
+	transRes, err := transcodeALACToFLACWithLayout(ctx, path, layout, tmpPath, level, tags, cover)
 	if err != nil {
 		return ALACToFLACMigrateResult{}, fmt.Errorf("transcode ALAC to FLAC: %w", err)
 	}

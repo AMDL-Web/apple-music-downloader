@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -402,9 +403,71 @@ func writeFLACBlockHeader(w io.Writer, blockType byte, isLast bool, payloadLen i
 // optional METADATA_BLOCK_PICTURE, VORBIS_COMMENT, and 16 KiB trailing PADDING,
 // then back-patches the finalized STREAMINFO (exact TotalSamples + MD5) and
 // SEEKTABLE in place.
+const alacSeqReadBufSize = 512 << 10
+
+var alacReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, alacSeqReadBufSize)
+		return &b
+	},
+}
+
+// seqWindowReader batches sequential sample reads over an io.ReaderAt so
+// transcoding an ALAC mdat (thousands of small packets) issues ~50-100 reads
+// instead of one pread syscall per packet. Non-sequential jumps transparently
+// refill the window at the requested offset.
+type seqWindowReader struct {
+	r     io.ReaderAt
+	buf   []byte
+	start int64
+	end   int64
+}
+
+func (w *seqWindowReader) readPacket(off int64, size int, scratch *[]byte) ([]byte, error) {
+	if size <= 0 {
+		return nil, nil
+	}
+	if off >= w.start && off+int64(size) <= w.end {
+		s := off - w.start
+		return w.buf[s : s+int64(size)], nil
+	}
+	if size > len(w.buf) {
+		if cap(*scratch) < size {
+			*scratch = make([]byte, size)
+		}
+		pkt := (*scratch)[:size]
+		if _, err := w.r.ReadAt(pkt, off); err != nil {
+			return nil, err
+		}
+		return pkt, nil
+	}
+	n, err := w.r.ReadAt(w.buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if n < size {
+		return nil, io.ErrUnexpectedEOF
+	}
+	w.start = off
+	w.end = off + int64(n)
+	return w.buf[:size], nil
+}
+
 func transcodeALACToFLAC(
 	ctx context.Context,
 	srcM4APath string,
+	dstFLACPath string,
+	compressionLevel int,
+	tags []flacTag,
+	cover []byte,
+) (flacTranscodeResult, error) {
+	return transcodeALACToFLACWithLayout(ctx, srcM4APath, nil, dstFLACPath, compressionLevel, tags, cover)
+}
+
+func transcodeALACToFLACWithLayout(
+	ctx context.Context,
+	srcM4APath string,
+	preLayout *ammp4.MP4Layout,
 	dstFLACPath string,
 	compressionLevel int,
 	tags []flacTag,
@@ -419,14 +482,18 @@ func transcodeALACToFLAC(
 		return flacTranscodeResult{}, fmt.Errorf("open source ALAC: %w", err)
 	}
 	defer srcFile.Close()
-	srcStat, err := srcFile.Stat()
-	if err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("stat source ALAC: %w", err)
-	}
 
-	layout, err := ammp4.InspectMP4Layout(srcFile, srcStat.Size())
-	if err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("inspect source ALAC layout: %w", err)
+	layout := preLayout
+	if layout == nil {
+		srcStat, err := srcFile.Stat()
+		if err != nil {
+			return flacTranscodeResult{}, fmt.Errorf("stat source ALAC: %w", err)
+		}
+		parsed, err := ammp4.InspectMP4Layout(srcFile, srcStat.Size())
+		if err != nil {
+			return flacTranscodeResult{}, fmt.Errorf("inspect source ALAC layout: %w", err)
+		}
+		layout = &parsed
 	}
 	var alacTrack *ammp4.SoundTrackInfo
 	for i := range layout.Tracks {
@@ -580,6 +647,9 @@ func transcodeALACToFLAC(
 
 	// 6. Stream ALAC packets -> PCM -> FLAC frames.
 	bytesPerSample := (bitDepth + 7) / 8
+	readBufPtr := alacReadBufPool.Get().(*[]byte)
+	defer alacReadBufPool.Put(readBufPtr)
+	seqReader := seqWindowReader{r: srcFile, buf: *readBufPtr}
 	var (
 		pktBuf         []byte
 		pcmBuf         []byte
@@ -614,11 +684,8 @@ func transcodeALACToFLAC(
 		if loc.Size <= 0 {
 			continue
 		}
-		if cap(pktBuf) < loc.Size {
-			pktBuf = make([]byte, loc.Size)
-		}
-		pkt := pktBuf[:loc.Size]
-		if _, err := srcFile.ReadAt(pkt, loc.Offset); err != nil {
+		pkt, err := seqReader.readPacket(loc.Offset, loc.Size, &pktBuf)
+		if err != nil {
 			return flacTranscodeResult{}, fmt.Errorf("read ALAC sample %d: %w", i, err)
 		}
 		chans, n, err := alacDec.DecodePacket(pkt)
@@ -671,10 +738,15 @@ func transcodeALACToFLAC(
 // interleaved PCM bytes expected by go-flac/pcm.FrameEncoder, reordering source
 // ALAC channels according to chanOrder (FLAC RFC 9639 §9.1.3).
 func packInterleavedLE(dst []byte, chans [][]int32, chanOrder []int, n, bytesPerSample int) {
+	if n <= 0 {
+		return
+	}
 	chCount := len(chanOrder)
 	switch {
 	case chCount == 2 && bytesPerSample == 2 && chanOrder[0] == 0 && chanOrder[1] == 1:
 		l, r := chans[0][:n], chans[1][:n]
+		_ = dst[n*4-1]
+		_ = r[n-1]
 		off := 0
 		for i := 0; i < n; i++ {
 			lv, rv := l[i], r[i]
@@ -686,6 +758,8 @@ func packInterleavedLE(dst []byte, chans [][]int32, chanOrder []int, n, bytesPer
 		}
 	case chCount == 2 && bytesPerSample == 3 && chanOrder[0] == 0 && chanOrder[1] == 1:
 		l, r := chans[0][:n], chans[1][:n]
+		_ = dst[n*6-1]
+		_ = r[n-1]
 		off := 0
 		for i := 0; i < n; i++ {
 			lv, rv := l[i], r[i]
