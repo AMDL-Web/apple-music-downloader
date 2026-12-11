@@ -47,7 +47,7 @@ export const FIELDS = [
     section: 'account',
     type: 'select',
     label: 'Catalog language',
-    help: `Names in tags and folders, so a change downloads albums again. ${RESTART}`,
+    help: `Used for tags and folders; changing redownloads albums. ${RESTART}`,
     defaultValue: '',
     restart: true,
     options: [
@@ -77,7 +77,6 @@ export const FIELDS = [
     section: 'account',
     type: 'token',
     label: 'Remote wrapper token',
-    help: 'Optional Bearer token for the remote wrapper above.',
     defaultValue: '',
   },
   // Quality
@@ -115,7 +114,6 @@ export const FIELDS = [
     section: 'quality',
     type: 'select',
     label: 'Highest ALAC sample rate',
-    help: 'Higher-rate ALAC versions are skipped.',
     defaultValue: 192000,
     options: [
       { value: 44100, label: '44.1 kHz' },
@@ -131,7 +129,6 @@ export const FIELDS = [
     section: 'quality',
     type: 'select',
     label: 'Highest ALAC bit depth',
-    help: 'Deeper ALAC versions are skipped.',
     defaultValue: 24,
     options: [
       { value: 16, label: '16-bit' },
@@ -203,7 +200,7 @@ export const FIELDS = [
     section: 'files',
     type: 'select',
     label: 'Multi-disc subfolder',
-    help: 'Multi-disc albums only; use {TrackNumber:02d} in Library to restart numbering per disc.',
+    help: 'Skipped for single-disc albums.',
     defaultValue: '',
     options: [
       { value: '', label: 'Off' },
@@ -220,7 +217,7 @@ export const FIELDS = [
     section: 'files',
     type: 'text',
     label: 'Multi-artist separator',
-    help: 'Joins multiple artists in path templates and embedded M4A artist tags, such as "; ", or leave blank to keep Apple’s wording.',
+    help: 'e.g. "; " for paths and tags; blank keeps Apple’s wording.',
     defaultValue: '',
   },
   // Lyrics & artwork
@@ -266,7 +263,7 @@ export const FIELDS = [
     section: 'lyrics_artwork',
     type: 'set',
     label: 'Save animated cover files',
-    help: 'Writes cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder. Typically 5-60 MiB each.',
+    help: 'Saves cover.mp4 / cover_tall.mp4 (~5–60 MiB each).',
     defaultValue: [],
     options: [
       { value: 'square', label: '1:1 Square' },
@@ -291,7 +288,7 @@ export const FIELDS = [
     section: 'lyrics_artwork',
     type: 'set',
     label: 'Lyrics files next to each track',
-    help: 'LRC suits most players; TTML keeps Apple’s word timing, translation and romanization, which Navidrome 0.63+ reads.',
+    help: 'LRC for most players; TTML keeps word timing and translations.',
     defaultValue: [],
     options: [
       { value: 'lrc', label: 'LRC' },
@@ -303,7 +300,7 @@ export const FIELDS = [
     section: 'lyrics_artwork',
     type: 'select',
     label: 'Lyrics timing',
-    help: 'Word by word is Enhanced LRC; songs Apple doesn’t time word by word stay line by line.',
+    help: 'Word by word uses Enhanced LRC when available.',
     defaultValue: 'line',
     options: [
       { value: 'line', label: 'Line by line' },
@@ -315,7 +312,7 @@ export const FIELDS = [
     section: 'lyrics_artwork',
     type: 'set',
     label: 'Extra lines in LRC',
-    help: 'Added under each LRC line when Apple has them; the translation is in the catalog language.',
+    help: 'Translations follow the catalog language.',
     defaultValue: [],
     options: [
       { value: 'translation', label: 'Translation' },
@@ -351,7 +348,7 @@ export const FIELDS = [
     section: 'jobs',
     type: 'switch',
     label: 'Check file integrity',
-    help: "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, and warns when source tail samples were lost.",
+    help: 'Catches truncated downloads and broken ALAC packets.',
     defaultValue: true,
   },
   {
@@ -359,12 +356,11 @@ export const FIELDS = [
     section: 'jobs',
     type: 'select',
     label: 'ALAC damaged-frame repair',
-    help: 'Applies when integrity check is on. Keep as-is leaves decrypted packets untouched; VAR(16)/AR24 click concealment smooths overwritten escape-frame tail samples to remove clicks (lossy; source-damage warnings remain).',
     defaultValue: 'end_only',
     options: [
-      { value: 'none', label: 'Keep as-is (untouched)' },
-      { value: 'end_only', label: 'End tag only (preserve source samples)' },
-      { value: 'conceal', label: 'VAR(16)/AR24 click concealment (lossy smoothing)' },
+      { value: 'none', label: 'Keep as-is', hint: 'Keeps raw decrypted packets; damaged frames may click.' },
+      { value: 'end_only', label: 'End tag only', hint: 'Patches missing terminators while keeping original samples.' },
+      { value: 'conceal', label: 'Click concealment (lossy)', hint: 'Smooths damaged tail samples to remove clicks.' },
     ],
   },
   {
@@ -382,7 +378,7 @@ export const FIELDS = [
     section: 'jobs',
     type: 'text',
     label: 'Catalog proxy',
-    help: 'HTTP/SOCKS5 proxy for Apple Music metadata, artwork, and account requests (e.g. WARP); media downloads stay direct.',
+    help: 'HTTP/SOCKS5 proxy for API and account calls; media stays direct.',
     placeholder: 'socks5://127.0.0.1:40000',
     probeTarget: 'catalog_proxy',
     defaultValue: '',

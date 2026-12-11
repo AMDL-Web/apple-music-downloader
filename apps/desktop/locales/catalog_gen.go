@@ -2749,25 +2749,25 @@ func (msgs Messages) ArtistConfirmEverythingTitle(name string) string {
 	return Catalog.Format(msgs.locale, "artistConfirmEverythingTitle", map[string]any{"name": name})
 }
 
-// ArtistConfirmAllBodyExcluding says "Queues all releases across the artist's primary shelves (Albums, Singles & EPs, Live, and Compilations), leaving Appe…"
+// ArtistConfirmAllBodyExcluding says "Queues all primary shelves, excluding Appears On."
 // in the language the app shows.
 func ArtistConfirmAllBodyExcluding() string {
 	return i18n.Say(func(l string) string { return In(l).ArtistConfirmAllBodyExcluding() })
 }
 
-// ArtistConfirmAllBodyExcluding says "Queues all releases across the artist's primary shelves (Albums, Singles & EPs, Live, and Compilations), leaving Appe…"
+// ArtistConfirmAllBodyExcluding says "Queues all primary shelves, excluding Appears On."
 // in the language of msgs.
 func (msgs Messages) ArtistConfirmAllBodyExcluding() string {
 	return Catalog.Format(msgs.locale, "artistConfirmAllBodyExcluding", nil)
 }
 
-// ArtistConfirmAllBodyAll says "Queues all releases across the artist's primary Apple Music shelves."
+// ArtistConfirmAllBodyAll says "Queues all releases from primary shelves."
 // in the language the app shows.
 func ArtistConfirmAllBodyAll() string {
 	return i18n.Say(func(l string) string { return In(l).ArtistConfirmAllBodyAll() })
 }
 
-// ArtistConfirmAllBodyAll says "Queues all releases across the artist's primary Apple Music shelves."
+// ArtistConfirmAllBodyAll says "Queues all releases from primary shelves."
 // in the language of msgs.
 func (msgs Messages) ArtistConfirmAllBodyAll() string {
 	return Catalog.Format(msgs.locale, "artistConfirmAllBodyAll", nil)
@@ -3193,13 +3193,13 @@ func (msgs Messages) QueueDeleteTitle(name string) string {
 	return Catalog.Format(msgs.locale, "queueDeleteTitle", map[string]any{"name": name})
 }
 
-// QueueDeleteBody says "The download and its history leave the queue. Files already saved stay on disk."
+// QueueDeleteBody says "Removes the item and its history; saved files stay on disk."
 // in the language the app shows.
 func QueueDeleteBody() string {
 	return i18n.Say(func(l string) string { return In(l).QueueDeleteBody() })
 }
 
-// QueueDeleteBody says "The download and its history leave the queue. Files already saved stay on disk."
+// QueueDeleteBody says "Removes the item and its history; saved files stay on disk."
 // in the language of msgs.
 func (msgs Messages) QueueDeleteBody() string {
 	return Catalog.Format(msgs.locale, "queueDeleteBody", nil)
@@ -4609,37 +4609,37 @@ func (msgs Messages) LibrarySyncFailedTitle() string {
 	return Catalog.Format(msgs.locale, "librarySyncFailedTitle", nil)
 }
 
-// LibraryReasonDisabled says "This account's Apple library is turned off. Enable it in Settings → Account."
+// LibraryReasonDisabled says "Turn on Apple Library in Settings → Account."
 // in the language the app shows.
 func LibraryReasonDisabled() string {
 	return i18n.Say(func(l string) string { return In(l).LibraryReasonDisabled() })
 }
 
-// LibraryReasonDisabled says "This account's Apple library is turned off. Enable it in Settings → Account."
+// LibraryReasonDisabled says "Turn on Apple Library in Settings → Account."
 // in the language of msgs.
 func (msgs Messages) LibraryReasonDisabled() string {
 	return Catalog.Format(msgs.locale, "libraryReasonDisabled", nil)
 }
 
-// LibraryReasonNoToken says "Sign in to your Apple Music account in Settings → Account to browse your library."
+// LibraryReasonNoToken says "Sign in via Settings → Account to browse your library."
 // in the language the app shows.
 func LibraryReasonNoToken() string {
 	return i18n.Say(func(l string) string { return In(l).LibraryReasonNoToken() })
 }
 
-// LibraryReasonNoToken says "Sign in to your Apple Music account in Settings → Account to browse your library."
+// LibraryReasonNoToken says "Sign in via Settings → Account to browse your library."
 // in the language of msgs.
 func (msgs Messages) LibraryReasonNoToken() string {
 	return Catalog.Format(msgs.locale, "libraryReasonNoToken", nil)
 }
 
-// LibraryReasonTokenRefused says "Apple refused this account's session token. Sign in again in Settings → Account."
+// LibraryReasonTokenRefused says "Session refused by Apple — sign in again in Account."
 // in the language the app shows.
 func LibraryReasonTokenRefused() string {
 	return i18n.Say(func(l string) string { return In(l).LibraryReasonTokenRefused() })
 }
 
-// LibraryReasonTokenRefused says "Apple refused this account's session token. Sign in again in Settings → Account."
+// LibraryReasonTokenRefused says "Session refused by Apple — sign in again in Account."
 // in the language of msgs.
 func (msgs Messages) LibraryReasonTokenRefused() string {
 	return Catalog.Format(msgs.locale, "libraryReasonTokenRefused", nil)
@@ -5569,25 +5569,25 @@ func (msgs Messages) StorageSameDiskTitle() string {
 	return Catalog.Format(msgs.locale, "storageSameDiskTitle", nil)
 }
 
-// StorageSameDiskBody says "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra…"
+// StorageSameDiskBody says "Extra full copy and double writes with no speed gain — move Temp to Downloads volume."
 // in the language the app shows.
 func StorageSameDiskBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageSameDiskBody() })
 }
 
-// StorageSameDiskBody says "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra…"
+// StorageSameDiskBody says "Extra full copy and double writes with no speed gain — move Temp to Downloads volume."
 // in the language of msgs.
 func (msgs Messages) StorageSameDiskBody() string {
 	return Catalog.Format(msgs.locale, "storageSameDiskBody", nil)
 }
 
-// StorageSameFSBody says "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instea…"
+// StorageSameFSBody says "Separate mounts force full copies — share one mount or move Temp to Downloads."
 // in the language the app shows.
 func StorageSameFSBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageSameFSBody() })
 }
 
-// StorageSameFSBody says "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instea…"
+// StorageSameFSBody says "Separate mounts force full copies — share one mount or move Temp to Downloads."
 // in the language of msgs.
 func (msgs Messages) StorageSameFSBody() string {
 	return Catalog.Format(msgs.locale, "storageSameFSBody", nil)
@@ -5605,13 +5605,13 @@ func (msgs Messages) StorageKeepFastTempTitle() string {
 	return Catalog.Format(msgs.locale, "storageKeepFastTempTitle", nil)
 }
 
-// StorageKeepFastTempBody says "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryptio…"
+// StorageKeepFastTempBody says "Keep separate so processing stays fast and Downloads sees one sequential write."
 // in the language the app shows.
 func StorageKeepFastTempBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageKeepFastTempBody() })
 }
 
-// StorageKeepFastTempBody says "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryptio…"
+// StorageKeepFastTempBody says "Keep separate so processing stays fast and Downloads sees one sequential write."
 // in the language of msgs.
 func (msgs Messages) StorageKeepFastTempBody() string {
 	return Catalog.Format(msgs.locale, "storageKeepFastTempBody", nil)
@@ -5629,13 +5629,13 @@ func (msgs Messages) StorageKeepNetworkTempTitle() string {
 	return Catalog.Format(msgs.locale, "storageKeepNetworkTempTitle", nil)
 }
 
-// StorageKeepNetworkTempBody says "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is reco…"
+// StorageKeepNetworkTempBody says "Keep Temp local so remuxing and tagging avoid extra network round-trips."
 // in the language the app shows.
 func StorageKeepNetworkTempBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageKeepNetworkTempBody() })
 }
 
-// StorageKeepNetworkTempBody says "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is reco…"
+// StorageKeepNetworkTempBody says "Keep Temp local so remuxing and tagging avoid extra network round-trips."
 // in the language of msgs.
 func (msgs Messages) StorageKeepNetworkTempBody() string {
 	return Catalog.Format(msgs.locale, "storageKeepNetworkTempBody", nil)
@@ -5653,13 +5653,13 @@ func (msgs Messages) StorageMoveToDownloadsTitle() string {
 	return Catalog.Format(msgs.locale, "storageMoveToDownloadsTitle", nil)
 }
 
-// StorageMoveToDownloadsBody says "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Mo…"
+// StorageMoveToDownloadsBody says "Speeds are similar — move Temp to Downloads volume for instant zero-copy moves."
 // in the language the app shows.
 func StorageMoveToDownloadsBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageMoveToDownloadsBody() })
 }
 
-// StorageMoveToDownloadsBody says "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Mo…"
+// StorageMoveToDownloadsBody says "Speeds are similar — move Temp to Downloads volume for instant zero-copy moves."
 // in the language of msgs.
 func (msgs Messages) StorageMoveToDownloadsBody() string {
 	return Catalog.Format(msgs.locale, "storageMoveToDownloadsBody", nil)
@@ -5677,13 +5677,13 @@ func (msgs Messages) StorageUntestedTitle() string {
 	return Catalog.Format(msgs.locale, "storageUntestedTitle", nil)
 }
 
-// StorageUntestedBody says "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a…"
+// StorageUntestedBody says "Cross-volume copies are slower; test speed to decide whether to move Temp."
 // in the language the app shows.
 func StorageUntestedBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageUntestedBody() })
 }
 
-// StorageUntestedBody says "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a…"
+// StorageUntestedBody says "Cross-volume copies are slower; test speed to decide whether to move Temp."
 // in the language of msgs.
 func (msgs Messages) StorageUntestedBody() string {
 	return Catalog.Format(msgs.locale, "storageUntestedBody", nil)
@@ -5773,13 +5773,13 @@ func (msgs Messages) StorageConfirmMoveTitle() string {
 	return Catalog.Format(msgs.locale, "storageConfirmMoveTitle", nil)
 }
 
-// StorageConfirmMoveBody says "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically withou…"
+// StorageConfirmMoveBody says "Enables instant zero-copy moves onto the Downloads volume:"
 // in the language the app shows.
 func StorageConfirmMoveBody() string {
 	return i18n.Say(func(l string) string { return In(l).StorageConfirmMoveBody() })
 }
 
-// StorageConfirmMoveBody says "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically withou…"
+// StorageConfirmMoveBody says "Enables instant zero-copy moves onto the Downloads volume:"
 // in the language of msgs.
 func (msgs Messages) StorageConfirmMoveBody() string {
 	return Catalog.Format(msgs.locale, "storageConfirmMoveBody", nil)
@@ -6277,13 +6277,13 @@ func (msgs Messages) FieldConfirmNamesVerb() string {
 	return Catalog.Format(msgs.locale, "fieldConfirmNamesVerb", nil)
 }
 
-// FieldConfirmNamesBody says "Albums downloaded under the old names count as missing, so asking for them again downloads them again. Files already …"
+// FieldConfirmNamesBody says "Saved files keep old names; re-requesting them downloads again."
 // in the language the app shows.
 func FieldConfirmNamesBody() string {
 	return i18n.Say(func(l string) string { return In(l).FieldConfirmNamesBody() })
 }
 
-// FieldConfirmNamesBody says "Albums downloaded under the old names count as missing, so asking for them again downloads them again. Files already …"
+// FieldConfirmNamesBody says "Saved files keep old names; re-requesting them downloads again."
 // in the language of msgs.
 func (msgs Messages) FieldConfirmNamesBody() string {
 	return Catalog.Format(msgs.locale, "fieldConfirmNamesBody", nil)
@@ -6313,13 +6313,13 @@ func (msgs Messages) FieldConfirmFolderVerb() string {
 	return Catalog.Format(msgs.locale, "fieldConfirmFolderVerb", nil)
 }
 
-// FieldConfirmFolderBody says "Tracks in the old folder are not found in the new one, so asking for them again downloads them again. Files already s…"
+// FieldConfirmFolderBody says "Existing files stay; re-requesting them downloads again."
 // in the language the app shows.
 func FieldConfirmFolderBody() string {
 	return i18n.Say(func(l string) string { return In(l).FieldConfirmFolderBody() })
 }
 
-// FieldConfirmFolderBody says "Tracks in the old folder are not found in the new one, so asking for them again downloads them again. Files already s…"
+// FieldConfirmFolderBody says "Existing files stay; re-requesting them downloads again."
 // in the language of msgs.
 func (msgs Messages) FieldConfirmFolderBody() string {
 	return Catalog.Format(msgs.locale, "fieldConfirmFolderBody", nil)
@@ -6901,13 +6901,13 @@ func (msgs Messages) FieldDiscFolderLabel() string {
 	return Catalog.Format(msgs.locale, "fieldDiscFolderLabel", nil)
 }
 
-// FieldDiscFolderHelp says "Multi-disc albums only; use '{TrackNumber:02d}' in Library to restart numbering per disc."
+// FieldDiscFolderHelp says "Skipped for single-disc albums."
 // in the language the app shows.
 func FieldDiscFolderHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldDiscFolderHelp() })
 }
 
-// FieldDiscFolderHelp says "Multi-disc albums only; use '{TrackNumber:02d}' in Library to restart numbering per disc."
+// FieldDiscFolderHelp says "Skipped for single-disc albums."
 // in the language of msgs.
 func (msgs Messages) FieldDiscFolderHelp() string {
 	return Catalog.Format(msgs.locale, "fieldDiscFolderHelp", nil)
@@ -6937,13 +6937,13 @@ func (msgs Messages) FieldArtistSepLabel() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepLabel", nil)
 }
 
-// FieldArtistSepHelp says "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording."
+// FieldArtistSepHelp says "e.g. \"; \"; blank keeps Apple’s wording."
 // in the language the app shows.
 func FieldArtistSepHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldArtistSepHelp() })
 }
 
-// FieldArtistSepHelp says "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording."
+// FieldArtistSepHelp says "e.g. \"; \"; blank keeps Apple’s wording."
 // in the language of msgs.
 func (msgs Messages) FieldArtistSepHelp() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepHelp", nil)
@@ -7345,13 +7345,13 @@ func (msgs Messages) FieldCheckIntegrityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityLabel", nil)
 }
 
-// FieldCheckIntegrityHelp says "Verifies downloaded container and audio packet integrity."
+// FieldCheckIntegrityHelp says "Catches truncated downloads and broken ALAC packets."
 // in the language the app shows.
 func FieldCheckIntegrityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCheckIntegrityHelp() })
 }
 
-// FieldCheckIntegrityHelp says "Verifies downloaded container and audio packet integrity."
+// FieldCheckIntegrityHelp says "Catches truncated downloads and broken ALAC packets."
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
@@ -7369,13 +7369,13 @@ func (msgs Messages) FieldALACEscapeRepairLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairLabel", nil)
 }
 
-// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
+// FieldALACEscapeRepairHelpNone says "Keeps raw decrypted packets; damaged frames may click."
 // in the language the app shows.
 func FieldALACEscapeRepairHelpNone() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpNone() })
 }
 
-// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
+// FieldALACEscapeRepairHelpNone says "Keeps raw decrypted packets; damaged frames may click."
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelpNone() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpNone", nil)
@@ -7873,13 +7873,13 @@ func (msgs Messages) AccountSyncResetBody() string {
 	return Catalog.Format(msgs.locale, "accountSyncResetBody", nil)
 }
 
-// AccountSyncResetAccountBody says "Albums {name} added before now won't be downloaded."
+// AccountSyncResetAccountBody says "Existing albums for {name} won’t be downloaded."
 // in the language the app shows.
 func AccountSyncResetAccountBody(name string) string {
 	return i18n.Say(func(l string) string { return In(l).AccountSyncResetAccountBody(name) })
 }
 
-// AccountSyncResetAccountBody says "Albums {name} added before now won't be downloaded."
+// AccountSyncResetAccountBody says "Existing albums for {name} won’t be downloaded."
 // in the language of msgs.
 func (msgs Messages) AccountSyncResetAccountBody(name string) string {
 	return Catalog.Format(msgs.locale, "accountSyncResetAccountBody", map[string]any{"name": name})
@@ -7945,13 +7945,13 @@ func (msgs Messages) SyncGuideResumeTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideResumeTitle", nil)
 }
 
-// SyncGuideHowItWorks says "Only albums added from now on download automatically. Add existing albums on demand from Library."
+// SyncGuideHowItWorks says "Auto-downloads future additions only; fetch older ones in Library."
 // in the language the app shows.
 func SyncGuideHowItWorks() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideHowItWorks() })
 }
 
-// SyncGuideHowItWorks says "Only albums added from now on download automatically. Add existing albums on demand from Library."
+// SyncGuideHowItWorks says "Auto-downloads future additions only; fetch older ones in Library."
 // in the language of msgs.
 func (msgs Messages) SyncGuideHowItWorks() string {
 	return Catalog.Format(msgs.locale, "syncGuideHowItWorks", nil)
@@ -8521,25 +8521,25 @@ func (msgs Messages) UpdatesAvailableSkipped(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableSkipped", map[string]any{"version": version})
 }
 
-// UpdatesAvailableManual says "v{version} is available · update with your package manager or download the release"
+// UpdatesAvailableManual says "v{version} available · update via package manager or Releases"
 // in the language the app shows.
 func UpdatesAvailableManual(version string) string {
 	return i18n.Say(func(l string) string { return In(l).UpdatesAvailableManual(version) })
 }
 
-// UpdatesAvailableManual says "v{version} is available · update with your package manager or download the release"
+// UpdatesAvailableManual says "v{version} available · update via package manager or Releases"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableManual(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableManual", map[string]any{"version": version})
 }
 
-// UpdatesAvailableSkippedManual says "v{version} is available · skipped · update with your package manager or download the release"
+// UpdatesAvailableSkippedManual says "v{version} available (skipped) · update via package manager or Releases"
 // in the language the app shows.
 func UpdatesAvailableSkippedManual(version string) string {
 	return i18n.Say(func(l string) string { return In(l).UpdatesAvailableSkippedManual(version) })
 }
 
-// UpdatesAvailableSkippedManual says "v{version} is available · skipped · update with your package manager or download the release"
+// UpdatesAvailableSkippedManual says "v{version} available (skipped) · update via package manager or Releases"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableSkippedManual(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableSkippedManual", map[string]any{"version": version})
@@ -11017,13 +11017,13 @@ func (msgs Messages) QueueStopRunningTitle(count int) string {
 	return Catalog.Format(msgs.locale, "queueStopRunningTitle", map[string]any{"count": count})
 }
 
-// QueueClearQueueBody says "Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on d…"
+// QueueClearQueueBody says "Unstarted items are removed; partial ones pause and files stay."
 // in the language the app shows.
 func QueueClearQueueBody() string {
 	return i18n.Say(func(l string) string { return In(l).QueueClearQueueBody() })
 }
 
-// QueueClearQueueBody says "Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on d…"
+// QueueClearQueueBody says "Unstarted items are removed; partial ones pause and files stay."
 // in the language of msgs.
 func (msgs Messages) QueueClearQueueBody() string {
 	return Catalog.Format(msgs.locale, "queueClearQueueBody", nil)
@@ -11077,13 +11077,13 @@ func (msgs Messages) QueueClearAllHistoryTitle(count int) string {
 	return Catalog.Format(msgs.locale, "queueClearAllHistoryTitle", map[string]any{"count": count})
 }
 
-// QueueClearHistoryBody says "Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will no…"
+// QueueClearHistoryBody says "Clears history only; active jobs and files stay."
 // in the language the app shows.
 func QueueClearHistoryBody() string {
 	return i18n.Say(func(l string) string { return In(l).QueueClearHistoryBody() })
 }
 
-// QueueClearHistoryBody says "Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will no…"
+// QueueClearHistoryBody says "Clears history only; active jobs and files stay."
 // in the language of msgs.
 func (msgs Messages) QueueClearHistoryBody() string {
 	return Catalog.Format(msgs.locale, "queueClearHistoryBody", nil)

@@ -484,7 +484,7 @@ func TestDeviceLimitAndNeedsLoginGuideToManageDevices(t *testing.T) {
 	if !tt.HasText("Manage Devices") || !tt.HasText("Log in again") {
 		t.Fatalf("expected inline Manage Devices and Log in again buttons: %q", tt.Texts())
 	}
-	if !tt.HasText("10-device limit (3058)") {
+	if !tt.HasText("10-device limit reached (3058)") {
 		t.Fatalf("expected device-limit guidance hint: %q", tt.Texts())
 	}
 	// Sidebar reflects device limit and clicking it navigates straight to Settings → Account.

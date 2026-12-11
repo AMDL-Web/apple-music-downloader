@@ -42,19 +42,19 @@ func SidebarAccountDeviceLimit() string {
 
 func AccountNoticeDeviceLimit() string {
 	return pickLang(
-		"Apple ID reached the 10-device limit (3058). Click Manage Devices to unbind unused devices (re-authenticate first if prompted).",
-		"账号已达 Apple ID 10 台设备上限（3058）。点击「管理设备」解绑不再使用的旧设备（如提示需验证，重登后会自动打开设备列表）。",
-		"帳號已達 Apple ID 10 台裝置上限（3058）。點擊「管理裝置」解除未使用的舊裝置（如提示需驗證，重登後會自動開啟裝置列表）。",
-		"Apple ID の 10 台デバイス上限（3058）に達しました。「デバイスを管理」から不要なデバイスを解除してください（再認証が必要な場合は完了後に自動で開きます）。",
+		"10-device limit reached (3058). Open Manage Devices to unbind an unused device.",
+		"已达 10 台设备上限（3058），请点「管理设备」解绑旧设备。",
+		"已達 10 台裝置上限（3058），請點「管理裝置」解除舊裝置。",
+		"10 台の上限（3058）に到達。「デバイスを管理」から不要な端末を解除してください。",
 	)
 }
 
 func AccountNoticeNeedsLogin() string {
 	return pickLang(
-		"Apple rejected this session, which may be an expired login or the 10-device limit. Sign in again, or click Manage Devices to unbind unused devices.",
-		"账号授权被拒，可能是会话过期或已绑满 10 台设备。可点「重新登录」，若仍失败请点「管理设备」（重登验证后会自动打开设备列表）删除不再使用的设备。",
-		"帳號授權被拒，可能是工作階段過期或已綁滿 10 台裝置。可點「重新登入」，若仍失敗請點「管理裝置」（重登驗證後會自動開啟裝置列表）移除未使用的裝置。",
-		"セッション期限切れ、または 10 台デバイス上限により認証が拒否されました。再ログインしても解消しない場合は「デバイスを管理」から不要なデバイスを解除してください。",
+		"Session rejected (expired or 10-device limit). Sign in again or open Manage Devices.",
+		"授权被拒（可能过期或满 10 台设备），请重新登录或点「管理设备」解绑旧设备。",
+		"授權被拒（可能過期或滿 10 台裝置），請重新登入或點「管理裝置」解除舊裝置。",
+		"認証が拒否されました（期限切れ／10 台上限）。再ログインか「デバイスを管理」をお試しください。",
 	)
 }
 
@@ -103,10 +103,10 @@ func AccountDevicesTitle(name string) string {
 
 func AccountDevicesSummary(total, limit int) string {
 	return fmt.Sprintf(pickLang(
-		"%d of %d Apple ID device slots used. Unbinding an unused device frees a slot immediately.",
-		"已使用 %d / %d 个 Apple ID 设备槽位。解绑未使用的旧设备可立即释放名额。",
-		"已使用 %d / %d 個 Apple ID 裝置槽位。解除綁定未使用的舊裝置可立即釋放名額。",
-		"Apple ID のデバイス枠 %d / %d を使用中。不要なデバイスを解除するとすぐに空きができます。",
+		"%d / %d device slots used — unbinding frees a slot immediately.",
+		"已用 %d / %d 个设备槽位，解绑旧设备立即释放。",
+		"已用 %d / %d 個裝置槽位，解除舊裝置立即釋放。",
+		"デバイス枠 %d / %d 使用中。解除すると即時に空きます。",
 	), total, limit)
 }
 
@@ -120,10 +120,10 @@ func AccountDevicesEmpty() string {
 
 func AccountDevicesReauthRequired() string {
 	return pickLang(
-		"Apple only allows viewing or unbinding authorized devices right after a fresh sign-in. Click below to re-authenticate and the device list will open automatically.",
-		"Apple 仅在刚重新登录后的短时间内允许查看或解绑已授权设备。点击下方按钮完成验证后，会自动打开设备列表。",
-		"Apple 僅在剛重新登入後的短時間內允許檢視或解除綁定已授權裝置。點擊下方按鈕完成驗證後，會自動開啟裝置列表。",
-		"認証済みデバイスの確認・解除は再認証直後のみ可能です。下のボタンからサインインすると、完了後にデバイス一覧が自動で開きます。",
+		"Apple requires a fresh sign-in to manage devices; list reopens after.",
+		"Apple 要求重新登录后方可管理设备，验证后将自动打开列表。",
+		"Apple 要求重新登入後方可管理裝置，驗證後將自動開啟列表。",
+		"デバイス管理には再認証が必要です。完了後に一覧が自動で開きます。",
 	)
 }
 
@@ -285,7 +285,7 @@ func SetupWelcomeTitle() string {
 
 func SetupWelcomeSubtitle() string {
 	return pickLang(
-		"Native lossless ALAC, Dolby Atmos & Apple Music library downloads.",
+		"Lossless ALAC, Dolby Atmos, and library downloads.",
 		"原生无损 ALAC、杜比全景声与 Apple Music 资料库本地归档。",
 		"原生無損 ALAC、杜比全景聲與 Apple Music 資料庫本機歸檔。",
 		"ネイティブ ALAC ロスレス・Dolby Atmos・ライブラリ保存。",
@@ -298,10 +298,10 @@ func SetupSignInTitle() string {
 
 func SetupSignInSubtitle() string {
 	return pickLang(
-		"Sign in with your Apple ID directly on this computer.",
-		"在本机直接使用 Apple ID 登录，无需配置任何外部服务。",
-		"在本機直接使用 Apple ID 登入，無需設定任何外部服務。",
-		"外部ツールなしでこのパソコンから Apple ID でサインインします。",
+		"Use your Apple ID directly — no external service needed.",
+		"在本机直接使用 Apple ID 登录，无需外部服务。",
+		"在本機直接使用 Apple ID 登入，無需外部服務。",
+		"外部ツール不要で、この PC から直接サインインできます。",
 	)
 }
 
@@ -314,7 +314,7 @@ func SetupReadySubtitle() string {
 		"Your Apple Music account and downloads folder are ready.",
 		"你的 Apple Music 账号与下载目录均已配置妥当。",
 		"你的 Apple Music 帳號與下載目錄皆已設定完成。",
-		"Apple Music アカウントと保存先フォルダの準備ができています。",
+		"アカウントと保存先フォルダの準備が完了しました。",
 	)
 }
 
@@ -325,9 +325,9 @@ func SetupRemoteTitle() string {
 func SetupRemoteSubtitle() string {
 	return pickLang(
 		"Enter the address of an AMDL server on your network.",
-		"输入局域网或远程主机上运行的 AMDL 服务器地址。",
-		"輸入區域網路或遠端主機上執行的 AMDL 伺服器位址。",
-		"LAN またはリモートホスト上の AMDL サーバーアドレスを入力してください。",
+		"输入局域网或远程主机上的 AMDL 服务器地址。",
+		"輸入區域網路或遠端主機上的 AMDL 伺服器位址。",
+		"接続先の AMDL サーバーアドレスを入力してください。",
 	)
 }
 
@@ -420,9 +420,9 @@ func SetupRemoteWrapperTokenPlaceholder() string {
 func SetupReadyRemoteWrapperSubtitle() string {
 	return pickLang(
 		"Your remote decryption backend and downloads folder are ready.",
-		"你的远程解密后端与下载目录均已配置妥当。",
-		"你的遠端解密後端與下載目錄皆已設定完成。",
-		"リモート復号バックエンドと保存先フォルダの準備ができています。",
+		"远程解密后端与下载目录均已配置妥当。",
+		"遠端解密後端與下載目錄皆已設定完成。",
+		"リモート復号と保存先フォルダの準備が整いました。",
 	)
 }
 
@@ -823,7 +823,7 @@ func UpgradeFaststartCompareOldCaption() string {
 		"Index sits at the tail — NAS, Plex/Jellyfin, and car players must read to the end before starting.",
 		"索引在文件末尾，NAS / Emby / Plex 与车载播放器需先读到末尾才能起播或拖动。",
 		"索引在檔案尾端，NAS / Emby / Plex 與車載播放器需先讀至尾端才能起播或拖曳。",
-		"インデックスが末尾にあるため、NAS や車載機では再生前に末尾読み込みが必要です。",
+		"末尾に索引があるため、再生前に末尾読込が必要です。",
 	)
 }
 
@@ -861,7 +861,7 @@ func UpgradeStepEffectsSub() string {
 		"Only container headers change — review key impacts before starting.",
 		"仅重排容器结构、不重编码音频，开始前先确认影响。",
 		"僅重排容器結構、不重編碼音訊，開始前先確認影響。",
-		"コンテナ構造のみ無劣化で最適化します。開始前に影響を確認してください。",
+		"コンテナ構造のみ最適化します。影響を確認してください。",
 	)
 }
 

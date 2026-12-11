@@ -15,7 +15,7 @@ test('clear completed removes finished history after confirmation and leaves act
 
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('files on disk stay');
+  await expect(dialog).toContainText('files stay');
 
   // Canceling keeps everything intact.
   await dialog.getByRole('button', { name: 'Cancel' }).click();

@@ -688,8 +688,8 @@
       }
     }
   },
-  "artistConfirmAllBodyExcluding": "Queues all releases across the artist's primary shelves (Albums, Singles & EPs, Live, and Compilations), leaving Appears On out.",
-  "artistConfirmAllBodyAll": "Queues all releases across the artist's primary Apple Music shelves.",
+  "artistConfirmAllBodyExcluding": "Queues all primary shelves, excluding Appears On.",
+  "artistConfirmAllBodyAll": "Queues all releases from primary shelves.",
   "tileStartingDownload": "Starting the download of {name}",
   "@tileStartingDownload": {
     "placeholders": {
@@ -867,7 +867,7 @@
       }
     }
   },
-  "queueDeleteBody": "The download and its history leave the queue. Files already saved stay on disk.",
+  "queueDeleteBody": "Removes the item and its history; saved files stay on disk.",
   "queueStatusQueued": "Queued",
   "queueStatusResolving": "Resolving",
   "queueStatusDownloading": "Downloading",
@@ -1324,9 +1324,9 @@
     }
   },
   "librarySyncFailedTitle": "Library sync failed",
-  "libraryReasonDisabled": "This account's Apple library is turned off. Enable it in Settings → Account.",
-  "libraryReasonNoToken": "Sign in to your Apple Music account in Settings → Account to browse your library.",
-  "libraryReasonTokenRefused": "Apple refused this account's session token. Sign in again in Settings → Account.",
+  "libraryReasonDisabled": "Turn on Apple Library in Settings → Account.",
+  "libraryReasonNoToken": "Sign in via Settings → Account to browse your library.",
+  "libraryReasonTokenRefused": "Session refused by Apple — sign in again in Account.",
   "libraryOpenAccountSettings": "Account settings",
   "libraryCountFiltered": "{shown} of {total}",
   "@libraryCountFiltered": {
@@ -1511,16 +1511,16 @@
   },
   "settingsSameVolumeAsDownloads": "Same volume as Downloads",
   "storageSameDiskTitle": "Different volumes on the same physical disk",
-  "storageSameDiskBody": "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra full copy and double disk writes with no speed gain — move the temporary folder to the Downloads volume for instant moves.",
-  "storageSameFSBody": "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instead of moved atomically. Use one shared mount or move the temporary folder onto the Downloads volume.",
+  "storageSameDiskBody": "Extra full copy and double writes with no speed gain — move Temp to Downloads volume.",
+  "storageSameFSBody": "Separate mounts force full copies — share one mount or move Temp to Downloads.",
   "storageKeepFastTempTitle": "Cross-volume: temporary folder is much faster",
-  "storageKeepFastTempBody": "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryption, remuxing and tagging stay fast while Downloads receives one sequential write.",
+  "storageKeepFastTempBody": "Keep separate so processing stays fast and Downloads sees one sequential write.",
   "storageKeepNetworkTempTitle": "Cross-volume: keeping fast local temporary folder",
-  "storageKeepNetworkTempBody": "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is recommended so decryption, remuxing and tagging stay fast.",
+  "storageKeepNetworkTempBody": "Keep Temp local so remuxing and tagging avoid extra network round-trips.",
   "storageMoveToDownloadsTitle": "Cross-volume: consider moving the temporary folder",
-  "storageMoveToDownloadsBody": "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Moving the temporary folder to the Downloads volume enables instant atomic moves and avoids extra copies.",
+  "storageMoveToDownloadsBody": "Speeds are similar — move Temp to Downloads volume for instant zero-copy moves.",
   "storageUntestedTitle": "Downloads and temporary folders are on different volumes",
-  "storageUntestedBody": "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a faster temporary drive helps or moving it to the Downloads volume is better.",
+  "storageUntestedBody": "Cross-volume copies are slower; test speed to decide whether to move Temp.",
   "storageProbeMetrics": "Temp {tempWrite} write / {tempRead} read · Downloads {dlWrite} write / {dlRead} read",
   "@storageProbeMetrics": {
     "placeholders": {
@@ -1551,7 +1551,7 @@
   "storageActionTesting": "Testing…",
   "storageActionMoveTemp": "Use same-volume folder…",
   "storageConfirmMoveTitle": "Move temporary folder to Downloads volume?",
-  "storageConfirmMoveBody": "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically without copying.",
+  "storageConfirmMoveBody": "Enables instant zero-copy moves onto the Downloads volume:",
   "storageConfirmMoveVerb": "Move temporary folder",
   "settingsConfigFile": "Configuration",
   "settingsSavedInDB": "Saved in amdl.db",
@@ -1628,10 +1628,10 @@
   },
   "fieldConfirmNamesTitle": "Change how files are named?",
   "fieldConfirmNamesVerb": "Change names",
-  "fieldConfirmNamesBody": "Albums downloaded under the old names count as missing, so asking for them again downloads them again. Files already saved keep their names.",
+  "fieldConfirmNamesBody": "Saved files keep old names; re-requesting them downloads again.",
   "fieldConfirmFolderTitle": "Change the downloads folder?",
   "fieldConfirmFolderVerb": "Change folder",
-  "fieldConfirmFolderBody": "Tracks in the old folder are not found in the new one, so asking for them again downloads them again. Files already saved stay where they are.",
+  "fieldConfirmFolderBody": "Existing files stay; re-requesting them downloads again.",
   "fieldSaving": "Saving…",
   "fieldRangeBetween": "Write a whole number from {min} to {max}.",
   "@fieldRangeBetween": {
@@ -1735,10 +1735,10 @@
   "fieldStationPathLabel": "Stations",
   "fieldStationPathHelp": "'{SongNumber}' is the position in the station’s track list.",
   "fieldDiscFolderLabel": "Multi-disc subfolder",
-  "fieldDiscFolderHelp": "Multi-disc albums only; use '{TrackNumber:02d}' in Library to restart numbering per disc.",
+  "fieldDiscFolderHelp": "Skipped for single-disc albums.",
   "fieldDiscFolderHint": "CD'{DiscNumber}' or Disc '{DiscNumber}'",
   "fieldArtistSepLabel": "Multi-artist separator",
-  "fieldArtistSepHelp": "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording.",
+  "fieldArtistSepHelp": "e.g. \"; \"; blank keeps Apple’s wording.",
   "fieldCoverSizeLabel": "Cover size",
   "fieldCoverSizeHint": "Width x height in whole pixels, as 2000x2000",
   "fieldCoverFormatLabel": "Cover format",
@@ -1772,9 +1772,9 @@
   "fieldGiveUpRunsHelp": "Failed downloads; 0 never gives up.",
   "fieldUnitRuns": "runs",
   "fieldCheckIntegrityLabel": "Check file integrity",
-  "fieldCheckIntegrityHelp": "Verifies downloaded container and audio packet integrity.",
+  "fieldCheckIntegrityHelp": "Catches truncated downloads and broken ALAC packets.",
   "fieldALACEscapeRepairLabel": "ALAC damaged-frame repair",
-  "fieldALACEscapeRepairHelpNone": "Leaves damaged ALAC packets untouched.",
+  "fieldALACEscapeRepairHelpNone": "Keeps raw decrypted packets; damaged frames may click.",
   "fieldALACEscapeRepairHelpEndOnly": "Patches missing packet terminators while keeping original samples.",
   "fieldALACEscapeRepairHelpConceal": "Smooths damaged frame tail samples to remove clicks.",
   "fieldOptALACEscapeEndOnly": "End tag only (preserve source)",
@@ -1868,7 +1868,7 @@
     }
   },
   "accountSyncResetBody": "Albums you added before now won't be downloaded.",
-  "accountSyncResetAccountBody": "Albums {name} added before now won't be downloaded.",
+  "accountSyncResetAccountBody": "Existing albums for {name} won’t be downloaded.",
   "@accountSyncResetAccountBody": {
     "placeholders": {
       "name": {
@@ -1881,7 +1881,7 @@
   "accountSyncResetBtn": "Start over from now…",
   "syncGuideTitle": "Turn on library sync",
   "syncGuideResumeTitle": "Resume library sync",
-  "syncGuideHowItWorks": "Only albums added from now on download automatically. Add existing albums on demand from Library.",
+  "syncGuideHowItWorks": "Auto-downloads future additions only; fetch older ones in Library.",
   "syncGuideAccountsLabel": "Accounts to watch",
   "syncGuideHasAnchorBadge": "Previously synced",
   "syncGuideAlsoEnableMaster": "Also turn on “Watch my library”",
@@ -2001,7 +2001,7 @@
       }
     }
   },
-  "updatesAvailableManual": "v{version} is available · update with your package manager or download the release",
+  "updatesAvailableManual": "v{version} available · update via package manager or Releases",
   "@updatesAvailableManual": {
     "placeholders": {
       "version": {
@@ -2009,7 +2009,7 @@
       }
     }
   },
-  "updatesAvailableSkippedManual": "v{version} is available · skipped · update with your package manager or download the release",
+  "updatesAvailableSkippedManual": "v{version} available (skipped) · update via package manager or Releases",
   "@updatesAvailableSkippedManual": {
     "placeholders": {
       "version": {
@@ -2875,7 +2875,7 @@
       }
     }
   },
-  "queueClearQueueBody": "Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on disk.",
+  "queueClearQueueBody": "Unstarted items are removed; partial ones pause and files stay.",
   "queueClearIncludeRunning": "Also stop {count} currently downloading",
   "@queueClearIncludeRunning": {
     "placeholders": {
@@ -2908,7 +2908,7 @@
       }
     }
   },
-  "queueClearHistoryBody": "Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will not be re-added automatically by Library Sync.",
+  "queueClearHistoryBody": "Clears history only; active jobs and files stay.",
   "queueClearConfirmQueue": "Clear queue",
   "queueClearConfirmStop": "Stop downloads",
   "queueClearConfirmCount": "Clear {count}",

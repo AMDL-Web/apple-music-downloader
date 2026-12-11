@@ -194,7 +194,7 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
           onConfirm=${applySuggestedTemp}
           onCancel=${() => setConfirmMove(false)}
         >
-          <p>This sets <code>download.temp_dir</code> to a folder on the same volume as Downloads so finished tracks move atomically without copying:</p>
+          <p>Enables instant zero-copy moves onto the Downloads volume:</p>
           <p class="storage-confirm-path mono wrap-any">${advice.suggestedTempDir}</p>
         </${ConfirmDialog}>`
       : null}

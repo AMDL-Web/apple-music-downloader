@@ -331,3 +331,20 @@ test('FLAC lossless format requires alac, warns on PNG cover, and previews .flac
   assert.equal(templateExample('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec}]', 'library', 'flac'), 'library/Frank Ocean/Blonde/01. Nikes [FLAC].flac');
   assert.equal(templateExample('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec}]', 'library', 'alac'), 'library/Frank Ocean/Blonde/01. Nikes [ALAC].m4a');
 });
+
+test('explanatory setting help and option hints stay concise for single-line desktop layout', () => {
+  for (const f of FIELDS) {
+    const budget = f.type === 'template' || f.type === 'path' || f.type === 'text' ? 110 : 88;
+    const base = f.help || '';
+    if (base) {
+      assert.ok(base.length <= budget, `${f.key} help (${base.length} chars > ${budget}): ${base}`);
+    }
+    if (f.type === 'select' && Array.isArray(f.options)) {
+      for (const o of f.options) {
+        if (!o.hint) continue;
+        const combined = base ? `${base} ${o.hint}` : o.hint;
+        assert.ok(combined.length <= budget, `${f.key}[${o.value}] combined help+hint (${combined.length} chars > ${budget}): ${combined}`);
+      }
+    }
+  }
+});
