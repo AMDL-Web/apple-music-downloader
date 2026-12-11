@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -454,5 +456,64 @@ func TestTranscodeALACToFLAC51ChannelOrder(t *testing.T) {
 	}
 	if !bytes.Equal(alacRaw, flacRaw) {
 		t.Fatalf("5.1 channel order/PCM mismatch vs ffmpeg reference (alac=%d bytes, flac=%d bytes)", len(alacRaw), len(flacRaw))
+	}
+}
+
+type countingReaderAt struct {
+	data  []byte
+	reads int
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	c.reads++
+	if off < 0 || off >= int64(len(c.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, c.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestSeqWindowReader(t *testing.T) {
+	t.Parallel()
+	data := make([]byte, 4096)
+	for i := range data {
+		data[i] = byte(i*31 + 7)
+	}
+	src := &countingReaderAt{data: data}
+	w := seqWindowReader{r: src, buf: make([]byte, 256)}
+	var scratch []byte
+
+	// 1. Sequential packets batch into ~16 ReadAt calls instead of 128.
+	for off := int64(0); off < int64(len(data)); off += 32 {
+		pkt, err := w.readPacket(off, 32, &scratch)
+		if err != nil {
+			t.Fatalf("readPacket(%d, 32): %v", off, err)
+		}
+		if !bytes.Equal(pkt, data[off:off+32]) {
+			t.Fatalf("mismatch at offset %d", off)
+		}
+	}
+	if src.reads != 16 {
+		t.Fatalf("sequential ReadAt count = %d, want 16", src.reads)
+	}
+
+	// 2. Non-sequential backward jump refills window cleanly.
+	pkt, err := w.readPacket(100, 40, &scratch)
+	if err != nil || !bytes.Equal(pkt, data[100:140]) {
+		t.Fatalf("backward jump mismatch: err=%v", err)
+	}
+
+	// 3. Packet larger than window falls back to direct ReadAt into scratch.
+	big, err := w.readPacket(512, 600, &scratch)
+	if err != nil || !bytes.Equal(big, data[512:1112]) {
+		t.Fatalf("oversized packet mismatch: err=%v", err)
+	}
+
+	// 4. Short read past EOF returns io.ErrUnexpectedEOF.
+	if _, err := w.readPacket(int64(len(data)-8), 16, &scratch); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short EOF read err = %v, want io.ErrUnexpectedEOF", err)
 	}
 }

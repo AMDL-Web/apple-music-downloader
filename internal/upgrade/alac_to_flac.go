@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -20,9 +21,21 @@ import (
 )
 
 const (
-	alacToFLACProbeWorkers   = 24
-	alacToFLACMigrateWorkers = 2
+	alacToFLACProbeWorkers      = 24
+	alacToFLACMinMigrateWorkers = 2
+	alacToFLACMaxMigrateWorkers = 8
 )
+
+// defaultALACToFLACWorkers scales migration concurrency to available CPU cores
+// while leaving headroom for the UI and OS and capping I/O fan-out at 8.
+func defaultALACToFLACWorkers() int {
+	return alacToFLACWorkersForCPUs(runtime.GOMAXPROCS(0))
+}
+
+func alacToFLACWorkersForCPUs(cpus int) int {
+	n := cpus - 2
+	return min(alacToFLACMaxMigrateWorkers, max(alacToFLACMinMigrateWorkers, n))
+}
 
 // MigrationFileStore is the narrow subset of *db.Store used by ALACToFLACTool.
 type MigrationFileStore interface {
@@ -274,7 +287,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 
 	conc := t.Concurrency
 	if conc <= 0 {
-		conc = alacToFLACMigrateWorkers
+		conc = defaultALACToFLACWorkers()
 	}
 	workers := min(conc, len(todo))
 	workCh := make(chan workItem, workers)

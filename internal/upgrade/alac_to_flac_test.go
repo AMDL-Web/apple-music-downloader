@@ -229,3 +229,25 @@ func TestManagerPartialFailureTransitionsToFailedNotDone(t *testing.T) {
 	}
 	t.Fatal("timed out waiting for partialFailTool run")
 }
+
+func TestALACToFLACWorkersForCPUs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		cpus int
+		want int
+	}{
+		{1, 2},
+		{2, 2},
+		{4, 2},
+		{6, 4},
+		{8, 6},
+		{10, 8},
+		{16, 8},
+		{24, 8},
+	}
+	for _, tc := range cases {
+		if got := alacToFLACWorkersForCPUs(tc.cpus); got != tc.want {
+			t.Errorf("alacToFLACWorkersForCPUs(%d) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+}
