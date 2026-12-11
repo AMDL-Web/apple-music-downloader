@@ -36,7 +36,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 	}
 	a.settings = s
 	a.view.Settings = s
-	if a.demo == nil {
+	if a.demo == nil && a.dirs.Data != "" {
 		if err := mode.SaveSettings(a.dirs.Data, s); err != nil {
 			a.log.Error("settings not saved", "error", err)
 		}
@@ -224,7 +224,7 @@ func (a *App) ClearLegacyWrapper(done func(err string)) {
 			if a.view != nil {
 				a.view.Settings = a.settings
 			}
-			if a.demo == nil {
+			if a.demo == nil && a.dirs.Data != "" {
 				if saveErr := mode.SaveSettings(a.dirs.Data, a.settings); saveErr != nil {
 					a.log.Error("settings not saved", "error", saveErr)
 				}
@@ -249,8 +249,10 @@ func (a *App) SkipLegacyWrapper() {
 		a.view.Settings = a.settings
 	}
 	if a.demo == nil {
-		if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
-			a.log.Error("settings not saved", "error", err)
+		if a.dirs.Data != "" {
+			if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
+				a.log.Error("settings not saved", "error", err)
+			}
 		}
 		a.connect()
 		if a.opts.Shots == "" {

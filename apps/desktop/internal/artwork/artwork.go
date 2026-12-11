@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -725,12 +726,14 @@ func (c *Cache) download(ctx context.Context, url string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", referer)
-	if len(have.data) > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", len(have.data)))
-		if have.validator != "" {
-			req.Header.Set("If-Range", have.validator)
+	if runtime.GOOS != "js" {
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Referer", referer)
+		if len(have.data) > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", len(have.data)))
+			if have.validator != "" {
+				req.Header.Set("If-Range", have.validator)
+			}
 		}
 	}
 	resp, err := c.http.Do(req)

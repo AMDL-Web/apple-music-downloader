@@ -5,7 +5,6 @@ package main
 import (
 	"flag"
 	"log"
-	"runtime"
 
 	"amdl/apps/desktop/internal/app"
 )
@@ -29,8 +28,9 @@ func main() {
 			opts.ScaleSet = true
 		}
 	})
-	// A browser has nothing else to run on.
-	opts.Demo = opts.Demo || runtime.GOOS == "js"
+	// Browser builds default to the in-memory demo unless ?remote= points at a
+	// real backend (for example ?remote=/ behind a same-origin proxy).
+	opts = app.ResolveBrowserOptions(opts)
 	if err := app.Run(opts); err != nil {
 		log.Fatal(err)
 	}

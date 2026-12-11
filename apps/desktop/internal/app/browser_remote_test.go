@@ -1,0 +1,103 @@
+package app
+
+import (
+	"testing"
+
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/updater"
+)
+
+func TestResolveBrowserRemote(t *testing.T) {
+	t.Parallel()
+
+	const origin = "http://localhost:18429"
+	cases := []struct {
+		name   string
+		query  string
+		origin string
+		want   string
+	}{
+		{name: "empty query", query: "", origin: origin, want: ""},
+		{name: "unrelated query", query: "?upgrade=ready", origin: origin, want: ""},
+		{name: "slash uses page origin", query: "?remote=/", origin: origin, want: origin},
+		{name: "same-origin keyword", query: "?remote=same-origin", origin: origin + "/", want: origin},
+		{name: "origin keyword case-insensitive", query: "?remote=ORIGIN", origin: origin, want: origin},
+		{name: "root-relative path uses page origin", query: "?remote=/api/v1", origin: origin, want: origin},
+		{name: "root-relative with empty origin", query: "?remote=/", origin: "", want: ""},
+		{name: "explicit url", query: "?remote=http%3A%2F%2F127.0.0.1%3A18570", origin: origin, want: "http://127.0.0.1:18570"},
+		{name: "explicit host port", query: "remote=127.0.0.1:18570", origin: origin, want: "127.0.0.1:18570"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := resolveBrowserRemote(tc.query, tc.origin); got != tc.want {
+				t.Fatalf("resolveBrowserRemote(%q, %q) = %q, want %q", tc.query, tc.origin, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveBrowserOptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("js without remote falls back to demo", func(t *testing.T) {
+		t.Parallel()
+		got := resolveBrowserOptions(Options{}, "js", func() string { return "" })
+		if !got.Demo || got.Remote != "" {
+			t.Fatalf("got %+v, want Demo=true Remote=\"\"", got)
+		}
+	})
+
+	t.Run("js with remote disables demo", func(t *testing.T) {
+		t.Parallel()
+		got := resolveBrowserOptions(Options{}, "js", func() string { return "http://localhost:18429" })
+		if got.Demo || got.Remote != "http://localhost:18429" {
+			t.Fatalf("got %+v, want Demo=false Remote=http://localhost:18429", got)
+		}
+	})
+
+	t.Run("js with explicit demo flag keeps demo", func(t *testing.T) {
+		t.Parallel()
+		got := resolveBrowserOptions(Options{Demo: true}, "js", func() string { return "http://localhost:18429" })
+		if !got.Demo || got.Remote != "" {
+			t.Fatalf("got %+v, want Demo=true Remote=\"\"", got)
+		}
+	})
+
+	t.Run("non-js leaves options untouched", func(t *testing.T) {
+		t.Parallel()
+		called := false
+		got := resolveBrowserOptions(Options{}, "linux", func() string {
+			called = true
+			return "http://localhost:18429"
+		})
+		if called || got.Demo || got.Remote != "" {
+			t.Fatalf("called=%v got=%+v, want untouched", called, got)
+		}
+	})
+}
+
+func TestLoadBrowserRemoteSkipsDiskAndWelcome(t *testing.T) {
+	t.Parallel()
+
+	a := &App{
+		opts:    Options{Remote: "http://localhost:18429"},
+		updater: updater.New(func(func()) {}, updater.DemoDeps("2.5.0")),
+	}
+	defer a.updater.Close()
+	a.loadBrowserRemote()
+
+	if a.demo != nil {
+		t.Fatalf("demo backend unexpectedly initialized")
+	}
+	if a.settings.Mode != mode.Remote || a.settings.RemoteURL != "http://localhost:18429" {
+		t.Fatalf("settings = (%q, %q), want (remote, http://localhost:18429)", a.settings.Mode, a.settings.RemoteURL)
+	}
+	if !a.settings.V24UpgradeDismissed {
+		t.Fatalf("expected V24UpgradeDismissed=true in browser remote mode")
+	}
+	if a.settings.ShouldShowReleaseWelcome("2.5.0") {
+		t.Fatalf("expected release welcome guide to stay suppressed in browser remote mode")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -197,13 +198,22 @@ func (a *App) initView() error {
 
 	a.store = store.New(a.postStore, nil)
 	a.store.SetQuietPost(a.postStoreMaybe)
-	art := artwork.New(a.postNoSync).WithDisk(filepath.Join(dirs.Cache, "artwork"))
-	if a.demo != nil {
+	var art *artwork.Cache
+	switch {
+	case a.demo != nil:
 		art = artwork.NewWith(a.postNoSync, a.demo.Transport())
+	case runtime.GOOS == "js":
+		art = artwork.NewWith(a.postNoSync, http.DefaultTransport)
+	default:
+		art = artwork.New(a.postNoSync).WithDisk(filepath.Join(dirs.Cache, "artwork"))
 	}
 	// Shots capture each screen as it settles, not on its way in.
 	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
-	a.view.Motion = motion.New(a.postNoSync, filepath.Join(dirs.Cache, "motion"), a.log)
+	motionDir := ""
+	if dirs.Cache != "" {
+		motionDir = filepath.Join(dirs.Cache, "motion")
+	}
+	a.view.Motion = motion.New(a.postNoSync, motionDir, a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	deps := setup.SystemDeps()
 	deps.Diagnose = func(ctx context.Context, address string) setup.Server {
@@ -215,7 +225,7 @@ func (a *App) initView() error {
 	}
 	a.view.Setup = setup.New(a.postSetup, deps)
 	upDeps := updater.SystemDeps()
-	if a.demo != nil || a.opts.Shots != "" {
+	if a.demo != nil || a.opts.Shots != "" || runtime.GOOS == "js" {
 		upDeps = updater.DemoDeps("")
 	} else {
 		origRelaunch := upDeps.Relaunch
@@ -289,7 +299,7 @@ func (a *App) applyInitialScreen() {
 			}
 		}
 		hasLegacy := legacy != nil && legacy.HasAnything()
-		showWelcome := a.settings.ShouldShowReleaseWelcome(a.currentReleaseVersion())
+		showWelcome := runtime.GOOS != "js" && a.settings.ShouldShowReleaseWelcome(a.currentReleaseVersion())
 		if showWelcome || hasLegacy {
 			a.pendingUpgrade = hasLegacy
 			a.welcomeBoot = showWelcome
@@ -390,7 +400,7 @@ func (a *App) ready() {
 	}
 	if a.demo != nil && a.opts.Shots == "" {
 		a.store.LoadUpgrades(nil)
-	} else if a.demo == nil && a.opts.Shots == "" && !a.pendingUpgrade {
+	} else if a.demo == nil && a.opts.Shots == "" && !a.pendingUpgrade && runtime.GOOS != "js" {
 		if a.welcomeBoot {
 			a.preloadUpgradeTools()
 		} else if a.settings.LastSeenVersion == "" && mode.ReleaseMinor(a.currentReleaseVersion()) == "" {
@@ -416,6 +426,10 @@ func (a *App) load() error {
 		a.demo.Start(ctx)
 		a.settings = mode.DefaultSettings()
 		a.settings.Mode, a.settings.RemoteURL = mode.Remote, demo.Address
+		return nil
+	}
+	if runtime.GOOS == "js" {
+		a.loadBrowserRemote()
 		return nil
 	}
 	dirs, err := mode.AppDirs()
