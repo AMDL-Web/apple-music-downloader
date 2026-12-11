@@ -145,3 +145,21 @@ func TestETATickAgesAndClearsStalledCard(t *testing.T) {
 		t.Fatalf("etaTick should stop once no running jobs remain")
 	}
 }
+
+func TestAlbumFallsBackToTotalItemsWhenDetailItemsPartial(t *testing.T) {
+	t.Parallel()
+	m := newModel(context.Background(), func() {}, Options{})
+	p := 0.05
+	st := &jobState{
+		job: domain.Job{ID: "j", Status: domain.JobRunning, TotalItems: 96, Progress: &p},
+		detail: &client.DownloadDetail{
+			Items: []domain.JobItem{
+				{ID: "t1", Index: 1, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 1}},
+			},
+		},
+	}
+	al := m.album(st)
+	if al.Total != 96 || al.Percent != 5 || al.Live != 0.05 {
+		t.Fatalf("partial detail album = %+v, want total=96 percent=5 live=0.05", al)
+	}
+}

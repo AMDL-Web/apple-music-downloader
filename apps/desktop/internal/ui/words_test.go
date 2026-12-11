@@ -45,4 +45,46 @@ func TestJobAlbumHandlesPartialItemsAndOutcomeCounters(t *testing.T) {
 	if resolving || len(al.Runs) != 1 || al.Runs[0].Status != domain.ItemFailed || al.Done != 1 {
 		t.Fatalf("failed before resolve: album=%+v resolving=%v, want full failed bar", al, resolving)
 	}
+
+	// Regression: partial lookahead items (e.g. 12 of 96 tracks) must keep
+	// jobAlbum, j.Percent(), computeAlbumProgress, and jobTracks aligned on
+	// TotalItems (96), never dividing by len(Items) or pairing an empty bar
+	// with a non-zero percentage.
+	partialLarge := &store.Job{
+		Job: domain.Job{Status: domain.JobRunning, TotalItems: 96, CompletedItems: 0},
+		Items: []domain.JobItem{
+			{ID: "t1", Index: 1, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 1}},
+			{ID: "t2", Index: 2, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 1}},
+			{ID: "t3", Index: 3, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 1}},
+			{ID: "t4", Index: 4, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 1}},
+			{ID: "t5", Index: 5, Status: domain.ItemWaitingDownload, Progress: domain.ItemProgress{Resolved: true}},
+			{ID: "t6", Index: 6, Status: domain.ItemWaitingDownload, Progress: domain.ItemProgress{Resolved: true}},
+		},
+	}
+	al, resolving = a.jobAlbum(partialLarge)
+	pct := partialLarge.Percent()
+	// 4 tracks * 0.90 / 96 = 0.0375 -> 4% (NOT 4 * 0.90 / 6 = 60%!).
+	if resolving || al.Total != 96 || pct != 4 || al.Percent != pct || al.Live <= 0 || al.Live > 0.05 {
+		t.Fatalf("partial 96-track job: album=%+v pct=%d, want total=96 pct=4 live≈0.0375", al, pct)
+	}
+	snap := computeAlbumProgress(partialLarge, false)
+	if snap.total != 96 || snap.album.Percent != pct || snap.album.Live != al.Live {
+		t.Fatalf("detail snap for partial 96-track job = %+v, want total=96 pct=%d live=%v", snap, pct, al.Live)
+	}
+	if d, tot := jobTracks(partialLarge); d != 0 || tot != 96 {
+		t.Fatalf("jobTracks(partial 96-track) = (%d, %d), want (0, 96)", d, tot)
+	}
+
+	// Regression: unavailable tracks must not inflate j.Done() past Album().OnDisk
+	// once the full track list is loaded.
+	withUnavail := &store.Job{
+		Job: domain.Job{Status: domain.JobCompleted, TotalItems: 2, CompletedItems: 1, SkippedItems: 1},
+		Items: []domain.JobItem{
+			{ID: "u1", Index: 1, Status: domain.ItemCompleted},
+			{ID: "u2", Index: 2, Status: domain.ItemUnavailable},
+		},
+	}
+	if withUnavail.Done() != 1 || withUnavail.Album().OnDisk != 1 {
+		t.Fatalf("unavailable track count: Done=%d OnDisk=%d, want both 1", withUnavail.Done(), withUnavail.Album().OnDisk)
+	}
 }

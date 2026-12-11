@@ -50,10 +50,9 @@ type Album struct {
 	Ticks int `json:"ticks"`
 }
 
-// ItemFraction is one track's progress in [0,1] under Weights, from its flags
-// and meters alone. Completed and
-// already-on-disk tracks count as 1; a failed or cancelled track stays where it
-// stopped.
+// ItemFraction is one track's progress in [0,1] under OverallWeights, from its
+// flags and meters alone. Completed, already-on-disk, and unavailable tracks
+// count as 1; a failed or cancelled track stays where it stopped.
 func ItemFraction(it domain.JobItem) float64 {
 	if it.Status == domain.ItemCompleted || it.Status == domain.ItemSkipped || it.Status == domain.ItemUnavailable {
 		return 1
@@ -64,13 +63,13 @@ func ItemFraction(it domain.JobItem) float64 {
 	}
 	flag := func(on bool, s Stage) float64 {
 		if on {
-			return Weights[s]
+			return OverallWeights[s]
 		}
 		return 0
 	}
 	return clamp01(flag(p.Resolved, StageResolve) +
-		Weights[StageDownload]*clamp01(p.Download) +
-		Weights[StageDecrypt]*clamp01(p.Decrypt) +
+		OverallWeights[StageDownload]*clamp01(p.Download) +
+		OverallWeights[StageDecrypt]*clamp01(p.Decrypt) +
 		flag(p.Remuxed, StageRemux) +
 		flag(p.Verified, StageVerify) +
 		flag(p.Tagged, StageTag))

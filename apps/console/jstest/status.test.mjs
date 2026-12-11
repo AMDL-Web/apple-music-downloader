@@ -4,13 +4,16 @@ import {
   isAlreadyInLibrary,
   wroteNothing,
   jobStatusView,
+  jobProgress,
   itemStatusView,
   jobWaitSummary,
   stageSegments,
   STAGE_WEIGHTS,
+  OVERALL_WEIGHTS,
   activityView,
   alacDamageView,
 } from '../static/js/lib/status.js';
+import { albumProgress } from '../static/js/lib/album-progress.js';
 
 test('a completed job whose tracks were all on disk is skipped role, not completed', () => {
   const job = { status: 'completed', total_items: 12, completed_items: 0, skipped_items: 12, failed_items: 0 };
@@ -69,6 +72,17 @@ test('stage segments are weighted by their share of a track run', () => {
   assert.ok(Math.abs(total - 1) < 1e-9, `weights add up to ${total}`);
   assert.deepEqual(Object.keys(STAGE_WEIGHTS), segs.map((s) => s.key), 'one weight per stage, in pipeline order');
   assert.ok(Object.isFrozen(STAGE_WEIGHTS));
+
+  const overallTotal = Object.values(OVERALL_WEIGHTS).reduce((a, w) => a + w, 0);
+  assert.ok(Math.abs(overallTotal - 1) < 1e-9, `overall weights add up to ${overallTotal}`);
+  assert.equal(OVERALL_WEIGHTS.resolve, 0);
+  const waiting = Array.from({ length: 8 }, (_, i) => ({ index: i + 1, status: 'waiting_download', progress: { resolved: true } }));
+  const al = albumProgress('running', waiting);
+  assert.equal(al.percent, 0);
+  assert.equal(al.live, 0);
+  // Queue row jobProgress rounds to match albumProgress and stays <= 99 while running.
+  assert.equal(jobProgress({ status: 'running', total_items: 10, progress: 0.126 }).text, '13%');
+  assert.equal(jobProgress({ status: 'running', total_items: 10, progress: 0.999 }).text, '99%');
 });
 
 test('alac_repaired activity renders as warning and alacDamageView formats timestamps', () => {

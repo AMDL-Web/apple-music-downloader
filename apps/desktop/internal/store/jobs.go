@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -142,26 +143,87 @@ func (j *Job) By() string {
 	return j.Type
 }
 
+// hasAllItems reports whether j.Items holds the job's complete track list.
+// While a job is resolving or before a post-resolve snapshot arrives, j.Items
+// may hold only the active lookahead subset; dividing by len(j.Items) then
+// inflates progress and corrupts totals.
+func (j *Job) hasAllItems() bool {
+	return len(j.Items) > 0 && len(j.Items) >= j.TotalItems
+}
+
 // Done counts the tracks that are finished, written now or found on disk.
-func (j *Job) Done() int { return j.CompletedItems + j.SkippedItems }
+// When the full track list is loaded it uses Album().OnDisk so unavailable
+// tracks (which the backend folds into SkippedItems) are not counted as on
+// disk, matching the album detail caption and web console.
+func (j *Job) Done() int {
+	if j.hasAllItems() {
+		return j.Album().OnDisk
+	}
+	return j.CompletedItems + j.SkippedItems
+}
 
 // Album is the job's album bar, from the tracks the app has followed: as
 // the store last read them (recompute), or else made now.
 func (j *Job) Album() progress.Album {
-	if j.albumOK {
+	if j.albumOK && j.cachedItemsLen == len(j.Items) {
 		return j.album
 	}
 	return progress.AlbumProgress(j.Status, j.Items)
 }
 
+// overallProgress computes the job's overall progress in [0, 1] using
+// progress.Overall when the full item list is present, and otherwise honoring
+// j.TotalItems and the backend's Job.Progress so partial item lists never
+// inflate the percentage by dividing by len(j.Items).
+func (j *Job) overallProgress() float64 {
+	if j.hasAllItems() {
+		return progress.Overall(j.Status, j.Items)
+	}
+	if j.Status == domain.JobCompleted {
+		return 1
+	}
+	if j.TotalItems <= 0 {
+		return 0
+	}
+	var p float64
+	if j.Job.Progress != nil {
+		p = min(1, max(0, *j.Job.Progress))
+	} else {
+		p = min(1, float64(j.CompletedItems+j.SkippedItems)/float64(j.TotalItems))
+	}
+	if len(j.Items) > 0 {
+		sum := 0.0
+		for _, it := range j.Items {
+			sum += progress.ItemFraction(it)
+		}
+		p = max(p, min(1, sum/float64(j.TotalItems)))
+	}
+	if j.Status == domain.JobRunning {
+		return min(p, 0.99)
+	}
+	return p
+}
+
+// Overall returns the job's overall progress in [0, 1] matching Percent().
+func (j *Job) Overall() float64 {
+	if j.hasAllItems() {
+		return progress.Overall(j.Status, j.Items)
+	}
+	if j.Progress > 0 {
+		return j.Progress
+	}
+	return j.overallProgress()
+}
+
 // Percent is the job's overall progress as its album bar states it, so every
 // number the app shows for a job agrees with the web console's; a job whose
-// tracks the app has not followed falls back to its counters.
+// full track list has not arrived yet falls back to its overall progress over
+// TotalItems.
 func (j *Job) Percent() int {
-	if len(j.Items) > 0 {
+	if j.hasAllItems() {
 		return j.Album().Percent
 	}
-	return int(j.Progress*100 + 0.5)
+	return int(math.Round(j.Overall() * 100))
 }
 
 // Bytes sums the file sizes of the tracks written so far in this run.
@@ -288,7 +350,7 @@ func (j *Job) recompute(now time.Time) {
 	j.recount()
 	j.album, j.albumOK = progress.AlbumProgress(j.Status, j.Items), true
 	j.Stages = progress.JobStages(j.Job, j.Items)
-	j.Progress = j.Stages.Weighted()
+	j.Progress = j.overallProgress()
 	var bytes int64
 	var activeDown, activeDec int
 	for _, it := range j.Items {

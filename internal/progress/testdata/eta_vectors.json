@@ -20,11 +20,11 @@
       "description": "Same 96-track fast-link run via Overview summary feed with job.progress clamped at 0.99",
       "steps": [
         { "at_ms": 0, "job": { "status": "running", "total_items": 96, "completed_items": 0, "progress": 0 }, "expect_ms": 0 },
-        { "at_ms": 2000, "job": { "status": "running", "total_items": 96, "completed_items": 4, "progress": 0.285 }, "expect_ms": 0 },
-        { "at_ms": 6000, "job": { "status": "running", "total_items": 96, "completed_items": 12, "progress": 0.377 }, "expect_ms": 42000 },
-        { "at_ms": 15000, "job": { "status": "running", "total_items": 96, "completed_items": 30, "progress": 0.564 }, "expect_ms": 33000 },
-        { "at_ms": 35000, "job": { "status": "running", "total_items": 96, "completed_items": 70, "progress": 0.981 }, "expect_ms": 13000 },
-        { "at_ms": 42000, "job": { "status": "running", "total_items": 96, "completed_items": 84, "progress": 0.99 }, "expect_ms": 6000 },
+        { "at_ms": 2000, "job": { "status": "running", "total_items": 96, "completed_items": 4, "progress": 0.276 }, "expect_ms": 0 },
+        { "at_ms": 6000, "job": { "status": "running", "total_items": 96, "completed_items": 12, "progress": 0.369 }, "expect_ms": 42000 },
+        { "at_ms": 15000, "job": { "status": "running", "total_items": 96, "completed_items": 30, "progress": 0.556 }, "expect_ms": 33000 },
+        { "at_ms": 35000, "job": { "status": "running", "total_items": 96, "completed_items": 70, "progress": 0.973 }, "expect_ms": 13000 },
+        { "at_ms": 42000, "job": { "status": "running", "total_items": 96, "completed_items": 84, "progress": 0.988 }, "expect_ms": 6000 },
         { "at_ms": 46000, "job": { "status": "running", "total_items": 96, "completed_items": 92, "progress": 0.99 }, "expect_ms": 2000 },
         { "at_ms": 48000, "job": { "status": "running", "total_items": 96, "completed_items": 96, "progress": 1 }, "expect_ms": 0 }
       ]
@@ -60,8 +60,8 @@
       "steps": [
         { "at_ms": 0, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "resolving" }], "expect_ms": 0 },
         { "at_ms": 1000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 0 }], "expect_ms": 0 },
-        { "at_ms": 11000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 0.5 }], "expect_ms": 12925 },
-        { "at_ms": 21000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 1.0 }], "expect_ms": 1837 }
+        { "at_ms": 11000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 0.5 }], "expect_ms": 13444 },
+        { "at_ms": 21000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 1.0 }], "expect_ms": 2333 }
       ]
     },
     {
@@ -100,10 +100,10 @@
     },
     {
       "name": "summary_resolve_only_no_phantom_eta",
-      "description": "Overview summary mode ignores pure Resolve progress (0 -> 0.13) when no bytes have downloaded",
+      "description": "Overview summary mode produces no phantom ETA when tracks only resolve (progress stays 0)",
       "steps": [
         { "at_ms": 0, "job": { "status": "running", "total_items": 12, "completed_items": 0, "progress": 0 }, "expect_ms": 0 },
-        { "at_ms": 4000, "job": { "status": "running", "total_items": 12, "completed_items": 0, "progress": 0.13 }, "expect_ms": 0 }
+        { "at_ms": 4000, "job": { "status": "running", "total_items": 12, "completed_items": 0, "progress": 0 }, "expect_ms": 0 }
       ]
     },
     {
@@ -132,10 +132,10 @@
     },
     {
       "name": "summary_resolve_3decimal_rounding_noise",
-      "description": "1 skipped + 11 resolved tracks (exact 0.2025 rounded to 0.203 by API) does not leak 3-decimal rounding noise into a phantom multi-hour ETA",
+      "description": "2 skipped + 10 resolved tracks (exact 0.16667 rounded up to 0.167 by API) does not leak 3-decimal rounding noise into a phantom multi-hour ETA",
       "steps": [
-        { "at_ms": 0, "job": { "status": "running", "total_items": 12, "skipped_items": 1, "progress": 0.083 }, "expect_ms": 0 },
-        { "at_ms": 5000, "job": { "status": "running", "total_items": 12, "skipped_items": 1, "progress": 0.203 }, "expect_ms": 0 }
+        { "at_ms": 0, "job": { "status": "running", "total_items": 12, "skipped_items": 2, "progress": 0.166 }, "expect_ms": 0 },
+        { "at_ms": 5000, "job": { "status": "running", "total_items": 12, "skipped_items": 2, "progress": 0.167 }, "expect_ms": 0 }
       ]
     },
     {

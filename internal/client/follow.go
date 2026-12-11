@@ -173,14 +173,18 @@ var ErrJobGone = errors.New("job not found")
 // FollowJob follows one job until it is finished and nothing more will
 // arrive for it, hooks included unless StopAtTerminal is set (nil), the job is deleted (ErrJobGone), or ctx ends. It reads
 // GET /api/v1/downloads/{id}, then its event stream from that snapshot's
-// cursor, resuming after breaks. When the stream ends cleanly or answers 204
-// it reads the snapshot again, which tells a finished job from a broken
-// connection.
+// cursor, resuming after breaks. When the stream ends cleanly, answers 204, or
+// receives an event that changes the item set or job-only metadata
+// (resolved_input, job_recovered, motion_artwork_resolved, or an unknown item),
+// it reads the snapshot again so clients never stay on a partial item list.
 func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error {
 	retry := c.newRetry()
 	path := "/api/v1/downloads/" + url.PathEscape(id) + "/events"
 	cursor := ""
 	needDetail, first := true, true
+	var detailCursor, lastRefetchID int64
+	knownItems := map[string]struct{}{}
+	triedUnknown := map[string]struct{}{}
 	for ctx.Err() == nil {
 		if needDetail {
 			d, err := c.Download(ctx, id)
@@ -195,6 +199,13 @@ func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error 
 				sleep(ctx, retry.next())
 				continue
 			}
+			detailCursor = d.EventCursor
+			clear(knownItems)
+			for _, it := range d.Items {
+				if it.ID != "" {
+					knownItems[it.ID] = struct{}{}
+				}
+			}
 			if h.Detail != nil {
 				h.Detail(d)
 			}
@@ -208,6 +219,7 @@ func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error 
 		}
 		sctx, stop := context.WithCancel(ctx)
 		finished := false
+		refetch := false
 		res, err := c.Stream(sctx, path, cursor, nil, func(ev Event) {
 			var e domain.Event
 			if json.Unmarshal([]byte(ev.Data), &e) != nil {
@@ -219,6 +231,25 @@ func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error 
 			if h.StopAtTerminal && finishesJob(e.Type) {
 				finished = true
 				stop()
+				return
+			}
+			if e.ID > detailCursor && e.ID > lastRefetchID {
+				switch {
+				case needsDetailRefetch(e.Type):
+					refetch = true
+					lastRefetchID = e.ID
+					clear(triedUnknown)
+					stop()
+				case e.ItemID != "":
+					if _, ok := knownItems[e.ItemID]; !ok {
+						if _, tried := triedUnknown[e.ItemID]; !tried {
+							refetch = true
+							lastRefetchID = e.ID
+							triedUnknown[e.ItemID] = struct{}{}
+							stop()
+						}
+					}
+				}
 			}
 		})
 		stop()
@@ -227,8 +258,9 @@ func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error 
 			return ctx.Err()
 		}
 		switch {
-		case finished:
-			// The snapshot decides: a job_failed event can be followed by a retry.
+		case finished || refetch:
+			// The snapshot decides: a job_failed event can be followed by a retry,
+			// and resolved_input/job_recovered/unknown items require the full item set.
 			needDetail = true
 			retry.reset()
 		case res.Status == http.StatusNotFound:
@@ -251,6 +283,12 @@ func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error 
 // finishesJob reports whether an event type announces a terminal job status.
 func finishesJob(t domain.EventType) bool {
 	return t == domain.EventJobFinished || t == domain.EventJobFailed || t == domain.EventJobCancelled
+}
+
+// needsDetailRefetch reports whether an event changes the job's item set or
+// job-level metadata that is not carried by per-item events.
+func needsDetailRefetch(t domain.EventType) bool {
+	return t == domain.EventResolvedInput || t == domain.EventJobRecovered || t == domain.EventMotionArtworkResolved
 }
 
 // retry is an exponential backoff between RetryMin and RetryMax.

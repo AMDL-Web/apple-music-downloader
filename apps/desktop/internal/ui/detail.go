@@ -36,11 +36,22 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 	}
 	a := j.Album()
 	done, failed, total := a.OnDisk, a.Failed, a.Total
-	if total == 0 {
-		// Before the tracks arrive the list feed still has the counts, and
-		// the bar is drawn from them.
+	if total == 0 || len(j.Items) < j.TotalItems {
+		// Before all tracks arrive, draw the bar from job counters + overall
+		// progress so neither the bar nor the total uses a partial subset.
 		done, failed, total = j.Done(), j.FailedItems, j.TotalItems
-		a = countsBar(done, failed, total, a)
+		a = outcomeCountsBar(j.CompletedItems, j.SkippedItems, j.FailedItems, j.CancelledItems, total, j.Status == domain.JobFailed, progress.Album{})
+		if j.Status == domain.JobRunning && a.Total > 0 {
+			live := min(1, max(a.Done, j.Overall()))
+			if a.Total == 1 && a.Lit == 0 {
+				a.Runs = []progress.Run{{Status: domain.ItemDownloading, Share: live}}
+				a.Done = live
+				a.Live = live
+			} else {
+				a.Live = live
+			}
+			a.Percent = j.Percent()
+		}
 	}
 	if page && j.Status.IsTerminal() && total > 0 {
 		// A run that ended shares what its tracks figure counts.
@@ -216,13 +227,6 @@ func waitNoticeTooltip(n *domain.WaitNotice, now time.Time) string {
 		return line + "\n" + detail
 	}
 	return line
-}
-
-// countsBar is the bar of a run whose tracks are not here yet, drawn from
-// its counters: done tracks, then failed ones, of total; empty (as al) while
-// there is no total.
-func countsBar(done, failed, total int, al progress.Album) progress.Album {
-	return outcomeCountsBar(done, 0, failed, 0, total, false, al)
 }
 
 // outcomeCountsBar builds a counter-only AlbumBar preserving completed,

@@ -482,3 +482,91 @@ func TestFollowJobGone(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Regression: when FollowJob connects before PlanRun inserts a job's tracks,
+// resolved_input arrives over SSE with no item payloads. FollowJob must
+// refetch GET /downloads/{id} so clients receive the complete item list instead
+// of staying stuck on only the active lookahead subset, while ignoring older
+// replayed resolved_input events under FromStart.
+func TestFollowJobRefetchesSnapshotOnResolvedInput(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	details := 0
+	var streamCursors []string
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			cur := r.URL.Query().Get("cursor")
+			streamCursors = append(streamCursors, cur)
+			w.Header().Set("Content-Type", "text/event-stream")
+			switch cur {
+			case "0":
+				// Replay an older resolved_input at cursor <= detailCursor (2) which must
+				// not trigger a refetch, then emit a live resolved_input (id 3) and keep open.
+				fmt.Fprint(w, "id: 1\nevent: resolved_input\ndata: {\"id\":1,\"job_id\":\"j\",\"type\":\"resolved_input\"}\n\n")
+				fmt.Fprint(w, "id: 3\nevent: resolved_input\ndata: {\"id\":3,\"job_id\":\"j\",\"type\":\"resolved_input\",\"payload\":{\"id\":\"j\",\"status\":\"running\",\"total_items\":3}}\n\n")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			case "3":
+				// After refetch, emit a terminal finish event and end.
+				fmt.Fprint(w, "id: 4\nevent: job_finished\ndata: {\"id\":4,\"job_id\":\"j\",\"type\":\"job_finished\"}\n\n")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			default:
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
+		details++
+		switch details {
+		case 1:
+			encodeJSON(w, DownloadDetail{
+				Job:         domain.Job{ID: "j", Type: "album", Status: domain.JobRunning},
+				Items:       []domain.JobItem{},
+				Hooks:       []domain.HookState{},
+				EventCursor: 2,
+			})
+		case 2:
+			encodeJSON(w, DownloadDetail{
+				Job: domain.Job{ID: "j", Type: "album", Status: domain.JobRunning, TotalItems: 3},
+				Items: []domain.JobItem{
+					{ID: "i1", Index: 1, Status: domain.ItemQueued},
+					{ID: "i2", Index: 2, Status: domain.ItemQueued},
+					{ID: "i3", Index: 3, Status: domain.ItemQueued},
+				},
+				Hooks:       []domain.HookState{},
+				EventCursor: 3,
+			})
+		default:
+			encodeJSON(w, DownloadDetail{
+				Job: domain.Job{ID: "j", Type: "album", Status: domain.JobCompleted, TotalItems: 3, CompletedItems: 3},
+				Items: []domain.JobItem{
+					{ID: "i1", Index: 1, Status: domain.ItemCompleted},
+					{ID: "i2", Index: 2, Status: domain.ItemCompleted},
+					{ID: "i3", Index: 3, Status: domain.ItemCompleted},
+				},
+				Hooks:       []domain.HookState{},
+				EventCursor: 4,
+			})
+		}
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var itemCounts []int
+	err := c.FollowJob(ctx, "j", JobHandlers{
+		FromStart:      true,
+		StopAtTerminal: true,
+		Detail:         func(d DownloadDetail) { itemCounts = append(itemCounts, len(d.Items)) },
+	})
+	if err != nil {
+		t.Fatalf("FollowJob: %v", err)
+	}
+	if want := "[0 3 3]"; fmt.Sprint(itemCounts) != want {
+		t.Fatalf("detail item counts = %v, want %s", itemCounts, want)
+	}
+	if want := "[0 3]"; fmt.Sprint(streamCursors) != want {
+		t.Fatalf("stream cursors = %v, want %s", streamCursors, want)
+	}
+}

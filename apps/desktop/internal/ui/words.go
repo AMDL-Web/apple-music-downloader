@@ -130,12 +130,24 @@ func (a *App) countsAlbum(completed, skipped, failed, cancelled, total int, fail
 }
 
 // jobAlbum returns the job's AlbumBar model (falling back to cached counters
-// until all tracks arrive) and whether the job is still resolving tracks.
+// plus overall live progress until all tracks arrive) and whether the job is
+// still resolving tracks.
 func (a *App) jobAlbum(j *store.Job) (al progress.Album, resolving bool) {
 	al = j.Album()
 	if al.Total == 0 || len(j.Items) < j.TotalItems {
 		if j.TotalItems > 0 || j.Status == domain.JobFailed {
 			al = a.countsAlbum(j.CompletedItems, j.SkippedItems, j.FailedItems, j.CancelledItems, j.TotalItems, j.Status == domain.JobFailed)
+			if j.Status == domain.JobRunning && al.Total > 0 {
+				live := min(1, max(al.Done, j.Overall()))
+				if al.Total == 1 && al.Lit == 0 {
+					al.Runs = []progress.Run{{Status: domain.ItemDownloading, Share: live}}
+					al.Done = live
+					al.Live = live
+				} else {
+					al.Live = live
+				}
+				al.Percent = j.Percent()
+			}
 		} else {
 			resolving = j.Status == domain.JobQueued || j.Status == domain.JobRunning
 		}

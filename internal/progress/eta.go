@@ -78,20 +78,21 @@ func itemDownloadFraction(it domain.JobItem) float64 {
 }
 
 // singleTrackProgress returns one active track's unclamped progress in [0, 1]
-// over the post-resolve stages (Download..Save), so initial Resolve completion
-// does not create a synthetic jump at the start of a slow download.
+// over the post-resolve stages (Download..Save), using OverallWeights so
+// initial Resolve completion does not create a synthetic jump at the start of a
+// slow download.
 func singleTrackProgress(it domain.JobItem) float64 {
 	if it.Status == domain.ItemCompleted || it.Progress.Saved {
 		return 1
 	}
 	s := ItemStages(it)
-	postResolveWeight := 1 - Weights[StageResolve]
+	postResolveWeight := 1 - OverallWeights[StageResolve]
 	if postResolveWeight <= 0 {
 		return s.Weighted()
 	}
 	sum := 0.0
 	for st := StageDownload; st < StageCount; st++ {
-		sum += Weights[st] * s[st]
+		sum += OverallWeights[st] * s[st]
 	}
 	return clamp01(sum / postResolveWeight)
 }
@@ -171,9 +172,9 @@ func jobWorkFromSummary(j domain.Job) Work {
 			return w
 		}
 		inFlight := clamp01(p*float64(total) - float64(skipped) - float64(failed+cancelled) - slack)
-		postResolveWeight := 1 - Weights[StageResolve]
+		postResolveWeight := 1 - OverallWeights[StageResolve]
 		if postResolveWeight > 0 {
-			w.SingleProgress = clamp01((inFlight - Weights[StageResolve]) / postResolveWeight)
+			w.SingleProgress = clamp01((inFlight - OverallWeights[StageResolve]) / postResolveWeight)
 		} else {
 			w.SingleProgress = inFlight
 		}
@@ -186,15 +187,15 @@ func jobWorkFromSummary(j domain.Job) Work {
 	}
 	// Subtract the maximum possible contribution of failed/cancelled tracks
 	// (each keeps its stopped ItemFraction in job.Progress), the 3-decimal API
-	// rounding slack, and the Resolve weight of remaining tracks so neither
-	// failed-track residue nor pure catalog resolution fabricates download
+	// rounding slack, and any Resolve weight of remaining tracks so neither
+	// failed-track residue nor catalog resolution fabricates download
 	// throughput. Do not short-circuit p >= 0.99: on 99/100 tracks completed,
 	// p hits 0.99 even while the last track has barely started downloading.
 	inFlightWeighted := p*float64(total) - float64(skipped) - float64(done) - float64(failed+cancelled) - slack
-	dlWeighted := inFlightWeighted - float64(nonDone)*Weights[StageResolve]
+	dlWeighted := inFlightWeighted - float64(nonDone)*OverallWeights[StageResolve]
 	dlAhead := 0.0
-	if Weights[StageDownload] > 0 && dlWeighted > 0 {
-		dlAhead = min(float64(nonDone), dlWeighted/Weights[StageDownload])
+	if OverallWeights[StageDownload] > 0 && dlWeighted > 0 {
+		dlAhead = min(float64(nonDone), dlWeighted/OverallWeights[StageDownload])
 	}
 	w.DownloadDone = float64(done) + dlAhead
 	w.Backlog = int(math.Floor(dlAhead))
