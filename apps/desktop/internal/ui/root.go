@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -50,6 +51,7 @@ func (a *App) View() {
 	c := ui.Current()
 	a.attachCtx(c)
 	bindContextTune(c, &a.tune)
+	widgets.BindMotionScaler(c, a.tune.slowed)
 	a.syncTextsLocale()
 	winSize := c.Size()
 	vib := c.Vibrancy()

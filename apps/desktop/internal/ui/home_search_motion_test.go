@@ -536,3 +536,93 @@ func TestSearchOverviewResizeStaysSingleRowWithoutOverlap(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchCacheMissSkeletonTransition verifies that a cache-miss search
+// renders inline skeletons inside the unified searchGroups stage and, when
+// results arrive, dissolves skeletons smoothly (fade+blur) while fading real
+// cards in crisp after the 55 ms enter delay instead of hard-swapping frames.
+func TestSearchCacheMissSkeletonTransition(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+
+	s := a.Store
+	s.SetOmniText("mygo")
+	s.WantSearch("mygo")
+	s.Search.Term = "mygo"
+	s.Search.Status = store.SearchLoading
+	s.Search.Result = nil
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	loadingImg := cloneRGBA(tt.Image())
+	if tt.HasText("Album Motion 1") {
+		t.Fatalf("unexpected real hit while search is still loading")
+	}
+
+	albums := make([]client.SearchHit, 5)
+	for i := range albums {
+		albums[i] = client.SearchHit{
+			Type:        "album",
+			ID:          fmt.Sprintf("alb-%d", i+1),
+			Name:        fmt.Sprintf("Album Motion %d", i+1),
+			ArtistName:  "MyGO!!!!!",
+			ReleaseDate: "2024",
+			URL:         fmt.Sprintf("https://music.apple.com/jp/album/a/%d", i+1),
+		}
+	}
+	songs := make([]client.SearchHit, 6)
+	for i := range songs {
+		songs[i] = client.SearchHit{
+			Type:       "song",
+			ID:         fmt.Sprintf("song-%d", i+1),
+			Name:       fmt.Sprintf("Song Motion %d", i+1),
+			ArtistName: "MyGO!!!!!",
+			AlbumName:  "Album Motion 1",
+			DurationMS: 210_000,
+			URL:        fmt.Sprintf("https://music.apple.com/jp/song/s/%d", i+1),
+		}
+	}
+
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{
+		Albums: &client.HitGroup{Items: albums, NextOffset: 0},
+		Songs:  &client.HitGroup{Items: songs, NextOffset: 0},
+	}
+	a.Sync()
+
+	// Frame 1 (16ms): real cards are still inside the 55ms enter delay while
+	// departing skeletons begin fading+blurring out, so the viewport must NOT
+	// have snapped straight to the final settled frame.
+	tt.Frame()
+	earlyImg := cloneRGBA(tt.Image())
+
+	// Advance past 55ms enter delay + 200ms fade-in to settled state.
+	for range 25 {
+		tt.Frame()
+	}
+	settledImg := cloneRGBA(tt.Image())
+
+	if !tt.HasText("Album Motion 1") || !tt.HasText("Song Motion 1") {
+		t.Fatalf("expected loaded search results to render after transition")
+	}
+	gridRect := ui.Rect{X: 250, Y: 140, W: 980, H: 520}
+	loadingVsSettled := rectMeanAbsDiff(loadingImg, settledImg, gridRect)
+	earlyVsSettled := rectMeanAbsDiff(earlyImg, settledImg, gridRect)
+	if loadingVsSettled < 2 {
+		t.Fatalf("expected clear visual difference between skeleton and loaded results, got %.2f", loadingVsSettled)
+	}
+	if earlyVsSettled < loadingVsSettled*0.5 {
+		t.Fatalf("cache-miss arrival snapped too abruptly on frame 1: earlyVsSettled=%.2f vs loadingVsSettled=%.2f", earlyVsSettled, loadingVsSettled)
+	}
+}

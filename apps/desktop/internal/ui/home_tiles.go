@@ -160,7 +160,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 			return key + ":" + it.key + "\x00" + it.url
 		}, func(it keyedHitKey) {
 			if it.skeleton > 0 {
-				a.skeletonTileCard(it.skeleton, round, sizeFn, !inArtistLayer, stageExiting)
+				a.skeletonTileCard(it.skeleton, round, sizeFn, true, stageExiting)
 				return
 			}
 			if h, idx, ok := a.hitIndexByKey(ui.Untrack(hits), it.key); ok {
@@ -204,6 +204,8 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 	}
 	if !inArtistLayer {
 		tileAttrs = append(tileAttrs, a.hitMotion(enterX, stageExiting))
+	} else {
+		tileAttrs = append(tileAttrs, a.artistHitMotion())
 	}
 	tile := ui.Column().Key(key).Style(tileAttrs...)
 	tile.Children(func() {
@@ -1069,54 +1071,6 @@ func hitPalette(h client.SearchHit) Palette {
 	return ParsePalette(h.ArtworkBgColor, h.ArtworkTextColor1, h.ArtworkTextColor2, h.ArtworkTextColor3, h.ArtworkTextColor4)
 }
 
-// skeletonGroups stand for the first answer of a term while it loads: the
-// overview's albums and songs at the sizes and counts they will take.
-func skeletonGroups(width float32) {
-	ui.Column().Style(mygostyle.Gap(32)).Children(func() {
-		ui.Column().Key("albums").Style(mygostyle.Gap(14)).Children(func() {
-			skeleton(72, 14).Style(mygostyle.Margin(8, 0))
-			skeletonTiles(width, 0)
-		})
-		ui.Column().Key("songs").Style(mygostyle.Gap(14)).Children(func() {
-			skeleton(64, 14).Style(mygostyle.Margin(8, 0))
-			cols := songColumns(width)
-			cw := (width - songGap*float32(cols-1)) / float32(cols)
-			ui.Row().Style(mygostyle.Width(width), mygostyle.Wrap(true), mygostyle.Gap(songGap)).Children(func() {
-				for i := range overviewCount("songs", width) {
-					ui.Row().Key(i).Style(
-						mygostyle.Width(cw), mygostyle.Height(songHeight), mygostyle.Padding(padTile),
-						mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
-						mygostyle.Background(adaptiveInk.Raise), mygostyle.BorderWidth(1), mygostyle.BorderColor(adaptiveInk.Line),
-					).Children(func() {
-						skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))
-						ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
-							skeleton(float32(110+(i*37)%60), 10)
-							skeleton(float32(150+(i*53)%70), 8)
-						})
-					})
-				}
-			})
-		})
-	})
-}
-
-// skeletonTiles is a row of tiles while they load; n 0 fills the row.
-func skeletonTiles(width float32, n int) {
-	size := tileSize(width, 0)
-	if fit := tileColumns(width); n == 0 || n > fit {
-		n = fit
-	}
-	ui.Row().Style(mygostyle.Gap(tileGap)).Children(func() {
-		for i := range n {
-			ui.Column().Key(i).Style(mygostyle.Width(size), mygostyle.Gap(10)).Children(func() {
-				skeleton(size, size).Style(mygostyle.Radius(radiusCover))
-				skeleton(size*0.7, 10)
-				skeleton(size*0.45, 8)
-			})
-		}
-	})
-}
-
 // skeletonMoreRows is how many placeholder rows a focused search subtab shows
 // while its next page loads.
 func skeletonMoreRows(g string) int {
@@ -1126,8 +1080,8 @@ func skeletonMoreRows(g string) int {
 	return 2
 }
 
-// skeletonMoreHeight estimates the vertical height of skeletonMoreGrid at width
-// so auto-pagination triggers at the same real-content threshold.
+// skeletonMoreHeight estimates the vertical height of the trailing skeleton
+// rows at width so auto-pagination triggers at the same real-content threshold.
 func skeletonMoreHeight(g string, width float32) float32 {
 	rows := float32(skeletonMoreRows(g))
 	if g == "songs" {
@@ -1186,48 +1140,6 @@ func (a *App) skeletonSongCard(slot int, cwFn func() float32, withMotion bool, s
 		ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
 			skeleton(float32(110+(slot*37)%60), 10)
 			skeleton(float32(150+(slot*53)%70), 8)
-		})
-	})
-}
-
-// skeletonMoreGrid renders shimmering placeholders matching group g's real
-// grid geometry when a focused subtab has no loaded hits yet.
-func skeletonMoreGrid(g string, width func() float32) {
-	rows := skeletonMoreRows(g)
-	if g == "songs" {
-		colsFn := func() int { return songColumns(width()) }
-		cwFn := func() float32 {
-			w := width()
-			return gridCellWidth(w, songGap, songColumns(w))
-		}
-		ui.DynamicOn(colsFn, func(cols int) {
-			count := rows * cols
-			ui.Row().Key("sk-songs").Style(
-				mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-				mygostyle.Wrap(true), mygostyle.Gap(songGap),
-			).Children(func() {
-				var dummy App
-				for i := range count {
-					dummy.skeletonSongCard(i+1, cwFn, false, nil)
-				}
-			})
-		})
-		return
-	}
-
-	round := g == "artists"
-	colsFn := func() int { return tileColumns(width()) }
-	sizeFn := func() float32 { return tileSize(width(), 0) }
-	ui.DynamicOn(colsFn, func(cols int) {
-		count := rows * cols
-		ui.Row().Key("sk-tiles").Style(
-			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-			mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
-		).Children(func() {
-			var dummy App
-			for i := range count {
-				dummy.skeletonTileCard(i+1, round, sizeFn, false, nil)
-			}
 		})
 	})
 }
