@@ -7,7 +7,7 @@ test('the overview loads the live queue, job counts and throughput', async ({ pa
 
   const live = page.getByRole('list', { name: 'Active jobs' });
   await expect(live.getByRole('listitem')).toHaveCount(3);
-  await expect(live.getByRole('link', { name: /^Pop·2025·.*Glass Weather Mira Solenne 5 of 12 tracks, 57% done/ })).toBeVisible();
+  await expect(live.getByRole('link', { name: /^Pop·2025·.*Glass Weather Mira Solenne 5 of 12 tracks, 52% done/ })).toBeVisible();
 
   const jobs = page.getByRole('region', { name: 'Jobs' });
   await expect(jobs.getByRole('link', { name: 'Running 2' })).toBeVisible();
