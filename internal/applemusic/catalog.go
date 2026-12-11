@@ -16,6 +16,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/limits"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
 // CatalogClient reads Apple Music catalog, artwork and library metadata, and
@@ -25,7 +26,7 @@ import (
 type CatalogClient struct {
 	cfg         config.CatalogConfig
 	http        *http.Client
-	artworkHTTP *http.Client
+	artworkEdge *cdnhttp.EdgeTransport
 	coverPolicy coverFetchPolicy
 	logger      *slog.Logger
 	gate        *limits.RequestGate
@@ -65,7 +66,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 	c := &CatalogClient{
 		cfg:                  cfg,
 		http:                 newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
-		artworkHTTP:          newArtworkHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
+		artworkEdge:          newArtworkEdgeTransport(cfg.MaxParallelRequests, options.proxyURL),
 		logger:               logger,
 		gate:                 limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
 		retryDelay:           defaultRetryDelay,

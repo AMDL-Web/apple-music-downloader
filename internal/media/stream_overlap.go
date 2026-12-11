@@ -2,15 +2,13 @@ package media
 
 import (
 	"context"
-	"errors"
-	"io"
 	"math"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"amdl/internal/logging"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
 const (
@@ -29,245 +27,13 @@ func liveDecryptSlots(decryptSlots int) int {
 	return min(max(decryptSlots, 1), maxLiveDecryptSessions)
 }
 
-var (
-	// errCheckpointReadShort is returned if the OS reports EOF on the read handle
-	// before reaching stream.published (for example on a non-coherent remote FS).
-	// downloadEnhancedCodec treats it as a transparent fallback to a fresh disk
-	// decrypt from rawPath.
-	errCheckpointReadShort = errors.New("checkpoint tail reader hit short EOF before published offset")
-	errStreamReset         = errors.New("checkpoint stream reset")
-)
+// errCheckpointReadShort is returned if the OS reports EOF on the read handle
+// before reaching stream.Published (for example on a non-coherent remote FS).
+// downloadEnhancedCodec treats it as a transparent fallback to a fresh disk
+// decrypt from rawPath.
+var errCheckpointReadShort = cdnhttp.ErrCheckpointReadShort
 
-// checkpointStream coordinates one sequential writer (fileSink) and one live
-// reader (checkpointTailReader) sharing the same on-disk checkpoint file.
-// The writer never blocks on the reader; the reader only reads bytes already
-// committed to the OS file descriptor (published) and yields its decrypt permit
-// while waiting for new bytes from the network.
-type checkpointStream struct {
-	mu        sync.Mutex
-	cond      *sync.Cond
-	path      string
-	published int64
-	total     int64
-	eof       bool
-	aborted   bool
-	abortErr  error
-}
-
-func newCheckpointStream(path string, initialPublished, total int64) *checkpointStream {
-	s := &checkpointStream{
-		path:      path,
-		published: initialPublished,
-		total:     total,
-	}
-	s.cond = sync.NewCond(&s.mu)
-	return s
-}
-
-func (s *checkpointStream) publish(n int64) {
-	if s == nil || n <= 0 {
-		return
-	}
-	s.mu.Lock()
-	s.published += n
-	s.cond.Broadcast()
-	s.mu.Unlock()
-}
-
-func (s *checkpointStream) markEOF() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.eof = true
-	s.cond.Broadcast()
-	s.mu.Unlock()
-}
-
-func (s *checkpointStream) abort(err error) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	if !s.aborted {
-		s.aborted = true
-		s.abortErr = err
-	}
-	s.cond.Broadcast()
-	s.mu.Unlock()
-}
-
-func (s *checkpointStream) totalBytes() int64 {
-	if s == nil {
-		return 0
-	}
-	s.mu.Lock()
-	total := s.total
-	if total <= 0 && s.eof {
-		total = s.published
-	}
-	s.mu.Unlock()
-	return total
-}
-
-// checkpointTailReader reads a growing checkpoint file sequentially from byte 0
-// up to stream.published. Whenever it catches up to the writer before EOF, it
-// releases its decryptLimit permit before sleeping on cond.Wait() and
-// re-acquires the permit once more bytes arrive, preventing slow network
-// transfers from starving other tracks on low-core CPUs.
-type checkpointTailReader struct {
-	ctx           context.Context
-	stream        *checkpointStream
-	f             *os.File
-	pos           int64
-	acquirePermit func(context.Context) (func(), error)
-	releasePermit func()
-	onWaitPermit  func(waiting bool)
-	stopCtx       func() bool
-	waitNS        atomic.Int64
-	closed        bool
-}
-
-func (s *checkpointStream) openReader(
-	ctx context.Context,
-	acquirePermit func(context.Context) (func(), error),
-	onWaitPermit func(waiting bool),
-) (*checkpointTailReader, error) {
-	f, err := os.Open(s.path)
-	if err != nil {
-		return nil, err
-	}
-	r := &checkpointTailReader{
-		ctx:           ctx,
-		stream:        s,
-		f:             f,
-		acquirePermit: acquirePermit,
-		onWaitPermit:  onWaitPermit,
-	}
-	r.stopCtx = context.AfterFunc(ctx, func() {
-		s.mu.Lock()
-		s.cond.Broadcast()
-		s.mu.Unlock()
-	})
-	return r, nil
-}
-
-func (r *checkpointTailReader) ensurePermit() error {
-	if r.releasePermit != nil || r.acquirePermit == nil {
-		return nil
-	}
-	if r.onWaitPermit != nil {
-		r.onWaitPermit(true)
-	}
-	waitStart := time.Now()
-	rel, err := r.acquirePermit(r.ctx)
-	r.waitNS.Add(int64(time.Since(waitStart)))
-	if r.onWaitPermit != nil {
-		r.onWaitPermit(false)
-	}
-	if err != nil {
-		return err
-	}
-	r.releasePermit = rel
-	return nil
-}
-
-func (r *checkpointTailReader) dropPermit() {
-	if r.releasePermit != nil {
-		rel := r.releasePermit
-		r.releasePermit = nil
-		rel()
-	}
-}
-
-func (r *checkpointTailReader) waitDuration() time.Duration {
-	if r == nil {
-		return 0
-	}
-	return time.Duration(r.waitNS.Load())
-}
-
-func (r *checkpointTailReader) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	for {
-		if err := r.ctx.Err(); err != nil {
-			r.dropPermit()
-			return 0, err
-		}
-
-		r.stream.mu.Lock()
-		avail := r.stream.published - r.pos
-		eof := r.stream.eof
-		aborted := r.stream.aborted
-		abortErr := r.stream.abortErr
-		r.stream.mu.Unlock()
-
-		if aborted {
-			r.dropPermit()
-			if abortErr != nil {
-				return 0, abortErr
-			}
-			return 0, context.Canceled
-		}
-		if avail > 0 {
-			if err := r.ensurePermit(); err != nil {
-				return 0, err
-			}
-			want := int64(len(p))
-			if avail < want {
-				want = avail
-			}
-			n, err := r.f.Read(p[:want])
-			r.pos += int64(n)
-			if n > 0 {
-				if err == io.EOF {
-					err = nil
-				}
-				return n, err
-			}
-			if err == io.EOF {
-				return 0, errCheckpointReadShort
-			}
-			return 0, err
-		}
-		if eof {
-			// Hold the decrypt permit through progressive-mux trailer finalization.
-			if err := r.ensurePermit(); err != nil {
-				return 0, err
-			}
-			return 0, io.EOF
-		}
-
-		// Caught up to the download head while the transfer is still running:
-		// yield decryptLimit so other ready tracks can use the CPU.
-		r.dropPermit()
-
-		waitStart := time.Now()
-		r.stream.mu.Lock()
-		for r.stream.published <= r.pos && !r.stream.eof && !r.stream.aborted && r.ctx.Err() == nil {
-			r.stream.cond.Wait()
-		}
-		r.stream.mu.Unlock()
-		r.waitNS.Add(int64(time.Since(waitStart)))
-	}
-}
-
-func (r *checkpointTailReader) Close() error {
-	if r == nil || r.closed {
-		return nil
-	}
-	r.closed = true
-	if r.stopCtx != nil {
-		r.stopCtx()
-	}
-	r.dropPermit()
-	if r.f != nil {
-		return r.f.Close()
-	}
-	return nil
-}
+type checkpointStream = cdnhttp.CheckpointStream
 
 // liveDecryptSession runs decrypt + progressive M4A muxing asynchronously while
 // an Enhanced HLS checkpoint is still downloading. It never mutates trackRun or
@@ -392,17 +158,20 @@ func (s *liveDecryptSession) run(
 		return
 	}
 
-	reader, err := s.stream.openReader(
+	reader, err := s.stream.OpenReader(
 		s.ctx,
 		func(ctx context.Context) (func(), error) {
 			if d.decryptLimit == nil {
 				return func() {}, nil
 			}
+			if rel, ok := d.decryptLimit.TryAcquire(); ok {
+				return rel, nil
+			}
+			s.waitingPermit.Store(true)
+			defer s.waitingPermit.Store(false)
 			return d.decryptLimit.Acquire(ctx)
 		},
-		func(waiting bool) {
-			s.waitingPermit.Store(waiting)
-		},
+		nil,
 	)
 	if err != nil {
 		cleanup()
@@ -418,7 +187,7 @@ func (s *liveDecryptSession) run(
 		codec:   codec,
 		songID:  songID,
 		input:   reader,
-		size:    s.stream.totalBytes(),
+		size:    s.stream.TotalBytes(),
 		staged:  staged,
 		keys:    keys,
 		reserve: reserve,
@@ -437,7 +206,7 @@ func (s *liveDecryptSession) run(
 	})
 	_ = reader.Close()
 	workEnd := time.Now()
-	waitDur := reader.waitDuration()
+	waitDur := reader.WaitDuration()
 	workDur := max(workEnd.Sub(workStart)-waitDur, 0)
 	spanAttrs := []any{
 		"codec", codec,
@@ -494,7 +263,7 @@ func (s *liveDecryptSession) abort() {
 	s.notifyDownloadDone()
 	s.cancel()
 	if s.stream != nil {
-		s.stream.abort(context.Canceled)
+		s.stream.Abort(context.Canceled)
 	}
 	<-s.done
 	s.cleanupUnclaimedStaged()

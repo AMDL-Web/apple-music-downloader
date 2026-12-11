@@ -383,14 +383,13 @@ func TestStreamOverlapSegmentedOutOfOrderParity(t *testing.T) {
 		minBytes:   64 << 10,
 		chunkBytes: int64(len(encrypted)/5) + 1,
 		pool:       d.segmentPool,
-		hedge:      hedgePolicy{disabled: true},
+		hedge:      hedgePolicy{Disabled: true},
 	}
 	keysDone, keysReady := keys.snapshot([]string{"skd://k1"})
 	rawPath, live, err := downloadToCheckpointWithOverlap(
 		context.Background(), d.http, server.URL+"?wait_range=1", cfg.Download.TempDir, "job-seg", outOverlap, mediaStallTimeout, segCfg, nil,
-		func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
-			stream := newCheckpointStream(path, initialPublished, total)
-			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
+		func(stream *checkpointStream) *liveDecryptSession {
+			return startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
 		},
 	)
 	if err != nil {
@@ -1038,14 +1037,13 @@ func TestStreamOverlapSegmentRejectedRestartsCleanly(t *testing.T) {
 		minBytes:   64 << 10,
 		chunkBytes: int64(len(encrypted)/5) + 1,
 		pool:       d.segmentPool,
-		hedge:      hedgePolicy{disabled: true},
+		hedge:      hedgePolicy{Disabled: true},
 	}
 	keysDone, keysReady := keys.snapshot([]string{"skd://k1"})
 	rawPath, live, err := downloadToCheckpointWithOverlap(
 		context.Background(), d.http, server.URL, cfg.Download.TempDir, "job-seg-reject", outPath, mediaStallTimeout, segCfg, nil,
-		func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
-			stream := newCheckpointStream(path, initialPublished, total)
-			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg-reject", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
+		func(stream *checkpointStream) *liveDecryptSession {
+			return startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg-reject", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
 		},
 	)
 	if err != nil {

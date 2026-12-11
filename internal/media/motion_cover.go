@@ -5,12 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"amdl/internal/applemusic"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
@@ -21,10 +17,6 @@ const (
 	// Real Apple Music 2160x2160 HEVC loops measure up to ~65 MiB; 256 MiB
 	// leaves wide headroom while protecting temp_dir from runaway playlists.
 	maxMotionCoverBytes int64 = 256 << 20
-
-	// motionCoverBalancedShortPx targets ~768x768 for 1:1 square covers and
-	// ~664x886 for 3:4 tall covers (~5-6 MiB each) under the "balanced" tier.
-	motionCoverBalancedShortPx = 640
 )
 
 type motionCoverTarget struct {
@@ -177,92 +169,17 @@ func (d *Downloader) ensureMotionCover(ctx context.Context, path, masterURL stri
 }
 
 // selectMotionVariant chooses one video rendition from a parsed HLS master
-// playlist according to download.motion_cover_quality:
-//   - "hevc": highest-resolution HEVC (hvc1/hev1) rendition, falling back to
-//     highest H.264 (avc1) when no HEVC stream is advertised.
-//   - "h264": highest-resolution H.264 (avc1) rendition.
-//   - "balanced": mid-resolution H.264 rendition targeting ~768p square /
-//     ~664x886 tall via amcore-go/hls.PickVideoByShortSide.
+// playlist according to download.motion_cover_quality, delegating to
+// amcore-hiro-go/hls.SelectVideoVariant.
 func selectMotionVariant(variants []amhls.VideoVariant, quality string) (amhls.VideoVariant, bool) {
-	valid := make([]amhls.VideoVariant, 0, len(variants))
-	for _, v := range variants {
-		if v.URI != "" && v.Width > 0 && v.Height > 0 {
-			valid = append(valid, v)
-		}
-	}
-	if len(valid) == 0 {
-		return amhls.VideoVariant{}, false
-	}
 	switch quality {
 	case "balanced":
-		avc := filterVideoCodec(valid, isAVCVideoCodec)
-		if len(avc) == 0 {
-			return amhls.VideoVariant{}, false
-		}
-		return amhls.PickVideoByShortSide(avc, motionCoverBalancedShortPx)
+		return amhls.SelectVideoVariant(variants, amhls.VideoPreferBalanced)
 	case "h264":
-		avc := filterVideoCodec(valid, isAVCVideoCodec)
-		if len(avc) == 0 {
-			return amhls.VideoVariant{}, false
-		}
-		return pickHighestVideoVariant(avc), true
-	default: // "hevc"
-		if hevc := filterVideoCodec(valid, isHEVCVideoCodec); len(hevc) > 0 {
-			return pickHighestVideoVariant(hevc), true
-		}
-		if avc := filterVideoCodec(valid, isAVCVideoCodec); len(avc) > 0 {
-			return pickHighestVideoVariant(avc), true
-		}
-		return pickHighestVideoVariant(valid), true
+		return amhls.SelectVideoVariant(variants, amhls.VideoPreferH264)
+	default:
+		return amhls.SelectVideoVariant(variants, amhls.VideoPreferHEVC)
 	}
-}
-
-func filterVideoCodec(variants []amhls.VideoVariant, match func(string) bool) []amhls.VideoVariant {
-	var out []amhls.VideoVariant
-	for _, v := range variants {
-		if match(v.Codecs) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func hasCodecPrefix(codecs string, prefixes ...string) bool {
-	for _, part := range strings.Split(codecs, ",") {
-		tok := strings.ToLower(strings.TrimSpace(part))
-		for _, p := range prefixes {
-			if strings.HasPrefix(tok, p) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isHEVCVideoCodec(codecs string) bool { return hasCodecPrefix(codecs, "hvc1", "hev1") }
-func isAVCVideoCodec(codecs string) bool  { return hasCodecPrefix(codecs, "avc1", "avc3") }
-
-func pickHighestVideoVariant(variants []amhls.VideoVariant) amhls.VideoVariant {
-	best := variants[0]
-	for _, v := range variants[1:] {
-		pa, pb := v.Width*v.Height, best.Width*best.Height
-		if pa != pb {
-			if pa > pb {
-				best = v
-			}
-			continue
-		}
-		if v.Bandwidth != best.Bandwidth {
-			if v.Bandwidth > best.Bandwidth {
-				best = v
-			}
-			continue
-		}
-		if v.FrameRate > best.FrameRate {
-			best = v
-		}
-	}
-	return best
 }
 
 type motionNonRetryableError struct{ err error }
@@ -271,9 +188,9 @@ func (e motionNonRetryableError) Error() string      { return e.err.Error() }
 func (e motionNonRetryableError) Unwrap() error      { return e.err }
 func (e motionNonRetryableError) NonRetryable() bool { return true }
 
-// downloadMotionCoverFile resolves masterURL via amcore-go/hls, streams the
-// selected unencrypted fMP4 rendition into temp_dir, and commits it atomically
-// to destPath.
+// downloadMotionCoverFile resolves masterURL via amcore-hiro-go/hls, streams
+// the selected unencrypted fMP4 rendition into temp_dir, and commits it
+// atomically to destPath.
 func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, destPath, quality string) error {
 	httpClient := d.http
 	if httpClient == nil {
@@ -327,14 +244,17 @@ func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, des
 	}
 
 	bw := bufio.NewWriterSize(tmp, transferBufferBytes)
-	var written int64
-	for _, piece := range media.Pieces {
-		n, err := copyMotionPiece(ctx, httpClient, bw, piece, maxMotionCoverBytes-written)
-		if err != nil {
-			_ = tmp.Close()
-			return err
+	written, err := amhls.DownloadVideoMedia(ctx, media, bw, amhls.VideoDownloadOptions{
+		HTTPClient:   httpClient,
+		MaxFileBytes: maxMotionCoverBytes,
+		StallTimeout: mediaStallTimeout,
+	})
+	if err != nil {
+		_ = tmp.Close()
+		if errors.Is(err, amhls.ErrVideoTooLarge) || errors.Is(err, amhls.ErrNoSegments) {
+			return motionNonRetryableError{err}
 		}
-		written += n
+		return err
 	}
 	if written == 0 {
 		_ = tmp.Close()
@@ -358,160 +278,4 @@ func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, des
 		return fmt.Errorf("commit motion cover: %w", err)
 	}
 	return nil
-}
-
-func validatePartialContentRange(header string, offset, length int64) error {
-	if length < 0 {
-		return nil
-	}
-	spec, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes ")
-	if !ok {
-		return fmt.Errorf("missing or invalid Content-Range %q", header)
-	}
-	rangePart, _, ok := strings.Cut(spec, "/")
-	if !ok {
-		return fmt.Errorf("invalid Content-Range %q", header)
-	}
-	startStr, endStr, ok := strings.Cut(rangePart, "-")
-	if !ok {
-		return fmt.Errorf("invalid Content-Range %q", header)
-	}
-	start, err1 := parseNonNegativeInt64(startStr)
-	end, err2 := parseNonNegativeInt64(endStr)
-	wantEnd := offset + length - 1
-	if err1 != nil || err2 != nil || start != offset || end != wantEnd {
-		return fmt.Errorf("unexpected Content-Range %q, want bytes %d-%d/*", header, offset, wantEnd)
-	}
-	return nil
-}
-
-func parseNonNegativeInt64(s string) (int64, error) {
-	if s == "" {
-		return 0, errors.New("empty integer")
-	}
-	var v int64
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < '0' || c > '9' {
-			return 0, fmt.Errorf("invalid digit %q", c)
-		}
-		if v > (1<<63-1-int64(c-'0'))/10 {
-			return 0, errors.New("overflow")
-		}
-		v = v*10 + int64(c-'0')
-	}
-	return v, nil
-}
-
-func copyMotionPiece(ctx context.Context, client *http.Client, w io.Writer, piece amhls.VideoPiece, limit int64) (int64, error) {
-	if limit <= 0 {
-		return 0, motionNonRetryableError{fmt.Errorf("motion cover exceeded size limit of %d bytes", maxMotionCoverBytes)}
-	}
-	if piece.Length >= 0 && piece.Length > limit {
-		return 0, motionNonRetryableError{fmt.Errorf("motion cover piece (%d bytes) exceeded size limit of %d bytes", piece.Length, maxMotionCoverBytes)}
-	}
-	reqCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, piece.URI, nil)
-	if err != nil {
-		return 0, err
-	}
-	if piece.Length >= 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", piece.Offset, piece.Offset+piece.Length-1))
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	// Start the stall timer before draining any error body or reading payload
-	// bytes so a stalled non-2xx response can never block indefinitely.
-	stallTimer := time.AfterFunc(mediaStallTimeout, func() { cancel(errTransferStalled) })
-	defer stallTimer.Stop()
-
-	body := io.Reader(resp.Body)
-	needSkip := int64(0)
-	switch {
-	case resp.StatusCode == http.StatusPartialContent:
-		if err := validatePartialContentRange(resp.Header.Get("Content-Range"), piece.Offset, piece.Length); err != nil {
-			drainResponseBody(resp.Body)
-			return 0, fmt.Errorf("download motion cover %s: %w", piece.URI, err)
-		}
-	case resp.StatusCode == http.StatusOK && piece.Length >= 0:
-		needSkip = piece.Offset
-	case resp.StatusCode == http.StatusOK:
-	default:
-		drainResponseBody(resp.Body)
-		err := fmt.Errorf("download motion cover %s failed: %s", piece.URI, resp.Status)
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
-			return 0, motionNonRetryableError{err}
-		}
-		return 0, err
-	}
-
-	resetInterval := min(mediaStallTimeout/4, time.Second)
-	lastReset := time.Now()
-
-	buf := make([]byte, transferBufferBytes)
-	for needSkip > 0 {
-		toRead := int64(len(buf))
-		if needSkip < toRead {
-			toRead = needSkip
-		}
-		n, readErr := body.Read(buf[:toRead])
-		if n > 0 {
-			if now := time.Now(); now.Sub(lastReset) >= resetInterval {
-				stallTimer.Reset(mediaStallTimeout)
-				lastReset = now
-			}
-			needSkip -= int64(n)
-		}
-		if readErr != nil {
-			if errors.Is(context.Cause(reqCtx), errTransferStalled) {
-				return 0, fmt.Errorf("download motion cover %s stalled: no data for %s: %w", piece.URI, mediaStallTimeout, errTransferStalled)
-			}
-			return 0, fmt.Errorf("skip motion cover offset %d: %w", piece.Offset, readErr)
-		}
-	}
-
-	want := limit + 1
-	if piece.Length >= 0 {
-		want = piece.Length
-	}
-	var total int64
-	for total < want {
-		toRead := int64(len(buf))
-		if rem := want - total; rem < toRead {
-			toRead = rem
-		}
-		n, readErr := body.Read(buf[:toRead])
-		if n > 0 {
-			if now := time.Now(); now.Sub(lastReset) >= resetInterval {
-				stallTimer.Reset(mediaStallTimeout)
-				lastReset = now
-			}
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return total, writeErr
-			}
-			total += int64(n)
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			if errors.Is(context.Cause(reqCtx), errTransferStalled) {
-				return total, fmt.Errorf("download motion cover %s stalled: no data for %s: %w", piece.URI, mediaStallTimeout, errTransferStalled)
-			}
-			return total, readErr
-		}
-	}
-	if piece.Length < 0 && total > limit {
-		return total, motionNonRetryableError{fmt.Errorf("motion cover exceeded size limit of %d bytes", maxMotionCoverBytes)}
-	}
-	if piece.Length >= 0 && total != piece.Length {
-		return total, fmt.Errorf("download motion cover %s truncated: got %d of %d bytes", piece.URI, total, piece.Length)
-	}
-	return total, nil
 }

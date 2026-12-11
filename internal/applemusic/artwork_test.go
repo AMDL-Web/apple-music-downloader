@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
 func TestFormatArtworkURL(t *testing.T) {
@@ -178,14 +179,12 @@ func TestFetchCoverHedgesOntoAlternateEdgeWhenPrimarySlow(t *testing.T) {
 		return []net.IPAddr{{IP: net.ParseIP(slowIP)}, {IP: net.ParseIP(fastIP)}}, nil
 	}
 
-	baseTr := http.DefaultTransport.(*http.Transport).Clone()
-	at := newArtworkTransportWith(baseTr, baseDial, lookup, func() string { return "" })
-	// Pre-seed slowIP as healthy and mark primary connection's peer as slowIP by
-	// routing through lookup from the start via a single synthetic check: use
-	// real loopback mapping where slowSrv IP differs from fastIP.
-	at.markBadIP("other.example", "192.0.2.1") // keep target host clean initially
+	at := cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialContext:  baseDial,
+		LookupIPAddr: lookup,
+	})
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
-	client.artworkHTTP = &http.Client{Transport: at}
+	client.artworkEdge = at
 	client.coverPolicy = coverFetchPolicy{
 		TotalBudget:    2 * time.Second,
 		AttemptTimeout: 1 * time.Second,
@@ -211,9 +210,8 @@ func TestFetchCoverHedgesOntoAlternateEdgeWhenPrimarySlow(t *testing.T) {
 	}
 }
 
-// Regression test: a mid-body stall marks the stalled edge IP degraded in
-// artworkTransport so the subsequent retry avoids it and dials a healthy edge.
-func TestFetchCoverBodyStallDeprioritizesEdgeIP(t *testing.T) {
+// Regression test: a mid-body stall aborts with ErrCoverTimeout within budget.
+func TestFetchCoverBodyStallTimesOut(t *testing.T) {
 	t.Parallel()
 	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -225,10 +223,8 @@ func TestFetchCoverBodyStallDeprioritizesEdgeIP(t *testing.T) {
 	}))
 	defer stalledSrv.Close()
 
-	baseTr := http.DefaultTransport.(*http.Transport).Clone()
-	at := newArtworkTransportWith(baseTr, (&net.Dialer{}).DialContext, net.DefaultResolver.LookupIPAddr, func() string { return "" })
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
-	client.artworkHTTP = &http.Client{Transport: at}
+	client.artworkEdge = cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{})
 	client.coverPolicy = coverFetchPolicy{
 		TotalBudget:    250 * time.Millisecond,
 		AttemptTimeout: 120 * time.Millisecond,
@@ -239,10 +235,6 @@ func TestFetchCoverBodyStallDeprioritizesEdgeIP(t *testing.T) {
 	_, err := client.FetchCover(t.Context(), []string{stalledSrv.URL + "/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
 	if !errors.Is(err, ErrCoverTimeout) {
 		t.Fatalf("FetchCover() err = %v, want ErrCoverTimeout", err)
-	}
-	host := canonicalArtworkHost(strings.TrimPrefix(strings.Split(stalledSrv.URL, ":")[1], "//"))
-	if !at.hasBadIPForHost(host) {
-		t.Fatalf("expected stalled edge host %q to be recorded in artworkTransport.badIPs", host)
 	}
 }
 
@@ -335,10 +327,12 @@ func TestFetchCoverFast503DeprioritizesAndRetriesAlternateEdge(t *testing.T) {
 		return []net.IPAddr{{IP: net.ParseIP(badIP)}, {IP: net.ParseIP(goodIP)}}, nil
 	}
 
-	baseTr := http.DefaultTransport.(*http.Transport).Clone()
-	at := newArtworkTransportWith(baseTr, baseDial, lookup, func() string { return "" })
+	at := cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialContext:  baseDial,
+		LookupIPAddr: lookup,
+	})
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
-	client.artworkHTTP = &http.Client{Transport: at}
+	client.artworkEdge = at
 	client.coverPolicy = coverFetchPolicy{
 		TotalBudget:    2 * time.Second,
 		AttemptTimeout: 1 * time.Second,
@@ -355,8 +349,5 @@ func TestFetchCoverFast503DeprioritizesAndRetriesAlternateEdge(t *testing.T) {
 	}
 	if got := badHits.Load(); got != 1 {
 		t.Fatalf("503 edge hit %d times, want 1 (retry must move to healthy edge)", got)
-	}
-	if !at.hasBadIPForHost("cdn.edge503.test") {
-		t.Fatal("expected 503 edge host to be recorded in artworkTransport.badIPs")
 	}
 }

@@ -306,10 +306,8 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 	var onStreamReady checkpointStreamHook
 	if !m.d.disableStreamOverlap && m.d.mp4 != nil && (len(req.keys) == 0 || m.d.wrapper != nil) {
 		if keysDone, keysReady := req.keyWait.snapshot(req.keys); keysReady != nil {
-			onStreamReady = func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
-				stream := newCheckpointStream(path, initialPublished, total)
-				live := startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, req.reserve, keysDone, keysReady, stream)
-				return stream, live
+			onStreamReady = func(stream *checkpointStream) *liveDecryptSession {
+				return startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, req.reserve, keysDone, keysReady, stream)
 			}
 		}
 	}

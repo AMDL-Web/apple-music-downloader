@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // maxCodecFallbackReasonBytes caps CodecFallback.Reason so a verbose upstream
@@ -30,32 +32,8 @@ type CodecFallback struct {
 
 // IsCodecDowngrade reports whether falling back from requested to actual is a
 // lossy quality downgrade.
-//
-// Lossless (alac) -> any other codec is a downgrade.
-// Dolby Atmos / Digital (ec3, ac3) -> lossy stereo/web AAC is a downgrade, while
-// ec3 -> alac or ec3 -> ac3 is a non-lossy / lateral fallback.
-// Any higher codec -> web fallback aac-lc is always a downgrade.
 func IsCodecDowngrade(requested, actual string) bool {
-	req := strings.ToLower(strings.TrimSpace(requested))
-	act := strings.ToLower(strings.TrimSpace(actual))
-	if req == "" || act == "" || req == act {
-		return false
-	}
-	if act == "aac-lc" {
-		return true
-	}
-	switch req {
-	case "alac":
-		return act != "flac"
-	case "flac":
-		return act != "alac"
-	case "ec3", "ac3":
-		return act == "aac" || act == "he" || act == "xhe" || act == "aac-binaural" || act == "aac-downmix" || act == "he-binaural" || act == "he-downmix"
-	case "aac":
-		return act == "he" || act == "xhe" || act == "he-binaural" || act == "he-downmix"
-	default:
-		return false
-	}
+	return playback.IsCodecDowngrade(requested, actual)
 }
 
 // NewCodecFallback constructs a normalized CodecFallback, returning nil when
@@ -156,34 +134,7 @@ func ParseCodecFallback(raw string) *CodecFallback {
 
 // CodecDisplayName formats a canonical codec id for concise English messages.
 func CodecDisplayName(codec string) string {
-	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "alac":
-		return "ALAC"
-	case "flac":
-		return "FLAC"
-	case "ec3":
-		return "Dolby Atmos"
-	case "ac3":
-		return "Dolby Digital"
-	case "aac":
-		return "AAC"
-	case "he":
-		return "HE-AAC"
-	case "xhe":
-		return "xHE-AAC"
-	case "aac-binaural":
-		return "AAC Binaural"
-	case "aac-downmix":
-		return "AAC Downmix"
-	case "he-binaural":
-		return "HE-AAC Binaural"
-	case "he-downmix":
-		return "HE-AAC Downmix"
-	case "aac-lc":
-		return "AAC-LC"
-	default:
-		return strings.ToUpper(strings.TrimSpace(codec))
-	}
+	return playback.CodecDisplayName(codec)
 }
 
 // Summary returns a concise, human-readable English description of the codec
