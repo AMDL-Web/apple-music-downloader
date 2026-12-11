@@ -124,7 +124,7 @@ function ResultRow({ row, params, busy, onRetry }) {
     <span class="new-result-actions">
       ${v.existingJobId ? html`<${LinkButton} size="sm" href=${buildHash('new', params, v.existingJobId)}>View job</${LinkButton}>` : null}
       ${!row.deleted && v.retry
-        ? html`<${Button} size="sm" icon="rotate" aria-busy=${busy ? 'true' : undefined} disabled=${busy} onClick=${() => onRetry([row.url])}>${busy ? 'Retrying…' : 'Retry'}</${Button}>`
+        ? html`<${Button} size="sm" icon="rotate" room=${busy ? 'Retry' : 'Retrying…'} aria-busy=${busy ? 'true' : undefined} disabled=${busy} onClick=${() => onRetry([row.url])}>${busy ? 'Retrying…' : 'Retry'}</${Button}>`
         : null}
     </span>
   </div>`;

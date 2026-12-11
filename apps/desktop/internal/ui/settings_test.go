@@ -106,7 +106,13 @@ func clickFieldOf(t *testing.T, tt *ui.Tester, text string) {
 	if !ok {
 		t.Fatalf("no field says %q: %q", text, tt.Texts())
 	}
-	tt.ClickAt(ui.Point{X: r.X + 40, Y: r.Y + r.H + 10 + 16})
+	dy := float32(10 + 16)
+	if text == "Downloads folder" || text == "Temporary folder" {
+		// folderState reserves a fixed 18px line (+ 3px gap) below the title
+		// before /system arrives so the layout does not jump (U-02).
+		dy += 3 + 18
+	}
+	tt.ClickAt(ui.Point{X: r.X + 40, Y: r.Y + r.H + dy})
 }
 
 func TestFolderAndNameChangesAskFirst(t *testing.T) {

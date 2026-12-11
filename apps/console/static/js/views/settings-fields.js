@@ -104,15 +104,16 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
               onClick=${() => handleChange(Array.isArray(field.defaultValue) ? [...field.defaultValue] : field.defaultValue)}
             >Reset</button>`
           : null}
+        ${probeText
+          ? html`<span class="probe-status" data-role=${activeProbe.ok ? 'success' : 'danger'} title=${probeText}>
+              <${Icon} name=${activeProbe.ok ? 'circle-check' : 'circle-x'} size="sm" />
+              <span>${probeText}</span>
+            </span>`
+          : null}
       </div>
-      ${field.help || hint || probeText
+      ${field.help || hint
         ? html`<p class="field-help" id=${`${id}-help`}>
-            ${field.help}${field.help && hint ? ' ' : ''}${hint ? html`<span class="field-option-hint">${hint}</span>` : null}${probeText
-              ? html`<span class="probe-status" data-role=${activeProbe.ok ? 'success' : 'danger'} title=${probeText}>
-                  <${Icon} name=${activeProbe.ok ? 'circle-check' : 'circle-x'} size="sm" />
-                  <span>${probeText}</span>
-                </span>`
-              : null}
+            ${field.help}${field.help && hint ? ' ' : ''}${hint ? html`<span class="field-option-hint">${hint}</span>` : null}
           </p>`
         : null}
       ${showKeys && hasDefault
@@ -248,7 +249,7 @@ function TextControl({ field, id, value, invalid, described, onChange, probing, 
   if (!onProbe) return input;
   return html`<div class="probe-row">
     ${input}
-    <${Button} variant="ghost" size="sm" className="probe-btn" disabled=${probing} onClick=${onProbe}>
+    <${Button} variant="ghost" size="sm" className="probe-btn" room=${probing ? 'Test' : 'Testing…'} disabled=${probing} onClick=${onProbe}>
       ${probing ? 'Testing…' : 'Test'}
     </${Button}>
   </div>`;

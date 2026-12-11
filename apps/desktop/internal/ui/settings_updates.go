@@ -233,7 +233,7 @@ func (a *App) updateStatusCard(u *updater.Updater) {
 			glyph = updateGlyphIdle
 		}
 		updateRow(glyph, title, status, func() {
-			buttonRoom(buttonPlain, label, locales.UpdatesCheckNow(), nil, true)
+			buttonRooms(buttonPlain, label, nil, true, locales.UpdatesCheckNow(), locales.UpdatesCheckingShort())
 		})
 
 	case updater.PhaseUpToDate:
@@ -246,7 +246,7 @@ func (a *App) updateStatusCard(u *updater.Updater) {
 			}
 		}
 		updateRow(updateGlyphOK, title, status, func() {
-			buttonRoom(buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).OnClick(func() {
+			buttonRooms(buttonPlain, locales.UpdatesCheckNow(), nil, false, locales.UpdatesCheckNow(), locales.UpdatesCheckingShort()).OnClick(func() {
 				u.CheckNow()
 				a.Sync()
 			})
@@ -359,7 +359,7 @@ func (a *App) updateStatusCard(u *updater.Updater) {
 		}
 		updateRow(updateGlyphIdle, title, status, func() {
 			if u.CanCheck() {
-				buttonRoom(buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).OnClick(func() {
+				buttonRooms(buttonPlain, locales.UpdatesCheckNow(), nil, false, locales.UpdatesCheckNow(), locales.UpdatesCheckingShort()).OnClick(func() {
 					u.CheckNow()
 					a.Sync()
 				})

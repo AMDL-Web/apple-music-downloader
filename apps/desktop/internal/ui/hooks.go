@@ -130,7 +130,7 @@ func (a *App) hookList() {
 		ui.Column().Key("hook-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			// Built from the right, so the switch, not its title, is what
 			// "Run hooks" names first.
-			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.Align(style.Center)).Children(func() {
+			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.MinHeight(54), style.Align(style.Center)).Children(func() {
 				toggle("hooks-on", onSig, locales.HookRunHooks()).OnChange(func() {
 					a.Store.SetHooksEnabled(onSig.Peek())
 					a.Sync()
@@ -611,12 +611,13 @@ func (a *App) hookDialog() {
 					return a.waited(d.busy, d.since)
 				}
 				ui.DynamicOn(slowFn, func(slow bool) {
-					verb := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
+					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
 					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
+					verb := idle
 					if slow {
 						verb = adding
 					}
-					buttonRoom(buttonPrimary, verb, adding, nil, slow).OnClick(func() {
+					buttonRooms(buttonPrimary, verb, nil, slow, idle, adding).OnClick(func() {
 						a.saveHook(d)
 					})
 				})

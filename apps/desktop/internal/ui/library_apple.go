@@ -63,11 +63,7 @@ func (a *App) appleSyncBar(compact func() bool) {
 		if syncing {
 			text = locales.LibrarySyncing()
 		}
-		room := locales.LibrarySyncNow()
-		if len(locales.LibrarySyncing()) > len(room) {
-			room = locales.LibrarySyncing()
-		}
-		buttonRoom(buttonPlain, text, room, icSync, syncing).Label(locales.LibrarySyncNowLabel()).OnClick(func() {
+		buttonRooms(buttonPlain, text, icSync, syncing, locales.LibrarySyncNow(), locales.LibrarySyncing()).Label(locales.LibrarySyncNowLabel()).OnClick(func() {
 			if !syncing {
 				s.SyncApple()
 				a.Sync()
@@ -1365,40 +1361,42 @@ func (a *App) appleRow(it domain.AppleLibraryItem) {
 // appleAdd is an Apple song's Add, its record state when amdl already knows it,
 // or what its add became.
 func (a *App) appleAdd(it domain.AppleLibraryItem) {
-	if it.URL == "" {
-		ui.Text(locales.LibraryNoCatalogLink()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.SingleLine(true))
-		return
-	}
-	s := a.Store
-	if mark := s.AppleSongMark(it); mark != store.MarkNone {
-		switch mark {
-		case store.MarkDone:
-			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
-			return
-		case store.MarkActive:
-			pill(pillRun, icDown, locales.TileInQueue())
-			return
-		case store.MarkPaused:
-			pill(pillWait, icPause, locales.TilePaused())
+	ui.Row().Style(style.Height(30), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		if it.URL == "" {
+			ui.Text(locales.LibraryNoCatalogLink()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.SingleLine(true))
 			return
 		}
-	}
-	st, sent := s.Library.Added[it.URL]
-	switch {
-	case sent && st == "":
-		pill(pillWait, nil, locales.LibraryAddingEllipsis())
-	case st == domain.SubmitAccepted, st == domain.SubmitDuplicateActive:
-		pill(pillRun, icDown, locales.TileInQueue())
-	case st == domain.SubmitPending:
-		pill(pillWait, icClock, locales.LibraryAdding())
-	case st == domain.SubmitAlreadyDownloaded:
-		pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
-	default:
-		button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
-			s.AddApple(it.URL, it.Name)
-			a.Sync()
-		})
-	}
+		s := a.Store
+		if mark := s.AppleSongMark(it); mark != store.MarkNone {
+			switch mark {
+			case store.MarkDone:
+				pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
+				return
+			case store.MarkActive:
+				pill(pillRun, icDown, locales.TileInQueue())
+				return
+			case store.MarkPaused:
+				pill(pillWait, icPause, locales.TilePaused())
+				return
+			}
+		}
+		st, sent := s.Library.Added[it.URL]
+		switch {
+		case sent && st == "":
+			pill(pillWait, nil, locales.LibraryAddingEllipsis())
+		case st == domain.SubmitAccepted, st == domain.SubmitDuplicateActive:
+			pill(pillRun, icDown, locales.TileInQueue())
+		case st == domain.SubmitPending:
+			pill(pillWait, icClock, locales.LibraryAdding())
+		case st == domain.SubmitAlreadyDownloaded:
+			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
+		default:
+			button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
+				s.AddApple(it.URL, it.Name)
+				a.Sync()
+			})
+		}
+	})
 }
 
 // AppleKind shows the Apple library's list of kind, one of

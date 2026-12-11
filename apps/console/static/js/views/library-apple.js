@@ -217,7 +217,7 @@ export function AppleLibrary({ filters }) {
           <span>${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}</span>
         </span>
         <span class="library-check-actions">
-          <${Button} size="sm" icon="rotate" disabled=${syncing} aria-busy=${syncing ? 'true' : undefined} onClick=${sync}>${syncing ? 'Syncing…' : 'Sync now'}</${Button}>
+          <${Button} size="sm" icon="rotate" room=${syncing ? 'Sync now' : 'Syncing…'} disabled=${syncing} aria-busy=${syncing ? 'true' : undefined} onClick=${sync}>${syncing ? 'Syncing…' : 'Sync now'}</${Button}>
         </span>
       </div>
     </div>

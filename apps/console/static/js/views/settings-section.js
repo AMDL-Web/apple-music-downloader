@@ -176,6 +176,7 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
                 ? html`<${Button}
                     variant="ghost"
                     size="sm"
+                    room=${['Test disk speed', 'Testing disk speed…']}
                     disabled=${offline || probing}
                     onClick=${() => runProbe(hasMetrics)}
                   >${probing ? 'Testing disk speed…' : hasMetrics ? 'Re-test speed' : 'Test disk speed'}</${Button}>`
