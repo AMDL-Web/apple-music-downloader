@@ -1219,7 +1219,7 @@ func TestStreamOverlapDecryptWorkExcludesNetworkWait(t *testing.T) {
 	if split < transferBufferBytes+4096 {
 		split = transferBufferBytes + 4096
 	}
-	const stallDur = 250 * time.Millisecond
+	const stallDur = 750 * time.Millisecond
 
 	firstHalfSent := make(chan struct{})
 	releaseSecondHalf := make(chan struct{})

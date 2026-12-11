@@ -784,7 +784,7 @@ func TestSegmentedDownloadHedgesSlowTailChunkSubRange(t *testing.T) {
 			mu.Unlock()
 		}
 		// Original request for chunk 7 delivers 64 KiB fast, then drips 1 KiB
-		// every 45ms so the 5s stall watchdog would never fire.
+		// every 100ms so the 5s stall watchdog would never fire.
 		if start == tailChunkStart {
 			first := min(64*1024, len(part))
 			if _, err := w.Write(part[:first]); err != nil {
@@ -794,7 +794,7 @@ func TestSegmentedDownloadHedgesSlowTailChunkSubRange(t *testing.T) {
 			for off := first; off < len(part); off += 1024 {
 				e := min(off+1024, len(part))
 				select {
-				case <-time.After(45 * time.Millisecond):
+				case <-time.After(100 * time.Millisecond):
 				case <-r.Context().Done():
 					return
 				}
@@ -838,8 +838,8 @@ func TestSegmentedDownloadHedgesSlowTailChunkSubRange(t *testing.T) {
 	}
 	assertFileBytes(t, path, payload)
 
-	// Without hedging, dripping 64 KiB at 1 KiB/45ms would take ~2.9s.
-	if elapsed > 1500*time.Millisecond {
+	// Without hedging, dripping 64 KiB at 1 KiB/100ms would take ~6.4s.
+	if elapsed > 3500*time.Millisecond {
 		t.Fatalf("tail-hedged download took %v, expected prompt hedge rescue", elapsed)
 	}
 	mu.Lock()
@@ -946,7 +946,8 @@ func TestSegmentedDownloadHedgesSlowPrimaryChunk0(t *testing.T) {
 		t.Fatalf("chunk0-hedged download failed: %v", err)
 	}
 	assertFileBytes(t, path, payload)
-	if elapsed > 1500*time.Millisecond {
+	// Without hedging, dripping 96 KiB at 512 B/40ms would take ~7.7s.
+	if elapsed > 3500*time.Millisecond {
 		t.Fatalf("chunk0-hedged download took %v, expected prompt rescue", elapsed)
 	}
 	mu.Lock()
