@@ -64,6 +64,13 @@ type settingsForm struct {
 	order    orderDrag
 	// syncGuide is the open library-sync onboarding confirmation sheet.
 	syncGuide *syncGuideState
+	// flacMigratePrompt shows an inline migration-guide shortcut under
+	// download.lossless_format after switching from ALAC to FLAC in this
+	// Settings session until dismissed or switched back to ALAC.
+	flacMigratePrompt bool
+	// flacPNGWarnDismissed hides the inline FLAC + PNG cover warning for the
+	// current Settings session until the user changes a related setting.
+	flacPNGWarnDismissed bool
 	// Diagnostic bundle export state in Settings -> Logs.
 	exporting   bool
 	exportSince time.Time

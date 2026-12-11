@@ -92,6 +92,7 @@ export function SettingsPage({ route }) {
   const [loadSeq, setLoadSeq] = useState(0);
   const [failSeq, setFailSeq] = useState(0);
   const [storageSavedSeq, setStorageSavedSeq] = useState(0);
+  const [flacPngDismissed, setFlacPngDismissed] = useState(false);
   const errorRef = useRef(null);
 
   const sectionOf = (key) => (fieldByKey(key) || {}).section;
@@ -100,15 +101,16 @@ export function SettingsPage({ route }) {
   const checks = useMemo(() => validateDraft(Object.fromEntries(dirtyKeys.map((k) => [k, draft[k]]))), [dirtyKeys, draft]);
   const errors = { ...(saveError ? saveError.fields : {}), ...checks.errors };
   // A saved value keeps its warning; a field under edit has its own; cross-field
-  // combinations (such as FLAC output with PNG embedded cover) warn on both keys.
+  // combinations (such as FLAC output with PNG embedded cover) warn on both keys
+  // until dismissed for this session or a related field changes again.
   const warnings = useMemo(() => {
     const valOf = (key) => (Object.hasOwn(draft, key) ? draft[key] : cfg.base[key]);
     return {
-      ...crossFieldWarnings(valOf),
+      ...(flacPngDismissed ? {} : crossFieldWarnings(valOf)),
       ...savedWarnings(cfg.base, Object.fromEntries(dirtyKeys.map((k) => [k, true]))),
       ...checks.warnings,
     };
-  }, [cfg.base, draft, dirtyKeys, checks]);
+  }, [cfg.base, draft, dirtyKeys, checks, flacPngDismissed]);
 
   // Every answer is also the status store's display-only config (System's summary).
   const apply = useCallback((res) => {
@@ -182,10 +184,16 @@ export function SettingsPage({ route }) {
 
   const setValue = useCallback((key, value) => {
     setDraft((d) => ({ ...d, [key]: value }));
+    if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover') {
+      setFlacPngDismissed(false);
+    }
     setSaveError((e) => (e && e.fields[key] ? { ...e, fields: Object.fromEntries(Object.entries(e.fields).filter(([k]) => k !== key)) } : e));
   }, []);
   const revert = useCallback((key) => {
     setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)));
+    if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover') {
+      setFlacPngDismissed(false);
+    }
     setSaveError((e) => (e && e.fields[key] ? { ...e, fields: Object.fromEntries(Object.entries(e.fields).filter(([k]) => k !== key)) } : e));
   }, []);
   const discard = () => {
@@ -374,7 +382,17 @@ export function SettingsPage({ route }) {
   const accountLoading = section.id === 'account' && (!st.system || !st.wrapper || !st.accounts);
   const held = !late && (headLoading || cfgLoading || accountLoading);
 
-  const form = { valueOf, dirtyKeys, errors, warnings, setValue, revert, showKeys, lockedKeys: cfg.lockedKeys || {} };
+  const form = {
+    valueOf,
+    dirtyKeys,
+    errors,
+    warnings,
+    setValue,
+    revert,
+    showKeys,
+    lockedKeys: cfg.lockedKeys || {},
+    dismissFlacPngWarning: () => setFlacPngDismissed(true),
+  };
   const refresh = REFRESH[section.id];
   const actions =
     section.id === 'logging'

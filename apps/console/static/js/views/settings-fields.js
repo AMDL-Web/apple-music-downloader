@@ -35,7 +35,7 @@ const LOCK_INFO = {
   cli: { label: 'CLI', title: 'Pinned by a startup flag; restart without it to unlock.' },
 };
 
-export function SettingsField({ field, value, probeToken, losslessFormat, changed, error, warning, showKeys, lockedBy = '', disabled, after, onChange, onRevert }) {
+export function SettingsField({ field, value, probeToken, losslessFormat, changed, error, warning, warningAction = null, onDismissWarning = null, showKeys, lockedBy = '', disabled, after, onChange, onRevert }) {
   const id = fieldId(field.key);
   const hasDefault = field.defaultValue !== undefined;
   const cur = value === undefined ? '' : String(value);
@@ -123,7 +123,18 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
     </div>
     ${disabled ? html`<fieldset class="field-control" disabled>${control(ctl)}</fieldset>` : html`<div class="field-control">${control(ctl)}</div>`}
     ${error ? html`<p class="field-error" id=${`${id}-error`} data-role="danger"><${Icon} name="circle-x" size="sm" /><span>${error}</span></p>` : null}
-    ${warning && !error ? html`<p class="field-warning" id=${`${id}-warn`} data-role="warning"><${Icon} name="triangle-alert" size="sm" /><span>${warning}</span></p>` : null}
+    ${warning && !error
+      ? html`<div class="field-warning" id=${`${id}-warn`} data-role="warning" data-has-action=${warningAction || onDismissWarning ? '' : undefined}>
+          <${Icon} name="triangle-alert" size="sm" />
+          <span class="field-warning-text">${warning}</span>
+          ${warningAction
+            ? html`<${Button} variant="secondary" size="sm" className="field-warning-action" onClick=${warningAction.onClick}>${warningAction.label}</${Button}>`
+            : null}
+          ${onDismissWarning
+            ? html`<${Button} variant="ghost" size="sm" icon="x" className="field-warning-dismiss" aria-label="Dismiss warning" onClick=${onDismissWarning} />`
+            : null}
+        </div>`
+      : null}
     ${after ? html`<div class="field-after">${after}</div>` : null}
   </div>`;
 }

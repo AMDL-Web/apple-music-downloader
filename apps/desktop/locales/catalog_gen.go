@@ -11605,16 +11605,76 @@ func (msgs Messages) FieldOptLosslessFLAC() string {
 	return Catalog.Format(msgs.locale, "fieldOptLosslessFLAC", nil)
 }
 
-// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead."
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped."
 // in the language the app shows.
 func FieldFLACPNGWarning() string {
 	return i18n.Say(func(l string) string { return In(l).FieldFLACPNGWarning() })
 }
 
-// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead."
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped."
 // in the language of msgs.
 func (msgs Messages) FieldFLACPNGWarning() string {
 	return Catalog.Format(msgs.locale, "fieldFLACPNGWarning", nil)
+}
+
+// FieldFLACPNGSwitchJPEG says "Use JPEG"
+// in the language the app shows.
+func FieldFLACPNGSwitchJPEG() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFLACPNGSwitchJPEG() })
+}
+
+// FieldFLACPNGSwitchJPEG says "Use JPEG"
+// in the language of msgs.
+func (msgs Messages) FieldFLACPNGSwitchJPEG() string {
+	return Catalog.Format(msgs.locale, "fieldFLACPNGSwitchJPEG", nil)
+}
+
+// FieldFLACMigratePrompt says "Existing ALAC tracks can be converted to FLAC locally."
+// in the language the app shows.
+func FieldFLACMigratePrompt() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFLACMigratePrompt() })
+}
+
+// FieldFLACMigratePrompt says "Existing ALAC tracks can be converted to FLAC locally."
+// in the language of msgs.
+func (msgs Messages) FieldFLACMigratePrompt() string {
+	return Catalog.Format(msgs.locale, "fieldFLACMigratePrompt", nil)
+}
+
+// FieldFLACMigratePromptCount says "{count} existing ALAC tracks can be converted to FLAC locally."
+// in the language the app shows.
+func FieldFLACMigratePromptCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).FieldFLACMigratePromptCount(count) })
+}
+
+// FieldFLACMigratePromptCount says "{count} existing ALAC tracks can be converted to FLAC locally."
+// in the language of msgs.
+func (msgs Messages) FieldFLACMigratePromptCount(count int) string {
+	return Catalog.Format(msgs.locale, "fieldFLACMigratePromptCount", map[string]any{"count": count})
+}
+
+// FieldFLACMigrateRunning says "ALAC to FLAC conversion is running in the background."
+// in the language the app shows.
+func FieldFLACMigrateRunning() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFLACMigrateRunning() })
+}
+
+// FieldFLACMigrateRunning says "ALAC to FLAC conversion is running in the background."
+// in the language of msgs.
+func (msgs Messages) FieldFLACMigrateRunning() string {
+	return Catalog.Format(msgs.locale, "fieldFLACMigrateRunning", nil)
+}
+
+// FieldFLACMigrateOpenGuide says "Open migration guide"
+// in the language the app shows.
+func FieldFLACMigrateOpenGuide() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFLACMigrateOpenGuide() })
+}
+
+// FieldFLACMigrateOpenGuide says "Open migration guide"
+// in the language of msgs.
+func (msgs Messages) FieldFLACMigrateOpenGuide() string {
+	return Catalog.Format(msgs.locale, "fieldFLACMigrateOpenGuide", nil)
 }
 
 // UpgradeStageALACToFLACLabel says "ALAC to FLAC"

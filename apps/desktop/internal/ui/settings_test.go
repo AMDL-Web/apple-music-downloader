@@ -710,3 +710,163 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("remote-only mode should not show local Apple ID login/logout: %q", tt.Texts())
 	}
 }
+
+func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, until := demoApp(t)
+	a.GoSettings("quality")
+	tt := stillTester(a.View, 1280, 1400)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool {
+		return a.Store.Config.Values != nil && a.Store.Upgrades.Loaded
+	})
+	setAndWait := func(key string, val any) {
+		t.Helper()
+		a.Store.SetConfig(key, val)
+		until(func() bool {
+			return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value(key)) == valueText(val)
+		})
+	}
+	setAndWait("download.lossless_format", "alac")
+	setAndWait("download.cover_format", "png")
+	setAndWait("download.embed_cover", true)
+	if tool := a.Store.Upgrades.Tool(client.UpgradeToolALACToFLAC); tool != nil {
+		tool.State = client.UpgradeStateIdle
+		tool.Probe = &client.UpgradeProbeSummary{Scanned: 120, Actionable: 42, Compliant: 78}
+	}
+	a.Sync()
+	tt.Frame()
+
+	if tt.HasText("Use JPEG") || tt.HasText("Open migration guide") {
+		t.Fatalf("unexpected FLAC banners while set to ALAC: %q", tt.Texts())
+	}
+
+	// Switch ALAC -> FLAC via the lossless_format select.
+	if err := tt.Click("ALAC (.m4a)"); err != nil {
+		t.Fatalf("click lossless_format trigger: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("FLAC (.flac)"); err != nil {
+		t.Fatalf("click FLAC option: %v", err)
+	}
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.lossless_format")) == "flac"
+	})
+	tt.Frame()
+
+	if !tt.HasText("Use JPEG") {
+		t.Fatalf("expected Use JPEG quick-switch button after switching to FLAC with PNG cover: %q", tt.Texts())
+	}
+	if !tt.HasText("Open migration guide") || !tt.HasText("42 existing ALAC tracks can be converted to FLAC locally.") {
+		t.Fatalf("expected ALAC->FLAC migration prompt after switching to FLAC: %q", tt.Texts())
+	}
+	// Both banners end with the same dismiss × slot so their action buttons align on the right edge.
+	rJPEG, okJPEG := tt.Find("Use JPEG")
+	rGuide, okGuide := tt.Find("Open migration guide")
+	if !okJPEG || !okGuide {
+		t.Fatalf("missing banner action buttons: jpeg=%v guide=%v", okJPEG, okGuide)
+	}
+	if diff := (rJPEG.X + rJPEG.W) - (rGuide.X + rGuide.W); diff < -1 || diff > 1 {
+		t.Fatalf("banner action right edges misaligned: Use JPEG=%.1f Open migration guide=%.1f", rJPEG.X+rJPEG.W, rGuide.X+rGuide.W)
+	}
+
+	// Dismissing the FLAC+PNG warning hides it until a related setting changes again.
+	a.set.flacPNGWarnDismissed = true
+	a.Sync()
+	tt.Frame()
+	if tt.HasText("Use JPEG") {
+		t.Fatalf("dismissed FLAC+PNG warning should stay hidden: %q", tt.Texts())
+	}
+	// Switching back to ALAC and to FLAC re-checks and shows the warning once more.
+	if err := tt.Click("FLAC (.flac)"); err != nil {
+		t.Fatalf("click FLAC trigger: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("ALAC (.m4a)"); err != nil {
+		t.Fatalf("click ALAC option: %v", err)
+	}
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.lossless_format")) == "alac"
+	})
+	tt.Frame()
+	if err := tt.Click("ALAC (.m4a)"); err != nil {
+		t.Fatalf("re-open ALAC trigger: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("FLAC (.flac)"); err != nil {
+		t.Fatalf("re-select FLAC option: %v", err)
+	}
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.lossless_format")) == "flac"
+	})
+	tt.Frame()
+	if !tt.HasText("Use JPEG") {
+		t.Fatalf("expected FLAC+PNG warning to reappear after re-switching to FLAC: %q", tt.Texts())
+	}
+
+	// One-click switch cover_format to jpg from the warning banner.
+	if err := tt.Click("Use JPEG"); err != nil {
+		t.Fatalf("click Use JPEG button: %v", err)
+	}
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.cover_format")) == "jpg"
+	})
+	tt.Frame()
+	if got := valueText(a.Store.Config.Value("download.cover_format")); got != "jpg" {
+		t.Fatalf("download.cover_format = %q, want jpg", got)
+	}
+	if tt.HasText("Use JPEG") {
+		t.Fatalf("FLAC+PNG warning should clear after switching to jpg: %q", tt.Texts())
+	}
+	if !tt.HasText("Open migration guide") {
+		t.Fatalf("migration prompt should remain visible after switching cover format: %q", tt.Texts())
+	}
+
+	// Clicking Open migration guide opens the ALAC->FLAC wizard and returns to Settings on leave.
+	if err := tt.Click("Open migration guide"); err != nil {
+		t.Fatalf("click Open migration guide: %v", err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenSetup || a.currentUpgradeStage() != upgradeStageALACToFLAC {
+		t.Fatalf("after clicking Open migration guide: screen=%v stage=%v, want ScreenSetup/%v", a.Screen, a.currentUpgradeStage(), upgradeStageALACToFLAC)
+	}
+	a.leaveUpgradeGuide()
+	tt.Frame()
+	if a.Screen != ScreenSettings {
+		t.Fatalf("leaveUpgradeGuide returned to %v, want ScreenSettings", a.Screen)
+	}
+
+	// Locked cover_format hides the Use JPEG button even when FLAC+PNG warning is active.
+	a.Store.SetConfig("download.cover_format", "png")
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 &&
+			valueText(a.Store.Config.Value("download.cover_format")) == "png"
+	})
+	a.Store.Config.LockedKeys = map[string]string{"download.cover_format": "file"}
+	a.Sync()
+	tt.Frame()
+	if tt.HasText("Use JPEG") {
+		t.Fatalf("Use JPEG button must be hidden when download.cover_format is locked")
+	}
+
+	// Zero actionable ALAC tracks suppresses the migration prompt.
+	if tool := a.Store.Upgrades.Tool(client.UpgradeToolALACToFLAC); tool != nil {
+		tool.Probe.Actionable = 0
+	}
+	a.Sync()
+	tt.Frame()
+	if tt.HasText("Open migration guide") {
+		t.Fatalf("migration prompt should hide when Probe.Actionable == 0")
+	}
+}

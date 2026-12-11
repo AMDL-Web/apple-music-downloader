@@ -3132,7 +3132,19 @@
   "fieldLosslessFormatHelp": "ALAC only; AAC and Dolby Atmos stay .m4a.",
   "fieldOptLosslessALAC": "ALAC (.m4a)",
   "fieldOptLosslessFLAC": "FLAC (.flac)",
-  "fieldFLACPNGWarning": "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead.",
+  "fieldFLACPNGWarning": "FLAC caps embedded covers at 16 MiB; large PNGs are skipped.",
+  "fieldFLACPNGSwitchJPEG": "Use JPEG",
+  "fieldFLACMigratePrompt": "Existing ALAC tracks can be converted to FLAC locally.",
+  "fieldFLACMigratePromptCount": "{count} existing ALAC tracks can be converted to FLAC locally.",
+  "@fieldFLACMigratePromptCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fieldFLACMigrateRunning": "ALAC to FLAC conversion is running in the background.",
+  "fieldFLACMigrateOpenGuide": "Open migration guide",
   "upgradeStageALACToFLACLabel": "ALAC to FLAC",
   "upgradeFLACTitle": "ALAC to FLAC conversion",
   "upgradeFLACSubtitle": "Re-encode existing lossless tracks locally without re-downloading.",
