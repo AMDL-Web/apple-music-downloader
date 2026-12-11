@@ -14,20 +14,26 @@ import (
 // the clicked segment's direction and opacity 0.30 -> 1.0.
 //
 // Search's Overview <-> single-group switches keep scoped shared-element glide
-// (switchOut, switchIn, switchGlide) so departing groups/headings/extra rows
-// fade out over switchOut (90 ms) while shared elements glide into place and
-// incoming Overview siblings fade in over switchIn, without resize lag.
-// hero.go also shares switchOut/switchIn for resting metadata swaps.
+// (searchSwitchOut, searchSwitchIn, switchGlide) so departing groups, headings,
+// and extra rows dissolve with fade + progressive blur while shared elements
+// glide into place, without resize lag. Subtab <-> subtab and region swaps on
+// Home search use directional slide + fade + progressive blur on both exiting
+// and entering layers via ChildExit. hero.go shares switchOut/switchIn for
+// resting metadata swaps.
 const (
 	switchSlideDuration = 140 * time.Millisecond
 	switchSlideOffset   = float32(14)
 	switchSlideMinAlpha = float32(0.30)
+	searchSwitchBlur    = float32(6)
 )
 
 var (
-	switchOut   = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
-	switchIn    = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
-	switchGlide = segmentSlide
+	switchOut       = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
+	switchIn        = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
+	searchSwitchOut = ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}
+	searchSwitchIn  = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 40 * time.Millisecond}
+	searchSlideIn   = ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, Delay: 35 * time.Millisecond}
+	switchGlide     = segmentSlide
 )
 
 // switchSlide tracks an active single-layer directional micro-slide on a
