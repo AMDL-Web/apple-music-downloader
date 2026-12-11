@@ -384,7 +384,7 @@
   "librarySyncFailedTitle": "資料庫同步失敗",
   "libraryReasonDisabled": "此帳號的 Apple 資料庫已關閉，請在「設定 → 帳號」中開啟。",
   "libraryReasonNoToken": "請在「設定 → 帳號」中登入 Apple Music 帳號以瀏覽資料庫。",
-  "libraryReasonTokenRefused": "Apple 拒絕了目前工作階段憑證，請在「設定 → 帳號」中重新登入。",
+  "libraryReasonTokenRefused": "工作階段遭 Apple 拒絕，請至帳號重新登入。",
   "libraryOpenAccountSettings": "前往帳號設定",
   "libraryCountFiltered": "顯示 {shown} / 共 {total}",
   "libraryUnavailable": "無法存取你的 Apple Music 資料庫",

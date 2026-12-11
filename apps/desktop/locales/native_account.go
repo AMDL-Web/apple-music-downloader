@@ -314,7 +314,7 @@ func SetupReadySubtitle() string {
 		"Your Apple Music account and downloads folder are ready.",
 		"你的 Apple Music 账号与下载目录均已配置妥当。",
 		"你的 Apple Music 帳號與下載目錄皆已設定完成。",
-		"Apple Music アカウントと保存先フォルダの準備ができています。",
+		"アカウントと保存先フォルダの準備が完了しました。",
 	)
 }
 
@@ -823,7 +823,7 @@ func UpgradeFaststartCompareOldCaption() string {
 		"Index sits at the tail — NAS, Plex/Jellyfin, and car players must read to the end before starting.",
 		"索引在文件末尾，NAS / Emby / Plex 与车载播放器需先读到末尾才能起播或拖动。",
 		"索引在檔案尾端，NAS / Emby / Plex 與車載播放器需先讀至尾端才能起播或拖曳。",
-		"インデックスが末尾にあるため、NAS や車載機では再生前に末尾読み込みが必要です。",
+		"末尾に索引があるため、再生前に末尾読込が必要です。",
 	)
 }
 
@@ -861,7 +861,7 @@ func UpgradeStepEffectsSub() string {
 		"Only container headers change — review key impacts before starting.",
 		"仅重排容器结构、不重编码音频，开始前先确认影响。",
 		"僅重排容器結構、不重編碼音訊，開始前先確認影響。",
-		"コンテナ構造のみ無劣化で最適化します。開始前に影響を確認してください。",
+		"コンテナ構造のみ最適化します。影響を確認してください。",
 	)
 }
 

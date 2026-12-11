@@ -689,7 +689,7 @@
     }
   },
   "artistConfirmAllBodyExcluding": "Queues all primary shelves, excluding Appears On.",
-  "artistConfirmAllBodyAll": "Queues all releases across the artist's primary Apple Music shelves.",
+  "artistConfirmAllBodyAll": "Queues all releases from primary shelves.",
   "tileStartingDownload": "Starting the download of {name}",
   "@tileStartingDownload": {
     "placeholders": {
@@ -1631,7 +1631,7 @@
   "fieldConfirmNamesBody": "Saved files keep old names; re-requesting them downloads again.",
   "fieldConfirmFolderTitle": "Change the downloads folder?",
   "fieldConfirmFolderVerb": "Change folder",
-  "fieldConfirmFolderBody": "Existing files stay put; re-requesting old tracks downloads them again.",
+  "fieldConfirmFolderBody": "Existing files stay; re-requesting them downloads again.",
   "fieldSaving": "Saving…",
   "fieldRangeBetween": "Write a whole number from {min} to {max}.",
   "@fieldRangeBetween": {
@@ -1868,7 +1868,7 @@
     }
   },
   "accountSyncResetBody": "Albums you added before now won't be downloaded.",
-  "accountSyncResetAccountBody": "Previously added albums for {name} won’t be downloaded.",
+  "accountSyncResetAccountBody": "Existing albums for {name} won’t be downloaded.",
   "@accountSyncResetAccountBody": {
     "placeholders": {
       "name": {
@@ -2908,7 +2908,7 @@
       }
     }
   },
-  "queueClearHistoryBody": "Removes history only; active jobs and files stay, sync won’t re-add.",
+  "queueClearHistoryBody": "Clears history only; active jobs and files stay.",
   "queueClearConfirmQueue": "Clear queue",
   "queueClearConfirmStop": "Stop downloads",
   "queueClearConfirmCount": "Clear {count}",
