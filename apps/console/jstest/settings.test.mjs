@@ -16,6 +16,7 @@ import {
   fieldWarning,
   savedWarnings,
   crossFieldWarnings,
+  crossFieldWarningAction,
   diffConfig,
   splitReloadError,
   firstErrorKey,
@@ -327,6 +328,12 @@ test('FLAC lossless format requires alac, warns on PNG cover, and previews .flac
   assert.ok(warn['download.lossless_format'] && warn['download.cover_format']);
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover': true })), {});
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': false })), {});
+
+  const flacPng = val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': true });
+  assert.deepEqual(crossFieldWarningAction('download.lossless_format', flacPng, {}), { label: 'Use JPEG', key: 'download.cover_format', value: 'jpg' });
+  assert.deepEqual(crossFieldWarningAction('download.cover_format', flacPng, {}), { label: 'Use JPEG', key: 'download.cover_format', value: 'jpg' });
+  assert.equal(crossFieldWarningAction('download.lossless_format', flacPng, { 'download.cover_format': 'file' }), null);
+  assert.equal(crossFieldWarningAction('download.lossless_format', val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover': true }), {}), null);
 
   assert.equal(templateExample('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec}]', 'library', 'flac'), 'library/Frank Ocean/Blonde/01. Nikes [FLAC].flac');
   assert.equal(templateExample('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec}]', 'library', 'alac'), 'library/Frank Ocean/Blonde/01. Nikes [ALAC].m4a');

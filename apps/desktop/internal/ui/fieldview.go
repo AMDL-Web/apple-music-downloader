@@ -12,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 // fieldEdit is what Settings remembers about the fields between frames.
@@ -323,32 +324,142 @@ func (a *App) fieldRow(f *configField) {
 			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 		})
 		if f.key == "download.lossless_format" || f.key == "download.cover_format" {
+			a.flacPNGWarningBanner(f.key)
+		}
+		if f.key == "download.lossless_format" {
+			a.flacMigrationPromptBanner(f)
+		}
+	})
+}
+
+func (a *App) flacPNGWarningBanner(fieldKey string) {
+	ui.Show(func() bool {
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revSettingsForm.Get()
+		if a.set.flacPNGWarnDismissed {
+			return false
+		}
+		if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
+			return false
+		}
+		if !strings.EqualFold(valueText(a.configVal("download.cover_format")), "png") {
+			return false
+		}
+		if embed, ok := a.configVal("download.embed_cover").(bool); ok && !embed {
+			return false
+		}
+		return true
+	}, func() {
+		ui.Row().Key("flac-png-warn-"+fieldKey).Style(
+			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
+			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
+			a.revealMotion(),
+		).Children(func() {
+			ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+			ui.Text(locales.FieldFLACPNGWarning()).Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.LineHeight(1.45),
+			)
 			ui.Show(func() bool {
 				_ = a.sig.revConfig.Get()
-				if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
-					return false
-				}
-				if !strings.EqualFold(valueText(a.configVal("download.cover_format")), "png") {
-					return false
-				}
-				if embed, ok := a.configVal("download.embed_cover").(bool); ok && !embed {
-					return false
-				}
-				return true
+				return a.Store.Config.LockedBy("download.cover_format") == ""
 			}, func() {
-				ui.Row().Style(
-					style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
-					style.Padding(8, 11), style.Gap(8), style.Align(style.Start),
-					a.revealMotion(),
-				).Children(func() {
-					ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true), style.Margin(2, 0, 0, 0))
-					ui.Text(locales.FieldFLACPNGWarning()).Style(
-						style.Grow(1), style.Shrink(1), style.MinWidth(0),
-						style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.LineHeight(1.45),
-					)
+				button(buttonPlain, locales.FieldFLACPNGSwitchJPEG(), nil).Key("switch-cover-jpeg-"+fieldKey).Style(
+					style.Height(28), style.Padding(0, 10), style.NoShrink(true),
+				).OnClick(func() {
+					a.Store.SetConfig("download.cover_format", "jpg")
+					a.Sync()
 				})
 			})
+			ui.ButtonBase().Key("dismiss-flac-png-warn-"+fieldKey).Label(locales.ActionClose()).Style(
+				style.Width(26), style.Height(26), style.Radius(radiusInner),
+				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+			).OnClick(func() {
+				a.set.flacPNGWarnDismissed = true
+				a.Sync()
+			}).Children(func() {
+				ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+			})
+		})
+	})
+}
+
+func (a *App) flacMigrationPromptBanner(f *configField) {
+	show := func() bool {
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revSettingsForm.Get()
+		if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
+			return false
 		}
+		if a.fieldOff(f) {
+			return false
+		}
+		t := a.upgradeTool(client.UpgradeToolALACToFLAC)
+		if t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning) {
+			return true
+		}
+		if !a.set.flacMigratePrompt {
+			return false
+		}
+		if t != nil && (t.State == client.UpgradeStateDone || (t.Probe != nil && t.Probe.Actionable == 0)) {
+			return false
+		}
+		return true
+	}
+	ui.Show(show, func() {
+		ui.Row().Key("flac-migrate-prompt").Style(
+			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.AccentSoft),
+			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
+			a.revealMotion(),
+		).Children(func() {
+			ui.Icon(icBolt).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				if t := a.upgradeTool(client.UpgradeToolALACToFLAC); t != nil {
+					if t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning {
+						return locales.FieldFLACMigrateRunning()
+					}
+					if t.Probe != nil && t.Probe.Actionable > 0 {
+						return locales.FieldFLACMigratePromptCount(t.Probe.Actionable)
+					}
+				}
+				return locales.FieldFLACMigratePrompt()
+			}).Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.FontSize(12), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.45),
+			)
+			ui.DynamicOn(func() bool {
+				_ = a.sig.revServer.Get()
+				t := a.upgradeTool(client.UpgradeToolALACToFLAC)
+				return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning)
+			}, func(active bool) {
+				openLbl := locales.FieldFLACMigrateOpenGuide()
+				progLbl := locales.SettingsMigrationsViewProgress()
+				lbl := openLbl
+				if active {
+					lbl = progLbl
+				}
+				buttonRooms(buttonPlain, lbl, nil, false, openLbl, progLbl).Key("open-flac-migration-guide").Style(
+					style.Height(28), style.Padding(0, 10), style.NoShrink(true),
+				).OnClick(func() {
+					a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
+				})
+				if !active {
+					ui.ButtonBase().Key("dismiss-flac-migrate-prompt").Label(locales.ActionClose()).Style(
+						style.Width(26), style.Height(26), style.Radius(radiusInner),
+						style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+						style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+					).OnClick(func() {
+						a.set.flacMigratePrompt = false
+						a.Sync()
+					}).Children(func() {
+						ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+					})
+				}
+			})
+		})
 	})
 }
 
@@ -370,6 +481,9 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 				sig.Set(false)
 				a.openSyncGuide(syncGuideFromMaster, "")
 				return
+			}
+			if f.key == "download.embed_cover" {
+				a.set.flacPNGWarnDismissed = false
 			}
 			a.Store.SetConfig(f.key, next)
 			a.Sync()
@@ -562,6 +676,7 @@ func (a *App) selectField(f *configField, off func() bool) {
 		})
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
+			prevVal := valueText(a.Store.Config.Value(f.key))
 			delete(e.custom, f.key)
 			delete(e.errs, f.key)
 			if chosen == customLabel {
@@ -570,6 +685,21 @@ func (a *App) selectField(f *configField, off func() bool) {
 			for _, o := range f.options {
 				if o.Label() == chosen {
 					a.Store.SetConfig(f.key, o.value)
+					if f.key == "download.lossless_format" {
+						a.set.flacPNGWarnDismissed = false
+						nextVal := valueText(o.value)
+						wasALAC := prevVal == "" || strings.EqualFold(prevVal, "alac")
+						if wasALAC && strings.EqualFold(nextVal, "flac") {
+							a.set.flacMigratePrompt = true
+							if a.Store.Client() != nil && !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
+								a.Store.LoadUpgrades(nil)
+							}
+						} else if !strings.EqualFold(nextVal, "flac") {
+							a.set.flacMigratePrompt = false
+						}
+					} else if f.key == "download.cover_format" {
+						a.set.flacPNGWarnDismissed = false
+					}
 				}
 			}
 			a.Sync()

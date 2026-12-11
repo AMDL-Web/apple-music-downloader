@@ -271,7 +271,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			sa.Store.Server.Read = time.Now()
 			sa.Store.Server.Wrapper = &client.WrapperStatus{}
 			sa.Store.Upgrades.Loaded = true
-			sa.Store.Upgrades.Tools = a.Store.Upgrades.Tools
+			sa.Store.Upgrades.Tools = append([]client.UpgradeTool(nil), a.Store.Upgrades.Tools...)
+			sa.Store.Upgrades.Tools[1].State = client.UpgradeStateIdle
 			sa.Store.Config.Values = map[string]any{
 				"catalog": map[string]any{
 					"language": "",
@@ -296,6 +297,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				},
 			}
 			sa.GoSettings("quality")
+			sa.set.flacMigratePrompt = true
 			stt := stillTester(sa.View, stdW, 5600)
 			t.Cleanup(func() {
 				stt.SetLocale("")
@@ -306,6 +308,22 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			assertOneLine(stt, "settings-migrations-sub", locales.SettingsMigrationsSub(), 12.5, 1.45)
 			assertOneLine(stt, "settings-flac-png-warning", locales.FieldFLACPNGWarning(), 12, 1.45)
+			assertOneLine(stt, "settings-flac-migrate-count", locales.FieldFLACMigratePromptCount(588), 12, 1.45)
+
+			origTools := sa.Store.Upgrades.Tools
+			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateIdle}}
+			sa.Sync()
+			stt.Frame()
+			assertOneLine(stt, "settings-flac-migrate-unprobed", locales.FieldFLACMigratePrompt(), 12, 1.45)
+
+			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateRunning}}
+			sa.Sync()
+			stt.Frame()
+			assertOneLine(stt, "settings-flac-migrate-running", locales.FieldFLACMigrateRunning(), 12, 1.45)
+
+			sa.Store.Upgrades.Tools = origTools
+			sa.Sync()
+			stt.Frame()
 			for i := range configFields {
 				f := &configFields[i]
 				if sa.fieldHidden(f) {

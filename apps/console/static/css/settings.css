@@ -335,6 +335,25 @@
   color: var(--warning-text);
 }
 
+.field-warning[data-has-action] {
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.field-warning[data-has-action] .icon {
+  margin-top: 0;
+}
+
+.field-warning-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.field-warning-action,
+.field-warning-dismiss {
+  flex: 0 0 auto;
+}
+
 .field-label-row {
   display: flex;
   flex-wrap: wrap;

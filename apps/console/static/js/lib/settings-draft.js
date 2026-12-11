@@ -163,7 +163,16 @@ export function savedWarnings(base, draft = {}) {
 }
 
 const FLAC_PNG_WARNING =
-  'FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead.';
+  'FLAC caps embedded covers at 16 MiB; large PNGs are skipped.';
+
+function flacPngConflict(valueOf) {
+  if (typeof valueOf !== 'function') return false;
+  return (
+    valueOf('download.lossless_format') === 'flac' &&
+    valueOf('download.cover_format') === 'png' &&
+    valueOf('download.embed_cover') !== false
+  );
+}
 
 /**
  * Warnings that depend on a combination of effective config values (base +
@@ -171,15 +180,22 @@ const FLAC_PNG_WARNING =
  */
 export function crossFieldWarnings(valueOf) {
   const out = {};
-  if (typeof valueOf !== 'function') return out;
-  const lossless = valueOf('download.lossless_format');
-  const coverFmt = valueOf('download.cover_format');
-  const embedCover = valueOf('download.embed_cover');
-  if (lossless === 'flac' && coverFmt === 'png' && embedCover !== false) {
+  if (flacPngConflict(valueOf)) {
     out['download.lossless_format'] = FLAC_PNG_WARNING;
     out['download.cover_format'] = FLAC_PNG_WARNING;
   }
   return out;
+}
+
+/**
+ * Optional quick-fix action paired with a cross-field warning, omitted when
+ * the target setting is locked by config.yaml, env, or CLI flags.
+ */
+export function crossFieldWarningAction(key, valueOf, lockedKeys) {
+  if (key !== 'download.lossless_format' && key !== 'download.cover_format') return null;
+  if (!flacPngConflict(valueOf)) return null;
+  if (lockedKeys && lockedKeys['download.cover_format']) return null;
+  return { label: 'Use JPEG', key: 'download.cover_format', value: 'jpg' };
 }
 
 /** Keys whose value differs between two flat config maps, in field order, then any others. */

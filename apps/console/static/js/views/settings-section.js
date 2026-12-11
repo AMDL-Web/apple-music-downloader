@@ -8,6 +8,7 @@ import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
 import { sectionFields, fieldDisabled } from '../lib/settings.js';
+import { crossFieldWarningAction } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
 import { groupByDisk, storageAdvice } from '../lib/storage.js';
@@ -32,6 +33,11 @@ function FieldRows({ fields, form, after = {} }) {
   return html`<div class="field-list">
     ${fields.map((f) => {
       const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
+      const warnAct = crossFieldWarningAction(f.key, form.valueOf, form.lockedKeys);
+      const canDismissWarn =
+        (f.key === 'download.lossless_format' || f.key === 'download.cover_format') &&
+        Boolean(form.warnings[f.key]) &&
+        typeof form.dismissFlacPngWarning === 'function';
       return html`<${SettingsField}
         key=${f.key}
         field=${f}
@@ -41,6 +47,8 @@ function FieldRows({ fields, form, after = {} }) {
         changed=${form.dirtyKeys.includes(f.key)}
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}
+        warningAction=${warnAct ? { label: warnAct.label, onClick: () => form.setValue(warnAct.key, warnAct.value) } : null}
+        onDismissWarning=${canDismissWarn ? form.dismissFlacPngWarning : null}
         showKeys=${form.showKeys}
         lockedBy=${lockedBy}
         disabled=${fieldDisabled(f.key, form.valueOf) || Boolean(lockedBy)}
