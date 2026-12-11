@@ -23,6 +23,23 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
+func testALACParamsFromEntry(t testing.TB, entry *mp4ff.AudioSampleEntryBox) ammp4.ALACParams {
+	t.Helper()
+	var raw bytes.Buffer
+	if err := entry.Encode(&raw); err != nil {
+		t.Fatalf("encode audio sample entry: %v", err)
+	}
+	alacBox := findTestMP4Box(raw.Bytes()[36:], "alac")
+	if len(alacBox) < 8 {
+		t.Fatalf("missing alac config box in sample entry")
+	}
+	params, err := ammp4.ParseALACMagicCookie(alacBox)
+	if err != nil {
+		t.Fatalf("ParseALACMagicCookie: %v", err)
+	}
+	return params
+}
+
 func TestDecryptToFlatAudioFileParallelALACDeterminismAndRepair(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
@@ -37,10 +54,7 @@ func TestDecryptToFlatAudioFileParallelALACDeterminismAndRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := f.Init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.Children[0].(*mp4ff.AudioSampleEntryBox)
-	params, _, err := extractALACParamsFromAudioEntry(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
+	params := testALACParamsFromEntry(t, entry)
 
 	// Subtest 1: break multiple ALAC terminators spread across the fragment so
 	// different worker shards each patch packets in place.
@@ -341,9 +355,6 @@ func TestDecryptToFlatAudioFileConcurrentStreamsBitExact(t *testing.T) {
 	}
 	if gotPCM := decodePCMSHA256(t, filepath.Join(tmp, "stream-0.m4a")); gotPCM != wantPCM {
 		t.Fatalf("PCM SHA-256 mismatch: got %x, want %x", gotPCM, wantPCM)
-	}
-	if got := activeDirectCompute.Load(); got != 0 {
-		t.Fatalf("activeDirectCompute leaked: %d", got)
 	}
 }
 

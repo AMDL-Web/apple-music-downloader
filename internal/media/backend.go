@@ -17,7 +17,6 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
-	"github.com/zhaarey/go-mp4tag"
 )
 
 const defaultEstimatedBitrate = 256000
@@ -532,37 +531,11 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var (
-		commitLimit *limits.Semaphore
-		tempDir     string
-	)
+	var commitLimit *limits.Semaphore
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
-		tempDir = m.d.cfg.Download.TempDir
 	}
-	cnIDAtom := readMP4CatalogIDAtom(path)
-	mode, err := writeMP4TagsFastMode(ctx, path, &mp4tag.MP4Tags{Lyrics: lyrics}, cnIDAtom, nil, commitLimit, tempDir)
-	if err != nil {
-		return err
-	}
-	if mode != mp4TagModeUnsupported {
-		return nil
-	}
-	staged, cleanup, err := m.stage(encryptedMedia{})
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if err := copyFile(path, staged.path); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := writeMP4TagsLegacyWithOptions(staged.path, &mp4tag.MP4Tags{Lyrics: lyrics}, cnIDAtom, nil); err != nil {
-		return err
-	}
-	return finalizeToOutputWithLimit(staged.path, path, commitLimit)
+	return writeMP4LyricsWithLimit(ctx, path, lyrics, commitLimit)
 }
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
