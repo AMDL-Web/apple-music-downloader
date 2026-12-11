@@ -225,7 +225,7 @@ func (a *App) fieldRow(f *configField) {
 		ui.Row().Style(style.Gap(16), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 				help := f.Help()
-				renderProbe := func(inline bool) {
+				renderProbe := func() {
 					type probeRowKey struct {
 						hasProbe  bool
 						succeeded bool
@@ -251,38 +251,24 @@ func (a *App) fieldRow(f *configField) {
 						}
 						return probeRowKey{}
 					}, func(pk probeRowKey) {
-						switch {
-						case pk.hasProbe:
-							renderBadge := func() {
-								if pk.succeeded {
-									msg := strconv.FormatInt(pk.latency, 10) + " ms"
-									if pk.detail != "" {
-										msg += " · " + pk.detail
-									}
-									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(msg).Children(func() {
-										ui.Icon(icCheck).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.OK), style.NoShrink(true))
-										ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.OK), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
-									})
-								} else {
-									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(pk.err).Children(func() {
-										ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.NoShrink(true))
-										ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
-									})
-								}
-							}
-							if inline {
-								renderBadge()
-								return
-							}
-							ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-								if help != "" {
-									ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45), style.NoShrink(true))
-								}
-								renderBadge()
-							})
-						case !inline && help != "":
-							ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
+						if !pk.hasProbe {
+							return
 						}
+						if pk.succeeded {
+							msg := strconv.FormatInt(pk.latency, 10) + " ms"
+							if pk.detail != "" {
+								msg += " · " + pk.detail
+							}
+							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(msg).Children(func() {
+								ui.Icon(icCheck).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.OK), style.NoShrink(true))
+								ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.OK), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+							})
+							return
+						}
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(pk.err).Children(func() {
+							ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.NoShrink(true))
+							ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						})
 					})
 				}
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -304,13 +290,11 @@ func (a *App) fieldRow(f *configField) {
 					}, func() {
 						ui.Text(locales.FieldSaving()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 					})
-					if f.probeTarget != "" && help == "" {
-						renderProbe(true)
+					if f.probeTarget != "" {
+						renderProbe()
 					}
 				})
-				if f.probeTarget != "" && help != "" {
-					renderProbe(false)
-				} else if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
+				if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 					a.folderState(f.key)
 				} else if f.helpValFn != nil {
 					ui.Text(func() string {
@@ -336,7 +320,7 @@ func (a *App) fieldRow(f *configField) {
 			return cf.Failed[f.key]
 		}
 		ui.Show(func() bool { return errMsg() != "" }, func() {
-			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 		})
 	})
 }

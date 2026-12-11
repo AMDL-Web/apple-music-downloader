@@ -208,7 +208,7 @@ func (a *App) downloadSheet() {
 					if replaces {
 						text = locales.ActionDownloadAgain()
 					}
-					button(buttonPrimary, text, icDown).OnClick(func() {
+					buttonRooms(buttonPrimary, text, icDown, false, locales.ActionDownload(), locales.ActionDownloadAgain()).OnClick(func() {
 						d.codec = codecSig.Peek()
 						d.all = allSig.Peek()
 						a.start(d)

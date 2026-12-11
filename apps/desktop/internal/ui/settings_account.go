@@ -300,7 +300,7 @@ func (a *App) credentials(another bool) {
 			if wait {
 				text = locales.ActionLoggingIn()
 			}
-			buttonRoom(buttonPrimary, text, locales.ActionLoggingIn(), nil, false).Disabled(func() bool {
+			buttonRooms(buttonPrimary, text, nil, false, locales.ActionLogIn(), locales.ActionLoggingIn()).Disabled(func() bool {
 				return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
 			}).Style(style.Height(32)).OnClick(submit)
 		})
@@ -339,7 +339,7 @@ func (a *App) codeStep() {
 			if wait {
 				text = locales.ActionVerifying()
 			}
-			buttonRoom(buttonPrimary, text, locales.ActionVerifying(), nil, false).Disabled(func() bool {
+			buttonRooms(buttonPrimary, text, nil, false, locales.ActionVerify(), locales.ActionVerifying()).Disabled(func() bool {
 				return !sixDigits(f.codeSig.Get()) || waitFn()
 			}).Style(style.Height(32)).OnClick(submit)
 			// While the code is checked, Cancel ends that check; either way the
@@ -348,7 +348,7 @@ func (a *App) codeStep() {
 			if wait {
 				again = locales.ActionCancel()
 			}
-			buttonRoom(buttonGhost, again, locales.ActionStartOver(), nil, false).Style(style.Height(32)).OnClick(func() {
+			buttonRooms(buttonGhost, again, nil, false, locales.ActionStartOver(), locales.ActionCancel()).Style(style.Height(32)).OnClick(func() {
 				a.Store.CancelLogin()
 				f.code = ""
 				f.codeSig.Set("")
@@ -568,7 +568,7 @@ func (a *App) deviceSlotRow(sl client.DeviceSlot, removingGUID string) {
 			if busy {
 				label = locales.AccountDeviceUnbinding()
 			}
-			button(buttonPlain, label, nil).Disabled(func() bool {
+			buttonRooms(buttonPlain, label, nil, false, locales.AccountDeviceUnbind(), locales.AccountDeviceUnbinding()).Disabled(func() bool {
 				return removingGUID != ""
 			}).OnClick(func() {
 				a.Store.RemoveDeviceSlot(sl.GUID, title)

@@ -262,6 +262,14 @@ func buttonOff(kind buttonKind, text string, ic *ui.SVG, off bool) ui.Element {
 // "Logging in…": it keeps the room of room, the widest of them, so the
 // words changing moves neither the button's edges nor what sits beside it.
 func buttonRoom(kind buttonKind, text, room string, ic *ui.SVG, off bool) ui.Element {
+	return buttonRooms(kind, text, ic, off, room)
+}
+
+// buttonRooms is buttonOff whose label keeps the width of the widest string
+// among text and every candidate in rooms. Passing all states (e.g. idle and
+// busy) guarantees symmetric width regardless of which state is wider in a
+// given locale.
+func buttonRooms(kind buttonKind, text string, ic *ui.SVG, off bool, rooms ...string) ui.Element {
 	c := ui.Current()
 	var btnStyle style.Attr
 	fg := adaptiveInk.Fg
@@ -305,15 +313,24 @@ func buttonRoom(kind buttonKind, text, room string, ic *ui.SVG, off bool) ui.Ele
 			if kind == buttonGhost {
 				colAttr = stGhostChildInk
 			}
-			if room == "" || room == text {
+			needRoom := false
+			for _, r := range rooms {
+				if r != "" && r != text {
+					needRoom = true
+					break
+				}
+			}
+			if !needRoom {
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
 				return
 			}
 			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)))
-			minW := max(
-				c.ShapeText(text, fontStyle, 0).Width,
-				c.ShapeText(room, fontStyle, 0).Width,
-			)
+			minW := c.ShapeText(text, fontStyle, 0).Width
+			for _, r := range rooms {
+				if r != "" && r != text {
+					minW = max(minW, c.ShapeText(r, fontStyle, 0).Width)
+				}
+			}
 			ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true), style.TextAlign(style.Center), style.MinWidth(minW))
 		}
 	})

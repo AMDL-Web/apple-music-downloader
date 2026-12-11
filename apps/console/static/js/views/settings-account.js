@@ -265,7 +265,7 @@ function LoginForm({ onDone, again }) {
       </div>
       <${WrapperError} error=${failure && failure.error} step="code" />
       <div class="form-actions">
-        <${Button} type="submit" variant="primary" aria-disabled=${busy ? 'true' : undefined}>${busy ? 'Verifying…' : 'Verify'}</${Button}>
+        <${Button} type="submit" variant="primary" room=${busy ? 'Verify' : 'Verifying…'} aria-disabled=${busy ? 'true' : undefined}>${busy ? 'Verifying…' : 'Verify'}</${Button}>
         <${Button} variant="ghost" onClick=${reset} disabled=${busy}>Start over</${Button}>
       </div>
     </form>`;
@@ -322,6 +322,7 @@ function LoginForm({ onDone, again }) {
         type="submit"
         variant="primary"
         icon="key"
+        room=${busy ? 'Log in' : 'Logging in…'}
         aria-disabled=${busy ? 'true' : undefined}
       >${busy ? 'Logging in…' : 'Log in'}</${Button}>
     </div>
@@ -390,12 +391,11 @@ function TokenForm({ accounts }) {
           </select>
         </div>`
       : null}
-    ${info.source
-      ? html`<p class="small token-source">
-          In use: ${TOKEN_SOURCE[info.source] || info.source}${manual ? ` · given token: ${manual.mode === 'override' ? 'overrides the session token' : 'used when no session token is available'}` : ''}
-          ${manual && manual.rejected ? html` <${Badge} view=${{ role: 'warning', icon: 'triangle-alert', label: 'Refused by Apple', title: 'Apple refused the given token. Replace or remove it.' }} />` : null}
-        </p>`
-      : null}
+    <p class="small token-source">
+      ${info.source
+        ? html`In use: ${TOKEN_SOURCE[info.source] || info.source}${manual ? ` · given token: ${manual.mode === 'override' ? 'overrides the session token' : 'used when no session token is available'}` : ''}${manual && manual.rejected ? html` <${Badge} view=${{ role: 'warning', icon: 'triangle-alert', label: 'Refused by Apple', title: 'Apple refused the given token. Replace or remove it.' }} />` : null}`
+        : '\u00a0'}
+    </p>
     <div class="form-row">
       <label class="field-label" for="token-value">Token</label>
       <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck="false" value=${token} onInput=${(e) => setToken(e.currentTarget.value)} />

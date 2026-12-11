@@ -960,26 +960,28 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 		return
 	}
 	if j == nil {
-		switch mark, _ := s.HitMark(h); {
-		case mark == store.MarkDone:
-			again()
-		case mark == store.MarkPartial:
-			artButtonFn(locales.AlbumDownloadRest(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive(false))
-		case mark == store.MarkActive:
-			// The record names a run the store does not hold.
-			pill(pillRun, icDown, locales.TileInQueue())
-		case mark == store.MarkPaused:
-			button(buttonOnArt, locales.ActionResume(), nil).Label(locales.AlbumResumeLabel(h.Name)).OnClick(func() {
-				if !live {
-					return
-				}
-				a.download(curHit())
-			})
-		case wait:
-			pill(pillWait, nil, locales.LinkStarting())
-		default:
-			artButtonFn(locales.ActionDownload(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive(false))
-		}
+		ui.Row().Style(style.Height(30), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			switch mark, _ := s.HitMark(h); {
+			case mark == store.MarkDone:
+				again()
+			case mark == store.MarkPartial:
+				artButtonFn(locales.AlbumDownloadRest(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive(false))
+			case mark == store.MarkActive:
+				// The record names a run the store does not hold.
+				pill(pillRun, icDown, locales.TileInQueue())
+			case mark == store.MarkPaused:
+				button(buttonOnArt, locales.ActionResume(), nil).Label(locales.AlbumResumeLabel(h.Name)).OnClick(func() {
+					if !live {
+						return
+					}
+					a.download(curHit())
+				})
+			case wait:
+				pill(pillWait, nil, locales.LinkStarting())
+			default:
+				artButtonFn(locales.ActionDownload(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive(false))
+			}
+		})
 		return
 	}
 	if dir := a.revealDir(j); dir != "" {

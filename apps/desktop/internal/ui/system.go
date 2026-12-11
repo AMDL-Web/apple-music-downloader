@@ -525,6 +525,7 @@ func (a *App) filesCard(sv *store.Server, span int) ui.Element {
 		ui.DynamicOn(fm.Get, func(fs filesSnap) {
 			if !fs.hasDL || fs.dlErr != "" || fs.dlTotal == 0 {
 				bigValue("—", "", 34)
+				ui.Box().Style(style.Height(8))
 				why := locales.SettingsLogsNoSay()
 				if fs.dlErr != "" {
 					why = fs.dlErr
@@ -743,6 +744,8 @@ func (a *App) syncCard(sv *store.Server, span int) ui.Element {
 			})
 			if ss.enabled {
 				cardFoot(ss.foot)
+			} else {
+				ui.Box().Style(style.Height(18))
 			}
 		})
 	})

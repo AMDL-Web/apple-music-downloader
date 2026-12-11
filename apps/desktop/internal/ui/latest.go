@@ -241,7 +241,7 @@ func (a *App) recentWall(compact func() bool) {
 				_ = a.sig.appRuntime.Get()
 				return doneCount() > wallInfo().shown
 			}, func() {
-				ui.Row().Children(func() {
+				ui.Row().Style(a.revealMotion()).Children(func() {
 					ui.Spacer()
 					metaTextFn(func() string {
 						return locales.LatestDownloadedCount(doneCount())

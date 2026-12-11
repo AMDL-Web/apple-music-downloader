@@ -346,7 +346,7 @@ export function LogsPage({ route }) {
       </label>
       <div class="toolbar-right">
         <${StatusText} view=${sv} />
-        <${Button} size="sm" icon=${live ? 'pause' : 'play'} aria-pressed=${String(!live)} onClick=${() => setLive((v) => !v)}>${live ? 'Pause' : 'Resume'}</${Button}>
+        <${Button} size="sm" icon=${live ? 'pause' : 'play'} room=${live ? 'Resume' : 'Pause'} aria-pressed=${String(!live)} onClick=${() => setLive((v) => !v)}>${live ? 'Pause' : 'Resume'}</${Button}>
         <${LinkButton} size="sm" icon="download" href=${exportHref} download title="Export sanitized diagnostic bundle (includes background debug logs, system info, config, and recent failures)">Export</${LinkButton}>
         <button type="button" class="wrap-switch" aria-pressed=${String(wrap)} onClick=${() => setWrap((w) => !w)}>
           <span class="wrap-switch-track" aria-hidden="true"></span>Wrap lines

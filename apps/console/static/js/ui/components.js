@@ -153,9 +153,15 @@ export function RelTime({ value }) {
   return html`<time datetime=${value} title=${absTime(value)}>${relTime(value, now)}</time>`;
 }
 
-export function Button({ variant = 'secondary', size, icon, children, className, ...rest }) {
+export function Button({ variant = 'secondary', size, icon, room, children, className, ...rest }) {
   const cls = ['btn', `btn-${variant}`, size ? `btn-${size}` : '', !children ? 'btn-icon' : '', className || ''].filter(Boolean).join(' ');
-  return html`<button type="button" class=${cls} ...${rest}>${icon ? html`<${Icon} name=${icon} />` : null}${children ? html`<span>${children}</span>` : null}</button>`;
+  const rooms = Array.isArray(room) ? room.filter(Boolean) : room ? [room] : [];
+  const label = !children
+    ? null
+    : rooms.length
+      ? html`<span class="btn-room" data-room=${rooms[0]} data-room-alt=${rooms[1] || undefined}>${children}</span>`
+      : html`<span>${children}</span>`;
+  return html`<button type="button" class=${cls} ...${rest}>${icon ? html`<${Icon} name=${icon} />` : null}${label}</button>`;
 }
 
 export function LinkButton({ variant = 'secondary', size, icon, children, className, external, ...rest }) {

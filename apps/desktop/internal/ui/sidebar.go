@@ -69,7 +69,9 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 						_ = a.sig.revServer.Get()
 						return a.Store.AppleLibraryOn()
 					}, func() {
-						a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
+						ui.Column().Style(a.revealMotion()).Children(func() {
+							a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
+						})
 					})
 					a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 				})

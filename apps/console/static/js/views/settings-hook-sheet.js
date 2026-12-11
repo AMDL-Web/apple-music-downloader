@@ -202,7 +202,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
       <${Button} className="hook-cancel" aria-disabled=${busy ? 'true' : undefined} onClick=${close}>Cancel</${Button}>
       ${picking
         ? null
-        : html`<${Button} variant="primary" className="hook-save" aria-disabled=${busy ? 'true' : undefined} aria-busy=${busy ? 'true' : undefined} onClick=${save}>${
+        : html`<${Button} variant="primary" className="hook-save" room=${editing ? ['Save', 'Saving…'] : ['Add', 'Adding…']} aria-disabled=${busy ? 'true' : undefined} aria-busy=${busy ? 'true' : undefined} onClick=${save}>${
             busy ? (editing ? 'Saving…' : 'Adding…') : editing ? 'Save' : 'Add'
           }</${Button}>`}
     </div>
