@@ -35,16 +35,20 @@ const coverClipMargin = 100
 // flightClip is how much of box, the match of the page's cover on the
 // screen under it, that screen's scroll containers cut off at the top and
 // at the bottom, in DIPs: those of the smallest container (as the frame
-// before laid them out) that holds box's middle.
+// before laid them out) that intersects box. Using intersection rather than
+// box's center ensures tiles scrolled more than halfway past a scroll
+// viewport's top or bottom edge stay clipped instead of popping unclipped
+// over the bar above the list.
 func (f *flight) flightClip(box ui.Rect) (top, bottom float32) {
 	var view ui.Rect
-	cx, cy := box.X+box.W/2, box.Y+box.H/2
 	views := f.views
 	if len(views) == 0 {
 		views = f.viewsPrev
 	}
 	for _, r := range views {
-		if r.W <= 0 || r.H <= 0 || cx < r.X || cx > r.X+r.W || cy < r.Y || cy > r.Y+r.H {
+		if r.W <= 0 || r.H <= 0 ||
+			box.X+box.W <= r.X || box.X >= r.X+r.W ||
+			box.Y+box.H <= r.Y || box.Y >= r.Y+r.H {
 			continue
 		}
 		if view.W == 0 || r.W*r.H < view.W*view.H {

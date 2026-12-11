@@ -80,9 +80,12 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 		f.growFrom, f.growRadius = b, src.size
 	} else if f.growFrom.W <= 0 && f.pick.W > 0 {
 		// On the opening sync frame before evaluateFlightParts has populated
-		// f.src[partCover], seed from the clicked cover box so the initial
-		// invisible layout starts on the source tile instead of column center.
-		f.growFrom = f.pick
+		// f.src[partCover], seed from the visible part of the clicked cover
+		// box so the initial layout starts below any clipping scroll edge.
+		top, bottom := f.flightClip(f.pick)
+		b := f.pick
+		b.Y, b.H = b.Y+top, max(0, b.H-top-bottom)
+		f.growFrom = b
 	}
 	if f.card.ok {
 		f.growFrom, f.growRadius = f.card.box, f.card.size

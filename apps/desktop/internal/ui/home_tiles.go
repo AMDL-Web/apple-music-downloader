@@ -660,9 +660,16 @@ func (m markLook) copy() ui.Element {
 		attrs = append(attrs, mygostyle.Width(tileControlSize))
 	}
 	el := ui.Box().Style(attrs...)
-	m.style(el)
+	// When the opaque done-check overlay completely covers the control, skip
+	// the underlying glass pill and download arrow so fading the flying badge
+	// never bleeds the hidden arrow through the green check.
+	if m.check < 0.999 {
+		m.style(el)
+	}
 	el.Children(func() {
-		m.glyph()
+		if m.check < 0.999 {
+			m.glyph()
+		}
 		m.doneCheck()
 	})
 	return el
