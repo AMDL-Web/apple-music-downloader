@@ -164,7 +164,7 @@ func TestSearchAndSuggestTools(t *testing.T) {
 	if hits := SearchTools(appleTools, "start"); len(hits) != 0 {
 		t.Errorf("SearchTools(apple, start) = %v, want no hits from stripped sibling start_download", hits)
 	}
-	if got := SuggestTools(tools, "get_stauts"); len(got) == 0 || got[0] != "get_status" {
-		t.Errorf("SuggestTools(get_stauts) = %v, want get_status first", got)
+	if got := SuggestTools(tools, "get_stauts"); len(got) < 2 || got[0] != "get_stats" || got[1] != "get_status" {
+		t.Errorf("SuggestTools(get_stauts) = %v, want get_stats then get_status", got)
 	}
 }

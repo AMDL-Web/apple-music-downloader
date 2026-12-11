@@ -15,40 +15,41 @@ import (
 // an operation becomes a passthrough command built from the spec.
 func custom() map[string]func(fs *flag.FlagSet) func(e *env, args []string) error {
 	return map[string]func(fs *flag.FlagSet) func(e *env, args []string) error{
-		"download":          downloadCmd,
-		"library check":     libraryCheckCmd,
-		"migrate scan":      migrateScanCmd,
-		"migrate run":       migrateRunCmd,
-		"jobs get":          jobsGetCmd,
-		"jobs delete":       noFlags(jobsDelete),
-		"jobs watch":        jobsWatchCmd,
-		"jobs wait":         jobsWaitCmd,
-		"logs tail":         logsTailCmd,
-		"logs export":       logsExportCmd,
-		"config get":        configGetCmd,
-		"config set":        configSetCmd,
-		"accounts set":      accountsSetCmd,
-		"wrapper logout":    wrapperLogoutCmd,
-		"wrapper login":     wrapperLoginCmd,
-		"wrapper 2fa":       wrapperTwoStepCmd,
-		"cli search":        cliSearchCmd,
-		"cli commands":      cliCommandsCmd,
-		"cli setup":         cliSetupCmd,
-		"schema":            schemaCmd,
-		"context list":      noFlags(contextList),
-		"context add":       noFlags(contextAdd),
-		"context use":       noFlags(contextUse),
-		"context remove":    noFlags(contextRemove),
-		"version":           versionCmd,
-		"serve":             serveCmd,
-		"mcp":               mcpCmd,
-		"tui":               tuiCmd,
-		"doctor":            doctorCmd,
-		"service install":   serviceInstallCmd,
-		"service uninstall": serviceUninstallCmd,
-		"service start":     serviceStartCmd,
-		"service stop":      serviceStopCmd,
-		"service status":    serviceStatusCmd,
+		"download":            downloadCmd,
+		"library check":       libraryCheckCmd,
+		"migrate scan":        migrateScanCmd,
+		"migrate run":         migrateRunCmd,
+		"jobs get":            jobsGetCmd,
+		"jobs delete":         noFlags(jobsDelete),
+		"jobs watch":          jobsWatchCmd,
+		"jobs wait":           jobsWaitCmd,
+		"logs tail":           logsTailCmd,
+		"logs export":         logsExportCmd,
+		"config get":          configGetCmd,
+		"config set":          configSetCmd,
+		"system test-network": systemTestNetworkCmd,
+		"accounts set":        accountsSetCmd,
+		"wrapper logout":      wrapperLogoutCmd,
+		"wrapper login":       wrapperLoginCmd,
+		"wrapper 2fa":         wrapperTwoStepCmd,
+		"cli search":          cliSearchCmd,
+		"cli commands":        cliCommandsCmd,
+		"cli setup":           cliSetupCmd,
+		"schema":              schemaCmd,
+		"context list":        noFlags(contextList),
+		"context add":         noFlags(contextAdd),
+		"context use":         noFlags(contextUse),
+		"context remove":      noFlags(contextRemove),
+		"version":             versionCmd,
+		"serve":               serveCmd,
+		"mcp":                 mcpCmd,
+		"tui":                 tuiCmd,
+		"doctor":              doctorCmd,
+		"service install":     serviceInstallCmd,
+		"service uninstall":   serviceUninstallCmd,
+		"service start":       serviceStartCmd,
+		"service stop":        serviceStopCmd,
+		"service status":      serviceStatusCmd,
 	}
 }
 
@@ -226,7 +227,7 @@ func (e *env) send(req capability.Request, out func([]byte) error) error {
 		return e.out.result(map[string]any{"method": req.Method, "url": e.c.Base() + req.Path + query(req), "body": req.Body})
 	}
 	if e.cmd.Safety == capability.Destructive {
-		if err := e.confirm(fmt.Sprintf("amdl %s changes data that cannot be restored", e.cmd.Command)); err != nil {
+		if err := e.confirm(confirmPrompt(e.cmd.Command)); err != nil {
 			return err
 		}
 	}
@@ -242,6 +243,13 @@ func (e *env) send(req capability.Request, out func([]byte) error) error {
 		return out(raw)
 	}
 	return e.out.result(raw)
+}
+
+func confirmPrompt(cmd string) string {
+	if cmd == "accounts devices remove" {
+		return "amdl accounts devices remove unbinds a device slot from this Apple ID (Apple enforces a 90-day re-association lock on unbound devices)"
+	}
+	return fmt.Sprintf("amdl %s changes data that cannot be restored", cmd)
 }
 
 func query(req capability.Request) string {

@@ -132,6 +132,62 @@ func TestEnsureInitializedSlimsCustomDatabasePathImmediately(t *testing.T) {
 	}
 }
 
+func TestConnectableAddrAndLoopbackCheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in       string
+		wantConn string
+		loopback bool
+	}{
+		{"0.0.0.0:18080", "127.0.0.1:18080", false},
+		{"[::]:18080", "[::1]:18080", false},
+		{":18080", "127.0.0.1:18080", false},
+		{"192.168.1.5:18080", "192.168.1.5:18080", false},
+		{"127.0.0.1:18080", "127.0.0.1:18080", true},
+		{"[::1]:18080", "[::1]:18080", true},
+		{"localhost:18080", "localhost:18080", true},
+	} {
+		if got := ConnectableAddr(tc.in); got != tc.wantConn {
+			t.Errorf("ConnectableAddr(%q) = %q, want %q", tc.in, got, tc.wantConn)
+		}
+		if got := IsLoopbackAddr(tc.in); got != tc.loopback {
+			t.Errorf("IsLoopbackAddr(%q) = %v, want %v", tc.in, got, tc.loopback)
+		}
+	}
+}
+
+func TestServeWildcardWritesConnectableRuntimeURL(t *testing.T) {
+	t.Parallel()
+	d := tempDirs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- Backend{Dirs: d}.Serve(ctx, "0.0.0.0:0") }()
+
+	deadline := time.Now().Add(healthDeadline)
+	var rt Runtime
+	var ok bool
+	for time.Now().Before(deadline) {
+		if rt, ok = ReadRuntime(context.Background(), d); ok {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !ok {
+		cancel()
+		t.Fatalf("Serve(0.0.0.0:0) never wrote a healthy runtime.json (serve err: %v)", <-served)
+	}
+	if !strings.HasPrefix(rt.URL, "http://127.0.0.1:") && !strings.HasPrefix(rt.URL, "http://[::1]:") {
+		t.Errorf("runtime.URL = %q, want loopback http://127.0.0.1:<port> or http://[::1]:<port>", rt.URL)
+	}
+	if rt.Listen == "" || IsLoopbackAddr(rt.Listen) {
+		t.Errorf("runtime.Listen = %q, want wildcard listen address", rt.Listen)
+	}
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatalf("Serve shutdown: %v", err)
+	}
+}
+
 func TestStartFindStop(t *testing.T) {
 	t.Parallel()
 	d := tempDirs(t)

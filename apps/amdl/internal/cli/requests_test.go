@@ -98,6 +98,20 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 			want: []string{`PATCH /api/v1/accounts/b2 {"position":0}`}},
 		{args: []string{"accounts", "delete", "jp", "--yes"},
 			want: []string{"DELETE /api/v1/accounts/b2"}},
+		{args: []string{"accounts", "subscription", "jp"},
+			want: []string{"GET /api/v1/accounts/b2/subscription"}},
+		{args: []string{"accounts", "devices", "list", "jp"},
+			want: []string{"GET /api/v1/accounts/b2/devices"}},
+		{args: []string{"accounts", "devices", "remove", "jp", "dev-guid-1", "--yes"},
+			want: []string{"DELETE /api/v1/accounts/b2/devices/dev-guid-1"}},
+		{args: []string{"system", "storage-probe"},
+			want: []string{"POST /api/v1/system/storage-probe {}"}},
+		{args: []string{"system", "storage-probe", "--refresh"},
+			want: []string{`POST /api/v1/system/storage-probe {"refresh":true}`}},
+		{args: []string{"system", "test-network", "media_cdn_ip", "--value", "17.253.144.10"},
+			want: []string{`POST /api/v1/config/test-network {"target":"media_cdn_ip","value":"17.253.144.10"}`}},
+		{args: []string{"system", "test-network", "catalog_proxy", "--value", ""},
+			want: []string{`POST /api/v1/config/test-network {"target":"catalog_proxy","value":""}`}},
 		{args: []string{"apple-library", "list", "albums", "--account", "jp"},
 			want: []string{"GET /api/v1/apple-library/albums?account=b2"}},
 		{args: []string{"apple-library", "tracks", "p.1", "--account", "b2"},
@@ -120,6 +134,9 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 		{args: []string{"accounts", "delete", "kr", "--yes"}, code: exitInput, stderr: "c3 (kr), d4 (kr)"},
 		{args: []string{"accounts", "delete", "fr", "--yes"}, code: exitNotFound, errCode: "account_not_found"},
 		{args: []string{"accounts", "delete", "jp"}},
+		{args: []string{"accounts", "devices", "remove", "jp", "dev-guid-1"}, code: exitConfirm, stderr: "90-day"},
+		{args: []string{"system", "test-network", "bad_target"}, code: exitInput},
+		{args: []string{"system", "test-network", "catalog_proxy", "--token-stdin"}, code: exitInput},
 		{args: []string{"jobs", "delete", "job_x"}},
 		{args: []string{"jobs", "delete", "job_x", "--dry-run"}},
 	} {
@@ -140,6 +157,64 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 			}
 			if got := seen(); strings.Join(got, "\n") != strings.Join(c.want, "\n") {
 				t.Errorf("requests\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestSystemTestNetworkSavedConfigAndTokenStdin(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/config" {
+			_, _ = w.Write([]byte(`{"config":{"catalog":{"proxy":"http://user:***@proxy.local:8080"},"download":{"media_cdn_ip":"17.253.144.10"},"wrapper":{"address":"http://w.local:10020","token":"..."}}}`))
+			return
+		}
+		mu.Lock()
+		seen = append(seen, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+string(body)))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"succeeded":true,"latency_ms":12}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name  string
+		stdin string
+		args  []string
+		want  string
+	}{
+		{
+			name: "saved catalog_proxy",
+			args: []string{"system", "test-network", "catalog_proxy"},
+			want: `POST /api/v1/config/test-network {"target":"catalog_proxy","value":"http://user:***@proxy.local:8080"}`,
+		},
+		{
+			name: "saved remote_wrapper reuses masked token",
+			args: []string{"system", "test-network", "remote_wrapper"},
+			want: `POST /api/v1/config/test-network {"target":"remote_wrapper","token":"...","value":"http://w.local:10020"}`,
+		},
+		{
+			name:  "remote_wrapper with --value and --token-stdin",
+			stdin: "secret-token\n",
+			args:  []string{"system", "test-network", "remote_wrapper", "--value", "http://new.local:10020", "--token-stdin"},
+			want:  `POST /api/v1/config/test-network {"target":"remote_wrapper","token":"secret-token","value":"http://new.local:10020"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			r := run(t, srv, tc.stdin, tc.args...)
+			if r.code != exitOK {
+				t.Fatalf("exit %d, stderr %s", r.code, r.stderr)
+			}
+			mu.Lock()
+			got := strings.Join(seen, "\n")
+			mu.Unlock()
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
 	}

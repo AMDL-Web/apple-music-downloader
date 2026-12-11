@@ -298,11 +298,45 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 // running on this machine, written once it answers and removed when it stops.
 type Runtime struct {
 	URL     string    `json:"url"`
+	Listen  string    `json:"listen,omitempty"`
 	PID     int       `json:"pid"`
 	Version string    `json:"version"`
 	Started time.Time `json:"started"`
 	// Log is the backend's log file, when it writes one.
 	Log string `json:"log,omitempty"`
+}
+
+// ConnectableAddr turns a wildcard TCP listen address (0.0.0.0:port, [::]:port,
+// or :port) into a loopback host:port that local clients can dial on every OS
+// (Windows rejects dialing 0.0.0.0 or ::). Specific addresses stay unchanged.
+func ConnectableAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if host == "" {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		if ip.To4() != nil {
+			return net.JoinHostPort("127.0.0.1", port)
+		}
+		return net.JoinHostPort("::1", port)
+	}
+	return addr
+}
+
+// IsLoopbackAddr reports whether a TCP host:port targets a loopback interface.
+func IsLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func runtimePath(d Dirs) string { return filepath.Join(d.ServerDir(), "runtime.json") }
@@ -465,14 +499,19 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	inproc := &inprocTransport{}
-	r := &Running{Base: "http://" + ln.Addr().String(), dirs: b.Dirs, lock: l, cancel: cancel, done: make(chan error, 1), inproc: inproc}
+	listenAddr := ln.Addr().String()
+	r := &Running{Base: "http://" + ConnectableAddr(listenAddr), dirs: b.Dirs, lock: l, cancel: cancel, done: make(chan error, 1), inproc: inproc}
 	go func() { r.done <- b.run(ctx, ln, logOut, inproc.set) }()
 	if err := r.waitHealthy(); err != nil {
 		_ = r.Stop() // the startup error is what matters
 		return nil, err
 	}
-	raw, _ := json.Marshal(Runtime{URL: r.Base, PID: os.Getpid(), Version: buildinfo.Get().Version, // plain fields
-		Started: buildinfo.StartedAt, Log: b.LogFile})
+	rt := Runtime{URL: r.Base, PID: os.Getpid(), Version: buildinfo.Get().Version, // plain fields
+		Started: buildinfo.StartedAt, Log: b.LogFile}
+	if !IsLoopbackAddr(listenAddr) {
+		rt.Listen = listenAddr
+	}
+	raw, _ := json.Marshal(rt)
 	if err := writeAtomic(runtimePath(b.Dirs), raw, 0o600); err != nil {
 		_ = r.Stop() // as above
 		return nil, err

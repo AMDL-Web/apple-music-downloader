@@ -225,7 +225,7 @@ func TestSearchToolsDiscoveryAndFilters(t *testing.T) {
 			t.Errorf("destructive tool %s has caller %v", m["tool"], m["caller"])
 		}
 	}
-	for _, must := range []string{"delete_job", "set_config", "cancel_job", "delete_account"} {
+	for _, must := range []string{"delete_job", "set_config", "cancel_job", "delete_account", "run_migration", "delete_hook", "delete_library_pending", "reset_library_sync"} {
 		if !destNames[must] {
 			t.Errorf("destructive filter missing %s (got %v)", must, destNames)
 		}
@@ -237,8 +237,8 @@ func TestSearchToolsDiscoveryAndFilters(t *testing.T) {
 		t.Fatalf("search_tools(group=apple) = %v", appleOut)
 	}
 	appleHits := appleOut["tools"].([]any)
-	if len(appleHits) != 4 {
-		t.Errorf("group=apple returned %d tools, want 4", len(appleHits))
+	if len(appleHits) != 5 {
+		t.Errorf("group=apple returned %d tools, want 5", len(appleHits))
 	}
 	if _, ok := appleHits[0].(map[string]any)["input_schema"]; !ok {
 		t.Error("include_schema=true did not include input_schema")
@@ -272,6 +272,7 @@ func TestSafetyPartitionEnforcement(t *testing.T) {
 		{toolCallWrite, "get_status", toolCallRead},
 		{toolCallWrite, "set_config", toolCallDestructive},
 		{toolCallWrite, "cancel_job", toolCallDestructive},
+		{toolCallWrite, "run_migration", toolCallDestructive},
 		{toolCallDestructive, "get_status", toolCallRead},
 		{toolCallDestructive, "start_download", toolCallWrite},
 	} {
@@ -294,8 +295,8 @@ func TestSafetyPartitionEnforcement(t *testing.T) {
 		t.Fatalf("unknown tool = %v, want unknown_tool", out)
 	}
 	suggestions, _ := e["details"].(map[string]any)["did_you_mean"].([]any)
-	if len(suggestions) == 0 || suggestions[0] != "get_status" {
-		t.Errorf("did_you_mean = %v, want get_status first", suggestions)
+	if len(suggestions) < 2 || suggestions[0] != "get_stats" || suggestions[1] != "get_status" {
+		t.Errorf("did_you_mean = %v, want get_stats then get_status", suggestions)
 	}
 }
 
@@ -680,5 +681,57 @@ func TestDeleteJobAsksForTheRecord(t *testing.T) {
 	out, isErr := s.call(t, "delete_job", map[string]any{"job_id": "job_r"})
 	if isErr || out["deleted"] != "record" || query.Load() != "DELETE /api/v1/downloads/job_r?record=true" {
 		t.Errorf("delete_job = %v (error %v), request %v", out, isErr, query.Load())
+	}
+}
+
+func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var seen []string
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts" {
+			fmt.Fprint(w, `{"accounts":[{"id":"a1","name":"a","region":"us","state":"active"},{"id":"b2","name":"b","region":"jp","state":"active"}]}`)
+			return
+		}
+		raw := make([]byte, 512)
+		n, _ := r.Body.Read(raw)
+		mu.Lock()
+		seen = append(seen, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(raw[:n])))
+		mu.Unlock()
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"list_migrations", nil},
+		{"scan_migration", map[string]any{"tool_id": "faststart-m4a-v1", "scope": "db"}},
+		{"run_migration", map[string]any{"tool_id": "alac-to-flac-v1", "scope": "db", "cover_mode": "all_jpeg"}},
+		{"download_apple_library", map[string]any{"kind": "albums", "account": "jp", "preview": true}},
+		{"get_stats", map[string]any{"days": 7}},
+		{"list_library_pending", map[string]any{"state": "failed"}},
+		{"reset_library_sync", map[string]any{"account": "us"}},
+		{"list_hooks", nil},
+		{"set_hook", map[string]any{"name": "ntfy", "preset": "ntfy", "values": map[string]any{"topic": "amdl"}}},
+	} {
+		if out, isErr := s.call(t, tc.tool, tc.args); isErr {
+			t.Errorf("%s failed: %v", tc.tool, out)
+		}
+	}
+	want := []string{
+		"GET /api/v1/system/upgrades",
+		`POST /api/v1/system/upgrades/faststart-m4a-v1/scan {"scope":"db"}`,
+		`POST /api/v1/system/upgrades/alac-to-flac-v1/run {"cover_mode":"all_jpeg","scope":"db"}`,
+		`POST /api/v1/apple-library/download {"account":"b2","kind":"albums","preview":true}`,
+		"GET /api/v1/stats?days=7",
+		"GET /api/v1/library/pending?state=failed",
+		`POST /api/v1/library-sync/reset {"account":"a1"}`,
+		"GET /api/v1/hooks",
+		`PUT /api/v1/hooks/ntfy {"preset":"ntfy","values":{"topic":"amdl"}}`,
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
 	}
 }

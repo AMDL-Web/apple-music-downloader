@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,10 +127,23 @@ func (e *env) awaitRunning(want bool, before serviceStatus) error {
 	}
 }
 
-func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
+func serviceInstallCmd(fs *flag.FlagSet) func(e *env, args []string) error {
+	listen := fs.String("listen", "", "HTTP listen address (default: a free loopback port on 127.0.0.1; e.g. 0.0.0.0:18080 or :18080 for LAN access)")
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
-			return usageErr("usage: amdl service install")
+			return usageErr("usage: amdl service install [--listen <host:port>]")
+		}
+		explicitListen := strings.TrimSpace(*listen)
+		var (
+			addr       string
+			isLoopback = true
+			err        error
+		)
+		if explicitListen != "" {
+			addr, isLoopback, err = parseServiceListen(explicitListen)
+			if err != nil {
+				return err
+			}
 		}
 		dirs, err := local.DefaultDirs()
 		if err != nil {
@@ -146,11 +160,17 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 			return err
 		}
 		exe = stableExe(exe)
-		addr, err := freePort()
-		if err != nil {
-			return err
+		if explicitListen == "" && !e.dry {
+			addr, err = freePort()
+			if err != nil {
+				return err
+			}
 		}
-		spec := service.Spec{Exe: exe, Args: []string{"serve", "--local", "--background", "--listen", addr}, Log: dirs.LogPath()}
+		specAddr := addr
+		if specAddr == "" {
+			specAddr = "127.0.0.1:<port>"
+		}
+		spec := service.Spec{Exe: exe, Args: []string{"serve", "--local", "--background", "--listen", specAddr}, Log: dirs.LogPath()}
 		if u, err := user.Current(); err == nil {
 			spec.User = u.Username
 		}
@@ -159,14 +179,21 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 			if err != nil {
 				return serviceErr(err)
 			}
-			// The port is picked at install, so the plan shows where it goes
-			// rather than a port the real install would not use.
 			args := slices.Clone(spec.Args)
-			args[len(args)-1] = "127.0.0.1:<port>"
+			consoleURL := "http://127.0.0.1:<port>/console/"
+			note := "the port is a free one picked when the service is installed and kept from then on; amdl service status shows the console's URL"
+			if explicitListen != "" {
+				consoleURL = "http://" + local.ConnectableAddr(addr) + "/console/"
+				if !isLoopback {
+					note = fmt.Sprintf("warning: listening on %s exposes AMDL beyond loopback without authentication; restrict access to a trusted LAN or reverse proxy", addr)
+				} else {
+					note = fmt.Sprintf("the service listens on %s; amdl service status shows the console's URL", addr)
+				}
+			}
 			plan := servicePlan{DryRun: true, Action: "install", Manager: st.Manager, Definition: st.Definition,
 				Installed: st.Installed, Exe: spec.Exe, Args: args, Log: spec.Log, Config: b.DBPath(),
-				Console: "http://127.0.0.1:<port>/console/",
-				Note:    "the port is a free one picked when the service is installed and kept from then on; amdl service status shows the console's URL"}
+				Console: consoleURL,
+				Note:    note}
 			if rt, ok := local.ReadRuntime(e.ctx, dirs); ok {
 				plan.Note += fmt.Sprintf("; a backend (pid %d) already runs on these files, and the service waits until it stops", rt.PID)
 			}
@@ -174,6 +201,9 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 		}
 		if err := os.MkdirAll(filepath.Dir(dirs.LogPath()), 0o755); err != nil {
 			return err
+		}
+		if !isLoopback {
+			e.note("warning: %s exposes AMDL beyond loopback without authentication; restrict access to a trusted LAN or reverse proxy", addr)
 		}
 		if _, ok := local.Find(e.ctx, dirs); ok {
 			e.note("another backend runs on these files; the service takes over when it stops")
@@ -183,6 +213,21 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 		}
 		return e.awaitRunning(true, serviceStatus{})
 	}
+}
+
+func parseServiceListen(raw string) (addr string, isLoopback bool, err error) {
+	if strings.Contains(raw, "://") {
+		return "", false, usageErr("--listen %q: pass host:port (such as 0.0.0.0:18080 or :18080), not a URL", raw)
+	}
+	_, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", false, usageErr("--listen %q: %v (expected host:port such as 0.0.0.0:18080 or :18080)", raw, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", false, usageErr("--listen %q: port must be between 1 and 65535 (omit --listen to pick a free loopback port)", raw)
+	}
+	return raw, local.IsLoopbackAddr(raw), nil
 }
 
 // stableExe maps a package manager's versioned path to the one that

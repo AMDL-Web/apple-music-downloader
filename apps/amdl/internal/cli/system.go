@@ -180,6 +180,84 @@ func configSetCmd(*flag.FlagSet) func(e *env, args []string) error {
 	}
 }
 
+func systemTestNetworkCmd(fs *flag.FlagSet) func(e *env, args []string) error {
+	var (
+		value    string
+		valueSet bool
+	)
+	fs.Func("value", "candidate proxy URL, media CDN IP(s), or remote wrapper URL (omit to probe the saved config without exposing credentials; pass \"\" to test direct/system DNS)", func(s string) error {
+		value = s
+		valueSet = true
+		return nil
+	})
+	tokenStdin := fs.Bool("token-stdin", false, "for remote_wrapper: read a candidate Bearer token from the first line of stdin")
+	const usage = "usage: amdl system test-network <catalog_proxy|media_cdn_ip|remote_wrapper> [--value <value>] [--token-stdin]"
+	return func(e *env, args []string) error {
+		if len(args) != 1 {
+			return usageErr(usage)
+		}
+		target := args[0]
+		switch target {
+		case "catalog_proxy", "media_cdn_ip", "remote_wrapper":
+		default:
+			return usageErr("target must be catalog_proxy, media_cdn_ip, or remote_wrapper; %s", usage)
+		}
+		if *tokenStdin && target != "remote_wrapper" {
+			return usageErr("--token-stdin only applies to remote_wrapper; %s", usage)
+		}
+		body := map[string]any{"target": target}
+		if valueSet {
+			body["value"] = value
+		} else {
+			raw, err := e.c.Call(e.ctx, http.MethodGet, "/api/v1/config", nil, nil)
+			if err != nil {
+				return err
+			}
+			var resp struct {
+				Config map[string]any `json:"config"`
+			}
+			if err := json.Unmarshal(raw, &resp); err != nil {
+				return err
+			}
+			switch target {
+			case "catalog_proxy":
+				if v, ok := dig(resp.Config, "catalog.proxy"); ok {
+					if s, ok := v.(string); ok {
+						body["value"] = s
+					}
+				}
+			case "media_cdn_ip":
+				if v, ok := dig(resp.Config, "download.media_cdn_ip"); ok {
+					if s, ok := v.(string); ok {
+						body["value"] = s
+					}
+				}
+			case "remote_wrapper":
+				if v, ok := dig(resp.Config, "wrapper.address"); ok {
+					if s, ok := v.(string); ok {
+						body["value"] = s
+					}
+				}
+				if !*tokenStdin {
+					if v, ok := dig(resp.Config, "wrapper.token"); ok {
+						if s, ok := v.(string); ok && s != "" {
+							body["token"] = s
+						}
+					}
+				}
+			}
+		}
+		if *tokenStdin {
+			tok, err := e.firstLine("token")
+			if err != nil {
+				return err
+			}
+			body["token"] = tok
+		}
+		return e.send(capability.Request{Method: http.MethodPost, Path: "/api/v1/config/test-network", Body: body}, nil)
+	}
+}
+
 func versionCmd(*flag.FlagSet) func(e *env, args []string) error {
 	return func(e *env, args []string) error {
 		out := map[string]any{"client": map[string]string{

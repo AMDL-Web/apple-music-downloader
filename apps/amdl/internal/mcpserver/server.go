@@ -517,12 +517,19 @@ func tool(c capability.Capability) *mcp.Tool {
 var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true, "sync_apple_library": true}
 
 // idempotent are the changing tools that a repeat leaves as the first call did.
-var idempotent = map[string]bool{"start_download": true, "cancel_job": true, "delete_job": true, "move_job": true, "pause_resource": true, "resume_resource": true}
+var idempotent = map[string]bool{
+	"start_download": true, "cancel_job": true, "delete_job": true, "move_job": true,
+	"pause_resource": true, "resume_resource": true,
+	"delete_library_pending": true, "reset_library_sync": true,
+	"set_hooks_enabled": true, "delete_hook": true,
+	"cancel_migration": true, "dismiss_migration": true,
+}
 
 // alsoDestructive are changing tools marked destructive although their CLI
-// command needs no --yes: set_config replaces settings and cancel_job throws
-// away a job's unfinished work, so a client should confirm them.
-var alsoDestructive = map[string]bool{"set_config": true, "cancel_job": true}
+// command needs no --yes: set_config replaces settings, cancel_job throws
+// away a job's unfinished work, and run_migration rewrites or converts audio
+// files on disk, so a client should confirm them.
+var alsoDestructive = map[string]bool{"set_config": true, "cancel_job": true, "run_migration": true}
 
 func ptr[T any](v T) *T { return &v }
 
@@ -586,6 +593,11 @@ var paramDescriptions = map[string]string{
 	"list_apple_library.account":                 accountRef + " Omit for the default account.",
 	"list_apple_library_playlist_tracks.account": accountRef + " Omit for the default account.",
 	"sync_apple_library.account":                 accountRef + " Omit for the default account.",
+	"download_apple_library.account":             accountRef + " Omit for the default account.",
+	"reset_library_sync.account":                 accountRef + " Omit for the default account.",
+	"set_hooks_enabled.enabled":                  "Set true to enable job hooks globally, or false to disable every hook.",
+	"set_hook.type":                              "Hook type; only \"webhook\" can be created or edited through the API.",
+	"set_hook.enabled":                           "Set true to enable this hook or false to disable it; omit to keep the current value.",
 }
 
 const storefrontRef = "A two-letter storefront such as us or jp. Valid values are the regions of the logged-in accounts (the region of each account in list_accounts); omit it for the default account's region. Search in another region to find what its catalog has; each hit's url carries that storefront."
