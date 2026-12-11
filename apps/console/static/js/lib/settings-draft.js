@@ -163,7 +163,7 @@ export function savedWarnings(base, draft = {}) {
 }
 
 const FLAC_PNG_WARNING =
-  'FLAC limits embedded covers to 16 MiB (~10% of 5000px Apple Music PNGs exceed this and will be skipped from embedding). JPEG (.jpg) is strongly recommended.';
+  'FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead.';
 
 /**
  * Warnings that depend on a combination of effective config values (base +

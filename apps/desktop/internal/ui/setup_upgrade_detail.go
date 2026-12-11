@@ -460,9 +460,9 @@ func (a *App) upgradePipelineFooter(
 		style.Width(style.Fill),
 		style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
 		style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0),
-		style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12),
+		style.Align(style.Center), style.Gap(12),
 	).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.Start), style.Align(style.Center), style.Gap(6)).Children(func() {
 			if showPrev {
 				b := button(buttonGhost, locales.UpgradeStepPrev(), icBack).Disabled(prevDisabled).Style(style.Height(36))
 				if onPrev != nil {
@@ -479,14 +479,16 @@ func (a *App) upgradePipelineFooter(
 
 		a.upgradeFooterStepDots()
 
-		if primaryLabel != "" {
-			b := button(buttonPrimary, primaryLabel, nil).Disabled(primaryDisabled).Style(
-				style.Height(38), style.Padding(0, 22), style.Radius(10), style.NoShrink(true),
-			)
-			if onPrimary != nil {
-				b.OnClick(onPrimary)
+		ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+			if primaryLabel != "" {
+				b := button(buttonPrimary, primaryLabel, nil).Disabled(primaryDisabled).Style(
+					style.Height(38), style.Padding(0, 22), style.Radius(10), style.NoShrink(true),
+				)
+				if onPrimary != nil {
+					b.OnClick(onPrimary)
+				}
 			}
-		}
+		})
 	})
 }
 
@@ -570,7 +572,6 @@ func alacToFLACCompareRows() []upgradeCompareRow {
 			Badge:   locales.UpgradeFLACOldBadge(),
 			Tag:     locales.UpgradeFLACOldTag(),
 			TagTone: "muted",
-			Caption: locales.UpgradeFLACCompareOldCaption(),
 			Segments: []upgradeCompareSegment{
 				{Label: "ftyp", Weight: 0.7, Tone: "neutral"},
 				{Label: "moov", Weight: 1.1, Tone: "neutral"},

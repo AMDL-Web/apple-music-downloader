@@ -130,9 +130,6 @@ func (a *App) fieldOff(f *configField) bool {
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":
 		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac")
-	case "download.flac_compression_level":
-		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac") ||
-			!strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac")
 	case "download.alac_escape_repair":
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
@@ -358,6 +355,7 @@ func (a *App) fieldRow(f *configField) {
 				ui.Row().Style(
 					style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
 					style.Padding(8, 11), style.Gap(8), style.Align(style.Start),
+					a.revealMotion(),
 				).Children(func() {
 					ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 					ui.Text(locales.FieldFLACPNGWarning()).Style(

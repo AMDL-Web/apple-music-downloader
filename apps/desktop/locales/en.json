@@ -3129,43 +3129,32 @@
     }
   },
   "fieldLosslessFormatLabel": "Lossless output format",
-  "fieldLosslessFormatHelp": "Applies only to ALAC streams; AAC and Dolby Atmos stay .m4a.",
+  "fieldLosslessFormatHelp": "ALAC only; AAC and Dolby Atmos stay .m4a.",
   "fieldOptLosslessALAC": "ALAC (.m4a)",
   "fieldOptLosslessFLAC": "FLAC (.flac)",
-  "fieldFLACLevelLabel": "FLAC compression level",
-  "fieldFLACLevelHelp": "Higher levels yield smaller files using more CPU; audio stays bit-identical.",
-  "fieldOptFLACLevel0": "0 — Fastest",
-  "fieldOptFLACLevel5": "5 — Balanced (default)",
-  "fieldOptFLACLevel8": "8 — Smallest",
-  "fieldFLACPNGWarning": "FLAC limits embedded covers to 16 MiB (~10% of 5000px Apple Music PNGs exceed this and will be skipped). JPEG (.jpg) is strongly recommended.",
+  "fieldFLACPNGWarning": "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead.",
   "upgradeStageALACToFLACLabel": "ALAC to FLAC",
   "upgradeFLACTitle": "ALAC to FLAC conversion",
-  "upgradeFLACSubtitle": "Convert existing lossless ALAC (.m4a) tracks to FLAC in pure Go — bit-identical audio, full Vorbis tags, and MD5 verification.",
+  "upgradeFLACSubtitle": "Re-encode existing lossless tracks locally without re-downloading.",
   "upgradeFLACRunningTitle": "Converting ALAC Tracks to FLAC",
-  "upgradeFLACRunningSubtitle": "Decoding ALAC and encoding FLAC locally with atomic replacement. Safe to continue in the background.",
+  "upgradeFLACRunningSubtitle": "Completed tracks apply immediately; safe to continue in the background.",
   "upgradeFLACDoneTitle": "FLAC Conversion Complete",
-  "upgradeFLACDoneSubtitle": "Your lossless library is now stored as MD5-verified FLAC with updated database paths.",
+  "upgradeFLACDoneSubtitle": "Selected lossless tracks are now MD5-verified FLAC.",
   "upgradeFLACOldBadge": "Current lossless track",
   "upgradeFLACOldTag": "ALAC · .m4a",
   "upgradeFLACNewBadge": "After conversion",
   "upgradeFLACNewTag": "FLAC · MD5 verified",
-  "upgradeFLACCompareOldCaption": "AAC, Dolby Atmos, and AC-3 tracks are automatically skipped and stay .m4a.",
-  "upgradeFLACCompareNewCaption": "STREAMINFO + Vorbis Comments + Picture + 16 KiB PADDING for instant in-place lyrics updates.",
-  "upgradeFLACFactLosslessTitle": "Bit-for-bit lossless with MD5 checksum",
-  "upgradeFLACFactLosslessBody": "Decoded from ALAC to PCM and encoded to FLAC in pure Go — zero ffmpeg dependency, identical samples.",
-  "upgradeFLACFactLossyTitle": "Only ALAC tracks are converted",
-  "upgradeFLACFactLossyBody": "AAC, HE-AAC, Dolby Atmos, and AC-3 files are untouched; sidecar .lrc/.ttml lyrics remain paired.",
-  "upgradeFLACFactCoverTitle": "16 MiB FLAC cover limit handled cleanly",
-  "upgradeFLACFactCoverBody": "Oversized PNG artwork can be re-fetched as JPEG automatically so tracks never lose embedded cover art.",
-  "upgradeFLACFactSafetyTitle": "Atomic DB sync, safe to cancel anytime",
-  "upgradeFLACFactSafetyBody": "Each .m4a is removed only after its .flac passes header verification and amdl.db is updated.",
-  "upgradeFLACLevelLabel": "FLAC COMPRESSION LEVEL",
-  "upgradeFLACLevelFast": "Fast (0)",
-  "upgradeFLACLevelBalanced": "Balanced (5)",
-  "upgradeFLACLevelSmallest": "Smallest (8)",
-  "upgradeFLACLevelDesc": "Level 5 balances speed and file size; level 8 gives the smallest files.",
+  "upgradeFLACCompareNewCaption": "16 KiB padding allows instant in-place lyrics and tag updates.",
+  "upgradeFLACFactLosslessTitle": "Bit-for-bit lossless",
+  "upgradeFLACFactLosslessBody": "Audio samples stay identical with MD5 verification and full tags.",
+  "upgradeFLACFactLossyTitle": "Only ALAC tracks converted",
+  "upgradeFLACFactLossyBody": "AAC, Dolby Atmos, and AC-3 stay .m4a; sidecar lyrics stay paired.",
+  "upgradeFLACFactCoverTitle": "16 MiB cover limit",
+  "upgradeFLACFactCoverBody": "Oversized PNG covers can auto-refetch as JPEG on the next step.",
+  "upgradeFLACFactSafetyTitle": "Safe & cancellable",
+  "upgradeFLACFactSafetyBody": "Old .m4a is removed only after .flac verifies and DB syncs.",
   "upgradeFLACRefetchCoverLabel": "Re-fetch >16 MiB PNG covers as JPEG",
-  "upgradeFLACRefetchCoverDesc": "Fetches a JPEG cover from Apple Music when an existing track's embedded PNG exceeds FLAC's 16 MiB block limit.",
+  "upgradeFLACRefetchCoverDesc": "Fetches from Apple Music so oversized covers aren’t skipped.",
   "upgradeFLACOversizedNotice": "{count} tracks carry >16 MiB embedded PNG covers",
   "@upgradeFLACOversizedNotice": {
     "placeholders": {
@@ -3190,7 +3179,7 @@
       }
     }
   },
-  "upgradeFLACSub": "~{size} ALAC lossless tracks ready to convert",
+  "upgradeFLACSub": "~{size} ALAC tracks ready to convert",
   "@upgradeFLACSub": {
     "placeholders": {
       "size": {
@@ -3214,7 +3203,6 @@
       }
     }
   },
-  "upgradeFLACNotScannedSub": "Scan library to detect ALAC tracks eligible for lossless FLAC conversion",
-  "upgradeFLACEffectsSub": "Lossless ALAC tracks are converted to FLAC — review how this affects files and sync tools.",
-  "upgradeFLACConfirmSub": "Pick scope, compression level, and cover handling. You can move it to the background anytime."
+  "upgradeFLACNotScannedSub": "Scan library to find convertible ALAC tracks",
+  "upgradeFLACConfirmSub": "Choose options below; conversion can move to the background anytime."
 }

@@ -256,10 +256,10 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"Before you start",
-		"Bit-for-bit lossless with MD5 checksum",
-		"Only ALAC tracks are converted",
-		"16 MiB FLAC cover limit handled cleanly",
-		"Atomic DB sync, safe to cancel anytime",
+		"Bit-for-bit lossless",
+		"Only ALAC tracks converted",
+		"16 MiB cover limit",
+		"Safe & cancellable",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("flac step 2 missing %q in %q", want, tt.Texts())
@@ -272,8 +272,8 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"Choose scope & start",
-		"FLAC COMPRESSION LEVEL",
-		"Balanced (5)",
+		"SCAN SCOPE",
+		"Keep original modified date",
 		"Re-fetch >16 MiB PNG covers as JPEG",
 		"Convert 588 files to FLAC",
 	} {
@@ -289,6 +289,34 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Scan again") || tt.HasText("Convert 588 files to FLAC") {
 		t.Fatalf("expected Scan again when scope != Probe.Scope, texts=%q", tt.Texts())
+	}
+
+	// U-02: switching between Ready (oversized warning), Scanning (progress bar),
+	// and Ready (no oversized covers) must keep the options panel Y strictly constant.
+	scopeRect := func(label string) ui.Rect {
+		r, ok := tt.Find("SCAN SCOPE")
+		if !ok {
+			t.Fatalf("%s: missing SCAN SCOPE in %q", label, tt.Texts())
+		}
+		return r
+	}
+	baseY := scopeRect("ready-oversized").Y
+
+	a.Store.Upgrades.Tools[1].State = client.UpgradeStateScanning
+	a.Store.Upgrades.Tools[1].Progress = &client.UpgradeProgress{Phase: "scanning", Processed: 1275, Total: 1420}
+	a.Sync()
+	tt.Frame()
+	if got := scopeRect("scanning").Y; got-baseY > 0.5 || baseY-got > 0.5 {
+		t.Fatalf("SCAN SCOPE shifted vertically on Scanning: got Y=%.1f, want %.1f", got, baseY)
+	}
+
+	a.Store.Upgrades.Tools[1].State = client.UpgradeStateIdle
+	a.Store.Upgrades.Tools[1].Progress = nil
+	a.Store.Upgrades.Tools[1].Probe.OversizedCovers = 0
+	a.Sync()
+	tt.Frame()
+	if got := scopeRect("ready-clean").Y; got-baseY > 0.5 || baseY-got > 0.5 {
+		t.Fatalf("SCAN SCOPE shifted vertically on clean Ready: got Y=%.1f, want %.1f", got, baseY)
 	}
 }
 

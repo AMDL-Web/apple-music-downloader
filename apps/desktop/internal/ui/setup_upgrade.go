@@ -100,7 +100,6 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 	}
 	scope := client.UpgradeScopeDB
 	preserveMtime := true
-	flacLevel := 5
 	refetchCover := true
 	step := 0
 	hasTools := false
@@ -116,9 +115,6 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 			}
 			if tool.Options.PreserveModTime != nil {
 				preserveMtime = *tool.Options.PreserveModTime
-			}
-			if tool.Options.CompressionLevel != nil {
-				flacLevel = *tool.Options.CompressionLevel
 			}
 			if tool.Options.RefetchOversizedCover != nil {
 				refetchCover = *tool.Options.RefetchOversizedCover
@@ -145,7 +141,6 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 		upgradeStep:         step,
 		upgradeScope:        scope,
 		upgradeMtime:        preserveMtime,
-		upgradeFLACLevel:    flacLevel,
 		upgradeRefetchCover: refetchCover,
 	}
 	if legacy != nil && legacy.HasAnything() && a.Setup != nil {
@@ -411,10 +406,11 @@ func (a *App) setupToolPipelineStage(toolID string) {
 	isFLAC := toolID == client.UpgradeToolALACToFLAC
 
 	type bodyKey struct {
-		toolID string
-		step   int
-		locked bool
-		state  string
+		toolID   string
+		step     int
+		locked   bool
+		phase    string // "running", "done", or "wizard"
+		scanning bool   // only affects step 0 subtitle
 	}
 	ui.DynamicOn(func() bodyKey {
 		_ = a.sig.revSetup.Get()
@@ -423,10 +419,22 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		if t := a.upgradeTool(toolID); t != nil {
 			st = t.State
 		}
-		return bodyKey{toolID: toolID, step: f.upgradeStep, locked: a.upgradeWizardLocked(), state: st}
+		phase := "wizard"
+		if st == client.UpgradeStateRunning {
+			phase = client.UpgradeStateRunning
+		} else if st == client.UpgradeStateDone {
+			phase = client.UpgradeStateDone
+		}
+		return bodyKey{
+			toolID:   toolID,
+			step:     f.upgradeStep,
+			locked:   a.upgradeWizardLocked(),
+			phase:    phase,
+			scanning: f.upgradeStep == 0 && st == client.UpgradeStateScanning,
+		}
 	}, func(bk bodyKey) {
 		kicker := a.upgradeStageKicker()
-		if bk.state == client.UpgradeStateRunning {
+		if bk.phase == client.UpgradeStateRunning {
 			title, sub := locales.UpgradeGuideRunningTitle(), locales.UpgradeGuideRunningSubtitle()
 			if isFLAC {
 				title, sub = locales.UpgradeFLACRunningTitle(), locales.UpgradeFLACRunningSubtitle()
@@ -437,7 +445,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			})
 			return
 		}
-		if bk.state == client.UpgradeStateDone {
+		if bk.phase == client.UpgradeStateDone {
 			title, sub := locales.UpgradeGuideDoneTitle(), locales.UpgradeGuideDoneSubtitle()
 			if isFLAC {
 				title, sub = locales.UpgradeFLACDoneTitle(), locales.UpgradeFLACDoneSubtitle()
@@ -458,7 +466,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 					title = locales.UpgradeFLACTitle()
 					sub = locales.UpgradeFLACSubtitle()
 				}
-				if bk.state == client.UpgradeStateScanning {
+				if bk.scanning {
 					sub = locales.UpgradeGuideScanningSubtitle()
 				}
 				if !isFLAC && f.upgradeStageIdx > 0 {
@@ -476,7 +484,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			ui.Column().Key(toolID+"-step-1").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
 				sub := locales.UpgradeStepEffectsSub()
 				if isFLAC {
-					sub = locales.UpgradeFLACEffectsSub()
+					sub = ""
 				}
 				upgradePipelineHeader(false, kicker, locales.UpgradeStepEffectsTitle(), sub)
 				if isFLAC {
@@ -512,7 +520,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				return t.LastError
 			}
 			return ""
-		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 	})
 
 	type ctaKey struct {
@@ -702,7 +710,6 @@ func (a *App) currentUpgradeOptionsFor(toolID string) client.UpgradeOptions {
 		PreserveModTime: client.UpgradeBoolPtr(a.su.upgradeMtime),
 	}
 	if toolID == client.UpgradeToolALACToFLAC {
-		opts.CompressionLevel = client.UpgradeIntPtr(a.su.upgradeFLACLevel)
 		opts.RefetchOversizedCover = client.UpgradeBoolPtr(a.su.upgradeRefetchCover)
 	}
 	return opts
@@ -722,7 +729,7 @@ func (a *App) setupToolStatusStrip(toolID string) {
 		style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
 		style.Padding(12, 0), style.Gap(10),
 	).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
 				if t := a.upgradeTool(toolID); t != nil {
@@ -763,6 +770,9 @@ func (a *App) setupToolStatusStrip(toolID string) {
 
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
+				if t := a.upgradeTool(toolID); t != nil && t.State == client.UpgradeStateScanning {
+					return locales.UpgradeScanningBtn()
+				}
 				return a.toolSubText(toolID)
 			}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(13), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
 
@@ -779,54 +789,95 @@ func (a *App) setupToolStatusStrip(toolID string) {
 			)
 		})
 
-		if isFLAC {
-			ui.Show(func() bool {
+		// Fixed-height secondary slot keeps the entire status strip height
+		// strictly constant (0px delta) across Scanning, Ready (with or without
+		// oversized cover notice), Failed, and Done states (U-02).
+		ui.Box().Style(style.Width(style.Fill), style.Height(32), style.Justify(style.Center)).Children(func() {
+			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
 				t := a.upgradeTool(toolID)
-				return t != nil && t.Probe != nil && t.Probe.OversizedCovers > 0 && t.State != client.UpgradeStateDone
-			}, func() {
-				ui.Row().Style(
-					style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
-					style.Padding(7, 10), style.Gap(7), style.Align(style.Center),
-				).Children(func() {
-					ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
-					ui.Text(func() string {
-						_ = a.sig.revServer.Get()
-						if t := a.upgradeTool(toolID); t != nil && t.Probe != nil {
-							return locales.UpgradeFLACOversizedNotice(t.Probe.OversizedCovers)
-						}
-						return ""
-					}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.SingleLine(true), style.Ellipsis("…"))
-				})
-			})
-		}
-
-		ui.Show(func() bool {
-			_ = a.sig.revServer.Get()
-			t := a.upgradeTool(toolID)
-			return t != nil && t.State == client.UpgradeStateScanning
-		}, func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-				ui.Box().Style(
-					style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
-					style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
-				).Children(func() {
+				if t != nil && t.State == client.UpgradeStateScanning {
+					return "scanning"
+				}
+				if isFLAC && t != nil && t.Probe != nil && t.Probe.OversizedCovers > 0 && t.State != client.UpgradeStateDone {
+					return "oversized"
+				}
+				return "meter"
+			}, func(slot string) {
+				switch slot {
+				case "scanning":
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+						ui.Box().Style(
+							style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
+							style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
+						).Children(func() {
+							ui.Box().Style(
+								style.Height(style.Fill), style.Radius(radiusFull),
+								style.Background(adaptiveInk.Accent),
+								style.Width(func() style.Length { return style.Percent(pctAnim.Get()) }),
+							)
+						})
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
+							ui.Text(func() string {
+								_ = a.sig.revServer.Get()
+								return a.toolProgressLeft(toolID)
+							}).Style(style.Font(MonoFont), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+							ui.Text(func() string {
+								_ = a.sig.revServer.Get()
+								return a.toolProgressRight(toolID)
+							}).Style(style.Font(MonoFont), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.NoShrink(true))
+						})
+					})
+				case "oversized":
+					ui.Row().Style(
+						style.Width(style.Fill), style.Height(32), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
+						style.Padding(0, 10), style.Gap(7), style.Align(style.Center),
+					).Children(func() {
+						ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+						ui.Text(func() string {
+							_ = a.sig.revServer.Get()
+							if t := a.upgradeTool(toolID); t != nil && t.Probe != nil {
+								return locales.UpgradeFLACOversizedNotice(t.Probe.OversizedCovers)
+							}
+							return ""
+						}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.SingleLine(true), style.Ellipsis("…"))
+					})
+				default:
 					ui.Box().Style(
-						style.Height(style.Fill), style.Radius(radiusFull),
-						style.Background(adaptiveInk.Accent),
-						style.Width(func() style.Length { return style.Percent(pctAnim.Get()) }),
-					)
-				})
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
-					ui.Text(func() string {
-						_ = a.sig.revServer.Get()
-						return a.toolProgressLeft(toolID)
-					}).Style(style.Font(MonoFont), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-					ui.Text(func() string {
-						_ = a.sig.revServer.Get()
-						return a.toolProgressRight(toolID)
-					}).Style(style.Font(MonoFont), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.NoShrink(true))
-				})
+						style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
+						style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
+					).Children(func() {
+						ui.Box().Style(
+							style.Height(style.Fill), style.Radius(radiusFull),
+							style.Background(func() style.Color {
+								_ = a.sig.revServer.Get()
+								t := a.upgradeTool(toolID)
+								if t != nil && (t.State == client.UpgradeStateDone || (t.Probe != nil && t.Probe.Actionable == 0)) {
+									return adaptiveInk.OK
+								}
+								return adaptiveInk.Accent.Alpha(0.55)
+							}),
+							style.Width(func() style.Length {
+								_ = a.sig.revServer.Get()
+								t := a.upgradeTool(toolID)
+								if t == nil {
+									return style.Percent(0)
+								}
+								if t.State == client.UpgradeStateDone {
+									return style.Percent(100)
+								}
+								if t.Probe == nil || t.Probe.Scanned <= 0 {
+									return style.Percent(0)
+								}
+								if t.Probe.Actionable == 0 {
+									return style.Percent(100)
+								}
+								done := max(0, t.Probe.Scanned-t.Probe.Actionable)
+								return style.Percent(float32(done) * 100 / float32(t.Probe.Scanned))
+							}),
+						)
+					})
+				}
 			})
 		})
 	})
@@ -927,35 +978,6 @@ func (a *App) setupToolOptionsPanel(toolID string) {
 				return locales.UpgradeScopeDBDesc()
 			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 		})
-
-		if isFLAC {
-			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				label(locales.UpgradeFLACLevelLabel())
-				ui.Row().Children(func() {
-					segmented("upgrade-flac-level-seg", f.upgradeFLACLevelSig, []string{
-						locales.UpgradeFLACLevelFast(),
-						locales.UpgradeFLACLevelBalanced(),
-						locales.UpgradeFLACLevelSmallest(),
-					}, nil)
-				})
-				ui.Watch(func() int {
-					return f.upgradeFLACLevelSig.Get()
-				}, func(idx, prev int) {
-					if idx == prev {
-						return
-					}
-					nextLevel := segIdxToFLACLevel(idx)
-					if f.upgradeFLACLevel == nextLevel {
-						return
-					}
-					f.upgradeFLACLevel = nextLevel
-					a.Sync()
-				})
-				ui.Text(locales.UpgradeFLACLevelDesc()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
-			})
-		}
 
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
 

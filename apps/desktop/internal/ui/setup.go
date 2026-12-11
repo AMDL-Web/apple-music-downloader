@@ -67,7 +67,6 @@ type setupForm struct {
 	upgradeStep         int
 	upgradeScope        string
 	upgradeMtime        bool
-	upgradeFLACLevel    int
 	upgradeRefetchCover bool
 
 	serverAddrSig          *ui.Signal[string]
@@ -75,7 +74,6 @@ type setupForm struct {
 	rwTokenSig             *ui.Signal[string]
 	upgradeMtimeSig        *ui.Signal[bool]
 	upgradeScopeSig        *ui.Signal[int]
-	upgradeFLACLevelSig    *ui.Signal[int]
 	upgradeRefetchCoverSig *ui.Signal[bool]
 }
 
@@ -99,9 +97,6 @@ func (f *setupForm) ensureSignals() {
 		}
 		f.upgradeScopeSig = ui.NewSignal(idx)
 	}
-	if f.upgradeFLACLevelSig == nil {
-		f.upgradeFLACLevelSig = ui.NewSignal(flacLevelToSegIdx(f.upgradeFLACLevel))
-	}
 	if f.upgradeRefetchCoverSig == nil {
 		f.upgradeRefetchCoverSig = ui.NewSignal(f.upgradeRefetchCover)
 	}
@@ -119,31 +114,8 @@ func (f *setupForm) syncSignals() {
 		idx = 1
 	}
 	f.upgradeScopeSig.Set(idx)
-	f.upgradeFLACLevelSig.Set(flacLevelToSegIdx(f.upgradeFLACLevel))
 	f.upgradeRefetchCoverSig.Set(f.upgradeRefetchCover)
 	f.login.syncSignals()
-}
-
-func flacLevelToSegIdx(level int) int {
-	switch {
-	case level <= 2:
-		return 0
-	case level >= 7:
-		return 2
-	default:
-		return 1
-	}
-}
-
-func segIdxToFLACLevel(idx int) int {
-	switch idx {
-	case 0:
-		return 0
-	case 2:
-		return 8
-	default:
-		return 5
-	}
 }
 
 // OpenSetup shows the setup screen for m; an empty m opens directly in local

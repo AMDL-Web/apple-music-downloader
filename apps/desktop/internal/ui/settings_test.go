@@ -62,6 +62,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	for _, hidden := range []string{
 		"wrapper.timeout_seconds",
 		"catalog.token_cache_ttl_hours",
+		"download.flac_compression_level",
 		"download.progress_event_interval_ms",
 		"download.radio_duration_seconds",
 		"logging.access_log",

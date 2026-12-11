@@ -455,15 +455,6 @@ func SetupUpgradeTitle(version string) string {
 	)
 }
 
-func SetupUpgradeSubtitle() string {
-	return pickLang(
-		"Decryption is now built in — the legacy wrapper is no longer needed. Clear the old setup and sign in with your Apple ID; download history and library settings stay intact.",
-		"解密引擎现已原生内置，不再需要旧版 Wrapper。清除旧配置后重新登录 Apple ID 即可，下载记录与资料库设置会自动保留。",
-		"解密引擎現已原生內建，不再需要舊版 Wrapper。清除舊設定後重新登入 Apple ID 即可，下載記錄與資料庫設定會自動保留。",
-		"復号エンジンがネイティブ内蔵され、旧 Wrapper は不要になりました。旧設定を消去して Apple ID で再サインインしてください。履歴とライブラリ設定は保持されます。",
-	)
-}
-
 func SetupUpgradeWrapperAddrTitle() string {
 	return pickLang(
 		"Legacy wrapper address",
@@ -585,7 +576,7 @@ func UpgradeGuideSubtitle() string {
 		"New downloads default to faststart M4A. Upgrade your existing library losslessly.",
 		"新下载已默认流式秒开，可顺手无损升级存量曲库。",
 		"新下載已預設串流秒開，可順手無損升級現有曲庫。",
-		"新規ダウンロードは faststart M4A が標準になりました。既存ライブラリも無劣化で移行できます。",
+		"新規は faststart M4A が標準です。既存ライブラリも無劣化で移行できます。",
 	)
 }
 
@@ -604,7 +595,7 @@ func UpgradeGuideRunningTitle() string {
 
 func UpgradeGuideRunningSubtitle() string {
 	return pickLang(
-		"Completed tracks apply immediately. You can continue in the background anytime.",
+		"Completed tracks apply immediately; safe to run in background.",
 		"已完成曲目实时生效，可随时转入后台继续。",
 		"已完成曲目即時生效，可隨時轉入背景繼續。",
 		"完了した曲から即時反映されます。バックグラウンドで続行できます。",
@@ -617,10 +608,10 @@ func UpgradeGuideDoneTitle() string {
 
 func UpgradeGuideDoneSubtitle() string {
 	return pickLang(
-		"Existing tracks now use head-placed moov for instant streaming and zero-copy tagging.",
-		"存量曲库已升级为黄金格式，后续歌词与标签更新将直接原地零拷贝完成。",
-		"現有曲庫已升級為黃金格式，後續歌詞與標籤更新將直接原地零拷貝完成。",
-		"既存ライブラリが最適化され、今後のタグ・歌詞更新もゼロコピーで完了します。",
+		"Tracks now stream instantly and update tags in place.",
+		"存量曲库已升级，后续歌词与标签更新将原地零拷贝完成。",
+		"現有曲庫已升級，後續歌詞與標籤更新將原地零拷貝完成。",
+		"即再生とゼロコピーのタグ・歌詞更新に対応しました。",
 	)
 }
 
@@ -783,10 +774,10 @@ func SettingsNavMigrations() string {
 
 func SettingsMigrationsSub() string {
 	return pickLang(
-		"Optional tools to upgrade existing library files and configuration to newer formats.",
-		"按需将存量曲库或配置迁移到新版本格式，支持随时转入后台运行。",
-		"按需將現有曲庫或設定遷移到新版本格式，支援隨時轉入背景執行。",
-		"既存のライブラリや設定を新しい形式へ移行します。バックグラウンド実行に対応。",
+		"Optional tools to migrate existing library files in the background.",
+		"按需迁移存量曲库文件，支持后台运行。",
+		"按需遷移現有曲庫檔案，支援背景執行。",
+		"既存のライブラリファイルをバックグラウンドで移行します。",
 	)
 }
 
@@ -838,10 +829,10 @@ func UpgradeFaststartCompareOldCaption() string {
 
 func UpgradeFaststartCompareNewCaption() string {
 	return pickLang(
-		"Index moves to byte 0 with ~16 KiB of free tag headroom — instant playback and in-place tagging.",
-		"索引移至开头并预留 16 KiB 标签缓冲，播放秒开，日后改标签也无需整首重写。",
-		"索引移至開頭並預留 16 KiB 標籤緩衝，播放秒開，日後改標籤也無需整首重寫。",
-		"先頭にインデックスと 16 KiB のタグ余白を配置し、即座に再生・その場タグ編集できます。",
+		"Moves index to the front for instant start and in-place tagging.",
+		"索引移至开头，播放秒开且日后改标签无需整首重写。",
+		"索引移至開頭，播放秒開且日後改標籤無需整首重寫。",
+		"先頭に索引を配置し、即再生とその場タグ編集に対応します。",
 	)
 }
 
@@ -867,10 +858,10 @@ func UpgradeStepEffectsTitle() string {
 
 func UpgradeStepEffectsSub() string {
 	return pickLang(
-		"Container headers are reordered losslessly — review how this affects files and sync tools.",
-		"仅调整容器结构、不重编码音频；先看清对文件与同步工具的实际影响再决定。",
-		"僅調整容器結構、不重編碼音訊；先看清對檔案與同步工具的實際影響再決定。",
-		"コンテナ構造のみを無劣化で最適化します。ファイルや同期ツールへの影響を確認してから進められます。",
+		"Only container headers change — review key impacts before starting.",
+		"仅重排容器结构、不重编码音频，开始前先确认影响。",
+		"僅重排容器結構、不重編碼音訊，開始前先確認影響。",
+		"コンテナ構造のみ無劣化で最適化します。開始前に影響を確認してください。",
 	)
 }
 
@@ -880,36 +871,36 @@ func UpgradeStepConfirmTitle() string {
 
 func UpgradeStepConfirmSub() string {
 	return pickLang(
-		"Pick which files to scan and whether to keep original timestamps. You can move it to the background anytime.",
-		"选好扫描范围与时间选项即可开始，过程可随时转入后台继续。",
-		"選好掃描範圍與時間選項即可開始，過程可隨時轉入背景繼續。",
-		"スキャン範囲と更新日時の扱いを選んで開始します。いつでもバックグラウンドへ切り替えられます。",
+		"Pick scan scope and timestamp mode; safe to move to the background anytime.",
+		"选好扫描范围与时间选项即可开始，过程可随时切入后台。",
+		"選好掃描範圍與時間選項即可開始，過程可隨時切入背景。",
+		"範囲と更新日時を選んで開始します。バックグラウンド実行も可能です。",
 	)
 }
 
 func UpgradeFaststartFactLosslessTitle() string {
-	return pickLang("Zero audio re-encoding", "音频零重编码，音质与封面不变", "音訊零重編碼，音質與封面不變", "音声の再エンコードなし（完全ロスレス）")
+	return pickLang("Zero audio re-encoding", "音频零重编码", "音訊零重編碼", "音声の再エンコードなし")
 }
 
 func UpgradeFaststartFactLosslessBody() string {
 	return pickLang(
-		"ALAC / Atmos audio data, embedded artwork, and lyrics are copied byte-for-byte.",
-		"仅重排 MP4 索引位置，ALAC / 杜比音频、封面与歌词逐字节原样复制。",
-		"僅重排 MP4 索引位置，ALAC / 杜比音訊、封面與歌詞逐位元組原樣複製。",
-		"MP4 インデックス位置のみ変更。ALAC / Atmos 音声・ジャケット・歌詞は 1 バイトも変えません。",
+		"ALAC / Atmos audio, artwork, and lyrics are copied byte-for-byte.",
+		"仅重排索引，ALAC / 杜比音频、封面与歌词逐字节保留。",
+		"僅重排索引，ALAC / 杜比音訊、封面與歌詞逐位元組保留。",
+		"MP4 索引のみ変更。音声・カバー・歌詞は 1 バイトも変わりません。",
 	)
 }
 
 func UpgradeFaststartFactHashTitle() string {
-	return pickLang("File size & checksum change", "文件大小与校验值会变化", "檔案大小與校驗值會變化", "ファイルサイズとハッシュ値が変化")
+	return pickLang("File size & checksum change", "文件大小与校验值会变化", "檔案大小與校驗值會變化", "サイズとハッシュ値が変化")
 }
 
 func UpgradeFaststartFactHashBody() string {
 	return pickLang(
-		"Adds ~16 KiB per track and changes MD5/SHA256; Syncthing, rclone, or hash backups will re-sync migrated tracks once.",
-		"每首约增 16 KiB 且 MD5/SHA256 改变，Syncthing / rclone 等增量同步会重传一次。",
-		"每首約增 16 KiB 且 MD5/SHA256 改變，Syncthing / rclone 等增量同步會重傳一次。",
-		"1 曲あたり約 16 KiB 増え MD5/SHA256 が変わるため、Syncthing や rclone 等では初回のみ再同期されます。",
+		"Adds ~16 KiB and changes hash; Syncthing/rclone will re-sync once.",
+		"每首约增 16 KiB 且校验值变化，Syncthing / rclone 会重传一次。",
+		"每首約增 16 KiB 且校驗值變化，Syncthing / rclone 會重傳一次。",
+		"約 16 KiB 増えハッシュが変わるため、同期ツールは初回のみ再送します。",
 	)
 }
 
@@ -919,32 +910,32 @@ func UpgradeFaststartFactMtimeTitle() string {
 
 func UpgradeFaststartFactMtimeBody() string {
 	return pickLang(
-		"Preserves “Recently Added” order in media libraries; turn off on the next step if your scanner watches mtime.",
-		"避免打乱媒体库「最近添加」排序；若需按修改时间扫描，下一步可关闭。",
-		"避免打亂媒體庫「最近新增」排序；若需依修改時間掃描，下一步可關閉。",
-		"「最近追加した項目」の並び替えを防ぎます。mtime 監視スキャナ向けに次ステップでオフにもできます。",
+		"Keeps “Recently Added” order; toggle off next step for mtime scanners.",
+		"避免打乱「最近添加」排序；若需按修改时间扫描，下一步可关闭。",
+		"避免打亂「最近新增」排序；若需依修改時間掃描，下一步可關閉。",
+		"「最近追加」順を保持します。mtime 監視向けには次でオフにできます。",
 	)
 }
 
 func UpgradeFaststartFactSafetyTitle() string {
-	return pickLang("Safe to cancel, minimal temp space", "无需双倍空间，随时安全中止与续跑", "無需雙倍空間，隨時安全中止與續跑", "一時容量は最小限・いつでも中断再開")
+	return pickLang("Safe to cancel, minimal temp space", "无需双倍空间，随时可中止续跑", "無需雙倍空間，隨時可中止續跑", "最小一時容量・中断再開に対応")
 }
 
 func UpgradeFaststartFactSafetyBody() string {
 	return pickLang(
-		"Peaks at one largest track + 64 MiB via atomic swap; compliant, symlinked, or encrypted files are skipped automatically.",
-		"逐首原子替换，峰值仅需单首 + 64 MiB；已合规、软链接与加密文件自动跳过，可续跑。",
-		"逐首原子替換，峰值僅需單首 + 64 MiB；已合規、符號連結與加密檔案自動略過，可續跑。",
-		"1 曲ずつ安全に置換（必要空き容量は最大曲 + 64 MiB）。対応済み・暗号化ファイルは自動スキップされます。",
+		"Atomic per-track swap (max track + 64 MiB); compliant files auto-skip.",
+		"逐首原子替换，峰值仅需单首 + 64 MiB；已合规与加密文件自动跳过。",
+		"逐首原子替換，峰值僅需單首 + 64 MiB；已合規與加密檔案自動略過。",
+		"1 曲ずつ安全置換（最大曲 + 64 MiB）。適合・暗号化済みは自動スキップ。",
 	)
 }
 
 func SetupUpgradeStepOverviewSub() string {
 	return pickLang(
-		"AMDL now ships a built-in native engine, replacing the external Wrapper service from v2.3 and earlier.",
-		"新版 AMDL 已内置原生解密引擎，不再依赖 2.3 及以前的外部 Wrapper。",
-		"新版 AMDL 已內建原生解密引擎，不再依賴 2.3 及以前的外部 Wrapper。",
-		"新しい AMDL はネイティブ復号エンジンを内蔵し、v2.3 以前の外部 Wrapper を置き換えました。",
+		"Built-in native engine replaces the external Wrapper from v2.3 and earlier.",
+		"新版已内置原生解密引擎，不再依赖 2.3 及以前的外部 Wrapper。",
+		"新版已內建原生解密引擎，不再依賴 2.3 及以前的外部 Wrapper。",
+		"内蔵復号エンジンにより、v2.3 以前の外部 Wrapper は不要になりました。",
 	)
 }
 
@@ -954,10 +945,10 @@ func SetupUpgradeStepConfirmTitle() string {
 
 func SetupUpgradeStepConfirmSub() string {
 	return pickLang(
-		"These retired local files and settings will be removed before signing in with your Apple ID.",
-		"将清除以下本地旧版残留项并释放空间，随后直接进入 Apple ID 登录。",
-		"將清除以下本機舊版殘留項並釋放空間，隨後直接進入 Apple ID 登入。",
-		"以下の不要になったローカル設定とファイルを削除し、Apple ID サインインへ進みます。",
+		"These retired items will be cleared before Apple ID sign-in.",
+		"将清除以下本地旧版残留项，随后进入 Apple ID 登录。",
+		"將清除以下本機舊版殘留項，隨後進入 Apple ID 登入。",
+		"以下の旧設定とファイルを削除後、Apple ID サインインへ進みます。",
 	)
 }
 
@@ -995,22 +986,22 @@ func SetupUpgradeFactKeepTitle() string {
 
 func SetupUpgradeFactKeepBody() string {
 	return pickLang(
-		"Your downloaded files, database records, naming templates, codec preferences, and hooks are never touched.",
-		"音乐目录、已下载数据库、命名模板、音质偏好与 Hook 配置均不会删改。",
-		"音樂目錄、已下載資料庫、命名範本、音質偏好與 Hook 設定均不會刪改。",
-		"音楽フォルダ、履歴 DB、命名規則、音質設定、フック設定には一切触れません。",
+		"Music files, database, naming templates, codecs, and hooks are untouched.",
+		"音乐文件、数据库、命名模板、音质偏好与 Hook 均不会改动。",
+		"音樂檔案、資料庫、命名範本、音質偏好與 Hook 均不會改動。",
+		"音楽ファイル・DB・命名規則・音質・フック設定は一切触れません。",
 	)
 }
 
 func SetupUpgradeFactReloginTitle() string {
-	return pickLang("One-time Apple ID sign-in required", "旧版账号缓存需清除并重登一次", "舊版帳號快取需清除並重登一次", "Apple ID の再ログインが 1 回必要")
+	return pickLang("One-time Apple ID sign-in required", "需清除旧凭据并重登一次", "需清除舊憑證並重登一次", "Apple ID の再ログインが必要")
 }
 
 func SetupUpgradeFactReloginBody() string {
 	return pickLang(
-		"Legacy Wrapper sessions aren't compatible with the built-in engine; sign in once on the next screen (or skip if using a remote Wrapper).",
-		"旧版 Wrapper 凭据与原生引擎不兼容，清理后重新登录一次即可；若仍连接远程 Wrapper 可点底部跳过。",
-		"舊版 Wrapper 憑證與原生引擎不相容，清理後重新登入一次即可；若仍連接遠端 Wrapper 可點底部略過。",
-		"旧 Wrapper セッションは互換性がないため再サインインが必要です（リモート Wrapper 利用時はスキップ可）。",
+		"Old sessions are incompatible; sign in next, or skip for remote Wrapper.",
+		"旧凭据与原生引擎不兼容，清理后重登即可；远程 Wrapper 可跳过。",
+		"舊憑證與原生引擎不相容，清理後重登即可；遠端 Wrapper 可略過。",
+		"旧セッションは非互換のため再サインインが必要です（遠隔時はスキップ）。",
 	)
 }

@@ -107,11 +107,11 @@ func (a *App) migrationSettingsRow(toolID string) {
 			t := a.upgradeTool(toolID)
 			return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning)
 		}, func(active bool) {
-			lbl := locales.SettingsMigrationsOpenGuide()
+			lbl, room := locales.SettingsMigrationsOpenGuide(), locales.SettingsMigrationsViewProgress()
 			if active {
-				lbl = locales.SettingsMigrationsViewProgress()
+				lbl, room = room, lbl
 			}
-			buttonRoom(buttonPlain, lbl, locales.SettingsMigrationsViewProgress(), nil, false).Style(style.NoShrink(true)).OnClick(func() {
+			buttonRoom(buttonPlain, lbl, room, nil, false).Style(style.NoShrink(true)).OnClick(func() {
 				a.OpenUpgradeToolGuide(toolID, false)
 			})
 		})

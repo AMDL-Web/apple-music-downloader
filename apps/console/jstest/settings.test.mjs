@@ -318,11 +318,10 @@ test('splitReloadError keeps the reason and moves the server path aside', () => 
   assert.deepEqual(splitReloadError(''), { reason: '', file: '' });
 });
 
-test('FLAC lossless format disables compression level unless flac, warns on PNG cover, and previews .flac template', () => {
+test('FLAC lossless format requires alac, warns on PNG cover, and previews .flac template', () => {
   const val = (map) => (k) => map[k];
-  assert.equal(fieldDisabled('download.flac_compression_level', val({ 'download.quality_priority': ['alac'], 'download.lossless_format': 'alac' })), true);
-  assert.equal(fieldDisabled('download.flac_compression_level', val({ 'download.quality_priority': ['alac'], 'download.lossless_format': 'flac' })), false);
   assert.equal(fieldDisabled('download.lossless_format', val({ 'download.quality_priority': ['aac'] })), true);
+  assert.equal(fieldDisabled('download.lossless_format', val({ 'download.quality_priority': ['alac'] })), false);
 
   const warn = crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': true }));
   assert.ok(warn['download.lossless_format'] && warn['download.cover_format']);
