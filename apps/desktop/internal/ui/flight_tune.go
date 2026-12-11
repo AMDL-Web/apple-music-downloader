@@ -470,13 +470,21 @@ func (a *App) scrubMotionToFrac(frac float32) {
 		}
 	}
 	r.stopPlayback(false)
-	target := time.Duration(float64(r.duration) * float64(unit(frac)))
+	f := unit(frac)
 	best := 0
-	bestDist := absDuration(r.frames[0].at - target)
-	for i := 1; i < len(r.frames); i++ {
-		if d := absDuration(r.frames[i].at - target); d <= bestDist {
-			best = i
-			bestDist = d
+	switch {
+	case f <= 0:
+		best = 0
+	case f >= 1:
+		best = len(r.frames) - 1
+	default:
+		target := time.Duration(float64(r.duration) * float64(f))
+		bestDist := absDuration(r.frames[0].at - target)
+		for i := 1; i < len(r.frames); i++ {
+			if d := absDuration(r.frames[i].at - target); d < bestDist {
+				best = i
+				bestDist = d
+			}
 		}
 	}
 	r.cursor = best
@@ -688,13 +696,14 @@ func (a *App) tunePanel() {
 			ui.Shortcut(0, ui.KeyEscape, a.exitMotionPlayback)
 		})
 
-		// Captured-frame playback overlay sits beneath the debugger card so the
-		// frozen frame covers the live app while controls stay interactive on top.
-		ui.Show(func() bool {
-			_ = a.sig.revTune.Get()
-			return r.viewing && r.currentBitmap() != nil
-		}, func() {
-			ui.Overlay(func() {
+		// Keep playback backdrop and debugger controls inside ONE ui.Overlay so
+		// the backdrop (child 1) ALWAYS stays strictly underneath the controls
+		// (child 2) even when r.viewing toggles on after mount.
+		ui.Overlay(func() {
+			ui.Show(func() bool {
+				_ = a.sig.revTune.Get()
+				return r.viewing && r.currentBitmap() != nil
+			}, func() {
 				ui.Box().Key("motion-playback-backdrop").Style(
 					style.Position(style.Absolute),
 					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -710,11 +719,7 @@ func (a *App) tunePanel() {
 					)
 				})
 			})
-		})
 
-		// Debugger control card or minimized pill floats above everything in
-		// the bottom right corner.
-		ui.Overlay(func() {
 			ui.DynamicOn(func() bool {
 				_ = a.sig.revTune.Get()
 				return t.minimized
@@ -946,12 +951,20 @@ func msFloat(d time.Duration) float64 {
 
 func (a *App) motionScrubTrack() {
 	r := &a.tune.rec
-	const w = float32(tuneScrubTrackW)
+	const (
+		w     = float32(tuneScrubTrackW)
+		thumb = float32(12)
+		pad   = thumb / 2
+		span  = w - thumb
+	)
 	track := ui.Box().Key("motion-scrubber").Style(
 		style.Width(w), style.Height(20),
 		style.Cursor(style.CursorPointer),
 	)
 	dragging := false
+	setAt := func(x float32) {
+		a.scrubMotionToFrac((x - pad) / span)
+	}
 	track.OnPointer(func(ev ui.PointerEvent) {
 		if len(r.frames) == 0 {
 			return
@@ -960,11 +973,11 @@ func (a *App) motionScrubTrack() {
 		case ui.PointerPress:
 			if ev.Button == 0 {
 				dragging = true
-				a.scrubMotionToFrac(ev.X / w)
+				setAt(ev.X)
 			}
 		case ui.PointerMove:
 			if dragging {
-				a.scrubMotionToFrac(ev.X / w)
+				setAt(ev.X)
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			dragging = false
@@ -980,14 +993,14 @@ func (a *App) motionScrubTrack() {
 	}
 	track.Children(func() {
 		ui.Box().Style(
-			style.Position(style.Absolute), style.Left(0), style.Right(0),
+			style.Position(style.Absolute), style.Left(pad), style.Right(pad),
 			style.Top(8), style.Height(4), style.Radius(2),
 			style.Background(adaptiveInk.Track),
 		)
 		ui.Box().Style(
-			style.Position(style.Absolute), style.Left(0),
+			style.Position(style.Absolute), style.Left(pad),
 			style.Top(8), style.Height(4), style.Radius(2),
-			style.Width(func() style.Length { return style.Px(frac() * w) }),
+			style.Width(func() style.Length { return style.Px(frac() * span) }),
 			style.Background(func() style.Color {
 				_ = a.sig.revTune.Get()
 				if r.recording {
@@ -999,9 +1012,9 @@ func (a *App) motionScrubTrack() {
 		ui.Show(hasData, func() {
 			ui.Box().Style(
 				style.Position(style.Absolute),
-				style.Left(func() style.Length { return style.Offset(frac()*w - 6) }),
-				style.Top(4), style.Width(12), style.Height(12),
-				style.Radius(6), style.Background(adaptiveInk.Fg),
+				style.Left(func() style.Length { return style.Offset(frac() * span) }),
+				style.Top(4), style.Width(thumb), style.Height(thumb),
+				style.Radius(pad), style.Background(adaptiveInk.Fg),
 				style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: style.RGBA(0, 0, 0, 0.35)}),
 			)
 		})

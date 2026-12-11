@@ -170,11 +170,15 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 		t.Fatalf("playback ended at cursor %d, want last frame %d", r.cursor, len(r.frames)-1)
 	}
 
-	// Return to Live -> overlay closes so user can click UI again.
-	a.exitMotionPlayback()
+	// Return to Live by actually clicking the "Live" button while viewing=true:
+	// proves the debugger card stays strictly ABOVE motion-playback-backdrop
+	// and receives pointer events instead of being covered by the frozen frame.
+	if err := tt.Click("Live"); err != nil {
+		t.Fatalf("clicking Live button while viewing failed (backdrop must not cover debugger card): %v", err)
+	}
 	tt.Frame()
 	if r.viewing {
-		t.Fatalf("exitMotionPlayback must exit viewing mode")
+		t.Fatalf("clicking Live button while viewing must exit viewing mode")
 	}
 	liveImg := cloneRGBA(tt.Image())
 	if diff := rectMeanAbsDiff(liveImg, albumsSettled, row1Rect); diff > 2 {
