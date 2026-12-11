@@ -7,7 +7,6 @@ import { html, useState, useEffect, useRef, useCallback } from '../ui/preact.js'
 import { listUpgrades, scanUpgrade, runUpgrade, cancelUpgrade } from '../api.js';
 import { primeStatus, refreshStatus } from '../ui/system-status.js';
 import {
-  TOOL_FASTSTART,
   TOOL_FLAC,
   SCOPES,
   COVER_MODES,

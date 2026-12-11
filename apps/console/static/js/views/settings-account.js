@@ -23,7 +23,7 @@ import {
   deviceSlotTitle,
   deviceSlotMeta,
 } from '../lib/settings-account.js';
-import { useApp, Button, Notice, Icon, Badge, Chip, SkeletonRows } from '../ui/components.js';
+import { useApp, Button, Notice, Badge, Chip, SkeletonRows } from '../ui/components.js';
 import { ConfirmDialog, Dialog } from '../ui/dialogs.js';
 import { useStatus, refreshStatus } from '../ui/system-status.js';
 import { accountLabel, accountList } from '../lib/accounts.js';
