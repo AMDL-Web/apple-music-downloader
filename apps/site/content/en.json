@@ -199,7 +199,7 @@
     },
     "agents": {
       "tab": "Agents (MCP)",
-      "caption": "`amdl mcp` exposes 4 progressive-disclosure tools over stdio covering all 39 capabilities alongside OpenAPI REST/SSE. No tool signs in, so passwords never pass through a model.",
+      "caption": "`amdl mcp` exposes 4 progressive-disclosure tools over stdio covering all 57 capabilities alongside OpenAPI REST/SSE. No tool signs in, so passwords never pass through a model.",
       "doc": "Read MCP docs",
       "label": "Chat session where you ask for the new Nightjar Coast album in Dolby Atmos, and the agent invokes search_catalog, start_download, and wait_for_job via call_read and call_write before reporting the saved path.",
       "chat": {
@@ -208,7 +208,7 @@
         "ask": "Download the new Nightjar Coast album in Dolby Atmos.",
         "reply": "Downloaded Low Tide Signals (2026) — all 11 tracks in Dolby Atmos saved to `/volume1/music/library/Nightjar Coast/Low Tide Signals/`."
       },
-      "tools": "All 39 MCP capabilities",
+      "tools": "All 57 MCP capabilities",
       "groups": {
         "catalog": "Catalog and quality",
         "jobs": "Download jobs",

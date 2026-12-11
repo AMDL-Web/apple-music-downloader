@@ -42,9 +42,9 @@ export const GLASS_TREE = [
 export const MCP_TOOLS = {
   catalog: ['search_catalog', 'list_artist_albums', 'get_album', 'get_playlist', 'lookup_link', 'probe_quality'],
   jobs: ['start_download', 'list_jobs', 'get_job', 'wait_for_job', 'cancel_job', 'retry_job', 'move_job', 'delete_job', 'clear_queue', 'clear_downloads'],
-  library: ['list_library', 'list_library_playlists', 'get_resource', 'get_library_playlist', 'get_library_summary', 'download_resource', 'reset_resource', 'pause_resource', 'resume_resource', 'delete_resource', 'check_library', 'get_library_check'],
-  apple: ['list_apple_library', 'list_apple_library_playlist_tracks', 'sync_apple_library', 'get_apple_library_status'],
-  system: ['get_status', 'get_logs', 'get_config', 'set_config', 'list_accounts', 'update_account', 'delete_account'],
+  library: ['list_library', 'list_library_playlists', 'get_resource', 'get_library_playlist', 'get_library_summary', 'download_resource', 'reset_resource', 'pause_resource', 'resume_resource', 'delete_resource', 'check_library', 'get_library_check', 'list_library_pending', 'retry_library_pending', 'delete_library_pending', 'get_library_sync', 'reset_library_sync'],
+  apple: ['list_apple_library', 'list_apple_library_playlist_tracks', 'sync_apple_library', 'download_apple_library', 'get_apple_library_status'],
+  system: ['get_status', 'get_stats', 'get_logs', 'list_hooks', 'set_hooks_enabled', 'list_hook_presets', 'set_hook', 'test_hook', 'delete_hook', 'get_config', 'set_config', 'list_accounts', 'update_account', 'delete_account', 'list_migrations', 'scan_migration', 'run_migration', 'cancel_migration', 'dismiss_migration'],
 };
 
 // The mcpServers entry `amdl cli setup` prints, over eight lines.

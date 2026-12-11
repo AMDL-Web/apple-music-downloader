@@ -261,25 +261,27 @@ start the backend or pass `--server`, until a server answers at
 `http://127.0.0.1:18080` or the `--server` the client passed. It takes neither `--dry-run`
 nor `--fields`.
 
-To keep upfront context compact (~3.1 KB for the MCP tool listing, vs ~34.7 KB for 39 flat schemas),
+To keep upfront context compact (~3.1 KB for the MCP tool listing instead of dozens of flat schemas),
 `amdl mcp` exposes **4 static progressive-disclosure tools** partitioned by safety tier over
-all 39 capabilities in `internal/capability#All`:
+all 57 capabilities in `internal/capability#All`:
 
 - **`search_tools`** (`readOnlyHint: true`): searches capabilities offline by keyword, tool
   name, domain `group` (`catalog`, `jobs`, `library`, `apple`, `system`), or effective
   `safety` (`read`, `write`, `destructive`), returning each match's exact name, caller,
   description, annotations, and OpenAPI-derived `input_schema` (`include_schema` defaults to
   `true` with a `query` and `false` when browsing).
-- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 22
+- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 29
   read-only capabilities (`{tool, arguments?}`).
-- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 9
+- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 16
   non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
   `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
-  `sync_apple_library`, `update_account`).
+  `retry_library_pending`, `sync_apple_library`, `download_apple_library`, `update_account`,
+  `set_hooks_enabled`, `set_hook`, `test_hook`, `cancel_migration`, `dismiss_migration`).
 - **`call_destructive`** (`readOnlyHint: false`, `destructiveHint: true`): invokes any of
-  the 8 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
-  `clear_downloads`, `reset_resource`, `delete_resource`, `delete_account`, `set_config`;
-  `set_config` and `cancel_job` count as destructive too,
+  the 12 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
+  `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,
+  `reset_library_sync`, `delete_account`, `set_config`, `delete_hook`, `run_migration`;
+  `set_config`, `cancel_job`, and `run_migration` count as destructive too,
   `apps/amdl/internal/mcpserver#alsoDestructive`).
 
 The server enforces safety tiers on every call: invoking a capability through the wrong
@@ -440,7 +442,12 @@ so local downloads go on with no window or terminal open, and starts it:
 | Windows | a logon task in Task Scheduler (a real service needs an administrator) | by a trigger that repeats every 5 minutes |
 
 The service listens on a loopback port picked at install, so its URL survives
-restarts, and every client finds it through the runtime file. Run `amdl service install`
+restarts, and every client finds it through the runtime file. Pass `--listen <host:port>`
+(such as `amdl service install --listen 0.0.0.0:18080`) to bind a fixed or LAN address;
+because AMDL has no built-in authentication, restrict non-loopback binds to a trusted LAN
+or reverse proxy. When bound to a wildcard address (`0.0.0.0` or `::`), `runtime.json`
+records a connectable loopback URL for local CLI/Desktop clients alongside the `listen`
+address. Run `amdl service install`
 again after moving the `amdl` binary. If another backend already runs on the files, the
 service waits for it to stop. `status` prints the manager's view and the running backend's
 PID, version, URL and log file. `stop` holds until the next login, and on Windows until
