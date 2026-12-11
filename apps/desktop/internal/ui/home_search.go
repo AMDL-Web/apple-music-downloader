@@ -498,25 +498,48 @@ func groupTitle(g string) string {
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
 var (
-	// groupGlideAttr glides the retained shared group and its grid immediately
-	// on switchGlide during Overview <-> single-group switches, without an Exit
-	// fade so departing groups unmount at 0 ms with zero double-exposure ghosting.
-	groupGlideAttr = style.Of(
-		style.Enter(style.Opacity(0)),
+	// groupRestExitAttr keeps only Exit(Opacity(0)) resolved at rest so
+	// Overview -> single-group switches fade departing sibling groups out
+	// smoothly over switchOut (90 ms) even before style.Dynamic flushes,
+	// without delaying switchSlide subtab swaps or animating Position/Size
+	// during window resizes and sidebar slides.
+	groupRestExitAttr = style.Of(
+		style.Exit(style.Opacity(0)),
 		ui.Animate(&ui.Transition{
-			Animation: switchGlide,
-			Position:  true,
-			Opacity:   true,
+			Animation:    switchOut,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+			ExitDelay:    -1,
 		}),
 	)
-	// groupEnterAttr delays newly appearing sibling groups slightly (80 ms) as
-	// the previously focused group glides down to its Overview slot so the
-	// gliding group never crosses over already-opaque incoming cards.
+	// groupGlideAttr glides the retained shared group and its grid immediately
+	// on switchGlide during Overview <-> single-group switches while keeping a
+	// smooth 90 ms Exit fade for rapid reverse switches.
+	groupGlideAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    switchGlide,
+			Position:     true,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+			ExitDelay:    -1,
+		}),
+	)
+	// groupEnterAttr fades newly appearing sibling groups in over switchIn
+	// (matching groupHead) as the previously focused group glides down to its
+	// Overview slot, and fades them back out over switchOut on reverse switches.
 	groupEnterAttr = style.Of(
 		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
 		ui.Animate(&ui.Transition{
-			Animation: ui.Animation{Duration: 180 * time.Millisecond, Delay: 80 * time.Millisecond, Ease: ui.EaseOut},
-			Opacity:   true,
+			Animation:    switchIn,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+			ExitDelay:    -1,
 		}),
 	)
 	titleMotionEnterAttr = style.Of(
@@ -543,8 +566,8 @@ var (
 	)
 	// hitMotionTransition animates shared tiles/song cards in lockstep with
 	// switchGlide using ScaleContent so layout immediately receives final widths
-	// (preventing 6-up snug flex-wrap jumps and cover overflows) and departing
-	// tiles unmount at 0 ms without exit ghosts.
+	// (preventing 6-up snug flex-wrap jumps and cover overflows). Overview tiles
+	// omit Exit so window resizes and sidebar slides drop columns at 0 ms.
 	hitMotionTransition = ui.Transition{
 		Animation:    switchGlide,
 		Position:     true,
@@ -555,6 +578,38 @@ var (
 	hitMotionAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		ui.Animate(&hitMotionTransition),
+	)
+	// hitMotionExitTransition adds a 90 ms Exit fade for tiles/cards mounted in
+	// a single-group subtab so returning to Overview dissolves departing rows
+	// smoothly instead of popping them out on frame 0.
+	hitMotionExitTransition = ui.Transition{
+		Animation:    switchGlide,
+		Position:     true,
+		Size:         true,
+		ScaleContent: true,
+		Opacity:      true,
+		ExitDuration: switchOut.Duration,
+		ExitEase:     switchOut.Ease,
+		ExitDelay:    -1,
+	}
+	hitMotionExitAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&hitMotionExitTransition),
+	)
+	// hitRestExitAttr keeps only Exit(Opacity(0)) resolved while viewing a
+	// single-group subtab at rest: resizes never remove items in a subtab,
+	// searchGen remounts subtab swaps at 0 ms, and returning to Overview fades
+	// departing rows out smoothly over switchOut (90 ms).
+	hitRestExitAttr = style.Of(
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    switchOut,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+			ExitDelay:    -1,
+		}),
 	)
 )
 
@@ -576,7 +631,7 @@ func (a *App) groupColumnMotion(g string) style.Attr {
 	}
 	return style.Dynamic(func() style.Attr {
 		if !a.overviewGlideActive() {
-			return ui.Animate(nil)
+			return groupRestExitAttr
 		}
 		if a.overviewGlide.focusGroup != "" && a.overviewGlide.focusGroup != g {
 			return groupEnterAttr
@@ -605,17 +660,39 @@ func (a *App) titleMotion(withExit bool) style.Attr {
 }
 
 func (a *App) hitMotion(enterX float32) style.Attr {
-	if enterX == 0 {
-		return a.overviewMotionAttr(hitMotionAttr)
+	if !a.PageMotion {
+		return style.Attr{}
 	}
-	snugAnim := switchGlide
-	snugAnim.Delay = 35 * time.Millisecond
-	snugTr := hitMotionTransition
-	snugTr.Animation = snugAnim
-	return a.overviewMotionAttr(style.Of(
-		style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
-		ui.Animate(&snugTr),
-	))
+	var snugAttr style.Attr
+	if enterX != 0 {
+		snugAnim := switchGlide
+		snugAnim.Delay = 35 * time.Millisecond
+		snugTr := hitMotionExitTransition
+		snugTr.Animation = snugAnim
+		snugAttr = style.Of(
+			style.Enter(style.Of(style.Opacity(0), style.X(enterX))),
+			style.Exit(style.Opacity(0)),
+			ui.Animate(&snugTr),
+		)
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revSearchUI.Get()
+		inSubtab := a.Store.Search.Focus != ""
+		if a.overviewGlideActive() {
+			if enterX != 0 {
+				return snugAttr
+			}
+			if inSubtab {
+				return hitMotionExitAttr
+			}
+			return hitMotionAttr
+		}
+		if inSubtab {
+			return hitRestExitAttr
+		}
+		return ui.Animate(nil)
+	})
 }
 
 type groupContentMode int

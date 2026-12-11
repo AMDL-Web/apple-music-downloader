@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"testing"
 	"time"
@@ -73,6 +74,39 @@ func searchMotionFixture(t *testing.T) (*App, *ui.Tester, []client.SearchHit, []
 	return a, tt, albums, songs
 }
 
+// rectMeanAbsDiff returns the mean per-channel RGB difference (0..255)
+// between a and b over r, clamped to both images' bounds.
+func rectMeanAbsDiff(a, b *image.RGBA, r ui.Rect) float64 {
+	bnds := a.Bounds().Intersect(b.Bounds())
+	x0 := max(bnds.Min.X, int(math.Floor(float64(r.X))))
+	y0 := max(bnds.Min.Y, int(math.Floor(float64(r.Y))))
+	x1 := min(bnds.Max.X, int(math.Ceil(float64(r.X+r.W))))
+	y1 := min(bnds.Max.Y, int(math.Ceil(float64(r.Y+r.H))))
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	var sum float64
+	var count int
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			ia := a.PixOffset(x, y)
+			ib := b.PixOffset(x, y)
+			for c := range 3 {
+				d := int(a.Pix[ia+c]) - int(b.Pix[ib+c])
+				if d < 0 {
+					d = -d
+				}
+				sum += float64(d)
+			}
+			count += 3
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return sum / float64(count)
+}
+
 func assertTilesOneRowNoOverlap(t *testing.T, tt *ui.Tester, names []string, stage string) {
 	t.Helper()
 	if len(names) == 0 {
@@ -101,11 +135,12 @@ func assertTilesOneRowNoOverlap(t *testing.T, tt *ui.Tester, names []string, sta
 // Regression test for Overview <-> single-group vs single-group <-> single-group
 // search tab transitions:
 //   - Overview <-> Albums (5-column <-> 6-card snug) uses scoped shared-element
-//     glide without remounting searchGen: the heading fades out/in and the
-//     album row glides smoothly up/down while keeping all tiles on one row with
-//     zero horizontal overlap, zero wrap-and-fly jump, and zero outgoing ghosts;
-//   - Overview <-> Songs glides the shared Songs group smoothly up/down with
-//     zero outgoing Albums/extra-song ghosts;
+//     glide without remounting searchGen: departing groups, headings, and extra
+//     tiles fade out smoothly over switchOut (90 ms) instead of disappearing on
+//     frame 0, while the album row glides smoothly up/down on one row with zero
+//     horizontal overlap and zero wrap-and-fly jump;
+//   - Overview <-> Songs glides the shared Songs group smoothly up/down while
+//     fading departing Albums / extra song rows out over switchOut (90 ms);
 //   - Subtab <-> Subtab (Albums <-> Songs <-> Artists) keeps the 140 ms
 //     directional switchSlide micro-slide with 0 ms unmount.
 func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
@@ -128,10 +163,14 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	}
 	initialGen := a.searchSlide.gen
 
+	initialOverviewImg := tt.Image()
 	// Overview -> Albums (snug 6-up single row, shared-element glide).
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatalf("click Albums: %v", err)
 	}
+	// tt.Click runs one 16.67ms frame; departing Songs must be mid-fade-out
+	// (strictly between 0 and its initial full opacity), not vanished at 0 ms.
+	oaFirstFrameImg := tt.Image()
 	if a.searchSlide.slide.dir != 0 {
 		t.Fatalf("Overview -> Albums should use shared-element glide, got slide dir = %d", a.searchSlide.slide.dir)
 	}
@@ -144,9 +183,6 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	var midAlbumY float32
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		if tt.HasText(songs[0].Name) {
-			t.Fatalf("frame %d (Overview->Albums): outgoing song %q still visible (double-exposure ghost)", frame, songs[0].Name)
-		}
 		assertTilesOneRowNoOverlap(t, tt, all6, fmt.Sprintf("Overview->Albums frame %d", frame))
 		if frame == 1 {
 			r, _ := tt.Find(all6[0])
@@ -158,6 +194,12 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 			}
 		}
 	}
+	settledAlbumsImg := tt.Image()
+	initSongDiff := rectMeanAbsDiff(initialOverviewImg, settledAlbumsImg, overviewSong0)
+	firstSongDiff := rectMeanAbsDiff(oaFirstFrameImg, settledAlbumsImg, overviewSong0)
+	if firstSongDiff < 5 || firstSongDiff >= initSongDiff*0.95 {
+		t.Fatalf("Overview -> Albums first frame: departing Songs diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstSongDiff, initSongDiff)
+	}
 	settledAlbum0, _ := tt.Find(all6[0])
 	if settledAlbum0.Y >= overviewAlbum0.Y-20 {
 		t.Fatalf("Overview -> Albums did not move album row up: overview=%.1f settled=%.1f", overviewAlbum0.Y, settledAlbum0.Y)
@@ -167,9 +209,14 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	}
 
 	// Albums -> Overview (back to 5-column single row, shared-element glide).
+	album6Rect, ok := tt.Find(all6[5])
+	if !ok {
+		t.Fatalf("settled Albums missing 6th album %q", all6[5])
+	}
 	if err := tt.Click("Overview"); err != nil {
 		t.Fatalf("click Overview: %v", err)
 	}
+	aoFirstFrameImg := tt.Image()
 	if a.searchSlide.slide.dir != 0 {
 		t.Fatalf("Albums -> Overview should use shared-element glide, got slide dir = %d", a.searchSlide.slide.dir)
 	}
@@ -180,14 +227,17 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	var backMidY float32
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		if tt.HasText(all6[5]) {
-			t.Fatalf("frame %d (Albums->Overview): 6th album %q lingered as exit ghost", frame, all6[5])
-		}
 		assertTilesOneRowNoOverlap(t, tt, first5, fmt.Sprintf("Albums->Overview frame %d", frame))
 		if frame == 1 {
 			r, _ := tt.Find(first5[0])
 			backMidY = r.Y
 		}
+	}
+	returnedOverviewImg := tt.Image()
+	initAlbum6Diff := rectMeanAbsDiff(settledAlbumsImg, returnedOverviewImg, album6Rect)
+	firstAlbum6Diff := rectMeanAbsDiff(aoFirstFrameImg, returnedOverviewImg, album6Rect)
+	if firstAlbum6Diff < 1.5 || firstAlbum6Diff >= initAlbum6Diff*0.95 {
+		t.Fatalf("Albums -> Overview first frame: departing 6th album diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstAlbum6Diff, initAlbum6Diff)
 	}
 	returnedAlbum0, _ := tt.Find(first5[0])
 	if math.Abs(float64(returnedAlbum0.Y-overviewAlbum0.Y)) > 1.5 {
@@ -201,6 +251,7 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if err := tt.Click("Songs"); err != nil {
 		t.Fatalf("click Songs: %v", err)
 	}
+	osFirstFrameImg := tt.Image()
 	if a.searchSlide.slide.dir != 0 {
 		t.Fatalf("Overview -> Songs should use shared-element glide, got slide dir = %d", a.searchSlide.slide.dir)
 	}
@@ -210,9 +261,6 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	var midSongY float32
 	for frame := range 35 {
 		tt.Advance(16 * time.Millisecond)
-		if tt.HasText(all6[1]) || tt.HasText("See all albums") {
-			t.Fatalf("frame %d (Overview->Songs): outgoing album %q still visible (double-exposure ghost)", frame, all6[1])
-		}
 		if frame == 1 {
 			r, ok := tt.Find(songs[0].Name)
 			if !ok {
@@ -225,6 +273,12 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 	if !ok {
 		t.Fatalf("settled Songs missing %q", songs[0].Name)
 	}
+	settledSongsImg := tt.Image()
+	initAlbumDiff := rectMeanAbsDiff(returnedOverviewImg, settledSongsImg, overviewAlbum0)
+	firstAlbumDiff := rectMeanAbsDiff(osFirstFrameImg, settledSongsImg, overviewAlbum0)
+	if firstAlbumDiff < 5 || firstAlbumDiff >= initAlbumDiff*0.95 {
+		t.Fatalf("Overview -> Songs first frame: departing Albums diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstAlbumDiff, initAlbumDiff)
+	}
 	if settledSong0.Y >= overviewSong0.Y-100 {
 		t.Fatalf("Overview -> Songs did not move Songs up: overview=%.1f settled=%.1f", overviewSong0.Y, settledSong0.Y)
 	}
@@ -232,7 +286,39 @@ func TestSearchOverviewTabSwitchNoWrapOrOverlap(t *testing.T) {
 		t.Fatalf("Overview -> Songs did not glide smoothly (frame1 Y=%.1f, overview=%.1f, settled=%.1f)", midSongY, overviewSong0.Y, settledSong0.Y)
 	}
 
-	// Songs -> Artists (subtab <-> subtab keeps 140 ms directional switchSlide).
+	// Songs -> Overview: extra songs fade out over switchOut (not 0 ms pop)
+	// and incoming Albums is already visibly fading in by ~80 ms.
+	extraSongRect, ok := tt.Find(songs[7].Name)
+	if !ok {
+		t.Fatalf("settled Songs missing extra song %q", songs[7].Name)
+	}
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatalf("click Overview from Songs: %v", err)
+	}
+	soFirstFrameImg := tt.Image()
+	var so80msImg *image.RGBA
+	for frame := range 35 {
+		tt.Advance(16 * time.Millisecond)
+		// tt.Click (+16.7ms) + 2 Advance(16ms) calls (+65.3ms) ~= 82 ms.
+		if frame == 1 {
+			so80msImg = tt.Image()
+		}
+	}
+	settledOverviewImg := tt.Image()
+	initExtraDiff := rectMeanAbsDiff(settledSongsImg, settledOverviewImg, extraSongRect)
+	firstExtraDiff := rectMeanAbsDiff(soFirstFrameImg, settledOverviewImg, extraSongRect)
+	if firstExtraDiff < 5 || firstExtraDiff >= initExtraDiff*0.95 {
+		t.Fatalf("Songs -> Overview first frame: departing extra song diff=%.2f (init=%.2f), expected smooth switchOut fade-out", firstExtraDiff, initExtraDiff)
+	}
+	if diff := rectMeanAbsDiff(so80msImg, settledSongsImg, overviewAlbum0); diff < 5 {
+		t.Fatalf("Songs -> Overview (~82 ms): incoming Albums region still blank (diff=%.2f)", diff)
+	}
+
+	// Overview -> Songs -> Artists (subtab <-> subtab keeps 140 ms directional switchSlide with 0 ms unmount).
+	if err := tt.Click("Songs"); err != nil {
+		t.Fatalf("click Songs before Artists: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
 	if err := tt.Click("Artists"); err != nil {
 		t.Fatalf("click Artists: %v", err)
 	}

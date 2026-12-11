@@ -14,10 +14,10 @@ import (
 // the clicked segment's direction and opacity 0.30 -> 1.0.
 //
 // Search's Overview <-> single-group switches keep scoped shared-element glide
-// (switchOut, switchIn, switchGlide) so the focused group's heading fades away
-// and shared elements glide into place while non-focused content unmounts at
-// 0 ms without ghosting or resize lag. hero.go also shares switchOut/switchIn
-// for resting metadata swaps.
+// (switchOut, switchIn, switchGlide) so departing groups/headings/extra rows
+// fade out over switchOut (90 ms) while shared elements glide into place and
+// incoming Overview siblings fade in over switchIn, without resize lag.
+// hero.go also shares switchOut/switchIn for resting metadata swaps.
 const (
 	switchSlideDuration = 140 * time.Millisecond
 	switchSlideOffset   = float32(14)
