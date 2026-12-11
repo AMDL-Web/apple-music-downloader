@@ -157,7 +157,7 @@ func (a *App) setupLocalCTA(kind setupAccountKind) {
 		})
 	default:
 		button(buttonPlain, locales.SetupFinishLater(), nil).Style(
-			style.Width(style.Fill), style.Height(40), style.Radius(12),
+			style.Width(style.Fill), style.Height(42), style.Radius(12),
 		).OnClick(func() {
 			a.Go(ScreenHome)
 		})
@@ -689,7 +689,7 @@ func (a *App) setupCode() {
 				if wait {
 					again = locales.ActionCancel()
 				}
-				button(buttonPlain, again, nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+				buttonRooms(buttonPlain, again, nil, false, locales.ActionStartOver(), locales.ActionCancel()).Style(style.Height(40), style.Radius(10)).OnClick(func() {
 					a.Store.CancelLogin()
 					f.code = ""
 					f.codeSig.Set("")

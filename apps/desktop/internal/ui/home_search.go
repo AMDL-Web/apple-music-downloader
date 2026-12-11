@@ -1893,17 +1893,19 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 			hasAppearsOn: artistHasAppearsOn(ar),
 		}
 	}, func(st downloadAllState) {
-		switch {
-		case st.inQueue:
-			pill(pillRun, icDown, locales.TileInQueue())
-		case st.waiting:
-			pill(pillWait, nil, locales.LinkStarting())
-		default:
-			button(buttonPlain, artistActionLabel(st.cur), nil).OnClick(func() {
-				ar := currentArtist()
-				a.askArtistDownload(ar.Artist, st.cur, st.curCount, st.hasAppearsOn)
-			})
-		}
+		ui.Row().Style(style.Height(30), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			switch {
+			case st.inQueue:
+				pill(pillRun, icDown, locales.TileInQueue())
+			case st.waiting:
+				pill(pillWait, nil, locales.LinkStarting())
+			default:
+				button(buttonPlain, artistActionLabel(st.cur), nil).OnClick(func() {
+					ar := currentArtist()
+					a.askArtistDownload(ar.Artist, st.cur, st.curCount, st.hasAppearsOn)
+				})
+			}
+		})
 	})
 }
 

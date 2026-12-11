@@ -149,6 +149,7 @@ export function SaveBar({ count, sections, saving, onDiscard, onSave, place, res
         key="save"
         variant="primary"
         icon="save"
+        room=${saving ? 'Save' : 'Saving…'}
         className="save-bar-save"
         aria-keyshortcuts="Meta+S Control+S"
         aria-disabled=${saving ? 'true' : undefined}

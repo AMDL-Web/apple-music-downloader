@@ -469,14 +469,16 @@ func (a *App) folderState(key string) {
 		}
 		return folderKey{}
 	}, func(fk folderKey) {
-		if fk.text == "" {
-			return
-		}
-		if fk.warn {
-			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Warn), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
-			return
-		}
-		ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
+		ui.Row().Style(style.Height(18), style.Align(style.Center)).Children(func() {
+			if fk.text == "" {
+				return
+			}
+			col := adaptiveInk.Faint
+			if fk.warn {
+				col = adaptiveInk.Warn
+			}
+			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(col), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+		})
 	})
 }
 
@@ -630,10 +632,10 @@ func (a *App) storageAdviceCard() {
 			})
 			ui.Text(ak.body).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 			if ak.metrics != "" {
-				mono(ak.metrics, 11.5).Style(style.TextColor(adaptiveInk.Faint))
+				mono(ak.metrics, 11.5).Style(style.TextColor(adaptiveInk.Faint), a.revealMotion())
 			}
 			if ak.probeErr != "" {
-				ui.Text(ak.probeErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4))
+				ui.Text(ak.probeErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), a.revealMotion())
 			}
 			if ak.canMove || ak.canProbe {
 				ui.Row().Style(style.Gap(8), style.Padding(2, 0, 0, 0), style.Align(style.Center)).Children(func() {
@@ -643,16 +645,14 @@ func (a *App) storageAdviceCard() {
 						})
 					}
 					if ak.canProbe {
-						idleVerb := locales.StorageActionTestSpeed()
-						if ak.metrics != "" {
-							idleVerb = locales.StorageActionRetestSpeed()
-						}
-						verb, room := idleVerb, locales.StorageActionTesting()
+						verb := locales.StorageActionTestSpeed()
 						if ak.testing {
-							verb, room = room, idleVerb
+							verb = locales.StorageActionTesting()
+						} else if ak.metrics != "" {
+							verb = locales.StorageActionRetestSpeed()
 						}
 						force := ak.metrics != ""
-						buttonRoom(buttonGhost, verb, room, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
+						buttonRooms(buttonGhost, verb, nil, ak.testing, locales.StorageActionTestSpeed(), locales.StorageActionRetestSpeed(), locales.StorageActionTesting()).Style(style.Height(28)).OnClick(func() {
 							if !sv.StorageProbe.Testing {
 								a.Store.ProbeStorage(force)
 								a.Sync()
@@ -728,9 +728,9 @@ func (a *App) logExportRow() {
 				})
 			})
 			if ek.errText != "" {
-				ui.Text(ek.errText).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+				ui.Text(ek.errText).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 			} else if ek.savedPath != "" {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), a.revealMotion()).Children(func() {
 					ui.Text(locales.SettingsExportLogsSaved(filepath.Base(ek.savedPath))).Style(
 						style.FontSize(11.5), style.TextColor(adaptiveInk.Muted),
 						style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
@@ -797,7 +797,7 @@ func (a *App) configFile() {
 				if ck.wait {
 					text = locales.ActionReloading()
 				}
-				buttonRoom(buttonPlain, text, locales.ActionReloading(), nil, ck.wait).OnClick(func() {
+				buttonRooms(buttonPlain, text, nil, ck.wait, locales.ActionReload(), locales.ActionReloading()).OnClick(func() {
 					if !cf.Reloading {
 						a.Store.ReloadConfig()
 						a.Sync()
@@ -805,7 +805,7 @@ func (a *App) configFile() {
 				})
 			})
 			if ck.reloadErr != "" {
-				ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+				ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 			}
 		})
 	})
@@ -862,9 +862,11 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 			switch mode {
 			case 0:
 				bigValue("—", "", 34)
+				ui.Box().Style(style.Height(barsHeight))
 				cardFoot(locales.SettingsLogsNoSay())
 			case 1:
 				display(locales.SettingsLogsOff(), 24)
+				ui.Box().Style(style.Height(barsHeight))
 				cardFoot(locales.SettingsLogsBufferZero())
 			default:
 				ui.Show(hasErrMemo.Get, func() {

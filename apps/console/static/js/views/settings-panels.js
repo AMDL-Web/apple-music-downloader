@@ -135,6 +135,7 @@ export function ConfigFilePanel({ persisted, configPath = '', reloadError, dirty
       <${Button}
         variant="secondary"
         icon="rotate"
+        room=${[configPath ? 'Reload from file' : 'Reload config', 'Reloading…']}
         className="config-reload"
         onClick=${disabled ? undefined : reload}
         aria-disabled=${busy || disabled ? 'true' : undefined}

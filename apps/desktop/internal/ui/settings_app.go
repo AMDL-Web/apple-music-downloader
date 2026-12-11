@@ -104,7 +104,7 @@ func (a *App) connectionSettings() {
 			here := d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
 			return a.Act.Shared() != "" && here
 		}, func() {
-			ui.Row().Style(style.Padding(10, 14), style.Gap(10), style.Radius(radiusControl), style.Background(adaptiveInk.AccentSoft), style.Align(style.Start)).Children(func() {
+			ui.Row().Style(style.Padding(10, 14), style.Gap(10), style.Radius(radiusControl), style.Background(adaptiveInk.AccentSoft), style.Align(style.Start), a.revealMotion()).Children(func() {
 				ui.Icon(icLaptop).Style(style.AlignSelf(style.Start), style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsUsingSharedTitle()).Style(style.FontSize(12.5), style.FontWeight(650))
@@ -144,7 +144,7 @@ func (a *App) connectionSettings() {
 							if slow {
 								text = locales.ActionTesting()
 							}
-							buttonRoom(buttonPlain, text, locales.ActionTestConnection(), nil, false).Disabled(func() bool {
+							buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
 								return slowFn() || f.remoteURLSig.Get() == ""
 							}).OnClick(func() {
 								addr := f.remoteURLSig.Peek()
@@ -160,7 +160,7 @@ func (a *App) connectionSettings() {
 					_ = a.sig.appRuntime.Get()
 					return len(f.checks) > 0
 				}, func() {
-					ui.Column().Style(ui.LiveOpacity(func() float32 {
+					ui.Column().Style(a.revealMotion(), ui.LiveOpacity(func() float32 {
 						if slowFn() {
 							return 0.5
 						}

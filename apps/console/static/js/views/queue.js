@@ -342,6 +342,7 @@ export function QueuePage({ route }) {
           : null}
         <${Button}
           icon="square-check"
+          room=${selecting ? 'Select' : 'Done'}
           className="queue-select"
           aria-pressed=${String(selecting)}
           aria-keyshortcuts="x"

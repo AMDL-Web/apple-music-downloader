@@ -209,6 +209,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 					style.Width(style.Fill), style.Padding(10, 0), style.Gap(8),
 					style.Align(style.Center),
 					style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
+					a.revealMotion(),
 				).Children(func() {
 					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
 					ui.Text(msg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0))

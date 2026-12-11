@@ -85,6 +85,29 @@
   background: var(--bg-selected);
 }
 
+/* Keeps a state-changing button at the width of its widest label so toggling
+   between idle and busy words moves neither the button nor its neighbors. */
+.btn-room {
+  display: inline-grid;
+  text-align: center;
+}
+
+.btn-room::before,
+.btn-room::after {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.btn-room[data-room]::after {
+  content: attr(data-room);
+}
+
+.btn-room[data-room-alt]::before {
+  content: attr(data-room-alt);
+}
+
 .seg {
   display: inline-flex;
   gap: var(--s-0_5);
