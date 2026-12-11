@@ -316,3 +316,20 @@ test('splitReloadError keeps the reason and moves the server path aside', () => 
   assert.deepEqual(splitReloadError('download.max_attempts must be at most 10'), { reason: 'download.max_attempts must be at most 10', file: '' });
   assert.deepEqual(splitReloadError(''), { reason: '', file: '' });
 });
+
+test('explanatory setting help and option hints stay concise for single-line desktop layout', () => {
+  for (const f of FIELDS) {
+    const budget = f.type === 'template' || f.type === 'path' || f.type === 'text' ? 110 : 88;
+    const base = f.help || '';
+    if (base) {
+      assert.ok(base.length <= budget, `${f.key} help (${base.length} chars > ${budget}): ${base}`);
+    }
+    if (f.type === 'select' && Array.isArray(f.options)) {
+      for (const o of f.options) {
+        if (!o.hint) continue;
+        const combined = base ? `${base} ${o.hint}` : o.hint;
+        assert.ok(combined.length <= budget, `${f.key}[${o.value}] combined help+hint (${combined.length} chars > ${budget}): ${combined}`);
+      }
+    }
+  }
+});

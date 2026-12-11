@@ -51,35 +51,35 @@ export function clearConfirmCopy(kind, n) {
     case 'queue':
       return {
         title: `Clear ${count(n)} queued ${plural(n, 'download', 'downloads')}?`,
-        body: 'Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on disk.',
+        body: 'Unstarted items are removed; partial ones pause and files stay.',
         confirmLabel: 'Clear queue',
         busyLabel: 'Clearing queue…',
       };
     case 'stop':
       return {
         title: `Stop ${count(n)} active ${plural(n, 'download', 'downloads')}?`,
-        body: 'Unstarted items leave amdl; partially downloaded ones stay paused. Files already saved stay on disk.',
+        body: 'Unstarted items are removed; partial ones pause and files stay.',
         confirmLabel: 'Stop downloads',
         busyLabel: 'Stopping…',
       };
     case 'completed':
       return {
         title: `Clear ${count(n)} completed ${plural(n, 'record', 'records')}?`,
-        body: 'Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will not be re-added automatically by Library Sync.',
+        body: 'Removes history only; active jobs and files stay, sync won’t re-add.',
         confirmLabel: `Clear ${count(n)}`,
         busyLabel: 'Clearing…',
       };
     case 'failed':
       return {
         title: `Clear ${count(n)} failed ${plural(n, 'record', 'records')}?`,
-        body: 'Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will not be re-added automatically by Library Sync.',
+        body: 'Removes history only; active jobs and files stay, sync won’t re-add.',
         confirmLabel: `Clear ${count(n)}`,
         busyLabel: 'Clearing…',
       };
     default:
       return {
         title: `Clear all ${count(n)} download ${plural(n, 'record', 'records')}?`,
-        body: 'Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will not be re-added automatically by Library Sync.',
+        body: 'Removes history only; active jobs and files stay, sync won’t re-add.',
         confirmLabel: `Clear ${count(n)}`,
         busyLabel: 'Clearing…',
       };

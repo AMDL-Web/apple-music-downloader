@@ -131,7 +131,7 @@ function LogoutDialog({ account, onClose, onDone }) {
     onCancel=${onClose}
   >
     ${asked
-      ? html`<p>Enter the Apple ID to log out; its session ends and downloads from its storefronts stop until an account is logged in again.</p>
+      ? html`<p>Enter the Apple ID to log out; downloads stop until an account signs in.</p>
           <div class="form-row">
             <label class="field-label" for="logout-user">Apple ID</label>
             <input
@@ -156,7 +156,7 @@ function LogoutDialog({ account, onClose, onDone }) {
             />
             ${missing && !target ? html`<p class="field-help" role="alert">Enter the Apple ID to log out.</p>` : null}
           </div>`
-      : html`<p>Ends the Apple Music session of <span class="mono">${account}</span>. Downloads from its storefronts stop until an account is logged in again.</p>`}
+      : html`<p>Signs out <span class="mono">${account}</span>; downloads stop until an account signs in.</p>`}
     <${WrapperError} error=${error} step="logout" />
   </${ConfirmDialog}>`;
 }
@@ -273,7 +273,6 @@ function LoginForm({ onDone, again }) {
 
   return html`<form class="account-block login-form" data-step="credentials" aria-labelledby="login-title" onSubmit=${submitCredentials}>
     <h3 class="section-title" id="login-title">${!again ? 'Log in' : 'Log in another account'}</h3>
-    <p class="muted small">Sign in natively with your Apple ID and password.</p>
     <div class="form-row">
       <label class="field-label" for="login-user">Apple ID</label>
       <input
@@ -382,7 +381,7 @@ function TokenForm({ accounts }) {
   };
   return html`<form class="account-block token-form" aria-labelledby="token-title" onSubmit=${save}>
     <h3 class="section-title" id="token-title">Media-user-token</h3>
-    <p class="muted small">amdl reads each account's token from its signed-in Apple ID session. Give one here if none is available, or to use yours instead. It is kept on the server and never shown again.</p>
+    <p class="muted small">Optional fallback or override for the signed-in session token; stored server-side only.</p>
     ${targets.length > 1
       ? html`<div class="form-row">
           <label class="field-label" for="token-account">Account</label>
