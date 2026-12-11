@@ -163,7 +163,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       requestBody:
@@ -212,7 +212,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       requestBody:
@@ -261,7 +261,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       responses:
@@ -298,7 +298,7 @@ paths:
         - name: tool_id
           in: path
           required: true
-          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1).
+          description: Stable identifier of the upgrade migration tool (for example, faststart-m4a-v1 or alac-to-flac-v1).
           schema:
             type: string
       requestBody:
@@ -4758,6 +4758,13 @@ components:
         codec_alternative: {type: boolean}
         alac_max_sample_rate: {type: integer}
         alac_max_bit_depth: {type: integer}
+        lossless_format:
+          type: string
+          enum: [alac, flac]
+        flac_compression_level:
+          type: integer
+          minimum: 0
+          maximum: 8
     RuntimeConfig:
       type: object
       description: >-
@@ -5029,6 +5036,20 @@ components:
               description: >-
                 Bits, a ceiling; 0 or less sets none. Apple Music serves 16- and 24-bit
                 ALAC.
+            lossless_format:
+              type: string
+              enum: [alac, flac]
+              description: >-
+                Output format for lossless ALAC downloads. "alac" (default) keeps
+                native .m4a files; "flac" losslessly converts ALAC to native .flac
+                in pure Go while leaving lossy and Dolby codecs as .m4a.
+            flac_compression_level:
+              type: integer
+              minimum: 0
+              maximum: 8
+              description: >-
+                FLAC encoder compression effort (0 fastest to 8 smallest, default 5)
+                when download.lossless_format is "flac".
             radio_duration_seconds:
               type: integer
               minimum: 0
@@ -7669,10 +7690,19 @@ components:
         scope:
           type: string
           enum: [db, dir]
-          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all .m4a files under downloads_dir).
+          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all matching audio files under downloads_dir).
         preserve_mtime:
           type: boolean
           description: Preserve original file modification times after atomic replacement so media servers keep Recently Added ordering.
+        flac_compression_level:
+          type: integer
+          minimum: 0
+          maximum: 8
+          description: FLAC compression level (0-8, default 5) used by alac-to-flac-v1.
+        cover_mode:
+          type: string
+          enum: [all_jpeg, oversized, none]
+          description: Embedded cover policy for alac-to-flac-v1 ("all_jpeg" converts all non-JPEG covers to JPEG, "oversized" replaces only covers > 16 MiB with JPEG [default], "none" keeps original covers and fails/skips tracks exceeding 16 MiB).
     UpgradeProbeSummary:
       type: object
       required: [scanned, actionable, compliant, unsupported, missing, estimated_bytes, scope]
@@ -7689,6 +7719,9 @@ components:
           type: integer
         estimated_bytes:
           type: integer
+        oversized_covers:
+          type: integer
+          description: Number of actionable tracks whose embedded artwork exceeds FLAC's 16 MiB picture block limit.
         scope:
           type: string
         completed_at:

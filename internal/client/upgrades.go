@@ -11,9 +11,14 @@ import (
 // the HTTP client, in-memory demo backend, and WASM-safe desktop UI.
 const (
 	UpgradeToolFaststartM4A = "faststart-m4a-v1"
+	UpgradeToolALACToFLAC   = "alac-to-flac-v1"
 
 	UpgradeScopeDB  = "db"
 	UpgradeScopeDir = "dir"
+
+	UpgradeCoverModeAllJPEG   = "all_jpeg"
+	UpgradeCoverModeOversized = "oversized"
+	UpgradeCoverModeNone      = "none"
 
 	UpgradeStateIdle      = "idle"
 	UpgradeStateScanning  = "scanning"
@@ -26,22 +31,28 @@ const (
 // UpgradeBoolPtr returns a pointer to b for optional boolean fields.
 func UpgradeBoolPtr(b bool) *bool { return &b }
 
+// UpgradeIntPtr returns a pointer to n for optional integer fields.
+func UpgradeIntPtr(n int) *int { return &n }
+
 // UpgradeOptions configures a scan or run of an upgrade migration tool.
 type UpgradeOptions struct {
-	Scope           string `json:"scope,omitempty"`
-	PreserveModTime *bool  `json:"preserve_mtime,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+	PreserveModTime  *bool  `json:"preserve_mtime,omitempty"`
+	CompressionLevel *int   `json:"flac_compression_level,omitempty"`
+	CoverMode        string `json:"cover_mode,omitempty"`
 }
 
 // UpgradeProbeSummary summarizes a read-only upgrade scan.
 type UpgradeProbeSummary struct {
-	Scanned        int        `json:"scanned"`
-	Actionable     int        `json:"actionable"`
-	Compliant      int        `json:"compliant"`
-	Unsupported    int        `json:"unsupported"`
-	Missing        int        `json:"missing"`
-	EstimatedBytes int64      `json:"estimated_bytes"`
-	Scope          string     `json:"scope"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	Scanned         int        `json:"scanned"`
+	Actionable      int        `json:"actionable"`
+	Compliant       int        `json:"compliant"`
+	Unsupported     int        `json:"unsupported"`
+	Missing         int        `json:"missing"`
+	EstimatedBytes  int64      `json:"estimated_bytes"`
+	OversizedCovers int        `json:"oversized_covers,omitempty"`
+	Scope           string     `json:"scope"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 }
 
 // UpgradeProgress captures live scan or migration progress.

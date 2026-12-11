@@ -10,13 +10,14 @@ require (
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/Eyevinn/mp4ff v0.64.0
-	github.com/SyngUp/amcore-hiro-go v1.2.0
+	github.com/SyngUp/amcore-hiro-go v1.2.1
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/egoist/mygo v1.0.0-beta.9
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/rogpeppe/go-internal v1.16.0
+	github.com/tphakala/go-flac v1.5.0
 	github.com/zhaarey/go-mp4tag v0.0.0-20260509131819-a89fa417cd97
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
@@ -50,6 +51,7 @@ require (
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
+	github.com/tphakala/simd v1.16.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect

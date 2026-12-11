@@ -136,6 +136,17 @@ export const FIELDS = [
     ],
   },
   {
+    key: 'download.lossless_format',
+    section: 'quality',
+    type: 'select',
+    label: 'Lossless output format',
+    defaultValue: 'alac',
+    options: [
+      { value: 'alac', label: 'ALAC (.m4a)', hint: 'Native .m4a, zero re-encoding; AAC and Atmos stay .m4a.' },
+      { value: 'flac', label: 'FLAC (.flac)', hint: 'Converts ALAC to MD5-verified FLAC; AAC and Atmos stay .m4a.' },
+    ],
+  },
+  {
     key: 'catalog.album_track_url_mode',
     section: 'quality',
     type: 'select',
@@ -444,6 +455,7 @@ export const FIELDS = [
 export const NOT_EDITED = {
   'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
+  'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
   'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',
   'logging.console': 'server ops stdout log toggle (set in config.yaml)',
@@ -464,6 +476,7 @@ const has = (list, v) => Array.isArray(list) && list.includes(v);
 const REQUIRES = {
   'download.alac_max_sample_rate': (v) => has(v('download.quality_priority'), 'alac'),
   'download.alac_max_bit_depth': (v) => has(v('download.quality_priority'), 'alac'),
+  'download.lossless_format': (v) => has(v('download.quality_priority'), 'alac'),
   'download.motion_cover_quality': (v) => Array.isArray(v('download.motion_cover_files')) && v('download.motion_cover_files').length > 0,
   'download.lyrics_timing': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
   'download.lyrics_extras': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),

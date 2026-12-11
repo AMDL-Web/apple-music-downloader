@@ -46,7 +46,9 @@ func IsCodecDowngrade(requested, actual string) bool {
 	}
 	switch req {
 	case "alac":
-		return true
+		return act != "flac"
+	case "flac":
+		return act != "alac"
 	case "ec3", "ac3":
 		return act == "aac" || act == "he" || act == "xhe" || act == "aac-binaural" || act == "aac-downmix" || act == "he-binaural" || act == "he-downmix"
 	case "aac":
@@ -157,6 +159,8 @@ func CodecDisplayName(codec string) string {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "alac":
 		return "ALAC"
+	case "flac":
+		return "FLAC"
 	case "ec3":
 		return "Dolby Atmos"
 	case "ac3":

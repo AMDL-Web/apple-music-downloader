@@ -39,7 +39,7 @@ export function usePopoverClose(open, root, opener, close) {
 
 const DESCRIBED = new Map(TEMPLATE_VARIABLES);
 
-export function TemplateControl({ field, id, value, invalid, described, onChange }) {
+export function TemplateControl({ field, id, value, losslessFormat, invalid, described, onChange }) {
   const [open, setOpen] = useState(false);
   // The chip last focused, pointed at or inserted, whose meaning shows under the chips.
   const [active, setActive] = useState('');
@@ -111,7 +111,7 @@ export function TemplateControl({ field, id, value, invalid, described, onChange
     </div>
     ${open
       ? html`<div class="template-popover" id=${`${id}-vars`} role="group" aria-label=${`Insert a variable into ${field.label}`}>
-          <p class="template-popover-note">"/" starts a folder; ".m4a" is added to the last part.</p>
+          <p class="template-popover-note">"/" starts a folder; ".flac" or ".m4a" is added to the last part.</p>
           <div class="template-chips">
             ${TEMPLATE_VARIABLES.filter(([name]) => name !== 'Tag').map(
               ([name, what]) => html`<button
@@ -138,7 +138,7 @@ export function TemplateControl({ field, id, value, invalid, described, onChange
         </div>`
       : null}
     <p class="template-example" id=${`${id}-example`}>
-      <span class="template-example-label">Example</span> <span class="mono wrap-any">${templateExample(text, templateKind(field.key))}</span>
+      <span class="template-example-label">Example</span> <span class="mono wrap-any">${templateExample(text, templateKind(field.key), losslessFormat)}</span>
     </p>
   </div>`;
 }

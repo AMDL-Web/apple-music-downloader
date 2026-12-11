@@ -23,8 +23,14 @@ type upgradeListResponse struct {
 }
 
 type upgradeActionRequest struct {
-	Scope           string `json:"scope,omitempty"`
-	PreserveModTime *bool  `json:"preserve_mtime,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+	PreserveModTime  *bool  `json:"preserve_mtime,omitempty"`
+	CompressionLevel *int   `json:"flac_compression_level,omitempty"`
+	CoverMode        string `json:"cover_mode,omitempty"`
+}
+
+func validUpgradeCoverMode(m string) bool {
+	return m == "" || m == upgrade.CoverModeAllJPEG || m == upgrade.CoverModeOversized || m == upgrade.CoverModeNone
 }
 
 type upgradeDismissRequest struct {
@@ -56,9 +62,19 @@ func (s *Server) scanUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "scope must be \"db\" or \"dir\"")
 		return
 	}
+	if req.CompressionLevel != nil && (*req.CompressionLevel < 0 || *req.CompressionLevel > 8) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "flac_compression_level must be between 0 and 8")
+		return
+	}
+	if !validUpgradeCoverMode(req.CoverMode) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "cover_mode must be \"all_jpeg\", \"oversized\", or \"none\"")
+		return
+	}
 	snap, err := s.upgrades.StartScan(r.PathValue("tool_id"), upgrade.Options{
-		Scope:           req.Scope,
-		PreserveModTime: req.PreserveModTime,
+		Scope:            req.Scope,
+		PreserveModTime:  req.PreserveModTime,
+		CompressionLevel: req.CompressionLevel,
+		CoverMode:        req.CoverMode,
 	})
 	if err != nil {
 		writeUpgradeError(w, err)
@@ -80,9 +96,19 @@ func (s *Server) runUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "scope must be \"db\" or \"dir\"")
 		return
 	}
+	if req.CompressionLevel != nil && (*req.CompressionLevel < 0 || *req.CompressionLevel > 8) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "flac_compression_level must be between 0 and 8")
+		return
+	}
+	if !validUpgradeCoverMode(req.CoverMode) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "cover_mode must be \"all_jpeg\", \"oversized\", or \"none\"")
+		return
+	}
 	snap, err := s.upgrades.StartRun(r.PathValue("tool_id"), upgrade.Options{
-		Scope:           req.Scope,
-		PreserveModTime: req.PreserveModTime,
+		Scope:            req.Scope,
+		PreserveModTime:  req.PreserveModTime,
+		CompressionLevel: req.CompressionLevel,
+		CoverMode:        req.CoverMode,
 	})
 	if err != nil {
 		writeUpgradeError(w, err)

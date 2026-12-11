@@ -128,7 +128,7 @@ func strs(v any) []string {
 // it: shown dimmed, never hidden, so the section keeps its height.
 func (a *App) fieldOff(f *configField) bool {
 	switch f.key {
-	case "download.alac_max_sample_rate", "download.alac_max_bit_depth":
+	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":
 		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac")
 	case "download.alac_escape_repair":
 		on, _ := a.configVal("download.check_integrity").(bool)
@@ -322,6 +322,33 @@ func (a *App) fieldRow(f *configField) {
 		ui.Show(func() bool { return errMsg() != "" }, func() {
 			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 		})
+		if f.key == "download.lossless_format" || f.key == "download.cover_format" {
+			ui.Show(func() bool {
+				_ = a.sig.revConfig.Get()
+				if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
+					return false
+				}
+				if !strings.EqualFold(valueText(a.configVal("download.cover_format")), "png") {
+					return false
+				}
+				if embed, ok := a.configVal("download.embed_cover").(bool); ok && !embed {
+					return false
+				}
+				return true
+			}, func() {
+				ui.Row().Style(
+					style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
+					style.Padding(8, 11), style.Gap(8), style.Align(style.Start),
+					a.revealMotion(),
+				).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true), style.Margin(2, 0, 0, 0))
+					ui.Text(locales.FieldFLACPNGWarning()).Style(
+						style.Grow(1), style.Shrink(1), style.MinWidth(0),
+						style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.LineHeight(1.45),
+					)
+				})
+			})
+		}
 	})
 }
 

@@ -122,6 +122,8 @@ func CodecName(c string) string {
 	switch strings.ToLower(c) {
 	case "alac":
 		return "ALAC"
+	case "flac":
+		return "FLAC"
 	case "ec3":
 		return "Atmos"
 	case "ac3":

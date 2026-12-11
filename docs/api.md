@@ -532,6 +532,7 @@ is `422 invalid_overrides`.
 | --- | --- |
 | `quality_priority`, `codec_alternative` | Codec order and whether to fall back to the next codec |
 | `alac_max_sample_rate`, `alac_max_bit_depth` | ALAC limits |
+| `lossless_format`, `flac_compression_level` | Lossless output container (`alac` or `flac`) and FLAC compression level (`0..8`) |
 
 Everything else comes from the runtime config for every job: directories, path templates,
 lyrics, covers, `max_attempts`, `check_integrity`, and the media-user-token

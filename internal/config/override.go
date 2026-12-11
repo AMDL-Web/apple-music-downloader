@@ -21,10 +21,12 @@ package config
 // like an empty download.quality_priority. Rows stored before the other keys
 // were removed (force_overwrite among them) decode with those keys ignored.
 type DownloadOverrides struct {
-	QualityPriority   *[]string `json:"quality_priority,omitempty"`
-	CodecAlternative  *bool     `json:"codec_alternative,omitempty"`
-	ALACMaxSampleRate *int      `json:"alac_max_sample_rate,omitempty"`
-	ALACMaxBitDepth   *int      `json:"alac_max_bit_depth,omitempty"`
+	QualityPriority      *[]string `json:"quality_priority,omitempty"`
+	CodecAlternative     *bool     `json:"codec_alternative,omitempty"`
+	ALACMaxSampleRate    *int      `json:"alac_max_sample_rate,omitempty"`
+	ALACMaxBitDepth      *int      `json:"alac_max_bit_depth,omitempty"`
+	LosslessFormat       *string   `json:"lossless_format,omitempty"`
+	FLACCompressionLevel *int      `json:"flac_compression_level,omitempty"`
 }
 
 // Apply returns base with every non-nil override substituted. Nil-safe: a nil
@@ -45,6 +47,12 @@ func (o *DownloadOverrides) Apply(base Config) Config {
 	}
 	if o.ALACMaxBitDepth != nil {
 		d.ALACMaxBitDepth = *o.ALACMaxBitDepth
+	}
+	if o.LosslessFormat != nil {
+		d.LosslessFormat = *o.LosslessFormat
+	}
+	if o.FLACCompressionLevel != nil {
+		d.FLACCompressionLevel = *o.FLACCompressionLevel
 	}
 	return base
 }

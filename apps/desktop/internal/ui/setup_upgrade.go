@@ -65,6 +65,16 @@ func currentUpgradeTitle() string {
 	return locales.SetupUpgradeTitle(upgradeDisplayVersion(buildinfo.Get().Version))
 }
 
+// OpenUpgradeToolGuide opens ScreenSetup on a specific backend migration tool
+// (e.g. client.UpgradeToolFaststartM4A or client.UpgradeToolALACToFLAC).
+func (a *App) OpenUpgradeToolGuide(toolID string, first bool) {
+	stage := upgradePipelineStage(toolID)
+	if stage != upgradeStageFaststart && stage != upgradeStageALACToFLAC {
+		stage = upgradeStageFaststart
+	}
+	a.openUpgradeStages(nil, []upgradePipelineStage{stage}, first)
+}
+
 // OpenUpgradePipeline opens ScreenSetup on one unified multi-version upgrade
 // pipeline (for example [LegacyWrapper, FaststartM4A] when upgrading across
 // v2.3 -> v2.5+). Stages advance linearly without resetting step progress.
@@ -76,6 +86,10 @@ func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart b
 	if includeFaststart {
 		stages = append(stages, upgradeStageFaststart)
 	}
+	a.openUpgradeStages(legacy, stages, first)
+}
+
+func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipelineStage, first bool) {
 	if len(stages) == 0 {
 		a.OpenSetup(mode.Standalone)
 		return
@@ -86,14 +100,24 @@ func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart b
 	}
 	scope := client.UpgradeScopeDB
 	preserveMtime := true
+	coverMode := client.UpgradeCoverModeOversized
 	step := 0
-	if stages[0] == upgradeStageFaststart {
-		if tool := a.Store.Upgrades.Tool(client.UpgradeToolFaststartM4A); tool != nil {
+	hasTools := false
+	for _, st := range stages {
+		if st == upgradeStageFaststart || st == upgradeStageALACToFLAC {
+			hasTools = true
+		}
+	}
+	if stages[0] == upgradeStageFaststart || stages[0] == upgradeStageALACToFLAC {
+		if tool := a.Store.Upgrades.Tool(string(stages[0])); tool != nil {
 			if tool.Options.Scope == client.UpgradeScopeDir {
 				scope = client.UpgradeScopeDir
 			}
 			if tool.Options.PreserveModTime != nil {
 				preserveMtime = *tool.Options.PreserveModTime
+			}
+			if tool.Options.CoverMode != "" {
+				coverMode = tool.Options.CoverMode
 			}
 			if tool.State == client.UpgradeStateFailed || tool.State == client.UpgradeStateCancelled {
 				step = 2
@@ -106,17 +130,18 @@ func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart b
 	}
 	f := &a.su
 	*f = setupForm{
-		first:           first,
-		back:            back,
-		mode:            modeKind,
-		serverAddr:      a.Settings.RemoteURL,
-		upgrade:         legacy,
-		upgradeStages:   stages,
-		upgradeStageIdx: 0,
-		upgradeTools:    includeFaststart,
-		upgradeStep:     step,
-		upgradeScope:    scope,
-		upgradeMtime:    preserveMtime,
+		first:            first,
+		back:             back,
+		mode:             modeKind,
+		serverAddr:       a.Settings.RemoteURL,
+		upgrade:          legacy,
+		upgradeStages:    stages,
+		upgradeStageIdx:  0,
+		upgradeTools:     hasTools,
+		upgradeStep:      step,
+		upgradeScope:     scope,
+		upgradeMtime:     preserveMtime,
+		upgradeCoverMode: coverMode,
 	}
 	if legacy != nil && legacy.HasAnything() && a.Setup != nil {
 		a.Setup.ForgetServer()
@@ -126,8 +151,15 @@ func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart b
 	a.Store.CloseDetail()
 	a.Screen = ScreenSetup
 	a.Sync()
-	if includeFaststart && !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
+	if hasTools && !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
 		a.Store.LoadUpgrades(nil)
+	}
+	// If the user opened an opt-in tool (like alac-to-flac-v1) that has never
+	// been scanned yet and is idle, kick off a fast read-only scan immediately.
+	if stages[0] == upgradeStageALACToFLAC {
+		if tool := a.Store.Upgrades.Tool(client.UpgradeToolALACToFLAC); tool != nil && tool.State == client.UpgradeStateIdle && tool.Probe == nil && !a.Store.Upgrades.HasActive() {
+			a.Store.ScanUpgrade(tool.ID, a.currentUpgradeOptionsFor(tool.ID))
+		}
 	}
 }
 
@@ -155,7 +187,9 @@ func (a *App) setupUpgradePipeline() {
 		case upgradeStageLegacy:
 			a.setupLegacyPipelineStage()
 		case upgradeStageFaststart:
-			a.setupFaststartPipelineStage()
+			a.setupToolPipelineStage(client.UpgradeToolFaststartM4A)
+		case upgradeStageALACToFLAC:
+			a.setupToolPipelineStage(client.UpgradeToolALACToFLAC)
 		}
 	})
 }
@@ -315,14 +349,20 @@ func (a *App) triggerLegacyWrapperCleanup() {
 	})
 }
 
-func (a *App) primaryUpgradeTool() *client.UpgradeTool {
-	if t := a.Store.Upgrades.Tool(client.UpgradeToolFaststartM4A); t != nil {
-		return t
+func (a *App) upgradeTool(id string) *client.UpgradeTool {
+	if id != "" {
+		if t := a.Store.Upgrades.Tool(id); t != nil {
+			return t
+		}
 	}
-	if len(a.Store.Upgrades.Tools) > 0 {
+	if id == client.UpgradeToolFaststartM4A && len(a.Store.Upgrades.Tools) > 0 {
 		return &a.Store.Upgrades.Tools[0]
 	}
 	return nil
+}
+
+func (a *App) primaryUpgradeTool() *client.UpgradeTool {
+	return a.upgradeTool(client.UpgradeToolFaststartM4A)
 }
 
 type setupFootItem struct {
@@ -360,72 +400,115 @@ func (a *App) leaveUpgradeGuide() {
 	a.Go(a.su.back)
 }
 
-func (a *App) setupFaststartPipelineStage() {
+func (a *App) setupToolPipelineStage(toolID string) {
 	f := &a.su
 	f.ensureSignals()
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
 
 	type bodyKey struct {
-		step   int
-		locked bool
-		state  string
+		toolID   string
+		step     int
+		locked   bool
+		phase    string // "running", "done", or "wizard"
+		scanning bool   // only affects step 0 subtitle
 	}
 	ui.DynamicOn(func() bodyKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
 		st := client.UpgradeStateIdle
-		if t := a.primaryUpgradeTool(); t != nil {
+		if t := a.upgradeTool(toolID); t != nil {
 			st = t.State
 		}
-		return bodyKey{step: f.upgradeStep, locked: a.upgradeWizardLocked(), state: st}
+		phase := "wizard"
+		if st == client.UpgradeStateRunning {
+			phase = client.UpgradeStateRunning
+		} else if st == client.UpgradeStateDone {
+			phase = client.UpgradeStateDone
+		}
+		return bodyKey{
+			toolID:   toolID,
+			step:     f.upgradeStep,
+			locked:   a.upgradeWizardLocked(),
+			phase:    phase,
+			scanning: f.upgradeStep == 0 && st == client.UpgradeStateScanning,
+		}
 	}, func(bk bodyKey) {
 		kicker := a.upgradeStageKicker()
-		if bk.state == client.UpgradeStateRunning {
-			ui.Column().Key("faststart-running").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
-				upgradePipelineHeader(false, kicker, locales.UpgradeGuideRunningTitle(), locales.UpgradeGuideRunningSubtitle())
-				a.setupFaststartLiveProgressBlock()
+		if bk.phase == client.UpgradeStateRunning {
+			title, sub := locales.UpgradeGuideRunningTitle(), locales.UpgradeGuideRunningSubtitle()
+			if isFLAC {
+				title, sub = locales.UpgradeFLACRunningTitle(), locales.UpgradeFLACRunningSubtitle()
+			}
+			ui.Column().Key(toolID+"-running").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+				upgradePipelineHeader(false, kicker, title, sub)
+				a.setupToolLiveProgressBlock(toolID)
 			})
 			return
 		}
-		if bk.state == client.UpgradeStateDone {
-			ui.Column().Key("faststart-done").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
-				upgradePipelineHeader(false, kicker, locales.UpgradeGuideDoneTitle(), locales.UpgradeGuideDoneSubtitle())
-				a.setupFaststartStatusStrip()
+		if bk.phase == client.UpgradeStateDone {
+			title, sub := locales.UpgradeGuideDoneTitle(), locales.UpgradeGuideDoneSubtitle()
+			if isFLAC {
+				title, sub = locales.UpgradeFLACDoneTitle(), locales.UpgradeFLACDoneSubtitle()
+			}
+			ui.Column().Key(toolID+"-done").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+				upgradePipelineHeader(false, kicker, title, sub)
+				a.setupToolStatusStrip(toolID)
 			})
 			return
 		}
 
 		switch bk.step {
 		case 0:
-			ui.Column().Key("faststart-step-0").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+			ui.Column().Key(toolID+"-step-0").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
 				title := currentUpgradeTitle()
 				sub := locales.UpgradeGuideSubtitle()
-				if bk.state == client.UpgradeStateScanning {
+				if isFLAC {
+					title = locales.UpgradeFLACTitle()
+					sub = locales.UpgradeFLACSubtitle()
+				}
+				if bk.scanning {
 					sub = locales.UpgradeGuideScanningSubtitle()
 				}
-				if f.upgradeStageIdx > 0 {
+				if !isFLAC && f.upgradeStageIdx > 0 {
 					title = locales.UpgradeFaststartTitle()
 				}
 				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, title, sub)
-				a.setupFaststartStatusStrip()
-				upgradeAiryCompare(faststartCompareRows())
+				a.setupToolStatusStrip(toolID)
+				if isFLAC {
+					upgradeAiryCompare(alacToFLACCompareRows())
+				} else {
+					upgradeAiryCompare(faststartCompareRows())
+				}
 			})
 		case 1:
-			ui.Column().Key("faststart-step-1").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
-				upgradePipelineHeader(false, kicker, locales.UpgradeStepEffectsTitle(), locales.UpgradeStepEffectsSub())
-				upgradeAiryFactList(faststartEffectFacts())
+			ui.Column().Key(toolID+"-step-1").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				sub := locales.UpgradeStepEffectsSub()
+				if isFLAC {
+					sub = ""
+				}
+				upgradePipelineHeader(false, kicker, locales.UpgradeStepEffectsTitle(), sub)
+				if isFLAC {
+					upgradeAiryFactList(alacToFLACEffectFacts())
+				} else {
+					upgradeAiryFactList(faststartEffectFacts())
+				}
 			})
 		default:
-			ui.Column().Key("faststart-step-2").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
-				upgradePipelineHeader(false, kicker, locales.UpgradeStepConfirmTitle(), locales.UpgradeStepConfirmSub())
-				a.setupFaststartStatusStrip()
-				a.setupFaststartOptionsPanel()
+			ui.Column().Key(toolID+"-step-2").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				sub := locales.UpgradeStepConfirmSub()
+				if isFLAC {
+					sub = locales.UpgradeFLACConfirmSub()
+				}
+				upgradePipelineHeader(false, kicker, locales.UpgradeStepConfirmTitle(), sub)
+				a.setupToolStatusStrip(toolID)
+				a.setupToolOptionsPanel(toolID)
 			})
 		}
 	})
 
 	ui.Show(func() bool {
 		_ = a.sig.revServer.Get()
-		t := a.primaryUpgradeTool()
+		t := a.upgradeTool(toolID)
 		return a.Store.Upgrades.Err != "" || (t != nil && t.LastError != "")
 	}, func() {
 		ui.Text(func() string {
@@ -433,44 +516,58 @@ func (a *App) setupFaststartPipelineStage() {
 			if a.Store.Upgrades.Err != "" {
 				return a.Store.Upgrades.Err
 			}
-			if t := a.primaryUpgradeTool(); t != nil {
+			if t := a.upgradeTool(toolID); t != nil {
 				return t.LastError
 			}
 			return ""
-		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 	})
 
 	type ctaKey struct {
-		step       int
-		stageIdx   int
-		state      string
-		actionable int
-		busy       bool
-		canBack    bool
+		toolID       string
+		step         int
+		stageIdx     int
+		state        string
+		actionable   int
+		scopeMatches bool
+		busy         bool
+		canBack      bool
 	}
 	ui.DynamicOn(func() ctaKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		t := a.primaryUpgradeTool()
+		t := a.upgradeTool(toolID)
 		st := client.UpgradeStateScanning
 		act := 0
+		scopeMatches := false
+		wantScope := f.upgradeScope
+		if wantScope != client.UpgradeScopeDir {
+			wantScope = client.UpgradeScopeDB
+		}
 		if t != nil {
 			st = t.State
 			if t.Probe != nil {
 				act = t.Probe.Actionable
+				probeScope := t.Probe.Scope
+				if probeScope == "" {
+					probeScope = client.UpgradeScopeDB
+				}
+				scopeMatches = probeScope == wantScope
 			}
 		}
 		canBack := f.upgradeStep > 0 || (f.upgradeStageIdx > 0 && f.upgrade != nil)
 		return ctaKey{
-			step:       f.upgradeStep,
-			stageIdx:   f.upgradeStageIdx,
-			state:      st,
-			actionable: act,
-			busy:       a.Store.Upgrades.Busy,
-			canBack:    canBack,
+			toolID:       toolID,
+			step:         f.upgradeStep,
+			stageIdx:     f.upgradeStageIdx,
+			state:        st,
+			actionable:   act,
+			scopeMatches: scopeMatches,
+			busy:         a.Store.Upgrades.Busy,
+			canBack:      canBack,
 		}
 	}, func(ck ctaKey) {
-		t := a.primaryUpgradeTool()
+		t := a.upgradeTool(toolID)
 
 		if ck.state == client.UpgradeStateRunning {
 			a.upgradePipelineFooter(
@@ -502,7 +599,7 @@ func (a *App) setupFaststartPipelineStage() {
 		}
 
 		skipLbl := locales.UpgradeStepSkipStage()
-		if ck.state == client.UpgradeStateScanning {
+		if ck.state == client.UpgradeStateScanning && f.first {
 			skipLbl = locales.UpgradeSkipScanFootnote()
 		} else if ck.actionable == 0 && ck.state == client.UpgradeStateIdle && t != nil && t.Probe != nil {
 			skipLbl = ""
@@ -538,27 +635,44 @@ func (a *App) setupFaststartPipelineStage() {
 			return
 		}
 
-		// Step 2: Confirm & Execute.
+		// Step 2: Confirm & Execute. Never run against a probe captured for a
+		// different scope (e.g. if the user switched scope while an earlier
+		// scan was still busy and ErrBusy rejected the new scan).
 		var label string
 		disabled := ck.busy
 		var onClick func()
-		switch ck.state {
-		case client.UpgradeStateScanning:
+		switch {
+		case ck.state == client.UpgradeStateScanning:
 			label = locales.UpgradeScanningBtn()
 			disabled = true
-		case client.UpgradeStateFailed, client.UpgradeStateCancelled:
-			label = locales.UpgradeRetryAction(ck.actionable)
+		case !ck.scopeMatches && (ck.state == client.UpgradeStateIdle || ck.state == client.UpgradeStateFailed || ck.state == client.UpgradeStateCancelled):
+			label = locales.UpgradeRescanAction()
 			onClick = func() {
 				if t != nil {
-					a.Store.RunUpgrade(t.ID, a.currentUpgradeOptions())
+					a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
+				}
+			}
+		case ck.state == client.UpgradeStateFailed || ck.state == client.UpgradeStateCancelled:
+			if isFLAC {
+				label = locales.UpgradeFLACRetryAction(ck.actionable)
+			} else {
+				label = locales.UpgradeRetryAction(ck.actionable)
+			}
+			onClick = func() {
+				if t != nil {
+					a.Store.RunUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
 				}
 			}
 		default:
 			if ck.actionable > 0 {
-				label = locales.UpgradeStartAction(ck.actionable)
+				if isFLAC {
+					label = locales.UpgradeFLACStartAction(ck.actionable)
+				} else {
+					label = locales.UpgradeStartAction(ck.actionable)
+				}
 				onClick = func() {
 					if t != nil {
-						a.Store.RunUpgrade(t.ID, a.currentUpgradeOptions())
+						a.Store.RunUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
 					}
 				}
 			} else if t != nil && t.Probe != nil {
@@ -572,49 +686,62 @@ func (a *App) setupFaststartPipelineStage() {
 				label = locales.UpgradeRescanAction()
 				onClick = func() {
 					if t != nil {
-						a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptions())
+						a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
 					}
 				}
 			}
 		}
 
+		startRoom := locales.UpgradeStartAction(max(ck.actionable, 999))
+		if isFLAC {
+			startRoom = locales.UpgradeFLACStartAction(max(ck.actionable, 999))
+		}
 		a.upgradePipelineFooter(
 			true, false, func() { a.stepUpgradePipelineBack() },
 			skipLbl, false, onSkip,
 			label, disabled, onClick,
+			locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeEnterAMDLAction(), startRoom,
 		)
 	})
 }
 
-func (a *App) currentUpgradeOptions() client.UpgradeOptions {
+func (a *App) currentUpgradeOptionsFor(toolID string) client.UpgradeOptions {
 	scope := a.su.upgradeScope
 	if scope != client.UpgradeScopeDir {
 		scope = client.UpgradeScopeDB
 	}
-	preserve := a.su.upgradeMtime
-	return client.UpgradeOptions{
+	opts := client.UpgradeOptions{
 		Scope:           scope,
-		PreserveModTime: client.UpgradeBoolPtr(preserve),
+		PreserveModTime: client.UpgradeBoolPtr(a.su.upgradeMtime),
 	}
+	if toolID == client.UpgradeToolALACToFLAC {
+		cm := a.su.upgradeCoverMode
+		if cm == "" {
+			cm = client.UpgradeCoverModeOversized
+		}
+		opts.CoverMode = cm
+	}
+	return opts
 }
 
-// setupFaststartStatusStrip renders a clean unboxed live status strip directly
+// setupToolStatusStrip renders a clean unboxed live status strip directly
 // on the backdrop (no opaque gray box cage).
-func (a *App) setupFaststartStatusStrip() {
+func (a *App) setupToolStatusStrip(toolID string) {
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
 	pctAnim := ui.AnimateTo(func() float32 {
 		_ = a.sig.revServer.Get()
-		return a.faststartProgressPct()
+		return a.toolProgressPct(toolID)
 	}, ui.Snappy)
 
-	ui.Column().Key("faststart-status-strip").Style(
+	ui.Column().Key(toolID+"-status-strip").Style(
 		style.Width(style.Fill),
 		style.BorderWidth(1, 0, 1, 0), style.BorderColor(adaptiveInk.Line),
 		style.Padding(12, 0), style.Gap(10),
 	).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
-				if t := a.primaryUpgradeTool(); t != nil {
+				if t := a.upgradeTool(toolID); t != nil {
 					if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 {
 						return client.UpgradeStateDone
 					}
@@ -632,7 +759,11 @@ func (a *App) setupFaststartStatusStrip() {
 				case client.UpgradeStateScanning, client.UpgradeStateRunning:
 					bg = adaptiveInk.AccentSoft
 				default:
-					bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icBolt
+					if isFLAC {
+						bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icNote
+					} else {
+						bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icBolt
+					}
 				}
 				ui.Box().Style(
 					style.Width(30), style.Height(30), style.Radius(8), style.NoShrink(true),
@@ -648,61 +779,127 @@ func (a *App) setupFaststartStatusStrip() {
 
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartSubText()
+				if t := a.upgradeTool(toolID); t != nil && t.State == client.UpgradeStateScanning {
+					return locales.UpgradeScanningMeta(0, 0)
+				}
+				return a.toolSubText(toolID)
 			}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(13), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
 
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartStatText()
+				return a.toolStatText(toolID)
 			}).Style(
-				style.Font(MonoFont), style.FontSize(12.5), style.FontWeight(600),
-				style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true),
+				metaStyle(12.5), style.FontWeight(600),
+				style.SingleLine(true), style.NoShrink(true),
 				style.TextColor(func() style.Color {
 					_ = a.sig.revServer.Get()
-					return a.faststartStatColor()
+					return a.toolStatColor(toolID)
 				}),
 			)
 		})
 
-		ui.Show(func() bool {
-			_ = a.sig.revServer.Get()
-			t := a.primaryUpgradeTool()
-			return t != nil && t.State == client.UpgradeStateScanning
-		}, func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-				ui.Box().Style(
-					style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
-					style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
-				).Children(func() {
+		// Fixed-height secondary slot keeps the entire status strip height
+		// strictly constant (0px delta) across Scanning, Ready (with or without
+		// oversized cover notice), Failed, and Done states (U-02).
+		ui.Box().Style(style.Width(style.Fill), style.Height(32), style.Justify(style.Center)).Children(func() {
+			ui.DynamicOn(func() string {
+				_ = a.sig.revServer.Get()
+				t := a.upgradeTool(toolID)
+				if t != nil && t.State == client.UpgradeStateScanning {
+					return "scanning"
+				}
+				if isFLAC && t != nil && t.Probe != nil && t.Probe.OversizedCovers > 0 && t.State != client.UpgradeStateDone {
+					return "oversized"
+				}
+				return "meter"
+			}, func(slot string) {
+				switch slot {
+				case "scanning":
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+						ui.Box().Style(
+							style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
+							style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
+						).Children(func() {
+							ui.Box().Style(
+								style.Height(style.Fill), style.Radius(radiusFull),
+								style.Background(adaptiveInk.Accent),
+								style.Width(func() style.Length { return style.Percent(pctAnim.Get()) }),
+							)
+						})
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
+							ui.Text(func() string {
+								_ = a.sig.revServer.Get()
+								return a.toolProgressLeft(toolID)
+							}).Style(metaStyle(11), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+							ui.Text(func() string {
+								_ = a.sig.revServer.Get()
+								return a.toolProgressRight(toolID)
+							}).Style(metaStyle(11), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.NoShrink(true))
+						})
+					})
+				case "oversized":
+					ui.Row().Style(
+						style.Width(style.Fill), style.Height(32), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
+						style.Padding(0, 10), style.Gap(7), style.Align(style.Center),
+					).Children(func() {
+						ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+						ui.Text(func() string {
+							_ = a.sig.revServer.Get()
+							if t := a.upgradeTool(toolID); t != nil && t.Probe != nil {
+								return locales.UpgradeFLACOversizedNotice(t.Probe.OversizedCovers)
+							}
+							return ""
+						}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.SingleLine(true), style.Ellipsis("…"))
+					})
+				default:
 					ui.Box().Style(
-						style.Height(style.Fill), style.Radius(radiusFull),
-						style.Background(adaptiveInk.Accent),
-						style.Width(func() style.Length { return style.Percent(pctAnim.Get()) }),
-					)
-				})
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
-					ui.Text(func() string {
-						_ = a.sig.revServer.Get()
-						return a.faststartProgressLeft()
-					}).Style(style.Font(MonoFont), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-					ui.Text(func() string {
-						_ = a.sig.revServer.Get()
-						return a.faststartProgressRight()
-					}).Style(style.Font(MonoFont), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.NoShrink(true))
-				})
+						style.Width(style.Fill), style.Height(4), style.Radius(radiusFull),
+						style.Background(adaptiveInk.Track), style.Overflow(style.Clip),
+					).Children(func() {
+						ui.Box().Style(
+							style.Height(style.Fill), style.Radius(radiusFull),
+							style.Background(func() style.Color {
+								_ = a.sig.revServer.Get()
+								t := a.upgradeTool(toolID)
+								if t != nil && (t.State == client.UpgradeStateDone || (t.Probe != nil && t.Probe.Actionable == 0)) {
+									return adaptiveInk.OK
+								}
+								return adaptiveInk.Accent.Alpha(0.55)
+							}),
+							style.Width(func() style.Length {
+								_ = a.sig.revServer.Get()
+								t := a.upgradeTool(toolID)
+								if t == nil {
+									return style.Percent(0)
+								}
+								if t.State == client.UpgradeStateDone {
+									return style.Percent(100)
+								}
+								if t.Probe == nil || t.Probe.Scanned <= 0 {
+									return style.Percent(0)
+								}
+								if t.Probe.Actionable == 0 {
+									return style.Percent(100)
+								}
+								done := max(0, t.Probe.Scanned-t.Probe.Actionable)
+								return style.Percent(float32(done) * 100 / float32(t.Probe.Scanned))
+							}),
+						)
+					})
+				}
 			})
 		})
 	})
 }
 
-// setupFaststartLiveProgressBlock renders the spacious running migration meter.
-func (a *App) setupFaststartLiveProgressBlock() {
+// setupToolLiveProgressBlock renders the spacious running migration meter.
+func (a *App) setupToolLiveProgressBlock(toolID string) {
 	pctAnim := ui.AnimateTo(func() float32 {
 		_ = a.sig.revServer.Get()
-		return a.faststartProgressPct()
+		return a.toolProgressPct(toolID)
 	}, ui.Snappy)
 
-	ui.Column().Key("faststart-live-progress").Style(
+	ui.Column().Key(toolID+"-live-progress").Style(
 		style.Width(style.Fill), style.Radius(14),
 		style.Background(adaptiveInk.Raise), style.Padding(20, 22), style.Gap(14),
 	).Children(func() {
@@ -711,12 +908,12 @@ func (a *App) setupFaststartLiveProgressBlock() {
 				ui.Spinner().Style(style.FontSize(15), style.TextColor(adaptiveInk.Accent))
 				ui.Text(func() string {
 					_ = a.sig.revServer.Get()
-					return a.faststartSubText()
+					return a.toolSubText(toolID)
 				}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(13.5), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"))
 			})
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartStatText()
+				return a.toolStatText(toolID)
 			}).Style(
 				style.Font(MonoFont), style.FontSize(13), style.FontWeight(600),
 				style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Accent), style.NoShrink(true),
@@ -737,28 +934,37 @@ func (a *App) setupFaststartLiveProgressBlock() {
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Gap(12)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartProgressLeft()
-			}).Style(style.Font(MonoFont), style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+				return a.toolProgressLeft(toolID)
+			}).Style(metaStyle(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartProgressRight()
-			}).Style(style.Font(MonoFont), style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
+				return a.toolProgressRight(toolID)
+			}).Style(metaStyle(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
 		})
 	})
 }
 
-// setupFaststartOptionsPanel renders the spacious Step 3 configuration controls
+// setupToolOptionsPanel renders the spacious Step 3 configuration controls
 // directly on the backdrop without an enclosing gray box.
-func (a *App) setupFaststartOptionsPanel() {
+func (a *App) setupToolOptionsPanel(toolID string) {
 	f := &a.su
-	ui.Column().Key("faststart-options-panel").Style(
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	ui.Column().Key(toolID+"-options-panel").Style(
 		style.Width(style.Fill),
-		style.Padding(4, 0), style.Gap(20),
+		style.Padding(4, 0), style.Gap(18),
 	).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-			label(locales.UpgradeScopeLabel())
+			ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+				ui.Text(locales.UpgradeScopeLabel()).Style(style.FontSize(13.5), style.FontWeight(600))
+				ui.Text(func() string {
+					if f.upgradeScopeSig.Get() == 1 {
+						return locales.UpgradeScopeDirDesc()
+					}
+					return locales.UpgradeScopeDBDesc()
+				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+			})
 			ui.Row().Children(func() {
-				segmented("upgrade-scope-seg", f.upgradeScopeSig, []string{
+				segmented("upgrade-scope-seg-"+toolID, f.upgradeScopeSig, []string{
 					locales.UpgradeScopeDB(),
 					locales.UpgradeScopeDir(),
 				}, nil)
@@ -778,16 +984,10 @@ func (a *App) setupFaststartOptionsPanel() {
 				}
 				f.upgradeScope = nextScope
 				a.Sync()
-				if t := a.primaryUpgradeTool(); t != nil {
-					a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptions())
+				if t := a.upgradeTool(toolID); t != nil {
+					a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
 				}
 			})
-			ui.Text(func() string {
-				if f.upgradeScopeSig.Get() == 1 {
-					return locales.UpgradeScopeDirDesc()
-				}
-				return locales.UpgradeScopeDBDesc()
-			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 		})
 
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
@@ -797,17 +997,61 @@ func (a *App) setupFaststartOptionsPanel() {
 				ui.Text(locales.UpgradePreserveMtimeLabel()).Style(style.FontSize(13.5), style.FontWeight(600))
 				ui.Text(locales.UpgradePreserveMtimeDesc()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 			})
-			toggle("upgrade-preserve-mtime", f.upgradeMtimeSig, locales.UpgradePreserveMtimeLabel()).Style(style.NoShrink(true)).OnChange(func() {
+			toggle("upgrade-preserve-mtime-"+toolID, f.upgradeMtimeSig, locales.UpgradePreserveMtimeLabel()).Style(style.NoShrink(true)).OnChange(func() {
 				f.upgradeMtime = f.upgradeMtimeSig.Peek()
 				a.Sync()
 			})
 		})
+
+		if isFLAC {
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+					ui.Text(locales.UpgradeFLACCoverModeLabel()).Style(style.FontSize(13.5), style.FontWeight(600))
+					ui.Text(func() string {
+						switch f.upgradeCoverModeSig.Get() {
+						case 0:
+							return locales.UpgradeFLACCoverModeAllJPEGDesc()
+						case 2:
+							return locales.UpgradeFLACCoverModeNoneDesc()
+						default:
+							return locales.UpgradeFLACCoverModeOversizedDesc()
+						}
+					}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+				})
+				ui.Row().Children(func() {
+					segmented("upgrade-cover-mode-seg", f.upgradeCoverModeSig, []string{
+						locales.UpgradeFLACCoverModeAllJPEG(),
+						locales.UpgradeFLACCoverModeOversized(),
+						locales.UpgradeFLACCoverModeNone(),
+					}, nil)
+				})
+				ui.Watch(func() int {
+					return f.upgradeCoverModeSig.Get()
+				}, func(idx, prev int) {
+					if idx == prev {
+						return
+					}
+					nextMode := coverModeFromIndex(idx)
+					if f.upgradeCoverMode == nextMode {
+						return
+					}
+					f.upgradeCoverMode = nextMode
+					a.Sync()
+				})
+			})
+		}
 	})
 }
 
-func (a *App) faststartStatText() string {
-	t := a.primaryUpgradeTool()
+func (a *App) toolStatText(toolID string) string {
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	t := a.upgradeTool(toolID)
 	if t == nil {
+		if isFLAC {
+			return ""
+		}
 		return locales.UpgradeScanningStat()
 	}
 	switch t.State {
@@ -819,10 +1063,14 @@ func (a *App) faststartStatText() string {
 		}
 		return locales.UpgradeScanningStat()
 	case client.UpgradeStateDone:
+		n := 0
 		if t.LastRun != nil {
-			return locales.UpgradeFaststartMigratedStat(t.LastRun.Migrated)
+			n = t.LastRun.Migrated
 		}
-		return locales.UpgradeFaststartMigratedStat(0)
+		if isFLAC {
+			return locales.UpgradeFLACMigratedStat(n)
+		}
+		return locales.UpgradeFaststartMigratedStat(n)
 	case client.UpgradeStateFailed:
 		return locales.UpgradeFaststartInterruptedStat()
 	default:
@@ -836,8 +1084,8 @@ func (a *App) faststartStatText() string {
 	}
 }
 
-func (a *App) faststartStatColor() style.Color {
-	t := a.primaryUpgradeTool()
+func (a *App) toolStatColor(toolID string) style.Color {
+	t := a.upgradeTool(toolID)
 	if t == nil {
 		return adaptiveInk.Faint
 	}
@@ -856,9 +1104,13 @@ func (a *App) faststartStatColor() style.Color {
 	}
 }
 
-func (a *App) faststartSubText() string {
-	t := a.primaryUpgradeTool()
+func (a *App) toolSubText(toolID string) string {
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	t := a.upgradeTool(toolID)
 	if t == nil {
+		if isFLAC {
+			return locales.UpgradeFLACNotScannedSub()
+		}
 		return locales.UpgradeScanningMeta(0, 0)
 	}
 	switch t.State {
@@ -871,25 +1123,40 @@ func (a *App) faststartSubText() string {
 		if t.Progress != nil && t.Progress.CurrentItem != "" {
 			return t.Progress.CurrentItem
 		}
+		if isFLAC {
+			return locales.UpgradeFLACRunningSubtitle()
+		}
 		return locales.UpgradeGuideRunningSubtitle()
 	case client.UpgradeStateDone:
 		if t.LastRun != nil {
 			return locales.UpgradeDoneSub(t.LastRun.Skipped, t.LastRun.Failed, formatUpgradeDuration(t.LastRun.DurationMS), a.su.upgradeMtime)
 		}
+		if isFLAC {
+			return locales.UpgradeFLACDoneSubtitle()
+		}
 		return locales.UpgradeGuideDoneSubtitle()
 	default:
 		if t.Probe != nil {
 			if t.Probe.Actionable == 0 {
+				if isFLAC {
+					return locales.UpgradeFLACAllCompliantSub(t.Probe.Scanned)
+				}
 				return locales.UpgradeFaststartAllCompliantSub(t.Probe.Scanned)
 			}
+			if isFLAC {
+				return locales.UpgradeFLACSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
+			}
 			return locales.UpgradeFaststartSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
+		}
+		if isFLAC {
+			return locales.UpgradeFLACNotScannedSub()
 		}
 		return locales.UpgradeGuideSubtitle()
 	}
 }
 
-func (a *App) faststartProgressPct() float32 {
-	t := a.primaryUpgradeTool()
+func (a *App) toolProgressPct(toolID string) float32 {
+	t := a.upgradeTool(toolID)
 	if t == nil || t.Progress == nil || t.Progress.Total <= 0 {
 		return 18
 	}
@@ -903,8 +1170,8 @@ func (a *App) faststartProgressPct() float32 {
 	return pct
 }
 
-func (a *App) faststartProgressLeft() string {
-	t := a.primaryUpgradeTool()
+func (a *App) toolProgressLeft(toolID string) string {
+	t := a.upgradeTool(toolID)
 	if t == nil || t.Progress == nil {
 		return ""
 	}
@@ -917,8 +1184,8 @@ func (a *App) faststartProgressLeft() string {
 	return ""
 }
 
-func (a *App) faststartProgressRight() string {
-	t := a.primaryUpgradeTool()
+func (a *App) toolProgressRight(toolID string) string {
+	t := a.upgradeTool(toolID)
 	if t == nil || t.Progress == nil || t.Progress.Total <= 0 {
 		return ""
 	}
@@ -963,21 +1230,27 @@ func (a *App) demoUpgradeScenarioBar() {
 		zh := locales.Current() == "zh-Hans" || locales.Current() == "zh-Hant"
 		switch id {
 		case "scanning":
-			return pick(zh, "扫描中", "Scanning")
+			return pick(zh, "Faststart · 扫描中", "Faststart · Scanning")
 		case "legacy":
 			return pick(zh, "旧版 Wrapper（2.3 升级）", "Legacy Wrapper (from 2.3)")
 		case "running":
-			return pick(zh, "迁移中", "Migrating")
+			return pick(zh, "Faststart · 迁移中", "Faststart · Migrating")
 		case "done":
-			return pick(zh, "已完成", "Complete")
+			return pick(zh, "Faststart · 已完成", "Faststart · Complete")
 		case "error":
-			return pick(zh, "空间不足", "Disk Full Error")
+			return pick(zh, "Faststart · 空间不足", "Faststart · Disk Full")
 		case "compliant":
-			return pick(zh, "全部合规", "All Compliant")
+			return pick(zh, "Faststart · 全部合规", "Faststart · All Compliant")
+		case "flac-ready":
+			return pick(zh, "FLAC 迁移 · 待转换", "FLAC Migration · Ready")
+		case "flac-running":
+			return pick(zh, "FLAC 迁移 · 转换中", "FLAC Migration · Converting")
+		case "flac-done":
+			return pick(zh, "FLAC 迁移 · 已完成", "FLAC Migration · Complete")
 		case "home":
 			return pick(zh, "主界面", "Main App")
 		default:
-			return pick(zh, "待迁移", "Ready to Upgrade")
+			return pick(zh, "Faststart · 待迁移", "Faststart · Ready")
 		}
 	}
 
@@ -986,7 +1259,7 @@ func (a *App) demoUpgradeScenarioBar() {
 	).Group()
 	b.PopoverMenuButton(func(m *ui.Menu) {
 		zh := locales.Current() == "zh-Hans" || locales.Current() == "zh-Hant"
-		scenarios := []string{"ready", "scanning", "legacy", "running", "done", "error", "compliant", "home"}
+		scenarios := []string{"ready", "scanning", "legacy", "running", "done", "error", "compliant", "flac-ready", "flac-running", "flac-done", "home"}
 		for _, id := range scenarios {
 			sc := id
 			title := scenarioLabel(sc)

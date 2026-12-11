@@ -3,6 +3,7 @@
 
 const codecNames = {
   alac: 'ALAC',
+  flac: 'FLAC',
   aac: 'AAC',
   he: 'HE-AAC',
   xhe: 'xHE-AAC',
@@ -38,7 +39,7 @@ export function codecLabel(item) {
 export function codecMeaning(item) {
   if (!item || !(item.bit_depth > 0 && item.sample_rate > 0)) return '';
   const spec = `${item.bit_depth}-bit / ${kHz(item.sample_rate)}\u00a0kHz`;
-  return item.codec === 'alac' ? `Lossless ${spec}` : spec;
+  return item.codec === 'alac' || item.codec === 'flac' ? `Lossless ${spec}` : spec;
 }
 
 /**

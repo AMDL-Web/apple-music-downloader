@@ -133,6 +133,25 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 						Scope:          client.UpgradeScopeDB,
 					},
 				},
+				{
+					ID:         client.UpgradeToolALACToFLAC,
+					MinVersion: "2.5.0",
+					State:      client.UpgradeStateIdle,
+					Options: client.UpgradeOptions{
+						Scope:           client.UpgradeScopeDB,
+						PreserveModTime: client.UpgradeBoolPtr(true),
+						CoverMode:       client.UpgradeCoverModeOversized,
+					},
+					Probe: &client.UpgradeProbeSummary{
+						Scanned:         1420,
+						Actionable:      588,
+						Compliant:       412,
+						Unsupported:     420,
+						OversizedCovers: 11,
+						EstimatedBytes:  342 * (1 << 30) / 10,
+						Scope:           client.UpgradeScopeDB,
+					},
+				},
 			}
 
 			tt := stillTester(a.View, stdW, 800)
@@ -142,7 +161,48 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			})
 			tt.SetLocale(loc)
 
-			// 1a. Faststart M4A wizard: Steps 1, 2, 3, Scanning, Running, Done.
+			// 1a. ALAC -> FLAC wizard: Steps 1, 2, 3, Running, Done.
+			a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
+			tt.Frame()
+			assertOneLine(tt, "flac-step1-sub", locales.UpgradeFLACSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, "flac-step1-new-cap", locales.UpgradeFLACCompareNewCaption(), 12, 1.45)
+
+			a.su.upgradeStep = 1
+			a.Sync()
+			tt.Frame()
+			for _, f := range alacToFLACEffectFacts() {
+				assertOneLine(tt, "flac-step2-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			a.su.upgradeStep = 2
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-step3-sub", locales.UpgradeFLACConfirmSub(), 13.5, 1.55)
+			assertOneLine(tt, "flac-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
+			assertOneLine(tt, "flac-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
+			assertOneLine(tt, "flac-step3-cover-oversized", locales.UpgradeFLACCoverModeOversizedDesc(), 12.5, 1.45)
+			a.su.upgradeCoverModeSig.Set(0)
+			tt.Frame()
+			assertOneLine(tt, "flac-step3-cover-all-jpeg", locales.UpgradeFLACCoverModeAllJPEGDesc(), 12.5, 1.45)
+			a.su.upgradeCoverModeSig.Set(2)
+			tt.Frame()
+			assertOneLine(tt, "flac-step3-cover-none", locales.UpgradeFLACCoverModeNoneDesc(), 12.5, 1.45)
+			a.su.upgradeCoverModeSig.Set(1)
+			tt.Frame()
+
+			a.Store.Upgrades.Tools[1].State = client.UpgradeStateRunning
+			a.Store.Upgrades.Tools[1].Progress = &client.UpgradeProgress{Phase: "running", Processed: 10, Total: 588, CurrentItem: "01. Track.m4a"}
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-running-sub", locales.UpgradeFLACRunningSubtitle(), 13.5, 1.55)
+
+			a.Store.Upgrades.Tools[1].State = client.UpgradeStateDone
+			a.Store.Upgrades.Tools[1].LastRun = &client.UpgradeRunSummary{Migrated: 588, DurationMS: 12000}
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-done-sub", locales.UpgradeFLACDoneSubtitle(), 13.5, 1.55)
+
+			// 1b. Faststart M4A wizard: Steps 1, 2, 3, Scanning, Running, Done.
 			a.OpenUpgradeGuide(true)
 			tt.Frame()
 			assertOneLine(tt, "faststart-step1-sub", locales.UpgradeGuideSubtitle(), 13.5, 1.55)
@@ -218,9 +278,10 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				},
 				"download": map[string]any{
 					"quality_priority":     []any{"alac", "aac"},
+					"lossless_format":      "flac",
 					"check_integrity":      true,
 					"alac_escape_repair":   "end_only",
-					"cover_format":         "jpg",
+					"cover_format":         "png",
 					"embed_cover":          true,
 					"motion_cover_files":   []any{"square"},
 					"embed_lyrics":         true,
@@ -244,6 +305,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			stt.Frame()
 
 			assertOneLine(stt, "settings-migrations-sub", locales.SettingsMigrationsSub(), 12.5, 1.45)
+			assertOneLine(stt, "settings-flac-png-warning", locales.FieldFLACPNGWarning(), 12, 1.45)
 			for i := range configFields {
 				f := &configFields[i]
 				if sa.fieldHidden(f) {

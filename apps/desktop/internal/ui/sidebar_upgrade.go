@@ -27,6 +27,10 @@ func (a *App) upgradeProgressSlot() {
 			)
 			paintSideFill(btn, adaptiveInk.AccentSoft, adaptiveInk.Track)
 			btn.OnClick(func() {
+				if t := a.sidebarUpgradeTool(); t != nil {
+					a.OpenUpgradeToolGuide(t.ID, false)
+					return
+				}
 				a.OpenUpgradeGuide(false)
 			})
 			btn.Children(func() {
@@ -37,10 +41,16 @@ func (a *App) upgradeProgressSlot() {
 					ui.Icon(icBolt).Style(style.FontSize(14), style.TextColor(adaptiveInk.AccentInk))
 				})
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(locales.SettingsMaintenanceTitle()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 					ui.Text(func() string {
 						_ = a.sig.revServer.Get()
-						if t := a.primaryUpgradeTool(); t != nil {
+						if t := a.sidebarUpgradeTool(); t != nil && t.ID == client.UpgradeToolALACToFLAC {
+							return locales.UpgradeStageALACToFLACLabel()
+						}
+						return locales.SettingsMaintenanceTitle()
+					}).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Text(func() string {
+						_ = a.sig.revServer.Get()
+						if t := a.sidebarUpgradeTool(); t != nil {
 							if t.State == client.UpgradeStateRunning && t.Progress != nil && t.Progress.Total > 0 {
 								return locales.SettingsMaintenanceRunning(t.Progress.Processed, t.Progress.Total)
 							}
@@ -57,4 +67,14 @@ func (a *App) upgradeProgressSlot() {
 			})
 		})
 	})
+}
+
+func (a *App) sidebarUpgradeTool() *client.UpgradeTool {
+	for i := range a.Store.Upgrades.Tools {
+		t := &a.Store.Upgrades.Tools[i]
+		if t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning {
+			return t
+		}
+	}
+	return a.primaryUpgradeTool()
 }

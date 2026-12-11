@@ -59,7 +59,12 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 		r.quality = info.quality
 	} else if codec, same := adoptedCodec(info.entry, item.Codec); !same {
 		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, r.quality = codec, 0, 0, 0, ""
-		if codec == "alac" && info.bitDepth > 0 && info.sampleRate > 0 {
+		if (codec == "alac" || codec == "flac") && info.bitDepth > 0 && info.sampleRate > 0 {
+			item.BitDepth, item.SampleRate, r.quality = info.bitDepth, info.sampleRate, info.quality
+		}
+	} else if info.entry == "flac" {
+		item.Codec = "flac"
+		if info.bitDepth > 0 && info.sampleRate > 0 {
 			item.BitDepth, item.SampleRate, r.quality = info.bitDepth, info.sampleRate, info.quality
 		}
 	}
@@ -79,7 +84,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 
 // sampleEntryKinds is the audio sample entry type of each codec's file.
 var sampleEntryKinds = map[string]string{
-	"alac": "alac", "ec3": "ec-3", "ac3": "ac-3",
+	"alac": "alac", "flac": "flac", "ec3": "ec-3", "ac3": "ac-3",
 	"aac": "mp4a", "he": "mp4a", "xhe": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a", "he-binaural": "mp4a", "he-downmix": "mp4a",
 }
 
@@ -90,6 +95,9 @@ var sampleEntryKinds = map[string]string{
 // of the AAC kind, whose codecs share one entry type. A slot whose codec is
 // "" counts as every quality (internal/db#Store.MarkFileDone).
 func adoptedCodec(entry, selected string) (codec string, same bool) {
+	if entry == "flac" {
+		return "flac", selected == "alac" || selected == "flac"
+	}
 	if entry != "" && sampleEntryKinds[selected] == entry {
 		return selected, true
 	}
@@ -228,16 +236,65 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	if d.cfg.Download.EmbedLyrics {
 		embedded = lyrics.lrc
 	}
-	set(domain.ItemTagging, out.labels.tagging, nil)
+	convertToFLAC := out.codec == "alac" && d.cfg.Download.LosslessFormat == config.LosslessFormatFLAC
+	outCodec := out.codec
+	staged := out.staged
+	var cleanupFLAC func()
+	defer func() {
+		if cleanupFLAC != nil {
+			cleanupFLAC()
+		}
+	}()
+
+	if convertToFLAC {
+		set(domain.ItemTagging, "converting to FLAC and writing metadata", nil)
+	} else {
+		set(domain.ItemTagging, out.labels.tagging, nil)
+	}
 	stopDiskWatch := d.watchSlowStage(ctx, d.slowThresholds().Disk, domain.WaitDiskSlow, "save", "writing tags and committing to destination storage")
 	defer stopDiskWatch()
 	tagStart := time.Now()
-	tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", out.codec)
-	if err := backend.tag(ctx, out.staged, out.song, embedded, cover); err != nil {
-		tagSpan.End("err", err.Error())
-		return fmt.Errorf("%s: %w", out.labels.tagFailed, err)
+	if convertToFLAC {
+		transcodeSpan := logging.BeginPerfSpan(ctx, d.logger, "transcode_flac", "codec", "flac")
+		if d.decryptLimit != nil {
+			releaseCPU, acqErr := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_flac_encode", nil)
+			if acqErr != nil {
+				transcodeSpan.End("err", acqErr.Error())
+				return fmt.Errorf("convert to flac: %w", acqErr)
+			}
+			var flacRes flacTranscodeResult
+			var err error
+			staged, flacRes, cleanupFLAC, err = backend.transcodeToFLAC(ctx, out.staged, out.song, embedded, cover, d.cfg.Download.FLACCompressionLevel)
+			releaseCPU()
+			if err != nil {
+				transcodeSpan.End("err", err.Error())
+				return fmt.Errorf("convert to flac: %w", err)
+			}
+			if flacRes.CoverSkippedSize > 0 {
+				d.reportOversizedFLACCover(ctx, out, flacRes.CoverSkippedSize)
+			}
+		} else {
+			var flacRes flacTranscodeResult
+			var err error
+			staged, flacRes, cleanupFLAC, err = backend.transcodeToFLAC(ctx, out.staged, out.song, embedded, cover, d.cfg.Download.FLACCompressionLevel)
+			if err != nil {
+				transcodeSpan.End("err", err.Error())
+				return fmt.Errorf("convert to flac: %w", err)
+			}
+			if flacRes.CoverSkippedSize > 0 {
+				d.reportOversizedFLACCover(ctx, out, flacRes.CoverSkippedSize)
+			}
+		}
+		transcodeSpan.End()
+		outCodec = "flac"
+	} else {
+		tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", out.codec)
+		if err := backend.tag(ctx, out.staged, out.song, embedded, cover); err != nil {
+			tagSpan.End("err", err.Error())
+			return fmt.Errorf("%s: %w", out.labels.tagFailed, err)
+		}
+		tagSpan.End()
 	}
-	tagSpan.End()
 	if out.timings != nil {
 		out.timings.tag += time.Since(tagStart)
 	}
@@ -246,14 +303,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	// finalizeToOutput), so handleExistingOutput's "bare existence = done"
 	// adoption stays correct even if the process dies mid-move. A file already
 	// at outPath is replaced in the same rename.
-	staged := out.staged
-	staged.codec = out.codec
+	staged.codec = outCodec
 	staged.quality = out.quality
 	staged.bitDepth = out.item.BitDepth
 	staged.sampleRate = out.item.SampleRate
 	staged.bitrate = out.item.Bitrate
 	commitStart := time.Now()
-	commitSpan := logging.BeginPerfSpan(ctx, d.logger, "commit", "codec", out.codec)
+	commitSpan := logging.BeginPerfSpan(ctx, d.logger, "commit", "codec", outCodec)
 	size, err := backend.commit(staged, out.outPath)
 	if out.timings != nil {
 		out.timings.commit += time.Since(commitStart)
@@ -264,7 +320,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	commitSpan.End("bytes", size)
 	logging.FromContext(ctx, d.logger).Debug("track output committed",
-		"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", out.codec,
+		"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", outCodec,
 		"bytes", size, "alac_repaired", out.item.ALACDamage != nil)
 	if err := sidecars.install(); err != nil {
 		return fmt.Errorf("write lyrics file: %w", err)
@@ -275,9 +331,27 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	markSaved(&item.Progress)
 	item.Progress.CompleteTransfers()
 	item.OutputPath = domain.AbsolutePath(out.outPath)
-	item.Codec = out.codec
+	item.Codec = outCodec
 	item.FileSize = size
 	return nil
+}
+
+func (d *Downloader) reportOversizedFLACCover(ctx context.Context, out trackOutput, coverBytes int) {
+	msg := fmt.Sprintf("Embedded cover skipped (%0.2f MiB exceeds FLAC's 16 MiB picture block limit); switch cover_format to jpg to embed high-resolution artwork", float64(coverBytes)/(1024*1024))
+	logging.FromContext(ctx, d.logger).Warn("FLAC embedded cover exceeds 16 MiB block limit; skipping embedded artwork",
+		"item_id", out.item.ID, "adam_id", out.item.AdamID, "cover_bytes", coverBytes)
+	_ = out.reporter.Event(ctx, domain.Event{
+		JobID:   out.job.ID,
+		ItemID:  out.item.ID,
+		Type:    domain.EventStandaloneCoverFailed,
+		Phase:   "embed_cover",
+		Message: msg,
+		Payload: domain.MarshalEventPayload(*out.item, map[string]any{
+			"message":     msg,
+			"cover_bytes": coverBytes,
+			"limit_bytes": flacMaxMetadataBlockBytes,
+		}),
+	})
 }
 
 // recordALACDamage persists dmg onto out.item (which flows to run_items and the

@@ -162,6 +162,26 @@ export function savedWarnings(base, draft = {}) {
   return out;
 }
 
+const FLAC_PNG_WARNING =
+  'FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead.';
+
+/**
+ * Warnings that depend on a combination of effective config values (base +
+ * draft), such as FLAC output paired with PNG embedded covers.
+ */
+export function crossFieldWarnings(valueOf) {
+  const out = {};
+  if (typeof valueOf !== 'function') return out;
+  const lossless = valueOf('download.lossless_format');
+  const coverFmt = valueOf('download.cover_format');
+  const embedCover = valueOf('download.embed_cover');
+  if (lossless === 'flac' && coverFmt === 'png' && embedCover !== false) {
+    out['download.lossless_format'] = FLAC_PNG_WARNING;
+    out['download.cover_format'] = FLAC_PNG_WARNING;
+  }
+  return out;
+}
+
 /** Keys whose value differs between two flat config maps, in field order, then any others. */
 export function diffConfig(before, after) {
   const all = new Set([...Object.keys(before || {}), ...Object.keys(after || {})]);

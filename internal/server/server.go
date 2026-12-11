@@ -323,6 +323,26 @@ func Run(ctx context.Context, opts Options) (err error) {
 		&upgrade.FaststartTool{
 			Store:        store,
 			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+			FreeSpaceFn:  api.FreeDiskSpace,
+		},
+		&upgrade.ALACToFLACTool{
+			Store:        store,
+			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+			FreeSpaceFn:  api.FreeDiskSpace,
+			Logger:       logSystem.Logger.With("component", "upgrade"),
+			RefetchCoverJPEG: func(ctx context.Context, songID string) ([]byte, error) {
+				cfgNow := cfgStore.Get()
+				sf, _ := downloader.AccountStorefront(ctx)
+				sf = strings.TrimSpace(sf)
+				if sf == "" {
+					sf = cfgNow.Catalog.DefaultStorefront
+				}
+				song, err := catalog.SongMetadata(ctx, sf, songID)
+				if err != nil || strings.TrimSpace(song.ArtworkURL) == "" {
+					return nil, err
+				}
+				return catalog.FetchCover(ctx, []string{song.ArtworkURL}, "jpg", cfgNow.Download.CoverSize)
+			},
 		},
 	)
 	defer upgradeManager.Close()

@@ -2761,13 +2761,13 @@ func (msgs Messages) ArtistConfirmAllBodyExcluding() string {
 	return Catalog.Format(msgs.locale, "artistConfirmAllBodyExcluding", nil)
 }
 
-// ArtistConfirmAllBodyAll says "Queues all releases across the artist's primary Apple Music shelves."
+// ArtistConfirmAllBodyAll says "Queues all releases from primary shelves."
 // in the language the app shows.
 func ArtistConfirmAllBodyAll() string {
 	return i18n.Say(func(l string) string { return In(l).ArtistConfirmAllBodyAll() })
 }
 
-// ArtistConfirmAllBodyAll says "Queues all releases across the artist's primary Apple Music shelves."
+// ArtistConfirmAllBodyAll says "Queues all releases from primary shelves."
 // in the language of msgs.
 func (msgs Messages) ArtistConfirmAllBodyAll() string {
 	return Catalog.Format(msgs.locale, "artistConfirmAllBodyAll", nil)
@@ -6313,13 +6313,13 @@ func (msgs Messages) FieldConfirmFolderVerb() string {
 	return Catalog.Format(msgs.locale, "fieldConfirmFolderVerb", nil)
 }
 
-// FieldConfirmFolderBody says "Existing files stay put; re-requesting old tracks downloads them again."
+// FieldConfirmFolderBody says "Existing files stay; re-requesting them downloads again."
 // in the language the app shows.
 func FieldConfirmFolderBody() string {
 	return i18n.Say(func(l string) string { return In(l).FieldConfirmFolderBody() })
 }
 
-// FieldConfirmFolderBody says "Existing files stay put; re-requesting old tracks downloads them again."
+// FieldConfirmFolderBody says "Existing files stay; re-requesting them downloads again."
 // in the language of msgs.
 func (msgs Messages) FieldConfirmFolderBody() string {
 	return Catalog.Format(msgs.locale, "fieldConfirmFolderBody", nil)
@@ -7873,13 +7873,13 @@ func (msgs Messages) AccountSyncResetBody() string {
 	return Catalog.Format(msgs.locale, "accountSyncResetBody", nil)
 }
 
-// AccountSyncResetAccountBody says "Previously added albums for {name} won’t be downloaded."
+// AccountSyncResetAccountBody says "Existing albums for {name} won’t be downloaded."
 // in the language the app shows.
 func AccountSyncResetAccountBody(name string) string {
 	return i18n.Say(func(l string) string { return In(l).AccountSyncResetAccountBody(name) })
 }
 
-// AccountSyncResetAccountBody says "Previously added albums for {name} won’t be downloaded."
+// AccountSyncResetAccountBody says "Existing albums for {name} won’t be downloaded."
 // in the language of msgs.
 func (msgs Messages) AccountSyncResetAccountBody(name string) string {
 	return Catalog.Format(msgs.locale, "accountSyncResetAccountBody", map[string]any{"name": name})
@@ -11077,13 +11077,13 @@ func (msgs Messages) QueueClearAllHistoryTitle(count int) string {
 	return Catalog.Format(msgs.locale, "queueClearAllHistoryTitle", map[string]any{"count": count})
 }
 
-// QueueClearHistoryBody says "Removes history only; active jobs and files stay, sync won’t re-add."
+// QueueClearHistoryBody says "Clears history only; active jobs and files stay."
 // in the language the app shows.
 func QueueClearHistoryBody() string {
 	return i18n.Say(func(l string) string { return In(l).QueueClearHistoryBody() })
 }
 
-// QueueClearHistoryBody says "Removes history only; active jobs and files stay, sync won’t re-add."
+// QueueClearHistoryBody says "Clears history only; active jobs and files stay."
 // in the language of msgs.
 func (msgs Messages) QueueClearHistoryBody() string {
 	return Catalog.Format(msgs.locale, "queueClearHistoryBody", nil)
@@ -11555,4 +11555,484 @@ func ActivityLoadBalancedSummaryMixed(region string, count int, primary int, pee
 // in the language of msgs.
 func (msgs Messages) ActivityLoadBalancedSummaryMixed(region string, count int, primary int, peers string) string {
 	return Catalog.Format(msgs.locale, "activityLoadBalancedSummaryMixed", map[string]any{"region": region, "count": count, "primary": primary, "peers": peers})
+}
+
+// FieldLosslessFormatLabel says "Lossless output format"
+// in the language the app shows.
+func FieldLosslessFormatLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLosslessFormatLabel() })
+}
+
+// FieldLosslessFormatLabel says "Lossless output format"
+// in the language of msgs.
+func (msgs Messages) FieldLosslessFormatLabel() string {
+	return Catalog.Format(msgs.locale, "fieldLosslessFormatLabel", nil)
+}
+
+// FieldLosslessFormatHelp says "ALAC only; AAC and Dolby Atmos stay .m4a."
+// in the language the app shows.
+func FieldLosslessFormatHelp() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLosslessFormatHelp() })
+}
+
+// FieldLosslessFormatHelp says "ALAC only; AAC and Dolby Atmos stay .m4a."
+// in the language of msgs.
+func (msgs Messages) FieldLosslessFormatHelp() string {
+	return Catalog.Format(msgs.locale, "fieldLosslessFormatHelp", nil)
+}
+
+// FieldOptLosslessALAC says "ALAC (.m4a)"
+// in the language the app shows.
+func FieldOptLosslessALAC() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptLosslessALAC() })
+}
+
+// FieldOptLosslessALAC says "ALAC (.m4a)"
+// in the language of msgs.
+func (msgs Messages) FieldOptLosslessALAC() string {
+	return Catalog.Format(msgs.locale, "fieldOptLosslessALAC", nil)
+}
+
+// FieldOptLosslessFLAC says "FLAC (.flac)"
+// in the language the app shows.
+func FieldOptLosslessFLAC() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptLosslessFLAC() })
+}
+
+// FieldOptLosslessFLAC says "FLAC (.flac)"
+// in the language of msgs.
+func (msgs Messages) FieldOptLosslessFLAC() string {
+	return Catalog.Format(msgs.locale, "fieldOptLosslessFLAC", nil)
+}
+
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead."
+// in the language the app shows.
+func FieldFLACPNGWarning() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFLACPNGWarning() })
+}
+
+// FieldFLACPNGWarning says "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead."
+// in the language of msgs.
+func (msgs Messages) FieldFLACPNGWarning() string {
+	return Catalog.Format(msgs.locale, "fieldFLACPNGWarning", nil)
+}
+
+// UpgradeStageALACToFLACLabel says "ALAC to FLAC"
+// in the language the app shows.
+func UpgradeStageALACToFLACLabel() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeStageALACToFLACLabel() })
+}
+
+// UpgradeStageALACToFLACLabel says "ALAC to FLAC"
+// in the language of msgs.
+func (msgs Messages) UpgradeStageALACToFLACLabel() string {
+	return Catalog.Format(msgs.locale, "upgradeStageALACToFLACLabel", nil)
+}
+
+// UpgradeFLACTitle says "ALAC to FLAC conversion"
+// in the language the app shows.
+func UpgradeFLACTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACTitle() })
+}
+
+// UpgradeFLACTitle says "ALAC to FLAC conversion"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACTitle", nil)
+}
+
+// UpgradeFLACSubtitle says "Re-encode existing lossless tracks locally without re-downloading."
+// in the language the app shows.
+func UpgradeFLACSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSubtitle() })
+}
+
+// UpgradeFLACSubtitle says "Re-encode existing lossless tracks locally without re-downloading."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSubtitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSubtitle", nil)
+}
+
+// UpgradeFLACRunningTitle says "Converting ALAC Tracks to FLAC"
+// in the language the app shows.
+func UpgradeFLACRunningTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACRunningTitle() })
+}
+
+// UpgradeFLACRunningTitle says "Converting ALAC Tracks to FLAC"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACRunningTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACRunningTitle", nil)
+}
+
+// UpgradeFLACRunningSubtitle says "Completed tracks apply immediately; safe to continue in the background."
+// in the language the app shows.
+func UpgradeFLACRunningSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACRunningSubtitle() })
+}
+
+// UpgradeFLACRunningSubtitle says "Completed tracks apply immediately; safe to continue in the background."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACRunningSubtitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACRunningSubtitle", nil)
+}
+
+// UpgradeFLACDoneTitle says "FLAC Conversion Complete"
+// in the language the app shows.
+func UpgradeFLACDoneTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDoneTitle() })
+}
+
+// UpgradeFLACDoneTitle says "FLAC Conversion Complete"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDoneTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDoneTitle", nil)
+}
+
+// UpgradeFLACDoneSubtitle says "Selected lossless tracks are now MD5-verified FLAC."
+// in the language the app shows.
+func UpgradeFLACDoneSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDoneSubtitle() })
+}
+
+// UpgradeFLACDoneSubtitle says "Selected lossless tracks are now MD5-verified FLAC."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDoneSubtitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDoneSubtitle", nil)
+}
+
+// UpgradeFLACOldBadge says "Current lossless track"
+// in the language the app shows.
+func UpgradeFLACOldBadge() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACOldBadge() })
+}
+
+// UpgradeFLACOldBadge says "Current lossless track"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACOldBadge() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACOldBadge", nil)
+}
+
+// UpgradeFLACOldTag says "ALAC · .m4a"
+// in the language the app shows.
+func UpgradeFLACOldTag() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACOldTag() })
+}
+
+// UpgradeFLACOldTag says "ALAC · .m4a"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACOldTag() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACOldTag", nil)
+}
+
+// UpgradeFLACNewBadge says "After conversion"
+// in the language the app shows.
+func UpgradeFLACNewBadge() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACNewBadge() })
+}
+
+// UpgradeFLACNewBadge says "After conversion"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACNewBadge() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACNewBadge", nil)
+}
+
+// UpgradeFLACNewTag says "FLAC · MD5 verified"
+// in the language the app shows.
+func UpgradeFLACNewTag() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACNewTag() })
+}
+
+// UpgradeFLACNewTag says "FLAC · MD5 verified"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACNewTag() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACNewTag", nil)
+}
+
+// UpgradeFLACCompareNewCaption says "16 KiB padding allows instant in-place lyrics and tag updates."
+// in the language the app shows.
+func UpgradeFLACCompareNewCaption() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCompareNewCaption() })
+}
+
+// UpgradeFLACCompareNewCaption says "16 KiB padding allows instant in-place lyrics and tag updates."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCompareNewCaption() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCompareNewCaption", nil)
+}
+
+// UpgradeFLACFactLosslessTitle says "Bit-for-bit lossless"
+// in the language the app shows.
+func UpgradeFLACFactLosslessTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactLosslessTitle() })
+}
+
+// UpgradeFLACFactLosslessTitle says "Bit-for-bit lossless"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactLosslessTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactLosslessTitle", nil)
+}
+
+// UpgradeFLACFactLosslessBody says "Audio samples stay identical with MD5 verification and full tags."
+// in the language the app shows.
+func UpgradeFLACFactLosslessBody() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactLosslessBody() })
+}
+
+// UpgradeFLACFactLosslessBody says "Audio samples stay identical with MD5 verification and full tags."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactLosslessBody() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactLosslessBody", nil)
+}
+
+// UpgradeFLACFactLossyTitle says "Only ALAC tracks converted"
+// in the language the app shows.
+func UpgradeFLACFactLossyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactLossyTitle() })
+}
+
+// UpgradeFLACFactLossyTitle says "Only ALAC tracks converted"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactLossyTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactLossyTitle", nil)
+}
+
+// UpgradeFLACFactLossyBody says "AAC, Dolby Atmos, and AC-3 stay .m4a; sidecar lyrics stay paired."
+// in the language the app shows.
+func UpgradeFLACFactLossyBody() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactLossyBody() })
+}
+
+// UpgradeFLACFactLossyBody says "AAC, Dolby Atmos, and AC-3 stay .m4a; sidecar lyrics stay paired."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactLossyBody() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactLossyBody", nil)
+}
+
+// UpgradeFLACFactCoverTitle says "16 MiB cover limit"
+// in the language the app shows.
+func UpgradeFLACFactCoverTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactCoverTitle() })
+}
+
+// UpgradeFLACFactCoverTitle says "16 MiB cover limit"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactCoverTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactCoverTitle", nil)
+}
+
+// UpgradeFLACFactCoverBody says "Oversized PNG covers can auto-refetch as JPEG on the next step."
+// in the language the app shows.
+func UpgradeFLACFactCoverBody() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactCoverBody() })
+}
+
+// UpgradeFLACFactCoverBody says "Oversized PNG covers can auto-refetch as JPEG on the next step."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactCoverBody() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactCoverBody", nil)
+}
+
+// UpgradeFLACFactSafetyTitle says "Safe & cancellable"
+// in the language the app shows.
+func UpgradeFLACFactSafetyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactSafetyTitle() })
+}
+
+// UpgradeFLACFactSafetyTitle says "Safe & cancellable"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactSafetyTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactSafetyTitle", nil)
+}
+
+// UpgradeFLACFactSafetyBody says "Old .m4a is removed only after .flac verifies and DB syncs."
+// in the language the app shows.
+func UpgradeFLACFactSafetyBody() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACFactSafetyBody() })
+}
+
+// UpgradeFLACFactSafetyBody says "Old .m4a is removed only after .flac verifies and DB syncs."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACFactSafetyBody() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACFactSafetyBody", nil)
+}
+
+// UpgradeFLACCoverModeLabel says "Embedded cover"
+// in the language the app shows.
+func UpgradeFLACCoverModeLabel() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeLabel() })
+}
+
+// UpgradeFLACCoverModeLabel says "Embedded cover"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeLabel() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeLabel", nil)
+}
+
+// UpgradeFLACCoverModeAllJPEG says "All to JPEG"
+// in the language the app shows.
+func UpgradeFLACCoverModeAllJPEG() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeAllJPEG() })
+}
+
+// UpgradeFLACCoverModeAllJPEG says "All to JPEG"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeAllJPEG() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeAllJPEG", nil)
+}
+
+// UpgradeFLACCoverModeOversized says "Oversized only"
+// in the language the app shows.
+func UpgradeFLACCoverModeOversized() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeOversized() })
+}
+
+// UpgradeFLACCoverModeOversized says "Oversized only"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeOversized() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeOversized", nil)
+}
+
+// UpgradeFLACCoverModeNone says "Keep original"
+// in the language the app shows.
+func UpgradeFLACCoverModeNone() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeNone() })
+}
+
+// UpgradeFLACCoverModeNone says "Keep original"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeNone() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeNone", nil)
+}
+
+// UpgradeFLACCoverModeAllJPEGDesc says "Converts non-JPEG embedded covers to JPEG for smaller size"
+// in the language the app shows.
+func UpgradeFLACCoverModeAllJPEGDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeAllJPEGDesc() })
+}
+
+// UpgradeFLACCoverModeAllJPEGDesc says "Converts non-JPEG embedded covers to JPEG for smaller size"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeAllJPEGDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeAllJPEGDesc", nil)
+}
+
+// UpgradeFLACCoverModeOversizedDesc says "Replaces only covers over 16 MiB with JPEG; others stay as-is"
+// in the language the app shows.
+func UpgradeFLACCoverModeOversizedDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeOversizedDesc() })
+}
+
+// UpgradeFLACCoverModeOversizedDesc says "Replaces only covers over 16 MiB with JPEG; others stay as-is"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeOversizedDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeOversizedDesc", nil)
+}
+
+// UpgradeFLACCoverModeNoneDesc says "Keeps original covers; tracks over 16 MiB fail and are skipped"
+// in the language the app shows.
+func UpgradeFLACCoverModeNoneDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeNoneDesc() })
+}
+
+// UpgradeFLACCoverModeNoneDesc says "Keeps original covers; tracks over 16 MiB fail and are skipped"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeNoneDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeNoneDesc", nil)
+}
+
+// UpgradeFLACOversizedNotice says "{count} tracks carry >16 MiB embedded PNG covers"
+// in the language the app shows.
+func UpgradeFLACOversizedNotice(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACOversizedNotice(count) })
+}
+
+// UpgradeFLACOversizedNotice says "{count} tracks carry >16 MiB embedded PNG covers"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACOversizedNotice(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACOversizedNotice", map[string]any{"count": count})
+}
+
+// UpgradeFLACStartAction says "Convert {count} files to FLAC"
+// in the language the app shows.
+func UpgradeFLACStartAction(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACStartAction(count) })
+}
+
+// UpgradeFLACStartAction says "Convert {count} files to FLAC"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACStartAction(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACStartAction", map[string]any{"count": count})
+}
+
+// UpgradeFLACRetryAction says "Retry remaining {count} files"
+// in the language the app shows.
+func UpgradeFLACRetryAction(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACRetryAction(count) })
+}
+
+// UpgradeFLACRetryAction says "Retry remaining {count} files"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACRetryAction(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACRetryAction", map[string]any{"count": count})
+}
+
+// UpgradeFLACSub says "~{size} ALAC tracks ready to convert"
+// in the language the app shows.
+func UpgradeFLACSub(size string) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSub(size) })
+}
+
+// UpgradeFLACSub says "~{size} ALAC tracks ready to convert"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSub(size string) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSub", map[string]any{"size": size})
+}
+
+// UpgradeFLACAllCompliantSub says "All {scanned} scanned lossless tracks are already FLAC"
+// in the language the app shows.
+func UpgradeFLACAllCompliantSub(scanned int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACAllCompliantSub(scanned) })
+}
+
+// UpgradeFLACAllCompliantSub says "All {scanned} scanned lossless tracks are already FLAC"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACAllCompliantSub(scanned int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACAllCompliantSub", map[string]any{"scanned": scanned})
+}
+
+// UpgradeFLACMigratedStat says "{count} converted"
+// in the language the app shows.
+func UpgradeFLACMigratedStat(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMigratedStat(count) })
+}
+
+// UpgradeFLACMigratedStat says "{count} converted"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMigratedStat(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMigratedStat", map[string]any{"count": count})
+}
+
+// UpgradeFLACNotScannedSub says "Scan library to find convertible ALAC tracks"
+// in the language the app shows.
+func UpgradeFLACNotScannedSub() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACNotScannedSub() })
+}
+
+// UpgradeFLACNotScannedSub says "Scan library to find convertible ALAC tracks"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACNotScannedSub() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACNotScannedSub", nil)
+}
+
+// UpgradeFLACConfirmSub says "Choose options below; conversion can move to the background anytime."
+// in the language the app shows.
+func UpgradeFLACConfirmSub() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACConfirmSub() })
+}
+
+// UpgradeFLACConfirmSub says "Choose options below; conversion can move to the background anytime."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACConfirmSub() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACConfirmSub", nil)
 }

@@ -37,6 +37,7 @@ function FieldRows({ fields, form, after = {} }) {
         field=${f}
         value=${form.valueOf(f.key)}
         probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
+        losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}
         changed=${form.dirtyKeys.includes(f.key)}
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}

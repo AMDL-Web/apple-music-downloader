@@ -175,6 +175,12 @@ var configFields = []configField{
 		}},
 	{key: "download.alac_max_bit_depth", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACDepthLabel,
 		options: []option{{value: 16.0, label: "16-bit"}, {value: 24.0, label: "24-bit"}}},
+	{key: "download.lossless_format", section: "quality", kind: fieldSelect, labelFn: locales.FieldLosslessFormatLabel,
+		helpFn: locales.FieldLosslessFormatHelp,
+		options: []option{
+			{value: "alac", labelFn: locales.FieldOptLosslessALAC},
+			{value: "flac", labelFn: locales.FieldOptLosslessFLAC},
+		}},
 	{key: "download.check_integrity", section: "quality", kind: fieldSwitch, labelFn: locales.FieldCheckIntegrityLabel,
 		helpFn: locales.FieldCheckIntegrityHelp},
 	{key: "download.alac_escape_repair", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACEscapeRepairLabel,

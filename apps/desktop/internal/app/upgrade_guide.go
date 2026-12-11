@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"time"
 
 	"amdl/apps/desktop/internal/mode"
@@ -34,14 +35,28 @@ func normalizeDemoScenario(raw string) string {
 		return "error"
 	case "clean-library":
 		return "clean-library"
-	case "running", "done", "compliant", "home":
+	case "running", "done", "compliant", "home",
+		"flac-ready", "flac-scanning", "flac-running", "flac-done", "flac-error", "flac-compliant":
 		return raw
 	default:
 		return raw
 	}
 }
 
+func demoFLACSubScenario(sc string) (string, bool) {
+	if sub, ok := strings.CutPrefix(sc, "flac-"); ok && sub != "" {
+		return sub, true
+	}
+	return "", false
+}
+
 func (a *App) applyInitialDemoScenario(sc string) {
+	if sub, ok := demoFLACSubScenario(sc); ok {
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, sub)
+		a.view.DemoActiveScenario = sc
+		a.view.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, true)
+		return
+	}
 	switch sc {
 	case "home":
 		a.view.DemoActiveScenario = "home"
@@ -97,6 +112,13 @@ func (a *App) applyDemoScenario(name string) {
 		a.view.OpenUpgradePipeline(demoLegacyWrapperFixture(), true, true)
 		return
 	default:
+		if sub, ok := demoFLACSubScenario(name); ok {
+			a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, sub)
+			a.view.DemoActiveScenario = name
+			a.view.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, true)
+			a.store.LoadUpgrades(nil)
+			return
+		}
 		a.demo.SetUpgradeScenario(name)
 		a.view.DemoActiveScenario = name
 		a.view.OpenUpgradeGuide(true)

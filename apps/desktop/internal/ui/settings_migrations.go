@@ -9,8 +9,8 @@ import (
 )
 
 // migrationsSettings renders the dedicated Settings -> Migrations section
-// hosting all backend-registered upgrade & migration tools so future tools slot
-// in cleanly as hairline-separated rows.
+// hosting all backend-registered upgrade & migration tools as hairline-separated
+// rows inside one calm card.
 func (a *App) migrationsSettings() {
 	ui.Effect(func() {
 		_ = a.sig.revConn.Get()
@@ -26,18 +26,26 @@ func (a *App) migrationsSettings() {
 			style.Padding(0), style.Gap(0), style.Overflow(style.Clip),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 		).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-			a.migrationSettingsFaststartRow()
+			a.migrationSettingsRow(client.UpgradeToolFaststartM4A)
+			a.migrationSettingsRow(client.UpgradeToolALACToFLAC)
 		})
 	})
 }
 
-func (a *App) migrationSettingsFaststartRow() {
-	ui.Row().Key("settings-migration-faststart").Style(
+func (a *App) migrationSettingsRow(toolID string) {
+	title := locales.UpgradeFaststartTitle()
+	idleIcon := icBolt
+	if toolID == client.UpgradeToolALACToFLAC {
+		title = locales.UpgradeFLACTitle()
+		idleIcon = icNote
+	}
+
+	ui.Row().Key("settings-migration-"+toolID).Style(
 		style.MinHeight(68), style.Padding(14, 16), style.Gap(14), style.Align(style.Center),
 	).Children(func() {
 		ui.DynamicOn(func() string {
 			_ = a.sig.revServer.Get()
-			if t := a.primaryUpgradeTool(); t != nil {
+			if t := a.upgradeTool(toolID); t != nil {
 				if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 {
 					return client.UpgradeStateDone
 				}
@@ -55,7 +63,7 @@ func (a *App) migrationSettingsFaststartRow() {
 			case client.UpgradeStateScanning, client.UpgradeStateRunning:
 				bg = adaptiveInk.AccentSoft
 			default:
-				bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icBolt
+				bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, idleIcon
 			}
 			ui.Box().Style(
 				style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
@@ -70,41 +78,41 @@ func (a *App) migrationSettingsFaststartRow() {
 		})
 
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(locales.UpgradeFaststartTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartSubText()
+				return a.toolSubText(toolID)
 			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 		})
 
 		ui.Show(func() bool {
 			_ = a.sig.revServer.Get()
-			return a.faststartStatText() != ""
+			return a.toolStatText(toolID) != ""
 		}, func() {
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				return a.faststartStatText()
+				return a.toolStatText(toolID)
 			}).Style(
-				style.Font(MonoFont), style.FontSize(12), style.FontWeight(600),
-				style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true),
+				metaStyle(12), style.FontWeight(600),
+				style.SingleLine(true), style.NoShrink(true),
 				style.TextColor(func() style.Color {
 					_ = a.sig.revServer.Get()
-					return a.faststartStatColor()
+					return a.toolStatColor(toolID)
 				}),
 			)
 		})
 
 		ui.DynamicOn(func() bool {
 			_ = a.sig.revServer.Get()
-			t := a.primaryUpgradeTool()
+			t := a.upgradeTool(toolID)
 			return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning)
 		}, func(active bool) {
-			lbl := locales.SettingsMigrationsOpenGuide()
+			lbl, room := locales.SettingsMigrationsOpenGuide(), locales.SettingsMigrationsViewProgress()
 			if active {
-				lbl = locales.SettingsMigrationsViewProgress()
+				lbl, room = room, lbl
 			}
-			buttonRoom(buttonPlain, lbl, locales.SettingsMigrationsViewProgress(), nil, false).Style(style.NoShrink(true)).OnClick(func() {
-				a.OpenUpgradeGuide(false)
+			buttonRoom(buttonPlain, lbl, room, nil, false).Style(style.NoShrink(true)).OnClick(func() {
+				a.OpenUpgradeToolGuide(toolID, false)
 			})
 		})
 	})

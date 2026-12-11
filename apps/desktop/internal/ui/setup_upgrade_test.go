@@ -74,7 +74,7 @@ func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"Choose scope & start",
-		"SCAN SCOPE",
+		"Scan scope",
 		"Keep original modified date",
 		"Back",
 		"Upgrade 312 files",
@@ -196,6 +196,130 @@ func TestSetupUpgradeMultiVersionPipeline(t *testing.T) {
 	tt.Frame()
 	if a.su.upgradeStageIdx != 1 || !tt.HasText("Stage 2 of 2 · Faststart M4A") || !tt.HasText("Faststart M4A migration") {
 		t.Fatalf("expected pipeline stage 2, idx=%d texts=%q", a.su.upgradeStageIdx, tt.Texts())
+	}
+}
+
+func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{
+		{
+			ID:         client.UpgradeToolFaststartM4A,
+			MinVersion: "2.5.0",
+			State:      client.UpgradeStateIdle,
+			Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 0, Compliant: 1420},
+		},
+		{
+			ID:         client.UpgradeToolALACToFLAC,
+			MinVersion: "2.5.0",
+			State:      client.UpgradeStateIdle,
+			Options: client.UpgradeOptions{
+				Scope:            client.UpgradeScopeDB,
+				PreserveModTime:  client.UpgradeBoolPtr(true),
+				CompressionLevel: client.UpgradeIntPtr(5),
+				CoverMode:        client.UpgradeCoverModeOversized,
+			},
+			Probe: &client.UpgradeProbeSummary{
+				Scanned:         1420,
+				Actionable:      588,
+				Compliant:       412,
+				Unsupported:     420,
+				OversizedCovers: 11,
+				EstimatedBytes:  342 * (1 << 30) / 10,
+				Scope:           client.UpgradeScopeDB,
+			},
+		},
+	}
+
+	a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
+	tt := stillTester(a.View, 1280, 800)
+	for _, want := range []string{
+		"ALAC to FLAC conversion",
+		"588 / 1420",
+		"11 tracks carry >16 MiB embedded PNG covers",
+		"FLAC frames (MD5)",
+		"Continue",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("flac step 1 -> 2: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Before you start",
+		"Bit-for-bit lossless",
+		"Only ALAC tracks converted",
+		"16 MiB cover limit",
+		"Safe & cancellable",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 2 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("flac step 2 -> 3: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Choose scope & start",
+		"Scan scope",
+		"Keep original modified date",
+		"Embedded cover",
+		"All to JPEG",
+		"Oversized only",
+		"Keep original",
+		"Convert 588 files to FLAC",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 3 missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Switching scope while Probe.Scope is still "db" must show Rescan instead
+	// of allowing a full-dir run against stale DB probe counts.
+	a.su.upgradeScope = client.UpgradeScopeDir
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Scan again") || tt.HasText("Convert 588 files to FLAC") {
+		t.Fatalf("expected Scan again when scope != Probe.Scope, texts=%q", tt.Texts())
+	}
+
+	// U-02: switching between Ready (oversized warning), Scanning (progress bar),
+	// and Ready (no oversized covers) must keep the options panel Y strictly constant.
+	scopeRect := func(label string) ui.Rect {
+		r, ok := tt.Find("Scan scope")
+		if !ok {
+			t.Fatalf("%s: missing Scan scope in %q", label, tt.Texts())
+		}
+		return r
+	}
+	baseY := scopeRect("ready-oversized").Y
+
+	a.Store.Upgrades.Tools[1].State = client.UpgradeStateScanning
+	a.Store.Upgrades.Tools[1].Progress = &client.UpgradeProgress{Phase: "scanning", Processed: 1275, Total: 1420}
+	a.Sync()
+	tt.Frame()
+	if got := scopeRect("scanning").Y; got-baseY > 0.5 || baseY-got > 0.5 {
+		t.Fatalf("SCAN SCOPE shifted vertically on Scanning: got Y=%.1f, want %.1f", got, baseY)
+	}
+
+	a.Store.Upgrades.Tools[1].State = client.UpgradeStateIdle
+	a.Store.Upgrades.Tools[1].Progress = nil
+	a.Store.Upgrades.Tools[1].Probe.OversizedCovers = 0
+	a.Sync()
+	tt.Frame()
+	if got := scopeRect("ready-clean").Y; got-baseY > 0.5 || baseY-got > 0.5 {
+		t.Fatalf("SCAN SCOPE shifted vertically on clean Ready: got Y=%.1f, want %.1f", got, baseY)
 	}
 }
 

@@ -63,15 +63,23 @@ func (s *Store) ClaimPath(ctx context.Context, key domain.FileKey, path, runID s
 		if err := checkPathFree(ctx, tx, key, stored); err != nil {
 			return struct{}{}, err
 		}
-		var prevState string
-		if err := tx.QueryRowContext(ctx, `SELECT audio_state FROM files WHERE `+fileKeyWhere, fileKeyArgs(key)...).Scan(&prevState); err != nil {
+		var prevState, prevPath, completedAt string
+		if err := tx.QueryRowContext(ctx, `SELECT audio_state, path, COALESCE(completed_at, '') FROM files WHERE `+fileKeyWhere, fileKeyArgs(key)...).Scan(&prevState, &prevPath, &completedAt); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return struct{}{}, ErrFileNotFound
 			}
 			return struct{}{}, err
 		}
+		// On a cross-extension Reset of an already-completed track (e.g. .m4a ->
+		// .flac), keep the old completed path in SQLite until MarkFileDone
+		// commits the replacement so a failed/cancelled attempt never loses the
+		// old path on retry.
+		claimPath := stored
+		if completedAt != "" && prevPath != "" && prevPath != stored {
+			claimPath = prevPath
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, audio_state = 'running', last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere,
-			append([]any{stored, runID, formatTime(now)}, fileKeyArgs(key)...)...)
+			append([]any{claimPath, runID, formatTime(now)}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
@@ -358,7 +366,7 @@ func (s *Store) RequestSlot(ctx context.Context, key domain.FileKey, now time.Ti
 		// slot would then download a byte-identical copy under a
 		// quality-suffixed name, so it counts as the track's copy of every
 		// quality until its codec is known.
-		if codec == key.Slot || codec == "" {
+		if codecSatisfiesSlot(codec, key.Slot) {
 			return struct{}{}, ErrQualityPresent
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO files(owner_kind, owner_id, song_id, slot, audio_state, updated_at)
@@ -430,7 +438,7 @@ func (s *Store) RequestSlots(ctx context.Context, kind domain.ResourceKind, owne
 				}
 				continue
 			}
-			if info.codec == slot || info.codec == "" {
+			if codecSatisfiesSlot(info.codec, slot) {
 				if firstErr == nil {
 					firstErr = ErrQualityPresent
 				}
@@ -577,6 +585,29 @@ func (s *Store) UpdateFileSize(ctx context.Context, key domain.FileKey, size int
 	args := append([]any{size, formatTime(now)}, fileKeyArgs(key)...)
 	res, err := s.db.ExecContext(ctx, `UPDATE files SET file_size = ?, updated_at = ? WHERE `+fileKeyWhere, args...)
 	return requireFileRow(res, err)
+}
+
+// UpdateFileMigrated atomically updates path, codec, and file_size of a done
+// file slot after a lossless container conversion (such as ALAC .m4a -> FLAC
+// .flac) while preserving completion state and download history.
+func (s *Store) UpdateFileMigrated(ctx context.Context, key domain.FileKey, newPath, codec string, size int64, now time.Time) error {
+	stored := s.storedPath(newPath)
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		if err := checkPathFree(ctx, tx, key, stored); err != nil {
+			return struct{}{}, err
+		}
+		args := append([]any{stored, codec, size, formatTime(now)}, fileKeyArgs(key)...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, codec = ?, file_size = ?, updated_at = ? WHERE `+fileKeyWhere, args...)
+		return struct{}{}, requireFileRow(res, err)
+	})
+	return err
+}
+
+func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {
+	if existingCodec == "" || existingCodec == requestedSlot {
+		return true
+	}
+	return requestedSlot == "alac" && existingCodec == "flac"
 }
 
 func requireFileRow(res sql.Result, err error) error {

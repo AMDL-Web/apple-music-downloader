@@ -53,8 +53,10 @@ Implement probing and transformation in its domain package (for example,
 
 ### Step 2 — Upgrade registry & zero-migration persistence (`internal/upgrade`)
 
-- Register the tool with a stable kebab-case ID (e.g. `faststart-m4a`) in
+- Register the tool with a stable kebab-case ID (e.g. `faststart-m4a-v1`, `alac-to-flac-v1`) in
   `internal/upgrade`.
+  - **`faststart-m4a-v1`**: lossless MP4 container remuxing (`ftyp -> moov -> free(16 KiB) -> mdat`). Auto-checked non-blockingly on launch when actionable tracks exist.
+  - **`alac-to-flac-v1`**: pure-Go lossless ALAC (`.m4a`) to FLAC (`.flac`) library converter with Vorbis Comment + picture tagging, optional JPEG re-fetch for embedded PNG covers exceeding FLAC's 16 MiB picture block limit (`refetch_oversized_cover`), compression level `0..8` (`flac_compression_level`), and atomic `amdl.db` path/codec synchronization before deleting the superseded `.m4a`. Strictly opt-in via **Settings → Migrations** or `amdl migrate run alac-to-flac-v1` (never auto-prompts on startup).
 - Persist per-tool state (`dismissed`, user options, latest probe, last run) in
   `amdl.db`'s existing `config_meta` key-value table so adding a tool never
   requires a DB schema migration.

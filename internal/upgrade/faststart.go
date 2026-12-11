@@ -328,7 +328,7 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 				case merr != nil && errors.Is(merr, context.Canceled):
 					// Cancelled mid-file; do not count as failed.
 					processed--
-				case merr != nil && errors.Is(merr, media.ErrInsufficientDiskSpace):
+				case merr != nil && isDiskFullError(merr):
 					summary.Failed++
 					summary.LastError = merr.Error()
 					if fatalErr == nil {

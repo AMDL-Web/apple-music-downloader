@@ -61,18 +61,42 @@ type setupForm struct {
 	// upgradeStages drives a single unified multi-version upgrade pipeline
 	// (e.g. [legacy-wrapper, faststart-m4a] for v2.3 -> v2.5+ upgraders) so
 	// users step through every pending upgrade linearly without resets.
-	upgradeStages   []upgradePipelineStage
-	upgradeStageIdx int
-	upgradeTools    bool
-	upgradeStep     int
-	upgradeScope    string
-	upgradeMtime    bool
+	upgradeStages    []upgradePipelineStage
+	upgradeStageIdx  int
+	upgradeTools     bool
+	upgradeStep      int
+	upgradeScope     string
+	upgradeMtime     bool
+	upgradeCoverMode string
 
-	serverAddrSig   *ui.Signal[string]
-	rwAddrSig       *ui.Signal[string]
-	rwTokenSig      *ui.Signal[string]
-	upgradeMtimeSig *ui.Signal[bool]
-	upgradeScopeSig *ui.Signal[int]
+	serverAddrSig       *ui.Signal[string]
+	rwAddrSig           *ui.Signal[string]
+	rwTokenSig          *ui.Signal[string]
+	upgradeMtimeSig     *ui.Signal[bool]
+	upgradeScopeSig     *ui.Signal[int]
+	upgradeCoverModeSig *ui.Signal[int]
+}
+
+func coverModeToIndex(m string) int {
+	switch m {
+	case "all_jpeg":
+		return 0
+	case "none":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func coverModeFromIndex(idx int) string {
+	switch idx {
+	case 0:
+		return "all_jpeg"
+	case 2:
+		return "none"
+	default:
+		return "oversized"
+	}
 }
 
 func (f *setupForm) ensureSignals() {
@@ -95,6 +119,9 @@ func (f *setupForm) ensureSignals() {
 		}
 		f.upgradeScopeSig = ui.NewSignal(idx)
 	}
+	if f.upgradeCoverModeSig == nil {
+		f.upgradeCoverModeSig = ui.NewSignal(coverModeToIndex(f.upgradeCoverMode))
+	}
 	f.login.ensureSignals()
 }
 
@@ -109,6 +136,7 @@ func (f *setupForm) syncSignals() {
 		idx = 1
 	}
 	f.upgradeScopeSig.Set(idx)
+	f.upgradeCoverModeSig.Set(coverModeToIndex(f.upgradeCoverMode))
 	f.login.syncSignals()
 }
 

@@ -368,6 +368,18 @@ download:
   # integer bits: maximum selected ALAC bit depth; 0 or less sets no ceiling. Use 24 for up to 24-bit.
   # Apple Music serves 16- and 24-bit ALAC, so 16 to 23 keeps 16-bit streams only.
   alac_max_bit_depth: 24
+  # enum: alac, flac. Output container/codec for lossless ALAC downloads.
+  # "alac" (default) keeps native Apple Lossless .m4a files. "flac" losslessly converts
+  # ALAC tracks to native .flac files in pure Go (no ffmpeg required) with full Vorbis
+  # Comment tags, embedded artwork (up to FLAC's 16 MiB picture block limit; JPEG is
+  # strongly recommended over PNG when FLAC is enabled), synced lyrics, and a 16 KiB
+  # padding block for in-place lyrics refreshes. Lossy and Dolby codecs (AAC, HE-AAC,
+  # Dolby Atmos, AC-3) always remain native .m4a. Runtime key: applies immediately.
+  lossless_format: "alac"
+  # integer 0..8: FLAC encoder compression effort when download.lossless_format is "flac".
+  # 0 is fastest with larger files; 5 (default) matches libFLAC's default balance of
+  # speed and size; 8 maximizes compression at higher CPU cost. Runtime key.
+  flac_compression_level: 5
   # bool: true verifies output MP4 integrity in pure Go (top-level layout, sample
   # bounds inside mdat, ALAC entropy/END with strict escape-frame zero-padding
   # check and inline terminator repair — persisting a source-damage warning when

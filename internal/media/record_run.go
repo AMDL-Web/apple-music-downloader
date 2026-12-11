@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -623,7 +625,7 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 		out := db.FileOutcome{
 			Path: r.item.OutputPath, FileSize: r.item.FileSize, LyricsState: r.item.LyricsStatus,
 		}
-		if r.item.Codec == "alac" {
+		if r.item.Codec == "alac" || r.item.Codec == "flac" {
 			out.ALACDamage = r.item.ALACDamage.Clone()
 		}
 		if r.item.Status == domain.ItemCompleted && r.item.CodecFallback.HasFallback() {
@@ -632,7 +634,19 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 		// An adopted file's quality is the one adoptExisting left on the item.
 		out.Codec, out.QualityLabel = r.item.Codec, r.quality
 		out.BitDepth, out.SampleRate, out.Bitrate = r.item.BitDepth, r.item.SampleRate, r.item.Bitrate
-		r.writeSlot(ctx, log, "done", func(ctx context.Context) error { return r.record.SlotDone(ctx, r.job.ID, key, out) })
+		committed := false
+		r.writeSlot(ctx, log, "done", func(ctx context.Context) error {
+			if err := r.record.SlotDone(ctx, r.job.ID, key, out); err != nil {
+				return err
+			}
+			committed = true
+			return nil
+		})
+		if committed && r.replaceOldPath != "" && filepath.Clean(r.replaceOldPath) != filepath.Clean(out.Path) {
+			_ = os.Remove(r.replaceOldPath)
+			removeStagedFileParts(r.replaceOldPath)
+			r.replaceOldPath = ""
+		}
 		r.discardCheckpoint()
 	case err == nil:
 		r.writeSlot(ctx, log, "failed", func(ctx context.Context) error {

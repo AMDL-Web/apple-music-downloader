@@ -3127,5 +3127,87 @@
         "type": "String"
       }
     }
-  }
+  },
+  "fieldLosslessFormatLabel": "Lossless output format",
+  "fieldLosslessFormatHelp": "ALAC only; AAC and Dolby Atmos stay .m4a.",
+  "fieldOptLosslessALAC": "ALAC (.m4a)",
+  "fieldOptLosslessFLAC": "FLAC (.flac)",
+  "fieldFLACPNGWarning": "FLAC caps embedded covers at 16 MiB; large PNGs are skipped. Use JPEG instead.",
+  "upgradeStageALACToFLACLabel": "ALAC to FLAC",
+  "upgradeFLACTitle": "ALAC to FLAC conversion",
+  "upgradeFLACSubtitle": "Re-encode existing lossless tracks locally without re-downloading.",
+  "upgradeFLACRunningTitle": "Converting ALAC Tracks to FLAC",
+  "upgradeFLACRunningSubtitle": "Completed tracks apply immediately; safe to continue in the background.",
+  "upgradeFLACDoneTitle": "FLAC Conversion Complete",
+  "upgradeFLACDoneSubtitle": "Selected lossless tracks are now MD5-verified FLAC.",
+  "upgradeFLACOldBadge": "Current lossless track",
+  "upgradeFLACOldTag": "ALAC · .m4a",
+  "upgradeFLACNewBadge": "After conversion",
+  "upgradeFLACNewTag": "FLAC · MD5 verified",
+  "upgradeFLACCompareNewCaption": "16 KiB padding allows instant in-place lyrics and tag updates.",
+  "upgradeFLACFactLosslessTitle": "Bit-for-bit lossless",
+  "upgradeFLACFactLosslessBody": "Audio samples stay identical with MD5 verification and full tags.",
+  "upgradeFLACFactLossyTitle": "Only ALAC tracks converted",
+  "upgradeFLACFactLossyBody": "AAC, Dolby Atmos, and AC-3 stay .m4a; sidecar lyrics stay paired.",
+  "upgradeFLACFactCoverTitle": "16 MiB cover limit",
+  "upgradeFLACFactCoverBody": "Oversized PNG covers can auto-refetch as JPEG on the next step.",
+  "upgradeFLACFactSafetyTitle": "Safe & cancellable",
+  "upgradeFLACFactSafetyBody": "Old .m4a is removed only after .flac verifies and DB syncs.",
+  "upgradeFLACCoverModeLabel": "Embedded cover",
+  "upgradeFLACCoverModeAllJPEG": "All to JPEG",
+  "upgradeFLACCoverModeOversized": "Oversized only",
+  "upgradeFLACCoverModeNone": "Keep original",
+  "upgradeFLACCoverModeAllJPEGDesc": "Converts non-JPEG embedded covers to JPEG for smaller size",
+  "upgradeFLACCoverModeOversizedDesc": "Replaces only covers over 16 MiB with JPEG; others stay as-is",
+  "upgradeFLACCoverModeNoneDesc": "Keeps original covers; tracks over 16 MiB fail and are skipped",
+  "upgradeFLACOversizedNotice": "{count} tracks carry >16 MiB embedded PNG covers",
+  "@upgradeFLACOversizedNotice": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACStartAction": "Convert {count} files to FLAC",
+  "@upgradeFLACStartAction": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACRetryAction": "Retry remaining {count} files",
+  "@upgradeFLACRetryAction": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACSub": "~{size} ALAC tracks ready to convert",
+  "@upgradeFLACSub": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "upgradeFLACAllCompliantSub": "All {scanned} scanned lossless tracks are already FLAC",
+  "@upgradeFLACAllCompliantSub": {
+    "placeholders": {
+      "scanned": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACMigratedStat": "{count} converted",
+  "@upgradeFLACMigratedStat": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACNotScannedSub": "Scan library to find convertible ALAC tracks",
+  "upgradeFLACConfirmSub": "Choose options below; conversion can move to the background anytime."
 }
