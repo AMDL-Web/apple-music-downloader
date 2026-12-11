@@ -60,14 +60,15 @@ type searchCurKey int
 // transitions to active tab switches so window resizes, sidebar slides, and
 // subtab <-> subtab switches never run lingering card/group transitions.
 type overviewGlideState struct {
-	gen          uint64
-	startedAt    time.Time
-	cancel       func()
-	focusGroup   string
-	snugGroup    string
-	snugFromCols int
-	snugOldSize  float32
-	snugNewSize  float32
+	gen                 uint64
+	startedAt           time.Time
+	cancel              func()
+	focusGroup          string
+	returningToOverview bool
+	snugGroup           string
+	snugFromCols        int
+	snugOldSize         float32
+	snugNewSize         float32
 }
 
 const overviewGlideWindow = 850 * time.Millisecond
@@ -79,7 +80,7 @@ func (a *App) overviewGlideActive() bool {
 	return a.sig.overviewGlide.Get()
 }
 
-func (a *App) beginOverviewGlide(focusGroup, snugGroup string, snugFromCols int, snugOldSize, snugNewSize float32) {
+func (a *App) beginOverviewGlide(focusGroup string, returningToOverview bool, snugGroup string, snugFromCols int, snugOldSize, snugNewSize float32) {
 	a.ensureSignals()
 	if a.overviewGlide.cancel != nil {
 		a.overviewGlide.cancel()
@@ -98,6 +99,7 @@ func (a *App) beginOverviewGlide(focusGroup, snugGroup string, snugFromCols int,
 		a.overviewGlide.startedAt = time.Time{}
 	}
 	a.overviewGlide.focusGroup = focusGroup
+	a.overviewGlide.returningToOverview = returningToOverview
 	a.overviewGlide.snugGroup = snugGroup
 	a.overviewGlide.snugFromCols = snugFromCols
 	a.overviewGlide.snugOldSize = snugOldSize
@@ -116,6 +118,7 @@ func (a *App) finishOverviewGlide(gen uint64) {
 	}
 	a.overviewGlide.cancel = nil
 	a.overviewGlide.focusGroup = ""
+	a.overviewGlide.returningToOverview = false
 	a.overviewGlide.snugGroup = ""
 	a.overviewGlide.snugFromCols = 0
 	a.overviewGlide.snugOldSize = 0
@@ -132,6 +135,7 @@ func (a *App) stopOverviewGlide() {
 	}
 	a.overviewGlide.gen++
 	a.overviewGlide.focusGroup = ""
+	a.overviewGlide.returningToOverview = false
 	a.overviewGlide.snugGroup = ""
 	a.overviewGlide.snugFromCols = 0
 	a.overviewGlide.snugOldSize = 0
@@ -627,6 +631,22 @@ var (
 		style.Exit(searchExitBlur),
 		ui.Animate(&groupEnterTransition),
 	)
+	// groupEnterBlurAttr brings newly appearing Overview groups ABOVE a
+	// downward-gliding focus group (e.g. Albums appearing while crisp Songs
+	// glides down across it) into focus from soft blur (Blur(6) -> 0) so
+	// crisp moving elements never collide with crisp background cards.
+	groupEnterBlurTransition = ui.Transition{
+		Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond},
+		Opacity:      true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	groupEnterBlurAttr = style.Of(
+		style.Enter(searchExitBlur),
+		style.Exit(searchExitBlur),
+		ui.Animate(&groupEnterBlurTransition),
+	)
 	titleMotionEnterTransition = ui.Transition{
 		Animation: searchSwitchIn,
 		Opacity:   true,
@@ -784,25 +804,117 @@ func (a *App) overviewMotionAttr(attr style.Attr, tr ui.Transition, prefix ...st
 }
 
 func (a *App) fromSearchLoad() bool {
-	if a.searchSlide.loadedAt.IsZero() {
-		return false
-	}
 	c := a.uiCtx()
 	if c == nil {
+		return false
+	}
+	if a.searchSlide.wasLoading && a.Store != nil && a.Store.Search.Result != nil && !store.NoHits(a.Store.Search.Result) {
+		a.searchSlide.wasLoading = false
+		a.searchSlide.loadedAt = c.Now()
+		if a.PageMotion {
+			a.beginMotionCapture("Search loaded", 280*time.Millisecond)
+		}
+	}
+	if a.searchSlide.loadedAt.IsZero() {
 		return false
 	}
 	return c.Now().Sub(a.searchSlide.loadedAt) < a.tune.scaleDuration(120*time.Millisecond)
 }
 
 func (a *App) fromArtistLoad() bool {
-	if a.artistSlide.loadedAt.IsZero() {
-		return false
-	}
 	c := a.uiCtx()
 	if c == nil {
 		return false
 	}
+	if a.artistSlide.wasLoading && a.Store != nil {
+		ar := &a.Store.Search.Artist
+		if ar.Status != store.SearchFailed && ar.Status != store.SearchLoading && len(ar.Albums.Items) > 0 {
+			a.artistSlide.wasLoading = false
+			a.artistSlide.loadedAt = c.Now()
+			if a.PageMotion {
+				a.beginMotionCapture("Artist loaded", 280*time.Millisecond)
+			}
+		}
+	}
+	if a.artistSlide.loadedAt.IsZero() {
+		return false
+	}
 	return c.Now().Sub(a.artistSlide.loadedAt) < a.tune.scaleDuration(120*time.Millisecond)
+}
+
+func (a *App) stageBlurOutMotion(stageExiting *ui.Signal[bool]) style.Attr {
+	if !a.PageMotion || stageExiting == nil {
+		return style.Attr{}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if stageExiting.Get() {
+			return a.hitBlurOutStyle()
+		}
+		return style.Attr{}
+	})
+}
+
+// headRowEnterMotion fades a newly mounted head-row in crisp after the 55 ms
+// enter delay when real hits replace cache-miss loading skeletons (head-sk).
+// Attached to head-row itself (whose parent visible is already laid out) so
+// MyGo's enters() fires reliably.
+func (a *App) headRowEnterMotion(inArtistLayer bool) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	fromLoad := a.fromSearchLoad()
+	if inArtistLayer {
+		fromLoad = a.fromArtistLoad()
+	}
+	if !fromLoad {
+		return style.Attr{}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		return a.scaledAttr(hitEnterDelayOnlyAttr, hitEnterDelayOnlyTransition, style.Enter(style.Opacity(0)))
+	})
+}
+
+func (a *App) nearExtraMotion() style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	mountedFromLoad := a.fromSearchLoad()
+	var mountGlideGen uint64
+	if ui.Untrack(a.overviewGlideActive) {
+		c := a.uiCtx()
+		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
+			mountGlideGen = a.overviewGlide.gen
+		}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if mountedFromLoad || (a.overviewGlideActive() && mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen) {
+			return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		}
+		return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+	})
+}
+
+func (a *App) skeletonBlockMotion() style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	var mountGlideGen uint64
+	if ui.Untrack(a.overviewGlideActive) {
+		c := a.uiCtx()
+		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
+			mountGlideGen = a.overviewGlide.gen
+		}
+	}
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if a.overviewGlideActive() && mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
+			return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+		}
+		return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
+	})
 }
 
 func (a *App) groupColumnMotion(g string) style.Attr {
@@ -819,6 +931,9 @@ func (a *App) groupColumnMotion(g string) style.Attr {
 			return a.scaledAttr(groupRestExitAttr, groupRestExitTransition, style.Exit(searchExitBlur))
 		}
 		if a.overviewGlide.focusGroup != "" && a.overviewGlide.focusGroup != g {
+			if a.overviewGlide.returningToOverview && searchGroupTabIndex(g) < searchGroupTabIndex(a.overviewGlide.focusGroup) {
+				return a.scaledAttr(groupEnterBlurAttr, groupEnterBlurTransition, style.Enter(searchExitBlur), style.Exit(searchExitBlur))
+			}
 			return a.scaledAttr(groupEnterAttr, groupEnterTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 		}
 		return a.scaledAttr(groupGlideAttr, groupGlideTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
@@ -847,18 +962,11 @@ func (a *App) titleMotion(withExit bool) style.Attr {
 	return a.overviewMotionAttr(titleMotionEnterAttr, titleMotionEnterTransition, style.Enter(style.Opacity(0)))
 }
 
-func (a *App) hitMotion(enterX float32, stageExiting *ui.Signal[bool]) style.Attr {
+func (a *App) hitMotion(enterX float32) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
 	mountedFromLoad := a.fromSearchLoad()
-	var mountGlideGen uint64
-	if ui.Untrack(a.overviewGlideActive) {
-		c := a.uiCtx()
-		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
-			mountGlideGen = a.overviewGlide.gen
-		}
-	}
 	var snugBase style.Attr
 	var snugTr ui.Transition
 	if enterX != 0 {
@@ -874,9 +982,6 @@ func (a *App) hitMotion(enterX float32, stageExiting *ui.Signal[bool]) style.Att
 	}
 	return style.Dynamic(func() style.Attr {
 		_ = a.sig.revTune.Get()
-		if stageExiting != nil && stageExiting.Get() {
-			return a.hitBlurOutStyle()
-		}
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revSearchUI.Get()
 		inSubtab := a.Store.Search.Focus != ""
@@ -885,16 +990,6 @@ func (a *App) hitMotion(enterX float32, stageExiting *ui.Signal[bool]) style.Att
 				return a.scaledAttr(snugBase, snugTr, style.Enter(style.Of(style.Opacity(0), style.X(enterX))), style.Exit(searchExitBlur))
 			}
 			if inSubtab {
-				if mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
-					return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
-				}
-				// Async paginated rows arriving mid-glide crossfade directly
-				// over their in-place blurring skeleton slots with 0 delay.
-				if !a.overviewGlide.startedAt.IsZero() {
-					if c := a.uiCtx(); c != nil && c.Now().Sub(a.overviewGlide.startedAt) >= a.tune.scaleDuration(60*time.Millisecond) {
-						return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
-					}
-				}
 				return a.scaledAttr(hitMotionExitAttr, hitMotionExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 			}
 			return a.scaledAttr(hitMotionAttr, hitMotionTransition, style.Enter(style.Opacity(0)))
@@ -919,34 +1014,6 @@ func (a *App) artistHitMotion() style.Attr {
 	return style.Dynamic(func() style.Attr {
 		_ = a.sig.revTune.Get()
 		return a.scaledAttr(hitEnterDelayOnlyAttr, hitEnterDelayOnlyTransition, style.Enter(style.Opacity(0)))
-	})
-}
-
-// skeletonMotion gives trailing grid placeholders inside tileGrid/songGrid the
-// same fade+blur exit (when replaced in place by real paginated hits, when
-// returning to Overview, or when the parent subtab slides out) and a 55 ms
-// crisp fade-in when entering during an Overview -> subtab glide so crisp
-// skeletons never overlap crisp outgoing rows.
-func (a *App) skeletonMotion(stageExiting *ui.Signal[bool]) style.Attr {
-	if !a.PageMotion {
-		return style.Attr{}
-	}
-	var mountGlideGen uint64
-	if ui.Untrack(a.overviewGlideActive) {
-		c := a.uiCtx()
-		if c == nil || a.overviewGlide.startedAt.IsZero() || c.Now().Sub(a.overviewGlide.startedAt) < a.tune.scaleDuration(60*time.Millisecond) {
-			mountGlideGen = a.overviewGlide.gen
-		}
-	}
-	return style.Dynamic(func() style.Attr {
-		_ = a.sig.revTune.Get()
-		if stageExiting != nil && stageExiting.Get() {
-			return a.hitBlurOutStyle()
-		}
-		if a.overviewGlideActive() && mountGlideGen != 0 && mountGlideGen == a.overviewGlide.gen {
-			return a.scaledAttr(hitEnterDelayExitAttr, hitEnterDelayExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
-		}
-		return a.scaledAttr(hitRestExitAttr, hitRestExitTransition, style.Enter(style.Opacity(0)), style.Exit(searchExitBlur))
 	})
 }
 
@@ -1128,7 +1195,7 @@ func (a *App) searchGroups(width func() float32, stageExiting *ui.Signal[bool]) 
 						}
 						ui.Box().Key("head-sk").Style(
 							style.Position(style.Absolute), style.Left(0), style.Top(8),
-							a.skeletonMotion(stageExiting),
+							a.skeletonBlockMotion(),
 						).Children(func() {
 							skeleton(sw, 14)
 						})
@@ -1373,7 +1440,7 @@ func (a *App) focusGroup(group string) {
 				}
 			}
 		}
-		a.beginOverviewGlide(focusGroup, snugGroup, snugFromCols, snugOldSize, snugNewSize)
+		a.beginOverviewGlide(focusGroup, group == "", snugGroup, snugFromCols, snugOldSize, snugNewSize)
 	} else {
 		a.stopOverviewGlide()
 	}

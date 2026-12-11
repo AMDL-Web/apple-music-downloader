@@ -626,3 +626,128 @@ func TestSearchCacheMissSkeletonTransition(t *testing.T) {
 		t.Fatalf("cache-miss arrival snapped too abruptly on frame 1: earlyVsSettled=%.2f vs loadingVsSettled=%.2f", earlyVsSettled, loadingVsSettled)
 	}
 }
+
+// TestSearchSubtabReturnBoundedLayersAndCrossDeBlur verifies two guarantees
+// on realistic multi-page search subtabs (35 albums, 48 songs):
+//  1. Returning Albums -> Overview, Songs -> Overview, and switching
+//     Albums -> Songs allocate at most a handful of block-level GPU effect
+//     layers per frame (<= 4) instead of dozens of per-card blur targets.
+//  2. During Songs -> Overview, Albums (positioned above the downward-gliding
+//     Songs rows) enters through a blur-to-sharp layer so crisp gliding songs
+//     never collide with crisp incoming albums.
+func TestSearchSubtabReturnBoundedLayersAndCrossDeBlur(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+
+	albums := make([]client.SearchHit, 35)
+	for i := range albums {
+		albums[i] = client.SearchHit{
+			Type:        "album",
+			ID:          fmt.Sprintf("alb-%d", i+1),
+			Name:        fmt.Sprintf("Album Perf %d", i+1),
+			ArtistName:  "MyGO!!!!!",
+			ReleaseDate: "2024",
+			URL:         fmt.Sprintf("https://music.apple.com/jp/album/p/%d", i+1),
+		}
+	}
+	songs := make([]client.SearchHit, 48)
+	for i := range songs {
+		songs[i] = client.SearchHit{
+			Type:       "song",
+			ID:         fmt.Sprintf("song-%d", i+1),
+			Name:       fmt.Sprintf("Song Perf %d", i+1),
+			ArtistName: "MyGO!!!!!",
+			AlbumName:  "Album Perf 1",
+			DurationMS: 210_000,
+			URL:        fmt.Sprintf("https://music.apple.com/jp/song/p/%d", i+1),
+		}
+	}
+	artists := []client.SearchHit{
+		{Type: "artist", ID: "ar-1", Name: "Artist Perf 1", URL: "https://music.apple.com/jp/artist/1"},
+	}
+
+	s := a.Store
+	s.SetOmniText("mygo")
+	s.WantSearch("mygo")
+	s.Search.Term = "mygo"
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{
+		Albums:  &client.HitGroup{Items: albums, NextOffset: 0},
+		Songs:   &client.HitGroup{Items: songs, NextOffset: 0},
+		Artists: &client.HitGroup{Items: artists, NextOffset: 0},
+	}
+
+	tt := ui.NewTester(a.View, 1280, 900)
+	tt.SetScale(1)
+	tt.Frame()
+	for range 20 {
+		tt.Frame()
+	}
+
+	measureTransition := func(label string, trigger func(), maxAllowedPerFrame int) (peakLayers int, lateLayers int) {
+		trigger()
+		for frame := range 18 {
+			before := tt.Stats().Layers
+			tt.Frame()
+			delta := tt.Stats().Layers - before
+			if delta > peakLayers {
+				peakLayers = delta
+			}
+			// Frames 10..15 (160..240ms) are past the 140ms exit blur window;
+			// layers here come from entering blur-to-sharp groups.
+			if frame >= 10 && frame <= 15 {
+				lateLayers += delta
+			}
+		}
+		if peakLayers > maxAllowedPerFrame {
+			t.Fatalf("%s: peak GPU layers/frame = %d, exceeds single-block budget %d", label, peakLayers, maxAllowedPerFrame)
+		}
+		return peakLayers, lateLayers
+	}
+
+	// Open Albums (35 items), settle, then return Albums -> Overview.
+	a.focusGroup("albums")
+	for range 30 {
+		tt.Frame()
+	}
+	albPeak, _ := measureTransition("Albums -> Overview (35 albums)", func() { a.focusGroup("") }, 4)
+	if albPeak == 0 {
+		t.Fatalf("Albums -> Overview: expected block blur exit layer on near-extra, got 0 layers")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// Open Songs (48 items), settle, then return Songs -> Overview.
+	a.focusGroup("songs")
+	for range 30 {
+		tt.Frame()
+	}
+	songPeak, songLate := measureTransition("Songs -> Overview (48 songs)", func() { a.focusGroup("") }, 4)
+	if songPeak == 0 {
+		t.Fatalf("Songs -> Overview: expected block blur layers, got 0")
+	}
+	if songLate == 0 {
+		t.Fatalf("Songs -> Overview: expected Albums above gliding Songs to animate Blur->0 past 140ms, got 0 late layers")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// Subtab -> Subtab: Albums (35 items) -> Songs (48 items).
+	a.focusGroup("albums")
+	for range 30 {
+		tt.Frame()
+	}
+	subPeak, _ := measureTransition("Albums -> Songs (35 -> 48)", func() { a.focusGroup("songs") }, 3)
+	if subPeak == 0 {
+		t.Fatalf("Albums -> Songs: expected single visible-band blur layer on exit, got 0")
+	}
+}
