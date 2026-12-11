@@ -104,8 +104,13 @@ func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
 }
 
 func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit, bool) {
+	h, _, ok := a.hitIndexByKey(hits, target)
+	return h, ok
+}
+
+func (a *App) hitIndexByKey(hits []client.SearchHit, target string) (client.SearchHit, int, bool) {
 	seen := make(map[string]int, len(hits))
-	for _, h := range hits {
+	for i, h := range hits {
 		hk := a.hitKey(h)
 		k := hk
 		if n := seen[hk]; n > 0 {
@@ -113,10 +118,10 @@ func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit
 		}
 		seen[hk]++
 		if k == target {
-			return h, true
+			return h, i, true
 		}
 	}
-	return client.SearchHit{}, false
+	return client.SearchHit{}, -1, false
 }
 
 // tileGrid lays hits out as tiles of their covers, rows filling width.
@@ -141,14 +146,20 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 		}, func(it keyedHitKey) string {
 			return key + ":" + it.key + "\x00" + it.url
 		}, func(it keyedHitKey) {
-			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
+			if h, idx, ok := a.hitIndexByKey(ui.Untrack(hits), it.key); ok {
 				liveHit := func() client.SearchHit {
 					if cur, ok := a.hitByKey(hits(), it.key); ok {
 						return cur
 					}
 					return h
 				}
-				a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer)
+				var enterX float32
+				if !inArtistLayer && a.overviewGlide.snugGroup == key && a.overviewGlide.snugFromCols > 0 && idx >= a.overviewGlide.snugFromCols {
+					if xs := ui.Untrack(hits); ui.Untrack(whole) && len(xs) == tileGridColumns(ui.Untrack(width), len(xs)) {
+						enterX = float32(idx) * (a.overviewGlide.snugOldSize - a.overviewGlide.snugNewSize)
+					}
+				}
+				a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer, enterX)
 			}
 		})
 	})
@@ -159,7 +170,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 // and a playlist's downloads it, or opens the download a mark names; both
 // carry the best quality and one control, which downloads it or says it is
 // in the queue or the library (tileControl). An artist's opens its albums.
-func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool) {
+func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, enterX float32) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
 	radius := float32(radiusCover)
@@ -170,10 +181,14 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
-	tile := ui.Column().Key(key).Style(
+	tileAttrs := []mygostyle.Attr{
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }),
 		mygostyle.Gap(10),
-	)
+	}
+	if !inArtistLayer {
+		tileAttrs = append(tileAttrs, a.hitMotion(enterX))
+	}
+	tile := ui.Column().Key(key).Style(tileAttrs...)
 	tile.Children(func() {
 		hover := ui.NewSignal(false)
 		art := ui.Box().Key("art").Style(
@@ -690,10 +705,14 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
-	card := ui.Row().Key(key).Style(
+	cardAttrs := []mygostyle.Attr{
 		stSongCardBase,
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-	)
+	}
+	if !inArtistLayer {
+		cardAttrs = append(cardAttrs, a.hitMotion(0))
+	}
+	card := ui.Row().Key(key).Style(cardAttrs...)
 	focusRingWhen(card, radiusTile, func() bool {
 		if !isSelected() {
 			return false

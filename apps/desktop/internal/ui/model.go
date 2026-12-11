@@ -132,9 +132,10 @@ type App struct {
 	// DemoActiveScenario names the active interactive demo scenario pill.
 	DemoActiveScenario string
 	// PageMotion moves the album page in and out over the screen it opens
-	// from (flight.go), and slides segmented views between tabs
-	// (switch_motion.go); without it the screens change at once, as tests
-	// need, whose clock stands still between Advances.
+	// from (flight.go), glides shared search groups between Overview and a
+	// single group (groupMotion), and slides independent segmented views
+	// between tabs (switch_motion.go); without it the screens change at once,
+	// as tests need, whose clock stands still between Advances.
 	PageMotion bool
 	// Capture renders the window as it shows, as PNG, for the tuning
 	// panel's film (tuneFilm); nil where there is no window.
@@ -249,9 +250,12 @@ type App struct {
 	// page (groupMore).
 	groupsMoreAt map[string]time.Time
 	// searchSlide and artistSlide drive unified 140 ms directional micro-slides
-	// for search tab/region switches and artist shelf switches.
-	searchSlide searchSlideState
-	artistSlide artistSlideState
+	// for search single-group/region switches and artist shelf switches;
+	// overviewGlide scopes Overview <-> single-group shared-element transitions
+	// to active tab switches so resizes and sidebar slides never lag or overlap.
+	searchSlide   searchSlideState
+	overviewGlide overviewGlideState
+	artistSlide   artistSlideState
 	// artistFly moves an artist's avatar between its search tile and the
 	// inline artist header while the two views crossfade.
 	artistFly artistFlight
