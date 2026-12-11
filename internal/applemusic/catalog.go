@@ -438,6 +438,30 @@ func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserT
 	return out, nil
 }
 
+// PlaylistSummary fetches a catalog playlist's display metadata (name, curator,
+// artwork and palette) in a single catalog request without paging through its
+// track list. For private (pl.u-) playlists with a media-user-token, it applies
+// the same best-effort library artwork enrichment as Playlist.
+func (c *CatalogClient) PlaylistSummary(ctx context.Context, storefront, id, mediaUserToken string) (Collection, error) {
+	var resp catalogPlaylistResponse
+	params := url.Values{}
+	c.setLanguage(params)
+	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/playlists/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
+		return Collection{}, err
+	}
+	if len(resp.Data) == 0 {
+		return Collection{}, fmt.Errorf("playlist %s not found", id)
+	}
+	playlist := resp.Data[0]
+	artworkURL := playlist.Attributes.Artwork.URL
+	if mediaUserToken != "" && strings.HasPrefix(id, "pl.u-") {
+		artworkURL = firstNonEmpty(c.libraryArtworkURL(ctx, storefront, id, mediaUserToken), artworkURL)
+	}
+	out := mapPlaylistSummary(playlist)
+	out.ArtworkURL = artworkURL
+	return out, nil
+}
+
 // libraryArtworkURL fetches a private playlist's cover from the owner's
 // library copy: the catalog playlist is re-requested with include=library and
 // the Media-User-Token header, and the artwork hangs off the returned

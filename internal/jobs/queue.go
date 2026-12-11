@@ -117,6 +117,7 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer m.wake.broadcast()
+	defer m.prefetchWake.broadcast()
 
 	// ListRecoverableJobs lists the running jobs first; place them before the
 	// first queued job.

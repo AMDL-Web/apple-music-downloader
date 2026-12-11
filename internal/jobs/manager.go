@@ -60,9 +60,15 @@ type Manager struct {
 	// wake tells idle workers that a job may have become claimable.
 	wake signal
 	// pickWake tells the picker a record may have work; resolveWake tells
-	// the resolver a pending add may be resolvable.
-	pickWake    signal
-	resolveWake signal
+	// the resolver a pending add may be resolvable; prefetchWake tells the
+	// metadata prefetcher a queued job lacks display metadata.
+	pickWake     signal
+	resolveWake  signal
+	prefetchWake signal
+	// prefetchTried records queued job IDs whose metadata prefetch was already
+	// attempted in this manager session, guarded by mu, so failing lookups do
+	// not spin-retry before a worker claims the run.
+	prefetchTried map[string]bool
 	// backoff holds records the picker passes over after a failed run with no
 	// slot to carry the failure, guarded by mu (noteRecordRunEnd).
 	backoff map[recordKey]recordBackoff
@@ -105,6 +111,7 @@ func NewManager(store *db.Store, hub *events.Hub, processor Processor, workers i
 		logger: logger, cancels: map[string]context.CancelCauseFunc{}, finalizing: map[string]bool{}, workers: workers,
 		capacity: queueCapacity, unclaimable: map[string]bool{}, workerDone: make(chan struct{}),
 		backoff: map[recordKey]recordBackoff{}, liveNotices: map[string]liveWaitEntry{},
+		prefetchTried: map[string]bool{},
 	}
 }
 
@@ -253,7 +260,7 @@ func (m *Manager) Start(ctx context.Context) {
 	m.started = true
 	m.startedAtomic.Store(true)
 	m.workerCancel = cancel
-	m.workerWG.Add(m.workers + 2)
+	m.workerWG.Add(m.workers + 3)
 	m.lifecycleMu.Unlock()
 
 	for i := 0; i < m.workers; i++ {
@@ -266,6 +273,10 @@ func (m *Manager) Start(ctx context.Context) {
 	go func() {
 		defer m.workerWG.Done()
 		m.resolver(workerCtx, resolveInterval)
+	}()
+	go func() {
+		defer m.workerWG.Done()
+		m.prefetcher(workerCtx)
 	}()
 	go func() {
 		m.workerWG.Wait()

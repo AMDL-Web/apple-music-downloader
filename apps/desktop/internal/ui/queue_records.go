@@ -110,30 +110,15 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 	menu := func(m *ui.Menu) { a.rowMenu(m, curRecord(), nil) }
 	row.ContextMenu(menu)
 	row.Children(func() {
-		recordCoverTone := func(r *store.Record) (color, dim float32) {
-			color, dim = 0.35, 0.2
-			switch {
-			case r.State == domain.RecordComplete:
-				color, dim = 1, 0
-			case failedOf(r):
-				dim = 0.3
-			}
-			return color, dim
-		}
 		cover := a.rowCover(func() rowCoverState {
 			_ = a.recordRev(ref)
 			_ = a.sig.revQueue.Get()
 			_ = a.sig.revJobStatus.Get()
 			r := curRecord()
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
-			color, dim := recordCoverTone(r)
-			return rowCoverState{url: r.Artwork.URL, pal: pal, color: color, dim: dim}
+			return rowCoverState{url: r.Artwork.URL, pal: pal, color: 1, dim: 0}
 		})
-		a.flySourceCoverFn(cover, from, radiusInner,
-			func() float32 { c, _ := recordCoverTone(curRecord()); return c },
-			func() float32 { _, d := recordCoverTone(curRecord()); return d },
-			nil,
-		)
+		a.flySourceCover(cover, from, radiusInner, 1, 0, 0, style.Color{})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.recordRev(ref)

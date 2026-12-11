@@ -486,18 +486,15 @@ func (a *App) panelMini(item *ui.Store[panelMiniSnap]) {
 		return item.Peek().asJob()
 	}
 	coverMemo := item.Select(func(st *panelMiniSnap) struct {
-		url    string
-		bg     string
-		queued bool
+		url string
+		bg  string
 	} {
 		return struct {
-			url    string
-			bg     string
-			queued bool
+			url string
+			bg  string
 		}{
-			url:    st.ArtworkURL,
-			bg:     st.BgColor,
-			queued: st.Status == domain.JobQueued,
+			url: st.ArtworkURL,
+			bg:  st.BgColor,
 		}
 	})
 	nameMemo := item.Select(func(st *panelMiniSnap) string { return st.asJob().Name() })
@@ -510,10 +507,6 @@ func (a *App) panelMini(item *ui.Store[panelMiniSnap]) {
 		widgets.ShowCover(func() widgets.Cover {
 			cv := coverMemo.Get()
 			pal := ParsePalette(cv.bg, "", "", "", "")
-			color, dim := float32(0.65), float32(0)
-			if cv.queued {
-				color, dim = 0, 0.2
-			}
 			return widgets.Cover{
 				ArtTemplate: cv.url,
 				ArtPx:       64,
@@ -522,8 +515,7 @@ func (a *App) panelMini(item *ui.Store[panelMiniSnap]) {
 				Placeholder: pal.Bg,
 				Size:        32,
 				Radius:      radiusInner,
-				Color:       color,
-				Dim:         dim,
+				Color:       1,
 			}
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {

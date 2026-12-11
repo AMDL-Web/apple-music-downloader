@@ -83,6 +83,27 @@ func (s *Store) QueuedJobIDs(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// ListQueuedJobsWithoutTitle returns up to limit queued jobs that still have
+// an empty title, in claim order (priority, queue_order, rowid), so metadata
+// prefetch fills the runs closest to starting first.
+func (s *Store) ListQueuedJobsWithoutTitle(ctx context.Context, limit int) ([]domain.Job, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status = ? AND j.title = '' ORDER BY j.priority ASC, j.queue_order ASC, j.rowid ASC LIMIT ?`,
+		string(domain.JobQueued), sqlLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Job, 0)
+	for rows.Next() {
+		job, scanErr := scanJobBase(rows)
+		if scanErr != nil && !errors.Is(scanErr, ErrCorruptOverrides) {
+			return nil, scanErr
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}
+
 // Placement says where MoveQueuedJob puts a job in the run order. Exactly one
 // field is set: Before or After name another queued job, Edge is EdgeFirst or
 // EdgeLast.

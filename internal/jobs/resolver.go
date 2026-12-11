@@ -42,6 +42,7 @@ func (m *Manager) SetCatalog(c Catalog) {
 	m.catalog = c
 	m.catalogMu.Unlock()
 	m.resolveWake.broadcast()
+	m.prefetchWake.broadcast()
 }
 
 func (m *Manager) catalogReads() Catalog {
