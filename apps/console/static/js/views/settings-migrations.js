@@ -430,10 +430,10 @@ function SafetyStage({ facts }) {
 
 function OptionsStage({ isFlac, scope, onScope, preserveMtime, onPreserveMtime, coverMode, onCoverMode, probe, scanning }) {
   return html`<div class="migration-options">
-    <div class="migration-option-row">
+    <div class="migration-option-row" data-wide="">
       <div class="migration-option-text">
         <span class="migration-option-label">Library scope</span>
-        <span class="migration-option-help">Scan tracks tracked in amdl.db or every matching file in downloads_dir.</span>
+        <span class="migration-option-help">Scan tracked library records or every matching file in downloads_dir.</span>
       </div>
       <${Segmented} label="Library scope" size="sm" options=${SCOPES} value=${scope} onChange=${onScope} />
     </div>

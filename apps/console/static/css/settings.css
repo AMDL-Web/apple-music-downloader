@@ -1368,8 +1368,13 @@
 
 .migration-option-row[data-wide] {
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-start;
   gap: var(--s-2);
+}
+
+.migration-options-summary {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .migration-option-text {

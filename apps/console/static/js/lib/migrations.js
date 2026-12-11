@@ -182,7 +182,7 @@ export function flacReviewCategories(probe) {
       explain: 'Apple Music delivered damaged ALAC frames; transcoded FLAC is not strictly lossless.',
       items: (probe.damaged_files || []).map((f) => ({
         path: f.path,
-        meta: f.damaged_escape_frames ? `${count(f.damaged_escape_frames)} frames` : f.patched_packets ? `${count(f.patched_packets)} patched` : 'Source damaged',
+        meta: f.damaged_escape_frames ? plural(f.damaged_escape_frames, 'frame', 'frames') : f.patched_packets ? `${count(f.patched_packets)} patched` : 'Source damaged',
       })),
     });
   }

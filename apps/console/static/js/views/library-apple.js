@@ -387,9 +387,9 @@ function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
         ${q ? html`<span class="apple-bulk-filter">Filter: “${q}”</span>` : null}
       </div>
       ${!state.loading && p && p.eligible === 0
-        ? html`<p class="apple-bulk-sub">Every matching item is already downloaded, queued, or unavailable.</p>`
+        ? html`<p class="apple-bulk-sub">All matching items are already downloaded, queued, or unavailable.</p>`
         : !state.loading && p && kind === 'albums' && p.eligible > 0
-          ? html`<p class="apple-bulk-sub">Albums are queued individually so existing tracks are skipped automatically.</p>`
+          ? html`<p class="apple-bulk-sub">Queued per album; tracks already on disk are skipped.</p>`
           : null}
     </div>
 
