@@ -74,7 +74,7 @@ func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"Choose scope & start",
-		"SCAN SCOPE",
+		"Scan scope",
 		"Keep original modified date",
 		"Back",
 		"Upgrade 312 files",
@@ -219,10 +219,10 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 			MinVersion: "2.5.0",
 			State:      client.UpgradeStateIdle,
 			Options: client.UpgradeOptions{
-				Scope:                 client.UpgradeScopeDB,
-				PreserveModTime:       client.UpgradeBoolPtr(true),
-				CompressionLevel:      client.UpgradeIntPtr(5),
-				RefetchOversizedCover: client.UpgradeBoolPtr(true),
+				Scope:            client.UpgradeScopeDB,
+				PreserveModTime:  client.UpgradeBoolPtr(true),
+				CompressionLevel: client.UpgradeIntPtr(5),
+				CoverMode:        client.UpgradeCoverModeOversized,
 			},
 			Probe: &client.UpgradeProbeSummary{
 				Scanned:         1420,
@@ -272,9 +272,12 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"Choose scope & start",
-		"SCAN SCOPE",
+		"Scan scope",
 		"Keep original modified date",
-		"Re-fetch >16 MiB PNG covers as JPEG",
+		"Embedded cover",
+		"All to JPEG",
+		"Oversized only",
+		"Keep original",
 		"Convert 588 files to FLAC",
 	} {
 		if !tt.HasText(want) {
@@ -294,9 +297,9 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	// U-02: switching between Ready (oversized warning), Scanning (progress bar),
 	// and Ready (no oversized covers) must keep the options panel Y strictly constant.
 	scopeRect := func(label string) ui.Rect {
-		r, ok := tt.Find("SCAN SCOPE")
+		r, ok := tt.Find("Scan scope")
 		if !ok {
-			t.Fatalf("%s: missing SCAN SCOPE in %q", label, tt.Texts())
+			t.Fatalf("%s: missing Scan scope in %q", label, tt.Texts())
 		}
 		return r
 	}

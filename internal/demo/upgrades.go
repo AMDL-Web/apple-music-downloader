@@ -125,12 +125,12 @@ func (u *demoUpgradeState) applyScenario(toolID, scenario string, now time.Time)
 		if ts.tool.Options.CompressionLevel != nil {
 			level = *ts.tool.Options.CompressionLevel
 		}
-		refetch := true
-		if ts.tool.Options.RefetchOversizedCover != nil {
-			refetch = *ts.tool.Options.RefetchOversizedCover
+		coverMode := client.UpgradeCoverModeOversized
+		if ts.tool.Options.CoverMode != "" {
+			coverMode = ts.tool.Options.CoverMode
 		}
 		opts.CompressionLevel = client.UpgradeIntPtr(level)
-		opts.RefetchOversizedCover = client.UpgradeBoolPtr(refetch)
+		opts.CoverMode = coverMode
 	}
 
 	t := now
@@ -554,7 +554,7 @@ func applyDemoOptions(dst *client.UpgradeOptions, opts client.UpgradeOptions) {
 	if opts.CompressionLevel != nil {
 		dst.CompressionLevel = opts.CompressionLevel
 	}
-	if opts.RefetchOversizedCover != nil {
-		dst.RefetchOversizedCover = opts.RefetchOversizedCover
+	if opts.CoverMode != "" {
+		dst.CoverMode = opts.CoverMode
 	}
 }

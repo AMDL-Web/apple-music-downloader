@@ -329,6 +329,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			Store:        store,
 			DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
 			FreeSpaceFn:  api.FreeDiskSpace,
+			Logger:       logSystem.Logger.With("component", "upgrade"),
 			RefetchCoverJPEG: func(ctx context.Context, songID string) ([]byte, error) {
 				cfgNow := cfgStore.Get()
 				sf, _ := downloader.AccountStorefront(ctx)

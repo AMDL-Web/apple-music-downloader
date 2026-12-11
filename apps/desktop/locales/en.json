@@ -3153,8 +3153,13 @@
   "upgradeFLACFactCoverBody": "Oversized PNG covers can auto-refetch as JPEG on the next step.",
   "upgradeFLACFactSafetyTitle": "Safe & cancellable",
   "upgradeFLACFactSafetyBody": "Old .m4a is removed only after .flac verifies and DB syncs.",
-  "upgradeFLACRefetchCoverLabel": "Re-fetch >16 MiB PNG covers as JPEG",
-  "upgradeFLACRefetchCoverDesc": "Fetches from Apple Music so oversized covers aren’t skipped.",
+  "upgradeFLACCoverModeLabel": "Embedded cover",
+  "upgradeFLACCoverModeAllJPEG": "All to JPEG",
+  "upgradeFLACCoverModeOversized": "Oversized only",
+  "upgradeFLACCoverModeNone": "Keep original",
+  "upgradeFLACCoverModeAllJPEGDesc": "Converts non-JPEG embedded covers to JPEG for smaller size",
+  "upgradeFLACCoverModeOversizedDesc": "Replaces only covers over 16 MiB with JPEG; others stay as-is",
+  "upgradeFLACCoverModeNoneDesc": "Keeps original covers; tracks over 16 MiB fail and are skipped",
   "upgradeFLACOversizedNotice": "{count} tracks carry >16 MiB embedded PNG covers",
   "@upgradeFLACOversizedNotice": {
     "placeholders": {

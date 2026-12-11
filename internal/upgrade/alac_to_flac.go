@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,6 +37,7 @@ type ALACToFLACTool struct {
 	DownloadsDir     func() string
 	FreeSpaceFn      func(dir string) (uint64, error)
 	RefetchCoverJPEG func(ctx context.Context, songID string) ([]byte, error)
+	Logger           *slog.Logger
 	Concurrency      int
 }
 
@@ -43,10 +45,10 @@ func (t *ALACToFLACTool) ID() string         { return ToolIDALACToFLAC }
 func (t *ALACToFLACTool) MinVersion() string { return "2.5.0" }
 func (t *ALACToFLACTool) DefaultOptions() Options {
 	return Options{
-		Scope:                 ScopeDB,
-		PreserveModTime:       BoolPtr(true),
-		CompressionLevel:      IntPtr(5),
-		RefetchOversizedCover: BoolPtr(true),
+		Scope:            ScopeDB,
+		PreserveModTime:  BoolPtr(true),
+		CompressionLevel: IntPtr(5),
+		CoverMode:        CoverModeOversized,
 	}
 }
 
@@ -206,7 +208,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 	scope := opts.EffectiveScope()
 	preserveMtime := opts.EffectivePreserveModTime()
 	level := opts.EffectiveCompressionLevel()
-	refetchCover := opts.EffectiveRefetchOversizedCover()
+	coverMode := media.FLACCoverMode(opts.EffectiveCoverMode())
 
 	candidates, err := t.collectCandidates(ctx, scope)
 	if err != nil {
@@ -312,7 +314,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 	emit(filepath.Base(todo[0].cand.path))
 
 	var refetchFn func(ctx context.Context, songID string) ([]byte, error)
-	if refetchCover && t.RefetchCoverJPEG != nil {
+	if coverMode != media.FLACCoverModeNone && t.RefetchCoverJPEG != nil {
 		refetchFn = t.RefetchCoverJPEG
 	}
 
@@ -349,6 +351,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 					CompressionLevel: level,
 					PreserveModTime:  preserveMtime,
 					FreeSpaceFn:      t.FreeSpaceFn,
+					CoverMode:        coverMode,
 					RefetchCoverJPEG: refetchFn,
 					SongID:           songID,
 					OnCommitted:      onCommitted,
@@ -368,6 +371,9 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 				case merr != nil:
 					summary.Failed++
 					summary.LastError = merr.Error()
+					if t.Logger != nil {
+						t.Logger.Warn("alac-to-flac track failed and skipped", "path", item.cand.path, "error", merr)
+					}
 				case res.Migrated:
 					summary.Migrated++
 					summary.BytesWritten += res.NewSize

@@ -1,10 +1,14 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +19,28 @@ import (
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
+)
+
+// ErrOversizedCover is returned when an embedded cover exceeds FLAC's 16 MiB
+// METADATA_BLOCK_PICTURE limit and CoverMode is FLACCoverModeNone (or JPEG
+// replacement cannot fit under the limit).
+var ErrOversizedCover = errors.New("embedded cover exceeds FLAC 16 MiB picture block limit")
+
+// FLACCoverMode controls how MigrateALACToFLAC handles embedded artwork during
+// ALAC-to-FLAC conversion.
+type FLACCoverMode string
+
+const (
+	// FLACCoverModeOversized replaces only embedded covers exceeding FLAC's
+	// 16 MiB picture block limit with JPEG (default).
+	FLACCoverModeOversized FLACCoverMode = "oversized"
+	// FLACCoverModeAllJPEG converts or re-fetches all non-JPEG (and oversized)
+	// embedded covers as JPEG.
+	FLACCoverModeAllJPEG FLACCoverMode = "all_jpeg"
+	// FLACCoverModeNone never replaces embedded covers; encountering a cover
+	// exceeding FLAC's 16 MiB limit returns ErrOversizedCover so the track is
+	// skipped with an explicit error and its source .m4a stays untouched.
+	FLACCoverModeNone FLACCoverMode = "none"
 )
 
 // ALACToFLACProbeStatus classifies a local audio file for lossless ALAC-to-FLAC
@@ -57,10 +83,14 @@ type ALACToFLACMigrateOptions struct {
 	// FreeSpaceFn optionally returns available free bytes on the target volume
 	// before staging conversion.
 	FreeSpaceFn func(dir string) (uint64, error)
-	// RefetchCoverJPEG is optionally invoked when the source .m4a carries an
-	// embedded cover exceeding FLAC's 16 MiB METADATA_BLOCK_PICTURE limit. It
-	// receives the catalog song ID (from DB or MP4 cnID atom) and returns JPEG
-	// bytes to embed instead; returning nil/error falls back to skipping embed.
+	// CoverMode controls embedded cover handling: FLACCoverModeOversized
+	// (default), FLACCoverModeAllJPEG, or FLACCoverModeNone.
+	CoverMode FLACCoverMode
+	// RefetchCoverJPEG is optionally invoked when replacing an embedded cover
+	// with JPEG (oversized covers in FLACCoverModeOversized, or any non-JPEG /
+	// oversized cover in FLACCoverModeAllJPEG). It receives the catalog song ID
+	// (from DB or MP4 cnID atom) and returns JPEG bytes; when nil or on error,
+	// local PNG-to-JPEG transcoding is attempted when possible.
 	RefetchCoverJPEG func(ctx context.Context, songID string) ([]byte, error)
 	// SongID optionally supplies the Apple Music catalog track ID for
 	// RefetchCoverJPEG when known from amdl.db.
@@ -347,12 +377,31 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 	}
 	songID := firstNonEmpty(opts.SongID, catalogSongID)
 
+	coverMode := opts.CoverMode
+	if coverMode == "" {
+		coverMode = FLACCoverModeOversized
+	}
 	coverRefetched := false
 	if len(cover) > 0 {
-		if _, oversized, _ := encodeFLACPicturePayload(cover); oversized && opts.RefetchCoverJPEG != nil && songID != "" {
-			if freshJPEG, rerr := opts.RefetchCoverJPEG(ctx, songID); rerr == nil && len(freshJPEG) > 0 {
-				if _, stillOversized, _ := encodeFLACPicturePayload(freshJPEG); !stillOversized {
-					cover = freshJPEG
+		_, oversized, _ := encodeFLACPicturePayload(cover)
+		switch coverMode {
+		case FLACCoverModeNone:
+			if oversized {
+				return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
+			}
+		case FLACCoverModeAllJPEG:
+			if !isJPEGBytes(cover) || oversized {
+				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
+					cover = fresh
+					coverRefetched = true
+				} else if oversized {
+					return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
+				}
+			}
+		default: // FLACCoverModeOversized
+			if oversized {
+				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
+					cover = fresh
 					coverRefetched = true
 				}
 			}
@@ -570,4 +619,37 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 		cover = mp4Tags.Pictures[0].Data
 	}
 	return tags, cover, catalogSongID, nil
+}
+
+func isJPEGBytes(data []byte) bool {
+	return len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
+}
+
+// replaceCoverAsJPEG obtains a compact JPEG replacement for an embedded cover:
+// first preferring Apple Music's native JPEG via refetchFn when songID is known,
+// and falling back to local Go image transcoding (e.g. PNG -> JPEG q92).
+func replaceCoverAsJPEG(ctx context.Context, src []byte, songID string, refetchFn func(ctx context.Context, songID string) ([]byte, error)) ([]byte, bool) {
+	if refetchFn != nil && songID != "" {
+		if freshJPEG, err := refetchFn(ctx, songID); err == nil && len(freshJPEG) > 0 {
+			if _, stillOversized, _ := encodeFLACPicturePayload(freshJPEG); !stillOversized {
+				return freshJPEG, true
+			}
+		}
+	}
+	img, _, err := image.Decode(bytes.NewReader(src))
+	if err != nil {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 92}); err != nil {
+		return nil, false
+	}
+	out := buf.Bytes()
+	if len(out) == 0 {
+		return nil, false
+	}
+	if _, stillOversized, _ := encodeFLACPicturePayload(out); stillOversized {
+		return nil, false
+	}
+	return out, true
 }

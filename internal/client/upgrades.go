@@ -16,6 +16,10 @@ const (
 	UpgradeScopeDB  = "db"
 	UpgradeScopeDir = "dir"
 
+	UpgradeCoverModeAllJPEG   = "all_jpeg"
+	UpgradeCoverModeOversized = "oversized"
+	UpgradeCoverModeNone      = "none"
+
 	UpgradeStateIdle      = "idle"
 	UpgradeStateScanning  = "scanning"
 	UpgradeStateRunning   = "running"
@@ -32,10 +36,10 @@ func UpgradeIntPtr(n int) *int { return &n }
 
 // UpgradeOptions configures a scan or run of an upgrade migration tool.
 type UpgradeOptions struct {
-	Scope                 string `json:"scope,omitempty"`
-	PreserveModTime       *bool  `json:"preserve_mtime,omitempty"`
-	CompressionLevel      *int   `json:"flac_compression_level,omitempty"`
-	RefetchOversizedCover *bool  `json:"refetch_oversized_cover,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+	PreserveModTime  *bool  `json:"preserve_mtime,omitempty"`
+	CompressionLevel *int   `json:"flac_compression_level,omitempty"`
+	CoverMode        string `json:"cover_mode,omitempty"`
 }
 
 // UpgradeProbeSummary summarizes a read-only upgrade scan.

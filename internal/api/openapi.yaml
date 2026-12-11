@@ -7699,9 +7699,10 @@ components:
           minimum: 0
           maximum: 8
           description: FLAC compression level (0-8, default 5) used by alac-to-flac-v1.
-        refetch_oversized_cover:
-          type: boolean
-          description: When alac-to-flac-v1 encounters an embedded cover exceeding FLAC's 16 MiB picture block limit, re-fetch a JPEG cover from Apple Music (default true).
+        cover_mode:
+          type: string
+          enum: [all_jpeg, oversized, none]
+          description: Embedded cover policy for alac-to-flac-v1 ("all_jpeg" converts all non-JPEG covers to JPEG, "oversized" replaces only covers > 16 MiB with JPEG [default], "none" keeps original covers and fails/skips tracks exceeding 16 MiB).
     UpgradeProbeSummary:
       type: object
       required: [scanned, actionable, compliant, unsupported, missing, estimated_bytes, scope]

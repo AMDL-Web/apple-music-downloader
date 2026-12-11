@@ -93,8 +93,8 @@ func (a *App) migrationSettingsRow(toolID string) {
 				_ = a.sig.revServer.Get()
 				return a.toolStatText(toolID)
 			}).Style(
-				style.Font(MonoFont), style.FontSize(12), style.FontWeight(600),
-				style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true),
+				metaStyle(12), style.FontWeight(600),
+				style.SingleLine(true), style.NoShrink(true),
 				style.TextColor(func() style.Color {
 					_ = a.sig.revServer.Get()
 					return a.toolStatColor(toolID)

@@ -11857,28 +11857,88 @@ func (msgs Messages) UpgradeFLACFactSafetyBody() string {
 	return Catalog.Format(msgs.locale, "upgradeFLACFactSafetyBody", nil)
 }
 
-// UpgradeFLACRefetchCoverLabel says "Re-fetch >16 MiB PNG covers as JPEG"
+// UpgradeFLACCoverModeLabel says "Embedded cover"
 // in the language the app shows.
-func UpgradeFLACRefetchCoverLabel() string {
-	return i18n.Say(func(l string) string { return In(l).UpgradeFLACRefetchCoverLabel() })
+func UpgradeFLACCoverModeLabel() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeLabel() })
 }
 
-// UpgradeFLACRefetchCoverLabel says "Re-fetch >16 MiB PNG covers as JPEG"
+// UpgradeFLACCoverModeLabel says "Embedded cover"
 // in the language of msgs.
-func (msgs Messages) UpgradeFLACRefetchCoverLabel() string {
-	return Catalog.Format(msgs.locale, "upgradeFLACRefetchCoverLabel", nil)
+func (msgs Messages) UpgradeFLACCoverModeLabel() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeLabel", nil)
 }
 
-// UpgradeFLACRefetchCoverDesc says "Fetches from Apple Music so oversized covers aren’t skipped."
+// UpgradeFLACCoverModeAllJPEG says "All to JPEG"
 // in the language the app shows.
-func UpgradeFLACRefetchCoverDesc() string {
-	return i18n.Say(func(l string) string { return In(l).UpgradeFLACRefetchCoverDesc() })
+func UpgradeFLACCoverModeAllJPEG() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeAllJPEG() })
 }
 
-// UpgradeFLACRefetchCoverDesc says "Fetches from Apple Music so oversized covers aren’t skipped."
+// UpgradeFLACCoverModeAllJPEG says "All to JPEG"
 // in the language of msgs.
-func (msgs Messages) UpgradeFLACRefetchCoverDesc() string {
-	return Catalog.Format(msgs.locale, "upgradeFLACRefetchCoverDesc", nil)
+func (msgs Messages) UpgradeFLACCoverModeAllJPEG() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeAllJPEG", nil)
+}
+
+// UpgradeFLACCoverModeOversized says "Oversized only"
+// in the language the app shows.
+func UpgradeFLACCoverModeOversized() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeOversized() })
+}
+
+// UpgradeFLACCoverModeOversized says "Oversized only"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeOversized() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeOversized", nil)
+}
+
+// UpgradeFLACCoverModeNone says "Keep original"
+// in the language the app shows.
+func UpgradeFLACCoverModeNone() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeNone() })
+}
+
+// UpgradeFLACCoverModeNone says "Keep original"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeNone() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeNone", nil)
+}
+
+// UpgradeFLACCoverModeAllJPEGDesc says "Converts non-JPEG embedded covers to JPEG for smaller size"
+// in the language the app shows.
+func UpgradeFLACCoverModeAllJPEGDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeAllJPEGDesc() })
+}
+
+// UpgradeFLACCoverModeAllJPEGDesc says "Converts non-JPEG embedded covers to JPEG for smaller size"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeAllJPEGDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeAllJPEGDesc", nil)
+}
+
+// UpgradeFLACCoverModeOversizedDesc says "Replaces only covers over 16 MiB with JPEG; others stay as-is"
+// in the language the app shows.
+func UpgradeFLACCoverModeOversizedDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeOversizedDesc() })
+}
+
+// UpgradeFLACCoverModeOversizedDesc says "Replaces only covers over 16 MiB with JPEG; others stay as-is"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeOversizedDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeOversizedDesc", nil)
+}
+
+// UpgradeFLACCoverModeNoneDesc says "Keeps original covers; tracks over 16 MiB fail and are skipped"
+// in the language the app shows.
+func UpgradeFLACCoverModeNoneDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCoverModeNoneDesc() })
+}
+
+// UpgradeFLACCoverModeNoneDesc says "Keeps original covers; tracks over 16 MiB fail and are skipped"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCoverModeNoneDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCoverModeNoneDesc", nil)
 }
 
 // UpgradeFLACOversizedNotice says "{count} tracks carry >16 MiB embedded PNG covers"

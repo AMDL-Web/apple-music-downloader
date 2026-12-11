@@ -1,7 +1,11 @@
 package media
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,6 +214,21 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 		t.Fatalf("probe = %+v, want needs_migration with OversizedCover=true", probe)
 	}
 
+	// FLACCoverModeNone returns ErrOversizedCover directly and keeps source .m4a intact.
+	if _, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
+		CompressionLevel: 5,
+		CoverMode:        FLACCoverModeNone,
+	}); !errors.Is(err, ErrOversizedCover) {
+		t.Fatalf("FLACCoverModeNone on oversized cover: got %v, want ErrOversizedCover", err)
+	}
+	if _, err := os.Stat(alacPath); err != nil {
+		t.Fatalf("source .m4a must remain untouched when FLACCoverModeNone skips oversized cover: %v", err)
+	}
+	wantFLAC := filepath.Join(dir, "01. Oversized Cover.flac")
+	if _, err := os.Stat(wantFLAC); !os.IsNotExist(err) {
+		t.Fatalf("no .flac should be created on ErrOversizedCover, stat err = %v", err)
+	}
+
 	// Verify OnCommitted error rolls back .flac and keeps source .m4a intact.
 	rollbackErr := os.ErrPermission
 	if _, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
@@ -223,7 +242,6 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 	if _, err := os.Stat(alacPath); err != nil {
 		t.Fatalf("source .m4a must remain on rollback: %v", err)
 	}
-	wantFLAC := filepath.Join(dir, "01. Oversized Cover.flac")
 	if _, err := os.Stat(wantFLAC); !os.IsNotExist(err) {
 		t.Fatalf("rolled-back .flac must be removed, stat err = %v", err)
 	}
@@ -233,6 +251,7 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 	var gotSongID string
 	res, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
 		CompressionLevel: 5,
+		CoverMode:        FLACCoverModeOversized,
 		RefetchCoverJPEG: func(_ context.Context, songID string) ([]byte, error) {
 			gotSongID = songID
 			return smallJPEG, nil
@@ -267,6 +286,37 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 	}
 	if !hasPicture {
 		t.Fatalf("expected refetched JPEG picture block in migrated FLAC")
+	}
+
+	// FLACCoverModeAllJPEG converts a normal (non-oversized) PNG cover to JPEG
+	// using local PNG->JPEG fallback when RefetchCoverJPEG is nil.
+	pngTrackPath := filepath.Join(dir, "02. Small PNG.m4a")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", pngTrackPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg alac for small png: %v (%s)", err, string(out))
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 32, 32))); err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.writeMetadata(context.Background(), pngTrackPath, song, "", pngBuf.Bytes()); err != nil {
+		t.Fatalf("writeMetadata small png: %v", err)
+	}
+	allRes, err := MigrateALACToFLAC(context.Background(), pngTrackPath, ALACToFLACMigrateOptions{
+		CompressionLevel: 5,
+		CoverMode:        FLACCoverModeAllJPEG,
+	})
+	if err != nil {
+		t.Fatalf("MigrateALACToFLAC all_jpeg: %v", err)
+	}
+	if !allRes.Migrated || !allRes.CoverRefetchedJPEG {
+		t.Fatalf("expected all_jpeg to convert PNG cover to JPEG: %+v", allRes)
+	}
+	rawFLAC, err := os.ReadFile(allRes.NewPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(rawFLAC, []byte("image/jpeg")) {
+		t.Fatalf("expected image/jpeg PICTURE block in all_jpeg output")
 	}
 }
 

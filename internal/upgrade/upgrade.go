@@ -26,6 +26,15 @@ const (
 	// ScopeDir scans all matching audio files under download.downloads_dir (and
 	// syncs DB metadata for any DB-tracked entries encountered).
 	ScopeDir = "dir"
+
+	// CoverModeAllJPEG converts or re-fetches all non-JPEG embedded covers as JPEG.
+	CoverModeAllJPEG = "all_jpeg"
+	// CoverModeOversized replaces only embedded covers exceeding FLAC's 16 MiB
+	// picture block limit with JPEG (default).
+	CoverModeOversized = "oversized"
+	// CoverModeNone never replaces embedded covers; tracks exceeding 16 MiB
+	// fail with an error and are skipped without modifying the source .m4a.
+	CoverModeNone = "none"
 )
 
 // Tool lifecycle states.
@@ -55,10 +64,11 @@ type Options struct {
 	// CompressionLevel selects FLAC encoder effort (0..8) for alac-to-flac-v1.
 	// Nil defaults to 5.
 	CompressionLevel *int `json:"flac_compression_level,omitempty"`
-	// RefetchOversizedCover re-fetches embedded covers exceeding FLAC's 16 MiB
-	// picture block limit as JPEG from Apple Music during alac-to-flac-v1.
-	// Nil defaults to true.
-	RefetchOversizedCover *bool `json:"refetch_oversized_cover,omitempty"`
+	// CoverMode controls embedded cover handling during alac-to-flac-v1:
+	// "oversized" (default, replace only covers > 16 MiB with JPEG),
+	// "all_jpeg" (convert all non-JPEG covers to JPEG), or "none" (keep
+	// original covers; fail and skip tracks exceeding 16 MiB).
+	CoverMode string `json:"cover_mode,omitempty"`
 }
 
 // EffectiveScope returns Scope normalized to ScopeDB or ScopeDir.
@@ -85,12 +95,15 @@ func (o Options) EffectiveCompressionLevel() int {
 	return min(8, max(0, *o.CompressionLevel))
 }
 
-// EffectiveRefetchOversizedCover returns true unless RefetchOversizedCover is explicitly false.
-func (o Options) EffectiveRefetchOversizedCover() bool {
-	if o.RefetchOversizedCover == nil {
-		return true
+// EffectiveCoverMode returns CoverMode normalized to one of the valid modes,
+// defaulting to CoverModeOversized.
+func (o Options) EffectiveCoverMode() string {
+	switch o.CoverMode {
+	case CoverModeAllJPEG, CoverModeOversized, CoverModeNone:
+		return o.CoverMode
+	default:
+		return CoverModeOversized
 	}
-	return *o.RefetchOversizedCover
 }
 
 // BoolPtr returns a pointer to b.
@@ -236,7 +249,7 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 				if json.Unmarshal([]byte(raw), &ps) == nil {
 					entry.dismissed = ps.Dismissed
 					entry.dismissedAt = ps.DismissedAt
-					if ps.Options.Scope != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.RefetchOversizedCover != nil {
+					if ps.Options.Scope != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.CoverMode != "" {
 						entry.options = mergeOptions(entry.options, ps.Options)
 					}
 					entry.probe = ps.Probe
@@ -583,8 +596,8 @@ func mergeOptions(base, override Options) Options {
 	if override.CompressionLevel != nil {
 		out.CompressionLevel = IntPtr(min(8, max(0, *override.CompressionLevel)))
 	}
-	if override.RefetchOversizedCover != nil {
-		out.RefetchOversizedCover = BoolPtr(*override.RefetchOversizedCover)
+	if override.CoverMode != "" {
+		out.CoverMode = override.CoverMode
 	}
 	if out.Scope == "" {
 		out.Scope = ScopeDB

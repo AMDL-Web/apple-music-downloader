@@ -455,6 +455,7 @@ func (a *App) upgradePipelineFooter(
 	showPrev bool, prevDisabled bool, onPrev func(),
 	skipLabel string, skipDisabled bool, onSkip func(),
 	primaryLabel string, primaryDisabled bool, onPrimary func(),
+	primaryRooms ...string,
 ) {
 	ui.Row().Style(
 		style.Width(style.Fill),
@@ -481,7 +482,7 @@ func (a *App) upgradePipelineFooter(
 
 		ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 			if primaryLabel != "" {
-				b := button(buttonPrimary, primaryLabel, nil).Disabled(primaryDisabled).Style(
+				b := buttonRooms(buttonPrimary, primaryLabel, nil, primaryDisabled, primaryRooms...).Style(
 					style.Height(38), style.Padding(0, 22), style.Radius(10), style.NoShrink(true),
 				)
 				if onPrimary != nil {
