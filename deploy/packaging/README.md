@@ -13,24 +13,25 @@ renders them with `render.mjs` from the release's `SHA256SUMS` and attaches
 
 ## The tap and the bucket
 
-Users install from two repositories that do not exist yet:
+Users install from two public repositories under `AMDL-Web`:
 
 | Repository | Holds | Users run |
 | --- | --- | --- |
-| `AMDL-Web/homebrew-tap` | `Formula/amdl.rb` | `brew install amdl-web/tap/amdl` |
-| `AMDL-Web/scoop-bucket` | `bucket/amdl.json` | `scoop bucket add amdl https://github.com/AMDL-Web/scoop-bucket` then `scoop install amdl/amdl` |
+| [`AMDL-Web/homebrew-tap`](https://github.com/AMDL-Web/homebrew-tap) | `Formula/amdl.rb` | `brew install amdl-web/tap/amdl` |
+| [`AMDL-Web/scoop-bucket`](https://github.com/AMDL-Web/scoop-bucket) | `bucket/amdl.json` | `scoop bucket add amdl https://github.com/AMDL-Web/scoop-bucket` then `scoop install amdl/amdl` |
 
 `homebrew-tap/README.md` and `scoop-bucket/README.md` here are their READMEs.
 
-The `packaging` job in the release workflow copies the rendered files into both
-repositories. It is off until the maintainer sets it up once:
+The `packaging` job in `.github/workflows/release.yml` copies the rendered files
+into both repositories on every stable (non-draft, non-prerelease) release when
+the repository variable `PACKAGING_PUBLISH` is set to `true`:
 
-1. Create the two public repositories under `AMDL-Web`, each with the README from
-   this directory.
-2. Create a fine-grained personal access token limited to those two
-   repositories with *Contents: read and write*, and add it to this repository
-   as the Actions secret `PACKAGING_TOKEN`.
-3. Set the repository variable `PACKAGING_PUBLISH` to `true`.
-
-Until then, a release still attaches `amdl.rb` and `amdl.json`, which can be
-copied into the repositories by hand.
+1. Both public repositories exist under `AMDL-Web`, initialized with the READMEs
+   from this directory.
+2. The workflow mints a short-lived `lyjw131[bot]` GitHub App installation token
+   (`secrets.BOT_PRIVATE_KEY`) scoped strictly to `contents: write` on
+   `AMDL-Web/homebrew-tap` and `AMDL-Web/scoop-bucket` — no long-lived PAT is
+   required.
+3. The repository variable `PACKAGING_PUBLISH` is set to `true` (removing it or
+   setting another value pauses automatic pushes while releases still attach
+   `amdl.rb` and `amdl.json`).

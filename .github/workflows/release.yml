@@ -627,17 +627,30 @@ jobs:
             gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease=false --latest
           fi
 
-  # Copy the formula and the manifest into the tap and the bucket. Off until
-  # the maintainer creates AMDL-Web/homebrew-tap and AMDL-Web/scoop-bucket,
-  # adds PACKAGING_TOKEN and sets PACKAGING_PUBLISH (deploy/packaging/README.md).
+  # Copy the formula and the manifest into AMDL-Web/homebrew-tap and
+  # AMDL-Web/scoop-bucket using a short-lived lyjw131[bot] installation token
+  # scoped strictly to those two repositories (deploy/packaging/README.md).
   packaging:
     name: Publish to the Homebrew tap and the Scoop bucket
     needs: [prepare, publish]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true' && needs.prepare.outputs.draft != 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
+      - name: Mint minimal lyjw131[bot] token (contents:write on tap & bucket)
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: AMDL-Web
+          repositories: |
+            homebrew-tap
+            scoop-bucket
+          permission-contents: write
+
       - name: Fetch the rendered files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -646,7 +659,7 @@ jobs:
 
       - name: Push them
         env:
-          TOKEN: ${{ secrets.PACKAGING_TOKEN }}
+          TOKEN: ${{ steps.app.outputs.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -eu

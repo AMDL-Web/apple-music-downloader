@@ -68,9 +68,10 @@ which Windows on ARM also runs, or grab `windows_arm64` from Releases).
 
 ### Homebrew and Scoop
 
-Each release renders a Homebrew formula and a Scoop manifest that install the standalone
-`amdl` binary (`deploy/packaging/`). Once the `AMDL-Web/homebrew-tap` and
-`AMDL-Web/scoop-bucket` repositories are published:
+Stable releases publish a Homebrew formula to
+[AMDL-Web/homebrew-tap](https://github.com/AMDL-Web/homebrew-tap) and a Scoop manifest to
+[AMDL-Web/scoop-bucket](https://github.com/AMDL-Web/scoop-bucket) (`deploy/packaging/`)
+that install the standalone `amdl` binary:
 
 ```bash
 brew install amdl-web/tap/amdl
@@ -81,7 +82,7 @@ scoop bucket add amdl https://github.com/AMDL-Web/scoop-bucket
 scoop install amdl/amdl
 ```
 
-Until then, `amdl.rb` and `amdl.json` are attached to each release.
+`amdl.rb` and `amdl.json` are also attached directly to every GitHub release.
 
 ### By hand
 
