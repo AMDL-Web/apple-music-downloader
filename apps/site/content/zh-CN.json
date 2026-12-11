@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AMDL — 自托管 Apple Music 下载工具",
-    "description": "零外部 wrapper、零 FFmpeg 的自托管纯 Go Apple Music 下载工具，将歌曲、专辑与歌单保存为带标签的 .m4a 文件，支持桌面应用、网页控制台、终端与 MCP。",
+    "description": "零外部 wrapper、零 FFmpeg 的自托管纯 Go Apple Music 下载工具，输出带标签的 ALAC、FLAC、杜比全景声与 AAC 文件，支持桌面端、网页控制台、终端与 MCP。",
     "ogAlt": "AMDL 标题与三张专辑封面：将 Apple Music 下载到你自己的磁盘。"
   },
   "ui": {
@@ -38,7 +38,7 @@
   "hero": {
     "eyebrow": "自托管 · 零外部依赖 · AGPL-3.0 开源",
     "title": "将 Apple Music 音乐\n保存在你自己的磁盘上",
-    "lead": "贴入链接、搜索曲库或用 `isrc:` 精确查找。AMDL 以纯 Go 引擎完成下载、解密、逐包校验与写标签，**在你的磁盘上生成完整的 .m4a 文件**，支持原生桌面端、网页控制台、终端、CLI 与 MCP。",
+    "lead": "贴入链接、搜索曲库或用 `isrc:` 精确查找。AMDL 以纯 Go 引擎完成下载、解密、逐包校验与写标签，**在你的磁盘上生成完整的 .m4a 或 .flac 文件**，支持原生桌面端、网页控制台、终端、CLI 与 MCP。",
     "primaryCta": "获取 AMDL",
     "secondaryCta": "GitHub Releases",
     "source": "查看源码",
@@ -151,7 +151,7 @@
   },
   "formats": {
     "title": "音频格式与编码优先级",
-    "lead": "默认下载最高 24-bit / 192 kHz 无损 ALAC，也可按设定顺序依次尝试杜比全景声、杜比数字与各类 AAC，全部由纯 Go 封装与逐包校验。",
+    "lead": "默认下载最高 24-bit / 192 kHz 无损 ALAC（可选纯 Go 无损直转 FLAC），也可按设定顺序依次尝试杜比全景声、杜比数字与 AAC，全链路纯 Go 封装校验。",
     "file": {
       "codec": "音质",
       "cover": "封面",
@@ -166,7 +166,7 @@
       "head": "按你设定的优先级顺序尝试"
     },
     "rows": {
-      "alac": "无损最高 24-bit / 192 kHz；纯 Go Rice 与终止符校验。",
+      "alac": "无损最高 24-bit / 192 kHz（可选纯 Go 直转 FLAC）。",
       "ec3": "杜比全景声空间音频；ETSI CRC-16 逐帧校验。",
       "aac": "256 kbps 立体声音频；AAC 帧头语法校验。",
       "he": "高效低码率有损回退档位，显式可控且可自由排序或移除。"
@@ -303,7 +303,7 @@
     "releases": "GitHub Releases"
   },
   "footer": {
-    "tagline": "基于 AGPL-3.0 的自托管纯 Go 工具，将 Apple Music 保存为本地 .m4a 文件。",
+    "tagline": "基于 AGPL-3.0 的自托管纯 Go 工具，将 Apple Music 保存为本地 .m4a 或 .flac。",
     "notice": "需要你自己的 Apple Music 订阅。每个实例仅供单人自托管使用，不设多用户账号与内置鉴权。曲库读取依赖 Apple 未公开的网页播放器 API，可能随时变动。",
     "docs": {
       "title": "文档",

@@ -15,7 +15,7 @@
 
 实测下载一首 Dolby Atmos 单曲仅 **0.99 秒**，无损 ALAC **仅 1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 4.49 秒**。
 
-将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 39 项能力的 4 工具渐进式 MCP 服务。
+将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 39 项能力的 4 工具渐进式 MCP 服务。
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon (.dmg)"></a>
@@ -52,9 +52,9 @@
 
 ## 其它亮点
 
-- **全规格音频、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、Dolby Atmos（`ec3` / `ac3`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
+- **全规格音频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、零 `ffmpeg` 的内置纯 Go 无损 ALAC → FLAC 转换（`download.lossless_format: "flac"` 与按需存量曲库迁移向导）、Dolby Atmos（`ec3` / `ac3`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
 - **纯 Go 进程内多账号引擎：** 基于 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在 macOS、Windows 与 Linux（`amd64` / `arm64`）全平台原生运行，直接用 Apple ID + 双重认证登录，无需外部 wrapper 进程、QEMU、Docker 或 Linux user namespaces。
-- **全自动资料库同步与钩子：** 支持 Apple Music 资料库自动同步，内置 7 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**Telegram**、**Bark**、**ntfy**）与自定义命令钩子。
+- **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、7 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**Telegram**、**Bark**、**ntfy**）与自定义命令钩子，以及常驻飞行记录仪与一键脱敏诊断 ZIP 包导出。
 
 <a id="web-console"></a>
 
@@ -137,12 +137,12 @@ AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程
 downloads/
 ├── library/{PrimaryAlbumArtist}/{AlbumName}/
 │   ├── cover.jpg
-│   └── 01. {SongName}.m4a        # 可选 .lrc / .ttml 歌词及 CD1/ 多碟子目录
+│   └── 01. {SongName}.m4a        # 或 .flac（lossless_format=flac），可选 .lrc / .ttml 歌词及 CD1/ 多碟子目录
 ├── playlists/{PlaylistName}/
 └── stations/{StationName}/
 ```
 
-路径模板与运行时配置详见 [`configs/config.example.yaml`](configs/config.example.yaml)（[docs/configuration.md](docs/configuration.md) · [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)）。作业事件钩子与 7 套内置预设见 [`configs/hooks.example.yaml`](configs/hooks.example.yaml)，配合**资料库同步**可自动下载新加入 Apple Music 资料库的专辑（[docs/automation.md](docs/automation.md)）。
+运行时配置与 Webhook 统一存放在 SQLite（`amdl.db`）中，并支持以 `configs/config.yaml` 作为可选局部覆写文件（全量键位说明见 [`configs/config.example.yaml`](configs/config.example.yaml)、[docs/configuration.md](docs/configuration.md) 与 [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)）。作业事件通知内置 7 套 Webhook 预设，并支持在 [`configs/hooks.example.yaml`](configs/hooks.example.yaml) 中配置自定义命令钩子，配合**资料库同步**可自动下载新加入 Apple Music 资料库的专辑（[docs/automation.md](docs/automation.md)）。
 
 ## 文档（英文）
 
@@ -150,7 +150,7 @@ downloads/
 | --- | --- |
 | [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、进程内账号登录与后台服务 |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose、单容器 NAS/VPS 部署、Cloudflare WARP 元数据代理（`catalog.proxy`）、目录挂载、`PUID`/`PGID` 与反向代理 |
-| [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` 全配置项、热更新 / 重启生效 / 仅文件项与重载机制 |
+| [docs/configuration.md](docs/configuration.md) | SQLite 运行时配置（`amdl.db`）、可选 `config.yaml` 局部覆写、`AMDL_*` 环境变量与热更新 / 重启键位 |
 | [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 4 工具渐进式 MCP 服务 |
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |
 | [docs/architecture.md](docs/architecture.md) | 进程生命周期、包边界、存储、[仓库结构](docs/architecture.md#repository-layout)与[阅读地图](docs/architecture.md#reading-map) |

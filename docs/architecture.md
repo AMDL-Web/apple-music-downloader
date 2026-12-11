@@ -245,9 +245,9 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   pool sizes, free space of `downloads_dir` and `temp_dir`.
 
   ```json
-  {"version": "v2.4.0", "commit": "a6a6b46", "build_date": "2026-12-08T12:00:00Z",
-   "go_version": "go1.27.4", "os": "linux", "arch": "amd64",
-   "started_at": "2026-12-08T12:00:05Z", "uptime_seconds": 3600,
+  {"version": "v2.5.0", "commit": "a6a6b46", "build_date": "2026-12-11T12:00:00Z",
+   "go_version": "go1.27.5", "os": "linux", "arch": "amd64",
+   "started_at": "2026-12-11T12:00:05Z", "uptime_seconds": 3600,
    "simulate": false, "motion_artwork_enabled": true,
    "jobs": {"workers": 3, "active": 1, "queue_depth": 0, "queue_capacity": 256, "recovery_backlog": 0},
    "pools": {"downloads": 16, "decrypts": 32, "wrapper_requests": 4},

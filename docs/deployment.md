@@ -23,7 +23,7 @@ Open `http://localhost:18080/console/`, go to **Account**, and sign in with your
 Signed-in accounts and the disk FairPlay key cache persist under `./data/db/` alongside
 the SQLite database.
 
-Image tags follow the release version — `v2.4.0` publishes `2.4.0`, `2.4` and `latest`.
+Image tags follow the release version — `v2.5.0` publishes `2.5.0`, `2.5` and `latest`.
 Pin a version by replacing `:latest` in the compose file with a concrete tag.
 
 > Anonymous pulls need the GHCR package to be public. This repository's is. If you fork
