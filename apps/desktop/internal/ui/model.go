@@ -109,6 +109,10 @@ type App struct {
 	Setup *setup.Setup
 	// Updater checks for and installs desktop app updates.
 	Updater *updater.Updater
+	// AppVersion holds the running desktop build's version string (preferring
+	// mygo.App.Version() over buildinfo.Get().Version) for release welcome
+	// titles and last-seen persistence.
+	AppVersion string
 	// Theme overrides the system appearance for screenshots: "light",
 	// "dark", or "" to follow the settings.
 	Theme string

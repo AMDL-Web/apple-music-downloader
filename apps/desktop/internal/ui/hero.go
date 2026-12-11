@@ -41,8 +41,10 @@ const heroPad, heroBottom, pageCover = 32, 22, 248
 // (titleSize).
 func (l heroLayout) height() float32 { return l.top + l.cover + heroBottom }
 
-// heroArtist is the size of the head's artists.
-const heroArtist = 17
+// heroArtist is the size of the head's artists; heroColGap is the minimum gap
+// between the top block and the bottom band (SpaceBetween expands it whenever
+// the column has room); heroTopGap separates kicker, title, and artist rows.
+const heroArtist, heroColGap, heroTopGap = 17, 8, 12
 
 // titleFor is the title's size on one line: smaller as a title runs
 // longer.
@@ -56,16 +58,66 @@ func (l heroLayout) titleFor(title string) float32 {
 	return l.title
 }
 
-// titleSize is the title's size: titleFor's while the title fits one line
-// beside the cover, else title2's, at which two lines fit the column.
-// Only the title changes as a window's width takes it from one line to
-// two; the cover and the figures stay.
-func (l heroLayout) titleSize(title string) float32 {
-	s := l.titleFor(title)
-	if ui.ShapeRichText([]ui.Span{displaySpan(title, s)}, style.Attr{}, 0).Width <= l.width {
+// titleHeightBudget returns the vertical room available for the title inside
+// l.cover after accounting for the platform's actual shaped heights of the
+// kicker, artist/tag row, stats band, and album progress bar.
+func (l heroLayout) titleHeightBudget(artist string) float32 {
+	kickerH := ui.ShapeText("ALBUM", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Height
+	artistSample := artist
+	if artistSample == "" {
+		artistSample = "A"
+	}
+	artistH := max(float32(24), ui.ShapeText(artistSample, style.Of(style.FontSize(heroArtist), style.SingleLine(true)), 0).Height)
+	statSize := float32(22)
+	if l.compact {
+		statSize = 18
+	}
+	statValH := ui.ShapeText("0:05", style.Of(metaStyle(statSize), style.FontWeight(600), style.SingleLine(true)), 0).Height
+	progTextH := ui.ShapeText("40 / 40", style.Of(metaStyle(12), style.SingleLine(true)), 0).Height
+	bandH := (kickerH + 2 + statValH) + 12 + (8 + 5 + progTextH)
+	fixedH := kickerH + heroTopGap + heroTopGap + artistH + heroColGap + bandH
+	return l.cover - fixedH
+}
+
+// fitTitleHeight scales s down only when the platform's actual shaped height
+// for title (up to 2 lines) would push the hero column taller than l.cover.
+func (l heroLayout) fitTitleHeight(title, artist string, s float32) float32 {
+	budget := l.titleHeightBudget(artist)
+	if budget <= 0 || l.width <= 0 {
 		return s
 	}
-	return min(s, l.title2)
+	minSize := float32(20)
+	if l.compact {
+		minSize = 16
+	}
+	for range 4 {
+		wrapped := titleBreak(title, s, l.width)
+		h := ui.ShapeRichText(
+			[]ui.Span{displaySpan(wrapped, s)},
+			style.Of(displayStyleFor(title, s), style.MaxLines(2), style.Ellipsis("…")),
+			l.width,
+		).Height
+		if h <= budget || s <= minSize {
+			break
+		}
+		next := max(minSize, s*(budget/h)-0.5)
+		if next >= s-0.25 {
+			next = max(minSize, s-0.5)
+		}
+		s = next
+	}
+	return s
+}
+
+// titleSize is the title's size: titleFor's while the title fits one line
+// beside the cover, else title2's, bounded by the platform's actual two-line
+// height budget so the band stays flush with the cover's bottom edge.
+func (l heroLayout) titleSize(title, artist string) float32 {
+	s := l.titleFor(title)
+	if ui.ShapeRichText([]ui.Span{displaySpan(title, s)}, style.Attr{}, 0).Width <= l.width {
+		return l.fitTitleHeight(title, artist, s)
+	}
+	return l.fitTitleHeight(title, artist, min(s, l.title2))
 }
 
 // heroSpec is what one page puts in the head: the cover drawn at the
@@ -128,8 +180,8 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 
 	ui.Row().Style(style.Padding(l0.top, heroPad, heroBottom, heroPad), style.Gap(l0.gap), style.Align(style.Start)).Children(func() {
 		cover(l0.cover)
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(l0.cover), style.Gap(12), style.Justify(style.SpaceBetween)).Children(func() {
-			ui.Column().Style(style.Gap(12), style.MinWidth(0)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(l0.cover), style.Gap(heroColGap), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Column().Style(style.Gap(heroTopGap), style.MinWidth(0)).Children(func() {
 				ui.DynamicOn(func() string {
 					return spec().kicker
 				}, func(kicker string) {
@@ -138,10 +190,10 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 					a.flyLabel(kickerEl, kicker, labelCol)
 				})
 				ui.DynamicOn(func() titleKey {
-					title := spec().title
+					h := spec()
 					l := layoutFn()
-					size := l.titleSize(title)
-					return titleKey{raw: title, wrapped: titleBreak(title, size, l.width), size: size}
+					size := l.titleSize(h.title, h.artist)
+					return titleKey{raw: h.title, wrapped: titleBreak(h.title, size, l.width), size: size}
 				}, func(tk titleKey) {
 					titleEl := display(tk.wrapped, tk.size).Key("title:"+tk.raw).Style(style.TextColor(titleCol), style.MaxLines(2), style.Ellipsis("…"))
 					a.restFadeTransition(titleEl)

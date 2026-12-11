@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -713,5 +714,70 @@ func TestAlbumCodecFallbackBadgesAndTooltipOnlyTrackState(t *testing.T) {
 		if strings.Contains(txt, "Downgraded") {
 			t.Errorf("lateral fallback falsely showed Downgraded: %q", txt)
 		}
+	}
+}
+
+// A two-line CJK album title on a completed job must stay within the cover's
+// height budget even on tall CJK fonts (such as Linux Noto Sans CJK), keeping
+// the progress finished line aligned with the cover's bottom edge.
+func TestHeroTwoLineCJKTitleStaysFlushWithCoverBottom(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	cfg := mode.DefaultSettings()
+	cfg.Mode = mode.Standalone
+	a, _ := newTestApp(cfg)
+	now := time.Now()
+	started := now.Add(-5 * time.Second)
+	j := &store.Job{
+		Job: domain.Job{
+			ID:             "job-cjk-hero",
+			Type:           "album",
+			Storefront:     "jp",
+			Status:         domain.JobCompleted,
+			Title:          "劇場アニメーション『魔法使いの夜』Original Soundtrack",
+			ArtistName:     "深澤秀行",
+			TotalItems:     40,
+			CompletedItems: 40,
+			StartedAt:      &started,
+			FinishedAt:     &now,
+		},
+		Items: []domain.JobItem{
+			{
+				ID: "it-1", JobID: "job-cjk-hero", Index: 1,
+				Title: "魔法使いの夜〜メインテーマ -movie ver.I-", Artist: "深澤秀行",
+				Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000,
+				FileSize: 1_100_000_000, DurationMS: 255_000,
+			},
+		},
+	}
+	openFixture(a, j)
+
+	for _, tc := range []struct {
+		name string
+		w, h float32
+	}{
+		{name: "standard_1280x800", w: 1280, h: 800},
+		{name: "compact_900x560", w: 900, h: 560},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := stillTester(a.View, tc.w, tc.h)
+			defer tt.Close()
+			tt.Frame()
+
+			l := pageHero(a.pageWidth(), a.heroCompact())
+			kickerRect, okK := tt.Find("ALBUM")
+			finRect, okF := tt.Find("40 / 40 finished")
+			if !okK || !okF {
+				t.Fatalf("missing ALBUM or finished count in %q", tt.Texts())
+			}
+			// Kicker sits at the top of the right column (same Y as cover top);
+			// the finished line's bottom must not drop past cover top + l.cover.
+			coverBottom := kickerRect.Y + l.cover
+			finBottom := finRect.Y + finRect.H
+			if finBottom > coverBottom+1.5 {
+				t.Errorf("40 / 40 finished bottom (%.1f) drops below cover bottom (%.1f, cover=%.0f, overflow=%.1f DIP)",
+					finBottom, coverBottom, l.cover, finBottom-coverBottom)
+			}
+		})
 	}
 }

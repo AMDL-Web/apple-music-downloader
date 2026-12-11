@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 type routeEventCapture struct {
@@ -72,5 +75,69 @@ func TestJobRouteTrackerEmitsSameRegionCrossRegionAndSummaryWithoutSpam(t *testi
 	}
 	if sum["primary_requests"] != float64(3) || sum["cross_region_requests"] != float64(2) {
 		t.Fatalf("summary payload = %+v", sum)
+	}
+}
+
+type blockingCrossRegionWarmer struct {
+	fakeDownloaderWrapper
+	release chan struct{}
+}
+
+func (b *blockingCrossRegionWarmer) WarmCrossRegionEligibility(ctx context.Context, _ string, _ []ampapi.Song) error {
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestWarmCrossRegionEligibilityAsyncWaitsBeforeBulkKeyPrefetch(t *testing.T) {
+	t.Parallel()
+	warmer := &blockingCrossRegionWarmer{release: make(chan struct{})}
+	d := &Downloader{wrapper: warmer, background: &sync.WaitGroup{}}
+	songs := make([]applemusic.Song, crossRegionWarmupMinTracks)
+	for i := range songs {
+		songs[i] = applemusic.Song{ID: "s" + string(rune('1'+i))}
+	}
+	ctx := d.warmCrossRegionEligibilityAsync(context.Background(), "jp", songs)
+	waited := make(chan struct{})
+	go func() {
+		waitCrossRegionWarmup(ctx)
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("waitCrossRegionWarmup returned before warmup finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(warmer.release)
+	select {
+	case <-waited:
+	case <-time.After(time.Second):
+		t.Fatal("waitCrossRegionWarmup did not unblock after warmup finished")
+	}
+	d.background.Wait()
+}
+
+func TestWaitCrossRegionWarmupHonorsTimeoutAndSmallBatchNoOp(t *testing.T) {
+	t.Parallel()
+	warmer := &blockingCrossRegionWarmer{release: make(chan struct{})}
+	d := &Downloader{wrapper: warmer, background: &sync.WaitGroup{}}
+	smallCtx := d.warmCrossRegionEligibilityAsync(context.Background(), "jp", []applemusic.Song{{ID: "s1"}})
+	// Small jobs (< crossRegionWarmupMinTracks) never attach a wait barrier.
+	waitCrossRegionWarmup(smallCtx)
+	close(warmer.release)
+	d.background.Wait()
+
+	never := make(chan struct{})
+	cappedCtx := context.WithValue(context.Background(), crossRegionWarmupKey{}, crossRegionWarmupWait{
+		done:    never,
+		timeout: 25 * time.Millisecond,
+	})
+	start := time.Now()
+	waitCrossRegionWarmup(cappedCtx)
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("capped wait elapsed = %v, want ~25ms", elapsed)
 	}
 }

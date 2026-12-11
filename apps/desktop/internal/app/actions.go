@@ -31,6 +31,9 @@ func updaterPrefs(s mode.Settings) updater.Preferences {
 // run changed. The demo keeps them in memory.
 func (a *App) ApplySettings(s mode.Settings) {
 	prev := a.settings
+	if prev.Mode == "" && s.Mode != "" && s.LastSeenVersion == "" {
+		s.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
+	}
 	a.settings = s
 	a.view.Settings = s
 	if a.demo == nil {
@@ -228,7 +231,7 @@ func (a *App) ClearLegacyWrapper(done func(err string)) {
 			}
 			a.connect()
 			if a.demo == nil && a.opts.Shots == "" {
-				a.schedulePostBackendUpgradeCheck()
+				a.preloadUpgradeTools()
 			}
 			if done != nil {
 				done("")
@@ -251,7 +254,7 @@ func (a *App) SkipLegacyWrapper() {
 		}
 		a.connect()
 		if a.opts.Shots == "" {
-			a.schedulePostBackendUpgradeCheck()
+			a.preloadUpgradeTools()
 		}
 	}
 }

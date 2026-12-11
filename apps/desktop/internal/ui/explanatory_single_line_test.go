@@ -286,7 +286,16 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			tt.Frame()
 			assertOneLine(tt, "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
 
-			// 1b. Legacy Wrapper upgrade wizard: Steps 1, 2.
+			// 1c. Release Welcome highlights page (single concise stage after migrations).
+			a.AppVersion = "v2.5.0"
+			a.OpenReleaseWelcome(false, true)
+			tt.Frame()
+			assertOneLine(tt, "welcome-sub", locales.UpgradeWelcomeSubtitle(), 13.5, 1.55)
+			for _, f := range welcomeHighlightFacts() {
+				assertOneLine(tt, "welcome-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			// 1d. Legacy Wrapper upgrade wizard: Steps 1, 2.
 			legacy := &mode.LegacyWrapper{
 				WrapperAddress: "http://127.0.0.1:20020",
 				HasWrapperDir:  true,

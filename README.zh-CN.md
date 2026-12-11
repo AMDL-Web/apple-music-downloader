@@ -30,8 +30,10 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 229.5 MB 24-bit/48 kHz ALAC EP 实测下载结果、逐曲状态与活动日志">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 1.1 GB 40 首 24-bit/48 kHz ALAC 原声带实测下载结果、逐曲状态与双账号负载均衡活动日志">
   </picture>
+  <br>
+  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒）。</sub>
 </p>
 
 ## 为什么这么快

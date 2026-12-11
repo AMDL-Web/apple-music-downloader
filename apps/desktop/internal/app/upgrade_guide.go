@@ -25,6 +25,12 @@ func demoLegacyWrapperFixture() *mode.LegacyWrapper {
 
 func normalizeDemoScenario(raw string) string {
 	switch raw {
+	case "welcome", "v2.5", "whats-new":
+		return "welcome"
+	case "welcome-only", "welcome-clean":
+		return "welcome-only"
+	case "welcome-legacy":
+		return "welcome-legacy"
 	case "from-2.3", "legacy":
 		return "legacy"
 	case "from-2.4", "ready":
@@ -58,6 +64,21 @@ func (a *App) applyInitialDemoScenario(sc string) {
 		return
 	}
 	switch sc {
+	case "welcome":
+		a.demo.SetUpgradeScenario("ready")
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, "ready")
+		a.view.DemoActiveScenario = "welcome"
+		a.view.OpenReleaseWelcome(true, true)
+	case "welcome-only":
+		a.demo.SetUpgradeScenario("compliant")
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, "ready")
+		a.view.DemoActiveScenario = "welcome-only"
+		a.view.OpenReleaseWelcome(false, true)
+	case "welcome-legacy":
+		a.demo.SetUpgradeScenario("ready")
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, "ready")
+		a.view.DemoActiveScenario = "welcome-legacy"
+		a.view.OpenReleaseUpgrade(true, demoLegacyWrapperFixture(), true, true)
 	case "home":
 		a.view.DemoActiveScenario = "home"
 		a.view.Go(appui.ScreenQueue)
@@ -102,6 +123,27 @@ func (a *App) applyDemoScenario(name string) {
 		a.view.ClearTextCache()
 		a.view.Sync()
 		return
+	case "welcome":
+		a.demo.SetUpgradeScenario("ready")
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, "ready")
+		a.view.DemoActiveScenario = "welcome"
+		a.view.OpenReleaseWelcome(true, true)
+		a.store.LoadUpgrades(nil)
+		return
+	case "welcome-only":
+		a.demo.SetUpgradeScenario("compliant")
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, "ready")
+		a.view.DemoActiveScenario = "welcome-only"
+		a.view.OpenReleaseWelcome(false, true)
+		a.store.LoadUpgrades(nil)
+		return
+	case "welcome-legacy":
+		a.demo.SetUpgradeScenario("ready")
+		a.demo.SetUpgradeScenarioFor(client.UpgradeToolALACToFLAC, "ready")
+		a.view.DemoActiveScenario = "welcome-legacy"
+		a.view.OpenReleaseUpgrade(true, demoLegacyWrapperFixture(), true, true)
+		a.store.LoadUpgrades(nil)
+		return
 	case "home":
 		a.view.DemoActiveScenario = "home"
 		a.view.Go(appui.ScreenQueue)
@@ -124,6 +166,69 @@ func (a *App) applyDemoScenario(name string) {
 		a.view.OpenUpgradeGuide(true)
 		a.store.LoadUpgrades(nil)
 	}
+}
+
+// preloadUpgradeTools waits quietly for the backend connection while the user
+// reads the frame-1 release welcome guide, then loads upgrade state and kicks
+// off a silent header-only Faststart probe so any actionable library migration
+// is already ready when the user advances past the highlights — without ever
+// hijacking ScreenHome if the user skipped the guide.
+func (a *App) preloadUpgradeTools() {
+	stop := a.stopCh()
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			ready := false
+			done := false
+			a.runOnMain(func() {
+				if a.quitting || a.store == nil || a.view == nil {
+					done = true
+					return
+				}
+				if a.store.Client() != nil {
+					ready = true
+				}
+			})
+			if done {
+				return
+			}
+			if ready {
+				a.post(func() {
+					if a.quitting || a.store == nil || a.store.Client() == nil || a.view == nil {
+						return
+					}
+					a.store.LoadUpgrades(func() {
+						if a.quitting || a.store == nil || a.view == nil {
+							return
+						}
+						if a.store.Upgrades.HasActive() {
+							return
+						}
+						t := a.store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
+						if t == nil || t.Dismissed || a.settings.UpgradeDismissed(t.ID) {
+							return
+						}
+						if t.Probe == nil && t.State == client.UpgradeStateIdle {
+							a.store.ScanUpgrade(t.ID, t.Options)
+						}
+					})
+				})
+				return
+			}
+			timer := time.NewTimer(80 * time.Millisecond)
+			select {
+			case <-stop:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
 }
 
 // schedulePostBackendUpgradeCheck performs a non-blocking, data-driven check

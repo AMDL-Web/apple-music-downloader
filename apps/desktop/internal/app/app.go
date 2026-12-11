@@ -104,6 +104,7 @@ type App struct {
 	// settings changed again is stopped instead of used.
 	gen            int
 	pendingUpgrade bool
+	welcomeBoot    bool
 	quitting       bool
 	quitCh         chan struct{}
 	// menuSet is set once the menu bar is installed, with the sidebar's
@@ -216,12 +217,39 @@ func (a *App) initView() error {
 	upDeps := updater.SystemDeps()
 	if a.demo != nil || a.opts.Shots != "" {
 		upDeps = updater.DemoDeps("")
+	} else {
+		origRelaunch := upDeps.Relaunch
+		upDeps.Relaunch = func() {
+			if a.updater != nil && mode.ShouldForceWelcomeOnUpdate(a.updater.Current, a.updater.Installed) {
+				next := a.settings
+				next.PendingWelcomeVersion = mode.ReleaseMinor(a.updater.Installed)
+				a.settings = next
+				if a.view != nil {
+					a.view.Settings = next
+				}
+				if err := mode.SaveSettings(a.dirs.Data, next); err != nil {
+					a.log.Warn("save pending welcome before relaunch", "error", err)
+				}
+			}
+			if origRelaunch != nil {
+				origRelaunch()
+			}
+		}
 	}
 	a.updater = updater.New(a.postUpdater, upDeps)
 	a.updater.ApplyPreferences(updaterPrefs(a.settings))
 	a.view.Updater = a.updater
+	a.view.AppVersion = a.currentReleaseVersion()
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
+	a.applyInitialScreen()
+	return nil
+}
+
+// applyInitialScreen picks the window's very first screen synchronously before
+// the window is created, so post-update launches open straight onto the release
+// welcome guide without flashing the main screen first.
+func (a *App) applyInitialScreen() {
 	switch {
 	case a.settings.Mode == "":
 		a.view.OpenSetup("")
@@ -232,9 +260,12 @@ func (a *App) initView() error {
 			// first=true before Mode is populated.
 			a.settings.Mode = mode.Standalone
 			a.settings.V24UpgradeDismissed = true
+			a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
 			a.view.Settings = a.settings
-			if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
-				a.log.Error("settings not saved", "error", err)
+			if a.dirs.Data != "" {
+				if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
+					a.log.Error("settings not saved", "error", err)
+				}
 			}
 		}
 	case a.demo != nil:
@@ -247,20 +278,36 @@ func (a *App) initView() error {
 		}
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)
-	case a.opts.Shots == "" && a.settings.Mode == mode.Standalone && !a.settings.V24UpgradeDismissed:
-		if legacy, err := a.detectLegacyWrapper(); err != nil {
-			a.log.Warn("legacy wrapper detection failed", "error", err)
-			a.view.FocusField()
-		} else if legacy != nil && legacy.HasAnything() {
-			a.pendingUpgrade = true
-			a.view.OpenUpgrade(legacy)
+	case a.opts.Shots == "":
+		var legacy *mode.LegacyWrapper
+		if a.settings.Mode == mode.Standalone && !a.settings.V24UpgradeDismissed && a.dirs.Data != "" {
+			var err error
+			legacy, err = a.detectLegacyWrapper()
+			if err != nil {
+				a.log.Warn("legacy wrapper detection failed", "error", err)
+				legacy = nil
+			}
+		}
+		hasLegacy := legacy != nil && legacy.HasAnything()
+		showWelcome := a.settings.ShouldShowReleaseWelcome(a.currentReleaseVersion())
+		if showWelcome || hasLegacy {
+			a.pendingUpgrade = hasLegacy
+			a.welcomeBoot = showWelcome
+			includeFaststart := showWelcome && !a.settings.UpgradeDismissed(client.UpgradeToolFaststartM4A)
+			a.view.OpenReleaseUpgrade(showWelcome, legacy, includeFaststart, true)
 		} else {
 			a.view.FocusField()
 		}
 	default:
 		a.view.FocusField()
 	}
-	return nil
+}
+
+func (a *App) currentReleaseVersion() string {
+	if a.updater != nil && a.updater.Current != "" {
+		return a.updater.Current
+	}
+	return buildinfo.Get().Version
 }
 
 func (a *App) ready() {
@@ -344,7 +391,11 @@ func (a *App) ready() {
 	if a.demo != nil && a.opts.Shots == "" {
 		a.store.LoadUpgrades(nil)
 	} else if a.demo == nil && a.opts.Shots == "" && !a.pendingUpgrade {
-		a.schedulePostBackendUpgradeCheck()
+		if a.welcomeBoot {
+			a.preloadUpgradeTools()
+		} else if a.settings.LastSeenVersion == "" && mode.ReleaseMinor(a.currentReleaseVersion()) == "" {
+			a.schedulePostBackendUpgradeCheck()
+		}
 	}
 	if a.updater != nil {
 		a.updater.Start()

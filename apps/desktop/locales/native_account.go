@@ -736,6 +736,10 @@ func UpgradeMoveBackgroundAction() string {
 	return pickLang("Continue in background", "转入后台并进入 AMDL", "轉入背景並進入 AMDL", "バックグラウンドで続行して開く")
 }
 
+func UpgradeMoveBackgroundContinue() string {
+	return pickLang("Background & continue", "转入后台并继续", "轉入背景並繼續", "バックグラウンドで次へ")
+}
+
 func UpgradeEnterAMDLAction() string {
 	return pickLang("Open AMDL", "进入 AMDL", "進入 AMDL", "AMDL を開く")
 }
@@ -1003,5 +1007,86 @@ func SetupUpgradeFactReloginBody() string {
 		"旧凭据与原生引擎不兼容，清理后重登即可；远程 Wrapper 可跳过。",
 		"舊憑證與原生引擎不相容，清理後重登即可；遠端 Wrapper 可略過。",
 		"旧セッションは非互換のため再サインインが必要です（遠隔時はスキップ）。",
+	)
+}
+
+func UpgradeStageWelcomeLabel() string {
+	return pickLang("What's New", "更多新特性", "更多新特性", "その他の新機能")
+}
+
+func UpgradeWelcomeSkip() string {
+	return pickLang("Skip guide", "跳过引导", "略過引導", "スキップ")
+}
+
+func UpgradeWelcomeMoreTitle(version string) string {
+	if version != "" {
+		return fmt.Sprintf(pickLang(
+			"More in AMDL %s",
+			"AMDL %s 还有这些更新",
+			"AMDL %s 還有這些更新",
+			"AMDL %s のその他の新機能",
+		), version)
+	}
+	return pickLang("What else is new", "本次还有这些更新", "本次還有這些更新", "その他の新機能")
+}
+
+func UpgradeWelcomeSubtitle() string {
+	return pickLang(
+		"Faster downloads, clearer errors, and smoother playback ready to use.",
+		"除了曲库迁移，这次更新还带来了以下直接可感知的体验提升。",
+		"除了曲庫遷移，這次更新還帶來了以下直接可感知的體驗提升。",
+		"ライブラリ移行に加え、日々の使い勝手も大きく向上しました。",
+	)
+}
+
+func UpgradeWelcomeFactFLACTitle() string {
+	return pickLang("Native lossless FLAC & library converter", "原生无损 FLAC 与存量转换", "原生無損 FLAC 與現有曲庫轉換", "ネイティブ FLAC とライブラリ変換")
+}
+
+func UpgradeWelcomeFactFLACBody() string {
+	return pickLang(
+		"Download .flac without FFmpeg, or convert existing ALAC in Settings.",
+		"无需 FFmpeg 直接下载 FLAC，也可在设置中将存量 ALAC 无损转换。",
+		"無需 FFmpeg 直接下載 FLAC，也可在設定中將現有 ALAC 無損轉換。",
+		"FFmpeg 不要で FLAC 直接保存、設定から既存 ALAC も無劣化変換。",
+	)
+}
+
+func UpgradeWelcomeFactSpeedTitle() string {
+	return pickLang("Multi-account balancing & faster downloads", "多账号跨区借力与多 IP 提速", "多帳號跨區借力與多 IP 提速", "複数アカウント分散と高速化")
+}
+
+func UpgradeWelcomeFactSpeedBody() string {
+	return pickLang(
+		"Auto-balances accounts across regions and avoids slow CDN nodes.",
+		"多账号自动均衡与跨区溢出，支持多 CDN IP 避开慢节点更稳更快。",
+		"多帳號自動均衡與跨區溢位，支援多 CDN IP 避開慢節點更穩更快。",
+		"複数アカウントの自動分散と複数 CDN IP による遅延回避に対応。",
+	)
+}
+
+func UpgradeWelcomeFactDesktopTitle() string {
+	return pickLang("Smoother, rebuilt desktop app", "桌面端体验全面焕新", "桌面端體驗全面煥新", "デスクトップ体験を全面刷新")
+}
+
+func UpgradeWelcomeFactDesktopBody() string {
+	return pickLang(
+		"Instant flicker-free themes, snappier UI, and preloaded queue art.",
+		"明暗主题瞬切零闪烁，操作更跟手，排队预载全彩封面与统一进度。",
+		"明暗主題瞬切零閃爍，操作更跟手，佇列預載全彩封面與統一進度。",
+		"テーマ瞬時切替、軽快な操作感、待機中のカバー先読みと進捗統一。",
+	)
+}
+
+func UpgradeWelcomeFactDiagTitle() string {
+	return pickLang("Readable errors & one-click diagnostics", "直白报错提示与一键诊断包", "直白錯誤提示與一鍵診斷包", "分かりやすいエラーと診断ログ")
+}
+
+func UpgradeWelcomeFactDiagBody() string {
+	return pickLang(
+		"Clear error copy for failed downloads plus redacted log ZIP export.",
+		"下载失败直接说明原因，遇问题可在设置中一键导出脱敏诊断日志。",
+		"下載失敗直接說明原因，遇問題可在設定中一鍵匯出脫敏診斷日誌。",
+		"失敗理由を分かりやすく表示し、匿名化診断 ZIP も一括出力可能。",
 	)
 }

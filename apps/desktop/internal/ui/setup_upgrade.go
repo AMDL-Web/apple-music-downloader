@@ -17,52 +17,37 @@ import (
 // or prerelease tags (v2.5.0, v2.5.0-rc.1) and returns "" for untagged dev or
 // git-describe snapshots so upgrade titles never print a stale minor version.
 func upgradeDisplayVersion(raw string) string {
-	v := strings.TrimPrefix(strings.TrimSpace(raw), "v")
-	if v == "" || v == "dev" || strings.Contains(v, "-dirty") || hasGitDescribeSuffix(v) {
-		return ""
-	}
-	core := v
-	if i := strings.IndexAny(core, "-+"); i >= 0 {
-		core = core[:i]
-	}
-	parts := strings.Split(core, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	for _, p := range parts[:2] {
-		if p == "" {
-			return ""
-		}
-		for _, ch := range p {
-			if ch < '0' || ch > '9' {
-				return ""
-			}
-		}
-	}
-	return parts[0] + "." + parts[1]
+	return mode.ReleaseMinor(raw)
 }
 
-// hasGitDescribeSuffix reports whether v contains a git-describe commit count
-// and hash suffix such as "-25-gbee19190".
-func hasGitDescribeSuffix(v string) bool {
-	idx := strings.Index(v, "-g")
-	if idx <= 1 {
-		return false
+func (a *App) currentReleaseVersion() string {
+	if v := strings.TrimSpace(a.AppVersion); v != "" {
+		return v
 	}
-	prev := strings.LastIndexByte(v[:idx], '-')
-	if prev < 0 || prev+1 >= idx {
-		return false
+	if a.Updater != nil && strings.TrimSpace(a.Updater.Current) != "" {
+		return a.Updater.Current
 	}
-	for _, ch := range v[prev+1 : idx] {
-		if ch < '0' || ch > '9' {
-			return false
-		}
-	}
-	return true
+	return buildinfo.Get().Version
 }
 
-func currentUpgradeTitle() string {
-	return locales.SetupUpgradeTitle(upgradeDisplayVersion(buildinfo.Get().Version))
+func (a *App) currentUpgradeTitle() string {
+	return locales.SetupUpgradeTitle(upgradeDisplayVersion(a.currentReleaseVersion()))
+}
+
+// markReleaseWelcomeSeen persists LastSeenVersion (and clears any pending
+// relaunch welcome flag) once the user completes or skips the welcome stage.
+func (a *App) markReleaseWelcomeSeen() {
+	if a.Demo || a.Act == nil {
+		return
+	}
+	ver := a.currentReleaseVersion()
+	next := a.Settings
+	next.MarkReleaseWelcomeSeen(ver)
+	if next == a.Settings {
+		return
+	}
+	a.Settings = next
+	a.Act.ApplySettings(next)
 }
 
 // OpenUpgradeToolGuide opens ScreenSetup on a specific backend migration tool
@@ -75,10 +60,11 @@ func (a *App) OpenUpgradeToolGuide(toolID string, first bool) {
 	a.openUpgradeStages(nil, []upgradePipelineStage{stage}, first)
 }
 
-// OpenUpgradePipeline opens ScreenSetup on one unified multi-version upgrade
-// pipeline (for example [LegacyWrapper, FaststartM4A] when upgrading across
-// v2.3 -> v2.5+). Stages advance linearly without resetting step progress.
-func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart bool, first bool) {
+// OpenReleaseUpgrade opens ScreenSetup on a unified post-update pipeline in
+// priority order: blocking legacy wrapper cleanup first, then recommended
+// Faststart M4A migration, finishing with the concise release highlights page
+// (which links to opt-in tools like ALAC-to-FLAC without auto-expanding them).
+func (a *App) OpenReleaseUpgrade(includeWelcome bool, legacy *mode.LegacyWrapper, includeFaststart bool, first bool) {
 	var stages []upgradePipelineStage
 	if legacy != nil && legacy.HasAnything() {
 		stages = append(stages, upgradeStageLegacy)
@@ -86,7 +72,27 @@ func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart b
 	if includeFaststart {
 		stages = append(stages, upgradeStageFaststart)
 	}
+	if includeWelcome {
+		stages = append(stages, upgradeStageWelcome)
+	}
 	a.openUpgradeStages(legacy, stages, first)
+	if includeWelcome {
+		a.su.upgradeWelcomeFlow = true
+		a.Sync()
+	}
+}
+
+// OpenReleaseWelcome opens ScreenSetup on the post-update release pipeline,
+// putting recommended Faststart migration ahead of the highlights summary.
+func (a *App) OpenReleaseWelcome(includeFaststart bool, first bool) {
+	a.OpenReleaseUpgrade(true, nil, includeFaststart, first)
+}
+
+// OpenUpgradePipeline opens ScreenSetup on one unified multi-version upgrade
+// pipeline (for example [LegacyWrapper, FaststartM4A] when upgrading across
+// v2.3 -> v2.5+). Stages advance linearly without resetting step progress.
+func (a *App) OpenUpgradePipeline(legacy *mode.LegacyWrapper, includeFaststart bool, first bool) {
+	a.OpenReleaseUpgrade(false, legacy, includeFaststart, first)
 }
 
 func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipelineStage, first bool) {
@@ -184,6 +190,8 @@ func (a *App) setupUpgradePipeline() {
 		return a.currentUpgradeStage()
 	}, func(stage upgradePipelineStage) {
 		switch stage {
+		case upgradeStageWelcome:
+			a.setupWelcomePipelineStage()
 		case upgradeStageLegacy:
 			a.setupLegacyPipelineStage()
 		case upgradeStageFaststart:
@@ -191,6 +199,40 @@ func (a *App) setupUpgradePipeline() {
 		case upgradeStageALACToFLAC:
 			a.setupToolPipelineStage(client.UpgradeToolALACToFLAC)
 		}
+	})
+}
+
+func (a *App) setupWelcomePipelineStage() {
+	f := &a.su
+
+	ui.DynamicOn(func() int {
+		_ = a.sig.revSetup.Get()
+		return f.upgradeStageIdx
+	}, func(stageIdx int) {
+		ui.Column().Key("welcome-highlights-stage").Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+			kicker := a.upgradeStageKicker()
+			title := a.currentUpgradeTitle()
+			if stageIdx > 0 {
+				title = locales.UpgradeWelcomeMoreTitle(upgradeDisplayVersion(a.currentReleaseVersion()))
+			}
+			upgradePipelineHeader(stageIdx == 0, kicker, title, locales.UpgradeWelcomeSubtitle())
+			upgradeAiryFactListCompact(welcomeHighlightFacts(), 16, 2)
+		})
+	})
+
+	ui.DynamicOn(func() bool {
+		_ = a.sig.revSetup.Get()
+		return f.upgradeStageIdx > 0
+	}, func(canBack bool) {
+		a.upgradePipelineFooter(
+			canBack, false, func() { a.stepUpgradePipelineBack() },
+			"", false, nil,
+			locales.UpgradeEnterAMDLAction(), false, func() {
+				a.markReleaseWelcomeSeen()
+				a.advanceUpgradeStage()
+			},
+			locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
+		)
 	})
 }
 
@@ -208,7 +250,11 @@ func (a *App) setupLegacyPipelineStage() {
 		ui.Column().Key(fmt.Sprintf("legacy-stage-%d", step)).Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
 			kicker := a.upgradeStageKicker()
 			if step == 0 {
-				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, currentUpgradeTitle(), locales.SetupUpgradeStepOverviewSub())
+				title := a.currentUpgradeTitle()
+				if f.upgradeStageIdx > 0 {
+					title = locales.UpgradeStageLegacyLabel()
+				}
+				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, title, locales.SetupUpgradeStepOverviewSub())
 				upgradeAiryArchCompare()
 				upgradeAiryFactList(legacyOverviewFacts())
 				return
@@ -279,8 +325,9 @@ func (a *App) setupLegacyPipelineStage() {
 			a.Go(ScreenHome)
 		}
 		if nk.step == 0 {
+			canBack := f.upgradeStageIdx > 0
 			a.upgradePipelineFooter(
-				false, false, nil,
+				canBack, nk.busy, func() { a.stepUpgradePipelineBack() },
 				skipLbl, nk.busy, onSkip,
 				locales.UpgradeStepNext(), false, func() {
 					f.upgradeStep = 1
@@ -387,6 +434,7 @@ func (a *App) leaveUpgradeGuide() {
 	a.su.upgrade = nil
 	a.su.upgradeStages = nil
 	a.su.upgradeStageIdx = 0
+	a.su.upgradeWelcomeFlow = false
 	a.su.upgradeTools = false
 	a.su.upgradeStep = 0
 	if a.su.first || a.su.back == ScreenSetup {
@@ -460,10 +508,12 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		switch bk.step {
 		case 0:
 			ui.Column().Key(toolID+"-step-0").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
-				title := currentUpgradeTitle()
+				title := a.currentUpgradeTitle()
 				sub := locales.UpgradeGuideSubtitle()
 				if isFLAC {
-					title = locales.UpgradeFLACTitle()
+					if f.upgradeStageIdx > 0 || !f.upgradeWelcomeFlow {
+						title = locales.UpgradeFLACTitle()
+					}
 					sub = locales.UpgradeFLACSubtitle()
 				}
 				if bk.scanning {
@@ -531,6 +581,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		toolID       string
 		step         int
 		stageIdx     int
+		hasMore      bool
 		state        string
 		actionable   int
 		dbPathSync   int
@@ -565,11 +616,12 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				scopeMatches = probeScope == wantScope
 			}
 		}
-		canBack := f.upgradeStep > 0 || (f.upgradeStageIdx > 0 && f.upgrade != nil)
+		canBack := f.upgradeStep > 0 || (f.upgradeStageIdx > 0 && (f.upgradeStages[f.upgradeStageIdx-1] != upgradeStageLegacy || f.upgrade != nil))
 		return ctaKey{
 			toolID:       toolID,
 			step:         f.upgradeStep,
 			stageIdx:     f.upgradeStageIdx,
+			hasMore:      f.upgradeStageIdx+1 < len(f.upgradeStages),
 			state:        st,
 			actionable:   act,
 			dbPathSync:   dbSync,
@@ -582,6 +634,19 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		t := a.upgradeTool(toolID)
 
 		if ck.state == client.UpgradeStateRunning {
+			bgLbl := locales.UpgradeMoveBackgroundAction()
+			onBg := func() {
+				if f.upgradeWelcomeFlow {
+					a.markReleaseWelcomeSeen()
+				}
+				a.leaveUpgradeGuide()
+			}
+			if ck.hasMore {
+				bgLbl = locales.UpgradeMoveBackgroundContinue()
+				onBg = func() {
+					a.advanceUpgradeStage()
+				}
+			}
 			a.upgradePipelineFooter(
 				false, false, nil,
 				locales.UpgradeCancelFootnote(), false, func() {
@@ -589,23 +654,26 @@ func (a *App) setupToolPipelineStage(toolID string) {
 						a.Store.CancelUpgrade(t.ID)
 					}
 				},
-				locales.UpgradeMoveBackgroundAction(), false, func() {
-					a.leaveUpgradeGuide()
-				},
+				bgLbl, false, onBg,
 			)
 			return
 		}
 		if ck.state == client.UpgradeStateDone {
+			doneLbl := locales.UpgradeEnterAMDLAction()
+			if ck.hasMore {
+				doneLbl = locales.UpgradeStepNext()
+			}
 			a.upgradePipelineFooter(
 				false, false, nil,
 				"", false, nil,
-				locales.UpgradeEnterAMDLAction(), false, func() {
+				doneLbl, false, func() {
 					if t != nil {
 						a.Store.DismissUpgrade(t.ID, true)
 						a.dismissUpgradeClient(t.ID)
 					}
 					a.advanceUpgradeStage()
 				},
+				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
 			)
 			return
 		}
@@ -625,13 +693,36 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		}
 
 		if ck.step == 0 {
+			nextLbl := locales.UpgradeStepNext()
+			onNext := func() {
+				f.upgradeStep = 1
+				a.Sync()
+			}
+			if ck.actionable == 0 && ck.dbPathSync == 0 && ck.state == client.UpgradeStateIdle && ck.hasProbe {
+				if ck.hasMore {
+					onNext = func() {
+						if t != nil {
+							a.Store.DismissUpgrade(t.ID, true)
+							a.dismissUpgradeClient(t.ID)
+						}
+						a.advanceUpgradeStage()
+					}
+				} else {
+					nextLbl = locales.UpgradeEnterAMDLAction()
+					onNext = func() {
+						if t != nil {
+							a.Store.DismissUpgrade(t.ID, true)
+							a.dismissUpgradeClient(t.ID)
+						}
+						a.advanceUpgradeStage()
+					}
+				}
+			}
 			a.upgradePipelineFooter(
 				ck.canBack, false, func() { a.stepUpgradePipelineBack() },
 				skipLbl, false, onSkip,
-				locales.UpgradeStepNext(), false, func() {
-					f.upgradeStep = 1
-					a.Sync()
-				},
+				nextLbl, false, onNext,
+				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
 			)
 			return
 		}
@@ -738,6 +829,9 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				}
 			} else if ck.hasProbe {
 				label = locales.UpgradeEnterAMDLAction()
+				if ck.hasMore {
+					label = locales.UpgradeStepNext()
+				}
 				onClick = func() {
 					if t != nil {
 						a.Store.DismissUpgrade(t.ID, true)
@@ -1311,6 +1405,12 @@ func (a *App) demoUpgradeScenarioBar() {
 	scenarioLabel := func(id string) string {
 		zh := locales.Current() == "zh-Hans" || locales.Current() == "zh-Hant"
 		switch id {
+		case "welcome":
+			return pick(zh, "2.5 升级引导（完整流程）", "2.5 Upgrade Guide (Full)")
+		case "welcome-legacy":
+			return pick(zh, "2.5 完整升级（含旧版）", "2.5 Full Upgrade (from 2.3)")
+		case "welcome-only":
+			return pick(zh, "2.5 更多新特性页", "2.5 What's New Only")
 		case "scanning":
 			return pick(zh, "Faststart · 扫描中", "Faststart · Scanning")
 		case "legacy":
@@ -1341,7 +1441,7 @@ func (a *App) demoUpgradeScenarioBar() {
 	).Group()
 	b.PopoverMenuButton(func(m *ui.Menu) {
 		zh := locales.Current() == "zh-Hans" || locales.Current() == "zh-Hant"
-		scenarios := []string{"ready", "scanning", "legacy", "running", "done", "error", "compliant", "flac-ready", "flac-running", "flac-done", "home"}
+		scenarios := []string{"welcome", "welcome-only", "welcome-legacy", "ready", "scanning", "legacy", "running", "done", "error", "compliant", "flac-ready", "flac-running", "flac-done", "home"}
 		for _, id := range scenarios {
 			sc := id
 			title := scenarioLabel(sc)

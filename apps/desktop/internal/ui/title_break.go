@@ -45,8 +45,9 @@ func titleBreak(text string, size, width float32) string {
 // titleWidth is how wide s is set as display sets it at size: measured
 // before a bar, so trailing tracking counts as it does inside a line.
 func titleWidth(s string, size float32) float32 {
-	w := ui.ShapeRichText([]ui.Span{displaySpan(s+"|", size)}, style.Attr{}, 0).Width
-	bar := ui.ShapeRichText([]ui.Span{displaySpan("|", size)}, style.Attr{}, 0).Width
+	st := displaySpanStyle(size, isCJK() || hasCJK(s))
+	w := ui.ShapeRichText([]ui.Span{{Text: s + "|", Style: st}}, style.Attr{}, 0).Width
+	bar := ui.ShapeRichText([]ui.Span{{Text: "|", Style: st}}, style.Attr{}, 0).Width
 	return w - bar
 }
 

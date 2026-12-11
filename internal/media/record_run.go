@@ -149,7 +149,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 			}
 		}
 		if len(plannedTracks) > 0 {
-			d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, plannedTracks)
+			ctx = d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, plannedTracks)
 		}
 		stopCoverWarmup = d.prefetchEmbeddedCoversForTracks(ctx, parsed.Type, plannedTracks, resolved.ArtworkURL)
 		defer stopCoverWarmup()
