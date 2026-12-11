@@ -75,6 +75,7 @@ type fakePrefetchCatalog struct {
 	batchCalls   atomic.Int32
 	onFetchStart func(JobMetadataTarget)
 	blockFetch   chan struct{}
+	blockFetchID string
 }
 
 func (c *fakePrefetchCatalog) AccountStorefront(context.Context) (string, error) {
@@ -98,6 +99,7 @@ func (c *fakePrefetchCatalog) JobMetadata(ctx context.Context, target JobMetadat
 	c.calls[target.Kind+":"+target.ID]++
 	onStart := c.onFetchStart
 	block := c.blockFetch
+	blockID := c.blockFetchID
 	err := c.err
 	meta, ok := c.meta[target.Kind+":"+target.ID]
 	c.mu.Unlock()
@@ -105,7 +107,7 @@ func (c *fakePrefetchCatalog) JobMetadata(ctx context.Context, target JobMetadat
 	if onStart != nil {
 		onStart(target)
 	}
-	if block != nil {
+	if block != nil && (blockID == "" || blockID == target.ID) {
 		select {
 		case <-block:
 		case <-ctx.Done():
@@ -386,15 +388,17 @@ func TestPrefetchDoesNotRaceWorkerClaim(t *testing.T) {
 				prefetchEntered <- struct{}{}
 			}
 		},
-		blockFetch: unblockPrefetch,
+		blockFetch:   unblockPrefetch,
+		blockFetchID: "777",
 	}
-	m.SetCatalog(cat)
 	m.Start(ctx)
 
-	// Block worker with an initial station, then submit album 777 so prefetcher begins fetching it.
+	// Block worker with an initial station before enabling catalog prefetch,
+	// then submit album 777 so prefetcher begins fetching it.
 	blockerResp := m.SubmitBatch(ctx, []string{"station|cn|ra.blocker"}, nil)
 	blockerID := blockerResp.Results[0].Job.ID
 	<-proc.started
+	m.SetCatalog(cat)
 
 	resp := m.SubmitBatch(ctx, []string{"album|cn|777"}, nil)
 	albumJobID := resp.Results[0].Job.ID
