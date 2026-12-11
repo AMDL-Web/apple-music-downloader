@@ -690,7 +690,18 @@ func transcodeALACToFLACWithLayout(
 		}
 		chans, n, err := alacDec.DecodePacket(pkt)
 		if err != nil {
-			return flacTranscodeResult{}, fmt.Errorf("decode ALAC sample %d: %w", i, err)
+			// Untouched upstream-damaged ALAC escape frames (alac_escape_repair=none
+			// or external files) can lack a canonical TYPE_END terminator; normalize
+			// an in-memory copy so decoding succeeds without altering the source .m4a.
+			if st := ammp4.InspectALACPacket(pkt, params); st.NeedsRepair() {
+				repaired := append([]byte(nil), pkt...)
+				if ammp4.PatchALACPacketTerminator(repaired, st.BodyEndBit) {
+					chans, n, err = alacDec.DecodePacket(repaired)
+				}
+			}
+			if err != nil {
+				return flacTranscodeResult{}, fmt.Errorf("decode ALAC sample %d: %w", i, err)
+			}
 		}
 		needBytes := n * channels * bytesPerSample
 		if cap(pcmBuf) < needBytes {

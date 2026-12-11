@@ -23,8 +23,10 @@ func (s upgradePipelineStage) stepCount() int {
 	switch s {
 	case upgradeStageLegacy:
 		return 2
-	case upgradeStageFaststart, upgradeStageALACToFLAC:
+	case upgradeStageFaststart:
 		return 3
+	case upgradeStageALACToFLAC:
+		return 4
 	default:
 		return 1
 	}
@@ -134,7 +136,7 @@ func (a *App) advanceUpgradeStage() {
 		if next == upgradeStageFaststart || next == upgradeStageALACToFLAC {
 			f.upgradeTools = true
 			if t := a.upgradeTool(string(next)); t != nil && (t.State == client.UpgradeStateFailed || t.State == client.UpgradeStateCancelled) {
-				f.upgradeStep = 2
+				f.upgradeStep = next.stepCount() - 1
 			}
 			if !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
 				a.Store.LoadUpgrades(nil)

@@ -65,10 +65,11 @@ func (t *ALACToFLACTool) DefaultOptions() Options {
 	}
 }
 
-func (t *ALACToFLACTool) collectCandidates(ctx context.Context, scope string) ([]candidateFile, error) {
+func (t *ALACToFLACTool) collectCandidates(ctx context.Context, scope string) ([]candidateFile, map[string]bool, error) {
 	byPath := map[string]*candidateFile{}
+	dbPaths := map[string]bool{}
 	var order []string
-	add := func(path string, key *domain.FileKey) {
+	add := func(path string, key *domain.FileKey, dmg *domain.ALACDamage, sampleRate int) {
 		clean := filepath.Clean(path)
 		ext := strings.ToLower(filepath.Ext(clean))
 		if ext != ".m4a" && ext != ".flac" {
@@ -82,21 +83,42 @@ func (t *ALACToFLACTool) collectCandidates(ctx context.Context, scope string) ([
 		}
 		if key != nil {
 			entry.keys = append(entry.keys, *key)
+			dbPaths[clean] = true
+		}
+		if dmg.HasDamage() && !entry.alacDamage.HasDamage() {
+			entry.alacDamage = dmg.Clone()
+		}
+		if sampleRate > 0 && entry.sampleRate == 0 {
+			entry.sampleRate = sampleRate
 		}
 	}
 
 	if t.Store != nil {
 		doneFiles, err := t.Store.DoneFiles(ctx, "", "")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, df := range doneFiles {
 			k := df.Key
-			add(df.Path, &k)
+			add(df.Path, &k, df.ALACDamage, df.SampleRate)
 		}
 	}
 
 	if scope == ScopeDir && t.DownloadsDir != nil {
+		// Skip disk-only sibling .flac files that correspond to a missing DB .m4a
+		// row so ScopeDir does not double-count hook-converted tracks.
+		missingSiblingFLAC := map[string]bool{}
+		for p, entry := range byPath {
+			if len(entry.keys) == 0 || !strings.EqualFold(filepath.Ext(p), ".m4a") {
+				continue
+			}
+			if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+				dst := filepath.Clean(media.FLACDestinationPath(p))
+				if !dbPaths[dst] {
+					missingSiblingFLAC[dst] = true
+				}
+			}
+		}
 		root := strings.TrimSpace(t.DownloadsDir())
 		if root != "" {
 			if info, err := os.Stat(root); err == nil && info.IsDir() {
@@ -107,11 +129,15 @@ func (t *ALACToFLACTool) collectCandidates(ctx context.Context, scope string) ([
 					if err != nil || d.IsDir() {
 						return nil
 					}
-					add(path, nil)
+					clean := filepath.Clean(path)
+					if missingSiblingFLAC[clean] {
+						return nil
+					}
+					add(clean, nil, nil, 0)
 					return nil
 				})
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return nil, nil, ctx.Err()
 				}
 			}
 		}
@@ -122,15 +148,51 @@ func (t *ALACToFLACTool) collectCandidates(ctx context.Context, scope string) ([
 	for _, p := range order {
 		out = append(out, *byPath[p])
 	}
-	return out, nil
+	return out, dbPaths, nil
 }
 
-// Probe performs a read-only header-only scan of all candidate audio files and
-// reports how many ALAC .m4a tracks can be converted to FLAC (and how many
-// carry embedded artwork exceeding FLAC's 16 MiB picture block limit).
+func (t *ALACToFLACTool) downloadsRoot() string {
+	if t.DownloadsDir == nil {
+		return ""
+	}
+	return strings.TrimSpace(t.DownloadsDir())
+}
+
+func displayRelPath(path, root string) string {
+	if root != "" {
+		if rel, err := filepath.Rel(root, path); err == nil && rel != "" && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.Base(path)
+}
+
+func probeDamagedFileFrom(relPath string, dmg *domain.ALACDamage, sampleRate int) ProbeDamagedFile {
+	var indices []int
+	if len(dmg.FrameIndices) > 0 {
+		limit := min(len(dmg.FrameIndices), 5)
+		indices = append([]int(nil), dmg.FrameIndices[:limit]...)
+	}
+	return ProbeDamagedFile{
+		Path:                relPath,
+		DamagedEscapeFrames: dmg.DamagedEscapeFrames,
+		PatchedPackets:      dmg.PatchedPackets,
+		Concealed:           dmg.Concealed,
+		Untouched:           dmg.Untouched(),
+		SampleRate:          sampleRate,
+		FrameIndices:        indices,
+		SamplesPerFrame:     dmg.SamplesPerFrame,
+	}
+}
+
+// Probe performs a read-only scan of all candidate audio files and reports how
+// many ALAC .m4a tracks can be converted to FLAC, which ones carry upstream
+// ALAC source damage (not strictly bit-perfect lossless), which ones already
+// have a sibling .flac on disk (skipped without overwriting), and which DB
+// entries point to a missing .m4a whose valid sibling .flac can be synced.
 func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress func(RunProgress)) (ProbeSummary, error) {
 	scope := opts.EffectiveScope()
-	candidates, err := t.collectCandidates(ctx, scope)
+	candidates, dbPaths, err := t.collectCandidates(ctx, scope)
 	if err != nil {
 		return ProbeSummary{}, err
 	}
@@ -141,13 +203,17 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 	if len(candidates) == 0 {
 		return summary, nil
 	}
+	root := t.downloadsRoot()
 
 	workers := min(alacToFLACProbeWorkers, len(candidates))
 	jobsCh := make(chan candidateFile, workers*2)
 	var (
-		mu        sync.Mutex
-		processed int
-		lastEmit  time.Time
+		mu                sync.Mutex
+		processed         int
+		lastEmit          time.Time
+		damagedFiles      []ProbeDamagedFile
+		existingFLACFiles []string
+		dbPathSyncFiles   []string
 	)
 
 	var wg sync.WaitGroup
@@ -160,20 +226,63 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 					return
 				}
 				res, perr := media.ProbeALACToFLAC(cand.path)
+				var (
+					siblingExists  bool
+					syncEligible   bool
+					syncTargetPath string
+				)
+				switch {
+				case perr != nil && errors.Is(perr, os.ErrNotExist):
+					if len(cand.keys) > 0 && strings.EqualFold(filepath.Ext(cand.path), ".m4a") {
+						dst := filepath.Clean(media.FLACDestinationPath(cand.path))
+						if !dbPaths[dst] {
+							if sib, serr := media.ProbeALACToFLAC(dst); serr == nil && sib.Status == media.ALACToFLACCompliant {
+								syncEligible = true
+								syncTargetPath = dst
+							}
+						}
+					}
+				case perr == nil && res.Status == media.ALACToFLACNeedsMigration:
+					dst := filepath.Clean(media.FLACDestinationPath(cand.path))
+					if dst != cand.path {
+						if _, statErr := os.Lstat(dst); statErr == nil {
+							siblingExists = true
+						}
+					}
+				}
+
 				mu.Lock()
 				processed++
 				switch {
+				case syncEligible:
+					summary.DBPathSync++
+					dbPathSyncFiles = append(dbPathSyncFiles, displayRelPath(syncTargetPath, root))
 				case perr != nil && errors.Is(perr, os.ErrNotExist):
 					summary.Missing++
 				case perr != nil:
 					summary.Unsupported++
 				case res.Status == media.ALACToFLACCompliant:
 					summary.Compliant++
+				case res.Status == media.ALACToFLACNeedsMigration && siblingExists:
+					summary.ExistingFLAC++
+					existingFLACFiles = append(existingFLACFiles, displayRelPath(cand.path, root))
 				case res.Status == media.ALACToFLACNeedsMigration:
 					summary.Actionable++
 					summary.EstimatedBytes += res.FileSize
 					if res.OversizedCover {
 						summary.OversizedCovers++
+					}
+					dmg := cand.alacDamage
+					if !dmg.HasDamage() {
+						dmg = res.ALACDamage
+					}
+					if dmg.HasDamage() {
+						sr := res.SampleRate
+						if sr <= 0 {
+							sr = cand.sampleRate
+						}
+						summary.DamagedSources++
+						damagedFiles = append(damagedFiles, probeDamagedFileFrom(displayRelPath(cand.path, root), dmg, sr))
 					}
 				default:
 					summary.Unsupported++
@@ -211,19 +320,40 @@ feedLoop:
 	if err := ctx.Err(); err != nil {
 		return ProbeSummary{}, err
 	}
+	if len(damagedFiles) > 0 {
+		sort.Slice(damagedFiles, func(i, j int) bool { return damagedFiles[i].Path < damagedFiles[j].Path })
+		if len(damagedFiles) > MaxProbePreviewFiles {
+			damagedFiles = damagedFiles[:MaxProbePreviewFiles]
+		}
+		summary.DamagedFiles = damagedFiles
+	}
+	if len(existingFLACFiles) > 0 {
+		sort.Strings(existingFLACFiles)
+		if len(existingFLACFiles) > MaxProbePreviewFiles {
+			existingFLACFiles = existingFLACFiles[:MaxProbePreviewFiles]
+		}
+		summary.ExistingFLACFiles = existingFLACFiles
+	}
+	if len(dbPathSyncFiles) > 0 {
+		sort.Strings(dbPathSyncFiles)
+		if len(dbPathSyncFiles) > MaxProbePreviewFiles {
+			dbPathSyncFiles = dbPathSyncFiles[:MaxProbePreviewFiles]
+		}
+		summary.DBPathSyncFiles = dbPathSyncFiles
+	}
 	return summary, nil
 }
 
-// Run probes candidates to discover actionable ALAC .m4a tracks and losslessly
-// converts them into .flac with bounded concurrency, updating amdl.db entries
-// atomically before removing each superseded .m4a file.
+// Run probes candidates to discover actionable ALAC .m4a tracks and hook-converted
+// DB path sync candidates, syncs stale DB paths to existing valid .flac files, and
+// losslessly converts remaining ALAC tracks into .flac with bounded concurrency.
 func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(RunProgress)) (RunSummary, error) {
 	scope := opts.EffectiveScope()
 	preserveMtime := opts.EffectivePreserveModTime()
 	level := opts.EffectiveCompressionLevel()
 	coverMode := media.FLACCoverMode(opts.EffectiveCoverMode())
 
-	candidates, err := t.collectCandidates(ctx, scope)
+	candidates, dbPaths, err := t.collectCandidates(ctx, scope)
 	if err != nil {
 		return RunSummary{}, err
 	}
@@ -232,8 +362,14 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 		cand candidateFile
 		size int64
 	}
+	type syncWorkItem struct {
+		cand    candidateFile
+		dstPath string
+		size    int64
+	}
 	var (
 		todo       []workItem
+		syncTodo   []syncWorkItem
 		skipped    int
 		bytesTotal int64
 	)
@@ -252,13 +388,35 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 						return
 					}
 					res, perr := media.ProbeALACToFLAC(cand.path)
-					mu.Lock()
+					if perr != nil && errors.Is(perr, os.ErrNotExist) && len(cand.keys) > 0 && strings.EqualFold(filepath.Ext(cand.path), ".m4a") {
+						dst := filepath.Clean(media.FLACDestinationPath(cand.path))
+						if !dbPaths[dst] {
+							if sib, serr := media.ProbeALACToFLAC(dst); serr == nil && sib.Status == media.ALACToFLACCompliant {
+								mu.Lock()
+								syncTodo = append(syncTodo, syncWorkItem{cand: cand, dstPath: dst, size: sib.FileSize})
+								mu.Unlock()
+								continue
+							}
+						}
+					}
 					if perr == nil && res.Status == media.ALACToFLACNeedsMigration {
+						dst := filepath.Clean(media.FLACDestinationPath(cand.path))
+						if dst != cand.path {
+							if _, statErr := os.Lstat(dst); statErr == nil {
+								mu.Lock()
+								skipped++
+								mu.Unlock()
+								continue
+							}
+						}
+						mu.Lock()
 						todo = append(todo, workItem{cand: cand, size: res.FileSize})
 						bytesTotal += res.FileSize
-					} else {
-						skipped++
+						mu.Unlock()
+						continue
 					}
+					mu.Lock()
+					skipped++
 					mu.Unlock()
 				}
 			}()
@@ -279,18 +437,13 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 		return RunSummary{Skipped: skipped, Cancelled: true}, context.Canceled
 	}
 	sort.Slice(todo, func(i, j int) bool { return todo[i].cand.path < todo[j].cand.path })
+	sort.Slice(syncTodo, func(i, j int) bool { return syncTodo[i].dstPath < syncTodo[j].dstPath })
 
 	summary := RunSummary{Skipped: skipped}
-	if len(todo) == 0 {
+	totalWork := len(syncTodo) + len(todo)
+	if totalWork == 0 {
 		return summary, nil
 	}
-
-	conc := t.Concurrency
-	if conc <= 0 {
-		conc = defaultALACToFLACWorkers()
-	}
-	workers := min(conc, len(todo))
-	workCh := make(chan workItem, workers)
 
 	started := time.Now()
 	var (
@@ -307,14 +460,14 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 		}
 		elapsed := time.Since(started).Seconds()
 		var rate int64
-		if elapsed > 0.05 {
+		if elapsed > 0.05 && bytesDone > 0 {
 			rate = int64(float64(bytesDone) / elapsed)
 		}
 		onProgress(RunProgress{
 			Phase:           "running",
 			Processed:       processed,
-			Total:           len(todo),
-			Migrated:        summary.Migrated,
+			Total:           totalWork,
+			Migrated:        summary.Migrated + summary.Synced,
 			Skipped:         summary.Skipped,
 			Failed:          summary.Failed,
 			BytesDone:       bytesDone,
@@ -324,7 +477,51 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 		})
 	}
 
-	emit(filepath.Base(todo[0].cand.path))
+	if len(syncTodo) > 0 {
+		emit(filepath.Base(syncTodo[0].dstPath))
+		now := time.Now().UTC()
+		for _, item := range syncTodo {
+			if ctx.Err() != nil {
+				summary.Cancelled = true
+				return summary, context.Canceled
+			}
+			var syncErr error
+			if t.Store != nil {
+				for _, key := range item.cand.keys {
+					if err := t.Store.UpdateFileMigrated(ctx, key, item.dstPath, "flac", item.size, now); err != nil {
+						syncErr = err
+						break
+					}
+				}
+			}
+			processed++
+			if syncErr != nil {
+				summary.Failed++
+				summary.LastError = syncErr.Error()
+				if t.Logger != nil {
+					t.Logger.Warn("alac-to-flac db path sync failed", "path", item.dstPath, "error", syncErr)
+				}
+			} else {
+				summary.Synced++
+			}
+			emit(filepath.Base(item.dstPath))
+		}
+	}
+
+	if len(todo) == 0 {
+		return summary, nil
+	}
+
+	conc := t.Concurrency
+	if conc <= 0 {
+		conc = defaultALACToFLACWorkers()
+	}
+	workers := min(conc, len(todo))
+	workCh := make(chan workItem, workers)
+
+	if len(syncTodo) == 0 {
+		emit(filepath.Base(todo[0].cand.path))
+	}
 
 	var refetchFn func(ctx context.Context, songID string) ([]byte, error)
 	if coverMode != media.FLACCoverModeNone && t.RefetchCoverJPEG != nil {

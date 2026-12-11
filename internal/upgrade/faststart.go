@@ -47,8 +47,10 @@ func (t *FaststartTool) DefaultOptions() Options {
 }
 
 type candidateFile struct {
-	path string
-	keys []domain.FileKey
+	path       string
+	keys       []domain.FileKey
+	alacDamage *domain.ALACDamage
+	sampleRate int
 }
 
 func (t *FaststartTool) collectCandidates(ctx context.Context, scope string) ([]candidateFile, error) {

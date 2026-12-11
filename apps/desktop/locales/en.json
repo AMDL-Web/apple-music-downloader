@@ -3221,5 +3221,136 @@
     }
   },
   "upgradeFLACNotScannedSub": "Scan library to find convertible ALAC tracks",
-  "upgradeFLACConfirmSub": "Choose options below; conversion can move to the background anytime."
+  "upgradeFLACConfirmSub": "Choose options below; conversion can move to the background anytime.",
+  "upgradeFLACOptionsTitle": "Choose scope & options",
+  "upgradeFLACOptionsSub": "Choose scan scope and cover handling before reviewing files.",
+  "upgradeFLACReviewTitle": "Review & convert",
+  "upgradeFLACReviewSubDamaged": "Review source-damaged files below before starting conversion.",
+  "upgradeFLACReviewSubClean": "Review the summary below to start; safe to move to background.",
+  "upgradeFLACMetricConvert": "To convert",
+  "upgradeFLACMetricDamaged": "Source damaged",
+  "upgradeFLACMetricExisting": "Existing .flac",
+  "upgradeFLACMetricSync": "Sync DB paths",
+  "upgradeFLACCountUnit": "{count, plural, one {# track} other {# tracks}}",
+  "@upgradeFLACCountUnit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACSyncCountUnit": "{count, plural, one {# entry} other {# entries}}",
+  "@upgradeFLACSyncCountUnit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACTabDamaged": "Source damaged ({count})",
+  "@upgradeFLACTabDamaged": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACTabExisting": "Existing .flac ({count})",
+  "@upgradeFLACTabExisting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACTabSync": "Sync DB paths ({count})",
+  "@upgradeFLACTabSync": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACDamagedExplain": "Source ALAC frames are already damaged; converted FLAC is not strictly lossless.",
+  "upgradeFLACExistingExplain": "A .flac with the same name already exists; these tracks are skipped safely.",
+  "upgradeFLACSyncExplain": "Source .m4a is gone and a valid .flac exists; DB paths sync automatically.",
+  "upgradeFLACDamagedRowConcealed": "{count, plural, one {# frame} other {# frames}} · AR24 concealed",
+  "@upgradeFLACDamagedRowConcealed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACDamagedRowUntouched": "{count, plural, one {# frame} other {# frames}} · untouched",
+  "@upgradeFLACDamagedRowUntouched": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACDamagedRowPatched": "{count, plural, one {# frame} other {# frames}} · END patched",
+  "@upgradeFLACDamagedRowPatched": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACDamagedRowPackets": "{count, plural, one {# packet} other {# packets}} patched",
+  "@upgradeFLACDamagedRowPackets": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACExistingRowTag": "Exists · skipped",
+  "upgradeFLACSyncRowTag": "Sync DB path",
+  "upgradeFLACMoreFiles": "+{count, plural, one {# more file} other {# more files}}",
+  "@upgradeFLACMoreFiles": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACCleanTitle": "No damaged sources or conflicts found",
+  "upgradeFLACCleanBody": "All actionable ALAC tracks are healthy for bit-perfect FLAC conversion.",
+  "upgradeFLACSyncOnlyAction": "Sync {count, plural, one {# DB path} other {# DB paths}}",
+  "@upgradeFLACSyncOnlyAction": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACSyncedStat": "{count, plural, one {# path} other {# paths}} synced",
+  "@upgradeFLACSyncedStat": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACMigratedAndSyncedStat": "{migrated} converted · {synced} synced",
+  "@upgradeFLACMigratedAndSyncedStat": {
+    "placeholders": {
+      "migrated": {
+        "type": "int"
+      },
+      "synced": {
+        "type": "int"
+      }
+    }
+  },
+  "upgradeFLACSyncOnlySub": "{count, plural, one {# hook-converted FLAC path} other {# hook-converted FLAC paths}} ready to sync in DB",
+  "@upgradeFLACSyncOnlySub": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

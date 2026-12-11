@@ -7703,6 +7703,28 @@ components:
           type: string
           enum: [all_jpeg, oversized, none]
           description: Embedded cover policy for alac-to-flac-v1 ("all_jpeg" converts all non-JPEG covers to JPEG [default], "oversized" replaces only covers > 16 MiB with JPEG, "none" keeps original covers and fails/skips tracks exceeding 16 MiB).
+    UpgradeProbeDamagedFile:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        damaged_escape_frames:
+          type: integer
+        patched_packets:
+          type: integer
+        concealed:
+          type: boolean
+        untouched:
+          type: boolean
+        sample_rate:
+          type: integer
+        frame_indices:
+          type: array
+          items:
+            type: integer
+        samples_per_frame:
+          type: integer
     UpgradeProbeSummary:
       type: object
       required: [scanned, actionable, compliant, unsupported, missing, estimated_bytes, scope]
@@ -7722,6 +7744,27 @@ components:
         oversized_covers:
           type: integer
           description: Number of actionable tracks whose embedded artwork exceeds FLAC's 16 MiB picture block limit.
+        damaged_sources:
+          type: integer
+          description: Number of actionable ALAC tracks with known or detected upstream escape-frame damage (transcoded FLAC is not strictly bit-perfect lossless).
+        damaged_files:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpgradeProbeDamagedFile'
+        existing_flac:
+          type: integer
+          description: Number of ALAC .m4a tracks skipped because a sibling .flac already exists on disk.
+        existing_flac_files:
+          type: array
+          items:
+            type: string
+        db_path_sync:
+          type: integer
+          description: Number of DB rows still pointing to a removed .m4a whose valid sibling .flac exists on disk (e.g. post-download hook conversion) and will be synced automatically.
+        db_path_sync_files:
+          type: array
+          items:
+            type: string
         scope:
           type: string
         completed_at:
@@ -7760,6 +7803,9 @@ components:
       properties:
         migrated:
           type: integer
+        synced:
+          type: integer
+          description: Number of DB rows whose path and codec were synced to an existing valid .flac without re-encoding.
         skipped:
           type: integer
         failed:

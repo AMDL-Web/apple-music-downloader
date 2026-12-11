@@ -12096,3 +12096,363 @@ func UpgradeFLACConfirmSub() string {
 func (msgs Messages) UpgradeFLACConfirmSub() string {
 	return Catalog.Format(msgs.locale, "upgradeFLACConfirmSub", nil)
 }
+
+// UpgradeFLACOptionsTitle says "Choose scope & options"
+// in the language the app shows.
+func UpgradeFLACOptionsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACOptionsTitle() })
+}
+
+// UpgradeFLACOptionsTitle says "Choose scope & options"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACOptionsTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACOptionsTitle", nil)
+}
+
+// UpgradeFLACOptionsSub says "Choose scan scope and cover handling before reviewing files."
+// in the language the app shows.
+func UpgradeFLACOptionsSub() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACOptionsSub() })
+}
+
+// UpgradeFLACOptionsSub says "Choose scan scope and cover handling before reviewing files."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACOptionsSub() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACOptionsSub", nil)
+}
+
+// UpgradeFLACReviewTitle says "Review & convert"
+// in the language the app shows.
+func UpgradeFLACReviewTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACReviewTitle() })
+}
+
+// UpgradeFLACReviewTitle says "Review & convert"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACReviewTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACReviewTitle", nil)
+}
+
+// UpgradeFLACReviewSubDamaged says "Review source-damaged files below before starting conversion."
+// in the language the app shows.
+func UpgradeFLACReviewSubDamaged() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACReviewSubDamaged() })
+}
+
+// UpgradeFLACReviewSubDamaged says "Review source-damaged files below before starting conversion."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACReviewSubDamaged() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACReviewSubDamaged", nil)
+}
+
+// UpgradeFLACReviewSubClean says "Review the summary below to start; safe to move to background."
+// in the language the app shows.
+func UpgradeFLACReviewSubClean() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACReviewSubClean() })
+}
+
+// UpgradeFLACReviewSubClean says "Review the summary below to start; safe to move to background."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACReviewSubClean() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACReviewSubClean", nil)
+}
+
+// UpgradeFLACMetricConvert says "To convert"
+// in the language the app shows.
+func UpgradeFLACMetricConvert() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMetricConvert() })
+}
+
+// UpgradeFLACMetricConvert says "To convert"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMetricConvert() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMetricConvert", nil)
+}
+
+// UpgradeFLACMetricDamaged says "Source damaged"
+// in the language the app shows.
+func UpgradeFLACMetricDamaged() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMetricDamaged() })
+}
+
+// UpgradeFLACMetricDamaged says "Source damaged"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMetricDamaged() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMetricDamaged", nil)
+}
+
+// UpgradeFLACMetricExisting says "Existing .flac"
+// in the language the app shows.
+func UpgradeFLACMetricExisting() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMetricExisting() })
+}
+
+// UpgradeFLACMetricExisting says "Existing .flac"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMetricExisting() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMetricExisting", nil)
+}
+
+// UpgradeFLACMetricSync says "Sync DB paths"
+// in the language the app shows.
+func UpgradeFLACMetricSync() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMetricSync() })
+}
+
+// UpgradeFLACMetricSync says "Sync DB paths"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMetricSync() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMetricSync", nil)
+}
+
+// UpgradeFLACCountUnit says "{count, plural, one {# track} other {# tracks}}"
+// in the language the app shows.
+func UpgradeFLACCountUnit(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCountUnit(count) })
+}
+
+// UpgradeFLACCountUnit says "{count, plural, one {# track} other {# tracks}}"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCountUnit(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCountUnit", map[string]any{"count": count})
+}
+
+// UpgradeFLACSyncCountUnit says "{count, plural, one {# entry} other {# entries}}"
+// in the language the app shows.
+func UpgradeFLACSyncCountUnit(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSyncCountUnit(count) })
+}
+
+// UpgradeFLACSyncCountUnit says "{count, plural, one {# entry} other {# entries}}"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSyncCountUnit(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSyncCountUnit", map[string]any{"count": count})
+}
+
+// UpgradeFLACTabDamaged says "Source damaged ({count})"
+// in the language the app shows.
+func UpgradeFLACTabDamaged(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACTabDamaged(count) })
+}
+
+// UpgradeFLACTabDamaged says "Source damaged ({count})"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACTabDamaged(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACTabDamaged", map[string]any{"count": count})
+}
+
+// UpgradeFLACTabExisting says "Existing .flac ({count})"
+// in the language the app shows.
+func UpgradeFLACTabExisting(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACTabExisting(count) })
+}
+
+// UpgradeFLACTabExisting says "Existing .flac ({count})"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACTabExisting(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACTabExisting", map[string]any{"count": count})
+}
+
+// UpgradeFLACTabSync says "Sync DB paths ({count})"
+// in the language the app shows.
+func UpgradeFLACTabSync(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACTabSync(count) })
+}
+
+// UpgradeFLACTabSync says "Sync DB paths ({count})"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACTabSync(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACTabSync", map[string]any{"count": count})
+}
+
+// UpgradeFLACDamagedExplain says "Source ALAC frames are already damaged; converted FLAC is not strictly lossless."
+// in the language the app shows.
+func UpgradeFLACDamagedExplain() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDamagedExplain() })
+}
+
+// UpgradeFLACDamagedExplain says "Source ALAC frames are already damaged; converted FLAC is not strictly lossless."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDamagedExplain() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDamagedExplain", nil)
+}
+
+// UpgradeFLACExistingExplain says "A .flac with the same name already exists; these tracks are skipped safely."
+// in the language the app shows.
+func UpgradeFLACExistingExplain() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACExistingExplain() })
+}
+
+// UpgradeFLACExistingExplain says "A .flac with the same name already exists; these tracks are skipped safely."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACExistingExplain() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACExistingExplain", nil)
+}
+
+// UpgradeFLACSyncExplain says "Source .m4a is gone and a valid .flac exists; DB paths sync automatically."
+// in the language the app shows.
+func UpgradeFLACSyncExplain() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSyncExplain() })
+}
+
+// UpgradeFLACSyncExplain says "Source .m4a is gone and a valid .flac exists; DB paths sync automatically."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSyncExplain() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSyncExplain", nil)
+}
+
+// UpgradeFLACDamagedRowConcealed says "{count, plural, one {# frame} other {# frames}} · AR24 concealed"
+// in the language the app shows.
+func UpgradeFLACDamagedRowConcealed(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDamagedRowConcealed(count) })
+}
+
+// UpgradeFLACDamagedRowConcealed says "{count, plural, one {# frame} other {# frames}} · AR24 concealed"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDamagedRowConcealed(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDamagedRowConcealed", map[string]any{"count": count})
+}
+
+// UpgradeFLACDamagedRowUntouched says "{count, plural, one {# frame} other {# frames}} · untouched"
+// in the language the app shows.
+func UpgradeFLACDamagedRowUntouched(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDamagedRowUntouched(count) })
+}
+
+// UpgradeFLACDamagedRowUntouched says "{count, plural, one {# frame} other {# frames}} · untouched"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDamagedRowUntouched(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDamagedRowUntouched", map[string]any{"count": count})
+}
+
+// UpgradeFLACDamagedRowPatched says "{count, plural, one {# frame} other {# frames}} · END patched"
+// in the language the app shows.
+func UpgradeFLACDamagedRowPatched(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDamagedRowPatched(count) })
+}
+
+// UpgradeFLACDamagedRowPatched says "{count, plural, one {# frame} other {# frames}} · END patched"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDamagedRowPatched(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDamagedRowPatched", map[string]any{"count": count})
+}
+
+// UpgradeFLACDamagedRowPackets says "{count, plural, one {# packet} other {# packets}} patched"
+// in the language the app shows.
+func UpgradeFLACDamagedRowPackets(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACDamagedRowPackets(count) })
+}
+
+// UpgradeFLACDamagedRowPackets says "{count, plural, one {# packet} other {# packets}} patched"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDamagedRowPackets(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDamagedRowPackets", map[string]any{"count": count})
+}
+
+// UpgradeFLACExistingRowTag says "Exists · skipped"
+// in the language the app shows.
+func UpgradeFLACExistingRowTag() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACExistingRowTag() })
+}
+
+// UpgradeFLACExistingRowTag says "Exists · skipped"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACExistingRowTag() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACExistingRowTag", nil)
+}
+
+// UpgradeFLACSyncRowTag says "Sync DB path"
+// in the language the app shows.
+func UpgradeFLACSyncRowTag() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSyncRowTag() })
+}
+
+// UpgradeFLACSyncRowTag says "Sync DB path"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSyncRowTag() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSyncRowTag", nil)
+}
+
+// UpgradeFLACMoreFiles says "+{count, plural, one {# more file} other {# more files}}"
+// in the language the app shows.
+func UpgradeFLACMoreFiles(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMoreFiles(count) })
+}
+
+// UpgradeFLACMoreFiles says "+{count, plural, one {# more file} other {# more files}}"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMoreFiles(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMoreFiles", map[string]any{"count": count})
+}
+
+// UpgradeFLACCleanTitle says "No damaged sources or conflicts found"
+// in the language the app shows.
+func UpgradeFLACCleanTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCleanTitle() })
+}
+
+// UpgradeFLACCleanTitle says "No damaged sources or conflicts found"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCleanTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCleanTitle", nil)
+}
+
+// UpgradeFLACCleanBody says "All actionable ALAC tracks are healthy for bit-perfect FLAC conversion."
+// in the language the app shows.
+func UpgradeFLACCleanBody() string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACCleanBody() })
+}
+
+// UpgradeFLACCleanBody says "All actionable ALAC tracks are healthy for bit-perfect FLAC conversion."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACCleanBody() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACCleanBody", nil)
+}
+
+// UpgradeFLACSyncOnlyAction says "Sync {count, plural, one {# DB path} other {# DB paths}}"
+// in the language the app shows.
+func UpgradeFLACSyncOnlyAction(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSyncOnlyAction(count) })
+}
+
+// UpgradeFLACSyncOnlyAction says "Sync {count, plural, one {# DB path} other {# DB paths}}"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSyncOnlyAction(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSyncOnlyAction", map[string]any{"count": count})
+}
+
+// UpgradeFLACSyncedStat says "{count, plural, one {# path} other {# paths}} synced"
+// in the language the app shows.
+func UpgradeFLACSyncedStat(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSyncedStat(count) })
+}
+
+// UpgradeFLACSyncedStat says "{count, plural, one {# path} other {# paths}} synced"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSyncedStat(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSyncedStat", map[string]any{"count": count})
+}
+
+// UpgradeFLACMigratedAndSyncedStat says "{migrated} converted · {synced} synced"
+// in the language the app shows.
+func UpgradeFLACMigratedAndSyncedStat(migrated int, synced int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACMigratedAndSyncedStat(migrated, synced) })
+}
+
+// UpgradeFLACMigratedAndSyncedStat says "{migrated} converted · {synced} synced"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACMigratedAndSyncedStat(migrated int, synced int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACMigratedAndSyncedStat", map[string]any{"migrated": migrated, "synced": synced})
+}
+
+// UpgradeFLACSyncOnlySub says "{count, plural, one {# hook-converted FLAC path} other {# hook-converted FLAC paths}} ready to sync in DB"
+// in the language the app shows.
+func UpgradeFLACSyncOnlySub(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UpgradeFLACSyncOnlySub(count) })
+}
+
+// UpgradeFLACSyncOnlySub says "{count, plural, one {# hook-converted FLAC path} other {# hook-converted FLAC paths}} ready to sync in DB"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACSyncOnlySub(count int) string {
+	return Catalog.Format(msgs.locale, "upgradeFLACSyncOnlySub", map[string]any{"count": count})
+}
