@@ -399,6 +399,41 @@ func (s *Store) SetRecordPin(ctx context.Context, kind domain.ResourceKind, id, 
 	return requireRow(res, err)
 }
 
+// SetRecordPreviewMetadata fills display metadata on an unresolved album or
+// playlist record that still has no name, without marking it resolved or
+// altering its tracks, files, catalog_state, storefront_read or pins.
+func (s *Store) SetRecordPreviewMetadata(ctx context.Context, kind domain.ResourceKind, id string, meta JobPreviewMetadata) (bool, error) {
+	artwork, err := json.Marshal(domain.Artwork{URL: meta.ArtworkURL, Colors: meta.ArtworkColors})
+	if err != nil {
+		return false, err
+	}
+	var res sql.Result
+	switch kind {
+	case domain.ResourceAlbum:
+		res, err = s.db.ExecContext(ctx, `UPDATE albums SET
+			name = ?, artist_name = ?, artist_id = ?, artist_url = ?, release_date = ?, genre = ?,
+			content_rating = ?, artwork = ?, release_track_count = ?
+			WHERE id = ? AND resolved_at IS NULL AND name = ''`,
+			meta.Title, meta.ArtistName, meta.ArtistID, meta.ArtistURL, meta.ReleaseDate, meta.Genre,
+			meta.ContentRating, string(artwork), meta.ReleaseTrackCount, id)
+	case domain.ResourcePlaylist:
+		res, err = s.db.ExecContext(ctx, `UPDATE playlists SET
+			name = ?, curator_name = ?, artwork = ?
+			WHERE id = ? AND resolved_at IS NULL AND name = ''`,
+			meta.Title, meta.CuratorName, string(artwork), id)
+	default:
+		return false, fmt.Errorf("unknown record kind %q", kind)
+	}
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 // SetPaused sets a record's paused flag. The picker skips paused records.
 func (s *Store) SetPaused(ctx context.Context, kind domain.ResourceKind, id string, paused bool, now time.Time) error {
 	table, err := recordTable(kind)

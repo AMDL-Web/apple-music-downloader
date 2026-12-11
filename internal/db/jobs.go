@@ -180,6 +180,49 @@ func (s *Store) SetJobMotionArtwork(ctx context.Context, id string, art domain.M
 	return affected > 0, nil
 }
 
+// JobPreviewMetadata carries basic display metadata prefetched for a queued
+// run (and its unresolved record, if any) before a worker claims it.
+type JobPreviewMetadata struct {
+	Storefront        string
+	Title             string
+	ArtworkURL        string
+	ArtistName        string
+	ArtistID          string
+	ArtistURL         string
+	CuratorName       string
+	ReleaseDate       string
+	Genre             string
+	ContentRating     string
+	ReleaseTrackCount int
+	ArtworkColors     domain.ArtworkColors
+}
+
+// SetJobPreviewMetadata fills display metadata on a queued run whose title is
+// still empty. It leaves status, queue_order, total_items, overrides,
+// timestamps and animated-cover columns untouched, and reports whether a row
+// matched (false once a worker claimed it, it was cancelled/deleted, or its
+// title was already populated).
+func (s *Store) SetJobPreviewMetadata(ctx context.Context, id string, meta JobPreviewMetadata) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET
+		storefront = CASE WHEN storefront = '' THEN ? ELSE storefront END,
+		title = ?, artwork_url = ?, artist_name = ?, artist_url = ?, curator_name = ?,
+		release_date = ?, genre = ?,
+		artwork_bg_color = ?, artwork_text_color1 = ?, artwork_text_color2 = ?, artwork_text_color3 = ?, artwork_text_color4 = ?
+		WHERE id = ? AND status = ? AND title = ''`,
+		meta.Storefront, meta.Title, meta.ArtworkURL, meta.ArtistName, meta.ArtistURL, meta.CuratorName,
+		meta.ReleaseDate, meta.Genre,
+		meta.ArtworkColors.Bg, meta.ArtworkColors.Text1, meta.ArtworkColors.Text2, meta.ArtworkColors.Text3, meta.ArtworkColors.Text4,
+		id, string(domain.JobQueued))
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 // GetJob returns the job with id, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	job, scanErr := scanJobBase(s.db.QueryRowContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id=?`, id))

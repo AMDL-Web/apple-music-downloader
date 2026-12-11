@@ -805,31 +805,13 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 	menu := func(m *ui.Menu) { a.jobMenu(m, curJob()) }
 	row.ContextMenu(menu)
 	row.Children(func() {
-		jobCoverTone := func(j *store.Job) (color, dim float32) {
-			color, dim = 0, 0.2
-			switch j.Status {
-			case domain.JobRunning:
-				color = 0.3 + 0.7*float32(j.Progress)
-			case domain.JobCompleted:
-				color = 1
-			case domain.JobFailed, domain.JobCancelled:
-				dim = 0.3
-			}
-			return color, dim
-		}
 		cover := a.rowCover(func() rowCoverState {
 			_ = a.jobRev(jobID)
 			_ = a.sig.revJobStatus.Get()
 			j := curJob()
-			pal := jobPalette(j, false)
-			color, dim := jobCoverTone(j)
-			return rowCoverState{url: j.ArtworkURL, pal: pal, color: color, dim: dim}
+			return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 1, dim: 0}
 		})
-		a.flySourceCoverFn(cover, "row:"+jobID, radiusInner,
-			func() float32 { c, _ := jobCoverTone(curJob()); return c },
-			func() float32 { _, d := jobCoverTone(curJob()); return d },
-			nil,
-		)
+		a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revJobStatus.Get()

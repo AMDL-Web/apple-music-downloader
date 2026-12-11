@@ -561,7 +561,7 @@ func (a *App) queueDragGhost() {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revQueueDrag.Get()
 				j := curJob()
-				return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 0, dim: 0.2}
+				return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 1, dim: 0}
 			})
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(func() string {

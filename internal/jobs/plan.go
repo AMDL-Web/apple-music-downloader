@@ -470,14 +470,16 @@ func (m *Manager) catalogState(ctx context.Context, kind domain.ResourceKind, id
 }
 
 type recordStatus struct {
-	paused    bool
-	state     domain.RecordState
-	wantedAll bool
-	resolved  bool
-	catalog   domain.CatalogState
-	priority  int
-	overrides *config.DownloadOverrides
-	pin       string
+	paused         bool
+	state          domain.RecordState
+	wantedAll      bool
+	resolved       bool
+	catalog        domain.CatalogState
+	priority       int
+	overrides      *config.DownloadOverrides
+	pin            string
+	storefrontRead string
+	preview        *db.JobPreviewMetadata
 }
 
 func (m *Manager) recordStatus(ctx context.Context, kind domain.ResourceKind, id string) (recordStatus, error) {
@@ -487,13 +489,47 @@ func (m *Manager) recordStatus(ctx context.Context, kind domain.ResourceKind, id
 		if err != nil {
 			return recordStatus{}, err
 		}
-		return recordStatus{paused: a.Paused, state: a.State, wantedAll: a.WantedAll, resolved: a.ResolvedAt != nil, catalog: a.CatalogState, priority: a.Priority, overrides: a.Overrides, pin: a.PinnedStorefront}, nil
+		st := recordStatus{
+			paused: a.Paused, state: a.State, wantedAll: a.WantedAll, resolved: a.ResolvedAt != nil,
+			catalog: a.CatalogState, priority: a.Priority, overrides: a.Overrides, pin: a.PinnedStorefront,
+			storefrontRead: a.StorefrontRead,
+		}
+		if a.Name != "" || a.Artwork.URL != "" {
+			st.preview = &db.JobPreviewMetadata{
+				Storefront:        a.StorefrontRead,
+				Title:             a.Name,
+				ArtworkURL:        a.Artwork.URL,
+				ArtistName:        a.ArtistName,
+				ArtistID:          a.ArtistID,
+				ArtistURL:         a.ArtistURL,
+				ReleaseDate:       a.ReleaseDate,
+				Genre:             a.Genre,
+				ContentRating:     a.ContentRating,
+				ReleaseTrackCount: a.ReleaseTrackCount,
+				ArtworkColors:     a.Artwork.Colors,
+			}
+		}
+		return st, nil
 	case domain.ResourcePlaylist:
 		p, err := m.store.GetPlaylist(ctx, id)
 		if err != nil {
 			return recordStatus{}, err
 		}
-		return recordStatus{paused: p.Paused, state: p.State, wantedAll: true, resolved: p.ResolvedAt != nil, catalog: p.CatalogState, priority: p.Priority, overrides: p.Overrides, pin: p.PinnedStorefront}, nil
+		st := recordStatus{
+			paused: p.Paused, state: p.State, wantedAll: true, resolved: p.ResolvedAt != nil,
+			catalog: p.CatalogState, priority: p.Priority, overrides: p.Overrides, pin: p.PinnedStorefront,
+			storefrontRead: p.StorefrontRead,
+		}
+		if p.Name != "" || p.Artwork.URL != "" {
+			st.preview = &db.JobPreviewMetadata{
+				Storefront:    p.StorefrontRead,
+				Title:         p.Name,
+				ArtworkURL:    p.Artwork.URL,
+				CuratorName:   p.CuratorName,
+				ArtworkColors: p.Artwork.Colors,
+			}
+		}
+		return st, nil
 	}
 	return recordStatus{}, fmt.Errorf("unknown record kind %q", kind)
 }

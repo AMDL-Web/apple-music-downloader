@@ -252,3 +252,69 @@ func TestListJobsSortsByQueueOrder(t *testing.T) {
 		t.Fatalf("sort=queue_order desc = %v, want [q2 q1 q3]", got)
 	}
 }
+
+func TestPreviewMetadataGuardsAndClaimOrder(t *testing.T) {
+	t.Parallel()
+	store := queueStore(t, 3)
+	ctx := context.Background()
+
+	if _, _, err := store.MoveQueuedJob(ctx, "q3", Placement{Edge: EdgeFirst}); err != nil {
+		t.Fatal(err)
+	}
+	untitled, err := store.ListQueuedJobsWithoutTitle(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idsOf(untitled); !reflect.DeepEqual(got, []string{"q3", "q1", "q2"}) {
+		t.Fatalf("ListQueuedJobsWithoutTitle = %v, want [q3 q1 q2]", got)
+	}
+
+	meta := JobPreviewMetadata{
+		Storefront: "jp", Title: "Mahoutsukai no Yoru OST", ArtistName: "Hideyuki Fukasawa",
+		ArtworkURL: "https://art.example/{w}x{h}.jpg", ArtworkColors: domain.ArtworkColors{Bg: "112233"},
+	}
+	applied, err := store.SetJobPreviewMetadata(ctx, "q3", meta)
+	if err != nil || !applied {
+		t.Fatalf("SetJobPreviewMetadata(q3) = (%v, %v), want (true, nil)", applied, err)
+	}
+	// Already titled or non-queued rows must not be overwritten.
+	if applied, err := store.SetJobPreviewMetadata(ctx, "q3", meta); err != nil || applied {
+		t.Fatalf("second SetJobPreviewMetadata(q3) = (%v, %v), want (false, nil)", applied, err)
+	}
+	if applied, err := store.SetJobPreviewMetadata(ctx, "running", meta); err != nil || applied {
+		t.Fatalf("SetJobPreviewMetadata(running) = (%v, %v), want (false, nil)", applied, err)
+	}
+
+	q3, err := store.GetJob(ctx, "q3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q3.Title != meta.Title || q3.ArtistName != meta.ArtistName || q3.ArtworkURL != meta.ArtworkURL || q3.ArtworkBgColor != "112233" {
+		t.Fatalf("q3 metadata = %+v", q3)
+	}
+	untitled, err = store.ListQueuedJobsWithoutTitle(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idsOf(untitled); !reflect.DeepEqual(got, []string{"q1", "q2"}) {
+		t.Fatalf("ListQueuedJobsWithoutTitle after update = %v, want [q1 q2]", got)
+	}
+
+	// Record preview fills unresolved unnamed records without setting resolved_at.
+	if _, err := store.AddAlbum(ctx, AlbumAdd{ID: "6839489816", WantedAll: true, Source: domain.SourceManual}); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := store.SetRecordPreviewMetadata(ctx, domain.ResourceAlbum, "6839489816", meta); err != nil || !applied {
+		t.Fatalf("SetRecordPreviewMetadata(album) = (%v, %v), want (true, nil)", applied, err)
+	}
+	album, err := store.GetAlbum(ctx, "6839489816")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if album.Name != meta.Title || album.Artwork.URL != meta.ArtworkURL || album.ResolvedAt != nil {
+		t.Fatalf("album preview = %+v, want title/art with nil ResolvedAt", album)
+	}
+	if applied, err := store.SetRecordPreviewMetadata(ctx, domain.ResourceAlbum, "6839489816", meta); err != nil || applied {
+		t.Fatalf("second SetRecordPreviewMetadata(album) = (%v, %v), want (false, nil)", applied, err)
+	}
+}

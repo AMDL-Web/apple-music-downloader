@@ -6,11 +6,20 @@ import (
 	"fmt"
 	"strings"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 )
 
-var _ jobs.Catalog = (*Downloader)(nil)
+var (
+	_ jobs.Catalog                 = (*Downloader)(nil)
+	_ jobs.JobMetadataCatalog      = (*Downloader)(nil)
+	_ jobs.JobMetadataBatchCatalog = (*Downloader)(nil)
+)
+
+type playlistSummaryCatalog interface {
+	PlaylistSummary(ctx context.Context, storefront, id, mediaUserToken string) (applemusic.Collection, error)
+}
 
 // AccountStorefront implements jobs.Catalog: the storefront of the default
 // account. It takes the account's region, then asks Apple with
@@ -128,4 +137,125 @@ func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, i
 		ids = append(ids, album.ID)
 	}
 	return ids, nil
+}
+
+// AlbumMetadataBatch implements jobs.JobMetadataBatchCatalog using AlbumsBatch
+// when the underlying catalog supports batch reads. Returned albums also warm
+// the catalog cache so workers claiming these runs reuse the read.
+func (d *Downloader) AlbumMetadataBatch(ctx context.Context, storefront string, albumIDs []string) (map[string]jobs.JobMetadata, error) {
+	bc, ok := d.catalog.(albumBatchCatalog)
+	if !ok {
+		return nil, nil
+	}
+	albums, err := bc.AlbumsBatch(ctx, storefront, albumIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]jobs.JobMetadata, len(albums))
+	for id, col := range albums {
+		out[id] = albumPreviewMetadata(col, storefront)
+	}
+	return out, nil
+}
+
+// JobMetadata implements jobs.JobMetadataCatalog: it fetches basic display
+// metadata (title, artist/curator, artwork, palette) for a queued album,
+// playlist or station without downloading audio or mutating record pins/state.
+func (d *Downloader) JobMetadata(ctx context.Context, target jobs.JobMetadataTarget) (jobs.JobMetadata, error) {
+	if target.ID == "" {
+		return jobs.JobMetadata{}, nil
+	}
+	sf := strings.ToLower(strings.TrimSpace(target.Storefront))
+	if sf == "" {
+		var err error
+		sf, err = d.AccountStorefront(ctx)
+		if err != nil {
+			return jobs.JobMetadata{}, err
+		}
+	}
+	switch target.Kind {
+	case string(domain.ResourceAlbum):
+		album, err := d.catalog.Album(ctx, sf, target.ID)
+		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
+			for _, other := range d.otherStorefronts(sf) {
+				found, otherErr := d.catalog.Album(ctx, other, target.ID)
+				if otherErr != nil {
+					continue
+				}
+				sf, album, err = other, found, nil
+				break
+			}
+		}
+		if err != nil {
+			return jobs.JobMetadata{}, err
+		}
+		return albumPreviewMetadata(album, sf), nil
+	case string(domain.ResourcePlaylist):
+		readPlaylist := func(storefront string) (applemusic.Collection, error) {
+			token := d.tokens.TokenFor(d.baseConfig(), storefront).Value
+			if sc, ok := d.catalog.(playlistSummaryCatalog); ok {
+				return sc.PlaylistSummary(ctx, storefront, target.ID, token)
+			}
+			return d.catalog.Playlist(ctx, storefront, target.ID, token)
+		}
+		playlist, err := readPlaylist(sf)
+		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
+			for _, other := range d.otherStorefronts(sf) {
+				found, otherErr := readPlaylist(other)
+				if otherErr != nil {
+					continue
+				}
+				sf, playlist, err = other, found, nil
+				break
+			}
+		}
+		if err != nil {
+			return jobs.JobMetadata{}, err
+		}
+		return playlistPreviewMetadata(playlist, sf), nil
+	case string(applemusic.TypeStation):
+		sc, ok := d.catalog.(stationInfoCatalog)
+		if !ok {
+			return jobs.JobMetadata{}, nil
+		}
+		info, err := sc.Station(ctx, sf, target.ID)
+		if err != nil {
+			return jobs.JobMetadata{}, err
+		}
+		return jobs.JobMetadata{
+			Storefront:    sf,
+			Title:         info.Name,
+			ArtworkURL:    info.ArtworkURL,
+			CuratorName:   applemusic.StationCuratorName,
+			ArtworkColors: artworkColors(info.ArtworkColors),
+		}, nil
+	default:
+		return jobs.JobMetadata{}, nil
+	}
+}
+
+func albumPreviewMetadata(album applemusic.Collection, storefront string) jobs.JobMetadata {
+	return jobs.JobMetadata{
+		Storefront:        storefront,
+		Title:             album.Name,
+		ArtworkURL:        album.ArtworkURL,
+		ArtistName:        album.Artist,
+		ArtistID:          album.ArtistID,
+		ArtistURL:         album.ArtistURL,
+		ReleaseDate:       album.ReleaseDate,
+		Genre:             applemusic.PrimaryGenre(album.GenreNames),
+		ContentRating:     album.ContentRating,
+		ReleaseTrackCount: album.TrackCount,
+		ArtworkColors:     artworkColors(album.ArtworkColors),
+	}
+}
+
+func playlistPreviewMetadata(playlist applemusic.Collection, storefront string) jobs.JobMetadata {
+	return jobs.JobMetadata{
+		Storefront:    storefront,
+		Title:         playlist.Name,
+		ArtworkURL:    playlist.ArtworkURL,
+		CuratorName:   playlist.Artist,
+		ArtworkColors: artworkColors(playlist.ArtworkColors),
+	}
 }

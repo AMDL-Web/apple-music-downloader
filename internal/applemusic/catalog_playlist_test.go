@@ -155,3 +155,29 @@ func TestPlaylistCoverEnrichment(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaylistSummarySkipsTrackPages(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	serve := routes(map[string]string{
+		"/v1/catalog/cn/playlists/pl.1": fixture(t, "catalog/playlist-paged.json"),
+	})
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		paths = append(paths, req.URL.RequestURI())
+		return serve(req)
+	})
+
+	pl, err := client.PlaylistSummary(context.Background(), "cn", "pl.1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != "/v1/catalog/cn/playlists/pl.1?l=en-US" {
+		t.Fatalf("request paths = %#v, want single summary request without track pagination", paths)
+	}
+	if pl.Name == "" {
+		t.Fatalf("expected non-empty playlist name, got %+v", pl)
+	}
+	if len(pl.Tracks) != 0 {
+		t.Fatalf("expected PlaylistSummary to omit tracks, got %d", len(pl.Tracks))
+	}
+}

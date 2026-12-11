@@ -105,6 +105,9 @@ func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.Resource
 		Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now,
 		ResourceKind: kind, ResourceID: id, Trigger: trigger, Priority: rec.priority,
 	}
+	if rec.preview != nil {
+		applyPreviewToJob(&job, *rec.preview)
+	}
 	if plan != nil {
 		if job.Plan, err = encodePlan(*plan); err != nil {
 			return domain.Job{}, false, err
@@ -147,6 +150,9 @@ func (m *Manager) admittedLocked(ctx context.Context, job domain.Job) {
 	}
 	m.waiting.add(job.ID, false)
 	m.wake.broadcast()
+	if job.Title == "" {
+		m.prefetchWake.broadcast()
+	}
 }
 
 // AddOutcome is what AddAlbums did with one album.
