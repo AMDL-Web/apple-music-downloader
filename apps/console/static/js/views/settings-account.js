@@ -3,11 +3,28 @@
 // and the manual media-user-token form. While the account backend cannot be
 // reached, only the token form is shown below the status head.
 
-import { html, useState, useEffect } from '../ui/preact.js';
-import { loginWrapper, submitWrapperTwoStep, logoutWrapper, setAccountToken, clearAccountToken, getAccountToken } from '../api.js';
-import { wrapperErrorText, wrapperUnreachable } from '../lib/settings-account.js';
-import { useApp, Button, Notice, Icon, Badge } from '../ui/components.js';
-import { ConfirmDialog } from '../ui/dialogs.js';
+import { html, useState, useEffect, useRef } from '../ui/preact.js';
+import {
+  loginWrapper,
+  submitWrapperTwoStep,
+  logoutWrapper,
+  setAccountToken,
+  clearAccountToken,
+  getAccountToken,
+  getAccountSubscription,
+  listAccountDevices,
+  removeAccountDevice,
+} from '../api.js';
+import {
+  wrapperErrorText,
+  wrapperUnreachable,
+  subscriptionBadgeView,
+  isDeviceReauthError,
+  deviceSlotTitle,
+  deviceSlotMeta,
+} from '../lib/settings-account.js';
+import { useApp, Button, Notice, Badge, Chip, SkeletonRows } from '../ui/components.js';
+import { ConfirmDialog, Dialog } from '../ui/dialogs.js';
 import { useStatus, refreshStatus } from '../ui/system-status.js';
 import { accountLabel, accountList } from '../lib/accounts.js';
 
@@ -40,16 +57,47 @@ export function AccountPanel() {
   const down = res && res.error ? wrapperUnreachable(res.error) : null;
   // null: no dialog; '': ask for the Apple ID; else the account to log out.
   const [logout, setLogout] = useState(null);
+  // Active account whose authorized device slots modal is open, or null.
+  const [devicesAccount, setDevicesAccount] = useState(null);
+  // Apple ID prefilled into LoginForm when re-authenticating from the devices modal.
+  const [prefillUser, setPrefillUser] = useState('');
+  const [prefillSeq, setPrefillSeq] = useState(0);
+  // Cached subscription probes keyed by account id.
+  const [subs, setSubs] = useState({});
+  const probedSubs = useRef(new Set());
 
   // The section head says the service is unreachable, its note the error in
   // a line with the server's own words as its tooltip; the body has nothing
   // more to add but the token form, which works without the wrapper.
   const accounts = accountsRes && !accountsRes.error ? accountList(accountsRes.data) : [];
+  const activeKey = accounts
+    .filter((a) => a.state === 'active' && !a.needs_login)
+    .map((a) => a.id)
+    .join(',');
+
+  useEffect(() => {
+    if (!activeKey) return undefined;
+    let live = true;
+    const ids = activeKey.split(',').filter(Boolean);
+    for (const id of ids) {
+      if (probedSubs.current.has(id)) continue;
+      probedSubs.current.add(id);
+      getAccountSubscription(id).then(
+        (data) => live && setSubs((prev) => ({ ...prev, [id]: data })),
+        () => {},
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [activeKey]);
+
   if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} /></div>`;
 
   const w = res && !res.error ? res.data : null;
   const remoteActive = Boolean(w && w.remote && w.remote.active && w.remote.ready);
   const showUnlisted = Boolean(w && w.logged_in && w.login_supported !== false && !remoteActive);
+  const nativeManageSupported = Boolean(!remoteActive && !(w && w.login_supported === false));
 
   return html`<div class="account">
     ${res && res.error
@@ -62,14 +110,26 @@ export function AccountPanel() {
           </div>
           ${accounts.length
             ? html`<ul class="account-rows">
-                ${accounts.map(
-                  (a) => html`<li key=${a.id} class="account-row">
+                ${accounts.map((a) => {
+                  const subBadge = a.state === 'active' && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
+                  return html`<li key=${a.id} class="account-row">
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
+                    ${subBadge ? html`<${Badge} view=${subBadge} />` : null}
                     ${a.device_limit_reached ? html`<${Badge} view=${DEVICE_LIMIT} />` : null}
                     ${a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
-                    <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout(a.name || '')}>Log out</${Button}>
-                  </li>`,
-                )}
+                    <span class="account-row-actions">
+                      ${nativeManageSupported && a.state === 'active'
+                        ? html`<${Button}
+                            variant=${a.device_limit_reached ? 'secondary' : 'ghost'}
+                            size="sm"
+                            className="account-devices"
+                            onClick=${() => setDevicesAccount(a)}
+                          >Devices</${Button}>`
+                        : null}
+                      <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout(a.name || '')}>Log out</${Button}>
+                    </span>
+                  </li>`;
+                })}
               </ul>`
             : showUnlisted
               ? html`<p class="small">An account is logged in.</p>
@@ -80,9 +140,21 @@ export function AccountPanel() {
         </section>`
       : null}
     ${res && !(w && w.login_supported === false)
-      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || showUnlisted} />`
+      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
       : null}
     <${TokenForm} accounts=${accounts} />
+    ${devicesAccount
+      ? html`<${DevicesDialog}
+          account=${devicesAccount}
+          onClose=${() => setDevicesAccount(null)}
+          onChanged=${reload}
+          onReauth=${(appleId) => {
+            setDevicesAccount(null);
+            setPrefillUser(appleId || '');
+            setPrefillSeq((n) => n + 1);
+          }}
+        />`
+      : null}
     ${logout !== null
       ? html`<${LogoutDialog}
           account=${logout}
@@ -94,6 +166,116 @@ export function AccountPanel() {
         />`
       : null}
   </div>`;
+}
+
+/** Authorized device slots modal (10 max) for unbinding unused devices on 3058. */
+function DevicesDialog({ account, onClose, onChanged, onReauth }) {
+  const app = useApp();
+  const [state, setState] = useState({ loading: true, data: null, error: null });
+  const [removing, setRemoving] = useState('');
+  const label = accountLabel(account) || account.id;
+
+  const load = async () => {
+    setState((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const data = await listAccountDevices(account.id);
+      setState({ loading: false, data, error: null });
+    } catch (error) {
+      setState((s) => ({ ...s, loading: false, error }));
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [account.id]);
+
+  const unbind = async (slot) => {
+    if (removing) return;
+    setRemoving(slot.guid);
+    try {
+      await removeAccountDevice(account.id, slot.guid);
+      app.toast({ message: `Unbound ${deviceSlotTitle(slot)}`, role: 'success' });
+      onChanged();
+      await load();
+    } catch (error) {
+      setState((s) => ({ ...s, error }));
+    } finally {
+      setRemoving('');
+    }
+  };
+
+  const reauth = isDeviceReauthError(state.error);
+  const slots = state.data && Array.isArray(state.data.slots) ? state.data.slots : [];
+
+  return html`<${Dialog}
+    name="account-devices"
+    className="sheet devices-dialog"
+    labelledBy="devices-dialog-title"
+    onClose=${removing ? undefined : onClose}
+  >
+    <div class="devices-dialog-head">
+      <div>
+        <h2 id="devices-dialog-title" class="card-title devices-dialog-title">Authorized devices</h2>
+        <p class="devices-dialog-sub">
+          <span class="mono">${label}</span>
+          ${state.data ? ` · ${state.data.total} of ${state.data.limit} slots used` : ''}
+        </p>
+      </div>
+      <${Button} variant="ghost" size="sm" icon="x" aria-label="Close authorized devices" disabled=${Boolean(removing)} onClick=${onClose} />
+    </div>
+
+    ${state.error ? html`<${WrapperError} error=${state.error} step="devices" role=${reauth ? 'warning' : 'danger'} />` : null}
+
+    <div class="devices-dialog-body">
+      ${state.loading && !state.data
+        ? html`<${SkeletonRows} n=${4} kind="line" />`
+        : state.data && slots.length === 0
+          ? html`<p class="small">No authorized devices are listed for this Apple ID.</p>`
+          : state.data
+            ? html`<ul class="device-list" aria-label="Authorized devices">
+                ${slots.map((slot) => {
+                  const title = deviceSlotTitle(slot);
+                  const meta = deviceSlotMeta(slot);
+                  const busy = removing === slot.guid;
+                  return html`<li key=${slot.guid} class="device-row">
+                    <div class="device-row-main">
+                      <div class="device-row-title-line">
+                        <span class="device-row-title">${title}</span>
+                        ${slot.is_current_device ? html`<${Chip}>This device</${Chip}>` : null}
+                        ${!slot.removable
+                          ? html`<${Chip} title="Apple locks newly associated devices for 90 days before unbinding">Locked${slot.days_remaining ? ` · ${slot.days_remaining}` : ''}</${Chip}>`
+                          : null}
+                      </div>
+                      <span class="device-row-meta">${meta}</span>
+                    </div>
+                    ${slot.removable
+                      ? html`<${Button}
+                          variant="secondary"
+                          size="sm"
+                          room=${['Unbind', 'Unbinding…']}
+                          disabled=${Boolean(removing)}
+                          onClick=${() => unbind(slot)}
+                        >${busy ? 'Unbinding…' : 'Unbind'}</${Button}>`
+                      : null}
+                  </li>`;
+                })}
+              </ul>`
+            : null}
+    </div>
+
+    <div class="devices-dialog-foot">
+      ${reauth
+        ? html`<${Button} variant="primary" onClick=${() => onReauth(account.name || '')}>Log in again</${Button}>`
+        : null}
+      <${Button}
+        variant="secondary"
+        room=${['Refresh', 'Refreshing…']}
+        disabled=${state.loading || Boolean(removing)}
+        onClick=${load}
+      >${state.loading ? 'Refreshing…' : 'Refresh'}</${Button}>
+      <${Button} variant=${reauth ? 'secondary' : 'primary'} disabled=${Boolean(removing)} onClick=${onClose}>Close</${Button}>
+    </div>
+  </${Dialog}>`;
 }
 
 /** Log out `account`, or the Apple ID typed in when `account` is '' (no wrapper lists its accounts). */
@@ -164,7 +346,7 @@ function LogoutDialog({ account, onClose, onDone }) {
 /**
  * Native Apple ID sign-in form with optional six-digit two-step verification.
  */
-function LoginForm({ onDone, again }) {
+function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
   const app = useApp();
   const [step, setStep] = useState('credentials');
   const [username, setUsername] = useState('');
@@ -175,6 +357,18 @@ function LoginForm({ onDone, again }) {
   const [failure, setFailure] = useState(null);
   const [shown, setShown] = useState(false);
   const [shortCode, setShortCode] = useState(false);
+  const passRef = useRef(null);
+
+  useEffect(() => {
+    if (!prefillSeq) return;
+    setStep('credentials');
+    setFailure(null);
+    if (prefillUser) setUsername(prefillUser);
+    if (passRef.current) {
+      passRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      passRef.current.focus();
+    }
+  }, [prefillSeq, prefillUser]);
 
   const reset = () => {
     setShown(false);
@@ -294,6 +488,7 @@ function LoginForm({ onDone, again }) {
       <span class="field-secret">
         <input
           id="login-pass"
+          ref=${passRef}
           class="field-input"
           type=${shown ? 'text' : 'password'}
           name="password"

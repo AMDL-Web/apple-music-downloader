@@ -17,6 +17,8 @@ func custom() map[string]func(fs *flag.FlagSet) func(e *env, args []string) erro
 	return map[string]func(fs *flag.FlagSet) func(e *env, args []string) error{
 		"download":          downloadCmd,
 		"library check":     libraryCheckCmd,
+		"migrate scan":      migrateScanCmd,
+		"migrate run":       migrateRunCmd,
 		"jobs get":          jobsGetCmd,
 		"jobs delete":       noFlags(jobsDelete),
 		"jobs watch":        jobsWatchCmd,

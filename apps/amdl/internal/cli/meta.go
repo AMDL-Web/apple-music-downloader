@@ -24,7 +24,7 @@ func exitCodes(c capability.Capability) []int {
 	case strings.HasPrefix(c.Command, "wrapper "):
 		codes = append(codes, exitAuth, exitConflict, exitNotFound)
 	}
-	if c.Command == "jobs wait" || c.Command == "download" {
+	if c.Command == "jobs wait" || c.Command == "download" || c.Command == "migrate scan" || c.Command == "migrate run" {
 		codes = append(codes, exitJobFailed, exitWaitTimeout)
 	}
 	if c.Safety == capability.Destructive || c.Command == "download" {

@@ -18,6 +18,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'hooks', label: 'Hooks', icon: 'zap', board: true },
   { id: 'logging', label: 'Logs', icon: 'file-text', board: true },
   { id: 'server', label: 'Server', icon: 'server', board: true },
+  { id: 'migrations', label: 'Migrations', icon: 'layers', board: true },
 ];
 
 /** The sections with a board tile, in nav order. */

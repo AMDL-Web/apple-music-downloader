@@ -118,6 +118,20 @@ export const restartSystem = () => request('POST', '/api/v1/system/restart');
 /** Runs or returns a cached bounded R/W throughput probe for downloads_dir and temp_dir. */
 export const probeStorage = (refresh = false) =>
   request('POST', '/api/v1/system/storage-probe', undefined, { body: refresh ? { refresh: true } : {}, timeoutMs: 20000 });
+/** Registered major-upgrade migration tools and their scan/run state. */
+export const listUpgrades = () => request('GET', '/api/v1/system/upgrades');
+/** Starts a read-only header scan for an upgrade migration tool (202). */
+export const scanUpgrade = (toolId, body = {}) =>
+  request('POST', `/api/v1/system/upgrades/${encodeURIComponent(toolId)}/scan`, undefined, { body });
+/** Starts an upgrade migration tool (202). */
+export const runUpgrade = (toolId, body = {}) =>
+  request('POST', `/api/v1/system/upgrades/${encodeURIComponent(toolId)}/run`, undefined, { body });
+/** Cancels an active scan or migration run cleanly. */
+export const cancelUpgrade = (toolId) =>
+  request('POST', `/api/v1/system/upgrades/${encodeURIComponent(toolId)}/cancel`);
+/** Marks an upgrade migration guide dismissed (or un-dismissed). */
+export const dismissUpgrade = (toolId, dismissed = true) =>
+  request('POST', `/api/v1/system/upgrades/${encodeURIComponent(toolId)}/dismiss`, undefined, { body: { dismissed } });
 export const getHooks = () => request('GET', '/api/v1/hooks');
 /** The services a webhook can be made from: {presets: [{id, name, kind, events, fields}]}; the backend builds each one's request. */
 export const getHookPresets = () => request('GET', '/api/v1/hooks/presets');
@@ -144,6 +158,13 @@ export const setAccountToken = (id, token, mode) =>
   request('PUT', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`, undefined, { body: { token, mode } });
 export const getAccountToken = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`);
 export const clearAccountToken = (id) => request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`);
+/** Native Apple Music subscription probe for an account: {active, state, expires_at?, reason?, source?}. */
+export const getAccountSubscription = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/subscription`);
+/** Lists the account's Apple ID authorized device slots (10 max). */
+export const listAccountDevices = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/devices`);
+/** Unbinds a removable authorized device slot by GUID. */
+export const removeAccountDevice = (id, guid) =>
+  request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/devices/${encodeURIComponent(guid)}`);
 export const getWrapperStatus = () => request('GET', '/api/v1/wrapper/status');
 export const listDownloads = (query) => request('GET', '/api/v1/downloads', query);
 export const getDownload = (id) => request('GET', `/api/v1/downloads/${encodeURIComponent(id)}`);
@@ -219,6 +240,10 @@ export const resumeRecord = (kind, id) => request('POST', `/api/v1/library/${rec
 export const deleteRecord = (kind, id) => request('DELETE', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}`);
 /** Resets every record a filter selects: body {what, filter, kind?, states?}; {reset, skipped_active}. */
 export const resetRecords = (body) => request('POST', '/api/v1/library/reset', undefined, { body });
+/** Running or most recent library disk check: {check}. */
+export const getLibraryCheck = () => request('GET', '/api/v1/library/check');
+/** Starts a background disk check of stored audio files: body {kind?, id?, force?}; {check}. */
+export const startLibraryCheck = (body = {}) => request('POST', '/api/v1/library/check', undefined, { body });
 /** Adds that wait for a catalog read: query {state?: pending|failed}; {items: PendingAdd[]}. */
 export const listPendingAdds = (query) => request('GET', '/api/v1/library/pending', query);
 export const retryPendingAdd = (id) => request('POST', `/api/v1/library/pending/${encodeURIComponent(id)}/retry`);
@@ -229,6 +254,8 @@ export const deletePendingAdd = (id) => request('DELETE', `/api/v1/library/pendi
 export const getAppleLibraryStatus = () => request('GET', '/api/v1/apple-library/status');
 /** Starts a full sync of the default account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
 export const syncAppleLibrary = () => request('POST', '/api/v1/apple-library/sync', undefined, { body: { mode: 'full' } });
+/** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists). */
+export const downloadAppleLibrary = (body) => request('POST', '/api/v1/apple-library/download', undefined, { body });
 /** One page of a kind (albums, songs, playlists, artists): query {sort?, order?, q?, limit?, offset?}. */
 export const listAppleLibrary = (kind, query) => request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query);
 /** A library playlist's tracks in order (AppleLibraryTracks). */

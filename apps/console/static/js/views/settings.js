@@ -33,7 +33,7 @@ import {
   draftAfterSave,
 } from '../lib/settings-draft.js';
 import { punctuated } from '../lib/format.js';
-import { settingsSection, settingsField, settingsHash, parseHash, buildHash } from '../lib/route.js';
+import { settingsSection, settingsField, settingsTool, settingsHash, parseHash, buildHash } from '../lib/route.js';
 import { useApp, Notice, LinkButton } from '../ui/components.js';
 import { ConfirmDialog, isDialogOpen } from '../ui/dialogs.js';
 import { focusField } from '../ui/field-focus.js';
@@ -45,7 +45,7 @@ import { useShowKeys } from './settings-keys.js';
 import { useRestart } from './settings-restart.js';
 
 const EMPTY = { loaded: false, error: null, base: {}, persisted: true, reloadError: '', pending: [], lockedKeys: {} };
-const STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config'];
+const STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config', 'upgrades'];
 
 // The head actions that read a domain again (D18), by section, and the keys they read.
 const REFRESH = {
@@ -53,6 +53,7 @@ const REFRESH = {
   jobs: { label: 'Refresh jobs status', keys: ['system', 'stats'] },
   library_sync: { label: 'Refresh library sync status', keys: ['librarySync'] },
   hooks: { label: 'Refresh hooks status', keys: ['hooks', 'stats'] },
+  migrations: { label: 'Refresh migration tools', keys: ['upgrades'] },
 };
 
 /** Lyrics & artwork's line on the phone list: "5000 × 5000 JPG · LRC", from the saved values. */
@@ -93,6 +94,7 @@ export function SettingsPage({ route }) {
   const [failSeq, setFailSeq] = useState(0);
   const [storageSavedSeq, setStorageSavedSeq] = useState(0);
   const [flacPngDismissed, setFlacPngDismissed] = useState(false);
+  const [flacMigrateDismissed, setFlacMigrateDismissed] = useState(false);
   const errorRef = useRef(null);
 
   const sectionOf = (key) => (fieldByKey(key) || {}).section;
@@ -187,12 +189,18 @@ export function SettingsPage({ route }) {
     if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover') {
       setFlacPngDismissed(false);
     }
+    if (key === 'download.lossless_format') {
+      setFlacMigrateDismissed(false);
+    }
     setSaveError((e) => (e && e.fields[key] ? { ...e, fields: Object.fromEntries(Object.entries(e.fields).filter(([k]) => k !== key)) } : e));
   }, []);
   const revert = useCallback((key) => {
     setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)));
     if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover') {
       setFlacPngDismissed(false);
+    }
+    if (key === 'download.lossless_format') {
+      setFlacMigrateDismissed(false);
     }
     setSaveError((e) => (e && e.fields[key] ? { ...e, fields: Object.fromEntries(Object.entries(e.fields).filter(([k]) => k !== key)) } : e));
   }, []);
@@ -392,7 +400,10 @@ export function SettingsPage({ route }) {
     showKeys,
     lockedKeys: cfg.lockedKeys || {},
     dismissFlacPngWarning: () => setFlacPngDismissed(true),
+    flacMigrateDismissed,
+    dismissFlacMigratePrompt: () => setFlacMigrateDismissed(true),
   };
+  const initialTool = section.id === 'migrations' ? settingsTool(route.params) : '';
   const refresh = REFRESH[section.id];
   const actions =
     section.id === 'logging'
@@ -424,6 +435,8 @@ export function SettingsPage({ route }) {
             now=${now}
             offline=${offline}
             storageSavedSeq=${storageSavedSeq}
+            initialTool=${initialTool}
+            onClearInitialTool=${() => initialTool && app.navigate(settingsHash('migrations'), { replace: true })}
           />
         </div>
       </section>`;

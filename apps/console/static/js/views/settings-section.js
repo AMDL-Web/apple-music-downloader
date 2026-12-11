@@ -19,6 +19,8 @@ import { AccountPanel } from './settings-account.js';
 import { SyncResetAction, SyncAccountLines, ConfigFilePanel, LogExportAction } from './settings-panels.js';
 import { FactRows } from './settings-facts.js';
 import { HooksPanel } from './settings-hooks.js';
+import { MigrationsPanel, FlacMigrateInlinePrompt, migrationToolHash } from './settings-migrations.js';
+import { TOOL_FLAC, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
 
 /** The DOM id of a sub-group's block. */
 export const groupDomId = (id) => `settings-group-${id}`;
@@ -244,7 +246,8 @@ function serverFacts(sys, pending) {
  * `onReloaded` takes a ConfigResponse. `st` is the status store's entries,
  * `now` the shared clock, `offline` whether immediate actions are off.
  */
-export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st, now, offline, storageSavedSeq = 0 }) {
+export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st, now, offline, storageSavedSeq = 0, initialTool = '', onClearInitialTool }) {
+  const app = useApp();
   const fields = sectionFields(section.id);
   const sys = st.system && st.system.data;
   const sysPending = !st.system;
@@ -272,6 +275,29 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       return html`<${FactRows} section="account" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
         ${fieldRows(fields)}
         <${AccountPanel} />`;
+    case 'quality': {
+      const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
+      const showPrompt =
+        cfg.loaded &&
+        shouldShowFlacMigratePrompt({
+          baseFormat: cfg.base['download.lossless_format'],
+          currentFormat: form.valueOf('download.lossless_format'),
+          dismissed: Boolean(form.flacMigrateDismissed),
+          flacTool,
+        });
+      const after = showPrompt
+        ? {
+            'download.lossless_format': html`<${FlacMigrateInlinePrompt}
+              flacTool=${flacTool}
+              onOpen=${() => app.navigate(migrationToolHash(TOOL_FLAC))}
+              onDismiss=${form.dismissFlacMigratePrompt}
+            />`,
+          }
+        : {};
+      return fieldRows(fields, after);
+    }
+    case 'migrations':
+      return html`<${MigrationsPanel} upgradesEntry=${st.upgrades} offline=${offline} initialTool=${initialTool} onClearInitialTool=${onClearInitialTool} />`;
     case 'files': {
       const storage = sys && Array.isArray(sys.storage) ? sys.storage : null;
       const after = {
