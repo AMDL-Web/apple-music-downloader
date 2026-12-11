@@ -446,8 +446,10 @@ func NewContext(ctx context.Context, logger *slog.Logger) context.Context {
 // FromContext returns the logger stored by NewContext, else fallback, else
 // slog.Default().
 func FromContext(ctx context.Context, fallback *slog.Logger) *slog.Logger {
-	if logger, ok := ctx.Value(contextKey{}).(*slog.Logger); ok && logger != nil {
-		return logger
+	if ctx != nil {
+		if logger, ok := ctx.Value(contextKey{}).(*slog.Logger); ok && logger != nil {
+			return logger
+		}
 	}
 	if fallback != nil {
 		return fallback

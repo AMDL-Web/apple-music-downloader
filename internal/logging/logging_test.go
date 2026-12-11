@@ -377,3 +377,33 @@ func TestSubscribeConcurrentAppendsHaveNoGapsOrDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskAccount(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"jamshbk@icloud.com", "j***@icloud.com"},
+		{"a@icloud.com", "a***@icloud.com"},
+		{"@icloud.com", "***@icloud.com"},
+		{"jamshbk@", "j***"},
+		{"alice", "a***"},
+		{"x", "***"},
+		{"用户@example.com", "用***@example.com"},
+		{"user:pass@example.com", "u***@example.com"},
+		{"jamshbk@icloud.com supersecret", "j***"},
+		{"https://u:p@host.com/path", "h***"},
+	}
+	for _, tc := range cases {
+		if got := MaskAccount(tc.in); got != tc.want {
+			t.Errorf("MaskAccount(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	var nilCtx context.Context
+	if got := FromContext(nilCtx, slog.Default()); got != slog.Default() {
+		t.Fatalf("FromContext(nil, fallback) did not return fallback")
+	}
+}

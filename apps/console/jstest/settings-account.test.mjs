@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  wrapperErrorText,
   subscriptionBadgeView,
   isDeviceReauthError,
   deviceSlotTitle,
@@ -35,4 +36,29 @@ test('device slot helpers format names, metadata, and reauth detection', () => {
   assert.equal(isDeviceReauthError({ code: 'reauth_required', status: 401 }), true);
   assert.equal(isDeviceReauthError({ code: 'session_expired', status: 401 }), true);
   assert.equal(isDeviceReauthError({ code: 'upstream_error', status: 502 }), false);
+});
+
+test('wrapperErrorText preserves cleaned backend detail for authentication_failed and HTTP 401', () => {
+  const wrapped = wrapperErrorText({
+    status: 401,
+    code: 'authentication_failed',
+    message: 'authentication failed: amcore: authentication failed: auth: store authentication rejected: failure -5000, errorCode -22406',
+  }, 'login');
+  assert.match(wrapped.message, /Apple did not accept/);
+  assert.equal(wrapped.detail, 'auth: store authentication rejected: failure -5000, errorCode -22406');
+
+  const bare = wrapperErrorText({
+    status: 401,
+    code: 'authentication_failed',
+    message: 'authentication failed: amcore: authentication failed',
+  }, 'login');
+  assert.equal(bare.detail, '');
+
+  const fallback401 = wrapperErrorText({
+    status: 401,
+    code: '',
+    message: 'authentication failed: auth: load bag: dial tcp: no such host',
+  }, 'login');
+  assert.match(fallback401.message, /Apple did not accept/);
+  assert.equal(fallback401.detail, 'auth: load bag: dial tcp: no such host');
 });

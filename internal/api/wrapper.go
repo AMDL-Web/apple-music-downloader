@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
@@ -81,13 +82,26 @@ func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "username and password are required")
 		return
 	}
+	started := time.Now()
+	maskedAccount := logging.MaskAccount(req.Username)
 	result, err := s.wrapper.StartLogin(r.Context(), req.Username, req.Password)
 	if err != nil {
-		logging.FromContext(r.Context(), s.logger).Debug("wrapper login failed", "error", err)
-		writeWrapperError(w, err)
+		status, code := classifyWrapperError(err)
+		logging.FromContext(r.Context(), s.logger).Warn("wrapper login failed",
+			"account", maskedAccount,
+			"status", status,
+			"code", string(code),
+			"duration_ms", time.Since(started).Milliseconds(),
+			"error", logging.RedactString(err.Error()),
+		)
+		writeError(w, status, code, err.Error())
 		return
 	}
-	logging.FromContext(r.Context(), s.logger).Debug("wrapper login step completed", "status", result.Status)
+	logging.FromContext(r.Context(), s.logger).Debug("wrapper login step completed",
+		"account", maskedAccount,
+		"status", result.Status,
+		"duration_ms", time.Since(started).Milliseconds(),
+	)
 	status := http.StatusOK
 	if result.Status == wrapper.LoginStatusNeedsTwoStep {
 		status = http.StatusAccepted
@@ -110,13 +124,27 @@ func (s *Server) wrapperTwoStep(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "two_step_code is required")
 		return
 	}
-	result, err := s.wrapper.SubmitTwoStepCode(r.Context(), r.PathValue("login_id"), req.Code)
+	started := time.Now()
+	loginID := r.PathValue("login_id")
+	safeLoginID := logging.RedactString(strings.TrimSpace(loginID))
+	result, err := s.wrapper.SubmitTwoStepCode(r.Context(), loginID, req.Code)
 	if err != nil {
-		logging.FromContext(r.Context(), s.logger).Debug("wrapper 2fa failed", "error", err)
-		writeWrapperError(w, err)
+		status, code := classifyWrapperError(err)
+		logging.FromContext(r.Context(), s.logger).Warn("wrapper 2fa failed",
+			"login_id", safeLoginID,
+			"status", status,
+			"code", string(code),
+			"duration_ms", time.Since(started).Milliseconds(),
+			"error", logging.RedactString(err.Error()),
+		)
+		writeError(w, status, code, err.Error())
 		return
 	}
-	logging.FromContext(r.Context(), s.logger).Debug("wrapper 2fa completed", "status", result.Status)
+	logging.FromContext(r.Context(), s.logger).Debug("wrapper 2fa completed",
+		"login_id", safeLoginID,
+		"status", result.Status,
+		"duration_ms", time.Since(started).Milliseconds(),
+	)
 	s.tokens.RefreshSoon()
 	s.syncAccountsNow(r.Context())
 	writeJSON(w, http.StatusOK, result)
@@ -147,11 +175,23 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 		err = s.wrapper.Logout(r.Context(), req.Username)
 	}
 	if err != nil {
-		logging.FromContext(r.Context(), s.logger).Debug("wrapper logout failed", "account_id", req.AccountID, "error", err)
-		writeWrapperError(w, err)
+		status, code := classifyWrapperError(err)
+		attrs := []any{
+			"status", status,
+			"code", string(code),
+			"error", logging.RedactString(err.Error()),
+		}
+		if req.AccountID != "" {
+			attrs = append(attrs, "account_id", logging.RedactString(req.AccountID))
+		}
+		if req.Username != "" {
+			attrs = append(attrs, "account", logging.MaskAccount(req.Username))
+		}
+		logging.FromContext(r.Context(), s.logger).Warn("wrapper logout failed", attrs...)
+		writeError(w, status, code, err.Error())
 		return
 	}
-	logging.FromContext(r.Context(), s.logger).Debug("wrapper logout completed", "account_id", req.AccountID)
+	logging.FromContext(r.Context(), s.logger).Debug("wrapper logout completed", "account_id", logging.RedactString(req.AccountID))
 	s.tokens.RefreshSoon()
 	s.syncAccountsNow(r.Context())
 	out := map[string]string{"status": "logged_out"}
@@ -163,41 +203,49 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// classifyWrapperError maps a wrapper login, two-step or logout error to its
+// HTTP status and API error code. Anything the wrapper package does not
+// classify is an upstream failure.
+func classifyWrapperError(err error) (int, ErrorCode) {
+	switch {
+	case errors.Is(err, wrapper.ErrUnauthorized):
+		return http.StatusServiceUnavailable, CodeWrapperUnauthorized
+	case errors.Is(err, wrapper.ErrCredentialsUnusable), errors.Is(err, wrapper.ErrInvalidTwoStepCode):
+		return http.StatusBadRequest, CodeInvalidRequest
+	case errors.Is(err, wrapper.ErrSessionExpired):
+		return http.StatusUnauthorized, CodeSessionExpired
+	case errors.Is(err, wrapper.ErrReauthRequired):
+		return http.StatusUnauthorized, CodeReauthRequired
+	case errors.Is(err, wrapper.ErrDeviceLimitReached):
+		return http.StatusConflict, CodeDeviceLimitReached
+	case errors.Is(err, wrapper.ErrAuthenticationFailed):
+		return http.StatusUnauthorized, CodeAuthenticationFailed
+	case errors.Is(err, wrapper.ErrAlreadyLoggedIn):
+		return http.StatusConflict, CodeAlreadyLoggedIn
+	case errors.Is(err, wrapper.ErrAccountLimit):
+		return http.StatusConflict, CodeAccountLimit
+	case errors.Is(err, wrapper.ErrLoginPending), errors.Is(err, wrapper.ErrLoginSessionBusy):
+		return http.StatusConflict, CodeLoginPending
+	case errors.Is(err, wrapper.ErrLoginSessionNotFound):
+		return http.StatusNotFound, CodeLoginNotFound
+	case errors.Is(err, wrapper.ErrAccountNotFound):
+		return http.StatusNotFound, CodeAccountNotFound
+	case errors.Is(err, wrapper.ErrLoginUnsupported):
+		return http.StatusNotImplemented, CodeLoginUnsupported
+	case errors.Is(err, wrapper.ErrUnavailable):
+		return http.StatusServiceUnavailable, CodeWrapperUnavailable
+	case errors.Is(err, wrapper.ErrLoginTimeout):
+		return http.StatusGatewayTimeout, CodeUpstreamTimeout
+	default:
+		return http.StatusBadGateway, CodeUpstreamError
+	}
+}
+
 // writeWrapperError maps a wrapper login, two-step or logout error. Anything
 // the wrapper package does not classify is an upstream failure.
 func writeWrapperError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, wrapper.ErrUnauthorized):
-		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnauthorized, err.Error())
-	case errors.Is(err, wrapper.ErrCredentialsUnusable), errors.Is(err, wrapper.ErrInvalidTwoStepCode):
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
-	case errors.Is(err, wrapper.ErrSessionExpired):
-		writeError(w, http.StatusUnauthorized, CodeSessionExpired, err.Error())
-	case errors.Is(err, wrapper.ErrReauthRequired):
-		writeError(w, http.StatusUnauthorized, CodeReauthRequired, err.Error())
-	case errors.Is(err, wrapper.ErrDeviceLimitReached):
-		writeError(w, http.StatusConflict, CodeDeviceLimitReached, err.Error())
-	case errors.Is(err, wrapper.ErrAuthenticationFailed):
-		writeError(w, http.StatusUnauthorized, CodeAuthenticationFailed, err.Error())
-	case errors.Is(err, wrapper.ErrAlreadyLoggedIn):
-		writeError(w, http.StatusConflict, CodeAlreadyLoggedIn, err.Error())
-	case errors.Is(err, wrapper.ErrAccountLimit):
-		writeError(w, http.StatusConflict, CodeAccountLimit, err.Error())
-	case errors.Is(err, wrapper.ErrLoginPending), errors.Is(err, wrapper.ErrLoginSessionBusy):
-		writeError(w, http.StatusConflict, CodeLoginPending, err.Error())
-	case errors.Is(err, wrapper.ErrLoginSessionNotFound):
-		writeError(w, http.StatusNotFound, CodeLoginNotFound, err.Error())
-	case errors.Is(err, wrapper.ErrAccountNotFound):
-		writeError(w, http.StatusNotFound, CodeAccountNotFound, err.Error())
-	case errors.Is(err, wrapper.ErrLoginUnsupported):
-		writeError(w, http.StatusNotImplemented, CodeLoginUnsupported, err.Error())
-	case errors.Is(err, wrapper.ErrUnavailable):
-		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnavailable, err.Error())
-	case errors.Is(err, wrapper.ErrLoginTimeout):
-		writeError(w, http.StatusGatewayTimeout, CodeUpstreamTimeout, err.Error())
-	default:
-		writeError(w, http.StatusBadGateway, CodeUpstreamError, err.Error())
-	}
+	status, code := classifyWrapperError(err)
+	writeError(w, status, code, err.Error())
 }
 
 // syncAccountsNow runs an immediate synchronous discovery when the accounts

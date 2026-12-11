@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/logging"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/account"
@@ -384,5 +386,65 @@ func TestOpenNativePoolCrossRegionSpilloverAndOutcomeObserver(t *testing.T) {
 	wantJPID := amcore.AccountID("jp@example.com")
 	if !slices.Equal(gotExpired, []string{wantJPID}) {
 		t.Fatalf("onSessionExpired = %v, want [%s]", gotExpired, wantJPID)
+	}
+}
+
+func TestLoginAndTwoStepFailuresLogSanitizedDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	failRT := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("bag down")),
+		}, nil
+	})
+	c, err := Open(dir, OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		HTTPClient:  &http.Client{Transport: failRT},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := logging.NewContext(context.Background(), logger)
+
+	const email = "jamshbk@icloud.com"
+	const secretPass = "SuperSecretPassword!99"
+	const secretCode = "987654"
+
+	if _, err := c.StartLogin(ctx, email, secretPass); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("StartLogin err = %v, want ErrAuthenticationFailed", err)
+	}
+	if _, err := c.SubmitTwoStepCode(ctx, email, secretCode); !errors.Is(err, ErrLoginSessionNotFound) {
+		t.Fatalf("SubmitTwoStepCode err = %v, want ErrLoginSessionNotFound", err)
+	}
+
+	var nilClient *Client
+	if _, err := nilClient.StartLogin(ctx, email, secretPass); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("nilClient.StartLogin err = %v, want ErrUnavailable", err)
+	}
+
+	logged := logBuf.String()
+	for _, want := range []string{
+		"native wrapper login failed",
+		"account=j***@icloud.com",
+		"account_id=" + amcore.AccountID(email),
+		"HTTP 503",
+		"native wrapper 2fa failed",
+		"login_id=j***@icloud.com",
+		"native wrapper login unavailable",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log output missing %q:\n%s", want, logged)
+		}
+	}
+	for _, forbidden := range []string{email, secretPass, secretCode} {
+		if strings.Contains(logged, forbidden) {
+			t.Errorf("log output leaked sensitive value %q:\n%s", forbidden, logged)
+		}
 	}
 }
