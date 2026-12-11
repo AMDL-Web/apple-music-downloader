@@ -72,9 +72,10 @@ Implement probing and transformation in its domain package (for example,
 - Expose/extend endpoints under `/api/v1/system/upgrades` in
   `internal/api/upgrades.go` and document every parameter/field in
   `internal/api/openapi.yaml`.
-- Keep CLI commands (`amdl migrate ...`) aligned in
-  `internal/capability/capability.go` (CLI-only unless explicitly exposed as an
-  MCP tool).
+- Keep CLI commands (`amdl migrate ...`) and MCP tools (`list_migrations`,
+  `run_migration`, `cancel_migration`, `dismiss_migration`) aligned in
+  `internal/capability/capability.go`, and mirror the stepped wizard in Web
+  Console (**Settings → Migrations**).
 - Mirror the tool's probe/run/error/cancel lifecycle in
   `internal/demo/upgrades.go` so the desktop WASM demo exercises every real-user
   state without touching disk.
@@ -83,10 +84,21 @@ Implement probing and transformation in its domain package (for example,
 
 - **Dynamic version heading**: never hardcode version numbers like `"AMDL 2.4"`
   or `"AMDL 2.5"`; always use `currentUpgradeTitle()` (`buildinfo.Get().Version`).
+- **Frame-1 post-update welcome routing**: minor bumps and prerelease-to-stable
+  updates persist `PendingWelcomeVersion` before relaunch (and track
+  `LastSeenVersion` on normal launches) so frame 1 lands directly on
+  `ScreenSetup` without flashing `ScreenHome`, silently preloading upgrade tools
+  in the background. Non-blocking pre-final stages expose a top-right **Skip
+  guide** action, and moving a running Faststart pass to the background advances
+  to the final **More in AMDL** highlights stage (**Background & continue**)
+  instead of skipping it. Fresh installs stamp `LastSeenVersion` immediately and
+  never see post-update welcome.
 - **One unified linear pipeline across versions**: when a user jumps across
   multiple releases (for example v2.3 → v2.5+ requiring both Legacy Wrapper
   cleanup and Faststart M4A migration), queue every pending stage into
-  `OpenUpgradePipeline(...)` in chronological order. Keep the space above the
+  `OpenUpgradePipeline(...)` in priority order (`[Legacy Wrapper]` → `Faststart
+  M4A` → `What's New` highlights; opt-in tools like `alac-to-flac-v1` stay in
+  **Settings → Migrations** rather than auto-expanding). Keep the space above the
   app icon pure and open; show a quiet stage eyebrow above the heading when
   multiple stages are queued (`Stage 1 of 2 · Retire Legacy Wrapper`) and render
   grouped progress dots centered in the bottom action bar (completed stages turn

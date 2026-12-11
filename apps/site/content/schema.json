@@ -26,7 +26,7 @@
     "F09": "Audio only: music videos are not supported; curated and personalized stations return a rolling list of what Apple offers now, and live radio such as Apple Music 1 records a time-bounded clip (`download.radio_duration_seconds`, default 30 s)",
     "F10": "License: AGPL-3.0",
     "F11": "Repository: `https://github.com/AMDL-Web/apple-music-downloader`",
-    "F12": "AMDL fuses `amcore-hiro-go` directly in-process as one `CGO_ENABLED=0` static binary across all 6 desktop and server platforms (macOS, Windows, Linux × amd64/arm64) with pure-Go progressive M4A muxing, inline packet verification, adaptive 4-stream concurrent Range with tail hedging, and SQLite Schema v10",
+    "F12": "AMDL fuses `amcore-hiro-go` directly in-process as one `CGO_ENABLED=0` static binary across all 6 desktop and server platforms (macOS, Windows, Linux × amd64/arm64) with pure-Go progressive M4A muxing, optional lossless FLAC conversion, inline packet verification, adaptive 4-stream concurrent Range with tail hedging, and SQLite Schema v13",
     "F13": "Codecs, in a priority list you order: `alac` (Apple Lossless), `ec3` (Dolby Digital Plus / Dolby Atmos), `ac3` (Dolby Digital), `aac`, `he`, `xhe`, `aac-binaural`, `aac-downmix`, `he-binaural`, `he-downmix`",
     "F14": "Default priority `[\"alac\", \"aac\"]`. With `codec_alternative` on (default), a codec that is unavailable or runs out of attempts hands over to the next configured codec; each codec has its own attempts",
     "F15": "ALAC up to 24-bit / 192 kHz by default (with optional pure-Go lossless conversion to `.flac`); a lower ceiling can be set. Apple serves ALAC at 44.1 kHz and above, 16- and 24-bit",
@@ -39,7 +39,7 @@
     "F22": "One pure-Go engine powers the native desktop app, the embedded web console (`/console/`), the terminal UI (`amdl`), the JSON-first CLI, and the 4-tool progressive-disclosure MCP server (`amdl mcp`, covering 57 capabilities)",
     "F23": "Desktop app: native, for macOS (arm64 and amd64 `.dmg`, signed with an Apple Developer ID certificate and notarized by Apple), Windows (`setup.exe`, currently unsigned), and Linux (`.deb` and `.tar.gz`, GTK 4.14+); ships in 4 languages (English, 简体中文, 繁體中文, 日本語) with Ed25519 signed in-place delta auto-updates",
     "F24": "Desktop app runs standalone with the embedded pure-Go engine (choose This computer on first launch) or connects to a remote NAS; includes native GPU motion artwork, 5-shelf artist views, and releases up to 384 MiB when hidden to tray",
-    "F25": "Web console: zero-build Preact UI served at `/console/` with nothing to install on the client; pre-compressed gzip dropped from 1,254 KiB to 419 KiB (-66.6%), with one-click Clear Queue/History and balanced 2×2 hook presets. Never write the loopback IP address on the page; say \"this machine\"",
+    "F25": "Web console: zero-build Preact UI served at `/console/` with nothing to install on the client; pre-compressed gzip is 454 KiB (-67.3% vs raw), with guided Migrations, Account Devices, Apple Library bulk download, one-click Clear Queue/History, and balanced 2×2 hook presets. Never write the loopback IP address on the page; say \"this machine\"",
     "F26": "The console's pages: New download, Overview, Activity, Library, Settings, Logs; command palette, keyboard shortcuts, and mobile bottom tabs",
     "F27": "Terminal UI: `amdl` with no arguments opens a 20 Hz interactive terminal UI (-4.7% to -18.5% ANSI bytes); supports `isrc:`, `amdl wrapper login`, and `amdl jobs clear-queue`",
     "F28": "Command line: every result is JSON on stdout, errors are JSON on stderr with an exit status per kind of failure; `amdl cli search \"<task>\"` finds the command for a task; `--dry-run` on changes",
@@ -202,7 +202,7 @@
     "apps.desktop.label": {"purpose": "Accessible description of the desktop mock.", "facts": ["F20"], "maxChars": 200, "maxCharsZh": 120, "marks": []},
 
     "apps.console.tab": {"purpose": "Stepper label 2: web console.", "facts": ["F25"], "maxChars": 16, "maxCharsZh": 10, "marks": []},
-    "apps.console.caption": {"purpose": "Console caption: served at /console/, zero-build pre-compressed gzip 419 KiB (-66.6%), one-click Clear Queue/History, balanced 2×2 hook presets.", "facts": ["F25", "F26", "F32"], "maxChars": 210, "maxCharsZh": 125, "marks": ["code"], "verbatim": ["419 KiB", "-66.6%"]},
+    "apps.console.caption": {"purpose": "Console caption: served at /console/, zero-build pre-compressed gzip 454 KiB, guided Migrations, Account Devices, and balanced 2×2 hook presets.", "facts": ["F25", "F26", "F32"], "maxChars": 210, "maxCharsZh": 125, "marks": ["code"], "verbatim": ["454 KiB"]},
     "apps.console.doc": {"purpose": "Button to the web console section.", "facts": [], "maxChars": 28, "maxCharsZh": 17, "marks": []},
     "apps.console.label": {"purpose": "Accessible description of the console mock.", "facts": [], "maxChars": 200, "maxCharsZh": 120, "marks": []},
 
