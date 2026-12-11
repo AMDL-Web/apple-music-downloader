@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
@@ -168,11 +168,5 @@ func coverSizeFallbacks(preferred string) []string {
 }
 
 func formatArtworkURL(artworkURL, format, size string) string {
-	u := artworkURL
-	if format != "" && format != "jpg" && strings.Contains(u, "bb.jpg") {
-		u = strings.Replace(u, "bb.jpg", "bb."+format, 1)
-	}
-	u = strings.ReplaceAll(u, "{w}x{h}", size)
-	u = strings.ReplaceAll(u, "{f}", format)
-	return u
+	return ampapi.FormatArtworkURL(artworkURL, format, size)
 }

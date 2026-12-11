@@ -94,7 +94,7 @@ func FuzzParseWithAlbumTrackMode(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if got.Raw != raw || !storefrontPattern.MatchString(got.Storefront) || got.ID == "" {
+		if got.Raw != raw || !ValidStorefront(got.Storefront) || got.ID == "" {
 			t.Fatalf("ParseWithAlbumTrackMode(%q, %q) = %+v", raw, mode, got)
 		}
 		switch got.Type {

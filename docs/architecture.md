@@ -371,7 +371,7 @@ so it stays valid when files inside the package are split.
 | What exactly does the API accept and return? | `internal/api/openapi.yaml` |
 | How are jobs queued, run, cancelled and retried? | `internal/jobs#Manager` |
 | How is one track downloaded, decrypted, remuxed and tagged? | `internal/media#Downloader` |
-| Which Apple host answers a request? | `internal/applemusic#ampAPIBase`, `internal/applemusic#CatalogClient.doWithWebAuth` |
+| Which Apple host answers a request? | `internal/applemusic#NewCatalogClient`, `internal/applemusic#CatalogClient.WebToken` |
 | How does amdl run Apple Music natively? | `internal/wrapper#Client`, `internal/wrapper#Open` |
 | How are samples decrypted? | `internal/wrapper#SampleDecrypter` |
 | Where are jobs stored, and how does the schema migrate? | `internal/db#Store` |

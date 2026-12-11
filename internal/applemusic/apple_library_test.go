@@ -2,7 +2,6 @@ package applemusic
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"reflect"
 	"testing"
@@ -98,12 +97,15 @@ func TestMapLibraryItem(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var raw libraryResource
-			if err := json.Unmarshal([]byte(tc.sample), &raw); err != nil {
+			client, _, _ := playbackClient(t, func(*http.Request) *http.Response {
+				return jsonResponse(http.StatusOK, `{"data":[`+tc.sample+`]}`)
+			})
+			page, err := client.LibraryItems(context.Background(), testUserToken, LibrarySongs, false, 0, 10)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if got := mapLibraryItem(raw); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("mapLibraryItem =\n%+v\nwant\n%+v", got, tc.want)
+			if len(page.Items) != 1 || !reflect.DeepEqual(page.Items[0], tc.want) {
+				t.Fatalf("LibraryItems =\n%+v\nwant\n%+v", page.Items, tc.want)
 			}
 		})
 	}

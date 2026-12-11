@@ -3,6 +3,8 @@ package applemusic
 import (
 	"net/http"
 
+	"amdl/internal/limits"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
@@ -10,7 +12,9 @@ import (
 type CatalogOption func(*catalogOptions)
 
 type catalogOptions struct {
-	proxyURL func() string
+	proxyURL         func() string
+	gate             *limits.RequestGate
+	devTokenProvider ampapi.DeveloperTokenProvider
 }
 
 // WithProxy configures a dynamic reader for catalog.proxy called on every
@@ -20,6 +24,18 @@ type catalogOptions struct {
 func WithProxy(proxyURL func() string) CatalogOption {
 	return func(o *catalogOptions) {
 		o.proxyURL = proxyURL
+	}
+}
+
+func withRequestGate(gate *limits.RequestGate) CatalogOption {
+	return func(o *catalogOptions) {
+		o.gate = gate
+	}
+}
+
+func withDeveloperTokenProvider(provider ampapi.DeveloperTokenProvider) CatalogOption {
+	return func(o *catalogOptions) {
+		o.devTokenProvider = provider
 	}
 }
 
