@@ -31,12 +31,12 @@ var ErrOversizedCover = errors.New("embedded cover exceeds FLAC 16 MiB picture b
 type FLACCoverMode string
 
 const (
-	// FLACCoverModeOversized replaces only embedded covers exceeding FLAC's
-	// 16 MiB picture block limit with JPEG (default).
-	FLACCoverModeOversized FLACCoverMode = "oversized"
 	// FLACCoverModeAllJPEG converts or re-fetches all non-JPEG (and oversized)
-	// embedded covers as JPEG.
+	// embedded covers as JPEG (default).
 	FLACCoverModeAllJPEG FLACCoverMode = "all_jpeg"
+	// FLACCoverModeOversized replaces only embedded covers exceeding FLAC's
+	// 16 MiB picture block limit with JPEG.
+	FLACCoverModeOversized FLACCoverMode = "oversized"
 	// FLACCoverModeNone never replaces embedded covers; encountering a cover
 	// exceeding FLAC's 16 MiB limit returns ErrOversizedCover so the track is
 	// skipped with an explicit error and its source .m4a stays untouched.
@@ -83,8 +83,8 @@ type ALACToFLACMigrateOptions struct {
 	// FreeSpaceFn optionally returns available free bytes on the target volume
 	// before staging conversion.
 	FreeSpaceFn func(dir string) (uint64, error)
-	// CoverMode controls embedded cover handling: FLACCoverModeOversized
-	// (default), FLACCoverModeAllJPEG, or FLACCoverModeNone.
+	// CoverMode controls embedded cover handling: FLACCoverModeAllJPEG
+	// (default), FLACCoverModeOversized, or FLACCoverModeNone.
 	CoverMode FLACCoverMode
 	// RefetchCoverJPEG is optionally invoked when replacing an embedded cover
 	// with JPEG (oversized covers in FLACCoverModeOversized, or any non-JPEG /
@@ -384,7 +384,7 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 
 	coverMode := opts.CoverMode
 	if coverMode == "" {
-		coverMode = FLACCoverModeOversized
+		coverMode = FLACCoverModeAllJPEG
 	}
 	coverRefetched := false
 	if len(cover) > 0 {
@@ -394,20 +394,20 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 			if oversized {
 				return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
 			}
-		case FLACCoverModeAllJPEG:
+		case FLACCoverModeOversized:
+			if oversized {
+				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
+					cover = fresh
+					coverRefetched = true
+				}
+			}
+		default: // FLACCoverModeAllJPEG
 			if !isJPEGBytes(cover) || oversized {
 				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
 					cover = fresh
 					coverRefetched = true
 				} else if oversized {
 					return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
-				}
-			}
-		default: // FLACCoverModeOversized
-			if oversized {
-				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
-					cover = fresh
-					coverRefetched = true
 				}
 			}
 		}

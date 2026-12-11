@@ -7702,7 +7702,7 @@ components:
         cover_mode:
           type: string
           enum: [all_jpeg, oversized, none]
-          description: Embedded cover policy for alac-to-flac-v1 ("all_jpeg" converts all non-JPEG covers to JPEG, "oversized" replaces only covers > 16 MiB with JPEG [default], "none" keeps original covers and fails/skips tracks exceeding 16 MiB).
+          description: Embedded cover policy for alac-to-flac-v1 ("all_jpeg" converts all non-JPEG covers to JPEG [default], "oversized" replaces only covers > 16 MiB with JPEG, "none" keeps original covers and fails/skips tracks exceeding 16 MiB).
     UpgradeProbeSummary:
       type: object
       required: [scanned, actionable, compliant, unsupported, missing, estimated_bytes, scope]

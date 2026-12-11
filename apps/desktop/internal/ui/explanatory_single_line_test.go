@@ -140,7 +140,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					Options: client.UpgradeOptions{
 						Scope:           client.UpgradeScopeDB,
 						PreserveModTime: client.UpgradeBoolPtr(true),
-						CoverMode:       client.UpgradeCoverModeOversized,
+						CoverMode:       client.UpgradeCoverModeAllJPEG,
 					},
 					Probe: &client.UpgradeProbeSummary{
 						Scanned:         1420,
@@ -180,14 +180,14 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(tt, "flac-step3-sub", locales.UpgradeFLACConfirmSub(), 13.5, 1.55)
 			assertOneLine(tt, "flac-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
 			assertOneLine(tt, "flac-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
-			assertOneLine(tt, "flac-step3-cover-oversized", locales.UpgradeFLACCoverModeOversizedDesc(), 12.5, 1.45)
-			a.su.upgradeCoverModeSig.Set(0)
-			tt.Frame()
 			assertOneLine(tt, "flac-step3-cover-all-jpeg", locales.UpgradeFLACCoverModeAllJPEGDesc(), 12.5, 1.45)
+			a.su.upgradeCoverModeSig.Set(1)
+			tt.Frame()
+			assertOneLine(tt, "flac-step3-cover-oversized", locales.UpgradeFLACCoverModeOversizedDesc(), 12.5, 1.45)
 			a.su.upgradeCoverModeSig.Set(2)
 			tt.Frame()
 			assertOneLine(tt, "flac-step3-cover-none", locales.UpgradeFLACCoverModeNoneDesc(), 12.5, 1.45)
-			a.su.upgradeCoverModeSig.Set(1)
+			a.su.upgradeCoverModeSig.Set(0)
 			tt.Frame()
 
 			a.Store.Upgrades.Tools[1].State = client.UpgradeStateRunning

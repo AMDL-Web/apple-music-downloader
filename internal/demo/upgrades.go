@@ -125,7 +125,7 @@ func (u *demoUpgradeState) applyScenario(toolID, scenario string, now time.Time)
 		if ts.tool.Options.CompressionLevel != nil {
 			level = *ts.tool.Options.CompressionLevel
 		}
-		coverMode := client.UpgradeCoverModeOversized
+		coverMode := client.UpgradeCoverModeAllJPEG
 		if ts.tool.Options.CoverMode != "" {
 			coverMode = ts.tool.Options.CoverMode
 		}

@@ -222,7 +222,7 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 				Scope:            client.UpgradeScopeDB,
 				PreserveModTime:  client.UpgradeBoolPtr(true),
 				CompressionLevel: client.UpgradeIntPtr(5),
-				CoverMode:        client.UpgradeCoverModeOversized,
+				CoverMode:        client.UpgradeCoverModeAllJPEG,
 			},
 			Probe: &client.UpgradeProbeSummary{
 				Scanned:         1420,

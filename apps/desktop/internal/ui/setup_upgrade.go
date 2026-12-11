@@ -100,7 +100,7 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 	}
 	scope := client.UpgradeScopeDB
 	preserveMtime := true
-	coverMode := client.UpgradeCoverModeOversized
+	coverMode := client.UpgradeCoverModeAllJPEG
 	step := 0
 	hasTools := false
 	for _, st := range stages {
@@ -717,7 +717,7 @@ func (a *App) currentUpgradeOptionsFor(toolID string) client.UpgradeOptions {
 	if toolID == client.UpgradeToolALACToFLAC {
 		cm := a.su.upgradeCoverMode
 		if cm == "" {
-			cm = client.UpgradeCoverModeOversized
+			cm = client.UpgradeCoverModeAllJPEG
 		}
 		opts.CoverMode = cm
 	}
@@ -1011,12 +1011,12 @@ func (a *App) setupToolOptionsPanel(toolID string) {
 					ui.Text(locales.UpgradeFLACCoverModeLabel()).Style(style.FontSize(13.5), style.FontWeight(600))
 					ui.Text(func() string {
 						switch f.upgradeCoverModeSig.Get() {
-						case 0:
-							return locales.UpgradeFLACCoverModeAllJPEGDesc()
+						case 1:
+							return locales.UpgradeFLACCoverModeOversizedDesc()
 						case 2:
 							return locales.UpgradeFLACCoverModeNoneDesc()
 						default:
-							return locales.UpgradeFLACCoverModeOversizedDesc()
+							return locales.UpgradeFLACCoverModeAllJPEGDesc()
 						}
 					}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 				})

@@ -61,7 +61,7 @@ func (t *ALACToFLACTool) DefaultOptions() Options {
 		Scope:            ScopeDB,
 		PreserveModTime:  BoolPtr(true),
 		CompressionLevel: IntPtr(5),
-		CoverMode:        CoverModeOversized,
+		CoverMode:        CoverModeAllJPEG,
 	}
 }
 

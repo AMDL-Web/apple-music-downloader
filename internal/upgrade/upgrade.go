@@ -27,10 +27,11 @@ const (
 	// syncs DB metadata for any DB-tracked entries encountered).
 	ScopeDir = "dir"
 
-	// CoverModeAllJPEG converts or re-fetches all non-JPEG embedded covers as JPEG.
+	// CoverModeAllJPEG converts or re-fetches all non-JPEG embedded covers as
+	// JPEG (default).
 	CoverModeAllJPEG = "all_jpeg"
 	// CoverModeOversized replaces only embedded covers exceeding FLAC's 16 MiB
-	// picture block limit with JPEG (default).
+	// picture block limit with JPEG.
 	CoverModeOversized = "oversized"
 	// CoverModeNone never replaces embedded covers; tracks exceeding 16 MiB
 	// fail with an error and are skipped without modifying the source .m4a.
@@ -65,9 +66,9 @@ type Options struct {
 	// Nil defaults to 5.
 	CompressionLevel *int `json:"flac_compression_level,omitempty"`
 	// CoverMode controls embedded cover handling during alac-to-flac-v1:
-	// "oversized" (default, replace only covers > 16 MiB with JPEG),
-	// "all_jpeg" (convert all non-JPEG covers to JPEG), or "none" (keep
-	// original covers; fail and skip tracks exceeding 16 MiB).
+	// "all_jpeg" (default, convert all non-JPEG covers to JPEG), "oversized"
+	// (replace only covers > 16 MiB with JPEG), or "none" (keep original
+	// covers; fail and skip tracks exceeding 16 MiB).
 	CoverMode string `json:"cover_mode,omitempty"`
 }
 
@@ -96,13 +97,13 @@ func (o Options) EffectiveCompressionLevel() int {
 }
 
 // EffectiveCoverMode returns CoverMode normalized to one of the valid modes,
-// defaulting to CoverModeOversized.
+// defaulting to CoverModeAllJPEG.
 func (o Options) EffectiveCoverMode() string {
 	switch o.CoverMode {
 	case CoverModeAllJPEG, CoverModeOversized, CoverModeNone:
 		return o.CoverMode
 	default:
-		return CoverModeOversized
+		return CoverModeAllJPEG
 	}
 }
 

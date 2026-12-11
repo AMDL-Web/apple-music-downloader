@@ -79,23 +79,23 @@ type setupForm struct {
 
 func coverModeToIndex(m string) int {
 	switch m {
-	case "all_jpeg":
-		return 0
+	case "oversized":
+		return 1
 	case "none":
 		return 2
 	default:
-		return 1
+		return 0
 	}
 }
 
 func coverModeFromIndex(idx int) string {
 	switch idx {
-	case 0:
-		return "all_jpeg"
+	case 1:
+		return "oversized"
 	case 2:
 		return "none"
 	default:
-		return "oversized"
+		return "all_jpeg"
 	}
 }
 
