@@ -15,6 +15,8 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	flacpcm "github.com/tphakala/go-flac/pcm"
 )
 
@@ -407,5 +409,83 @@ func TestProbeALACToFLACRejectsMultiTrackAndTruncatedFLAC(t *testing.T) {
 	got, _ := os.ReadFile(existing)
 	if string(got) != "keep" {
 		t.Fatalf("existing file clobbered: %q", string(got))
+	}
+}
+
+func TestProbeAndMigrateUntouchedDamagedALACEscapeFrame(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "noise.wav")
+	// Independent full-scale stereo white noise forces ffmpeg's standard ALAC
+	// encoder (with RiceLimit=10) to emit real uncompressed escape frames.
+	noisePCM := [][]int32{make([]int32, 4096*2), make([]int32, 4096*2)}
+	var rng uint64 = 0x9e3779b97f4a7c15
+	for ch := range noisePCM {
+		for i := range noisePCM[ch] {
+			rng ^= rng << 13
+			rng ^= rng >> 7
+			rng ^= rng << 17
+			noisePCM[ch][i] = int32(int16(rng))
+		}
+	}
+	if err := writeFLACTestWAV(wavPath, 44100, 2, 16, noisePCM); err != nil {
+		t.Fatal(err)
+	}
+	alacPath := filepath.Join(dir, "untouched-damaged.m4a")
+	cmd := exec.Command(ffmpegPath, "-nostdin", "-y", "-v", "error", "-i", wavPath, "-c:a", "alac", alacPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg escape fixture: %v (%s)", err, string(out))
+	}
+
+	raw, err := os.ReadFile(alacPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil || len(layout.Tracks) == 0 || layout.Tracks[0].ALAC == nil {
+		t.Fatalf("InspectMP4Layout = %v", err)
+	}
+	loc := layout.Tracks[0].Samples[0]
+	pkt := raw[loc.Offset : loc.Offset+int64(loc.Size)]
+	if st := ammp4.InspectALACPacket(pkt, *layout.Tracks[0].ALAC); !st.IsEscape || !st.CleanTerminator() {
+		t.Fatalf("fixture packet 0 not a clean escape frame: %+v", st)
+	}
+	// Overwrite the final byte so TYPE_END (0b111) is destroyed, mimicking an
+	// untouched Apple Music upstream-damaged escape frame (alac_escape_repair=none).
+	pkt[len(pkt)-1] = 0x15
+	if err := os.WriteFile(alacPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	probe, err := ProbeALACToFLAC(alacPath)
+	if err != nil {
+		t.Fatalf("ProbeALACToFLAC: %v", err)
+	}
+	if probe.Status != ALACToFLACNeedsMigration {
+		t.Fatalf("probe status = %q, want needs_migration", probe.Status)
+	}
+	if probe.ALACDamage == nil || !probe.ALACDamage.HasEscapeDamage() || !probe.ALACDamage.Untouched() {
+		t.Fatalf("probe ALACDamage = %+v, want untouched escape damage", probe.ALACDamage)
+	}
+
+	// Converting the untouched damaged track must still succeed by normalizing
+	// TYPE_END on an in-memory packet copy before decoding.
+	res, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
+		CompressionLevel: 5,
+		PreserveModTime:  true,
+	})
+	if err != nil {
+		t.Fatalf("MigrateALACToFLAC(damaged): %v", err)
+	}
+	if !res.Migrated || filepath.Ext(res.NewPath) != ".flac" {
+		t.Fatalf("unexpected migrate result: %+v", res)
+	}
+	if _, err := readFLACStreamInfo(res.NewPath); err != nil {
+		t.Fatalf("migrated FLAC invalid: %v", err)
 	}
 }

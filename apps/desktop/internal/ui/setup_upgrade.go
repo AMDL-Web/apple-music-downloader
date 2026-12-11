@@ -120,7 +120,7 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 				coverMode = tool.Options.CoverMode
 			}
 			if tool.State == client.UpgradeStateFailed || tool.State == client.UpgradeStateCancelled {
-				step = 2
+				step = stages[0].stepCount() - 1
 			}
 		}
 	}
@@ -493,16 +493,20 @@ func (a *App) setupToolPipelineStage(toolID string) {
 					upgradeAiryFactList(faststartEffectFacts())
 				}
 			})
-		default:
+		case 2:
 			ui.Column().Key(toolID+"-step-2").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				title := locales.UpgradeStepConfirmTitle()
 				sub := locales.UpgradeStepConfirmSub()
 				if isFLAC {
-					sub = locales.UpgradeFLACConfirmSub()
+					title = locales.UpgradeFLACOptionsTitle()
+					sub = locales.UpgradeFLACOptionsSub()
 				}
-				upgradePipelineHeader(false, kicker, locales.UpgradeStepConfirmTitle(), sub)
+				upgradePipelineHeader(false, kicker, title, sub)
 				a.setupToolStatusStrip(toolID)
 				a.setupToolOptionsPanel(toolID)
 			})
+		default:
+			a.setupFLACReviewStep(kicker)
 		}
 	})
 
@@ -529,6 +533,8 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		stageIdx     int
 		state        string
 		actionable   int
+		dbPathSync   int
+		hasProbe     bool
 		scopeMatches bool
 		busy         bool
 		canBack      bool
@@ -539,6 +545,8 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		t := a.upgradeTool(toolID)
 		st := client.UpgradeStateScanning
 		act := 0
+		dbSync := 0
+		hasProbe := false
 		scopeMatches := false
 		wantScope := f.upgradeScope
 		if wantScope != client.UpgradeScopeDir {
@@ -547,7 +555,9 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		if t != nil {
 			st = t.State
 			if t.Probe != nil {
+				hasProbe = true
 				act = t.Probe.Actionable
+				dbSync = t.Probe.DBPathSync
 				probeScope := t.Probe.Scope
 				if probeScope == "" {
 					probeScope = client.UpgradeScopeDB
@@ -562,6 +572,8 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			stageIdx:     f.upgradeStageIdx,
 			state:        st,
 			actionable:   act,
+			dbPathSync:   dbSync,
+			hasProbe:     hasProbe,
 			scopeMatches: scopeMatches,
 			busy:         a.Store.Upgrades.Busy,
 			canBack:      canBack,
@@ -601,7 +613,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		skipLbl := locales.UpgradeStepSkipStage()
 		if ck.state == client.UpgradeStateScanning && f.first {
 			skipLbl = locales.UpgradeSkipScanFootnote()
-		} else if ck.actionable == 0 && ck.state == client.UpgradeStateIdle && t != nil && t.Probe != nil {
+		} else if ck.actionable == 0 && ck.dbPathSync == 0 && ck.state == client.UpgradeStateIdle && ck.hasProbe {
 			skipLbl = ""
 		}
 		onSkip := func() {
@@ -635,9 +647,41 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			return
 		}
 
-		// Step 2: Confirm & Execute. Never run against a probe captured for a
-		// different scope (e.g. if the user switched scope while an earlier
-		// scan was still busy and ErrBusy rejected the new scan).
+		// ALAC -> FLAC Step 2: Options & Scope (advances to Step 3 Review & Convert).
+		if isFLAC && ck.step == 2 {
+			var label string
+			disabled := ck.busy
+			var onClick func()
+			switch {
+			case ck.state == client.UpgradeStateScanning:
+				label = locales.UpgradeScanningBtn()
+				disabled = true
+			case !ck.hasProbe || !ck.scopeMatches:
+				label = locales.UpgradeRescanAction()
+				onClick = func() {
+					if t != nil {
+						a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
+					}
+				}
+			default:
+				label = locales.UpgradeStepNext()
+				onClick = func() {
+					f.upgradeStep = 3
+					f.upgradePreviewTab = ""
+					a.Sync()
+				}
+			}
+			a.upgradePipelineFooter(
+				true, false, func() { a.stepUpgradePipelineBack() },
+				skipLbl, false, onSkip,
+				label, disabled, onClick,
+				locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeStepNext(),
+			)
+			return
+		}
+
+		// Final step: Confirm & Execute (Faststart step 2 / ALAC->FLAC step 3).
+		// Never run against a probe captured for a different scope.
 		var label string
 		disabled := ck.busy
 		var onClick func()
@@ -654,12 +698,22 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			}
 		case ck.state == client.UpgradeStateFailed || ck.state == client.UpgradeStateCancelled:
 			if isFLAC {
-				label = locales.UpgradeFLACRetryAction(ck.actionable)
+				if ck.actionable > 0 {
+					label = locales.UpgradeFLACRetryAction(ck.actionable)
+				} else if ck.dbPathSync > 0 {
+					label = locales.UpgradeFLACSyncOnlyAction(ck.dbPathSync)
+				} else {
+					label = locales.UpgradeRescanAction()
+				}
 			} else {
 				label = locales.UpgradeRetryAction(ck.actionable)
 			}
 			onClick = func() {
 				if t != nil {
+					if ck.actionable == 0 && ck.dbPathSync == 0 {
+						a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
+						return
+					}
 					a.Store.RunUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
 				}
 			}
@@ -675,11 +729,20 @@ func (a *App) setupToolPipelineStage(toolID string) {
 						a.Store.RunUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
 					}
 				}
-			} else if t != nil && t.Probe != nil {
+			} else if isFLAC && ck.dbPathSync > 0 {
+				label = locales.UpgradeFLACSyncOnlyAction(ck.dbPathSync)
+				onClick = func() {
+					if t != nil {
+						a.Store.RunUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
+					}
+				}
+			} else if ck.hasProbe {
 				label = locales.UpgradeEnterAMDLAction()
 				onClick = func() {
-					a.Store.DismissUpgrade(t.ID, true)
-					a.dismissUpgradeClient(t.ID)
+					if t != nil {
+						a.Store.DismissUpgrade(t.ID, true)
+						a.dismissUpgradeClient(t.ID)
+					}
 					a.advanceUpgradeStage()
 				}
 			} else {
@@ -693,14 +756,17 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		}
 
 		startRoom := locales.UpgradeStartAction(max(ck.actionable, 999))
+		rooms := []string{locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeEnterAMDLAction()}
 		if isFLAC {
 			startRoom = locales.UpgradeFLACStartAction(max(ck.actionable, 999))
+			rooms = append(rooms, locales.UpgradeFLACSyncOnlyAction(max(ck.dbPathSync, 999)))
 		}
+		rooms = append(rooms, startRoom)
 		a.upgradePipelineFooter(
 			true, false, func() { a.stepUpgradePipelineBack() },
 			skipLbl, false, onSkip,
 			label, disabled, onClick,
-			locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeEnterAMDLAction(), startRoom,
+			rooms...,
 		)
 	})
 }
@@ -742,7 +808,7 @@ func (a *App) setupToolStatusStrip(toolID string) {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
 				if t := a.upgradeTool(toolID); t != nil {
-					if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 {
+					if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 && t.Probe.DBPathSync == 0 {
 						return client.UpgradeStateDone
 					}
 					return t.State
@@ -1064,10 +1130,18 @@ func (a *App) toolStatText(toolID string) string {
 		return locales.UpgradeScanningStat()
 	case client.UpgradeStateDone:
 		n := 0
+		synced := 0
 		if t.LastRun != nil {
 			n = t.LastRun.Migrated
+			synced = t.LastRun.Synced
 		}
 		if isFLAC {
+			if n > 0 && synced > 0 {
+				return locales.UpgradeFLACMigratedAndSyncedStat(n, synced)
+			}
+			if n == 0 && synced > 0 {
+				return locales.UpgradeFLACSyncedStat(synced)
+			}
 			return locales.UpgradeFLACMigratedStat(n)
 		}
 		return locales.UpgradeFaststartMigratedStat(n)
@@ -1075,16 +1149,21 @@ func (a *App) toolStatText(toolID string) string {
 		return locales.UpgradeFaststartInterruptedStat()
 	default:
 		if t.Probe != nil {
-			if t.Probe.Actionable == 0 {
+			totalPending := t.Probe.Actionable
+			if isFLAC {
+				totalPending += t.Probe.DBPathSync
+			}
+			if totalPending == 0 {
 				return locales.UpgradeFaststartAllCompliantStat()
 			}
-			return locales.UpgradeFaststartStat(t.Probe.Actionable, t.Probe.Scanned)
+			return locales.UpgradeFaststartStat(totalPending, t.Probe.Scanned)
 		}
 		return ""
 	}
 }
 
 func (a *App) toolStatColor(toolID string) style.Color {
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
 	t := a.upgradeTool(toolID)
 	if t == nil {
 		return adaptiveInk.Faint
@@ -1097,7 +1176,7 @@ func (a *App) toolStatColor(toolID string) style.Color {
 	case client.UpgradeStateFailed:
 		return adaptiveInk.Bad
 	default:
-		if t.Probe != nil && t.Probe.Actionable == 0 {
+		if t.Probe != nil && t.Probe.Actionable == 0 && (!isFLAC || t.Probe.DBPathSync == 0) {
 			return adaptiveInk.OK
 		}
 		return adaptiveInk.Accent
@@ -1139,6 +1218,9 @@ func (a *App) toolSubText(toolID string) string {
 		if t.Probe != nil {
 			if t.Probe.Actionable == 0 {
 				if isFLAC {
+					if t.Probe.DBPathSync > 0 {
+						return locales.UpgradeFLACSyncOnlySub(t.Probe.DBPathSync)
+					}
 					return locales.UpgradeFLACAllCompliantSub(t.Probe.Scanned)
 				}
 				return locales.UpgradeFaststartAllCompliantSub(t.Probe.Scanned)

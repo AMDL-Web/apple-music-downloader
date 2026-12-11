@@ -230,8 +230,17 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 				Compliant:       412,
 				Unsupported:     420,
 				OversizedCovers: 11,
-				EstimatedBytes:  342 * (1 << 30) / 10,
-				Scope:           client.UpgradeScopeDB,
+				DamagedSources:  2,
+				DamagedFiles: []client.UpgradeProbeDamagedFile{
+					{Path: "YOASOBI/THE BOOK 3/01. 勇者.m4a", DamagedEscapeFrames: 2, PatchedPackets: 2, SampleRate: 96000},
+					{Path: "Kenshi Yonezu/LOST CORNER/03. KICK BACK.m4a", DamagedEscapeFrames: 1, Untouched: true, SampleRate: 48000},
+				},
+				ExistingFLAC:      1,
+				ExistingFLACFiles: []string{"Ado/Kyogen/02. Odo.m4a"},
+				DBPathSync:        1,
+				DBPathSyncFiles:   []string{"Vaundy/strobo/04. Tokyo Flash.flac"},
+				EstimatedBytes:    342 * (1 << 30) / 10,
+				Scope:             client.UpgradeScopeDB,
 			},
 		},
 	}
@@ -240,7 +249,7 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	for _, want := range []string{
 		"ALAC to FLAC conversion",
-		"588 / 1420",
+		"589 / 1420",
 		"11 tracks carry >16 MiB embedded PNG covers",
 		"FLAC frames (MD5)",
 		"Continue",
@@ -271,14 +280,14 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	}
 	tt.Frame()
 	for _, want := range []string{
-		"Choose scope & start",
+		"Choose scope & options",
 		"Scan scope",
 		"Keep original modified date",
 		"Embedded cover",
 		"All to JPEG",
 		"Oversized only",
 		"Keep original",
-		"Convert 588 files to FLAC",
+		"Continue",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("flac step 3 missing %q in %q", want, tt.Texts())
@@ -286,13 +295,16 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	}
 
 	// Switching scope while Probe.Scope is still "db" must show Rescan instead
-	// of allowing a full-dir run against stale DB probe counts.
+	// of advancing with stale DB probe results.
 	a.su.upgradeScope = client.UpgradeScopeDir
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Scan again") || tt.HasText("Convert 588 files to FLAC") {
+	if !tt.HasText("Scan again") || tt.HasText("Continue") {
 		t.Fatalf("expected Scan again when scope != Probe.Scope, texts=%q", tt.Texts())
 	}
+	a.su.upgradeScope = client.UpgradeScopeDB
+	a.Sync()
+	tt.Frame()
 
 	// U-02: switching between Ready (oversized warning), Scanning (progress bar),
 	// and Ready (no oversized covers) must keep the options panel Y strictly constant.
@@ -320,6 +332,72 @@ func TestSetupUpgradeALACToFLACSteppedFlow(t *testing.T) {
 	tt.Frame()
 	if got := scopeRect("ready-clean").Y; got-baseY > 0.5 || baseY-got > 0.5 {
 		t.Fatalf("SCAN SCOPE shifted vertically on clean Ready: got Y=%.1f, want %.1f", got, baseY)
+	}
+
+	// Step 3 -> Step 4 (Review & convert): shows damaged files + non-strictly-lossless explanation.
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("flac step 3 -> 4: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"Review & convert",
+		"Source damaged (2)",
+		"Source ALAC frames are already damaged; converted FLAC is not strictly lossless.",
+		"YOASOBI/THE BOOK 3/01. 勇者.m4a",
+		"2 frames · END patched",
+		"Kenshi Yonezu/LOST CORNER/03. KICK BACK.m4a",
+		"1 frame · untouched",
+		"Convert 588 files to FLAC",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("flac step 4 damaged preview missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// U-02: switching tabs between Source damaged, Existing .flac, and Sync DB paths
+	// must keep the primary CTA Y strictly constant (0px vertical jitter).
+	ctaY := func(label string) float32 {
+		r, ok := tt.Find("Convert 588 files to FLAC")
+		if !ok {
+			t.Fatalf("%s: missing CTA in %q", label, tt.Texts())
+		}
+		return r.Y
+	}
+	baseCTAY := ctaY("tab-damaged")
+
+	if err := tt.Click("Existing .flac (1)"); err != nil {
+		t.Fatalf("click Existing .flac tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Ado/Kyogen/02. Odo.m4a") || !tt.HasText("Exists · skipped") {
+		t.Fatalf("existing .flac tab missing file in %q", tt.Texts())
+	}
+	if got := ctaY("tab-existing"); got-baseCTAY > 0.5 || baseCTAY-got > 0.5 {
+		t.Fatalf("CTA shifted vertically on Existing .flac tab: got Y=%.1f, want %.1f", got, baseCTAY)
+	}
+
+	if err := tt.Click("Sync DB paths (1)"); err != nil {
+		t.Fatalf("click Sync DB paths tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Vaundy/strobo/04. Tokyo Flash.flac") || !tt.HasText("Sync DB path") {
+		t.Fatalf("sync DB paths tab missing file in %q", tt.Texts())
+	}
+	if got := ctaY("tab-sync"); got-baseCTAY > 0.5 || baseCTAY-got > 0.5 {
+		t.Fatalf("CTA shifted vertically on Sync DB paths tab: got Y=%.1f, want %.1f", got, baseCTAY)
+	}
+
+	// Hook sync-only state (Actionable=0, DBPathSync=4) must offer Sync DB paths CTA.
+	a.Store.Upgrades.Tools[1].Probe.Actionable = 0
+	a.Store.Upgrades.Tools[1].Probe.DamagedSources = 0
+	a.Store.Upgrades.Tools[1].Probe.DamagedFiles = nil
+	a.Store.Upgrades.Tools[1].Probe.ExistingFLAC = 0
+	a.Store.Upgrades.Tools[1].Probe.ExistingFLACFiles = nil
+	a.Store.Upgrades.Tools[1].Probe.DBPathSync = 4
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Sync 4 DB paths") {
+		t.Fatalf("expected Sync 4 DB paths CTA in %q", tt.Texts())
 	}
 }
 

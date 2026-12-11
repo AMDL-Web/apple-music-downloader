@@ -22,7 +22,7 @@ import (
 // gives the unified multi-version upgrade pipeline spacious macOS-style room.
 const (
 	setupWidth        = 456
-	setupUpgradeWidth = 580
+	setupUpgradeWidth = 620
 )
 
 // statusLine is the height of a row's one-line status, whichever face it is
@@ -61,13 +61,14 @@ type setupForm struct {
 	// upgradeStages drives a single unified multi-version upgrade pipeline
 	// (e.g. [legacy-wrapper, faststart-m4a] for v2.3 -> v2.5+ upgraders) so
 	// users step through every pending upgrade linearly without resets.
-	upgradeStages    []upgradePipelineStage
-	upgradeStageIdx  int
-	upgradeTools     bool
-	upgradeStep      int
-	upgradeScope     string
-	upgradeMtime     bool
-	upgradeCoverMode string
+	upgradeStages     []upgradePipelineStage
+	upgradeStageIdx   int
+	upgradeTools      bool
+	upgradeStep       int
+	upgradeScope      string
+	upgradeMtime      bool
+	upgradeCoverMode  string
+	upgradePreviewTab string
 
 	serverAddrSig       *ui.Signal[string]
 	rwAddrSig           *ui.Signal[string]

@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"math"
@@ -12,6 +13,8 @@ import (
 
 	"amdl/internal/db"
 	"amdl/internal/domain"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 func writeTinyWAVForUpgradeTest(path string, sampleRate, channels, frames int) error {
@@ -249,5 +252,222 @@ func TestALACToFLACWorkersForCPUs(t *testing.T) {
 		if got := alacToFLACWorkersForCPUs(tc.cpus); got != tc.want {
 			t.Errorf("alacToFLACWorkersForCPUs(%d) = %d, want %d", tc.cpus, got, tc.want)
 		}
+	}
+}
+
+func TestALACToFLACToolProbeDamagedExistingFLACAndHookDBSync(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+
+	dir := t.TempDir()
+	musicDir := filepath.Join(dir, "music")
+	albDir := filepath.Join(musicDir, "Artist", "Album")
+	if err := os.MkdirAll(albDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wavPath := filepath.Join(dir, "src.wav")
+	if err := writeTinyWAVForUpgradeTest(wavPath, 44100, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. DB-recorded damaged ALAC track (already patched at download time).
+	damagedDBPath := filepath.Join(albDir, "01. Damaged DB.m4a")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", damagedDBPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg alac 1: %v (%s)", err, string(out))
+	}
+	// 2. Track with BOTH .m4a and pre-existing sibling .flac on disk (must be flagged and skipped).
+	existingM4A := filepath.Join(albDir, "02. Already Has FLAC.m4a")
+	existingFLAC := filepath.Join(albDir, "02. Already Has FLAC.flac")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "alac", existingM4A).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg alac 2: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "flac", existingFLAC).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg flac 2: %v (%s)", err, string(out))
+	}
+	existingFLACStatBefore, _ := os.Stat(existingFLAC)
+
+	// 3. Hook-converted track: DB still points to .m4a (now gone), valid .flac exists on disk.
+	hookM4A := filepath.Join(albDir, "03. Hook Converted.m4a")
+	hookFLAC := filepath.Join(albDir, "03. Hook Converted.flac")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavPath, "-c:a", "flac", hookFLAC).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg flac 3: %v (%s)", err, string(out))
+	}
+
+	// 4. Untouched damaged ALAC track on disk (not in DB; detected under ScopeDir).
+	noiseWAV := filepath.Join(dir, "noise.wav")
+	if f, err := os.Create(noiseWAV); err != nil {
+		t.Fatal(err)
+	} else {
+		frames := 4096 * 2
+		dataSize := frames * 2 * 2
+		var hdr [44]byte
+		copy(hdr[0:4], "RIFF")
+		binary.LittleEndian.PutUint32(hdr[4:8], uint32(36+dataSize))
+		copy(hdr[8:12], "WAVE")
+		copy(hdr[12:16], "fmt ")
+		binary.LittleEndian.PutUint32(hdr[16:20], 16)
+		binary.LittleEndian.PutUint16(hdr[20:22], 1)
+		binary.LittleEndian.PutUint16(hdr[22:24], 2)
+		binary.LittleEndian.PutUint32(hdr[24:28], 44100)
+		binary.LittleEndian.PutUint32(hdr[28:32], 44100*4)
+		binary.LittleEndian.PutUint16(hdr[32:34], 4)
+		binary.LittleEndian.PutUint16(hdr[34:36], 16)
+		copy(hdr[36:40], "data")
+		binary.LittleEndian.PutUint32(hdr[40:44], uint32(dataSize))
+		_, _ = f.Write(hdr[:])
+		buf := make([]byte, dataSize)
+		var rng uint64 = 0x9e3779b97f4a7c15
+		for i := 0; i < dataSize; i += 2 {
+			rng ^= rng << 13
+			rng ^= rng >> 7
+			rng ^= rng << 17
+			binary.LittleEndian.PutUint16(buf[i:], uint16(rng))
+		}
+		_, _ = f.Write(buf)
+		_ = f.Close()
+	}
+	untouchedDiskPath := filepath.Join(albDir, "04. Untouched Disk.m4a")
+	if out, err := exec.Command(ffmpegPath, "-nostdin", "-y", "-v", "error", "-i", noiseWAV, "-c:a", "alac", untouchedDiskPath).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg escape 4: %v (%s)", err, string(out))
+	}
+	raw, err := os.ReadFile(untouchedDiskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil || len(layout.Tracks) == 0 || layout.Tracks[0].ALAC == nil {
+		t.Fatalf("InspectMP4Layout: %v", err)
+	}
+	loc := layout.Tracks[0].Samples[0]
+	raw[loc.Offset+int64(loc.Size)-1] = 0x15
+	if err := os.WriteFile(untouchedDiskPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.OpenWith(filepath.Join(dir, "amdl.db"), db.Options{DownloadsDir: musicDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb1", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "alb1", Name: "Album", ArtistName: "Artist"},
+		Tracks: []domain.Track{
+			{SongID: "s1", Name: "Damaged DB", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available},
+			{SongID: "s2", Name: "Already Has FLAC", TrackNumber: 2, SongNumber: 2, Wanted: true, Availability: domain.Available},
+			{SongID: "s3", Name: "Hook Converted", TrackNumber: 3, SongNumber: 3, Wanted: true, Availability: domain.Available},
+		},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	k1 := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
+	k2 := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s2", Slot: domain.SlotMain}
+	k3 := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s3", Slot: domain.SlotMain}
+
+	for _, tc := range []struct {
+		key  domain.FileKey
+		path string
+		dmg  *domain.ALACDamage
+	}{
+		{k1, damagedDBPath, &domain.ALACDamage{PatchedPackets: 2, DamagedEscapeFrames: 2, FrameIndices: []int{12, 45}, SamplesPerFrame: 4096}},
+		{k2, existingM4A, nil},
+		{k3, hookM4A, nil},
+	} {
+		if err := store.ClaimPath(ctx, tc.key, tc.path, "run1", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileDone(ctx, tc.key, db.FileOutcome{
+			Path:       tc.path,
+			Codec:      "alac",
+			SampleRate: 44100,
+			FileSize:   12345,
+			ALACDamage: tc.dmg,
+			RunID:      "run1",
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tool := &ALACToFLACTool{
+		Store:        store,
+		DownloadsDir: func() string { return musicDir },
+		Concurrency:  1,
+	}
+
+	// Probe in ScopeDB: s1 is actionable + damaged, s2 is existing_flac (not actionable), s3 is db_path_sync.
+	probeDB, err := tool.Probe(ctx, Options{Scope: ScopeDB}, nil)
+	if err != nil {
+		t.Fatalf("Probe(db): %v", err)
+	}
+	if probeDB.Scanned != 3 || probeDB.Actionable != 1 || probeDB.DamagedSources != 1 || probeDB.ExistingFLAC != 1 || probeDB.DBPathSync != 1 || probeDB.Missing != 0 {
+		t.Fatalf("unexpected Probe(db): %+v", probeDB)
+	}
+	if len(probeDB.DamagedFiles) != 1 || probeDB.DamagedFiles[0].Path != "Artist/Album/01. Damaged DB.m4a" || probeDB.DamagedFiles[0].DamagedEscapeFrames != 2 {
+		t.Fatalf("unexpected DamagedFiles: %+v", probeDB.DamagedFiles)
+	}
+	if len(probeDB.ExistingFLACFiles) != 1 || probeDB.ExistingFLACFiles[0] != "Artist/Album/02. Already Has FLAC.m4a" {
+		t.Fatalf("unexpected ExistingFLACFiles: %+v", probeDB.ExistingFLACFiles)
+	}
+	if len(probeDB.DBPathSyncFiles) != 1 || probeDB.DBPathSyncFiles[0] != "Artist/Album/03. Hook Converted.flac" {
+		t.Fatalf("unexpected DBPathSyncFiles: %+v", probeDB.DBPathSyncFiles)
+	}
+
+	// Probe in ScopeDir also discovers the untouched damaged disk-only file without double-counting hookFLAC.
+	probeDir, err := tool.Probe(ctx, Options{Scope: ScopeDir}, nil)
+	if err != nil {
+		t.Fatalf("Probe(dir): %v", err)
+	}
+	if probeDir.Actionable != 2 || probeDir.DamagedSources != 2 || probeDir.ExistingFLAC != 1 || probeDir.DBPathSync != 1 {
+		t.Fatalf("unexpected Probe(dir): %+v", probeDir)
+	}
+	if len(probeDir.DamagedFiles) != 2 || !probeDir.DamagedFiles[1].Untouched {
+		t.Fatalf("expected untouched disk file in DamagedFiles: %+v", probeDir.DamagedFiles)
+	}
+
+	// Run in ScopeDB: converts s1, syncs DB path for s3, skips s2 without touching existing .flac or .m4a.
+	run, err := tool.Run(ctx, Options{Scope: ScopeDB, PreserveModTime: BoolPtr(true)}, nil)
+	if err != nil {
+		t.Fatalf("Run(db): %v", err)
+	}
+	if run.Migrated != 1 || run.Synced != 1 || run.Skipped != 1 || run.Failed != 0 {
+		t.Fatalf("unexpected Run(db): %+v", run)
+	}
+
+	// Verify s3 DB row was synced to hookFLAC with codec=flac and actual file size.
+	s3File, err := store.GetFile(ctx, k3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookStat, _ := os.Stat(hookFLAC)
+	if s3File.Codec != "flac" || s3File.FileSize != hookStat.Size() || filepath.Base(s3File.Path) != "03. Hook Converted.flac" {
+		t.Fatalf("s3 after DB path sync = %+v", s3File)
+	}
+	// Verify s2's existing .flac and .m4a were both left completely untouched.
+	if _, err := os.Stat(existingM4A); err != nil {
+		t.Fatalf("existingM4A should stay untouched: %v", err)
+	}
+	existingFLACStatAfter, err := os.Stat(existingFLAC)
+	if err != nil || existingFLACStatAfter.Size() != existingFLACStatBefore.Size() {
+		t.Fatalf("existingFLAC modified unexpectedly: err=%v before=%d after=%d", err, existingFLACStatBefore.Size(), existingFLACStatAfter.Size())
+	}
+	// Verify s1 preserved alac_damage in DB after converting to .flac.
+	s1File, err := store.GetFile(ctx, k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1File.Codec != "flac" || !s1File.ALACDamage.HasEscapeDamage() {
+		t.Fatalf("s1 after migration lost codec or alac_damage: %+v", s1File)
 	}
 }

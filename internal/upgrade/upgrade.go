@@ -113,17 +113,43 @@ func BoolPtr(b bool) *bool { return &b }
 // IntPtr returns a pointer to n.
 func IntPtr(n int) *int { return &n }
 
+// MaxProbePreviewFiles caps per-category preview file lists in ProbeSummary so
+// persisted config_meta JSON and API snapshots stay compact on large libraries.
+// Counters (DamagedSources, ExistingFLAC, DBPathSync) always hold exact totals.
+const MaxProbePreviewFiles = 200
+
+// ProbeDamagedFile describes one actionable ALAC .m4a file whose upstream Apple
+// Music source has recorded or detected ALAC escape-frame damage, meaning the
+// transcoded FLAC preserves the current decoded audio rather than strictly
+// bit-perfect lossless audio.
+type ProbeDamagedFile struct {
+	Path                string `json:"path"`
+	DamagedEscapeFrames int    `json:"damaged_escape_frames,omitempty"`
+	PatchedPackets      int    `json:"patched_packets,omitempty"`
+	Concealed           bool   `json:"concealed,omitempty"`
+	Untouched           bool   `json:"untouched,omitempty"`
+	SampleRate          int    `json:"sample_rate,omitempty"`
+	FrameIndices        []int  `json:"frame_indices,omitempty"`
+	SamplesPerFrame     uint32 `json:"samples_per_frame,omitempty"`
+}
+
 // ProbeSummary is the result of a read-only dry-run scan.
 type ProbeSummary struct {
-	Scanned         int        `json:"scanned"`
-	Actionable      int        `json:"actionable"`
-	Compliant       int        `json:"compliant"`
-	Unsupported     int        `json:"unsupported"`
-	Missing         int        `json:"missing"`
-	EstimatedBytes  int64      `json:"estimated_bytes"`
-	OversizedCovers int        `json:"oversized_covers,omitempty"`
-	Scope           string     `json:"scope"`
-	CompletedAt     *time.Time `json:"completed_at,omitempty"`
+	Scanned           int                `json:"scanned"`
+	Actionable        int                `json:"actionable"`
+	Compliant         int                `json:"compliant"`
+	Unsupported       int                `json:"unsupported"`
+	Missing           int                `json:"missing"`
+	EstimatedBytes    int64              `json:"estimated_bytes"`
+	OversizedCovers   int                `json:"oversized_covers,omitempty"`
+	DamagedSources    int                `json:"damaged_sources,omitempty"`
+	DamagedFiles      []ProbeDamagedFile `json:"damaged_files,omitempty"`
+	ExistingFLAC      int                `json:"existing_flac,omitempty"`
+	ExistingFLACFiles []string           `json:"existing_flac_files,omitempty"`
+	DBPathSync        int                `json:"db_path_sync,omitempty"`
+	DBPathSyncFiles   []string           `json:"db_path_sync_files,omitempty"`
+	Scope             string             `json:"scope"`
+	CompletedAt       *time.Time         `json:"completed_at,omitempty"`
 }
 
 // RunProgress captures live progress while scanning or migrating.
@@ -144,6 +170,7 @@ type RunProgress struct {
 // RunSummary captures the final outcome of a migration run.
 type RunSummary struct {
 	Migrated     int        `json:"migrated"`
+	Synced       int        `json:"synced,omitempty"`
 	Skipped      int        `json:"skipped"`
 	Failed       int        `json:"failed"`
 	BytesWritten int64      `json:"bytes_written"`
@@ -447,14 +474,20 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 			e.state = StateDone
 			e.lastError = summary.LastError
 			// Refresh cached probe actionable count cleanly after completion.
-			if e.probe != nil && summary.Migrated > 0 {
-				p := *e.probe
+			if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
+				p := cloneProbeSummary(e.probe)
 				p.Actionable = max(0, p.Actionable-summary.Migrated)
-				p.Compliant += summary.Migrated
+				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
+				p.Compliant += summary.Migrated + summary.Synced
 				if p.Actionable == 0 {
 					p.EstimatedBytes = 0
+					p.DamagedSources = 0
+					p.DamagedFiles = nil
 				}
-				e.probe = &p
+				if p.DBPathSync == 0 {
+					p.DBPathSyncFiles = nil
+				}
+				e.probe = p
 			}
 		case err == nil && !summary.Cancelled && summary.Failed > 0:
 			cp := summary
@@ -464,11 +497,20 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 			if e.lastError == "" {
 				e.lastError = fmt.Sprintf("%d file(s) failed to migrate", summary.Failed)
 			}
-			if e.probe != nil && summary.Migrated > 0 {
-				p := *e.probe
+			if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
+				p := cloneProbeSummary(e.probe)
 				p.Actionable = max(0, p.Actionable-summary.Migrated)
-				p.Compliant += summary.Migrated
-				e.probe = &p
+				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
+				p.Compliant += summary.Migrated + summary.Synced
+				if p.Actionable == 0 {
+					p.EstimatedBytes = 0
+					p.DamagedSources = 0
+					p.DamagedFiles = nil
+				}
+				if p.DBPathSync == 0 {
+					p.DBPathSyncFiles = nil
+				}
+				e.probe = p
 			}
 		case errors.Is(err, context.Canceled) || summary.Cancelled:
 			summary.Cancelled = true
@@ -476,11 +518,20 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 			e.lastRun = &cp
 			e.state = StateCancelled
 			e.lastError = ""
-			if e.probe != nil && summary.Migrated > 0 {
-				p := *e.probe
+			if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
+				p := cloneProbeSummary(e.probe)
 				p.Actionable = max(0, p.Actionable-summary.Migrated)
-				p.Compliant += summary.Migrated
-				e.probe = &p
+				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
+				p.Compliant += summary.Migrated + summary.Synced
+				if p.Actionable == 0 {
+					p.EstimatedBytes = 0
+					p.DamagedSources = 0
+					p.DamagedFiles = nil
+				}
+				if p.DBPathSync == 0 {
+					p.DBPathSyncFiles = nil
+				}
+				e.probe = p
 			}
 		default:
 			summary.LastError = err.Error()
@@ -619,14 +670,40 @@ func persistedFromEntry(e *toolEntry) persistedToolState {
 		ps.DismissedAt = &t
 	}
 	if e.probe != nil {
-		p := *e.probe
-		ps.Probe = &p
+		ps.Probe = cloneProbeSummary(e.probe)
 	}
 	if e.lastRun != nil {
 		r := *e.lastRun
 		ps.LastRun = &r
 	}
 	return ps
+}
+
+func cloneProbeSummary(src *ProbeSummary) *ProbeSummary {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.CompletedAt != nil {
+		t := *src.CompletedAt
+		cp.CompletedAt = &t
+	}
+	if len(src.DamagedFiles) > 0 {
+		cp.DamagedFiles = make([]ProbeDamagedFile, len(src.DamagedFiles))
+		for i, df := range src.DamagedFiles {
+			cp.DamagedFiles[i] = df
+			if len(df.FrameIndices) > 0 {
+				cp.DamagedFiles[i].FrameIndices = append([]int(nil), df.FrameIndices...)
+			}
+		}
+	}
+	if len(src.ExistingFLACFiles) > 0 {
+		cp.ExistingFLACFiles = append([]string(nil), src.ExistingFLACFiles...)
+	}
+	if len(src.DBPathSyncFiles) > 0 {
+		cp.DBPathSyncFiles = append([]string(nil), src.DBPathSyncFiles...)
+	}
+	return &cp
 }
 
 func snapshotOf(e *toolEntry) ToolSnapshot {
@@ -643,8 +720,7 @@ func snapshotOf(e *toolEntry) ToolSnapshot {
 		snap.DismissedAt = &t
 	}
 	if e.probe != nil {
-		p := *e.probe
-		snap.Probe = &p
+		snap.Probe = cloneProbeSummary(e.probe)
 	}
 	if e.progress != nil {
 		p := *e.progress

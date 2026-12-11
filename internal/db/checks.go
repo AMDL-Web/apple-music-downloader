@@ -85,14 +85,16 @@ func (s *Store) LastCheckedAt(ctx context.Context, kind domain.ResourceKind, id 
 // DoneFile is a done slot and its stored path, resolved against the
 // downloads dir.
 type DoneFile struct {
-	Key  domain.FileKey
-	Path string
+	Key        domain.FileKey
+	Path       string
+	ALACDamage *domain.ALACDamage
+	SampleRate int
 }
 
 // DoneFiles returns every done slot with a path, of one record when kind is
 // set, else of the whole library.
 func (s *Store) DoneFiles(ctx context.Context, kind domain.ResourceKind, id string) ([]DoneFile, error) {
-	query := `SELECT owner_kind, owner_id, song_id, slot, path FROM files WHERE audio_state = 'done' AND path <> ''`
+	query := `SELECT owner_kind, owner_id, song_id, slot, path, alac_damage, sample_rate FROM files WHERE audio_state = 'done' AND path <> ''`
 	var args []any
 	if kind != "" {
 		query += ` AND owner_kind = ? AND owner_id = ?`
@@ -106,13 +108,17 @@ func (s *Store) DoneFiles(ctx context.Context, kind domain.ResourceKind, id stri
 	dir := s.DownloadsDir()
 	var out []DoneFile
 	for rows.Next() {
-		var f DoneFile
-		var ownerKind string
-		if err := rows.Scan(&ownerKind, &f.Key.OwnerID, &f.Key.SongID, &f.Key.Slot, &f.Path); err != nil {
+		var (
+			f          DoneFile
+			ownerKind  string
+			alacDamage string
+		)
+		if err := rows.Scan(&ownerKind, &f.Key.OwnerID, &f.Key.SongID, &f.Key.Slot, &f.Path, &alacDamage, &f.SampleRate); err != nil {
 			return nil, err
 		}
 		f.Key.OwnerKind = domain.ResourceKind(ownerKind)
 		f.Path = domain.ResolveStoredPath(dir, f.Path)
+		f.ALACDamage = domain.ParseALACDamage(alacDamage)
 		out = append(out, f)
 	}
 	return out, rows.Err()

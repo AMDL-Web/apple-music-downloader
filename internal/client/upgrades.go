@@ -42,17 +42,36 @@ type UpgradeOptions struct {
 	CoverMode        string `json:"cover_mode,omitempty"`
 }
 
+// UpgradeProbeDamagedFile describes one actionable ALAC .m4a file whose
+// upstream Apple Music source has known or detected ALAC escape-frame damage.
+type UpgradeProbeDamagedFile struct {
+	Path                string `json:"path"`
+	DamagedEscapeFrames int    `json:"damaged_escape_frames,omitempty"`
+	PatchedPackets      int    `json:"patched_packets,omitempty"`
+	Concealed           bool   `json:"concealed,omitempty"`
+	Untouched           bool   `json:"untouched,omitempty"`
+	SampleRate          int    `json:"sample_rate,omitempty"`
+	FrameIndices        []int  `json:"frame_indices,omitempty"`
+	SamplesPerFrame     uint32 `json:"samples_per_frame,omitempty"`
+}
+
 // UpgradeProbeSummary summarizes a read-only upgrade scan.
 type UpgradeProbeSummary struct {
-	Scanned         int        `json:"scanned"`
-	Actionable      int        `json:"actionable"`
-	Compliant       int        `json:"compliant"`
-	Unsupported     int        `json:"unsupported"`
-	Missing         int        `json:"missing"`
-	EstimatedBytes  int64      `json:"estimated_bytes"`
-	OversizedCovers int        `json:"oversized_covers,omitempty"`
-	Scope           string     `json:"scope"`
-	CompletedAt     *time.Time `json:"completed_at,omitempty"`
+	Scanned           int                       `json:"scanned"`
+	Actionable        int                       `json:"actionable"`
+	Compliant         int                       `json:"compliant"`
+	Unsupported       int                       `json:"unsupported"`
+	Missing           int                       `json:"missing"`
+	EstimatedBytes    int64                     `json:"estimated_bytes"`
+	OversizedCovers   int                       `json:"oversized_covers,omitempty"`
+	DamagedSources    int                       `json:"damaged_sources,omitempty"`
+	DamagedFiles      []UpgradeProbeDamagedFile `json:"damaged_files,omitempty"`
+	ExistingFLAC      int                       `json:"existing_flac,omitempty"`
+	ExistingFLACFiles []string                  `json:"existing_flac_files,omitempty"`
+	DBPathSync        int                       `json:"db_path_sync,omitempty"`
+	DBPathSyncFiles   []string                  `json:"db_path_sync_files,omitempty"`
+	Scope             string                    `json:"scope"`
+	CompletedAt       *time.Time                `json:"completed_at,omitempty"`
 }
 
 // UpgradeProgress captures live scan or migration progress.
@@ -73,6 +92,7 @@ type UpgradeProgress struct {
 // UpgradeRunSummary summarizes the outcome of a completed or cancelled run.
 type UpgradeRunSummary struct {
 	Migrated     int        `json:"migrated"`
+	Synced       int        `json:"synced,omitempty"`
 	Skipped      int        `json:"skipped"`
 	Failed       int        `json:"failed"`
 	BytesWritten int64      `json:"bytes_written"`

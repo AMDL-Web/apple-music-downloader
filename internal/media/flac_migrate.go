@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 
+	"amdl/internal/domain"
+
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
@@ -58,8 +60,7 @@ const (
 	ALACToFLACUnsupported ALACToFLACProbeStatus = "unsupported"
 )
 
-// ALACToFLACProbeResult describes one file's ALAC-to-FLAC migration eligibility
-// without reading mdat payload bytes.
+// ALACToFLACProbeResult describes one file's ALAC-to-FLAC migration eligibility.
 type ALACToFLACProbeResult struct {
 	Status         ALACToFLACProbeStatus
 	Reason         string
@@ -67,6 +68,13 @@ type ALACToFLACProbeResult struct {
 	BitDepth       int
 	SampleRate     int
 	OversizedCover bool
+	ALACDamage     *domain.ALACDamage
+}
+
+// FLACDestinationPath returns the sibling .flac output path for a source audio
+// file path.
+func FLACDestinationPath(path string) string {
+	return stripAudioExt(path) + ".flac"
 }
 
 // ALACToFLACMigrateOptions configures MigrateALACToFLAC.
@@ -209,13 +217,75 @@ func probeALACToFLACWithLayout(path string) (ALACToFLACProbeResult, *ammp4.MP4La
 	if moov.size > flacMaxMetadataBlockBytes {
 		oversizedCover = mp4HasOversizedCover(f, moov)
 	}
+	alacDamage := inspectALACUntouchedDamage(f, stat.Size(), *layout.Tracks[0].ALAC, layout.Tracks[0].Samples)
 	return ALACToFLACProbeResult{
 		Status:         ALACToFLACNeedsMigration,
 		FileSize:       stat.Size(),
 		BitDepth:       alacEntry.bitDepth,
 		SampleRate:     alacEntry.sampleRate,
 		OversizedCover: oversizedCover,
+		ALACDamage:     alacDamage,
 	}, &layout, nil
+}
+
+// inspectALACUntouchedDamage checks candidate uncompressed ALAC escape frames
+// (plus the final partial packet) via ReadAt + ammp4.InspectALACPacket without
+// scanning compressed mdat packets. It detects upstream Apple Music escape-frame
+// damage on files that were kept untouched (alac_escape_repair=none) or scanned
+// from disk without an amdl.db record.
+func inspectALACUntouchedDamage(r io.ReaderAt, fileSize int64, params ammp4.ALACParams, samples []ammp4.SampleLocation) *domain.ALACDamage {
+	if len(samples) == 0 || params.MaxSamplesPerFrame == 0 || params.Channels == 0 || params.SampleSize == 0 {
+		return nil
+	}
+	// An uncompressed full-length ALAC escape frame carries at least
+	// MaxSamplesPerFrame * Channels * SampleSize bits of raw PCM plus a 20-bit
+	// header and 3-bit TYPE_END terminator. Compressed frames are smaller.
+	rawPCMBytes := int(uint64(params.MaxSamplesPerFrame)*uint64(params.Channels)*uint64(params.SampleSize)/8) + 3
+	if rawPCMBytes <= 3 {
+		return nil
+	}
+	lastIdx := len(samples) - 1
+	var (
+		buf                    []byte
+		damagedEscapeFrames    int
+		invisibleDamagedFrames int
+		frameIndices           []int
+	)
+	for i, loc := range samples {
+		if loc.Size <= 0 || loc.Offset < 0 || loc.Offset+int64(loc.Size) > fileSize {
+			continue
+		}
+		if loc.Size < rawPCMBytes && i != lastIdx {
+			continue
+		}
+		if cap(buf) < loc.Size {
+			buf = make([]byte, loc.Size)
+		}
+		pkt := buf[:loc.Size]
+		if _, err := r.ReadAt(pkt, loc.Offset); err != nil {
+			continue
+		}
+		st := ammp4.InspectALACPacket(pkt, params)
+		if !st.Valid() || !st.DamagedEscape() {
+			continue
+		}
+		damagedEscapeFrames++
+		if st.InvisibleDamagedEscape() {
+			invisibleDamagedFrames++
+		}
+		if len(frameIndices) < domain.MaxALACDamageFrameIndices {
+			frameIndices = append(frameIndices, i+1)
+		}
+	}
+	if damagedEscapeFrames == 0 {
+		return nil
+	}
+	return &domain.ALACDamage{
+		DamagedEscapeFrames:    damagedEscapeFrames,
+		InvisibleDamagedFrames: invisibleDamagedFrames,
+		FrameIndices:           frameIndices,
+		SamplesPerFrame:        params.MaxSamplesPerFrame,
+	}
 }
 
 // countMP4TracksAt counts direct "trak" children of moov using box headers only.

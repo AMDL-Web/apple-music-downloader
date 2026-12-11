@@ -45,8 +45,8 @@ func (u *UpgradesState) HasActive() bool {
 func (u *UpgradesState) ActionableCount() int {
 	total := 0
 	for _, t := range u.Tools {
-		if t.Probe != nil && t.Probe.Actionable > 0 {
-			total += t.Probe.Actionable
+		if t.Probe != nil {
+			total += t.Probe.Actionable + t.Probe.DBPathSync
 		}
 	}
 	return total
@@ -63,7 +63,7 @@ func (u *UpgradesState) PendingTool() *client.UpgradeTool {
 		if t.State == client.UpgradeStateScanning || t.State == client.UpgradeStateRunning {
 			return t
 		}
-		if t.Probe != nil && t.Probe.Actionable > 0 {
+		if t.Probe != nil && (t.Probe.Actionable > 0 || t.Probe.DBPathSync > 0) {
 			return t
 		}
 	}

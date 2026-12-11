@@ -148,8 +148,16 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 						Compliant:       412,
 						Unsupported:     420,
 						OversizedCovers: 11,
-						EstimatedBytes:  342 * (1 << 30) / 10,
-						Scope:           client.UpgradeScopeDB,
+						DamagedSources:  2,
+						DamagedFiles: []client.UpgradeProbeDamagedFile{
+							{Path: "Artist/Album/01. Track.m4a", DamagedEscapeFrames: 2, PatchedPackets: 2},
+						},
+						ExistingFLAC:      1,
+						ExistingFLACFiles: []string{"Artist/Album/02. Track.m4a"},
+						DBPathSync:        1,
+						DBPathSyncFiles:   []string{"Artist/Album/03. Track.flac"},
+						EstimatedBytes:    342 * (1 << 30) / 10,
+						Scope:             client.UpgradeScopeDB,
 					},
 				},
 			}
@@ -161,7 +169,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			})
 			tt.SetLocale(loc)
 
-			// 1a. ALAC -> FLAC wizard: Steps 1, 2, 3, Running, Done.
+			// 1a. ALAC -> FLAC wizard: Steps 1, 2, 3 (Options), 4 (Review), Running, Done.
 			a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
 			tt.Frame()
 			assertOneLine(tt, "flac-step1-sub", locales.UpgradeFLACSubtitle(), 13.5, 1.55)
@@ -177,7 +185,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			a.su.upgradeStep = 2
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-step3-sub", locales.UpgradeFLACConfirmSub(), 13.5, 1.55)
+			assertOneLine(tt, "flac-step3-sub", locales.UpgradeFLACOptionsSub(), 13.5, 1.55)
 			assertOneLine(tt, "flac-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
 			assertOneLine(tt, "flac-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
 			assertOneLine(tt, "flac-step3-cover-all-jpeg", locales.UpgradeFLACCoverModeAllJPEGDesc(), 12.5, 1.45)
@@ -189,6 +197,37 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(tt, "flac-step3-cover-none", locales.UpgradeFLACCoverModeNoneDesc(), 12.5, 1.45)
 			a.su.upgradeCoverModeSig.Set(0)
 			tt.Frame()
+
+			a.su.upgradeStep = 3
+			a.su.upgradePreviewTab = flacReviewTabDamaged
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-step4-sub-damaged", locales.UpgradeFLACReviewSubDamaged(), 13.5, 1.55)
+			assertOneLine(tt, "flac-step4-damaged-explain", locales.UpgradeFLACDamagedExplain(), 12, 1.4)
+
+			a.su.upgradePreviewTab = flacReviewTabExisting
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-step4-existing-explain", locales.UpgradeFLACExistingExplain(), 12, 1.4)
+
+			a.su.upgradePreviewTab = flacReviewTabSync
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-step4-sync-explain", locales.UpgradeFLACSyncExplain(), 12, 1.4)
+
+			// Also verify clean-library Step 4 subtitle & confirmation body fit on 1 line.
+			savedProbe := *a.Store.Upgrades.Tools[1].Probe
+			a.Store.Upgrades.Tools[1].Probe.DamagedSources = 0
+			a.Store.Upgrades.Tools[1].Probe.DamagedFiles = nil
+			a.Store.Upgrades.Tools[1].Probe.ExistingFLAC = 0
+			a.Store.Upgrades.Tools[1].Probe.ExistingFLACFiles = nil
+			a.Store.Upgrades.Tools[1].Probe.DBPathSync = 0
+			a.Store.Upgrades.Tools[1].Probe.DBPathSyncFiles = nil
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "flac-step4-sub-clean", locales.UpgradeFLACReviewSubClean(), 13.5, 1.55)
+			assertOneLine(tt, "flac-step4-clean-body", locales.UpgradeFLACCleanBody(), 13, 1.5)
+			*a.Store.Upgrades.Tools[1].Probe = savedProbe
 
 			a.Store.Upgrades.Tools[1].State = client.UpgradeStateRunning
 			a.Store.Upgrades.Tools[1].Progress = &client.UpgradeProgress{Phase: "running", Processed: 10, Total: 588, CurrentItem: "01. Track.m4a"}
