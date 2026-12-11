@@ -396,9 +396,17 @@ func TestSearchSubtabHoldsPartialTrailingRowWhileMorePagesLoad(t *testing.T) {
 	}
 	tt.Advance(250 * time.Millisecond)
 
-	// 6 loaded items on a 5-column grid with NextOffset > 0: hold back item 6.
+	// 6 loaded items on a 5-column grid with NextOffset > 0: hold back item 6,
+	// render skeleton placeholders in row 2 immediately, and omit "Loading more".
 	if tt.HasText(albums[5].Name) {
 		t.Fatalf("Albums subtab rendered orphan 6th album %q on row 2 while NextOffset > 0", albums[5].Name)
+	}
+	if tt.HasText("Loading more") {
+		t.Fatalf("Albums subtab should render skeleton placeholders instead of 'Loading more' text")
+	}
+	row1, ok := tt.Find(albums[0].Name)
+	if !ok {
+		t.Fatalf("Albums subtab missing 1st album %q on row 1", albums[0].Name)
 	}
 	if !tt.HasText(albums[4].Name) {
 		t.Fatalf("Albums subtab missing 5th album %q on row 1", albums[4].Name)
@@ -406,6 +414,20 @@ func TestSearchSubtabHoldsPartialTrailingRowWhileMorePagesLoad(t *testing.T) {
 	if got := len(a.Store.Search.ShownHits()); got != 5 {
 		t.Fatalf("ShownHits() = %d while holding partial trailing row, want 5", got)
 	}
+	// Verify skeleton placeholders actually occupy the row-2 area below row 1
+	// while NextOffset > 0, then disappear when NextOffset drops to 0.
+	row2SkelRect := ui.Rect{X: row1.X, Y: row1.Y + row1.H + 56, W: row1.W, H: row1.W}
+	withSkeletonImg := tt.Image()
+	a.Store.Search.Result.Albums = &client.HitGroup{Items: albums[:5], NextOffset: 0}
+	a.Sync()
+	tt.Advance(250 * time.Millisecond)
+	withoutSkeletonImg := tt.Image()
+	if diff := rectMeanAbsDiff(withSkeletonImg, withoutSkeletonImg, row2SkelRect); diff < 1.5 {
+		t.Fatalf("Albums subtab row-2 placeholder diff=%.2f (expected visible skeleton tiles while NextOffset > 0)", diff)
+	}
+	a.Store.Search.Result.Albums = &client.HitGroup{Items: albums, NextOffset: len(albums)}
+	a.Sync()
+	tt.Advance(50 * time.Millisecond)
 
 	// Next page arrives (total 10, still more pages): full 2 rows appear together.
 	more := make([]client.SearchHit, 0, 10)

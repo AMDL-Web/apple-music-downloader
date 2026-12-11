@@ -1089,6 +1089,105 @@ func skeletonTiles(width float32, n int) {
 	})
 }
 
+// skeletonMoreRows is how many placeholder rows a focused search subtab shows
+// while its next page loads.
+func skeletonMoreRows(g string) int {
+	if g == "songs" {
+		return 4
+	}
+	return 2
+}
+
+// skeletonMoreHeight estimates the vertical height of skeletonMoreGrid at width
+// so auto-pagination triggers at the same real-content threshold.
+func skeletonMoreHeight(g string, width float32) float32 {
+	rows := float32(skeletonMoreRows(g))
+	if g == "songs" {
+		return rows*songHeight + (rows-1)*songGap
+	}
+	sz := tileSize(width, 0)
+	return rows*(sz+48) + (rows-1)*24 + 10
+}
+
+// skeletonMoreGrid renders shimmering placeholders matching group g's real
+// grid geometry (square covers for albums/playlists, circular avatars for
+// artists, and horizontal song cards for songs) while its next page loads.
+func skeletonMoreGrid(g string, width func() float32) {
+	rows := skeletonMoreRows(g)
+	if g == "songs" {
+		colsFn := func() int { return songColumns(width()) }
+		cwFn := func() float32 {
+			w := width()
+			return gridCellWidth(w, songGap, songColumns(w))
+		}
+		ui.DynamicOn(colsFn, func(cols int) {
+			count := rows * cols
+			ui.Row().Key("sk-songs").Style(
+				mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+				mygostyle.Wrap(true), mygostyle.Gap(songGap),
+			).Children(func() {
+				for i := range count {
+					ui.Row().Key(i).Style(
+						mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(cwFn()) }),
+						mygostyle.Height(songHeight), mygostyle.Padding(padTile),
+						mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
+						mygostyle.Background(adaptiveInk.Raise), mygostyle.BorderWidth(1), mygostyle.BorderColor(adaptiveInk.Line),
+					).Children(func() {
+						skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))
+						ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
+							skeleton(float32(110+(i*37)%60), 10)
+							skeleton(float32(150+(i*53)%70), 8)
+						})
+					})
+				}
+			})
+		})
+		return
+	}
+
+	round := g == "artists"
+	radius := float32(radiusCover)
+	if round {
+		radius = radiusFull
+	}
+	colsFn := func() int { return tileColumns(width()) }
+	sizeFn := func() float32 { return tileSize(width(), 0) }
+	ui.DynamicOn(colsFn, func(cols int) {
+		count := rows * cols
+		ui.Row().Key("sk-tiles").Style(
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+			mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
+		).Children(func() {
+			for i := range count {
+				titleFrac := float32(0.58 + float64((i*17)%22)/100.0)
+				subFrac := float32(0.38 + float64((i*23)%18)/100.0)
+				tileAttrs := []mygostyle.Attr{
+					mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
+					mygostyle.Gap(10),
+				}
+				if round {
+					tileAttrs = append(tileAttrs, mygostyle.Align(mygostyle.Center))
+				}
+				ui.Column().Key(i).Style(tileAttrs...).Children(func() {
+					skeleton(1, 1).Style(
+						mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
+						mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
+						mygostyle.Radius(radius),
+					)
+					skeleton(1, 10).Style(
+						mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * titleFrac) }),
+					)
+					if !round {
+						skeleton(1, 8).Style(
+							mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * subFrac) }),
+						)
+					}
+				})
+			}
+		})
+	})
+}
+
 // openSongCard opens a clicked song card's active job, downloaded place, or
 // parent album page when its URL carries an album id, else downloads it.
 func (a *App) openSongCard(h client.SearchHit, mark store.MarkState, job string) {

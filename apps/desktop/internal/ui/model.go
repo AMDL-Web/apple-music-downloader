@@ -246,9 +246,6 @@ type App struct {
 	searchWidth float32
 	// keys are the window and panel shortcuts' actions (shortcuts, Panel).
 	keys struct{ toggle, field, home, queue, library, settings, tune, panelPaste func() }
-	// groupsMoreAt is when each group shown alone began to read its next
-	// page (groupMore).
-	groupsMoreAt map[string]time.Time
 	// searchSlide and artistSlide drive unified 140 ms directional micro-slides
 	// for search single-group/region switches and artist shelf switches;
 	// overviewGlide scopes Overview <-> single-group shared-element transitions

@@ -902,7 +902,7 @@ func (a *App) searchGroups(width func() float32) {
 				case groupContentGrid:
 					a.groupGrid(g, hitsFn, wholeFn, width)
 				case groupContentSkeleton:
-					skeletonTiles(ui.Untrack(width), 5)
+					skeletonMoreGrid(g, width)
 				case groupContentEmpty:
 					ui.DynamicOn(func() string {
 						_ = a.sig.revSearch.Get()
@@ -930,7 +930,7 @@ func (a *App) searchGroups(width func() float32) {
 				hg := store.HitGroup(q.Result, g)
 				return hg != nil && hg.NextOffset > 0
 			}, func() {
-				a.groupMore(g)
+				a.groupMore(g, width)
 			})
 		})
 	})
@@ -980,16 +980,18 @@ func (a *App) groupHead(g string) {
 	})
 }
 
-// groupMore is the row under a group alone while its next page loads or
-// after it failed; it keeps one height whether it loads, failed or waits.
-func (a *App) groupMore(g string) {
+// groupMore drives pagination under a focused group and immediately shows
+// matching skeleton placeholder rows below the loaded rows while more pages
+// remain (replacing the old "Loading more..." text), keeping only an error
+// prompt with retry if pagination fails.
+func (a *App) groupMore(g string, width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
 	st := a.scrollState("home-body")
 
-	// Track slow pagination starts and automatically load the next page as
-	// the user scrolls near the bottom.
+	// Automatically load the next page as the user approaches the bottom of
+	// the loaded results (accounting for the trailing skeleton block height).
 	ui.Effect(func() {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
@@ -999,64 +1001,67 @@ func (a *App) groupMore(g string) {
 		_ = a.sig.revSearchUI.Get()
 		_ = a.sig.fly.Get()
 		y, maxY := st.Y(), st.MaxY()
-		if q.More[g] != store.PageLoading {
-			delete(a.groupsMoreAt, g)
-		} else if _, ok := a.groupsMoreAt[g]; !ok {
-			if a.groupsMoreAt == nil {
-				a.groupsMoreAt = map[string]time.Time{}
-			}
-			a.groupsMoreAt[g] = c.Now()
-		}
 		if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
-			if maxY-y < loadAhead {
+			if maxY-y < loadAhead+skeletonMoreHeight(g, ui.Untrack(width)) {
 				s.MoreSearch(g)
 				if q.More[g] == store.PageLoading {
-					if a.groupsMoreAt == nil {
-						a.groupsMoreAt = map[string]time.Time{}
-					}
-					a.groupsMoreAt[g] = c.Now()
 					c.After(0, a.Sync)
 				}
 			}
 		}
 	})
 
-	more := ui.Row().Key("more").Style(
-		style.Height(groupRow), style.Gap(10),
-		style.Justify(style.Center), style.Align(style.Center),
-		a.titleMotion(false),
+	type moreMode int
+	const (
+		moreNone moreMode = iota
+		moreSkeleton
+		moreFailed
 	)
-	more.Children(func() {
-		ui.DynamicOn(func() store.PageState {
-			_ = a.sig.revSearch.Get()
-			_ = a.sig.revArtist.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revServer.Get()
-			_ = a.sig.revSearchUI.Get()
-			return q.More[g]
-		}, func(ps store.PageState) {
-			switch ps {
-			case store.PageLoading:
-				ui.Show(func() bool {
-					_ = a.sig.revSearch.Get()
-					_ = a.sig.revArtist.Get()
-					_ = a.sig.revJobStatus.Get()
-					_ = a.sig.revRecords.Get()
-					_ = a.sig.revServer.Get()
-					_ = a.sig.revSearchUI.Get()
-					return a.waited(true, a.groupsMoreAt[g])
-				}, func() {
-					ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-				})
-			case store.PageFailed:
+	modeFn := func() moreMode {
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revSearchUI.Get()
+		if q.More[g] == store.PageFailed {
+			return moreFailed
+		}
+		hg := store.HitGroup(q.Result, g)
+		if hg == nil || len(hg.Items) == 0 {
+			// groupContentSkeleton already renders placeholders when no hits are loaded yet.
+			return moreNone
+		}
+		return moreSkeleton
+	}
+
+	ui.DynamicOn(modeFn, func(mm moreMode) {
+		switch mm {
+		case moreSkeleton:
+			attrs := []style.Attr{
+				style.Width(func() style.Length { return style.Px(width()) }),
+				a.titleMotion(true),
+			}
+			if g != "songs" {
+				// ui.Column().Key(g) has Gap(14); +10 DIPs matches tileGrid's GapY(24).
+				attrs = append(attrs, style.Padding(10, 0, 0, 0))
+			}
+			ui.Box().Key("more-skeleton").Style(attrs...).Children(func() {
+				skeletonMoreGrid(g, width)
+			})
+		case moreFailed:
+			ui.Row().Key("more-failed").Style(
+				style.Height(groupRow), style.Gap(10),
+				style.Justify(style.Center), style.Align(style.Center),
+				a.titleMotion(false),
+			).Children(func() {
 				ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 				button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
 					s.MoreSearch(g)
 					a.Sync()
 				})
-			}
-		})
+			})
+		}
 	})
 }
 
