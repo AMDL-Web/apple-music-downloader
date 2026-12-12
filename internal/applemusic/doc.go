@@ -10,4 +10,12 @@
 // CatalogClient layers amdl's process-wide bounded metadata cache (cgroup-aware
 // byte budget via ampapi.Cache), empty-language omission semantics, and concise
 // UI-compatible error messages (keeping raw upstream excerpts on UpstreamBody).
+//
+// Catalog alignment: prefer native Apple Music API/Feed views, relationships,
+// include, extend, and verified official resource attributes over title-suffix,
+// filename, or track-count heuristics and fabricated defaults (e.g. `isSingle`
+// only indicates a single-track album, not a release type). When authoritative
+// metadata is unavailable, omit the field or escalate rather than guessing;
+// verify new endpoints or attributes against live catalog samples (Western +
+// CJK/K-Pop) and add trimmed live captures under testdata/.
 package applemusic
