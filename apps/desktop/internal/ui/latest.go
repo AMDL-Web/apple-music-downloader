@@ -299,8 +299,7 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		a.OpenJob(jobID)
 	})
 	t.Children(func() {
-		var frame ui.Element
-		frame = ui.Box().Style(
+		frame := ui.Box().Style(
 			s.Width(size), s.Height(size), s.Radius(radiusControl),
 			ui.LivePose(func() s.Transform {
 				sc := 1 + 0.06*lift.Get()
@@ -316,7 +315,7 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 			ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
 				f := &a.fly
-				if b := frame.Bounds(); f.moving && f.ready && !f.still && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 && b.W > 0 && b.H > 0 {
+				if f.hasWall(jobID) && lift.Get() <= 0.01 {
 					return 0
 				}
 				return 1
