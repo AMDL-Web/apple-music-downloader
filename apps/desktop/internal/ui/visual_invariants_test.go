@@ -428,13 +428,9 @@ func TestVisualInvariantsScreensGeometryAndPixelVisibility(t *testing.T) {
 			a.Screen = ScreenQueue
 			a.FlatBackdrop = true
 			a.Settings.HideSidebar = true
-			artLoaded := make(chan struct{}, 1)
+			artPost := make(chan func(), 8)
 			a.Art = artwork.NewWith(func(fn func()) {
-				fn()
-				select {
-				case artLoaded <- struct{}{}:
-				default:
-				}
+				artPost <- fn
 			}, roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -467,10 +463,20 @@ func TestVisualInvariantsScreensGeometryAndPixelVisibility(t *testing.T) {
 			tt.SetDark(theme == "dark")
 			tt.Frame()
 			select {
-			case <-artLoaded:
+			case fn := <-artPost:
+				fn()
 			case <-time.After(2 * time.Second):
 				t.Fatalf("%s: fake artwork did not load", theme)
 			}
+			for {
+				select {
+				case fn := <-artPost:
+					fn()
+				default:
+					goto drained
+				}
+			}
+		drained:
 			// Trigger cover repaint through the production non-Sync frame path.
 			tt.Advance(250 * time.Millisecond)
 			tt.Frame()
