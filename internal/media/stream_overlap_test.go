@@ -383,14 +383,13 @@ func TestStreamOverlapSegmentedOutOfOrderParity(t *testing.T) {
 		minBytes:   64 << 10,
 		chunkBytes: int64(len(encrypted)/5) + 1,
 		pool:       d.segmentPool,
-		hedge:      hedgePolicy{disabled: true},
+		hedge:      hedgePolicy{Disabled: true},
 	}
 	keysDone, keysReady := keys.snapshot([]string{"skd://k1"})
 	rawPath, live, err := downloadToCheckpointWithOverlap(
 		context.Background(), d.http, server.URL+"?wait_range=1", cfg.Download.TempDir, "job-seg", outOverlap, mediaStallTimeout, segCfg, nil,
-		func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
-			stream := newCheckpointStream(path, initialPublished, total)
-			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
+		func(stream *checkpointStream) *liveDecryptSession {
+			return startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
 		},
 	)
 	if err != nil {
@@ -1038,14 +1037,13 @@ func TestStreamOverlapSegmentRejectedRestartsCleanly(t *testing.T) {
 		minBytes:   64 << 10,
 		chunkBytes: int64(len(encrypted)/5) + 1,
 		pool:       d.segmentPool,
-		hedge:      hedgePolicy{disabled: true},
+		hedge:      hedgePolicy{Disabled: true},
 	}
 	keysDone, keysReady := keys.snapshot([]string{"skd://k1"})
 	rawPath, live, err := downloadToCheckpointWithOverlap(
 		context.Background(), d.http, server.URL, cfg.Download.TempDir, "job-seg-reject", outPath, mediaStallTimeout, segCfg, nil,
-		func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
-			stream := newCheckpointStream(path, initialPublished, total)
-			return stream, startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg-reject", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
+		func(stream *checkpointStream) *liveDecryptSession {
+			return startLiveDecrypt(context.Background(), d, d.backend(), "alac", "song-seg-reject", []string{"skd://k1"}, headReserveSpec{}, keysDone, keysReady, stream)
 		},
 	)
 	if err != nil {
@@ -1213,7 +1211,9 @@ func TestStreamOverlapLiveDecryptSlotsCap(t *testing.T) {
 }
 
 func TestStreamOverlapDecryptWorkExcludesNetworkWait(t *testing.T) {
-	t.Parallel()
+	// Not t.Parallel(): asserts wall-clock decryptWork < stallDur, which is
+	// sensitive to multi-second runnable-queue preemption when dozens of
+	// -race/ffmpeg tests contend for 2 CI vCPUs.
 	encrypted, dec := testCBCSALACFixture(t, 4, 48000)
 	split := len(encrypted) / 2
 	if split < transferBufferBytes+4096 {
@@ -1294,6 +1294,7 @@ func TestStreamOverlapDecryptWorkExcludesNetworkWait(t *testing.T) {
 	defer dlRes.sel.release()
 	defer cleanupResumableDownload(dlRes.sel.rawPath)
 
+	live := dlRes.sel.live
 	var timings trackTimings
 	if err := d.downloadEnhancedCodec(
 		context.Background(), domain.Job{ID: "job-work"}, &domain.JobItem{ID: "item-work"},
@@ -1303,11 +1304,20 @@ func TestStreamOverlapDecryptWorkExcludesNetworkWait(t *testing.T) {
 	); err != nil {
 		t.Fatalf("downloadEnhancedCodec: %v", err)
 	}
+	var waitDur time.Duration
+	if live != nil {
+		live.mu.Lock()
+		waitDur = live.waitDuration
+		live.mu.Unlock()
+	}
+	if waitDur < stallDur/2 {
+		t.Fatalf("live waitDuration = %v, want >= %v (reader did not observe network stall)", waitDur, stallDur/2)
+	}
 	if timings.decryptWork <= 0 {
-		t.Fatalf("timings.decryptWork = %v, want > 0", timings.decryptWork)
+		t.Fatalf("timings.decryptWork = %v, want > 0 (wait=%v)", timings.decryptWork, waitDur)
 	}
 	if timings.decryptWork >= stallDur {
-		t.Fatalf("timings.decryptWork = %v included the %v network wait", timings.decryptWork, stallDur)
+		t.Fatalf("timings.decryptWork = %v included the %v network wait (wait=%v)", timings.decryptWork, stallDur, waitDur)
 	}
 }
 

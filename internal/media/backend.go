@@ -17,7 +17,6 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
-	"github.com/zhaarey/go-mp4tag"
 )
 
 const defaultEstimatedBitrate = 256000
@@ -307,10 +306,8 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 	var onStreamReady checkpointStreamHook
 	if !m.d.disableStreamOverlap && m.d.mp4 != nil && (len(req.keys) == 0 || m.d.wrapper != nil) {
 		if keysDone, keysReady := req.keyWait.snapshot(req.keys); keysReady != nil {
-			onStreamReady = func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
-				stream := newCheckpointStream(path, initialPublished, total)
-				live := startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, req.reserve, keysDone, keysReady, stream)
-				return stream, live
+			onStreamReady = func(stream *checkpointStream) *liveDecryptSession {
+				return startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, req.reserve, keysDone, keysReady, stream)
 			}
 		}
 	}
@@ -532,37 +529,11 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var (
-		commitLimit *limits.Semaphore
-		tempDir     string
-	)
+	var commitLimit *limits.Semaphore
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
-		tempDir = m.d.cfg.Download.TempDir
 	}
-	cnIDAtom := readMP4CatalogIDAtom(path)
-	mode, err := writeMP4TagsFastMode(ctx, path, &mp4tag.MP4Tags{Lyrics: lyrics}, cnIDAtom, nil, commitLimit, tempDir)
-	if err != nil {
-		return err
-	}
-	if mode != mp4TagModeUnsupported {
-		return nil
-	}
-	staged, cleanup, err := m.stage(encryptedMedia{})
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if err := copyFile(path, staged.path); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := writeMP4TagsLegacyWithOptions(staged.path, &mp4tag.MP4Tags{Lyrics: lyrics}, cnIDAtom, nil); err != nil {
-		return err
-	}
-	return finalizeToOutputWithLimit(staged.path, path, commitLimit)
+	return writeMP4LyricsWithLimit(ctx, path, lyrics, commitLimit)
 }
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {

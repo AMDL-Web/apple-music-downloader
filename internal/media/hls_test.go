@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// parseAttrs/absURL/parseMaster/SelectAudioVariant are tested in amcore-go/hls.
-// These tests cover amdl-owned codec key-suffix filtering in parseMedia and
+// parseAttrs/absURL/parseMaster/SelectAudioVariant/FilterKeysForCodec are tested
+// in amcore-hiro-go/hls. These tests cover amdl's parseMedia wiring and
 // ErrCodecNotFound -> non-retryable codecNotFoundError translation in selectVariant.
 
 func TestParseMedia(t *testing.T) {
@@ -24,7 +24,7 @@ func TestParseMedia(t *testing.T) {
 		wantErr  string
 	}{
 		{
-			name:  "the codec's keys and c6 follow the prefetch key",
+			name:  "alac selects c23 after the prefetch key",
 			codec: "alac",
 			body: `#EXTM3U
 #EXT-X-KEY:METHOD=SAMPLE-AES,URI="` + skd + `c23",KEYFORMAT="com.apple.streamingkeydelivery"
@@ -34,7 +34,14 @@ func TestParseMedia(t *testing.T) {
 #EXT-X-MAP:URI="P1/enc.mp4"
 `,
 			wantURI:  "https://cdn.example/hls/alac/P1/enc.mp4",
-			wantKeys: []string{prefetchKey, skd + "c23", skd + "c6"},
+			wantKeys: []string{prefetchKey, skd + "c23"},
+		},
+		{
+			name:     "alac falls back to c6 when c23 is absent",
+			codec:    "alac",
+			body:     "#EXT-X-KEY:URI=\"" + skd + "c22\"\n#EXT-X-KEY:URI=\"" + skd + "c6\"\n#EXT-X-MAP:URI=\"P1/enc.mp4\"\n",
+			wantURI:  "https://cdn.example/hls/alac/P1/enc.mp4",
+			wantKeys: []string{prefetchKey, skd + "c6"},
 		},
 		{
 			name:     "aac takes c22",

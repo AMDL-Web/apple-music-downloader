@@ -223,6 +223,7 @@ func (c *Client) SetAccountOrder(ids []string) {
 	c.stateMu.Unlock()
 
 	if c.mgr != nil {
+		c.mgr.SetAccountOrder(order)
 		for _, id := range order {
 			if c.mgr.SetDefault(id) == nil {
 				break
@@ -1164,10 +1165,6 @@ func (c *Client) MusicTokenWithRefresh(ctx context.Context, instance string, for
 	}, nil
 }
 
-// prefetchKeyPriority places speculative background key prefetches behind
-// interactive / decrypt-ready requests inside amcore's per-account StoreGate.
-const prefetchKeyPriority int64 = 1 << 30
-
 func (c *Client) nativeM3U8(ctx context.Context, adamID string) (string, error) {
 	if c.nativeM3U8Fn != nil {
 		return c.nativeM3U8Fn(ctx, adamID)
@@ -1266,10 +1263,22 @@ func (c *Client) PrepareKeys(ctx context.Context, adamID string, keys []string) 
 	if c == nil {
 		return ErrUnavailable
 	}
-	if rc, ok := c.routeRemote(ctx); ok {
-		return mapError(rc.PrepareKeys(forwardRemotePriority(ctx), adamID, keys))
+	if len(keys) == 0 {
+		return nil
 	}
-	return c.fetchKeys(ctx, adamID, keys)
+	_, err := runPooledLocal(c, ctx, c.nativeKeyFn == nil,
+		func(callCtx context.Context) (struct{}, error) {
+			if c.nativeKeyFn == nil && c.mgr != nil {
+				_, err := c.mgr.PrepareKeys(callCtx, "", adamID, keys)
+				return struct{}{}, err
+			}
+			return struct{}{}, c.fetchKeysWithMock(callCtx, adamID, keys)
+		},
+		func(callCtx context.Context, rc *amwrapper.Client) (struct{}, error) {
+			return struct{}{}, rc.PrepareKeys(callCtx, adamID, keys)
+		},
+	)
+	return mapError(err)
 }
 
 // PrefetchKeys speculatively fetches keys for adamID at lower priority so
@@ -1278,21 +1287,29 @@ func (c *Client) PrefetchKeys(ctx context.Context, adamID string, keys []string)
 	if c == nil {
 		return ErrUnavailable
 	}
-	if rc, ok := c.routeRemote(ctx); ok {
-		return mapError(rc.PrefetchKeys(forwardRemotePriority(ctx), adamID, keys))
-	}
-	return c.fetchKeys(ampapi.WithPriority(ctx, prefetchKeyPriority), adamID, keys)
-}
-
-func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) error {
-	if c == nil {
-		return ErrUnavailable
-	}
 	if len(keys) == 0 {
 		return nil
 	}
+	if rc, ok := c.routeRemote(ctx); ok {
+		return mapError(rc.PrefetchKeys(forwardRemotePriority(ctx), adamID, keys))
+	}
+	return c.PrepareKeys(ampapi.WithPriority(ctx, ampapi.BackgroundPriority), adamID, keys)
+}
+
+// PrefetchKeysAsync fires non-blocking background FairPlay key warming directly
+// via amcore.Manager.PrefetchKeys.
+func (c *Client) PrefetchKeysAsync(ctx context.Context, adamID string, keys []string) {
+	if c == nil || c.mgr == nil || len(keys) == 0 {
+		return
+	}
+	if _, ok := c.routeRemote(ctx); ok {
+		return
+	}
+	c.mgr.PrefetchKeys(ctx, "", adamID, keys)
+}
+
+func (c *Client) fetchKeysWithMock(ctx context.Context, adamID string, keys []string) error {
 	seen := make(map[string]struct{}, len(keys))
-	uniq := make([]string, 0, len(keys))
 	for _, k := range keys {
 		k = strings.TrimSpace(k)
 		if k == "" {
@@ -1302,35 +1319,11 @@ func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) er
 			continue
 		}
 		seen[k] = struct{}{}
-		uniq = append(uniq, k)
+		if _, err := c.nativeKey(ctx, adamID, k); err != nil {
+			return err
+		}
 	}
-	if len(uniq) == 0 {
-		return nil
-	}
-	if len(uniq) == 1 {
-		_, err := c.Key(ctx, adamID, uniq[0])
-		return err
-	}
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		firstErr error
-	)
-	for _, uri := range uniq {
-		wg.Add(1)
-		go func(keyURI string) {
-			defer wg.Done()
-			if _, err := c.Key(ctx, adamID, keyURI); err != nil {
-				mu.Lock()
-				if firstErr == nil {
-					firstErr = err
-				}
-				mu.Unlock()
-			}
-		}(uri)
-	}
-	wg.Wait()
-	return firstErr
+	return nil
 }
 
 // Key returns keyURI's hardware-accelerated FairPlay key from cache, local

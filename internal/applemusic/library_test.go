@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"amdl/internal/config"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // Library reads go to amp-api with the scraped web-player token, and that host
@@ -101,9 +102,9 @@ func TestLibraryAlbumCatalogURL(t *testing.T) {
 				t.Fatalf("LibraryAlbumCatalogURL = (%q, %v, %v), want (%q, %v, err=%v)", catalogURL, ok, err, tt.wantURL, tt.wantOK, tt.wantErr)
 			}
 			if tt.wantErr {
-				var requestErr catalogRequestError
+				var requestErr *ampapi.RequestError
 				if !errors.As(err, &requestErr) || requestErr.NonRetryable() {
-					t.Fatalf("error = %v, want a retryable catalogRequestError", err)
+					t.Fatalf("error = %v, want a retryable *ampapi.RequestError", err)
 				}
 			}
 			if got.URL.Host != libraryHost || got.URL.Path != "/v1/me/library/albums/l.abc/catalog" {

@@ -24,8 +24,8 @@ func TestEnrichWithAlbumCopiesEveryAlbumField(t *testing.T) {
 		ReleaseDate:      "2024-01-02",
 		GenreNames:       []string{"Pop"},
 		Tracks: []Song{
-			{ID: "song-1", DiscNumber: 1, TrackNumber: 1, TrackCount: 12, DiscCount: 2},
-			{ID: "song-2", DiscNumber: 2, TrackNumber: 1, TrackCount: 9, DiscCount: 2},
+			{ID: "song-1", DiscNumber: 1, TrackNumber: 1, TrackCount: 12, DiscTrackCount: 12, DiscCount: 2},
+			{ID: "song-2", DiscNumber: 2, TrackNumber: 1, TrackCount: 9, DiscTrackCount: 9, DiscCount: 2},
 		},
 	}
 
@@ -42,6 +42,7 @@ func TestEnrichWithAlbumCopiesEveryAlbumField(t *testing.T) {
 				ID:                    "song-2",
 				DiscNumber:            2,
 				TrackCount:            9,
+				DiscTrackCount:        9,
 				DiscCount:             2,
 				AlbumArtworkURL:       "album-art/{w}x{h}bb.jpg",
 				AlbumArtworkColors:    ArtworkColors{BgColor: "102030", TextColor1: "a0a0a0", TextColor2: "b0b0b0", TextColor3: "c0c0c0", TextColor4: "d0d0d0"},
@@ -59,6 +60,7 @@ func TestEnrichWithAlbumCopiesEveryAlbumField(t *testing.T) {
 				ID:                    "song-1",
 				DiscNumber:            1,
 				TrackCount:            12,
+				DiscTrackCount:        12,
 				DiscCount:             2,
 				AlbumArtworkURL:       "album-art/{w}x{h}bb.jpg",
 				AlbumArtworkColors:    ArtworkColors{BgColor: "102030", TextColor1: "a0a0a0", TextColor2: "b0b0b0", TextColor3: "c0c0c0", TextColor4: "d0d0d0"},
@@ -84,6 +86,7 @@ func TestEnrichWithAlbumCopiesEveryAlbumField(t *testing.T) {
 				ID:                    "song-b",
 				DiscNumber:            1,
 				TrackCount:            3,
+				DiscTrackCount:        3,
 				DiscCount:             2,
 				AlbumArtworkURL:       "album-art/{w}x{h}bb.jpg",
 				AlbumArtworkColors:    ArtworkColors{BgColor: "102030", TextColor1: "a0a0a0", TextColor2: "b0b0b0", TextColor3: "c0c0c0", TextColor4: "d0d0d0"},

@@ -8,7 +8,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/logging"
-	"github.com/zhaarey/go-mp4tag"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 type MP4Processor struct {
@@ -32,52 +32,53 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 		"LABEL":       song.RecordLabel,
 		"UPC":         song.UPC,
 	}
-	otherCustom := map[string][]string{}
-	setMultiValueCustom(custom, otherCustom, "ARTISTS", song.Artists)
-	setMultiValueCustom(custom, otherCustom, "ALBUMARTISTS", song.AlbumArtists)
-	tags := &mp4tag.MP4Tags{
-		Title:       song.Name,
-		Artist:      artist,
-		Album:       song.AlbumName,
-		AlbumArtist: albumArtist,
-		Composer:    song.ComposerName,
-		CustomGenre: firstGenre(song.GenreNames),
-		Lyrics:      lyrics,
-		TrackNumber: int16(song.TrackNumber),
-		TrackTotal:  int16(song.TrackCount),
-		DiscNumber:  int16(song.DiscNumber),
-		DiscTotal:   int16(song.DiscCount),
-		Date:        firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
-		Copyright:   song.Copyright,
-		Publisher:   song.RecordLabel,
-		Custom:      custom,
-		OtherCustom: otherCustom,
+	multiCustom := map[string][]string{}
+	setMultiValueCustom(multiCustom, "ARTISTS", song.Artists)
+	setMultiValueCustom(multiCustom, "ALBUMARTISTS", song.AlbumArtists)
+	tags := ammp4.TrackTags{
+		Title:           song.Name,
+		Artist:          artist,
+		Album:           song.AlbumName,
+		AlbumArtist:     albumArtist,
+		Composer:        song.ComposerName,
+		Genre:           firstGenre(song.GenreNames),
+		Lyrics:          lyrics,
+		TrackNumber:     song.TrackNumber,
+		TrackTotal:      song.TrackCount,
+		DiscNumber:      song.DiscNumber,
+		DiscTotal:       song.DiscCount,
+		Date:            firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
+		Copyright:       song.Copyright,
+		Publisher:       song.RecordLabel,
+		TitleSort:       song.Name,
+		ArtistSort:      song.ArtistName,
+		AlbumSort:       song.AlbumName,
+		AlbumArtistSort: rawAlbumArtist,
+		ComposerSort:    song.ComposerName,
+		AlbumID:         int64(itunesTagID(ctx, "album_id", song.AlbumID)),
+		ArtistID:        int64(itunesTagID(ctx, "artist_id", song.ArtistID)),
+		CatalogID:       int64(itunesTagID(ctx, "song_id", song.ID)),
+		Custom:          custom,
+		MultiCustom:     multiCustom,
 	}
-	tags.TitleSort = song.Name
-	tags.ArtistSort = song.ArtistName
-	tags.AlbumSort = song.AlbumName
-	tags.AlbumArtistSort = rawAlbumArtist
-	tags.ComposerSort = song.ComposerName
-	if song.ContentRating == "explicit" {
-		tags.ItunesAdvisory = mp4tag.ItunesAdvisoryExplicit
-	} else if song.ContentRating == "clean" {
-		tags.ItunesAdvisory = mp4tag.ItunesAdvisoryClean
-	} else {
-		tags.ItunesAdvisory = mp4tag.ItunesAdvisoryNone
+	switch song.ContentRating {
+	case "explicit":
+		tags.Advisory = ammp4.AdvisoryExplicit
+	case "clean":
+		tags.Advisory = ammp4.AdvisoryClean
+	default:
+		tags.Advisory = ammp4.AdvisoryNone
 	}
-	tags.ItunesAlbumID = itunesTagID(ctx, "album_id", song.AlbumID)
-	tags.ItunesArtistID = itunesTagID(ctx, "artist_id", song.ArtistID)
-	catalogID := itunesTagID(ctx, "song_id", song.ID)
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
-		tags.Pictures = []*mp4tag.MP4Picture{{Format: mp4tag.ImageTypeAuto, Data: cover}}
+		tags.Pictures = []ammp4.TrackPicture{{Format: ammp4.ImageAuto, Data: cover}}
 	}
-	return writeMP4MetadataWithCatalogIDContext(ctx, path, tags, catalogID)
+	return writeMP4MetadataContext(ctx, path, tags)
 }
 
-// setMultiValueCustom writes key as a single iTunes freeform atom containing
-// one UTF-8 data sub-atom per value (MusicBrainz Picard / TagLib convention)
-// whenever values names more than one non-empty entry.
-func setMultiValueCustom(custom map[string]string, other map[string][]string, key string, values []string) {
+// setMultiValueCustom records key as a multi-value iTunes freeform atom
+// containing one UTF-8 data sub-atom per value (MusicBrainz Picard / TagLib
+// convention) whenever values names more than one non-empty entry.
+func setMultiValueCustom(multi map[string][]string, key string, values []string) {
 	var clean []string
 	for _, v := range values {
 		if v = strings.TrimSpace(v); v != "" {
@@ -87,8 +88,7 @@ func setMultiValueCustom(custom map[string]string, other map[string][]string, ke
 	if len(clean) <= 1 {
 		return
 	}
-	custom[key] = clean[0]
-	other[key] = clean[1:]
+	multi[key] = clean
 }
 
 // itunesTagID converts a catalog ID for the int32 plID/atID/cnID fields.

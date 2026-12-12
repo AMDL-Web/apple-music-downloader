@@ -2,13 +2,11 @@ package applemusic
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // recordedCatalog answers every request with the recorded amp-api response in
@@ -330,16 +328,5 @@ func TestSearchDoesNotCacheErrors(t *testing.T) {
 	}
 	if len(res.Songs) != 1 || calls != 2 {
 		t.Fatalf("songs = %d, calls = %d, want 1 song in 2 calls", len(res.Songs), calls)
-	}
-}
-
-func TestIsRateLimitedReportsRetryDelay(t *testing.T) {
-	t.Parallel()
-	err429 := catalogRequestError{statusCode: http.StatusTooManyRequests, retryAfter: 12 * time.Second}
-	if delay, ok := IsRateLimited(fmt.Errorf("wrapped: %w", err429)); !ok || delay != 12*time.Second {
-		t.Fatalf("IsRateLimited(429) = (%v, %v), want (12s, true)", delay, ok)
-	}
-	if _, ok := IsRateLimited(catalogRequestError{statusCode: http.StatusNotFound}); ok {
-		t.Fatal("IsRateLimited(404) = true, want false")
 	}
 }

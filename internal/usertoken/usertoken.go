@@ -38,6 +38,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // Source says where an effective token came from.
@@ -61,9 +62,6 @@ type Token struct {
 }
 
 const (
-	minLen = 16
-	maxLen = 4096
-
 	implicitID = domain.ImplicitAccountID
 
 	nativeFetchTimeout = 15 * time.Second
@@ -572,21 +570,10 @@ func (p *Provider) noteErr(err error) {
 }
 
 // Validate trims surrounding whitespace and checks what is left looks like a
-// media-user-token: 16 to 4096 bytes of base64 or base64url (Apple's are
-// base64).
+// media-user-token via ampapi.ValidateMediaUserToken.
 func Validate(raw string) (string, error) {
-	v := strings.TrimSpace(raw)
-	if len(v) < minLen || len(v) > maxLen {
-		return "", fmt.Errorf("%w: %d bytes, want %d to %d", ErrInvalid, len(v), minLen, maxLen)
+	if err := ampapi.ValidateMediaUserToken(raw); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	for i := 0; i < len(v); i++ {
-		if !tokenByte(v[i]) {
-			return "", fmt.Errorf("%w: byte %d is not a base64 character", ErrInvalid, i)
-		}
-	}
-	return v, nil
-}
-
-func tokenByte(c byte) bool {
-	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || strings.IndexByte("+/=-_", c) >= 0
+	return strings.TrimSpace(raw), nil
 }

@@ -13,7 +13,6 @@ import (
 	"amdl/internal/config"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
-	"github.com/zhaarey/go-mp4tag"
 )
 
 // buildPureGoALACEscapePacket constructs a spec-compliant uncompressed stereo
@@ -310,7 +309,7 @@ func TestAppleALACHeaderReplayWithoutFFmpeg(t *testing.T) {
 				t.Fatalf("moov.udta children = %q, want %q", got, tc.wantUdtaShapes)
 			}
 
-			// Tagging with go-mp4tag must succeed without udta/meta errors (#220).
+			// Pure-Go tagging must succeed without udta/meta errors (#220).
 			song := applemusic.Song{
 				ID: "1490555703", Name: "純Go重放测试", ArtistName: "岸田教団&THE明星ロケッツ",
 				AlbumName: "Hi-Res Replay", TrackNumber: 1,
@@ -318,15 +317,7 @@ func TestAppleALACHeaderReplayWithoutFFmpeg(t *testing.T) {
 			if err := proc.writeMetadata(context.Background(), outPath, song, "[00:01.00]replay", nil); err != nil {
 				t.Fatalf("writeMetadata: %v", err)
 			}
-			mp4f, err := mp4tag.Open(outPath)
-			if err != nil {
-				t.Fatalf("mp4tag.Open: %v", err)
-			}
-			tags, err := mp4f.Read()
-			_ = mp4f.Close()
-			if err != nil {
-				t.Fatalf("mp4tag.Read: %v", err)
-			}
+			tags := readTestMP4Tags(t, outPath)
 			if tags.Title != song.Name || tags.Lyrics != "[00:01.00]replay" {
 				t.Fatalf("tags = (%q, %q), want (%q, %q)", tags.Title, tags.Lyrics, song.Name, "[00:01.00]replay")
 			}
