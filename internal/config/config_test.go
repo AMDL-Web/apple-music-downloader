@@ -421,6 +421,8 @@ func TestLoadRejects(t *testing.T) {
 		// its keys fails startup instead of being silently ignored, so an
 		// install that relied on the signed token notices the change.
 		{"removed signing private key", "catalog:\n  apple_music_private_key_path: \"x\"\n", "apple_music_private_key_path"},
+		{"unknown tag", "download:\n  disabled_tags: [LYRICS]\n", "disabled_tags"},
+		{"duplicate tag", "download:\n  disabled_tags: [ARTISTSORT, ARTISTSORT]\n", "disabled_tags"},
 		{"unknown lyrics file", "download:\n  lyrics_files: [json]\n", "lyrics_files"},
 		{"duplicate lyrics file", "download:\n  lyrics_files: [lrc, lrc]\n", "lyrics_files"},
 		{"unknown motion cover file", "download:\n  motion_cover_files: [wide]\n", "motion_cover_files"},

@@ -22,7 +22,7 @@ export function focusField(key) {
   const look = () => {
     const field = document.querySelector(`.field[data-key="${key}"]`);
     const box = field && field.querySelector('.field-control');
-    const control = box && box.querySelector(CONTROLS);
+    const control = field?.querySelector('.tag-disclosure') || box?.querySelector(CONTROLS);
     if (control || box) {
       // A field whose controls are all disabled has nothing to focus, still worth scrolling to.
       if (control) control.focus({ preventScroll: true });

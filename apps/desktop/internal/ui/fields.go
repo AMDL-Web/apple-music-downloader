@@ -6,6 +6,7 @@ import (
 
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/config"
 )
 
 // The backend's runtime configuration in Settings: one field per key of GET
@@ -31,6 +32,8 @@ const (
 	fieldList
 	// fieldSet is an unordered choice of options.
 	fieldSet
+	// fieldTags shows enabled tags and stores the exclusions.
+	fieldTags
 )
 
 // option is a value a select, list or set offers. Numbers are float64, as
@@ -137,6 +140,14 @@ func fieldGroupLabel(g string) string {
 	default:
 		return g
 	}
+}
+
+func tagOptions() []option {
+	var options []option
+	for _, key := range config.EmbeddedTagNames() {
+		options = append(options, option{value: key, label: key})
+	}
+	return options
 }
 
 func storefrontOption(code string) option {
@@ -257,6 +268,9 @@ var configFields = []configField{
 		}, custom: true, hintFn: locales.FieldDiscFolderHint},
 	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, labelFn: locales.FieldArtistSepLabel,
 		helpFn: locales.FieldArtistSepHelp},
+
+	{key: "download.disabled_tags", section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
+		helpFn: locales.FieldTagsHelp, options: tagOptions()},
 
 	{key: "download.cover_size", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverSizeLabel,
 		options: []option{

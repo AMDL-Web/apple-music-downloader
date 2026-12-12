@@ -599,6 +599,8 @@
   "fieldDiscFolderLabel": "複数ディスクのサブフォルダ",
   "fieldDiscFolderHelp": "単一ディスクのアルバムでは作成しません。",
   "fieldDiscFolderHint": "CD'{DiscNumber}' または Disc '{DiscNumber}'",
+  "fieldTagsLabel": "埋め込みタグ",
+  "fieldTagsHelp": "選択したタグを新しくダウンロードする M4A と FLAC に書き込みます。",
   "fieldArtistSepLabel": "複数アーティストの区切り文字",
   "fieldArtistSepHelp": "例: \"; \"。空欄時は Apple の表記を維持。",
   "fieldCoverSizeLabel": "カバー画像サイズ",

@@ -79,7 +79,7 @@ func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path str
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []ammp4.TrackPicture{{Format: ammp4.ImageAuto, Data: cover}}
 	}
-	return writeMP4MetadataContext(ctx, path, tags)
+	return writeMP4MetadataContext(ctx, path, tags, p.cfg.Download.DisabledTags)
 }
 
 // setMultiValueCustom records key as a multi-value iTunes freeform atom

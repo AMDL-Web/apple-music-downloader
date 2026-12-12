@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -260,10 +261,10 @@ func buildFLACTags(cfg config.DownloadConfig, song applemusic.Song, lyrics strin
 	add("ITUNESARTISTID", song.ArtistID)
 	add("ITUNESCATALOGID", song.ID)
 
-	if lyrics != "" {
-		add("LYRICS", lyrics)
-	}
-	return tags
+	add("LYRICS", lyrics)
+	return slices.DeleteFunc(tags, func(t flacTag) bool {
+		return slices.Contains(cfg.DisabledTags, t.Key)
+	})
 }
 
 func addMultiFLACTags(tags *[]flacTag, key string, values []string) {

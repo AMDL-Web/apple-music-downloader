@@ -279,11 +279,20 @@ download:
   # ({ArtistName}, {AlbumArtist}) and embedded M4A ©ART / aART metadata tags, for example "; "
   # or ", ". Only applies when Apple returns structured multiple artists on the track or album,
   # so single band names containing "&" stay intact and compilations keep "Various Artists".
-  # Regardless of this setting, tracks and albums with multiple structured artists also embed
+  # By default, tracks and albums with multiple structured artists also embed
   # single-atom multi-value ARTISTS / ALBUMARTISTS iTunes freeform tags for Navidrome/TagLib
   # and Jellyfin. When left empty (default), Apple's original artistName string is kept in
   # paths and ©ART / aART tags. Runtime key.
   artist_separator: ""
+  # Omit individual tags from new M4A and FLAC files. Example: [TITLESORT, ARTISTSORT].
+  # Use the uppercase keys below. Cover art and lyrics have their own settings.
+  # TITLE, ARTIST, ALBUM, ALBUMARTIST, COMPOSER
+  # GENRE, TRACKNUMBER, TRACKTOTAL, DISCNUMBER, DISCTOTAL
+  # DATE, RELEASETIME, LABEL, PUBLISHER, PERFORMER
+  # ARTISTS, ALBUMARTISTS, ISRC, UPC, COPYRIGHT
+  # TITLESORT, ARTISTSORT, ALBUMSORT, ALBUMARTISTSORT, COMPOSERSORT
+  # ITUNESALBUMID, ITUNESARTISTID, ITUNESCATALOGID, ITUNESADVISORY
+  disabled_tags: []
   # string path: temporary media working directory. Relative paths are resolved from the backend working directory.
   # Default: data/tmp. All disk-backed per-track scratch and the flattened/verified/tagged file are
   # staged here and only the finished file is

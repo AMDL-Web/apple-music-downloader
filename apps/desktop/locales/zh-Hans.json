@@ -599,6 +599,8 @@
   "fieldDiscFolderLabel": "多碟子文件夹",
   "fieldDiscFolderHelp": "单碟专辑不创建子目录。",
   "fieldDiscFolderHint": "例如 CD'{DiscNumber}' 或 Disc '{DiscNumber}'",
+  "fieldTagsLabel": "内嵌标签",
+  "fieldTagsHelp": "勾选的标签会写入新下载的 M4A 和 FLAC 文件。",
   "fieldArtistSepLabel": "多艺人分隔符",
   "fieldArtistSepHelp": "如 \"; \"，留空保留原始写法。",
   "fieldCoverSizeLabel": "封面尺寸",

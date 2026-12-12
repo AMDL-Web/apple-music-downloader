@@ -378,12 +378,17 @@ track list (`internal/media#libraryTrackPath`).
   (`Disc 1`, `Disc 2`). Single-disc albums stay flat, standalone album covers (`cover.*`)
   stay in the parent album folder (matching Navidrome, Jellyfin, Emby and Plex), and
   setting `disc_folder_format` also allows `{TrackNumber}` alone in the library file name.
+- In Storage & files, expand Embedded tags and uncheck tags to omit them from new
+  downloads. The equivalent `download.disabled_tags` list uses uppercase Vorbis
+  names for both containers, e.g. `[ARTISTSORT, TITLESORT]`. The default empty
+  list writes all available tags. Lyrics, artwork, naming, lyrics refreshes and
+  existing files are independent. ALAC-to-FLAC migration preserves existing tags.
 - Optional `download.artist_separator` (empty by default) joins structured multi-artist
   lists in `{ArtistName}` and `{AlbumArtist}` output path templates as well as embedded
   M4A `©ART` and `aART` tags (for example `"; "` turns two credited artists into
   `Calvin Harris; Disciples`, while leaving single artist names such as `Simon & Garfunkel`,
   compilations, and sort/performer tags unchanged). Whenever Apple returns multiple
-  structured artists, tagging also embeds single-atom multi-value `ARTISTS` and
+  structured artists, tagging by default also embeds single-atom multi-value `ARTISTS` and
   `ALBUMARTISTS` iTunes freeform atoms (`----:com.apple.iTunes:ARTISTS` / `ALBUMARTISTS`)
   for multi-artist indexers such as Navidrome and Jellyfin.
 - `{SongNumber}` is the track's number in its album as released: Apple's track number,
