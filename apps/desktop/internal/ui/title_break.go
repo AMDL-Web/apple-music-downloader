@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,7 +15,12 @@ import (
 // else where its two lines come out most even. Text that two lines do not
 // hold is left to wrap as it will and end in an ellipsis.
 func titleBreak(text string, size, width float32) string {
-	fits := func(s string) bool { return titleWidth(s, size) <= width+1 }
+	return titleBreakWith(nil, text, size, width)
+}
+
+func titleBreakWith(c *ui.Context, text string, size, width float32) string {
+	cjk := isCJK() || hasCJK(text)
+	fits := func(s string) bool { return titleWidthFor(c, s, size, cjk) <= width+1 }
 	if width <= 0 || strings.Contains(text, "\n") || fits(text) {
 		return text
 	}
@@ -30,8 +34,8 @@ func titleBreak(text string, size, width float32) string {
 	best, out := float32(-1), text
 	for i := 1; i < len(pieces); i++ {
 		a := strings.TrimRight(strings.Join(pieces[:i], ""), " ")
-		b := strings.TrimRight(strings.Join(pieces[i:], ""), " ")
-		wa, wb := titleWidth(a, size), titleWidth(b, size)
+		b := strings.TrimSpace(strings.Join(pieces[i:], ""))
+		wa, wb := titleWidthFor(c, a, size, cjk), titleWidthFor(c, b, size, cjk)
 		if wa > width+1 || wb > width+1 {
 			continue
 		}
@@ -42,13 +46,22 @@ func titleBreak(text string, size, width float32) string {
 	return out
 }
 
-// titleWidth is how wide s is set as display sets it at size: measured
-// before a bar, so trailing tracking counts as it does inside a line.
+// titleWidthFor measures s with the exact display typography (cjk vs Latin)
+// that display(title, size) uses when painting the full title.
+func titleWidthFor(c *ui.Context, s string, size float32, cjk bool) float32 {
+	if s == "" {
+		return 0
+	}
+	st := displayTextStyle(size, cjk)
+	if c != nil {
+		return c.ShapeText(s, st, 0).Width
+	}
+	return ui.ShapeText(s, st, 0).Width
+}
+
+// titleWidth is how wide s is set as display sets it at size.
 func titleWidth(s string, size float32) float32 {
-	st := displaySpanStyle(size, isCJK() || hasCJK(s))
-	w := ui.ShapeRichText([]ui.Span{{Text: s + "|", Style: st}}, style.Attr{}, 0).Width
-	bar := ui.ShapeRichText([]ui.Span{{Text: "|", Style: st}}, style.Attr{}, 0).Width
-	return w - bar
+	return titleWidthFor(nil, s, size, isCJK() || hasCJK(s))
 }
 
 // qualifierOpen pairs each bracket a title's qualifiers open with the one

@@ -64,21 +64,24 @@ func hasCJK(s string) bool {
 	return false
 }
 
-// displayStyle returns the typography attributes of display at size.
-func displayStyle(size float32) style.Attr {
-	if isCJK() {
+// displayTextStyle returns the typography attributes of display at size for
+// CJK or Latin script.
+func displayTextStyle(size float32, cjk bool) style.Attr {
+	if cjk {
 		return style.Of(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
 	}
 	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
 }
 
+// displayStyle returns the typography attributes of display at size.
+func displayStyle(size float32) style.Attr {
+	return displayTextStyle(size, isCJK())
+}
+
 // displayStyleFor returns display typography tailored to s's script so CJK
 // album titles in a Latin UI locale keep clean neutral tracking and weight.
 func displayStyleFor(s string, size float32) style.Attr {
-	if isCJK() || hasCJK(s) {
-		return style.Of(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
-	}
-	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
+	return displayTextStyle(size, isCJK() || hasCJK(s))
 }
 
 // display is a big title in the system font's heaviest weight, tracked tight

@@ -193,7 +193,7 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 					h := spec()
 					l := layoutFn()
 					size := l.titleSize(h.title, h.artist)
-					return titleKey{raw: h.title, wrapped: titleBreak(h.title, size, l.width), size: size}
+					return titleKey{raw: h.title, wrapped: titleBreakWith(a.uiCtx(), h.title, size, l.width), size: size}
 				}, func(tk titleKey) {
 					titleEl := display(tk.wrapped, tk.size).Key("title:"+tk.raw).Style(style.TextColor(titleCol), style.MaxLines(2), style.Ellipsis("…"))
 					a.restFadeTransition(titleEl)

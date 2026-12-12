@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -480,6 +481,66 @@ func TestWordMorphRespectsMaxLinesAndSingleLineHeight(t *testing.T) {
 			t.Errorf("expected genuine 2-line to 1-line title to still use wordMorph")
 		}
 	}, 400, 100).Frame()
+}
+
+// TestWordMorphMergesSameLineRunsAndMatchesShapedCaret verifies that mixed
+// CJK/Katakana + Latin titles (such as "バンドリ! カバーコレクション Extra Volume")
+// read exact platform Caret x/baseline coordinates from a single ShapeText
+// layout and merge consecutive same-(src.line, dst.line) pieces so frame 2 and
+// landing never lose spaces or jump letter spacing.
+func TestWordMorphMergesSameLineRunsAndMatchesShapedCaret(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	stillTester(func() {
+		c := ui.Current()
+		cases := []string{
+			"バンドリ! カバーコレクション Extra Volume",
+			"バンドリ！カバーコレクションExtra Volume",
+		}
+		for _, title := range cases {
+			fullW := titleWidth(title, heroTitle)
+			srcW := fullW * 0.60
+			dstW := titleWidth(title, 36) + 24
+
+			srcWrapped := titleBreak(title, heroTitle, srcW)
+			for _, line := range strings.Split(srcWrapped, "\n") {
+				if strings.HasPrefix(line, " ") {
+					t.Errorf("%q: titleBreak left leading space on wrapped line %q", title, line)
+				}
+			}
+			srcLay := c.ShapeText(srcWrapped, style.Of(displayStyleFor(title, heroTitle), style.MaxLines(2), style.Ellipsis("…")), srcW)
+			dstWrapped := titleBreak(title, 36, dstW)
+			dstLay := c.ShapeText(dstWrapped, style.Of(displayStyleFor(title, 36), style.MaxLines(2), style.Ellipsis("…")), dstW)
+
+			src := flightSrc{
+				text:     title,
+				size:     heroTitle,
+				maxLines: 2,
+				box:      ui.Rect{W: srcW, H: srcLay.Height},
+			}
+			dst := ui.Rect{W: dstW, H: dstLay.Height}
+			wf, ok := wordMorphWith(c, src, displaySpan(title, 36), dst)
+			if !ok {
+				t.Fatalf("%q: expected wordMorph to activate (src=%q, dst=%q)", title, srcWrapped, dstWrapped)
+			}
+			// Merging consecutive same-(src.line, dst.line) pieces must produce
+			// at most 3 chunks (2 lines -> 1 line = 2 chunks) instead of ~18
+			// individual per-character elements.
+			if len(wf.src) > 3 {
+				t.Errorf("%q: expected <= 3 merged chunks, got %d (%+v)", title, len(wf.src), wf.src)
+			}
+			for i := range wf.src {
+				wantSX, _, _ := srcLay.Caret(wf.src[i].start)
+				if diff := math.Abs(float64(wf.src[i].x - wantSX)); diff > 0.01 {
+					t.Errorf("%q chunk %d (%q): src x=%.3f, want shaped Caret=%.3f", title, i, wf.src[i].text, wf.src[i].x, wantSX)
+				}
+				wantDX, _, _ := dstLay.Caret(wf.dst[i].start)
+				if diff := math.Abs(float64(wf.dst[i].x - wantDX)); diff > 0.01 {
+					t.Errorf("%q chunk %d (%q): dst x=%.3f, want shaped Caret=%.3f", title, i, wf.dst[i].text, wf.dst[i].x, wantDX)
+				}
+			}
+		}
+	}, 600, 140).Frame()
 }
 
 // TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose verifies the
