@@ -73,7 +73,7 @@ func (a *App) ExportDiagnostics(done func(path, err string)) {
 		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      a.win,
 			Title:       locales.DialogExportLogs(),
-			DefaultPath: defaultName,
+			DefaultPath: defaultDiagnosticsExportPath(defaultName),
 			Filters: []mygo.FileFilter{
 				{Name: "ZIP Archive", Extensions: []string{"zip"}},
 			},
@@ -262,4 +262,24 @@ func readTailFile(path string, maxBytes int64) ([]byte, error) {
 		}
 	}
 	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func defaultDiagnosticsExportPath(defaultName string) string {
+	if dir := defaultDiagnosticsExportDir(); dir != "" {
+		return filepath.Join(dir, defaultName)
+	}
+	return defaultName
+}
+
+func firstExistingDir(candidates ...string) string {
+	for _, dir := range candidates {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir
+		}
+	}
+	return ""
 }
