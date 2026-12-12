@@ -23,11 +23,13 @@ var catalogLanguagePattern = regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+
 var coverSizePattern = regexp.MustCompile(`^[1-9][0-9]*x[1-9][0-9]*$`)
 
 // formatSpecPattern finds "{Name:spec}" tokens in a path template. The path
-// builder (internal/media) applies only the "02d" padding spec; every other
-// spec stays in the name literally, with ":" sanitized to "_", which reads as
-// a typo the user meant differently. Unknown "{Variable}" names without a spec
-// are allowed: they are kept literally on purpose.
-var formatSpecPattern = regexp.MustCompile(`\{[A-Za-z]+:([^}]*)\}`)
+// builder (internal/media) applies ":02d" numeric padding and bounded date
+// layouts on {ReleaseDate} (YYYY, YY, MM, DD with -, ., _, or space
+// separators); every other spec stays in the name literally, with ":"
+// sanitized to "_", which reads as a typo the user meant differently. Unknown
+// "{Variable}" names without a spec are allowed: they are kept literally on
+// purpose.
+var formatSpecPattern = regexp.MustCompile(`\{([A-Za-z]+):([^}]*)\}`)
 
 // validatePathFormat checks one *_path_format template beyond non-emptiness.
 // Each segment is sanitized independently at expansion time, so an absolute
@@ -44,8 +46,15 @@ func validatePathFormat(key, format string) error {
 		}
 	}
 	for _, match := range formatSpecPattern.FindAllStringSubmatch(format, -1) {
-		if match[1] != "02d" {
-			return fmt.Errorf("%s contains unsupported format spec %s: only :02d padding is applied", key, match[0])
+		name, spec := match[1], match[2]
+		if name == "ReleaseDate" {
+			if !ValidReleaseDateLayout(spec) {
+				return fmt.Errorf("%s contains unsupported format spec %s: {ReleaseDate} layouts may combine YYYY, YY, MM, DD with -, ., _, or spaces (for example {ReleaseDate:YYYY.MM.DD})", key, match[0])
+			}
+			continue
+		}
+		if spec != "02d" {
+			return fmt.Errorf("%s contains unsupported format spec %s: only :02d padding is applied (or a date layout on {ReleaseDate})", key, match[0])
 		}
 	}
 	return nil
@@ -249,6 +258,14 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.cover_format must be jpg, jpeg, or png")
 	}
+	if c.Download.EmbedCoverSize != "" && !coverSizePattern.MatchString(c.Download.EmbedCoverSize) {
+		return fmt.Errorf("download.embed_cover_size must be empty (follow cover_size) or {width}x{height} in pixels, for example 1400x1400")
+	}
+	switch c.Download.EmbedCoverFormat {
+	case "", "jpg", "jpeg", "png":
+	default:
+		return fmt.Errorf("download.embed_cover_format must be empty (follow cover_format), jpg, jpeg, or png")
+	}
 	for i, variant := range c.Download.MotionCoverFiles {
 		if variant != "square" && variant != "tall" {
 			return fmt.Errorf("download.motion_cover_files contains unsupported value %q; use square or tall", variant)
@@ -316,7 +333,7 @@ func validateDiscFolderFormat(format string) error {
 		return fmt.Errorf("download.disc_folder_format must be a single folder name without path separators")
 	}
 	for _, match := range formatSpecPattern.FindAllStringSubmatch(format, -1) {
-		if match[1] != "02d" {
+		if match[2] != "02d" {
 			return fmt.Errorf("download.disc_folder_format contains unsupported format spec %s: only :02d padding is applied", match[0])
 		}
 	}

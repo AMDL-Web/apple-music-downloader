@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -159,12 +161,32 @@ func coverSizeFallbacks(preferred string) []string {
 		return defaults
 	}
 	out := []string{preferred}
+	pw, ph, hasPreferred := parseCoverDims(preferred)
 	for _, size := range defaults {
-		if size != preferred {
-			out = append(out, size)
+		if size == preferred {
+			continue
 		}
+		if hasPreferred {
+			if dw, dh, ok := parseCoverDims(size); ok && (dw > pw || dh > ph) {
+				continue
+			}
+		}
+		out = append(out, size)
 	}
 	return out
+}
+
+func parseCoverDims(size string) (int, int, bool) {
+	wStr, hStr, ok := strings.Cut(size, "x")
+	if !ok {
+		return 0, 0, false
+	}
+	w, errW := strconv.Atoi(wStr)
+	h, errH := strconv.Atoi(hStr)
+	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	return w, h, true
 }
 
 func formatArtworkURL(artworkURL, format, size string) string {

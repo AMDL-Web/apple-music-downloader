@@ -187,6 +187,7 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 		a.Sync()
 		return
 	}
+	a.beginMotionCapture("Artist open", 800*time.Millisecond)
 	f.artistID = h.ID
 	f.from = a.hitFrom(h)
 	f.term = q.Term
@@ -231,6 +232,7 @@ func (a *App) closeArtist(keyed bool) {
 		a.Sync()
 		return
 	}
+	a.beginMotionCapture("Artist close", 800*time.Millisecond)
 	f.leaving = ar
 	f.hit = ar.Artist
 	f.artistID = ar.ID
@@ -567,7 +569,11 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 		f.animStarted = false
 	}
 	needLayout := !f.ready && (inArtist || f.q > 0)
+	wasMoving := f.moving
 	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout || (!f.still && f.animStarted)
+	if wasMoving && !f.moving {
+		a.finishMotionCapture()
+	}
 	if !f.moving && f.q == 0 && !inArtist {
 		f.leaving = store.ArtistPages{}
 		f.artistID = ""

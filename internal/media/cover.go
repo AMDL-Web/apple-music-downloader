@@ -27,6 +27,7 @@ type coverCacheResult struct {
 	data      []byte
 	err       error
 	complete  bool
+	cacheable bool
 	element   *list.Element
 	lastEvent *applemusic.CoverEvent
 	listeners map[uint64]func(applemusic.CoverEvent)
@@ -74,6 +75,25 @@ func newCoverCacheWithLimit(fetcher coverFetcher, maxBytes int64) *coverCache {
 	return &coverCache{fetcher: fetcher, results: make(map[coverCacheKey]*coverCacheResult), maxBytes: maxBytes}
 }
 
+type coverCacheSkipKey struct{}
+
+// withCoverCacheSkip marks a one-shot cover fetch (such as a standalone cover
+// whose format/size differs from the embedded rendition) to coalesce with
+// concurrent in-flight requests for the same key without retaining the result
+// in the LRU cache, so large standalone images cannot evict smaller embedded
+// covers reused across every track of an album.
+func withCoverCacheSkip(ctx context.Context) context.Context {
+	return context.WithValue(ctx, coverCacheSkipKey{}, true)
+}
+
+func coverCacheSkipped(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(coverCacheSkipKey{}).(bool)
+	return skip
+}
+
 func (d *Downloader) fetchCover(ctx context.Context, artworkURLs []string, format, size string) ([]byte, error) {
 	if d.covers == nil {
 		return d.catalog.FetchCover(ctx, artworkURLs, format, size)
@@ -82,6 +102,7 @@ func (d *Downloader) fetchCover(ctx context.Context, artworkURLs []string, forma
 }
 
 func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, size string) ([]byte, error) {
+	cacheable := !coverCacheSkipped(ctx)
 	budget := c.budget
 	if budget <= 0 {
 		budget = applemusic.DefaultCoverTotalBudget
@@ -102,7 +123,7 @@ func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, si
 			break
 		}
 		tried = true
-		data, err := c.fetchOne(budgetCtx, coverCacheKey{url: artworkURL, format: format, size: size})
+		data, err := c.fetchOne(budgetCtx, coverCacheKey{url: artworkURL, format: format, size: size}, cacheable)
 		if err == nil {
 			return data, nil
 		}
@@ -129,7 +150,7 @@ func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, si
 	return nil, lastErr
 }
 
-func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey) ([]byte, error) {
+func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey, cacheable bool) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -143,6 +164,9 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey) ([]byte, e
 			c.mu.Unlock()
 			return data, err
 		}
+		if cacheable {
+			pending.cacheable = true
+		}
 		pending.waiters++
 		subID, initial := c.subscribeLocked(ctx, pending)
 		c.mu.Unlock()
@@ -152,7 +176,7 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey) ([]byte, e
 		return c.wait(ctx, pending, subID)
 	}
 	fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	pending := &coverCacheResult{key: key, done: make(chan struct{}), cancel: cancel, waiters: 1}
+	pending := &coverCacheResult{key: key, done: make(chan struct{}), cancel: cancel, waiters: 1, cacheable: cacheable}
 	subID, _ := c.subscribeLocked(ctx, pending)
 	c.results[key] = pending
 	c.mu.Unlock()
@@ -231,7 +255,7 @@ func (c *coverCache) runFetch(fetchCtx context.Context, pending *coverCacheResul
 	pending.err = err
 	pending.complete = true
 	pending.listeners = nil
-	if err != nil {
+	if err != nil || !pending.cacheable {
 		if c.results[pending.key] == pending {
 			delete(c.results, pending.key)
 		}
@@ -433,7 +457,7 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 	}
 
 	prefetchCtx, cancel := context.WithCancel(ctx)
-	format, size := d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize
+	format, size := d.cfg.Download.EffectiveEmbedCoverFormat(), d.cfg.Download.EffectiveEmbedCoverSize()
 	budget := d.covers.budget
 	if budget <= 0 {
 		budget = applemusic.DefaultCoverTotalBudget
@@ -453,7 +477,7 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 		if _, exists := d.covers.results[primaryKey]; !exists {
 			var cancelFetch context.CancelFunc
 			fetchCtx, cancelFetch = context.WithCancel(context.WithoutCancel(prefetchCtx))
-			pending = &coverCacheResult{key: primaryKey, done: make(chan struct{}), cancel: cancelFetch, waiters: 1}
+			pending = &coverCacheResult{key: primaryKey, done: make(chan struct{}), cancel: cancelFetch, waiters: 1, cacheable: true}
 			d.covers.results[primaryKey] = pending
 		}
 		d.covers.mu.Unlock()

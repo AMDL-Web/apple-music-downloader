@@ -2,7 +2,7 @@
 // summaries. Pure: no DOM, so node --test covers it.
 
 import { FIELDS, FIELD_KEYS, BY_KEY } from './settings.js';
-import { templateUnknownVars } from './settings-template.js';
+import { templateInvalidSpecs, templateUnknownVars } from './settings-template.js';
 
 /** A ConfigResponse `config` as a flat {'section.key': value} map of its leaves. */
 export function flattenConfig(config) {
@@ -117,6 +117,8 @@ export function fieldWarning(field, v) {
   const listed = Array.isArray(field.options) && field.options.some((o) => o.value === v);
   if (!listed && field.pattern && typeof v === 'string' && !new RegExp(field.pattern).test(v)) return field.patternHint;
   if (field.type === 'template') {
+    const invalidSpecs = templateInvalidSpecs(v);
+    if (invalidSpecs.length) return `Unsupported format spec (rejected on save): ${invalidSpecs.join(', ')}.`;
     const unknown = templateUnknownVars(v);
     if (unknown.length) return `Not a known variable, kept literally: ${unknown.join(', ')}.`;
   }
@@ -165,11 +167,16 @@ export function savedWarnings(base, draft = {}) {
 const FLAC_PNG_WARNING =
   'FLAC caps embedded covers at 16 MiB; large PNGs are skipped.';
 
+function effectiveEmbedCoverFormat(valueOf) {
+  const embedFmt = valueOf('download.embed_cover_format');
+  return embedFmt ? embedFmt : valueOf('download.cover_format');
+}
+
 function flacPngConflict(valueOf) {
   if (typeof valueOf !== 'function') return false;
   return (
     valueOf('download.lossless_format') === 'flac' &&
-    valueOf('download.cover_format') === 'png' &&
+    effectiveEmbedCoverFormat(valueOf) === 'png' &&
     valueOf('download.embed_cover') !== false
   );
 }
@@ -182,7 +189,7 @@ export function crossFieldWarnings(valueOf) {
   const out = {};
   if (flacPngConflict(valueOf)) {
     out['download.lossless_format'] = FLAC_PNG_WARNING;
-    out['download.cover_format'] = FLAC_PNG_WARNING;
+    out['download.embed_cover_format'] = FLAC_PNG_WARNING;
   }
   return out;
 }
@@ -192,10 +199,10 @@ export function crossFieldWarnings(valueOf) {
  * the target setting is locked by config.yaml, env, or CLI flags.
  */
 export function crossFieldWarningAction(key, valueOf, lockedKeys) {
-  if (key !== 'download.lossless_format' && key !== 'download.cover_format') return null;
+  if (key !== 'download.lossless_format' && key !== 'download.embed_cover_format') return null;
   if (!flacPngConflict(valueOf)) return null;
-  if (lockedKeys && lockedKeys['download.cover_format']) return null;
-  return { label: 'Use JPEG', key: 'download.cover_format', value: 'jpg' };
+  if (lockedKeys && lockedKeys['download.embed_cover_format']) return null;
+  return { label: 'Use JPEG', key: 'download.embed_cover_format', value: 'jpg' };
 }
 
 /** Keys whose value differs between two flat config maps, in field order, then any others. */

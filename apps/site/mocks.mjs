@@ -211,7 +211,7 @@ function run([cls, s]) {
 }
 const tline = (runs, sel = false) => (sel ? `<span class="t-sel">${runs.map(run).join('')}</span>` : runs.map(run).join(''));
 
-const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.5.0']];
+const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.5.1']];
 const LOGO3 = [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', '/volume1/music · 1.2 TB free']];
 const logo2 = (tail) => [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '▄▄'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', tail]];
 const COUNTS = [['dim', '  128 saved · '], ['bad', '2 failed']];

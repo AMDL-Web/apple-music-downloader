@@ -192,6 +192,8 @@ type DownloadConfig struct {
 	CoverSize            string   `yaml:"cover_size" json:"cover_size"`
 	CoverFormat          string   `yaml:"cover_format" json:"cover_format"`
 	EmbedCover           bool     `yaml:"embed_cover" json:"embed_cover"`
+	EmbedCoverSize       string   `yaml:"embed_cover_size" json:"embed_cover_size"`
+	EmbedCoverFormat     string   `yaml:"embed_cover_format" json:"embed_cover_format"`
 	SaveAlbumCover       bool     `yaml:"save_album_cover" json:"save_album_cover"`
 	SaveArtistCover      bool     `yaml:"save_artist_cover" json:"save_artist_cover"`
 	SavePlaylistCover    bool     `yaml:"save_playlist_cover" json:"save_playlist_cover"`
@@ -227,6 +229,24 @@ type DownloadConfig struct {
 	// RadioDurationSeconds bounds how many seconds of audio a live radio
 	// station recording captures (1..3600). Default: 30.
 	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
+}
+
+// EffectiveEmbedCoverSize returns the resolution used for embedded track
+// artwork: EmbedCoverSize when set, falling back to CoverSize.
+func (d DownloadConfig) EffectiveEmbedCoverSize() string {
+	if d.EmbedCoverSize != "" {
+		return d.EmbedCoverSize
+	}
+	return d.CoverSize
+}
+
+// EffectiveEmbedCoverFormat returns the image format used for embedded track
+// artwork: EmbedCoverFormat when set, falling back to CoverFormat.
+func (d DownloadConfig) EffectiveEmbedCoverFormat() string {
+	if d.EmbedCoverFormat != "" {
+		return d.EmbedCoverFormat
+	}
+	return d.CoverFormat
 }
 
 const (
@@ -328,7 +348,8 @@ func Default() Config {
 			DiscFolderFormat:        "",
 			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
-			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
+			EmbedCover: true, EmbedCoverSize: "", EmbedCoverFormat: "",
+			SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
 			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,

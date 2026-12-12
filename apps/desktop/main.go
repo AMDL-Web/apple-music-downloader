@@ -22,6 +22,7 @@ func main() {
 	flag.Float64Var(&opts.Scale, "scale", 2, "with -headless, live capture pixel scale factor in [0.25, 4] (default 2)")
 	flag.StringVar(&opts.Submit, "submit", "", "with -shots, download this link first")
 	flag.BoolVar(&opts.Demo, "demo", false, "run on a made-up backend in memory, as the browser build does")
+	flag.BoolVar(&opts.Tune, "tune", false, "open the motion debugger overlay on launch")
 	flag.Parse()
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "scale" {

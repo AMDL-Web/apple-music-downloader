@@ -92,9 +92,10 @@ Comments (including multi-value `ARTISTS`/`ALBUMARTISTS` and `LYRICS`),
 refreshes rewrite in place. Lossy and spatial codecs (AAC, HE-AAC, Dolby Atmos,
 AC-3, Live Radio) stay `.m4a`. Because the FLAC specification caps any single
 metadata block at 16 MiB (`16,777,215` bytes) and ~10% of 5000px Apple Music
-PNG covers exceed this limit, `download.cover_format: "jpg"` is strongly
-recommended with FLAC; oversized covers skip embedding with a warning while
-keeping any standalone `cover.png` file intact. Existing ALAC libraries can be
+PNG covers exceed this limit, `download.embed_cover_format: "jpg"` (or
+`download.cover_format: "jpg"`) is strongly recommended with FLAC; oversized
+covers skip embedding with a warning while keeping any standalone `cover.png`
+file intact. Existing ALAC libraries can be
 converted via the opt-in `alac-to-flac-v1` migration tool (**Settings →
 Migrations** or `amdl migrate run alac-to-flac-v1`).
 
@@ -321,7 +322,7 @@ track's placement: its album and its position in that album's
 track list (`internal/media#libraryTrackPath`).
 
 - Folder segments take only the album's own values (`{AlbumArtist}`, `{PrimaryAlbumArtist}`, `{AlbumName}`,
-  `{AlbumId}`, `{ReleaseDate}`, `{ReleaseYear}`), and one of them must name `{AlbumName}`
+  `{AlbumId}`, `{ReleaseDate}` — optionally formatted as `{ReleaseDate:<layout>}`, `{ReleaseYear}`), and one of them must name `{AlbumName}`
   or `{AlbumId}`, so one album is exactly one folder, known from an album summary alone.
   `{PrimaryAlbumArtist}` takes the first credited artist from Apple's structured artist
   relationship and falls back to `{AlbumArtist}` (for example on "Various Artists" compilations)
@@ -379,8 +380,12 @@ In a playlist or station, `{SongNumber}` is the position in the list. The full v
 list is in the `download` section of
 [`configs/config.example.yaml`](../configs/config.example.yaml). Numeric variables —
 `{SongNumber}`, `{DiscNumber}`, `{DiscCount}`, `{TrackNumber}`, `{TrackCount}` — support
-`:02d` padding. `{TrackCount}` is the number of tracks on that track's disc, not the whole
-release. Unknown variables are preserved literally.
+`:02d` padding. `{ReleaseDate}` supports an optional bounded date layout made of `YYYY`, `YY`,
+`MM`, `DD` and `-`, `.`, `_`, or space separators (for example `{ReleaseDate:YYYY.MM.DD}`,
+`{ReleaseDate:YYYYMMDD}`, `{ReleaseDate:YYMMDD}`, `{ReleaseDate:YYYY.MM}`): ISO timestamps
+have their time suffix stripped and partial dates omit missing components without dangling
+separators. `{TrackCount}` is the number of tracks on that track's disc, not the whole
+release. Unknown variables without a format spec are preserved literally.
 
 ### Library, records and slots
 
@@ -431,6 +436,9 @@ Cover destinations are located through the library template's folders
 `{AlbumArtist}` or `{PrimaryAlbumArtist}` — if no folder names the album artist, the artist
 cover is skipped. Both
 are the album's: the album artwork, and the album artist's picture, whichever job type
-wrote the track. The extension follows `download.cover_format`. Playlists and stations are
+wrote the track. The extension and resolution follow `download.cover_format` and
+`download.cover_size`. Embedded track artwork inherits those values by default, and can
+optionally override them via `download.embed_cover_size` and `download.embed_cover_format`.
+Playlists and stations are
 flat directories: they can hold their own cover, but no album or artist covers are written
 there.

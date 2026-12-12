@@ -1183,3 +1183,127 @@ func TestPrefetchEmbeddedCoversAndPeekOrWaitSize(t *testing.T) {
 		}
 	})
 }
+
+func TestSeparateEmbeddedAndStandaloneCoverRenditions(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var requests []string
+	smallEmbedBytes := bytes.Repeat([]byte("e"), 512)
+	largeStandaloneBytes := bytes.Repeat([]byte("s"), 4096)
+	catalog, _ := coverCatalog(func(_ context.Context, _, format, size string) ([]byte, error) {
+		mu.Lock()
+		requests = append(requests, format+":"+size)
+		mu.Unlock()
+		if format == "jpg" && size == "1400x1400" {
+			return smallEmbedBytes, nil
+		}
+		if format == "png" && size == "5000x5000" {
+			return largeStandaloneBytes, nil
+		}
+		return nil, errors.New("unexpected rendition " + format + " " + size)
+	})
+
+	cfg := config.Default()
+	cfg.Download.CoverSize = "5000x5000"
+	cfg.Download.CoverFormat = "png"
+	cfg.Download.EmbedCover = true
+	cfg.Download.EmbedCoverSize = "1400x1400"
+	cfg.Download.EmbedCoverFormat = "jpg"
+	cfg.Download.SaveAlbumCover = true
+
+	// Tight cache cap (2 KiB): holds the 512 B embedded cover, while the 4 KiB
+	// standalone PNG would evict it if stored in coverCache.
+	cache := newCoverCacheWithLimit(catalog, 2048)
+	d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: cache})
+
+	song := applemusic.Song{
+		ID:              "1",
+		ArtworkURL:      "https://art.test/album.jpg",
+		AlbumArtworkURL: "https://art.test/album.jpg",
+	}
+
+	stop := d.prefetchEmbeddedCoversForTracks(t.Context(), applemusic.TypeAlbum, []applemusic.Song{song}, "")
+	defer stop()
+
+	if got := cache.peekOrWaitSize(t.Context(), []string{song.ArtworkURL}, "jpg", "1400x1400", time.Second); got != len(smallEmbedBytes) {
+		t.Fatalf("prefetched embedded cover size = %d, want %d", got, len(smallEmbedBytes))
+	}
+
+	albumDir := t.TempDir()
+	if err := d.saveAlbumCover(t.Context(), song, albumDir, false); err != nil {
+		t.Fatalf("saveAlbumCover: %v", err)
+	}
+	saved, err := os.ReadFile(filepath.Join(albumDir, "cover.png"))
+	if err != nil {
+		t.Fatalf("read saved standalone cover.png: %v", err)
+	}
+	if !bytes.Equal(saved, largeStandaloneBytes) {
+		t.Fatalf("saved cover.png bytes len = %d, want %d", len(saved), len(largeStandaloneBytes))
+	}
+
+	// Track embedded cover fetch must hit the cached 1400x1400 JPEG without a
+	// second upstream request even after the 4 KiB standalone PNG was saved.
+	res := fetchCoverAsync(t.Context(), d.backend(), cfg, song, applemusic.TypeAlbum, 1, nil)
+	if res.err != nil {
+		t.Fatalf("fetchCoverAsync: %v", res.err)
+	}
+	if !bytes.Equal(res.data, smallEmbedBytes) {
+		t.Fatalf("embedded cover bytes len = %d, want %d", len(res.data), len(smallEmbedBytes))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	embedCount, standaloneCount := 0, 0
+	for _, r := range requests {
+		switch r {
+		case "jpg:1400x1400":
+			embedCount++
+		case "png:5000x5000":
+			standaloneCount++
+		}
+	}
+	if embedCount != 1 || standaloneCount != 1 {
+		t.Fatalf("upstream cover requests = %v, want 1 embedded (jpg:1400x1400) and 1 standalone (png:5000x5000)", requests)
+	}
+
+	// Concurrent uncached standalone fetches to distinct directories still coalesce
+	// in flight into a single upstream request without polluting the LRU.
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var inflightCalls atomic.Int32
+	dedupCatalog, _ := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+		if inflightCalls.Add(1) == 1 {
+			started <- struct{}{}
+		}
+		select {
+		case <-release:
+			return largeStandaloneBytes, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	dedupCache := newCoverCacheWithLimit(dedupCatalog, 2048)
+	d2 := newTestDownloader(&Downloader{cfg: cfg, catalog: dedupCatalog, covers: dedupCache})
+	dirA, dirB := t.TempDir(), t.TempDir()
+	errCh := make(chan error, 2)
+	go func() { errCh <- d2.saveAlbumCover(t.Context(), song, dirA, false) }()
+	<-started
+	go func() { errCh <- d2.saveAlbumCover(t.Context(), song, dirB, false) }()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	for range 2 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent saveAlbumCover: %v", err)
+		}
+	}
+	if got := inflightCalls.Load(); got != 1 {
+		t.Fatalf("concurrent uncached standalone calls = %d, want 1", got)
+	}
+	dedupCache.mu.Lock()
+	remaining := len(dedupCache.results)
+	dedupCache.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("uncached standalone entry left %d entries in coverCache, want 0", remaining)
+	}
+}

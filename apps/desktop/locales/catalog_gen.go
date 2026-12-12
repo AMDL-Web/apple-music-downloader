@@ -6997,6 +6997,42 @@ func (msgs Messages) FieldEmbedCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverLabel", nil)
 }
 
+// FieldEmbedCoverSizeLabel says "Embedded cover size"
+// in the language the app shows.
+func FieldEmbedCoverSizeLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverSizeLabel() })
+}
+
+// FieldEmbedCoverSizeLabel says "Embedded cover size"
+// in the language of msgs.
+func (msgs Messages) FieldEmbedCoverSizeLabel() string {
+	return Catalog.Format(msgs.locale, "fieldEmbedCoverSizeLabel", nil)
+}
+
+// FieldEmbedCoverFormatLabel says "Embedded cover format"
+// in the language the app shows.
+func FieldEmbedCoverFormatLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverFormatLabel() })
+}
+
+// FieldEmbedCoverFormatLabel says "Embedded cover format"
+// in the language of msgs.
+func (msgs Messages) FieldEmbedCoverFormatLabel() string {
+	return Catalog.Format(msgs.locale, "fieldEmbedCoverFormatLabel", nil)
+}
+
+// FieldOptSameAsCover says "Same as cover"
+// in the language the app shows.
+func FieldOptSameAsCover() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptSameAsCover() })
+}
+
+// FieldOptSameAsCover says "Same as cover"
+// in the language of msgs.
+func (msgs Messages) FieldOptSameAsCover() string {
+	return Catalog.Format(msgs.locale, "fieldOptSameAsCover", nil)
+}
+
 // FieldSaveAlbumCoverLabel says "Save an album cover file"
 // in the language the app shows.
 func FieldSaveAlbumCoverLabel() string {

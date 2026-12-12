@@ -458,7 +458,7 @@ export async function runModelOutboundAudit({
     'IMPORTANT — YOU MUST APPROVE (`approved: true`) for:',
     '- Stating that NEITHER the latest Release Tag NOR the `main` branch currently supports a requested feature (even when `main` is N commits ahead of the latest release tag).',
     '- Explaining AMDL intentional design from AGENTS.md, including that AMDL endpoints are intentionally unauthenticated single-user deployments ("No auth, on purpose").',
-    '- Helpful factual explanations, ffmpeg/config workarounds grounded in verified tool-observed files, <=2 focused clarifying questions, or acknowledging verified bugs/handoff WITHOUT promising ETAs.',
+    '- Helpful factual explanations, ffmpeg/config workarounds grounded in verified tool-observed files, 0–2 focused clarifying questions, or acknowledging verified bugs/handoff WITHOUT promising ETAs.',
     '- Factual upstream dependency release verification reports (`upstream_check`) stating whether a specific upstream release tag fixed, partially changed, or did not fix a tracked upstream bug, grounded in verified tool-observed upstream files WITHOUT promising AMDL upgrade ETAs.',
   ].join('\n');
 

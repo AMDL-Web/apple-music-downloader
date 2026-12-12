@@ -306,7 +306,7 @@ func (a *App) beginQueueSlide(dir int) {
 		q.slide.reset()
 		return
 	}
-	q.slide.start(a.PageMotion, dir)
+	a.startSwitchSlide(&q.slide, dir, "Queue tab")
 }
 
 func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {

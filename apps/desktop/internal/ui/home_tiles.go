@@ -83,18 +83,28 @@ const songGap = 12
 // songColumns is how many song cards a row width wide holds.
 func songColumns(width float32) int { return max(1, int((width+songGap)/(songMin+songGap))) }
 
+const (
+	// tileNearExtraRows and songNearExtraRows bound the viewport-visible extra
+	// band below Overview's shared rows so departing subtab content blurs out
+	// as ONE single GPU layer (well under MyGo's 8192 px maxEffectLayer) while
+	// off-screen rows below the fold unmount at 0 ms with zero layer cost.
+	tileNearExtraRows = 3
+	songNearExtraRows = 8
+)
+
 type keyedHitKey struct {
 	key string
 	url string
 }
 
 func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
-	out := make([]keyedHitKey, len(hits))
-	seen := make(map[string]int, len(hits))
+	n := len(hits)
+	out := make([]keyedHitKey, n)
+	seen := make(map[string]int, n)
 	for i, h := range hits {
 		hk := a.hitKey(h)
-		if n := seen[hk]; n > 0 {
-			out[i] = keyedHitKey{key: fmt.Sprintf("%s#%d", hk, n), url: h.URL}
+		if c := seen[hk]; c > 0 {
+			out[i] = keyedHitKey{key: fmt.Sprintf("%s#%d", hk, c), url: h.URL}
 		} else {
 			out[i] = keyedHitKey{key: hk, url: h.URL}
 		}
@@ -103,9 +113,27 @@ func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
 	return out
 }
 
+func sliceHits(all []client.SearchHit, start, end int) []client.SearchHit {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(all) {
+		end = len(all)
+	}
+	if start >= end {
+		return nil
+	}
+	return all[start:end]
+}
+
 func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit, bool) {
+	h, _, ok := a.hitIndexByKey(hits, target)
+	return h, ok
+}
+
+func (a *App) hitIndexByKey(hits []client.SearchHit, target string) (client.SearchHit, int, bool) {
 	seen := make(map[string]int, len(hits))
-	for _, h := range hits {
+	for i, h := range hits {
 		hk := a.hitKey(h)
 		k := hk
 		if n := seen[hk]; n > 0 {
@@ -113,17 +141,25 @@ func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit
 		}
 		seen[hk]++
 		if k == target {
-			return h, true
+			return h, i, true
 		}
 	}
-	return client.SearchHit{}, false
+	return client.SearchHit{}, -1, false
 }
 
 // tileGrid lays hits out as tiles of their covers, rows filling width.
 // Only hits that are whole, all there are, take tiles down to fit one row
 // (tileSize): a first page that would fit one row grows to the columns'
 // size when the next arrives, as its tiles move to their places.
-func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() bool, width func() float32, inArtistLayer bool) {
+//
+// Search grids split into three vertically stacked bands inside the same gap:
+//   - head-row: the shared Overview row (or snug single row) that glides with
+//     switchGlide on Overview <-> subtab switches.
+//   - near-extra: the next tileNearExtraRows viewport-visible rows wrapped in
+//     one container so returning to Overview blurs them out as 1 GPU layer
+//     instead of 15-30+ per-card blur layers.
+//   - far-extra: off-screen rows below the fold, unmounting at 0 ms.
+func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() bool, skelCount func() int, width func() float32, inArtistLayer bool, stageExiting *ui.Signal[bool]) {
 	sizeFn := func() float32 {
 		xs := hits()
 		count := 0
@@ -132,25 +168,138 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 		}
 		return tileSize(width(), count)
 	}
-	ui.Row().Style(
-		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-		mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
-	).Children(func() {
-		ui.For(func() []keyedHitKey {
-			return a.keyedHitKeys(hits())
-		}, func(it keyedHitKey) string {
-			return key + ":" + it.key + "\x00" + it.url
-		}, func(it keyedHitKey) {
-			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
-				liveHit := func() client.SearchHit {
-					if cur, ok := a.hitByKey(hits(), it.key); ok {
-						return cur
+	round := key == "artists"
+	skelN := func() int {
+		if skelCount == nil {
+			return 0
+		}
+		return skelCount()
+	}
+	headCount := func() int {
+		xs := hits()
+		if inArtistLayer {
+			return len(xs)
+		}
+		w := width()
+		if whole() && len(xs) > 0 && len(xs) <= tileGridColumns(w, len(xs)) {
+			return len(xs)
+		}
+		return min(len(xs), tileColumns(w))
+	}
+	nearEnd := func() int {
+		xs := hits()
+		if inArtistLayer {
+			return len(xs)
+		}
+		hc := headCount()
+		return min(len(xs), hc+tileNearExtraRows*tileColumns(width()))
+	}
+
+	renderRow := func(rowKey string, rowHits func() []client.SearchHit, extraAttr mygostyle.Attr, withCardMotion bool) {
+		rowAttrs := []mygostyle.Attr{
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+			mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
+		}
+		if extraAttr != (mygostyle.Attr{}) {
+			rowAttrs = append(rowAttrs, extraAttr)
+		}
+		ui.Row().Key(rowKey).Style(rowAttrs...).Children(func() {
+			ui.For(func() []keyedHitKey {
+				return a.keyedHitKeys(rowHits())
+			}, func(it keyedHitKey) string {
+				return key + ":" + it.key + "\x00" + it.url
+			}, func(it keyedHitKey) {
+				if h, idx, ok := a.hitIndexByKey(ui.Untrack(rowHits), it.key); ok {
+					liveHit := func() client.SearchHit {
+						if cur, ok := a.hitByKey(rowHits(), it.key); ok {
+							return cur
+						}
+						return h
 					}
-					return h
+					var enterX float32
+					if withCardMotion && !inArtistLayer && a.overviewGlide.snugGroup == key && a.overviewGlide.snugFromCols > 0 && idx >= a.overviewGlide.snugFromCols {
+						if xs := ui.Untrack(rowHits); ui.Untrack(whole) && len(xs) == tileGridColumns(ui.Untrack(width), len(xs)) {
+							enterX = float32(idx) * (a.overviewGlide.snugOldSize - a.overviewGlide.snugNewSize)
+						}
+					}
+					a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer, enterX, withCardMotion)
 				}
-				a.hitTile(h, liveHit, key+":"+it.key, sizeFn, inArtistLayer)
-			}
+			})
 		})
+	}
+
+	renderSkelBlock := func(blockKey string, countFn func() int, withBlockMotion bool) {
+		ui.Show(func() bool { return countFn() > 0 }, func() {
+			blockAttrs := []mygostyle.Attr{
+				mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+				mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
+			}
+			if withBlockMotion {
+				blockAttrs = append(blockAttrs, a.skeletonBlockMotion())
+			}
+			ui.Row().Key(blockKey).Style(blockAttrs...).Children(func() {
+				ui.DynamicOn(countFn, func(n int) {
+					for i := range n {
+						a.skeletonTileCard(i+1, round, sizeFn)
+					}
+				})
+			})
+		})
+	}
+
+	headSkelCount := func() int {
+		if len(hits()) > 0 {
+			return 0
+		}
+		return skelN()
+	}
+	hasNearExtra := func() bool {
+		return !inArtistLayer && nearEnd() > headCount()
+	}
+	extraSkelCount := func() int {
+		if len(hits()) == 0 || hasNearExtra() {
+			return 0
+		}
+		return skelN()
+	}
+	farSkelCount := func() int {
+		if len(hits()) == 0 || !hasNearExtra() {
+			return 0
+		}
+		return skelN()
+	}
+
+	ui.Column().Style(
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+		mygostyle.Gap(24),
+	).Children(func() {
+		visibleAttrs := []mygostyle.Attr{
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+			mygostyle.Gap(24),
+		}
+		if !inArtistLayer {
+			visibleAttrs = append(visibleAttrs, a.stageBlurOutMotion(stageExiting))
+		}
+		ui.Column().Key("visible").Style(visibleAttrs...).Children(func() {
+			renderSkelBlock("head-sk", headSkelCount, true)
+			ui.Show(func() bool { return headCount() > 0 }, func() {
+				renderRow("head-row", func() []client.SearchHit {
+					return sliceHits(hits(), 0, headCount())
+				}, a.headRowEnterMotion(inArtistLayer), true)
+			})
+			ui.Show(hasNearExtra, func() {
+				renderRow("near-extra", func() []client.SearchHit {
+					return sliceHits(hits(), headCount(), nearEnd())
+				}, a.nearExtraMotion(), false)
+			})
+			renderSkelBlock("extra-sk", extraSkelCount, true)
+		})
+		ui.Show(func() bool { return !inArtistLayer && len(hits()) > nearEnd() }, func() {
+			renderRow("far-extra", func() []client.SearchHit {
+				return sliceHits(hits(), nearEnd(), len(hits()))
+			}, mygostyle.Attr{}, false)
+		})
+		renderSkelBlock("far-sk", farSkelCount, false)
 	})
 }
 
@@ -159,7 +308,7 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 // and a playlist's downloads it, or opens the download a mark names; both
 // carry the best quality and one control, which downloads it or says it is
 // in the queue or the library (tileControl). An artist's opens its albums.
-func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool) {
+func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, enterX float32, withCardMotion bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
 	radius := float32(radiusCover)
@@ -170,10 +319,18 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
-	tile := ui.Column().Key(key).Style(
+	tileAttrs := []mygostyle.Attr{
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }),
 		mygostyle.Gap(10),
-	)
+	}
+	if withCardMotion {
+		if !inArtistLayer {
+			tileAttrs = append(tileAttrs, a.hitMotion(enterX))
+		} else {
+			tileAttrs = append(tileAttrs, a.artistHitMotion())
+		}
+	}
+	tile := ui.Column().Key(key).Style(tileAttrs...)
 	tile.Children(func() {
 		hover := ui.NewSignal(false)
 		art := ui.Box().Key("art").Style(
@@ -645,55 +802,171 @@ func (m markLook) copy() ui.Element {
 		attrs = append(attrs, mygostyle.Width(tileControlSize))
 	}
 	el := ui.Box().Style(attrs...)
-	m.style(el)
+	// When the opaque done-check overlay completely covers the control, skip
+	// the underlying glass pill and download arrow so fading the flying badge
+	// never bleeds the hidden arrow through the green check.
+	if m.check < 0.999 {
+		m.style(el)
+	}
 	el.Children(func() {
-		m.glyph()
+		if m.check < 0.999 {
+			m.glyph()
+		}
 		m.doneCheck()
 	})
 	return el
 }
 
-// songGrid lays songs out as cards, rows filling width.
-func (a *App) songGrid(hits func() []client.SearchHit, width func() float32, inArtistLayer bool) {
+// songGrid lays songs out as cards, rows filling width, split into the same
+// 3-band single-layer block blur structure as tileGrid (shared Overview rows,
+// viewport-visible near-extra block blurred as 1 layer on exit, and off-screen
+// far-extra unmounting at 0 ms).
+func (a *App) songGrid(hits func() []client.SearchHit, skelCount func() int, width func() float32, inArtistLayer bool, stageExiting *ui.Signal[bool]) {
 	cw := func() float32 {
 		w := width()
 		return gridCellWidth(w, songGap, songColumns(w))
 	}
-	ui.Row().Style(
-		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-		mygostyle.Wrap(true), mygostyle.Gap(songGap),
-	).Children(func() {
-		ui.For(func() []keyedHitKey {
-			return a.keyedHitKeys(hits())
-		}, func(it keyedHitKey) string {
-			return "songs:" + it.key + "\x00" + it.url
-		}, func(it keyedHitKey) {
-			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
-				liveHit := func() client.SearchHit {
-					if cur, ok := a.hitByKey(hits(), it.key); ok {
-						return cur
+	skelN := func() int {
+		if skelCount == nil {
+			return 0
+		}
+		return skelCount()
+	}
+	headCount := func() int {
+		xs := hits()
+		if inArtistLayer {
+			return len(xs)
+		}
+		return min(len(xs), overviewCount("songs", width()))
+	}
+	nearEnd := func() int {
+		xs := hits()
+		if inArtistLayer {
+			return len(xs)
+		}
+		hc := headCount()
+		return min(len(xs), hc+songNearExtraRows*songColumns(width()))
+	}
+
+	renderRow := func(rowKey string, rowHits func() []client.SearchHit, extraAttr mygostyle.Attr, withCardMotion bool) {
+		rowAttrs := []mygostyle.Attr{
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+			mygostyle.Wrap(true), mygostyle.Gap(songGap),
+		}
+		if extraAttr != (mygostyle.Attr{}) {
+			rowAttrs = append(rowAttrs, extraAttr)
+		}
+		ui.Row().Key(rowKey).Style(rowAttrs...).Children(func() {
+			ui.For(func() []keyedHitKey {
+				return a.keyedHitKeys(rowHits())
+			}, func(it keyedHitKey) string {
+				return "songs:" + it.key + "\x00" + it.url
+			}, func(it keyedHitKey) {
+				if h, ok := a.hitByKey(ui.Untrack(rowHits), it.key); ok {
+					liveHit := func() client.SearchHit {
+						if cur, ok := a.hitByKey(rowHits(), it.key); ok {
+							return cur
+						}
+						return h
 					}
-					return h
+					a.songCard(h, liveHit, "songs:"+it.key, cw, inArtistLayer, withCardMotion)
 				}
-				a.songCard(h, liveHit, "songs:"+it.key, cw, inArtistLayer)
-			}
+			})
 		})
+	}
+
+	renderSkelBlock := func(blockKey string, countFn func() int, withBlockMotion bool) {
+		ui.Show(func() bool { return countFn() > 0 }, func() {
+			blockAttrs := []mygostyle.Attr{
+				mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+				mygostyle.Wrap(true), mygostyle.Gap(songGap),
+			}
+			if withBlockMotion {
+				blockAttrs = append(blockAttrs, a.skeletonBlockMotion())
+			}
+			ui.Row().Key(blockKey).Style(blockAttrs...).Children(func() {
+				ui.DynamicOn(countFn, func(n int) {
+					for i := range n {
+						a.skeletonSongCard(i+1, cw)
+					}
+				})
+			})
+		})
+	}
+
+	headSkelCount := func() int {
+		if len(hits()) > 0 {
+			return 0
+		}
+		return skelN()
+	}
+	hasNearExtra := func() bool {
+		return !inArtistLayer && nearEnd() > headCount()
+	}
+	extraSkelCount := func() int {
+		if len(hits()) == 0 || hasNearExtra() {
+			return 0
+		}
+		return skelN()
+	}
+	farSkelCount := func() int {
+		if len(hits()) == 0 || !hasNearExtra() {
+			return 0
+		}
+		return skelN()
+	}
+
+	ui.Column().Style(
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+		mygostyle.Gap(songGap),
+	).Children(func() {
+		visibleAttrs := []mygostyle.Attr{
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
+			mygostyle.Gap(songGap),
+		}
+		if !inArtistLayer {
+			visibleAttrs = append(visibleAttrs, a.stageBlurOutMotion(stageExiting))
+		}
+		ui.Column().Key("visible").Style(visibleAttrs...).Children(func() {
+			renderSkelBlock("head-sk", headSkelCount, true)
+			ui.Show(func() bool { return headCount() > 0 }, func() {
+				renderRow("head-row", func() []client.SearchHit {
+					return sliceHits(hits(), 0, headCount())
+				}, a.headRowEnterMotion(inArtistLayer), true)
+			})
+			ui.Show(hasNearExtra, func() {
+				renderRow("near-extra", func() []client.SearchHit {
+					return sliceHits(hits(), headCount(), nearEnd())
+				}, a.nearExtraMotion(), false)
+			})
+			renderSkelBlock("extra-sk", extraSkelCount, true)
+		})
+		ui.Show(func() bool { return !inArtistLayer && len(hits()) > nearEnd() }, func() {
+			renderRow("far-extra", func() []client.SearchHit {
+				return sliceHits(hits(), nearEnd(), len(hits()))
+			}, mygostyle.Attr{}, false)
+		})
+		renderSkelBlock("far-sk", farSkelCount, false)
 	})
 }
 
 // songCard is a song: its cover, title, artist and album, and its mark or
 // download button.
-func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key string, width func() float32, inArtistLayer bool) {
+func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key string, width func() float32, inArtistLayer bool, withCardMotion bool) {
 	s := a.Store
 	hk := a.hitKey(h)
 	isSelected := func() bool {
 		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
-	card := ui.Row().Key(key).Style(
+	cardAttrs := []mygostyle.Attr{
 		stSongCardBase,
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-	)
+	}
+	if withCardMotion && !inArtistLayer {
+		cardAttrs = append(cardAttrs, a.hitMotion(0))
+	}
+	card := ui.Row().Key(key).Style(cardAttrs...)
 	focusRingWhen(card, radiusTile, func() bool {
 		if !isSelected() {
 			return false
@@ -1015,51 +1288,70 @@ func hitPalette(h client.SearchHit) Palette {
 	return ParsePalette(h.ArtworkBgColor, h.ArtworkTextColor1, h.ArtworkTextColor2, h.ArtworkTextColor3, h.ArtworkTextColor4)
 }
 
-// skeletonGroups stand for the first answer of a term while it loads: the
-// overview's albums and songs at the sizes and counts they will take.
-func skeletonGroups(width float32) {
-	ui.Column().Style(mygostyle.Gap(32)).Children(func() {
-		ui.Column().Key("albums").Style(mygostyle.Gap(14)).Children(func() {
-			skeleton(72, 14).Style(mygostyle.Margin(8, 0))
-			skeletonTiles(width, 0)
-		})
-		ui.Column().Key("songs").Style(mygostyle.Gap(14)).Children(func() {
-			skeleton(64, 14).Style(mygostyle.Margin(8, 0))
-			cols := songColumns(width)
-			cw := (width - songGap*float32(cols-1)) / float32(cols)
-			ui.Row().Style(mygostyle.Width(width), mygostyle.Wrap(true), mygostyle.Gap(songGap)).Children(func() {
-				for i := range overviewCount("songs", width) {
-					ui.Row().Key(i).Style(
-						mygostyle.Width(cw), mygostyle.Height(songHeight), mygostyle.Padding(padTile),
-						mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
-						mygostyle.Background(adaptiveInk.Raise), mygostyle.BorderWidth(1), mygostyle.BorderColor(adaptiveInk.Line),
-					).Children(func() {
-						skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))
-						ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
-							skeleton(float32(110+(i*37)%60), 10)
-							skeleton(float32(150+(i*53)%70), 8)
-						})
-					})
-				}
-			})
-		})
+// skeletonMoreRows is how many placeholder rows a focused search subtab shows
+// while its next page loads.
+func skeletonMoreRows(g string) int {
+	if g == "songs" {
+		return 4
+	}
+	return 2
+}
+
+// skeletonMoreHeight estimates the vertical height of the trailing skeleton
+// rows at width so auto-pagination triggers at the same real-content threshold.
+func skeletonMoreHeight(g string, width float32) float32 {
+	rows := float32(skeletonMoreRows(g))
+	if g == "songs" {
+		return rows*songHeight + (rows-1)*songGap
+	}
+	sz := tileSize(width, 0)
+	return rows*(sz+48) + (rows-1)*24 + 10
+}
+
+func (a *App) skeletonTileCard(slot int, round bool, sizeFn func() float32) {
+	radius := float32(radiusCover)
+	if round {
+		radius = radiusFull
+	}
+	titleFrac := float32(0.58 + float64((slot*17)%22)/100.0)
+	subFrac := float32(0.38 + float64((slot*23)%18)/100.0)
+	tileAttrs := []mygostyle.Attr{
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
+		mygostyle.Gap(10),
+	}
+	if round {
+		tileAttrs = append(tileAttrs, mygostyle.Align(mygostyle.Center))
+	}
+	ui.Column().Key(slot).Style(tileAttrs...).Children(func() {
+		skeleton(1, 1).Style(
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
+			mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
+			mygostyle.Radius(radius),
+		)
+		skeleton(1, 10).Style(
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * titleFrac) }),
+		)
+		if !round {
+			skeleton(1, 8).Style(
+				mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * subFrac) }),
+			)
+		}
 	})
 }
 
-// skeletonTiles is a row of tiles while they load; n 0 fills the row.
-func skeletonTiles(width float32, n int) {
-	size := tileSize(width, 0)
-	if fit := tileColumns(width); n == 0 || n > fit {
-		n = fit
+func (a *App) skeletonSongCard(slot int, cwFn func() float32) {
+	cardAttrs := []mygostyle.Attr{
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(cwFn()) }),
+		mygostyle.Height(songHeight), mygostyle.Padding(padTile),
+		mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
+		mygostyle.Background(adaptiveInk.Raise), mygostyle.BorderWidth(1), mygostyle.BorderColor(adaptiveInk.Line),
 	}
-	ui.Row().Style(mygostyle.Gap(tileGap)).Children(func() {
-		for i := range n {
-			ui.Column().Key(i).Style(mygostyle.Width(size), mygostyle.Gap(10)).Children(func() {
-				skeleton(size, size).Style(mygostyle.Radius(radiusCover))
-				skeleton(size*0.7, 10)
-				skeleton(size*0.45, 8)
-			})
-		}
+	ui.Row().Key(slot).Style(cardAttrs...).Children(func() {
+		skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(8)).Children(func() {
+			skeleton(float32(110+(slot*37)%60), 10)
+			skeleton(float32(150+(slot*53)%70), 8)
+		})
 	})
 }
 

@@ -134,6 +134,9 @@ func (a *App) fieldOff(f *configField) bool {
 	case "download.alac_escape_repair":
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
+	case "download.embed_cover_size", "download.embed_cover_format":
+		on, _ := a.configVal("download.embed_cover").(bool)
+		return !on
 	case "download.motion_cover_quality":
 		return len(strs(a.configVal("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
@@ -323,7 +326,7 @@ func (a *App) fieldRow(f *configField) {
 		ui.Show(func() bool { return errMsg() != "" }, func() {
 			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 		})
-		if f.key == "download.lossless_format" || f.key == "download.cover_format" {
+		if f.key == "download.lossless_format" || f.key == "download.embed_cover_format" {
 			a.flacPNGWarningBanner(f.key)
 		}
 		if f.key == "download.lossless_format" {
@@ -342,7 +345,11 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
 			return false
 		}
-		if !strings.EqualFold(valueText(a.configVal("download.cover_format")), "png") {
+		effectiveFmt := valueText(a.configVal("download.embed_cover_format"))
+		if effectiveFmt == "" {
+			effectiveFmt = valueText(a.configVal("download.cover_format"))
+		}
+		if !strings.EqualFold(effectiveFmt, "png") {
 			return false
 		}
 		if embed, ok := a.configVal("download.embed_cover").(bool); ok && !embed {
@@ -362,12 +369,12 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 			)
 			ui.Show(func() bool {
 				_ = a.sig.revConfig.Get()
-				return a.Store.Config.LockedBy("download.cover_format") == ""
+				return a.Store.Config.LockedBy("download.embed_cover_format") == ""
 			}, func() {
 				button(buttonPlain, locales.FieldFLACPNGSwitchJPEG(), nil).Key("switch-cover-jpeg-"+fieldKey).Style(
 					style.Height(28), style.Padding(0, 10), style.NoShrink(true),
 				).OnClick(func() {
-					a.Store.SetConfig("download.cover_format", "jpg")
+					a.Store.SetConfig("download.embed_cover_format", "jpg")
 					a.Sync()
 				})
 			})
@@ -697,7 +704,7 @@ func (a *App) selectField(f *configField, off func() bool) {
 						} else if !strings.EqualFold(nextVal, "flac") {
 							a.set.flacMigratePrompt = false
 						}
-					} else if f.key == "download.cover_format" {
+					} else if f.key == "download.cover_format" || f.key == "download.embed_cover_format" {
 						a.set.flacPNGWarnDismissed = false
 					}
 				}
