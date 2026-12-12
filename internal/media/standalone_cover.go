@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"amdl/internal/applemusic"
@@ -134,11 +135,7 @@ func (d *Downloader) saveArtistCover(ctx context.Context, song applemusic.Song, 
 		return err
 	}
 	if err := d.ensureStandaloneCover(ctx, filepath.Join(artistDir, "artist."+ext), func(ctx context.Context) (string, error) {
-		artistID := firstNonEmpty(song.AlbumArtistID, song.ArtistID)
-		artworkURL := song.AlbumArtistArtworkURL
-		if artworkURL == "" && (song.AlbumArtistID == "" || song.AlbumArtistID == song.ArtistID) {
-			artworkURL = song.ArtistArtworkURL
-		}
+		artistID, artworkURL := albumArtistCoverSource(song)
 		if artworkURL != "" {
 			return artworkURL, nil
 		}
@@ -161,6 +158,32 @@ func (d *Downloader) saveArtistCover(ctx context.Context, song applemusic.Song, 
 		return fmt.Errorf("save artist cover: %w", err)
 	}
 	return nil
+}
+
+// albumArtistCoverSource resolves the catalog artist ID and artwork URL for the
+// album artist's folder ({AlbumArtist}/artist.<ext>). It only falls back to the
+// track's own artist fields when the track belongs to the same artist as the
+// album artist (matching IDs, or no AlbumArtistID with a matching or absent
+// AlbumArtist name), preventing compilation albums whose AlbumArtistID is empty
+// (such as JP "Various Artists" releases) from saving a single track artist's
+// photo into the compilation folder.
+func albumArtistCoverSource(song applemusic.Song) (artistID, artworkURL string) {
+	if song.AlbumArtistID != "" {
+		artworkURL = song.AlbumArtistArtworkURL
+		if artworkURL == "" && song.ArtistID == song.AlbumArtistID {
+			artworkURL = song.ArtistArtworkURL
+		}
+		return song.AlbumArtistID, artworkURL
+	}
+	if song.AlbumArtistArtworkURL != "" {
+		return "", song.AlbumArtistArtworkURL
+	}
+	albumArtist := strings.TrimSpace(song.AlbumArtist)
+	trackArtist := strings.TrimSpace(song.ArtistName)
+	if albumArtist != "" && !strings.EqualFold(albumArtist, trackArtist) {
+		return "", ""
+	}
+	return song.ArtistID, song.ArtistArtworkURL
 }
 
 // ensureStandaloneCover writes the cover at path unless a file is already

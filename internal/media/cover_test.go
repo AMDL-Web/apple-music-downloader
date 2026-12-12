@@ -501,6 +501,42 @@ func TestSaveArtistCoverCatalogNotFoundAndTrackArtistIsolation(t *testing.T) {
 		}
 	})
 
+	t.Run("empty AlbumArtistID compilation does not steal track artist photo or lookup", func(t *testing.T) {
+		t.Parallel()
+		jpSong := song
+		jpSong.AlbumArtistID = ""
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.CoverFormat = "jpg"
+		cfg.Download.MaxAttempts = 1
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				artist: applemusic.Artist{ID: "1577495902", ArtworkURL: "track-artist-catalog-art"},
+				cover: func(_ context.Context, url, format, _ string) ([]byte, error) {
+					return []byte(url + " " + format), nil
+				},
+				calls: calls,
+			},
+		})
+		albumDir, artistDir := libraryCoverDirs(cfg, album)
+		if err := d.saveStandaloneCovers(t.Context(), jpSong, applemusic.TypeAlbum, "jp", albumDir, artistDir); err != nil {
+			t.Fatalf("saveStandaloneCovers() error = %v, want nil", err)
+		}
+		want := map[string]string{
+			"library/Various Artists/Soundtrack/cover.jpg": "album-art jpg",
+		}
+		if got := treeContents(t, cfg.Download.DownloadsDir); !maps.Equal(got, want) {
+			t.Fatalf("files = %v, want %v", got, want)
+		}
+		for _, call := range calls.list() {
+			if strings.HasPrefix(call, "artist info ") {
+				t.Fatalf("unexpected catalog.Artist lookup for empty AlbumArtistID compilation: %v", calls.list())
+			}
+		}
+	})
+
 	t.Run("non-404 artist lookup still reports artist_cover phase error", func(t *testing.T) {
 		t.Parallel()
 		cfg := config.Default()
