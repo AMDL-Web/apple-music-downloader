@@ -1,35 +1,20 @@
 package applemusic
 
-import "context"
+import (
+	"context"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
+)
 
 // LibrarySong is one song in the signed-in user's library, carrying the
 // library album it belongs to.
-type LibrarySong struct {
-	ID             string
-	Name           string
-	LibraryAlbumID string
-	AlbumName      string
-	AlbumArtist    string
-}
+type LibrarySong = library.Song
 
 // LibrarySongsNewestFirst reads one page of the user's library ordered by add
 // time descending, with each song's library album included.
 func (c *CatalogClient) LibrarySongsNewestFirst(ctx context.Context, mediaUserToken string, offset, limit int) (songs []LibrarySong, hasMore bool, err error) {
 	items, more, err := c.lib.SongsNewestFirst(ctx, mediaUserToken, offset, limit)
-	if err != nil {
-		return nil, false, cleanAMPAPIError(err)
-	}
-	out := make([]LibrarySong, 0, len(items))
-	for _, s := range items {
-		out = append(out, LibrarySong{
-			ID:             s.ID,
-			Name:           s.Name,
-			LibraryAlbumID: s.LibraryAlbumID,
-			AlbumName:      s.AlbumName,
-			AlbumArtist:    s.AlbumArtist,
-		})
-	}
-	return out, more, nil
+	return items, more, cleanAMPAPIError(err)
 }
 
 // LibraryAlbumCatalogURL maps a library album id (l.xxxxxxx) to its catalog

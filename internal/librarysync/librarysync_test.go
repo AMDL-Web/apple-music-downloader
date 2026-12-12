@@ -601,3 +601,18 @@ func TestStatusLoadsPersistedAnchorSizeBeforeFirstPoll(t *testing.T) {
 		t.Fatalf("post-reset Status AnchorSize = %d, want 0", st.AnchorSize)
 	}
 }
+
+// An insertion between pages can repeat the last song and shift the offset.
+func TestUnstablePassKeepsAnchorAndSubmitsNothing(t *testing.T) {
+	t.Parallel()
+	songs, catalog := library(300, nil)
+	store := &fakeStore{anchor: toEntries(songs[60 : 60+anchorSize])}
+	songs[anchorSize+margin] = songs[anchorSize+margin-1]
+	lib := &fakeLibrary{songs: songs, catalog: catalog}
+	jobs := &fakeSubmitter{}
+	w := newWatcher(t, lib, store, jobs, nil)
+	w.RunOnce(t.Context(), testAccount)
+	if store.writes != 0 || len(jobs.batches) != 0 || w.statusOf(t).LastError == "" {
+		t.Fatalf("unstable pass wrote %d anchors, submitted %v, status %+v", store.writes, jobs.batches, w.statusOf(t))
+	}
+}
