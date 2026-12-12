@@ -627,6 +627,151 @@ func TestSearchCacheMissSkeletonTransition(t *testing.T) {
 	}
 }
 
+// TestSearchCacheMissSongsNoFirstFrameJump guards against vertical jitter of
+// the lower Songs group when Albums transitions from skeletonTileCard to real
+// hitTile cards on Search loaded. Because exiting head-sk takes zero layout
+// space on the arrival frame while head-row enters at Opacity(0), any height
+// mismatch between skeletonTileCard and hitTile shifts the still-visible
+// exiting Songs skeletons downward on frame 1.
+func TestSearchCacheMissSongsNoFirstFrameJump(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+
+	s := a.Store
+	s.SetOmniText("bang")
+	s.WantSearch("bang")
+	s.Search.Term = "bang"
+	s.Search.Status = store.SearchLoading
+	s.Search.Result = nil
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	loadingImg := cloneRGBA(tt.Image())
+
+	// Measure the vertical luminance centroid of a bright region inside
+	// [y0, y1) above the page background. A centroid is mathematically
+	// invariant to uniform opacity scaling and symmetric Gaussian blur, so it
+	// tracks the true geometric Y of exiting skeletons on frame 1 cleanly.
+	regionCentroidY := func(img *image.RGBA, x0, x1, y0, y1 int) (float64, bool) {
+		bg := img.RGBAAt(260, 140)
+		var sumWY, sumW float64
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				c := img.RGBAAt(x, y)
+				dr := int(c.R) - int(bg.R)
+				dg := int(c.G) - int(bg.G)
+				db := int(c.B) - int(bg.B)
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				w := float64(dr + dg + db)
+				if w > 6 {
+					sumWY += w * float64(y)
+					sumW += w
+				}
+			}
+		}
+		if sumW < 100 {
+			return 0, false
+		}
+		return sumWY / sumW, true
+	}
+
+	// Songs heading skeleton sits in head-slot around y~521..551; songs row 1
+	// skeleton card sits around y~565..629 (in the first column x=276..350).
+	loadingHeadY, ok := regionCentroidY(loadingImg, 276, 340, 505, 558)
+	if !ok {
+		t.Fatalf("failed to locate songs heading skeleton in loading frame")
+	}
+	loadingSongY, ok := regionCentroidY(loadingImg, 276, 350, 555, 645)
+	if !ok {
+		t.Fatalf("failed to locate songs row 1 skeleton in loading frame")
+	}
+
+	albums := []client.SearchHit{
+		{Type: "album", ID: "alb-1", Name: "バンドリ! カバーコレクション", ArtistName: "Poppin'Party", ReleaseDate: "2024", ContentRating: "explicit", URL: "https://music.apple.com/jp/album/a/1"},
+		{Type: "album", ID: "alb-2", Name: "Album Two", ArtistName: "MyGO!!!!!", ReleaseDate: "2024", URL: "https://music.apple.com/jp/album/a/2"},
+		{Type: "album", ID: "alb-3", Name: "Album No Sub", URL: "https://music.apple.com/jp/album/a/3"},
+		{Type: "album", ID: "alb-4", Name: "Album Four", ArtistName: "Ave Mujica", ReleaseDate: "2025", URL: "https://music.apple.com/jp/album/a/4"},
+		{Type: "album", ID: "alb-5", Name: "Album Five", ArtistName: "Roselia", ReleaseDate: "2023", URL: "https://music.apple.com/jp/album/a/5"},
+	}
+	songs := make([]client.SearchHit, 6)
+	for i := range songs {
+		songs[i] = client.SearchHit{
+			Type:       "song",
+			ID:         fmt.Sprintf("song-%d", i+1),
+			Name:       fmt.Sprintf("Song Stable %d", i+1),
+			ArtistName: "MyGO!!!!!",
+			AlbumName:  "Album Two",
+			DurationMS: 210_000,
+			URL:        fmt.Sprintf("https://music.apple.com/jp/song/s/%d", i+1),
+		}
+	}
+
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{
+		Albums: &client.HitGroup{Items: albums, NextOffset: 0},
+		Songs:  &client.HitGroup{Items: songs, NextOffset: 0},
+	}
+	a.Sync()
+
+	// Frame 1 after arrival (2ms, well inside the 55ms enter delay): exiting
+	// songs skeletons are still visible and must NOT shift vertically.
+	tt.Advance(2 * time.Millisecond)
+	tt.Frame()
+	frame1Img := cloneRGBA(tt.Image())
+	frame1HeadY, ok := regionCentroidY(frame1Img, 276, 340, 505, 558)
+	if !ok {
+		t.Fatalf("failed to locate exiting songs heading skeleton on frame 1")
+	}
+	frame1SongY, ok := regionCentroidY(frame1Img, 276, 350, 555, 645)
+	if !ok {
+		t.Fatalf("failed to locate exiting songs row 1 skeleton on frame 1")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+	settledImg := cloneRGBA(tt.Image())
+	settledSongY, ok := regionCentroidY(settledImg, 276, 350, 555, 645)
+	if !ok {
+		t.Fatalf("failed to locate settled songs row 1 card")
+	}
+	t.Logf("headY: loading=%.2f frame1=%.2f (dy=%+.2f) | songY: loading=%.2f frame1=%.2f (dy=%+.2f) settled=%.2f (dy=%+.2f)",
+		loadingHeadY, frame1HeadY, frame1HeadY-loadingHeadY,
+		loadingSongY, frame1SongY, frame1SongY-loadingSongY,
+		settledSongY, settledSongY-loadingSongY)
+
+	if dy := math.Abs(frame1HeadY - loadingHeadY); dy > 1.0 {
+		t.Fatalf("songs heading skeleton jumped vertically on arrival frame 1: loading=%.2f frame1=%.2f (dy=%.2f px)", loadingHeadY, frame1HeadY, frame1HeadY-loadingHeadY)
+	}
+	if dy := math.Abs(frame1SongY - loadingSongY); dy > 1.0 {
+		t.Fatalf("songs card skeleton jumped vertically on arrival frame 1: loading=%.2f frame1=%.2f (dy=%.2f px)", loadingSongY, frame1SongY, frame1SongY-loadingSongY)
+	}
+	if !tt.HasText("Song Stable 1") {
+		t.Fatalf("expected settled Song Stable 1 to render")
+	}
+	if dy := math.Abs(settledSongY - loadingSongY); dy > 1.5 {
+		t.Fatalf("settled song card shifted vertically from loading skeleton: loading=%.2f settled=%.2f (dy=%.2f px)", loadingSongY, settledSongY, settledSongY-loadingSongY)
+	}
+}
+
 // TestSearchSubtabReturnBoundedLayersAndCrossDeBlur verifies two guarantees
 // on realistic multi-page search subtabs (35 albums, 48 songs):
 //  1. Returning Albums -> Overview, Songs -> Overview, and switching

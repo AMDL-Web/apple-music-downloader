@@ -428,12 +428,16 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() })
 		})
 
-		textAttrs := []mygostyle.Attr{mygostyle.Gap(3)}
+		textAttrs := []mygostyle.Attr{
+			mygostyle.Height(tileTextBlockH),
+			mygostyle.Gap(tileTextGap),
+		}
 		if round {
 			textAttrs = append(textAttrs, mygostyle.Align(mygostyle.Center))
 		}
 		ui.Column().Style(textAttrs...).Children(func() {
 			ui.Row().Style(
+				mygostyle.Height(tileTitleLineH),
 				mygostyle.Gap(6), mygostyle.Align(mygostyle.Center),
 				mygostyle.MaxWidth(func() mygostyle.Length { return mygostyle.Px(size()) }),
 			).Children(func() {
@@ -444,7 +448,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 			})
 			if sub := a.tileLine(h); sub != "" {
 				ui.Text(sub).Style(
-					mygostyle.FontSize(12), mygostyle.TextColor(adaptiveInk.Muted),
+					mygostyle.FontSize(12), mygostyle.FixedLineHeight(tileSubLineH), mygostyle.TextColor(adaptiveInk.Muted),
 					mygostyle.SingleLine(true), mygostyle.Ellipsis("…"),
 					mygostyle.MaxWidth(func() mygostyle.Length { return mygostyle.Px(size()) }),
 				)
@@ -453,12 +457,25 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 	})
 }
 
+const (
+	tileTitleLineH = 18
+	tileSubLineH   = 17
+	tileTextGap    = 3
+	tileTextBlockH = tileTitleLineH + tileTextGap + tileSubLineH
+)
+
 // tileTitle is a tile's title under its cover, on up to lines lines.
 func tileTitle(name string, lines int) ui.Element {
 	if lines <= 1 {
-		return ui.Text(name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true))
+		return ui.Text(name).Style(
+			mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.FixedLineHeight(tileTitleLineH),
+			mygostyle.Ellipsis("…"), mygostyle.SingleLine(true),
+		)
 	}
-	return ui.Text(name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.MaxLines(lines))
+	return ui.Text(name).Style(
+		mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.FixedLineHeight(tileTitleLineH),
+		mygostyle.Ellipsis("…"), mygostyle.MaxLines(lines),
+	)
 }
 
 // qualityHint is a tile's glass pill of its best quality.
@@ -1305,7 +1322,7 @@ func skeletonMoreHeight(g string, width float32) float32 {
 		return rows*songHeight + (rows-1)*songGap
 	}
 	sz := tileSize(width, 0)
-	return rows*(sz+48) + (rows-1)*24 + 10
+	return rows*(sz+10+tileTextBlockH) + (rows-1)*24 + 10
 }
 
 func (a *App) skeletonTileCard(slot int, round bool, sizeFn func() float32) {
@@ -1319,8 +1336,13 @@ func (a *App) skeletonTileCard(slot int, round bool, sizeFn func() float32) {
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
 		mygostyle.Gap(10),
 	}
+	textAttrs := []mygostyle.Attr{
+		mygostyle.Height(tileTextBlockH),
+		mygostyle.Gap(tileTextGap),
+	}
 	if round {
 		tileAttrs = append(tileAttrs, mygostyle.Align(mygostyle.Center))
+		textAttrs = append(textAttrs, mygostyle.Align(mygostyle.Center))
 	}
 	ui.Column().Key(slot).Style(tileAttrs...).Children(func() {
 		skeleton(1, 1).Style(
@@ -1328,14 +1350,26 @@ func (a *App) skeletonTileCard(slot int, round bool, sizeFn func() float32) {
 			mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(sizeFn()) }),
 			mygostyle.Radius(radius),
 		)
-		skeleton(1, 10).Style(
-			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * titleFrac) }),
-		)
-		if !round {
-			skeleton(1, 8).Style(
-				mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * subFrac) }),
-			)
-		}
+		ui.Column().Style(textAttrs...).Children(func() {
+			ui.Row().Style(
+				mygostyle.Height(tileTitleLineH),
+				mygostyle.Align(mygostyle.Center),
+			).Children(func() {
+				skeleton(1, 10).Style(
+					mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * titleFrac) }),
+				)
+			})
+			if !round {
+				ui.Row().Style(
+					mygostyle.Height(tileSubLineH),
+					mygostyle.Align(mygostyle.Center),
+				).Children(func() {
+					skeleton(1, 8).Style(
+						mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(sizeFn() * subFrac) }),
+					)
+				})
+			}
+		})
 	})
 }
 
