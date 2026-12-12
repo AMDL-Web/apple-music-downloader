@@ -7201,13 +7201,13 @@ func (msgs Messages) FieldLyricsFilesLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsFilesLabel", nil)
 }
 
-// FieldLyricsTimingLabel says "Lyrics timing"
+// FieldLyricsTimingLabel says "Default lyrics timing"
 // in the language the app shows.
 func FieldLyricsTimingLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsTimingLabel() })
 }
 
-// FieldLyricsTimingLabel says "Lyrics timing"
+// FieldLyricsTimingLabel says "Default lyrics timing"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsTimingLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsTimingLabel", nil)
@@ -7237,13 +7237,13 @@ func (msgs Messages) FieldOptWordByWord() string {
 	return Catalog.Format(msgs.locale, "fieldOptWordByWord", nil)
 }
 
-// FieldLyricsExtrasLabel says "Extra lines in LRC"
+// FieldLyricsExtrasLabel says "Default LRC extra lines"
 // in the language the app shows.
 func FieldLyricsExtrasLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsExtrasLabel() })
 }
 
-// FieldLyricsExtrasLabel says "Extra lines in LRC"
+// FieldLyricsExtrasLabel says "Default LRC extra lines"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsExtrasLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsExtrasLabel", nil)
@@ -7283,6 +7283,54 @@ func FieldOptRomanization() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptRomanization() string {
 	return Catalog.Format(msgs.locale, "fieldOptRomanization", nil)
+}
+
+// FieldLyricsFileTimingLabel says "LRC file timing"
+// in the language the app shows.
+func FieldLyricsFileTimingLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsFileTimingLabel() })
+}
+
+// FieldLyricsFileTimingLabel says "LRC file timing"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsFileTimingLabel() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsFileTimingLabel", nil)
+}
+
+// FieldLyricsFileExtrasLabel says "LRC file extra lines"
+// in the language the app shows.
+func FieldLyricsFileExtrasLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsFileExtrasLabel() })
+}
+
+// FieldLyricsFileExtrasLabel says "LRC file extra lines"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsFileExtrasLabel() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsFileExtrasLabel", nil)
+}
+
+// FieldOptFollowLyrics says "Use defaults"
+// in the language the app shows.
+func FieldOptFollowLyrics() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptFollowLyrics() })
+}
+
+// FieldOptFollowLyrics says "Use defaults"
+// in the language of msgs.
+func (msgs Messages) FieldOptFollowLyrics() string {
+	return Catalog.Format(msgs.locale, "fieldOptFollowLyrics", nil)
+}
+
+// FieldOptBothLyricsExtras says "Translation + romanization"
+// in the language the app shows.
+func FieldOptBothLyricsExtras() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptBothLyricsExtras() })
+}
+
+// FieldOptBothLyricsExtras says "Translation + romanization"
+// in the language of msgs.
+func (msgs Messages) FieldOptBothLyricsExtras() string {
+	return Catalog.Format(msgs.locale, "fieldOptBothLyricsExtras", nil)
 }
 
 // FieldMaxJobsLabel says "Jobs at once"

@@ -627,7 +627,7 @@ func TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload(t *testing.T) {
 			job: domain.Job{ID: "job-1"}, item: &domain.JobItem{ID: "item-1", JobID: "job-1"},
 			reporter: &recordingReporter{}, song: song, codec: "aac", quality: "256Kbps",
 			awaitEnrich: func(context.Context) (trackLyrics, []byte, error) {
-				return trackLyrics{lrc: "[00:01.00]hello async"}, wantCover, nil
+				return trackLyrics{embedded: "[00:01.00]hello async", lrc: "[00:01.00]sidecar"}, wantCover, nil
 			},
 			staged: stagedFile{size: 10}, outPath: filepath.Join(cfg.Download.DownloadsDir, "out.m4a"),
 			labels: enhancedOutputLabels,
@@ -637,8 +637,8 @@ func TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload(t *testing.T) {
 		if !bytes.Equal(taggedCover, wantCover) {
 			t.Fatalf("tagged cover = %q, want %q", taggedCover, wantCover)
 		}
-		if taggedLyrics != "[00:01.00]hello async" || string(stagedSidecar) != "[00:01.00]hello async" {
-			t.Fatalf("tagged lyrics = %q, sidecar = %q, want [00:01.00]hello async", taggedLyrics, stagedSidecar)
+		if taggedLyrics != "[00:01.00]hello async" || string(stagedSidecar) != "[00:01.00]sidecar" {
+			t.Fatalf("tagged lyrics = %q, sidecar = %q, want separate tag and file lyrics", taggedLyrics, stagedSidecar)
 		}
 	})
 }

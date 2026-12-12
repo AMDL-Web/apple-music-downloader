@@ -234,7 +234,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	embedded := ""
 	if d.cfg.Download.EmbedLyrics {
-		embedded = lyrics.lrc
+		embedded = lyrics.embedded
 	}
 	convertToFLAC := out.codec == "alac" && d.cfg.Download.LosslessFormat == config.LosslessFormatFLAC
 	alreadyFLAC := convertToFLAC && out.staged.codec == "flac"

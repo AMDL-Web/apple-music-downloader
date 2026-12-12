@@ -759,7 +759,7 @@ func (r *trackRun) writeLyrics(ctx context.Context, path string) error {
 		}
 	}
 	if cfg.EmbedLyrics {
-		if err := r.media.rewriteLyrics(ctx, path, r.lyrics.lrc); err != nil {
+		if err := r.media.rewriteLyrics(ctx, path, r.lyrics.embedded); err != nil {
 			return err
 		}
 	}

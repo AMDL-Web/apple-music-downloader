@@ -270,8 +270,8 @@ whose media-user-token it carries.
 
 Everything else is derived from that one document:
 
-- `download.embed_lyrics` — write LRC into the MP4 tag.
-- `download.lyrics_files` — sidecars next to the audio: `lrc` (the same LRC as the tag)
+- `download.embed_lyrics` — write LRC into the audio tag.
+- `download.lyrics_files` — sidecars next to the audio: `lrc` (uses the tag settings by default)
   and `ttml` (Apple's document unchanged, which keeps word timing, the translation, the
   romanization, background vocals and duet voices). A song with only plain-text lyrics
   gets no `.ttml`, even when Apple wraps it in a TTML document marked
@@ -281,6 +281,23 @@ Everything else is derived from that one document:
   word stay line by line. Background vocals stay on their line, in Apple's parentheses.
 - `download.lyrics_extras` — `translation`, `pronunciation` (romanization) as extra LRC
   lines with the line's timestamp, skipped when they read the same as the line.
+- `download.lyrics_file_timing` and `download.lyrics_file_extras` override only the
+  `.lrc` file. Each defaults to `""` and follows its corresponding setting above, even
+  with embedding off. Timing accepts `line` or `word`. Extra lines accept `none`,
+  `translation`, `pronunciation` or `both`.
+
+For example, to embed line-timed lyrics with a translation and save word-timed
+lyrics without extra lines, use the following settings for downloads and lyrics refreshes.
+
+```yaml
+download:
+  embed_lyrics: true
+  lyrics_timing: line
+  lyrics_extras: [translation]
+  lyrics_files: [lrc]
+  lyrics_file_timing: word
+  lyrics_file_extras: none
+```
 
 A lyrics fetch or conversion failure never aborts the audio download: the file is saved
 without lyrics and the item's status explains why. Each item also carries a

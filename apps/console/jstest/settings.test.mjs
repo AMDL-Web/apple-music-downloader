@@ -95,6 +95,27 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   assert.equal(fieldDisabled('download.cover_size', at({})), false, 'a field without a rule is never disabled');
 });
 
+test('LRC file overrides follow independently and reset without changing the tag', () => {
+  const base = flattenConfig({ download: {
+    embed_lyrics: false, lyrics_files: ['lrc'], lyrics_timing: 'line', lyrics_extras: ['translation'],
+    lyrics_file_timing: 'word', lyrics_file_extras: '',
+  } });
+  const values = { ...base };
+  const off = (key) => fieldDisabled('download.' + key, (k) => values[k]);
+  assert.equal(off('lyrics_timing'), true);
+  assert.equal(off('lyrics_extras'), false);
+  assert.equal(off('lyrics_file_timing'), false);
+  assert.equal(off('lyrics_file_extras'), false);
+  values['download.lyrics_file_timing'] = '';
+  values['download.lyrics_file_extras'] = 'none';
+  assert.equal(off('lyrics_timing'), false);
+  assert.equal(off('lyrics_extras'), true);
+  assert.deepEqual(buildPatch(base, values), { download: { lyrics_file_timing: '', lyrics_file_extras: 'none' } });
+  values['download.lyrics_files'] = ['ttml'];
+  assert.equal(off('lyrics_file_timing'), true);
+  assert.equal(off('lyrics_file_extras'), true);
+});
+
 test('flattenConfig and changedKeys', () => {
   const flat = flattenConfig(CONFIG);
   assert.equal(flat['download.max_attempts'], 3);

@@ -316,6 +316,30 @@ export const FIELDS = [
   },
   { key: 'download.embed_lyrics', section: 'lyrics_artwork', type: 'switch', label: 'Embed lyrics in each track', defaultValue: true },
   {
+    key: 'download.lyrics_timing',
+    section: 'lyrics_artwork',
+    type: 'select',
+    label: 'Default lyrics timing',
+    help: 'Word by word uses Enhanced LRC when available.',
+    defaultValue: 'line',
+    options: [
+      { value: 'line', label: 'Line by line' },
+      { value: 'word', label: 'Word by word' },
+    ],
+  },
+  {
+    key: 'download.lyrics_extras',
+    section: 'lyrics_artwork',
+    type: 'set',
+    label: 'Default LRC extra lines',
+    help: 'Translations follow the catalog language.',
+    defaultValue: [],
+    options: [
+      { value: 'translation', label: 'Translation' },
+      { value: 'pronunciation', label: 'Romanization' },
+    ],
+  },
+  {
     key: 'download.lyrics_files',
     section: 'lyrics_artwork',
     type: 'set',
@@ -328,27 +352,29 @@ export const FIELDS = [
     ],
   },
   {
-    key: 'download.lyrics_timing',
+    key: 'download.lyrics_file_timing',
     section: 'lyrics_artwork',
     type: 'select',
-    label: 'Lyrics timing',
-    help: 'Word by word uses Enhanced LRC when available.',
-    defaultValue: 'line',
+    label: 'LRC file timing',
+    defaultValue: '',
     options: [
+      { value: '', label: 'Use defaults' },
       { value: 'line', label: 'Line by line' },
       { value: 'word', label: 'Word by word' },
     ],
   },
   {
-    key: 'download.lyrics_extras',
+    key: 'download.lyrics_file_extras',
     section: 'lyrics_artwork',
-    type: 'set',
-    label: 'Extra lines in LRC',
-    help: 'Translations follow the catalog language.',
-    defaultValue: [],
+    type: 'select',
+    label: 'LRC file extra lines',
+    defaultValue: '',
     options: [
+      { value: '', label: 'Use defaults' },
+      { value: 'none', label: 'None' },
       { value: 'translation', label: 'Translation' },
       { value: 'pronunciation', label: 'Romanization' },
+      { value: 'both', label: 'Translation + romanization' },
     ],
   },
   // Jobs
@@ -503,6 +529,8 @@ export const BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
 export const fieldByKey = (key) => BY_KEY.get(key);
 
 const has = (list, v) => Array.isArray(list) && list.includes(v);
+const savesLRC = (v) => has(v('download.lyrics_files'), 'lrc');
+const usesLyricsDefault = (override) => (v) => v('download.embed_lyrics') === true || (savesLRC(v) && !v(override));
 // Fields that apply only while another value allows them: shown disabled,
 // never hidden, so the section keeps its height when a switch flips.
 const REQUIRES = {
@@ -512,8 +540,10 @@ const REQUIRES = {
   'download.embed_cover_size': (v) => v('download.embed_cover') === true,
   'download.embed_cover_format': (v) => v('download.embed_cover') === true,
   'download.motion_cover_quality': (v) => Array.isArray(v('download.motion_cover_files')) && v('download.motion_cover_files').length > 0,
-  'download.lyrics_timing': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
-  'download.lyrics_extras': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
+  'download.lyrics_timing': usesLyricsDefault('download.lyrics_file_timing'),
+  'download.lyrics_file_timing': savesLRC,
+  'download.lyrics_extras': usesLyricsDefault('download.lyrics_file_extras'),
+  'download.lyrics_file_extras': savesLRC,
 };
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

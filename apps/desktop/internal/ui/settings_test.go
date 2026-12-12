@@ -975,3 +975,48 @@ func TestAccountAndSetupScreensShowBackendLoginErrorDetail(t *testing.T) {
 		}
 	})
 }
+
+func TestSettingsLyricsFileOverrides(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, until := demoApp(t)
+	a.GoSettings("lyrics_artwork")
+	tt := stillTester(a.View, 1280, 1450)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool { return a.Store.Config.Values != nil })
+	for range 6 {
+		tt.Frame()
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	saved := func(key, want string) {
+		t.Helper()
+		until(func() bool {
+			return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download."+key)) == want
+		})
+		tt.Frame()
+	}
+	click("LRC")
+	saved("lyrics_files", "[lrc]")
+	click("LRC file timing")
+	click("Word by word")
+	saved("lyrics_file_timing", "word")
+	click("LRC file extra lines")
+	click("None")
+	saved("lyrics_file_extras", "none")
+	if a.Store.Config.Value("download.lyrics_timing") != "line" || len(strs(a.Store.Config.Value("download.lyrics_extras"))) != 0 {
+		t.Fatal("changing the file changed the embedded lyrics settings")
+	}
+	click("LRC file timing")
+	click("Use defaults")
+	saved("lyrics_file_timing", "")
+	if a.Store.Config.Value("download.lyrics_file_extras") != "none" {
+		t.Fatal("resetting file timing reset extra lines too")
+	}
+}

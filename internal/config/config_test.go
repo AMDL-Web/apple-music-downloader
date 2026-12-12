@@ -405,6 +405,8 @@ func TestLoadRejects(t *testing.T) {
 		{"duplicate motion cover file", "download:\n  motion_cover_files: [square, square]\n", "motion_cover_files"},
 		{"unknown motion cover quality", "download:\n  motion_cover_quality: av1\n", "motion_cover_quality"},
 		{"unknown lyrics timing", "download:\n  lyrics_timing: syllable\n", "lyrics_timing"},
+		{"unknown file timing", "download:\n  lyrics_file_timing: syllable\n", "lyrics_file_timing"},
+		{"unknown file extras", "download:\n  lyrics_file_extras: romanization\n", "lyrics_file_extras"},
 		// 1.x lyrics keys are gone in 2.0; a config that still has one must
 		// fail loudly instead of silently dropping the setting.
 		{"removed save_lyrics_file", "download:\n  save_lyrics_file: true\n", "save_lyrics_file"},

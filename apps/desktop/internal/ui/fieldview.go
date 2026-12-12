@@ -141,7 +141,13 @@ func (a *App) fieldOff(f *configField) bool {
 		return len(strs(a.configVal("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
 		on, _ := a.configVal("download.embed_lyrics").(bool)
-		return !on && !slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc")
+		override := "download.lyrics_file_timing"
+		if f.key == "download.lyrics_extras" {
+			override = "download.lyrics_file_extras"
+		}
+		return !on && (!slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc") || valueText(a.configVal(override)) != "")
+	case "download.lyrics_file_timing", "download.lyrics_file_extras":
+		return !slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc")
 	case "library_sync.interval_minutes":
 		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on

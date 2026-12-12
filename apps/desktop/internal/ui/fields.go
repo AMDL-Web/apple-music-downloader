@@ -255,8 +255,6 @@ var configFields = []configField{
 			{value: "balanced", labelFn: locales.FieldOptMotionBalanced},
 		}},
 	{key: "download.embed_lyrics", section: "lyrics_artwork", group: "Lyrics", kind: fieldSwitch, labelFn: locales.FieldEmbedLyricsLabel},
-	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsFilesLabel,
-		options: []option{{value: "lrc", label: "LRC"}, {value: "ttml", label: "TTML"}}},
 	{key: "download.lyrics_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsTimingLabel,
 		options: []option{{value: "line", labelFn: locales.FieldOptLineByLine}, {value: "word", labelFn: locales.FieldOptWordByWord}}},
 	{key: "download.lyrics_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsExtrasLabel,
@@ -264,6 +262,22 @@ var configFields = []configField{
 		options: []option{
 			{value: "translation", labelFn: locales.FieldOptTranslation},
 			{value: "pronunciation", labelFn: locales.FieldOptRomanization},
+		}},
+	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsFilesLabel,
+		options: []option{{value: "lrc", label: "LRC"}, {value: "ttml", label: "TTML"}}},
+	{key: "download.lyrics_file_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileTimingLabel,
+		options: []option{
+			{value: "", labelFn: locales.FieldOptFollowLyrics},
+			{value: "line", labelFn: locales.FieldOptLineByLine},
+			{value: "word", labelFn: locales.FieldOptWordByWord},
+		}},
+	{key: "download.lyrics_file_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileExtrasLabel,
+		options: []option{
+			{value: "", labelFn: locales.FieldOptFollowLyrics},
+			{value: "none", labelFn: locales.StatusNone},
+			{value: "translation", labelFn: locales.FieldOptTranslation},
+			{value: "pronunciation", labelFn: locales.FieldOptRomanization},
+			{value: "both", labelFn: locales.FieldOptBothLyricsExtras},
 		}},
 
 	{key: "download.max_running_jobs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxJobsLabel,

@@ -203,6 +203,8 @@ type DownloadConfig struct {
 	LyricsFiles          []string `yaml:"lyrics_files" json:"lyrics_files"`
 	LyricsTiming         string   `yaml:"lyrics_timing" json:"lyrics_timing"`
 	LyricsExtras         []string `yaml:"lyrics_extras" json:"lyrics_extras"`
+	LyricsFileTiming     string   `yaml:"lyrics_file_timing" json:"lyrics_file_timing"`
+	LyricsFileExtras     string   `yaml:"lyrics_file_extras" json:"lyrics_file_extras"`
 	ALACMaxSampleRate    int      `yaml:"alac_max_sample_rate" json:"alac_max_sample_rate"`
 	ALACMaxBitDepth      int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	LosslessFormat       string   `yaml:"lossless_format" json:"lossless_format"`
@@ -352,6 +354,7 @@ func Default() Config {
 			SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
 			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
+			LyricsFileTiming: "", LyricsFileExtras: "",
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,
 			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
 			CheckIntegrity:       true,
