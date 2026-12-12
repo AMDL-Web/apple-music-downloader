@@ -401,7 +401,7 @@ func TestLiveThemeSwitchPreservesFocusInputAndToggleAnimation(t *testing.T) {
 	for range 15 {
 		att.Advance(40 * time.Millisecond)
 	}
-	box, ok := att.Find("Library sync for a@icloud.com · United States")
+	box, ok := att.Find("Auto-download for a@icloud.com · United States")
 	if !ok {
 		t.Fatalf("missing Library sync switch: %q", att.Texts())
 	}

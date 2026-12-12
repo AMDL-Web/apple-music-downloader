@@ -283,7 +283,7 @@ func TestMyGoMigrationSettingsNavSmoothScroll(t *testing.T) {
 
 	st := a.scrollState("settings")
 	y0 := st.Y()
-	if err := tt.Click("Appearance"); err != nil {
+	if err := tt.Click("General"); err != nil {
 		t.Fatalf("click Appearance: %v", err)
 	}
 	y1 := st.Y()

@@ -197,26 +197,6 @@ func (a *App) connectionSettings() {
 			})
 		})
 
-		ui.Show(func() bool {
-			_ = a.sig.revSettingsForm.Get()
-			_ = a.sig.appRuntime.Get()
-			return d.Mode == mode.Standalone
-		}, func() {
-			awakeSig := ui.NewSignal(a.Settings.KeepAwake)
-			ui.Watch(func() bool {
-				_ = a.sig.revSettingsForm.Get()
-				_ = a.sig.appRuntime.Get()
-				return a.Settings.KeepAwake
-			}, func(v, _ bool) {
-				awakeSig.Set(v)
-			})
-			settingRow("awake", awakeSig, locales.SettingsKeepAwakeTitle(), locales.SettingsKeepAwakeHelp()).OnChange(func() {
-				next := a.Settings
-				next.KeepAwake = awakeSig.Peek()
-				a.Act.ApplySettings(next)
-				a.Sync()
-			})
-		})
 	})
 }
 
@@ -312,6 +292,26 @@ func (a *App) appearanceSettings() {
 		f.draft.Notify = on
 		a.Act.ApplySettings(next)
 		a.Sync()
+	})
+	ui.Show(func() bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.Settings.Mode == mode.Standalone
+	}, func() {
+		awakeSig := ui.NewSignal(a.Settings.KeepAwake)
+		ui.Watch(func() bool {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.appRuntime.Get()
+			return a.Settings.KeepAwake
+		}, func(v, _ bool) {
+			awakeSig.Set(v)
+		})
+		settingRow("awake", awakeSig, locales.SettingsKeepAwakeTitle(), locales.SettingsKeepAwakeHelp()).OnChange(func() {
+			next := a.Settings
+			next.KeepAwake = awakeSig.Peek()
+			a.Act.ApplySettings(next)
+			a.Sync()
+		})
 	})
 }
 

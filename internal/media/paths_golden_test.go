@@ -11,6 +11,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/pathformat"
 )
 
 // The goldens in this file pin on-disk names. The "already downloaded" check
@@ -567,10 +568,10 @@ func TestQualitySuffixKeepsTheSuffixOfALongName(t *testing.T) {
 }
 
 func TestSafeNameCappedTrimsAtItsOwnCap(t *testing.T) {
-	if got := safeNameCapped("Song. Title", 6); got != "Song" {
+	if got := pathformat.CleanCapped("Song. Title", 6); got != "Song" {
 		t.Fatalf("safeNameCapped = %q, want %q", got, "Song")
 	}
-	if got := safeNameCapped("...", 6); got != "_" {
+	if got := pathformat.CleanCapped("...", 6); got != "_" {
 		t.Fatalf("safeNameCapped = %q, want _", got)
 	}
 }

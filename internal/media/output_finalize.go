@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -16,6 +15,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
+	"amdl/internal/pathformat"
 )
 
 // handleExistingOutput looks at outPath before anything is downloaded to it.
@@ -621,22 +621,9 @@ func stagingPrefix(dst string) string {
 	// os.CreateTemp substitutes a 10-digit uniquifier for the "*".
 	const overhead = len(".") + 10 + len(partSuffix)
 	if budget := maxStagingNameLen - overhead; len(name) > budget {
-		name = trimToRuneBoundary(name, budget)
+		name = pathformat.TrimBytes(name, budget)
 	}
 	return name + "."
-}
-
-func trimToRuneBoundary(s string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(s) <= limit {
-		return s
-	}
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return s[:limit]
 }
 
 // isStagedPart reports whether name is a copyIntoPlace staging file for the

@@ -1910,3 +1910,88 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The cover defaults and overrides share the lyrics control columns. */
+.cover-controls {
+  display: contents;
+}
+
+.cover-default {
+  font-weight: var(--w-medium);
+}
+
+.cover-controls .field-custom {
+  width: 100%;
+  min-width: 0;
+}
+
+.codec-settings[data-first-only] [data-sort-box="used"] .list-item:not(:first-child) {
+  opacity: 0.55;
+}
+
+@container (max-width: 680px) {
+  .cover-default {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (width > 680px) {
+  .setting-columns {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--s-5);
+  }
+
+  .setting-columns .field {
+    min-width: 0;
+    border: none;
+    padding: 0;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--s-2);
+  }
+
+  .setting-columns .field-control {
+    justify-self: stretch;
+  }
+
+  .setting-columns :is(.field-select .select, .field-number) {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .setting-columns .field[data-type="switch"] {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .setting-columns .field[data-type="switch"] .field-control {
+    grid-area: 1 / 1;
+  }
+
+  .setting-columns .field-changed {
+    display: none;
+  }
+
+  .codec-settings .field-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-3);
+    align-items: center;
+  }
+
+  .codec-settings .field[data-type="list"] {
+    display: contents;
+  }
+
+  .codec-settings .field[data-type="list"] > :not(.field-text) {
+    grid-column: 1 / -1;
+  }
+
+  .codec-settings .field[data-type="switch"] {
+    grid-area: 1 / 2;
+    border: none;
+    padding: 0;
+  }
+}

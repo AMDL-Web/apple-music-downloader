@@ -561,7 +561,7 @@ func TestSettingsTogglesRetainAnimationOnStateChange(t *testing.T) {
 		for range 15 {
 			tt.Advance(40 * time.Millisecond)
 		}
-		box, ok := tt.Find("Library sync for a@icloud.com · United States")
+		box, ok := tt.Find("Auto-download for a@icloud.com · United States")
 		if !ok {
 			t.Fatalf("missing Library sync switch: %q", tt.Texts())
 		}

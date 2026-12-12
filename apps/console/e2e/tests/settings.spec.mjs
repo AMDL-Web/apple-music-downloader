@@ -119,3 +119,43 @@ test('lyrics outputs can be changed, undone and saved independently', async ({ p
   await expect(lyrics).toBeVisible();
   expect(await lyrics.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
+
+test('cover overrides keep their values when embedding is turned off and back on', async ({ page }) => {
+  await open(page, '#/settings?section=lyrics_artwork');
+  const embed = page.getByRole('switch', { name: 'Embedded cover', exact: true });
+  const format = page.getByRole('combobox', { name: 'Embedded cover format' });
+  const size = page.getByRole('combobox', { name: 'Embedded cover size' });
+  await format.selectOption('png');
+  await size.selectOption('600x600');
+  await embed.click();
+  await expect(format).toBeDisabled();
+  await expect(size).toBeDisabled();
+  await expect(page.getByRole('combobox', { name: 'Cover format', exact: true })).toBeEnabled();
+  await embed.click();
+  await expect(format).toHaveValue('png');
+  await expect(size).toHaveValue('600x600');
+  await page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeHidden();
+  await page.reload();
+  await expect(size).toHaveValue('600x600');
+  await expect(format).toHaveValue('png');
+});
+
+test('verification and automatic downloads gate only their dependent controls', async ({ page }) => {
+  await open(page, '#/settings?section=quality');
+  const verify = page.getByRole('switch', { name: 'Check file integrity' });
+  const repair = page.getByRole('combobox', { name: 'ALAC frame repair' });
+  await verify.check();
+  await repair.selectOption('conceal');
+  await verify.uncheck();
+  await expect(repair).toBeDisabled();
+  await verify.check();
+  await expect(repair).toHaveValue('conceal');
+  await open(page, '#/settings?section=library_sync');
+  const automatic = page.getByRole('switch', { name: 'Auto-download new albums' });
+  await automatic.uncheck();
+  await expect(page.getByRole('textbox', { name: 'Check every' })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Full update' })).toBeEnabled();
+  await automatic.check();
+  await expect(page.getByRole('textbox', { name: 'Check every' })).toBeEnabled();
+});

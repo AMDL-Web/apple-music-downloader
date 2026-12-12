@@ -29,8 +29,6 @@ func (a *App) backendSection(id string) {
 	a.facts(id)
 	a.sectionFields(id)
 	switch id {
-	case "library_sync":
-		a.syncAccounts()
 	case "logging":
 		a.logExportRow()
 	case "server":
@@ -95,6 +93,9 @@ func (a *App) sectionFields(id string) {
 			return
 		}
 		if !key.loaded {
+			if id == "library_sync" {
+				a.syncAccounts()
+			}
 			if key.hasErr {
 				ui.Text(func() string {
 					_ = a.sig.revConfig.Get()
@@ -130,14 +131,20 @@ func (a *App) sectionFields(id string) {
 			if len(in) == 0 {
 				continue
 			}
-			if g == "Lyrics" {
-				a.lyricsSettings(in)
-				continue
-			}
-			if g != "" {
+			a.set.edit.init()
+			switch g {
+			case "Artwork", "Lyrics", "CoverFiles", "Lossless", "Parallel", "Library":
+				a.groupHeading(fieldGroupLabel(g), in)
+			case "":
+			default:
 				label(fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
 			}
-			if g == "Remote wrapper" {
+			switch g {
+			case "Artwork", "Lyrics":
+				a.outputSettings(g, in)
+			case "CoverFiles", "Lossless", "Parallel", "Library":
+				a.settingsColumns(g, in)
+			case "Remote wrapper":
 				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
 					a.remoteWrapperStatusRow()
 					ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
@@ -146,12 +153,19 @@ func (a *App) sectionFields(id string) {
 						}
 					})
 				})
-			} else {
+			default:
 				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+					if id == "quality" && g == "" {
+						a.codecSettings(in)
+						return
+					}
 					for _, f := range in {
 						a.fieldRow(f)
 					}
 				})
+			}
+			if g == "AutoDownload" {
+				a.syncAccounts()
 			}
 		}
 	})

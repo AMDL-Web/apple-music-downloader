@@ -3,17 +3,14 @@ package media
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
+
 	"strconv"
 	"strings"
-	"unicode"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/pathformat"
 )
-
-var invalidPathChars = regexp.MustCompile(`[\/\\<>:"|?*]`)
-var templateVariablePattern = regexp.MustCompile(`\{([A-Za-z]+)(:([^}]*))?\}`)
 
 type pathTemplateContext struct {
 	song            applemusic.Song
@@ -25,32 +22,9 @@ type pathTemplateContext struct {
 	artistSeparator string
 }
 
-// maxSegmentBytes caps one cleaned path segment. 255 bytes is the per-name
-// limit of every filesystem the downloads root realistically lives on; the
-// remaining 15 bytes hold ".m4a", a ".ttml" sidecar extension and most of the
-// staging suffix (stagingPrefix trims the rest).
-const maxSegmentBytes = 240
+const maxSegmentBytes = pathformat.MaxSegmentBytes
 
-// safeName cleans one path segment: reserved characters become "_", dots and
-// whitespace go from both ends (a leading dot would hide the file, a trailing
-// one or a trailing space breaks Windows and SMB clients), and the result is
-// capped at maxSegmentBytes on a rune boundary. Output names depend on every
-// rule here.
-func safeName(v string) string { return safeNameCapped(v, maxSegmentBytes) }
-
-// safeNameCapped is safeName with a byte cap of limit instead of
-// maxSegmentBytes, for a segment something is appended to afterwards.
-func safeNameCapped(v string, limit int) string {
-	v = invalidPathChars.ReplaceAllString(v, "_")
-	v = strings.TrimFunc(v, isDotOrSpace)
-	if len(v) > limit {
-		v = strings.TrimRightFunc(trimToRuneBoundary(v, limit), isDotOrSpace)
-	}
-	if v == "" {
-		return "_"
-	}
-	return v
-}
+func safeName(v string) string { return pathformat.Clean(v) }
 
 // outputCodecAndExt returns the effective output codec id (used by {Codec},
 // quality suffixes, and DB/UI display) and filename extension (".m4a" or
@@ -92,7 +66,7 @@ func qualitySuffixedPathWithExt(mainPath, codec, label, ext string) string {
 	}
 	suffix := " [" + safeName(inner) + "]"
 	base := stripAudioExt(filepath.Base(mainPath))
-	return filepath.Join(filepath.Dir(mainPath), safeNameCapped(base, maxSegmentBytes-len(suffix))+suffix+ext)
+	return filepath.Join(filepath.Dir(mainPath), pathformat.CleanCapped(base, maxSegmentBytes-len(suffix))+suffix+ext)
 }
 
 // fileNamesQuality reports whether the file-name segment of pattern names
@@ -100,10 +74,8 @@ func qualitySuffixedPathWithExt(mainPath, codec, label, ext string) string {
 // suffix is added.
 func fileNamesQuality(pattern string) bool {
 	segments := strings.Split(pattern, "/")
-	return segmentReferences(segments[len(segments)-1], "Codec", "Quality")
+	return pathformat.References(segments[len(segments)-1], "Codec", "Quality")
 }
-
-func isDotOrSpace(r rune) bool { return r == '.' || unicode.IsSpace(r) }
 
 // outputPath expands the task type's path template into the final audio path
 // (.m4a, or .flac when ALAC-to-FLAC conversion is active for an ALAC stream).
@@ -139,27 +111,6 @@ func collectionFolderPath(cfg config.Config, song applemusic.Song, collectionTyp
 	return filepath.Dir(outputPath(cfg, song, collectionType, 1, name, id, "", ""))
 }
 
-func segmentReferences(segment string, names ...string) bool {
-	for _, match := range templateVariablePattern.FindAllStringSubmatch(segment, -1) {
-		if match[2] != "" && !validTemplateSpec(match[1], match[3]) {
-			continue
-		}
-		for _, name := range names {
-			if match[1] == name {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func validTemplateSpec(name, spec string) bool {
-	if name == "ReleaseDate" {
-		return config.ValidReleaseDateLayout(spec)
-	}
-	return spec == "02d"
-}
-
 func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {
 	switch collectionType {
 	case applemusic.TypePlaylist:
@@ -178,30 +129,7 @@ func inLibrary(collectionType applemusic.URLType) bool {
 }
 
 func formatPattern(pattern string, ctx pathTemplateContext) string {
-	return templateVariablePattern.ReplaceAllStringFunc(pattern, func(match string) string {
-		parts := templateVariablePattern.FindStringSubmatch(match)
-		if len(parts) != 4 {
-			return match
-		}
-		value, ok := templateValue(parts[1], ctx)
-		if !ok {
-			return match
-		}
-		if parts[2] == "" {
-			return value
-		}
-		if parts[1] == "ReleaseDate" {
-			formatted, ok := config.FormatReleaseDate(value, parts[3])
-			if !ok {
-				return match
-			}
-			return formatted
-		}
-		if parts[3] == "02d" {
-			return fmt.Sprintf("%02d", atoi(value))
-		}
-		return match
-	})
+	return pathformat.Expand(pattern, func(key string) (string, bool) { return templateValue(key, ctx) })
 }
 
 func templateValue(key string, ctx pathTemplateContext) (string, bool) {
@@ -287,11 +215,6 @@ func formatArtistList(fallback string, artists []string, sep string) string {
 		return strings.Join(artists, sep)
 	}
 	return fallback
-}
-
-func atoi(v string) int {
-	i, _ := strconv.Atoi(v)
-	return i
 }
 
 // aacLCQualityLabel is the {Quality} value of every AAC-LC download, which

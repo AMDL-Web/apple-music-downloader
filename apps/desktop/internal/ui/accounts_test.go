@@ -42,13 +42,13 @@ func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 	ui.TakeTurn(t)
 	t.Run("none", func(t *testing.T) {
 		_, tt := accountsSettings([]client.Account{})
-		if tt.HasText("Apple library") || !tt.HasText("Log in with the Apple ID") {
+		if tt.HasText("Browse library") || !tt.HasText("Log in with the Apple ID") {
 			t.Errorf("no account: the login, no list: %q", tt.Texts())
 		}
 	})
 	t.Run("one", func(t *testing.T) {
 		_, tt := accountsSettings(threeAccounts()[:1])
-		for _, want := range []string{"a@icloud.com · United States", "Library sync", "Apple library", "Add account"} {
+		for _, want := range []string{"a@icloud.com · United States", "Auto-download", "Browse library", "Add account"} {
 			if !tt.HasText(want) {
 				t.Errorf("no %q: %q", want, tt.Texts())
 			}
@@ -71,7 +71,7 @@ func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 			t.Errorf("%d rows marked default", n)
 		}
 		missing, _ := tt.Find("Missing")
-		gb, _ := tt.Find("Library sync for United Kingdom")
+		gb, _ := tt.Find("Auto-download for United Kingdom")
 		if missing.H == 0 || missing.Y > gb.Y+gb.H || missing.Y+missing.H < gb.Y {
 			t.Errorf("the missing account's dot %+v is not on its row %+v", missing, gb)
 		}
@@ -225,7 +225,7 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	tt := liveTester(a)
 	tt.Frame()
 
-	if err := tt.Click("Library sync for b@icloud.com · Japan"); err != nil {
+	if err := tt.Click("Auto-download for b@icloud.com · Japan"); err != nil {
 		t.Fatal(err)
 	}
 	if !sv.Accounts[1].LibrarySync {
@@ -241,7 +241,7 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	}
 
 	tt.Frame()
-	if err := tt.Click("Apple library for a@icloud.com · United States"); err != nil {
+	if err := tt.Click("Browse library for a@icloud.com · United States"); err != nil {
 		t.Fatal(err)
 	}
 	if sv.Accounts[0].AppleLibrary {

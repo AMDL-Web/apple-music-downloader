@@ -77,10 +77,9 @@ export function flattenLibrarySync(sync) {
   };
 }
 
-/** One short line per account when there are several; nothing for one, whose figures are the head's. */
+/** Per-account automatic download status, separate from library browsing. */
 export function librarySyncLines(sync) {
   const list = sync && Array.isArray(sync.accounts) ? sync.accounts : [];
-  if (list.length < 2) return [];
   return list.map((a) => {
     const prefix = accountLabel(a) || a.account_id;
     let text;
