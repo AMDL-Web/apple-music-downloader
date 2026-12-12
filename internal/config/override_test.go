@@ -178,6 +178,8 @@ var overrideExclusions = map[string]bool{
 	"download.embed_lyrics":           true,
 	"download.lyrics_files":           true,
 	"download.lyrics_timing":          true,
+	"download.lyrics_file_timing":     true,
+	"download.lyrics_file_extras":     true,
 	"download.lyrics_extras":          true,
 	"download.check_integrity":        true,
 	"download.alac_escape_repair":     true,

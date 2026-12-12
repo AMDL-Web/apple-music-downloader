@@ -5011,13 +5011,13 @@ components:
             embed_lyrics:
               type: boolean
               description: >-
-                Embed the lyrics into the MP4 tag as LRC, shaped by lyrics_timing
+                Embed the lyrics into the audio tag as LRC, shaped by lyrics_timing
                 and lyrics_extras.
             lyrics_files:
               type: array
               description: >-
                 Lyrics sidecars written next to each track, each format at most
-                once: `lrc` holds the same LRC as the tag; `ttml` holds Apple's
+                once: `lrc` follows the tag settings by default. `ttml` holds Apple's
                 word-timed TTML unchanged, with the translation and romanization
                 (none for a song Apple only has plain-text lyrics for). Empty
                 writes no sidecar.
@@ -5041,6 +5041,21 @@ components:
               items:
                 type: string
                 enum: [translation, pronunciation]
+            lyrics_file_timing:
+              type: string
+              enum: ["", line, word]
+              default: ""
+              description: >-
+                Timing for the .lrc file only. Empty follows lyrics_timing,
+                including when embed_lyrics is off.
+            lyrics_file_extras:
+              type: string
+              enum: ["", none, translation, pronunciation, both]
+              default: ""
+              description: >-
+                Extra lines for the .lrc file only. Empty follows lyrics_extras,
+                including when embed_lyrics is off. `none` omits all extra lines
+                and `both` includes translation and romanization when available.
             alac_max_sample_rate:
               type: integer
               description: >-

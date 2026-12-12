@@ -292,6 +292,16 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.lyrics_timing must be line or word")
 	}
+	switch c.Download.LyricsFileTiming {
+	case "", "line", "word":
+	default:
+		return fmt.Errorf("download.lyrics_file_timing must be empty (follow lyrics_timing), line, or word")
+	}
+	switch c.Download.LyricsFileExtras {
+	case "", "none", "translation", "pronunciation", "both":
+	default:
+		return fmt.Errorf("download.lyrics_file_extras must be empty (follow lyrics_extras), none, translation, pronunciation, or both")
+	}
 	allowedLyricsExtras := map[string]struct{}{"translation": {}, "pronunciation": {}}
 	for _, extra := range c.Download.LyricsExtras {
 		if _, ok := allowedLyricsExtras[extra]; !ok {

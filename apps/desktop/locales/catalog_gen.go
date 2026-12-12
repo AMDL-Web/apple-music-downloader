@@ -7177,13 +7177,13 @@ func (msgs Messages) FieldOptMotionBalanced() string {
 	return Catalog.Format(msgs.locale, "fieldOptMotionBalanced", nil)
 }
 
-// FieldEmbedLyricsLabel says "Embed lyrics in each track"
+// FieldEmbedLyricsLabel says "Embedded lyrics"
 // in the language the app shows.
 func FieldEmbedLyricsLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedLyricsLabel() })
 }
 
-// FieldEmbedLyricsLabel says "Embed lyrics in each track"
+// FieldEmbedLyricsLabel says "Embedded lyrics"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedLyricsLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedLyricsLabel", nil)
@@ -7201,13 +7201,13 @@ func (msgs Messages) FieldLyricsFilesLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsFilesLabel", nil)
 }
 
-// FieldLyricsTimingLabel says "Lyrics timing"
+// FieldLyricsTimingLabel says "Embedded timing"
 // in the language the app shows.
 func FieldLyricsTimingLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsTimingLabel() })
 }
 
-// FieldLyricsTimingLabel says "Lyrics timing"
+// FieldLyricsTimingLabel says "Embedded timing"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsTimingLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsTimingLabel", nil)
@@ -7237,28 +7237,16 @@ func (msgs Messages) FieldOptWordByWord() string {
 	return Catalog.Format(msgs.locale, "fieldOptWordByWord", nil)
 }
 
-// FieldLyricsExtrasLabel says "Extra lines in LRC"
+// FieldLyricsExtrasLabel says "Embedded extra lines"
 // in the language the app shows.
 func FieldLyricsExtrasLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsExtrasLabel() })
 }
 
-// FieldLyricsExtrasLabel says "Extra lines in LRC"
+// FieldLyricsExtrasLabel says "Embedded extra lines"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsExtrasLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsExtrasLabel", nil)
-}
-
-// FieldLyricsExtrasHelp says "The translation is in the catalog language."
-// in the language the app shows.
-func FieldLyricsExtrasHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLyricsExtrasHelp() })
-}
-
-// FieldLyricsExtrasHelp says "The translation is in the catalog language."
-// in the language of msgs.
-func (msgs Messages) FieldLyricsExtrasHelp() string {
-	return Catalog.Format(msgs.locale, "fieldLyricsExtrasHelp", nil)
 }
 
 // FieldOptTranslation says "Translation"
@@ -7283,6 +7271,126 @@ func FieldOptRomanization() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptRomanization() string {
 	return Catalog.Format(msgs.locale, "fieldOptRomanization", nil)
+}
+
+// FieldLyricsFileTimingLabel says "LRC file timing"
+// in the language the app shows.
+func FieldLyricsFileTimingLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsFileTimingLabel() })
+}
+
+// FieldLyricsFileTimingLabel says "LRC file timing"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsFileTimingLabel() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsFileTimingLabel", nil)
+}
+
+// FieldLyricsFileExtrasLabel says "LRC file extra lines"
+// in the language the app shows.
+func FieldLyricsFileExtrasLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsFileExtrasLabel() })
+}
+
+// FieldLyricsFileExtrasLabel says "LRC file extra lines"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsFileExtrasLabel() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsFileExtrasLabel", nil)
+}
+
+// FieldOptFollowLyrics says "Match embedded"
+// in the language the app shows.
+func FieldOptFollowLyrics() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptFollowLyrics() })
+}
+
+// FieldOptFollowLyrics says "Match embedded"
+// in the language of msgs.
+func (msgs Messages) FieldOptFollowLyrics() string {
+	return Catalog.Format(msgs.locale, "fieldOptFollowLyrics", nil)
+}
+
+// FieldOptBothLyricsExtras says "Both"
+// in the language the app shows.
+func FieldOptBothLyricsExtras() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptBothLyricsExtras() })
+}
+
+// FieldOptBothLyricsExtras says "Both"
+// in the language of msgs.
+func (msgs Messages) FieldOptBothLyricsExtras() string {
+	return Catalog.Format(msgs.locale, "fieldOptBothLyricsExtras", nil)
+}
+
+// FieldLyricsOutput says "Output"
+// in the language the app shows.
+func FieldLyricsOutput() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsOutput() })
+}
+
+// FieldLyricsOutput says "Output"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsOutput() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsOutput", nil)
+}
+
+// FieldLyricsTiming says "Timing"
+// in the language the app shows.
+func FieldLyricsTiming() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsTiming() })
+}
+
+// FieldLyricsTiming says "Timing"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsTiming() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsTiming", nil)
+}
+
+// FieldLyricsExtras says "Extra lines"
+// in the language the app shows.
+func FieldLyricsExtras() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsExtras() })
+}
+
+// FieldLyricsExtras says "Extra lines"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsExtras() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsExtras", nil)
+}
+
+// FieldLyricsLRC says "LRC file"
+// in the language the app shows.
+func FieldLyricsLRC() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsLRC() })
+}
+
+// FieldLyricsLRC says "LRC file"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsLRC() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsLRC", nil)
+}
+
+// FieldLyricsTTML says "TTML file"
+// in the language the app shows.
+func FieldLyricsTTML() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsTTML() })
+}
+
+// FieldLyricsTTML says "TTML file"
+// in the language of msgs.
+func (msgs Messages) FieldLyricsTTML() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsTTML", nil)
+}
+
+// FieldLyricsOriginal says "Keep Apple Music’s original timing and text."
+// in the language the app shows.
+func FieldLyricsOriginal() string {
+	return i18n.Say(func(l string) string { return In(l).FieldLyricsOriginal() })
+}
+
+// FieldLyricsOriginal says "Keep Apple Music’s original timing and text."
+// in the language of msgs.
+func (msgs Messages) FieldLyricsOriginal() string {
+	return Catalog.Format(msgs.locale, "fieldLyricsOriginal", nil)
 }
 
 // FieldMaxJobsLabel says "Jobs at once"

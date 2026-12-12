@@ -33,6 +33,8 @@
       "library_path_format": "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
       "lossless_format": "alac",
       "lyrics_extras": [],
+      "lyrics_file_extras": "",
+      "lyrics_file_timing": "",
       "lyrics_files": [],
       "lyrics_timing": "line",
       "max_attempts": 3,

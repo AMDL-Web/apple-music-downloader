@@ -577,31 +577,28 @@ func TestSetFieldSelectedKeepsReadableAccentSoftLook(t *testing.T) {
 			a.GoSettings("lyrics_artwork")
 			a.Store.Server.Read = time.Now()
 			a.Store.Config.Values = map[string]any{"download": map[string]any{
-				"embed_lyrics":  true,
-				"lyrics_files":  []any{"lrc"},
-				"lyrics_timing": "line",
-				"lyrics_extras": []any{"pronunciation"},
+				"motion_cover_files": []any{"square"},
 			}}
 			tt := ui.NewTester(a.View, 1280, 1400)
 			tt.SetScale(1)
 			tt.SetDark(tc.dark)
 			tt.Frame()
 
-			if !tt.Checked("LRC") || tt.Checked("TTML") {
-				t.Fatalf("expected LRC checked and TTML unchecked (LRC=%v TTML=%v)", tt.Checked("LRC"), tt.Checked("TTML"))
+			if !tt.Checked("1:1 Square") || tt.Checked("3:4 Tall") {
+				t.Fatalf("expected 1:1 Square checked and 3:4 Tall unchecked (1:1 Square=%v 3:4 Tall=%v)", tt.Checked("1:1 Square"), tt.Checked("3:4 Tall"))
 			}
-			r, ok := tt.Find("LRC")
+			r, ok := tt.Find("1:1 Square")
 			if !ok {
-				t.Fatalf("missing LRC button in %q", tt.Texts())
+				t.Fatalf("missing 1:1 Square button in %q", tt.Texts())
 			}
 			img := tt.Image()
 			// Sample inner background padding inside the button (away from the 1px border and centered label).
 			bg := colorAt(img, int(r.X)+4, int(r.Y)+4)
 			if colorDist(bg, tc.k.Accent) < 40 {
-				t.Fatalf("%s: selected LRC button painted with solid Accent (%v), hiding Accent text", tc.name, bg)
+				t.Fatalf("%s: selected 1:1 Square button painted with solid Accent (%v), hiding Accent text", tc.name, bg)
 			}
 			if got := maxBoxContrast(img, r, bg); got < 2.5 {
-				t.Fatalf("%s: selected LRC label unreadable against interior fill %v (max contrast %.2f)", tc.name, bg, got)
+				t.Fatalf("%s: selected 1:1 Square label unreadable against interior fill %v (max contrast %.2f)", tc.name, bg, got)
 			}
 		})
 	}
@@ -974,4 +971,77 @@ func TestAccountAndSetupScreensShowBackendLoginErrorDetail(t *testing.T) {
 			t.Fatalf("setup missing backend diagnostic detail %q in %q", wantDetail, tt.Texts())
 		}
 	})
+}
+
+func TestSettingsLyricsFileOverrides(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, until := demoApp(t)
+	a.GoSettings("lyrics_artwork")
+	tt := stillTester(a.View, 1280, 1450)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool { return a.Store.Config.Values != nil })
+	for range 6 {
+		tt.Frame()
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	saved := func(key, want string) {
+		t.Helper()
+		until(func() bool {
+			return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download."+key)) == want
+		})
+		tt.Frame()
+	}
+	positions := func() []ui.Rect {
+		t.Helper()
+		var boxes []ui.Rect
+		for _, label := range []string{"Embedded timing", "Embedded extra lines", "LRC file timing", "LRC file extra lines", "TTML file"} {
+			box, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("cannot find %s", label)
+			}
+			boxes = append(boxes, box)
+		}
+		return boxes
+	}
+	before := positions()
+	if before[0].X != before[2].X || before[1].X != before[3].X || before[0].Y != before[1].Y || before[2].Y != before[3].Y {
+		t.Fatalf("lyrics controls do not align: %v", before)
+	}
+	click("TTML file")
+	saved("lyrics_files", "[ttml]")
+	click("LRC file")
+	saved("lyrics_files", "[lrc ttml]")
+	click("TTML file")
+	saved("lyrics_files", "[lrc]")
+	click("Embedded extra lines")
+	click("Both")
+	saved("lyrics_extras", "[translation pronunciation]")
+	click("LRC file timing")
+	click("Word by word")
+	saved("lyrics_file_timing", "word")
+	click("LRC file extra lines")
+	click("None")
+	saved("lyrics_file_extras", "none")
+	if a.Store.Config.Value("download.lyrics_timing") != "line" || len(strs(a.Store.Config.Value("download.lyrics_extras"))) != 2 {
+		t.Fatal("changing the file changed the embedded lyrics settings")
+	}
+	for i, box := range positions() {
+		if box != before[i] {
+			t.Fatalf("lyrics control %d moved on change: %v -> %v", i, before[i], box)
+		}
+	}
+	click("LRC file timing")
+	click("Match embedded")
+	saved("lyrics_file_timing", "")
+	if a.Store.Config.Value("download.lyrics_file_extras") != "none" {
+		t.Fatal("resetting file timing reset extra lines too")
+	}
 }

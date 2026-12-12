@@ -90,3 +90,32 @@ test('switching lossless format to FLAC offers the migration guide and steps thr
   await dialog.getByRole('button', { name: 'Close migration guide' }).click();
   await expect(dialog).toBeHidden();
 });
+
+test('lyrics outputs can be changed, undone and saved independently', async ({ page }) => {
+  await open(page, '#/settings?section=lyrics_artwork');
+  const lyrics = page.getByRole('region', { name: 'Lyrics', exact: true });
+  const lrc = lyrics.getByRole('switch', { name: 'LRC file' });
+  const ttml = lyrics.getByRole('switch', { name: 'TTML file' });
+  const timing = lyrics.getByRole('combobox', { name: 'LRC file timing' });
+  const extras = lyrics.getByRole('combobox', { name: 'Embedded extra lines' });
+  await ttml.check();
+  await expect(timing).toBeDisabled();
+  await lrc.check();
+  await lyrics.getByRole('button', { name: 'Undo the change to TTML file' }).click();
+  await expect(ttml).not.toBeChecked();
+  await expect(lrc).toBeChecked();
+  await timing.selectOption('word');
+  await extras.selectOption('both');
+  await expect(lyrics.getByRole('combobox', { name: 'LRC file extra lines' })).toHaveValue('');
+  const unsaved = page.getByRole('region', { name: 'Unsaved changes' });
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await expect(unsaved).toBeHidden();
+  await page.reload();
+  await expect(timing).toHaveValue('word');
+  await expect(extras).toHaveValue('both');
+  await expect(lyrics.getByRole('combobox', { name: 'Embedded timing' })).toHaveValue('line');
+  await expect(ttml).not.toBeChecked();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(lyrics).toBeVisible();
+  expect(await lyrics.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});

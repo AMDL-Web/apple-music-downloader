@@ -141,7 +141,13 @@ func (a *App) fieldOff(f *configField) bool {
 		return len(strs(a.configVal("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
 		on, _ := a.configVal("download.embed_lyrics").(bool)
-		return !on && !slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc")
+		override := "download.lyrics_file_timing"
+		if f.key == "download.lyrics_extras" {
+			override = "download.lyrics_file_extras"
+		}
+		return !on && (!slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc") || valueText(a.configVal(override)) != "")
+	case "download.lyrics_file_timing", "download.lyrics_file_extras":
+		return !slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc")
 	case "library_sync.interval_minutes":
 		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on
@@ -496,7 +502,7 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 			a.Sync()
 		})
 	case fieldSelect:
-		a.selectField(f, off)
+		a.selectField(f, off, 0)
 	case fieldNumber:
 		a.textField(f, func() string {
 			return valueText(a.configVal(f.key))
@@ -603,15 +609,25 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 	return in
 }
 
+// A saved set can arrive in either order, as JSON or as a pending edit.
+func (o option) matches(v any) bool {
+	if set, ok := o.value.([]string); ok {
+		actual := strs(v)
+		return !slices.ContainsFunc(set, func(x string) bool { return !slices.Contains(actual, x) }) &&
+			!slices.ContainsFunc(actual, func(x string) bool { return !slices.Contains(set, x) })
+	}
+	return valueText(o.value) == valueText(v)
+}
+
 // selectField chooses among the options; a custom one also takes any other
 // value matching its pattern through a box under it.
-func (a *App) selectField(f *configField, off func() bool) {
+func (a *App) selectField(f *configField, off func() bool, columnWidth float32) {
 	customLabel := locales.FieldCustom()
 	e := &a.set.edit
 	computeCur := func() (cur string, showCustom bool) {
 		v := a.configVal(f.key)
 		for _, o := range f.options {
-			if valueText(o.value) == valueText(v) {
+			if o.matches(v) {
 				cur = o.Label()
 			}
 		}
@@ -621,17 +637,17 @@ func (a *App) selectField(f *configField, off func() bool) {
 		}
 		return cur, showCustom
 	}
-	// As wide as its longest option.
-	width := float32(0)
-	for _, o := range f.options {
-		w := ui.ShapeText(o.Label(), style.FontSize(12.5), 0).Width
-		width = max(width, w)
+	width := columnWidth
+	if width == 0 {
+		// Standalone controls fit their longest option.
+		for _, o := range f.options {
+			width = max(width, ui.ShapeText(o.Label(), style.FontSize(12.5), 0).Width)
+		}
+		if f.custom {
+			width = max(width, ui.ShapeText(customLabel, style.FontSize(12.5), 0).Width)
+		}
+		width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
 	}
-	if f.custom {
-		w := ui.ShapeText(customLabel, style.FontSize(12.5), 0).Width
-		width = max(width, w)
-	}
-	width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
 	initCur := ui.Untrack(func() string {
 		cur, _ := computeCur()
 		return cur
@@ -922,6 +938,19 @@ func (a *App) tokenField(f *configField, off func() bool) {
 	})
 }
 
+// withOption preserves the field's display order and sends an empty list
+// instead of null when the last option is switched off.
+func (f *configField) withOption(items []string, value string, enabled bool) []string {
+	next := make([]string, 0, len(f.options))
+	for _, opt := range f.options {
+		id := valueText(opt.value)
+		if (id == value && enabled) || (id != value && slices.Contains(items, id)) {
+			next = append(next, id)
+		}
+	}
+	return next
+}
+
 // setField is a row of options to switch on and off; each change applies at
 // once, in the options' order.
 func (a *App) setField(f *configField, off func() bool) {
@@ -944,17 +973,7 @@ func (a *App) setField(f *configField, off func() bool) {
 			b.OnClick(func() {
 				items := strs(cf.Value(f.key))
 				on := slices.Contains(items, v)
-				var next []string
-				for _, p := range f.options {
-					pv := valueText(p.value)
-					if pv == v && !on || pv != v && slices.Contains(items, pv) {
-						next = append(next, pv)
-					}
-				}
-				if next == nil {
-					next = []string{}
-				}
-				a.Store.SetConfig(f.key, next)
+				a.Store.SetConfig(f.key, f.withOption(items, v, !on))
 				a.Sync()
 			})
 			// The fill, border and ink say it is on; the label keeps one

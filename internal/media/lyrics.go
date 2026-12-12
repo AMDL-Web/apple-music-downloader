@@ -14,13 +14,11 @@ import (
 	amlyrics "github.com/SyngUp/amcore-hiro-go/lyrics"
 )
 
-// trackLyrics is one track's lyrics in the forms its outputs take: lrc for
-// the tag and the .lrc sidecar, ttml for the .ttml sidecar. ttml is empty
-// when Apple only had plain text, which comes either as a bare string or as
-// a TTML document with itunes:timing="None".
+// trackLyrics holds the tag and sidecars derived from one lyrics request.
 type trackLyrics struct {
-	lrc  string
-	ttml string
+	embedded string
+	lrc      string
+	ttml     string
 }
 
 // sidecar is the content of the lyrics sidecar in format; "" writes none.
@@ -93,15 +91,15 @@ func fetchLyricsAsync(ctx context.Context, media mediaBackend, cfg config.Config
 	if err != nil {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: err}
 	}
-	lrc, convertErr := lyricsLRC(doc, dlCfg.LyricsTiming == "word", dlCfg.LyricsExtras)
+	lyrics, convertErr := renderLyrics(doc, dlCfg)
 	if convertErr != nil {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: convertErr}
 	}
-	if lrc == "" {
+	if lyrics.lrc == "" {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures}
 	}
 	return lyricsResult{
-		lyrics:   trackLyrics{lrc: lrc, ttml: ttmlSidecar(doc)},
+		lyrics:   lyrics,
 		status:   domain.LyricsFetched,
 		attempts: attempts,
 		failures: failures,
@@ -140,19 +138,18 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		_ = r.reporter.UpdateItem(ctx, item)
 		return nil
 	}
-	lrc, convertErr := lyricsLRC(doc, cfg.LyricsTiming == "word", cfg.LyricsExtras)
+	lyrics, convertErr := renderLyrics(doc, cfg)
 	switch {
 	case convertErr != nil:
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics conversion failed; continuing without embedded lyrics: " + convertErr.Error()
 		_ = r.reporter.UpdateItem(ctx, item)
-	case lrc == "":
+	case lyrics.lrc == "":
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics fetch returned an empty document; continuing without embedded lyrics"
 		_ = r.reporter.UpdateItem(ctx, item)
 	default:
-		r.lyrics = trackLyrics{lrc: lrc}
-		r.lyrics.ttml = ttmlSidecar(doc)
+		r.lyrics = lyrics
 		item.LyricsStatus = domain.LyricsFetched
 		_ = r.reporter.UpdateItem(ctx, item)
 		if lyricsAttempts > 1 {
@@ -162,18 +159,46 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 	return nil
 }
 
-// ttmlSidecar is the document the .ttml sidecar holds: doc itself when it is
-// TTML with timing, "" for plain text, whether bare or wrapped in TTML that
-// declares itunes:timing="None", which has nothing to sync.
-func ttmlSidecar(doc string) string {
-	return amlyrics.TTMLSidecar(doc)
-}
-
-// lyricsLRC renders the lyrics document as LRC via amcore-go/lyrics.
-func lyricsLRC(doc string, word bool, extras []string) (string, error) {
-	return amlyrics.ToLRC(doc, amlyrics.LRCOptions{
-		WordTiming:    word,
-		Translation:   slices.Contains(extras, "translation"),
-		Pronunciation: slices.Contains(extras, "pronunciation"),
-	})
+// renderLyrics shares the parsed document across both LRC outputs and only
+// formats it twice when both are requested with different settings.
+func renderLyrics(raw string, cfg config.DownloadConfig) (trackLyrics, error) {
+	doc, err := amlyrics.ParseTTML(raw)
+	if err != nil {
+		return trackLyrics{}, err
+	}
+	tag := amlyrics.LRCOptions{
+		WordTiming:    cfg.LyricsTiming == "word",
+		Translation:   slices.Contains(cfg.LyricsExtras, "translation"),
+		Pronunciation: slices.Contains(cfg.LyricsExtras, "pronunciation"),
+	}
+	// Without a requested .lrc, format with the defaults as before, including
+	// the empty-document and conversion checks for TTML-only jobs.
+	file := tag
+	if slices.Contains(cfg.LyricsFiles, "lrc") {
+		if cfg.LyricsFileTiming != "" {
+			file.WordTiming = cfg.LyricsFileTiming == "word"
+		}
+		if extra := cfg.LyricsFileExtras; extra != "" {
+			file.Translation = extra == "translation" || extra == "both"
+			file.Pronunciation = extra == "pronunciation" || extra == "both"
+		}
+	}
+	lrc, err := amlyrics.FormatLRC(doc, file)
+	if err != nil || lrc == "" {
+		return trackLyrics{}, err
+	}
+	out := trackLyrics{lrc: lrc}
+	if cfg.EmbedLyrics {
+		out.embedded = lrc
+		if file != tag {
+			out.embedded, err = amlyrics.FormatLRC(doc, tag)
+			if err != nil || out.embedded == "" {
+				return trackLyrics{}, err
+			}
+		}
+	}
+	if slices.Contains(cfg.LyricsFiles, "ttml") {
+		out.ttml = amlyrics.TTMLSidecar(raw)
+	}
+	return out, nil
 }

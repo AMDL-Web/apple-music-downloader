@@ -130,6 +130,10 @@ func (a *App) sectionFields(id string) {
 			if len(in) == 0 {
 				continue
 			}
+			if g == "Lyrics" {
+				a.lyricsSettings(in)
+				continue
+			}
 			if g != "" {
 				label(fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
 			}
