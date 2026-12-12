@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -667,5 +668,147 @@ func TestMeasureLoudnessUsesLudtForLossyStereoAndSkipsAtmos(t *testing.T) {
 	gotAtmos, err := m.measureLoudness(context.Background(), stagedFile{appleLoudness: al}, "ec3", 200000)
 	if err != nil || gotAtmos != nil {
 		t.Fatalf("measureLoudness(ec3) = (%+v, %v), want (nil, nil)", gotAtmos, err)
+	}
+}
+
+func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	proc := newMP4Processor(config.Default())
+	noopKey := func(int, bool) (ammp4.SampleDecrypter, error) {
+		return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
+	}
+
+	// Build two fragments totaling 80 packets (> alacLoudnessMaxBatchPackets) with
+	// different amplitudes so both parallel chunking and sequential histogram merge
+	// across fragments are exercised.
+	frag1 := buildSineALACPackets(48000, 16, 1000.0, math.Pow(10, -18.0/20.0), 40)
+	frag2 := buildSineALACPackets(48000, 16, 1000.0, math.Pow(10, -10.0/20.0), 40)
+	wire := buildTestALACFragmentedMP4WithLudt(t, 48000, 16, [][][]byte{frag1, frag2}, nil)
+
+	m4aPath := filepath.Join(dir, "streamed.m4a")
+	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(wire), m4aPath, noopKey, decryptToFlatOptions{
+		headReserveHint:   &headReserveHint{durationMS: 8000},
+		measureReplayGain: true,
+		workers:           4,
+	})
+	if err != nil {
+		t.Fatalf("decryptToFlatAudioFile: %v", err)
+	}
+	if res.pcmLoudness == nil {
+		t.Fatal("expected inline pcmLoudness from progressive M4A ALAC SampleObserver")
+	}
+
+	// Disk-based parallel analysis must match inline SampleObserver bit-for-bit.
+	diskRes, ok, err := analyzeALACFileLoudness(context.Background(), m4aPath)
+	if err != nil || !ok {
+		t.Fatalf("analyzeALACFileLoudness = (%+v, %v, %v)", diskRes, ok, err)
+	}
+
+	// Sequential (1-worker) analysis must also match bit-for-bit.
+	allPkts := append(append([][]byte(nil), frag1...), frag2...)
+	seqAnalyzer, err := newALACLoudnessAnalyzer(ammp4.ALACParams{
+		MaxSamplesPerFrame: 4096,
+		SampleSize:         16,
+		RiceHistoryMult:    40,
+		RiceInitialHistory: 10,
+		RiceLimit:          14,
+		Channels:           2,
+		SampleRate:         48000,
+	}, 48000, 1)
+	if err != nil {
+		t.Fatalf("newALACLoudnessAnalyzer: %v", err)
+	}
+	if err := seqAnalyzer.WritePackets(context.Background(), allPkts); err != nil {
+		t.Fatalf("seq WritePackets: %v", err)
+	}
+	seqRes, ok := seqAnalyzer.Result()
+	if !ok {
+		t.Fatal("seq Result returned ok=false")
+	}
+
+	for label, got := range map[string]trackLoudness{
+		"inline_observer": *res.pcmLoudness,
+		"disk_parallel":   diskRes,
+	} {
+		if got.LUFS != seqRes.LUFS || got.Peak != seqRes.Peak || got.DurationSec != seqRes.DurationSec {
+			t.Fatalf("%s mismatch vs sequential:\n got=%+v\nwant=%+v", label, got, seqRes)
+		}
+		if got.Hist == nil || seqRes.Hist == nil || *got.Hist != *seqRes.Hist {
+			t.Fatalf("%s histogram mismatch vs sequential", label)
+		}
+	}
+
+	// measureLoudness must reuse staged.pcmLoudness without re-opening disk.
+	m := realMedia{d: &Downloader{cfg: config.Default()}}
+	gotMeasured, err := m.measureLoudness(context.Background(), stagedFile{
+		path:        filepath.Join(dir, "nonexistent.m4a"),
+		pcmLoudness: res.pcmLoudness,
+	}, "alac", 8000)
+	if err != nil || gotMeasured == nil || gotMeasured.LUFS != seqRes.LUFS {
+		t.Fatalf("measureLoudness did not reuse inline pcmLoudness: (%+v, %v)", gotMeasured, err)
+	}
+}
+
+func TestALACLoudnessObserverEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// 1. Non-ALAC and multichannel streams are ignored cleanly.
+	for _, info := range []ammp4.SampleStreamInfo{
+		{Codec: "mp4a", Timescale: 44100},
+		{Codec: "ec-3", Timescale: 48000},
+		{Codec: "alac", Timescale: 48000, ALAC: &ammp4.ALACParams{MaxSamplesPerFrame: 4096, SampleSize: 24, Channels: 6}},
+	} {
+		obs := newALACLoudnessObserver(2)
+		if err := obs.OnInit(info); err != nil {
+			t.Fatalf("OnInit(%s): %v", info.Codec, err)
+		}
+		if err := obs.OnSamples(context.Background(), [][]byte{{0x01, 0x02}}, 0); err != nil {
+			t.Fatalf("OnSamples(%s): %v", info.Codec, err)
+		}
+		if _, ok := obs.Result(); ok {
+			t.Fatalf("Result(%s) = ok, want false", info.Codec)
+		}
+	}
+
+	// 2. Corrupt ALAC packets fail open (non-fatal to M4A muxing) and drop result.
+	validALAC := &ammp4.ALACParams{
+		MaxSamplesPerFrame: 4096,
+		SampleSize:         16,
+		RiceHistoryMult:    40,
+		RiceInitialHistory: 10,
+		RiceLimit:          14,
+		Channels:           2,
+		SampleRate:         48000,
+	}
+	obs := newALACLoudnessObserver(2)
+	if err := obs.OnInit(ammp4.SampleStreamInfo{
+		Codec:          "alac",
+		Timescale:      48000,
+		ALACSampleRate: 48000,
+		ALAC:           validALAC,
+	}); err != nil {
+		t.Fatalf("OnInit(alac): %v", err)
+	}
+	if err := obs.OnSamples(context.Background(), [][]byte{{0xff, 0xff}}, 0); err != nil {
+		t.Fatalf("corrupt packet should be non-fatal, got err=%v", err)
+	}
+	if _, ok := obs.Result(); ok {
+		t.Fatal("expected Result()=false after corrupt ALAC packet")
+	}
+
+	// 3. Context cancellation is propagated promptly.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	obs2 := newALACLoudnessObserver(2)
+	_ = obs2.OnInit(ammp4.SampleStreamInfo{
+		Codec:          "alac",
+		Timescale:      48000,
+		ALACSampleRate: 48000,
+		ALAC:           validALAC,
+	})
+	pkts := buildSineALACPackets(48000, 16, 1000.0, 0.25, 16)
+	if err := obs2.OnSamples(ctx, pkts, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OnSamples(canceled) = %v, want context.Canceled", err)
 	}
 }

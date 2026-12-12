@@ -422,7 +422,7 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		}
 	}
 	outputFLAC := m.wantProgressiveFLAC(req.codec)
-	measureRG := outputFLAC && m.cfg().Download.ReplayGain != config.ReplayGainOff
+	measureRG := (outputFLAC || req.codec == "alac") && m.cfg().Download.ReplayGain != config.ReplayGainOff
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
 		verifyInline:         verifyInline,
 		skipALACRepair:       skipALACRepair,
