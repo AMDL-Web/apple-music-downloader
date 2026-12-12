@@ -280,6 +280,31 @@ func TestTemplatePathsGolden(t *testing.T) {
 			path: func(cfg config.Config) string {
 				return outputPath(cfg, plain, applemusic.TypePlaylist, 1, "List", "pl.1", "", "")
 			}},
+		{name: "release date layout with dots in library folder", library: "lib/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}",
+			want: "downloads/lib/AC_DC/2024.05.17 - Album_ X",
+			path: func(cfg config.Config) string {
+				return libraryAlbumDir(cfg, applemusic.Collection{ID: "a1", Name: "Album: X", Artist: "AC/DC", ReleaseDate: "2024-05-17"})
+			}},
+		{name: "release date layout strips timestamp suffix", library: "lib/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}",
+			want: "downloads/lib/AC_DC/2024.05.17 - Album_ X",
+			path: func(cfg config.Config) string {
+				return libraryAlbumDir(cfg, applemusic.Collection{ID: "a1", Name: "Album: X", Artist: "AC/DC", ReleaseDate: "2024-05-17T00:00:00Z"})
+			}},
+		{name: "release date layout degrades partial year without dangling dots", library: "lib/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}",
+			want: "downloads/lib/AC_DC/2024 - Album_ X",
+			path: func(cfg config.Config) string {
+				return libraryAlbumDir(cfg, applemusic.Collection{ID: "a1", Name: "Album: X", Artist: "AC/DC", ReleaseDate: "2024"})
+			}},
+		{name: "release date compact YYMMDD in playlist", playlist: "lists/{ReleaseDate:YYMMDD} {AlbumName}/{SongNumber:02d}. {SongName}",
+			want: "downloads/lists/240517 Album X/01. Track One.m4a",
+			path: func(cfg config.Config) string {
+				return outputPath(cfg, compat, applemusic.TypePlaylist, 1, "List", "pl.1", "", "")
+			}},
+		{name: "unsupported release date spec kept literally", playlist: "lists/{ReleaseDate:02d} {SongName}",
+			want: "downloads/lists/{ReleaseDate_02d} Track One.m4a",
+			path: func(cfg config.Config) string {
+				return outputPath(cfg, compat, applemusic.TypePlaylist, 1, "List", "pl.1", "", "")
+			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 )
 
 var invalidPathChars = regexp.MustCompile(`[\/\\<>:"|?*]`)
-var templateVariablePattern = regexp.MustCompile(`\{([A-Za-z]+)(?::(02d))?\}`)
+var templateVariablePattern = regexp.MustCompile(`\{([A-Za-z]+)(:([^}]*))?\}`)
 
 type pathTemplateContext struct {
 	song            applemusic.Song
@@ -141,6 +141,9 @@ func collectionFolderPath(cfg config.Config, song applemusic.Song, collectionTyp
 
 func segmentReferences(segment string, names ...string) bool {
 	for _, match := range templateVariablePattern.FindAllStringSubmatch(segment, -1) {
+		if match[2] != "" && !validTemplateSpec(match[1], match[3]) {
+			continue
+		}
 		for _, name := range names {
 			if match[1] == name {
 				return true
@@ -148,6 +151,13 @@ func segmentReferences(segment string, names ...string) bool {
 		}
 	}
 	return false
+}
+
+func validTemplateSpec(name, spec string) bool {
+	if name == "ReleaseDate" {
+		return config.ValidReleaseDateLayout(spec)
+	}
+	return spec == "02d"
 }
 
 func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {
@@ -170,17 +180,27 @@ func inLibrary(collectionType applemusic.URLType) bool {
 func formatPattern(pattern string, ctx pathTemplateContext) string {
 	return templateVariablePattern.ReplaceAllStringFunc(pattern, func(match string) string {
 		parts := templateVariablePattern.FindStringSubmatch(match)
-		if len(parts) != 3 {
+		if len(parts) != 4 {
 			return match
 		}
 		value, ok := templateValue(parts[1], ctx)
 		if !ok {
 			return match
 		}
-		if parts[2] == "02d" {
+		if parts[2] == "" {
+			return value
+		}
+		if parts[1] == "ReleaseDate" {
+			formatted, ok := config.FormatReleaseDate(value, parts[3])
+			if !ok {
+				return match
+			}
+			return formatted
+		}
+		if parts[3] == "02d" {
 			return fmt.Sprintf("%02d", atoi(value))
 		}
-		return value
+		return match
 	})
 }
 

@@ -2,7 +2,7 @@
 // summaries. Pure: no DOM, so node --test covers it.
 
 import { FIELDS, FIELD_KEYS, BY_KEY } from './settings.js';
-import { templateUnknownVars } from './settings-template.js';
+import { templateInvalidSpecs, templateUnknownVars } from './settings-template.js';
 
 /** A ConfigResponse `config` as a flat {'section.key': value} map of its leaves. */
 export function flattenConfig(config) {
@@ -117,6 +117,8 @@ export function fieldWarning(field, v) {
   const listed = Array.isArray(field.options) && field.options.some((o) => o.value === v);
   if (!listed && field.pattern && typeof v === 'string' && !new RegExp(field.pattern).test(v)) return field.patternHint;
   if (field.type === 'template') {
+    const invalidSpecs = templateInvalidSpecs(v);
+    if (invalidSpecs.length) return `Unsupported format spec (rejected on save): ${invalidSpecs.join(', ')}.`;
     const unknown = templateUnknownVars(v);
     if (unknown.length) return `Not a known variable, kept literally: ${unknown.join(', ')}.`;
   }
