@@ -1760,6 +1760,8 @@
   "fieldDiscFolderLabel": "Multi-disc subfolder",
   "fieldDiscFolderHelp": "Skipped for single-disc albums.",
   "fieldDiscFolderHint": "CD'{DiscNumber}' or Disc '{DiscNumber}'",
+  "fieldTagsLabel": "Embedded tags",
+  "fieldTagsHelp": "Write checked tags to new M4A and FLAC downloads.",
   "fieldArtistSepLabel": "Multi-artist separator",
   "fieldArtistSepHelp": "e.g. \"; \"; blank keeps Apple’s wording.",
   "fieldCoverSizeLabel": "Cover size",

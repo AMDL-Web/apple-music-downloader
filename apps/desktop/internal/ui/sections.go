@@ -135,7 +135,7 @@ func (a *App) sectionFields(id string) {
 			switch g {
 			case "Artwork", "Lyrics", "CoverFiles", "Lossless", "Parallel", "Library":
 				a.groupHeading(fieldGroupLabel(g), in)
-			case "":
+			case "", "Tags":
 			default:
 				label(fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
 			}

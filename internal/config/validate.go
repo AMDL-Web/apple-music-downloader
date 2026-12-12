@@ -279,6 +279,14 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.motion_cover_quality must be hevc, h264, or balanced")
 	}
+	for i, tag := range c.Download.DisabledTags {
+		if !slices.Contains(EmbeddedTagNames(), tag) {
+			return fmt.Errorf("download.disabled_tags contains unsupported tag %q", tag)
+		}
+		if slices.Contains(c.Download.DisabledTags[:i], tag) {
+			return fmt.Errorf("download.disabled_tags lists %q twice", tag)
+		}
+	}
 	for i, format := range c.Download.LyricsFiles {
 		if format != "lrc" && format != "ttml" {
 			return fmt.Errorf("download.lyrics_files contains unsupported value %q; use lrc or ttml", format)
@@ -573,4 +581,18 @@ func validateWrapperConfig(w WrapperConfig) error {
 		}
 	}
 	return nil
+}
+
+// EmbeddedTagNames lists independently selectable tags in settings order.
+// Cover art and lyrics have separate controls. Both containers use the
+// Vorbis comment names as configuration keys.
+func EmbeddedTagNames() []string {
+	return []string{
+		"TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "COMPOSER",
+		"GENRE", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL",
+		"DATE", "RELEASETIME", "LABEL", "PUBLISHER", "PERFORMER",
+		"ARTISTS", "ALBUMARTISTS", "ISRC", "UPC", "COPYRIGHT",
+		"TITLESORT", "ARTISTSORT", "ALBUMSORT", "ALBUMARTISTSORT", "COMPOSERSORT",
+		"ITUNESALBUMID", "ITUNESARTISTID", "ITUNESCATALOGID", "ITUNESADVISORY",
+	}
 }
