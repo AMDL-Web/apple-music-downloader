@@ -62,6 +62,7 @@ type liveDecryptSession struct {
 	cleanupStaged func()
 	err           error
 	workDuration  time.Duration
+	waitDuration  time.Duration
 }
 
 func startLiveDecrypt(
@@ -223,6 +224,7 @@ func (s *liveDecryptSession) run(
 		s.mu.Lock()
 		s.err = decErr
 		s.workDuration = workDur
+		s.waitDuration = waitDur
 		s.mu.Unlock()
 		return
 	}
@@ -231,6 +233,7 @@ func (s *liveDecryptSession) run(
 	s.staged = staged
 	s.cleanupStaged = cleanup
 	s.workDuration = workDur
+	s.waitDuration = waitDur
 	s.mu.Unlock()
 }
 
