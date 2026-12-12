@@ -14,23 +14,13 @@ import (
 )
 
 const (
-	motionRecMinFrames = 24
-	motionRecMaxFrames = 96
-	motionRecMaxBytes  = 448 << 20 // keep full-Retina captures bounded in RAM/WASM
+	// Vector scene snapshots hold only compact display lists + owned glyph
+	// atlases (no full-window RGBA framebuffers), so 180 frames cover up to
+	// 3s at 60fps or 1.5s at 120Hz ProMotion with negligible memory.
+	motionRecMaxFrames = 180
 	tunePanelWidth     = 320
 	tuneScrubTrackW    = tunePanelWidth - 24
 )
-
-func motionRecFrameLimit(w, h int) int {
-	if w <= 0 || h <= 0 {
-		return motionRecMaxFrames
-	}
-	frameBytes := int64(w) * int64(h) * 4
-	if frameBytes <= 0 {
-		return motionRecMaxFrames
-	}
-	return max(motionRecMinFrames, min(int(motionRecMaxBytes/frameBytes), motionRecMaxFrames))
-}
 
 var icTunePlay = icon(`<path d="M5.5 3.8 12.2 8 5.5 12.2z"/>`)
 
@@ -48,20 +38,17 @@ type motionRecorder struct {
 	frames   []motionCapturedFrame
 	duration time.Duration
 
-	recording     bool
-	finishing     bool
-	finalizing    bool
-	capturing     bool
-	captureQueued bool
-	gen           uint64
-	maxFrames     int
-	startAt       time.Time
-	slow          float32
-	expectedDur   time.Duration
-	minWallGap    time.Duration
-	lastCapWall   time.Time
-	pendingAt     time.Duration
-	recLoop       *ui.FrameLoop
+	recording   bool
+	finishing   bool
+	finalizing  bool
+	gen         uint64
+	startAt     time.Time
+	slow        float32
+	expectedDur time.Duration
+	minWallGap  time.Duration
+	lastCapWall time.Time
+	pendingAt   time.Duration
+	recLoop     *ui.FrameLoop
 
 	viewing    bool
 	playing    bool
@@ -80,7 +67,6 @@ func (r *motionRecorder) stopRecording() {
 	r.recording = false
 	r.finishing = false
 	r.finalizing = false
-	r.captureQueued = false
 	if r.recLoop != nil {
 		r.recLoop.Stop()
 	}
@@ -331,39 +317,16 @@ func (a *App) bumpTune() {
 }
 
 func (a *App) hasCapture() bool {
-	return a.CaptureFrame != nil || a.Capture != nil
+	return a.uiCtx() != nil
 }
 
-func (a *App) captureMotionBitmap() ui.ImageSource {
-	r := &a.tune.rec
-	if r.capturing {
-		return nil
-	}
-	r.capturing = true
-	defer func() { r.capturing = false }()
-	if a.CaptureFrame != nil {
-		img, err := a.CaptureFrame()
-		if err == nil && img != nil {
-			return ui.NewBitmap(img)
-		}
-	}
-	if a.Capture != nil {
-		pngBytes, err := a.Capture()
-		if err == nil && len(pngBytes) > 0 {
-			if bm, err := ui.DecodeBitmap(pngBytes); err == nil && bm != nil {
-				return bm
-			}
-		}
-	}
-	return nil
-}
-
-// beginMotionCapture starts an exact animation-bounded frame capture right
-// before a UI transition mutates state, grabbing frame 0 immediately and
-// sampling real frames until virtualDur elapses or finishMotionCapture is
+// beginMotionCapture starts an exact animation-bounded vector scene capture
+// right before a UI transition mutates state, snapshotting frame 0 immediately
+// via Context.Snapshot and capturing each transition frame via
+// Context.SnapshotNext until virtualDur elapses or finishMotionCapture is
 // called. It is a no-op when the Ctrl+Option+M panel is closed.
 func (a *App) beginMotionCapture(label string, virtualDur time.Duration) {
-	if !a.PageMotion || !a.tune.open || !a.hasCapture() || virtualDur <= 0 {
+	if !a.PageMotion || !a.tune.open || virtualDur <= 0 {
 		return
 	}
 	c := a.uiCtx()
@@ -371,29 +334,23 @@ func (a *App) beginMotionCapture(label string, virtualDur time.Duration) {
 		return
 	}
 	r := &a.tune.rec
-	// Stop any active recording before capturing frame 0 so a native
-	// CapturePage call that flushes dirty state cannot re-enter stepMotionRecord.
 	r.stopRecording()
 	r.stopPlayback(true)
 	r.frames = r.frames[:0]
 	r.cursor = 0
 	r.playPos = 0
-	r.maxFrames = motionRecMaxFrames
 
-	if img0 := a.captureMotionBitmap(); img0 != nil {
-		r.frames = append(r.frames, motionCapturedFrame{at: 0, img: img0})
-		w, h := ui.ImageSize(img0)
-		r.maxFrames = motionRecFrameLimit(int(w), int(h))
+	if snap0 := c.Snapshot(); snap0 != nil {
+		r.frames = append(r.frames, motionCapturedFrame{at: 0, img: snap0})
 	}
 	slow := a.tune.slow()
 	wallDur := a.tune.scaleDuration(virtualDur)
-	minGap := max(15*time.Millisecond, wallDur/time.Duration(r.maxFrames))
+	minGap := max(8*time.Millisecond, wallDur/motionRecMaxFrames)
 
 	r.label = label
 	r.recording = true
 	r.finishing = false
 	r.finalizing = false
-	r.captureQueued = false
 	r.startAt = c.Now()
 	r.slow = slow
 	r.expectedDur = virtualDur
@@ -446,12 +403,10 @@ func (a *App) sealMotionRecording() {
 	a.bumpTune()
 }
 
-// postMotionCapture schedules a frame read on the main thread AFTER the
-// current engine.frame finishes layout, paint, and present. Native
-// Window.CapturePage re-enters engine.frame when dirty, so calling it
-// synchronously inside ui.OnFrame causes unbounded recursion and a stack
-// overflow; posting runs once e.inFrame and e.dirty are clear.
-func (a *App) postMotionCapture(c *ui.Context, gen uint64, at time.Duration, seal bool) {
+// requestSceneSnapshot asks the UI engine to capture the vector scene of the
+// current frame during paint (omitting OverlayUnrecorded debugger layers) and
+// deliver it right after present.
+func (a *App) requestSceneSnapshot(c *ui.Context, gen uint64, at time.Duration, seal bool) {
 	r := &a.tune.rec
 	if c == nil {
 		if seal && r.gen == gen {
@@ -459,29 +414,15 @@ func (a *App) postMotionCapture(c *ui.Context, gen uint64, at time.Duration, sea
 		}
 		return
 	}
-	if !seal {
-		r.captureQueued = true
-	}
-	c.Post(func() {
-		if !seal {
-			r.captureQueued = false
-		}
+	c.SnapshotNext(func(bm *ui.Bitmap) {
 		if r.gen != gen {
 			return
 		}
-		if img := a.captureMotionBitmap(); img != nil {
-			if len(r.frames) == 0 {
-				w, h := ui.ImageSize(img)
-				r.maxFrames = motionRecFrameLimit(int(w), int(h))
-			}
-			limit := r.maxFrames
-			if limit <= 0 {
-				limit = motionRecMaxFrames
-			}
+		if bm != nil {
 			if seal && len(r.frames) > 0 && r.frames[len(r.frames)-1].at == at {
-				r.frames[len(r.frames)-1].img = img
-			} else if len(r.frames) < limit || seal {
-				r.frames = append(r.frames, motionCapturedFrame{at: at, img: img})
+				r.frames[len(r.frames)-1].img = bm
+			} else if len(r.frames) < motionRecMaxFrames || seal {
+				r.frames = append(r.frames, motionCapturedFrame{at: at, img: bm})
 			}
 		}
 		if seal {
@@ -491,15 +432,13 @@ func (a *App) postMotionCapture(c *ui.Context, gen uint64, at time.Duration, sea
 }
 
 // stepMotionRecord runs inside ui.OnFrame (before layout & paint of f.Now).
-// Each sampled tick schedules a post-frame capture via Context.Post so the
-// newly painted frame for f.Now is read once engine.frame has completed.
+// Each sampled tick schedules a vector scene snapshot of THIS exact frame via
+// Context.SnapshotNext so the GPU display list for f.Now is captured cleanly
+// during paint without CPU rasterization, PNG encoding, or frame re-entry.
 func (a *App) stepMotionRecord(f ui.Frame) bool {
 	r := &a.tune.rec
 	if !r.recording {
 		return false
-	}
-	if r.capturing {
-		return true
 	}
 	c := a.uiCtx()
 	if r.finishing {
@@ -508,7 +447,7 @@ func (a *App) stepMotionRecord(f ui.Frame) bool {
 		r.finishing = false
 		r.finalizing = true
 		r.pendingAt = finalAt
-		a.postMotionCapture(c, r.gen, finalAt, true)
+		a.requestSceneSnapshot(c, r.gen, finalAt, true)
 		a.bumpTune()
 		return false
 	}
@@ -524,18 +463,14 @@ func (a *App) stepMotionRecord(f ui.Frame) bool {
 		r.finishing = false
 		r.finalizing = true
 		r.pendingAt = finalAt
-		a.postMotionCapture(c, r.gen, finalAt, true)
+		a.requestSceneSnapshot(c, r.gen, finalAt, true)
 		a.bumpTune()
 		return false
 	}
 
-	limit := r.maxFrames
-	if limit <= 0 {
-		limit = motionRecMaxFrames
-	}
-	if !r.captureQueued && f.Now.Sub(r.lastCapWall) >= r.minWallGap && len(r.frames) < limit-1 {
+	if f.Now.Sub(r.lastCapWall) >= r.minWallGap && len(r.frames) < motionRecMaxFrames-1 {
 		r.lastCapWall = f.Now
-		a.postMotionCapture(c, r.gen, virtElapsed, false)
+		a.requestSceneSnapshot(c, r.gen, virtElapsed, false)
 	}
 
 	r.pendingAt = virtElapsed
@@ -781,10 +716,11 @@ func (a *App) tunePanel() {
 			ui.Shortcut(0, ui.KeyEscape, a.exitMotionPlayback)
 		})
 
-		// Keep playback backdrop and debugger controls inside ONE ui.Overlay so
-		// the backdrop (child 1) ALWAYS stays strictly underneath the controls
-		// (child 2) even when r.viewing toggles on after mount.
-		ui.Overlay(func() {
+		// Keep playback backdrop and debugger controls inside ONE
+		// ui.OverlayUnrecorded so the backdrop (child 1) ALWAYS stays strictly
+		// underneath the controls (child 2) AND neither layer is ever baked
+		// into captured vector scene snapshots.
+		ui.OverlayUnrecorded(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revTune.Get()
 				return r.viewing && r.currentBitmap() != nil
@@ -797,7 +733,7 @@ func (a *App) tunePanel() {
 					ui.Image(func() ui.ImageSource {
 						_ = a.sig.revTune.Get()
 						return r.currentBitmap()
-					}).Fit(ui.FillBox).Style(
+					}).Fit(ui.Contain).Style(
 						style.Position(style.Absolute),
 						style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 						style.Width(style.Fill), style.Height(style.Fill),

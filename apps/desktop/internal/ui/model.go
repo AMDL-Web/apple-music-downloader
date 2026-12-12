@@ -6,7 +6,6 @@
 package ui
 
 import (
-	"image"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -139,11 +138,8 @@ type App struct {
 	// as tests need, whose clock stands still between Advances.
 	PageMotion bool
 	// Capture renders the window as it shows, as PNG, for the tuning
-	// panel's film (tuneFilm) and fallback frame capture; nil where there is no window.
+	// panel's film (tuneFilm); nil where there is no window.
 	Capture func() ([]byte, error)
-	// CaptureFrame returns the window's current frame as RGBA directly (used by
-	// WASM canvas bridge and headless tests for zero-PNG-overhead scrubbing).
-	CaptureFrame func() (*image.RGBA, error)
 	// EdgeFades fades the scroll containers' edges (scrollArea) through a
 	// shader, which a GPU draws in no time and a headless Tester runs on
 	// the CPU many times slower than the rest of a frame: tests that look

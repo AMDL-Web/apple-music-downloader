@@ -1,9 +1,7 @@
 package ui
 
 import (
-	"bytes"
 	"image"
-	"image/png"
 	"testing"
 	"time"
 
@@ -83,9 +81,6 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	// indefinite ui.Loop while focused — the debugger must still seal at the
 	// exact transition end and never stretch the timeline.
 	a.Store.Search.Result.Albums.NextOffset = 20
-	a.CaptureFrame = func() (*image.RGBA, error) {
-		return cloneRGBA(tt.Image()), nil
-	}
 	a.Sync()
 	tt.Frame()
 
@@ -242,48 +237,21 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	}
 }
 
-func tinyTestPNG(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
-		t.Fatalf("encode test PNG: %v", err)
-	}
-	return buf.Bytes()
-}
-
-// TestMotionRecorderDefersNativeCaptureAndBlocksReentry reproduces the macOS
-// stack-overflow crash where native Window.CapturePage -> windowHost.capture
-// flushes a dirty frame by re-entering engine.frame -> stepMotionRecord.
-func TestMotionRecorderDefersNativeCaptureAndBlocksReentry(t *testing.T) {
+// TestMotionDebuggerUsesVectorSceneSnapshotsWithoutCapturePage verifies that
+// the Ctrl+Option+M recorder captures native vector scenes via
+// Context.Snapshot/SnapshotNext without ever invoking Window.CapturePage
+// (which previously caused stack-overflow recursion on macOS), preserves full
+// 2x Retina resolution, and excludes the OverlayUnrecorded debugger card from
+// captured frames.
+func TestMotionDebuggerUsesVectorSceneSnapshotsWithoutCapturePage(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
 	a, tt, _, _ := searchMotionFixture(t)
-	rawPNG := tinyTestPNG(t)
-
-	var (
-		depth    int
-		maxDepth int
-		captures int
-	)
-	a.CaptureFrame = nil
+	tt.SetScale(2)
 	a.Capture = func() ([]byte, error) {
-		depth++
-		captures++
-		if depth > maxDepth {
-			maxDepth = depth
-		}
-		defer func() { depth-- }()
-		if depth > 1 {
-			t.Errorf("re-entrant Capture detected (depth=%d)", depth)
-			return nil, nil
-		}
-		// Simulate mygo's (*windowHost).capture() flushing a dirty frame
-		// synchronously on the main thread during CapturePage().
-		if c := a.uiCtx(); c != nil {
-			a.stepMotionRecord(ui.Frame{Now: c.Now()})
-		}
-		return rawPNG, nil
+		t.Fatalf("motionRecorder must use vector scene snapshots, never Window.CapturePage")
+		return nil, nil
 	}
 	a.Sync()
 	tt.Frame()
@@ -291,22 +259,25 @@ func TestMotionRecorderDefersNativeCaptureAndBlocksReentry(t *testing.T) {
 	a.SetTuneOpen(true)
 	tt.Frame()
 
-	// 1) Normal fixed-duration recording + mid-flight re-entrancy simulation.
-	a.beginMotionCapture("Overview -> Albums", 120*time.Millisecond)
-	for i := 0; i < 12; i++ {
+	// 1) Normal transition captures 2x Retina vector scenes and seals cleanly.
+	a.focusGroup("albums")
+	for i := 0; i < 40; i++ {
 		tt.Frame()
 	}
 	r := &a.tune.rec
 	if r.isRecording() {
-		t.Fatalf("expected fixed-duration native capture to seal, recording=%v finalizing=%v", r.recording, r.finalizing)
+		t.Fatalf("expected capture to seal, recording=%v finalizing=%v", r.recording, r.finalizing)
 	}
-	if len(r.frames) < 3 {
-		t.Fatalf("expected >= 3 frames captured via Context.Post, got %d", len(r.frames))
+	if len(r.frames) < 10 {
+		t.Fatalf("expected >= 10 vector scene frames, got %d", len(r.frames))
+	}
+	w, h := ui.ImageSize(r.frames[0].img)
+	wantW, wantH := float32(tt.Image().Bounds().Dx()), float32(tt.Image().Bounds().Dy())
+	if w != wantW || h != wantH {
+		t.Fatalf("captured vector scene size = %.0fx%.0f, want full 2x Retina %.0fx%.0f", w, h, wantW, wantH)
 	}
 
-	// 2) Dynamic-duration finishMotionCapture() path (previously crashed at
-	// flight_tune.go:411 because finishMotionCapture dirtied revTune right
-	// before stepMotionRecord called CapturePage).
+	// 2) Dynamic finishMotionCapture() seals cleanly without CapturePage.
 	a.beginMotionCapture("Album open", 600*time.Millisecond)
 	tt.Frame()
 	tt.Frame()
@@ -318,14 +289,12 @@ func TestMotionRecorderDefersNativeCaptureAndBlocksReentry(t *testing.T) {
 		t.Fatalf("expected finishMotionCapture to seal cleanly, recording=%v finalizing=%v", r.recording, r.finalizing)
 	}
 
-	// 3) Starting a new transition while an earlier one is still recording
-	// must stop the earlier capture first without re-entering Capture.
+	// 3) Starting a second capture mid-recording & scrubbing mid-recording
+	// cancel stale snapshots via generation counter cleanly.
 	a.beginMotionCapture("First", 500*time.Millisecond)
 	tt.Frame()
 	a.beginMotionCapture("Second", 500*time.Millisecond)
 	tt.Frame()
-
-	// 4) Scrubbing mid-recording cancels pending posted captures cleanly.
 	framesBeforeScrub := len(r.frames)
 	a.scrubMotionToFrac(0.5)
 	tt.Frame()
@@ -333,37 +302,6 @@ func TestMotionRecorderDefersNativeCaptureAndBlocksReentry(t *testing.T) {
 		t.Fatalf("scrub mid-recording: isRecording=%v viewing=%v, want false & true", r.isRecording(), r.viewing)
 	}
 	if len(r.frames) != framesBeforeScrub {
-		t.Fatalf("stale posted capture mutated frames after scrub: got %d, want %d", len(r.frames), framesBeforeScrub)
-	}
-
-	if captures == 0 {
-		t.Fatalf("expected Capture callback to be exercised")
-	}
-	if maxDepth != 1 {
-		t.Fatalf("max Capture depth = %d, want 1", maxDepth)
-	}
-}
-
-func TestMotionRecFrameLimitBoundsRetinaMemory(t *testing.T) {
-	t.Parallel()
-
-	// 2x Retina 1280x800 (2560x1600) must stay bounded in memory while keeping
-	// enough frames for smooth 60fps scrubbing of standard transitions.
-	retina := motionRecFrameLimit(2560, 1600)
-	if retina < motionRecMinFrames || retina > motionRecMaxFrames {
-		t.Fatalf("retina frame limit = %d, want in [%d, %d]", retina, motionRecMinFrames, motionRecMaxFrames)
-	}
-	if bytes := int64(retina) * 2560 * 1600 * 4; bytes > motionRecMaxBytes {
-		t.Fatalf("retina pixel budget = %d bytes, exceeds %d", bytes, motionRecMaxBytes)
-	}
-
-	// Standard 1x 1280x800 gets the full ceiling.
-	if got := motionRecFrameLimit(1280, 800); got != motionRecMaxFrames {
-		t.Fatalf("1x 1280x800 frame limit = %d, want %d", got, motionRecMaxFrames)
-	}
-
-	// Ultra-wide 5K falls back safely to the minimum floor.
-	if got := motionRecFrameLimit(5120, 2880); got != motionRecMinFrames {
-		t.Fatalf("5K frame limit = %d, want floor %d", got, motionRecMinFrames)
+		t.Fatalf("stale SnapshotNext mutated frames after scrub: got %d, want %d", len(r.frames), framesBeforeScrub)
 	}
 }
