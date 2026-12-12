@@ -813,21 +813,25 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 		t.Fatalf("expected FLAC+PNG warning to reappear after re-switching to FLAC: %q", tt.Texts())
 	}
 
-	// One-click switch cover_format to jpg from the warning banner.
+	// One-click switch embedded cover format to jpg from the warning banner,
+	// preserving standalone cover_format as png.
 	if err := tt.Click("Use JPEG"); err != nil {
 		t.Fatalf("click Use JPEG button: %v", err)
 	}
 	tt.Frame()
 	until(func() bool {
 		return len(a.Store.Config.Saving) == 0 &&
-			valueText(a.Store.Config.Value("download.cover_format")) == "jpg"
+			valueText(a.Store.Config.Value("download.embed_cover_format")) == "jpg"
 	})
 	tt.Frame()
-	if got := valueText(a.Store.Config.Value("download.cover_format")); got != "jpg" {
-		t.Fatalf("download.cover_format = %q, want jpg", got)
+	if got := valueText(a.Store.Config.Value("download.embed_cover_format")); got != "jpg" {
+		t.Fatalf("download.embed_cover_format = %q, want jpg", got)
+	}
+	if got := valueText(a.Store.Config.Value("download.cover_format")); got != "png" {
+		t.Fatalf("download.cover_format = %q, want png preserved", got)
 	}
 	if tt.HasText("Use JPEG") {
-		t.Fatalf("FLAC+PNG warning should clear after switching to jpg: %q", tt.Texts())
+		t.Fatalf("FLAC+PNG warning should clear after switching embedded cover format to jpg: %q", tt.Texts())
 	}
 	if !tt.HasText("Open migration guide") {
 		t.Fatalf("migration prompt should remain visible after switching cover format: %q", tt.Texts())
@@ -847,17 +851,17 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 		t.Fatalf("leaveUpgradeGuide returned to %v, want ScreenSettings", a.Screen)
 	}
 
-	// Locked cover_format hides the Use JPEG button even when FLAC+PNG warning is active.
-	a.Store.SetConfig("download.cover_format", "png")
-	until(func() bool {
-		return len(a.Store.Config.Saving) == 0 &&
-			valueText(a.Store.Config.Value("download.cover_format")) == "png"
-	})
-	a.Store.Config.LockedKeys = map[string]string{"download.cover_format": "file"}
+	// Locking embed_cover_format hides the Use JPEG button even when FLAC+PNG
+	// warning is active, so the quick fix never silently changes standalone cover_format.
+	setAndWait("download.embed_cover_format", "")
+	setAndWait("download.cover_format", "png")
+	a.Store.Config.LockedKeys = map[string]string{
+		"download.embed_cover_format": "file",
+	}
 	a.Sync()
 	tt.Frame()
 	if tt.HasText("Use JPEG") {
-		t.Fatalf("Use JPEG button must be hidden when download.cover_format is locked")
+		t.Fatalf("Use JPEG button must be hidden when download.embed_cover_format is locked")
 	}
 
 	// Zero actionable ALAC tracks suppresses the migration prompt.

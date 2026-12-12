@@ -332,6 +332,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					"alac_escape_repair":   "end_only",
 					"cover_format":         "png",
 					"embed_cover":          true,
+					"embed_cover_size":     "",
+					"embed_cover_format":   "",
 					"motion_cover_files":   []any{"square"},
 					"embed_lyrics":         true,
 					"downloads_dir":        "/music",

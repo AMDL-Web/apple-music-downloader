@@ -359,15 +359,24 @@ test('FLAC lossless format requires alac, warns on PNG cover, and previews .flac
   assert.equal(fieldDisabled('download.lossless_format', val({ 'download.quality_priority': ['aac'] })), true);
   assert.equal(fieldDisabled('download.lossless_format', val({ 'download.quality_priority': ['alac'] })), false);
 
-  const warn = crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': true }));
-  assert.ok(warn['download.lossless_format'] && warn['download.cover_format']);
+  assert.equal(fieldDisabled('download.embed_cover_size', val({ 'download.embed_cover': false })), true);
+  assert.equal(fieldDisabled('download.embed_cover_size', val({ 'download.embed_cover': true })), false);
+  assert.equal(fieldDisabled('download.embed_cover_format', val({ 'download.embed_cover': false })), true);
+  assert.equal(fieldDisabled('download.embed_cover_format', val({ 'download.embed_cover': true })), false);
+
+  const warn = crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover_format': '', 'download.embed_cover': true }));
+  assert.ok(warn['download.lossless_format'] && warn['download.embed_cover_format']);
+  assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover_format': 'jpg', 'download.embed_cover': true })), {});
+  assert.ok(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover_format': 'png', 'download.embed_cover': true }))['download.embed_cover_format']);
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover': true })), {});
   assert.deepEqual(crossFieldWarnings(val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': false })), {});
 
-  const flacPng = val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover': true });
-  assert.deepEqual(crossFieldWarningAction('download.lossless_format', flacPng, {}), { label: 'Use JPEG', key: 'download.cover_format', value: 'jpg' });
-  assert.deepEqual(crossFieldWarningAction('download.cover_format', flacPng, {}), { label: 'Use JPEG', key: 'download.cover_format', value: 'jpg' });
-  assert.equal(crossFieldWarningAction('download.lossless_format', flacPng, { 'download.cover_format': 'file' }), null);
+  const flacPng = val({ 'download.lossless_format': 'flac', 'download.cover_format': 'png', 'download.embed_cover_format': '', 'download.embed_cover': true });
+  assert.deepEqual(crossFieldWarningAction('download.lossless_format', flacPng, {}), { label: 'Use JPEG', key: 'download.embed_cover_format', value: 'jpg' });
+  assert.deepEqual(crossFieldWarningAction('download.embed_cover_format', flacPng, {}), { label: 'Use JPEG', key: 'download.embed_cover_format', value: 'jpg' });
+  assert.equal(crossFieldWarningAction('download.lossless_format', flacPng, { 'download.embed_cover_format': 'file' }), null);
+  assert.deepEqual(crossFieldWarningAction('download.lossless_format', flacPng, { 'download.cover_format': 'file' }), { label: 'Use JPEG', key: 'download.embed_cover_format', value: 'jpg' });
+  assert.equal(crossFieldWarningAction('download.lossless_format', val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover_format': 'png', 'download.embed_cover': true }), { 'download.embed_cover_format': 'file' }), null);
   assert.equal(crossFieldWarningAction('download.lossless_format', val({ 'download.lossless_format': 'flac', 'download.cover_format': 'jpg', 'download.embed_cover': true }), {}), null);
 
   assert.equal(templateExample('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec}]', 'library', 'flac'), 'library/Frank Ocean/Blonde/01. Nikes [FLAC].flac');

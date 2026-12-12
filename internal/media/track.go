@@ -542,8 +542,9 @@ func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config,
 	urls := trackCoverURLs(song, collectionType)
 	obsCtx := withCoverCacheObserver(applemusic.WithCoverProgressHook(ctx, onEvent), onEvent)
 	var failures []retryFailure
+	embedFormat, embedSize := cfg.Download.EffectiveEmbedCoverFormat(), cfg.Download.EffectiveEmbedCoverSize()
 	cover, attempts, err := retryValue(obsCtx, maxAttempts, retryBackoff, func(_ int) ([]byte, error) {
-		return media.coverArt(obsCtx, urls, cfg.Download.CoverFormat, cfg.Download.CoverSize)
+		return media.coverArt(obsCtx, urls, embedFormat, embedSize)
 	}, func(failure retryFailure) {
 		failures = append(failures, failure)
 	})
