@@ -237,14 +237,20 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 		size, lines = heroTitleCompact, 1
 	}
 	a.flySourceTextFn(func() ui.Element {
-		return displayFn(func() string {
+		return ui.Text(func() string {
 			_ = a.sig.revJobStatus.Get()
 			name := curJob().Name()
 			if compact {
 				return name
 			}
-			return titleBreak(name, heroTitle, widthSig.Get())
-		}, size).Style(s.TextColor(hc.title.Get), s.MaxLines(lines), s.Ellipsis("…"))
+			return titleBreakWith(a.uiCtx(), name, heroTitle, widthSig.Get())
+		}).Style(
+			s.Dynamic(func() s.Attr {
+				_ = a.sig.revJobStatus.Get()
+				return displayStyleFor(curJob().Name(), size)
+			}),
+			s.TextColor(hc.title.Get), s.MaxLines(lines), s.Ellipsis("…"),
+		)
 	}, func() ui.Span {
 		return displaySpan(curJob().Name(), size)
 	}, from, partTitle, hc.title.Get, lines)

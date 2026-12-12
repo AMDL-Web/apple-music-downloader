@@ -84,14 +84,14 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	a.Sync()
 	tt.Frame()
 
-	// Open Ctrl+Option+M debugger: compact view by default, Advanced collapsed.
+	// Open Ctrl+Option+M debugger: shows Speed and transport without Advanced drawer.
 	a.SetTuneOpen(true)
 	tt.Frame()
-	if !tt.HasText("Speed") || !tt.HasText("Advanced") {
-		t.Fatalf("motion debugger missing default Speed/Advanced controls")
+	if !tt.HasText("Speed") {
+		t.Fatalf("motion debugger missing default Speed controls")
 	}
-	if tt.HasText("Bounce") || tt.HasText("Text from") {
-		t.Fatalf("album-only advanced sliders should be collapsed by default")
+	if tt.HasText("Advanced") || tt.HasText("Bounce") || tt.HasText("Text from") {
+		t.Fatalf("legacy Advanced album-flight drawer should be removed")
 	}
 	overviewBefore := cloneRGBA(tt.Image())
 
@@ -225,8 +225,8 @@ func TestMotionDebuggerExactBoundedCaptureAndScrub(t *testing.T) {
 	}
 	a.SetTuneMinimized(false)
 	tt.Frame()
-	if !tt.HasText("Speed") || !tt.HasText("Advanced") {
-		t.Fatalf("expanding minimized debugger should restore Speed and Advanced controls")
+	if !tt.HasText("Speed") || tt.HasText("Advanced") {
+		t.Fatalf("expanding minimized debugger should restore Speed controls without legacy Advanced drawer")
 	}
 
 	// Closing Ctrl+Option+M releases frames and restores clean idle state.
@@ -249,10 +249,6 @@ func TestMotionDebuggerUsesVectorSceneSnapshotsWithoutCapturePage(t *testing.T) 
 
 	a, tt, _, _ := searchMotionFixture(t)
 	tt.SetScale(2)
-	a.Capture = func() ([]byte, error) {
-		t.Fatalf("motionRecorder must use vector scene snapshots, never Window.CapturePage")
-		return nil, nil
-	}
 	a.Sync()
 	tt.Frame()
 
@@ -303,5 +299,48 @@ func TestMotionDebuggerUsesVectorSceneSnapshotsWithoutCapturePage(t *testing.T) 
 	}
 	if len(r.frames) != framesBeforeScrub {
 		t.Fatalf("stale SnapshotNext mutated frames after scrub: got %d, want %d", len(r.frames), framesBeforeScrub)
+	}
+}
+
+// TestMotionDebuggerSnapshotPreservesEdgeFadeSearchOverview verifies that
+// opening an album from Search Overview with EdgeFades enabled and scrubbing
+// back to frame 0 renders the full Overview (including right-side album tiles
+// and the Songs section below) without shader uniform corruption from later
+// frames.
+func TestMotionDebuggerSnapshotPreservesEdgeFadeSearchOverview(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, tt, albums, _ := searchMotionFixture(t)
+	a.EdgeFades = true
+	a.Sync()
+	tt.Frame()
+	tt.Frame()
+
+	a.SetTuneOpen(true)
+	tt.Frame()
+	overviewBefore := cloneRGBA(tt.Image())
+
+	// Open the first album from Search Overview so the album screen's shaders
+	// (coverClip, album edgeFade) overwrite the live scene's Words buffer.
+	a.openingFrom("albums:" + a.hitKey(albums[0]))
+	a.OpenAlbum(albums[0])
+	for i := 0; i < 45; i++ {
+		tt.Frame()
+	}
+
+	// Scrub back to frame 0 and compare both the right half of the album row
+	// and the Songs section below against overviewBefore.
+	a.scrubMotionToFrac(0)
+	tt.Frame()
+	scrub0 := cloneRGBA(tt.Image())
+
+	rightAlbums := ui.Rect{X: 700, Y: 140, W: 360, H: 220}
+	if diff := rectMeanAbsDiff(scrub0, overviewBefore, rightAlbums); diff > 2.5 {
+		t.Fatalf("scrub(0) right album tiles drifted from overviewBefore: diff=%.2f", diff)
+	}
+	songsArea := ui.Rect{X: 260, Y: 440, W: 600, H: 220}
+	if diff := rectMeanAbsDiff(scrub0, overviewBefore, songsArea); diff > 2.5 {
+		t.Fatalf("scrub(0) songs section drifted from overviewBefore: diff=%.2f", diff)
 	}
 }

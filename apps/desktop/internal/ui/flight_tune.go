@@ -1,12 +1,8 @@
 package ui
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -149,77 +145,37 @@ func ctxSlowed(c *ui.Context, anim ui.Animation) ui.Animation {
 }
 
 // motionTune holds global motion debugging settings (Ctrl+Option+M) as well as
-// the album page grow-flight parameters persisted in motion-tune.json beside
-// the app's settings. Slow scales every transition's Duration, Delay, and
-// Spring.Duration across the app; rec captures exact animation-bounded clips
-// for scrubbing and single-frame stepping while the panel is open.
+// the album page grow-flight defaults. Slow scales every transition's Duration,
+// Delay, and Spring.Duration across the app; rec captures exact
+// animation-bounded clips for scrubbing and single-frame stepping while the
+// panel is open.
 type motionTune struct {
 	In, Out, Bounce, Blur, Dim, Text float32
-	Slow                             float32 `json:"-"`
-	Scrub                            float32 `json:"-"`
-	scrubbing, open, loaded, dirty   bool
-	minimized                        bool
-	advanced                         bool
-	// replay is set while the page goes out to come in again (tuneReplay).
-	replay bool
-	// film is the film running (tuneFilm), if any.
-	film *tuneFilmRun
-	rec  motionRecorder
-}
-
-// tuneFilmRun is a film: the folder it writes to, the Slow it puts back,
-// and whether it is written.
-type tuneFilmRun struct {
-	dir  string
-	slow float32
-	done atomic.Bool
+	Slow                             float32
+	open, loaded, minimized          bool
+	rec                              motionRecorder
 }
 
 // tuneDefaults are the values the maintainer chose in the app.
 var tuneDefaults = motionTune{In: 300, Out: 380, Bounce: 0.05, Blur: 8, Dim: 0.38, Text: 0.47, Slow: 1}
 
-func tunePath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "AMDL", "motion-tune.json")
-}
-
-// load reads the kept tune once, over the defaults.
+// load initializes the album grow-flight defaults once.
 func (t *motionTune) load() {
 	if t.loaded {
 		return
 	}
 	rec := t.rec
 	open := t.open
+	minimized := t.minimized
+	slow := t.Slow
 	*t = tuneDefaults
 	t.rec = rec
 	t.open = open
+	t.minimized = minimized
+	if slow > 0 {
+		t.Slow = slow
+	}
 	t.loaded = true
-	if p := tunePath(); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
-			// A file that does not parse leaves the defaults.
-			_ = json.Unmarshal(b, t)
-		}
-	}
-	t.Slow, t.Text = 1, max(0, min(t.Text, 1))
-}
-
-// save keeps the tune once the panel's controls are let go.
-func (t *motionTune) save() {
-	p := tunePath()
-	if !t.dirty || p == "" {
-		return
-	}
-	t.dirty = false
-	b, err := json.MarshalIndent(t, "", "  ")
-	if err != nil {
-		return
-	}
-	// The tune is a convenience: one not kept starts from the defaults.
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	_ = os.WriteFile(p, b, 0o644)
 }
 
 // spring is the growing page's spring, coming in or going out.
@@ -626,54 +582,6 @@ func absDuration(d time.Duration) time.Duration {
 	return d
 }
 
-// tuneFilm replays the page at a tenth of its speed and writes the window
-// as it shows, frame after frame, as PNGs in a folder of its own beside
-// motion-tune.json, for a look at what the screen showed rather than at a
-// headless render.
-func (a *App) tuneFilm() {
-	t := &a.tune
-	p := tunePath()
-	if a.Capture == nil || a.Screen != ScreenAlbum || t.film != nil || p == "" {
-		return
-	}
-	dir := filepath.Join(filepath.Dir(p), "film", time.Now().Format("150405"))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	run := &tuneFilmRun{dir: dir, slow: t.Slow}
-	t.film, t.Slow = run, 0.1
-	capture := a.Capture
-	a.tuneReplay()
-	go func() {
-		// Out and in again at a tenth of the speed, with room on both sides.
-		end := time.Now().Add(9 * time.Second)
-		for i := 0; time.Now().Before(end); i++ {
-			png, err := capture()
-			if err != nil {
-				break
-			}
-			// A frame not written leaves a gap in the film, nothing more.
-			_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%04d.png", i)), png, 0o644)
-		}
-		run.done.Store(true)
-	}()
-}
-
-// tuneFilmed puts Slow back once a film is written.
-func (t *motionTune) tuneFilmed() {
-	if t.film != nil && t.film.done.Load() {
-		t.Slow, t.film = t.film.slow, nil
-	}
-}
-
-// tuneReplay sends the page out, and in again once it is out.
-func (a *App) tuneReplay() {
-	if a.Screen == ScreenAlbum {
-		a.tune.replay = true
-		a.Back()
-	}
-}
-
 // tunePanel is the universal motion debugger overlay (Ctrl+Option+M), mounted
 // in the window's bottom right corner above an optional frozen-frame playback
 // layer.
@@ -926,40 +834,6 @@ func (a *App) tunePanel() {
 							)
 						})
 					})
-
-					// Hairline divider + default-collapsed Advanced album-flight drawer.
-					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-						ui.Dynamic(func() {
-							_ = a.sig.revTune.Get()
-							ic := icChevron
-							if t.advanced {
-								ic = icChevronUp
-							}
-							btn := ui.ButtonBase().Key("motion-advanced-toggle").Style(
-								style.Width(style.Fill), style.Height(22), style.Padding(0, 4),
-								style.Gap(6), style.Align(style.Center), style.Radius(radiusControl),
-								style.Cursor(style.CursorPointer),
-								style.Hover(style.Background(adaptiveInk.Wash)),
-							)
-							btn.Children(func() {
-								ui.Text("Advanced").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(adaptiveInk.Muted))
-								ui.Spacer()
-								ui.Icon(ic).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-							})
-							btn.OnClick(func() {
-								t.advanced = !t.advanced
-								a.bumpTune()
-							})
-						})
-					})
-
-					ui.Show(func() bool {
-						_ = a.sig.revTune.Get()
-						return t.advanced
-					}, func() {
-						a.tuneAdvancedDrawer()
-					})
 				})
 			})
 		})
@@ -1039,122 +913,5 @@ func (a *App) motionScrubTrack() {
 				style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: style.RGBA(0, 0, 0, 0.35)}),
 			)
 		})
-	})
-}
-
-func (a *App) tuneAdvancedDrawer() {
-	t := &a.tune
-	ui.Column().Key("motion-advanced").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-		ms := func(v float32) string { return fmt.Sprintf("%.0f ms", v) }
-		f2 := func(v float32) string { return fmt.Sprintf("%.2f", v) }
-		a.tuneSlider("In", &t.In, 150, 900, 10, ms)
-		a.tuneSlider("Out", &t.Out, 150, 900, 10, ms)
-		a.tuneSlider("Bounce", &t.Bounce, -0.3, 0.4, 0.01, f2)
-		a.tuneSlider("Blur", &t.Blur, 0, 24, 0.5, func(v float32) string { return fmt.Sprintf("%.1f", v) })
-		a.tuneSlider("Dim", &t.Dim, 0, 0.5, 0.01, f2)
-		a.tuneSlider("Text from", &t.Text, 0.2, 0.95, 0.01, f2)
-		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Dynamic(func() {
-				_ = a.sig.revTune.Get()
-				kind := buttonGhost
-				if t.scrubbing {
-					kind = buttonPlain
-				}
-				button(kind, "Scrub", nil).Key("scrub").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
-					t.scrubbing = !t.scrubbing
-					t.Scrub = unit(a.fly.q)
-					a.Sync()
-				})
-				button(buttonGhost, "Replay", nil).Key("replay").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
-					t.scrubbing = false
-					a.tuneReplay()
-				})
-				if a.Capture != nil {
-					word := "Film"
-					if t.film != nil {
-						word = "Filming…"
-					}
-					button(buttonGhost, word, nil).Key("film").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
-						a.tuneFilm()
-					})
-				}
-				button(buttonGhost, "Defaults", nil).Key("defaults").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
-					slow, film, adv, rec := t.Slow, t.film, t.advanced, t.rec
-					*t = tuneDefaults
-					t.Slow, t.loaded, t.open, t.dirty, t.film, t.advanced, t.rec = slow, true, true, true, film, adv, rec
-					t.save()
-					a.Sync()
-				})
-			})
-		})
-		ui.Show(func() bool {
-			_ = a.sig.revTune.Get()
-			return t.scrubbing
-		}, func() {
-			a.tuneSlider("q", &t.Scrub, 0, 1, 0.001, f2)
-		})
-	})
-}
-
-// tuneSlider is a row of the advanced drawer: name, a track to press and drag
-// along, and v's value as format writes it.
-func (a *App) tuneSlider(name string, v *float32, lo, hi, step float32, format func(float32) string) {
-	const w = 150
-	ui.Row().Key(name).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(name).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.Width(64))
-		track := ui.Box().Style(style.Width(w), style.Height(20), style.Cursor(style.CursorPointer))
-		dragging := false
-		setAt := func(x float32) {
-			n := lo + (hi-lo)*unit(x/w)
-			if step > 0 {
-				n = lo + step*float32(int((n-lo)/step+0.5))
-			}
-			if n != *v {
-				*v, a.tune.dirty = n, true
-				a.Sync()
-			}
-		}
-		track.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button == 0 {
-					dragging = true
-					setAt(ev.X)
-				}
-			case ui.PointerMove:
-				if dragging {
-					setAt(ev.X)
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				if dragging {
-					dragging = false
-					a.tune.save()
-				}
-			}
-		})
-		frac := func() float32 {
-			_ = a.sig.revTune.Get()
-			_ = a.sig.fly.Get()
-			return unit((*v - lo) / (hi - lo))
-		}
-		track.Children(func() {
-			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(8), style.Height(4), style.Radius(2), style.Background(adaptiveInk.Track))
-			ui.Box().Style(
-				style.Position(style.Absolute), style.Left(0), style.Top(8), style.Height(4),
-				style.Width(func() style.Length { return style.Px(frac() * w) }),
-				style.Radius(2), style.Background(adaptiveInk.Accent),
-			)
-			ui.Box().Style(
-				style.Position(style.Absolute),
-				style.Left(func() style.Length { return style.Offset(frac()*w - 7) }),
-				style.Top(3), style.Width(14), style.Height(14),
-				style.Radius(7), style.Background(adaptiveInk.Fg),
-			)
-		})
-		ui.Text(func() string {
-			_ = a.sig.revTune.Get()
-			_ = a.sig.fly.Get()
-			return format(*v)
-		}).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Fg))
 	})
 }

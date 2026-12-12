@@ -109,7 +109,7 @@ func (a *App) evalDestReg(d *flightDestReg) {
 		f.paired[d.part] = morphs
 		f.texts[d.part] = ft
 		if d.part == partTitle {
-			if w, ok := wordMorph(src, d.span, dst); ok {
+			if w, ok := wordMorphWith(a.uiCtx(), src, d.span, dst); ok {
 				f.words[d.part] = w
 				return
 			}

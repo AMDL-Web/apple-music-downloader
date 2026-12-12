@@ -431,7 +431,7 @@ func (a *App) flightQ(_ ui.Element) {
 	f.loop = loop
 	f.animStarted = false
 	f.q = initQ
-	if f.moving || a.tune.film != nil {
+	if f.moving {
 		loop.Start()
 	}
 
@@ -466,7 +466,6 @@ func (a *App) syncFlight(now time.Time) {
 		return
 	}
 	a.tune.load()
-	a.tune.tuneFilmed()
 	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
 
@@ -525,38 +524,7 @@ func (a *App) syncFlight(now time.Time) {
 				a.Store.CloseDetail()
 			}
 		}
-		if a.tune.film == nil {
-			f.loop.Stop()
-		} else {
-			f.loop.Start()
-		}
-		a.bumpFly()
-		return
-	}
-
-	if a.tune.scrubbing && inPage && f.ready {
-		f.anim.Jump(a.tune.Scrub)
-		f.animStarted = false
-		f.q = a.tune.Scrub
-		f.moving = f.q < 1
-		f.out = false
-		f.snapshotViews()
-		a.evaluateFlightParts()
-		a.updateTextOwnLines()
-		if f.moving {
-			f.updateSourceHiding()
-		} else {
-			f.clearSourceHiding()
-		}
-		if f.grow {
-			f.growRect, f.growRad = f.growBox(f.main)
-			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
-		}
-		if a.tune.film != nil {
-			f.loop.Start()
-		} else {
-			f.loop.Stop()
-		}
+		f.loop.Stop()
 		a.bumpFly()
 		return
 	}
@@ -566,8 +534,6 @@ func (a *App) syncFlight(now time.Time) {
 	case inPage && (!f.ready || f.q < 1 || f.moving):
 		needStart = true
 	case !inPage && (f.q > 0 || f.moving):
-		needStart = true
-	case a.tune.film != nil:
 		needStart = true
 	}
 	if !needStart {
@@ -609,7 +575,7 @@ func (a *App) syncFlight(now time.Time) {
 		f.growRect, f.growRad = f.growBox(f.main)
 		f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
 	}
-	if f.moving || a.tune.film != nil {
+	if f.moving {
 		// Ensure f.loop runs after f.anim's internal frame loop.
 		f.loop.Stop()
 		f.loop.Start()
@@ -656,11 +622,6 @@ func (a *App) stepFlight(now time.Time) bool {
 		return false
 	}
 	a.tune.load()
-	wasFilming := a.tune.film != nil
-	a.tune.tuneFilmed()
-	if wasFilming && a.tune.film == nil {
-		a.Sync()
-	}
 	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
 
@@ -720,10 +681,6 @@ func (a *App) stepFlight(now time.Time) bool {
 		f.anim.Jump(target)
 		f.animStarted = false
 		f.q = q
-	case a.tune.scrubbing && inPage && f.ready:
-		f.anim.Jump(a.tune.Scrub)
-		f.animStarted = false
-		f.q = a.tune.Scrub
 	case f.grow:
 		if f.ready {
 			aim := target
@@ -777,8 +734,8 @@ func (a *App) stepFlight(now time.Time) bool {
 		f.animStarted = false
 	}
 	wasMoving := f.moving
-	f.moving = waitingClose || f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && !a.tune.scrubbing && f.animStarted)
-	if wasMoving && !f.moving && !a.tune.replay {
+	f.moving = waitingClose || f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && f.animStarted)
+	if wasMoving && !f.moving {
 		a.finishMotionCapture()
 	}
 
@@ -804,11 +761,6 @@ func (a *App) stepFlight(now time.Time) bool {
 		f.views, f.viewsPrev = f.views[:0], f.viewsPrev[:0]
 	}
 
-	if !f.moving && f.q == 0 && a.tune.replay {
-		a.tune.replay, f.closeDetail = false, false
-		a.reopen()
-		return true
-	}
 	if !f.moving && f.q == 0 {
 		f.ready, f.pick = false, ui.Rect{}
 		f.wall = f.wall[:0]
@@ -821,7 +773,7 @@ func (a *App) stepFlight(now time.Time) bool {
 
 	a.bumpFly()
 
-	keepRunning := (f.moving && !(a.tune.scrubbing && inPage && f.ready)) || a.tune.film != nil
+	keepRunning := f.moving
 	if keepRunning && needReorder && f.loop != nil {
 		// Move f.loop after f.anim's newly started loop so f.anim steps first.
 		f.loop.Stop()
