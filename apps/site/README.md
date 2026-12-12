@@ -80,7 +80,7 @@ It writes `apps/site/dist/` (`SITE_OUT` elsewhere).
   stage with one `role="img"` mock labelled from the content and two arrows outside it),
   that no mock contains a button, link or input, that a mock's frame has no `lang` and
   its English words a `lang="en"` wrapper, that the mocks show each album's catalog year
-  and track count, the 3-tab install switch (Desktop default first, CLI & Service, Docker), the TUI's wide and narrow layouts with `2.5.0` banner, every MCP
+  and track count, the 3-tab install switch (Desktop default first, CLI & Service, Docker), the TUI's wide and narrow layouts with `2.5.1` banner, every MCP
   tool and the `mcpServers` entry, the shelf's five interactive procedural covers and hero CTAs, the one highlight, the file chip, card C's tree, the two theme switches,
   languages and alternates, links and anchors (`<use href>` and `url(#…)` included),
   local-only resources, the Content-Security-Policy and private addresses;
