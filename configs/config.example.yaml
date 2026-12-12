@@ -210,8 +210,12 @@ download:
   # cannot create extra directories. Absolute templates and ".." segments are rejected (they
   # would only collapse into "_" folders): the path must stay relative to downloads_dir.
   # Numeric variables {SongNumber}, {DiscNumber}, {DiscCount}, {TrackNumber} and {TrackCount}
-  # support :02d padding, for example {SongNumber:02d}; it is the only spec, and other
-  # "{Variable:spec}" forms are rejected. Unknown variables are preserved literally.
+  # support :02d padding, for example {SongNumber:02d}. {ReleaseDate} accepts an optional date
+  # layout combining YYYY, YY, MM, DD with -, ., _, or spaces — for example
+  # {ReleaseDate:YYYY.MM.DD}, {ReleaseDate:YYYYMMDD}, {ReleaseDate:YYMMDD}, or
+  # {ReleaseDate:YYYY.MM} (timestamps are stripped and partial dates omit missing parts without
+  # dangling separators). Other "{Variable:spec}" forms are rejected. Unknown variables without
+  # a spec are preserved literally.
   # {TrackNumber} is Apple's own number, which restarts at 1 on every disc; {TrackCount} is
   # the number of tracks on the track's own disc, not the whole release.
   #
@@ -224,7 +228,7 @@ download:
   # Folder segments may use only literal text and the album's own values: {AlbumArtist},
   # {PrimaryAlbumArtist} (first credited album artist from Apple Music's artist list, falling back
   # to {AlbumArtist} for compilations such as Various Artists), {AlbumName}, {AlbumId},
-  # {ReleaseDate} (YYYY-MM-DD) and {ReleaseYear}, and at least one folder must name {AlbumName} or
+  # {ReleaseDate} (YYYY-MM-DD, or formatted via {ReleaseDate:YYYY.MM.DD} etc.) and {ReleaseYear}, and at least one folder must name {AlbumName} or
   # {AlbumId}, so one album is exactly one folder. Use {AlbumArtist} or {PrimaryAlbumArtist}, not
   # {ArtistName}, in folders: a track's artist can differ from its album's.
   # The file name may use those and the track's values: {SongNumber}, {SongName}, {SongId},

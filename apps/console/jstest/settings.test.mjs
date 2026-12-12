@@ -22,7 +22,7 @@ import {
   firstErrorKey,
   rangeError,
 } from '../static/js/lib/settings-draft.js';
-import { templateUnknownVars, templateExample, templateKind } from '../static/js/lib/settings-template.js';
+import { templateInvalidSpecs, templateUnknownVars, templateExample, templateKind, formatReleaseDate } from '../static/js/lib/settings-template.js';
 import { wrapperUnreachable } from '../static/js/lib/settings-account.js';
 import { ApiError } from '../static/js/api.js';
 import { readFileSync } from 'node:fs';
@@ -195,20 +195,52 @@ test('parseNumberInput', () => {
 test('templateUnknownVars', () => {
   assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}'), []);
   assert.deepEqual(templateUnknownVars('library/{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}'), []);
+  assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}'), []);
+  assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{ReleaseDate:YYMMDD}/{ReleaseDate:YYYY_MM_DD}/{ReleaseDate:YYYY.MM}/{SongNumber:02d}. {SongName}'), []);
   assert.deepEqual(templateUnknownVars('{Foo}/{SongName:02d}/{TrackNumber:2}/{Foo}'), ['{Foo}', '{SongName:02d}', '{TrackNumber:2}']);
   assert.deepEqual(templateUnknownVars('{TrackNumber:03d}'), ['{TrackNumber:03d}'], 'the backend pads only with :02d');
+  assert.deepEqual(
+    templateUnknownVars('{ReleaseDate:02d}/{ReleaseDate:}/{ReleaseDate:YYYY:MM:DD}/{ReleaseDate:YYYY.MM.DD.}/{ReleaseDate:YYYYYY}/{SongName:YYYY.MM.DD}'),
+    ['{ReleaseDate:02d}', '{ReleaseDate:}', '{ReleaseDate:YYYY:MM:DD}', '{ReleaseDate:YYYY.MM.DD.}', '{ReleaseDate:YYYYYY}', '{SongName:YYYY.MM.DD}'],
+  );
+  assert.deepEqual(templateInvalidSpecs('{ReleaseDate:{ReleaseDate:YYYY}}'), ['{ReleaseDate:{ReleaseDate:YYYY}']);
+  assert.deepEqual(templateUnknownVars('{ReleaseDate:{ReleaseDate:YYYY}}'), ['{ReleaseDate:{ReleaseDate:YYYY}']);
   assert.deepEqual(templateUnknownVars(''), []);
+});
+
+test('formatReleaseDate mirrors backend date layout formatting and partial-date degradation', () => {
+  assert.equal(formatReleaseDate('2024-05-17', 'YYYY.MM.DD'), '2024.05.17');
+  assert.equal(formatReleaseDate('2024-05-17T00:00:00Z', 'YYYY.MM.DD'), '2024.05.17');
+  assert.equal(formatReleaseDate('2024-05-17', 'YYYYMMDD'), '20240517');
+  assert.equal(formatReleaseDate('2024-05-17', 'YYMMDD'), '240517');
+  assert.equal(formatReleaseDate('2024-05', 'YYYY.MM.DD'), '2024.05');
+  assert.equal(formatReleaseDate('2024', 'YYYY.MM.DD'), '2024');
+  assert.equal(formatReleaseDate('2024', 'DD.MM.YYYY'), '2024');
+  assert.equal(formatReleaseDate('2024-05', 'DD.MM.YYYY'), '05.2024');
+  assert.equal(formatReleaseDate('', 'YYYY.MM.DD'), '');
+  assert.equal(formatReleaseDate('2024-05-17', '02d'), null);
+  assert.equal(formatReleaseDate('2024-05-17', 'YYYY/MM/DD'), null);
+  assert.equal(formatReleaseDate('2024-05-17', 'YYYYYY'), null);
 });
 
 test('templateExample builds the sample track path the way the backend does', () => {
   const ex = (key) => templateExample(BY_KEY.get(key).defaultValue, templateKind(key));
   assert.equal(ex('download.library_path_format'), 'library/Frank Ocean/Blonde/01. Nikes.m4a');
   assert.equal(templateExample('library/{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}'), 'library/Frank Ocean/Blonde/01. Frank Ocean - Nikes.m4a');
+  assert.equal(
+    templateExample('library/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}'),
+    'library/Frank Ocean/2016.08.20 - Blonde/01. Nikes.m4a',
+  );
+  assert.equal(
+    templateExample('library/{AlbumArtist}/{ReleaseDate:YYMMDD} {AlbumName}/{SongNumber:02d}. {SongName}'),
+    'library/Frank Ocean/160820 Blonde/01. Nikes.m4a',
+  );
   assert.equal(ex('download.playlist_path_format'), 'playlists/Summer Mix/01. Nikes.m4a');
   assert.equal(ex('download.station_path_format'), 'stations/Frank Ocean Radio/01. Nikes.m4a');
   // Unknown variables stay; reserved characters become "_" per segment; an
-  // empty segment is "_"; Codec is upper case; only :02d pads.
+  // empty segment is "_"; Codec is upper case; invalid specs stay literal.
   assert.equal(templateExample('a/{Foo}/{Quality}/{AlbumName} [{Codec}]/{TrackNumber:03d} {SongName}'), 'a/{Foo}/16-bit_44 kHz/Blonde [ALAC]/{TrackNumber_03d} Nikes.m4a');
+  assert.equal(templateExample('{ReleaseDate:02d}/{SongName}'), '{ReleaseDate_02d}/Nikes.m4a');
   assert.equal(templateExample('{PlaylistName}/.{SongName}.'), '_/Nikes.m4a', 'no playlist name on an album; dots trimmed');
   assert.equal(templateExample('{SongName:02d}'), '00.m4a');
 });
@@ -254,7 +286,10 @@ test('every field states its default, and every default matches config.example.y
 test('fieldWarning and savedWarnings keep an unknown variable flagged after the save', () => {
   const library = FIELDS.find((f) => f.key === 'download.library_path_format');
   assert.equal(fieldWarning(library, 'library/{AlbumName}/{SongNumber}'), '');
-  assert.match(fieldWarning(library, 'library/{Foo}/{SongNumber}'), /\{Foo\}/);
+  assert.equal(fieldWarning(library, 'library/{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}'), '');
+  assert.match(fieldWarning(library, 'library/{Foo}/{SongNumber}'), /kept literally.*\{Foo\}/);
+  assert.match(fieldWarning(library, 'library/{ReleaseDate:YYYY.MM.}/{AlbumName}/{SongNumber}'), /rejected on save.*\{ReleaseDate:YYYY\.MM\.\}/);
+  assert.match(fieldWarning(library, 'library/{ReleaseDate:{ReleaseDate:YYYY}}/{AlbumName}/{SongNumber}'), /rejected on save/);
   const base = { 'download.library_path_format': 'library/{Foo}', 'download.playlist_path_format': 'a/{SongName}', 'download.cover_size': '5000x5000' };
   assert.deepEqual(Object.keys(savedWarnings(base)), ['download.library_path_format']);
   assert.deepEqual(savedWarnings(base, { 'download.library_path_format': 'library/{AlbumName}/{SongNumber}' }), {}, 'a field under edit has its own warning');

@@ -322,7 +322,7 @@ track's placement: its album and its position in that album's
 track list (`internal/media#libraryTrackPath`).
 
 - Folder segments take only the album's own values (`{AlbumArtist}`, `{PrimaryAlbumArtist}`, `{AlbumName}`,
-  `{AlbumId}`, `{ReleaseDate}`, `{ReleaseYear}`), and one of them must name `{AlbumName}`
+  `{AlbumId}`, `{ReleaseDate}` — optionally formatted as `{ReleaseDate:<layout>}`, `{ReleaseYear}`), and one of them must name `{AlbumName}`
   or `{AlbumId}`, so one album is exactly one folder, known from an album summary alone.
   `{PrimaryAlbumArtist}` takes the first credited artist from Apple's structured artist
   relationship and falls back to `{AlbumArtist}` (for example on "Various Artists" compilations)
@@ -380,8 +380,12 @@ In a playlist or station, `{SongNumber}` is the position in the list. The full v
 list is in the `download` section of
 [`configs/config.example.yaml`](../configs/config.example.yaml). Numeric variables —
 `{SongNumber}`, `{DiscNumber}`, `{DiscCount}`, `{TrackNumber}`, `{TrackCount}` — support
-`:02d` padding. `{TrackCount}` is the number of tracks on that track's disc, not the whole
-release. Unknown variables are preserved literally.
+`:02d` padding. `{ReleaseDate}` supports an optional bounded date layout made of `YYYY`, `YY`,
+`MM`, `DD` and `-`, `.`, `_`, or space separators (for example `{ReleaseDate:YYYY.MM.DD}`,
+`{ReleaseDate:YYYYMMDD}`, `{ReleaseDate:YYMMDD}`, `{ReleaseDate:YYYY.MM}`): ISO timestamps
+have their time suffix stripped and partial dates omit missing components without dangling
+separators. `{TrackCount}` is the number of tracks on that track's disc, not the whole
+release. Unknown variables without a format spec are preserved literally.
 
 ### Library, records and slots
 

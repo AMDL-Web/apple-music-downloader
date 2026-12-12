@@ -13,15 +13,30 @@ import (
 func TestValidateRejectsUnsafePathFormats(t *testing.T) {
 	t.Parallel()
 	rejected := []string{
-		"/etc/{SongName}",               // absolute
-		"/",                             // absolute
-		"../../{SongName}",              // parent segments
-		"lists/../{SongName}",           // inner parent segment
-		"lists/{PlaylistName}/..",       // trailing parent segment
-		"{SongNumber:xx}. {SongName}",   // spec the builder cannot apply
-		"{TrackNumber:03d}. {SongName}", // only :02d pads
-		"{SongNumber:}",                 // empty spec
-		"{ArtistName:02d:x}/{SongName}", // compound spec
+		"/etc/{SongName}",                                   // absolute
+		"/",                                                 // absolute
+		"../../{SongName}",                                  // parent segments
+		"lists/../{SongName}",                               // inner parent segment
+		"lists/{PlaylistName}/..",                           // trailing parent segment
+		"{SongNumber:xx}. {SongName}",                       // spec the builder cannot apply
+		"{TrackNumber:03d}. {SongName}",                     // only :02d pads
+		"{SongNumber:}",                                     // empty spec
+		"{ArtistName:02d:x}/{SongName}",                     // compound spec
+		"{SongName:YYYY.MM.DD}",                             // date layout only applies to {ReleaseDate}
+		"{ReleaseDate:}",                                    // empty date layout
+		"{ReleaseDate:02d}",                                 // numeric pad does not apply to {ReleaseDate}
+		"{ReleaseDate:YYYY/MM/DD}",                          // path separator forbidden
+		"{ReleaseDate:YYYY:MM:DD}",                          // colon forbidden
+		"{ReleaseDate:.YYYY.MM.DD}",                         // leading separator forbidden
+		"{ReleaseDate:YYYY.MM.DD.}",                         // trailing separator forbidden
+		"{ReleaseDate:...}",                                 // separator without tokens
+		"{ReleaseDate:YYY.MM.DD}",                           // unknown token
+		"{ReleaseDate:YYYY.M.D}",                            // unknown token
+		"{ReleaseDate:YYYYYY}",                              // duplicate year token
+		"{ReleaseDate:YYYY.YY}",                             // duplicate year token
+		"{ReleaseDate:YYYY.MM.MM}",                          // duplicate month token
+		"{ReleaseDate:YYYY\tMM}",                            // non-space whitespace forbidden
+		"{ReleaseDate:" + strings.Repeat("-", 30) + "YYYY}", // exceeds max length
 	}
 	for _, format := range rejected {
 		cfg := Default()
@@ -33,13 +48,20 @@ func TestValidateRejectsUnsafePathFormats(t *testing.T) {
 	}
 	for _, format := range []string{
 		"playlists/{PlaylistName}/{SongNumber:02d}. {SongName}", // the default
-		"{SongName}",                        // a single segment
-		"flat/{UnknownVar} - {SongName}",    // unknown variables stay literal
-		"{Foo:02d} - {SongName}",            // unknown variable with the one applied spec
-		"a/./b/{SongName}",                  // "." is not a parent reference
-		"~/{SongName}",                      // tilde is an ordinary folder name
-		"best {of} {ArtistName}/{SongName}", // braces without a spec stay literal
-		"lists/{SongName} [{Quality}]",      // playlists may name the codec's quality
+		"{SongName}",                                    // a single segment
+		"flat/{UnknownVar} - {SongName}",                // unknown variables stay literal
+		"{Foo:02d} - {SongName}",                        // unknown variable with the one applied spec
+		"a/./b/{SongName}",                              // "." is not a parent reference
+		"~/{SongName}",                                  // tilde is an ordinary folder name
+		"best {of} {ArtistName}/{SongName}",             // braces without a spec stay literal
+		"lists/{SongName} [{Quality}]",                  // playlists may name the codec's quality
+		"lists/{ReleaseDate:YYYY.MM.DD} - {SongName}",   // dot-delimited date layout
+		"lists/{ReleaseDate:YYYYMMDD}/{SongName}",       // compact date layout
+		"lists/{ReleaseDate:YYMMDD}/{SongName}",         // 2-digit year compact layout
+		"lists/{ReleaseDate:YYYY_MM_DD}/{SongName}",     // underscore date layout
+		"lists/{ReleaseDate:YYYY.MM}/{SongName}",        // year-month layout
+		"lists/{ReleaseDate:DD.MM.YYYY}/{SongName}",     // day-first layout
+		"lists/{ReleaseDate:YYYY - MM - DD}/{SongName}", // spaced separator layout
 	} {
 		cfg := Default()
 		cfg.Download.PlaylistPathFormat = format
@@ -86,6 +108,8 @@ func TestValidateLibraryPathFormat(t *testing.T) {
 		"{AlbumArtist}/{ReleaseYear} - {AlbumName} [{AlbumId}]/{SongNumber:02d}. {ArtistName} - {SongName}",
 		"music/{AlbumId}/{DiscNumber}-{TrackNumber:02d} {SongName} {ISRC}",
 		"{AlbumArtist} ({ReleaseDate})/{AlbumName}/{SongNumber} {UPC} {Copyright} {RecordLabel}",
+		"{AlbumArtist}/{ReleaseDate:YYYY.MM.DD} - {AlbumName}/{SongNumber:02d}. {SongName}",
+		"{AlbumArtist}/{ReleaseDate:YYMMDD} {AlbumName}/{SongNumber:02d}. {SongName}",
 		"{AlbumName} {Unknown}/{SongNumber}", // unknown variables stay literal
 		"{AlbumArtist}/{AlbumName}/{SongNumber}. {SongName} {Codec}",
 		"{AlbumArtist}/{AlbumName}/{SongNumber}. {SongName} [{Codec} {Quality}]",
@@ -171,15 +195,16 @@ func TestValidateDiscFolderFormat(t *testing.T) {
 	}
 
 	rejected := map[string]string{
-		"CD1":                          "{DiscNumber}",
-		"Disc {DiscCount}":             "{DiscNumber}",
-		"CD/{DiscNumber}":              "path separators",
-		`CD\{DiscNumber}`:              "path separators",
-		"CD{DiscNumber:03d}":           ":02d",
-		"CD {AlbumName} {DiscNumber}":  "{AlbumName}",
-		"CD {SongNumber} {DiscNumber}": "{SongNumber}",
-		"CD:{DiscNumber}":              "reserved filename characters",
-		"CD\n{DiscNumber}":             "reserved filename characters",
+		"CD1":                                      "{DiscNumber}",
+		"Disc {DiscCount}":                         "{DiscNumber}",
+		"CD/{DiscNumber}":                          "path separators",
+		`CD\{DiscNumber}`:                          "path separators",
+		"CD{DiscNumber:03d}":                       ":02d",
+		"CD {AlbumName} {DiscNumber}":              "{AlbumName}",
+		"CD {SongNumber} {DiscNumber}":             "{SongNumber}",
+		"CD {ReleaseDate:YYYY.MM.DD} {DiscNumber}": ":02d",
+		"CD:{DiscNumber}":                          "reserved filename characters",
+		"CD\n{DiscNumber}":                         "reserved filename characters",
 		strings.Repeat("a", maxDiscFolderFormatBytes) + "{DiscNumber}": "at most",
 	}
 	for invalid, want := range rejected {
@@ -188,6 +213,45 @@ func TestValidateDiscFolderFormat(t *testing.T) {
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "download.disc_folder_format") || !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate() with disc_folder_format %q error = %v, want download.disc_folder_format error mentioning %q", invalid, err, want)
+		}
+	}
+}
+
+func TestFormatReleaseDate(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		raw, layout, want string
+		wantOK            bool
+	}{
+		{"2024-05-17", "YYYY.MM.DD", "2024.05.17", true},
+		{"2024-05-17", "YYYY-MM-DD", "2024-05-17", true},
+		{"2024-05-17", "YYYYMMDD", "20240517", true},
+		{"2024-05-17", "YYMMDD", "240517", true},
+		{"2024-05-17", "YYYY_MM_DD", "2024_05_17", true},
+		{"2024-05-17", "YYYY.MM", "2024.05", true},
+		{"2024-05-17", "DD.MM.YYYY", "17.05.2024", true},
+		{"2024-05-17", "YYYY - MM - DD", "2024 - 05 - 17", true},
+		{"2024-05-17T00:00:00Z", "YYYY.MM.DD", "2024.05.17", true},
+		{"2024-05-17T07:00:00.000Z", "YYMMDD", "240517", true},
+		{"2024-05", "YYYY.MM.DD", "2024.05", true},
+		{"2024", "YYYY.MM.DD", "2024", true},
+		{"2024", "DD.MM.YYYY", "2024", true},
+		{"2024-05", "DD.MM.YYYY", "05.2024", true},
+		{"2024", "YYMMDD", "24", true},
+		{"2024", "MM-DD", "", true},
+		{"", "YYYY.MM.DD", "", true},
+		{"unknown", "YYYY.MM.DD", "", true},
+		{"2024-05-17", "", "", false},
+		{"2024-05-17", "02d", "", false},
+		{"2024-05-17", "YYYY/MM/DD", "", false},
+		{"2024-05-17", "YYYY.MM.DD.", "", false},
+		{"2024-05-17", ".YYYY.MM.DD", "", false},
+		{"2024-05-17", "YYYYYY", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := FormatReleaseDate(tt.raw, tt.layout)
+		if ok != tt.wantOK || got != tt.want {
+			t.Errorf("FormatReleaseDate(%q, %q) = (%q, %v), want (%q, %v)", tt.raw, tt.layout, got, ok, tt.want, tt.wantOK)
 		}
 	}
 }
