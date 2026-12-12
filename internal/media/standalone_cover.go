@@ -189,8 +189,13 @@ func (d *Downloader) ensureStandaloneCover(ctx context.Context, path string, res
 		return nil
 	}
 	backend := d.backend()
+	fetchCtx := ctx
+	if d.cfg.Download.CoverFormat != d.cfg.Download.EffectiveEmbedCoverFormat() ||
+		d.cfg.Download.CoverSize != d.cfg.Download.EffectiveEmbedCoverSize() {
+		fetchCtx = withCoverCacheSkip(ctx)
+	}
 	data, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]byte, error) {
-		return backend.coverArt(ctx, []string{artworkURL}, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize)
+		return backend.coverArt(fetchCtx, []string{artworkURL}, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize)
 	}, nil)
 	if err != nil {
 		return err

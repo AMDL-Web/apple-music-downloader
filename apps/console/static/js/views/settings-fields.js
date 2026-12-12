@@ -66,7 +66,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   const ctl = { field, id, value, losslessFormat, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
   const grouped = GROUPED.has(field.type);
   const lock = lockedBy ? LOCK_INFO[lockedBy] || { label: lockedBy, title: `Locked by ${lockedBy}` } : null;
-  const resettable = !lockedBy && !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);
+  const resettable = !disabled && !lockedBy && !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);
   const probeText =
     activeProbe && !activeProbe.testing
       ? activeProbe.ok

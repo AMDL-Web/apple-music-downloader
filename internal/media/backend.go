@@ -377,7 +377,7 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		dlCfg := m.cfg().Download
 		var coverBytes int
 		if dlCfg.EmbedCover && len(req.reserve.coverURLs) > 0 && m.d != nil && m.d.covers != nil {
-			coverBytes = m.d.covers.peekOrWaitSize(ctx, req.reserve.coverURLs, dlCfg.CoverFormat, dlCfg.CoverSize, headReserveCoverWaitBudget)
+			coverBytes = m.d.covers.peekOrWaitSize(ctx, req.reserve.coverURLs, dlCfg.EffectiveEmbedCoverFormat(), dlCfg.EffectiveEmbedCoverSize(), headReserveCoverWaitBudget)
 		}
 		hint = &headReserveHint{
 			durationMS:  req.reserve.durationMS,

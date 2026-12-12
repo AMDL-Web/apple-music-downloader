@@ -37,7 +37,7 @@ function FieldRows({ fields, form, after = {} }) {
       const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
       const warnAct = crossFieldWarningAction(f.key, form.valueOf, form.lockedKeys);
       const canDismissWarn =
-        (f.key === 'download.lossless_format' || f.key === 'download.cover_format') &&
+        (f.key === 'download.lossless_format' || f.key === 'download.embed_cover_format') &&
         Boolean(form.warnings[f.key]) &&
         typeof form.dismissFlacPngWarning === 'function';
       return html`<${SettingsField}
