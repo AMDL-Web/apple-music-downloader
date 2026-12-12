@@ -400,6 +400,18 @@ func (a *App) ready() {
 			}
 		}
 	})
+	if runtime.GOOS == "windows" {
+		a.win.OnFocus(func() {
+			if a.shell != nil {
+				a.shell.ClearNotifications()
+			}
+		})
+	}
+	mygo.App.OnDidBecomeActive(func() {
+		if a.shell != nil {
+			a.shell.ClearNotifications()
+		}
+	})
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
 	})
