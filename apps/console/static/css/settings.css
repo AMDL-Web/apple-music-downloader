@@ -567,6 +567,48 @@
   gap: var(--s-2) var(--s-4);
 }
 
+.field[data-key="download.disabled_tags"] .field-text {
+  position: relative;
+  padding-inline-end: 86px;
+}
+
+.tag-disclosure {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+/* The entire heading toggles the list. Reset and Undo sit above the hit area. */
+.tag-disclosure::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.tag-count {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font: var(--fs-12) var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.field[data-key="download.disabled_tags"] .check-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+}
+
+.field[data-key="download.disabled_tags"] .check {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  min-height: 26px;
+}
+
 .check {
   display: inline-flex;
   align-items: center;

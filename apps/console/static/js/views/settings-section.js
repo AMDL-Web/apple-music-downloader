@@ -392,7 +392,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
           After a folder or template change, tracks saved under the old names download again.
         </${Notice}>
         ${block('folders', '', after)}
-        ${block('names')}`;
+        ${block('names')}
+        ${fieldRows(members(undefined))}`;
     }
     case 'jobs':
       return html`<${FactRows} section="jobs" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />

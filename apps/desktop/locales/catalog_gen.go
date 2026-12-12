@@ -7201,6 +7201,30 @@ func (msgs Messages) FieldDiscFolderHint() string {
 	return Catalog.Format(msgs.locale, "fieldDiscFolderHint", nil)
 }
 
+// FieldTagsLabel says "Embedded tags"
+// in the language the app shows.
+func FieldTagsLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldTagsLabel() })
+}
+
+// FieldTagsLabel says "Embedded tags"
+// in the language of msgs.
+func (msgs Messages) FieldTagsLabel() string {
+	return Catalog.Format(msgs.locale, "fieldTagsLabel", nil)
+}
+
+// FieldTagsHelp says "Write checked tags to new M4A and FLAC downloads."
+// in the language the app shows.
+func FieldTagsHelp() string {
+	return i18n.Say(func(l string) string { return In(l).FieldTagsHelp() })
+}
+
+// FieldTagsHelp says "Write checked tags to new M4A and FLAC downloads."
+// in the language of msgs.
+func (msgs Messages) FieldTagsHelp() string {
+	return Catalog.Format(msgs.locale, "fieldTagsHelp", nil)
+}
+
 // FieldArtistSepLabel says "Multi-artist separator"
 // in the language the app shows.
 func FieldArtistSepLabel() string {

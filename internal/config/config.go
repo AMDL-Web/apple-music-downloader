@@ -30,6 +30,7 @@ type Config struct {
 // backing arrays.
 func (c Config) Clone() Config {
 	c.Download.QualityPriority = slices.Clone(c.Download.QualityPriority)
+	c.Download.DisabledTags = slices.Clone(c.Download.DisabledTags)
 	c.Download.MotionCoverFiles = slices.Clone(c.Download.MotionCoverFiles)
 	c.Download.LyricsFiles = slices.Clone(c.Download.LyricsFiles)
 	c.Download.LyricsExtras = slices.Clone(c.Download.LyricsExtras)
@@ -187,6 +188,7 @@ type DownloadConfig struct {
 	PlaylistPathFormat   string   `yaml:"playlist_path_format" json:"playlist_path_format"`
 	StationPathFormat    string   `yaml:"station_path_format" json:"station_path_format"`
 	DiscFolderFormat     string   `yaml:"disc_folder_format" json:"disc_folder_format"`
+	DisabledTags         []string `yaml:"disabled_tags" json:"disabled_tags"`
 	ArtistSeparator      string   `yaml:"artist_separator" json:"artist_separator"`
 	TempDir              string   `yaml:"temp_dir" json:"temp_dir"`
 	CoverSize            string   `yaml:"cover_size" json:"cover_size"`
@@ -352,6 +354,7 @@ func Default() Config {
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
 			EmbedCover: true, EmbedCoverSize: "", EmbedCoverFormat: "",
 			SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
+			DisabledTags:     []string{},
 			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			LyricsFileTiming: "", LyricsFileExtras: "",
