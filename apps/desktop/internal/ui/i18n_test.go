@@ -44,7 +44,7 @@ func TestLocaleHotSwitchUpdatesScreens(t *testing.T) {
 	a.ClearTextCache()
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	if !tt.HasText("外观") || !tt.HasText("语言") || !tt.HasText("跟随系统") {
+	if !tt.HasText("通用") || !tt.HasText("语言") || !tt.HasText("跟随系统") {
 		t.Fatalf("zh-Hans appearance missing expected strings: %q", tt.Texts())
 	}
 
@@ -52,7 +52,7 @@ func TestLocaleHotSwitchUpdatesScreens(t *testing.T) {
 	a.ClearTextCache()
 	tt.SetLocale("ja")
 	tt.Frame()
-	if !tt.HasText("外観") || !tt.HasText("言語") || !tt.HasText("システムに従う") {
+	if !tt.HasText("一般") || !tt.HasText("言語") || !tt.HasText("システムに従う") {
 		t.Fatalf("ja appearance missing expected strings: %q", tt.Texts())
 	}
 
@@ -80,7 +80,7 @@ func TestLocaleHotSwitchUpdatesScreens(t *testing.T) {
 	a.ClearTextCache()
 	tt.SetLocale("en")
 	tt.Frame()
-	if !tt.HasText("Appearance") || !tt.HasText("Language") || !tt.HasText("Follow system") {
+	if !tt.HasText("General") || !tt.HasText("Language") || !tt.HasText("Follow system") {
 		t.Fatalf("en appearance missing expected strings after restore: %q", tt.Texts())
 	}
 }

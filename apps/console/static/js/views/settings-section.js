@@ -8,7 +8,7 @@ import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../lib/lyrics-settings.js';
-import { sectionFields, fieldDisabled, fieldByKey } from '../lib/settings.js';
+import { FIELD_GROUP_LABELS, sectionFields, fieldDisabled, fieldByKey } from '../lib/settings.js';
 import { crossFieldWarningAction } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
@@ -31,9 +31,9 @@ export const groupDomId = (id) => `settings-group-${id}`;
  * errors, warnings, setValue, revert, showKeys. `after` maps a key to a
  * line under its row.
  */
-function FieldRows({ fields, form, after = {} }) {
+function FieldRows({ fields, form, after = {}, layout = '' }) {
   if (fields.length === 0) return null;
-  return html`<div class="field-list">
+  return html`<div class=${`field-list ${layout}`}>
     ${fields.map((f) => {
       const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
       const warnAct = crossFieldWarningAction(f.key, form.valueOf, form.lockedKeys);
@@ -315,25 +315,38 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
   // Until the configuration answers, each list of rows holds a skeleton line
   // per field; a failed read says so once, in place of the first list.
   let told = false;
-  const fieldRows = (list, after) => {
+  const fieldRows = (list, after, layout) => {
     if (failed) {
       if (told) return null;
       told = true;
       return failed;
     }
     if (!cfg.loaded) return list.length ? html`<${SkeletonRows} n=${Math.min(list.length, 6)} kind="line" />` : null;
-    return html`<${FieldRows} fields=${list} form=${form} after=${after} />`;
+    return html`<${FieldRows} fields=${list} form=${form} after=${after} layout=${layout} />`;
   };
 
+  const members = (group) => fields.filter((f) => f.group === group);
+  const block = (group, layout, after, extra) => html`<section class="settings-group" aria-labelledby=${'group-' + group}>
+    <h3 class="section-title settings-group-title" id=${'group-' + group}>${FIELD_GROUP_LABELS[group]}</h3>
+    ${fieldRows(members(group), after, layout)}${extra}
+  </section>`;
   switch (section.id) {
     case 'account':
       return html`<${FactRows} section="account" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
-        ${fieldRows(fields)}
-        <${AccountPanel} />`;
-    case 'lyrics_artwork': {
-      const artwork = fields.filter((f) => !f.key.startsWith('download.lyrics_') && f.key !== 'download.embed_lyrics');
-      return html`${fieldRows(artwork)}${cfg.loaded ? html`<${LyricsRows} form=${form} base=${cfg.base} />` : null}`;
-    }
+        <${AccountPanel} />
+        ${block('catalog')}
+        ${block('wrapper')}`;
+    case 'lyrics_artwork':
+      if (!cfg.loaded) return fieldRows(fields);
+      return html`<section class="settings-group" aria-labelledby="covers-title">
+          <h3 class="section-title settings-group-title" id="covers-title">${FIELD_GROUP_LABELS.defaults}</h3>
+          <div class="lyrics-row lyrics-head" aria-hidden="true"><span>Output</span><span>Size</span><span>Format</span></div>
+          <div class="lyrics-row"><span class="cover-default">Default cover</span>${fieldRows(members('defaults'), {}, 'cover-controls')}</div>
+          <div class="lyrics-row">${fieldRows(members('embedded'), {}, 'cover-controls')}</div>
+        </section>
+        ${block('images', 'setting-columns')}
+        ${block('motion')}
+        <${LyricsRows} form=${form} base=${cfg.base} />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
       const showPrompt =
@@ -353,7 +366,12 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
             />`,
           }
         : {};
-      return fieldRows(fields, after);
+      const fallback = form.valueOf('download.codec_alternative') !== false;
+      return html`<div class="codec-settings" data-first-only=${fallback ? undefined : ''}>
+          ${fieldRows(members('codecs').map((f) => f.type === 'list' ? { ...f, help: fallback ? 'Tried in order' : 'Only the first codec will be used' } : f))}
+        </div>
+        ${block('lossless', 'setting-columns', after)}
+        ${block('integrity')}`;
     }
     case 'migrations':
       return html`<${MigrationsPanel} upgradesEntry=${st.upgrades} offline=${offline} initialTool=${initialTool} onClearInitialTool=${onClearInitialTool} />`;
@@ -373,12 +391,19 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       return html`<${Notice} role="warning" icon="triangle-alert">
           After a folder or template change, tracks saved under the old names download again.
         </${Notice}>
-        ${fieldRows(fields, after)}`;
+        ${block('folders', '', after)}
+        ${block('names')}`;
     }
     case 'jobs':
-      return html`<${FactRows} section="jobs" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />${fieldRows(fields)}`;
+      return html`<${FactRows} section="jobs" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
+        ${block('behavior')}
+        ${block('parallel', 'setting-columns', {}, html`<p class="field-help">Restart the server to apply changes to these limits.</p>`)}
+        ${block('failure')}
+        ${block('network')}`;
     case 'library_sync':
-      return html`${fieldRows(fields)}<${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline} />`;
+      return html`${block('automatic')}
+        <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline} />
+        ${block('updates', 'setting-columns', {}, html`<p class="field-help">Set either interval to 0 to stop that schedule.</p>`)}`;
     case 'hooks': {
       return html`<${FactRows} section="hooks" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
         <${HooksPanel} hooks=${st.hooks && st.hooks.data} outcomes=${st.stats && st.stats.data ? st.stats.data.hooks : []} now=${now} offline=${offline} />`;

@@ -351,7 +351,7 @@ func TestSyncGuideStaleCardCollapsesSmoothly(t *testing.T) {
 	// Open guide from master switch: only "cn" (no anchor) is selected initially.
 	a.openSyncGuide(syncGuideFromMaster, "")
 	tt.Frame()
-	restBtnY := mustFindY(t, tt, "Enable sync")
+	restBtnY := mustFindY(t, tt, "Enable auto-download")
 
 	// Toggle "jp" (which has a stale anchor): warning card expands smoothly.
 	if err := tt.Click("jp@example.com · Japan"); err != nil {
@@ -359,10 +359,10 @@ func TestSyncGuideStaleCardCollapsesSmoothly(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Advance(48 * time.Millisecond)
-	midInY := mustFindY(t, tt, "Enable sync")
+	midInY := mustFindY(t, tt, "Enable auto-download")
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
-	expandedBtnY := mustFindY(t, tt, "Enable sync")
+	expandedBtnY := mustFindY(t, tt, "Enable auto-download")
 	if expandedBtnY <= restBtnY+30 {
 		t.Fatalf("stale checkpoint card did not shift dialog footer: rest=%.1f expanded=%.1f", restBtnY, expandedBtnY)
 	}
@@ -374,7 +374,7 @@ func TestSyncGuideStaleCardCollapsesSmoothly(t *testing.T) {
 	if err := tt.Click("jp@example.com · Japan"); err != nil {
 		t.Fatalf("unclick Japan toggle: %v in %q", err, tt.Texts())
 	}
-	assertSmoothGlide(t, tt, "Enable sync", expandedBtnY, restBtnY, "sync guide stale card collapse")
+	assertSmoothGlide(t, tt, "Enable auto-download", expandedBtnY, restBtnY, "sync guide stale card collapse")
 }
 
 func TestRevealMotionRespectsReduceMotion(t *testing.T) {

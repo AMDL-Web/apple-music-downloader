@@ -30,7 +30,7 @@ export function SyncResetAction({ sync, disabled }) {
     setError(null);
     try {
       const res = await resetLibrarySync();
-      app.toast({ message: `Library sync starts over: forgot ${plural(res.cleared, 'track', 'tracks')}`, role: 'success' });
+      app.toast({ message: `Automatic downloads restart: forgot ${plural(res.cleared, 'track', 'tracks')}`, role: 'success' });
       setAsking(false);
       invalidateStatus(['librarySync']);
     } catch (e) {
@@ -44,7 +44,7 @@ export function SyncResetAction({ sync, disabled }) {
     <${Button} variant="secondary" className="sync-reset" onClick=${disabled ? undefined : () => setAsking(true)} aria-disabled=${disabled ? 'true' : undefined} title=${disabled ? 'Offline' : undefined}>Start Over…</${Button}>
     ${asking
       ? html`<${ConfirmDialog}
-          title="Start library sync over from now?"
+          title="Restart automatic downloads from now?"
           confirmLabel=${error ? 'Try again' : 'Start Over'}
           busyLabel="Starting over…"
           danger
@@ -62,11 +62,11 @@ export function SyncResetAction({ sync, disabled }) {
   </div>`;
 }
 
-/** With several accounts, one short line each: "name · region" and what its check last saw. */
+/** One short line per account: "name · region" and what its check last saw. */
 export function SyncAccountLines({ sync }) {
   const lines = librarySyncLines(sync);
   if (!lines.length) return null;
-  return html`<ul class="account-rows" aria-label="Library sync by account">
+  return html`<ul class="account-rows" aria-label="Automatic downloads by account">
     ${lines.map((l) => html`<li key=${l.id} class="account-row">
       <span class="account-name"><span class="mono">${l.label}</span> · <span data-role=${l.role}>${l.text}</span></span>
     </li>`)}

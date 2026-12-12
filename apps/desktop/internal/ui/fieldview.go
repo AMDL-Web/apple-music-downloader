@@ -217,10 +217,7 @@ func (a *App) fieldRow(f *configField) {
 		_ = a.sig.revConfig.Get()
 		return cf.LockedBy(f.key)
 	}
-	off := func() bool {
-		_ = a.sig.revConfig.Get()
-		return a.fieldOff(f) || cf.LockedBy(f.key) != ""
-	}
+	off := a.controlOff(f)
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldText || f.kind == fieldToken || f.kind == fieldList
 	row := ui.Column().Key(f.key).Style(
 		style.Gap(10), style.Padding(12, 0, 12, 0),
@@ -320,6 +317,9 @@ func (a *App) fieldRow(f *configField) {
 		})
 		if wide {
 			a.fieldControl(f, off)
+		}
+		if f.kind == fieldTemplate {
+			a.templateExample(f)
 		}
 		errMsg := func() string {
 			_ = a.sig.revConfig.Get()
@@ -601,7 +601,7 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 	in.OnFocus(func(focused bool) {
 		was := e.focus[f.key]
 		e.focus[f.key] = focused
-		if was && !focused {
+		if was && !focused && f.kind != fieldTemplate {
 			doCommit()
 		}
 	})
@@ -637,9 +637,12 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 		}
 		return cur, showCustom
 	}
+	fill := columnWidth < 0
 	width := columnWidth
-	if width == 0 {
-		// Standalone controls fit their longest option.
+	if width <= 0 {
+		// Standalone controls fit their longest option; fill columns still use
+		// this width as the popup minimum so options never truncate.
+		width = 0
 		for _, o := range f.options {
 			width = max(width, ui.ShapeText(o.Label(), style.FontSize(12.5), 0).Width)
 		}
@@ -660,10 +663,16 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 	}, func(v, _ string) {
 		curSig.Set(v)
 	})
-	ui.Column().Style(style.Gap(8), style.Align(style.End)).Children(func() {
+	colAttrs := []style.Attr{style.Gap(8), style.Align(style.End)}
+	widthAttr := style.Width(width)
+	if fill {
+		colAttrs = []style.Attr{style.Gap(8), style.Width(style.Fill), style.Align(style.Stretch)}
+		widthAttr = style.Width(style.Fill)
+	}
+	ui.Column().Style(colAttrs...).Children(func() {
 		sel := ui.SelectBase(curSig)
 		trigger := sel.Trigger.Key(f.key).Label(f.Label()).Disabled(off).Style(
-			style.Width(width), style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
+			widthAttr, style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
 			style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
 			style.BorderColor(func() style.Color {
 				if sel.Open() {
@@ -741,7 +750,13 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 				}
 				return saved
 			}
-			in := a.textField(f, savedFn, 220, off, func(s string) {
+			customWidth := float32(220)
+			if columnWidth > 0 {
+				customWidth = columnWidth
+			} else if fill {
+				customWidth = 0
+			}
+			in := a.textField(f, savedFn, customWidth, off, func(s string) {
 				if f.pattern != nil && !f.pattern.MatchString(s) {
 					if locales.IsCJK(locales.Current()) {
 						e.errs[f.key] = hint + "。"
@@ -769,13 +784,16 @@ func (a *App) pathField(f *configField, off func() bool) {
 		return valueText(a.configVal(f.key))
 	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		a.textField(f, savedFn, 0, off, func(s string) {
+		in := a.textField(f, savedFn, 0, off, func(s string) {
 			if f.confirm {
 				a.confirmField(f, s)
 				return
 			}
 			a.Store.SetConfig(f.key, s)
 		})
+		if f.kind == fieldTemplate {
+			a.templateVariables(f, in, off)
+		}
 		type pathBtnsKey struct {
 			isOff     bool
 			testing   bool

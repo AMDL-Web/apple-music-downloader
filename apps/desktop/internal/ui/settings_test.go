@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -64,7 +65,6 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		"catalog.token_cache_ttl_hours",
 		"download.flac_compression_level",
 		"download.progress_event_interval_ms",
-		"download.radio_duration_seconds",
 		"logging.access_log",
 		"logging.console",
 		"logging.buffer_size",
@@ -342,21 +342,21 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 	a.Store.Config.Values = map[string]any{"download": map[string]any{"max_running_jobs": 5.0}}
 	fieldY := func(tt *ui.Tester) float32 {
 		tt.Frame()
-		r, ok := tt.Find("Jobs at once")
+		r, ok := tt.Find("Active jobs")
 		if !ok {
-			t.Fatalf("no Jobs at once field in %q", tt.Texts())
+			t.Fatalf("no Active jobs field in %q", tt.Texts())
 		}
 		return r.Y
 	}
 	before := fieldY(ui.NewTester(a.View, 1280, 1600))
 	a.Store.Config.PendingRestart = []string{"download.max_running_jobs", "catalog.language"}
 	tt := ui.NewTester(a.View, 1280, 1600)
-	if !tt.HasText("Restart to apply Jobs at once, Catalog language") {
+	if !tt.HasText("Restart to apply Active jobs, Catalog language") {
 		t.Fatalf("no restart offer: %q", tt.Texts())
 	}
 	// The bar floats over the sections: the fields stay where they were.
 	if after := fieldY(tt); after != before {
-		t.Errorf("Jobs at once moved from y %v to %v when the restart bar came", before, after)
+		t.Errorf("Active jobs moved from y %v to %v when the restart bar came", before, after)
 	}
 	a.Store.Config.Restarting = true
 	tt = ui.NewTester(a.View, 1280, 1600)
@@ -366,7 +366,7 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 	a.Store.Config.Restarting = false
 	a.Store.AutoRestart = true
 	tt = ui.NewTester(a.View, 1280, 1600)
-	if tt.HasText("Restart to apply Jobs at once, Catalog language") {
+	if tt.HasText("Restart to apply Active jobs, Catalog language") {
 		t.Fatal("the app's own backend restarts by itself; no offer")
 	}
 	if got := pendingLabels([]string{"catalog.language", "nope.key"}); len(got) != 2 || got[0] != "Catalog language" || got[1] != "nope.key" {
@@ -1043,5 +1043,42 @@ func TestSettingsLyricsFileOverrides(t *testing.T) {
 	saved("lyrics_file_timing", "")
 	if a.Store.Config.Value("download.lyrics_file_extras") != "none" {
 		t.Fatal("resetting file timing reset extra lines too")
+	}
+}
+
+func TestTemplateDraftPreviewAndVariableInsertion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := filesApp(t)
+	a.Store.Config.Values["download"].(map[string]any)["lossless_format"] = "flac"
+	a.Sync()
+	tt.Frame()
+	clickFieldOf(t, tt, "{SongNumber} is the position in the playlist.")
+	tt.Key(0, ui.KeyEnd)
+	tt.Type("/{ReleaseDate:YYMMDD} 音乐 ")
+	tt.Frame()
+	if !tt.HasText("playlists/Summer Mix/160820 音乐.flac") {
+		t.Fatalf("missing live preview for draft: %v", a.set.edit.text)
+	}
+	box, ok := tt.Find("Insert variable · " + locales.FieldPlaylistPathLabel())
+	if !ok {
+		t.Fatal("missing variable menu")
+	}
+	tt.ClickAt(ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2})
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click("{SongName}"); err != nil {
+		t.Fatalf("%v, menu %v", err, tt.Menu())
+	}
+	tt.Frame()
+	if !tt.HasText("playlists/Summer Mix/160820 音乐 Nikes.flac") || a.set.edit.confirm != nil {
+		t.Fatalf("inserting into draft should only update preview: %v", a.set.edit.text)
+	}
+	if err := tt.Click("Revert"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("playlists/Summer Mix.flac") {
+		t.Fatal("reverting draft did not restore preview")
 	}
 }

@@ -486,6 +486,9 @@ func (a *App) codecRow(
 				if d.item == v {
 					return 0
 				}
+				if use, i, _, _ := pos(); use && i > 0 && a.configVal("download.codec_alternative") == false {
+					return 0.5
+				}
 				return 1
 			}),
 			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),

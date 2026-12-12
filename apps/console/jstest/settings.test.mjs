@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../static/js/lib/lyrics-settings.js';
-import { FIELDS, FIELD_KEYS, NOT_EDITED, BY_KEY, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
+import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
+import { paletteItems } from '../static/js/lib/palette.js';
 import {
   flattenConfig,
   sameValue,
@@ -45,8 +46,14 @@ test('sections and fields: every field names a section, keys are unique dotted l
     assert.ok(ids.has(f.section), `${f.key} names an unknown section`);
     assert.match(f.key, /^[a-z_]+\.[a-z0-9_]+$/);
     assert.ok(f.label, `${f.key} has a label`);
-    assert.equal(Boolean(f.group), f.section === 'server', `${f.key}: only Server's fields name a group`);
-    if (f.group) assert.equal(groupById(f.group).section, f.section, `${f.key} names a group of another section`);
+    if (f.group) {
+      const navGroup = groupById(f.group);
+      if (navGroup) {
+        assert.equal(navGroup.section, f.section, `${f.key} names a group of another section`);
+      } else {
+        assert.ok(FIELD_GROUP_LABELS[f.group], `${f.key} names an unknown field group "${f.group}"`);
+      }
+    }
     if (f.type === 'select' || f.type === 'list' || f.type === 'set') assert.ok(f.options.length > 0, `${f.key} has options`);
   }
   for (const [k, reason] of Object.entries(NOT_EDITED)) {
@@ -80,14 +87,25 @@ test('retired section ids and fields open the section that holds them now', () =
   assert.equal(sectionById('downloads', 'download.max_attempts').id, 'jobs');
   assert.equal(sectionById('advanced', 'download.temp_dir').id, 'files');
   assert.equal(sectionById('advanced', 'catalog.motion_artwork_enabled').id, 'lyrics_artwork');
-  assert.equal(sectionById('catalog', 'catalog.album_track_url_mode').id, 'quality');
+  assert.equal(sectionById('catalog', 'catalog.album_track_url_mode').id, 'jobs');
   assert.equal(sectionById('quality', 'not.a_key').id, 'quality');
+  const coverHits = paletteItems('cover');
+  assert.ok(coverHits.some((it) => it.field === 'download.cover_size' && it.sub === 'Lyrics & artwork › Static covers'));
+  const storefrontHits = paletteItems('storefront');
+  assert.ok(storefrontHits.some((it) => it.field === 'catalog.default_storefront' && it.sub === 'Account › Catalog preferences'));
 });
 
 test('dependent fields are disabled, never hidden, while what they need is off', () => {
   const at = (values) => (k) => values[k];
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'aac'] })), true);
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'alac'] })), false);
+  assert.equal(fieldDisabled('download.alac_escape_repair', at({ 'download.check_integrity': false })), true);
+  assert.equal(fieldDisabled('download.alac_escape_repair', at({ 'download.check_integrity': true })), false);
+  assert.equal(fieldDisabled('library_sync.interval_minutes', at({ 'library_sync.enabled': false })), true);
+  assert.equal(fieldDisabled('library_sync.interval_minutes', at({ 'library_sync.enabled': true })), false);
+  assert.equal(fieldDisabled('download.embed_cover_size', at({ 'download.embed_cover': false })), true);
+  assert.equal(fieldDisabled('download.embed_cover_format', at({ 'download.embed_cover': false })), true);
+  assert.equal(fieldDisabled('download.embed_cover_size', at({ 'download.embed_cover': true })), false);
   assert.equal(fieldDisabled('download.motion_cover_quality', at({ 'download.motion_cover_files': [] })), true);
   assert.equal(fieldDisabled('download.motion_cover_quality', at({ 'download.motion_cover_files': ['square'] })), false);
   assert.equal(fieldDisabled('download.lyrics_timing', at({ 'download.embed_lyrics': false, 'download.lyrics_files': ['ttml'] })), true);

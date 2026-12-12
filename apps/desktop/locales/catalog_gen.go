@@ -5389,13 +5389,13 @@ func (msgs Messages) SettingsNavConnection() string {
 	return Catalog.Format(msgs.locale, "settingsNavConnection", nil)
 }
 
-// SettingsNavAppearance says "Appearance"
+// SettingsNavAppearance says "General"
 // in the language the app shows.
 func SettingsNavAppearance() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsNavAppearance() })
 }
 
-// SettingsNavAppearance says "Appearance"
+// SettingsNavAppearance says "General"
 // in the language of msgs.
 func (msgs Messages) SettingsNavAppearance() string {
 	return Catalog.Format(msgs.locale, "settingsNavAppearance", nil)
@@ -6481,6 +6481,282 @@ func (msgs Messages) FieldOrderHintOther() string {
 	return Catalog.Format(msgs.locale, "fieldOrderHintOther", nil)
 }
 
+// FieldGroupCatalog says "Catalog preferences"
+// in the language the app shows.
+func FieldGroupCatalog() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupCatalog() })
+}
+
+// FieldGroupCatalog says "Catalog preferences"
+// in the language of msgs.
+func (msgs Messages) FieldGroupCatalog() string {
+	return Catalog.Format(msgs.locale, "fieldGroupCatalog", nil)
+}
+
+// FieldGroupArtwork says "Static covers"
+// in the language the app shows.
+func FieldGroupArtwork() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupArtwork() })
+}
+
+// FieldGroupArtwork says "Static covers"
+// in the language of msgs.
+func (msgs Messages) FieldGroupArtwork() string {
+	return Catalog.Format(msgs.locale, "fieldGroupArtwork", nil)
+}
+
+// FieldGroupCoverFiles says "Save separate files"
+// in the language the app shows.
+func FieldGroupCoverFiles() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupCoverFiles() })
+}
+
+// FieldGroupCoverFiles says "Save separate files"
+// in the language of msgs.
+func (msgs Messages) FieldGroupCoverFiles() string {
+	return Catalog.Format(msgs.locale, "fieldGroupCoverFiles", nil)
+}
+
+// FieldGroupMotion says "Animated covers"
+// in the language the app shows.
+func FieldGroupMotion() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupMotion() })
+}
+
+// FieldGroupMotion says "Animated covers"
+// in the language of msgs.
+func (msgs Messages) FieldGroupMotion() string {
+	return Catalog.Format(msgs.locale, "fieldGroupMotion", nil)
+}
+
+// FieldGroupLossless says "Lossless audio"
+// in the language the app shows.
+func FieldGroupLossless() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupLossless() })
+}
+
+// FieldGroupLossless says "Lossless audio"
+// in the language of msgs.
+func (msgs Messages) FieldGroupLossless() string {
+	return Catalog.Format(msgs.locale, "fieldGroupLossless", nil)
+}
+
+// FieldGroupIntegrity says "File verification"
+// in the language the app shows.
+func FieldGroupIntegrity() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupIntegrity() })
+}
+
+// FieldGroupIntegrity says "File verification"
+// in the language of msgs.
+func (msgs Messages) FieldGroupIntegrity() string {
+	return Catalog.Format(msgs.locale, "fieldGroupIntegrity", nil)
+}
+
+// FieldGroupBehavior says "Download behavior"
+// in the language the app shows.
+func FieldGroupBehavior() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupBehavior() })
+}
+
+// FieldGroupBehavior says "Download behavior"
+// in the language of msgs.
+func (msgs Messages) FieldGroupBehavior() string {
+	return Catalog.Format(msgs.locale, "fieldGroupBehavior", nil)
+}
+
+// FieldGroupParallel says "Concurrency limits"
+// in the language the app shows.
+func FieldGroupParallel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupParallel() })
+}
+
+// FieldGroupParallel says "Concurrency limits"
+// in the language of msgs.
+func (msgs Messages) FieldGroupParallel() string {
+	return Catalog.Format(msgs.locale, "fieldGroupParallel", nil)
+}
+
+// FieldGroupFailure says "Retries"
+// in the language the app shows.
+func FieldGroupFailure() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupFailure() })
+}
+
+// FieldGroupFailure says "Retries"
+// in the language of msgs.
+func (msgs Messages) FieldGroupFailure() string {
+	return Catalog.Format(msgs.locale, "fieldGroupFailure", nil)
+}
+
+// FieldGroupNetwork says "Network"
+// in the language the app shows.
+func FieldGroupNetwork() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupNetwork() })
+}
+
+// FieldGroupNetwork says "Network"
+// in the language of msgs.
+func (msgs Messages) FieldGroupNetwork() string {
+	return Catalog.Format(msgs.locale, "fieldGroupNetwork", nil)
+}
+
+// FieldGroupAutoDownload says "New albums"
+// in the language the app shows.
+func FieldGroupAutoDownload() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupAutoDownload() })
+}
+
+// FieldGroupAutoDownload says "New albums"
+// in the language of msgs.
+func (msgs Messages) FieldGroupAutoDownload() string {
+	return Catalog.Format(msgs.locale, "fieldGroupAutoDownload", nil)
+}
+
+// FieldGroupLibrary says "Library updates"
+// in the language the app shows.
+func FieldGroupLibrary() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupLibrary() })
+}
+
+// FieldGroupLibrary says "Library updates"
+// in the language of msgs.
+func (msgs Messages) FieldGroupLibrary() string {
+	return Catalog.Format(msgs.locale, "fieldGroupLibrary", nil)
+}
+
+// FieldCoverDefault says "Default cover"
+// in the language the app shows.
+func FieldCoverDefault() string {
+	return i18n.Say(func(l string) string { return In(l).FieldCoverDefault() })
+}
+
+// FieldCoverDefault says "Default cover"
+// in the language of msgs.
+func (msgs Messages) FieldCoverDefault() string {
+	return Catalog.Format(msgs.locale, "fieldCoverDefault", nil)
+}
+
+// FieldCoverSize says "Size"
+// in the language the app shows.
+func FieldCoverSize() string {
+	return i18n.Say(func(l string) string { return In(l).FieldCoverSize() })
+}
+
+// FieldCoverSize says "Size"
+// in the language of msgs.
+func (msgs Messages) FieldCoverSize() string {
+	return Catalog.Format(msgs.locale, "fieldCoverSize", nil)
+}
+
+// FieldCoverFormat says "Format"
+// in the language the app shows.
+func FieldCoverFormat() string {
+	return i18n.Say(func(l string) string { return In(l).FieldCoverFormat() })
+}
+
+// FieldCoverFormat says "Format"
+// in the language of msgs.
+func (msgs Messages) FieldCoverFormat() string {
+	return Catalog.Format(msgs.locale, "fieldCoverFormat", nil)
+}
+
+// FieldRadioDuration says "Live radio recording length"
+// in the language the app shows.
+func FieldRadioDuration() string {
+	return i18n.Say(func(l string) string { return In(l).FieldRadioDuration() })
+}
+
+// FieldRadioDuration says "Live radio recording length"
+// in the language of msgs.
+func (msgs Messages) FieldRadioDuration() string {
+	return Catalog.Format(msgs.locale, "fieldRadioDuration", nil)
+}
+
+// FieldRadioDefault says "Use 0 for the default of 30 seconds."
+// in the language the app shows.
+func FieldRadioDefault() string {
+	return i18n.Say(func(l string) string { return In(l).FieldRadioDefault() })
+}
+
+// FieldRadioDefault says "Use 0 for the default of 30 seconds."
+// in the language of msgs.
+func (msgs Messages) FieldRadioDefault() string {
+	return Catalog.Format(msgs.locale, "fieldRadioDefault", nil)
+}
+
+// FieldUnitSeconds says "s"
+// in the language the app shows.
+func FieldUnitSeconds() string {
+	return i18n.Say(func(l string) string { return In(l).FieldUnitSeconds() })
+}
+
+// FieldUnitSeconds says "s"
+// in the language of msgs.
+func (msgs Messages) FieldUnitSeconds() string {
+	return Catalog.Format(msgs.locale, "fieldUnitSeconds", nil)
+}
+
+// FieldVariables says "Insert variable"
+// in the language the app shows.
+func FieldVariables() string {
+	return i18n.Say(func(l string) string { return In(l).FieldVariables() })
+}
+
+// FieldVariables says "Insert variable"
+// in the language of msgs.
+func (msgs Messages) FieldVariables() string {
+	return Catalog.Format(msgs.locale, "fieldVariables", nil)
+}
+
+// FieldExample says "Example"
+// in the language the app shows.
+func FieldExample() string {
+	return i18n.Say(func(l string) string { return In(l).FieldExample() })
+}
+
+// FieldExample says "Example"
+// in the language of msgs.
+func (msgs Messages) FieldExample() string {
+	return Catalog.Format(msgs.locale, "fieldExample", nil)
+}
+
+// FieldFirstOnly says "First codec only"
+// in the language the app shows.
+func FieldFirstOnly() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFirstOnly() })
+}
+
+// FieldFirstOnly says "First codec only"
+// in the language of msgs.
+func (msgs Messages) FieldFirstOnly() string {
+	return Catalog.Format(msgs.locale, "fieldFirstOnly", nil)
+}
+
+// FieldFallback says "Allow fallback"
+// in the language the app shows.
+func FieldFallback() string {
+	return i18n.Say(func(l string) string { return In(l).FieldFallback() })
+}
+
+// FieldFallback says "Allow fallback"
+// in the language of msgs.
+func (msgs Messages) FieldFallback() string {
+	return Catalog.Format(msgs.locale, "fieldFallback", nil)
+}
+
+// FieldGroupSyncHint says "Set either interval to 0 to stop that schedule."
+// in the language the app shows.
+func FieldGroupSyncHint() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupSyncHint() })
+}
+
+// FieldGroupSyncHint says "Set either interval to 0 to stop that schedule."
+// in the language of msgs.
+func (msgs Messages) FieldGroupSyncHint() string {
+	return Catalog.Format(msgs.locale, "fieldGroupSyncHint", nil)
+}
+
 // FieldGroupFileNames says "File names"
 // in the language the app shows.
 func FieldGroupFileNames() string {
@@ -6721,25 +6997,25 @@ func (msgs Messages) FieldCodecAltLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCodecAltLabel", nil)
 }
 
-// FieldALACRateLabel says "Highest ALAC sample rate"
+// FieldALACRateLabel says "Max sample rate"
 // in the language the app shows.
 func FieldALACRateLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACRateLabel() })
 }
 
-// FieldALACRateLabel says "Highest ALAC sample rate"
+// FieldALACRateLabel says "Max sample rate"
 // in the language of msgs.
 func (msgs Messages) FieldALACRateLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRateLabel", nil)
 }
 
-// FieldALACDepthLabel says "Highest ALAC bit depth"
+// FieldALACDepthLabel says "Max bit depth"
 // in the language the app shows.
 func FieldALACDepthLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACDepthLabel() })
 }
 
-// FieldALACDepthLabel says "Highest ALAC bit depth"
+// FieldALACDepthLabel says "Max bit depth"
 // in the language of msgs.
 func (msgs Messages) FieldALACDepthLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACDepthLabel", nil)
@@ -6985,13 +7261,13 @@ func (msgs Messages) FieldCoverFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverFormatLabel", nil)
 }
 
-// FieldEmbedCoverLabel says "Embed the cover in each track"
+// FieldEmbedCoverLabel says "Embedded cover"
 // in the language the app shows.
 func FieldEmbedCoverLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverLabel() })
 }
 
-// FieldEmbedCoverLabel says "Embed the cover in each track"
+// FieldEmbedCoverLabel says "Embedded cover"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverLabel", nil)
@@ -7021,73 +7297,73 @@ func (msgs Messages) FieldEmbedCoverFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverFormatLabel", nil)
 }
 
-// FieldOptSameAsCover says "Same as cover"
+// FieldOptSameAsCover says "Use default"
 // in the language the app shows.
 func FieldOptSameAsCover() string {
 	return i18n.Say(func(l string) string { return In(l).FieldOptSameAsCover() })
 }
 
-// FieldOptSameAsCover says "Same as cover"
+// FieldOptSameAsCover says "Use default"
 // in the language of msgs.
 func (msgs Messages) FieldOptSameAsCover() string {
 	return Catalog.Format(msgs.locale, "fieldOptSameAsCover", nil)
 }
 
-// FieldSaveAlbumCoverLabel says "Save an album cover file"
+// FieldSaveAlbumCoverLabel says "Album cover"
 // in the language the app shows.
 func FieldSaveAlbumCoverLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldSaveAlbumCoverLabel() })
 }
 
-// FieldSaveAlbumCoverLabel says "Save an album cover file"
+// FieldSaveAlbumCoverLabel says "Album cover"
 // in the language of msgs.
 func (msgs Messages) FieldSaveAlbumCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldSaveAlbumCoverLabel", nil)
 }
 
-// FieldSaveArtistCoverLabel says "Save an artist picture file"
+// FieldSaveArtistCoverLabel says "Artist photo"
 // in the language the app shows.
 func FieldSaveArtistCoverLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldSaveArtistCoverLabel() })
 }
 
-// FieldSaveArtistCoverLabel says "Save an artist picture file"
+// FieldSaveArtistCoverLabel says "Artist photo"
 // in the language of msgs.
 func (msgs Messages) FieldSaveArtistCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldSaveArtistCoverLabel", nil)
 }
 
-// FieldSavePlaylistCoverLabel says "Save a playlist cover file"
+// FieldSavePlaylistCoverLabel says "Playlist cover"
 // in the language the app shows.
 func FieldSavePlaylistCoverLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldSavePlaylistCoverLabel() })
 }
 
-// FieldSavePlaylistCoverLabel says "Save a playlist cover file"
+// FieldSavePlaylistCoverLabel says "Playlist cover"
 // in the language of msgs.
 func (msgs Messages) FieldSavePlaylistCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldSavePlaylistCoverLabel", nil)
 }
 
-// FieldMotionArtworkLabel says "Look up animated covers"
+// FieldMotionArtworkLabel says "Show animated covers in the app"
 // in the language the app shows.
 func FieldMotionArtworkLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMotionArtworkLabel() })
 }
 
-// FieldMotionArtworkLabel says "Look up animated covers"
+// FieldMotionArtworkLabel says "Show animated covers in the app"
 // in the language of msgs.
 func (msgs Messages) FieldMotionArtworkLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionArtworkLabel", nil)
 }
 
-// FieldMotionCoverFilesLabel says "Save animated cover files"
+// FieldMotionCoverFilesLabel says "Save video files"
 // in the language the app shows.
 func FieldMotionCoverFilesLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverFilesLabel() })
 }
 
-// FieldMotionCoverFilesLabel says "Save animated cover files"
+// FieldMotionCoverFilesLabel says "Save video files"
 // in the language of msgs.
 func (msgs Messages) FieldMotionCoverFilesLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverFilesLabel", nil)
@@ -7117,13 +7393,13 @@ func (msgs Messages) FieldOptMotionTall() string {
 	return Catalog.Format(msgs.locale, "fieldOptMotionTall", nil)
 }
 
-// FieldMotionCoverQualityLabel says "Animated cover quality"
+// FieldMotionCoverQualityLabel says "Video quality"
 // in the language the app shows.
 func FieldMotionCoverQualityLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverQualityLabel() })
 }
 
-// FieldMotionCoverQualityLabel says "Animated cover quality"
+// FieldMotionCoverQualityLabel says "Video quality"
 // in the language of msgs.
 func (msgs Messages) FieldMotionCoverQualityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityLabel", nil)
@@ -7393,61 +7669,61 @@ func (msgs Messages) FieldLyricsOriginal() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsOriginal", nil)
 }
 
-// FieldMaxJobsLabel says "Jobs at once"
+// FieldMaxJobsLabel says "Active jobs"
 // in the language the app shows.
 func FieldMaxJobsLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMaxJobsLabel() })
 }
 
-// FieldMaxJobsLabel says "Jobs at once"
+// FieldMaxJobsLabel says "Active jobs"
 // in the language of msgs.
 func (msgs Messages) FieldMaxJobsLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMaxJobsLabel", nil)
 }
 
-// FieldMaxParallelDownloadsLabel says "Parallel track downloads"
+// FieldMaxParallelDownloadsLabel says "Parallel tracks"
 // in the language the app shows.
 func FieldMaxParallelDownloadsLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMaxParallelDownloadsLabel() })
 }
 
-// FieldMaxParallelDownloadsLabel says "Parallel track downloads"
+// FieldMaxParallelDownloadsLabel says "Parallel tracks"
 // in the language of msgs.
 func (msgs Messages) FieldMaxParallelDownloadsLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMaxParallelDownloadsLabel", nil)
 }
 
-// FieldMaxParallelRequestsLabel says "Apple requests at once"
+// FieldMaxParallelRequestsLabel says "API requests"
 // in the language the app shows.
 func FieldMaxParallelRequestsLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMaxParallelRequestsLabel() })
 }
 
-// FieldMaxParallelRequestsLabel says "Apple requests at once"
+// FieldMaxParallelRequestsLabel says "API requests"
 // in the language of msgs.
 func (msgs Messages) FieldMaxParallelRequestsLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMaxParallelRequestsLabel", nil)
 }
 
-// FieldMaxAttemptsLabel says "Tries per file"
+// FieldMaxAttemptsLabel says "Attempts per step"
 // in the language the app shows.
 func FieldMaxAttemptsLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMaxAttemptsLabel() })
 }
 
-// FieldMaxAttemptsLabel says "Tries per file"
+// FieldMaxAttemptsLabel says "Attempts per step"
 // in the language of msgs.
 func (msgs Messages) FieldMaxAttemptsLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMaxAttemptsLabel", nil)
 }
 
-// FieldGiveUpRunsLabel says "Give up on a track after"
+// FieldGiveUpRunsLabel says "Failed runs before giving up"
 // in the language the app shows.
 func FieldGiveUpRunsLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldGiveUpRunsLabel() })
 }
 
-// FieldGiveUpRunsLabel says "Give up on a track after"
+// FieldGiveUpRunsLabel says "Failed runs before giving up"
 // in the language of msgs.
 func (msgs Messages) FieldGiveUpRunsLabel() string {
 	return Catalog.Format(msgs.locale, "fieldGiveUpRunsLabel", nil)
@@ -7501,13 +7777,13 @@ func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
 }
 
-// FieldALACEscapeRepairLabel says "ALAC damaged-frame repair"
+// FieldALACEscapeRepairLabel says "ALAC frame repair"
 // in the language the app shows.
 func FieldALACEscapeRepairLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairLabel() })
 }
 
-// FieldALACEscapeRepairLabel says "ALAC damaged-frame repair"
+// FieldALACEscapeRepairLabel says "ALAC frame repair"
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairLabel", nil)
@@ -7549,25 +7825,25 @@ func (msgs Messages) FieldALACEscapeRepairHelpConceal() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpConceal", nil)
 }
 
-// FieldOptALACEscapeEndOnly says "End tag only (preserve source)"
+// FieldOptALACEscapeEndOnly says "Repair endings only"
 // in the language the app shows.
 func FieldOptALACEscapeEndOnly() string {
 	return i18n.Say(func(l string) string { return In(l).FieldOptALACEscapeEndOnly() })
 }
 
-// FieldOptALACEscapeEndOnly says "End tag only (preserve source)"
+// FieldOptALACEscapeEndOnly says "Repair endings only"
 // in the language of msgs.
 func (msgs Messages) FieldOptALACEscapeEndOnly() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeEndOnly", nil)
 }
 
-// FieldOptALACEscapeConceal says "VAR(16)/AR24 click concealment (lossy)"
+// FieldOptALACEscapeConceal says "Smooth clicks (lossy)"
 // in the language the app shows.
 func FieldOptALACEscapeConceal() string {
 	return i18n.Say(func(l string) string { return In(l).FieldOptALACEscapeConceal() })
 }
 
-// FieldOptALACEscapeConceal says "VAR(16)/AR24 click concealment (lossy)"
+// FieldOptALACEscapeConceal says "Smooth clicks (lossy)"
 // in the language of msgs.
 func (msgs Messages) FieldOptALACEscapeConceal() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeConceal", nil)
@@ -7621,25 +7897,25 @@ func (msgs Messages) FieldCatalogProxyHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
 }
 
-// FieldLibrarySyncEnabledLabel says "Watch my library"
+// FieldLibrarySyncEnabledLabel says "Auto-download new albums"
 // in the language the app shows.
 func FieldLibrarySyncEnabledLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLibrarySyncEnabledLabel() })
 }
 
-// FieldLibrarySyncEnabledLabel says "Watch my library"
+// FieldLibrarySyncEnabledLabel says "Auto-download new albums"
 // in the language of msgs.
 func (msgs Messages) FieldLibrarySyncEnabledLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncEnabledLabel", nil)
 }
 
-// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to synced accounts."
+// FieldLibrarySyncEnabledHelp says "Only for accounts with auto-download enabled."
 // in the language the app shows.
 func FieldLibrarySyncEnabledHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLibrarySyncEnabledHelp() })
 }
 
-// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to synced accounts."
+// FieldLibrarySyncEnabledHelp says "Only for accounts with auto-download enabled."
 // in the language of msgs.
 func (msgs Messages) FieldLibrarySyncEnabledHelp() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncEnabledHelp", nil)
@@ -7669,13 +7945,13 @@ func (msgs Messages) FieldLibrarySyncIntervalHelp() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncIntervalHelp", nil)
 }
 
-// FieldAppleSyncIntervalLabel says "Sync Apple library every"
+// FieldAppleSyncIntervalLabel says "Incremental update"
 // in the language the app shows.
 func FieldAppleSyncIntervalLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldAppleSyncIntervalLabel() })
 }
 
-// FieldAppleSyncIntervalLabel says "Sync Apple library every"
+// FieldAppleSyncIntervalLabel says "Incremental update"
 // in the language of msgs.
 func (msgs Messages) FieldAppleSyncIntervalLabel() string {
 	return Catalog.Format(msgs.locale, "fieldAppleSyncIntervalLabel", nil)
@@ -7693,13 +7969,13 @@ func (msgs Messages) FieldZeroTurnsOffHelp() string {
 	return Catalog.Format(msgs.locale, "fieldZeroTurnsOffHelp", nil)
 }
 
-// FieldAppleFullSyncLabel says "Full Apple library sync every"
+// FieldAppleFullSyncLabel says "Full update"
 // in the language the app shows.
 func FieldAppleFullSyncLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldAppleFullSyncLabel() })
 }
 
-// FieldAppleFullSyncLabel says "Full Apple library sync every"
+// FieldAppleFullSyncLabel says "Full update"
 // in the language of msgs.
 func (msgs Messages) FieldAppleFullSyncLabel() string {
 	return Catalog.Format(msgs.locale, "fieldAppleFullSyncLabel", nil)
@@ -7765,13 +8041,13 @@ func (msgs Messages) AccountCancelSignIn() string {
 	return Catalog.Format(msgs.locale, "accountCancelSignIn", nil)
 }
 
-// AccountLibrarySync says "Library sync"
+// AccountLibrarySync says "Auto-download"
 // in the language the app shows.
 func AccountLibrarySync() string {
 	return i18n.Say(func(l string) string { return In(l).AccountLibrarySync() })
 }
 
-// AccountLibrarySync says "Library sync"
+// AccountLibrarySync says "Auto-download"
 // in the language of msgs.
 func (msgs Messages) AccountLibrarySync() string {
 	return Catalog.Format(msgs.locale, "accountLibrarySync", nil)
@@ -7789,13 +8065,13 @@ func (msgs Messages) AccountLibrarySyncTip() string {
 	return Catalog.Format(msgs.locale, "accountLibrarySyncTip", nil)
 }
 
-// AccountAppleLibrary says "Apple library"
+// AccountAppleLibrary says "Browse library"
 // in the language the app shows.
 func AccountAppleLibrary() string {
 	return i18n.Say(func(l string) string { return In(l).AccountAppleLibrary() })
 }
 
-// AccountAppleLibrary says "Apple library"
+// AccountAppleLibrary says "Browse library"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibrary() string {
 	return Catalog.Format(msgs.locale, "accountAppleLibrary", nil)
@@ -7885,25 +8161,25 @@ func (msgs Messages) AccountLogInAgainLabel(name string) string {
 	return Catalog.Format(msgs.locale, "accountLogInAgainLabel", map[string]any{"name": name})
 }
 
-// AccountLibrarySyncFor says "Library sync for {name}"
+// AccountLibrarySyncFor says "Auto-download for {name}"
 // in the language the app shows.
 func AccountLibrarySyncFor(name string) string {
 	return i18n.Say(func(l string) string { return In(l).AccountLibrarySyncFor(name) })
 }
 
-// AccountLibrarySyncFor says "Library sync for {name}"
+// AccountLibrarySyncFor says "Auto-download for {name}"
 // in the language of msgs.
 func (msgs Messages) AccountLibrarySyncFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountLibrarySyncFor", map[string]any{"name": name})
 }
 
-// AccountAppleLibraryFor says "Apple library for {name}"
+// AccountAppleLibraryFor says "Browse library for {name}"
 // in the language the app shows.
 func AccountAppleLibraryFor(name string) string {
 	return i18n.Say(func(l string) string { return In(l).AccountAppleLibraryFor(name) })
 }
 
-// AccountAppleLibraryFor says "Apple library for {name}"
+// AccountAppleLibraryFor says "Browse library for {name}"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryFor", map[string]any{"name": name})
@@ -8029,13 +8305,13 @@ func (msgs Messages) AccountSyncResetAccountBody(name string) string {
 	return Catalog.Format(msgs.locale, "accountSyncResetAccountBody", map[string]any{"name": name})
 }
 
-// AccountSyncResetTitle says "Start library sync over from now?"
+// AccountSyncResetTitle says "Restart automatic downloads from now?"
 // in the language the app shows.
 func AccountSyncResetTitle() string {
 	return i18n.Say(func(l string) string { return In(l).AccountSyncResetTitle() })
 }
 
-// AccountSyncResetTitle says "Start library sync over from now?"
+// AccountSyncResetTitle says "Restart automatic downloads from now?"
 // in the language of msgs.
 func (msgs Messages) AccountSyncResetTitle() string {
 	return Catalog.Format(msgs.locale, "accountSyncResetTitle", nil)
@@ -8065,25 +8341,25 @@ func (msgs Messages) AccountSyncResetBtn() string {
 	return Catalog.Format(msgs.locale, "accountSyncResetBtn", nil)
 }
 
-// SyncGuideTitle says "Turn on library sync"
+// SyncGuideTitle says "Enable automatic downloads"
 // in the language the app shows.
 func SyncGuideTitle() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideTitle() })
 }
 
-// SyncGuideTitle says "Turn on library sync"
+// SyncGuideTitle says "Enable automatic downloads"
 // in the language of msgs.
 func (msgs Messages) SyncGuideTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideTitle", nil)
 }
 
-// SyncGuideResumeTitle says "Resume library sync"
+// SyncGuideResumeTitle says "Resume automatic downloads"
 // in the language the app shows.
 func SyncGuideResumeTitle() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideResumeTitle() })
 }
 
-// SyncGuideResumeTitle says "Resume library sync"
+// SyncGuideResumeTitle says "Resume automatic downloads"
 // in the language of msgs.
 func (msgs Messages) SyncGuideResumeTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideResumeTitle", nil)
@@ -8125,13 +8401,13 @@ func (msgs Messages) SyncGuideHasAnchorBadge() string {
 	return Catalog.Format(msgs.locale, "syncGuideHasAnchorBadge", nil)
 }
 
-// SyncGuideAlsoEnableMaster says "Also turn on “Watch my library”"
+// SyncGuideAlsoEnableMaster says "Also enable automatic downloads globally"
 // in the language the app shows.
 func SyncGuideAlsoEnableMaster() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideAlsoEnableMaster() })
 }
 
-// SyncGuideAlsoEnableMaster says "Also turn on “Watch my library”"
+// SyncGuideAlsoEnableMaster says "Also enable automatic downloads globally"
 // in the language of msgs.
 func (msgs Messages) SyncGuideAlsoEnableMaster() string {
 	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMaster", nil)
@@ -8209,13 +8485,13 @@ func (msgs Messages) SyncGuideContinueOldDesc() string {
 	return Catalog.Format(msgs.locale, "syncGuideContinueOldDesc", nil)
 }
 
-// SyncGuideConfirm says "Enable sync"
+// SyncGuideConfirm says "Enable auto-download"
 // in the language the app shows.
 func SyncGuideConfirm() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideConfirm() })
 }
 
-// SyncGuideConfirm says "Enable sync"
+// SyncGuideConfirm says "Enable auto-download"
 // in the language of msgs.
 func (msgs Messages) SyncGuideConfirm() string {
 	return Catalog.Format(msgs.locale, "syncGuideConfirm", nil)
@@ -9865,13 +10141,13 @@ func (msgs Messages) StoreLibrarySyncResetDone() string {
 	return Catalog.Format(msgs.locale, "storeLibrarySyncResetDone", nil)
 }
 
-// StoreLibrarySyncEnabled says "Library sync enabled"
+// StoreLibrarySyncEnabled says "Automatic downloads enabled"
 // in the language the app shows.
 func StoreLibrarySyncEnabled() string {
 	return i18n.Say(func(l string) string { return In(l).StoreLibrarySyncEnabled() })
 }
 
-// StoreLibrarySyncEnabled says "Library sync enabled"
+// StoreLibrarySyncEnabled says "Automatic downloads enabled"
 // in the language of msgs.
 func (msgs Messages) StoreLibrarySyncEnabled() string {
 	return Catalog.Format(msgs.locale, "storeLibrarySyncEnabled", nil)
@@ -11701,13 +11977,13 @@ func (msgs Messages) ActivityLoadBalancedSummaryMixed(region string, count int, 
 	return Catalog.Format(msgs.locale, "activityLoadBalancedSummaryMixed", map[string]any{"region": region, "count": count, "primary": primary, "peers": peers})
 }
 
-// FieldLosslessFormatLabel says "Lossless output format"
+// FieldLosslessFormatLabel says "Output format"
 // in the language the app shows.
 func FieldLosslessFormatLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLosslessFormatLabel() })
 }
 
-// FieldLosslessFormatLabel says "Lossless output format"
+// FieldLosslessFormatLabel says "Output format"
 // in the language of msgs.
 func (msgs Messages) FieldLosslessFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLosslessFormatLabel", nil)

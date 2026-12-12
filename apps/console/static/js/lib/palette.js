@@ -7,7 +7,7 @@
 import { buildHash, newDownloadHash, newSearchHash, settingsHash, queueHash } from './route.js';
 import { searchTerm } from './search.js';
 import { pastedLinks } from './links.js';
-import { FIELDS } from './settings.js';
+import { FIELDS, FIELD_GROUP_LABELS } from './settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, groupById } from './settings-sections.js';
 import { jobTitle, jobSubtitle, typeLabel, dateTime } from './format.js';
 import { jobStatusView } from './status.js';
@@ -142,7 +142,7 @@ export function paletteItems(query, jobs = []) {
         group: 'Settings',
         label: f.label,
         // The key stays searchable but is not shown: the page hides keys by default.
-        sub: [section ? section.label : f.section, f.group ? groupById(f.group).label : ''].filter(Boolean).join(' › '),
+        sub: [section ? section.label : f.section, f.group ? (groupById(f.group) || {}).label || FIELD_GROUP_LABELS[f.group] || '' : ''].filter(Boolean).join(' › '),
         icon: section ? section.icon : 'settings',
         hash: settingsHash(f.section, f.key),
         field: f.key,

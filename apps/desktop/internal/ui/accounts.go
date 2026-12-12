@@ -528,7 +528,7 @@ func syncLabel(e client.LibrarySyncAccount) string {
 }
 
 // syncAccounts is the library sync section's line per account, with Start
-// over for one that has seen albums; one account has only Start over.
+// over for an account that has seen albums.
 func (a *App) syncAccounts() {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revServer.Get()
@@ -567,12 +567,6 @@ func (a *App) syncAccounts() {
 				body:  body,
 				apply: func() { a.Store.ResetLibrarySync(id) },
 			})
-		}
-		if len(shown) == 1 {
-			if e := shown[0]; e.AnchorSize > 0 {
-				actionRow(locales.AccountSyncResetDesc(), locales.AccountSyncResetBtn(), func() { startOver(e) })
-			}
-			return
 		}
 		if len(shown) == 0 {
 			return

@@ -116,7 +116,7 @@ func newSyncGuideApp(t *testing.T, fake *fakeSyncGuideBackend, section string) (
 	return a, tt, run
 }
 
-// Turning on "Watch my library" for the first time opens the onboarding sheet,
+// Turning on "Auto-download new albums" for the first time opens the onboarding sheet,
 // cancels cleanly without mutating backend state, and on confirm enables both
 // the selected default account and the master switch.
 func TestSyncGuideFromMasterFirstTimeAndCancel(t *testing.T) {
@@ -131,11 +131,11 @@ func TestSyncGuideFromMasterFirstTimeAndCancel(t *testing.T) {
 	}
 	a, tt, run := newSyncGuideApp(t, fake, "library_sync")
 
-	if err := tt.Click("Watch my library"); err != nil {
+	if err := tt.Click("Auto-download new albums"); err != nil {
 		t.Fatalf("click master switch: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("Turn on library sync") || !tt.HasText("ACCOUNTS TO WATCH") {
+	if !tt.HasText("Enable automatic downloads") || !tt.HasText("ACCOUNTS TO WATCH") {
 		t.Fatalf("expected onboarding dialog, got %q", tt.Texts())
 	}
 	if tt.HasText("SYNC STARTING POINT") {
@@ -146,17 +146,17 @@ func TestSyncGuideFromMasterFirstTimeAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Turn on library sync") || len(fake.requests()) != 0 {
+	if tt.HasText("Enable automatic downloads") || len(fake.requests()) != 0 {
 		t.Fatalf("cancel left dialog open or sent requests: %v", fake.requests())
 	}
 
 	// Open again and confirm -> enables account a1 and master switch.
-	if err := tt.Click("Watch my library"); err != nil {
+	if err := tt.Click("Auto-download new albums"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("Enable sync"); err != nil {
-		t.Fatalf("click Enable sync: %v in %q", err, tt.Texts())
+	if err := tt.Click("Enable auto-download"); err != nil {
+		t.Fatalf("click Enable auto-download: %v in %q", err, tt.Texts())
 	}
 	run(func() bool {
 		tt.Frame()
@@ -194,14 +194,14 @@ func TestSyncGuideStaleAnchorDefaultsToStartFreshAndResetsFirst(t *testing.T) {
 	}
 	a, tt, run := newSyncGuideApp(t, fake, "library_sync")
 
-	if err := tt.Click("Watch my library"); err != nil {
+	if err := tt.Click("Auto-download new albums"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Resume library sync") || !tt.HasText("SYNC STARTING POINT") || !tt.HasText("Start fresh from now") {
+	if !tt.HasText("Resume automatic downloads") || !tt.HasText("SYNC STARTING POINT") || !tt.HasText("Start fresh from now") {
 		t.Fatalf("expected stale-anchor resume dialog, got %q", tt.Texts())
 	}
-	if err := tt.Click("Enable sync"); err != nil {
+	if err := tt.Click("Enable auto-download"); err != nil {
 		t.Fatal(err)
 	}
 	run(func() bool {
@@ -230,14 +230,14 @@ func TestSyncGuideFromAccountCoordinatesMasterSwitch(t *testing.T) {
 	}
 	a, tt, run := newSyncGuideApp(t, fake, "account")
 
-	if err := tt.Click("Library sync for cn@icloud.com · China"); err != nil {
+	if err := tt.Click("Auto-download for cn@icloud.com · China"); err != nil {
 		t.Fatalf("click account sync switch: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("Turn on library sync") || !tt.HasText("Also turn on “Watch my library”") {
+	if !tt.HasText("Enable automatic downloads") || !tt.HasText("Also enable automatic downloads globally") {
 		t.Fatalf("expected account guide with master switch option, got %q", tt.Texts())
 	}
-	if err := tt.Click("Enable sync"); err != nil {
+	if err := tt.Click("Enable auto-download"); err != nil {
 		t.Fatal(err)
 	}
 	run(func() bool {
@@ -248,11 +248,11 @@ func TestSyncGuideFromAccountCoordinatesMasterSwitch(t *testing.T) {
 	tt.Frame()
 
 	// Turning it back OFF must apply immediately without reopening the dialog.
-	if err := tt.Click("Library sync for cn@icloud.com · China"); err != nil {
+	if err := tt.Click("Auto-download for cn@icloud.com · China"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Turn on library sync") || tt.HasText("Resume library sync") {
+	if tt.HasText("Enable automatic downloads") || tt.HasText("Resume automatic downloads") {
 		t.Fatalf("disabling Library sync unexpectedly opened guide: %q", tt.Texts())
 	}
 	run(func() bool { return !a.Store.AccountChanging() && !a.Store.Server.Accounts[0].LibrarySync })
@@ -274,11 +274,11 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 	}
 	a, tt, run := newSyncGuideApp(t, fake, "library_sync")
 
-	if err := tt.Click("Watch my library"); err != nil {
+	if err := tt.Click("Auto-download new albums"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Resume library sync") || !tt.HasText("SYNC STARTING POINT") {
+	if !tt.HasText("Resume automatic downloads") || !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning for a1, got %q", tt.Texts())
 	}
 
@@ -287,7 +287,7 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 		t.Fatalf("uncheck a1: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("SYNC STARTING POINT") || !tt.HasText("Turn on library sync") {
+	if tt.HasText("SYNC STARTING POINT") || !tt.HasText("Enable automatic downloads") {
 		t.Fatalf("expected stale warning to hide once a1 is unchecked, got %q", tt.Texts())
 	}
 
@@ -303,7 +303,7 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 		t.Fatalf("select continue mode: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if err := tt.Click("Enable sync"); err != nil {
+	if err := tt.Click("Enable auto-download"); err != nil {
 		t.Fatal(err)
 	}
 	run(func() bool {
@@ -335,34 +335,34 @@ func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster
 	}
 	a, tt, run := newSyncGuideApp(t, fake, "account")
 
-	if err := tt.Click("Library sync for us@icloud.com · United States"); err != nil {
+	if err := tt.Click("Auto-download for us@icloud.com · United States"); err != nil {
 		t.Fatalf("click fresh account b2 sync switch: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("Resume library sync") || !tt.HasText("SYNC STARTING POINT") {
+	if !tt.HasText("Resume automatic downloads") || !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning because enabling master resumes a1, got %q", tt.Texts())
 	}
 
 	// Unchecking master-switch coordination means a1 stays paused, so the
 	// stale-checkpoint warning disappears dynamically.
-	if err := tt.Click("Also turn on “Watch my library”"); err != nil {
+	if err := tt.Click("Also enable automatic downloads globally"); err != nil {
 		t.Fatalf("toggle master coordination off: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if tt.HasText("SYNC STARTING POINT") || !tt.HasText("Turn on library sync") {
+	if tt.HasText("SYNC STARTING POINT") || !tt.HasText("Enable automatic downloads") {
 		t.Fatalf("expected stale warning to hide when master stays off, got %q", tt.Texts())
 	}
 
 	// Re-checking master coordination restores the warning and resets a1 before
 	// enabling a2 and the master switch.
-	if err := tt.Click("Also turn on “Watch my library”"); err != nil {
+	if err := tt.Click("Also enable automatic downloads globally"); err != nil {
 		t.Fatalf("toggle master coordination back on: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning back after re-enabling master option, got %q", tt.Texts())
 	}
-	if err := tt.Click("Enable sync"); err != nil {
+	if err := tt.Click("Enable auto-download"); err != nil {
 		t.Fatal(err)
 	}
 	run(func() bool {
