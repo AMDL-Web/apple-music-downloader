@@ -400,6 +400,9 @@ func (a *App) ready() {
 			}
 		}
 	})
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		a.handleActivate(hasVisibleWindows, a.ShowWindow)
+	})
 	if !a.pendingUpgrade {
 		a.connect()
 	}
@@ -733,6 +736,18 @@ func (a *App) togglePanel() {
 			a.view.Art.ReleaseDecoded()
 		}
 	})
+}
+
+// handleActivate restores the main window when the OS re-activates the app
+// (for example, clicking the macOS Dock icon after closing the window to the
+// tray, or while the tray flyout is open and the main window stays hidden).
+func (a *App) handleActivate(hasVisibleWindows bool, show func()) {
+	if a.quitting || show == nil {
+		return
+	}
+	if !hasVisibleWindows || a.mainHidden {
+		show()
+	}
 }
 
 func (a *App) showWindow() {
