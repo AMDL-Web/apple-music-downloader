@@ -110,6 +110,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupLossless()
 	case "Integrity":
 		return locales.FieldGroupIntegrity()
+	case "Loudness":
+		return locales.FieldGroupLoudness()
 	case "Artwork":
 		return locales.FieldGroupArtwork()
 	case "CoverFiles":
@@ -221,6 +223,22 @@ var configFields = []configField{
 			{value: "none", labelFn: locales.FieldOptALACEscapeNone},
 			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
 			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
+		}},
+	{key: "download.replaygain", section: "quality", group: "Loudness", kind: fieldSelect, labelFn: locales.FieldReplayGainLabel,
+		helpValFn: func(v any) string {
+			switch valueText(v) {
+			case "track":
+				return locales.FieldReplayGainHelpTrack()
+			case "album":
+				return locales.FieldReplayGainHelpAlbum()
+			default:
+				return locales.FieldReplayGainHelpOff()
+			}
+		},
+		options: []option{
+			{value: "off", labelFn: locales.FieldOptReplayGainOff},
+			{value: "track", labelFn: locales.FieldOptReplayGainTrack},
+			{value: "album", labelFn: locales.FieldOptReplayGainAlbum},
 		}},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},

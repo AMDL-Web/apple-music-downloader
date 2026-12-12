@@ -176,6 +176,19 @@ export const FIELDS = [
       { value: 'conceal', label: 'Click concealment (lossy)', hint: 'Smooths damaged tail samples to remove clicks.' },
     ],
   },
+  {
+    key: 'download.replaygain',
+    section: 'quality',
+    group: 'loudness',
+    type: 'select',
+    label: 'ReplayGain',
+    defaultValue: 'off',
+    options: [
+      { value: 'off', label: 'Off', hint: 'Stereo downloads keep container loudness without ReplayGain tags.' },
+      { value: 'track', label: 'Track gain', hint: 'Writes per-track gain for stereo downloads (skips Atmos).' },
+      { value: 'album', label: 'Album + track gain', hint: 'Writes album and track gain for stereo albums (skips Atmos).' },
+    ],
+  },
   // Storage & files
   {
     key: 'download.downloads_dir',
@@ -558,6 +571,7 @@ export const FIELD_GROUP_LABELS = {
   codecs: 'Codec priority',
   lossless: 'Lossless audio',
   integrity: 'File verification',
+  loudness: 'Loudness',
   folders: 'Folders',
   names: 'File names',
   defaults: 'Static covers',

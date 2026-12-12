@@ -6553,6 +6553,18 @@ func (msgs Messages) FieldGroupIntegrity() string {
 	return Catalog.Format(msgs.locale, "fieldGroupIntegrity", nil)
 }
 
+// FieldGroupLoudness says "Loudness"
+// in the language the app shows.
+func FieldGroupLoudness() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupLoudness() })
+}
+
+// FieldGroupLoudness says "Loudness"
+// in the language of msgs.
+func (msgs Messages) FieldGroupLoudness() string {
+	return Catalog.Format(msgs.locale, "fieldGroupLoudness", nil)
+}
+
 // FieldGroupBehavior says "Download behavior"
 // in the language the app shows.
 func FieldGroupBehavior() string {
@@ -7823,6 +7835,90 @@ func FieldALACEscapeRepairHelpConceal() string {
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelpConceal() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpConceal", nil)
+}
+
+// FieldReplayGainLabel says "ReplayGain"
+// in the language the app shows.
+func FieldReplayGainLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldReplayGainLabel() })
+}
+
+// FieldReplayGainLabel says "ReplayGain"
+// in the language of msgs.
+func (msgs Messages) FieldReplayGainLabel() string {
+	return Catalog.Format(msgs.locale, "fieldReplayGainLabel", nil)
+}
+
+// FieldReplayGainHelpOff says "Stereo downloads keep container loudness without ReplayGain tags."
+// in the language the app shows.
+func FieldReplayGainHelpOff() string {
+	return i18n.Say(func(l string) string { return In(l).FieldReplayGainHelpOff() })
+}
+
+// FieldReplayGainHelpOff says "Stereo downloads keep container loudness without ReplayGain tags."
+// in the language of msgs.
+func (msgs Messages) FieldReplayGainHelpOff() string {
+	return Catalog.Format(msgs.locale, "fieldReplayGainHelpOff", nil)
+}
+
+// FieldReplayGainHelpTrack says "Writes per-track gain for stereo downloads (skips Atmos)."
+// in the language the app shows.
+func FieldReplayGainHelpTrack() string {
+	return i18n.Say(func(l string) string { return In(l).FieldReplayGainHelpTrack() })
+}
+
+// FieldReplayGainHelpTrack says "Writes per-track gain for stereo downloads (skips Atmos)."
+// in the language of msgs.
+func (msgs Messages) FieldReplayGainHelpTrack() string {
+	return Catalog.Format(msgs.locale, "fieldReplayGainHelpTrack", nil)
+}
+
+// FieldReplayGainHelpAlbum says "Writes album and track gain for stereo albums (skips Atmos)."
+// in the language the app shows.
+func FieldReplayGainHelpAlbum() string {
+	return i18n.Say(func(l string) string { return In(l).FieldReplayGainHelpAlbum() })
+}
+
+// FieldReplayGainHelpAlbum says "Writes album and track gain for stereo albums (skips Atmos)."
+// in the language of msgs.
+func (msgs Messages) FieldReplayGainHelpAlbum() string {
+	return Catalog.Format(msgs.locale, "fieldReplayGainHelpAlbum", nil)
+}
+
+// FieldOptReplayGainOff says "Off"
+// in the language the app shows.
+func FieldOptReplayGainOff() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptReplayGainOff() })
+}
+
+// FieldOptReplayGainOff says "Off"
+// in the language of msgs.
+func (msgs Messages) FieldOptReplayGainOff() string {
+	return Catalog.Format(msgs.locale, "fieldOptReplayGainOff", nil)
+}
+
+// FieldOptReplayGainTrack says "Track gain"
+// in the language the app shows.
+func FieldOptReplayGainTrack() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptReplayGainTrack() })
+}
+
+// FieldOptReplayGainTrack says "Track gain"
+// in the language of msgs.
+func (msgs Messages) FieldOptReplayGainTrack() string {
+	return Catalog.Format(msgs.locale, "fieldOptReplayGainTrack", nil)
+}
+
+// FieldOptReplayGainAlbum says "Album + track gain"
+// in the language the app shows.
+func FieldOptReplayGainAlbum() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptReplayGainAlbum() })
+}
+
+// FieldOptReplayGainAlbum says "Album + track gain"
+// in the language of msgs.
+func (msgs Messages) FieldOptReplayGainAlbum() string {
+	return Catalog.Format(msgs.locale, "fieldOptReplayGainAlbum", nil)
 }
 
 // FieldOptALACEscapeEndOnly says "Repair endings only"

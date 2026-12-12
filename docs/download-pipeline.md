@@ -164,6 +164,29 @@ syncframe against ETSI TS 102 366 CRC-16, and validates every AAC (`mp4a`)
 With `check_integrity` false neither the check nor the ALAC repair runs: a damaged file is
 saved, and its slot is recorded as downloaded.
 
+## ReplayGain
+
+Progressive M4A output always preserves Apple Music's ISO/IEC 14496-12 `moov/trak/udta/ludt`
+loudness box (`tlou` / `alou`), even when ReplayGain tagging is off.
+
+When `download.replaygain` is set to `"track"` or `"album"`, AMDL computes and writes
+ReplayGain 2.0 tags (`-18 LUFS`, sample peak) purely in Go with zero external tools for
+stereo downloads (multichannel Dolby Atmos `ec3` and AC-3 `ac3` are skipped):
+
+- **Lossless (`alac` / `flac`)**: exact ITU-R BS.1770-4 / EBU R128 K-weighted gated loudness
+  and sample peak. Streaming ALAC-to-FLAC downloads feed decoded PCM inline during encoding
+  with zero extra decode pass; ALAC-to-M4A decodes the staged temp file once in pure Go.
+- **Lossy stereo (`aac`, `he`, `xhe`, binaural/downmix)**: derives track gain and sample peak
+  from Apple's embedded `ludt/tlou` ITU-R BS.1770 measurement; album gain uses duration-weighted
+  energy integration with BS.1770 relative gating (avoiding Apple's `alou = max(tlou)` bias).
+- **Tags**: FLAC writes uppercase Vorbis Comments (`REPLAYGAIN_TRACK_GAIN`,
+  `REPLAYGAIN_TRACK_PEAK`, `REPLAYGAIN_ALBUM_GAIN`, `REPLAYGAIN_ALBUM_PEAK`); M4A writes
+  lowercase `com.apple.iTunes` freeform atoms (`replaygain_track_gain`, etc.).
+- **Album completion**: in `"album"` mode, track tags are committed immediately per track,
+  and album tags are patched in place inside each file's pre-reserved head padding slot once
+  every available track in the album slot is complete (including after partial retries).
+  Playlists, stations, and standalone songs write track gain only.
+
 ## Transfers
 
 Encrypted media transfers have no whole-request deadline, because a 24-bit/192 kHz

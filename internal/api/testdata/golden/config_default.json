@@ -51,6 +51,7 @@
         "aac"
       ],
       "radio_duration_seconds": 30,
+      "replaygain": "off",
       "save_album_cover": true,
       "save_artist_cover": true,
       "save_playlist_cover": true,
