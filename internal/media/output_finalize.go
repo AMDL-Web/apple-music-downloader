@@ -77,6 +77,9 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 	item.Attempt = 0
 	item.MaxAttempts = 0
 	item.StatusMessage = "File already exists; kept"
+	if r.d.albumRG != nil {
+		r.d.albumRG.recordSkipped(outPath, item.Codec, item.DurationMS)
+	}
 	r.d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
 		return domain.Event{JobID: r.job.ID, ItemID: item.ID, Type: domain.EventItemSkipped, Message: "already exists", Payload: domain.MarshalEventPayload(*item, map[string]any{"message": "already exists"})}
 	})
@@ -254,6 +257,26 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	stopDiskWatch := d.watchSlowStage(ctx, d.slowThresholds().Disk, domain.WaitDiskSlow, "save", "writing tags and committing to destination storage")
 	defer stopDiskWatch()
+
+	var measuredLoudness *trackLoudness
+	if d.cfg.Download.ReplayGain != config.ReplayGainOff && isReplayGainStereoCodec(out.codec) {
+		if !convertToFLAC || alreadyFLAC {
+			rgSpan := logging.BeginPerfSpan(ctx, d.logger, "replaygain_measure", "codec", out.codec)
+			l, mErr := backend.measureLoudness(ctx, out.staged, out.codec, out.song.DurationInMillis)
+			if mErr != nil {
+				rgSpan.End("err", mErr.Error())
+				logging.FromContext(ctx, d.logger).Warn("replaygain: measure track loudness failed; skipping tags",
+					"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", out.codec, "error", mErr)
+			} else {
+				rgSpan.End()
+				measuredLoudness = l
+				if l != nil {
+					out.staged.replayGain = l.toTrackTags()
+				}
+			}
+		}
+	}
+
 	tagStart := time.Now()
 	if alreadyFLAC {
 		tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", "flac")
@@ -286,6 +309,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			if flacRes.CoverSkippedSize > 0 {
 				d.reportOversizedFLACCover(ctx, out, flacRes.CoverSkippedSize)
 			}
+			if flacRes.Loudness != nil {
+				measuredLoudness = flacRes.Loudness
+			}
 		} else {
 			var flacRes flacTranscodeResult
 			var err error
@@ -296,6 +322,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			}
 			if flacRes.CoverSkippedSize > 0 {
 				d.reportOversizedFLACCover(ctx, out, flacRes.CoverSkippedSize)
+			}
+			if flacRes.Loudness != nil {
+				measuredLoudness = flacRes.Loudness
 			}
 		}
 		transcodeSpan.End()
@@ -332,6 +361,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		return fmt.Errorf("%s: %w", out.labels.commitErr, err)
 	}
 	commitSpan.End("bytes", size)
+	if d.albumRG != nil {
+		d.albumRG.recordDownloaded(out.outPath, outCodec, out.song.DurationInMillis, measuredLoudness)
+	}
 	logging.FromContext(ctx, d.logger).Debug("track output committed",
 		"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", outCodec,
 		"bytes", size, "alac_repaired", out.item.ALACDamage != nil)

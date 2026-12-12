@@ -421,6 +421,14 @@ download:
   # interpolation to suppress audible impulse clicks (perceptually smooth, lossy). Persisted
   # source-damage warnings remain visible in all modes. Runtime key: applies immediately.
   alac_escape_repair: "end_only"
+  # enum: off, track, album. Built-in pure-Go ReplayGain 2.0 (-18 LUFS, sample peak) loudness
+  # analysis and tagging for stereo downloads (excluding multichannel Dolby Atmos / AC-3; MP4
+  # container ludt loudness metadata is always preserved). "off" (default) skips ReplayGain tags;
+  # "track" writes per-track gain/peak (exact ITU-R BS.1770-4 / EBU R128 on ALAC and FLAC, Apple
+  # ludt/tlou fallback on lossy stereo AAC / HE-AAC / xHE-AAC); "album" additionally writes album
+  # gain/peak across complete album downloads via zero-copy in-place head-slot patching (and
+  # writes track gain for singles, playlists, and stations). Runtime key: applies immediately.
+  replaygain: "off"
   # string IP(s): optional IPv4 or IPv6 edge address, or comma-separated pool (up to 16), used
   # instead of DNS when dialing Apple's media CDN hostnames (aod.itunes.apple.com,
   # aod-ssl.itunes.apple.com, audio.itunes.apple.com, audio-ssl.itunes.apple.com,

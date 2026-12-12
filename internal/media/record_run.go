@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
@@ -207,6 +208,9 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		metaSpan.End()
 	}
+	if plan.Scope == jobs.ScopeAudio && parsed.Type == applemusic.TypeAlbum && d.cfg.Download.ReplayGain == config.ReplayGainAlbum {
+		d.albumRG = newAlbumReplayGainCollector()
+	}
 	log := logging.FromContext(ctx, d.logger)
 	runErr := runTrackTasksBounded(ctx, log, len(runs), make([]bool, len(runs)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		err := d.runLogged(trackCtx, runs[i])
@@ -216,6 +220,9 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		return err
 	})
+	if runErr == nil && ctx.Err() == nil && d.albumRG != nil {
+		d.finalizeAlbumReplayGain(ctx, job, resolved, record)
+	}
 	if coverDone != nil {
 		if ctx.Err() != nil {
 			cancelCover(ctx.Err())

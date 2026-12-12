@@ -244,6 +244,11 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.alac_escape_repair must be %s, %s, or %s", ALACEscapeRepairNone, ALACEscapeRepairEndOnly, ALACEscapeRepairConceal)
 	}
+	switch c.Download.ReplayGain {
+	case ReplayGainOff, ReplayGainTrack, ReplayGainAlbum:
+	default:
+		return fmt.Errorf("download.replaygain must be %s, %s, or %s", ReplayGainOff, ReplayGainTrack, ReplayGainAlbum)
+	}
 	if err := ValidateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
 		return err
 	}

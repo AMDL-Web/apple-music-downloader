@@ -1,0 +1,1259 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"amdl/internal/domain"
+	"amdl/internal/jobs"
+	"amdl/internal/logging"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	flacpcm "github.com/tphakala/go-flac/pcm"
+)
+
+const (
+	// replayGainTargetLUFS is the ReplayGain 2.0 (rsgain / foobar2000 / Navidrome)
+	// reference loudness level (-18.0 LUFS).
+	replayGainTargetLUFS = -18.0
+
+	// bs1770AbsGateLUFS is the ITU-R BS.1770-4 absolute silence gating threshold.
+	bs1770AbsGateLUFS = -70.0
+
+	// bs1770RelGateLU is the ITU-R BS.1770-4 relative gating offset below the
+	// ungated mean loudness (-10.0 LU).
+	bs1770RelGateLU = -10.0
+
+	// bs1770HistogramBins covers [-70.0, +5.0] LUFS at 0.075 LU resolution
+	// (matching libebur128's fixed-size histogram), plus 1 overflow bin for
+	// blocks above +5.0 LUFS.
+	bs1770HistogramMinLUFS = -70.0
+	bs1770HistogramMaxLUFS = 5.0
+	bs1770HistogramBins    = 1000
+)
+
+var (
+	// bs1770AbsGateEnergy is the linear weighted mean-square energy at -70.0 LUFS.
+	bs1770AbsGateEnergy = math.Pow(10.0, (bs1770AbsGateLUFS+0.691)/10.0)
+	// bs1770HistogramScale maps (lufs - min) into [0, bs1770HistogramBins).
+	bs1770HistogramScale = float64(bs1770HistogramBins) / (bs1770HistogramMaxLUFS - bs1770HistogramMinLUFS)
+)
+
+// replayGainTags holds formatted ReplayGain 2.0 values for a single track.
+type replayGainTags struct {
+	TrackGain string
+	TrackPeak string
+	AlbumGain string
+	AlbumPeak string
+}
+
+func (r replayGainTags) hasAny() bool {
+	return r.TrackGain != "" || r.TrackPeak != "" || r.AlbumGain != "" || r.AlbumPeak != ""
+}
+
+// mp4CustomMap returns lowercase com.apple.iTunes freeform atom names for M4A
+// (compatible with TagLib, Navidrome, and foobar2000).
+func (r replayGainTags) mp4CustomMap() map[string]string {
+	out := make(map[string]string, 4)
+	if r.TrackGain != "" {
+		out["replaygain_track_gain"] = r.TrackGain
+	}
+	if r.TrackPeak != "" {
+		out["replaygain_track_peak"] = r.TrackPeak
+	}
+	if r.AlbumGain != "" {
+		out["replaygain_album_gain"] = r.AlbumGain
+	}
+	if r.AlbumPeak != "" {
+		out["replaygain_album_peak"] = r.AlbumPeak
+	}
+	return out
+}
+
+// flacTags returns uppercase Vorbis Comment ReplayGain 2.0 entries for FLAC.
+func (r replayGainTags) flacTags() []flacTag {
+	out := make([]flacTag, 0, 4)
+	if r.TrackGain != "" {
+		out = append(out, flacTag{Key: "REPLAYGAIN_TRACK_GAIN", Value: r.TrackGain})
+	}
+	if r.TrackPeak != "" {
+		out = append(out, flacTag{Key: "REPLAYGAIN_TRACK_PEAK", Value: r.TrackPeak})
+	}
+	if r.AlbumGain != "" {
+		out = append(out, flacTag{Key: "REPLAYGAIN_ALBUM_GAIN", Value: r.AlbumGain})
+	}
+	if r.AlbumPeak != "" {
+		out = append(out, flacTag{Key: "REPLAYGAIN_ALBUM_PEAK", Value: r.AlbumPeak})
+	}
+	return out
+}
+
+func formatReplayGainDB(gainDB float64) string {
+	// Avoid "-0.00 dB" from negative floating-point zero or sub-half-cent rounding.
+	if math.Abs(gainDB) < 0.005 {
+		gainDB = 0
+	}
+	return fmt.Sprintf("%+.2f dB", gainDB)
+}
+
+func formatReplayGainPeak(peak float64) string {
+	if peak < 0 || math.IsNaN(peak) || math.IsInf(peak, 0) {
+		peak = 0
+	}
+	return fmt.Sprintf("%.6f", peak)
+}
+
+func parseReplayGainDB(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	lower := strings.ToLower(s)
+	lower = strings.TrimSpace(strings.TrimSuffix(lower, "db"))
+	v, err := strconv.ParseFloat(lower, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func parseReplayGainPeak(s string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// isReplayGainStereoCodec reports whether codec is a stereo format eligible
+// for ReplayGain tagging. Multichannel Dolby formats (Atmos E-AC-3 and AC-3)
+// are excluded per ReplayGain / user preference while retaining container ludt.
+func isReplayGainStereoCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "alac", "flac", "aac", "he", "xhe",
+		"aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "mp4a":
+		return true
+	default:
+		return false
+	}
+}
+
+// biquad is a Direct Form II Transposed second-order IIR filter.
+type biquad struct {
+	b0, b1, b2 float64
+	a1, a2     float64
+	z1, z2     float64
+}
+
+func (f *biquad) process(x float64) float64 {
+	y := f.b0*x + f.z1
+	f.z1 = f.b1*x - f.a1*y + f.z2
+	f.z2 = f.b2*x - f.a2*y
+	return y
+}
+
+// kWeightingFilters builds the ITU-R BS.1770-4 two-stage K-weighting filters
+// (high-shelf acoustic head model + RLB high-pass) using exact bilinear
+// transform coefficients for sampleRate Hz (matching libebur128).
+func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
+	fs := float64(sampleRate)
+
+	// Stage 1: pre-filter high-shelf.
+	const (
+		f0Stage1 = 1681.974450955533
+		gStage1  = 3.999843853973347
+		qStage1  = 0.7071752369554196
+	)
+	k1 := math.Tan(math.Pi * f0Stage1 / fs)
+	vh := math.Pow(10.0, gStage1/20.0)
+	vb := math.Pow(vh, 0.4996667741545416)
+	a0Stage1 := 1.0 + k1/qStage1 + k1*k1
+	stage1 = biquad{
+		b0: (vh + vb*k1/qStage1 + k1*k1) / a0Stage1,
+		b1: 2.0 * (k1*k1 - vh) / a0Stage1,
+		b2: (vh - vb*k1/qStage1 + k1*k1) / a0Stage1,
+		a1: 2.0 * (k1*k1 - 1.0) / a0Stage1,
+		a2: (1.0 - k1/qStage1 + k1*k1) / a0Stage1,
+	}
+
+	// Stage 2: RLB high-pass (b0=1, b1=-2, b2=1 per ITU-R BS.1770-4 / libebur128).
+	const (
+		f0Stage2 = 38.13547087602444
+		qStage2  = 0.5003270373238773
+	)
+	k2 := math.Tan(math.Pi * f0Stage2 / fs)
+	a0Stage2 := 1.0 + k2/qStage2 + k2*k2
+	stage2 = biquad{
+		b0: 1.0,
+		b1: -2.0,
+		b2: 1.0,
+		a1: 2.0 * (k2*k2 - 1.0) / a0Stage2,
+		a2: (1.0 - k2/qStage2 + k2*k2) / a0Stage2,
+	}
+	return stage1, stage2
+}
+
+// loudnessHistogram accumulates ITU-R BS.1770-4 400 ms gating blocks in a
+// fixed-size (~16 KiB) additive histogram so tracks of any duration can be
+// combined for exact energy-integrated album loudness without retaining PCM.
+type loudnessHistogram struct {
+	counts    [bs1770HistogramBins + 1]uint64
+	energySum [bs1770HistogramBins + 1]float64
+	// Short-track fallback when total audio is shorter than one 400 ms block.
+	fallbackEnergy  float64
+	fallbackSamples uint64
+}
+
+func (h *loudnessHistogram) addBlock(energy float64) {
+	if energy <= bs1770AbsGateEnergy || math.IsNaN(energy) || math.IsInf(energy, 0) {
+		return
+	}
+	lufs := -0.691 + 10.0*math.Log10(energy)
+	idx := int((lufs - bs1770HistogramMinLUFS) * bs1770HistogramScale)
+	if idx < 0 {
+		idx = 0
+	} else if idx >= bs1770HistogramBins {
+		idx = bs1770HistogramBins
+	}
+	h.counts[idx]++
+	h.energySum[idx] += energy
+}
+
+func (h *loudnessHistogram) merge(other *loudnessHistogram) {
+	if other == nil {
+		return
+	}
+	for i := range h.counts {
+		h.counts[i] += other.counts[i]
+		h.energySum[i] += other.energySum[i]
+	}
+	h.fallbackEnergy += other.fallbackEnergy
+	h.fallbackSamples += other.fallbackSamples
+}
+
+// integratedLUFS computes the ITU-R BS.1770-4 two-stage gated integrated
+// loudness in LUFS. ok is false only for digital silence (no energy above gate).
+func (h *loudnessHistogram) integratedLUFS() (float64, bool) {
+	var totalCount uint64
+	var totalEnergy float64
+	for i := range h.counts {
+		totalCount += h.counts[i]
+		totalEnergy += h.energySum[i]
+	}
+	if totalCount == 0 {
+		if h.fallbackSamples > 0 {
+			mean := h.fallbackEnergy / float64(h.fallbackSamples)
+			if mean > bs1770AbsGateEnergy {
+				return -0.691 + 10.0*math.Log10(mean), true
+			}
+		}
+		return 0, false
+	}
+
+	ungatedLUFS := -0.691 + 10.0*math.Log10(totalEnergy/float64(totalCount))
+	relThreshLUFS := ungatedLUFS + bs1770RelGateLU
+
+	startBin := int(math.Floor((relThreshLUFS - bs1770HistogramMinLUFS) * bs1770HistogramScale))
+	if startBin < 0 {
+		startBin = 0
+	}
+	if startBin > bs1770HistogramBins {
+		startBin = bs1770HistogramBins
+	}
+
+	var gatedCount uint64
+	var gatedEnergy float64
+	for i := startBin; i < len(h.counts); i++ {
+		c := h.counts[i]
+		if c == 0 {
+			continue
+		}
+		// Boundary bin: check the bin's own average loudness against relThreshLUFS.
+		if i == startBin {
+			binLUFS := -0.691 + 10.0*math.Log10(h.energySum[i]/float64(c))
+			if binLUFS <= relThreshLUFS {
+				continue
+			}
+		}
+		gatedCount += c
+		gatedEnergy += h.energySum[i]
+	}
+	if gatedCount == 0 {
+		return ungatedLUFS, true
+	}
+	return -0.691 + 10.0*math.Log10(gatedEnergy/float64(gatedCount)), true
+}
+
+// loudnessMeter streams mono or stereo PCM through ITU-R BS.1770-4 K-weighting,
+// 400 ms gating blocks (75% overlap / 100 ms hop), and sample peak tracking.
+type loudnessMeter struct {
+	sampleRate     int
+	channels       int
+	bitDepth       int
+	bytesPerSample int
+	invFullScale   float64
+	stepSamples    int
+
+	s1 [2]biquad
+	s2 [2]biquad
+
+	subEnergy    [4]float64
+	subPos       int
+	subCount     int
+	curSubEnergy float64
+	curSubFrames int
+
+	totalSamples uint64
+	totalEnergy  float64
+	peakAbs      int32
+	hist         loudnessHistogram
+}
+
+func newLoudnessMeter(sampleRate, channels, bitDepth int) (*loudnessMeter, error) {
+	if sampleRate < 8000 || sampleRate > 384000 {
+		return nil, fmt.Errorf("replaygain: unsupported sample rate %d", sampleRate)
+	}
+	if channels < 1 || channels > 2 {
+		return nil, fmt.Errorf("replaygain: unsupported channel count %d (stereo/mono only)", channels)
+	}
+	if bitDepth != 16 && bitDepth != 24 {
+		return nil, fmt.Errorf("replaygain: unsupported bit depth %d", bitDepth)
+	}
+	stepSamples := sampleRate / 10
+	if stepSamples < 1 {
+		stepSamples = 1
+	}
+	f1, f2 := kWeightingFilters(sampleRate)
+	m := &loudnessMeter{
+		sampleRate:     sampleRate,
+		channels:       channels,
+		bitDepth:       bitDepth,
+		bytesPerSample: bitDepth / 8,
+		invFullScale:   1.0 / float64(uint64(1)<<(bitDepth-1)),
+		stepSamples:    stepSamples,
+	}
+	for ch := range channels {
+		m.s1[ch] = f1
+		m.s2[ch] = f2
+	}
+	return m, nil
+}
+
+// WriteInterleavedLE ingests packed signed little-endian PCM bytes matching
+// the meter's channels and bitDepth (same layout fed to flacStreamWriter.md5).
+func (m *loudnessMeter) WriteInterleavedLE(pcm []byte) {
+	if m == nil || len(pcm) == 0 {
+		return
+	}
+	inv := m.invFullScale
+	peak := m.peakAbs
+	curE := m.curSubEnergy
+	curN := m.curSubFrames
+	step := m.stepSamples
+
+	commitSubBlock := func() {
+		m.subEnergy[m.subPos] = curE
+		m.subPos = (m.subPos + 1) & 3
+		m.subCount++
+		if m.subCount >= 4 {
+			blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
+			m.hist.addBlock(blockE / float64(step*4))
+		}
+		curE = 0
+		curN = 0
+	}
+
+	if m.channels == 2 && m.bytesPerSample == 2 {
+		s1L, s2L := m.s1[0], m.s2[0]
+		s1R, s2R := m.s1[1], m.s2[1]
+		frames := len(pcm) / 4
+		for off := 0; off < frames*4; off += 4 {
+			il := int32(int16(uint16(pcm[off]) | uint16(pcm[off+1])<<8))
+			ir := int32(int16(uint16(pcm[off+2]) | uint16(pcm[off+3])<<8))
+			al := il
+			if al < 0 {
+				al = -al
+			}
+			if al > peak {
+				peak = al
+			}
+			ar := ir
+			if ar < 0 {
+				ar = -ar
+			}
+			if ar > peak {
+				peak = ar
+			}
+			yl := s2L.process(s1L.process(float64(il) * inv))
+			yr := s2R.process(s1R.process(float64(ir) * inv))
+			e := yl*yl + yr*yr
+			curE += e
+			m.totalEnergy += e
+			curN++
+			if curN == step {
+				commitSubBlock()
+			}
+		}
+		m.s1[0], m.s2[0] = s1L, s2L
+		m.s1[1], m.s2[1] = s1R, s2R
+		m.totalSamples += uint64(frames)
+	} else if m.channels == 2 && m.bytesPerSample == 3 {
+		s1L, s2L := m.s1[0], m.s2[0]
+		s1R, s2R := m.s1[1], m.s2[1]
+		frames := len(pcm) / 6
+		for off := 0; off < frames*6; off += 6 {
+			il := int32(pcm[off]) | int32(pcm[off+1])<<8 | int32(int8(pcm[off+2]))<<16
+			ir := int32(pcm[off+3]) | int32(pcm[off+4])<<8 | int32(int8(pcm[off+5]))<<16
+			al := il
+			if al < 0 {
+				al = -al
+			}
+			if al > peak {
+				peak = al
+			}
+			ar := ir
+			if ar < 0 {
+				ar = -ar
+			}
+			if ar > peak {
+				peak = ar
+			}
+			yl := s2L.process(s1L.process(float64(il) * inv))
+			yr := s2R.process(s1R.process(float64(ir) * inv))
+			e := yl*yl + yr*yr
+			curE += e
+			m.totalEnergy += e
+			curN++
+			if curN == step {
+				commitSubBlock()
+			}
+		}
+		m.s1[0], m.s2[0] = s1L, s2L
+		m.s1[1], m.s2[1] = s1R, s2R
+		m.totalSamples += uint64(frames)
+	} else {
+		// Generic mono 16-bit / 24-bit path.
+		s1 := m.s1[0]
+		s2 := m.s2[0]
+		bps := m.bytesPerSample
+		frames := len(pcm) / bps
+		for off := 0; off < frames*bps; off += bps {
+			var iv int32
+			if bps == 2 {
+				iv = int32(int16(uint16(pcm[off]) | uint16(pcm[off+1])<<8))
+			} else {
+				iv = int32(pcm[off]) | int32(pcm[off+1])<<8 | int32(int8(pcm[off+2]))<<16
+			}
+			av := iv
+			if av < 0 {
+				av = -av
+			}
+			if av > peak {
+				peak = av
+			}
+			y := s2.process(s1.process(float64(iv) * inv))
+			e := y * y
+			curE += e
+			m.totalEnergy += e
+			curN++
+			if curN == step {
+				commitSubBlock()
+			}
+		}
+		m.s1[0], m.s2[0] = s1, s2
+		m.totalSamples += uint64(frames)
+	}
+
+	m.peakAbs = peak
+	m.curSubEnergy = curE
+	m.curSubFrames = curN
+}
+
+// WritePlanar ingests planar int32 PCM frames returned directly by ALACDecoder.
+func (m *loudnessMeter) WritePlanar(chans [][]int32, n int) {
+	if m == nil || n <= 0 || len(chans) < m.channels {
+		return
+	}
+	inv := m.invFullScale
+	peak := m.peakAbs
+	curE := m.curSubEnergy
+	curN := m.curSubFrames
+	step := m.stepSamples
+
+	commitSubBlock := func() {
+		m.subEnergy[m.subPos] = curE
+		m.subPos = (m.subPos + 1) & 3
+		m.subCount++
+		if m.subCount >= 4 {
+			blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
+			m.hist.addBlock(blockE / float64(step*4))
+		}
+		curE = 0
+		curN = 0
+	}
+
+	if m.channels == 2 {
+		left, right := chans[0][:n], chans[1][:n]
+		s1L, s2L := m.s1[0], m.s2[0]
+		s1R, s2R := m.s1[1], m.s2[1]
+		for i := range n {
+			il, ir := left[i], right[i]
+			al := il
+			if al < 0 {
+				al = -al
+			}
+			if al > peak {
+				peak = al
+			}
+			ar := ir
+			if ar < 0 {
+				ar = -ar
+			}
+			if ar > peak {
+				peak = ar
+			}
+			yl := s2L.process(s1L.process(float64(il) * inv))
+			yr := s2R.process(s1R.process(float64(ir) * inv))
+			e := yl*yl + yr*yr
+			curE += e
+			m.totalEnergy += e
+			curN++
+			if curN == step {
+				commitSubBlock()
+			}
+		}
+		m.s1[0], m.s2[0] = s1L, s2L
+		m.s1[1], m.s2[1] = s1R, s2R
+	} else {
+		ch0 := chans[0][:n]
+		s1, s2 := m.s1[0], m.s2[0]
+		for i := range n {
+			iv := ch0[i]
+			av := iv
+			if av < 0 {
+				av = -av
+			}
+			if av > peak {
+				peak = av
+			}
+			y := s2.process(s1.process(float64(iv) * inv))
+			e := y * y
+			curE += e
+			m.totalEnergy += e
+			curN++
+			if curN == step {
+				commitSubBlock()
+			}
+		}
+		m.s1[0], m.s2[0] = s1, s2
+	}
+
+	m.peakAbs = peak
+	m.curSubEnergy = curE
+	m.curSubFrames = curN
+	m.totalSamples += uint64(n)
+}
+
+// trackLoudness captures the per-track ReplayGain measurement and optional
+// fixed-size BS.1770-4 histogram for exact album-level aggregation.
+type trackLoudness struct {
+	LUFS        float64
+	Peak        float64
+	DurationSec float64
+	Hist        *loudnessHistogram
+}
+
+func (l trackLoudness) trackGainDB() float64 {
+	return replayGainTargetLUFS - l.LUFS
+}
+
+func (l trackLoudness) toTrackTags() replayGainTags {
+	return replayGainTags{
+		TrackGain: formatReplayGainDB(l.trackGainDB()),
+		TrackPeak: formatReplayGainPeak(l.Peak),
+	}
+}
+
+// Result finalizes the meter and returns the track's integrated loudness,
+// sample peak, duration, and BS.1770-4 histogram. ok is false for digital silence.
+func (m *loudnessMeter) Result() (trackLoudness, bool) {
+	if m == nil || m.totalSamples == 0 {
+		return trackLoudness{}, false
+	}
+	histCopy := m.hist
+	histCopy.fallbackEnergy = m.totalEnergy
+	histCopy.fallbackSamples = m.totalSamples
+	lufs, ok := histCopy.integratedLUFS()
+	if !ok {
+		return trackLoudness{}, false
+	}
+	return trackLoudness{
+		LUFS:        lufs,
+		Peak:        float64(m.peakAbs) * m.invFullScale,
+		DurationSec: float64(m.totalSamples) / float64(m.sampleRate),
+		Hist:        &histCopy,
+	}, true
+}
+
+// trackLoudnessFromAppleLudt converts Apple Music's ISO/IEC 14496-12 ludt
+// loudness metadata (tlou) into a ReplayGain track measurement using SamplePeak
+// (falling back to Peak when SamplePeak is absent).
+func trackLoudnessFromAppleLudt(l *ammp4.Loudness, durationSec float64) (trackLoudness, bool) {
+	if l == nil || l.LKFS == 0 {
+		return trackLoudness{}, false
+	}
+	peak := l.SamplePeak
+	if peak <= 0 {
+		peak = l.Peak
+	}
+	return trackLoudness{
+		LUFS:        l.LKFS,
+		Peak:        peak,
+		DurationSec: durationSec,
+	}, true
+}
+
+// computeAlbumReplayGain aggregates per-track measurements into an album-level
+// ReplayGain 2.0 gain (dB relative to -18 LUFS) and peak.
+//
+// When every stereo track carries a PCM BS.1770-4 histogram (lossless ALAC/FLAC
+// albums), the merged histogram produces exact EBU R128 integrated album
+// loudness. For lossy stereo or mixed-codec albums without full PCM histograms,
+// duration-weighted linear energy integration with BS.1770's -10 LU relative
+// gate approximates integrated album loudness accurately (avoiding Apple's
+// alou=max(tlou) bias).
+func computeAlbumReplayGain(tracks []trackLoudness) (albumGainDB, albumPeak float64, ok bool) {
+	if len(tracks) == 0 {
+		return 0, 0, false
+	}
+	if len(tracks) == 1 {
+		return tracks[0].trackGainDB(), tracks[0].Peak, true
+	}
+
+	allHist := true
+	for _, t := range tracks {
+		if t.Peak > albumPeak {
+			albumPeak = t.Peak
+		}
+		if t.Hist == nil {
+			allHist = false
+		}
+	}
+
+	if allHist {
+		var merged loudnessHistogram
+		for _, t := range tracks {
+			merged.merge(t.Hist)
+		}
+		if albumLUFS, valid := merged.integratedLUFS(); valid {
+			return replayGainTargetLUFS - albumLUFS, albumPeak, true
+		}
+	}
+
+	// Duration-weighted linear energy integration with -10 LU relative gate.
+	var (
+		totalWeight float64
+		totalEnergy float64
+	)
+	type weightedTrack struct {
+		lufs   float64
+		energy float64
+		weight float64
+	}
+	valid := make([]weightedTrack, 0, len(tracks))
+	for _, t := range tracks {
+		if t.LUFS <= bs1770AbsGateLUFS || math.IsNaN(t.LUFS) || math.IsInf(t.LUFS, 0) {
+			continue
+		}
+		w := t.DurationSec
+		if w <= 0 {
+			w = 1.0
+		}
+		e := math.Pow(10.0, (t.LUFS+0.691)/10.0)
+		valid = append(valid, weightedTrack{lufs: t.LUFS, energy: e, weight: w})
+		totalWeight += w
+		totalEnergy += w * e
+	}
+	if totalWeight == 0 || totalEnergy <= 0 {
+		return 0, 0, false
+	}
+	ungatedLUFS := -0.691 + 10.0*math.Log10(totalEnergy/totalWeight)
+	relThresh := ungatedLUFS + bs1770RelGateLU
+
+	var gatedWeight, gatedEnergy float64
+	for _, vt := range valid {
+		if vt.lufs > relThresh {
+			gatedWeight += vt.weight
+			gatedEnergy += vt.weight * vt.energy
+		}
+	}
+	if gatedWeight > 0 && gatedEnergy > 0 {
+		albumLUFS := -0.691 + 10.0*math.Log10(gatedEnergy/gatedWeight)
+		return replayGainTargetLUFS - albumLUFS, albumPeak, true
+	}
+	return replayGainTargetLUFS - ungatedLUFS, albumPeak, true
+}
+
+// analyzeALACFileLoudness decodes a progressive ALAC .m4a file in pure Go via
+// amcore-hiro-go/mp4.ALACDecoder and measures its BS.1770-4 loudness and peak.
+func analyzeALACFileLoudness(ctx context.Context, path string) (trackLoudness, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return trackLoudness{}, false, err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return trackLoudness{}, false, err
+	}
+	layout, err := ammp4.InspectMP4Layout(f, stat.Size())
+	if err != nil {
+		return trackLoudness{}, false, fmt.Errorf("inspect ALAC layout: %w", err)
+	}
+	var audioTrack *ammp4.SoundTrackInfo
+	for i := range layout.Tracks {
+		if layout.Tracks[i].Format == "alac" && layout.Tracks[i].ALAC != nil {
+			audioTrack = &layout.Tracks[i]
+			break
+		}
+	}
+	if audioTrack == nil {
+		return trackLoudness{}, false, nil
+	}
+	params := *audioTrack.ALAC
+	if params.Channels < 1 || params.Channels > 2 {
+		return trackLoudness{}, false, nil
+	}
+	sampleRate := int(params.SampleRate)
+	if sampleRate <= 0 {
+		if info := readAdoptedAudioInfo(path); info.sampleRate > 0 {
+			sampleRate = info.sampleRate
+		}
+	}
+	if sampleRate <= 0 {
+		return trackLoudness{}, false, errors.New("replaygain: ALAC track reports no sample rate")
+	}
+	meter, err := newLoudnessMeter(sampleRate, int(params.Channels), int(params.SampleSize))
+	if err != nil {
+		return trackLoudness{}, false, err
+	}
+	dec, err := ammp4.NewALACDecoder(params)
+	if err != nil {
+		return trackLoudness{}, false, fmt.Errorf("init ALAC decoder: %w", err)
+	}
+
+	win := &seqWindowReader{r: f, buf: make([]byte, progressiveMuxWriteBufSize)}
+	var pktScratch []byte
+	for i, loc := range audioTrack.Samples {
+		if i&31 == 0 && ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return trackLoudness{}, false, err
+			}
+		}
+		if loc.Size == 0 {
+			continue
+		}
+		pkt, err := win.readPacket(loc.Offset, int(loc.Size), &pktScratch)
+		if err != nil {
+			return trackLoudness{}, false, fmt.Errorf("read ALAC packet %d: %w", i, err)
+		}
+		chans, n, err := decodeALACPacketWithFallback(dec, params, pkt)
+		if err != nil {
+			return trackLoudness{}, false, fmt.Errorf("decode ALAC packet %d: %w", i, err)
+		}
+		meter.WritePlanar(chans, n)
+	}
+	res, ok := meter.Result()
+	return res, ok, nil
+}
+
+// analyzeFLACFileLoudness decodes an existing native .flac file in pure Go via
+// go-flac/pcm.NewDecoder and measures its BS.1770-4 loudness and sample peak.
+func analyzeFLACFileLoudness(ctx context.Context, path string) (trackLoudness, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return trackLoudness{}, false, err
+	}
+	defer f.Close()
+	dec, err := flacpcm.NewDecoder(f)
+	if err != nil {
+		return trackLoudness{}, false, fmt.Errorf("init FLAC decoder: %w", err)
+	}
+
+	info := dec.Info()
+	if info.Channels < 1 || info.Channels > 2 {
+		return trackLoudness{}, false, nil
+	}
+	meter, err := newLoudnessMeter(info.SampleRate, info.Channels, info.BitDepth)
+	if err != nil {
+		return trackLoudness{}, false, err
+	}
+	buf := make([]byte, 64<<10)
+	var leftover []byte
+	frameBytes := info.Channels * (info.BitDepth / 8)
+	for i := 0; ; i++ {
+		if i&15 == 0 && ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return trackLoudness{}, false, err
+			}
+		}
+		n, readErr := dec.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if len(leftover) > 0 {
+				leftover = append(leftover, chunk...)
+				aligned := (len(leftover) / frameBytes) * frameBytes
+				if aligned > 0 {
+					meter.WriteInterleavedLE(leftover[:aligned])
+				}
+				rem := len(leftover) - aligned
+				if rem > 0 {
+					copy(leftover[:rem], leftover[aligned:])
+					leftover = leftover[:rem]
+				} else {
+					leftover = leftover[:0]
+				}
+			} else {
+				aligned := (len(chunk) / frameBytes) * frameBytes
+				if aligned > 0 {
+					meter.WriteInterleavedLE(chunk[:aligned])
+				}
+				if aligned < len(chunk) {
+					leftover = append(leftover[:0], chunk[aligned:]...)
+				}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return trackLoudness{}, false, fmt.Errorf("decode FLAC PCM: %w", readErr)
+		}
+	}
+	res, ok := meter.Result()
+	return res, ok, nil
+}
+
+// analyzeExistingOutputLoudness inspects a previously committed audio track on
+// disk (e.g. a skipped_existing track during an album retry) and extracts its
+// loudness measurement for album-gain aggregation: exact PCM EBU R128 for
+// lossless stereo (FLAC / ALAC), or container ludt / existing ReplayGain tags
+// for lossy stereo M4A. Multichannel Dolby tracks return ok=false.
+func analyzeExistingOutputLoudness(ctx context.Context, path string, durationMS int) (trackLoudness, bool, error) {
+	if isFLACFilePath(path) || isFLACMagic(path) {
+		return analyzeFLACFileLoudness(ctx, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return trackLoudness{}, false, err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return trackLoudness{}, false, err
+	}
+	info, probeErr := ammp4.ProbeAudioInfo(f, stat.Size())
+	if probeErr != nil {
+		_ = f.Close()
+		return trackLoudness{}, false, probeErr
+	}
+	if !isReplayGainStereoCodec(info.Codec) {
+		_ = f.Close()
+		return trackLoudness{}, false, nil
+	}
+	if info.Codec == "alac" {
+		_ = f.Close()
+		return analyzeALACFileLoudness(ctx, path)
+	}
+
+	durSec := float64(durationMS) / 1000.0
+	if l, ok := ammp4.ReadLoudnessAt(f, stat.Size()); ok {
+		_ = f.Close()
+		tl, valid := trackLoudnessFromAppleLudt(&l, durSec)
+		return tl, valid, nil
+	}
+	// Fallback: read previously written ReplayGain track tags from ilst if ludt was absent.
+	tags, tagErr := ammp4.ReadTags(f, stat.Size())
+	_ = f.Close()
+	if tagErr != nil {
+		return trackLoudness{}, false, nil
+	}
+	var gainStr, peakStr string
+	for k, v := range tags.Custom {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "replaygain_track_gain":
+			gainStr = v
+		case "replaygain_track_peak":
+			peakStr = v
+		}
+	}
+	gainDB, ok := parseReplayGainDB(gainStr)
+	if !ok {
+		return trackLoudness{}, false, nil
+	}
+	peak, _ := parseReplayGainPeak(peakStr)
+	return trackLoudness{
+		LUFS:        replayGainTargetLUFS - gainDB,
+		Peak:        peak,
+		DurationSec: durSec,
+	}, true, nil
+}
+
+// albumTrackReplayGain records one track's path and loudness state during an
+// album download so album-level ReplayGain can be aggregated once the album
+// finishes without re-decoding tracks downloaded in the same run.
+type albumTrackReplayGain struct {
+	path            string
+	codec           string
+	durationMS      int
+	loudness        *trackLoudness
+	newlyDownloaded bool
+}
+
+type albumReplayGainCollector struct {
+	mu     sync.Mutex
+	byPath map[string]albumTrackReplayGain
+	order  []string
+}
+
+func newAlbumReplayGainCollector() *albumReplayGainCollector {
+	return &albumReplayGainCollector{
+		byPath: make(map[string]albumTrackReplayGain),
+	}
+}
+
+func (c *albumReplayGainCollector) recordDownloaded(path, codec string, durationMS int, l *trackLoudness) {
+	if c == nil || path == "" {
+		return
+	}
+	key := filepath.Clean(domain.AbsolutePath(path))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.byPath[key]; !exists {
+		c.order = append(c.order, key)
+	}
+	var cp *trackLoudness
+	if l != nil {
+		v := *l
+		cp = &v
+	}
+	c.byPath[key] = albumTrackReplayGain{
+		path:            key,
+		codec:           codec,
+		durationMS:      durationMS,
+		loudness:        cp,
+		newlyDownloaded: true,
+	}
+}
+
+func (c *albumReplayGainCollector) recordSkipped(path, codec string, durationMS int) {
+	if c == nil || path == "" {
+		return
+	}
+	key := filepath.Clean(domain.AbsolutePath(path))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, exists := c.byPath[key]; exists && existing.newlyDownloaded {
+		return
+	}
+	if _, exists := c.byPath[key]; !exists {
+		c.order = append(c.order, key)
+	}
+	c.byPath[key] = albumTrackReplayGain{
+		path:            key,
+		codec:           codec,
+		durationMS:      durationMS,
+		newlyDownloaded: false,
+	}
+}
+
+func (c *albumReplayGainCollector) lookup(path string) (albumTrackReplayGain, bool) {
+	if c == nil || path == "" {
+		return albumTrackReplayGain{}, false
+	}
+	key := filepath.Clean(domain.AbsolutePath(path))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.byPath[key]
+	return rec, ok
+}
+
+func (c *albumReplayGainCollector) snapshot() []albumTrackReplayGain {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]albumTrackReplayGain, 0, len(c.order))
+	for _, k := range c.order {
+		out = append(out, c.byPath[k])
+	}
+	return out
+}
+
+type recordFilesReader interface {
+	ListRecordFiles(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.File, error)
+}
+
+// finalizeAlbumReplayGain computes and writes album-level ReplayGain 2.0 tags
+// across every completed stereo slot of an album record run. Slots that still
+// have pending/failed/given_up tracks are left with track-only tags until a
+// subsequent retry completes the album.
+func (d *Downloader) finalizeAlbumReplayGain(ctx context.Context, job domain.Job, resolved resolvedCollection, record jobs.RecordReporter) {
+	if d == nil || d.albumRG == nil || ctx.Err() != nil {
+		return
+	}
+	reader, ok := record.(recordFilesReader)
+	if !ok {
+		d.finalizeOneOffAlbumReplayGain(ctx)
+		return
+	}
+	files, err := reader.ListRecordFiles(ctx, domain.ResourceAlbum, job.ResourceID)
+	if err != nil {
+		logging.FromContext(ctx, d.logger).Warn("replaygain: list album files failed; skipping album gain",
+			"job_id", job.ID, "album_id", job.ResourceID, "error", err)
+		return
+	}
+	durationBySong := make(map[string]int, len(resolved.Tracks))
+	for _, s := range resolved.Tracks {
+		if s.ID != "" {
+			durationBySong[s.ID] = s.DurationInMillis
+		}
+	}
+
+	// Group album files by slot (main vs extra quality slot).
+	bySlot := make(map[string][]domain.File)
+	var slotOrder []string
+	for _, f := range files {
+		if _, exists := bySlot[f.Slot]; !exists {
+			slotOrder = append(slotOrder, f.Slot)
+		}
+		bySlot[f.Slot] = append(bySlot[f.Slot], f)
+	}
+
+	backend := d.backend()
+	log := logging.FromContext(ctx, d.logger)
+	for _, slot := range slotOrder {
+		slotFiles := bySlot[slot]
+		complete := true
+		anyNewStereo := false
+		type targetFile struct {
+			absPath    string
+			codec      string
+			durationMS int
+			rec        *albumTrackReplayGain
+		}
+		var targets []targetFile
+		for _, f := range slotFiles {
+			switch f.AudioState {
+			case domain.AudioDone:
+				if f.Path == "" {
+					complete = false
+					continue
+				}
+				absPath := filepath.Clean(domain.ResolveStoredPath(d.cfg.Download.DownloadsDir, f.Path))
+				rec, hasRec := d.albumRG.lookup(absPath)
+				codec := f.Codec
+				if codec == "" && hasRec {
+					codec = rec.codec
+				}
+				if codec != "" && !isReplayGainStereoCodec(codec) {
+					continue
+				}
+				durMS := durationBySong[f.SongID]
+				if durMS == 0 && hasRec {
+					durMS = rec.durationMS
+				}
+				if hasRec && rec.newlyDownloaded {
+					anyNewStereo = true
+				}
+				var recPtr *albumTrackReplayGain
+				if hasRec {
+					cp := rec
+					recPtr = &cp
+				}
+				targets = append(targets, targetFile{
+					absPath:    absPath,
+					codec:      codec,
+					durationMS: durMS,
+					rec:        recPtr,
+				})
+			case domain.AudioUnavailable:
+				// Unavailable tracks are permanently absent and do not block album gain.
+			default:
+				complete = false
+			}
+		}
+		if !complete || !anyNewStereo || len(targets) == 0 {
+			continue
+		}
+
+		type measuredTarget struct {
+			absPath         string
+			loudness        trackLoudness
+			needsTrackPatch bool
+		}
+		var measured []measuredTarget
+		var measurements []trackLoudness
+		for _, tf := range targets {
+			if ctx.Err() != nil {
+				return
+			}
+			if tf.rec != nil && tf.rec.loudness != nil {
+				measured = append(measured, measuredTarget{
+					absPath:  tf.absPath,
+					loudness: *tf.rec.loudness,
+				})
+				measurements = append(measurements, *tf.rec.loudness)
+				continue
+			}
+			// Previously completed or skipped_existing track: analyze from disk.
+			if d.cfg.Simulate.Enabled {
+				l := simulatedTrackLoudness(tf.absPath, tf.durationMS)
+				measured = append(measured, measuredTarget{absPath: tf.absPath, loudness: l, needsTrackPatch: true})
+				measurements = append(measurements, l)
+				continue
+			}
+			l, valid, aerr := analyzeExistingOutputLoudness(ctx, tf.absPath, tf.durationMS)
+			if aerr != nil {
+				log.Warn("replaygain: analyze existing album track failed",
+					"job_id", job.ID, "slot", slot, "path", tf.absPath, "error", aerr)
+				continue
+			}
+			if !valid {
+				continue
+			}
+			measured = append(measured, measuredTarget{absPath: tf.absPath, loudness: l, needsTrackPatch: true})
+			measurements = append(measurements, l)
+		}
+
+		albumGainDB, albumPeak, ok := computeAlbumReplayGain(measurements)
+		if !ok {
+			continue
+		}
+		albumGainStr := formatReplayGainDB(albumGainDB)
+		albumPeakStr := formatReplayGainPeak(albumPeak)
+		span := logging.BeginPerfSpan(ctx, d.logger, "replaygain_album_patch", "slot", slot, "tracks", len(measured))
+		for _, mt := range measured {
+			if ctx.Err() != nil {
+				span.End("err", ctx.Err().Error())
+				return
+			}
+			rg := replayGainTags{
+				AlbumGain: albumGainStr,
+				AlbumPeak: albumPeakStr,
+			}
+			if mt.needsTrackPatch {
+				rg.TrackGain = formatReplayGainDB(mt.loudness.trackGainDB())
+				rg.TrackPeak = formatReplayGainPeak(mt.loudness.Peak)
+			}
+			if err := backend.patchReplayGain(ctx, mt.absPath, rg); err != nil {
+				log.Warn("replaygain: patch album tags failed",
+					"job_id", job.ID, "slot", slot, "path", mt.absPath, "error", err)
+			}
+		}
+		span.End()
+	}
+}
+
+// finalizeOneOffAlbumReplayGain computes and writes album-level ReplayGain tags
+// for a non-record one-off album download (processJob).
+func (d *Downloader) finalizeOneOffAlbumReplayGain(ctx context.Context) {
+	if d == nil || d.albumRG == nil || ctx.Err() != nil {
+		return
+	}
+	records := d.albumRG.snapshot()
+	if len(records) == 0 {
+		return
+	}
+	anyNewStereo := false
+	for _, r := range records {
+		if r.newlyDownloaded && isReplayGainStereoCodec(r.codec) {
+			anyNewStereo = true
+			break
+		}
+	}
+	if !anyNewStereo {
+		return
+	}
+
+	type measuredTarget struct {
+		absPath         string
+		loudness        trackLoudness
+		needsTrackPatch bool
+	}
+	var measured []measuredTarget
+	var measurements []trackLoudness
+	log := logging.FromContext(ctx, d.logger)
+	for _, r := range records {
+		if ctx.Err() != nil {
+			return
+		}
+		if r.codec != "" && !isReplayGainStereoCodec(r.codec) {
+			continue
+		}
+		if r.loudness != nil {
+			measured = append(measured, measuredTarget{absPath: r.path, loudness: *r.loudness})
+			measurements = append(measurements, *r.loudness)
+			continue
+		}
+		if d.cfg.Simulate.Enabled {
+			l := simulatedTrackLoudness(r.path, r.durationMS)
+			measured = append(measured, measuredTarget{absPath: r.path, loudness: l, needsTrackPatch: true})
+			measurements = append(measurements, l)
+			continue
+		}
+		l, valid, err := analyzeExistingOutputLoudness(ctx, r.path, r.durationMS)
+		if err != nil {
+			log.Warn("replaygain: analyze existing album track failed", "path", r.path, "error", err)
+			continue
+		}
+		if !valid {
+			continue
+		}
+		measured = append(measured, measuredTarget{absPath: r.path, loudness: l, needsTrackPatch: true})
+		measurements = append(measurements, l)
+	}
+	albumGainDB, albumPeak, ok := computeAlbumReplayGain(measurements)
+	if !ok {
+		return
+	}
+	albumGainStr := formatReplayGainDB(albumGainDB)
+	albumPeakStr := formatReplayGainPeak(albumPeak)
+	backend := d.backend()
+	for _, mt := range measured {
+		if ctx.Err() != nil {
+			return
+		}
+		rg := replayGainTags{
+			AlbumGain: albumGainStr,
+			AlbumPeak: albumPeakStr,
+		}
+		if mt.needsTrackPatch {
+			rg.TrackGain = formatReplayGainDB(mt.loudness.trackGainDB())
+			rg.TrackPeak = formatReplayGainPeak(mt.loudness.Peak)
+		}
+		if err := backend.patchReplayGain(ctx, mt.absPath, rg); err != nil {
+			log.Warn("replaygain: patch album tags failed", "path", mt.absPath, "error", err)
+		}
+	}
+}
+
+func simulatedTrackLoudness(_ string, durationMS int) trackLoudness {
+	durSec := float64(durationMS) / 1000.0
+	if durSec <= 0 {
+		durSec = 180
+	}
+	return trackLoudness{
+		LUFS:        -14.0,
+		Peak:        0.95,
+		DurationSec: durSec,
+	}
+}

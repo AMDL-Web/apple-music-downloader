@@ -125,6 +125,28 @@ func TestALACEscapeRepairDefaultLoadAndValidate(t *testing.T) {
 	}
 }
 
+func TestReplayGainDefaultLoadAndValidate(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))
+	if err != nil || cfg.Download.ReplayGain != ReplayGainOff {
+		t.Fatalf("Load() default replaygain = %q, %v; want %q", cfg.Download.ReplayGain, err, ReplayGainOff)
+	}
+	for _, valid := range []string{ReplayGainOff, ReplayGainTrack, ReplayGainAlbum} {
+		c := Default()
+		c.Download.ReplayGain = valid
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate() rejected valid replaygain %q: %v", valid, err)
+		}
+	}
+	for _, bad := range []string{"", "on", "true", "ALBUM"} {
+		c := Default()
+		c.Download.ReplayGain = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "download.replaygain") {
+			t.Errorf("Validate() with replaygain=%q error = %v, want download.replaygain error", bad, err)
+		}
+	}
+}
+
 func TestMediaCDNIPDefaultLoadAndValidate(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))

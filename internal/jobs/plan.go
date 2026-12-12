@@ -462,6 +462,12 @@ func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped b
 	return out
 }
 
+// ListRecordFiles returns every tracked file slot belonging to the given
+// album or playlist record.
+func (m *Manager) ListRecordFiles(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.File, error) {
+	return m.store.ListFiles(ctx, kind, id)
+}
+
 // catalogState reads a record's catalog state; db.ErrRecordNotFound when it
 // was deleted.
 func (m *Manager) catalogState(ctx context.Context, kind domain.ResourceKind, id string) (domain.CatalogState, error) {

@@ -22,6 +22,10 @@ func newMP4Processor(cfg config.Config) *MP4Processor {
 // writeMetadata writes the track's tags, lyrics and (when embed_cover is on)
 // cover art into the MP4 at path.
 func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte) error {
+	return p.writeMetadataWithReplayGain(ctx, path, song, lyrics, cover, replayGainTags{})
+}
+
+func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags) error {
 	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
 	artist := formatArtistList(song.ArtistName, song.Artists, p.cfg.Download.ArtistSeparator)
 	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, p.cfg.Download.ArtistSeparator)
@@ -31,6 +35,9 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 		"ISRC":        song.ISRC,
 		"LABEL":       song.RecordLabel,
 		"UPC":         song.UPC,
+	}
+	for k, v := range rg.mp4CustomMap() {
+		custom[k] = v
 	}
 	multiCustom := map[string][]string{}
 	setMultiValueCustom(multiCustom, "ARTISTS", song.Artists)

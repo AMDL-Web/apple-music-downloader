@@ -5115,6 +5115,15 @@ components:
                 zero padding only; conceal runs opt-in bilateral VAR(16)/AR24
                 single-sample click concealment (lossy smoothing) while keeping
                 persisted source-damage warnings.
+            replaygain:
+              type: string
+              enum: [off, track, album]
+              description: >-
+                Built-in pure-Go ReplayGain 2.0 (-18 LUFS, sample peak) loudness
+                tagging for stereo downloads (excludes multichannel Dolby Atmos /
+                AC-3 while preserving MP4 ludt boxes). off (default) writes no
+                ReplayGain tags; track writes per-track gain/peak; album also
+                writes album gain/peak across complete album downloads.
             media_cdn_ip:
               type: string
               description: >-

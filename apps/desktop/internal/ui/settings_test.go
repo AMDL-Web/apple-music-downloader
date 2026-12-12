@@ -410,6 +410,37 @@ func TestALACEscapeRepairHelpFollowsSelectedOption(t *testing.T) {
 	}
 }
 
+func TestReplayGainHelpFollowsSelectedOption(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("quality")
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{"download": map[string]any{
+		"quality_priority": []any{"alac"},
+		"replaygain":       "off",
+	}}
+	tt := ui.NewTester(a.View, 1280, 1400)
+	tt.Frame()
+	if !tt.HasText("Stereo downloads keep container loudness without ReplayGain tags.") {
+		t.Fatalf("off mode missing expected help: %q", tt.Texts())
+	}
+
+	a.Store.Config.Values["download"].(map[string]any)["replaygain"] = "track"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Writes per-track gain for stereo downloads (skips Atmos).") {
+		t.Fatalf("track mode missing expected help: %q", tt.Texts())
+	}
+
+	a.Store.Config.Values["download"].(map[string]any)["replaygain"] = "album"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Writes album and track gain for stereo albums (skips Atmos).") {
+		t.Fatalf("album mode missing expected help: %q", tt.Texts())
+	}
+}
+
 func TestFolderDescriptionAppearsBetweenTitleAndInput(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
