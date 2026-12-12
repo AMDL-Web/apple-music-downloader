@@ -70,6 +70,9 @@ type Downloader struct {
 	// (written, unavailable, or exhausted). The state has its own mutex because
 	// different cover paths are allowed to proceed concurrently.
 	standaloneCoverState *standaloneCoverState
+	// Per-job ReplayGain track collector populated during album runs when
+	// download.replaygain == "album".
+	albumRG *albumReplayGainCollector
 
 	// background tracks work a job starts but does not wait for (the
 	// motion-artwork backfill and detached standalone covers). A pointer, so
@@ -199,6 +202,7 @@ func (d *Downloader) withConfig(cfg config.Config) *Downloader {
 	clone.cfg = cfg
 	clone.mp4 = newMP4Processor(cfg)
 	clone.standaloneCoverState = nil
+	clone.albumRG = nil
 	return &clone
 }
 

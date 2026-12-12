@@ -22,6 +22,7 @@ type decryptToFlatOptions struct {
 	disableHeadReserve   bool
 	outputFLAC           bool
 	flacCompressionLevel int
+	measureReplayGain    bool
 	workers              int
 	onProgress           func(consumed uint64)
 	afterInput           func()
@@ -93,8 +94,9 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	}
 
 	return progressiveMuxResult{
-		codec: res.Codec,
-		check: inlineCheckFromAMCore(res.InlineVerify),
+		codec:         res.Codec,
+		check:         inlineCheckFromAMCore(res.InlineVerify),
+		appleLoudness: res.Loudness,
 	}, nil
 }
 
@@ -144,13 +146,14 @@ func (h *progressiveFLACSampleHandler) OnInit(info ammp4.SampleStreamInfo) error
 		headReserveBytes = estimateFLACHeadReserve(h.opts.headReserveHint)
 	}
 	fw, err := newFLACStreamWriter(flacStreamConfig{
-		dstPath:          h.outPath,
-		alacParams:       *info.ALAC,
-		sampleRate:       sampleRate,
-		compressionLevel: h.opts.flacCompressionLevel,
-		estSeconds:       estSeconds,
-		headReserveBytes: headReserveBytes,
-		syncOnClose:      false,
+		dstPath:           h.outPath,
+		alacParams:        *info.ALAC,
+		sampleRate:        sampleRate,
+		compressionLevel:  h.opts.flacCompressionLevel,
+		estSeconds:        estSeconds,
+		headReserveBytes:  headReserveBytes,
+		syncOnClose:       false,
+		measureReplayGain: h.opts.measureReplayGain,
 	})
 	if err != nil {
 		return fmt.Errorf("progressive flac: %w", err)
@@ -201,13 +204,16 @@ func decryptToProgressiveFLAC(
 	if handler.writer == nil {
 		return progressiveMuxResult{}, errors.New("progressive flac: stream ended before init moov")
 	}
-	if _, err := handler.writer.Finalize(); err != nil {
+	flacRes, err := handler.writer.Finalize()
+	if err != nil {
 		return progressiveMuxResult{}, fmt.Errorf("progressive flac: %w", err)
 	}
 	handler.writer = nil
 	return progressiveMuxResult{
-		codec:       res.Codec,
-		outputCodec: "flac",
-		check:       inlineCheckFromAMCore(res.InlineVerify),
+		codec:         res.Codec,
+		outputCodec:   "flac",
+		check:         inlineCheckFromAMCore(res.InlineVerify),
+		appleLoudness: res.Loudness,
+		pcmLoudness:   flacRes.Loudness,
 	}, nil
 }

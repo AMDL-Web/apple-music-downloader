@@ -183,6 +183,7 @@ var overrideExclusions = map[string]bool{
 	"download.lyrics_extras":          true,
 	"download.check_integrity":        true,
 	"download.alac_escape_repair":     true,
+	"download.replaygain":             true,
 	"download.media_cdn_ip":           true,
 	"download.radio_duration_seconds": true,
 	// Restart keys, so never runtime; listed to keep the godoc's list whole.

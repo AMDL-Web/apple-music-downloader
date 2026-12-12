@@ -374,10 +374,11 @@ type flacStreamConfig struct {
 	estSeconds       int
 	// Either headReserveBytes > 0 (streaming progressive mode, tags written
 	// later via writeFLACMetadata) OR immediate tags/cover (batch transcode).
-	headReserveBytes int64
-	tags             []flacTag
-	cover            []byte
-	syncOnClose      bool
+	headReserveBytes  int64
+	tags              []flacTag
+	cover             []byte
+	syncOnClose       bool
+	measureReplayGain bool
 }
 
 type flacEncodedFrame struct {
@@ -423,6 +424,7 @@ type flacStreamWriter struct {
 
 	// Running stream state (single source of truth across sequential + parallel batches).
 	md5            hash.Hash
+	loudness       *loudnessMeter
 	audioOffset    uint64
 	totalSamples   uint64
 	frameNum       uint64
@@ -571,6 +573,12 @@ func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
 	}
 
 	bytesPerSample := (bitDepth + 7) / 8
+	var meter *loudnessMeter
+	if cfg.measureReplayGain && channels >= 1 && channels <= 2 {
+		if m, mErr := newLoudnessMeter(cfg.sampleRate, channels, bitDepth); mErr == nil {
+			meter = m
+		}
+	}
 	return &flacStreamWriter{
 		dstPath:          cfg.dstPath,
 		alacParams:       cfg.alacParams,
@@ -589,6 +597,7 @@ func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
 		maxPoints:        maxPoints,
 		seekInterval:     seekInterval,
 		md5:              md5.New(),
+		loudness:         meter,
 		seqDec:           seqDec,
 		seqEnc:           seqEnc,
 	}, nil
@@ -632,6 +641,7 @@ func (w *flacStreamWriter) writePCMSequential(p []byte) error {
 	blockBytes := flacEncoderBlockSize * w.frameLen
 	emitBlock := func(chunk []byte) error {
 		w.md5.Write(chunk)
+		w.loudness.WriteInterleavedLE(chunk)
 		var emitErr error
 		_, err := w.seqEnc.Write(chunk, func(frame []byte, blockSize int) error {
 			localNum := w.seqEncFrameNum
@@ -825,6 +835,7 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 		res := &w.workerResults[i]
 		if res.encodedLen > 0 {
 			w.md5.Write(res.pcmBuf[:res.encodedLen])
+			w.loudness.WriteInterleavedLE(res.pcmBuf[:res.encodedLen])
 		}
 		for _, fr := range res.frames {
 			if err := w.emitEncodedFrame(res.frameBuf[fr.offset:fr.offset+fr.length], fr.blockSize, false); err != nil {
@@ -982,6 +993,7 @@ func (w *flacStreamWriter) Finalize() (flacTranscodeResult, error) {
 			return flacTranscodeResult{}, fmt.Errorf("init final FLAC frame encoder: %w", err)
 		}
 		w.md5.Write(w.carry)
+		w.loudness.WriteInterleavedLE(w.carry)
 		if err := tailEnc.EncodeInterleaved(w.carry, func(frame []byte, blockSize int) error {
 			out, rerr := rewriteFLACFrameNumber(frame, 0, w.frameNum, w.rewriteScratch)
 			if rerr != nil {
@@ -1031,12 +1043,19 @@ func (w *flacStreamWriter) Finalize() (flacTranscodeResult, error) {
 	if err != nil {
 		return flacTranscodeResult{}, fmt.Errorf("close FLAC file: %w", err)
 	}
+	var measured *trackLoudness
+	if w.loudness != nil {
+		if l, ok := w.loudness.Result(); ok {
+			measured = &l
+		}
+	}
 	return flacTranscodeResult{
 		SampleRate:       w.sampleRate,
 		BitDepth:         w.bitDepth,
 		Channels:         w.channels,
 		TotalSamples:     w.totalSamples,
 		CoverSkippedSize: w.coverSkippedSize,
+		Loudness:         measured,
 	}, nil
 }
 

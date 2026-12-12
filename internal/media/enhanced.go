@@ -17,6 +17,7 @@ import (
 	"amdl/internal/logging"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
@@ -465,6 +466,10 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			},
 			outputCodec: func(c string) {
 				staged.codec = c
+			},
+			loudness: func(apple *ammp4.Loudness, pcm *trackLoudness) {
+				staged.appleLoudness = apple
+				staged.pcmLoudness = pcm
 			},
 		})
 	}()

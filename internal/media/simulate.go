@@ -196,6 +196,18 @@ func (m simulatedMedia) commit(staged stagedFile, outPath string) (int64, error)
 	return staged.size, nil
 }
 
+func (m simulatedMedia) measureLoudness(_ context.Context, staged stagedFile, codec string, durationMS int) (*trackLoudness, error) {
+	if !isReplayGainStereoCodec(codec) {
+		return nil, nil
+	}
+	l := simulatedTrackLoudness(staged.path, durationMS)
+	return &l, nil
+}
+
+func (simulatedMedia) patchReplayGain(ctx context.Context, _ string, _ replayGainTags) error {
+	return ctx.Err()
+}
+
 // transfer advances a fake transfer of totalBytes, re-rolling the speed inside
 // [min_speed_kbps, max_speed_kbps] every tick and reporting completion in
 // [0,1] through progress.

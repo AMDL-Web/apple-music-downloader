@@ -109,6 +109,13 @@ type mediaBackend interface {
 	// WriteAt with error rollback; overflows, symlinks, and tail-moov files
 	// stream into a staging file and rename atomically over path.
 	rewriteLyrics(ctx context.Context, path, lyrics string) error
+	// measureLoudness computes ReplayGain track loudness for a staged stereo
+	// file (using inline PCM analysis when already captured, pure-Go ALAC PCM
+	// decoding for ALAC M4A, or Apple ludt metadata for lossy stereo).
+	measureLoudness(ctx context.Context, staged stagedFile, codec string, durationMS int) (*trackLoudness, error)
+	// patchReplayGain upserts ReplayGain tags in place into a committed FLAC
+	// or M4A track (zero audio copies when head padding fits).
+	patchReplayGain(ctx context.Context, path string, rg replayGainTags) error
 }
 
 // backend picks the media backend for this Downloader's effective config.
@@ -236,6 +243,14 @@ type stagedFile struct {
 	// terminator repair when applicable) produced during pure-Go progressive
 	// muxing.
 	inlineCheck *inlineAudioCheck
+	// appleLoudness carries ISO/IEC 14496-12 ludt metadata parsed from the
+	// init segment during progressive decrypt.
+	appleLoudness *ammp4.Loudness
+	// pcmLoudness carries exact ITU-R BS.1770-4 loudness captured inline
+	// during progressive ALAC-to-FLAC encoding.
+	pcmLoudness *trackLoudness
+	// replayGain holds formatted ReplayGain 2.0 tags to embed during tag/tagFLAC.
+	replayGain replayGainTags
 }
 
 type decryptRequest struct {
@@ -268,6 +283,9 @@ type decryptHooks struct {
 	// outputCodec, when set, receives the container codec written by progressive
 	// decrypt (for example "flac" when ALAC was streamed directly to native FLAC).
 	outputCodec func(string)
+	// loudness, when set, receives parsed Apple ludt metadata and/or inline PCM
+	// BS.1770-4 loudness captured during progressive decrypt/FLAC encoding.
+	loudness func(*ammp4.Loudness, *trackLoudness)
 }
 
 // realMedia is the production backend.
@@ -404,6 +422,7 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		}
 	}
 	outputFLAC := m.wantProgressiveFLAC(req.codec)
+	measureRG := outputFLAC && m.cfg().Download.ReplayGain != config.ReplayGainOff
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
 		verifyInline:         verifyInline,
 		skipALACRepair:       skipALACRepair,
@@ -411,6 +430,7 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		headReserveHint:      hint,
 		outputFLAC:           outputFLAC,
 		flacCompressionLevel: m.cfg().Download.FLACCompressionLevel,
+		measureReplayGain:    measureRG,
 		workers:              config.MaxParallelDecrypts,
 		onProgress:           onProgress,
 		afterInput:           hooks.afterInput,
@@ -423,6 +443,9 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	}
 	if res.outputCodec != "" && hooks.outputCodec != nil {
 		hooks.outputCodec(res.outputCodec)
+	}
+	if (res.appleLoudness != nil || res.pcmLoudness != nil) && hooks.loudness != nil {
+		hooks.loudness(res.appleLoudness, res.pcmLoudness)
 	}
 	return nil
 }
@@ -524,7 +547,7 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 }
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
-	return m.d.mp4.writeMetadata(ctx, staged.path, song, lyrics, cover)
+	return m.d.mp4.writeMetadataWithReplayGain(ctx, staged.path, song, lyrics, cover, staged.replayGain)
 }
 
 func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {
@@ -533,6 +556,9 @@ func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemus
 		embedCover = nil
 	}
 	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
+		tags = append(tags, rgTags...)
+	}
 	var commitLimit *limits.Semaphore
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
@@ -554,14 +580,27 @@ func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song 
 		embedCover = nil
 	}
 	tags := buildFLACTags(m.cfg().Download, song, lyrics)
-	res, err := transcodeALACToFLAC(ctx, staged.path, flacPath, compressionLevel, tags, embedCover)
+	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
+		tags = append(tags, rgTags...)
+	}
+	wantRG := m.cfg().Download.ReplayGain != config.ReplayGainOff && !staged.replayGain.hasAny()
+	res, err := transcodeALACToFLACWithOptions(ctx, staged.path, nil, flacPath, compressionLevel, tags, embedCover, wantRG)
 	if err != nil {
 		cleanup()
 		return stagedFile{}, flacTranscodeResult{}, nil, err
 	}
+	if wantRG && res.Loudness != nil {
+		if err := patchFLACReplayGain(ctx, flacPath, res.Loudness.toTrackTags(), nil); err != nil {
+			cleanup()
+			return stagedFile{}, flacTranscodeResult{}, nil, fmt.Errorf("write flac replaygain: %w", err)
+		}
+	}
 	outStaged := staged
 	outStaged.path = flacPath
 	outStaged.codec = "flac"
+	if res.Loudness != nil {
+		outStaged.pcmLoudness = res.Loudness
+	}
 	return outStaged, res, cleanup, nil
 }
 
@@ -587,6 +626,65 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 		commitLimit = m.d.commitLimit
 	}
 	return writeMP4LyricsWithLimit(ctx, path, lyrics, commitLimit)
+}
+
+func (m realMedia) measureLoudness(ctx context.Context, staged stagedFile, codec string, durationMS int) (*trackLoudness, error) {
+	if !isReplayGainStereoCodec(codec) {
+		return nil, nil
+	}
+	if staged.pcmLoudness != nil {
+		cp := *staged.pcmLoudness
+		return &cp, nil
+	}
+	if staged.codec == "flac" {
+		l, ok, err := analyzeFLACFileLoudness(ctx, staged.path)
+		if err != nil || !ok {
+			return nil, err
+		}
+		return &l, nil
+	}
+	if codec == "alac" {
+		l, ok, err := analyzeALACFileLoudness(ctx, staged.path)
+		if err != nil || !ok {
+			return nil, err
+		}
+		return &l, nil
+	}
+	durSec := float64(durationMS) / 1000.0
+	if staged.appleLoudness != nil {
+		if l, ok := trackLoudnessFromAppleLudt(staged.appleLoudness, durSec); ok {
+			return &l, nil
+		}
+	}
+	if staged.path != "" {
+		f, err := os.Open(staged.path)
+		if err == nil {
+			defer f.Close()
+			if stat, statErr := f.Stat(); statErr == nil {
+				if al, ok := ammp4.ReadLoudnessAt(f, stat.Size()); ok {
+					if l, valid := trackLoudnessFromAppleLudt(&al, durSec); valid {
+						return &l, nil
+					}
+				}
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (m realMedia) patchReplayGain(ctx context.Context, path string, rg replayGainTags) error {
+	if !rg.hasAny() {
+		return nil
+	}
+	removeStagedFileParts(path)
+	var commitLimit *limits.Semaphore
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+	}
+	if isFLACFilePath(path) || isFLACMagic(path) {
+		return patchFLACReplayGain(ctx, path, rg, commitLimit)
+	}
+	return writeMP4ReplayGainWithLimit(ctx, path, rg, commitLimit)
 }
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {

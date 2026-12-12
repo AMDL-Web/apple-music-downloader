@@ -222,6 +222,17 @@ type DownloadConfig struct {
 	//     before patching TYPE_END. Upstream damage warnings are always
 	//     persisted either way.
 	ALACEscapeRepair string `yaml:"alac_escape_repair" json:"alac_escape_repair"`
+	// ReplayGain controls built-in post-download ReplayGain 2.0 (-18 LUFS,
+	// sample peak) loudness analysis and tagging for stereo formats (excluding
+	// multichannel Dolby Atmos / AC-3):
+	//   - "off" (default): do not write ReplayGain tags (MP4 container ludt
+	//     loudness boxes are still preserved verbatim).
+	//   - "track": write per-track ReplayGain tags (exact pure-Go ITU-R
+	//     BS.1770-4 / EBU R128 for ALAC/FLAC; Apple ludt fallback for lossy
+	//     stereo AAC/HE-AAC/xHE-AAC).
+	//   - "album": write both track and album ReplayGain tags for album
+	//     downloads (and track tags for singles/playlists/stations).
+	ReplayGain string `yaml:"replaygain" json:"replaygain"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to one or more comma-separated IPv4 or IPv6 edge addresses while preserving
 	// TLS SNI and the HTTP Host header. Multiple IPs are rotated across concurrent
@@ -273,6 +284,14 @@ const (
 	// error concealment on damaged escape-frame tails to suppress audible
 	// impulse clicks before writing TYPE_END and zero padding.
 	ALACEscapeRepairConceal = "conceal"
+
+	// ReplayGainOff disables ReplayGain tagging (default).
+	ReplayGainOff = "off"
+	// ReplayGainTrack writes per-track ReplayGain 2.0 tags for stereo downloads.
+	ReplayGainTrack = "track"
+	// ReplayGainAlbum writes track and album ReplayGain 2.0 tags for stereo
+	// album downloads (and track tags for non-album downloads).
+	ReplayGainAlbum = "album"
 )
 
 const (
@@ -359,6 +378,7 @@ func Default() Config {
 			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
 			CheckIntegrity:       true,
 			ALACEscapeRepair:     ALACEscapeRepairEndOnly,
+			ReplayGain:           ReplayGainOff,
 			MediaCDNIP:           "",
 			RadioDurationSeconds: 30,
 		},

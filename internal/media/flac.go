@@ -75,7 +75,8 @@ type flacTranscodeResult struct {
 	BitDepth         int
 	Channels         int
 	TotalSamples     uint64
-	CoverSkippedSize int // >0 when cover exceeded flacMaxMetadataBlockBytes and was omitted
+	CoverSkippedSize int            // >0 when cover exceeded flacMaxMetadataBlockBytes and was omitted
+	Loudness         *trackLoudness // populated when measureReplayGain was enabled on a mono/stereo track
 }
 
 // flacMetadataBlock describes one parsed metadata block in a FLAC file.
@@ -460,7 +461,7 @@ func transcodeALACToFLAC(
 	tags []flacTag,
 	cover []byte,
 ) (flacTranscodeResult, error) {
-	return transcodeALACToFLACWithLayout(ctx, srcM4APath, nil, dstFLACPath, compressionLevel, tags, cover)
+	return transcodeALACToFLACWithOptions(ctx, srcM4APath, nil, dstFLACPath, compressionLevel, tags, cover, false)
 }
 
 func transcodeALACToFLACWithLayout(
@@ -471,6 +472,19 @@ func transcodeALACToFLACWithLayout(
 	compressionLevel int,
 	tags []flacTag,
 	cover []byte,
+) (flacTranscodeResult, error) {
+	return transcodeALACToFLACWithOptions(ctx, srcM4APath, preLayout, dstFLACPath, compressionLevel, tags, cover, false)
+}
+
+func transcodeALACToFLACWithOptions(
+	ctx context.Context,
+	srcM4APath string,
+	preLayout *ammp4.MP4Layout,
+	dstFLACPath string,
+	compressionLevel int,
+	tags []flacTag,
+	cover []byte,
+	measureReplayGain bool,
 ) (flacTranscodeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return flacTranscodeResult{}, err
@@ -518,14 +532,15 @@ func transcodeALACToFLACWithLayout(
 	}
 	estSeconds := int(uint64(len(alacTrack.Samples)) * uint64(params.MaxSamplesPerFrame) / uint64(sampleRate))
 	writer, err := newFLACStreamWriter(flacStreamConfig{
-		dstPath:          dstFLACPath,
-		alacParams:       params,
-		sampleRate:       sampleRate,
-		compressionLevel: compressionLevel,
-		estSeconds:       estSeconds,
-		tags:             tags,
-		cover:            cover,
-		syncOnClose:      true,
+		dstPath:           dstFLACPath,
+		alacParams:        params,
+		sampleRate:        sampleRate,
+		compressionLevel:  compressionLevel,
+		estSeconds:        estSeconds,
+		tags:              tags,
+		cover:             cover,
+		syncOnClose:       true,
+		measureReplayGain: measureReplayGain,
 	})
 	if err != nil {
 		return flacTranscodeResult{}, err
@@ -768,6 +783,29 @@ func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *li
 	if existing, ok := readFLACLyrics(path); ok && existing == lyrics {
 		return nil
 	}
+	var updates []flacTag
+	if lyrics != "" {
+		updates = []flacTag{{Key: "LYRICS", Value: lyrics}}
+	}
+	return patchFLACVorbisComments(ctx, path, updates, []string{"LYRICS"}, streamLimit)
+}
+
+func patchFLACReplayGain(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore) error {
+	updates := rg.flacTags()
+	if len(updates) == 0 {
+		return nil
+	}
+	return patchFLACVorbisComments(ctx, path, updates, nil, streamLimit)
+}
+
+// patchFLACVorbisComments upserts updates and removes removeKeys (matched
+// case-insensitively) inside the FLAC file's VORBIS_COMMENT block. Regular
+// files whose updated block fits in [VORBIS_COMMENT][adjacent PADDING...] are
+// overwritten in place with a single WriteAt (zero audio reads/copies).
+func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag, removeKeys []string, streamLimit *limits.Semaphore) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	lstat, err := os.Lstat(path)
 	if err != nil {
@@ -821,16 +859,26 @@ func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *li
 		}
 	}
 
-	// Replace existing LYRICS entries while preserving all other comments in order.
-	updated := make([]flacTag, 0, len(tags)+1)
+	replaceSet := make(map[string]bool, len(updates)+len(removeKeys))
+	for _, k := range removeKeys {
+		replaceSet[strings.ToUpper(strings.TrimSpace(k))] = true
+	}
+	for _, u := range updates {
+		replaceSet[strings.ToUpper(strings.TrimSpace(u.Key))] = true
+	}
+
+	// Replace targeted entries while preserving all other comments in order.
+	updated := make([]flacTag, 0, len(tags)+len(updates))
 	for _, tag := range tags {
-		if strings.EqualFold(tag.Key, "LYRICS") {
+		if replaceSet[strings.ToUpper(strings.TrimSpace(tag.Key))] {
 			continue
 		}
 		updated = append(updated, tag)
 	}
-	if lyrics != "" {
-		updated = append(updated, flacTag{Key: "LYRICS", Value: lyrics})
+	for _, u := range updates {
+		if u.Key != "" && u.Value != "" {
+			updated = append(updated, u)
+		}
 	}
 	newVCPayload, err := encodeVorbisCommentPayload(vendor, updated)
 	if err != nil {

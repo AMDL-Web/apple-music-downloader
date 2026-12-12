@@ -46,6 +46,26 @@ func writeMP4LyricsWithLimit(ctx context.Context, path, lyrics string, streamLim
 	return ammp4.WriteTags(ctx, path, ammp4.TrackTags{Lyrics: lyrics}, ammp4.TagWriteOptions{})
 }
 
+// writeMP4ReplayGainWithLimit upserts ReplayGain freeform atoms in place inside
+// the MP4 faststart head slot (preserving all other tags and trak/udta/ludt),
+// acquiring streamLimit only if a tail-moov file requires a streaming remux.
+func writeMP4ReplayGainWithLimit(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore) error {
+	custom := rg.mp4CustomMap()
+	if len(custom) == 0 {
+		return nil
+	}
+	if streamLimit != nil {
+		if st, err := ammp4.ProbeFaststart(path); err == nil && st.NeedsMigration() {
+			release, err := streamLimit.Acquire(ctx)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
+	}
+	return ammp4.WriteTags(ctx, path, ammp4.TrackTags{Custom: custom}, ammp4.TagWriteOptions{})
+}
+
 // readMP4Lyrics reads the embedded iTunes lyrics atom (moov.udta.meta.ilst.©lyr)
 // directly via ReadAt without loading the full moov box or embedded artwork.
 // ok is true when the file's MP4 box structure was read cleanly (returning ""

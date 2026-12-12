@@ -9,6 +9,7 @@ import (
 
 	"amdl/internal/logging"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 const (
@@ -206,6 +207,10 @@ func (s *liveDecryptSession) run(
 		},
 		outputCodec: func(c string) {
 			staged.codec = c
+		},
+		loudness: func(apple *ammp4.Loudness, pcm *trackLoudness) {
+			staged.appleLoudness = apple
+			staged.pcmLoudness = pcm
 		},
 	})
 	_ = reader.Close()
