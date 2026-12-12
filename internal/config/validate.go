@@ -249,6 +249,14 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.cover_format must be jpg, jpeg, or png")
 	}
+	if c.Download.EmbedCoverSize != "" && !coverSizePattern.MatchString(c.Download.EmbedCoverSize) {
+		return fmt.Errorf("download.embed_cover_size must be empty (follow cover_size) or {width}x{height} in pixels, for example 1400x1400")
+	}
+	switch c.Download.EmbedCoverFormat {
+	case "", "jpg", "jpeg", "png":
+	default:
+		return fmt.Errorf("download.embed_cover_format must be empty (follow cover_format), jpg, jpeg, or png")
+	}
 	for i, variant := range c.Download.MotionCoverFiles {
 		if variant != "square" && variant != "tall" {
 			return fmt.Errorf("download.motion_cover_files contains unsupported value %q; use square or tall", variant)

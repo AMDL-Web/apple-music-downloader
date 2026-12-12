@@ -25,6 +25,8 @@
       "disc_folder_format": "",
       "downloads_dir": "data/downloads",
       "embed_cover": true,
+      "embed_cover_format": "",
+      "embed_cover_size": "",
       "embed_lyrics": true,
       "flac_compression_level": 5,
       "give_up_after_runs": 3,

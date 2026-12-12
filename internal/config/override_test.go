@@ -168,6 +168,8 @@ var overrideExclusions = map[string]bool{
 	"download.cover_size":             true,
 	"download.cover_format":           true,
 	"download.embed_cover":            true,
+	"download.embed_cover_size":       true,
+	"download.embed_cover_format":     true,
 	"download.save_album_cover":       true,
 	"download.save_artist_cover":      true,
 	"download.save_playlist_cover":    true,

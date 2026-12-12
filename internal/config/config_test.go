@@ -335,6 +335,56 @@ func TestValidateCoverSize(t *testing.T) {
 	}
 }
 
+func TestValidateAndResolveEmbedCoverOverrides(t *testing.T) {
+	t.Parallel()
+	for _, size := range []string{"", "5000x5000", "1400x1400", "600x600", "1200x800"} {
+		cfg := Default()
+		cfg.Download.EmbedCoverSize = size
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() rejected embed_cover_size %q: %v", size, err)
+		}
+	}
+	for _, size := range []string{"big", "0x0", "01400x1400", "1400X1400"} {
+		cfg := Default()
+		cfg.Download.EmbedCoverSize = size
+		if err := cfg.Validate(); err == nil || !strings.HasPrefix(err.Error(), "download.embed_cover_size ") {
+			t.Errorf("Validate() with embed_cover_size %q = %v, want download.embed_cover_size error", size, err)
+		}
+	}
+	for _, format := range []string{"", "jpg", "jpeg", "png"} {
+		cfg := Default()
+		cfg.Download.EmbedCoverFormat = format
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() rejected embed_cover_format %q: %v", format, err)
+		}
+	}
+	for _, format := range []string{"webp", "gif", "JPG"} {
+		cfg := Default()
+		cfg.Download.EmbedCoverFormat = format
+		if err := cfg.Validate(); err == nil || !strings.HasPrefix(err.Error(), "download.embed_cover_format ") {
+			t.Errorf("Validate() with embed_cover_format %q = %v, want download.embed_cover_format error", format, err)
+		}
+	}
+
+	cfg := Default()
+	cfg.Download.CoverSize = "5000x5000"
+	cfg.Download.CoverFormat = "png"
+	if got := cfg.Download.EffectiveEmbedCoverSize(); got != "5000x5000" {
+		t.Fatalf("EffectiveEmbedCoverSize() default = %q, want 5000x5000", got)
+	}
+	if got := cfg.Download.EffectiveEmbedCoverFormat(); got != "png" {
+		t.Fatalf("EffectiveEmbedCoverFormat() default = %q, want png", got)
+	}
+	cfg.Download.EmbedCoverSize = "1400x1400"
+	cfg.Download.EmbedCoverFormat = "jpg"
+	if got := cfg.Download.EffectiveEmbedCoverSize(); got != "1400x1400" {
+		t.Fatalf("EffectiveEmbedCoverSize() override = %q, want 1400x1400", got)
+	}
+	if got := cfg.Download.EffectiveEmbedCoverFormat(); got != "jpg" {
+		t.Fatalf("EffectiveEmbedCoverFormat() override = %q, want jpg", got)
+	}
+}
+
 // Load fails on a value it cannot honour, and the error names the offending
 // key so an operator knows what to edit.
 func TestLoadRejects(t *testing.T) {

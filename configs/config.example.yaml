@@ -305,8 +305,14 @@ download:
   cover_size: "5000x5000"
   # enum: jpg, jpeg, png.
   cover_format: "jpg"
-  # bool: true embeds track cover art into the MP4 metadata; false skips embedded cover art.
+  # bool: true embeds track cover art into the MP4/FLAC metadata; false skips embedded cover art.
   embed_cover: true
+  # string: optional resolution override for embedded track artwork as "{width}x{height}" in pixels
+  # (for example "1400x1400" or "600x600"). Empty inherits cover_size. Standalone covers always use cover_size.
+  embed_cover_size: ""
+  # enum: "", jpg, jpeg, png. Optional format override for embedded track artwork (for example "jpg"
+  # for FLAC tracks while saving standalone covers as "png"). Empty inherits cover_format.
+  embed_cover_format: ""
   # bool: true saves standalone album cover files for album downloads; false skips them.
   # The cover is written into the deepest directory segment of the task's path template
   # that references {AlbumName} or {AlbumId}; if no segment does, it is written next to the tracks.

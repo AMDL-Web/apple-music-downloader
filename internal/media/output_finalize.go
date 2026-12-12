@@ -337,7 +337,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 }
 
 func (d *Downloader) reportOversizedFLACCover(ctx context.Context, out trackOutput, coverBytes int) {
-	msg := fmt.Sprintf("Embedded cover skipped (%0.2f MiB exceeds FLAC's 16 MiB picture block limit); switch cover_format to jpg to embed high-resolution artwork", float64(coverBytes)/(1024*1024))
+	msg := fmt.Sprintf("Embedded cover skipped (%0.2f MiB exceeds FLAC's 16 MiB picture block limit); switch embed_cover_format to jpg or lower embed_cover_size to embed artwork", float64(coverBytes)/(1024*1024))
 	logging.FromContext(ctx, d.logger).Warn("FLAC embedded cover exceeds 16 MiB block limit; skipping embedded artwork",
 		"item_id", out.item.ID, "adam_id", out.item.AdamID, "cover_bytes", coverBytes)
 	_ = out.reporter.Event(ctx, domain.Event{

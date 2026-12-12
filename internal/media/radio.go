@@ -159,8 +159,9 @@ func (d *Downloader) processLiveStation(
 	_ = reporter.UpdateItem(ctx, item)
 
 	var coverBytes int
+	embedFormat, embedSize := d.cfg.Download.EffectiveEmbedCoverFormat(), d.cfg.Download.EffectiveEmbedCoverSize()
 	if d.cfg.Download.EmbedCover && info.ArtworkURL != "" && d.covers != nil {
-		coverBytes = d.covers.peekOrWaitSize(ctx, []string{info.ArtworkURL}, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize, headReserveCoverWaitBudget)
+		coverBytes = d.covers.peekOrWaitSize(ctx, []string{info.ArtworkURL}, embedFormat, embedSize, headReserveCoverWaitBudget)
 	}
 	clearKeySource := func(int, bool) (ammp4.SampleDecrypter, error) {
 		return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
@@ -179,7 +180,7 @@ func (d *Downloader) processLiveStation(
 
 	var cover []byte
 	if d.cfg.Download.EmbedCover && info.ArtworkURL != "" {
-		cover, _ = backend.coverArt(ctx, []string{info.ArtworkURL}, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize)
+		cover, _ = backend.coverArt(ctx, []string{info.ArtworkURL}, embedFormat, embedSize)
 	}
 	if err := backend.tag(ctx, staged, song, "", cover); err != nil {
 		return d.failLiveStationItem(ctx, job, item, reporter, fmt.Errorf("tag live radio capture: %w", err))

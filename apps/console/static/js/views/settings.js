@@ -186,7 +186,7 @@ export function SettingsPage({ route }) {
 
   const setValue = useCallback((key, value) => {
     setDraft((d) => ({ ...d, [key]: value }));
-    if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover') {
+    if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover' || key === 'download.embed_cover_format') {
       setFlacPngDismissed(false);
     }
     if (key === 'download.lossless_format') {
@@ -196,7 +196,7 @@ export function SettingsPage({ route }) {
   }, []);
   const revert = useCallback((key) => {
     setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)));
-    if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover') {
+    if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover' || key === 'download.embed_cover_format') {
       setFlacPngDismissed(false);
     }
     if (key === 'download.lossless_format') {

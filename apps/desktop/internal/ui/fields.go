@@ -226,6 +226,18 @@ var configFields = []configField{
 	{key: "download.cover_format", section: "lyrics_artwork", kind: fieldSelect, labelFn: locales.FieldCoverFormatLabel,
 		options: []option{{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"}}},
 	{key: "download.embed_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldEmbedCoverLabel},
+	{key: "download.embed_cover_size", section: "lyrics_artwork", kind: fieldSelect, labelFn: locales.FieldEmbedCoverSizeLabel,
+		options: []option{
+			{value: "", labelFn: locales.FieldOptSameAsCover},
+			{value: "5000x5000", label: "5000 × 5000 px"}, {value: "3000x3000", label: "3000 × 3000 px"}, {value: "1400x1400", label: "1400 × 1400 px"},
+			{value: "600x600", label: "600 × 600 px"}, {value: "300x300", label: "300 × 300 px"},
+		}, custom: true, pattern: regexp.MustCompile(`^[1-9][0-9]*x[1-9][0-9]*$`),
+		hintFn: locales.FieldCoverSizeHint},
+	{key: "download.embed_cover_format", section: "lyrics_artwork", kind: fieldSelect, labelFn: locales.FieldEmbedCoverFormatLabel,
+		options: []option{
+			{value: "", labelFn: locales.FieldOptSameAsCover},
+			{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"},
+		}},
 	{key: "download.save_album_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
 	{key: "download.save_artist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel},
 	{key: "download.save_playlist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},

@@ -57,6 +57,27 @@ func TestFetchCoverFallsBackToSmallerSize(t *testing.T) {
 	}
 }
 
+func TestCoverSizeFallbacksNeverUpgradeAbovePreferred(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		preferred string
+		want      []string
+	}{
+		{"5000x5000", []string{"5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}},
+		{"1400x1400", []string{"1400x1400", "600x600", "300x300"}},
+		{"1000x1000", []string{"1000x1000", "600x600", "300x300"}},
+		{"600x600", []string{"600x600", "300x300"}},
+		{"600x200", []string{"600x200"}},
+		{"200x200", []string{"200x200"}},
+		{"", []string{"5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}},
+	}
+	for _, tc := range cases {
+		if got := coverSizeFallbacks(tc.preferred); !slices.Equal(got, tc.want) {
+			t.Errorf("coverSizeFallbacks(%q) = %v, want %v", tc.preferred, got, tc.want)
+		}
+	}
+}
+
 type blockingCoverBody struct {
 	ctx   context.Context
 	first []byte

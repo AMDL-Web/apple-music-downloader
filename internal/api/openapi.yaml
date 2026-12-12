@@ -4968,6 +4968,19 @@ components:
               type: string
               enum: [jpg, jpeg, png]
             embed_cover: {type: boolean}
+            embed_cover_size:
+              type: string
+              pattern: '^([1-9][0-9]*x[1-9][0-9]*)?$'
+              description: >-
+                Optional "{width}x{height}" pixel resolution override for embedded track artwork,
+                e.g. 1400x1400 or 600x600. Empty inherits cover_size; standalone saved covers always
+                use cover_size.
+            embed_cover_format:
+              type: string
+              enum: ["", jpg, jpeg, png]
+              description: >-
+                Optional image format override for embedded track artwork. Empty inherits cover_format;
+                standalone saved covers always use cover_format.
             save_album_cover: {type: boolean}
             save_artist_cover: {type: boolean}
             save_playlist_cover: {type: boolean}

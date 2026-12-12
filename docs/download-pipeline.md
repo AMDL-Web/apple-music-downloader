@@ -92,9 +92,10 @@ Comments (including multi-value `ARTISTS`/`ALBUMARTISTS` and `LYRICS`),
 refreshes rewrite in place. Lossy and spatial codecs (AAC, HE-AAC, Dolby Atmos,
 AC-3, Live Radio) stay `.m4a`. Because the FLAC specification caps any single
 metadata block at 16 MiB (`16,777,215` bytes) and ~10% of 5000px Apple Music
-PNG covers exceed this limit, `download.cover_format: "jpg"` is strongly
-recommended with FLAC; oversized covers skip embedding with a warning while
-keeping any standalone `cover.png` file intact. Existing ALAC libraries can be
+PNG covers exceed this limit, `download.embed_cover_format: "jpg"` (or
+`download.cover_format: "jpg"`) is strongly recommended with FLAC; oversized
+covers skip embedding with a warning while keeping any standalone `cover.png`
+file intact. Existing ALAC libraries can be
 converted via the opt-in `alac-to-flac-v1` migration tool (**Settings →
 Migrations** or `amdl migrate run alac-to-flac-v1`).
 
@@ -431,6 +432,9 @@ Cover destinations are located through the library template's folders
 `{AlbumArtist}` or `{PrimaryAlbumArtist}` — if no folder names the album artist, the artist
 cover is skipped. Both
 are the album's: the album artwork, and the album artist's picture, whichever job type
-wrote the track. The extension follows `download.cover_format`. Playlists and stations are
+wrote the track. The extension and resolution follow `download.cover_format` and
+`download.cover_size`. Embedded track artwork inherits those values by default, and can
+optionally override them via `download.embed_cover_size` and `download.embed_cover_format`.
+Playlists and stations are
 flat directories: they can hold their own cover, but no album or artist covers are written
 there.

@@ -341,7 +341,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 				if err != nil || strings.TrimSpace(song.ArtworkURL) == "" {
 					return nil, err
 				}
-				return catalog.FetchCover(ctx, []string{song.ArtworkURL}, "jpg", cfgNow.Download.CoverSize)
+				return catalog.FetchCover(ctx, []string{song.ArtworkURL}, "jpg", cfgNow.Download.EffectiveEmbedCoverSize())
 			},
 		},
 	)
