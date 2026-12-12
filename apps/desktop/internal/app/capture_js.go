@@ -7,12 +7,6 @@ import (
 	"syscall/js"
 )
 
-// wireCapture is a no-op on WASM: the Ctrl+Option+M motion debugger captures
-// native vector scene snapshots directly via ui.Context.Snapshot /
-// SnapshotNext, which WebGL2 renders at full Retina resolution without reading
-// back pixels from the browser canvas.
-func (a *App) wireCapture() {}
-
 // initialTuneOpen opens the Ctrl+Option+M motion debugger automatically when
 // ?tune=1 is present in the browser URL.
 func initialTuneOpen() bool {

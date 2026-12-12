@@ -328,7 +328,6 @@ func (a *App) ready() {
 		mygo.App.Quit()
 		return
 	}
-	a.wireCapture()
 	if a.opts.Tune || initialTuneOpen() {
 		a.view.SetTuneOpen(true)
 	}

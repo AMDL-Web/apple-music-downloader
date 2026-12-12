@@ -137,9 +137,6 @@ type App struct {
 	// between tabs (switch_motion.go); without it the screens change at once,
 	// as tests need, whose clock stands still between Advances.
 	PageMotion bool
-	// Capture renders the window as it shows, as PNG, for the tuning
-	// panel's film (tuneFilm); nil where there is no window.
-	Capture func() ([]byte, error)
 	// EdgeFades fades the scroll containers' edges (scrollArea) through a
 	// shader, which a GPU draws in no time and a headless Tester runs on
 	// the CPU many times slower than the rest of a frame: tests that look
@@ -435,9 +432,7 @@ func (a *App) Back() {
 		a.trail = a.trail[:n-1]
 	}
 	if a.PageMotion && a.Screen == ScreenAlbum {
-		if !a.tune.replay {
-			a.beginMotionCapture("Album close", max(650*time.Millisecond, time.Duration(a.tune.Out*2.2)*time.Millisecond))
-		}
+		a.beginMotionCapture("Album close", max(650*time.Millisecond, time.Duration(a.tune.Out*2.2)*time.Millisecond))
 		a.fly.under, a.fly.closeDetail = to, true
 	} else {
 		a.Store.CloseDetail()
