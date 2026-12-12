@@ -23,6 +23,9 @@
 //     change, this package's included.
 //   - arch_test.go: internal/ package import boundaries and leaf-package
 //     isolation.
+//   - catalog_test.go: blocks title-suffix release-type heuristics inside
+//     internal/ and keeps the Catalog alignment invariant present in
+//     internal/applemusic/doc.go.
 //   - hookpreset_test.go: balanced hook-preset grid sizing and desktop/console
 //     preset kind parity.
 package repocheck
