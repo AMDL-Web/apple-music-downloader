@@ -604,6 +604,7 @@ func (a *App) syncFlight(now time.Time) {
 	}
 
 	f.moving = f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && f.animStarted && !f.anim.Settled())
+	f.updateWall()
 	if f.grow && f.moving {
 		f.growRect, f.growRad = f.growBox(f.main)
 		f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
@@ -786,6 +787,7 @@ func (a *App) stepFlight(now time.Time) bool {
 		// updated q and ready state.
 		a.updateTextOwnLines()
 		f.updateSourceHiding()
+		f.updateWall()
 		if f.grow {
 			f.growRect, f.growRad = f.growBox(f.main)
 			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
@@ -851,16 +853,6 @@ func (a *App) evaluateFlightParts() {
 				}
 			}
 		}
-		if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") {
-			for _, reg := range f.wallRegs {
-				if !reg.el.Valid() || (reg.lift != nil && reg.lift.Peek() > 0.01) {
-					continue
-				}
-				if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
-					f.wall = append(f.wall, flightWall{id: reg.id, box: box, build: reg.build})
-				}
-			}
-		}
 		for _, reg := range f.badges {
 			a.evalBadgeReg(reg)
 		}
@@ -896,6 +888,33 @@ func (f *flight) clearSourceHiding() {
 	for _, reg := range f.badges {
 		reg.hidden = false
 	}
+}
+
+// updateWall populates f.wall from registered recentWall covers once both
+// f.moving and f.ready are finalized for this frame, preventing a 1-frame gap
+// where latest.go hides the real covers before flightCopies has copies to paint.
+func (f *flight) updateWall() {
+	f.wall = f.wall[:0]
+	if f.still || !f.moving || !f.ready || f.grow || !strings.HasPrefix(f.from, "hero:") {
+		return
+	}
+	for _, reg := range f.wallRegs {
+		if !reg.el.Valid() || (reg.lift != nil && reg.lift.Peek() > 0.01) {
+			continue
+		}
+		if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
+			f.wall = append(f.wall, flightWall{id: reg.id, box: box, build: reg.build})
+		}
+	}
+}
+
+func (f *flight) hasWall(id string) bool {
+	for i := range f.wall {
+		if f.wall[i].id == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *flight) updateSourceHiding() {
