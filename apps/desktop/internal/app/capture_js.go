@@ -9,7 +9,10 @@ import (
 	"syscall/js"
 )
 
-const wasmCaptureMaxWidth = 1280
+// Preserve full Retina/HiDPI physical canvas resolution (up to 4K width) so
+// scrubbed playback frames stay crisp instead of being downscaled to 1x.
+// Total frame memory is bounded by motionRecMaxBytes in flight_tune.go.
+const wasmCaptureMaxWidth = 3840
 
 // wireCapture bridges the browser canvas pixels directly into ui.App.CaptureFrame
 // so the native Go Ctrl+Option+M motion debugger captures and scrubs frames in

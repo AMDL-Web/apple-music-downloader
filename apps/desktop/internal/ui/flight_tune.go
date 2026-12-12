@@ -14,10 +14,23 @@ import (
 )
 
 const (
+	motionRecMinFrames = 24
 	motionRecMaxFrames = 96
+	motionRecMaxBytes  = 448 << 20 // keep full-Retina captures bounded in RAM/WASM
 	tunePanelWidth     = 320
 	tuneScrubTrackW    = tunePanelWidth - 24
 )
+
+func motionRecFrameLimit(w, h int) int {
+	if w <= 0 || h <= 0 {
+		return motionRecMaxFrames
+	}
+	frameBytes := int64(w) * int64(h) * 4
+	if frameBytes <= 0 {
+		return motionRecMaxFrames
+	}
+	return max(motionRecMinFrames, min(int(motionRecMaxBytes/frameBytes), motionRecMaxFrames))
+}
 
 var icTunePlay = icon(`<path d="M5.5 3.8 12.2 8 5.5 12.2z"/>`)
 
@@ -35,16 +48,20 @@ type motionRecorder struct {
 	frames   []motionCapturedFrame
 	duration time.Duration
 
-	recording   bool
-	finishing   bool
-	havePending bool
-	startAt     time.Time
-	slow        float32
-	expectedDur time.Duration
-	minWallGap  time.Duration
-	lastCapWall time.Time
-	pendingAt   time.Duration
-	recLoop     *ui.FrameLoop
+	recording     bool
+	finishing     bool
+	finalizing    bool
+	capturing     bool
+	captureQueued bool
+	gen           uint64
+	maxFrames     int
+	startAt       time.Time
+	slow          float32
+	expectedDur   time.Duration
+	minWallGap    time.Duration
+	lastCapWall   time.Time
+	pendingAt     time.Duration
+	recLoop       *ui.FrameLoop
 
 	viewing    bool
 	playing    bool
@@ -54,10 +71,16 @@ type motionRecorder struct {
 	playLoop   *ui.FrameLoop
 }
 
+func (r *motionRecorder) isRecording() bool {
+	return r.recording || r.finalizing
+}
+
 func (r *motionRecorder) stopRecording() {
+	r.gen++
 	r.recording = false
 	r.finishing = false
-	r.havePending = false
+	r.finalizing = false
+	r.captureQueued = false
 	if r.recLoop != nil {
 		r.recLoop.Stop()
 	}
@@ -100,7 +123,7 @@ func (r *motionRecorder) currentAt() time.Duration {
 }
 
 func (r *motionRecorder) frac() float32 {
-	if r.recording {
+	if r.isRecording() {
 		if r.expectedDur <= 0 {
 			return 0
 		}
@@ -312,6 +335,12 @@ func (a *App) hasCapture() bool {
 }
 
 func (a *App) captureMotionBitmap() ui.ImageSource {
+	r := &a.tune.rec
+	if r.capturing {
+		return nil
+	}
+	r.capturing = true
+	defer func() { r.capturing = false }()
 	if a.CaptureFrame != nil {
 		img, err := a.CaptureFrame()
 		if err == nil && img != nil {
@@ -342,22 +371,29 @@ func (a *App) beginMotionCapture(label string, virtualDur time.Duration) {
 		return
 	}
 	r := &a.tune.rec
+	// Stop any active recording before capturing frame 0 so a native
+	// CapturePage call that flushes dirty state cannot re-enter stepMotionRecord.
+	r.stopRecording()
 	r.stopPlayback(true)
 	r.frames = r.frames[:0]
 	r.cursor = 0
 	r.playPos = 0
+	r.maxFrames = motionRecMaxFrames
 
 	if img0 := a.captureMotionBitmap(); img0 != nil {
 		r.frames = append(r.frames, motionCapturedFrame{at: 0, img: img0})
+		w, h := ui.ImageSize(img0)
+		r.maxFrames = motionRecFrameLimit(int(w), int(h))
 	}
 	slow := a.tune.slow()
 	wallDur := a.tune.scaleDuration(virtualDur)
-	minGap := max(15*time.Millisecond, wallDur/motionRecMaxFrames)
+	minGap := max(15*time.Millisecond, wallDur/time.Duration(r.maxFrames))
 
 	r.label = label
 	r.recording = true
 	r.finishing = false
-	r.havePending = false
+	r.finalizing = false
+	r.captureQueued = false
 	r.startAt = c.Now()
 	r.slow = slow
 	r.expectedDur = virtualDur
@@ -392,37 +428,87 @@ func (a *App) finishMotionCapture() {
 	}
 	r.pendingAt = r.expectedDur
 	r.finishing = true
-	r.havePending = true
 	a.bumpTune()
 }
 
+func (a *App) sealMotionRecording() {
+	r := &a.tune.rec
+	r.finalizing = false
+	if len(r.frames) > 0 {
+		r.duration = max(r.frames[len(r.frames)-1].at, 1*time.Millisecond)
+		r.cursor = len(r.frames) - 1
+		r.playPos = r.frames[r.cursor].at
+	} else {
+		r.duration = 0
+		r.cursor = 0
+		r.playPos = 0
+	}
+	a.bumpTune()
+}
+
+// postMotionCapture schedules a frame read on the main thread AFTER the
+// current engine.frame finishes layout, paint, and present. Native
+// Window.CapturePage re-enters engine.frame when dirty, so calling it
+// synchronously inside ui.OnFrame causes unbounded recursion and a stack
+// overflow; posting runs once e.inFrame and e.dirty are clear.
+func (a *App) postMotionCapture(c *ui.Context, gen uint64, at time.Duration, seal bool) {
+	r := &a.tune.rec
+	if c == nil {
+		if seal && r.gen == gen {
+			a.sealMotionRecording()
+		}
+		return
+	}
+	if !seal {
+		r.captureQueued = true
+	}
+	c.Post(func() {
+		if !seal {
+			r.captureQueued = false
+		}
+		if r.gen != gen {
+			return
+		}
+		if img := a.captureMotionBitmap(); img != nil {
+			if len(r.frames) == 0 {
+				w, h := ui.ImageSize(img)
+				r.maxFrames = motionRecFrameLimit(int(w), int(h))
+			}
+			limit := r.maxFrames
+			if limit <= 0 {
+				limit = motionRecMaxFrames
+			}
+			if seal && len(r.frames) > 0 && r.frames[len(r.frames)-1].at == at {
+				r.frames[len(r.frames)-1].img = img
+			} else if len(r.frames) < limit || seal {
+				r.frames = append(r.frames, motionCapturedFrame{at: at, img: img})
+			}
+		}
+		if seal {
+			a.sealMotionRecording()
+		}
+	})
+}
+
 // stepMotionRecord runs inside ui.OnFrame (before layout & paint of f.Now).
-// Because the framebuffer still holds the finished output of the previous
-// frame, each tick captures pendingAt (painted on the prior frame) and stamps
-// the current tick as the next pendingAt, sealing cleanly after one final
-// settled paint once virtual elapsed reaches expectedDur.
+// Each sampled tick schedules a post-frame capture via Context.Post so the
+// newly painted frame for f.Now is read once engine.frame has completed.
 func (a *App) stepMotionRecord(f ui.Frame) bool {
 	r := &a.tune.rec
 	if !r.recording {
 		return false
 	}
+	if r.capturing {
+		return true
+	}
+	c := a.uiCtx()
 	if r.finishing {
 		finalAt := r.expectedDur
-		if img := a.captureMotionBitmap(); img != nil {
-			r.frames = append(r.frames, motionCapturedFrame{at: finalAt, img: img})
-		}
-		if len(r.frames) > 0 {
-			r.duration = max(r.frames[len(r.frames)-1].at, 1*time.Millisecond)
-			r.cursor = len(r.frames) - 1
-			r.playPos = r.frames[r.cursor].at
-		} else {
-			r.duration = 0
-			r.cursor = 0
-			r.playPos = 0
-		}
 		r.recording = false
 		r.finishing = false
-		r.havePending = false
+		r.finalizing = true
+		r.pendingAt = finalAt
+		a.postMotionCapture(c, r.gen, finalAt, true)
 		a.bumpTune()
 		return false
 	}
@@ -432,27 +518,26 @@ func (a *App) stepMotionRecord(f ui.Frame) bool {
 		wallElapsed = 0
 	}
 	virtElapsed := time.Duration(float64(wallElapsed) * float64(r.slow))
-	done := virtElapsed >= r.expectedDur
-
-	if r.havePending {
-		if (done || f.Now.Sub(r.lastCapWall) >= r.minWallGap) && len(r.frames) < motionRecMaxFrames {
-			if img := a.captureMotionBitmap(); img != nil {
-				at := min(r.pendingAt, r.expectedDur)
-				r.frames = append(r.frames, motionCapturedFrame{at: at, img: img})
-				r.lastCapWall = f.Now
-			}
-		}
-	}
-
-	if done {
-		r.finishing = true
-		r.havePending = true
-		r.pendingAt = r.expectedDur
+	if virtElapsed >= r.expectedDur {
+		finalAt := r.expectedDur
+		r.recording = false
+		r.finishing = false
+		r.finalizing = true
+		r.pendingAt = finalAt
+		a.postMotionCapture(c, r.gen, finalAt, true)
 		a.bumpTune()
-		return true
+		return false
 	}
 
-	r.havePending = true
+	limit := r.maxFrames
+	if limit <= 0 {
+		limit = motionRecMaxFrames
+	}
+	if !r.captureQueued && f.Now.Sub(r.lastCapWall) >= r.minWallGap && len(r.frames) < limit-1 {
+		r.lastCapWall = f.Now
+		a.postMotionCapture(c, r.gen, virtElapsed, false)
+	}
+
 	r.pendingAt = virtElapsed
 	a.bumpTune()
 	return true
@@ -463,7 +548,7 @@ func (a *App) scrubMotionToFrac(frac float32) {
 	if len(r.frames) == 0 {
 		return
 	}
-	if r.recording {
+	if r.isRecording() {
 		r.stopRecording()
 		if len(r.frames) > 0 {
 			r.duration = max(r.frames[len(r.frames)-1].at, 1*time.Millisecond)
@@ -498,7 +583,7 @@ func (a *App) stepMotionFrame(delta int) {
 	if len(r.frames) == 0 {
 		return
 	}
-	if r.recording {
+	if r.isRecording() {
 		r.stopRecording()
 		r.duration = max(r.frames[len(r.frames)-1].at, 1*time.Millisecond)
 	}
@@ -522,7 +607,7 @@ func (a *App) toggleMotionPlay() {
 	if len(r.frames) < 2 {
 		return
 	}
-	if r.recording {
+	if r.isRecording() {
 		r.stopRecording()
 		r.duration = max(r.frames[len(r.frames)-1].at, 1*time.Millisecond)
 	}
@@ -739,7 +824,7 @@ func (a *App) tunePanel() {
 							style.Width(7), style.Height(7), style.Radius(4),
 							style.Background(func() style.Color {
 								_ = a.sig.revTune.Get()
-								if r.recording {
+								if r.isRecording() {
 									return adaptiveInk.Bad
 								}
 								return adaptiveInk.OK
@@ -774,7 +859,7 @@ func (a *App) tunePanel() {
 							style.Background(func() style.Color {
 								_ = a.sig.revTune.Get()
 								switch {
-								case r.recording:
+								case r.isRecording():
 									return adaptiveInk.Bad
 								case r.viewing:
 									return adaptiveInk.Accent
@@ -888,7 +973,7 @@ func (a *App) tunePanel() {
 							ui.Text(func() string {
 								_ = a.sig.revTune.Get()
 								switch {
-								case r.recording:
+								case r.isRecording():
 									return fmt.Sprintf("REC %.0f / %.0f ms", msFloat(r.pendingAt), msFloat(r.expectedDur))
 								case len(r.frames) > 0:
 									return fmt.Sprintf("%.0f / %.0f ms · %d/%d",
@@ -989,7 +1074,7 @@ func (a *App) motionScrubTrack() {
 	}
 	hasData := func() bool {
 		_ = a.sig.revTune.Get()
-		return r.recording || len(r.frames) > 0
+		return r.isRecording() || len(r.frames) > 0
 	}
 	track.Children(func() {
 		ui.Box().Style(
@@ -1003,7 +1088,7 @@ func (a *App) motionScrubTrack() {
 			style.Width(func() style.Length { return style.Px(frac() * span) }),
 			style.Background(func() style.Color {
 				_ = a.sig.revTune.Get()
-				if r.recording {
+				if r.isRecording() {
 					return adaptiveInk.Bad
 				}
 				return adaptiveInk.Accent
