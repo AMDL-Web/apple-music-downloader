@@ -314,12 +314,12 @@ export const FIELDS = [
       { value: 'balanced', label: 'H.264 balanced (~768p)', hint: 'Smaller H.264 files (~5-6 MiB each).' },
     ],
   },
-  { key: 'download.embed_lyrics', section: 'lyrics_artwork', type: 'switch', label: 'Embed lyrics in each track', defaultValue: true },
+  { key: 'download.embed_lyrics', section: 'lyrics_artwork', type: 'switch', label: 'Embedded lyrics', defaultValue: true },
   {
     key: 'download.lyrics_timing',
     section: 'lyrics_artwork',
     type: 'select',
-    label: 'Default lyrics timing',
+    label: 'Embedded timing',
     help: 'Word by word uses Enhanced LRC when available.',
     defaultValue: 'line',
     options: [
@@ -331,8 +331,7 @@ export const FIELDS = [
     key: 'download.lyrics_extras',
     section: 'lyrics_artwork',
     type: 'set',
-    label: 'Default LRC extra lines',
-    help: 'Translations follow the catalog language.',
+    label: 'Embedded extra lines',
     defaultValue: [],
     options: [
       { value: 'translation', label: 'Translation' },
@@ -358,7 +357,7 @@ export const FIELDS = [
     label: 'LRC file timing',
     defaultValue: '',
     options: [
-      { value: '', label: 'Use defaults' },
+      { value: '', label: 'Match embedded' },
       { value: 'line', label: 'Line by line' },
       { value: 'word', label: 'Word by word' },
     ],
@@ -370,11 +369,11 @@ export const FIELDS = [
     label: 'LRC file extra lines',
     defaultValue: '',
     options: [
-      { value: '', label: 'Use defaults' },
+      { value: '', label: 'Match embedded' },
       { value: 'none', label: 'None' },
       { value: 'translation', label: 'Translation' },
       { value: 'pronunciation', label: 'Romanization' },
-      { value: 'both', label: 'Translation + romanization' },
+      { value: 'both', label: 'Both' },
     ],
   },
   // Jobs

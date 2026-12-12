@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../static/js/lib/lyrics-settings.js';
 import { FIELDS, FIELD_KEYS, NOT_EDITED, BY_KEY, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import {
@@ -114,6 +115,21 @@ test('LRC file overrides follow independently and reset without changing the tag
   values['download.lyrics_files'] = ['ttml'];
   assert.equal(off('lyrics_file_timing'), true);
   assert.equal(off('lyrics_file_extras'), true);
+});
+
+test('changing lyrics choices back restores the original list order and clears the draft', () => {
+  const files = ['ttml', 'lrc'];
+  const extras = ['pronunciation', 'translation'];
+  const base = flattenConfig({ download: { lyrics_files: files, lyrics_extras: extras } });
+  const justLRC = lyricsFileSwitch('ttml', files, files).update(false);
+  assert.deepEqual(justLRC, ['lrc']);
+  assert.equal(lyricsExtrasMode(extras), 'both');
+  const draft = {
+    'download.lyrics_files': lyricsFileSwitch('ttml', files, justLRC).undo(),
+    'download.lyrics_extras': lyricsExtrasList('both', extras),
+  };
+  assert.deepEqual(buildPatch(base, draft), {});
+  assert.deepEqual(lyricsExtrasList('none', extras), []);
 });
 
 test('flattenConfig and changedKeys', () => {

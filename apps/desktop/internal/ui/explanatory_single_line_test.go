@@ -360,6 +360,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(stt, "settings-flac-png-warning", locales.FieldFLACPNGWarning(), 12, 1.45)
 			assertOneLine(stt, "settings-flac-migrate-count", locales.FieldFLACMigratePromptCount(588), 12, 1.45)
 
+			assertOneLine(stt, "lyrics-ttml", locales.FieldLyricsOriginal(), 11.5, 1.45)
+
 			origTools := sa.Store.Upgrades.Tools
 			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateIdle}}
 			sa.Sync()

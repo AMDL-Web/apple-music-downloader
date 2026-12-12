@@ -105,8 +105,6 @@ func fieldGroupLabel(g string) string {
 	switch g {
 	case "File names":
 		return locales.FieldGroupFileNames()
-	case "Lyrics":
-		return locales.FieldGroupLyrics()
 	case "Remote wrapper":
 		return locales.FieldGroupRemoteWrapper()
 	default:
@@ -257,14 +255,15 @@ var configFields = []configField{
 	{key: "download.embed_lyrics", section: "lyrics_artwork", group: "Lyrics", kind: fieldSwitch, labelFn: locales.FieldEmbedLyricsLabel},
 	{key: "download.lyrics_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsTimingLabel,
 		options: []option{{value: "line", labelFn: locales.FieldOptLineByLine}, {value: "word", labelFn: locales.FieldOptWordByWord}}},
-	{key: "download.lyrics_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsExtrasLabel,
-		helpFn: locales.FieldLyricsExtrasHelp,
+	{key: "download.lyrics_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsExtrasLabel,
 		options: []option{
-			{value: "translation", labelFn: locales.FieldOptTranslation},
-			{value: "pronunciation", labelFn: locales.FieldOptRomanization},
+			{value: []string{}, labelFn: locales.StatusNone},
+			{value: []string{"translation"}, labelFn: locales.FieldOptTranslation},
+			{value: []string{"pronunciation"}, labelFn: locales.FieldOptRomanization},
+			{value: []string{"translation", "pronunciation"}, labelFn: locales.FieldOptBothLyricsExtras},
 		}},
 	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsFilesLabel,
-		options: []option{{value: "lrc", label: "LRC"}, {value: "ttml", label: "TTML"}}},
+		options: []option{{value: "lrc", labelFn: locales.FieldLyricsLRC}, {value: "ttml", labelFn: locales.FieldLyricsTTML}}},
 	{key: "download.lyrics_file_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileTimingLabel,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptFollowLyrics},

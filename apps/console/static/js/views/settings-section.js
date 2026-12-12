@@ -7,7 +7,8 @@
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
-import { sectionFields, fieldDisabled } from '../lib/settings.js';
+import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../lib/lyrics-settings.js';
+import { sectionFields, fieldDisabled, fieldByKey } from '../lib/settings.js';
 import { crossFieldWarningAction } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
@@ -60,6 +61,60 @@ function FieldRows({ fields, form, after = {} }) {
       />`;
     })}
   </div>`;
+}
+
+function LyricsRows({ form, base }) {
+  function cell(key, format) {
+    const spec = fieldByKey(key);
+    const field = { ...spec, help: '' };
+    const lockedBy = form.lockedKeys[key] || '';
+    let value = form.valueOf(key);
+    let changed = form.dirtyKeys.includes(key);
+    let onChange = (v) => form.setValue(key, v);
+    let onRevert = () => form.revert(key);
+    if (format) {
+      const toggle = lyricsFileSwitch(format, base[key], value);
+      field.idSuffix = '-' + format;
+      field.type = 'switch';
+      field.label = format.toUpperCase() + ' file';
+      field.defaultValue = false;
+      value = toggle.value;
+      changed = toggle.changed;
+      onChange = (v) => form.setValue(key, toggle.update(v));
+      onRevert = () => form.setValue(key, toggle.undo());
+    } else if (key === 'download.lyrics_extras') {
+      field.type = 'select';
+      field.options = fieldByKey('download.lyrics_file_extras').options.filter((o) => o.value !== '');
+      field.defaultValue = 'none';
+      value = lyricsExtrasMode(value);
+      onChange = (v) => form.setValue(key, lyricsExtrasList(v, base[key]));
+    }
+    return html`<${SettingsField}
+      field=${field} value=${value} changed=${changed} error=${format === 'ttml' ? '' : form.errors[key]}
+      showKeys=${form.showKeys} lockedBy=${lockedBy} disabled=${fieldDisabled(key, form.valueOf) || Boolean(lockedBy)}
+      onChange=${onChange} onRevert=${onRevert}
+    />`;
+  }
+  return html`<section class="settings-group lyrics-settings" aria-labelledby="lyrics-title">
+    <h3 class="section-title settings-group-title" id="lyrics-title">Lyrics</h3>
+    <div class="lyrics-row lyrics-head" aria-hidden="true">
+      <span>Output</span><span>Timing</span><span>Extra lines</span>
+    </div>
+    <div class="lyrics-row">
+      ${cell('download.embed_lyrics')}
+      ${cell('download.lyrics_timing')}
+      ${cell('download.lyrics_extras')}
+    </div>
+    <div class="lyrics-row">
+      ${cell('download.lyrics_files', 'lrc')}
+      ${cell('download.lyrics_file_timing')}
+      ${cell('download.lyrics_file_extras')}
+    </div>
+    <div class="lyrics-row">
+      ${cell('download.lyrics_files', 'ttml')}
+      <p class="field-help">Keep Apple Music’s original timing and text.</p>
+    </div>
+  </section>`;
 }
 
 const STORAGE_NAMES = { 'download.downloads_dir': 'downloads_dir', 'download.temp_dir': 'temp_dir' };
@@ -275,6 +330,10 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       return html`<${FactRows} section="account" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
         ${fieldRows(fields)}
         <${AccountPanel} />`;
+    case 'lyrics_artwork': {
+      const artwork = fields.filter((f) => !f.key.startsWith('download.lyrics_') && f.key !== 'download.embed_lyrics');
+      return html`${fieldRows(artwork)}${cfg.loaded ? html`<${LyricsRows} form=${form} base=${cfg.base} />` : null}`;
+    }
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
       const showPrompt =

@@ -36,7 +36,7 @@ const LOCK_INFO = {
 };
 
 export function SettingsField({ field, value, probeToken, losslessFormat, changed, error, warning, warningAction = null, onDismissWarning = null, showKeys, lockedBy = '', disabled, after, onChange, onRevert }) {
-  const id = fieldId(field.key);
+  const id = fieldId(field.key) + (field.idSuffix || '');
   const hasDefault = field.defaultValue !== undefined;
   const cur = value === undefined ? '' : String(value);
   const [probe, setProbe] = useState(null);

@@ -1797,3 +1797,116 @@
     background: HighlightText;
   }
 }
+
+/* Each destination owns a switch, with matching controls in the same columns. */
+.lyrics-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 212px));
+  align-items: center;
+  gap: var(--s-3);
+  padding-block: var(--s-3);
+  border-top: var(--row-divider);
+}
+
+.lyrics-head {
+  border: none;
+  padding-bottom: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: var(--w-medium);
+}
+
+/* The save bar counts edits. Keep Undo in the row without shifting a control. */
+.lyrics-row .field-changed {
+  display: none;
+}
+
+.lyrics-row .field {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  gap: var(--s-2);
+}
+
+.lyrics-row .field[data-type="switch"] {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.lyrics-row .field[data-type="switch"] .field-control {
+  grid-area: 1 / 1;
+}
+
+.lyrics-row .field[data-type="select"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lyrics-row .field[data-type="select"] .field-label {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.lyrics-row .field[data-type="select"] .field-control {
+  justify-self: stretch;
+  max-width: none;
+}
+
+.lyrics-row .field-select .select {
+  width: 100%;
+  min-width: 0;
+}
+
+.lyrics-row > .field-help {
+  grid-column: 2 / -1;
+}
+
+@container (width > 680px) {
+  .lyrics-row .field[data-type="select"] {
+    grid-template-columns: minmax(0, 1fr) 42px;
+  }
+
+  .lyrics-row .field[data-type="select"] .field-label {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .lyrics-row .field[data-type="select"] .field-control {
+    grid-area: 1 / 1;
+  }
+
+  .lyrics-row .field[data-type="select"] .field-text {
+    display: contents;
+  }
+
+  .lyrics-row .field[data-type="select"] :is(.field-default, .field-key) {
+    grid-column: 1 / -1;
+  }
+
+  .lyrics-row .field[data-type="select"][data-locked] .field-label-row {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@container (max-width: 680px) {
+  .lyrics-head {
+    display: none;
+  }
+
+  .lyrics-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lyrics-row .field[data-type="switch"],
+  .lyrics-row > .field-help {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (max-width: 430px) {
+  .lyrics-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
