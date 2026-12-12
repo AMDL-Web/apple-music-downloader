@@ -75,15 +75,31 @@ func (a *App) appleSyncBar(compact func() bool) {
 // libraryPadX is the room either side of the Library's lists.
 const libraryPadX = 18
 
-// beginAppleSlide starts a single-layer directional micro-slide when switching
-// between Apple Library kinds or accounts.
-func (a *App) beginAppleSlide(dir int) {
+// beginAppleStageSwitch records the clicked capsule direction for apple-stage's
+// shared blur-out / crisp-slide-in stage transition and opens a bounded motion
+// capture when the debugger is open.
+func (a *App) beginAppleStageSwitch(dir int, label string) {
 	f := &a.lib
-	if f.lastState == "" || f.lastState == "reading" {
-		f.slide.reset()
-		return
+	f.slideDir = dir
+	if c := a.uiCtx(); c != nil {
+		f.slideAt = c.Now()
+	} else {
+		f.slideAt = time.Time{}
 	}
-	a.startSwitchSlide(&f.slide, dir, "Library switch")
+	if a.PageMotion && dir != 0 {
+		a.beginMotionCapture(label, stageSwitchCaptureWindow)
+	}
+}
+
+func appleKindDebugName(kind string) string {
+	switch kind {
+	case "songs":
+		return locales.SearchGroupSongs()
+	case "playlists":
+		return locales.SearchGroupPlaylists()
+	default:
+		return locales.SearchGroupAlbums()
+	}
 }
 
 type appleStageKey struct {
@@ -99,7 +115,8 @@ func (a *App) appleList() {
 	s := a.Store
 	l := &s.Library
 	f := &a.lib
-	f.slide.bind(c)
+	f.slideDir = 0
+	f.slideAt = time.Time{}
 	if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 {
 		f.apple = idx
 	}
@@ -144,8 +161,12 @@ func (a *App) appleList() {
 			return
 		}
 		prev := f.apple
+		prevKind := l.AppleKind
+		if prev >= 0 && prev < len(store.AppleKinds) {
+			prevKind = store.AppleKinds[prev]
+		}
 		f.apple = next
-		a.beginAppleSlide(switchDir(prev, next))
+		a.beginAppleStageSwitch(switchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
 		f.filter = ""
 		lastSyncedFilter = ""
 		filterSig.Set("")
@@ -155,6 +176,10 @@ func (a *App) appleList() {
 
 	// Mirror user filter input into f.filter synchronously.
 	ui.Watch(filterSig.Get, func(v, _ string) {
+		if v != lastSyncedFilter {
+			f.slideDir = 0
+			f.slideAt = time.Time{}
+		}
 		f.filter = v
 		lastSyncedFilter = v
 	})
@@ -233,17 +258,6 @@ func (a *App) appleList() {
 		}
 	}
 
-	f.lastState = ui.Untrack(curState)
-	ui.Watch(curState, func(state, prev string) {
-		if (f.lastState == "reading" || f.lastState == "syncing" || prev == "reading" || prev == "syncing") && state == "list" {
-			f.fadeInAt = c.Now()
-		}
-		f.lastState = state
-		if state == "reading" || state == "syncing" {
-			f.slide.reset()
-		}
-	})
-
 	ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.Gap(8), style.Align(style.Center)).Children(func() {
 		segmented("apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		ui.Show(func() bool {
@@ -286,7 +300,20 @@ func (a *App) appleList() {
 		a.appleSyncProgressBanner()
 	})
 
-	ui.Box().Key("apple-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+	activeSlideDir := func() int {
+		if f.slideDir == 0 {
+			return 0
+		}
+		if !f.slideAt.IsZero() && c.Now().Sub(f.slideAt) > a.tune.scaleDuration(220*time.Millisecond) {
+			return 0
+		}
+		return f.slideDir
+	}
+
+	stage := ui.Box().Key("apple-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip))
+	a.bindSwitchStage(stage, activeSlideDir, true)
+	mounted := false
+	stage.Children(func() {
 		ui.DynamicOn(func() appleStageKey {
 			_ = a.sig.revLibrary.Get()
 			_ = a.sig.revJobStatus.Get()
@@ -294,26 +321,16 @@ func (a *App) appleList() {
 			_ = a.sig.revLibraryUI.Get()
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
 		}, func(sk appleStageKey) {
+			enterMode := stageEnterNone
+			if mounted && sk.state != "reading" {
+				enterMode = stageEnterForDir(activeSlideDir(), true)
+			}
+			mounted = true
 			attrs := []style.Attr{
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-				ui.LiveOpacity(func() float32 {
-					sliding, alpha, _ := f.slide.eval(a.PageMotion)
-					if sliding {
-						return alpha
-					}
-					return 1
-				}),
-				ui.LivePose(func() style.Transform {
-					sliding, _, offsetX := f.slide.eval(a.PageMotion)
-					if sliding {
-						return style.Transform{X: offsetX}
-					}
-					return style.Transform{}
-				}),
 			}
-			if a.PageMotion && !f.fadeInAt.IsZero() && c.Now().Equal(f.fadeInAt) {
-				// Only an initial async load ("reading"/"syncing" -> "list") fades in.
-				attrs = append(attrs, style.Enter(style.Opacity(0)), ui.Animate(&ui.Transition{Animation: groupFade, Opacity: true, Colors: true}))
+			if a.PageMotion {
+				attrs = append(attrs, a.stageSwitchMotion(enterMode, true))
 			}
 			shown := ui.Column().Key(sk.kind + "/" + sk.account + "/" + sk.state).Style(attrs...)
 			shown.Children(func() {
@@ -1260,7 +1277,7 @@ func (a *App) appleAccounts() {
 			if on[sel].AccountID == l.AppleAccount {
 				return
 			}
-			a.beginAppleSlide(switchDir(prev, sel))
+			a.beginAppleStageSwitch(switchDir(prev, sel), "Library → "+labels[sel])
 			a.Store.SetAppleAccount(on[sel].AccountID)
 			a.Sync()
 		})

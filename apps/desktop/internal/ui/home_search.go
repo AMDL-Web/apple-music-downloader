@@ -461,22 +461,11 @@ func (a *App) resultsBody(width func() float32) {
 				stage := ui.Box().Key("search-results-stage").Style(
 					style.Width(func() style.Length { return style.Px(width()) }),
 				)
-				if a.PageMotion {
-					// Keep stage ChildExit to Opacity + X only (never Blur on the
-					// unbounded scrollable cur column, which can exceed MyGo's
-					// 8192 px maxEffectLayer on tall paginated lists at 2x DPR);
-					// visible cards inside cur animate Blur(0 -> 6) individually.
-					stage.ChildExit(style.Dynamic(func() style.Attr {
-						dir := a.searchSlide.slideDir
-						if dir == 0 {
-							return style.Opacity(0)
-						}
-						return style.Of(
-							style.Opacity(0),
-							style.X(-float32(dir)*switchSlideOffset),
-						)
-					}))
-				}
+				// Keep stage ChildExit to Opacity + X only (never Blur on the
+				// unbounded scrollable cur column, which can exceed MyGo's
+				// 8192 px maxEffectLayer on tall paginated lists at 2x DPR);
+				// visible blocks inside cur animate Blur(0 -> 6) via stageBlurOutMotion.
+				a.bindSwitchStage(stage, func() int { return a.searchSlide.slideDir }, false)
 				stage.Children(func() {
 					ui.DynamicOn(searchGen.Get, func(gen int) {
 						exiting := ui.NewSignal(false)
@@ -488,7 +477,7 @@ func (a *App) resultsBody(width func() float32) {
 							style.Gap(32),
 						}
 						if a.PageMotion {
-							curAttrs = append(curAttrs, a.searchStageMotion(a.searchSlide.slideDir))
+							curAttrs = append(curAttrs, a.stageSwitchMotion(stageEnterForDir(a.searchSlide.slideDir, false), false))
 						}
 						cur := ui.Column().Key(searchCurKey(gen)).Style(curAttrs...)
 						cur.Children(func() {
@@ -538,53 +527,6 @@ func groupTitle(g string) string {
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
 var (
-	// searchExitBlur is the dissolved state for departing search layers,
-	// headings, and cards (fade out + progressive blur). Entering layers stay
-	// crisp (Opacity(0) only, no blur) and start after a 55 ms delay once the
-	// exiting layer is already blurred out.
-	searchExitBlur = style.Of(style.Opacity(0), style.Blur(searchSwitchBlur))
-
-	searchStageExitTransition = ui.Transition{
-		Animation:    searchSwitchOut,
-		Opacity:      true,
-		Pose:         true,
-		ExitDuration: searchSwitchOut.Duration,
-		ExitEase:     searchSwitchOut.Ease,
-		ExitDelay:    -1,
-	}
-	searchStageEnterTransition = ui.Transition{
-		Animation:    searchSlideIn,
-		Opacity:      true,
-		Pose:         true,
-		ExitDuration: searchSwitchOut.Duration,
-		ExitEase:     searchSwitchOut.Ease,
-		ExitDelay:    -1,
-	}
-	searchStageExitAttr = style.Of(
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&searchStageExitTransition),
-	)
-	searchStageEnterLeftAttr = style.Of(
-		style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&searchStageEnterTransition),
-	)
-	searchStageEnterRightAttr = style.Of(
-		style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&searchStageEnterTransition),
-	)
-	// hitBlurOutAttr blurs individual visible cards (each well under
-	// maxEffectLayer) as their parent subtab cur slides and fades out.
-	hitBlurOutTransition = ui.Transition{
-		Animation: searchSwitchOut,
-		Opacity:   true,
-	}
-	hitBlurOutAttr = style.Of(
-		style.Blur(searchSwitchBlur),
-		ui.Animate(&hitBlurOutTransition),
-	)
-
 	// groupRestExitAttr keeps Exit(Opacity(0), Blur) resolved at rest so
 	// Overview -> single-group switches dissolve departing sibling groups
 	// smoothly over searchSwitchOut (140 ms) even before style.Dynamic flushes,
@@ -747,49 +689,6 @@ var (
 	)
 )
 
-func (a *App) scaledAttr(base style.Attr, tr ui.Transition, prefix ...style.Attr) style.Attr {
-	if a.tune.slow() == 1 {
-		return base
-	}
-	scaled := a.tune.slowedTransition(tr)
-	attrs := make([]style.Attr, 0, len(prefix)+1)
-	attrs = append(attrs, prefix...)
-	attrs = append(attrs, ui.Animate(&scaled))
-	return style.Of(attrs...)
-}
-
-func (a *App) searchStageMotion(dir int) style.Attr {
-	return style.Dynamic(func() style.Attr {
-		_ = a.sig.revTune.Get()
-		switch {
-		case dir > 0:
-			return a.scaledAttr(
-				searchStageEnterRightAttr,
-				searchStageEnterTransition,
-				style.Enter(style.Of(style.Opacity(0), style.X(switchSlideOffset))),
-				style.Exit(style.Opacity(0)),
-			)
-		case dir < 0:
-			return a.scaledAttr(
-				searchStageEnterLeftAttr,
-				searchStageEnterTransition,
-				style.Enter(style.Of(style.Opacity(0), style.X(-switchSlideOffset))),
-				style.Exit(style.Opacity(0)),
-			)
-		default:
-			return a.scaledAttr(
-				searchStageExitAttr,
-				searchStageExitTransition,
-				style.Exit(style.Opacity(0)),
-			)
-		}
-	})
-}
-
-func (a *App) hitBlurOutStyle() style.Attr {
-	return a.scaledAttr(hitBlurOutAttr, hitBlurOutTransition, style.Blur(searchSwitchBlur))
-}
-
 func (a *App) overviewMotionAttr(attr style.Attr, tr ui.Transition, prefix ...style.Attr) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
@@ -840,19 +739,6 @@ func (a *App) fromArtistLoad() bool {
 		return false
 	}
 	return c.Now().Sub(a.artistSlide.loadedAt) < a.tune.scaleDuration(120*time.Millisecond)
-}
-
-func (a *App) stageBlurOutMotion(stageExiting *ui.Signal[bool]) style.Attr {
-	if !a.PageMotion || stageExiting == nil {
-		return style.Attr{}
-	}
-	return style.Dynamic(func() style.Attr {
-		_ = a.sig.revTune.Get()
-		if stageExiting.Get() {
-			return a.hitBlurOutStyle()
-		}
-		return style.Attr{}
-	})
 }
 
 // headRowEnterMotion fades a newly mounted head-row in crisp after the 55 ms
@@ -1394,7 +1280,7 @@ func (a *App) focusGroup(group string) {
 	}
 	if prev != "" && group != "" {
 		if a.PageMotion && a.Store.Search.Result != nil {
-			a.beginMotionCapture(searchGroupDebugName(prev)+" → "+searchGroupDebugName(group), 360*time.Millisecond)
+			a.beginMotionCapture(searchGroupDebugName(prev)+" → "+searchGroupDebugName(group), stageSwitchCaptureWindow)
 		}
 		a.stopOverviewGlide()
 		a.Store.FocusGroup(group)
