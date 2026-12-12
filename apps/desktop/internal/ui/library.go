@@ -18,13 +18,10 @@ type libraryForm struct {
 	appleSig  *ui.Signal[int]
 	filterSig *ui.Signal[string]
 	bulkOpen  *ui.Signal[bool]
-	// lastState is the previous rendered state ("reading", "list", ...) so
-	// only an initial async load ("reading" -> "list") fades in.
-	lastState string
-	fadeInAt  time.Time
-	// slide drives the single-layer directional micro-slide on kind/account
-	// switches without keeping an overlapping underlay.
-	slide switchSlide
+	// slideDir and slideAt track the active directional capsule switch for
+	// apple-stage's shared blur-out / crisp-slide-in stage transition.
+	slideDir int
+	slideAt  time.Time
 	// appleLists are the scroll states of the Apple lists, by account and kind,
 	// and addedAt when each Apple item's Add was clicked, by URL.
 	appleLists map[string]*ui.ScrollState

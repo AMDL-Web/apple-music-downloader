@@ -850,3 +850,171 @@ func TestAppleLibrarySongRowUpdatesFromAddingToInLibraryInPlace(t *testing.T) {
 		t.Errorf("StaticEffects diagnostics: %v", st)
 	}
 }
+
+// TestLibraryCapsuleSwitchUsesSharedStageMotion verifies that switching
+// Library kind capsules (Albums <-> Songs) and account capsules (CN <-> JP)
+// uses the shared Search-aligned blur-out / delayed crisp slide-in stage
+// transition: exiting content stays mounted while blurring out over 140 ms
+// (no 0 ms instant pop), entering content settles cleanly, and the motion
+// debugger captures a bounded 360 ms clip.
+func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{
+				Accounts: []client.AppleLibraryAccountStatus{
+					{
+						AccountID: "cn", Name: "cn@example.com", Region: "cn",
+						Default: true, Enabled: true, Available: true, State: "idle",
+						LastFullSyncAt: &now, LastSync: &client.AppleLibraryRun{ID: "run-cn", OK: true},
+						Counts: map[string]int{"albums": 1, "songs": 1},
+					},
+					{
+						AccountID: "jp", Name: "jp@example.com", Region: "jp",
+						Enabled: true, Available: true, State: "idle",
+						LastFullSyncAt: &now, LastSync: &client.AppleLibraryRun{ID: "run-jp", OK: true},
+						Counts: map[string]int{"albums": 1, "songs": 1},
+					},
+				},
+			})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("account") == "jp" {
+				testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+					Kind: "albums", Total: 1,
+					Items: []domain.AppleLibraryItem{{ID: "jp-alb-1", Name: "JP Library Album", ArtistName: "MyGO!!!!!"}},
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "albums", Total: 1,
+				Items: []domain.AppleLibraryItem{{ID: "cn-alb-1", Name: "CN Library Album", ArtistName: "Ave Mujica"}},
+			})
+		},
+		"GET /api/v1/apple-library/songs": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "songs", Total: 1,
+				Items: []domain.AppleLibraryItem{{ID: "cn-song-1", Name: "CN Library Song", ArtistName: "Ave Mujica", AlbumName: "CN Library Album"}},
+			})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Go(ScreenLibrary)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool {
+		tt.Frame()
+		return s.Library.AppleStatus == store.SearchReady && tt.HasText("CN Library Album")
+	})
+	tt.Frame()
+
+	// Warm Songs (CN) into the store cache so switching back and forth exercises
+	// immediate cache-hit capsule transitions.
+	if err := tt.Click(locales.SearchGroupSongs()); err != nil {
+		t.Fatalf("click Songs: %v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		tt.Frame()
+		return s.Library.AppleKind == "songs" && s.Library.AppleStatus == store.SearchReady && tt.HasText("CN Library Song")
+	})
+	for range 25 {
+		tt.Frame()
+	}
+
+	// Open motion debugger and switch Songs -> Albums (cached, dir = -1).
+	a.SetTuneOpen(true)
+	tt.Frame()
+	songsBefore := cloneRGBA(tt.Image())
+	if err := tt.Click(locales.SearchGroupAlbums()); err != nil {
+		t.Fatalf("click Albums: %v in %q", err, tt.Texts())
+	}
+	if a.lib.slideDir != -1 {
+		t.Fatalf("Songs -> Albums slideDir = %d, want -1", a.lib.slideDir)
+	}
+	if !a.tune.rec.recording {
+		t.Fatalf("expected motion debugger to capture Songs -> Albums capsule switch")
+	}
+
+	// Mid-exit (~32ms < 55ms enter delay, < 140ms searchSwitchOut): the
+	// departing Songs view must still be visibly dissolving (not hard-cut to
+	// settled Albums at 0ms, and already visibly different from resting Songs).
+	tt.Frame()
+	tt.Frame()
+	midExitImg := cloneRGBA(tt.Image())
+
+	// After 360ms+ the exit completes, only Albums remains, and the debugger clip seals.
+	for range 30 {
+		tt.Frame()
+	}
+	albumsSettled := cloneRGBA(tt.Image())
+	if tt.HasText("CN Library Song") || !tt.HasText("CN Library Album") {
+		t.Fatalf("expected Songs view to unmount cleanly after switch settles, got %q", tt.Texts())
+	}
+	stageRect := ui.Rect{X: 250, Y: 120, W: 640, H: 280}
+	if diff := rectMeanAbsDiff(midExitImg, songsBefore, stageRect); diff < 0.3 {
+		t.Fatalf("expected departing Songs view to already start fading/blurring at ~32ms, diff=%.3f", diff)
+	}
+	if diff := rectMeanAbsDiff(midExitImg, albumsSettled, stageRect); diff < 1.0 {
+		t.Fatalf("expected ~32ms frame to still show dissolving Songs before Albums enters at 55ms (not hard-cut), diff=%.3f", diff)
+	}
+	if a.tune.rec.recording || a.tune.rec.duration != stageSwitchCaptureWindow {
+		t.Fatalf("Library switch clip: recording=%v duration=%v, want false & %v", a.tune.rec.recording, a.tune.rec.duration, stageSwitchCaptureWindow)
+	}
+
+	// Switch Albums -> Songs with an active filter: clearing the filter must
+	// preserve slideDir = +1.
+	a.lib.filter = "CN"
+	if a.lib.filterSig != nil {
+		a.lib.filterSig.Set("CN")
+	}
+	tt.Frame()
+	if err := tt.Click(locales.SearchGroupSongs()); err != nil {
+		t.Fatalf("click Songs (with filter): %v", err)
+	}
+	if a.lib.slideDir != 1 {
+		t.Fatalf("Albums -> Songs with filter cleared slideDir = %d, want +1", a.lib.slideDir)
+	}
+	for range 30 {
+		tt.Frame()
+	}
+
+	// Account capsule switch (CN -> JP) also drives slideDir = +1 via shared stage motion.
+	if err := tt.Click(locales.SearchGroupAlbums()); err != nil {
+		t.Fatalf("click Albums before account switch: %v", err)
+	}
+	for range 30 {
+		tt.Frame()
+	}
+	if err := tt.Click("Japan"); err != nil {
+		t.Fatalf("click Japan account capsule: %v in %q", err, tt.Texts())
+	}
+	if a.lib.slideDir != 1 {
+		t.Fatalf("CN -> JP account switch slideDir = %d, want +1", a.lib.slideDir)
+	}
+	run(func() bool {
+		tt.Frame()
+		return s.Library.AppleAccount == "jp" && s.Library.AppleStatus == store.SearchReady && tt.HasText("JP Library Album")
+	})
+	for range 30 {
+		tt.Frame()
+	}
+	if tt.HasText("CN Library Album") || !tt.HasText("JP Library Album") {
+		t.Fatalf("expected JP Library Album after account switch settles, got %q", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("Untracked diagnostics: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OwnedWrites diagnostics: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("StaticEffects diagnostics: %v", st)
+	}
+}
