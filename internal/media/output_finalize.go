@@ -171,7 +171,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		stopVerifyWatch()
 		if verifyErr != nil {
 			verifySpan.End("err", verifyErr.Error())
-			if !out.allowALACRepair || alreadyRepairedInline || d.cfg.Download.ALACEscapeRepair == config.ALACEscapeRepairNone {
+			if !out.allowALACRepair || alreadyRepairedInline || out.staged.codec == "flac" || d.cfg.Download.ALACEscapeRepair == config.ALACEscapeRepairNone {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, verifyErr)
 			}
 			// The repair re-verifies, so reaching the mark below still means
@@ -237,6 +237,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		embedded = lyrics.lrc
 	}
 	convertToFLAC := out.codec == "alac" && d.cfg.Download.LosslessFormat == config.LosslessFormatFLAC
+	alreadyFLAC := convertToFLAC && out.staged.codec == "flac"
 	outCodec := out.codec
 	staged := out.staged
 	var cleanupFLAC func()
@@ -246,7 +247,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		}
 	}()
 
-	if convertToFLAC {
+	if convertToFLAC && !alreadyFLAC {
 		set(domain.ItemTagging, "converting to FLAC and writing metadata", nil)
 	} else {
 		set(domain.ItemTagging, out.labels.tagging, nil)
@@ -254,7 +255,19 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	stopDiskWatch := d.watchSlowStage(ctx, d.slowThresholds().Disk, domain.WaitDiskSlow, "save", "writing tags and committing to destination storage")
 	defer stopDiskWatch()
 	tagStart := time.Now()
-	if convertToFLAC {
+	if alreadyFLAC {
+		tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", "flac")
+		coverSkipped, err := backend.tagFLAC(ctx, out.staged, out.song, embedded, cover)
+		if err != nil {
+			tagSpan.End("err", err.Error())
+			return fmt.Errorf("%s: %w", out.labels.tagFailed, err)
+		}
+		if coverSkipped > 0 {
+			d.reportOversizedFLACCover(ctx, out, coverSkipped)
+		}
+		tagSpan.End()
+		outCodec = "flac"
+	} else if convertToFLAC {
 		transcodeSpan := logging.BeginPerfSpan(ctx, d.logger, "transcode_flac", "codec", "flac")
 		if d.decryptLimit != nil {
 			releaseCPU, acqErr := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_flac_encode", nil)

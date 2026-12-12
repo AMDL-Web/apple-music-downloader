@@ -463,6 +463,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 				c := check
 				staged.inlineCheck = &c
 			},
+			outputCodec: func(c string) {
+				staged.codec = c
+			},
 		})
 	}()
 	if err != nil {

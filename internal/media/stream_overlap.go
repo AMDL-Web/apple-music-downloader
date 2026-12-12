@@ -154,7 +154,7 @@ func (s *liveDecryptSession) run(
 		return
 	}
 
-	staged, cleanup, err := backend.stage(encryptedMedia{})
+	staged, cleanup, err := backend.stage(encryptedMedia{codec: codec})
 	if err != nil {
 		return
 	}
@@ -203,6 +203,9 @@ func (s *liveDecryptSession) run(
 		inlineChecked: func(check inlineAudioCheck) {
 			c := check
 			staged.inlineCheck = &c
+		},
+		outputCodec: func(c string) {
+			staged.codec = c
 		},
 	})
 	_ = reader.Close()

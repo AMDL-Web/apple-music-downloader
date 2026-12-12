@@ -13,22 +13,25 @@ import (
 const maxDirectFragmentMdatBytes = uint64(maxInMemoryMediaBytes)
 
 type decryptToFlatOptions struct {
-	verifyInline       bool
-	skipALACRepair     bool
-	concealALACEscape  bool
-	forceCo64          bool
-	headReserve        uint64
-	headReserveHint    *headReserveHint
-	disableHeadReserve bool
-	workers            int
-	onProgress         func(consumed uint64)
-	afterInput         func()
+	verifyInline         bool
+	skipALACRepair       bool
+	concealALACEscape    bool
+	forceCo64            bool
+	headReserve          uint64
+	headReserveHint      *headReserveHint
+	disableHeadReserve   bool
+	outputFLAC           bool
+	flacCompressionLevel int
+	workers              int
+	onProgress           func(consumed uint64)
+	afterInput           func()
 }
 
 // decryptToFlatAudioFile streams an encrypted (or clear) fragmented MP4 through
-// amcore-hiro-go/mp4.DecryptToProgressiveM4A, fusing in-place sample decryption
-// with adaptive multi-core inline bitstream verification while writing a
-// progressive faststart M4A directly to outPath.
+// amcore-hiro-go/mp4, fusing in-place sample decryption with adaptive
+// multi-core inline bitstream verification while writing either a progressive
+// faststart M4A (via DecryptToProgressiveM4A) or a direct native FLAC file
+// (via DecryptAudioSamples + flacStreamWriter when outputFLAC is enabled).
 func (p *MP4Processor) decryptToFlatAudioFile(
 	ctx context.Context,
 	r io.Reader,
@@ -43,6 +46,20 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		return progressiveMuxResult{}, errors.New("mp4: nil KeySource")
 	}
 
+	repairMode := ammp4.ALACRepairNone
+	if opts.verifyInline {
+		switch {
+		case opts.concealALACEscape:
+			repairMode = ammp4.ALACRepairConceal
+		case !opts.skipALACRepair:
+			repairMode = ammp4.ALACRepairTerminatorsOnly
+		}
+	}
+
+	if opts.outputFLAC {
+		return decryptToProgressiveFLAC(ctx, r, outPath, keyOf, repairMode, opts)
+	}
+
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	if err != nil {
 		return progressiveMuxResult{}, fmt.Errorf("progressive mux: open output: %w", err)
@@ -53,16 +70,6 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 			_ = f.Close()
 		}
 	}()
-
-	repairMode := ammp4.ALACRepairNone
-	if opts.verifyInline {
-		switch {
-		case opts.concealALACEscape:
-			repairMode = ammp4.ALACRepairConceal
-		case !opts.skipALACRepair:
-			repairMode = ammp4.ALACRepairTerminatorsOnly
-		}
-	}
 
 	res, err := ammp4.DecryptToProgressiveM4A(ctx, r, f, keyOf, ammp4.ProgressiveDecryptOptions{
 		MaxMdatBytes:       maxDirectFragmentMdatBytes,
@@ -85,18 +92,122 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		return progressiveMuxResult{}, fmt.Errorf("progressive mux: close output: %w", err)
 	}
 
-	var check inlineAudioCheck
-	if res.InlineVerify.Verified {
-		check = inlineAudioCheck{
-			codec:       res.InlineVerify.Codec,
-			verified:    true,
-			err:         res.InlineVerify.Err,
-			sampleCount: res.InlineVerify.SampleCount,
-		}
-		if res.InlineVerify.ALACReport != nil {
-			check.repairedPackets = res.InlineVerify.ALACReport.PatchedPackets
-			check.alacDamage = alacDamageFromReport(*res.InlineVerify.ALACReport)
-		}
+	return progressiveMuxResult{
+		codec: res.Codec,
+		check: inlineCheckFromAMCore(res.InlineVerify),
+	}, nil
+}
+
+func inlineCheckFromAMCore(v ammp4.InlineVerifyResult) inlineAudioCheck {
+	if !v.Verified {
+		return inlineAudioCheck{}
 	}
-	return progressiveMuxResult{codec: res.Codec, check: check}, nil
+	check := inlineAudioCheck{
+		codec:       v.Codec,
+		verified:    true,
+		err:         v.Err,
+		sampleCount: v.SampleCount,
+	}
+	if v.ALACReport != nil {
+		check.repairedPackets = v.ALACReport.PatchedPackets
+		check.alacDamage = alacDamageFromReport(*v.ALACReport)
+	}
+	return check
+}
+
+type progressiveFLACSampleHandler struct {
+	outPath string
+	opts    decryptToFlatOptions
+	writer  *flacStreamWriter
+}
+
+func (h *progressiveFLACSampleHandler) OnInit(info ammp4.SampleStreamInfo) error {
+	if info.Codec != "alac" || info.ALAC == nil {
+		return fmt.Errorf("progressive flac: expected alac stream, got %q", info.Codec)
+	}
+	sampleRate := int(info.ALACSampleRate)
+	if sampleRate <= 0 {
+		sampleRate = int(info.Timescale)
+	}
+	var estSeconds int
+	if h.opts.headReserveHint != nil && h.opts.headReserveHint.durationMS > 0 {
+		sec := h.opts.headReserveHint.durationMS / 1000
+		estSeconds = sec + sec/10 + 4
+	}
+	var headReserveBytes int64
+	switch {
+	case h.opts.disableHeadReserve:
+		headReserveBytes = int64(4 + flacDefaultPaddingBytes)
+	case h.opts.headReserve > 0:
+		headReserveBytes = max(int64(h.opts.headReserve), 4)
+	default:
+		headReserveBytes = estimateFLACHeadReserve(h.opts.headReserveHint)
+	}
+	fw, err := newFLACStreamWriter(flacStreamConfig{
+		dstPath:          h.outPath,
+		alacParams:       *info.ALAC,
+		sampleRate:       sampleRate,
+		compressionLevel: h.opts.flacCompressionLevel,
+		estSeconds:       estSeconds,
+		headReserveBytes: headReserveBytes,
+		syncOnClose:      false,
+	})
+	if err != nil {
+		return fmt.Errorf("progressive flac: %w", err)
+	}
+	h.writer = fw
+	return nil
+}
+
+func (h *progressiveFLACSampleHandler) OnSamples(ctx context.Context, samples [][]byte, baseSampleIndex int) error {
+	if h.writer == nil {
+		return errors.New("progressive flac: samples arrived before init")
+	}
+	if err := h.writer.WriteALACPackets(ctx, samples, baseSampleIndex, h.opts.workers); err != nil {
+		return fmt.Errorf("progressive flac: %w", err)
+	}
+	return nil
+}
+
+func decryptToProgressiveFLAC(
+	ctx context.Context,
+	r io.Reader,
+	outPath string,
+	keyOf ammp4.KeySource,
+	repairMode ammp4.ALACRepairMode,
+	opts decryptToFlatOptions,
+) (progressiveMuxResult, error) {
+	handler := &progressiveFLACSampleHandler{
+		outPath: outPath,
+		opts:    opts,
+	}
+	defer func() {
+		if handler.writer != nil {
+			handler.writer.Abort()
+		}
+	}()
+
+	res, err := ammp4.DecryptAudioSamples(ctx, r, keyOf, ammp4.ProgressiveDecryptOptions{
+		MaxMdatBytes: maxDirectFragmentMdatBytes,
+		VerifyInline: opts.verifyInline,
+		ALACRepair:   repairMode,
+		Workers:      opts.workers,
+		OnProgress:   opts.onProgress,
+		AfterInput:   opts.afterInput,
+	}, handler)
+	if err != nil {
+		return progressiveMuxResult{}, err
+	}
+	if handler.writer == nil {
+		return progressiveMuxResult{}, errors.New("progressive flac: stream ended before init moov")
+	}
+	if _, err := handler.writer.Finalize(); err != nil {
+		return progressiveMuxResult{}, fmt.Errorf("progressive flac: %w", err)
+	}
+	handler.writer = nil
+	return progressiveMuxResult{
+		codec:       res.Codec,
+		outputCodec: "flac",
+		check:       inlineCheckFromAMCore(res.InlineVerify),
+	}, nil
 }

@@ -18,8 +18,9 @@ type inlineAudioCheck struct {
 }
 
 type progressiveMuxResult struct {
-	codec string
-	check inlineAudioCheck
+	codec       string
+	outputCodec string // "flac" when ALAC was streamed directly to native FLAC
+	check       inlineAudioCheck
 }
 
 const (

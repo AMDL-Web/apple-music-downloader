@@ -22,7 +22,6 @@ import (
 	"amdl/internal/limits"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
-	flacpcm "github.com/tphakala/go-flac/pcm"
 )
 
 const (
@@ -517,162 +516,48 @@ func transcodeALACToFLACWithLayout(
 	if sampleRate <= 0 {
 		return flacTranscodeResult{}, errors.New("source ALAC track reports no sample rate")
 	}
-	bitDepth := int(params.SampleSize)
-	channels := int(params.Channels)
-	chanOrder, ok := alacToFLACChannelOrder(channels)
-	if !ok {
-		return flacTranscodeResult{}, fmt.Errorf("unsupported ALAC channel layout for FLAC (%d channels)", channels)
-	}
-
-	alacDec, err := ammp4.NewALACDecoder(params)
-	if err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("init ALAC decoder: %w", err)
-	}
-
-	if compressionLevel < 0 {
-		compressionLevel = 0
-	} else if compressionLevel > 8 {
-		compressionLevel = 8
-	}
-	frameEnc, err := flacpcm.NewFrameEncoder(flacpcm.Config{
-		SampleRate:       sampleRate,
-		BitDepth:         bitDepth,
-		Channels:         channels,
-		CompressionLevel: compressionLevel,
+	estSeconds := int(uint64(len(alacTrack.Samples)) * uint64(params.MaxSamplesPerFrame) / uint64(sampleRate))
+	writer, err := newFLACStreamWriter(flacStreamConfig{
+		dstPath:          dstFLACPath,
+		alacParams:       params,
+		sampleRate:       sampleRate,
+		compressionLevel: compressionLevel,
+		estSeconds:       estSeconds,
+		tags:             tags,
+		cover:            cover,
+		syncOnClose:      true,
 	})
 	if err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("init FLAC frame encoder: %w", err)
-	}
-
-	// Build metadata block payloads upfront so the entire file is written
-	// sequentially in a single pass with zero audio copies.
-	var res flacTranscodeResult
-	res.SampleRate = sampleRate
-	res.BitDepth = bitDepth
-	res.Channels = channels
-
-	picPayload, oversized, err := encodeFLACPicturePayload(cover)
-	if err != nil {
 		return flacTranscodeResult{}, err
 	}
-	if oversized {
-		res.CoverSkippedSize = len(cover)
-	}
+	defer writer.Abort()
 
-	vcPayload, err := encodeVorbisCommentPayload(flacVendorString, tags)
-	if err != nil {
-		return flacTranscodeResult{}, err
-	}
-
-	// Reserve SEEKTABLE with ~1 seek point per second, capped at flacMaxSeekPoints.
-	estSeconds := int(uint64(len(alacTrack.Samples)) * uint64(params.MaxSamplesPerFrame) / uint64(sampleRate))
-	maxPoints := estSeconds + 2
-	if maxPoints < 16 {
-		maxPoints = 16
-	}
-	if maxPoints > flacMaxSeekPoints {
-		maxPoints = flacMaxSeekPoints
-	}
-	seekInterval := uint64(sampleRate)
-	if estSeconds > maxPoints && maxPoints > 1 {
-		seekInterval = uint64(sampleRate) * uint64((estSeconds+maxPoints-1)/maxPoints)
-	}
-
-	dstFile, err := os.OpenFile(dstFLACPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("open destination FLAC: %w", err)
-	}
-	dstClosed := false
-	defer func() {
-		if !dstClosed {
-			_ = dstFile.Close()
-		}
-	}()
-
-	bw := bufio.NewWriterSize(dstFile, progressiveMuxWriteBufSize)
-	if _, err := bw.WriteString("fLaC"); err != nil {
-		return flacTranscodeResult{}, err
-	}
-
-	// 1. STREAMINFO placeholder (offset 4, 4-byte header + 34-byte body).
-	const streamInfoHeaderOff int64 = 4
-	if err := writeFLACBlockHeader(bw, flacBlockStreamInfo, false, 34); err != nil {
-		return flacTranscodeResult{}, err
-	}
-	var zeroStreamInfo [34]byte
-	if _, err := bw.Write(zeroStreamInfo[:]); err != nil {
-		return flacTranscodeResult{}, err
-	}
-
-	// 2. SEEKTABLE placeholder (offset 42, 4-byte header + maxPoints*18 bytes).
-	const seekTableHeaderOff int64 = 42
-	seekTablePayloadLen := maxPoints * 18
-	if err := writeFLACBlockHeader(bw, flacBlockSeekTable, false, seekTablePayloadLen); err != nil {
-		return flacTranscodeResult{}, err
-	}
-	seekTableBuf := make([]byte, seekTablePayloadLen)
-	for i := 0; i < maxPoints; i++ {
-		binary.BigEndian.PutUint64(seekTableBuf[i*18:i*18+8], flacSeekPointPlaceholder)
-	}
-	if _, err := bw.Write(seekTableBuf); err != nil {
-		return flacTranscodeResult{}, err
-	}
-
-	// 3. Optional PICTURE block (placed before VORBIS_COMMENT + PADDING so
-	// future lyrics rewrites overwrite only the tail [VORBIS_COMMENT][PADDING]).
-	if len(picPayload) > 0 {
-		if err := writeFLACBlockHeader(bw, flacBlockPicture, false, len(picPayload)); err != nil {
-			return flacTranscodeResult{}, err
-		}
-		if _, err := bw.Write(picPayload); err != nil {
-			return flacTranscodeResult{}, err
-		}
-	}
-
-	// 4. VORBIS_COMMENT block.
-	if err := writeFLACBlockHeader(bw, flacBlockVorbisComment, false, len(vcPayload)); err != nil {
-		return flacTranscodeResult{}, err
-	}
-	if _, err := bw.Write(vcPayload); err != nil {
-		return flacTranscodeResult{}, err
-	}
-
-	// 5. Trailing 16 KiB PADDING block (last metadata block before audio frames).
-	if err := writeFLACBlockHeader(bw, flacBlockPadding, true, flacDefaultPaddingBytes); err != nil {
-		return flacTranscodeResult{}, err
-	}
-	if err := writeZeroBytes(bw, flacDefaultPaddingBytes); err != nil {
-		return flacTranscodeResult{}, err
-	}
-
-	// 6. Stream ALAC packets -> PCM -> FLAC frames.
-	bytesPerSample := (bitDepth + 7) / 8
 	readBufPtr := alacReadBufPool.Get().(*[]byte)
 	defer alacReadBufPool.Put(readBufPtr)
 	seqReader := seqWindowReader{r: srcFile, buf: *readBufPtr}
+
 	var (
-		pktBuf         []byte
-		pcmBuf         []byte
-		audioOffset    uint64
-		totalSamples   uint64
-		nextSeekSample uint64
-		seekCount      int
+		pktBuf      []byte
+		batchData   []byte
+		batchPkts   = make([][]byte, 0, flacBatchChunkPackets)
+		batchStarts = make([]int, 0, flacBatchChunkPackets)
+		batchLens   = make([]int, 0, flacBatchChunkPackets)
+		batchBase   int
 	)
-	emitFrame := func(frame []byte, blockSize int) error {
-		if seekCount < maxPoints && totalSamples >= nextSeekSample {
-			off := seekCount * 18
-			binary.BigEndian.PutUint64(seekTableBuf[off:off+8], totalSamples)
-			binary.BigEndian.PutUint64(seekTableBuf[off+8:off+16], audioOffset)
-			binary.BigEndian.PutUint16(seekTableBuf[off+16:off+18], uint16(blockSize))
-			seekCount++
-			nextSeekSample = totalSamples + seekInterval
+	flushBatch := func() error {
+		if len(batchLens) == 0 {
+			return nil
 		}
-		if _, err := bw.Write(frame); err != nil {
-			return err
+		batchPkts = batchPkts[:0]
+		for j, sz := range batchLens {
+			start := batchStarts[j]
+			batchPkts = append(batchPkts, batchData[start:start+sz])
 		}
-		audioOffset += uint64(len(frame))
-		totalSamples += uint64(blockSize)
-		return nil
+		err := writer.WriteALACPackets(ctx, batchPkts, batchBase, config.MaxParallelDecrypts)
+		batchData = batchData[:0]
+		batchStarts = batchStarts[:0]
+		batchLens = batchLens[:0]
+		return err
 	}
 
 	for i, loc := range alacTrack.Samples {
@@ -688,61 +573,24 @@ func transcodeALACToFLACWithLayout(
 		if err != nil {
 			return flacTranscodeResult{}, fmt.Errorf("read ALAC sample %d: %w", i, err)
 		}
-		chans, n, err := alacDec.DecodePacket(pkt)
-		if err != nil {
-			// Untouched upstream-damaged ALAC escape frames (alac_escape_repair=none
-			// or external files) can lack a canonical TYPE_END terminator; normalize
-			// an in-memory copy so decoding succeeds without altering the source .m4a.
-			if st := ammp4.InspectALACPacket(pkt, params); st.NeedsRepair() {
-				repaired := append([]byte(nil), pkt...)
-				if ammp4.PatchALACPacketTerminator(repaired, st.BodyEndBit) {
-					chans, n, err = alacDec.DecodePacket(repaired)
-				}
-			}
-			if err != nil {
-				return flacTranscodeResult{}, fmt.Errorf("decode ALAC sample %d: %w", i, err)
+		if len(batchLens) == 0 {
+			batchBase = i
+		}
+		off := len(batchData)
+		batchData = append(batchData, pkt...)
+		batchStarts = append(batchStarts, off)
+		batchLens = append(batchLens, len(pkt))
+		if len(batchLens) >= flacBatchChunkPackets {
+			if err := flushBatch(); err != nil {
+				return flacTranscodeResult{}, err
 			}
 		}
-		needBytes := n * channels * bytesPerSample
-		if cap(pcmBuf) < needBytes {
-			pcmBuf = make([]byte, needBytes)
-		}
-		pcmBytes := pcmBuf[:needBytes]
-		packInterleavedLE(pcmBytes, chans, chanOrder, n, bytesPerSample)
-		if _, err := frameEnc.Write(pcmBytes, emitFrame); err != nil {
-			return flacTranscodeResult{}, fmt.Errorf("encode FLAC frames at ALAC sample %d: %w", i, err)
-		}
+	}
+	if err := flushBatch(); err != nil {
+		return flacTranscodeResult{}, err
 	}
 
-	if err := frameEnc.Finalize(emitFrame); err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("finalize FLAC stream: %w", err)
-	}
-	if err := bw.Flush(); err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("flush FLAC stream: %w", err)
-	}
-
-	// 7. Patch finalized STREAMINFO (exact TotalSamples + MD5 + min/max sizes)
-	// and SEEKTABLE in place.
-	siBytes := frameEnc.StreamInfoBytes()
-	if len(siBytes) != 34 {
-		return flacTranscodeResult{}, fmt.Errorf("unexpected STREAMINFO length %d", len(siBytes))
-	}
-	if _, err := dstFile.WriteAt(siBytes, streamInfoHeaderOff+4); err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("patch FLAC STREAMINFO: %w", err)
-	}
-	if _, err := dstFile.WriteAt(seekTableBuf, seekTableHeaderOff+4); err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("patch FLAC SEEKTABLE: %w", err)
-	}
-	if err := dstFile.Sync(); err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("sync FLAC file: %w", err)
-	}
-	dstClosed = true
-	if err := dstFile.Close(); err != nil {
-		return flacTranscodeResult{}, fmt.Errorf("close FLAC file: %w", err)
-	}
-
-	res.TotalSamples = totalSamples
-	return res, nil
+	return writer.Finalize()
 }
 
 // packInterleavedLE packs planar int32 channel buffers into little-endian

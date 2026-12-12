@@ -90,6 +90,11 @@ type mediaBackend interface {
 	stageFile(path string, data []byte) (install func() error, discard func(), err error)
 	// tag writes metadata, lyrics and cover art into the staged file.
 	tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error
+	// tagFLAC writes Vorbis Comment and optional PICTURE metadata into a staged
+	// native FLAC file (in-place inside its pre-reserved head slot when it fits,
+	// or via zero-reencode streaming copy fallback). Returns coverSkippedSize > 0
+	// when embedded cover exceeded FLAC's 16 MiB metadata block ceiling.
+	tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error)
 	// transcodeToFLAC losslessly converts a verified staged ALAC file into a
 	// tagged native FLAC staging file (with Vorbis Comment, optional picture
 	// block, and 16 KiB padding) and returns a cleanup callback for the new
@@ -143,6 +148,9 @@ type fetchRequest struct {
 // encryptedMedia is one codec attempt's still-encrypted track, held by the
 // fetch phase for the decrypt phase so a decrypt retry never re-downloads.
 type encryptedMedia struct {
+	// codec names the stream codec (e.g. "alac", "aac", "ec3") so stage() can
+	// pick the native temp container extension (.flac vs .m4a).
+	codec string
 	// raw holds the whole encrypted AAC-LC track. One immutable copy allows
 	// decrypt retries without another CDN request.
 	raw []byte
@@ -257,6 +265,9 @@ type decryptHooks struct {
 	// inlineChecked, when set, receives the inline bitstream verification and
 	// optional ALAC repair result produced by the pure-Go progressive muxer.
 	inlineChecked func(inlineAudioCheck)
+	// outputCodec, when set, receives the container codec written by progressive
+	// decrypt (for example "flac" when ALAC was streamed directly to native FLAC).
+	outputCodec func(string)
 }
 
 // realMedia is the production backend.
@@ -312,7 +323,7 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 		}
 	}
 	path, live, transferred, err := downloadToCheckpointWithStats(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
-	return encryptedMedia{rawPath: path, live: live, transferredBytes: transferred}, err
+	return encryptedMedia{codec: req.codec, rawPath: path, live: live, transferredBytes: transferred}, err
 }
 
 func (m realMedia) discardCheckpoint(owner, outPath string) {
@@ -328,8 +339,16 @@ func (realMedia) outputInfo(outPath string) adoptedAudioInfo {
 	return readAdoptedAudioInfo(outPath)
 }
 
-func (m realMedia) stage(encryptedMedia) (stagedFile, func(), error) {
-	f, err := os.CreateTemp(m.cfg().Download.TempDir, "flat-*.m4a")
+func (m realMedia) wantProgressiveFLAC(codec string) bool {
+	return codec == "alac" && m.cfg().Download.LosslessFormat == config.LosslessFormatFLAC
+}
+
+func (m realMedia) stage(em encryptedMedia) (stagedFile, func(), error) {
+	pattern := "flat-*.m4a"
+	if m.wantProgressiveFLAC(em.codec) {
+		pattern = "flat-*.flac"
+	}
+	f, err := os.CreateTemp(m.cfg().Download.TempDir, pattern)
 	if err != nil {
 		return stagedFile{}, nil, err
 	}
@@ -384,20 +403,26 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 			coverBytes:  coverBytes,
 		}
 	}
+	outputFLAC := m.wantProgressiveFLAC(req.codec)
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
-		verifyInline:      verifyInline,
-		skipALACRepair:    skipALACRepair,
-		concealALACEscape: concealALACEscape,
-		headReserveHint:   hint,
-		workers:           config.MaxParallelDecrypts,
-		onProgress:        onProgress,
-		afterInput:        hooks.afterInput,
+		verifyInline:         verifyInline,
+		skipALACRepair:       skipALACRepair,
+		concealALACEscape:    concealALACEscape,
+		headReserveHint:      hint,
+		outputFLAC:           outputFLAC,
+		flacCompressionLevel: m.cfg().Download.FLACCompressionLevel,
+		workers:              config.MaxParallelDecrypts,
+		onProgress:           onProgress,
+		afterInput:           hooks.afterInput,
 	})
 	if err != nil {
 		return fmt.Errorf("decrypt and flatten media: %w", err)
 	}
 	if res.check.verified && hooks.inlineChecked != nil {
 		hooks.inlineChecked(res.check)
+	}
+	if res.outputCodec != "" && hooks.outputCodec != nil {
+		hooks.outputCodec(res.outputCodec)
 	}
 	return nil
 }
@@ -437,12 +462,27 @@ func (m realMedia) verify(ctx context.Context, staged stagedFile) error {
 		if staged.inlineCheck.err != nil {
 			return staged.inlineCheck.err
 		}
+		if staged.codec == "flac" {
+			_, err := readFLACStreamInfo(staged.path)
+			return err
+		}
 		return checkMP4ContainerLayout(staged.path, staged.inlineCheck.sampleCount)
+	}
+	if staged.codec == "flac" {
+		_, err := readFLACStreamInfo(staged.path)
+		return err
 	}
 	return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
 }
 
 func (m realMedia) sampleRate(staged stagedFile) (int, error) {
+	if staged.codec == "flac" {
+		si, err := readFLACStreamInfo(staged.path)
+		if err != nil {
+			return 0, err
+		}
+		return si.SampleRate, nil
+	}
 	return readSampleRate(staged.path)
 }
 
@@ -485,6 +525,19 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
 	return m.d.mp4.writeMetadata(ctx, staged.path, song, lyrics, cover)
+}
+
+func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {
+	embedCover := cover
+	if !m.cfg().Download.EmbedCover {
+		embedCover = nil
+	}
+	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	var commitLimit *limits.Semaphore
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+	}
+	return writeFLACMetadata(ctx, staged.path, tags, embedCover, commitLimit)
 }
 
 func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error) {
