@@ -981,3 +981,49 @@ func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *li
 	cleanupTmp = false
 	return nil
 }
+
+const maxSingleWriteHeadSlotBytes = 4 << 20
+
+var zeroPadBuf [32 << 10]byte
+
+func writeZeroBytes(w io.Writer, n int64) error {
+	for n > 0 {
+		step := min(n, int64(len(zeroPadBuf)))
+		if _, err := w.Write(zeroPadBuf[:step]); err != nil {
+			return err
+		}
+		n -= step
+	}
+	return nil
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader, buf []byte) (int64, error) {
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			if err := ctx.Err(); err != nil {
+				return written, err
+			}
+			nw, werr := dst.Write(buf[:nr])
+			if nw > 0 {
+				written += int64(nw)
+			}
+			if werr != nil {
+				return written, werr
+			}
+			if nr != nw {
+				return written, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return written, nil
+			}
+			return written, rerr
+		}
+	}
+}

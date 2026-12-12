@@ -25,7 +25,6 @@ import (
 	"amdl/internal/wrapper"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
-	"github.com/zhaarey/go-mp4tag"
 )
 
 func generateFragmentedALAC(t testing.TB, seconds string, sampleRate int, sampleFmt string, fragDuration string) []byte {
@@ -174,15 +173,7 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 			if err := pureProc.writeMetadata(context.Background(), purePath, song, "[00:00.50]hello", cover); err != nil {
 				t.Fatalf("writeMetadata on pure-go M4A: %v", err)
 			}
-			mp4f, err := mp4tag.Open(purePath)
-			if err != nil {
-				t.Fatalf("mp4tag.Open: %v", err)
-			}
-			tags, err := mp4f.Read()
-			_ = mp4f.Close()
-			if err != nil {
-				t.Fatalf("mp4tag.Read: %v", err)
-			}
+			tags := readTestMP4Tags(t, purePath)
 			if tags.Title != song.Name || tags.Album != song.AlbumName || tags.Lyrics != "[00:00.50]hello" || len(tags.Pictures) != 1 {
 				t.Fatalf("unexpected tags after writeMetadata: title=%q album=%q lyrics=%q pics=%d",
 					tags.Title, tags.Album, tags.Lyrics, len(tags.Pictures))
@@ -280,15 +271,7 @@ func TestALACProgressiveMuxAddsMetadataShellWhenInitLacksUdta(t *testing.T) {
 	if err := proc.writeMetadata(context.Background(), outPath, song, "[00:01.00]hello", nil); err != nil {
 		t.Fatalf("writeMetadata on output whose input init lacked udta: %v", err)
 	}
-	mp4f, err := mp4tag.Open(outPath)
-	if err != nil {
-		t.Fatalf("mp4tag.Open after metadata write: %v", err)
-	}
-	tags, err := mp4f.Read()
-	_ = mp4f.Close()
-	if err != nil {
-		t.Fatalf("mp4tag.Read after metadata write: %v", err)
-	}
+	tags := readTestMP4Tags(t, outPath)
 	if tags.Title != song.Name || tags.Lyrics != "[00:01.00]hello" {
 		t.Fatalf("unexpected tags: title=%q lyrics=%q", tags.Title, tags.Lyrics)
 	}
@@ -402,15 +385,7 @@ func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
 			if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]hello", nil); err != nil {
 				t.Fatalf("writeMetadata: %v", err)
 			}
-			mp4f, err := mp4tag.Open(outPath)
-			if err != nil {
-				t.Fatalf("mp4tag.Open: %v", err)
-			}
-			tags, err := mp4f.Read()
-			_ = mp4f.Close()
-			if err != nil {
-				t.Fatalf("mp4tag.Read: %v", err)
-			}
+			tags := readTestMP4Tags(t, outPath)
 			if tags.Title != song.Name || tags.Lyrics != "[00:00.50]hello" {
 				t.Fatalf("unexpected tags: title=%q lyrics=%q", tags.Title, tags.Lyrics)
 			}
@@ -438,10 +413,7 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 		t.Fatalf("DecodeFile: %v", err)
 	}
 	alacEntry := f.Init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.Children[0].(*mp4ff.AudioSampleEntryBox)
-	params, _, err := extractALACParamsFromAudioEntry(alacEntry)
-	if err != nil {
-		t.Fatalf("extractALACParamsFromAudioEntry: %v", err)
-	}
+	params := testALACParamsFromEntry(t, alacEntry)
 	trex := f.Init.Moov.Mvex.Trexs[0]
 
 	var frags []*mp4ff.Fragment
@@ -1080,15 +1052,7 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 			if err := pureProc.writeMetadata(context.Background(), purePath, song, "[00:00.00]Hello", nil); err != nil {
 				t.Fatalf("writeMetadata(%s): %v", tc.name, err)
 			}
-			tr, err := mp4tag.Open(purePath)
-			if err != nil {
-				t.Fatalf("mp4tag.Open: %v", err)
-			}
-			tags, err := tr.Read()
-			_ = tr.Close()
-			if err != nil {
-				t.Fatalf("mp4tag.Read: %v", err)
-			}
+			tags := readTestMP4Tags(t, purePath)
 			if tags.Title != song.Name || tags.Artist != song.ArtistName || tags.Lyrics != "[00:00.00]Hello" {
 				t.Fatalf("round-tripped tags mismatch: %+v", tags)
 			}
@@ -1431,7 +1395,7 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 				sbgp := &mp4ff.SbgpBox{
 					GroupingType:            "roll",
 					SampleCounts:            []uint32{cnt},
-					GroupDescriptionIndices: []uint32{sbgpFragmentIndexBase + 1},
+					GroupDescriptionIndices: []uint32{0x10000 + 1},
 				}
 				_ = traf.AddChild(sgpd)
 				_ = traf.AddChild(sbgp)

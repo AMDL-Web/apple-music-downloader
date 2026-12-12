@@ -83,14 +83,20 @@ func TestSelectMotionVariant(t *testing.T) {
 	}
 
 	// HEVC falls back cleanly to highest H.264 when master advertises no HEVC streams.
-	avcOnly := filterVideoCodec(sqVars, isAVCVideoCodec)
+	var avcOnly, hevcOnly []amhls.VideoVariant
+	for _, v := range sqVars {
+		if strings.HasPrefix(v.Codecs, "avc1") {
+			avcOnly = append(avcOnly, v)
+		} else if strings.HasPrefix(v.Codecs, "hvc1") {
+			hevcOnly = append(hevcOnly, v)
+		}
+	}
 	got, ok := selectMotionVariant(avcOnly, "hevc")
 	if !ok || !strings.HasSuffix(got.URI, "/sq_avc_1080_hi.m3u8") {
 		t.Fatalf("hevc fallback = (%s, %v), want sq_avc_1080_hi.m3u8", got.URI, ok)
 	}
 
 	// h264 and balanced never silently fall back to HEVC when no H.264 stream exists.
-	hevcOnly := filterVideoCodec(sqVars, isHEVCVideoCodec)
 	for _, q := range []string{"h264", "balanced"} {
 		if v, ok := selectMotionVariant(hevcOnly, q); ok {
 			t.Fatalf("selectMotionVariant(hevcOnly, %q) = (%s, true), want false", q, v.URI)

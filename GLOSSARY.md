@@ -8,8 +8,8 @@ wins when they disagree, so details are not copied here.
 
 | Term | Meaning | Source |
 | --- | --- | --- |
-| amp-api | `amp-api.music.apple.com`: Apple's undocumented web-player API, called with a scraped JWT and an `Origin` header; the only source of some fields | `internal/applemusic#CatalogClient.doWithWebAuth` |
-| Web-player JWT | The token scraped from music.apple.com's JS bundle that amp-api requires | `internal/applemusic#CatalogClient.doWithWebAuth` |
+| amp-api | `amp-api.music.apple.com`: Apple's undocumented web-player API, called with a scraped JWT and an `Origin` header; the only source of some fields | `internal/applemusic#CatalogClient` |
+| Web-player JWT | The token scraped from music.apple.com's JS bundle that amp-api requires | `internal/applemusic#CatalogClient.WebToken` |
 | Media-user-token | An account's subscription token; radio stations, private playlists, lyrics, library sync and the Apple library need it. Minted and refreshed natively in-process by `amcore-hiro-go` (`session.json`), with optional manual overrides via `PUT /api/v1/accounts/{account_id}/media-user-token` | `internal/usertoken#Provider.Token` |
 | Storefront | The country code in a link (`us`, `cn`) that selects Apple's regional catalog; `catalog.default_storefront` stands in only while no account is known | `configs/config.example.yaml#catalog.default_storefront` |
 | Account | One Apple Music account signed into the in-process `amcore-hiro-go` manager (at most 10), with amdl's `library_sync` and `apple_library` switches and a position; `GET /api/v1/accounts` | `internal/accounts` |

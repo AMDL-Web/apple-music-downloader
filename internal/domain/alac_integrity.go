@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // MaxALACDamageFrameIndices caps how many 1-based packet indices are stored in
@@ -117,30 +119,14 @@ func ParseALACDamage(raw string) *ALACDamage {
 // pointing to the end of each damaged frame (where the overwritten last sample
 // sits). Returns nil when sampleRate <= 0 or no frame indices are recorded.
 func (d *ALACDamage) Timestamps(sampleRate, limit int) []string {
-	if d == nil || sampleRate <= 0 || len(d.FrameIndices) == 0 {
+	if d == nil {
 		return nil
 	}
-	spf := int64(d.SamplesPerFrame)
-	if spf <= 0 {
-		spf = 4096
+	report := ammp4.ALACRepairReport{
+		DamagedFrameIndices: d.FrameIndices,
+		SamplesPerFrame:     d.SamplesPerFrame,
 	}
-	n := len(d.FrameIndices)
-	if limit > 0 && n > limit {
-		n = limit
-	}
-	out := make([]string, 0, n)
-	for _, idx := range d.FrameIndices[:n] {
-		if idx <= 0 {
-			continue
-		}
-		// Tenths of a second at the end of 1-based frame idx.
-		tenths := (int64(idx)*spf*10 + int64(sampleRate)/2) / int64(sampleRate)
-		mins := tenths / 600
-		secs := (tenths % 600) / 10
-		frac := tenths % 10
-		out = append(out, fmt.Sprintf("%d:%02d.%d", mins, secs, frac))
-	}
-	return out
+	return report.Timestamps(sampleRate, limit)
 }
 
 // Summary returns a concise, human-readable English description of the damage

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"amdl/internal/limits"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
@@ -141,33 +140,5 @@ func parseMedia(body, base, codec string) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	keySuffix := map[string]string{
-		"alac":         "c23",
-		"aac":          "c22",
-		"he":           "c22",
-		"xhe":          "c22",
-		"aac-downmix":  "c24",
-		"aac-binaural": "c24",
-		"he-downmix":   "c24",
-		"he-binaural":  "c24",
-		"ec3":          "c24",
-		"ac3":          "c24",
-	}[codec]
-	if keySuffix == "" {
-		keySuffix = "c6"
-	}
-	keys := make([]string, 0, len(parsed.Keys))
-	hasContentKey := false
-	for _, key := range parsed.Keys {
-		if key == prefetchKey || strings.HasSuffix(key, keySuffix) || strings.HasSuffix(key, "c6") {
-			keys = append(keys, key)
-			if key != prefetchKey {
-				hasContentKey = true
-			}
-		}
-	}
-	if !hasContentKey && len(parsed.Keys) > len(keys) {
-		return parsed.MediaURI, parsed.Keys, nil
-	}
-	return parsed.MediaURI, keys, nil
+	return parsed.MediaURI, amhls.FilterKeysForCodec(parsed.Keys, codec), nil
 }

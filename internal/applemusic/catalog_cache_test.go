@@ -165,30 +165,27 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestCatalogCacheSingleflightWaiterIsolationAndEviction(t *testing.T) {
+// Note: byte-cap eviction, TTL expiry, and waiter-isolated singleflight are
+// covered in github.com/SyngUp/amcore-hiro-go/ampapi. This test verifies
+// CatalogClient wires SongMetadata through the shared cache so concurrent
+// identical misses coalesce into a single upstream request.
+func TestCatalogClientCoalescesConcurrentSongMetadata(t *testing.T) {
 	t.Parallel()
-	now := time.Unix(1_700_000_000, 0)
-	cache := newCatalogCacheWithLimit(1500)
-	cache.now = func() time.Time { return now }
-
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var fetches atomic.Int32
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		if fetches.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"s1","type":"songs","attributes":{"name":"Shared"}}]}`)
+	})
 
-	key := catalogCacheKey{kind: "song", storefront: "us", language: "en-US", id: "s1"}
 	ctxA, cancelA := context.WithCancel(context.Background())
 	errA := make(chan error, 1)
 	go func() {
-		_, err := cache.do(ctxA, key, time.Minute, func(any) int64 { return 600 }, func(fetchCtx context.Context) (any, error) {
-			fetches.Add(1)
-			close(started)
-			select {
-			case <-release:
-				return Song{ID: "s1", Name: "Shared"}, nil
-			case <-fetchCtx.Done():
-				return nil, fetchCtx.Err()
-			}
-		})
+		_, err := client.SongMetadata(ctxA, "us", "s1")
 		errA <- err
 	}()
 	<-started
@@ -196,25 +193,13 @@ func TestCatalogCacheSingleflightWaiterIsolationAndEviction(t *testing.T) {
 	resB := make(chan Song, 1)
 	errB := make(chan error, 1)
 	go func() {
-		val, err := cache.do(context.Background(), key, time.Minute, func(any) int64 { return 600 }, func(context.Context) (any, error) {
-			fetches.Add(1)
-			return Song{}, nil
-		})
+		s, err := client.SongMetadata(context.Background(), "us", "s1")
 		if err == nil {
-			resB <- val.(Song)
+			resB <- s
 		}
 		errB <- err
 	}()
-	// Give waiter B time to attach before canceling waiter A.
-	for {
-		cache.mu.Lock()
-		w := cache.entries[key].waiters
-		cache.mu.Unlock()
-		if w == 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	time.Sleep(15 * time.Millisecond)
 
 	cancelA()
 	if err := <-errA; err != context.Canceled {
@@ -229,27 +214,6 @@ func TestCatalogCacheSingleflightWaiterIsolationAndEviction(t *testing.T) {
 	}
 	if fetches.Load() != 1 {
 		t.Fatalf("fetches = %d, want 1", fetches.Load())
-	}
-
-	// Byte-cap eviction: 1500 byte cap holds two 600-byte entries, third evicts oldest.
-	k2 := catalogCacheKey{kind: "song", storefront: "us", language: "en-US", id: "s2"}
-	k3 := catalogCacheKey{kind: "song", storefront: "us", language: "en-US", id: "s3"}
-	cache.put(k2, Song{ID: "s2"}, 600, time.Minute)
-	cache.put(k3, Song{ID: "s3"}, 600, time.Minute)
-	if _, ok := cache.get(key); ok {
-		t.Fatal("expected oldest entry s1 to be evicted under 1500-byte budget")
-	}
-	if _, ok := cache.get(k2); !ok {
-		t.Fatal("expected s2 to remain cached")
-	}
-	if _, ok := cache.get(k3); !ok {
-		t.Fatal("expected s3 to remain cached")
-	}
-
-	// TTL expiration removes stale entries.
-	now = now.Add(2 * time.Minute)
-	if _, ok := cache.get(k2); ok {
-		t.Fatal("expected expired entry s2 to miss")
 	}
 }
 

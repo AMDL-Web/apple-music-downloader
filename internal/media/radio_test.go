@@ -19,7 +19,6 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
-	"github.com/zhaarey/go-mp4tag"
 )
 
 type fakeRadioEngine struct {
@@ -165,15 +164,7 @@ func TestProcessLiveStationCapturesFlattensAndTags(t *testing.T) {
 	if len(radioBoxes) < 3 || radioBoxes[0].typ != "ftyp" || radioBoxes[1].typ != "moov" {
 		t.Fatalf("live radio output is not faststart: boxes=%+v", radioBoxes)
 	}
-	mp4f, err := mp4tag.Open(outPath)
-	if err != nil {
-		t.Fatalf("mp4tag.Open: %v", err)
-	}
-	tags, err := mp4f.Read()
-	_ = mp4f.Close()
-	if err != nil {
-		t.Fatalf("mp4tag.Read: %v", err)
-	}
+	tags := readTestMP4Tags(t, outPath)
 	if tags.Album != "Apple Music 1" || tags.Artist != applemusic.StationCuratorName || !strings.HasPrefix(tags.Title, "Apple Music 1 (") {
 		t.Fatalf("unexpected tags: title=%q album=%q artist=%q", tags.Title, tags.Album, tags.Artist)
 	}

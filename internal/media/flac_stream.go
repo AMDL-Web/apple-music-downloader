@@ -11,7 +11,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"amdl/internal/limits"
 
@@ -43,6 +45,39 @@ const (
 	// megabytes, falling back to a streaming copy strips the excess slack cleanly.
 	maxFLACInPlacePaddingBytes = 256 << 10
 )
+
+// activeFLACCompute tracks concurrent FLAC encoding streams so parallel worker
+// fan-out shares CPU cores adaptively without oversubscription.
+var activeFLACCompute atomic.Int32
+
+var flacBufWriterPool = sync.Pool{
+	New: func() any { return bufio.NewWriterSize(nil, progressiveMuxWriteBufSize) },
+}
+
+func acquireFLACBufWriter(w io.Writer) *bufio.Writer {
+	bw := flacBufWriterPool.Get().(*bufio.Writer)
+	bw.Reset(w)
+	return bw
+}
+
+func releaseFLACBufWriter(bw *bufio.Writer) {
+	if bw == nil {
+		return
+	}
+	bw.Reset(nil)
+	flacBufWriterPool.Put(bw)
+}
+
+func resolveFLACMaxWorkers(requested int) int {
+	procs := runtime.GOMAXPROCS(0)
+	if procs < 1 {
+		procs = 1
+	}
+	if requested > 0 && requested < procs {
+		return requested
+	}
+	return procs
+}
 
 var (
 	flacCRC8Table  [256]uint8
@@ -478,9 +513,9 @@ func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open destination FLAC: %w", err)
 	}
-	bw := acquireMuxBufWriter(dstFile)
+	bw := acquireFLACBufWriter(dstFile)
 	fail := func(e error) (*flacStreamWriter, error) {
-		releaseMuxBufWriter(bw)
+		releaseFLACBufWriter(bw)
 		_ = dstFile.Close()
 		return nil, e
 	}
@@ -676,10 +711,10 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 		}
 	}
 
-	active := int(activeDirectCompute.Add(1))
-	defer activeDirectCompute.Add(-1)
+	active := int(activeFLACCompute.Add(1))
+	defer activeFLACCompute.Add(-1)
 
-	maxW := resolveMaxWorkers(requestedWorkers)
+	maxW := resolveFLACMaxWorkers(requestedWorkers)
 	numWorkers := 1
 	if len(w.carry) == 0 && maxW > 1 && len(packets) >= flacMinPacketsPerWorker*2 {
 		budget := maxW
@@ -988,7 +1023,7 @@ func (w *flacStreamWriter) Finalize() (flacTranscodeResult, error) {
 			return flacTranscodeResult{}, fmt.Errorf("sync FLAC file: %w", err)
 		}
 	}
-	releaseMuxBufWriter(w.bw)
+	releaseFLACBufWriter(w.bw)
 	w.bw = nil
 	err := w.dstFile.Close()
 	w.dstFile = nil
@@ -1010,7 +1045,7 @@ func (w *flacStreamWriter) Abort() {
 		return
 	}
 	if w.bw != nil {
-		releaseMuxBufWriter(w.bw)
+		releaseFLACBufWriter(w.bw)
 		w.bw = nil
 	}
 	if w.dstFile != nil {
@@ -1123,7 +1158,7 @@ func writeFLACMetadata(
 			if _, err := f.Seek(slotStart, io.SeekStart); err != nil {
 				return 0, err
 			}
-			bw := acquireMuxBufWriter(f)
+			bw := acquireFLACBufWriter(f)
 			var writeErr error
 			if len(picPayload) > 0 {
 				if err := writeFLACBlockHeader(bw, flacBlockPicture, false, len(picPayload)); err != nil {
@@ -1146,7 +1181,7 @@ func writeFLACMetadata(
 			if writeErr == nil {
 				writeErr = bw.Flush()
 			}
-			releaseMuxBufWriter(bw)
+			releaseFLACBufWriter(bw)
 			if writeErr != nil {
 				return 0, writeErr
 			}
@@ -1180,9 +1215,9 @@ func writeFLACMetadata(
 		}
 	}()
 
-	bw := acquireMuxBufWriter(tmp)
+	bw := acquireFLACBufWriter(tmp)
 	failTmp := func(e error) (int, error) {
-		releaseMuxBufWriter(bw)
+		releaseFLACBufWriter(bw)
 		_ = tmp.Close()
 		return 0, e
 	}
@@ -1228,7 +1263,7 @@ func writeFLACMetadata(
 	if err := bw.Flush(); err != nil {
 		return failTmp(err)
 	}
-	releaseMuxBufWriter(bw)
+	releaseFLACBufWriter(bw)
 	if err := tmp.Chmod(stat.Mode().Perm()); err != nil {
 		_ = tmp.Close()
 		return 0, err

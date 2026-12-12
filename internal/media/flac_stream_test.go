@@ -14,6 +14,7 @@ import (
 	"amdl/internal/wrapper"
 
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	flacpcm "github.com/tphakala/go-flac/pcm"
 )
@@ -562,8 +563,8 @@ func TestProgressiveFLACRealMediaLiveDecryptAndVerify(t *testing.T) {
 	}
 	d := newTestDownloader(&Downloader{cfg: cfg, wrapper: w})
 	rm := realMedia{d: d}
-	stream := newCheckpointStream(ckptPath, int64(len(wire)), int64(len(wire)))
-	stream.markEOF()
+	stream := cdnhttp.NewCheckpointStream(ckptPath, int64(len(wire)), int64(len(wire)))
+	stream.MarkEOF()
 	live := startLiveDecrypt(context.Background(), d, rm, "alac", "100", []string{"skd://k1"}, headReserveSpec{
 		durationMS: 1200,
 		hasLyrics:  true,
@@ -609,6 +610,36 @@ func TestProgressiveFLACRealMediaLiveDecryptAndVerify(t *testing.T) {
 	defer f.Close()
 	if _, _, err := flacpcm.DecodeInterleaved(f); err != nil {
 		t.Fatalf("DecodeInterleaved after live FLAC + tagFLAC: %v", err)
+	}
+}
+
+func TestLiveDecryptSlotsForStorage(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		decryptSlots int
+		maxProcs     int
+		localFast    bool
+		want         int
+	}{
+		{"network_fs_stays_conservative", 12, 12, false, maxLiveDecryptSessions},
+		{"low_core_local_stays_conservative", 12, 2, true, maxLiveDecryptSessions},
+		{"multi_core_local_scales_to_6", 12, 8, true, maxLocalLiveDecryptSessions},
+		{"bounded_by_decrypt_slots", 4, 12, true, 4},
+		{"minimum_one_slot", 0, 12, true, 1},
+	}
+	for _, tc := range cases {
+		if got := liveDecryptSlotsForStorage(tc.decryptSlots, tc.maxProcs, tc.localFast); got != tc.want {
+			t.Errorf("%s: liveDecryptSlotsForStorage(%d, %d, %v) = %d, want %d",
+				tc.name, tc.decryptSlots, tc.maxProcs, tc.localFast, got, tc.want)
+		}
+	}
+
+	// Non-existent nested temp dir must resolve its existing ancestor cleanly.
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "does", "not", "exist", "yet")
+	if got := existingTempAncestor(nested); got != dir {
+		t.Fatalf("existingTempAncestor(%q) = %q, want %q", nested, got, dir)
 	}
 }
 

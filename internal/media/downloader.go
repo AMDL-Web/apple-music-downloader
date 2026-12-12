@@ -139,7 +139,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		covers: newCoverCache(catalog), logger: logger,
 		downloadLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads),
 		decryptLimit:     limits.NewSemaphore(config.MaxParallelDecrypts),
-		liveDecryptLimit: limits.NewSemaphore(liveDecryptSlots(config.MaxParallelDecrypts)),
+		liveDecryptLimit: limits.NewSemaphore(liveDecryptSlotsForTempDir(config.MaxParallelDecrypts, cfg.Download.TempDir)),
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),

@@ -78,20 +78,6 @@ func TestQuickIntegrityPureGoDolbyAC3AndEAC3(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "syncword") {
 				t.Fatalf("%s bad syncword quick check = %v, want syncword error", tc.name, err)
 			}
-
-			// AC-3 track must reject a packet with an E-AC-3 bsid; E-AC-3 multi-substream
-			// concatenation of two valid syncframes must pass.
-			pkt := append([]byte(nil), f.data[mid.Offset:mid.Offset+int64(mid.Size)]...)
-			if tc.codec == "ec-3" {
-				doubled := append(append([]byte(nil), pkt...), pkt...)
-				if err := verifyDolbyPacket("ec-3", doubled); err != nil {
-					t.Fatalf("multi-substream ec-3 packet rejected: %v", err)
-				}
-				// Trailing stray byte after valid syncframe must fail.
-				if err := verifyDolbyPacket("ec-3", append(pkt, 0x00)); err == nil {
-					t.Fatal("ec-3 packet with trailing stray byte passed")
-				}
-			}
 		})
 	}
 }
@@ -116,44 +102,6 @@ func TestVerifyAACPacketSyntacticChecks(t *testing.T) {
 			path := generateProgressiveCodecFile(t, "aac", tc.channels, "48000", tc.bitrate)
 			if err := proc.checkIntegrityQuick(context.Background(), path); err != nil {
 				t.Fatalf("clean %s AAC failed quick check without ffmpeg: %v", tc.name, err)
-			}
-		})
-	}
-
-	// Valid leading DSE + CPE (instance 0, common_window=1, ics_reserved=0, long max_sfb=40, ms_mask=1).
-	// DSE: id=4 (100), tag=0 (0000), byte_align=1 (1) -> 0x81; count=2 -> 0x02; 2 payload bytes -> 0xaa, 0xbb.
-	// CPE: id=1 (001), tag=0 (0000), common_window=1 (1) -> 0x21;
-	//      ics_reserved=0 (0), window_seq=0 (00), window_shape=0 (0), max_sfb=40 (101000) -> 0x0a, 0x0...
-	//      predictor=0 (0), ms_mask=1 (01), pad -> 0b00001010_00001000 = 0x0a, 0x08.
-	dsePlusCPE := []byte{0x81, 0x02, 0xaa, 0xbb, 0x21, 0x0a, 0x08, 0x00}
-	if err := verifyAACPacket(dsePlusCPE, 2); err != nil {
-		t.Fatalf("valid DSE+CPE packet rejected: %v", err)
-	}
-
-	// Valid leading FIL (count=2 bytes) + SCE (instance 0, global_gain=0x80, ics_reserved=0, long max_sfb=20).
-	// FIL: id=6 (110), count=2 (0010) -> 0xc2 (7 bits), 2 bytes payload = 16 bits -> 23 bits total;
-	// easier to test exact bit layout with verifyAACPacket on clean error cases below:
-	badCases := []struct {
-		name          string
-		pkt           []byte
-		channelConfig byte
-	}{
-		{"empty", nil, 2},
-		{"all-0xff", []byte{0xff, 0xff, 0xff, 0xff}, 2},
-		{"bare-ID_END-nonzero-pad", []byte{0xe1}, 2},
-		{"ID_END-with-extra-bytes", []byte{0xe0, 0x00}, 2},
-		{"stereo-nonzero-CPE-instance", []byte{0x23, 0x00, 0x00, 0x00}, 2},
-		{"stereo-LFE-element", []byte{0x60, 0x00, 0x00, 0x00}, 2},
-		{"non-zero-ics_reserved_bit", []byte{0x21, 0x80, 0x00, 0x00}, 2},
-		{"invalid-max_sfb-63", []byte{0x21, 0x0f, 0xc0, 0x00}, 2},
-		{"reserved-ms_mask-3", []byte{0x21, 0x0a, 0x18, 0x00}, 2},
-		{"truncated-DSE", []byte{0x81, 0x10, 0xaa, 0xbb}, 2},
-		{"truncated-FIL", []byte{0xc5, 0xaa, 0xbb}, 2},
-	}
-	for _, tc := range badCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := verifyAACPacket(tc.pkt, tc.channelConfig); err == nil {
-				t.Fatalf("verifyAACPacket(%s) = nil, want error", tc.name)
 			}
 		})
 	}

@@ -49,13 +49,21 @@ func TestConcurrentCheckpointsShareTheJobsDirectory(t *testing.T) {
 	errs := make(chan error, rounds)
 	wg.Go(func() {
 		for i := range rounds {
-			path, _ := resumableDownloadPaths(dir, testResumeOwner, "opener.m4a")
-			sink := &fileSink{path: path}
-			if err := sink.open(); err != nil {
+			path, metaPath := resumableDownloadPaths(dir, testResumeOwner, "opener.m4a")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				errs <- err
 				continue
 			}
-			_ = sink.close()
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if err != nil {
+				errs <- err
+				continue
+			}
+			_ = f.Close()
+			if err := writeResumeMetadata(metaPath, resumeMetadata{Version: resumeMetadataVersion}); err != nil {
+				errs <- err
+				continue
+			}
 			if i%2 == 0 {
 				cleanupResumableDownload(path)
 			}
@@ -124,26 +132,6 @@ func TestCheckpointWithNothingSyncedRestarts(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("checkpoint still present after a restart: %v", err)
-	}
-}
-
-// The sink fsyncs once enough bytes have piled up and again on close, and
-// reports the length after each sync.
-func TestFileSinkReportsEachSync(t *testing.T) {
-	t.Parallel()
-	path, _ := mustResumePaths(t, t.TempDir(), testResumeOwner, "track.m4a")
-	var reported []int64
-	sink := &fileSink{path: path, syncEvery: 1024, onSynced: func(n int64) { reported = append(reported, n) }}
-	for range 3 {
-		if _, err := sink.Write(make([]byte, 1000)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := sink.close(); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(reported, []int64{2000, 3000}) {
-		t.Fatalf("synced lengths %v, want 2000 (past 1024 unsynced) and 3000 (close)", reported)
 	}
 }
 

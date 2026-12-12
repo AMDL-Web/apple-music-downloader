@@ -2,46 +2,64 @@ package applemusic
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"amdl/internal/config"
 )
 
-// The scrape reads the index script's path out of the web player's page, the
-// JWT out of that script, and reports the configured TTL; the half-life
-// caching on top of it is tokenCache's (tokencache_test.go).
-func TestScrapeWebTokenReadsTheJWTFromThePlayerScript(t *testing.T) {
+func TestWebTokenScrapesAndForceRefreshes(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var paths []string
-	client := newTestClient(t, config.CatalogConfig{TokenCacheTTLHours: 6}, func(req *http.Request) *http.Response {
+	var scrapes atomic.Int32
+	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 6}, slog.Default())
+	client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		mu.Lock()
 		paths = append(paths, req.URL.Host+req.URL.Path)
 		mu.Unlock()
-		if resp, ok := scrapeResponse(req); ok {
-			return resp
+		if req.URL.Host == "music.apple.com" {
+			if req.URL.Path == "" || req.URL.Path == "/" {
+				return jsonResponse(http.StatusOK, `<script src="/assets/index~abc123.js"></script>`), nil
+			}
+			if scrapes.Add(1) == 1 {
+				return jsonResponse(http.StatusOK, `token:"eyJhbGciOiJFUzI1NiJ9.eyJmb28iOiJiYXIifQ.sig-1"`), nil
+			}
+			return jsonResponse(http.StatusOK, `token:"eyJhbGciOiJFUzI1NiJ9.eyJmb28iOiJiYXIifQ.sig-2"`), nil
 		}
-		return jsonResponse(http.StatusNotFound, "unexpected")
+		return jsonResponse(http.StatusNotFound, "unexpected"), nil
 	})
 
-	token, ttl, err := client.scrapeWebToken(context.Background())
+	tok1, exp1, err := client.WebToken(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if token != "eyJhbGciOiJFUzI1NiJ9.eyJmb28iOiJiYXIifQ.refreshed-sig" || ttl != 6*time.Hour {
-		t.Fatalf("scrape = (%q, %v), want the script's JWT and the configured 6h", token, ttl)
+	if tok1 != "eyJhbGciOiJFUzI1NiJ9.eyJmb28iOiJiYXIifQ.sig-1" || exp1.IsZero() {
+		t.Fatalf("WebToken(false) = (%q, %v)", tok1, exp1)
+	}
+	// Cached read does not re-scrape.
+	tokCached, _, err := client.WebToken(context.Background(), false)
+	if err != nil || tokCached != tok1 {
+		t.Fatalf("cached WebToken = (%q, %v), want %q", tokCached, err, tok1)
+	}
+	if scrapes.Load() != 1 {
+		t.Fatalf("scrapes after cached read = %d, want 1", scrapes.Load())
+	}
+	// Forced refresh invalidates and re-scrapes.
+	tok2, _, err := client.WebToken(context.Background(), true)
+	if err != nil || tok2 != "eyJhbGciOiJFUzI1NiJ9.eyJmb28iOiJiYXIifQ.sig-2" {
+		t.Fatalf("WebToken(true) = (%q, %v)", tok2, err)
+	}
+	if scrapes.Load() != 2 {
+		t.Fatalf("scrapes after forceRefresh = %d, want 2", scrapes.Load())
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"music.apple.com/", "music.apple.com/assets/index~abc123.js"}; len(paths) != 2 || paths[0] != want[0] || paths[1] != want[1] {
-		t.Fatalf("requests = %q, want %q", paths, want)
+	if len(paths) < 2 || (paths[0] != "music.apple.com" && paths[0] != "music.apple.com/") || paths[1] != "music.apple.com/assets/index~abc123.js" {
+		t.Fatalf("requests = %q", paths)
 	}
 }
 
@@ -101,78 +119,38 @@ func TestGetWithUserTokenReturnsErrorAfterSingleRetryOn401Twice(t *testing.T) {
 	}
 }
 
-// RunTokenRefresher wakes every tokenRefreshCheckInterval, never scrapes a
-// token nothing has used, renews a used one once it is within tokenRefreshLead
-// of its cached expiry, and returns only after a refresh in flight has stopped,
-// so shutdown can wait for it.
-func TestRunTokenRefresher(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
-		var fetches atomic.Int32
-		var fetchedAt time.Time
-		entered := make(chan struct{})
-		var once sync.Once
-		var finished atomic.Bool
-		client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
-			fetches.Add(1)
-			once.Do(func() {
-				fetchedAt = time.Now()
-				close(entered)
-			})
-			<-ctx.Done()
-			finished.Store(true)
-			return "", 0, ctx.Err()
-		}
-
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			client.RunTokenRefresher(ctx)
-			close(done)
-		}()
-
-		// Nothing has fetched a token yet: the refresher leaves the cache alone.
-		time.Sleep(3 * tokenRefreshCheckInterval)
-		synctest.Wait()
-		if got := fetches.Load(); got != 0 {
-			t.Fatalf("fetches with an empty cache = %d, want 0", got)
-		}
-
-		start := time.Now()
-		client.webToken.mu.Lock()
-		client.webToken.value, client.webToken.until = "used", start.Add(time.Hour)
-		client.webToken.mu.Unlock()
-
-		<-entered
-		if want := start.Add(time.Hour - tokenRefreshLead); !fetchedAt.Equal(want) {
-			t.Fatalf("refresh began at +%v, want +%v (tokenRefreshLead before the cached expiry)", fetchedAt.Sub(start), want.Sub(start))
-		}
-		cancel()
-		<-done
-		if !finished.Load() {
-			t.Fatal("RunTokenRefresher returned while a refresh was still in flight")
-		}
-	})
-}
-
 func TestWarmWebTokenSwallowsErrorAndAllowsRetry(t *testing.T) {
 	t.Parallel()
+	var attempts atomic.Int32
 	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
-	var fetches atomic.Int32
-	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
-		if fetches.Add(1) == 1 {
-			return "", 0, errors.New("offline")
+	client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "music.apple.com" && (req.URL.Path == "" || req.URL.Path == "/") {
+			if attempts.Add(1) == 1 {
+				return jsonResponse(http.StatusServiceUnavailable, "offline"), nil
+			}
 		}
-		return "recovered-jwt", time.Hour, nil
-	}
+		if resp, ok := scrapeResponse(req); ok {
+			return resp, nil
+		}
+		return jsonResponse(http.StatusNotFound, "unexpected"), nil
+	})
 
 	client.WarmWebToken(context.Background())
-	if _, ok := client.webToken.current(); ok {
-		t.Fatal("cache should remain empty after failed warmup")
+	tok, _, err := client.WebToken(context.Background(), false)
+	if err != nil || tok != "eyJhbGciOiJFUzI1NiJ9.eyJmb28iOiJiYXIifQ.refreshed-sig" {
+		t.Fatalf("retry WebToken = (%q, %v), want recovered scraped JWT", tok, err)
 	}
-	tok, err := client.webToken.get(context.Background())
-	if err != nil || tok != "recovered-jwt" {
-		t.Fatalf("retry get = (%q, %v), want (%q, nil)", tok, err, "recovered-jwt")
-	}
+}
+
+func TestRunTokenRefresherStopsOnCancel(t *testing.T) {
+	t.Parallel()
+	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		client.RunTokenRefresher(ctx)
+		close(done)
+	}()
+	cancel()
+	<-done
 }

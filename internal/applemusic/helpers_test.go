@@ -1,6 +1,7 @@
 package applemusic
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,21 +22,29 @@ const testWebToken = "cached-token"
 // test. Give those fixtures a fast gate explicitly (64 in parallel, 64 per
 // second) instead of the production rate; production still treats a
 // max_parallel_requests <= 0 as 1.
-func newTestCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogClient {
+func newTestCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, extra ...CatalogOption) *CatalogClient {
 	if cfg.MaxParallelRequests <= 0 {
 		cfg.MaxParallelRequests = 64
 	}
-	c := NewCatalogClient(cfg, logger)
-	c.gate = limits.NewRequestGate(cfg.MaxParallelRequests, 64, 64)
-	return c
+	opts := append([]CatalogOption{withRequestGate(limits.NewRequestGate(cfg.MaxParallelRequests, 64, 64))}, extra...)
+	return NewCatalogClient(cfg, logger, opts...)
 }
 
 // newTestClient returns a client whose requests reach respond in memory through
 // a RoundTripper while keeping the client's CheckRedirect and headers intact.
-// The web token cache starts holding testWebToken for an hour.
+// The web token cache starts holding testWebToken and falls back to scraping on
+// forced 401 refresh.
 func newTestClient(t *testing.T, cfg config.CatalogConfig, respond func(*http.Request) *http.Response) *CatalogClient {
 	t.Helper()
-	client := newTestCatalogClient(cfg, slog.Default())
+	client := newTestCatalogClient(cfg, slog.Default(), withDeveloperTokenProvider(func(ctx context.Context, forceRefresh bool) (string, time.Time, error) {
+		if err := ctx.Err(); err != nil {
+			return "", time.Time{}, err
+		}
+		if forceRefresh {
+			return "", time.Time{}, nil
+		}
+		return testWebToken, time.Now().Add(time.Hour), nil
+	}))
 	client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if err := req.Context().Err(); err != nil {
 			return nil, err
@@ -59,7 +68,6 @@ func newTestClient(t *testing.T, cfg config.CatalogConfig, respond func(*http.Re
 		}
 		return resp, nil
 	})
-	client.webToken.value, client.webToken.until = testWebToken, time.Now().Add(time.Hour)
 	return client
 }
 
