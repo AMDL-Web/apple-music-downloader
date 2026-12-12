@@ -187,8 +187,14 @@ One thing is reliable: the **order** returned by `sort=-dateAdded`.
 
 So the watcher records the ids of the newest batch of songs as an anchor, and on each pass
 walks back through the pages until it sees the oldest anchored song again. Anything above
-that boundary and not in the anchor is new. No clock is involved, so clock drift cannot
-affect it, and the answer is exact rather than approximate.
+that boundary and absent from the anchor is new. The comparison uses library IDs and
+server order, so local clock drift has no effect.
+
+The watcher uses the bounded song scan from `ampapi/library`. Adjacent pages share one
+song. If a page moves past that song, repeats another ID or has missing data, the pass
+fails before submitting jobs or replacing the anchor. The next pass starts from the
+previous anchor. This catches offset shifts during a scan, though the listing can still
+change between requests.
 
 Enabling it for the first time only drops the anchor and submits **nothing** — everything
 already in the library at that moment counts as existing. Backfilling an entire library was

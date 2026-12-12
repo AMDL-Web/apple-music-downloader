@@ -30,7 +30,10 @@ metadata, manifests, and FairPlay keys resolve) → encrypted input → fragment
 decrypt → pure-Go streaming progressive M4A muxer (reserving a head `free` slot sized
 from the cached cover, track duration, and ~16 KiB cushion, with inline bitstream
 verification) → container layout check → zero-copy faststart head-`moov` tagging → final
-save. No plaintext whole track is ever written to disk. Flatten, verify and tag all happen
+save. The progressive M4A path uses `download.ProgressiveM4A` from amcore to stage the
+mux in a private file and install it only after the stream completes. A canceled or
+failed mux preserves any prior output. AMDL owns transfer checkpoints, verification,
+ReplayGain, tagging, FLAC conversion and the final destination. Flatten, verify and tag all happen
 in `download.temp_dir`, so a possibly slow downloads volume only ever sees one sequential
 write.
 
