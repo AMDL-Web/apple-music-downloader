@@ -179,3 +179,21 @@ test('itemStatusView and jobWaitSummary surface active wait_notice and drop it o
   assert.equal(summary.count, 2);
   assert.match(summary.text, /^2 tracks · Cover CDN slow, switching edge \(8s\)$/);
 });
+
+test('activityView distinguishes artist photo failures from album cover failures', () => {
+  const artist = activityView({
+    type: 'standalone_cover_failed',
+    phase: 'artist_cover',
+    message: 'save artist cover: Apple Music request failed: 500 Internal Server Error',
+  });
+  assert.equal(artist.role, 'warning');
+  assert.equal(artist.label, 'Artist photo failed');
+
+  const album = activityView({
+    type: 'standalone_cover_failed',
+    phase: 'album_cover',
+    message: 'save album cover: transfer stalled',
+  });
+  assert.equal(album.role, 'warning');
+  assert.equal(album.label, 'Cover failed');
+});

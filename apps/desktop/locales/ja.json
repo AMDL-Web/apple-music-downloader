@@ -892,6 +892,7 @@
   "activityLinkResolved": "リンクを解析しました",
   "activityMotionCoverFound": "アニメーションカバーを検出",
   "activityCoverUnavailable": "カバー画像を取得できません",
+  "activityArtistPhotoUnavailable": "アーティスト画像を取得できません",
   "activityTrackSavedSize": "{track} を保存 · {size}",
   "activityTrackSaved": "{track} を保存",
   "activityTrackAlreadyOnDisk": "{track} は既にディスクに存在します",

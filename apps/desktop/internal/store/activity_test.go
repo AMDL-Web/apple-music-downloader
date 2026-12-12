@@ -230,6 +230,14 @@ func TestDescribeActivitySanitizesErrorsAndRetries(t *testing.T) {
 		if !ok || coverKind != ActivityWarn || !strings.Contains(coverText, "No artwork") {
 			t.Fatalf("cover describe = (%q, %v, %v)", coverText, coverKind, ok)
 		}
+		artistText, artistKind, ok := describe(&Job{}, domain.Event{
+			Type:    domain.EventStandaloneCoverFailed,
+			Phase:   "artist_cover",
+			Message: "save artist cover: Apple Music request failed: 500 Internal Server Error",
+		})
+		if !ok || artistKind != ActivityWarn || !strings.Contains(artistText, "Artist photo not available") {
+			t.Fatalf("artist cover describe = (%q, %v, %v)", artistText, artistKind, ok)
+		}
 		hookText, hookKind, ok := describe(&Job{}, domain.Event{
 			Type:    domain.EventHookFailed,
 			Phase:   "notify",

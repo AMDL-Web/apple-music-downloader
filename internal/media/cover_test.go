@@ -440,6 +440,93 @@ func TestStandaloneCoverPlacement(t *testing.T) {
 	}
 }
 
+type fakeArtistNotFoundErr string
+
+func (e fakeArtistNotFoundErr) Error() string      { return string(e) }
+func (e fakeArtistNotFoundErr) NotFound() bool     { return true }
+func (e fakeArtistNotFoundErr) NonRetryable() bool { return true }
+
+// Regression test: compilation/synthetic album artists such as Apple's Various
+// Artists (ID 80204262) have no catalog artist page (HTTP 404). saveArtistCover
+// must treat 404 as "no artist photo available" instead of emitting a spurious
+// cover-unavailable warning, must not steal a track artist's photo for the
+// album artist folder, and must still report genuine non-404 errors as
+// artist_cover failures.
+func TestSaveArtistCoverCatalogNotFoundAndTrackArtistIsolation(t *testing.T) {
+	t.Parallel()
+	album := applemusic.Collection{ID: "1576634760", Name: "Soundtrack", Artist: "Various Artists"}
+	song := applemusic.Song{
+		ID:               "1576635258",
+		Name:             "Track 1",
+		AlbumID:          album.ID,
+		AlbumName:        album.Name,
+		AlbumArtist:      album.Artist,
+		AlbumArtistID:    "80204262",
+		ArtistID:         "1577495902",
+		ArtistName:       "Track Artist",
+		ArtworkURL:       "album-art",
+		AlbumArtworkURL:  "album-art",
+		ArtistArtworkURL: "track-artist-art",
+	}
+
+	t.Run("404 artist lookup succeeds silently without stealing track artist photo", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.CoverFormat = "jpg"
+		cfg.Download.MaxAttempts = 1
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				artistErr: fakeArtistNotFoundErr("Apple Music has no artist 80204262 in storefront cn (404)"),
+				cover: func(_ context.Context, url, format, _ string) ([]byte, error) {
+					return []byte(url + " " + format), nil
+				},
+				calls: calls,
+			},
+		})
+		albumDir, artistDir := libraryCoverDirs(cfg, album)
+		if err := d.saveStandaloneCovers(t.Context(), song, applemusic.TypeAlbum, "cn", albumDir, artistDir); err != nil {
+			t.Fatalf("saveStandaloneCovers() error = %v, want nil on 404 artist", err)
+		}
+		want := map[string]string{
+			"library/Various Artists/Soundtrack/cover.jpg": "album-art jpg",
+		}
+		if got := treeContents(t, cfg.Download.DownloadsDir); !maps.Equal(got, want) {
+			t.Fatalf("files = %v, want %v", got, want)
+		}
+		if !slices.Contains(calls.list(), "artist info cn/80204262") {
+			t.Fatalf("expected catalog.Artist lookup for album artist 80204262, calls = %v", calls.list())
+		}
+	})
+
+	t.Run("non-404 artist lookup still reports artist_cover phase error", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.CoverFormat = "jpg"
+		cfg.Download.MaxAttempts = 1
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				artistErr: errors.New("Apple Music request failed: 500 Internal Server Error"),
+				cover: func(_ context.Context, url, format, _ string) ([]byte, error) {
+					return []byte(url + " " + format), nil
+				},
+			},
+		})
+		albumDir, artistDir := libraryCoverDirs(cfg, album)
+		err := d.saveStandaloneCovers(t.Context(), song, applemusic.TypeAlbum, "cn", albumDir, artistDir)
+		if err == nil {
+			t.Fatal("saveStandaloneCovers() error = nil, want 500 error")
+		}
+		if phase := standaloneCoverErrorPhase(err); phase != "artist_cover" {
+			t.Fatalf("standaloneCoverErrorPhase(%v) = %q, want %q", err, phase, "artist_cover")
+		}
+	})
+}
+
 // writeTestFile writes body at path, creating its folders.
 func writeTestFile(t *testing.T, path, body string) {
 	t.Helper()

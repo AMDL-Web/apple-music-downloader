@@ -435,6 +435,12 @@ export function activityView(entry) {
   const message = errorSummary(entry && entry.message);
   const phase = entry && entry.phase ? String(entry.phase).replaceAll('_', ' ') : '';
   let text = message && message.toLowerCase() !== plain && !(type === 'item_unavailable' && message.toLowerCase() === 'unavailable') ? message : phase;
+  if (type === 'standalone_cover_failed') {
+    const rawMsg = String((entry && entry.message) || '').trim().toLowerCase();
+    if ((entry && entry.phase) === 'artist_cover' || rawMsg.startsWith('save artist cover:')) {
+      label = 'Artist photo failed';
+    }
+  }
   if (type === 'codec_fallback') {
     const payload = parseEventPayload(entry && entry.payload);
     const from = (payload && (payload.requested_codec || payload.from_codec)) || '';

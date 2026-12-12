@@ -892,6 +892,7 @@
   "activityLinkResolved": "連結已解析",
   "activityMotionCoverFound": "已找到動態封面",
   "activityCoverUnavailable": "無法取得封面",
+  "activityArtistPhotoUnavailable": "無法取得藝人照片",
   "activityTrackSavedSize": "{track} 已儲存 · {size}",
   "activityTrackSaved": "{track} 已儲存",
   "activityTrackAlreadyOnDisk": "{track} 已存在於本機",

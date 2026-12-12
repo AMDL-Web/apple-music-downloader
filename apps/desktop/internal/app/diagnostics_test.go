@@ -85,3 +85,23 @@ func TestBuildLocalFallbackZipSanitizesOnDiskServerLogs(t *testing.T) {
 		t.Fatalf("server.log leaked secrets: %q", files["server.log"])
 	}
 }
+
+func TestFirstExistingDir(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	notADir := filepath.Join(root, "file.txt")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(root, "Downloads")
+	if err := os.MkdirAll(wantDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := firstExistingDir("", filepath.Join(root, "missing"), notADir, wantDir, root)
+	if got != wantDir {
+		t.Fatalf("firstExistingDir() = %q, want %q", got, wantDir)
+	}
+	if empty := firstExistingDir("", filepath.Join(root, "missing"), notADir); empty != "" {
+		t.Fatalf("firstExistingDir(missing) = %q, want empty", empty)
+	}
+}
