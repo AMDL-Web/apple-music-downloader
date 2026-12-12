@@ -16,6 +16,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
+	"amdl/internal/pathformat"
 )
 
 const (
@@ -453,7 +454,7 @@ func playlistFolderNeedsAlbumArtist(pattern string) bool {
 		return false
 	}
 	for _, segment := range segments[:len(segments)-1] {
-		if segmentReferences(segment, "PrimaryAlbumArtist", "AlbumArtist") {
+		if pathformat.References(segment, "PrimaryAlbumArtist", "AlbumArtist") {
 			return true
 		}
 	}

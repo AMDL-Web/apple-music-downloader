@@ -6,6 +6,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/pathformat"
 )
 
 // libraryPlacement is where a song, album or artist track sits in the
@@ -155,10 +156,10 @@ func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir,
 	dirSegments := segments[:len(segments)-1]
 	albumIdx, artistIdx := len(dirSegments)-1, -1
 	for i, segment := range dirSegments {
-		if segmentReferences(segment, "AlbumName", "AlbumId") {
+		if pathformat.References(segment, "AlbumName", "AlbumId") {
 			albumIdx = i
 		}
-		if segmentReferences(segment, "AlbumArtist", "PrimaryAlbumArtist") {
+		if pathformat.References(segment, "AlbumArtist", "PrimaryAlbumArtist") {
 			artistIdx = i
 		}
 	}
