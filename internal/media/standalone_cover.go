@@ -73,7 +73,7 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 			defer wg.Done()
 			span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
 			if err := d.saveAlbumCover(ctx, song, albumDir, false); err != nil {
-				recordErr(err)
+				recordErr(standaloneCoverPhaseError{phase: "album_cover", err: err})
 				span.End("err", err.Error())
 			} else {
 				span.End()
@@ -86,7 +86,7 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 			defer wg.Done()
 			span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
 			if err := d.saveArtistCover(ctx, song, storefront, artistDir, false); err != nil {
-				recordErr(err)
+				recordErr(standaloneCoverPhaseError{phase: "artist_cover", err: err})
 				span.End("err", err.Error())
 			} else {
 				span.End()
@@ -99,7 +99,7 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 			defer wg.Done()
 			span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
 			if err := d.saveAlbumMotionCovers(ctx, storefront, song.AlbumID, albumDir, false); err != nil {
-				recordErr(err)
+				recordErr(standaloneCoverPhaseError{phase: "motion_cover", err: err})
 				span.End("err", err.Error())
 			} else {
 				span.End()
@@ -135,7 +135,10 @@ func (d *Downloader) saveArtistCover(ctx context.Context, song applemusic.Song, 
 	}
 	if err := d.ensureStandaloneCover(ctx, filepath.Join(artistDir, "artist."+ext), func(ctx context.Context) (string, error) {
 		artistID := firstNonEmpty(song.AlbumArtistID, song.ArtistID)
-		artworkURL := firstNonEmpty(song.AlbumArtistArtworkURL, song.ArtistArtworkURL)
+		artworkURL := song.AlbumArtistArtworkURL
+		if artworkURL == "" && (song.AlbumArtistID == "" || song.AlbumArtistID == song.ArtistID) {
+			artworkURL = song.ArtistArtworkURL
+		}
 		if artworkURL != "" {
 			return artworkURL, nil
 		}
@@ -143,7 +146,17 @@ func (d *Downloader) saveArtistCover(ctx context.Context, song applemusic.Song, 
 			return "", nil
 		}
 		artist, err := d.catalog.Artist(ctx, storefront, artistID)
-		return artist.ArtworkURL, err
+		if err != nil {
+			if isCatalogNotFound(err) {
+				// Synthetic/compilation album artists (such as Apple's
+				// Various Artists ID 80204262) and unindexed artists return
+				// HTTP 404 from /catalog/{sf}/artists/{id}; treat that the
+				// same as an artist with no photo rather than a cover error.
+				return "", nil
+			}
+			return "", err
+		}
+		return artist.ArtworkURL, nil
 	}, replace); err != nil {
 		return fmt.Errorf("save artist cover: %w", err)
 	}
@@ -217,4 +230,48 @@ func standaloneCoverExt(format string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported cover format %q", format)
 	}
+}
+
+type standaloneCoverPhaseError struct {
+	phase string
+	err   error
+}
+
+func (e standaloneCoverPhaseError) Error() string { return e.err.Error() }
+func (e standaloneCoverPhaseError) Unwrap() error { return e.err }
+
+// standaloneCoverErrorPhase returns the phase when err represents a single
+// cover kind (album_cover, artist_cover, motion_cover), or "" when multiple
+// distinct cover kinds failed together.
+func standaloneCoverErrorPhase(err error) string {
+	var phase string
+	var walk func(error) bool
+	walk = func(cur error) bool {
+		if cur == nil {
+			return true
+		}
+		if pe, ok := cur.(standaloneCoverPhaseError); ok {
+			if phase == "" {
+				phase = pe.phase
+			} else if phase != pe.phase {
+				phase = ""
+				return false
+			}
+			return true
+		}
+		if joined, ok := cur.(interface{ Unwrap() []error }); ok {
+			for _, sub := range joined.Unwrap() {
+				if !walk(sub) {
+					return false
+				}
+			}
+			return true
+		}
+		if single, ok := cur.(interface{ Unwrap() error }); ok {
+			return walk(single.Unwrap())
+		}
+		return true
+	}
+	walk(err)
+	return phase
 }

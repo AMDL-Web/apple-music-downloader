@@ -70,7 +70,11 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventMotionArtworkResolved:
 		return locales.ActivityMotionCoverFound(), ActivityInfo, true
 	case domain.EventStandaloneCoverFailed:
-		return locales.ActivityCoverUnavailable() + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
+		label := locales.ActivityCoverUnavailable()
+		if e.Phase == "artist_cover" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(e.Message)), "save artist cover:") {
+			label = locales.ActivityArtistPhotoUnavailable()
+		}
+		return label + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventItemCompleted:
 		if it.FileSize > 0 {
 			return locales.ActivityTrackSavedSize(track, format.Bytes(it.FileSize)), ActivityDone, true

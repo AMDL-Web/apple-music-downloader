@@ -2550,6 +2550,7 @@
   "activityLinkResolved": "Link resolved",
   "activityMotionCoverFound": "Motion cover found",
   "activityCoverUnavailable": "Cover not available",
+  "activityArtistPhotoUnavailable": "Artist photo not available",
   "activityTrackSavedSize": "{track} saved · {size}",
   "@activityTrackSavedSize": {
     "placeholders": {

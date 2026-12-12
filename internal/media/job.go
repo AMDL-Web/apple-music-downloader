@@ -321,6 +321,8 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 						eventCtx, cancel = context.WithTimeout(context.WithoutCancel(coverCtx), terminalWriteTimeout)
 						defer cancel()
 					}
+					logging.FromContext(eventCtx, d.logger).Warn("standalone cover save failed; continuing",
+						"phase", phase, "error", coverErr)
 					_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: coverErr.Error()})
 				}
 				if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {

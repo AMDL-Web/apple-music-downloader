@@ -463,8 +463,11 @@ func (r *trackRun) saveStandaloneCovers(ctx context.Context) {
 		return
 	}
 	r.item.StatusMessage = "Standalone cover save failed; continuing download: " + err.Error()
+	phase := standaloneCoverErrorPhase(err)
+	logging.FromContext(ctx, r.d.logger).Warn("standalone cover save failed; continuing download",
+		"item_id", r.item.ID, "adam_id", r.item.AdamID, "phase", phase, "error", err)
 	_ = r.reporter.UpdateItem(ctx, &r.item)
-	_ = r.reporter.Event(ctx, domain.Event{JobID: r.job.ID, ItemID: r.item.ID, Type: domain.EventStandaloneCoverFailed, Message: err.Error(), Payload: domain.MarshalEventPayload(r.item, map[string]any{"message": err.Error()})})
+	_ = r.reporter.Event(ctx, domain.Event{JobID: r.job.ID, ItemID: r.item.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: err.Error(), Payload: domain.MarshalEventPayload(r.item, map[string]any{"message": err.Error()})})
 }
 
 // enrichAwait waits for a track's asynchronous cover and lyrics fetches and

@@ -205,6 +205,7 @@ type fakeDownloaderCatalog struct {
 	songsByISRC      map[string][]applemusic.Song
 	isrcErr          error
 	artist           applemusic.Artist
+	artistErr        error
 	cover            func(ctx context.Context, url, format, size string) ([]byte, error)
 	motionArtwork    applemusic.MotionArtwork
 	motionArtworkErr error
@@ -314,6 +315,9 @@ func (f fakeDownloaderCatalog) ArtistDiscography(_ context.Context, storefront, 
 
 func (f fakeDownloaderCatalog) Artist(_ context.Context, storefront, id string) (applemusic.Artist, error) {
 	f.calls.add("artist info " + storefront + "/" + id)
+	if f.artistErr != nil {
+		return applemusic.Artist{}, f.artistErr
+	}
 	return f.artist, nil
 }
 

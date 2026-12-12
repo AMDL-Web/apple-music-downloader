@@ -892,6 +892,7 @@
   "activityLinkResolved": "链接已解析",
   "activityMotionCoverFound": "已找到动态封面",
   "activityCoverUnavailable": "封面不可用",
+  "activityArtistPhotoUnavailable": "艺人头像不可用",
   "activityTrackSavedSize": "{track} 已保存 · {size}",
   "activityTrackSaved": "{track} 已保存",
   "activityTrackAlreadyOnDisk": "{track} 已存在于本地",

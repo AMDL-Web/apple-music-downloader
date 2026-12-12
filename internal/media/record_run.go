@@ -344,6 +344,8 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 			eventCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
 			defer cancel()
 		}
+		logging.FromContext(eventCtx, d.logger).Warn("standalone cover save failed; continuing",
+			"phase", phase, "error", err)
 		_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: err.Error()})
 		return domain.CoverFailed
 	}

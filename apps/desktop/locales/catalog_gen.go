@@ -10729,6 +10729,18 @@ func (msgs Messages) ActivityCoverUnavailable() string {
 	return Catalog.Format(msgs.locale, "activityCoverUnavailable", nil)
 }
 
+// ActivityArtistPhotoUnavailable says "Artist photo not available"
+// in the language the app shows.
+func ActivityArtistPhotoUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).ActivityArtistPhotoUnavailable() })
+}
+
+// ActivityArtistPhotoUnavailable says "Artist photo not available"
+// in the language of msgs.
+func (msgs Messages) ActivityArtistPhotoUnavailable() string {
+	return Catalog.Format(msgs.locale, "activityArtistPhotoUnavailable", nil)
+}
+
 // ActivityTrackSavedSize says "{track} saved · {size}"
 // in the language the app shows.
 func ActivityTrackSavedSize(track string, size string) string {
