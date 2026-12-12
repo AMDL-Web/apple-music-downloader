@@ -72,6 +72,13 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		}
 	}()
 
+	var rgObserver *alacLoudnessObserver
+	var sampleObserver ammp4.SampleStreamHandler
+	if opts.measureReplayGain {
+		rgObserver = newALACLoudnessObserver(opts.workers)
+		sampleObserver = rgObserver
+	}
+
 	res, err := ammp4.DecryptToProgressiveM4A(ctx, r, f, keyOf, ammp4.ProgressiveDecryptOptions{
 		MaxMdatBytes:       maxDirectFragmentMdatBytes,
 		VerifyInline:       opts.verifyInline,
@@ -83,6 +90,7 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		Workers:            opts.workers,
 		OnProgress:         opts.onProgress,
 		AfterInput:         opts.afterInput,
+		SampleObserver:     sampleObserver,
 	})
 	if err != nil {
 		return progressiveMuxResult{}, err
@@ -93,10 +101,18 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		return progressiveMuxResult{}, fmt.Errorf("progressive mux: close output: %w", err)
 	}
 
+	var pcmLoudness *trackLoudness
+	if rgObserver != nil {
+		if l, ok := rgObserver.Result(); ok {
+			pcmLoudness = &l
+		}
+	}
+
 	return progressiveMuxResult{
 		codec:         res.Codec,
 		check:         inlineCheckFromAMCore(res.InlineVerify),
 		appleLoudness: res.Loudness,
+		pcmLoudness:   pcmLoudness,
 	}, nil
 }
 

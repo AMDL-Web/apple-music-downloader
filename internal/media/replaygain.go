@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
@@ -701,6 +702,265 @@ func computeAlbumReplayGain(tracks []trackLoudness) (albumGainDB, albumPeak floa
 	return replayGainTargetLUFS - ungatedLUFS, albumPeak, true
 }
 
+const (
+	alacLoudnessMinPacketsPerWorker = 4
+	alacLoudnessMaxBatchPackets     = 64
+)
+
+var activeALACLoudnessCompute atomic.Int32
+
+type alacLoudnessWorker struct {
+	dec    *ammp4.ALACDecoder
+	chans  [][]int32
+	err    error
+	errIdx int
+}
+
+// alacLoudnessAnalyzer decodes ALAC packet batches into planar PCM and feeds
+// them in exact chronological order into a BS.1770-4 loudnessMeter. Large
+// batches decode ALAC packets in parallel across available CPU cores while
+// bounding peak scratch memory per chunk and keeping results bit-identical to
+// sequential decoding.
+type alacLoudnessAnalyzer struct {
+	params   ammp4.ALACParams
+	channels int
+	workers  int
+	meter    *loudnessMeter
+	seqDec   *ammp4.ALACDecoder
+	pool     []alacLoudnessWorker
+}
+
+func newALACLoudnessAnalyzer(params ammp4.ALACParams, sampleRate, requestedWorkers int) (*alacLoudnessAnalyzer, error) {
+	if params.Channels < 1 || params.Channels > 2 {
+		return nil, fmt.Errorf("replaygain: unsupported ALAC channel count %d", params.Channels)
+	}
+	meter, err := newLoudnessMeter(sampleRate, int(params.Channels), int(params.SampleSize))
+	if err != nil {
+		return nil, err
+	}
+	seqDec, err := ammp4.NewALACDecoder(params)
+	if err != nil {
+		return nil, fmt.Errorf("init ALAC decoder: %w", err)
+	}
+	return &alacLoudnessAnalyzer{
+		params:   params,
+		channels: int(params.Channels),
+		workers:  requestedWorkers,
+		meter:    meter,
+		seqDec:   seqDec,
+	}, nil
+}
+
+func (a *alacLoudnessAnalyzer) WritePackets(ctx context.Context, packets [][]byte) error {
+	for off := 0; off < len(packets); off += alacLoudnessMaxBatchPackets {
+		end := min(off+alacLoudnessMaxBatchPackets, len(packets))
+		if err := a.writeChunk(ctx, packets[off:end], off); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte, baseIdx int) error {
+	if len(packets) == 0 {
+		return nil
+	}
+	active := int(activeALACLoudnessCompute.Add(1))
+	defer activeALACLoudnessCompute.Add(-1)
+
+	maxW := resolveFLACMaxWorkers(a.workers)
+	numWorkers := 1
+	if maxW > 1 && len(packets) >= alacLoudnessMinPacketsPerWorker*2 {
+		budget := maxW
+		if active > 1 {
+			budget = max(1, maxW/active)
+		}
+		numWorkers = min(budget, len(packets)/alacLoudnessMinPacketsPerWorker)
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	if numWorkers <= 1 {
+		for i, pkt := range packets {
+			if i&31 == 0 && ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+			if len(pkt) == 0 {
+				continue
+			}
+			chans, n, err := decodeALACPacketWithFallback(a.seqDec, a.params, pkt)
+			if err != nil {
+				return fmt.Errorf("decode ALAC packet %d: %w", baseIdx+i, err)
+			}
+			a.meter.WritePlanar(chans, n)
+		}
+		return nil
+	}
+
+	if len(a.pool) < numWorkers {
+		prev := len(a.pool)
+		grown := make([]alacLoudnessWorker, numWorkers)
+		copy(grown, a.pool)
+		for i := prev; i < numWorkers; i++ {
+			dec, err := ammp4.NewALACDecoder(a.params)
+			if err != nil {
+				return fmt.Errorf("init ALAC worker decoder: %w", err)
+			}
+			grown[i] = alacLoudnessWorker{
+				dec:   dec,
+				chans: make([][]int32, a.channels),
+			}
+		}
+		a.pool = grown
+	}
+
+	base := len(packets) / numWorkers
+	rem := len(packets) % numWorkers
+	runWorker := func(workerIdx, start, end int) {
+		w := &a.pool[workerIdx]
+		for c := range a.channels {
+			w.chans[c] = w.chans[c][:0]
+		}
+		w.err = nil
+		w.errIdx = 0
+		for i := start; i < end; i++ {
+			if (i-start)&15 == 0 && ctx != nil {
+				if err := ctx.Err(); err != nil {
+					w.err = err
+					w.errIdx = baseIdx + i
+					return
+				}
+			}
+			pkt := packets[i]
+			if len(pkt) == 0 {
+				continue
+			}
+			chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, pkt)
+			if err != nil {
+				w.err = err
+				w.errIdx = baseIdx + i
+				return
+			}
+			if n <= 0 {
+				continue
+			}
+			for c := range a.channels {
+				w.chans[c] = append(w.chans[c], chans[c][:n]...)
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(numWorkers - 1)
+	for worker := 1; worker < numWorkers; worker++ {
+		start := worker*base + min(worker, rem)
+		end := start + base
+		if worker < rem {
+			end++
+		}
+		go func(worker, start, end int) {
+			defer wg.Done()
+			runWorker(worker, start, end)
+		}(worker, start, end)
+	}
+
+	end0 := base
+	if rem > 0 {
+		end0++
+	}
+	runWorker(0, 0, end0)
+	wg.Wait()
+
+	for worker := range numWorkers {
+		w := &a.pool[worker]
+		if w.err != nil {
+			if errors.Is(w.err, context.Canceled) || errors.Is(w.err, context.DeadlineExceeded) {
+				return w.err
+			}
+			return fmt.Errorf("decode ALAC packet %d: %w", w.errIdx, w.err)
+		}
+		if len(w.chans[0]) > 0 {
+			a.meter.WritePlanar(w.chans, len(w.chans[0]))
+		}
+	}
+	return nil
+}
+
+func (a *alacLoudnessAnalyzer) Result() (trackLoudness, bool) {
+	if a == nil || a.meter == nil {
+		return trackLoudness{}, false
+	}
+	return a.meter.Result()
+}
+
+// alacLoudnessObserver implements ammp4.SampleStreamHandler so progressive ALAC
+// M4A downloads measure ITU-R BS.1770-4 loudness inline while decrypting
+// fragments during network transfer, avoiding a post-download file re-read.
+type alacLoudnessObserver struct {
+	workers  int
+	analyzer *alacLoudnessAnalyzer
+	failed   bool
+}
+
+func newALACLoudnessObserver(workers int) *alacLoudnessObserver {
+	return &alacLoudnessObserver{workers: workers}
+}
+
+func (o *alacLoudnessObserver) OnInit(info ammp4.SampleStreamInfo) error {
+	if info.Codec != "alac" || info.ALAC == nil {
+		return nil
+	}
+	params := *info.ALAC
+	if params.Channels < 1 || params.Channels > 2 {
+		return nil
+	}
+	sampleRate := int(info.ALACSampleRate)
+	if sampleRate <= 0 {
+		sampleRate = int(info.Timescale)
+	}
+	if sampleRate <= 0 {
+		sampleRate = int(params.SampleRate)
+	}
+	if sampleRate <= 0 {
+		o.failed = true
+		return nil
+	}
+	a, err := newALACLoudnessAnalyzer(params, sampleRate, o.workers)
+	if err != nil {
+		o.failed = true
+		return nil
+	}
+	o.analyzer = a
+	return nil
+}
+
+func (o *alacLoudnessObserver) OnSamples(ctx context.Context, samples [][]byte, _ int) error {
+	if o.failed || o.analyzer == nil || len(samples) == 0 {
+		return nil
+	}
+	if err := o.analyzer.WritePackets(ctx, samples); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		// Keep ReplayGain measurement non-fatal to progressive M4A output on
+		// corrupt ALAC packets so the download itself still commits cleanly.
+		o.failed = true
+		o.analyzer = nil
+		return nil
+	}
+	return nil
+}
+
+func (o *alacLoudnessObserver) Result() (trackLoudness, bool) {
+	if o.failed || o.analyzer == nil {
+		return trackLoudness{}, false
+	}
+	return o.analyzer.Result()
+}
+
 // analyzeALACFileLoudness decodes a progressive ALAC .m4a file in pure Go via
 // amcore-hiro-go/mp4.ALACDecoder and measures its BS.1770-4 loudness and peak.
 func analyzeALACFileLoudness(ctx context.Context, path string) (trackLoudness, bool, error) {
@@ -740,17 +1000,32 @@ func analyzeALACFileLoudness(ctx context.Context, path string) (trackLoudness, b
 	if sampleRate <= 0 {
 		return trackLoudness{}, false, errors.New("replaygain: ALAC track reports no sample rate")
 	}
-	meter, err := newLoudnessMeter(sampleRate, int(params.Channels), int(params.SampleSize))
+	analyzer, err := newALACLoudnessAnalyzer(params, sampleRate, 0)
 	if err != nil {
 		return trackLoudness{}, false, err
-	}
-	dec, err := ammp4.NewALACDecoder(params)
-	if err != nil {
-		return trackLoudness{}, false, fmt.Errorf("init ALAC decoder: %w", err)
 	}
 
 	win := &seqWindowReader{r: f, buf: make([]byte, progressiveMuxWriteBufSize)}
 	var pktScratch []byte
+	var batchBuf []byte
+	batchLens := make([]int, 0, alacLoudnessMaxBatchPackets)
+	batchPkts := make([][]byte, 0, alacLoudnessMaxBatchPackets)
+	flushBatch := func() error {
+		if len(batchLens) == 0 {
+			return nil
+		}
+		batchPkts = batchPkts[:0]
+		off := 0
+		for _, sz := range batchLens {
+			batchPkts = append(batchPkts, batchBuf[off:off+sz])
+			off += sz
+		}
+		err := analyzer.WritePackets(ctx, batchPkts)
+		batchBuf = batchBuf[:0]
+		batchLens = batchLens[:0]
+		return err
+	}
+
 	for i, loc := range audioTrack.Samples {
 		if i&31 == 0 && ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -764,13 +1039,18 @@ func analyzeALACFileLoudness(ctx context.Context, path string) (trackLoudness, b
 		if err != nil {
 			return trackLoudness{}, false, fmt.Errorf("read ALAC packet %d: %w", i, err)
 		}
-		chans, n, err := decodeALACPacketWithFallback(dec, params, pkt)
-		if err != nil {
-			return trackLoudness{}, false, fmt.Errorf("decode ALAC packet %d: %w", i, err)
+		batchBuf = append(batchBuf, pkt...)
+		batchLens = append(batchLens, len(pkt))
+		if len(batchLens) >= alacLoudnessMaxBatchPackets {
+			if err := flushBatch(); err != nil {
+				return trackLoudness{}, false, err
+			}
 		}
-		meter.WritePlanar(chans, n)
 	}
-	res, ok := meter.Result()
+	if err := flushBatch(); err != nil {
+		return trackLoudness{}, false, err
+	}
+	res, ok := analyzer.Result()
 	return res, ok, nil
 }
 

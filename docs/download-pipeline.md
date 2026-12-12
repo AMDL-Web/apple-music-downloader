@@ -174,8 +174,11 @@ ReplayGain 2.0 tags (`-18 LUFS`, sample peak) purely in Go with zero external to
 stereo downloads (multichannel Dolby Atmos `ec3` and AC-3 `ac3` are skipped):
 
 - **Lossless (`alac` / `flac`)**: exact ITU-R BS.1770-4 / EBU R128 K-weighted gated loudness
-  and sample peak. Streaming ALAC-to-FLAC downloads feed decoded PCM inline during encoding
-  with zero extra decode pass; ALAC-to-M4A decodes the staged temp file once in pure Go.
+  and sample peak. Both streaming ALAC-to-FLAC and streaming ALAC-to-M4A compute loudness
+  inline during live fragment decryption (overlapped with network download via
+  `amcore-hiro-go/mp4` `SampleObserver` and adaptive multi-core ALAC packet decoding),
+  avoiding any post-download file re-read; disk-based fallback analysis (used on partial
+  album retries) also decodes ALAC in bounded multi-core batches.
 - **Lossy stereo (`aac`, `he`, `xhe`, binaural/downmix)**: derives track gain and sample peak
   from Apple's embedded `ludt/tlou` ITU-R BS.1770 measurement; album gain uses duration-weighted
   energy integration with BS.1770 relative gating (avoiding Apple's `alou = max(tlou)` bias).
