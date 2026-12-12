@@ -626,8 +626,8 @@ func TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload(t *testing.T) {
 		if err := d.finalizeTrackOutput(context.Background(), spy, trackOutput{
 			job: domain.Job{ID: "job-1"}, item: &domain.JobItem{ID: "item-1", JobID: "job-1"},
 			reporter: &recordingReporter{}, song: song, codec: "aac", quality: "256Kbps",
-			awaitEnrich: func(context.Context) (trackLyrics, []byte, error) {
-				return trackLyrics{embedded: "[00:01.00]hello async", lrc: "[00:01.00]sidecar"}, wantCover, nil
+			awaitEnrich: func(context.Context) (trackExtras, error) {
+				return trackExtras{lyrics: trackLyrics{embedded: "[00:01.00]hello async", lrc: "[00:01.00]sidecar"}, cover: wantCover}, nil
 			},
 			staged: stagedFile{size: 10}, outPath: filepath.Join(cfg.Download.DownloadsDir, "out.m4a"),
 			labels: enhancedOutputLabels,
@@ -661,11 +661,11 @@ type tagSpyMedia struct {
 	onStageFile func(path string, data []byte)
 }
 
-func (s *tagSpyMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
+func (s *tagSpyMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte) error {
 	if s.onTag != nil {
-		s.onTag(lyrics, cover)
+		s.onTag(extra.lyrics, cover)
 	}
-	return s.mediaBackend.tag(ctx, staged, song, lyrics, cover)
+	return s.mediaBackend.tag(ctx, staged, song, extra, cover)
 }
 
 func (s *tagSpyMedia) stageFile(path string, data []byte) (func() error, func(), error) {

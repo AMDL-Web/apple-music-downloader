@@ -768,6 +768,9 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 	sort.Strings(customKeys)
 	for _, k := range customKeys {
 		upper := strings.ToUpper(strings.TrimSpace(k))
+		if strings.EqualFold(upper, mp4ReleaseType) {
+			upper = "RELEASETYPE"
+		}
 		if upper == "" {
 			continue
 		}

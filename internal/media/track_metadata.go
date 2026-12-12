@@ -156,12 +156,19 @@ func (r *trackMetadataResolver) prefetchAlbums(ctx context.Context, songs []appl
 }
 
 func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Song, collectionType applemusic.URLType) (applemusic.Song, error) {
+	song, _, err := r.songWithAlbum(ctx, initial, collectionType)
+	return song, err
+}
+
+// songWithAlbum also returns the album used for playlist/station enrichment.
+// Library downloads already have their authoritative album in the placement.
+func (r *trackMetadataResolver) songWithAlbum(ctx context.Context, initial applemusic.Song, collectionType applemusic.URLType) (applemusic.Song, applemusic.Collection, error) {
 	// Reuse already-complete track metadata from single-song resolves and
 	// album/artist resolves fetched with extend[songs]=extendedAssetUrls.
 	// The name guard retains a defensive fallback for callers that provide
 	// only an Adam ID or unresolved track stub.
 	if canReuseResolvedTrack(initial, collectionType) {
-		return initial, nil
+		return initial, applemusic.Collection{}, nil
 	}
 
 	r.mu.Lock()
@@ -174,7 +181,7 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 		var err error
 		song, err = r.downloader.catalog.SongMetadata(ctx, r.storefront, initial.ID)
 		if err != nil {
-			return applemusic.Song{}, err
+			return applemusic.Song{}, applemusic.Collection{}, err
 		}
 	}
 	song = mergeResolvedSong(song, initial)
@@ -186,7 +193,7 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 		song = preserveCollectionTrackContext(song, initial)
 	}
 	if (collectionType != applemusic.TypePlaylist && collectionType != applemusic.TypeStation) || song.AlbumID == "" {
-		return song, nil
+		return song, applemusic.Collection{}, nil
 	}
 
 	// Playlist and station track payloads do not carry the collection-level
@@ -196,10 +203,13 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 	// historical best-effort enrichment, but share one album read across every
 	// track from that album and every concurrent worker in this job.
 	album, err := r.album(ctx, song.AlbumID)
-	if err == nil && len(album.Tracks) > 0 {
+	if err != nil {
+		return song, applemusic.Collection{}, nil
+	}
+	if len(album.Tracks) > 0 {
 		song = applemusic.EnrichWithAlbum(song, album)
 	}
-	return song, nil
+	return song, album, nil
 }
 
 func (r *trackMetadataResolver) album(ctx context.Context, albumID string) (applemusic.Collection, error) {

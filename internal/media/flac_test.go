@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,7 +98,8 @@ func TestTranscodeALACToFLACRoundTrip(t *testing.T) {
 			}
 			cfg := config.Default().Download
 			cfg.ArtistSeparator = "; "
-			tags := buildFLACTags(cfg, song, "[00:01.00]Hello FLAC")
+			cfg.DisabledTags = []string{"ARTISTSORT"}
+			tags := buildFLACTags(cfg, song, embeddedTags{lyrics: "[00:01.00]Hello FLAC", releaseType: "EP"})
 
 			res, err := transcodeALACToFLAC(context.Background(), m4aPath, flacPath, tc.level, tags, coverJPEG)
 			if err != nil {
@@ -183,6 +185,9 @@ func TestTranscodeALACToFLACRoundTrip(t *testing.T) {
 			_ = f2.Close()
 			if !gotSeek || !gotPic || !gotVC || !gotPad {
 				t.Fatalf("missing expected blocks: seek=%v pic=%v vc=%v pad=%v", gotSeek, gotPic, gotVC, gotPad)
+			}
+			if !slices.Contains(gotTags, flacTag{Key: "RELEASETYPE", Value: "EP"}) || slices.ContainsFunc(gotTags, func(tag flacTag) bool { return tag.Key == "ARTISTSORT" }) {
+				t.Fatalf("unexpected FLAC release or sort tags: %v", gotTags)
 			}
 			var gotArtists []string
 			for _, tag := range gotTags {

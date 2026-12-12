@@ -9,10 +9,7 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
-// multiValueArtistCustomKeys are replaced (rather than appended to) during a
-// full writeMetadata pass so re-tagging a file that already holds ARTISTS or
-// ALBUMARTISTS never duplicates tail values or leaves stale entries behind.
-var multiValueArtistCustomKeys = []string{"ARTISTS", "ALBUMARTISTS"}
+const mp4ReleaseType = "MusicBrainz Album Type"
 
 // writeMP4Tags merges tags into path using amcore-hiro-go/mp4.WriteTags while
 // preserving unspecified standard/custom atoms and any existing cnID atom.
@@ -20,14 +17,72 @@ func writeMP4Tags(path string, tags ammp4.TrackTags) error {
 	return ammp4.WriteTags(context.Background(), path, tags, ammp4.TagWriteOptions{})
 }
 
-// writeMP4MetadataContext performs a full metadata write via
-// amcore-hiro-go/mp4.WriteTags, replacing any pre-existing ARTISTS /
-// ALBUMARTISTS freeform atoms while preserving unrelated custom atoms and
-// existing cnID when tags.CatalogID <= 0.
-func writeMP4MetadataContext(ctx context.Context, path string, tags ammp4.TrackTags) error {
-	return ammp4.WriteTags(ctx, path, tags, ammp4.TagWriteOptions{
-		ReplaceCustomKeys: multiValueArtistCustomKeys,
-	})
+// A full write replaces the two multi-value artist credits even if they
+// shrink to one name. Explicitly disabled fields must also be removed from
+// the staged source, since WriteTags otherwise preserves unspecified atoms.
+func writeMP4MetadataContext(ctx context.Context, path string, tags ammp4.TrackTags, disabled []string) error {
+	opts := ammp4.TagWriteOptions{ReplaceCustomKeys: []string{"ARTISTS", "ALBUMARTISTS"}}
+	for _, key := range disabled {
+		var atom string
+		switch key {
+		case "TITLE":
+			tags.Title, atom = "", "\xa9nam"
+		case "ARTIST":
+			tags.Artist, atom = "", "\xa9ART"
+		case "ALBUM":
+			tags.Album, atom = "", "\xa9alb"
+		case "ALBUMARTIST":
+			tags.AlbumArtist, atom = "", "aART"
+		case "COMPOSER":
+			tags.Composer, atom = "", "\xa9wrt"
+		case "GENRE":
+			tags.Genre, atom = "", "\xa9gen"
+		case "TRACKNUMBER":
+			tags.TrackNumber, atom = 0, "trkn"
+		case "TRACKTOTAL":
+			tags.TrackTotal, atom = 0, "trkn"
+		case "DISCNUMBER":
+			tags.DiscNumber, atom = 0, "disk"
+		case "DISCTOTAL":
+			tags.DiscTotal, atom = 0, "disk"
+		case "DATE":
+			tags.Date, atom = "", "\xa9day"
+		case "COPYRIGHT":
+			tags.Copyright, atom = "", "cprt"
+		case "PUBLISHER":
+			tags.Publisher, atom = "", "\xa9pub"
+		case "TITLESORT":
+			tags.TitleSort, atom = "", "sonm"
+		case "ARTISTSORT":
+			tags.ArtistSort, atom = "", "soar"
+		case "ALBUMSORT":
+			tags.AlbumSort, atom = "", "soal"
+		case "ALBUMARTISTSORT":
+			tags.AlbumArtistSort, atom = "", "soaa"
+		case "COMPOSERSORT":
+			tags.ComposerSort, atom = "", "soco"
+		case "ITUNESALBUMID":
+			tags.AlbumID, atom = 0, "plID"
+		case "ITUNESARTISTID":
+			tags.ArtistID, atom = 0, "atID"
+		case "ITUNESCATALOGID":
+			tags.CatalogID, atom = 0, "cnID"
+		case "ITUNESADVISORY":
+			tags.Advisory, atom = 0, "rtng"
+		default:
+			if key == "RELEASETYPE" {
+				key = mp4ReleaseType
+			}
+			delete(tags.Custom, key)
+			delete(tags.MultiCustom, key)
+			opts.ReplaceCustomKeys = append(opts.ReplaceCustomKeys, key)
+			continue
+		}
+		// trkn and disk each pair a number with a total. WriteTags
+		// re-encodes the pair when either half is still enabled.
+		opts.DeleteAtoms = append(opts.DeleteAtoms, atom)
+	}
+	return ammp4.WriteTags(ctx, path, tags, opts)
 }
 
 // writeMP4LyricsWithLimit rewrites only the embedded lyrics atom while

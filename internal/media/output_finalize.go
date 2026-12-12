@@ -125,6 +125,12 @@ var enhancedOutputLabels = outputLabels{
 	integrityFailed: "integrity check failed", tagFailed: "write metadata", commitErr: "finalize output file",
 }
 
+// embeddedTags supplements the song with metadata resolved separately.
+type embeddedTags struct {
+	lyrics      string
+	releaseType string
+}
+
 // trackOutput is a decrypted, remuxed track on temp storage and everything
 // needed to finish it.
 type trackOutput struct {
@@ -205,12 +211,12 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	// Join the asynchronous cover and lyrics fetches right before staging
 	// lyrics sidecars and tagging so their network latency stays overlapped
 	// with media transfer, decryption, remuxing and integrity verification.
-	lyrics, cover := out.lyrics, out.cover
+	extras := trackExtras{lyrics: out.lyrics, cover: out.cover}
 	if out.awaitEnrich != nil {
 		waitStart := time.Now()
 		enrichWaitSpan := logging.BeginPerfSpan(ctx, d.logger, "enrich_wait")
 		var err error
-		lyrics, cover, err = out.awaitEnrich(ctx)
+		extras, err = out.awaitEnrich(ctx)
 		if out.timings != nil {
 			out.timings.enrichWait += time.Since(waitStart)
 		}
@@ -226,15 +232,16 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	var sidecars stagedSidecars
 	defer sidecars.discard()
 	for _, format := range d.cfg.Download.LyricsFiles {
-		if text := lyrics.sidecar(format); text != "" {
+		if text := extras.lyrics.sidecar(format); text != "" {
 			if err := sidecars.stage(backend, lyricsSidecarPath(out.outPath, format), []byte(text)); err != nil {
 				return fmt.Errorf("write lyrics file: %w", err)
 			}
 		}
 	}
-	embedded := ""
+	cover := extras.cover
+	embedded := embeddedTags{releaseType: extras.releaseType}
 	if d.cfg.Download.EmbedLyrics {
-		embedded = lyrics.embedded
+		embedded.lyrics = extras.lyrics.embedded
 	}
 	convertToFLAC := out.codec == "alac" && d.cfg.Download.LosslessFormat == config.LosslessFormatFLAC
 	alreadyFLAC := convertToFLAC && out.staged.codec == "flac"

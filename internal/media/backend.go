@@ -89,17 +89,17 @@ type mediaBackend interface {
 	// untouched until install.
 	stageFile(path string, data []byte) (install func() error, discard func(), err error)
 	// tag writes metadata, lyrics and cover art into the staged file.
-	tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error
+	tag(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte) error
 	// tagFLAC writes Vorbis Comment and optional PICTURE metadata into a staged
 	// native FLAC file (in-place inside its pre-reserved head slot when it fits,
 	// or via zero-reencode streaming copy fallback). Returns coverSkippedSize > 0
 	// when embedded cover exceeded FLAC's 16 MiB metadata block ceiling.
-	tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error)
+	tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte) (int, error)
 	// transcodeToFLAC losslessly converts a verified staged ALAC file into a
 	// tagged native FLAC staging file (with Vorbis Comment, optional picture
 	// block, and 16 KiB padding) and returns a cleanup callback for the new
 	// staging file.
-	transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error)
+	transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error)
 	// commit moves the staged file to outPath and returns its final size; see
 	// finalizeToOutput for why this is the only way a track reaches outPath.
 	commit(staged stagedFile, outPath string) (int64, error)
@@ -523,16 +523,16 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 	return stageFileAtomic(path, data)
 }
 
-func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
-	return m.d.mp4.writeMetadata(ctx, staged.path, song, lyrics, cover)
+func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte) error {
+	return m.d.mp4.writeMetadata(ctx, staged.path, song, extra, cover)
 }
 
-func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {
+func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte) (int, error) {
 	embedCover := cover
 	if !m.cfg().Download.EmbedCover {
 		embedCover = nil
 	}
-	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	tags := buildFLACTags(m.cfg().Download, song, extra)
 	var commitLimit *limits.Semaphore
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
@@ -540,7 +540,7 @@ func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemus
 	return writeFLACMetadata(ctx, staged.path, tags, embedCover, commitLimit)
 }
 
-func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error) {
+func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte, compressionLevel int) (stagedFile, flacTranscodeResult, func(), error) {
 	f, err := os.CreateTemp(m.cfg().Download.TempDir, "flat-*.flac")
 	if err != nil {
 		return stagedFile{}, flacTranscodeResult{}, nil, err
@@ -553,7 +553,7 @@ func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song 
 	if !m.cfg().Download.EmbedCover {
 		embedCover = nil
 	}
-	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	tags := buildFLACTags(m.cfg().Download, song, extra)
 	res, err := transcodeALACToFLAC(ctx, staged.path, flacPath, compressionLevel, tags, embedCover)
 	if err != nil {
 		cleanup()

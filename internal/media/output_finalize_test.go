@@ -194,12 +194,12 @@ type tagRecordingMedia struct {
 	taggedLyrics string
 }
 
-func (m *tagRecordingMedia) tag(_ context.Context, _ stagedFile, _ applemusic.Song, lyrics string, _ []byte) error {
-	m.tagged, m.taggedLyrics = true, lyrics
+func (m *tagRecordingMedia) tag(_ context.Context, _ stagedFile, _ applemusic.Song, extra embeddedTags, _ []byte) error {
+	m.tagged, m.taggedLyrics = true, extra.lyrics
 	return nil
 }
 
-func (sidecarOnlyMedia) tag(context.Context, stagedFile, applemusic.Song, string, []byte) error {
+func (sidecarOnlyMedia) tag(context.Context, stagedFile, applemusic.Song, embeddedTags, []byte) error {
 	return nil
 }
 
@@ -591,7 +591,7 @@ type replaceMedia struct {
 	tagErr, commitErr error
 }
 
-func (m replaceMedia) tag(context.Context, stagedFile, applemusic.Song, string, []byte) error {
+func (m replaceMedia) tag(context.Context, stagedFile, applemusic.Song, embeddedTags, []byte) error {
 	return m.tagErr
 }
 

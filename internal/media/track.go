@@ -105,10 +105,11 @@ type trackRun struct {
 	item  domain.JobItem
 	// initial is the track as the collection resolve produced it; song is the
 	// refreshed metadata the pipeline uses once resolveMetadata ran.
-	initial  applemusic.Song
-	song     applemusic.Song
-	target   trackTarget
-	metadata *trackMetadataResolver
+	initial     applemusic.Song
+	song        applemusic.Song
+	releaseType string
+	target      trackTarget
+	metadata    *trackMetadataResolver
 
 	// base is the job's reporter; reporter is the progress gate in front of it.
 	// Everything reports through the gate except publish itself. itemMu
@@ -420,10 +421,12 @@ func (r *trackRun) process(ctx context.Context) error {
 func (r *trackRun) resolveMetadata(ctx context.Context) error {
 	d, item := r.d, &r.item
 	attempts := clampAttempts(r.maxAttempts())
+	var album applemusic.Collection
 	song, metadataAttempts, err := retryValue(ctx, r.maxAttempts(), retryBackoff, func(attempt int) (applemusic.Song, error) {
 		d.setItemAttempt(ctx, r.reporter, item, "metadata", attempt, attempts, fmt.Sprintf("Fetching track metadata (%d/%d)", attempt, attempts))
 		stopWatch := r.d.watchSlowStage(ctx, r.d.slowThresholds().Resolve, domain.WaitCatalogSlow, "resolve", "waiting for Apple Music catalog metadata")
-		song, err := r.metadata.song(ctx, r.initial, r.target.collectionType)
+		song, resolvedAlbum, err := r.metadata.songWithAlbum(ctx, r.initial, r.target.collectionType)
+		album = resolvedAlbum
 		stopWatch()
 		return song, err
 	}, func(failure retryFailure) {
@@ -436,6 +439,10 @@ func (r *trackRun) resolveMetadata(ctx context.Context) error {
 	if metadataAttempts > 1 {
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "metadata", "", metadataAttempts)
 	}
+	if r.target.placement != nil {
+		album = r.target.placement.Album
+	}
+	r.releaseType = albumReleaseType(firstNonEmpty(album.Name, song.AlbumName), album.IsSingle)
 	r.song = song
 	item.Title = song.Name
 	item.Artist = song.ArtistName
@@ -470,7 +477,34 @@ func (r *trackRun) saveStandaloneCovers(ctx context.Context) {
 // enrichAwait waits for a track's asynchronous cover and lyrics fetches and
 // returns their results. A nil enrichAwait means the caller already supplied
 // lyrics and cover directly on trackOutput.
-type enrichAwait func(context.Context) (trackLyrics, []byte, error)
+type enrichAwait func(context.Context) (trackExtras, error)
+
+type trackExtras struct {
+	lyrics      trackLyrics
+	cover       []byte
+	releaseType string
+}
+
+func (r *trackRun) awaitExtras(ctx context.Context) (trackExtras, error) {
+	lyrics, cover, err := r.awaitEnrich(ctx)
+	return trackExtras{lyrics: lyrics, cover: cover, releaseType: r.releaseType}, err
+}
+
+// The album flag alone misses multi-track singles. Apple's explicit EP
+// suffix takes precedence, including on releases also marked as singles.
+func albumReleaseType(name string, isSingle bool) string {
+	name = strings.TrimSpace(name)
+	switch {
+	case strings.HasSuffix(name, " - EP"):
+		return "EP"
+	case isSingle || strings.HasSuffix(name, " - Single"):
+		return "Single"
+	case name != "":
+		return "Album"
+	default:
+		return ""
+	}
+}
 
 type coverResult struct {
 	data     []byte

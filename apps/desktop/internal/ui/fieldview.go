@@ -229,7 +229,17 @@ func (a *App) fieldRow(f *configField) {
 		}),
 	)
 	row.Children(func() {
-		ui.Row().Style(style.Gap(16), style.Align(style.Center)).Children(func() {
+		var header ui.Element
+		var expanded *ui.Signal[bool]
+		if f.kind == fieldTags {
+			expanded = ui.NewSignal(false)
+			header = ui.ButtonBase().Label(f.Label()).Checked(expanded.Get).OnClick(func() {
+				expanded.Set(!expanded.Peek())
+			}).Style(style.Cursor(style.CursorPointer), style.Width(style.Fill))
+		} else {
+			header = ui.Row()
+		}
+		header.Style(style.Gap(16), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 				help := f.Help()
 				renderProbe := func() {
@@ -311,11 +321,23 @@ func (a *App) fieldRow(f *configField) {
 					ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
 				}
 			})
-			if !wide {
+			if expanded != nil {
+				ui.Text(func() string {
+					total := len(f.options)
+					return fmt.Sprintf("%d / %d", total-len(strs(a.configVal(f.key))), total)
+				}).Style(monoStyle(12), style.TextColor(adaptiveInk.Muted))
+				ui.DynamicOn(expanded.Get, func(open bool) {
+					ui.Icon(pick(open, icChevronUp, icChevron)).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
+				})
+			} else if !wide {
 				a.fieldControl(f, off)
 			}
 		})
-		if wide {
+		if expanded != nil {
+			ui.Show(expanded.Get, func() {
+				ui.Column().Style(a.revealMotion()).Children(func() { a.tagField(f, off) })
+			})
+		} else if wide {
 			a.fieldControl(f, off)
 		}
 		if f.kind == fieldTemplate {
@@ -967,6 +989,42 @@ func (f *configField) withOption(items []string, value string, enabled bool) []s
 		}
 	}
 	return next
+}
+
+// tagField keeps every tag in a stable cell, including when unchecked.
+// The on-disk list stores exclusions so new tags are enabled by default.
+func (a *App) tagField(f *configField, off func() bool) {
+	ui.DynamicOn(func() int {
+		width := a.pageWidth() - settingsNavWidth - 2*(settingsPad+padCard)
+		return max(1, min(5, int(width/148)))
+	}, func(cols int) {
+		ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(4)).Children(func() {
+			for _, opt := range f.options {
+				key := valueText(opt.value)
+				on := func() bool { return !slices.Contains(strs(a.configVal(f.key)), key) }
+				b := ui.ButtonBase().Key(key).Label(key).Checked(on).Disabled(func() bool {
+					return off() || a.Store.Config.Saving[f.key]
+				}).Style(style.Height(27), style.Justify(style.Start), style.Align(style.Center), style.Gap(7), style.Cursor(style.CursorPointer))
+				b.OnClick(func() {
+					items := strs(a.Store.Config.Value(f.key))
+					a.Store.SetConfig(f.key, f.withOption(items, key, !slices.Contains(items, key)))
+					a.Sync()
+				})
+				b.Children(func() {
+					ui.Box().Style(style.Width(15), style.Height(15), style.Radius(4), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+						style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Accent), ui.LiveOpacity(func() float32 {
+							if on() {
+								return 1
+							}
+							return 0
+						}))
+					})
+					mono(key, 11.5)
+				})
+			}
+		})
+	})
 }
 
 // setField is a row of options to switch on and off; each change applies at

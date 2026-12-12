@@ -233,6 +233,23 @@ export const FIELDS = [
     help: 'e.g. "; " for paths and tags; blank keeps Apple’s wording.',
     defaultValue: '',
   },
+  {
+    key: 'download.disabled_tags',
+    section: 'files',
+    type: 'set',
+    label: 'Embedded tags',
+    help: 'Write checked tags to new M4A and FLAC downloads.',
+    defaultValue: [],
+    inverted: true,
+    options: [
+      'TITLE', 'ARTIST', 'ALBUM', 'ALBUMARTIST', 'COMPOSER',
+      'GENRE', 'TRACKNUMBER', 'TRACKTOTAL', 'DISCNUMBER', 'DISCTOTAL',
+      'DATE', 'RELEASETYPE', 'RELEASETIME', 'LABEL', 'PUBLISHER',
+      'PERFORMER', 'ARTISTS', 'ALBUMARTISTS', 'ISRC', 'UPC',
+      'TITLESORT', 'ARTISTSORT', 'ALBUMSORT', 'ALBUMARTISTSORT', 'COMPOSERSORT',
+      'COPYRIGHT', 'ITUNESALBUMID', 'ITUNESARTISTID', 'ITUNESCATALOGID', 'ITUNESADVISORY',
+    ].map((value) => ({ value, label: value })),
+  },
   // Lyrics & artwork
   {
     key: 'download.cover_size',
@@ -611,6 +628,7 @@ export function valueLabel(field, v) {
       return label(v);
     case 'list':
     case 'set':
+      if (field.inverted) return v?.length ? 'All except ' + v.map(label).join(', ') : 'All';
       return Array.isArray(v) && v.length ? v.map(label).join(', ') : 'None';
     case 'number':
       return field.unit ? `${v} ${field.unit}` : String(v);

@@ -170,7 +170,7 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 				TrackNumber: 1,
 				TrackCount:  10,
 			}
-			if err := pureProc.writeMetadata(context.Background(), purePath, song, "[00:00.50]hello", cover); err != nil {
+			if err := pureProc.writeMetadata(context.Background(), purePath, song, embeddedTags{lyrics: "[00:00.50]hello"}, cover); err != nil {
 				t.Fatalf("writeMetadata on pure-go M4A: %v", err)
 			}
 			tags := readTestMP4Tags(t, purePath)
@@ -268,7 +268,7 @@ func TestALACProgressiveMuxAddsMetadataShellWhenInitLacksUdta(t *testing.T) {
 	}
 
 	song := applemusic.Song{ID: "1490555703", Name: "nameless story", ArtistName: "岸田教団&THE明星ロケッツ", AlbumName: "nameless story EP", TrackNumber: 1}
-	if err := proc.writeMetadata(context.Background(), outPath, song, "[00:01.00]hello", nil); err != nil {
+	if err := proc.writeMetadata(context.Background(), outPath, song, embeddedTags{lyrics: "[00:01.00]hello"}, nil); err != nil {
 		t.Fatalf("writeMetadata on output whose input init lacked udta: %v", err)
 	}
 	tags := readTestMP4Tags(t, outPath)
@@ -382,7 +382,7 @@ func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
 			}
 
 			song := applemusic.Song{ID: "123456789", Name: "Apple Shaped", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
-			if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]hello", nil); err != nil {
+			if err := proc.writeMetadata(context.Background(), outPath, song, embeddedTags{lyrics: "[00:00.50]hello"}, nil); err != nil {
 				t.Fatalf("writeMetadata: %v", err)
 			}
 			tags := readTestMP4Tags(t, outPath)
@@ -1049,7 +1049,7 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 				ID: "149257852", Name: "Parity " + tc.name, ArtistName: "Test Artist",
 				AlbumName: "Test Album", AlbumID: "149257850", ArtistID: "123456", TrackNumber: 1,
 			}
-			if err := pureProc.writeMetadata(context.Background(), purePath, song, "[00:00.00]Hello", nil); err != nil {
+			if err := pureProc.writeMetadata(context.Background(), purePath, song, embeddedTags{lyrics: "[00:00.00]Hello"}, nil); err != nil {
 				t.Fatalf("writeMetadata(%s): %v", tc.name, err)
 			}
 			tags := readTestMP4Tags(t, purePath)
@@ -1502,7 +1502,7 @@ func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
 		}
 
 		// Tagging must reuse the reserved head slot in place (same inode, untouched mdat).
-		if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]Hello", cover); err != nil {
+		if err := proc.writeMetadata(context.Background(), outPath, song, embeddedTags{lyrics: "[00:00.50]Hello"}, cover); err != nil {
 			t.Fatalf("writeMetadata: %v", err)
 		}
 		postInfo, err := os.Stat(outPath)
@@ -1560,7 +1560,7 @@ func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
 		}
 
 		// Tagging must stream-remux to canonical [ftyp moov free(16KiB) mdat].
-		if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]Hello", cover); err != nil {
+		if err := proc.writeMetadata(context.Background(), outPath, song, embeddedTags{lyrics: "[00:00.50]Hello"}, cover); err != nil {
 			t.Fatalf("writeMetadata(overflow): %v", err)
 		}
 		postRaw, err := os.ReadFile(outPath)

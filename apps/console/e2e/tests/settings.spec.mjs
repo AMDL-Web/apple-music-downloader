@@ -159,3 +159,36 @@ test('verification and automatic downloads gate only their dependent controls', 
   await automatic.check();
   await expect(page.getByRole('textbox', { name: 'Check every' })).toBeEnabled();
 });
+
+test('embedded tag exclusions persist independently and can be cleared', async ({ page }) => {
+  await open(page, '#/settings?section=files&field=download.disabled_tags');
+  const toggle = page.getByRole('button', { name: 'Embedded tags', exact: true });
+  const tag = (name) => page.getByRole('checkbox', { name, exact: true });
+  const save = async () => {
+    const bar = page.getByRole('region', { name: 'Unsaved changes' });
+    await bar.getByRole('button', { name: 'Save' }).click();
+    await expect(bar).toBeHidden();
+    await page.reload();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+  };
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(tag('ARTISTSORT')).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await toggle.press('Enter');
+  await expect(tag('ARTISTSORT')).toBeChecked();
+  await tag('ARTISTSORT').uncheck();
+  await tag('RELEASETYPE').uncheck();
+  await toggle.click();
+  await expect(tag('RELEASETYPE')).toBeHidden();
+  await expect(toggle).toContainText('28 / 30');
+  await save();
+  await expect(tag('ARTISTSORT')).not.toBeChecked();
+  await expect(tag('RELEASETYPE')).not.toBeChecked();
+  await expect(tag('ARTIST')).toBeChecked();
+  await tag('ARTISTSORT').check();
+  await tag('RELEASETYPE').check();
+  await save();
+  await expect(tag('ARTISTSORT')).toBeChecked();
+  await expect(tag('RELEASETYPE')).toBeChecked();
+});

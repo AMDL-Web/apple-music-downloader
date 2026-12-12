@@ -182,7 +182,7 @@ func (d *Downloader) processLiveStation(
 	if d.cfg.Download.EmbedCover && info.ArtworkURL != "" {
 		cover, _ = backend.coverArt(ctx, []string{info.ArtworkURL}, embedFormat, embedSize)
 	}
-	if err := backend.tag(ctx, staged, song, "", cover); err != nil {
+	if err := backend.tag(ctx, staged, song, embeddedTags{}, cover); err != nil {
 		return d.failLiveStationItem(ctx, job, item, reporter, fmt.Errorf("tag live radio capture: %w", err))
 	}
 	if err := backend.mkdirAll(filepath.Dir(outPath)); err != nil {

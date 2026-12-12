@@ -4953,10 +4953,27 @@ components:
                 output path templates ({ArtistName}, {AlbumArtist}) and embedded
                 M4A ©ART / aART metadata tags, such as "; " or ", ". Empty keeps
                 Apple's original artistName string (multi-value ARTISTS and
-                ALBUMARTISTS freeform atoms are always written when Apple returns
+                ALBUMARTISTS freeform atoms are written by default when Apple returns
                 multiple structured artists). Must be at most 32 bytes and cannot
                 contain control characters or reserved filename characters
                 (/, \, <, >, :, ", |, ?, *).
+            disabled_tags:
+              type: array
+              default: []
+              description: >-
+                List each tag to omit from new M4A and FLAC downloads once. Cover art and
+                lyrics have separate controls. RELEASETYPE maps to the MusicBrainz
+                Album Type freeform atom on M4A.
+              items:
+                type: string
+                enum: [
+                  TITLE, ARTIST, ALBUM, ALBUMARTIST, COMPOSER,
+                  GENRE, TRACKNUMBER, TRACKTOTAL, DISCNUMBER, DISCTOTAL,
+                  DATE, RELEASETYPE, RELEASETIME, LABEL, PUBLISHER,
+                  PERFORMER, ARTISTS, ALBUMARTISTS, ISRC, UPC,
+                  TITLESORT, ARTISTSORT, ALBUMSORT, ALBUMARTISTSORT, COMPOSERSORT,
+                  COPYRIGHT, ITUNESALBUMID, ITUNESARTISTID, ITUNESCATALOGID, ITUNESADVISORY
+                ]
             temp_dir: {type: string}
             cover_size:
               type: string

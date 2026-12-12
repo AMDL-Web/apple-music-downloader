@@ -289,7 +289,7 @@ func TestWriteMetadataCatalogIDEdgeCases(t *testing.T) {
 				ArtistID:    "200000",
 				TrackNumber: 1,
 			}
-			if err := p.writeMetadata(context.Background(), path, song, "", nil); err != nil {
+			if err := p.writeMetadata(context.Background(), path, song, embeddedTags{}, nil); err != nil {
 				t.Fatalf("writeMetadata: %v", err)
 			}
 			if got := readMP4CatalogID(path); got != tc.wantID {
@@ -329,7 +329,7 @@ func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
 			AlbumArtists: []string{"Charli xcx", "Robyn"},
 			TrackNumber:  1,
 		}
-		if err := p.writeMetadata(context.Background(), path, song, "[00:01.00]old", nil); err != nil {
+		if err := p.writeMetadata(context.Background(), path, song, embeddedTags{lyrics: "[00:01.00]old"}, nil); err != nil {
 			t.Fatalf("writeMetadata: %v", err)
 		}
 		got := readTestMP4Tags(t, path)
@@ -372,7 +372,7 @@ func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
 			AlbumArtists: []string{"Charli xcx", "Robyn"},
 			TrackNumber:  1,
 		}
-		if err := p.writeMetadata(context.Background(), path, song, "", nil); err != nil {
+		if err := p.writeMetadata(context.Background(), path, song, embeddedTags{}, nil); err != nil {
 			t.Fatalf("writeMetadata: %v", err)
 		}
 		got := readTestMP4Tags(t, path)
@@ -418,7 +418,7 @@ func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
 			AlbumName:    "Album",
 			AlbumArtist:  "Alpha & Beta",
 			AlbumArtists: []string{"Alpha", "Beta"},
-		}, "", nil); err != nil {
+		}, embeddedTags{}, nil); err != nil {
 			t.Fatalf("retag 3->2: %v", err)
 		}
 		atoms := readRawFreeformAtoms(t, path)
@@ -434,7 +434,7 @@ func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
 			AlbumName:    "Album",
 			AlbumArtist:  "Alpha",
 			AlbumArtists: []string{"Alpha"},
-		}, "", nil); err != nil {
+		}, embeddedTags{}, nil); err != nil {
 			t.Fatalf("retag 2->1: %v", err)
 		}
 		atomsSolo := readRawFreeformAtoms(t, path)
@@ -591,7 +591,7 @@ func TestWriteMetadataRespectsContextCancelOnStreamingFaststart(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := newMP4Processor(config.Default()).writeMetadata(ctx, path, applemusic.Song{ID: "123", Name: "Cancelled Track"}, "", nil)
+	err := newMP4Processor(config.Default()).writeMetadata(ctx, path, applemusic.Song{ID: "123", Name: "Cancelled Track"}, embeddedTags{}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("writeMetadata err = %v, want context.Canceled", err)
 	}

@@ -314,7 +314,7 @@ func TestAppleALACHeaderReplayWithoutFFmpeg(t *testing.T) {
 				ID: "1490555703", Name: "純Go重放测试", ArtistName: "岸田教団&THE明星ロケッツ",
 				AlbumName: "Hi-Res Replay", TrackNumber: 1,
 			}
-			if err := proc.writeMetadata(context.Background(), outPath, song, "[00:01.00]replay", nil); err != nil {
+			if err := proc.writeMetadata(context.Background(), outPath, song, embeddedTags{lyrics: "[00:01.00]replay"}, nil); err != nil {
 				t.Fatalf("writeMetadata: %v", err)
 			}
 			tags := readTestMP4Tags(t, outPath)

@@ -21,16 +21,17 @@ func newMP4Processor(cfg config.Config) *MP4Processor {
 
 // writeMetadata writes the track's tags, lyrics and (when embed_cover is on)
 // cover art into the MP4 at path.
-func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte) error {
+func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song applemusic.Song, extra embeddedTags, cover []byte) error {
 	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
 	artist := formatArtistList(song.ArtistName, song.Artists, p.cfg.Download.ArtistSeparator)
 	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, p.cfg.Download.ArtistSeparator)
 	custom := map[string]string{
-		"PERFORMER":   song.ArtistName,
-		"RELEASETIME": song.ReleaseDate,
-		"ISRC":        song.ISRC,
-		"LABEL":       song.RecordLabel,
-		"UPC":         song.UPC,
+		"PERFORMER":    song.ArtistName,
+		"RELEASETIME":  song.ReleaseDate,
+		"ISRC":         song.ISRC,
+		"LABEL":        song.RecordLabel,
+		"UPC":          song.UPC,
+		mp4ReleaseType: extra.releaseType,
 	}
 	multiCustom := map[string][]string{}
 	setMultiValueCustom(multiCustom, "ARTISTS", song.Artists)
@@ -42,7 +43,7 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 		AlbumArtist:     albumArtist,
 		Composer:        song.ComposerName,
 		Genre:           firstGenre(song.GenreNames),
-		Lyrics:          lyrics,
+		Lyrics:          extra.lyrics,
 		TrackNumber:     song.TrackNumber,
 		TrackTotal:      song.TrackCount,
 		DiscNumber:      song.DiscNumber,
@@ -72,7 +73,7 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []ammp4.TrackPicture{{Format: ammp4.ImageAuto, Data: cover}}
 	}
-	return writeMP4MetadataContext(ctx, path, tags)
+	return writeMP4MetadataContext(ctx, path, tags, p.cfg.Download.DisabledTags)
 }
 
 // setMultiValueCustom records key as a multi-value iTunes freeform atom

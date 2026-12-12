@@ -460,14 +460,14 @@ type progressiveFLACSpyBackend struct {
 	coverSkipped    int
 }
 
-func (s *progressiveFLACSpyBackend) tagFLAC(_ context.Context, _ stagedFile, _ applemusic.Song, _ string, _ []byte) (int, error) {
+func (s *progressiveFLACSpyBackend) tagFLAC(_ context.Context, _ stagedFile, _ applemusic.Song, _ embeddedTags, _ []byte) (int, error) {
 	s.tagFLACCalled = true
 	return s.coverSkipped, nil
 }
 
-func (s *progressiveFLACSpyBackend) transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte, level int) (stagedFile, flacTranscodeResult, func(), error) {
+func (s *progressiveFLACSpyBackend) transcodeToFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, extra embeddedTags, cover []byte, level int) (stagedFile, flacTranscodeResult, func(), error) {
 	s.transcodeCalled = true
-	return s.mediaBackend.transcodeToFLAC(ctx, staged, song, lyrics, cover, level)
+	return s.mediaBackend.transcodeToFLAC(ctx, staged, song, extra, cover, level)
 }
 
 func TestFinalizeTrackOutputProgressiveFLACSkipsTranscode(t *testing.T) {
@@ -596,7 +596,7 @@ func TestProgressiveFLACRealMediaLiveDecryptAndVerify(t *testing.T) {
 		Name:       "Live FLAC Track",
 		ArtistName: "Live Artist",
 		AlbumName:  "Live Album",
-	}, "[00:01.00]Hello live FLAC", cover)
+	}, embeddedTags{lyrics: "[00:01.00]Hello live FLAC"}, cover)
 	if err != nil || skipped != 0 {
 		t.Fatalf("realMedia.tagFLAC = (%d, %v), want (0, nil)", skipped, err)
 	}

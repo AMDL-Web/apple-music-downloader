@@ -65,6 +65,8 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
   const ctl = { field, id, value, losslessFormat, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
   const grouped = GROUPED.has(field.type);
+  const [expanded, setExpanded] = useState(false);
+  const tagList = field.key === 'download.disabled_tags';
   const lock = lockedBy ? LOCK_INFO[lockedBy] || { label: lockedBy, title: `Locked by ${lockedBy}` } : null;
   const resettable = !disabled && !lockedBy && !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);
   const probeText =
@@ -77,7 +79,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
     class="field"
     data-key=${field.key}
     data-type=${field.type}
-    data-wide=${WIDE.has(field.type) ? '' : undefined}
+    data-wide=${WIDE.has(field.type) || tagList ? '' : undefined}
     data-changed=${changed ? '' : undefined}
     data-invalid=${error ? '' : undefined}
     data-locked=${lockedBy || undefined}
@@ -85,7 +87,15 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   >
     <div class="field-text">
       <div class="field-label-row">
-        ${grouped
+        ${tagList
+          ? html`<button class="field-label tag-disclosure" type="button" id=${id} aria-expanded=${String(expanded)}
+                aria-labelledby=${`${id}-label`} aria-describedby=${described} onClick=${() => setExpanded(!expanded)}>
+              <span id=${`${id}-label`}>${field.label}</span>
+              <span class="tag-count">${field.options.length - (value?.length || 0)} / ${field.options.length}
+                <${Icon} name=${expanded ? 'chevron-up' : 'chevron-down'} size="sm" />
+              </span>
+            </button>`
+          : grouped
           ? html`<span class="field-label" id=${`${id}-label`}>${field.label}</span>`
           : html`<label class="field-label" id=${`${id}-label`} for=${id}>${field.label}</label>`}
         ${lock
@@ -121,7 +131,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
         : null}
       ${showKeys ? html`<code class="field-key">${field.key}</code>` : null}
     </div>
-    ${disabled ? html`<fieldset class="field-control" disabled>${control(ctl)}</fieldset>` : html`<div class="field-control">${control(ctl)}</div>`}
+    ${tagList && !expanded ? null : disabled ? html`<fieldset class="field-control" disabled>${control(ctl)}</fieldset>` : html`<div class="field-control">${control(ctl)}</div>`}
     ${error ? html`<p class="field-error" id=${`${id}-error`} data-role="danger"><${Icon} name="circle-x" size="sm" /><span>${error}</span></p>` : null}
     ${warning && !error
       ? html`<div class="field-warning" id=${`${id}-warn`} data-role="warning" data-has-action=${warningAction || onDismissWarning ? '' : undefined}>
@@ -269,13 +279,18 @@ function TextControl({ field, id, value, invalid, described, onChange, probing, 
 /** An unordered subset of the options as checkboxes; keeps the current order. */
 function SetControl({ field, id, value, described, onChange }) {
   const items = Array.isArray(value) ? value : [];
+  const inverted = Boolean(field.inverted);
+  const toggle = (key, checked) => {
+    const rest = items.filter((v) => v !== key);
+    onChange(checked !== inverted ? [...rest, key] : rest);
+  };
   return html`<div class="check-group" role="group" aria-labelledby=${`${id}-label`} aria-describedby=${described}>
     ${field.options.map(
       (o) => html`<label key=${o.value} class="check">
         <input
           type="checkbox"
-          checked=${items.includes(o.value)}
-          onChange=${(e) => onChange(e.currentTarget.checked ? [...items.filter((v) => v !== o.value), o.value] : items.filter((v) => v !== o.value))}
+          checked=${items.includes(o.value) !== inverted}
+          onChange=${(e) => toggle(o.value, e.currentTarget.checked)}
         />
         <span>${o.label}</span>
       </label>`,

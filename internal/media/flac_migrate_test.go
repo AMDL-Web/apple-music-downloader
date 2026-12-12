@@ -62,7 +62,7 @@ func TestProbeAndMigrateALACToFLAC(t *testing.T) {
 		ISRC:          "USTEST2600009",
 		ContentRating: "explicit",
 	}
-	if err := proc.writeMetadata(context.Background(), alacPath, song, "[00:01.00]Embedded lyrics", makeTestJPEG(t, 48, 48)); err != nil {
+	if err := proc.writeMetadata(context.Background(), alacPath, song, embeddedTags{lyrics: "[00:01.00]Embedded lyrics"}, makeTestJPEG(t, 48, 48)); err != nil {
 		t.Fatalf("writeMetadata: %v", err)
 	}
 	origMod := time.Date(2025, 6, 15, 10, 30, 0, 0, time.UTC)
@@ -204,7 +204,7 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 		TrackNumber: 1,
 		TrackCount:  12,
 	}
-	if err := proc.writeMetadata(context.Background(), alacPath, song, "", oversizedPNG); err != nil {
+	if err := proc.writeMetadata(context.Background(), alacPath, song, embeddedTags{}, oversizedPNG); err != nil {
 		t.Fatalf("writeMetadata oversized: %v", err)
 	}
 
@@ -302,7 +302,7 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 32, 32))); err != nil {
 		t.Fatal(err)
 	}
-	if err := proc.writeMetadata(context.Background(), pngTrackPath, song, "", pngBuf.Bytes()); err != nil {
+	if err := proc.writeMetadata(context.Background(), pngTrackPath, song, embeddedTags{}, pngBuf.Bytes()); err != nil {
 		t.Fatalf("writeMetadata small png: %v", err)
 	}
 	allRes, err := MigrateALACToFLAC(context.Background(), pngTrackPath, ALACToFLACMigrateOptions{

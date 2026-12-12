@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -1081,4 +1082,59 @@ func TestTemplateDraftPreviewAndVariableInsertion(t *testing.T) {
 	if !tt.HasText("playlists/Summer Mix.flac") {
 		t.Fatal("reverting draft did not restore preview")
 	}
+}
+
+func TestSettingsEmbeddedTags(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, until := demoApp(t)
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 1750)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool { return a.Store.Config.Values != nil })
+	for range 6 {
+		tt.Frame()
+	}
+	const key = "download.disabled_tags"
+	toggle := func() {
+		t.Helper()
+		if err := tt.Click(locales.FieldTagsLabel()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+	}
+	if tt.HasText("RELEASETYPE") {
+		t.Fatal("tag list starts expanded")
+	}
+	toggle()
+	before, ok := tt.Find("RELEASETYPE")
+	if !ok {
+		t.Fatal("missing release type control")
+	}
+	click := func(name string, want ...string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		until(func() bool { return !a.Store.Config.Saving[key] })
+		tt.Frame()
+		if got := strs(a.Store.Config.Value(key)); !slices.Equal(got, want) {
+			t.Fatalf("after %s: disabled %v, want %v", name, got, want)
+		}
+		if after, ok := tt.Find("RELEASETYPE"); !ok || after != before {
+			t.Fatalf("checkbox moved from %v to %v", before, after)
+		}
+	}
+	click("ARTISTSORT", "ARTISTSORT")
+	toggle()
+	if tt.HasText("RELEASETYPE") || !tt.HasText("29 / 30") {
+		t.Fatal("collapsed list did not retain the enabled tag count")
+	}
+	toggle()
+	click("RELEASETYPE", "RELEASETYPE", "ARTISTSORT")
+	click("ARTISTSORT", "RELEASETYPE")
+	click("RELEASETYPE")
 }

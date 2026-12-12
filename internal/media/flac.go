@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,7 +200,7 @@ func readFLACStreamInfo(path string) (flacStreamInfo, error) {
 
 // buildFLACTags maps an Apple Music song and embedded LRC lyrics into standard
 // Vorbis Comments matching AMDL's MP4 tagging (internal/media/mp4.go).
-func buildFLACTags(cfg config.DownloadConfig, song applemusic.Song, lyrics string) []flacTag {
+func buildFLACTags(cfg config.DownloadConfig, song applemusic.Song, extra embeddedTags) []flacTag {
 	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
 	artist := formatArtistList(song.ArtistName, song.Artists, cfg.ArtistSeparator)
 	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, cfg.ArtistSeparator)
@@ -259,10 +260,11 @@ func buildFLACTags(cfg config.DownloadConfig, song applemusic.Song, lyrics strin
 	add("ITUNESARTISTID", song.ArtistID)
 	add("ITUNESCATALOGID", song.ID)
 
-	if lyrics != "" {
-		add("LYRICS", lyrics)
-	}
-	return tags
+	add("RELEASETYPE", extra.releaseType)
+	add("LYRICS", extra.lyrics)
+	return slices.DeleteFunc(tags, func(t flacTag) bool {
+		return slices.Contains(cfg.DisabledTags, t.Key)
+	})
 }
 
 func addMultiFLACTags(tags *[]flacTag, key string, values []string) {

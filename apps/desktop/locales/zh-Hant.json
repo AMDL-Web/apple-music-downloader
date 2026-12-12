@@ -598,6 +598,8 @@
   "fieldDiscFolderLabel": "多碟子資料夾",
   "fieldDiscFolderHelp": "單碟專輯不建立子目錄。",
   "fieldDiscFolderHint": "例如 CD'{DiscNumber}' 或 Disc '{DiscNumber}'",
+  "fieldTagsLabel": "內嵌標籤",
+  "fieldTagsHelp": "勾選的標籤會寫入新下載的 M4A 和 FLAC 檔案。",
   "fieldArtistSepLabel": "多藝人分隔符號",
   "fieldArtistSepHelp": "如 \"; \"，留空保留原始寫法。",
   "fieldCoverSizeLabel": "封面尺寸",
