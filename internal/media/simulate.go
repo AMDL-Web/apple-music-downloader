@@ -157,6 +157,18 @@ func (simulatedMedia) tag(ctx context.Context, _ stagedFile, _ applemusic.Song, 
 	return simulatePause(ctx, simulatedTagPause)
 }
 
+func (m simulatedMedia) tagFLAC(ctx context.Context, _ stagedFile, _ applemusic.Song, _ string, cover []byte) (int, error) {
+	if err := simulatePause(ctx, simulatedTagPause); err != nil {
+		return 0, err
+	}
+	if m.cfg.Download.EmbedCover && len(cover) > 0 {
+		if _, oversized, _ := encodeFLACPicturePayload(cover); oversized {
+			return len(cover), nil
+		}
+	}
+	return 0, nil
+}
+
 func (m simulatedMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, _ applemusic.Song, _ string, cover []byte, _ int) (stagedFile, flacTranscodeResult, func(), error) {
 	if err := simulatePause(ctx, simulatedTagPause); err != nil {
 		return stagedFile{}, flacTranscodeResult{}, nil, err

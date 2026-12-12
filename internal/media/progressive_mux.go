@@ -31,8 +31,9 @@ type inlineAudioCheck struct {
 }
 
 type progressiveMuxResult struct {
-	codec string
-	check inlineAudioCheck
+	codec       string
+	outputCodec string // "flac" when ALAC was streamed directly to native FLAC
+	check       inlineAudioCheck
 }
 
 const (
@@ -251,14 +252,16 @@ type pendingEscapeSample struct {
 }
 
 type progressiveMuxSink struct {
-	outPath            string
-	verifyInline       bool
-	skipALACRepair     bool
-	concealALACEscape  bool
-	forceCo64          bool
-	headReserve        uint64
-	headReserveHint    *headReserveHint
-	disableHeadReserve bool
+	outPath              string
+	verifyInline         bool
+	skipALACRepair       bool
+	concealALACEscape    bool
+	forceCo64            bool
+	headReserve          uint64
+	headReserveHint      *headReserveHint
+	disableHeadReserve   bool
+	outputFLAC           bool
+	flacCompressionLevel int
 
 	initMoov         *mp4ff.MoovBox
 	codec            string
@@ -268,7 +271,9 @@ type progressiveMuxSink struct {
 	aacChannelConfig byte
 	initSgpds        []*mp4ff.SgpdBox
 
-	// Pure-Go progressive M4A output state.
+	// Pure-Go progressive output state (either M4A or direct native FLAC).
+	flacWriter       *flacStreamWriter
+	sampleCount      int
 	outFile          *os.File
 	outBuf           *bufio.Writer
 	outFtypSize      uint64
@@ -671,6 +676,41 @@ func estimateHeadReserve(hint headReserveHint, initMoov *mp4ff.MoovBox, codec st
 }
 
 func (s *progressiveMuxSink) beginPureGoOutput() error {
+	if s.outputFLAC && s.codec == "alac" {
+		sampleRate := int(s.alacSampleRate)
+		if sampleRate <= 0 && s.initMoov != nil && len(s.initMoov.Traks) > 0 &&
+			s.initMoov.Traks[0].Mdia != nil && s.initMoov.Traks[0].Mdia.Mdhd != nil {
+			sampleRate = int(s.initMoov.Traks[0].Mdia.Mdhd.Timescale)
+		}
+		var estSeconds int
+		if s.headReserveHint != nil && s.headReserveHint.durationMS > 0 {
+			sec := s.headReserveHint.durationMS / 1000
+			estSeconds = sec + sec/10 + 4
+		}
+		var headReserveBytes int64
+		switch {
+		case s.disableHeadReserve:
+			headReserveBytes = int64(4 + flacDefaultPaddingBytes)
+		case s.headReserve > 0:
+			headReserveBytes = max(int64(s.headReserve), 4)
+		default:
+			headReserveBytes = estimateFLACHeadReserve(s.headReserveHint)
+		}
+		fw, err := newFLACStreamWriter(flacStreamConfig{
+			dstPath:          s.outPath,
+			alacParams:       s.alacParams,
+			sampleRate:       sampleRate,
+			compressionLevel: s.flacCompressionLevel,
+			estSeconds:       estSeconds,
+			headReserveBytes: headReserveBytes,
+			syncOnClose:      false,
+		})
+		if err != nil {
+			return fmt.Errorf("progressive flac: %w", err)
+		}
+		s.flacWriter = fw
+		return nil
+	}
 	if len(s.initSgpds) > 0 {
 		s.sampleGroups = make(map[string]*sampleGroupState, len(s.initSgpds))
 		for _, sgpd := range s.initSgpds {
@@ -864,6 +904,22 @@ func (s *progressiveMuxSink) collectFragmentSampleGroups(traf *mp4ff.TrafBox, pr
 }
 
 func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
+	if s.flacWriter != nil {
+		if s.pendingEscape != nil {
+			if err := s.flushPendingEscape(nil); err != nil {
+				return progressiveMuxResult{}, err
+			}
+		}
+		if s.sampleCount == 0 {
+			return progressiveMuxResult{}, errors.New("progressive mux: no samples written")
+		}
+		if _, err := s.flacWriter.Finalize(); err != nil {
+			return progressiveMuxResult{}, fmt.Errorf("progressive flac: %w", err)
+		}
+		s.flacWriter = nil
+		s.closed = true
+		return progressiveMuxResult{codec: s.codec, outputCodec: "flac", check: s.buildInlineCheck()}, nil
+	}
 	if s.outFile == nil {
 		return progressiveMuxResult{}, errors.New("progressive mux: stream ended before init moov")
 	}
@@ -997,6 +1053,10 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 		return progressiveMuxResult{}, fmt.Errorf("progressive mux: close output: %w", err)
 	}
 
+	return progressiveMuxResult{codec: s.codec, check: s.buildInlineCheck()}, nil
+}
+
+func (s *progressiveMuxSink) buildInlineCheck() inlineAudioCheck {
 	var check inlineAudioCheck
 	if s.verifyInline {
 		switch s.codec {
@@ -1018,33 +1078,33 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 					SamplesPerFrame:        s.alacParams.MaxSamplesPerFrame,
 				}
 			}
-			check.sampleCount = len(s.sampleSizes)
+			check.sampleCount = s.sampleCount
 			switch {
 			case s.parseErrSample > 0:
-				check.err = fmt.Errorf("mp4: ALAC packet %d of %d does not parse", s.parseErrSample, len(s.sampleSizes))
+				check.err = fmt.Errorf("mp4: ALAC packet %d of %d does not parse", s.parseErrSample, s.sampleCount)
 			case s.unterminated > 0:
 				check.err = fmt.Errorf("mp4: %d ALAC packets of %d lack a clean END element (first: packet %d)",
-					s.unterminated, len(s.sampleSizes), s.firstUnterminated)
+					s.unterminated, s.sampleCount, s.firstUnterminated)
 			}
 		case "ec-3", "ac-3":
 			check.codec = s.codec
 			check.verified = true
-			check.sampleCount = len(s.sampleSizes)
+			check.sampleCount = s.sampleCount
 			if s.packetErr != nil {
-				check.err = fmt.Errorf("mp4: %s packet %d of %d: %w", s.codec, s.packetErrSample, len(s.sampleSizes), s.packetErr)
+				check.err = fmt.Errorf("mp4: %s packet %d of %d: %w", s.codec, s.packetErrSample, s.sampleCount, s.packetErr)
 			}
 		case "mp4a":
 			if s.aacIsAAC {
 				check.codec = s.codec
 				check.verified = true
-				check.sampleCount = len(s.sampleSizes)
+				check.sampleCount = s.sampleCount
 				if s.packetErr != nil {
-					check.err = fmt.Errorf("mp4: mp4a packet %d of %d: %w", s.packetErrSample, len(s.sampleSizes), s.packetErr)
+					check.err = fmt.Errorf("mp4: mp4a packet %d of %d: %w", s.packetErrSample, s.sampleCount, s.packetErr)
 				}
 			}
 		}
 	}
-	return progressiveMuxResult{codec: s.codec, check: check}, nil
+	return check
 }
 
 func (s *progressiveMuxSink) buildProgressiveMoov() (*mp4ff.MoovBox, error) {
@@ -1333,6 +1393,10 @@ func mulDivRound(val, num, den uint64) uint64 {
 func (s *progressiveMuxSink) abort() {
 	if s.closed {
 		return
+	}
+	if s.flacWriter != nil {
+		s.flacWriter.Abort()
+		s.flacWriter = nil
 	}
 	if s.outBuf != nil {
 		releaseMuxBufWriter(s.outBuf)

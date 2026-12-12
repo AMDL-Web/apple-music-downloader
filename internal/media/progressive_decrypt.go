@@ -45,16 +45,18 @@ func writeDirectChunked(bw *bufio.Writer, p []byte) error {
 }
 
 type decryptToFlatOptions struct {
-	verifyInline       bool
-	skipALACRepair     bool
-	concealALACEscape  bool
-	forceCo64          bool
-	headReserve        uint64
-	headReserveHint    *headReserveHint
-	disableHeadReserve bool
-	workers            int
-	onProgress         func(consumed uint64)
-	afterInput         func()
+	verifyInline         bool
+	skipALACRepair       bool
+	concealALACEscape    bool
+	forceCo64            bool
+	headReserve          uint64
+	headReserveHint      *headReserveHint
+	disableHeadReserve   bool
+	outputFLAC           bool
+	flacCompressionLevel int
+	workers              int
+	onProgress           func(consumed uint64)
+	afterInput           func()
 }
 
 type fragmentVerifyResult struct {
@@ -91,14 +93,16 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	}
 
 	sink := &progressiveMuxSink{
-		outPath:            outPath,
-		verifyInline:       opts.verifyInline,
-		skipALACRepair:     opts.skipALACRepair,
-		concealALACEscape:  opts.concealALACEscape,
-		forceCo64:          opts.forceCo64,
-		headReserve:        opts.headReserve,
-		headReserveHint:    opts.headReserveHint,
-		disableHeadReserve: opts.disableHeadReserve,
+		outPath:              outPath,
+		verifyInline:         opts.verifyInline,
+		skipALACRepair:       opts.skipALACRepair,
+		concealALACEscape:    opts.concealALACEscape,
+		forceCo64:            opts.forceCo64,
+		headReserve:          opts.headReserve,
+		headReserveHint:      opts.headReserveHint,
+		disableHeadReserve:   opts.disableHeadReserve,
+		outputFLAC:           opts.outputFLAC,
+		flacCompressionLevel: opts.flacCompressionLevel,
 	}
 	defer sink.abort()
 
@@ -160,12 +164,14 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 	samples := frag.Samples
 	metas := frag.Metas
 	n := len(samples)
-	priorSamples := uint64(len(s.sampleSizes))
+	priorSamples := uint64(s.sampleCount)
 	if s.pendingEscape != nil {
 		priorSamples++
 	}
-	if err := s.collectFragmentSampleGroups(frag.Traf, priorSamples, uint64(n)); err != nil {
-		return err
+	if s.flacWriter == nil {
+		if err := s.collectFragmentSampleGroups(frag.Traf, priorSamples, uint64(n)); err != nil {
+			return err
+		}
 	}
 	if n == 0 {
 		return nil
@@ -221,6 +227,14 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 		return nil
 	}
 
+	if s.flacWriter != nil {
+		if err := s.flacWriter.WriteALACPackets(ctx, samples[:writeCount], s.sampleCount, requestedWorkers); err != nil {
+			return fmt.Errorf("progressive flac: %w", err)
+		}
+		s.sampleCount += writeCount
+		return nil
+	}
+
 	// Record chunk metadata and write decrypted (and possibly repaired) payload.
 	s.chunkOffsets = append(s.chunkOffsets, s.outMdatDataPos+s.outMdatWritten)
 	s.chunkSampleCnts = append(s.chunkSampleCnts, uint32(writeCount))
@@ -256,6 +270,7 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 		s.recordSampleTiming(metas[i])
 		totalDur += uint64(metas[i].Duration)
 	}
+	s.sampleCount += writeCount
 	s.outMdatWritten += written
 	s.totalDuration += totalDur
 	return nil
@@ -311,6 +326,16 @@ func (s *progressiveMuxSink) flushPendingEscape(nextPkt []byte) error {
 	}
 	s.concealOrPatchALACPacket(pe.pkt, nextPkt, pe.sampleNum, pe.bodyEnd)
 
+	if s.flacWriter != nil {
+		if len(pe.pkt) > 0 {
+			if err := s.flacWriter.WriteALACPackets(context.Background(), [][]byte{pe.pkt}, pe.sampleNum-1, 1); err != nil {
+				return fmt.Errorf("progressive flac: encode concealed sample %d: %w", pe.sampleNum, err)
+			}
+		}
+		s.sampleCount++
+		return nil
+	}
+
 	s.chunkOffsets = append(s.chunkOffsets, s.outMdatDataPos+s.outMdatWritten)
 	s.chunkSampleCnts = append(s.chunkSampleCnts, 1)
 	if len(pe.pkt) > 0 {
@@ -320,6 +345,7 @@ func (s *progressiveMuxSink) flushPendingEscape(nextPkt []byte) error {
 	}
 	sz := uint32(len(pe.pkt))
 	s.sampleSizes = append(s.sampleSizes, sz)
+	s.sampleCount++
 	s.recordSampleTiming(pe.meta)
 	s.outMdatWritten += uint64(sz)
 	s.totalDuration += uint64(pe.meta.Duration)
