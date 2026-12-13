@@ -1,6 +1,9 @@
 package applemusic
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestParseWithAlbumTrackMode(t *testing.T) {
 	t.Parallel()
@@ -51,6 +54,22 @@ func TestParseWithAlbumTrackModeRejects(t *testing.T) {
 				t.Fatalf("parse = %+v, want an error", got)
 			}
 		})
+	}
+}
+
+func TestParseAlbumTrackURLModeSentinel(t *testing.T) {
+	t.Parallel()
+	if mode, err := ParseAlbumTrackURLMode("song"); err != nil || mode != AlbumTrackModeSong {
+		t.Fatalf("ParseAlbumTrackURLMode(song) = (%q, %v)", mode, err)
+	}
+	if mode, err := ParseAlbumTrackURLMode("album"); err != nil || mode != AlbumTrackModeAlbum {
+		t.Fatalf("ParseAlbumTrackURLMode(album) = (%q, %v)", mode, err)
+	}
+	if _, err := ParseWithAlbumTrackMode("https://music.apple.com/us/album/foo/123?i=456", "bogus"); !errors.Is(err, ErrInvalidAlbumTrackURLMode) {
+		t.Fatalf("err = %v, want errors.Is(_, ErrInvalidAlbumTrackURLMode)", err)
+	}
+	if _, err := ParseURL("https://example.com/not-apple", AlbumTrackModeSong); err == nil || errors.Is(err, ErrInvalidAlbumTrackURLMode) {
+		t.Fatalf("bad URL error = %v, must not match ErrInvalidAlbumTrackURLMode", err)
 	}
 }
 

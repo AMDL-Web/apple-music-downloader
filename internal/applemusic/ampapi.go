@@ -2,7 +2,6 @@ package applemusic
 
 import (
 	"context"
-	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
@@ -33,12 +32,13 @@ func (c *CatalogClient) MotionArtworkViaWebToken(ctx context.Context, storefront
 // (p.* IDs) do not exist in the public catalog and return an empty MotionArtwork
 // without issuing an amp-api request.
 func (c *CatalogClient) PlaylistMotionArtworkViaWebToken(ctx context.Context, storefront, id string) (MotionArtwork, error) {
-	if id == "" || strings.HasPrefix(id, "p.") {
+	pid := ParsePlaylistID(id)
+	if !pid.IsCatalog() {
 		return MotionArtwork{}, nil
 	}
-	key := catalogCacheKey{kind: "playlist_motion", storefront: storefront, language: c.cfg.Language, id: id}
+	key := catalogCacheKey{kind: "playlist_motion", storefront: storefront, language: c.cfg.Language, id: pid.String()}
 	val, err := c.cache.Do(ctx, key, motionArtworkCacheTTL, motionCacheBytes, func(fetchCtx context.Context) (any, error) {
-		art, err := c.api.PlaylistMotionArtwork(fetchCtx, storefront, id)
+		art, err := c.api.PlaylistMotionArtwork(fetchCtx, storefront, pid.String())
 		if err != nil {
 			return MotionArtwork{}, cleanAMPAPIError(err)
 		}
