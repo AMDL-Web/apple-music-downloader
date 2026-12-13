@@ -2,7 +2,9 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,8 +30,7 @@ type FileStore interface {
 	UpdateFileSize(ctx context.Context, key domain.FileKey, size int64, now time.Time) error
 }
 
-// FaststartTool scans and losslessly migrates tail-moov M4A files to AMDL's
-// golden faststart layout (ftyp -> moov -> free(16 KiB) -> mdat).
+// FaststartTool handles both tail-moov files and legacy head padding.
 type FaststartTool struct {
 	Store        FileStore
 	DownloadsDir func() string
@@ -112,20 +113,42 @@ func (t *FaststartTool) collectCandidates(ctx context.Context, scope string) ([]
 	return out, nil
 }
 
-// Probe performs a read-only header-only scan of all candidate .m4a files.
+type faststartItem struct {
+	cand        candidateFile
+	size        int64
+	paddingOnly bool
+	migrated    bool
+}
+
+// Bind the confirmation to the actual pending paths, sizes and operation,
+// without persisting a second copy of the user's library.
+func pendingPlan(items []faststartItem) string {
+	h := sha256.New()
+	for _, item := range items {
+		if !item.migrated {
+			fmt.Fprintf(h, "%s\x00%d:%t\n", item.cand.path, item.size, item.paddingOnly)
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func (t *FaststartTool) Probe(ctx context.Context, opts Options, onProgress func(RunProgress)) (ProbeSummary, error) {
+	p, _, err := t.scan(ctx, opts, onProgress)
+	return p, err
+}
+
+func (t *FaststartTool) scan(ctx context.Context, opts Options, onProgress func(RunProgress)) (ProbeSummary, []faststartItem, error) {
 	scope := opts.EffectiveScope()
 	candidates, err := t.collectCandidates(ctx, scope)
 	if err != nil {
-		return ProbeSummary{}, err
+		return ProbeSummary{}, nil, err
 	}
 	summary := ProbeSummary{
-		Scanned: len(candidates),
-		Scope:   scope,
+		PaddingChecked: true,
+		Scanned:        len(candidates),
+		Scope:          scope,
 	}
-	if len(candidates) == 0 {
-		return summary, nil
-	}
+	var todo []faststartItem
 
 	workers := min(faststartProbeWorkers, len(candidates))
 	jobsCh := make(chan candidateFile, workers*2)
@@ -156,6 +179,11 @@ func (t *FaststartTool) Probe(ctx context.Context, opts Options, onProgress func
 					summary.Compliant++
 				case res.Status == media.FaststartNeedsMigration:
 					summary.Actionable++
+					paddingOnly := res.Reason == "legacy_metadata_padding"
+					todo = append(todo, faststartItem{cand: cand, size: res.FileSize, paddingOnly: paddingOnly})
+					if paddingOnly {
+						summary.MetadataPadding++
+					}
 					summary.EstimatedBytes += res.FileSize
 				default:
 					summary.Unsupported++
@@ -191,75 +219,26 @@ feedLoop:
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
-		return ProbeSummary{}, err
-	}
-	return summary, nil
-}
-
-// Run probes candidates to discover actionable tail-moov files and losslessly
-// rewrites them into golden faststart layout with bounded concurrency.
-func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(RunProgress)) (RunSummary, error) {
-	scope := opts.EffectiveScope()
-	preserveMtime := opts.EffectivePreserveModTime()
-	candidates, err := t.collectCandidates(ctx, scope)
-	if err != nil {
-		return RunSummary{}, err
-	}
-
-	type workItem struct {
-		cand candidateFile
-		size int64
-	}
-	var (
-		todo       []workItem
-		skipped    int
-		bytesTotal int64
-	)
-
-	// Fast header-only pre-filter so progress totals reflect exact actionable work.
-	if len(candidates) > 0 {
-		workers := min(faststartProbeWorkers, len(candidates))
-		ch := make(chan candidateFile, workers*2)
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for cand := range ch {
-					if ctx.Err() != nil {
-						return
-					}
-					res, perr := media.ProbeFaststart(cand.path)
-					mu.Lock()
-					if perr == nil && res.Status == media.FaststartNeedsMigration {
-						todo = append(todo, workItem{cand: cand, size: res.FileSize})
-						bytesTotal += res.FileSize
-					} else {
-						skipped++
-					}
-					mu.Unlock()
-				}
-			}()
-		}
-	preLoop:
-		for _, c := range candidates {
-			select {
-			case <-ctx.Done():
-				break preLoop
-			case ch <- c:
-			}
-		}
-		close(ch)
-		wg.Wait()
-	}
-
-	if ctx.Err() != nil {
-		return RunSummary{Skipped: skipped, Cancelled: true}, context.Canceled
+		return ProbeSummary{}, nil, err
 	}
 	sort.Slice(todo, func(i, j int) bool { return todo[i].cand.path < todo[j].cand.path })
+	summary.plan = pendingPlan(todo)
+	return summary, todo, nil
+}
 
-	summary := RunSummary{Skipped: skipped}
+// Run rechecks the plan before touching any file. The same scan also provides
+// accurate remaining work after a cancellation or a disk-space failure.
+func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(RunProgress)) (RunSummary, error) {
+	preserveMtime := opts.EffectivePreserveModTime()
+	probe, todo, err := t.scan(ctx, opts, nil)
+	if err != nil {
+		return RunSummary{Cancelled: errors.Is(err, context.Canceled)}, err
+	}
+	bytesTotal := probe.EstimatedBytes
+	summary := RunSummary{Skipped: probe.Scanned - len(todo), remaining: &probe}
+	if opts.confirmedPlan != "" && opts.confirmedPlan != probe.plan {
+		return summary, errors.New("M4A files changed since the scan; review the updated count before retrying")
+	}
 	if len(todo) == 0 {
 		return summary, nil
 	}
@@ -269,7 +248,7 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 		conc = faststartMigrateWorkers
 	}
 	workers := min(conc, len(todo))
-	workCh := make(chan workItem, workers)
+	workCh := make(chan *faststartItem, workers)
 
 	started := time.Now()
 	var (
@@ -341,7 +320,14 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 					summary.Failed++
 					summary.LastError = merr.Error()
 				case res.Migrated:
+					item.migrated = true
 					summary.Migrated++
+					probe.Actionable--
+					probe.Compliant++
+					probe.EstimatedBytes -= item.size
+					if item.paddingOnly {
+						probe.MetadataPadding--
+					}
 					summary.BytesWritten += res.NewSize
 					bytesDone += item.size
 				default:
@@ -355,18 +341,19 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 	}
 
 runLoop:
-	for _, item := range todo {
+	for i := range todo {
 		if stopOnSpace.Load() {
 			break
 		}
 		select {
 		case <-ctx.Done():
 			break runLoop
-		case workCh <- item:
+		case workCh <- &todo[i]:
 		}
 	}
 	close(workCh)
 	wg.Wait()
+	probe.plan = pendingPlan(todo)
 
 	if fatalErr != nil {
 		return summary, fatalErr

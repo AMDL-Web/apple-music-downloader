@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -34,6 +35,32 @@ func (a *App) currentUpgradeTitle() string {
 	return locales.SetupUpgradeTitle(upgradeDisplayVersion(a.currentReleaseVersion()))
 }
 
+// This is a one-time release note, not a second backend migration tool.
+const tagPaddingNotice = "m4a-tag-padding-notice"
+
+func (a *App) supportsTagPadding() bool {
+	if a.Settings.Mode != mode.Remote {
+		return true
+	}
+	t := a.Store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
+	return t != nil && (t.SupportsTagPadding || t.Probe != nil && t.Probe.PaddingChecked)
+}
+
+func (a *App) alreadyOfferedFaststart() bool {
+	t := a.Store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
+	// The 2.5 wizard did not set the dismissal when a run was sent to the
+	// background. Its welcome marker is available even before the server is.
+	return a.Settings.UpgradeDismissed(client.UpgradeToolFaststartM4A) ||
+		a.Settings.LastSeenVersion == "2.5" ||
+		t != nil && (t.Dismissed || t.PaddingOnly() || t.LastRun != nil && t.LastRun.Migrated > 0)
+}
+
+func (a *App) showTagPaddingNotice() bool {
+	return a.supportsTagPadding() && a.alreadyOfferedFaststart() &&
+		!a.Settings.UpgradeDismissed(tagPaddingNotice) &&
+		!slices.Contains(a.su.upgradeStages, upgradeStageFaststart)
+}
+
 // markReleaseWelcomeSeen persists LastSeenVersion (and clears any pending
 // relaunch welcome flag) once the user completes or skips the welcome stage.
 func (a *App) markReleaseWelcomeSeen() {
@@ -43,6 +70,9 @@ func (a *App) markReleaseWelcomeSeen() {
 	ver := a.currentReleaseVersion()
 	next := a.Settings
 	next.MarkReleaseWelcomeSeen(ver)
+	if a.showTagPaddingNotice() || a.supportsTagPadding() && slices.Contains(a.su.upgradeStages, upgradeStageFaststart) {
+		next.DismissUpgrade(tagPaddingNotice)
+	}
 	if next == a.Settings {
 		return
 	}
@@ -69,7 +99,7 @@ func (a *App) OpenReleaseUpgrade(includeWelcome bool, legacy *mode.LegacyWrapper
 	if legacy != nil && legacy.HasAnything() {
 		stages = append(stages, upgradeStageLegacy)
 	}
-	if includeFaststart {
+	if includeFaststart && !(includeWelcome && a.alreadyOfferedFaststart()) {
 		stages = append(stages, upgradeStageFaststart)
 	}
 	if includeWelcome {
@@ -162,8 +192,8 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 	}
 	// If the user opened an opt-in tool (like alac-to-flac-v1) that has never
 	// been scanned yet and is idle, kick off a fast read-only scan immediately.
-	if stages[0] == upgradeStageALACToFLAC {
-		if tool := a.Store.Upgrades.Tool(client.UpgradeToolALACToFLAC); tool != nil && tool.State == client.UpgradeStateIdle && tool.Probe == nil && !a.Store.Upgrades.HasActive() {
+	if stages[0] == upgradeStageALACToFLAC || (stages[0] == upgradeStageFaststart && !first) {
+		if tool := a.Store.Upgrades.Tool(string(stages[0])); tool != nil && tool.State == client.UpgradeStateIdle && tool.Probe == nil && !a.Store.Upgrades.HasActive() {
 			a.Store.ScanUpgrade(tool.ID, a.currentUpgradeOptionsFor(tool.ID))
 		}
 	}
@@ -205,10 +235,16 @@ func (a *App) setupUpgradePipeline() {
 func (a *App) setupWelcomePipelineStage() {
 	f := &a.su
 
-	ui.DynamicOn(func() int {
+	type welcomeKey struct {
+		stage  int
+		notice bool
+	}
+	ui.DynamicOn(func() welcomeKey {
 		_ = a.sig.revSetup.Get()
-		return f.upgradeStageIdx
-	}, func(stageIdx int) {
+		_ = a.sig.revServer.Get()
+		return welcomeKey{f.upgradeStageIdx, a.showTagPaddingNotice()}
+	}, func(key welcomeKey) {
+		stageIdx := key.stage
 		ui.Column().Key("welcome-highlights-stage").Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
 			kicker := a.upgradeStageKicker()
 			title := a.currentUpgradeTitle()
@@ -216,7 +252,11 @@ func (a *App) setupWelcomePipelineStage() {
 				title = locales.UpgradeWelcomeMoreTitle(upgradeDisplayVersion(a.currentReleaseVersion()))
 			}
 			upgradePipelineHeader(stageIdx == 0, kicker, title, locales.UpgradeWelcomeSubtitle())
-			upgradeAiryFactListCompact(welcomeHighlightFacts(), 16, 2)
+			facts := welcomeHighlightFacts()
+			if key.notice {
+				facts = append(facts, upgradeAiryFact{Icon: icNote, Title: locales.UpgradeTagTitle() + " · " + locales.UpgradeTagOptional(), Body: locales.UpgradeTagNotice(), Tone: "muted"})
+			}
+			upgradeAiryFactListCompact(facts, 16, 2)
 		})
 	})
 
@@ -427,6 +467,7 @@ func (a *App) dismissUpgradeClient(id string) {
 	}
 	s := a.Settings
 	s.DismissUpgrade(id)
+	a.Settings = s
 	a.Act.ApplySettings(s)
 }
 
@@ -454,11 +495,13 @@ func (a *App) setupToolPipelineStage(toolID string) {
 	isFLAC := toolID == client.UpgradeToolALACToFLAC
 
 	type bodyKey struct {
-		toolID   string
-		step     int
-		locked   bool
-		phase    string // "running", "done", or "wizard"
-		scanning bool   // only affects step 0 subtitle
+		toolID       string
+		step         int
+		locked       bool
+		phase        string // "running", "done", or "wizard"
+		scanning     bool   // only affects step 0 subtitle
+		paddingOnly  bool
+		legacyServer bool
 	}
 	ui.DynamicOn(func() bodyKey {
 		_ = a.sig.revSetup.Get()
@@ -474,11 +517,13 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			phase = client.UpgradeStateDone
 		}
 		return bodyKey{
-			toolID:   toolID,
-			step:     f.upgradeStep,
-			locked:   a.upgradeWizardLocked(),
-			phase:    phase,
-			scanning: f.upgradeStep == 0 && st == client.UpgradeStateScanning,
+			toolID:       toolID,
+			step:         f.upgradeStep,
+			locked:       a.upgradeWizardLocked(),
+			phase:        phase,
+			paddingOnly:  a.upgradeTool(toolID).PaddingOnly(),
+			legacyServer: !isFLAC && !a.supportsTagPadding(),
+			scanning:     f.upgradeStep == 0 && st == client.UpgradeStateScanning,
 		}
 	}, func(bk bodyKey) {
 		kicker := a.upgradeStageKicker()
@@ -510,6 +555,9 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			ui.Column().Key(toolID+"-step-0").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
 				title := a.currentUpgradeTitle()
 				sub := locales.UpgradeGuideSubtitle()
+				if bk.legacyServer {
+					sub = locales.UpgradeFaststartTitle()
+				}
 				if isFLAC {
 					if f.upgradeStageIdx > 0 || !f.upgradeWelcomeFlow {
 						title = locales.UpgradeFLACTitle()
@@ -522,12 +570,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				if !isFLAC && f.upgradeStageIdx > 0 {
 					title = locales.UpgradeFaststartTitle()
 				}
+				if bk.paddingOnly && !bk.scanning {
+					kicker, title, sub = locales.UpgradeTagOptional(), locales.UpgradeTagTitle(), locales.UpgradeTagSubtitle()
+				}
 				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, title, sub)
 				a.setupToolStatusStrip(toolID)
 				if isFLAC {
 					upgradeAiryCompare(alacToFLACCompareRows())
 				} else {
-					upgradeAiryCompare(faststartCompareRows())
+					upgradeAiryCompare(faststartCompareRows(bk.paddingOnly, bk.legacyServer))
 				}
 			})
 		case 1:
@@ -540,7 +591,11 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				if isFLAC {
 					upgradeAiryFactList(alacToFLACEffectFacts())
 				} else {
-					upgradeAiryFactList(faststartEffectFacts())
+					facts := faststartEffectFacts()
+					if bk.paddingOnly {
+						facts[1].Title, facts[1].Body = locales.UpgradeTagNewTag(), locales.UpgradeTagHashBody()
+					}
+					upgradeAiryFactList(facts)
 				}
 			})
 		case 2:
@@ -587,6 +642,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		dbPathSync   int
 		hasProbe     bool
 		scopeMatches bool
+		paddingOnly  bool
 		busy         bool
 		canBack      bool
 	}
@@ -627,6 +683,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			dbPathSync:   dbSync,
 			hasProbe:     hasProbe,
 			scopeMatches: scopeMatches,
+			paddingOnly:  t.PaddingOnly(),
 			busy:         a.Store.Upgrades.Busy,
 			canBack:      canBack,
 		}
@@ -654,7 +711,12 @@ func (a *App) setupToolPipelineStage(toolID string) {
 						a.Store.CancelUpgrade(t.ID)
 					}
 				},
-				bgLbl, false, onBg,
+				bgLbl, false, func() {
+					if !isFLAC && t != nil {
+						a.dismissUpgradeClient(t.ID)
+					}
+					onBg()
+				},
 			)
 			return
 		}
@@ -679,6 +741,9 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		}
 
 		skipLbl := locales.UpgradeStepSkipStage()
+		if ck.paddingOnly {
+			skipLbl = locales.UpgradeTagLater()
+		}
 		if ck.state == client.UpgradeStateScanning && f.first {
 			skipLbl = locales.UpgradeSkipScanFootnote()
 		} else if ck.actionable == 0 && ck.dbPathSync == 0 && ck.state == client.UpgradeStateIdle && ck.hasProbe {
@@ -1322,10 +1387,19 @@ func (a *App) toolSubText(toolID string) string {
 			if isFLAC {
 				return locales.UpgradeFLACSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
 			}
+			if t.PaddingOnly() {
+				return locales.UpgradeTagSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
+			}
+			if !a.supportsTagPadding() {
+				return locales.UpgradeLegacyFaststartSub()
+			}
 			return locales.UpgradeFaststartSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
 		}
 		if isFLAC {
 			return locales.UpgradeFLACNotScannedSub()
+		}
+		if !a.supportsTagPadding() {
+			return locales.UpgradeLegacyFaststartSub()
 		}
 		return locales.UpgradeGuideSubtitle()
 	}

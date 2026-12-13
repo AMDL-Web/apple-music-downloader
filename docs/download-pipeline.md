@@ -37,15 +37,15 @@ ReplayGain, tagging, FLAC conversion and the final destination. Flatten, verify 
 in `download.temp_dir`, so a possibly slow downloads volume only ever sees one sequential
 write.
 
-Every finished `.m4a` uses the streaming-friendly Apple faststart layout
-`ftyp ("M4A ") → moov → free (~16 KiB) → mdat` with 32-bit `stco` below 4 GiB (upgrading
-to `co64` only when offsets cross `0xFFFFFFFF`). Tagging overwrites only the leading
-`[moov][free]` slot in place without reading or copying `mdat` or shifting chunk offsets;
-if a file overflows its head slot (or is an older tail-`moov` file), a pure-Go
-single-pass streaming remuxer emits the same faststart layout with refreshed 16 KiB `free`
-padding and accurate `stco`/`co64` offsets. Subsequent lyrics rewrites (`rewriteLyrics`)
-and downstream taggers (TagLib, Mutagen, Mp3tag, Apple Music.app) likewise update in place
-through the trailing `free` padding without copying `mdat`.
+Tagged `.m4a` files use `ftyp ("M4A ") → moov → mdat`. When space remains,
+`free` sits immediately after `ilst` inside `moov/udta/meta`. This uses the existing
+head reservation, not an additional allocation. AMDL can also reuse the older
+top-level `free` or `skip` following `moov`. When the edit fits, tagging, lyrics
+and ReplayGain updates rewrite the head without moving `mdat` or shifting offsets.
+On overflow, a 1–7 byte gap too small for a box, or a tail `moov`, a streaming
+remux refreshes the 16 KiB reserve and recalculates `stco`/`co64` offsets.
+External editors such as TagLib and Mutagen can reuse adjacent padding, subject
+to their own padding policies and the size of the edit.
 
 If `temp_dir` and `downloads_dir` share a filesystem, the final move is an atomic rename;
 across filesystems it is one copy through a `.part` file, which preserves complete-file

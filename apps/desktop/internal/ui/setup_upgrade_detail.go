@@ -524,8 +524,8 @@ func (a *App) upgradePipelineFooter(
 	})
 }
 
-func faststartCompareRows() []upgradeCompareRow {
-	return []upgradeCompareRow{
+func faststartCompareRows(paddingOnly, legacyServer bool) []upgradeCompareRow {
+	rows := []upgradeCompareRow{
 		{
 			Badge:   locales.UpgradeFaststartDetailOldBadge(),
 			Tag:     locales.UpgradeFaststartOldTag(),
@@ -544,12 +544,31 @@ func faststartCompareRows() []upgradeCompareRow {
 			Caption: locales.UpgradeFaststartCompareNewCaption(),
 			Segments: []upgradeCompareSegment{
 				{Label: "ftyp", Weight: 0.7, Tone: "neutral"},
-				{Label: locales.UpgradeFaststartDetailSegMoov(), Weight: 1.3, Tone: "accent"},
-				{Label: "free", Weight: 0.75, Tone: "ok"},
+				{Label: locales.UpgradeTagNewMoov(), Weight: 2.05, Tone: "accent"},
 				{Label: locales.UpgradeFaststartDetailSegMdat(), Weight: 2.55, Tone: "muted"},
 			},
 		},
 	}
+	if paddingOnly || legacyServer {
+		oldHead := upgradeCompareRow{
+			Badge: locales.UpgradeTagOldBadge(), Tag: locales.UpgradeTagOldTag(), TagTone: "muted",
+			Caption: locales.UpgradeTagOldCaption(),
+			Segments: []upgradeCompareSegment{
+				{Label: "ftyp", Weight: 0.7, Tone: "neutral"},
+				{Label: locales.UpgradeFaststartDetailSegMoov(), Weight: 1.3, Tone: "neutral"},
+				{Label: "free", Weight: 0.75, Tone: "neutral"},
+				{Label: locales.UpgradeFaststartDetailSegMdat(), Weight: 2.55, Tone: "muted"},
+			},
+		}
+		if legacyServer {
+			rows[1].Segments = oldHead.Segments
+			rows[1].Caption = locales.UpgradeLegacyFaststartSub()
+		} else {
+			rows[0] = oldHead
+			rows[1].Tag, rows[1].Caption = locales.UpgradeTagNewTag(), locales.UpgradeTagNewCaption()
+		}
+	}
+	return rows
 }
 
 func faststartEffectFacts() []upgradeAiryFact {

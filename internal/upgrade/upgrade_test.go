@@ -98,6 +98,71 @@ func waitUntilIdleOrDone(t *testing.T, m *Manager, id string) ToolSnapshot {
 	return snap
 }
 
+func TestFaststartOldScanExpiresWithoutResettingDismissal(t *testing.T) {
+	t.Parallel()
+	store := &memMetaStore{m: map[string]string{
+		metaKey(ToolIDFaststartM4A): `{"dismissed":true,"probe":{"scanned":4,"compliant":4},"last_run":{"migrated":4}}`,
+	}}
+	mgr := NewManager(store, nil, &FaststartTool{})
+	defer mgr.Close()
+	snap, err := mgr.Get(ToolIDFaststartM4A)
+	if err != nil || !snap.Dismissed || snap.Probe != nil || snap.LastRun == nil || snap.LastRun.Migrated != 4 {
+		t.Fatalf("old state: %+v, %v", snap, err)
+	}
+}
+
+func TestFaststartConfirmationAndPartialRun(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := makeMinimalTailMP4(bytes.Repeat([]byte{0xab}, 512))
+	add := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), file, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a.m4a")
+	meta := &memMetaStore{}
+	tool := &FaststartTool{DownloadsDir: func() string { return dir }, Concurrency: 1}
+	opts := Options{Scope: ScopeDir}
+	m := NewManager(meta, nil, tool)
+	if _, err := m.StartScan(tool.ID(), opts); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilIdleOrDone(t, m, tool.ID())
+	m.Close()
+	run := func() ToolSnapshot {
+		t.Helper()
+		m := NewManager(meta, nil, tool)
+		defer m.Close()
+		if _, err := m.StartRun(tool.ID(), opts); err != nil {
+			t.Fatal(err)
+		}
+		return waitUntilIdleOrDone(t, m, tool.ID())
+	}
+	add("b.m4a")
+	changed := run()
+	if changed.State != StateFailed || changed.LastRun.Migrated != 0 || changed.Probe.Actionable != 2 {
+		t.Fatalf("changed plan must stop before writing: %+v", changed)
+	}
+	calls := 0
+	tool.FreeSpaceFn = func(string) (uint64, error) {
+		calls++
+		if calls == 2 {
+			return 0, nil
+		}
+		return 1 << 40, nil
+	}
+	partial := run()
+	if partial.State != StateFailed || partial.LastRun.Migrated != 1 || partial.Probe.Actionable != 1 ||
+		partial.Probe.Compliant != 1 || partial.Probe.EstimatedBytes != int64(len(file)) {
+		t.Fatalf("wrong remaining work: %+v", partial.Probe)
+	}
+	if done := run(); done.State != StateDone || done.LastRun.Migrated != 1 || done.Probe.Actionable != 0 {
+		t.Fatalf("retry must only migrate the remaining file: %+v", done)
+	}
+}
+
 func TestManagerScanRunAndPersist(t *testing.T) {
 	t.Parallel()
 

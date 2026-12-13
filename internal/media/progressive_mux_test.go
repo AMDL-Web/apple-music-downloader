@@ -1493,9 +1493,7 @@ func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(preBoxes) != 4 || preBoxes[0].typ != "ftyp" || preBoxes[1].typ != "moov" || preBoxes[2].typ != "free" || preBoxes[3].typ != "mdat" {
-			t.Fatalf("pre-tag boxes = %+v, want [ftyp moov free mdat]", preBoxes)
-		}
+		tagPaddingSize(t, preRaw, preBoxes)
 		preInfo, err := os.Stat(outPath)
 		if err != nil {
 			t.Fatal(err)
@@ -1520,13 +1518,10 @@ func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(postBoxes) != 4 || postBoxes[0].typ != "ftyp" || postBoxes[1].typ != "moov" || postBoxes[2].typ != "free" || postBoxes[3].typ != "mdat" {
-			t.Fatalf("post-tag boxes = %+v, want [ftyp moov free mdat]", postBoxes)
+		if got := tagPaddingSize(t, postRaw, postBoxes); got < faststartFreePaddingBytes || got > 28<<10 {
+			t.Fatalf("post-tag free padding = %d, want [%d, %d]", got, faststartFreePaddingBytes, 28<<10)
 		}
-		if postBoxes[2].size < faststartFreePaddingBytes || postBoxes[2].size > 28<<10 {
-			t.Fatalf("post-tag free padding = %d, want [%d, %d]", postBoxes[2].size, faststartFreePaddingBytes, 28<<10)
-		}
-		if !bytes.Equal(postRaw[preBoxes[3].start:], preRaw[preBoxes[3].start:]) {
+		if postBoxes[2].start != preBoxes[2].start || !bytes.Equal(postRaw[postBoxes[2].start:], preRaw[preBoxes[2].start:]) {
 			t.Fatal("zero-copy head tagging modified mdat bytes")
 		}
 		if err := checkMP4ContainerLayout(outPath, 0); err != nil {
@@ -1559,7 +1554,7 @@ func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
 			t.Fatalf("overflow pre-tag boxes = %+v, want [ftyp free mdat moov]", preBoxes)
 		}
 
-		// Tagging must stream-remux to canonical [ftyp moov free(16KiB) mdat].
+		// Tagging must stream-remux with a fresh nested 16 KiB reserve.
 		if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]Hello", cover); err != nil {
 			t.Fatalf("writeMetadata(overflow): %v", err)
 		}
@@ -1571,11 +1566,8 @@ func TestProgressiveMuxFaststartHeadReserveAndOverflowFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(postBoxes) != 4 || postBoxes[0].typ != "ftyp" || postBoxes[1].typ != "moov" || postBoxes[2].typ != "free" || postBoxes[3].typ != "mdat" {
-			t.Fatalf("post-tag boxes = %+v, want [ftyp moov free mdat]", postBoxes)
-		}
-		if postBoxes[2].size != faststartFreePaddingBytes {
-			t.Fatalf("free padding = %d, want %d", postBoxes[2].size, faststartFreePaddingBytes)
+		if got := tagPaddingSize(t, postRaw, postBoxes); got != faststartFreePaddingBytes {
+			t.Fatalf("free padding = %d, want %d", got, faststartFreePaddingBytes)
 		}
 		if err := checkMP4ContainerLayout(outPath, 0); err != nil {
 			t.Fatalf("checkMP4ContainerLayout: %v", err)

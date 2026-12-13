@@ -57,6 +57,7 @@ var (
 
 // Options configures a scan or run of an upgrade tool.
 type Options struct {
+	confirmedPlan string
 	// Scope selects "db" (default) or "dir" for file-scanning tools.
 	Scope string `json:"scope,omitempty"`
 	// PreserveModTime keeps source file modification times when rewriting files.
@@ -135,8 +136,11 @@ type ProbeDamagedFile struct {
 
 // ProbeSummary is the result of a read-only dry-run scan.
 type ProbeSummary struct {
+	plan              string
 	Scanned           int                `json:"scanned"`
 	Actionable        int                `json:"actionable"`
+	MetadataPadding   int                `json:"metadata_padding,omitempty"`
+	PaddingChecked    bool               `json:"padding_checked,omitempty"`
 	Compliant         int                `json:"compliant"`
 	Unsupported       int                `json:"unsupported"`
 	Missing           int                `json:"missing"`
@@ -169,6 +173,7 @@ type RunProgress struct {
 
 // RunSummary captures the final outcome of a migration run.
 type RunSummary struct {
+	remaining    *ProbeSummary
 	Migrated     int        `json:"migrated"`
 	Synced       int        `json:"synced,omitempty"`
 	Skipped      int        `json:"skipped"`
@@ -182,16 +187,17 @@ type RunSummary struct {
 
 // ToolSnapshot is the read-only state returned by List and API endpoints.
 type ToolSnapshot struct {
-	ID          string        `json:"id"`
-	MinVersion  string        `json:"min_version"`
-	State       string        `json:"state"`
-	Dismissed   bool          `json:"dismissed"`
-	DismissedAt *time.Time    `json:"dismissed_at,omitempty"`
-	Options     Options       `json:"options"`
-	Probe       *ProbeSummary `json:"probe,omitempty"`
-	Progress    *RunProgress  `json:"progress,omitempty"`
-	LastRun     *RunSummary   `json:"last_run,omitempty"`
-	LastError   string        `json:"last_error,omitempty"`
+	SupportsTagPadding bool          `json:"supports_tag_padding,omitempty"`
+	ID                 string        `json:"id"`
+	MinVersion         string        `json:"min_version"`
+	State              string        `json:"state"`
+	Dismissed          bool          `json:"dismissed"`
+	DismissedAt        *time.Time    `json:"dismissed_at,omitempty"`
+	Options            Options       `json:"options"`
+	Probe              *ProbeSummary `json:"probe,omitempty"`
+	Progress           *RunProgress  `json:"progress,omitempty"`
+	LastRun            *RunSummary   `json:"last_run,omitempty"`
+	LastError          string        `json:"last_error,omitempty"`
 }
 
 // Tool is a pluggable post-backend migration tool.
@@ -210,6 +216,7 @@ type MetaStore interface {
 }
 
 type persistedToolState struct {
+	Plan        string        `json:"plan,omitempty"`
 	Dismissed   bool          `json:"dismissed,omitempty"`
 	DismissedAt *time.Time    `json:"dismissed_at,omitempty"`
 	Options     Options       `json:"options,omitempty"`
@@ -281,6 +288,15 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 						entry.options = mergeOptions(entry.options, ps.Options)
 					}
 					entry.probe = ps.Probe
+					// Older scans classified all head-moov files as compliant.
+					// Keep the user's dismissal and options, not the stale counts.
+					if id == ToolIDFaststartM4A && ps.Probe != nil {
+						if !ps.Probe.PaddingChecked || ps.Plan == "" {
+							entry.probe = nil
+						} else {
+							entry.probe.plan = ps.Plan
+						}
+					}
 					entry.lastRun = ps.LastRun
 				}
 			}
@@ -423,6 +439,9 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 	}
 	merged := mergeOptions(e.options, opts)
 	e.options = merged
+	if e.probe != nil {
+		merged.confirmedPlan = e.probe.plan
+	}
 	e.state = StateRunning
 	e.lastError = ""
 	started := m.now()
@@ -467,28 +486,31 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		e.progress = nil
 		summary.CompletedAt = &doneAt
 		summary.DurationMS = doneAt.Sub(started).Milliseconds()
+		if summary.remaining != nil {
+			e.probe = summary.remaining
+			e.probe.CompletedAt = &doneAt
+			summary.remaining = nil
+		} else if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
+			p := cloneProbeSummary(e.probe)
+			p.Actionable = max(0, p.Actionable-summary.Migrated)
+			p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
+			p.Compliant += summary.Migrated + summary.Synced
+			if p.Actionable == 0 {
+				p.EstimatedBytes = 0
+				p.DamagedSources = 0
+				p.DamagedFiles = nil
+			}
+			if p.DBPathSync == 0 {
+				p.DBPathSyncFiles = nil
+			}
+			e.probe = p
+		}
 		switch {
 		case err == nil && !summary.Cancelled && summary.Failed == 0:
 			cp := summary
 			e.lastRun = &cp
 			e.state = StateDone
 			e.lastError = summary.LastError
-			// Refresh cached probe actionable count cleanly after completion.
-			if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
-				p := cloneProbeSummary(e.probe)
-				p.Actionable = max(0, p.Actionable-summary.Migrated)
-				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
-				p.Compliant += summary.Migrated + summary.Synced
-				if p.Actionable == 0 {
-					p.EstimatedBytes = 0
-					p.DamagedSources = 0
-					p.DamagedFiles = nil
-				}
-				if p.DBPathSync == 0 {
-					p.DBPathSyncFiles = nil
-				}
-				e.probe = p
-			}
 		case err == nil && !summary.Cancelled && summary.Failed > 0:
 			cp := summary
 			e.lastRun = &cp
@@ -497,42 +519,12 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 			if e.lastError == "" {
 				e.lastError = fmt.Sprintf("%d file(s) failed to migrate", summary.Failed)
 			}
-			if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
-				p := cloneProbeSummary(e.probe)
-				p.Actionable = max(0, p.Actionable-summary.Migrated)
-				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
-				p.Compliant += summary.Migrated + summary.Synced
-				if p.Actionable == 0 {
-					p.EstimatedBytes = 0
-					p.DamagedSources = 0
-					p.DamagedFiles = nil
-				}
-				if p.DBPathSync == 0 {
-					p.DBPathSyncFiles = nil
-				}
-				e.probe = p
-			}
 		case errors.Is(err, context.Canceled) || summary.Cancelled:
 			summary.Cancelled = true
 			cp := summary
 			e.lastRun = &cp
 			e.state = StateCancelled
 			e.lastError = ""
-			if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
-				p := cloneProbeSummary(e.probe)
-				p.Actionable = max(0, p.Actionable-summary.Migrated)
-				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
-				p.Compliant += summary.Migrated + summary.Synced
-				if p.Actionable == 0 {
-					p.EstimatedBytes = 0
-					p.DamagedSources = 0
-					p.DamagedFiles = nil
-				}
-				if p.DBPathSync == 0 {
-					p.DBPathSyncFiles = nil
-				}
-				e.probe = p
-			}
 		default:
 			summary.LastError = err.Error()
 			cp := summary
@@ -671,6 +663,7 @@ func persistedFromEntry(e *toolEntry) persistedToolState {
 	}
 	if e.probe != nil {
 		ps.Probe = cloneProbeSummary(e.probe)
+		ps.Plan = e.probe.plan
 	}
 	if e.lastRun != nil {
 		r := *e.lastRun
@@ -708,12 +701,13 @@ func cloneProbeSummary(src *ProbeSummary) *ProbeSummary {
 
 func snapshotOf(e *toolEntry) ToolSnapshot {
 	snap := ToolSnapshot{
-		ID:         e.tool.ID(),
-		MinVersion: e.tool.MinVersion(),
-		State:      e.state,
-		Dismissed:  e.dismissed,
-		Options:    e.options,
-		LastError:  e.lastError,
+		SupportsTagPadding: e.tool.ID() == ToolIDFaststartM4A,
+		ID:                 e.tool.ID(),
+		MinVersion:         e.tool.MinVersion(),
+		State:              e.state,
+		Dismissed:          e.dismissed,
+		Options:            e.options,
+		LastError:          e.lastError,
 	}
 	if e.dismissedAt != nil {
 		t := *e.dismissedAt

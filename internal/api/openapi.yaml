@@ -7802,6 +7802,12 @@ components:
           type: integer
         actionable:
           type: integer
+        metadata_padding:
+          type: integer
+          description: Subset of actionable M4A files needing only tag padding relocation.
+        padding_checked:
+          type: boolean
+          description: The scan checked legacy faststart padding as well as index placement.
         compliant:
           type: integer
         unsupported:
@@ -7894,6 +7900,9 @@ components:
       type: object
       required: [id, min_version, state, dismissed, options]
       properties:
+        supports_tag_padding:
+          type: boolean
+          description: This backend can move reusable M4A padding beside the metadata item list.
         id:
           type: string
         min_version:

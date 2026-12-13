@@ -252,14 +252,13 @@ func (a *App) schedulePostBackendUpgradeCheck() {
 				}
 				// If already probed and actionable, show standalone guide immediately.
 				if t.Probe != nil {
-					if t.Probe.Actionable > 0 && a.view.Screen == appui.ScreenHome {
+					if t.Probe.Actionable > 0 && !t.PaddingOnly() && a.view.Screen == appui.ScreenHome {
 						a.view.OpenUpgradeGuide(true)
 					}
 					return
 				}
-				// Never probed yet: kick off a fast header-only scan silently;
-				// if actionable > 0 after <= 1.8s (or still scanning a huge library),
-				// open the upgrade guide cleanly without blocking startup.
+				// Never interrupt playback before we know this is more than
+				// an optional padding upgrade. Slow scans stay in Settings.
 				a.store.ScanUpgrade(t.ID, t.Options)
 				go func() {
 					deadline := time.Now().Add(1800 * time.Millisecond)
@@ -278,7 +277,7 @@ func (a *App) schedulePostBackendUpgradeCheck() {
 							}
 							if cur.State != client.UpgradeStateScanning {
 								done = true
-								if cur.Probe != nil && cur.Probe.Actionable > 0 && a.view.Screen == appui.ScreenHome {
+								if cur.Probe != nil && cur.Probe.Actionable > 0 && !cur.PaddingOnly() && a.view.Screen == appui.ScreenHome {
 									a.view.OpenUpgradeGuide(true)
 								}
 							}
@@ -287,17 +286,6 @@ func (a *App) schedulePostBackendUpgradeCheck() {
 							return
 						}
 					}
-					// Still scanning a large library after 1.8s: surface the guide
-					// in scanning state so the user sees transparent progress or skips.
-					a.post(func() {
-						if a.quitting || a.store == nil || a.view == nil {
-							return
-						}
-						cur := a.store.Upgrades.Tool(client.UpgradeToolFaststartM4A)
-						if cur != nil && cur.State == client.UpgradeStateScanning && !cur.Dismissed && !a.settings.UpgradeDismissed(cur.ID) && a.view.Screen == appui.ScreenHome {
-							a.view.OpenUpgradeGuide(true)
-						}
-					})
 				}()
 			})
 		})

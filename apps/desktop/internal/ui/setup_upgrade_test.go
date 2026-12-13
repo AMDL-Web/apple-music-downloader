@@ -9,6 +9,70 @@ import (
 	"amdl/internal/client"
 )
 
+func TestSetupUpgradeOptionalTagEditing(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	s.DismissUpgrade(client.UpgradeToolFaststartM4A)
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID: client.UpgradeToolFaststartM4A, State: client.UpgradeStateIdle,
+		Probe: &client.UpgradeProbeSummary{Scanned: 4, Actionable: 4, MetadataPadding: 4},
+	}}
+	a.OpenReleaseWelcome(false, true)
+	tt := stillTester(a.View, 1180, 760)
+	defer tt.Close()
+	if !tt.HasText("Faster M4A tag editing · Optional") || tt.HasText("Continue") {
+		t.Fatalf("expected only a release note: %v", tt.Texts())
+	}
+	a.markReleaseWelcomeSeen()
+	if a.showTagPaddingNotice() || !a.Settings.UpgradeDismissed(client.UpgradeToolFaststartM4A) {
+		t.Fatal("the note should only appear once and must not reset the old dismissal")
+	}
+	a.OpenUpgradeToolGuide(client.UpgradeToolFaststartM4A, false)
+	tt.Frame()
+	for _, label := range []string{"Not now", "After the first migration", "Same file size"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing %q: %v", label, tt.Texts())
+		}
+	}
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("File size & checksum change") || !tt.HasText("Same file size") {
+		t.Fatalf("unexpected padding impact: %v", tt.Texts())
+	}
+}
+
+func TestUpgradeBackgroundAndRemoteCompatibility(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode, s.LastSeenVersion = mode.Standalone, "2.5"
+	a, _ := newTestApp(s)
+	// In 2.5 a background run left the local dismissal unset, and the
+	// backend might still be connecting when the first frame is drawn.
+	a.OpenReleaseWelcome(true, true)
+	if a.currentUpgradeStage() != upgradeStageWelcome || !a.showTagPaddingNotice() {
+		t.Fatal("previous wizard must not take over the welcome screen again")
+	}
+	a.Settings.Mode = mode.Remote
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID:    client.UpgradeToolFaststartM4A,
+		Probe: &client.UpgradeProbeSummary{Scanned: 1, Compliant: 1},
+	}}
+	if a.showTagPaddingNotice() || a.supportsTagPadding() {
+		t.Fatal("old remote backend cannot offer tag padding migration")
+	}
+	a.Store.Upgrades.Tools[0].SupportsTagPadding = true
+	if !a.showTagPaddingNotice() {
+		t.Fatal("capable backend should enable the optional note")
+	}
+}
+
 func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -41,7 +105,7 @@ func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 		"Welcome to the new AMDL",
 		"312 / 1420",
 		"Previous layout",
-		"Golden layout",
+		"After migration",
 		"Continue",
 		"Skip this step",
 	} {
@@ -569,6 +633,9 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		tt.Frame()
 		if a.Screen != ScreenHome || act.applied.LastSeenVersion != "2.5" {
 			t.Fatalf("expected ScreenHome and LastSeenVersion=2.5, screen=%v settings=%+v", a.Screen, act.applied)
+		}
+		if !act.applied.UpgradeDismissed(client.UpgradeToolFaststartM4A) {
+			t.Fatal("sending a migration to the background must dismiss the old wizard")
 		}
 	})
 
