@@ -361,3 +361,42 @@ func TestSearchDoesNotCacheErrors(t *testing.T) {
 		t.Fatalf("songs = %d, calls = %d, want 1 song in 2 calls", len(res.Songs), calls)
 	}
 }
+
+func TestSearchDoesNotCacheAnonymousFallbackAsPersonal(t *testing.T) {
+	t.Parallel()
+	var personal int
+	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+		if req.Header.Get("Media-User-Token") != "" {
+			personal++
+			if personal == 1 {
+				return jsonResponse(403, `{}`)
+			}
+		}
+		return jsonResponse(200, inLibrarySearchBody)
+	})
+	first, err := client.Search(t.Context(), "us", "sample", SearchTypes, 5, 0, testUserToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := client.Search(t.Context(), "us", "sample", SearchTypes, 5, 0, testUserToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.TokenRejected || again.TokenRejected || len(first.InLibrary) != 0 || !again.InLibrary[SearchSongs]["s1"] || personal != 2 {
+		t.Fatalf("anonymous marks=%d authenticated requests=%d", len(first.InLibrary), personal)
+	}
+}
+
+func TestSearchPreservesRefusalWhenAnonymousRetryFails(t *testing.T) {
+	t.Parallel()
+	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+		if req.Header.Get("Media-User-Token") != "" {
+			return jsonResponse(403, `{}`)
+		}
+		return jsonResponse(503, `{}`)
+	})
+	res, err := client.Search(t.Context(), "us", "sample", SearchTypes, 5, 0, testUserToken)
+	if err == nil || !res.TokenRejected || IsUserTokenRejected(err) {
+		t.Fatalf("rejected=%v fallback error=%v", res.TokenRejected, err)
+	}
+}

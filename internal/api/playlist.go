@@ -29,7 +29,7 @@ func (s *Server) getPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
-	playlist, err := s.catalog.Playlist(ctx, storefront, id, s.tokens.PlaylistCoverToken(s.currentConfig(), storefront, id))
+	playlist, err := s.catalog.Playlist(ctx, storefront, id, s.tokens.PlaylistCoverToken(ctx, storefront, id))
 	if err != nil {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "playlist failed", "playlist_id", id, "storefront", storefront)
 		return

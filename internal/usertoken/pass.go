@@ -61,6 +61,15 @@ type Pass struct {
 
 // BeginPass returns nil if no usable credential belongs to this login.
 func (p *Provider) BeginPass(ctx context.Context, id string) *Pass {
+	return p.beginPass(ctx, id, true)
+}
+
+// OptionalPass starts a cold lookup but does not delay a public read for it.
+func (p *Provider) OptionalPass(ctx context.Context, id string) *Pass {
+	return p.beginPass(ctx, id, false)
+}
+
+func (p *Provider) beginPass(ctx context.Context, id string, wait bool) *Pass {
 	if p == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -78,7 +87,7 @@ func (p *Provider) BeginPass(ctx context.Context, id string) *Pass {
 		p.logins[id] = l
 	}
 	p.mu.Unlock()
-	initial := p.account(ctx, id, true)
+	initial := p.account(ctx, id, wait)
 	if initial.Value == "" || l.Err() != nil || ctx.Err() != nil {
 		return nil
 	}

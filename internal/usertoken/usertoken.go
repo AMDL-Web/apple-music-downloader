@@ -396,11 +396,11 @@ func (p *Provider) TokenFor(cfg config.Config, storefront string) Token {
 
 // PlaylistCoverToken only consults the account for a shared playlist's
 // optional library artwork. Catalog metadata and tracks are public.
-func (p *Provider) PlaylistCoverToken(cfg config.Config, storefront, id string) string {
+func (p *Provider) PlaylistCoverToken(ctx context.Context, storefront, id string) string {
 	if library.ClassifyPlaylistKind(library.Item{CatalogID: id}) != library.PlaylistShared {
 		return ""
 	}
-	return p.TokenFor(cfg, storefront).Value
+	return p.account(ctx, p.AccountFor(storefront), false).Value
 }
 
 // Account returns an account's effective token in the package comment's
@@ -437,6 +437,11 @@ func (p *Provider) account(ctx context.Context, accountID string, wait bool) Tok
 	p.noteErr(err)
 	if err == nil && v != "" {
 		return Token{Value: v, Source: SourceWrapper, Account: accountID}
+	}
+	if !wait && hasGiven && p.native != nil {
+		// A pending native credential still takes precedence over a manual fallback.
+		token, _ := p.Snapshot(accountID)
+		return token
 	}
 	if hasGiven && !given.Rejected {
 		return Token{Value: given.value, Source: SourceManual, Account: accountID}

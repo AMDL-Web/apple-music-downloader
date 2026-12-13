@@ -265,7 +265,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
-	res, err := s.catalog.Search(ctx, storefront, term, types, limit, offset, s.tokens.TokenFor(s.currentConfig(), storefront).Value)
+	account := s.tokens.AccountFor(storefront)
+	pass := s.tokens.OptionalPass(ctx, account)
+	var credential string
+	if pass != nil {
+		credential = pass.Initial()
+	}
+	res, err := s.catalog.Search(ctx, storefront, term, types, limit, offset, credential)
+	if pass != nil {
+		if res.TokenRejected {
+			pass.Reject()
+		}
+		if !pass.Current() || s.tokens.AccountFor(storefront) != account {
+			res.InLibrary = nil
+		}
+	}
 	if err != nil {
 		s.writeCatalogError(ctx, w, r, err, searchTimeout, nil, "search failed", "term", term, "storefront", storefront)
 		return

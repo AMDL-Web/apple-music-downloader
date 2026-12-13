@@ -192,7 +192,7 @@ func (d *Downloader) JobMetadata(ctx context.Context, target jobs.JobMetadataTar
 		return albumPreviewMetadata(album, sf), nil
 	case string(domain.ResourcePlaylist):
 		readPlaylist := func(storefront string) (applemusic.Collection, error) {
-			token := d.tokens.PlaylistCoverToken(d.baseConfig(), storefront, target.ID)
+			token := d.tokens.PlaylistCoverToken(ctx, storefront, target.ID)
 			if sc, ok := d.catalog.(playlistSummaryCatalog); ok {
 				return sc.PlaylistSummary(ctx, storefront, target.ID, token)
 			}
