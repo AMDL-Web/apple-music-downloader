@@ -342,8 +342,12 @@ Enhanced HLS media selection run for real, and then the same pipeline code runs 
 a real download: the same statuses, progress bands, status messages, events, retries
 and codec fallback. Only the backend's work is pretended: transfers and decryption are
 paced by a speed drawn from `simulate.min_speed_kbps`..`max_speed_kbps`, cover art and
-lyrics are stand-ins, and nothing is written, deleted or sent to Apple's playback/key
-endpoints (no signed-in account required). An output that already exists on disk is still
+lyrics are stand-ins, and no media file is written or decrypted. A catalog playlist
+is used as-is. If it's missing, a configured wrapper can be asked for a device
+playlist. Without a manifest or usable account, AAC and HE-AAC can use simulated
+renditions. Network errors, expired sessions and rate limits are reported instead
+of being treated as missing renditions. No WebPlayback fallback or key request is
+made for the simulated transfer. An output that already exists on disk is still
 reported as skipped (with `download.overwrite_existing`, as downloaded again), and
 simulate mode never deletes or replaces a real file. A simulated run records its slots as
 downloaded like a real one, so a disk check finds their files missing.

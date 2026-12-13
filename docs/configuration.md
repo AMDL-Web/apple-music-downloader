@@ -191,8 +191,8 @@ and a `PUT` sending that redacted URL back keeps the saved credentials.
 `simulate.enabled` runs the pipeline without downloading or decrypting anything: no
 output file, and the signed-in account check is skipped so jobs can be submitted without
 signing into Apple Music. Catalog metadata and Enhanced HLS media selection still run for
-real, so titles, artwork and the reported bit depth / sample rate / bitrate are authentic
-and selection failures fall back through `quality_priority` exactly like a real download.
+real. Selection follows `quality_priority`; if no manifest or account is available,
+AAC and HE-AAC can use [simulated audio parameters](download-pipeline.md#simulate-mode).
 Every API response, status, progress breakdown and SSE event matches a real job. Transfer
 speed is randomised between `min_speed_kbps` and `max_speed_kbps`; raise both for a Hi-Res
 album to finish in seconds. A simulated run records its slots as downloaded like a real
