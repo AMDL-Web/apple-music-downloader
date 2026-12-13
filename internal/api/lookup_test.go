@@ -341,3 +341,19 @@ func TestLookupISRCResolvesPrimarySongAndRejectsInvalidOrMissing(t *testing.T) {
 	recNF := requestJSON(t, emptySrv, http.MethodPost, "/api/v1/lookup", `{"url":"isrc:XX0000000000"}`)
 	assertLookupErrorLink(t, recNF, http.StatusNotFound, CodeCatalogNotFound, "song")
 }
+
+func TestPublicCatalogReadsSkipAccountToken(t *testing.T) {
+	t.Parallel()
+	tokens := usertoken.NewReading(func(string) (string, error) { t.Error("unexpected account token lookup"); return "", nil })
+	catalog := &fakeCatalog{t: t, album: &applemusic.Collection{Name: "Album"}, song: &applemusic.Song{ID: "1463409349", Name: "Song"}, artist: &applemusic.Artist{Name: "Artist"}, station: &applemusic.StationInfo{Name: "Station", Format: "tracks"}, playlist: samplePlaylist()}
+	h := newServer(t, Deps{Tokens: tokens, Catalog: catalog, AppleLibrary: &fakeAppleLibrary{}}).Routes()
+	for _, path := range []string{"album/igor/1463409338", "album/igor/1463409338?i=1463409349", "station/chill/ra.123", "artist/name/159260351", "playlist/mix/pl.abc"} {
+		r := requestJSON(t, h, http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/us/`+path+`"}`)
+		if r.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", path, r.Code, r.Body)
+		}
+	}
+	if r := requestJSON(t, h, http.MethodGet, "/api/v1/playlists/"+catalog.playlist.ID+"?storefront=us", ""); r.Code != http.StatusOK {
+		t.Errorf("playlist: %d %s", r.Code, r.Body)
+	}
+}

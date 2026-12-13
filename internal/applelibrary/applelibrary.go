@@ -416,7 +416,11 @@ func (e *Engine) Running() string {
 func (e *Engine) Status(ctx context.Context) Status {
 	e.load(ctx)
 	cfg := e.cfg.Get().AppleLibrary
-	token := e.token()
+	enabled := e.isEnabled()
+	var token string
+	if enabled {
+		token = e.token()
+	}
 	counts, err := e.store.AppleLibraryCounts(ctx, e.account)
 	if err != nil {
 		counts = map[string]int{}
@@ -430,7 +434,7 @@ func (e *Engine) Status(ctx context.Context) Status {
 	defer e.mu.Unlock()
 	st := Status{Available: true, State: "idle", Counts: counts, LastFullSyncAt: e.lastFullAt}
 	switch {
-	case !e.isEnabled():
+	case !enabled:
 		st.Available, st.Reason = false, ReasonDisabled
 	case token == "":
 		st.Available, st.Reason = false, ReasonNoToken

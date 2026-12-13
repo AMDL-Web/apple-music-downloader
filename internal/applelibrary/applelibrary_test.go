@@ -642,3 +642,13 @@ func TestSetRefreshWakesEngineImmediatelyWhenAccountEnabled(t *testing.T) {
 	}
 	t.Fatalf("engine did not sync immediately after Set.Refresh woke it: status=%+v", set.Status(ctx))
 }
+
+func TestDisabledStatusSkipsTokenLookup(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newEngine(t, "")
+	e.enabled = func() bool { return false }
+	e.tokens = usertoken.NewReading(func(string) (string, error) { t.Error("status fetched a token for disabled sync"); return "", nil })
+	if s := e.Status(t.Context()); s.Available || s.Reason != ReasonDisabled {
+		t.Fatalf("disabled status = %+v", s)
+	}
+}

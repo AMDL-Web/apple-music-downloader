@@ -65,7 +65,7 @@ func (d *Downloader) resolveCollection(ctx context.Context, parsed applemusic.Pa
 		}
 		return albumCollection(album), nil
 	case applemusic.TypePlaylist:
-		playlist, err := d.catalog.Playlist(ctx, parsed.Storefront, parsed.ID, d.mediaUserToken())
+		playlist, err := d.catalog.Playlist(ctx, parsed.Storefront, parsed.ID, d.tokens.PlaylistCoverToken(d.cfg, parsed.Storefront, parsed.ID))
 		if err != nil {
 			return resolvedCollection{}, err
 		}

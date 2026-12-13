@@ -39,6 +39,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
 )
 
 // Source says where an effective token came from.
@@ -392,6 +393,15 @@ func (p *Provider) Token(cfg config.Config) Token {
 // storefront (AccountFor).
 func (p *Provider) TokenFor(cfg config.Config, storefront string) Token {
 	return p.Account(cfg, p.AccountFor(storefront))
+}
+
+// PlaylistCoverToken only consults the account for a shared playlist's
+// optional library artwork. Catalog metadata and tracks are public.
+func (p *Provider) PlaylistCoverToken(cfg config.Config, storefront, id string) string {
+	if library.ClassifyPlaylistKind(library.Item{CatalogID: id}) != library.PlaylistShared {
+		return ""
+	}
+	return p.TokenFor(cfg, storefront).Value
 }
 
 // Account returns an account's effective token in the package comment's

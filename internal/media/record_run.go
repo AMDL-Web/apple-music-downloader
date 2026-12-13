@@ -278,7 +278,7 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 		if parsed.Type == applemusic.TypeAlbum {
 			return d.catalog.Album(ctx, storefront, parsed.ID)
 		}
-		return d.catalog.Playlist(ctx, storefront, parsed.ID, d.mediaUserToken())
+		return d.catalog.Playlist(ctx, storefront, parsed.ID, d.tokens.PlaylistCoverToken(d.cfg, storefront, parsed.ID))
 	}
 	collection, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (applemusic.Collection, error) {
 		return read(parsed.Storefront)
