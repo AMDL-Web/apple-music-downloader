@@ -14,7 +14,6 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/limits"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
@@ -45,7 +44,6 @@ type CatalogClient struct {
 	cfg         config.CatalogConfig
 	http        *http.Client
 	api         *ampapi.Client
-	lib         *library.Client
 	artworkEdge *cdnhttp.EdgeTransport
 	coverPolicy coverFetchPolicy
 	logger      *slog.Logger
@@ -113,7 +111,6 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		RetryDelay:             func(h http.Header) time.Duration { return c.retryDelay(h) },
 		DeveloperTokenProvider: options.devTokenProvider,
 	})
-	c.lib = library.New(c.api)
 	return c
 }
 
