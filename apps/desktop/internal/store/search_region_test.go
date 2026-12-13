@@ -14,7 +14,7 @@ import (
 func accountsIn(regions ...string) []client.Account {
 	var out []client.Account
 	for i, r := range regions {
-		out = append(out, client.Account{ID: "a" + r, Region: r, Position: i, Default: i == 0, State: client.AccountActive})
+		out = append(out, client.Account{ID: "a" + r, Region: r, Position: i, Default: i == 0, Enabled: true, State: client.AccountActive})
 	}
 	return out
 }
@@ -58,11 +58,12 @@ func TestSearchRegionsAreTheLoggedInAccountsRegionsDefaultFirst(t *testing.T) {
 		t.Errorf("no accounts: %v %q", r, s.SearchRegion())
 	}
 	s.Server.Accounts = []client.Account{
-		{ID: "b", Region: "JP", State: client.AccountActive},
-		{ID: "c", Region: "gb", State: client.AccountMissing},
-		{ID: "d", Region: "jp", State: client.AccountActive},
-		{ID: "e", Region: "", State: client.AccountActive},
-		{ID: "a", Region: "us", Default: true, State: client.AccountActive},
+		{ID: "b", Region: "JP", Enabled: true, State: client.AccountActive},
+		{ID: "c", Region: "gb", Enabled: true, State: client.AccountMissing},
+		{ID: "d", Region: "jp", Enabled: true, State: client.AccountActive},
+		{ID: "e", Region: "", Enabled: true, State: client.AccountActive},
+		{ID: "f", Region: "fr", Enabled: false, State: client.AccountActive},
+		{ID: "a", Region: "us", Default: true, Enabled: true, State: client.AccountActive},
 	}
 	if got := s.SearchRegions(); !slices.Equal(got, []string{"us", "jp"}) {
 		t.Errorf("regions = %v, want the default's us then jp once", got)

@@ -394,8 +394,9 @@ func TestSetKeepsOneCachePerAccount(t *testing.T) {
 	t.Parallel()
 	_, apple, store := newEngine(t, "")
 	accounts := fakeAccounts{
-		{ID: "us", Region: "us", Position: 0, AppleLibrary: true, State: domain.AccountActive},
-		{ID: "jp", Region: "jp", Position: 1, AppleLibrary: false, State: domain.AccountActive},
+		{ID: "us", Region: "us", Position: 0, Enabled: true, AppleLibrary: true, State: domain.AccountActive},
+		{ID: "jp", Region: "jp", Position: 1, Enabled: true, AppleLibrary: false, State: domain.AccountActive},
+		{ID: "cn", Region: "cn", Position: 2, Enabled: false, AppleLibrary: true, State: domain.AccountActive},
 	}
 	tokens := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat("T", 100), nil })
 	tokens.SetAccounts([]usertoken.Account{{ID: "us", Region: "us", Active: true}, {ID: "jp", Region: "jp", Position: 1, Active: true}})
@@ -415,6 +416,9 @@ func TestSetKeepsOneCachePerAccount(t *testing.T) {
 	if _, err := set.List(ctx, "jp", Query{Kind: string(applemusic.LibrarySongs), Sort: "name", Limit: 10}); !isUnavailable(err, ReasonDisabled) {
 		t.Fatalf("jp list err = %v, want unavailable: disabled", err)
 	}
+	if _, err := set.List(ctx, "cn", Query{Kind: string(applemusic.LibrarySongs), Sort: "name", Limit: 10}); !isUnavailable(err, ReasonDisabled) {
+		t.Fatalf("master-disabled cn list err = %v, want unavailable: disabled", err)
+	}
 	if _, err := set.Trigger(ctx, "jp", ModeFull); !isUnavailable(err, ReasonDisabled) {
 		t.Fatalf("jp trigger err = %v", err)
 	}
@@ -422,7 +426,8 @@ func TestSetKeepsOneCachePerAccount(t *testing.T) {
 		t.Fatalf("unknown account err = %v", err)
 	}
 	st := set.Status(ctx)
-	if len(st.Accounts) != 2 || !st.Accounts[0].Default || st.Accounts[0].Counts["songs"] != 250 ||
+	if len(st.Accounts) != 3 || !st.Accounts[0].Default || st.Accounts[0].Counts["songs"] != 250 ||
+		st.Accounts[2].Enabled ||
 		st.Accounts[1].Available || st.Accounts[1].Reason != ReasonDisabled || st.Accounts[1].Counts["songs"] != 0 {
 		t.Fatalf("status = %+v", st)
 	}
@@ -446,7 +451,7 @@ func TestSetRefreshAfterRunStopSpawnsNoLoop(t *testing.T) {
 	t.Parallel()
 	_, apple, store := newEngine(t, "")
 	var listMu sync.Mutex
-	accts := []domain.Account{{ID: "us", Region: "us", Position: 0, AppleLibrary: true, State: domain.AccountActive}}
+	accts := []domain.Account{{ID: "us", Region: "us", Position: 0, Enabled: true, AppleLibrary: true, State: domain.AccountActive}}
 	list := accountsFunc(func(context.Context) ([]domain.Account, error) {
 		listMu.Lock()
 		defer listMu.Unlock()
@@ -465,7 +470,7 @@ func TestSetRefreshAfterRunStopSpawnsNoLoop(t *testing.T) {
 	<-done
 
 	listMu.Lock()
-	accts = append(accts, domain.Account{ID: "jp", Region: "jp", Position: 1, AppleLibrary: true, State: domain.AccountActive})
+	accts = append(accts, domain.Account{ID: "jp", Region: "jp", Position: 1, Enabled: true, AppleLibrary: true, State: domain.AccountActive})
 	listMu.Unlock()
 	set.Refresh(context.Background())
 
@@ -594,7 +599,7 @@ func TestSetRefreshWakesEngineImmediatelyWhenAccountEnabled(t *testing.T) {
 	t.Parallel()
 	_, apple, store := newEngine(t, "")
 	accts := &mutableAccounts{list: []domain.Account{
-		{ID: "jp", Region: "jp", Position: 0, AppleLibrary: false, State: domain.AccountActive},
+		{ID: "jp", Region: "jp", Position: 0, Enabled: true, AppleLibrary: false, State: domain.AccountActive},
 	}}
 	tokens := usertoken.NewReading(func(string) (string, error) { return strings.Repeat("T", 100), nil })
 	tokens.SetAccounts([]usertoken.Account{{ID: "jp", Region: "jp", Active: true}})

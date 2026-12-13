@@ -30,16 +30,17 @@ type Account struct {
 	// wrapper does not say.
 	Name string `json:"name"`
 	// Region is the account's storefront, lower case; empty while unknown.
-	Region       string `json:"region"`
-	Position     int    `json:"position"`
-	LibrarySync  bool   `json:"library_sync"`
-	AppleLibrary bool   `json:"apple_library"`
-	// Scheduling reports whether this account participates in pooled playback
-	// scheduling (same-region load balancing and cross-region EAFP borrowing).
-	// Default true.
-	Scheduling bool         `json:"scheduling"`
-	State      AccountState `json:"state"`
-	AddedAt    time.Time    `json:"added_at"`
+	Region   string `json:"region"`
+	Position int    `json:"position"`
+	// Enabled is the per-account master switch. Turning it off pauses the
+	// account across pooled playback/download scheduling, library sync, Apple
+	// library syncing/browsing, and automatic token/storefront routing while
+	// keeping its stored sub-switches and login intact. Default true.
+	Enabled      bool         `json:"enabled"`
+	LibrarySync  bool         `json:"library_sync"`
+	AppleLibrary bool         `json:"apple_library"`
+	State        AccountState `json:"state"`
+	AddedAt      time.Time    `json:"added_at"`
 	// SeenAt is the last discovery that reported the account.
 	SeenAt *time.Time `json:"seen_at,omitempty"`
 	// NeedsLogin is an active account whose Apple session stopped working in

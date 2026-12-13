@@ -166,7 +166,7 @@ func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 		}
 		return false
 	}
-	a.Store.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true}, {ID: "a2", Region: "jp"}}
+	a.Store.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true}, {ID: "a2", Region: "jp", Enabled: true}}
 	a.Sync()
 	tt.Frame()
 	if library() {
@@ -198,7 +198,7 @@ func TestTheLibraryItemFollowsTheAccountsWithoutVisitingSettings(t *testing.T) {
 	ui.TakeTurn(t)
 	// Another client's change to the accounts shows in the next read.
 	var mu sync.Mutex
-	list := client.AccountList{Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, AppleLibrary: true, State: client.AccountActive}}}
+	list := client.AccountList{Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}}}
 	a, run := demoOver(t, map[string]http.HandlerFunc{"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()

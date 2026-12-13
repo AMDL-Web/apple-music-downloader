@@ -1715,23 +1715,13 @@
 .account-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-1_5);
   margin-inline-start: auto;
   flex: none;
 }
 
-.account-sched-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1_5);
-  font-size: var(--fs-12);
+.account-row.is-disabled .account-name {
   color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-}
-
-.account-sched-label {
-  white-space: nowrap;
 }
 
 .devices-dialog {

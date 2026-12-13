@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestMigrateTo14AddsAccountSchedulingDefaultTrue(t *testing.T) {
+func TestMigrateTo14AddsAccountEnabledDefaultTrue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "amdl.db")
@@ -41,20 +41,20 @@ func TestMigrateTo14AddsAccountSchedulingDefaultTrue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAccount(a1): %v", err)
 	}
-	if !a.Scheduling {
-		t.Fatalf("migrated account a1 Scheduling = false, want true")
+	if !a.Enabled {
+		t.Fatalf("migrated account a1 Enabled = false, want true")
 	}
 
 	off := false
-	updated, err := store.UpdateAccount(ctx, "a1", AccountPatch{Scheduling: &off})
+	updated, err := store.UpdateAccount(ctx, "a1", AccountPatch{Enabled: &off})
 	if err != nil {
-		t.Fatalf("UpdateAccount(scheduling=false): %v", err)
+		t.Fatalf("UpdateAccount(enabled=false): %v", err)
 	}
-	if updated.Scheduling {
-		t.Fatalf("updated account a1 Scheduling = true, want false")
+	if updated.Enabled {
+		t.Fatalf("updated account a1 Enabled = true, want false")
 	}
 
-	// Re-syncing a missing account by Apple ID preserves its scheduling switch.
+	// Re-syncing a missing account by Apple ID preserves its enabled switch.
 	if _, err := store.SyncAccounts(ctx, AccountDiscovery{Complete: true}); err != nil {
 		t.Fatalf("SyncAccounts(mark missing): %v", err)
 	}
@@ -68,7 +68,7 @@ func TestMigrateTo14AddsAccountSchedulingDefaultTrue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAccount(a1-new): %v", err)
 	}
-	if replaced.Scheduling {
-		t.Fatalf("replaced account Scheduling = true, want preserved false")
+	if replaced.Enabled {
+		t.Fatalf("replaced account Enabled = true, want preserved false")
 	}
 }

@@ -139,7 +139,7 @@ var setupStages = []setupStage{
 	}},
 	{name: "12-ready", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
 		v.Store.Server.Wrapper = nativeStatus(true)
-		v.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "someone@icloud.com", Region: "us", Default: true, State: client.AccountActive}}
+		v.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "someone@icloud.com", Region: "us", Default: true, Enabled: true, State: client.AccountActive}}
 		storage(&v.Store.Server)
 	}},
 	{name: "15-remote", settings: remoteAddr, show: mode.Remote, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
@@ -235,8 +235,8 @@ func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) 
 			if kind == "accounts" {
 				sv.Wrapper.Regions = []string{"cn", "us"}
 				sv.Accounts = []client.Account{
-					{ID: "a1", Name: "someone@icloud.com", Region: "cn", Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive, AddedAt: seen, SeenAt: &seen},
-					{ID: "a2", Name: "someone.us@icloud.com", Region: "us", Position: 1, State: client.AccountActive, AddedAt: seen, SeenAt: &seen},
+					{ID: "a1", Name: "someone@icloud.com", Region: "cn", Default: true, Enabled: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive, AddedAt: seen, SeenAt: &seen},
+					{ID: "a2", Name: "someone.us@icloud.com", Region: "us", Position: 1, Enabled: true, State: client.AccountActive, AddedAt: seen, SeenAt: &seen},
 				}
 			}
 			v.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}

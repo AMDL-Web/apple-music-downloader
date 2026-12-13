@@ -45,9 +45,9 @@ type accountSnap struct {
 	Default            bool
 	IsDefaultRow       bool
 	Position           int
+	Enabled            bool
 	LibrarySync        bool
 	AppleLibrary       bool
-	Scheduling         bool
 	NeedsLogin         bool
 	DeviceLimitReached bool
 	SubKind            uint8
@@ -281,9 +281,9 @@ func (a *App) snapshotAccounts() []accountSnap {
 			Default:            acc.Default,
 			IsDefaultRow:       i == 0 && len(list) > 1,
 			Position:           acc.Position,
+			Enabled:            acc.Enabled,
 			LibrarySync:        acc.LibrarySync,
 			AppleLibrary:       acc.AppleLibrary,
-			Scheduling:         acc.Scheduling,
 			NeedsLogin:         acc.NeedsLogin,
 			DeviceLimitReached: acc.DeviceLimitReached,
 			SubKind:            subKind,

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,9 +22,9 @@ type Account struct {
 	// Position 0 is the default account.
 	Position     int  `json:"position"`
 	Default      bool `json:"default"`
+	Enabled      bool `json:"enabled"`
 	LibrarySync  bool `json:"library_sync"`
 	AppleLibrary bool `json:"apple_library"`
-	Scheduling   bool `json:"scheduling"`
 	// State is AccountActive or AccountMissing.
 	State   string     `json:"state"`
 	AddedAt time.Time  `json:"added_at"`
@@ -34,6 +35,26 @@ type Account struct {
 	// DeviceLimitReached is an active account that recently hit Apple's
 	// 10-device slot limit (3058) and needs an unused device unbound.
 	DeviceLimitReached bool `json:"device_limit_reached,omitempty"`
+}
+
+// UnmarshalJSON defaults Enabled to true when an older server omits the
+// "enabled" field, so upgrading a client does not make legacy accounts look
+// disabled.
+func (a *Account) UnmarshalJSON(data []byte) error {
+	type alias Account
+	aux := struct {
+		*alias
+		Enabled *bool `json:"enabled"`
+	}{alias: (*alias)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.Enabled == nil {
+		a.Enabled = true
+	} else {
+		a.Enabled = *aux.Enabled
+	}
+	return nil
 }
 
 // Account states.
@@ -50,9 +71,9 @@ type AccountList struct {
 // AccountPatch is the AccountPatch schema: a nil field is left alone, and at
 // least one must be set. Position 0 makes the account the default.
 type AccountPatch struct {
+	Enabled      *bool `json:"enabled,omitempty"`
 	LibrarySync  *bool `json:"library_sync,omitempty"`
 	AppleLibrary *bool `json:"apple_library,omitempty"`
-	Scheduling   *bool `json:"scheduling,omitempty"`
 	Position     *int  `json:"position,omitempty"`
 }
 

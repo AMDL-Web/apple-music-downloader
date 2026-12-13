@@ -36,7 +36,7 @@ table accounts
   column state TEXT notnull=1 default='active' pk=0
   column added_at TEXT notnull=1 default=NULL pk=0
   column seen_at TEXT notnull=0 default=NULL pk=0
-  column scheduling INTEGER notnull=1 default=1 pk=0
+  column enabled INTEGER notnull=1 default=1 pk=0
   constraint pk(id)
 table albums
   column id TEXT notnull=0 default=NULL pk=1

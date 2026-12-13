@@ -551,7 +551,7 @@ func TestSettingsTogglesRetainAnimationOnStateChange(t *testing.T) {
 		t.Parallel()
 		ui.TakeTurn(t)
 		a, tt := accountsSettings([]client.Account{
-			{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
 		})
 		a.Theme = "light"
 		a.FlatBackdrop = true

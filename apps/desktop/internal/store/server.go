@@ -94,7 +94,7 @@ func (sv *Server) Stale() bool { return sv.stale && !sv.reading }
 // library, the one thing the Library screen shows.
 func (s *Store) AppleLibraryOn() bool {
 	for _, a := range s.Server.Accounts {
-		if a.AppleLibrary {
+		if a.Enabled && a.AppleLibrary {
 			return true
 		}
 	}

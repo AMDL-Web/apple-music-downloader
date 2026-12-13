@@ -283,13 +283,13 @@ func TestDeviceLimitReachedPropagatesToAccountList(t *testing.T) {
 	}
 }
 
-func TestSchedulingToggleSyncsExcludedAccountsToWrapper(t *testing.T) {
+func TestEnabledMasterSwitchSyncsWrapperAndTokens(t *testing.T) {
 	t.Parallel()
 	w := &fakeWrapper{status: manager(
 		wrapper.Instance{ID: "cn-main", Region: "cn", Name: "main@example.com", Ready: true},
 		wrapper.Instance{ID: "jp-alt", Region: "jp", Name: "jp@example.com", Ready: true},
 	)}
-	s, _, _ := newService(t, w, config.Default())
+	s, _, tokens := newService(t, w, config.Default())
 	ctx := context.Background()
 	if err := s.Discover(ctx); err != nil {
 		t.Fatal(err)
@@ -297,20 +297,29 @@ func TestSchedulingToggleSyncsExcludedAccountsToWrapper(t *testing.T) {
 	if len(w.excluded) == 0 || len(w.excluded[len(w.excluded)-1]) != 0 {
 		t.Fatalf("initial excluded = %v, want empty", w.excluded)
 	}
+	if !tokens.Serves("cn") {
+		t.Fatal("initial tokens should serve cn")
+	}
 
 	off := false
-	updated, err := s.Update(ctx, "cn-main", db.AccountPatch{Scheduling: &off})
+	updated, err := s.Update(ctx, "cn-main", db.AccountPatch{Enabled: &off})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Scheduling {
-		t.Fatalf("updated.Scheduling = true, want false")
+	if updated.Enabled {
+		t.Fatalf("updated.Enabled = true, want false")
 	}
 	if got := w.excluded[len(w.excluded)-1]; !slices.Equal(got, []string{"cn-main"}) {
 		t.Fatalf("after disable excluded = %v, want [cn-main]", got)
 	}
+	if got := w.orders[len(w.orders)-1]; !slices.Equal(got, []string{"jp-alt"}) {
+		t.Fatalf("after disable active order = %v, want [jp-alt]", got)
+	}
+	if tokens.Serves("cn") {
+		t.Fatal("disabled cn-main should no longer serve storefront cn in token provider")
+	}
 
-	// Re-loading from SQLite preserves the exclusion list.
+	// Re-loading from SQLite preserves the exclusion list and token state.
 	if err := s.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -318,12 +327,15 @@ func TestSchedulingToggleSyncsExcludedAccountsToWrapper(t *testing.T) {
 		t.Fatalf("after Load excluded = %v, want [cn-main]", got)
 	}
 
-	// Turning scheduling back on clears the exclusion.
+	// Turning enabled back on clears the exclusion and restores cn token routing.
 	on := true
-	if _, err := s.Update(ctx, "cn-main", db.AccountPatch{Scheduling: &on}); err != nil {
+	if _, err := s.Update(ctx, "cn-main", db.AccountPatch{Enabled: &on}); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.excluded[len(w.excluded)-1]; len(got) != 0 {
 		t.Fatalf("after re-enable excluded = %v, want empty", got)
+	}
+	if !tokens.Serves("cn") {
+		t.Fatal("re-enabled cn-main should serve storefront cn again")
 	}
 }

@@ -151,7 +151,7 @@ export const testHook = (name) => request('POST', `/api/v1/hooks/${encodeURIComp
 export const deleteHook = (name) => request('DELETE', `/api/v1/hooks/${encodeURIComponent(name)}`);
 /** {enabled, interval_minutes, accounts: [{account_id, name, region, enabled, anchor_size, last_poll_at, last_error, last_submitted, total_submitted}]}. */
 export const getLibrarySync = () => request('GET', '/api/v1/library-sync');
-/** {accounts: [{id, name, region, position, default, library_sync, apple_library, scheduling, state, ...}]}, default first. */
+/** {accounts: [{id, name, region, position, default, enabled, library_sync, apple_library, state, ...}]}, default first. */
 export const getAccounts = () => request('GET', '/api/v1/accounts');
 /** Updates an account's switches or position: PATCH /api/v1/accounts/{account_id}. */
 export const updateAccount = (id, body) =>

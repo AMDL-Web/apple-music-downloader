@@ -367,7 +367,7 @@ func (s *Service) syncWrapperOrder(accounts []domain.Account) {
 	if syncer, ok := s.wrapper.(accountPrioritySyncer); ok && syncer != nil {
 		ids := make([]string, 0, len(accounts))
 		for _, a := range accounts {
-			if a.State == domain.AccountActive && a.ID != "" {
+			if a.State == domain.AccountActive && a.Enabled && a.ID != "" {
 				ids = append(ids, a.ID)
 			}
 		}
@@ -376,7 +376,7 @@ func (s *Service) syncWrapperOrder(accounts []domain.Account) {
 	if syncer, ok := s.wrapper.(accountSchedulingSyncer); ok && syncer != nil {
 		excluded := make([]string, 0, len(accounts))
 		for _, a := range accounts {
-			if a.State == domain.AccountActive && !a.Scheduling && a.ID != "" {
+			if a.State == domain.AccountActive && !a.Enabled && a.ID != "" {
 				excluded = append(excluded, a.ID)
 			}
 		}
@@ -387,7 +387,7 @@ func (s *Service) syncWrapperOrder(accounts []domain.Account) {
 func providerAccounts(accounts []domain.Account) []usertoken.Account {
 	out := make([]usertoken.Account, 0, len(accounts))
 	for _, a := range accounts {
-		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive})
+		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive && a.Enabled})
 	}
 	return out
 }

@@ -491,10 +491,13 @@ func TestSetSchedulingExcludedFiltersPooledLocalCandidates(t *testing.T) {
 	if !explicit || len(got) != 1 || got[0] != "cn-main" {
 		t.Fatalf("localCandidates(cn-main) = %v (explicit=%v), want [cn-main] explicit", got, explicit)
 	}
-	// When every account in the region is excluded, fall back to the top single account.
+	// When every account in the region is excluded, no pooled candidate remains.
 	c.SetSchedulingExcluded([]string{"cn-main", "cn-alt"})
 	got, explicit = c.localCandidates("cn")
-	if explicit || len(got) != 1 || got[0] != "cn-main" {
-		t.Fatalf("localCandidates(cn all excluded) = %v (explicit=%v), want [cn-main]", got, explicit)
+	if explicit || len(got) != 0 {
+		t.Fatalf("localCandidates(cn all excluded) = %v (explicit=%v), want empty", got, explicit)
+	}
+	if c.hasReadyLocalAccount("cn") {
+		t.Fatal("hasReadyLocalAccount(cn) = true when all cn accounts are excluded, want false")
 	}
 }

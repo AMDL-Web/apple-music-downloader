@@ -61,8 +61,8 @@ export function AccountPanel() {
   const [logout, setLogout] = useState(null);
   // Active account whose authorized device slots modal is open, or null.
   const [devicesAccount, setDevicesAccount] = useState(null);
-  // Per-account scheduling switch mutations in flight (account id -> boolean target).
-  const [schedulingBusy, setSchedulingBusy] = useState({});
+  // Per-account master switch mutations in flight (account id -> boolean target).
+  const [enabledBusy, setEnabledBusy] = useState({});
   // Apple ID prefilled into LoginForm when re-authenticating from the devices modal.
   const [prefillUser, setPrefillUser] = useState('');
   const [prefillSeq, setPrefillSeq] = useState(0);
@@ -75,7 +75,7 @@ export function AccountPanel() {
   // more to add but the token form, which works without the wrapper.
   const accounts = accountsRes && !accountsRes.error ? accountList(accountsRes.data) : [];
   const activeKey = accounts
-    .filter((a) => a.state === 'active' && !a.needs_login)
+    .filter((a) => a.state === 'active' && a.enabled !== false && !a.needs_login)
     .map((a) => a.id)
     .join(',');
 
@@ -103,16 +103,17 @@ export function AccountPanel() {
   const showUnlisted = Boolean(w && w.logged_in && w.login_supported !== false && !remoteActive);
   const nativeManageSupported = Boolean(!remoteActive && !(w && w.login_supported === false));
 
-  const toggleScheduling = async (a, next) => {
-    if (schedulingBusy[a.id] !== undefined) return;
-    setSchedulingBusy((prev) => ({ ...prev, [a.id]: next }));
+  const toggleEnabled = async (a, next) => {
+    if (enabledBusy[a.id] !== undefined) return;
+    setEnabledBusy((prev) => ({ ...prev, [a.id]: next }));
     try {
-      await updateAccount(a.id, { scheduling: next });
+      await updateAccount(a.id, { enabled: next });
       refreshStatus('accounts');
+      refreshStatus('wrapper');
     } catch (error) {
-      app.toast({ message: `Couldn't update scheduling: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      app.toast({ message: `Couldn't update account: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
     } finally {
-      setSchedulingBusy((prev) => {
+      setEnabledBusy((prev) => {
         const copy = { ...prev };
         delete copy[a.id];
         return copy;
@@ -132,25 +133,23 @@ export function AccountPanel() {
           ${accounts.length
             ? html`<ul class="account-rows">
                 ${accounts.map((a) => {
-                  const subBadge = a.state === 'active' && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
-                  return html`<li key=${a.id} class="account-row">
+                  const enabled = enabledBusy[a.id] !== undefined ? enabledBusy[a.id] : a.enabled !== false;
+                  const subBadge = a.state === 'active' && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
+                  return html`<li key=${a.id} class=${enabled ? 'account-row' : 'account-row is-disabled'}>
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
+                    ${!enabled ? html`<${Chip}>Disabled</${Chip}>` : null}
                     ${subBadge ? html`<${Badge} view=${subBadge} />` : null}
-                    ${a.device_limit_reached ? html`<${Badge} view=${DEVICE_LIMIT} />` : null}
-                    ${a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
+                    ${enabled && a.device_limit_reached ? html`<${Badge} view=${DEVICE_LIMIT} />` : null}
+                    ${enabled && a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
                     <span class="account-row-actions">
-                      <label class="account-sched-toggle" title="Use this account for same-region and cross-region load balancing">
-                        <span class="account-sched-label">Scheduling</span>
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          class="field-switch"
-                          aria-label=${`Scheduling for ${accountLabel(a) || a.id}`}
-                          checked=${schedulingBusy[a.id] !== undefined ? schedulingBusy[a.id] : a.scheduling !== false}
-                          disabled=${schedulingBusy[a.id] !== undefined}
-                          onChange=${(e) => toggleScheduling(a, e.currentTarget.checked)}
-                        />
-                      </label>
+                      <${Button}
+                        variant="ghost"
+                        size="sm"
+                        room=${['Disable', 'Enable']}
+                        disabled=${enabledBusy[a.id] !== undefined}
+                        title="Pause or resume this account across downloads, load balancing, and library sync"
+                        onClick=${() => toggleEnabled(a, !enabled)}
+                      >${enabled ? 'Disable' : 'Enable'}</${Button}>
                       ${nativeManageSupported && a.state === 'active'
                         ? html`<${Button}
                             variant=${a.device_limit_reached ? 'secondary' : 'ghost'}

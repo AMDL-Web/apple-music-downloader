@@ -125,7 +125,7 @@ func TestSyncGuideFromMasterFirstTimeAndCancel(t *testing.T) {
 	fake := &fakeSyncGuideBackend{
 		masterOn: false,
 		accounts: []client.Account{
-			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
 		},
 		anchorSizes: map[string]int{},
 	}
@@ -188,7 +188,7 @@ func TestSyncGuideStaleAnchorDefaultsToStartFreshAndResetsFirst(t *testing.T) {
 	fake := &fakeSyncGuideBackend{
 		masterOn: false,
 		accounts: []client.Account{
-			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, Enabled: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
 		},
 		anchorSizes: map[string]int{"a1": 50},
 	}
@@ -224,7 +224,7 @@ func TestSyncGuideFromAccountCoordinatesMasterSwitch(t *testing.T) {
 	fake := &fakeSyncGuideBackend{
 		masterOn: false,
 		accounts: []client.Account{
-			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
 		},
 		anchorSizes: map[string]int{},
 	}
@@ -267,8 +267,8 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 	fake := &fakeSyncGuideBackend{
 		masterOn: false,
 		accounts: []client.Account{
-			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
-			{ID: "a2", Name: "us@icloud.com", Region: "us", Position: 1, Default: false, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, Enabled: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a2", Name: "us@icloud.com", Region: "us", Position: 1, Default: false, Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
 		},
 		anchorSizes: map[string]int{"a1": 50},
 	}
@@ -328,8 +328,8 @@ func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster
 	fake := &fakeSyncGuideBackend{
 		masterOn: false,
 		accounts: []client.Account{
-			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
-			{ID: "a2", Name: "us@icloud.com", Region: "us", Position: 1, Default: false, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, Enabled: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a2", Name: "us@icloud.com", Region: "us", Position: 1, Default: false, Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
 		},
 		anchorSizes: map[string]int{"a1": 50},
 	}

@@ -52,7 +52,7 @@ func (a *App) masterLibrarySyncEnabled() (on, known bool) {
 func (a *App) activeAccounts() []client.Account {
 	var out []client.Account
 	for _, acc := range a.Store.Server.Accounts {
-		if acc.State == client.AccountActive {
+		if acc.State == client.AccountActive && acc.Enabled {
 			out = append(out, acc)
 		}
 	}
@@ -71,7 +71,7 @@ func (a *App) shouldGuideAccountLibrarySync(id string) bool {
 		return true
 	}
 	for _, acc := range a.Store.Server.Accounts {
-		if acc.LibrarySync {
+		if acc.Enabled && acc.LibrarySync {
 			return false
 		}
 	}

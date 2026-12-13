@@ -620,7 +620,7 @@ func (c *Client) hasReadyLocalAccount(selector string) bool {
 	sel := strings.TrimSpace(selector)
 	now := c.now()
 	for _, a := range c.localAccounts() {
-		if !a.Ready || c.health.State(a.ID).Degraded(now) {
+		if !a.Ready || c.isSchedulingExcluded(a.ID) || c.health.State(a.ID).Degraded(now) {
 			continue
 		}
 		if sel == "" || strings.EqualFold(a.Region, sel) {
@@ -633,11 +633,11 @@ func (c *Client) hasReadyLocalAccount(selector string) bool {
 // localCandidates resolves the ordered local account IDs to try for selector.
 // An explicit account ID/name/DSID returns only that single account with
 // explicit=true (never failing over to a sibling). A region or empty selector
-// returns same-region accounts in priority order, preferring healthy accounts
-// and falling back to degraded ones only when no healthy candidate remains.
+// returns enabled same-region accounts in priority order, preferring healthy
+// accounts and strictly omitting disabled accounts.
 func (c *Client) localCandidates(selector string) (ids []string, explicit bool) {
 	ids, explicit = c.health.Candidates(c.orderedLocalAccounts(), selector, c.now())
-	if explicit || len(ids) <= 1 {
+	if explicit || len(ids) == 0 {
 		return ids, explicit
 	}
 	enabled := make([]string, 0, len(ids))
@@ -646,10 +646,7 @@ func (c *Client) localCandidates(selector string) (ids []string, explicit bool) 
 			enabled = append(enabled, id)
 		}
 	}
-	if len(enabled) > 0 {
-		return enabled, false
-	}
-	return ids[:1], false
+	return enabled, false
 }
 
 func (c *Client) remoteFallbackFor(ctx context.Context, selector string) (*amwrapper.Client, bool) {
@@ -934,9 +931,20 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	}
 	cfg, rc := c.remoteSnapshot()
 	accts := c.orderedLocalAccounts()
-	localRegions := c.mgr.Regions()
-	if localRegions == nil {
-		localRegions = []string{}
+	localRegions := make([]string, 0, len(accts))
+	seenRegions := make(map[string]struct{}, len(accts))
+	for _, a := range accts {
+		if c.isSchedulingExcluded(a.ID) {
+			continue
+		}
+		reg := strings.ToLower(strings.TrimSpace(a.Region))
+		if reg == "" {
+			continue
+		}
+		if _, dup := seenRegions[reg]; !dup {
+			seenRegions[reg] = struct{}{}
+			localRegions = append(localRegions, reg)
+		}
 	}
 	instances := make([]Instance, 0, len(accts))
 	now := c.now()

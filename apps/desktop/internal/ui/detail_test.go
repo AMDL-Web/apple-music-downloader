@@ -294,7 +294,7 @@ func TestWindowHiddenPausesServerPolling(t *testing.T) {
 		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 			n := polls.Add(1)
 			testkit.Reply(w, http.StatusOK, client.AccountList{
-				Accounts: []client.Account{{ID: fmt.Sprintf("a%d", n), Region: "us", Default: true, State: client.AccountActive}},
+				Accounts: []client.Account{{ID: fmt.Sprintf("a%d", n), Region: "us", Default: true, Enabled: true, State: client.AccountActive}},
 			})
 		},
 	})

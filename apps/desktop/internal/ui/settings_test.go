@@ -253,7 +253,7 @@ func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
 		t.Fatalf("no account: %q", tt.Texts())
 	}
 	sv.Wrapper.LoggedIn = true
-	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, State: client.AccountActive}}
+	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}}
 	a.Sync()
 	tt.Frame()
 	if tt.HasText("Storefront") || !tt.HasText("Catalog language") {
@@ -269,7 +269,7 @@ func TestCatalogLanguageDefaultShowsFollowStorefront(t *testing.T) {
 	sv := &a.Store.Server
 	sv.Read = time.Now()
 	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
-	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, State: client.AccountActive}}
+	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()

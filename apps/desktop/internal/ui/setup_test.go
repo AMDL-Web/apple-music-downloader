@@ -48,7 +48,7 @@ func TestNativeStandaloneSetupShowsAccountAndFolderOnly(t *testing.T) {
 	}
 	a.Settings.Mode = mode.Standalone
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"us"}}
-	a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "me@icloud.com", Region: "us", State: client.AccountActive}}
+	a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "me@icloud.com", Region: "us", Enabled: true, State: client.AccountActive}}
 	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Open AMDL") || !tt.HasText("me@icloud.com") {
@@ -133,7 +133,7 @@ func TestFirstLaunchSetupShowsSignInImmediatelyWhileStarting(t *testing.T) {
 	// Existing signed-in local backend flips cleanly to Ready.
 	act.startErr = ""
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"us"}}
-	a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "me@icloud.com", Region: "us", State: client.AccountActive}}
+	a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "me@icloud.com", Region: "us", Enabled: true, State: client.AccountActive}}
 	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Open AMDL") || !tt.HasText("me@icloud.com") {

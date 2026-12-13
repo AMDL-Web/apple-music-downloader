@@ -12,7 +12,7 @@ import (
 func regionAccounts(regions ...string) []client.Account {
 	var out []client.Account
 	for i, r := range regions {
-		out = append(out, client.Account{ID: "a" + r, Name: r + "@icloud.com", Region: r, Position: i, Default: i == 0, State: client.AccountActive})
+		out = append(out, client.Account{ID: "a" + r, Name: r + "@icloud.com", Region: r, Position: i, Default: i == 0, Enabled: true, State: client.AccountActive})
 	}
 	return out
 }

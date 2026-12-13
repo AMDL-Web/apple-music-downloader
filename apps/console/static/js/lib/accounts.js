@@ -17,7 +17,7 @@ export function accountList(body) {
 
 /** Whether an account of GET /accounts has amdl copy its Apple Music library, what the Library page shows. */
 export function appleLibraryOn(body) {
-  return accountList(body).some((a) => a.apple_library === true);
+  return accountList(body).some((a) => a.enabled !== false && a.apple_library === true);
 }
 
 /**
@@ -27,7 +27,7 @@ export function appleLibraryOn(body) {
  * empty storefront means.
  */
 export function accountRegions(body) {
-  const live = accountList(body).filter((a) => a && a.state !== 'missing' && typeof a.region === 'string' && a.region);
+  const live = accountList(body).filter((a) => a && a.state !== 'missing' && a.enabled !== false && typeof a.region === 'string' && a.region);
   const regions = [...new Set(live.map((a) => a.region.toLowerCase()))];
   const def = live.find((a) => a.default) || live[0];
   return { regions, fallback: def ? def.region.toLowerCase() : '' };

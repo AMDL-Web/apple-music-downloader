@@ -45,14 +45,44 @@ func (b *Backend) handler() http.Handler {
 	})
 	m.HandleFunc("GET /api/v1/accounts", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
-		in := b.signedIn
+		in, en, ls, al := b.signedIn, b.accountEnabled, b.accountSync, b.accountApple
 		b.mu.Unlock()
 		list := client.AccountList{Accounts: []client.Account{}}
 		if in {
 			list.Accounts = append(list.Accounts, client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: true,
-				LibrarySync: true, AppleLibrary: true, State: client.AccountActive, AddedAt: b.now()})
+				Enabled: en, LibrarySync: ls, AppleLibrary: al, State: client.AccountActive, AddedAt: b.now()})
 		}
 		writeJSON(w, http.StatusOK, list)
+	})
+	m.HandleFunc("PATCH /api/v1/accounts/{account_id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("account_id") != demoAccountID {
+			writeError(w, http.StatusNotFound, "account_not_found", "no account has id "+r.PathValue("account_id"))
+			return
+		}
+		var patch client.AccountPatch
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		b.mu.Lock()
+		if !b.signedIn {
+			b.mu.Unlock()
+			writeError(w, http.StatusNotFound, "account_not_found", "no account has id "+demoAccountID)
+			return
+		}
+		if patch.Enabled != nil {
+			b.accountEnabled = *patch.Enabled
+		}
+		if patch.LibrarySync != nil {
+			b.accountSync = *patch.LibrarySync
+		}
+		if patch.AppleLibrary != nil {
+			b.accountApple = *patch.AppleLibrary
+		}
+		acc := client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: true,
+			Enabled: b.accountEnabled, LibrarySync: b.accountSync, AppleLibrary: b.accountApple, State: client.AccountActive, AddedAt: b.now()}
+		b.mu.Unlock()
+		writeJSON(w, http.StatusOK, acc)
 	})
 	m.HandleFunc("GET /api/v1/stats", b.stats)
 	m.HandleFunc("GET /api/v1/library-sync", func(w http.ResponseWriter, r *http.Request) {

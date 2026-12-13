@@ -14,9 +14,9 @@ import (
 	"amdl/internal/format"
 )
 
-// accountSwitchWidth is the room of each switch column of the account
+// accountSwitchWidth is the room of each sub-switch column of the account
 // list, its heading's included.
-const accountSwitchWidth = 96
+const accountSwitchWidth = 104
 
 // accountLabel names an account: its Apple ID and region, either alone, or
 // its id when the backend knows neither yet.
@@ -163,7 +163,6 @@ func (a *App) accountList(canToggleAdd func() bool) {
 					for _, h := range []struct{ title, tip string }{
 						{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
 						{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
-						{locales.AccountScheduling(), locales.AccountSchedulingTip()},
 					} {
 						ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
 					}
@@ -184,7 +183,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 				_ = a.sig.revServer.Get()
 				var hasNeedsLogin bool
 				for _, acc := range a.Store.Server.Accounts {
-					if acc.State != client.AccountActive {
+					if acc.State != client.AccountActive || !acc.Enabled {
 						continue
 					}
 					if acc.DeviceLimitReached {
@@ -294,7 +293,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	initAcc := item.Peek()
 	id := initAcc.ID
 	canCheckSub := func(acc accountSnap) bool {
-		return acc.State == client.AccountActive && !acc.NeedsLogin
+		return acc.State == client.AccountActive && acc.Enabled && !acc.NeedsLogin
 	}
 	if canCheckSub(initAcc) {
 		ui.Current().Post(func() {
@@ -307,26 +306,31 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 			s.EnsureAccountSubscription(id, false)
 		}
 	})
-	syncSig := ui.NewSignal(initAcc.LibrarySync)
-	appleSig := ui.NewSignal(initAcc.AppleLibrary)
-	schedSig := ui.NewSignal(initAcc.Scheduling)
+	syncSig := ui.NewSignal(initAcc.Enabled && initAcc.LibrarySync)
+	appleSig := ui.NewSignal(initAcc.Enabled && initAcc.AppleLibrary)
 	switchesMemo := item.Select(func(acc *accountSnap) [3]bool {
-		return [3]bool{acc.LibrarySync, acc.AppleLibrary, acc.Scheduling}
+		return [3]bool{acc.Enabled, acc.LibrarySync, acc.AppleLibrary}
 	})
 	ui.Watch(switchesMemo.Get, func(v, _ [3]bool) {
-		syncSig.Set(v[0])
-		appleSig.Set(v[1])
-		schedSig.Set(v[2])
+		syncSig.Set(v[0] && v[1])
+		appleSig.Set(v[0] && v[2])
+	})
+	enabledMemo := item.Select(func(acc *accountSnap) bool { return acc.Enabled })
+	subDisabled := func() bool { return !enabledMemo.Get() }
+	disabledBadgeMemo := item.Select(func(acc *accountSnap) bool {
+		return acc.State == client.AccountActive && !acc.Enabled
 	})
 
 	type accStatusSnap struct {
 		state              string
+		enabled            bool
 		deviceLimitReached bool
 		needsLogin         bool
 	}
 	statusKeyMemo := item.Select(func(acc *accountSnap) accStatusSnap {
 		return accStatusSnap{
 			state:              acc.State,
+			enabled:            acc.Enabled,
 			deviceLimitReached: acc.DeviceLimitReached,
 			needsLogin:         acc.NeedsLogin,
 		}
@@ -338,15 +342,21 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		kind    uint8
 		expNano int64
 	} {
+		if !acc.Enabled {
+			return struct {
+				kind    uint8
+				expNano int64
+			}{}
+		}
 		return struct {
 			kind    uint8
 			expNano int64
 		}{kind: acc.SubKind, expNano: acc.SubExpiresNano}
 	})
 	manageMemo := item.Select(func(acc *accountSnap) bool {
-		return acc.State == client.AccountActive && (acc.DeviceLimitReached || acc.NeedsLogin)
+		return acc.State == client.AccountActive && acc.Enabled && (acc.DeviceLimitReached || acc.NeedsLogin)
 	})
-	reloginMemo := item.Select(func(acc *accountSnap) bool { return acc.NeedsLogin })
+	reloginMemo := item.Select(func(acc *accountSnap) bool { return acc.Enabled && acc.NeedsLogin })
 
 	ui.Row().Key("account-"+id).Style(style.Height(52), style.Gap(12), style.Align(style.Center)).Children(func() {
 		statusFn := func() (dot style.Color, state string, fg style.Color) {
@@ -355,6 +365,8 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 			switch {
 			case st.state != client.AccountActive:
 				dot, state, fg = adaptiveInk.Faint, locales.AccountStatusMissing(), adaptiveInk.Muted
+			case !st.enabled:
+				dot, state, fg = adaptiveInk.Faint, locales.AccountStatusDisabled(), adaptiveInk.Muted
 			case st.deviceLimitReached:
 				dot, state = adaptiveInk.Warn, locales.AccountStatusDeviceLimit()
 			case st.needsLogin:
@@ -390,6 +402,9 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 			)
 			ui.Show(isDefaultMemo.Get, func() {
 				chip(locales.AccountDefault(), style.Color{}).Style(style.NoShrink(true))
+			})
+			ui.Show(disabledBadgeMemo.Get, func() {
+				chip(locales.AccountStatusDisabled(), style.Color{}).Style(style.NoShrink(true))
 			})
 			ui.DynamicOn(subInfoMemo.Get, func(sub struct {
 				kind    uint8
@@ -437,12 +452,30 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 				})
 			})
 		})
-		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
+		subOpacity := ui.LiveOpacity(func() float32 {
+			if subDisabled() {
+				return 0.35
+			}
+			return 1
+		})
+		subCursor := style.Cursor(func() style.CursorShape {
+			if subDisabled() {
+				return style.CursorDefault
+			}
+			return style.CursorPointer
+		})
+		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center), subOpacity).Children(func() {
 			toggle("sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountSnapLabel(initAcc))).
 				Label(func() string {
 					return locales.AccountLibrarySyncFor(labelMemo.Get())
 				}).
+				Disabled(subDisabled).
+				Style(subCursor).
 				OnChange(func() {
+					if subDisabled() {
+						syncSig.Set(false)
+						return
+					}
 					next := syncSig.Peek()
 					if next && a.shouldGuideAccountLibrarySync(id) {
 						syncSig.Set(false)
@@ -453,23 +486,19 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					a.Sync()
 				})
 		})
-		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center), subOpacity).Children(func() {
 			toggle("apple-"+id, appleSig, locales.AccountAppleLibraryFor(accountSnapLabel(initAcc))).
 				Label(func() string {
 					return locales.AccountAppleLibraryFor(labelMemo.Get())
 				}).
+				Disabled(subDisabled).
+				Style(subCursor).
 				OnChange(func() {
+					if subDisabled() {
+						appleSig.Set(false)
+						return
+					}
 					s.SetAccountAppleLibrary(id, appleSig.Peek())
-					a.Sync()
-				})
-		})
-		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
-			toggle("sched-"+id, schedSig, locales.AccountSchedulingFor(accountSnapLabel(initAcc))).
-				Label(func() string {
-					return locales.AccountSchedulingFor(labelMemo.Get())
-				}).
-				OnChange(func() {
-					s.SetAccountScheduling(id, schedSig.Peek())
 					a.Sync()
 				})
 		})
@@ -477,13 +506,24 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 			acc := item.Peek()
 			name := accountSnapLabel(acc)
 			first := acc.Default || acc.Position == 0
+			if acc.Enabled {
+				m.Item(locales.AccountDisable()).OnClick(func() {
+					s.SetAccountEnabled(id, false)
+					a.Sync()
+				})
+			} else {
+				m.Item(locales.AccountEnable()).OnClick(func() {
+					s.SetAccountEnabled(id, true)
+					a.Sync()
+				})
+			}
 			if !first {
 				m.Item(locales.AccountMakeDefault()).OnClick(func() {
 					s.SetDefaultAccount(id)
 					a.Sync()
 				})
-				m.Separator()
 			}
+			m.Separator()
 			if acc.State == client.AccountActive {
 				m.Item(locales.AccountManageDevicesEllipsis()).OnClick(func() {
 					s.OpenDeviceSlots(id, name, acc.Name)

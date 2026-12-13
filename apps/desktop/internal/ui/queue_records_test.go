@@ -67,7 +67,7 @@ func seededApp(regions ...string) *App {
 			FailedItems: 1, Error: "the station ended", CreatedAt: failedAt, UpdatedAt: failedAt, FinishedAt: &failedAt},
 	}})
 	for i, r := range regions {
-		s.Server.Accounts = append(s.Server.Accounts, client.Account{ID: fmt.Sprint("acc", i), Region: r, Default: i == 0, Position: i, State: "active"})
+		s.Server.Accounts = append(s.Server.Accounts, client.Account{ID: fmt.Sprint("acc", i), Region: r, Default: i == 0, Position: i, Enabled: true, State: "active"})
 	}
 	s.SeedQueue(queueRecords(now))
 	return a
