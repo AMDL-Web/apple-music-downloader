@@ -108,7 +108,7 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 			HedgeDelay:     c.coverPolicy.HedgeDelay,
 			MaxBytes:       maxArtworkBytes,
 			Size:           pref,
-			CheckRedirect:  appleCheckRedirect,
+			CheckRedirect:  ampapi.CheckAppleRedirect,
 			Gate:           c.gate,
 			RetryDelay:     c.retryDelay,
 			HTTPClient:     customClient,

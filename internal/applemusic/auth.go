@@ -16,9 +16,7 @@ func (c *CatalogClient) WebToken(ctx context.Context, forceRefresh bool) (string
 		err error
 	)
 	if forceRefresh {
-		canceledCtx, cancel := context.WithCancel(context.Background())
-		cancel()
-		cur, _ := c.api.DeveloperToken(canceledCtx)
+		cur, _ := c.api.CachedDeveloperToken()
 		tok, err = c.api.RefreshDeveloperToken(ctx, cur)
 	} else {
 		tok, err = c.api.DeveloperToken(ctx)

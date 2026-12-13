@@ -12,6 +12,36 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
+func TestCatalogAndArtworkRespectWrappedDefaultTransport(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case libraryHost, "artwork.example":
+			resp := jsonResponse(http.StatusFound, "")
+			resp.Header.Set("Location", "http://cdn.example/cover")
+			return resp, nil
+		case "cdn.example":
+			if req.Header.Get("Authorization") != "" || req.Header.Get("Media-User-Token") != "" {
+				t.Error("Apple credentials reached the public CDN")
+			}
+			return jsonResponse(http.StatusOK, "cover"), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", req.URL.Host)
+		}
+	})
+	client := newTestCatalogClient(enUS, nil, withDeveloperTokenProvider(func(context.Context, bool) (string, time.Time, error) {
+		return testWebToken, time.Time{}, nil
+	}))
+	if _, err := client.AccountStorefront(t.Context(), testUserToken); !errors.Is(err, ampapi.ErrRedirectDisallowed) {
+		t.Fatalf("authenticated catalog redirect: %v", err)
+	}
+	got, err := client.FetchCover(t.Context(), []string{"https://artwork.example/cover"}, "jpg", "300x300")
+	if err != nil || string(got) != "cover" {
+		t.Fatalf("public artwork redirect: %q, %v", got, err)
+	}
+}
+
 // cleanAMPAPIError strips upstream Title/Detail suffixes so job rows and UI
 // regexes keep the concise sentence format without quoting raw JSON, while the
 // bounded body excerpt remains reachable through UpstreamBody().

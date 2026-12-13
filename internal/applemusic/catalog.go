@@ -2,13 +2,10 @@ package applemusic
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"amdl/internal/config"
@@ -28,12 +25,6 @@ const (
 
 	// artistDiscographyViewsParam names Apple Music's five native discography views.
 	artistDiscographyViewsParam = "full-albums,singles,live-albums,compilation-albums,appears-on-albums"
-
-	// omitLanguageSentinel is passed as ampapi.Config.Language (and as
-	// ampapi.LyricsOptions.Language when no storefront default is cached) so
-	// catalogRoundTripper omits l / l[lyrics] instead of sending ampapi's
-	// built-in "en-US" / "en" fallback.
-	omitLanguageSentinel = "__amdl_omit_l__"
 )
 
 // CatalogClient reads Apple Music catalog, artwork and library metadata,
@@ -51,13 +42,6 @@ type CatalogClient struct {
 	// retryDelay is replaceable by same-package tests so 429 behavior can be
 	// verified without sleeping through the production fallback delay.
 	retryDelay func(http.Header) time.Duration
-
-	// langMu mirrors whether AccountStorefront or StorefrontDefaultLanguage has
-	// populated a defaultLanguageTag inside api so SongLyricsWithHint knows when
-	// to omit l[lyrics] vs defer to api's cached storefront default.
-	langMu          sync.RWMutex
-	accountLangs    map[[sha256.Size]byte]string
-	storefrontLangs map[string]string
 
 	// cache deduplicates and bounds process-wide catalog metadata reads
 	// (songs, albums, artists, motion artwork, search, ISRC).
@@ -85,27 +69,22 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		gate = limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst)
 	}
 	c := &CatalogClient{
-		cfg:             cfg,
-		http:            newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
-		artworkEdge:     newArtworkEdgeTransport(cfg.MaxParallelRequests, options.proxyURL),
-		logger:          logger,
-		gate:            gate,
-		retryDelay:      defaultRetryDelay,
-		accountLangs:    make(map[[sha256.Size]byte]string),
-		storefrontLangs: make(map[string]string),
-		cache:           newCatalogCache(),
-	}
-	apiLang := strings.TrimSpace(cfg.Language)
-	if apiLang == "" {
-		apiLang = omitLanguageSentinel
+		cfg:         cfg,
+		http:        newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
+		artworkEdge: newArtworkEdgeTransport(cfg.MaxParallelRequests, options.proxyURL),
+		logger:      logger,
+		gate:        gate,
+		retryDelay:  defaultRetryDelay,
+		cache:       newCatalogCache(),
 	}
 	c.api = ampapi.NewClient(ampapi.Config{
 		HTTPClient: &http.Client{
-			Timeout:   30 * time.Second,
+			Timeout:   c.http.Timeout,
 			Transport: &catalogRoundTripper{c: c},
 		},
 		Logger:                 logger,
-		Language:               apiLang,
+		Language:               cfg.Language,
+		OmitDefaultLanguage:    true,
 		TokenTTL:               cfg.TokenTTL(),
 		Gate:                   gate,
 		RetryDelay:             func(h http.Header) time.Duration { return c.retryDelay(h) },
@@ -114,25 +93,13 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 	return c
 }
 
+// ampapi copies its http.Client to enforce API-only redirects. Keep both
+// clients on the same transport, including any host-supplied replacement.
 type catalogRoundTripper struct {
 	c *CatalogClient
 }
 
 func (rt *catalogRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL != nil && strings.Contains(req.URL.RawQuery, omitLanguageSentinel) {
-		clone := req.Clone(req.Context())
-		u := *req.URL
-		q := u.Query()
-		if q.Get("l") == omitLanguageSentinel {
-			q.Del("l")
-		}
-		if q.Get("l[lyrics]") == omitLanguageSentinel {
-			q.Del("l[lyrics]")
-		}
-		u.RawQuery = q.Encode()
-		clone.URL = &u
-		req = clone
-	}
 	base := rt.c.http.Transport
 	if base == nil {
 		base = http.DefaultTransport
@@ -144,23 +111,19 @@ func newCatalogHTTPClient(maxParallel int, proxyURL func() string) *http.Client 
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConns = max(128, maxParallel*4)
-	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
-	transport.IdleConnTimeout = 90 * time.Second
+	// Leave the base nil for opaque transports: cdnhttp borrows the host's
+	// transport and rejects proxy overrides it cannot enforce.
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+		transport.MaxIdleConns = max(128, maxParallel*4)
+		transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
+		transport.IdleConnTimeout = 90 * time.Second
+	}
 	return &http.Client{
 		Timeout:       30 * time.Second,
 		Transport:     newCatalogTransport(transport, proxyURL),
-		CheckRedirect: appleCheckRedirect,
-	}
-}
-
-// setLanguage adds the "l" query parameter when catalog.language is configured.
-// Leaving "l" absent lets Apple Music answer in the requested storefront's
-// default language.
-func (c *CatalogClient) setLanguage(params url.Values) {
-	if c.cfg.Language != "" {
-		params.Set("l", c.cfg.Language)
+		CheckRedirect: ampapi.CheckAppleRedirect,
 	}
 }
 

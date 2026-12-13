@@ -7,9 +7,27 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"amdl/internal/config"
 )
+
+func TestWebTokenColdForceRefreshDoesNotProbeProvider(t *testing.T) {
+	t.Parallel()
+	var calls int
+	ctx := t.Context()
+	client := newTestCatalogClient(enUS, nil, withDeveloperTokenProvider(func(got context.Context, force bool) (string, time.Time, error) {
+		calls++
+		if got != ctx || !force {
+			t.Errorf("unexpected provider call: force=%v canceled=%v", force, got.Err())
+		}
+		return "replacement", time.Time{}, nil
+	}))
+	tok, _, err := client.WebToken(ctx, true)
+	if err != nil || tok != "replacement" || calls != 1 {
+		t.Fatalf("cold force refresh: calls=%d, err=%v", calls, err)
+	}
+}
 
 func TestWebTokenScrapesAndForceRefreshes(t *testing.T) {
 	t.Parallel()
