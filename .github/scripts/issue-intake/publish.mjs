@@ -24,6 +24,7 @@ import {
   PR_PREVIEW_IMAGE_HOSTS,
   PR_PREVIEW_IMAGE_PATH_PREFIX,
   PROGRESS_LABELS,
+  REDACTED_MALICIOUS_COMMENT_BODY,
   REPO_FULL_NAME,
   blockOrganizationUser,
   buildDeterministicOpId,
@@ -55,6 +56,7 @@ import {
   parseJsonFromModelText,
   parseRetryAfterMs,
   quote,
+  redactIssueCommentBody,
   sanitizeUntrustedField,
   scanDeterministicMaliciousComments,
   sha256Hex,
@@ -273,11 +275,13 @@ export async function hideMaliciousSpamComments({
 }) {
   const normalized = mergeHideSpamTargets(targets);
   if (normalized.length === 0) {
-    return { attempted: 0, minimized: [], skipped: [], failed: [], isolatedCommentIds: [], blockCandidates: [] };
+    return { attempted: 0, redacted: [], redactionFailed: [], minimized: [], skipped: [], failed: [], isolatedCommentIds: [], blockCandidates: [] };
   }
 
   const failClosedUnverified = () => ({
     attempted: normalized.length,
+    redacted: [],
+    redactionFailed: [],
     minimized: [],
     skipped: [],
     failed: normalized.map((t) => ({
@@ -310,6 +314,8 @@ export async function hideMaliciousSpamComments({
   }
   const byId = new Map(comments.map((c) => [Number(c?.id ?? 0), c]));
 
+  const redacted = [];
+  const redactionFailed = [];
   const minimized = [];
   const skipped = [];
   const failed = [];
@@ -392,6 +398,48 @@ export async function hideMaliciousSpamComments({
     }
 
     actionsExecuted += 1;
+
+    // High-confidence dual-verified gate (same bar as org-block): redact the
+    // full comment body BEFORE minimizing as SPAM and BEFORE any follow-up org
+    // block (GitHub revokes viewerCanUpdate once an author is org-blocked).
+    // Redaction failures are recorded as non-fatal and never block hide/block.
+    const userLogin = String(live.user?.login ?? '').trim();
+    const userType = String(live.user?.type ?? '').trim();
+    const isHighConfidenceConfirmedAttack =
+      target.source === 'deterministic' &&
+      target.modelConfirmed === true &&
+      target.orgBlockEligible === true &&
+      bodyUnchanged &&
+      isOrgBlockEligibleAttack(liveBody) &&
+      Number.isInteger(liveAuthorId) &&
+      liveAuthorId > 0 &&
+      userType === 'User' &&
+      isValidGitHubLogin(userLogin) &&
+      !isProtectedCommentAuthor(live);
+
+    if (isHighConfidenceConfirmedAttack && cleanText(liveBody).trim() !== REDACTED_MALICIOUS_COMMENT_BODY) {
+      const redactRes = await redactIssueCommentBody({
+        repoFullName,
+        commentId: cid,
+        body: REDACTED_MALICIOUS_COMMENT_BODY,
+        token,
+        fetchImpl,
+        sleepImpl,
+      });
+      if (redactRes.ok && redactRes.redacted) {
+        redacted.push({
+          commentId: cid,
+          status: redactRes.status,
+        });
+      } else {
+        redactionFailed.push({
+          commentId: cid,
+          status: redactRes.status,
+          error: redactRes.error ?? 'redact_failed',
+        });
+      }
+    }
+
     const res = await minimizeIssueCommentAsSpam({
       nodeId: liveNodeId,
       token,
@@ -411,21 +459,7 @@ export async function hideMaliciousSpamComments({
       // 3) exact live version match (`authorId`, `updatedAt`, `bodySha256`),
       // 4) minimizeComment explicitly returned minimizedReason === 'SPAM',
       // 5) immutable positive numeric User ID + explicit `user.type === 'User'`.
-      const userLogin = String(live.user?.login ?? '').trim();
-      const userType = String(live.user?.type ?? '').trim();
-      if (
-        actualReason === 'SPAM' &&
-        target.source === 'deterministic' &&
-        target.modelConfirmed === true &&
-        target.orgBlockEligible === true &&
-        bodyUnchanged &&
-        isOrgBlockEligibleAttack(liveBody) &&
-        Number.isInteger(liveAuthorId) &&
-        liveAuthorId > 0 &&
-        userType === 'User' &&
-        isValidGitHubLogin(userLogin) &&
-        !isProtectedCommentAuthor(live)
-      ) {
+      if (actualReason === 'SPAM' && isHighConfidenceConfirmedAttack) {
         if (!blockCandidateByUserId.has(liveAuthorId) && blockCandidateByUserId.size < MAX_HIDE_SPAM_COMMENTS_PER_RUN) {
           blockCandidateByUserId.set(liveAuthorId, {
             login: userLogin,
@@ -450,6 +484,8 @@ export async function hideMaliciousSpamComments({
 
   return {
     attempted: normalized.length,
+    redacted,
+    redactionFailed,
     minimized,
     skipped,
     failed,
@@ -607,7 +643,7 @@ export async function publishIssueOutcome({
   fetchImpl = globalThis.fetch,
   sleepImpl = sleep,
 }) {
-  const emptyHidden = { attempted: 0, minimized: [], skipped: [], failed: [], isolatedCommentIds: [], blockCandidates: [] };
+  const emptyHidden = { attempted: 0, redacted: [], redactionFailed: [], minimized: [], skipped: [], failed: [], isolatedCommentIds: [], blockCandidates: [] };
 
   // Verify payload binding (prevent cross-repo/cross-issue artifact confusion)
   if (outcomePayload) {
@@ -1858,7 +1894,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       t3WebhookUrl: process.env.T3_HANDOFF_WEBHOOK_URL ?? '',
       t3WebhookSecret: process.env.T3_HANDOFF_WEBHOOK_SECRET ?? '',
     });
-    const hidden = res.hiddenComments ?? { attempted: 0, minimized: [], skipped: [], failed: [], blockCandidates: [] };
+    const hidden = res.hiddenComments ?? { attempted: 0, redacted: [], redactionFailed: [], minimized: [], skipped: [], failed: [], blockCandidates: [] };
+    const redactedList = Array.isArray(hidden.redacted) ? hidden.redacted : [];
+    const redactionFailedList = Array.isArray(hidden.redactionFailed) ? hidden.redactionFailed : [];
     const blockCandidates = Array.isArray(hidden.blockCandidates) ? hidden.blockCandidates : [];
     if (values['block-candidates-out']) {
       fs.mkdirSync(path.dirname(values['block-candidates-out']), { recursive: true });
@@ -1879,7 +1917,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeGithubOutput({
       has_block_candidates: blockCandidates.length > 0 ? 'true' : 'false',
     });
-    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} blockCandidates=${blockCandidates.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
+    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} redactedSpam=${redactedList.length} redactionFailed=${redactionFailedList.length} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} blockCandidates=${blockCandidates.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
     appendStepSummary([
       `### AMDL Issue Intake Publish (#${issueNumber})`,
       `- **Action**: \`${res.action}\``,
@@ -1887,13 +1925,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       `- **Comment ID**: \`${res.postedCommentId ?? 'none'}\``,
       `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
       ...(hidden.attempted > 0
-        ? [`- **Hidden SPAM Comments**: minimized=${hidden.minimized.length} (${hidden.minimized.map((m) => `#${m.commentId}`).join(', ') || 'none'}), skipped=${hidden.skipped.length}, failed=${hidden.failed.length}`]
+        ? [`- **Hidden SPAM Comments**: redacted=${redactedList.length} (${redactedList.map((r) => `#${r.commentId}`).join(', ') || 'none'}), redactionFailed=${redactionFailedList.length}, minimized=${hidden.minimized.length} (${hidden.minimized.map((m) => `#${m.commentId}`).join(', ') || 'none'}), skipped=${hidden.skipped.length}, failed=${hidden.failed.length}`]
         : []),
       ...(blockCandidates.length > 0
         ? [`- **Org Block Candidates**: ${blockCandidates.map((c) => `\`${c.login}\``).join(', ')}`]
         : []),
       ...(res.t3Handoff ? [`- **T3 Handoff**: sent=\`${res.t3Handoff.sent}\` (\`${res.t3Handoff.code}\`)`] : []),
     ]);
+    for (const rf of redactionFailedList) {
+      console.warn(`::warning::Failed to redact malicious spam comment #${rf.commentId} on #${issueNumber} (HTTP ${rf.status}): ${rf.error}`);
+    }
     if (hidden.failed.length > 0) {
       for (const f of hidden.failed) {
         console.error(`::error::Failed to minimize malicious spam comment #${f.commentId} on #${issueNumber}: ${f.error}`);
