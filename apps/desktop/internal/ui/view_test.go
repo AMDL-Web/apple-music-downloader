@@ -17,6 +17,10 @@ type fakeActions struct {
 	startErr   string
 	// copied is the last text put on the clipboard.
 	copied string
+	// revealed is the last path handed to Reveal.
+	revealed string
+	// exportDiagFn overrides ExportDiagnostics when set.
+	exportDiagFn func(done func(string, string))
 	// clipboard is what ClipboardText returns.
 	clipboard string
 	// shown counts ShowWindow calls; onShow runs when ShowWindow is called.
@@ -34,13 +38,17 @@ type fakeActions struct {
 	clearLegacyFn    func(done func(string))
 }
 
-func (f *fakeActions) ApplySettings(s mode.Settings)          { f.applied = &s }
-func (f *fakeActions) TestServer(string, func([]mode.Check))  {}
-func (f *fakeActions) Reveal(string)                          {}
-func (f *fakeActions) CopyText(s string)                      { f.copied = s }
-func (f *fakeActions) ClipboardText() string                  { return f.clipboard }
-func (f *fakeActions) ChooseFolder(string, func(string))      {}
-func (f *fakeActions) ExportDiagnostics(func(string, string)) {}
+func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
+func (f *fakeActions) TestServer(string, func([]mode.Check)) {}
+func (f *fakeActions) Reveal(p string)                       { f.revealed = p }
+func (f *fakeActions) CopyText(s string)                     { f.copied = s }
+func (f *fakeActions) ClipboardText() string                 { return f.clipboard }
+func (f *fakeActions) ChooseFolder(string, func(string))     {}
+func (f *fakeActions) ExportDiagnostics(done func(string, string)) {
+	if f.exportDiagFn != nil {
+		f.exportDiagFn(done)
+	}
+}
 func (f *fakeActions) ShowWindow() {
 	f.shown++
 	if f.onShow != nil {

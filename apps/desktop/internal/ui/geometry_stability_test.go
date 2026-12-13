@@ -45,6 +45,7 @@ func TestButtonRoomsSymmetricAcrossLocales(t *testing.T) {
 				{"download-again", []string{locales.ActionDownload(), locales.ActionDownloadAgain()}},
 				{"check-updates", []string{locales.UpdatesCheckNow(), locales.UpdatesCheckingShort()}},
 				{"flac-migrate-guide", []string{locales.FieldFLACMigrateOpenGuide(), locales.SettingsMigrationsViewProgress()}},
+				{"copy-path", []string{locales.ActionCopyPath(), locales.ActionCopied()}},
 			}
 
 			for _, p := range pairs {

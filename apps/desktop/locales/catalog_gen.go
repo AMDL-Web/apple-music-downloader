@@ -253,6 +253,18 @@ func (msgs Messages) ActionCopyLink() string {
 	return Catalog.Format(msgs.locale, "actionCopyLink", nil)
 }
 
+// ActionCopyPath says "Copy path"
+// in the language the app shows.
+func ActionCopyPath() string {
+	return i18n.Say(func(l string) string { return In(l).ActionCopyPath() })
+}
+
+// ActionCopyPath says "Copy path"
+// in the language of msgs.
+func (msgs Messages) ActionCopyPath() string {
+	return Catalog.Format(msgs.locale, "actionCopyPath", nil)
+}
+
 // ActionCopied says "Copied"
 // in the language the app shows.
 func ActionCopied() string {

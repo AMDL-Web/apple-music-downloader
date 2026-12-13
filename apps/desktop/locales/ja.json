@@ -19,6 +19,7 @@
   "actionRevert": "元に戻す",
   "actionClear": "クリア",
   "actionCopyLink": "リンクをコピー",
+  "actionCopyPath": "パスをコピー",
   "actionCopied": "コピー済み",
   "actionStart": "開始",
   "actionRestart": "再起動",

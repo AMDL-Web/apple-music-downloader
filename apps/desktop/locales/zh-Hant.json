@@ -19,6 +19,7 @@
   "actionRevert": "還原",
   "actionClear": "清除",
   "actionCopyLink": "複製連結",
+  "actionCopyPath": "複製路徑",
   "actionCopied": "已複製",
   "actionStart": "啟動",
   "actionRestart": "重新啟動",
