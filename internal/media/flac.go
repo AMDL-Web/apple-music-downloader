@@ -870,15 +870,6 @@ func readFLACLyrics(path string) (string, bool) {
 
 // rewriteFLACLyrics replaces the LYRICS Vorbis Comment in path while keeping
 // every other tag, picture block, seektable, and audio frame untouched.
-//
-// Fast path: when path is not a symlink and the updated VORBIS_COMMENT fits
-// inside its existing slot plus any immediately following PADDING block(s)
-// (leaving 0 or >= 4 bytes for a shortened PADDING block), it overwrites only
-// that metadata slice in one contiguous WriteAt with best-effort rollback and
-// zero audio reads/copies.
-//
-// Fallback: streams the updated metadata region (with a fresh 16 KiB PADDING
-// block) + original audio frames into a staging file and renames atomically.
 func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *limits.Semaphore) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -901,10 +892,81 @@ func patchFLACReplayGain(ctx context.Context, path string, rg replayGainTags, st
 	return patchFLACVorbisComments(ctx, path, updates, nil, streamLimit)
 }
 
+// flacCommentWindow prefers the small, contiguous comment + padding slot.
+// TagLib can put PICTURE between them. If needed, include intervening blocks
+// in the edit, counting only the bytes freed by the comment and padding.
+// A non-empty remainder must fit at least one four-byte PADDING header.
+func flacCommentWindow(blocks []flacMetadataBlock, vcIdx, payloadLen int) ([]flacMetadataBlock, int64) {
+	if vcIdx < 0 {
+		return nil, 0
+	}
+	end := vcIdx + 1
+	left := blocks[vcIdx].payloadLen - int64(payloadLen)
+	fits := func() bool { return left == 0 || left >= 4 }
+	for i := end; i < len(blocks); i++ {
+		if blocks[i].typ == flacBlockPadding {
+			left += 4 + blocks[i].payloadLen
+			end = i + 1
+		} else if fits() {
+			break
+		}
+	}
+	if fits() {
+		return blocks[vcIdx:end], left
+	}
+	// Less common: an editor has left padding before the comment too.
+	for i := vcIdx - 1; i >= 0; i-- {
+		if blocks[i].typ == flacBlockPadding {
+			left += 4 + blocks[i].payloadLen
+			if fits() {
+				return blocks[i:end], left
+			}
+		}
+	}
+	return nil, 0
+}
+
+// rewriteFLACCommentWindow reassembles one bounded metadata span without
+// reading or copying audio. Keep opaque blocks verbatim and in relative order,
+// then place the comment next to the remaining padding for the next edit.
+func rewriteFLACCommentWindow(f *os.File, window []flacMetadataBlock, payload []byte, padding int64) error {
+	first, last := window[0].headerStart, window[len(window)-1]
+	original := make([]byte, last.payloadOff+last.payloadLen-first)
+	if _, err := f.ReadAt(original, first); err != nil {
+		return err
+	}
+	out := bytes.NewBuffer(make([]byte, 0, len(original)))
+	for _, b := range window {
+		if b.typ != flacBlockPadding && b.typ != flacBlockVorbisComment {
+			out.Write(original[b.headerStart-first : b.payloadOff+b.payloadLen-first])
+		}
+	}
+	if err := writeFLACBlockHeader(out, flacBlockVorbisComment, last.isLast && padding == 0, len(payload)); err != nil {
+		return err
+	}
+	out.Write(payload)
+	if padding > 0 {
+		if err := writeFLACBlockHeader(out, flacBlockPadding, last.isLast, int(padding-4)); err != nil {
+			return err
+		}
+		if err := writeZeroBytes(out, padding-4); err != nil {
+			return err
+		}
+	}
+	if out.Len() != len(original) {
+		return errors.New("flac: inconsistent comment window size")
+	}
+	if _, err := f.WriteAt(out.Bytes(), first); err != nil {
+		if _, restoreErr := f.WriteAt(original, first); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restore FLAC metadata: %w", restoreErr))
+		}
+		return err
+	}
+	return nil
+}
+
 // patchFLACVorbisComments upserts updates and removes removeKeys (matched
-// case-insensitively) inside the FLAC file's VORBIS_COMMENT block. Regular
-// files whose updated block fits in [VORBIS_COMMENT][adjacent PADDING...] are
-// overwritten in place with a single WriteAt (zero audio reads/copies).
+// case-insensitively) inside the FLAC file's VORBIS_COMMENT block.
 func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag, removeKeys []string, streamLimit *limits.Semaphore) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -988,56 +1050,19 @@ func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag
 		return err
 	}
 
-	// Fast path: in-place overwrite inside [VORBIS_COMMENT][adjacent PADDING...].
-	if !isSymlink && vcIdx >= 0 {
-		slotStart := blocks[vcIdx].headerStart
-		slotEndIdx := vcIdx
-		for slotEndIdx+1 < len(blocks) && blocks[slotEndIdx+1].typ == flacBlockPadding {
-			slotEndIdx++
-		}
-		slotEnd := blocks[slotEndIdx].payloadOff + blocks[slotEndIdx].payloadLen
-		slotSize := slotEnd - slotStart
-		isTailSlot := blocks[slotEndIdx].isLast
-		newVCSize := int64(4 + len(newVCPayload))
-		rem := slotSize - newVCSize
-		if rem == 0 || (rem >= 4 && rem-4 <= flacMaxMetadataBlockBytes) {
-			if slotSize <= maxSingleWriteHeadSlotBytes {
-				origSlot := make([]byte, slotSize)
-				if _, err := io.ReadFull(io.NewSectionReader(f, slotStart, slotSize), origSlot); err != nil {
-					return err
-				}
-				buf := make([]byte, slotSize)
-				vcIsLast := isTailSlot && rem == 0
-				buf[0] = flacBlockVorbisComment
-				if vcIsLast {
-					buf[0] |= 0x80
-				}
-				buf[1] = byte(len(newVCPayload) >> 16)
-				buf[2] = byte(len(newVCPayload) >> 8)
-				buf[3] = byte(len(newVCPayload))
-				copy(buf[4:], newVCPayload)
-				if rem >= 4 {
-					padPayload := int(rem - 4)
-					off := int(newVCSize)
-					buf[off] = flacBlockPadding
-					if isTailSlot {
-						buf[off] |= 0x80
-					}
-					buf[off+1] = byte(padPayload >> 16)
-					buf[off+2] = byte(padPayload >> 8)
-					buf[off+3] = byte(padPayload)
-				}
-				if _, err := f.WriteAt(buf, slotStart); err != nil {
-					_, _ = f.WriteAt(origSlot, slotStart)
-					return err
-				}
-				fileClosed = true
-				return f.Close()
+	if window, padding := flacCommentWindow(blocks, vcIdx, len(newVCPayload)); !isSymlink && len(window) > 0 {
+		last := window[len(window)-1]
+		if last.payloadOff+last.payloadLen-window[0].headerStart <= maxSingleWriteHeadSlotBytes {
+			if err := rewriteFLACCommentWindow(f, window, newVCPayload, padding); err != nil {
+				return err
 			}
+			fileClosed = true
+			return f.Close()
 		}
 	}
 
-	// Fallback: atomic streaming rewrite with fresh 16 KiB PADDING block.
+	// Stage larger edits atomically. Preserve the frame offset when possible,
+	// even when a large picture exceeds the single-write budget.
 	if streamLimit != nil {
 		release, acqErr := streamLimit.Acquire(ctx)
 		if acqErr != nil {
@@ -1068,8 +1093,10 @@ func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag
 	}
 	copyBuf := make([]byte, progressiveMuxWriteBufSize)
 	// Preserve all non-VORBIS_COMMENT, non-PADDING blocks in original order.
+	padding := -int64(4 + len(newVCPayload))
 	for _, b := range blocks {
 		if b.typ == flacBlockVorbisComment || b.typ == flacBlockPadding {
+			padding += 4 + b.payloadLen
 			continue
 		}
 		if err := writeFLACBlockHeader(bw, b.typ, false, int(b.payloadLen)); err != nil {
@@ -1081,8 +1108,10 @@ func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag
 			return err
 		}
 	}
-	// Append updated VORBIS_COMMENT + 16 KiB PADDING (marked last).
-	if err := writeFLACBlockHeader(bw, flacBlockVorbisComment, false, len(newVCPayload)); err != nil {
+	if padding != 0 && padding < 4 {
+		padding = 4 + flacDefaultPaddingBytes
+	}
+	if err := writeFLACBlockHeader(bw, flacBlockVorbisComment, padding == 0, len(newVCPayload)); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -1090,13 +1119,13 @@ func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag
 		_ = tmp.Close()
 		return err
 	}
-	if err := writeFLACBlockHeader(bw, flacBlockPadding, true, flacDefaultPaddingBytes); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := writeZeroBytes(bw, flacDefaultPaddingBytes); err != nil {
-		_ = tmp.Close()
-		return err
+	if padding > 0 {
+		// On this fresh file the following audio write materializes the
+		// zero-filled hole, even for several very large PADDING blocks.
+		if err := writeFLACPaddingSpan(bw, tmp, padding, true, stat.Size() > audioStart); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	// Stream original audio frames verbatim.
 	if _, err := copyWithContext(ctx, bw, io.NewSectionReader(f, audioStart, stat.Size()-audioStart), copyBuf); err != nil {

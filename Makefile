@@ -79,6 +79,10 @@ tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web
 test: ## Run every Go test: unit, integration and the amdl end-to-end scripts
 	$(GO) test ./...
 
+.PHONY: media-interop
+media-interop: ## Exercise real M4A/FLAC editors and decoders (see docs/media-compatibility.md)
+	AMDL_MEDIA_INTEROP=1 $(GO) test -count=1 -v -run '^TestThirdParty' ./internal/media
+
 test-short: ## Run the Go tests without the slow integration ones (-short)
 	$(GO) test -short ./...
 
