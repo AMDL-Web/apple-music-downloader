@@ -701,3 +701,72 @@ func TestColdLibraryCanDiscoverReplacementLoginAfterRefusal(t *testing.T) {
 		t.Fatalf("replacement token did not restore availability: %+v", st)
 	}
 }
+
+type delayedStorefront struct {
+	Apple
+	started, release chan struct{}
+}
+
+func (a delayedStorefront) AccountStorefront(ctx context.Context, _ string) (string, error) {
+	close(a.started)
+	<-a.release
+	return "", ctx.Err()
+}
+
+func TestDeletedAccountCannotRegainLateSyncMetadata(t *testing.T) {
+	t.Parallel()
+	e, apple, store := newEngine(t, testToken)
+	ctx := t.Context()
+	if _, err := store.SyncAccounts(ctx, db.AccountDiscovery{Seen: []db.SeenAccount{{ID: e.account, Region: "jp"}}, Complete: true}); err != nil {
+		t.Fatal(err)
+	}
+	api := delayedStorefront{Apple: apple, started: make(chan struct{}), release: make(chan struct{})}
+	e.apple = api
+	done := make(chan error, 1)
+	go func() { _, err := e.SyncNow(ctx, ModeFull); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("sync did not start: %v", err)
+	case <-api.started:
+	}
+	if err := e.tokens.Forget(e.account); err != nil {
+		t.Error(err)
+	}
+	if err := store.DeleteAccount(ctx, e.account); err != nil {
+		t.Error(err)
+	}
+	close(api.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := store.AppleLibraryMeta(ctx, e.account, metaLastRun); err != nil || raw != "" {
+		t.Fatalf("late sync restored metadata after deletion: present=%t err=%v", raw != "", err)
+	}
+	if e.Running() != "" {
+		t.Fatal("retired pass left the engine busy")
+	}
+}
+
+func TestCanceledSyncKeepsDiagnosticsForCurrentLogin(t *testing.T) {
+	t.Parallel()
+	e, apple, store := newEngine(t, testToken)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := delayedStorefront{Apple: apple, started: make(chan struct{}), release: make(chan struct{})}
+	e.apple = api
+	done := make(chan error, 1)
+	go func() { _, err := e.SyncNow(ctx, ModeFull); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("sync did not start: %v", err)
+	case <-api.started:
+	}
+	cancel()
+	close(api.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := store.AppleLibraryMeta(t.Context(), e.account, metaLastRun); err != nil || !strings.Contains(raw, context.Canceled.Error()) {
+		t.Fatalf("missing cancellation diagnostics: %q %v", raw, err)
+	}
+}

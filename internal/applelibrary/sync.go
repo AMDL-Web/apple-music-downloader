@@ -91,6 +91,12 @@ func (e *Engine) pass(ctx context.Context, credentials *usertoken.Pass) Run {
 		run.Error = err.Error()
 	}
 	e.mu.Lock()
+	if !credentials.Current() {
+		e.running = nil
+		e.mu.Unlock()
+		run.OK, run.Error = false, context.Canceled.Error()
+		return *run
+	}
 	e.lastLogin = credentials.LoginContext().Done()
 	if applemusic.IsUserTokenRejected(err) && credentials.Reject() {
 		e.refused = sha256.Sum256([]byte(credentials.Value()))
@@ -106,8 +112,9 @@ func (e *Engine) pass(ctx context.Context, credentials *usertoken.Pass) Run {
 	e.running = nil
 	e.mu.Unlock()
 
-	// The pass context may be spent; the bookkeeping still has to land.
-	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	// Record a spent request's diagnostics, but never let a deleted or
+	// replaced login recreate metadata after its rows have been removed.
+	saveCtx, cancelSave := context.WithTimeout(credentials.LoginContext(), 10*time.Second)
 	defer cancelSave()
 	if raw, err := json.Marshal(copied); err == nil {
 		if err := e.store.SetAppleLibraryMeta(saveCtx, e.account, metaLastRun, string(raw)); err != nil {
