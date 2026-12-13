@@ -223,6 +223,7 @@ type Store struct {
 	nowVer          uint64
 	nowValid        bool
 	nowCache        *Job
+	batch           downloadBatch
 	summaryVer      uint64
 	summaryMidnight time.Time
 	summaryValid    bool
@@ -259,6 +260,7 @@ func (s *Store) reset() {
 	s.finishedValid, s.finishedCache = false, nil
 	s.queuedValid, s.queuedCache = false, nil
 	s.nowValid, s.nowCache = false, nil
+	s.batch = downloadBatch{}
 	s.summaryValid, s.summaryCache, s.summaryMidnight = false, Summary{}, time.Time{}
 	s.queueRowsCache = [TabFailed + 1]queueRowsCacheEntry{}
 	s.Omni.reset()

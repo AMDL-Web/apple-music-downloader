@@ -439,6 +439,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 	}
 	s.byID = keep
+	s.batch.snapshot(keep, s.Count(TabActive))
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		s.DetailID = ""
 	}
@@ -477,6 +478,8 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	if s.Counts != m.StatusCounts {
 		runningOrQueuedChanged := s.Counts.Running != m.StatusCounts.Running || s.Counts.Queued != m.StatusCounts.Queued
 		s.Counts = m.StatusCounts
+		// The final count can arrive on a deletion of an unseen run.
+		s.batch.resetIfIdle(s.Count(TabActive))
 		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
 		if runningOrQueuedChanged && (!s.Server.Read.IsZero() || s.Server.System != nil) {
 			s.markServerDomainsDirty(DomainSystem)
@@ -534,6 +537,8 @@ func (s *Store) upsert(dj domain.Job) *Job {
 
 // noteStatus tells the notifier about a run that just finished, once.
 func (s *Store) noteStatus(j *Job) {
+	s.batch.observe(j)
+	s.batch.resetIfIdle(s.Count(TabActive))
 	prev, seen := s.notified[j.ID]
 	if !client.Terminal(j.Status) {
 		if seen {
@@ -558,6 +563,8 @@ func (s *Store) remove(id string) {
 	}
 	s.Queue.runFeed(s, j, true)
 	delete(s.byID, id)
+	delete(s.batch.active, id)
+	s.batch.resetIfIdle(s.Count(TabActive))
 	s.Search.gone[id] = true
 	delete(s.Selection, id)
 	delete(s.notified, id)

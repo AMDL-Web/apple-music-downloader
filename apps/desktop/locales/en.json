@@ -88,6 +88,18 @@
     }
   },
   "sidebarDownloadingNow": "Downloading now",
+  "sidebarAlbumsRunning": "{count, plural, one {# album active} other {# albums active}}",
+  "@sidebarAlbumsRunning": {"placeholders": {"count": {"type": "int"}}},
+  "sidebarJobsRunning": "{count} active",
+  "@sidebarJobsRunning": {"placeholders": {"count": {"type": "int"}}},
+  "sidebarAlbumsQueued": "{total} total · {count} queued",
+  "@sidebarAlbumsQueued": {"placeholders": {"total": {"type": "int"}, "count": {"type": "int"}}},
+  "sidebarJobsQueued": "{total} total · {count} queued",
+  "@sidebarJobsQueued": {"placeholders": {"total": {"type": "int"}, "count": {"type": "int"}}},
+  "sidebarAlbumsDone": "{total} total · {count} done",
+  "@sidebarAlbumsDone": {"placeholders": {"total": {"type": "int"}, "count": {"type": "int"}}},
+  "sidebarJobsDone": "{total} total · {count} done",
+  "@sidebarJobsDone": {"placeholders": {"total": {"type": "int"}, "count": {"type": "int"}}},
   "sidebarTracksProgress": "{done} of {total}",
   "@sidebarTracksProgress": {
     "placeholders": {
