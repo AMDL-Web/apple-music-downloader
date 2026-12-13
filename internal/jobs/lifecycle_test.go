@@ -467,12 +467,12 @@ func TestStartContextCancelIsNotShutdown(t *testing.T) {
 	}
 }
 
-type slowCancellableProcessor struct {
+type shutdownRaceProcessor struct {
 	keyedProcessor
-	delay time.Duration
+	started chan<- struct{}
 }
 
-func (p slowCancellableProcessor) ProcessJob(ctx context.Context, job domain.Job, reporter Reporter) error {
+func (p shutdownRaceProcessor) ProcessJob(ctx context.Context, job domain.Job, reporter Reporter) error {
 	job.TotalItems = 1
 	if err := reporter.SetJob(ctx, &job); err != nil {
 		return err
@@ -488,9 +488,12 @@ func (p slowCancellableProcessor) ProcessJob(ctx context.Context, job domain.Job
 		}
 		items = []domain.JobItem{item}
 	}
-	select {
-	case <-time.After(p.delay):
-	case <-ctx.Done():
+	if p.started != nil {
+		select {
+		case p.started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
 		return ctx.Err()
 	}
 	items[0].Status = domain.ItemCompleted
@@ -506,7 +509,8 @@ func TestConcurrentSubmitCancelAndShutdownUnderRace(t *testing.T) {
 	store := dbtest.Open(t)
 	ctx := context.Background()
 
-	first := NewManager(store, events.NewHub(), slowCancellableProcessor{delay: 40 * time.Millisecond}, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	started := make(chan struct{}, 1)
+	first := NewManager(store, events.NewHub(), shutdownRaceProcessor{started: started}, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	first.Start(ctx)
 
 	var (
@@ -538,7 +542,14 @@ func TestConcurrentSubmitCancelAndShutdownUnderRace(t *testing.T) {
 		}(g)
 	}
 
-	time.Sleep(15 * time.Millisecond)
+	// Race shutdown with submit/cancel only after a worker has persisted an item.
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		_ = first.Shutdown(ctx)
+		wg.Wait()
+		t.Fatal("no job reached item processing")
+	}
 	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := first.Shutdown(shutdownCtx); err != nil {
@@ -568,7 +579,7 @@ func TestConcurrentSubmitCancelAndShutdownUnderRace(t *testing.T) {
 
 	// Restart on the same store: every non-terminal job must recover and reach
 	// completed cleanly.
-	second := NewManager(store, events.NewHub(), slowCancellableProcessor{delay: time.Millisecond}, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	second := NewManager(store, events.NewHub(), shutdownRaceProcessor{}, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := second.RecoverUnfinished(ctx); err != nil {
 		t.Fatalf("RecoverUnfinished: %v", err)
 	}
