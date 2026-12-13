@@ -1213,55 +1213,58 @@ func TestPrefetchEmbeddedCoversAndPeekOrWaitSize(t *testing.T) {
 
 	t.Run("prefetch respects coverCache budget and falls back to album artwork", func(t *testing.T) {
 		t.Parallel()
-		var primaryCalls atomic.Int32
-		primaryStarted := make(chan struct{}, 2)
-		catalog, _ := coverCatalog(func(ctx context.Context, url, _, _ string) ([]byte, error) {
-			if url == "https://art.test/hung-song.jpg" {
-				if primaryCalls.Add(1) == 1 {
-					primaryStarted <- struct{}{}
-					<-ctx.Done()
-					return nil, ctx.Err()
+		synctest.Test(t, func(t *testing.T) {
+			var primaryCalls atomic.Int32
+			catalog, _ := coverCatalog(func(ctx context.Context, url, _, _ string) ([]byte, error) {
+				if url == "https://art.test/hung-song.jpg" {
+					if primaryCalls.Add(1) == 1 {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return []byte("retry-ok"), nil
 				}
-				return []byte("retry-ok"), nil
+				return []byte("fallback-album-art"), nil
+			})
+			cfg := config.Default()
+			cfg.Download.EmbedCover = true
+			cache := newCoverCache(catalog)
+			cache.budget = 60 * time.Millisecond
+			d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: cache})
+
+			tracks := []applemusic.Song{{
+				ID:              "1",
+				ArtworkURL:      "https://art.test/hung-song.jpg",
+				AlbumArtworkURL: "https://art.test/fast-album.jpg",
+			}}
+			stop := d.prefetchEmbeddedCoversForTracks(t.Context(), applemusic.TypePlaylist, tracks, "")
+			defer stop()
+			synctest.Wait()
+			if primaryCalls.Load() != 1 {
+				t.Fatal("primary prefetch did not start")
 			}
-			return []byte("fallback-album-art"), nil
+			fallback := []string{tracks[0].AlbumArtworkURL}
+			cachedSize := func() int {
+				return cache.peekOrWaitSize(t.Context(), fallback, cfg.Download.CoverFormat, cfg.Download.CoverSize, 0)
+			}
+			time.Sleep(cache.budget - time.Nanosecond)
+			synctest.Wait()
+			if got := cachedSize(); got != 0 {
+				t.Fatalf("fallback fetched while primary still had budget: %d bytes", got)
+			}
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			if gotFallback := cachedSize(); gotFallback != len("fallback-album-art") {
+				t.Fatalf("fallback album cover not warmed after primary budget expiry: got %d", gotFallback)
+			}
+			// Primary retry must not coalesce onto the stale timed-out pending.
+			data, err := d.fetchCover(t.Context(), []string{"https://art.test/hung-song.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize)
+			if err != nil || !bytes.Equal(data, []byte("retry-ok")) {
+				t.Fatalf("retry fetchCover = (%q, %v), want (retry-ok, nil)", data, err)
+			}
+			if got := primaryCalls.Load(); got != 2 {
+				t.Fatalf("primaryCalls = %d, want 2", got)
+			}
 		})
-		cfg := config.Default()
-		cfg.Download.EmbedCover = true
-		cache := newCoverCache(catalog)
-		cache.budget = 60 * time.Millisecond
-		d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: cache})
-
-		tracks := []applemusic.Song{{
-			ID:              "1",
-			ArtworkURL:      "https://art.test/hung-song.jpg",
-			AlbumArtworkURL: "https://art.test/fast-album.jpg",
-		}}
-		stop := d.prefetchEmbeddedCoversForTracks(t.Context(), applemusic.TypePlaylist, tracks, "")
-		defer stop()
-		<-primaryStarted
-
-		// Wait past budget so prefetch times out primary and warms fallback album art.
-		gotFallback := cache.peekOrWaitSize(t.Context(), []string{"https://art.test/fast-album.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize, time.Second)
-		if gotFallback != len("fallback-album-art") {
-			// Poll briefly while prefetch transitions from timed-out primary to fallback.
-			deadline := time.Now().Add(time.Second)
-			for time.Now().Before(deadline) && gotFallback == 0 {
-				time.Sleep(10 * time.Millisecond)
-				gotFallback = cache.peekOrWaitSize(t.Context(), []string{"https://art.test/fast-album.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize, 0)
-			}
-		}
-		if gotFallback != len("fallback-album-art") {
-			t.Fatalf("fallback album cover not warmed after primary budget expiry: got %d", gotFallback)
-		}
-		// Primary retry must not coalesce onto the stale timed-out pending.
-		data, err := d.fetchCover(t.Context(), []string{"https://art.test/hung-song.jpg"}, cfg.Download.CoverFormat, cfg.Download.CoverSize)
-		if err != nil || !bytes.Equal(data, []byte("retry-ok")) {
-			t.Fatalf("retry fetchCover = (%q, %v), want (retry-ok, nil)", data, err)
-		}
-		if got := primaryCalls.Load(); got != 2 {
-			t.Fatalf("primaryCalls = %d, want 2", got)
-		}
 	})
 
 	t.Run("stop detaches canceled pending so subsequent live fetchCover is never poisoned", func(t *testing.T) {
