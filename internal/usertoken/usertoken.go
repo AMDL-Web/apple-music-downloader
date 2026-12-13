@@ -417,12 +417,24 @@ func (p *Provider) TokenFor(cfg config.Config, storefront string) Token {
 }
 
 // PlaylistCoverToken only consults the account for a shared playlist's
-// optional library artwork. Catalog metadata and tracks are public.
+// optional library artwork without blocking on a cold native exchange.
+// Catalog metadata and tracks are public.
 func (p *Provider) PlaylistCoverToken(ctx context.Context, storefront, id string) string {
+	return p.playlistCoverToken(ctx, storefront, id, false)
+}
+
+// PlaylistCoverTokenWait consults the account for a shared playlist's custom
+// library artwork and waits on a cold native lookup so persistent downloads and
+// cover resets do not overwrite custom artwork with the public mosaic.
+func (p *Provider) PlaylistCoverTokenWait(ctx context.Context, storefront, id string) string {
+	return p.playlistCoverToken(ctx, storefront, id, true)
+}
+
+func (p *Provider) playlistCoverToken(ctx context.Context, storefront, id string, wait bool) string {
 	if library.ClassifyPlaylistKind(library.Item{CatalogID: id}) != library.PlaylistShared {
 		return ""
 	}
-	return p.account(ctx, p.AccountFor(storefront), false).Value
+	return p.account(ctx, p.AccountFor(storefront), wait).Value
 }
 
 // Account returns an account's effective token in the package comment's

@@ -315,3 +315,44 @@ func TestStationResolutionDoesNotInferTokenRejectionFromMetadata(t *testing.T) {
 		t.Fatal("unattributed station error disabled a manual token")
 	}
 }
+
+func TestSharedPlaylistDownloadWaitsForColdCoverTokenWhileEditorialSkips(t *testing.T) {
+	t.Parallel()
+	wrapperToken := strings.Repeat("P", 64)
+	nativeReads := 0
+	newColdDownloader := func(calls *callLog) *Downloader {
+		tokens := usertoken.NewReading(func(string) (string, error) {
+			nativeReads++
+			return wrapperToken, nil
+		})
+		t.Cleanup(tokens.Close)
+		return newTestDownloader(&Downloader{
+			cfg:    config.Default(),
+			tokens: tokens,
+			catalog: fakeDownloaderCatalog{
+				playlist: applemusic.Collection{ID: "pl.u-custom", Type: applemusic.TypePlaylist, Name: "Shared", Tracks: []applemusic.Song{{ID: "s1"}}},
+				calls:    calls,
+			},
+		})
+	}
+
+	// Editorial playlists never consult the native token provider even when cold.
+	edCalls := &callLog{}
+	edDownloader := newColdDownloader(edCalls)
+	if _, err := edDownloader.resolveCollection(t.Context(), applemusic.ParsedURL{Storefront: "us", Type: applemusic.TypePlaylist, ID: "pl.editorial"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastToken(edCalls); got != "" || nativeReads != 0 {
+		t.Fatalf("editorial playlist token=%q nativeReads=%d, want empty and 0", got, nativeReads)
+	}
+
+	// Shared playlist download/cover-reset waits for a cold native token so custom artwork is preserved.
+	shCalls := &callLog{}
+	shDownloader := newColdDownloader(shCalls)
+	if _, err := shDownloader.resolveCollection(t.Context(), applemusic.ParsedURL{Storefront: "us", Type: applemusic.TypePlaylist, ID: "pl.u-custom"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastToken(shCalls); got != wrapperToken {
+		t.Fatalf("shared playlist download token len=%d, want %d", len(got), len(wrapperToken))
+	}
+}
