@@ -232,13 +232,6 @@ func (c *Client) SetAccountOrder(ids []string) {
 	}
 }
 
-func accountMatchesExplicit(a amcore.AccountInfo, sel string) bool {
-	if strings.EqualFold(a.ID, sel) || strings.EqualFold(a.Name, sel) {
-		return true
-	}
-	return a.DSID != "" && a.DSID == sel
-}
-
 func (c *Client) orderedLocalAccounts() []amcore.AccountInfo {
 	accts := c.localAccounts()
 	if len(accts) <= 1 {
@@ -293,10 +286,11 @@ func (c *Client) resolveAccountID(selector string) string {
 	if sel == "" {
 		return accts[0].ID
 	}
-	for _, a := range accts {
-		if accountMatchesExplicit(a, sel) {
-			return a.ID
+	if ids, explicit := c.health.Candidates(accts, sel, c.now()); explicit {
+		if len(ids) == 1 {
+			return ids[0]
 		}
+		return ""
 	}
 	for _, a := range accts {
 		if strings.EqualFold(a.Region, sel) {
@@ -553,7 +547,7 @@ func (c *Client) hasReadyLocalAccount(selector string) bool {
 		if !a.Ready || c.health.State(a.ID).Degraded(now) {
 			continue
 		}
-		if sel == "" || accountMatchesExplicit(a, sel) || strings.EqualFold(a.Region, sel) {
+		if sel == "" || strings.EqualFold(a.Region, sel) {
 			return true
 		}
 	}
@@ -738,6 +732,9 @@ func (c *Client) remoteCovers(selector string) bool {
 		return false
 	}
 	sel := strings.ToLower(strings.TrimSpace(selector))
+	if sel != "" && !ampapi.ValidStorefront(sel) {
+		return false
+	}
 	c.remoteMu.RLock()
 	defer c.remoteMu.RUnlock()
 	if len(c.remoteRegions) == 0 {
@@ -780,6 +777,11 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
 	}
 	if sel != "" {
+		// A removed login or a legacy alias is not a remote storefront, even
+		// if no ready local account remains to match it.
+		if !ampapi.ValidStorefront(strings.ToLower(sel)) {
+			return nil, false
+		}
 		if _, explicit := c.localCandidates(sel); explicit || c.hasReadyLocalAccount(sel) {
 			return nil, false
 		}
@@ -1169,23 +1171,7 @@ func (c *Client) InvalidateM3U8(ctx context.Context, adamID string) {
 	if c.mgr == nil {
 		return
 	}
-	sel := ""
-	if ctx != nil {
-		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
-	}
-	if sel != "" {
-		accts := c.orderedLocalAccounts()
-		invalidated := false
-		for _, a := range accts {
-			if accountMatchesExplicit(a, sel) || strings.EqualFold(a.Region, sel) {
-				c.mgr.InvalidateM3U8(amcore.WithAccount(ctx, a.ID), adamID)
-				invalidated = true
-			}
-		}
-		if invalidated {
-			return
-		}
-	}
+	// Manager invalidates both region pools and individual login scopes.
 	c.mgr.InvalidateM3U8(ctx, adamID)
 }
 
