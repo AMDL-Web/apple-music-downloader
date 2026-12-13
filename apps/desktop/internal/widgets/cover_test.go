@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -148,6 +149,10 @@ func (f *failingRedVideo) Rewind() error { return nil }
 func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
+	synctest.Test(t, testCoverFadesBackToStillOnVideoError)
+}
+
+func testCoverFadesBackToStillOnVideoError(t *testing.T) {
 	p, err := ui.NewVideoPlayer(&failingRedVideo{})
 	if err != nil {
 		t.Fatal(err)
@@ -157,11 +162,10 @@ func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
 		Cover{Placeholder: style.Hex("#0000ff"), Size: 40, Video: p}.Show()
 	}, 40, 40)
 	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
-	deadline := time.Now().Add(5 * time.Second)
-	for p.Err() == nil && time.Now().Before(deadline) {
-		tt.Advance(5 * time.Millisecond)
-		time.Sleep(time.Millisecond)
-	}
+	// Let the decoder enqueue the failure before the next frame consumes it.
+	synctest.Wait()
+	tt.Advance(5 * time.Millisecond)
+	synctest.Wait()
 	if p.Err() == nil {
 		t.Fatal("video player never reported its decode error")
 	}
