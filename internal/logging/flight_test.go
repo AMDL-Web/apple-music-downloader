@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"amdl/internal/config"
 )
@@ -184,8 +183,10 @@ func TestFlightRecorderConcurrentWriteAndSnapshotRace(t *testing.T) {
 	defer sys.Close()
 
 	var wg sync.WaitGroup
+	start := make(chan struct{})
 	for g := range 4 {
 		wg.Go(func() {
+			<-start
 			for i := range 25 {
 				sys.Logger.Debug("concurrent debug", "g", g, "i", i)
 				if i%7 == 0 {
@@ -195,11 +196,12 @@ func TestFlightRecorderConcurrentWriteAndSnapshotRace(t *testing.T) {
 		})
 	}
 	wg.Go(func() {
+		<-start
 		for range 10 {
 			_ = sys.Flight.Snapshot(Filter{})
-			time.Sleep(time.Millisecond)
 		}
 	})
+	close(start)
 	wg.Wait()
 }
 
