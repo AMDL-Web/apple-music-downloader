@@ -313,7 +313,7 @@ func (m realMedia) coverArt(ctx context.Context, urls []string, format, size str
 // (fetchLyricsDocument) only follows a wrapper 404 and always goes to the
 // wrapper.
 func (m realMedia) accountCtx(ctx context.Context) context.Context {
-	return amcore.WithAccount(ctx, m.d.storefront)
+	return amcore.WithRegion(ctx, m.d.storefront)
 }
 
 func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error) {
