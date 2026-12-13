@@ -122,7 +122,7 @@ func (s *Store) ListPending(ctx context.Context, state domain.PendingAddState) (
 		query += ` WHERE state = ?`
 		args = append(args, string(state))
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY priority, added_at, id`, args...)
+	rows, err := s.readDB.QueryContext(ctx, query+` ORDER BY priority, added_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -33,7 +33,7 @@ func scanAccount(row jobScanner) (domain.Account, error) {
 
 // ListAccounts returns every account, the default (position 0) first.
 func (s *Store) ListAccounts(ctx context.Context) ([]domain.Account, error) {
-	return listAccounts(ctx, s.db)
+	return listAccounts(ctx, s.readDB)
 }
 
 func listAccounts(ctx context.Context, q interface {
@@ -57,7 +57,7 @@ func listAccounts(ctx context.Context, q interface {
 
 // GetAccount returns the account with id, or ErrAccountNotFound.
 func (s *Store) GetAccount(ctx context.Context, id string) (domain.Account, error) {
-	a, err := scanAccount(s.db.QueryRowContext(ctx, `SELECT `+accountColumns+` FROM accounts WHERE id = ?`, id))
+	a, err := scanAccount(s.readDB.QueryRowContext(ctx, `SELECT `+accountColumns+` FROM accounts WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Account{}, ErrAccountNotFound
 	}

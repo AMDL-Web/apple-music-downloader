@@ -194,7 +194,7 @@ func (s *Store) ItemProgress(ctx context.Context, jobIDs []string) (map[string][
 	for i, id := range jobIDs {
 		args[i] = id
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT job_id,status,download_progress,decrypt_progress,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved FROM run_items WHERE job_id IN (?`+strings.Repeat(",?", len(jobIDs)-1)+`)`, args...)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT job_id,status,download_progress,decrypt_progress,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved FROM run_items WHERE job_id IN (?`+strings.Repeat(",?", len(jobIDs)-1)+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +212,7 @@ func (s *Store) ItemProgress(ctx context.Context, jobIDs []string) (map[string][
 }
 
 func (s *Store) ListItems(ctx context.Context, jobID string) ([]domain.JobItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,alac_damage,codec_fallback,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at FROM run_items WHERE job_id=? ORDER BY idx`, jobID)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,alac_damage,codec_fallback,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at FROM run_items WHERE job_id=? ORDER BY idx`, jobID)
 	if err != nil {
 		return nil, err
 	}

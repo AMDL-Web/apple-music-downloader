@@ -97,7 +97,7 @@ func (s *Store) RecordActivity(ctx context.Context, kind domain.ResourceKind, id
 		return time.Time{}, err
 	}
 	var at string
-	err = s.db.QueryRowContext(ctx, `SELECT `+activitySQL(kind)+` FROM `+table+` r WHERE r.id = ?`, id).Scan(&at)
+	err = s.readDB.QueryRowContext(ctx, `SELECT `+activitySQL(kind)+` FROM `+table+` r WHERE r.id = ?`, id).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, ErrRecordNotFound
 	}
@@ -107,12 +107,12 @@ func (s *Store) RecordActivity(ctx context.Context, kind domain.ResourceKind, id
 // ListAlbums returns the album records filter selects, with the total that
 // matches before paging.
 func (s *Store) ListAlbums(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.Album], int, error) {
-	return listRecords(ctx, s.db, domain.ResourceAlbum, albumColumns, f, scanAlbum)
+	return listRecords(ctx, s.readDB, domain.ResourceAlbum, albumColumns, f, scanAlbum)
 }
 
 // ListPlaylists is ListAlbums for playlist records.
 func (s *Store) ListPlaylists(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.Playlist], int, error) {
-	return listRecords(ctx, s.db, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
+	return listRecords(ctx, s.readDB, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
 }
 
 // ListRecordIDs returns only the ids of records of kind matching f, skipping
@@ -131,7 +131,7 @@ func (s *Store) ListRecordIDs(ctx context.Context, kind domain.ResourceKind, f R
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, f.Limit, f.Offset)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,7 @@ func (s *Store) CountRecords(ctx context.Context, kind domain.ResourceKind, now 
 		Flags:  map[RecordFlag]int{},
 	}
 	var none, partial, complete, failed, givenUp, missing, paused, unresolved, waiting int
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*),
+	err = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(state = 'none'), 0), COALESCE(SUM(state = 'partial'), 0), COALESCE(SUM(state = 'complete'), 0),
 		COALESCE(SUM(tracks_failed > 0 OR catalog_state <> 'ok'), 0), COALESCE(SUM(tracks_given_up > 0), 0), COALESCE(SUM(tracks_missing > 0), 0),
 		COALESCE(SUM(paused = 1), 0), COALESCE(SUM(resolved_at IS NULL), 0),
@@ -314,7 +314,7 @@ func (s *Store) CountRecords(ctx context.Context, kind domain.ResourceKind, now 
 // CountPending counts pending adds per state.
 func (s *Store) CountPending(ctx context.Context) (map[domain.PendingAddState]int, error) {
 	out := map[domain.PendingAddState]int{domain.PendingAddPending: 0, domain.PendingAddFailed: 0}
-	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM pending_adds GROUP BY state`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT state, COUNT(*) FROM pending_adds GROUP BY state`)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +332,7 @@ func (s *Store) CountPending(ctx context.Context) (map[domain.PendingAddState]in
 
 // GetPending returns one pending add, or ErrPendingNotFound.
 func (s *Store) GetPending(ctx context.Context, id int64) (domain.PendingAdd, error) {
-	p, err := scanPending(s.db.QueryRowContext(ctx, `SELECT `+pendingColumns+` FROM pending_adds WHERE id = ?`, id))
+	p, err := scanPending(s.readDB.QueryRowContext(ctx, `SELECT `+pendingColumns+` FROM pending_adds WHERE id = ?`, id))
 	if err == sql.ErrNoRows {
 		return domain.PendingAdd{}, ErrPendingNotFound
 	}
@@ -358,7 +358,7 @@ func (s *Store) RecordMarks(ctx context.Context, kind domain.ResourceKind, ids [
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.state, r.tracks_done, r.tracks_wanted, `+withheld+`, `+wantedAll+`, r.paused,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT r.id, r.state, r.tracks_done, r.tracks_wanted, `+withheld+`, `+wantedAll+`, r.paused,
 		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '`+string(kind)+`' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), '')
 		FROM `+table+` r WHERE r.id IN (`+placeholders(len(ids))+`)`, args...)
 	if err != nil {
@@ -389,7 +389,7 @@ func (s *Store) SongMarks(ctx context.Context, songIDs []string) (map[string]dom
 	for _, id := range songIDs {
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT t.song_id, t.album_id, COALESCE(f.audio_state, '') FROM tracks t
+	rows, err := s.readDB.QueryContext(ctx, `SELECT t.song_id, t.album_id, COALESCE(f.audio_state, '') FROM tracks t
 		LEFT JOIN files f ON f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id AND f.slot = 'main'
 		WHERE t.song_id IN (`+placeholders(len(songIDs))+`) ORDER BY t.song_id, COALESCE(f.audio_state, '') <> 'done', t.album_id`, args...)
 	if err != nil {
@@ -436,7 +436,7 @@ func (s *Store) AlbumTrackStates(ctx context.Context, albumID string) (map[strin
 // RecordTrackStates returns the main slot state of each track of a record
 // of kind, keyed by song id.
 func (s *Store) RecordTrackStates(ctx context.Context, kind domain.ResourceKind, id string) (map[string]domain.AudioState, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT song_id, audio_state FROM files WHERE owner_kind = ? AND owner_id = ? AND slot = 'main'`, string(kind), id)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT song_id, audio_state FROM files WHERE owner_kind = ? AND owner_id = ? AND slot = 'main'`, string(kind), id)
 	if err != nil {
 		return nil, err
 	}

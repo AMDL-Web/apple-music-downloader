@@ -129,7 +129,7 @@ const notLyricsItemSQL = `i.job_id NOT IN (SELECT id FROM runs WHERE scope = 'ly
 func (s *Store) statsTotals(ctx context.Context) (StatsTotals, error) {
 	completed, skipped, failed := string(domain.ItemCompleted), string(domain.ItemSkipped), string(domain.ItemFailed)
 	var t StatsTotals
-	err := s.db.QueryRowContext(ctx, `SELECT
+	err := s.readDB.QueryRowContext(ctx, `SELECT
 			(SELECT COUNT(*) FROM runs),
 			COUNT(CASE WHEN status = ? THEN 1 END),
 			COUNT(CASE WHEN status = ? THEN 1 END),
@@ -150,7 +150,7 @@ func (s *Store) statsDaily(ctx context.Context, start time.Time, days int, from,
 		byDate[daily[i].Date] = &daily[i]
 	}
 
-	rows, err := s.db.QueryContext(ctx, statsDailyTracksSQL,
+	rows, err := s.readDB.QueryContext(ctx, statsDailyTracksSQL,
 		string(domain.EventItemCompleted), from, until, string(domain.ItemCompleted))
 	if err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func (s *Store) statsDaily(ctx context.Context, start time.Time, days int, from,
 	}
 
 	finished, failed := string(domain.EventJobFinished), string(domain.EventJobFailed)
-	rows, err = s.db.QueryContext(ctx, statsDailyJobsSQL, finished, failed, from, until)
+	rows, err = s.readDB.QueryContext(ctx, statsDailyJobsSQL, finished, failed, from, until)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +203,7 @@ func (s *Store) statsDaily(ctx context.Context, start time.Time, days int, from,
 }
 
 func (s *Store) statsCodecs(ctx context.Context) ([]CodecStats, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT codec, bit_depth, sample_rate, COUNT(*) FROM run_items i
+	rows, err := s.readDB.QueryContext(ctx, `SELECT codec, bit_depth, sample_rate, COUNT(*) FROM run_items i
 		WHERE status = ? AND `+notLyricsItemSQL+`
 		GROUP BY codec, bit_depth, sample_rate
 		ORDER BY COUNT(*) DESC, codec, bit_depth, sample_rate`,
@@ -225,7 +225,7 @@ func (s *Store) statsCodecs(ctx context.Context) ([]CodecStats, error) {
 
 func (s *Store) statsHooks(ctx context.Context, from, until string) ([]HookStats, error) {
 	succeeded, failed := string(domain.EventHookSucceeded), string(domain.EventHookFailed)
-	rows, err := s.db.QueryContext(ctx, statsHooksSQL, succeeded, failed, failed, succeeded, failed, from, until)
+	rows, err := s.readDB.QueryContext(ctx, statsHooksSQL, succeeded, failed, failed, succeeded, failed, from, until)
 	if err != nil {
 		return nil, err
 	}

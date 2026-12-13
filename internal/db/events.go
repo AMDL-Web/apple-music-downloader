@@ -97,7 +97,7 @@ func (s *Store) AddRecordChanges(ctx context.Context, refs []domain.ResourceRef)
 // reflects.
 func (s *Store) LatestEventID(ctx context.Context, jobID string) (int64, error) {
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM run_events WHERE job_id=?`, jobID).Scan(&id)
+	err := s.readDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM run_events WHERE job_id=?`, jobID).Scan(&id)
 	return id, err
 }
 
@@ -111,7 +111,7 @@ func (s *Store) ListEventsAfterLimit(ctx context.Context, jobID string, afterID 
 // (0 if none): the overview feed's cursor for a GET /downloads snapshot.
 func (s *Store) LatestGlobalEventID(ctx context.Context) (int64, error) {
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM run_events`).Scan(&id)
+	err := s.readDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM run_events`).Scan(&id)
 	return id, err
 }
 
@@ -160,7 +160,7 @@ func sqlLimit(limit int) int {
 }
 
 func (s *Store) queryEvents(ctx context.Context, query string, args ...any) ([]domain.Event, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

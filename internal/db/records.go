@@ -26,7 +26,7 @@ func (s *Store) Tombstoned(ctx context.Context, kind domain.ResourceKind, ids []
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT resource_id FROM deleted_resources WHERE resource_kind = ? AND resource_id IN (`+placeholders(len(ids))+`)`, args...)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT resource_id FROM deleted_resources WHERE resource_kind = ? AND resource_id IN (`+placeholders(len(ids))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +43,7 @@ func (s *Store) Tombstoned(ctx context.Context, kind domain.ResourceKind, ids []
 
 // RecordSources returns why a record exists, oldest first.
 func (s *Store) RecordSources(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.RecordSource, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source FROM resource_sources WHERE resource_kind = ? AND resource_id = ? ORDER BY added_at, source`, string(kind), id)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT source FROM resource_sources WHERE resource_kind = ? AND resource_id = ? ORDER BY added_at, source`, string(kind), id)
 	if err != nil {
 		return nil, err
 	}
@@ -61,12 +61,12 @@ func (s *Store) RecordSources(ctx context.Context, kind domain.ResourceKind, id 
 
 // GetAlbum returns the album record with id, or ErrRecordNotFound.
 func (s *Store) GetAlbum(ctx context.Context, id string) (domain.Album, error) {
-	return getAlbum(ctx, s.db, id)
+	return getAlbum(ctx, s.readDB, id)
 }
 
 // GetPlaylist returns the playlist record with id, or ErrRecordNotFound.
 func (s *Store) GetPlaylist(ctx context.Context, id string) (domain.Playlist, error) {
-	return getPlaylist(ctx, s.db, id)
+	return getPlaylist(ctx, s.readDB, id)
 }
 
 const albumColumns = `id, name, artist_name, artist_id, artist_url, release_date, genre, upc, content_rating, artwork, resolved_at,
@@ -150,7 +150,7 @@ func scanPlaylist(row jobScanner) (domain.Playlist, error) {
 // ListAlbumTracks returns an album record's tracks in list order; tracks no
 // read has listed yet (placeholders) come first.
 func (s *Store) ListAlbumTracks(ctx context.Context, albumID string) ([]domain.Track, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT album_id, song_id, disc_number, track_number, song_number, name, artist_name, duration_ms,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT album_id, song_id, disc_number, track_number, song_number, name, artist_name, duration_ms,
 			has_lyrics, isrc, wanted, availability, list_position
 		FROM tracks WHERE album_id = ? ORDER BY list_position, song_id`, albumID)
 	if err != nil {
@@ -174,7 +174,7 @@ func (s *Store) ListAlbumTracks(ctx context.Context, albumID string) ([]domain.T
 // ListPlaylistTracks returns a playlist record's songs by position, removed
 // ones included.
 func (s *Store) ListPlaylistTracks(ctx context.Context, playlistID string) ([]domain.PlaylistTrack, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT playlist_id, song_id, position, name, artist_name, album_name, duration_ms, has_lyrics,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT playlist_id, song_id, position, name, artist_name, album_name, duration_ms, has_lyrics,
 			availability, removed_at
 		FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, song_id`, playlistID)
 	if err != nil {
@@ -214,7 +214,7 @@ type RecordRef struct {
 // correlated scans over files and tracks.
 func (s *Store) ListEligibleRecords(ctx context.Context, now time.Time) ([]RecordRef, error) {
 	stamp := formatTime(now)
-	rows, err := s.db.QueryContext(ctx, `WITH due_owners(kind, id) AS (
+	rows, err := s.readDB.QueryContext(ctx, `WITH due_owners(kind, id) AS (
 			SELECT DISTINCT f.owner_kind, f.owner_id FROM files f WHERE f.audio_state = 'pending'
 			UNION
 			SELECT DISTINCT f.owner_kind, f.owner_id FROM files f WHERE f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?)

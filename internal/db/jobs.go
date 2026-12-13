@@ -281,7 +281,7 @@ func (s *Store) SetJobPreviewMetadata(ctx context.Context, id string, meta JobPr
 
 // GetJob returns the job with id, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
-	job, scanErr := scanJobBase(s.db.QueryRowContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id=?`, id))
+	job, scanErr := scanJobBase(s.readDB.QueryRowContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id=?`, id))
 	if scanErr != nil && !errors.Is(scanErr, ErrCorruptOverrides) {
 		return domain.Job{}, scanErr
 	}
@@ -296,7 +296,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 // avoiding item-count scans and JSON override decoding on SSE wake hot paths.
 func (s *Store) GetJobStatus(ctx context.Context, id string) (domain.JobStatus, error) {
 	var status string
-	if err := s.db.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
 		return "", err
 	}
 	return domain.JobStatus(status), nil
@@ -441,7 +441,7 @@ func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Jo
 
 	var total int
 	countQuery := `SELECT COUNT(*) FROM runs j` + where
-	if err := s.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if total == 0 {
@@ -508,7 +508,7 @@ func (s *Store) queryJobsPage(ctx context.Context, filter JobListFilter, where s
 	// submitted or updated between two page requests still shifts the offsets,
 	// as with any offset paging. rowid is stable here because the store never
 	// runs VACUUM and jobs is not WITHOUT ROWID.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j`+where+` ORDER BY `+orderBy+`, j.rowid ASC LIMIT ? OFFSET ?`,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j`+where+` ORDER BY `+orderBy+`, j.rowid ASC LIMIT ? OFFSET ?`,
 		listArgs...)
 	if err != nil {
 		return nil, err
@@ -542,7 +542,7 @@ func (s *Store) CountJobsByStatus(ctx context.Context, filter JobListFilter) (ma
 }
 
 func (s *Store) countJobsByStatusWhere(ctx context.Context, where string, args []any) (map[domain.JobStatus]int, int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.status, COUNT(*) FROM runs j`+where+` GROUP BY j.status`, args...)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT j.status, COUNT(*) FROM runs j`+where+` GROUP BY j.status`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -581,7 +581,7 @@ func (s *Store) fillJobItemCounts(ctx context.Context, jobs []domain.Job) error 
 		for i := start; i < end; i++ {
 			args[i-start] = jobs[i].ID
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT job_id, status, COUNT(*) FROM run_items WHERE job_id IN (`+placeholders(len(args))+`) GROUP BY job_id, status`, args...)
+		rows, err := s.readDB.QueryContext(ctx, `SELECT job_id, status, COUNT(*) FROM run_items WHERE job_id IN (`+placeholders(len(args))+`) GROUP BY job_id, status`, args...)
 		if err != nil {
 			return err
 		}
@@ -671,7 +671,7 @@ func deleteRun(ctx context.Context, tx *sql.Tx, id string) (domain.Event, error)
 // the running jobs, then the queued ones, each in run order (queue_order,
 // then insertion).
 func (s *Store) ListRecoverableJobs(ctx context.Context) ([]domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status IN (?,?)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status IN (?,?)
 		ORDER BY CASE WHEN j.status = ? THEN 0 ELSE 1 END, j.queue_order ASC, j.rowid ASC`,
 		string(domain.JobQueued), string(domain.JobRunning), string(domain.JobRunning))
 	if err != nil {

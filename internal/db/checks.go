@@ -59,7 +59,7 @@ func (s *Store) FinishCheckRun(ctx context.Context, id int64, checked, missing i
 // finished check of a record that has been removed since is skipped: what
 // it found belongs to nothing in the library.
 func (s *Store) LastCheckRun(ctx context.Context) (domain.CheckRun, bool, error) {
-	c, err := scanCheckRun(s.db.QueryRowContext(ctx, `SELECT `+checkColumns+` FROM check_runs
+	c, err := scanCheckRun(s.readDB.QueryRowContext(ctx, `SELECT `+checkColumns+` FROM check_runs
 		WHERE finished_at IS NULL OR scope = 'all'
 			OR (scope LIKE 'album:%' AND EXISTS (SELECT 1 FROM albums a WHERE a.id = substr(check_runs.scope, 7)))
 			OR (scope LIKE 'playlist:%' AND EXISTS (SELECT 1 FROM playlists p WHERE p.id = substr(check_runs.scope, 10)))
@@ -74,7 +74,7 @@ func (s *Store) LastCheckRun(ctx context.Context) (domain.CheckRun, bool, error)
 // record: a whole-library check or one of the record. Nil when none did.
 func (s *Store) LastCheckedAt(ctx context.Context, kind domain.ResourceKind, id string) (*time.Time, error) {
 	var finished sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT MAX(finished_at) FROM check_runs
+	err := s.readDB.QueryRowContext(ctx, `SELECT MAX(finished_at) FROM check_runs
 		WHERE aborted_reason = '' AND finished_at IS NOT NULL AND scope IN ('all', ?)`, string(kind)+":"+id).Scan(&finished)
 	if err != nil {
 		return nil, err
@@ -100,7 +100,7 @@ func (s *Store) DoneFiles(ctx context.Context, kind domain.ResourceKind, id stri
 		query += ` AND owner_kind = ? AND owner_id = ?`
 		args = append(args, string(kind), id)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY owner_kind, owner_id, song_id, slot`, args...)
+	rows, err := s.readDB.QueryContext(ctx, query+` ORDER BY owner_kind, owner_id, song_id, slot`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (s *Store) DoneFiles(ctx context.Context, kind domain.ResourceKind, id stri
 // ResumeOwners lists who may own resume checkpoints: every record as
 // "<kind>:<id>", and each queued or running run without a record by its id.
 func (s *Store) ResumeOwners(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT 'album:' || id FROM albums UNION ALL SELECT 'playlist:' || id FROM playlists
+	rows, err := s.readDB.QueryContext(ctx, `SELECT 'album:' || id FROM albums UNION ALL SELECT 'playlist:' || id FROM playlists
 		UNION ALL SELECT id FROM runs WHERE status IN ('queued','running') AND resource_id IS NULL`)
 	if err != nil {
 		return nil, err

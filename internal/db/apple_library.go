@@ -266,7 +266,7 @@ func (s *Store) appleLibraryLookup(ctx context.Context, query, accountID, kind s
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := s.db.QueryContext(ctx, query+"("+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+")", args...)
+		rows, err := s.readDB.QueryContext(ctx, query+"("+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+")", args...)
 		if err != nil {
 			return nil, err
 		}
@@ -295,7 +295,7 @@ func (s *Store) AppleLibraryMaxOrder(ctx context.Context, accountID, kind string
 
 // AppleLibraryCounts returns the number of an account's cached rows per kind.
 func (s *Store) AppleLibraryCounts(ctx context.Context, accountID string) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT kind, COUNT(*) FROM apple_library_items WHERE account_id=? GROUP BY kind`, accountID)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT kind, COUNT(*) FROM apple_library_items WHERE account_id=? GROUP BY kind`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +323,7 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 		args = append(args, pattern, pattern, pattern)
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM apple_library_items WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM apple_library_items WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	dir := "ASC"
@@ -341,7 +341,7 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 	default:
 		return nil, 0, fmt.Errorf("unknown sort %q", q.Sort)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+appleLibraryColumns+` FROM apple_library_items WHERE `+where+
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+appleLibraryColumns+` FROM apple_library_items WHERE `+where+
 		` ORDER BY `+order+`, item_id ASC LIMIT ? OFFSET ?`, append(args, q.Limit, q.Offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -361,7 +361,7 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 // AppleLibraryPlaylistStates returns the track-list bookkeeping of every
 // playlist cached for an account.
 func (s *Store) AppleLibraryPlaylistStates(ctx context.Context, accountID string) ([]AppleLibraryPlaylistState, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT item_id, last_modified||'|'||version_hash, tracks_version, tracks_read_at
+	rows, err := s.readDB.QueryContext(ctx, `SELECT item_id, last_modified||'|'||version_hash, tracks_version, tracks_read_at
 		FROM apple_library_items WHERE account_id=? AND kind='playlists' ORDER BY item_id`, accountID)
 	if err != nil {
 		return nil, err
@@ -424,14 +424,14 @@ func (s *Store) ReplaceAppleLibraryPlaylistTracks(ctx context.Context, accountID
 // playlist whose tracks were never read returns found and no tracks, with
 // readAt empty.
 func (s *Store) AppleLibraryPlaylistTracks(ctx context.Context, accountID, playlistID string) (tracks []domain.AppleLibraryTrack, readAt string, found bool, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT tracks_read_at FROM apple_library_items WHERE account_id=? AND kind='playlists' AND item_id=?`, accountID, playlistID).Scan(&readAt)
+	err = s.readDB.QueryRowContext(ctx, `SELECT tracks_read_at FROM apple_library_items WHERE account_id=? AND kind='playlists' AND item_id=?`, accountID, playlistID).Scan(&readAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", false, nil
 	}
 	if err != nil {
 		return nil, "", false, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url
+	rows, err := s.readDB.QueryContext(ctx, `SELECT position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url
 		FROM apple_library_playlist_tracks WHERE account_id=? AND playlist_id=? ORDER BY position`, accountID, playlistID)
 	if err != nil {
 		return nil, "", false, err
@@ -452,7 +452,7 @@ func (s *Store) AppleLibraryPlaylistTracks(ctx context.Context, accountID, playl
 // sync; "" when unset.
 func (s *Store) AppleLibraryMeta(ctx context.Context, accountID, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM apple_library_meta WHERE account_id=? AND key=?`, accountID, key).Scan(&v)
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM apple_library_meta WHERE account_id=? AND key=?`, accountID, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -471,7 +471,7 @@ func (s *Store) SetAppleLibraryMeta(ctx context.Context, accountID, key, value s
 // the library playlist playlistID; found is false when none does. A library
 // playlist id (p.…) belongs to one account, so the first match is the one.
 func (s *Store) AppleLibraryPlaylistOwner(ctx context.Context, playlistID string) (accountID string, found bool, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT account_id FROM apple_library_items WHERE kind='playlists' AND item_id=?
+	err = s.readDB.QueryRowContext(ctx, `SELECT account_id FROM apple_library_items WHERE kind='playlists' AND item_id=?
 		ORDER BY account_id LIMIT 1`, playlistID).Scan(&accountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
