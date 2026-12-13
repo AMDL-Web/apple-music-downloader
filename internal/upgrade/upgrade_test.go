@@ -88,19 +88,14 @@ func makeMinimalTailMP4(payload []byte) []byte {
 
 func waitUntilIdleOrDone(t *testing.T, m *Manager, id string) ToolSnapshot {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		snap, err := m.Get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if snap.State != StateScanning && snap.State != StateRunning {
-			return snap
-		}
-		time.Sleep(10 * time.Millisecond)
+	// StartScan and StartRun register the worker before returning. Join it
+	// so persistence has also completed before reloading the manager.
+	m.wg.Wait()
+	snap, err := m.Get(id)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("timed out waiting for tool %s", id)
-	return ToolSnapshot{}
+	return snap
 }
 
 func TestManagerScanRunAndPersist(t *testing.T) {
