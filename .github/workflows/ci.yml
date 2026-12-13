@@ -193,7 +193,8 @@ jobs:
       - name: Test
         env:
           RACE_SHARD: ${{ matrix.race_shard }}
-        run: make ${{ matrix.target }} RACE_SHARD="$RACE_SHARD"
+          GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
+        run: make ${{ matrix.target }} RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
 
   # The console's browser tests (apps/console/e2e): Playwright against the real
   # embedded console and the in-memory demo backend, with axe accessibility
