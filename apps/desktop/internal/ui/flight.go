@@ -308,6 +308,9 @@ type flight struct {
 	// closeDetail is set while Back waits for the page to leave before it
 	// closes the page's download, which the page shows until it is gone.
 	closeDetail bool
+	// lostAt freezes the cover at the point a live queue update removed
+	// its landing place. Fade the rest of the way instead of changing layers.
+	lostAt float32
 	// back is what the title bar's Back button says, kept as it goes out.
 	back string
 	// cover is the page's cover as this frame lays it out, when it flies
@@ -468,6 +471,9 @@ func (a *App) syncFlight(now time.Time) {
 	a.tune.load()
 	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
+	if inPage || f.still || f.instant || !a.PageMotion {
+		f.lostAt = 0
+	}
 
 	// Capture the clicked source cover's box while the previous screen is still
 	// mounted and laid out, and snapshot current scroll container bounds.
@@ -555,6 +561,8 @@ func (a *App) syncFlight(now time.Time) {
 		}
 		f.anim.Jump(target)
 		f.animStarted = false
+	case f.awaitingQueueReturn():
+		// stepFlight chooses the spring after the queue has remounted.
 	case f.grow && f.ready:
 		aim := target
 		if target == 0 && f.q > 0 {
@@ -626,6 +634,10 @@ func (a *App) stepFlight(now time.Time) bool {
 	inPage := a.Screen == ScreenAlbum
 
 	f.snapshotViews()
+
+	if f.awaitingQueueReturn() && !a.prepareQueueReturn() {
+		return true
+	}
 
 	// Refresh list top edge for the lower panel flight.
 	f.edgeOK = false
@@ -752,6 +764,7 @@ func (a *App) stepFlight(now time.Time) bool {
 	} else {
 		f.closeWait = 0
 		f.clearSourceHiding()
+		f.lostAt = 0
 		// A text that morphs sets off in the lines of the side it leaves.
 		for i := range f.own {
 			f.own[i] = f.q == 1
@@ -809,6 +822,8 @@ func (a *App) evaluateFlightParts() {
 			a.evalBadgeReg(reg)
 		}
 	}
+
+	f.holdLostQueueCover()
 
 	// Phase 2: destinations (always run so f.matched becomes true even when
 	// opening without a matching source element).
@@ -1018,7 +1033,7 @@ func (f *flight) heroAnchorDelta(parts ...flightPart) (float32, float32, bool) {
 // page shows it) to 1 (where the page does): q itself, so that it sets off
 // in the first frame, ahead of what travels, and lands as the flight ends;
 // q's spring eases it in and out.
-func (f *flight) lead() float32 { return f.q }
+func (f *flight) lead() float32 { return max(f.q, f.lostAt) }
 
 // flyPage shows el, a part of the album page, as this frame of a flight
 // has it: from where its match under the page shows, scaled from the
@@ -1152,6 +1167,9 @@ func (a *App) flyCoverSlot(el ui.Element) {
 	})
 	el.Style(ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
+		if f.lostAt > 0 && !f.grow {
+			return unit(f.q / f.lostAt)
+		}
 		if !f.moving || f.paired[partCover] == flies {
 			return 1
 		}

@@ -96,7 +96,7 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 		from = ui.Rect{X: main.X + main.W/2, Y: main.Y + main.H/2}
 	}
 	from.X, from.Y = from.X-main.X, from.Y-main.Y
-	q := max(0, f.q)
+	q := f.lead()
 	surfQ := q
 	if !f.card.ok {
 		surfQ = q * smoothstep(0, growSurfaceTighten, q)
@@ -194,6 +194,9 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 		}),
 		ui.LiveOpacity(func() float32 {
 			_ = a.sig.fly.Get()
+			if f.lostAt > 0 {
+				return unit(f.q / f.lostAt)
+			}
 			if f.ready && f.overSidebar() {
 				return smoothstep(0.04, 0.2, f.q)
 			}
