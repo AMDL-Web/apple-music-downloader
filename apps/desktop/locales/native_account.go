@@ -576,7 +576,7 @@ func UpgradeGuideSubtitle() string {
 		"One migration improves streaming and tag editing. New downloads are ready.",
 		"一次迁移就能让旧歌更快起播，也更方便改标签。新下载的歌曲已采用新布局。",
 		"一次移轉就能讓舊歌更快播放，也更方便改標籤。新下載的歌曲已採用新配置。",
-		"一度の移行で再生開始とタグ編集が快適に。新規ダウンロードには適用済みです。",
+		"再生開始とタグ編集を一度で最適化。新規分は適用済みです。",
 	)
 }
 
@@ -635,28 +635,28 @@ func UpgradeTagSubtitle() string {
 	return pickLang("Playback is already optimized. Skip this if you rarely use external tag editors.",
 		"上次迁移已优化起播。如果你很少用外部工具改标签，可以跳过这次优化。",
 		"上次移轉已加快播放。如果很少用外部工具改標籤，可以略過這次最佳化。",
-		"再生開始は改善済みです。外部ツールでタグを編集しない場合はスキップできます。")
+		"再生は最適化済みです。外部タグ編集を使わなければ不要です。")
 }
 
 func UpgradeTagOldCaption() string {
-	return pickLang("Some editors cannot use this space and may rewrite the whole file for a small edit.",
+	return pickLang("Some editors cannot use this space and rewrite the whole file for small edits.",
 		"预留空间和标签分开，部分工具即使只改歌名，也可能重写整个文件。",
 		"預留空間和標籤分開，部分工具即使只改歌名，也可能重寫整個檔案。",
-		"余白がタグと離れているため、曲名の変更だけでもファイル全体の書き換えが起こります。")
+		"余白がタグと離れており、曲名変更でもファイル全体の書き換えが起こります。")
 }
 
 func UpgradeTagNewCaption() string {
-	return pickLang("With space next to the tags, some editors can update titles or lyrics in the file header alone.",
+	return pickLang("With space next to tags, supported editors update titles or lyrics in the header.",
 		"把预留空间移到标签旁边。以后改歌名或歌词时，部分外部工具通常只需读写文件头。",
 		"將預留空間移到標籤旁。日後改歌名或歌詞時，部分外部工具通常只需讀寫檔頭。",
-		"タグの隣に余白を移すと、一部のツールでは先頭部分だけで曲名や歌詞を編集できます。")
+		"タグの隣に余白を移し、対応ツールでは先頭だけで曲名や歌詞を編集できます。")
 }
 
 func UpgradeTagNotice() string {
-	return pickLang("Some editors can change titles or lyrics without rewriting the file. See Settings → Migrations.",
+	return pickLang("Edit titles or lyrics without full rewrites. See Settings → Migrations.",
 		"在「设置 → 迁移工具」优化旧歌后，部分外部工具改歌名或歌词时只需读写文件头。",
 		"部分外部工具改歌名、歌詞時可免去整首重寫。可前往「設定 → 遷移工具」啟用。",
-		"一部のツールで曲名や歌詞の編集時に全体の書き換えが不要に。「設定 → 移行ツール」から。")
+		"タグ編集の高速化は「設定 → 移行ツール」から実行できます。")
 }
 
 func UpgradeTagOldBadge() string {
@@ -683,7 +683,7 @@ func UpgradeTagHashBody() string {
 	return pickLang("This one-time rewrite changes the checksum and may trigger a cloud sync.",
 		"这次优化需要重写一次文件，校验值会变化，云盘可能会重新同步。",
 		"這次最佳化需重寫一次檔案，校驗值會變更，雲端硬碟可能會重新同步。",
-		"今回の書き換えでハッシュ値が変わり、クラウドの再同期が発生する場合があります。")
+		"ハッシュ値が変わり、クラウド再同期が走る場合があります。")
 }
 
 func UpgradeTagLater() string {
@@ -904,10 +904,10 @@ func UpgradeFaststartCompareOldCaption() string {
 
 func UpgradeFaststartCompareNewCaption() string {
 	return pickLang(
-		"Playback can start sooner. Some tag editors can change titles or lyrics without rewriting the file.",
+		"Playback starts sooner, and supported editors update tags without rewriting files.",
 		"索引移到文件开头，起播更快。部分外部工具改歌名或歌词时，不必重写整个文件。",
 		"索引移到檔案開頭，播放更快。部分外部工具改歌名或歌詞時，不必重寫整個檔案。",
-		"索引を先頭に移して再生を高速化。一部のツールではファイル全体を書き換えずに編集できます。",
+		"先頭索引で即再生。対応ツールなら全体書き換えなしで編集できます。",
 	)
 }
 
