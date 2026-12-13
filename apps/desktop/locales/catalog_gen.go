@@ -997,6 +997,78 @@ func (msgs Messages) SidebarDownloadingNow() string {
 	return Catalog.Format(msgs.locale, "sidebarDownloadingNow", nil)
 }
 
+// SidebarAlbumsRunning says "{count, plural, one {# album active} other {# albums active}}"
+// in the language the app shows.
+func SidebarAlbumsRunning(count int) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarAlbumsRunning(count) })
+}
+
+// SidebarAlbumsRunning says "{count, plural, one {# album active} other {# albums active}}"
+// in the language of msgs.
+func (msgs Messages) SidebarAlbumsRunning(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarAlbumsRunning", map[string]any{"count": count})
+}
+
+// SidebarJobsRunning says "{count} active"
+// in the language the app shows.
+func SidebarJobsRunning(count int) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarJobsRunning(count) })
+}
+
+// SidebarJobsRunning says "{count} active"
+// in the language of msgs.
+func (msgs Messages) SidebarJobsRunning(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarJobsRunning", map[string]any{"count": count})
+}
+
+// SidebarAlbumsQueued says "{total} total · {count} queued"
+// in the language the app shows.
+func SidebarAlbumsQueued(total int, count int) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarAlbumsQueued(total, count) })
+}
+
+// SidebarAlbumsQueued says "{total} total · {count} queued"
+// in the language of msgs.
+func (msgs Messages) SidebarAlbumsQueued(total int, count int) string {
+	return Catalog.Format(msgs.locale, "sidebarAlbumsQueued", map[string]any{"total": total, "count": count})
+}
+
+// SidebarJobsQueued says "{total} total · {count} queued"
+// in the language the app shows.
+func SidebarJobsQueued(total int, count int) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarJobsQueued(total, count) })
+}
+
+// SidebarJobsQueued says "{total} total · {count} queued"
+// in the language of msgs.
+func (msgs Messages) SidebarJobsQueued(total int, count int) string {
+	return Catalog.Format(msgs.locale, "sidebarJobsQueued", map[string]any{"total": total, "count": count})
+}
+
+// SidebarAlbumsDone says "{total} total · {count} done"
+// in the language the app shows.
+func SidebarAlbumsDone(total int, count int) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarAlbumsDone(total, count) })
+}
+
+// SidebarAlbumsDone says "{total} total · {count} done"
+// in the language of msgs.
+func (msgs Messages) SidebarAlbumsDone(total int, count int) string {
+	return Catalog.Format(msgs.locale, "sidebarAlbumsDone", map[string]any{"total": total, "count": count})
+}
+
+// SidebarJobsDone says "{total} total · {count} done"
+// in the language the app shows.
+func SidebarJobsDone(total int, count int) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarJobsDone(total, count) })
+}
+
+// SidebarJobsDone says "{total} total · {count} done"
+// in the language of msgs.
+func (msgs Messages) SidebarJobsDone(total int, count int) string {
+	return Catalog.Format(msgs.locale, "sidebarJobsDone", map[string]any{"total": total, "count": count})
+}
+
 // SidebarTracksProgress says "{done} of {total}"
 // in the language the app shows.
 func SidebarTracksProgress(done int, total int) string {

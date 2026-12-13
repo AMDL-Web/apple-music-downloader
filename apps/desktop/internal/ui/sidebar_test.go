@@ -14,6 +14,46 @@ import (
 	"amdl/internal/domain"
 )
 
+func TestSidebarBatchKeepsCompletedAlbumsUntilIdle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.Tab = ScreenSettings, int(store.TabFailed)
+	tt := ui.NewTester(a.View, 1280, 800)
+	first := domain.Job{ID: "a", Type: "album", Status: domain.JobRunning, TotalItems: 2, CompletedItems: 1}
+	next := domain.Job{ID: "b", Type: "album", Status: domain.JobQueued}
+	show := func(counts domain.JobStatusCounts, jobs ...domain.Job) {
+		a.Store.ApplySnapshot(client.DownloadList{Downloads: jobs, StatusCounts: counts})
+		a.SyncStore()
+		tt.Frame()
+		tt.Advance(sidebarSlide + 100*time.Millisecond)
+		tt.Frame()
+	}
+	show(domain.JobStatusCounts{Running: 1, Queued: 1, Total: 2}, first, next)
+	before, ok := tt.Find("25%")
+	if !ok || before.X >= sidebarWidth {
+		t.Fatal("unresolved queued album did not contribute its share of the sidebar total")
+	}
+	first.Status, first.CompletedItems = domain.JobCompleted, 2
+	next.Status, next.TotalItems, next.CompletedItems = domain.JobRunning, 10, 2
+	show(domain.JobStatusCounts{Running: 1, Completed: 1, Total: 2}, first, next)
+	if after, ok := tt.Find("60%"); !ok || after.Y != before.Y {
+		t.Fatalf("batch changed position or dropped the completed album: %v -> %v", before, after)
+	}
+	if err := tt.Click("Downloading now"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Screen != ScreenQueue || a.Tab != int(store.TabActive) {
+		t.Fatalf("batch opened screen %v tab %d", a.Screen, a.Tab)
+	}
+	show(domain.JobStatusCounts{})
+	single := domain.Job{ID: "c", Type: "album", Status: domain.JobRunning, TotalItems: 3}
+	show(domain.JobStatusCounts{Running: 1, Total: 1}, single)
+	if err := tt.Click("Downloading now"); err != nil || a.Store.DetailID != single.ID {
+		t.Fatalf("fresh single should open its own detail: %q, %v", a.Store.DetailID, err)
+	}
+}
+
 // A download that starts running on one frame and fails before the next
 // (such as an immediate path_taken refusal on retry) must not clear nowShown
 // on its opening frame while shown < 0.01 and then crash dereferencing nil on

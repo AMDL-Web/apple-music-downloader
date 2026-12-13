@@ -1,0 +1,133 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+func TestQueueReturnFollowsVisibleDownload(t *testing.T) {
+	t.Parallel()
+	done := func(id, album string, minutes int) domain.Job {
+		at := time.Unix(1700000000, 0).Add(time.Duration(minutes) * time.Minute)
+		return domain.Job{
+			ID: id, Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: album,
+			Title: "Album " + album, ArtistName: "Band", TotalItems: 1, CompletedItems: 1,
+			Status: domain.JobCompleted, CreatedAt: at, UpdatedAt: at, FinishedAt: &at,
+		}
+	}
+	running := func(j domain.Job) domain.Job {
+		j.Status, j.FinishedAt, j.CompletedItems = domain.JobRunning, nil, 0
+		return j
+	}
+	first, old, next := done("a", "101", 2), done("b", "102", 1), done("c", "103", 4)
+	again := done("b2", "102", 3)
+	for _, tc := range []struct {
+		name, from, want string
+		before, after    []domain.Job
+	}{
+		{"redownload", "wall:b", "hero:b2", []domain.Job{first, old}, []domain.Job{again, first, old}},
+		{"old cover still visible", "wall:b", "hero:b2", []domain.Job{first, old}, []domain.Job{running(again), first, old}},
+		{"another run owns hero", "wall:b", "wall:b2", []domain.Job{first, old}, []domain.Job{running(next), again, first, old}},
+		{"hero displaced", "hero:a", "wall:a", []domain.Job{first, old}, []domain.Job{next, first, old}},
+		{"hero redownload", "hero:b", "hero:b2", []domain.Job{old}, []domain.Job{again, first, old}},
+		{"wall reordered", "wall:b", "wall:b", []domain.Job{first, old}, []domain.Job{next, first, old}},
+		{"finished row", "row:c", "hero:c", []domain.Job{running(next), first}, []domain.Job{next, first}},
+		{"finished sidebar", "now:c", "hero:c", []domain.Job{running(next), first}, []domain.Job{next, first}},
+		{"sidebar hidden", "now:c", "hero:c", []domain.Job{running(next), first}, []domain.Job{running(next), first}},
+		{"sidebar unchanged", "now:c", "now:c", []domain.Job{running(next), first}, []domain.Job{running(next), first}},
+		{"still downloading", "row:c", "row:c", []domain.Job{running(next), first}, []domain.Job{running(next), first}},
+		{"wall hidden", "wall:b", "", []domain.Job{first, old}, []domain.Job{first, old}},
+		{"visible record", "wall:b", "row:album:102", []domain.Job{first, old}, []domain.Job{first, old}},
+		{"removed", "wall:b", "", []domain.Job{first, old}, []domain.Job{first}},
+		{"removed during close", "wall:b", "wall:b", []domain.Job{first, old}, []domain.Job{first, old}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Screen, a.PageMotion = ScreenQueue, true
+			apply := func(jobs []domain.Job) {
+				counts := domain.JobStatusCounts{Total: len(jobs)}
+				for _, j := range jobs {
+					if j.Status == domain.JobRunning {
+						counts.Running++
+					} else {
+						counts.Completed++
+					}
+				}
+				a.Store.ApplySnapshot(client.DownloadList{Downloads: jobs, StatusCounts: counts})
+				a.Sync()
+			}
+			apply(tc.before)
+			tt := ui.NewTester(a.View, 1280, 900)
+			defer tt.Close()
+			advance := func(n int) {
+				for range n {
+					tt.Advance(16 * time.Millisecond)
+				}
+			}
+			advance(20)
+			_, id, _ := strings.Cut(tc.from, ":")
+			a.openingFrom(tc.from)
+			a.OpenJob(id)
+			advance(60)
+			f := &a.fly
+			if f.q != 1 || f.pick.W == 0 {
+				t.Fatalf("missing opening flight from %s: q=%v pick=%v", tc.from, f.q, f.pick)
+			}
+			apply(tc.after)
+			if tc.name == "visible record" {
+				rec := store.Record{Ref: domain.ResourceRef{Kind: old.ResourceKind, ID: old.ResourceID}, Name: old.Title}
+				rec.State = domain.RecordComplete
+				a.Store.SeedQueue([]store.Record{rec})
+				a.Sync()
+			}
+			if tc.name == "wall hidden" || tc.name == "visible record" {
+				tt.Resize(900, 560)
+			} else if tc.name == "sidebar hidden" {
+				tt.Resize(840, 800)
+			}
+			advance(30)
+			a.Back()
+			tt.Frame()
+			frames := 0
+			var removedAt ui.Rect
+			for range 60 {
+				advance(1)
+				if !f.moving {
+					break
+				}
+				if f.q >= 1 {
+					continue
+				}
+				frames++
+				if removedAt.W > 0 {
+					if f.growRect != removedAt || f.from != "" {
+						t.Fatalf("continued toward a removed tile: %v -> %v (%s)", removedAt, f.growRect, f.from)
+					}
+					continue
+				}
+				if f.from != tc.want || f.grow != growsFrom(tc.want) || (f.paired[partCover] == flies) != (tc.want != "") {
+					t.Fatalf("q=%.3f: returning to %q grow=%v pairing=%v, want %q", f.q, f.from, f.grow, f.paired[partCover], tc.want)
+				}
+				if strings.HasPrefix(tc.want, "hero:") && (f.paired[partTitle] != morphs || len(f.wall) == 0) {
+					t.Fatalf("q=%.3f: no hero handoff: title=%v wall=%d", f.q, f.paired[partTitle], len(f.wall))
+				}
+				if tc.name == "removed during close" && frames == 2 {
+					removedAt = f.growRect
+					apply([]domain.Job{first})
+				}
+			}
+			if frames == 0 || f.q != 0 || a.Store.DetailID != "" {
+				t.Fatalf("close did not finish: frames=%d q=%v detail=%q", frames, f.q, a.Store.DetailID)
+			}
+		})
+	}
+}

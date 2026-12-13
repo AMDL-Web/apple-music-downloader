@@ -83,12 +83,14 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 		f.under, f.instant = a.Screen, a.Screen == ScreenSetup
 		f.grow = growsFrom(f.from) && a.PageMotion && !f.still && !f.instant
 		f.growFrom, f.growRadius = ui.Rect{}, 0
+		a.discReveal.reset()
 		if a.PageMotion && !f.instant {
 			a.beginMotionCapture("Album open", max(650*time.Millisecond, time.Duration(a.tune.In*2.2)*time.Millisecond))
 		}
 	}
 	if key := album.ID + "\x00" + job; key != a.pageKey {
 		a.pageKey = key
+		a.discReveal.reset()
 		if st := a.scrolls["album"]; st != nil {
 			st.ScrollTo(0, 0)
 			a.scrollSeen["album"] = 0

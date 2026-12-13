@@ -193,6 +193,7 @@ type App struct {
 
 	albumList       *ui.ScrollState
 	albumListKey    string
+	discReveal      discRevealState
 	activityList    *ui.ScrollState
 	activityListKey string
 	lib             libraryForm

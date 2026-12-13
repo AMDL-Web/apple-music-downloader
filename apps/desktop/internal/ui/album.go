@@ -15,12 +15,14 @@ import (
 	"amdl/internal/domain"
 )
 
-// The album screen's track list, in DIPs. The album's songs and a
-// download's own tracks share the rows' metrics (trackInset, trackPadY,
-// trackStateWidth), so the list keeps its place when the album is read.
+// The album screen's track list, in DIPs. The album's songs, a download's own
+// tracks, and the loading skeleton share the same row metrics (trackInset,
+// trackPadY, trackNamesHeight, trackStateWidth, scrollGutter) so every column
+// and hairline keeps its exact place when the album is read.
 const (
-	// trackHeight is a skeleton row while the songs load.
-	trackHeight = 48
+	// trackRowHeight matches a mounted track row: 2*trackInset(6) +
+	// 2*trackPadY(16) + trackNamesHeight(33) + bottom hairline(1) = 56 DIPs.
+	trackRowHeight = 56
 	// trackControl is the round control at a row's end.
 	trackControl = 28
 	// trackNumber is the number's column, and trackLead a row's room before
@@ -32,7 +34,240 @@ const (
 	// trackNamesHeight is a title over the line under it: 17 for the title,
 	// 2 between, 14 for the line, as the type sets them.
 	trackNamesHeight = 33
+	// discRevealDuration is how long multi-disc section headers take to expand
+	// into place when a page transitions from an optimistic single-disc view.
+	discRevealDuration = 280 * time.Millisecond
 )
+
+var (
+	trackPaneTransitionSpec = ui.Transition{
+		Animation:    searchSwitchIn,
+		Opacity:      true,
+		Pose:         true,
+		ExitDuration: searchSwitchOut.Duration,
+		ExitEase:     searchSwitchOut.Ease,
+		ExitDelay:    -1,
+	}
+	trackPaneTransitionAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(searchExitBlur),
+		ui.Animate(&trackPaneTransitionSpec),
+	)
+)
+
+// discRevealState smoothly expands multi-disc section headers (DISC 1, DISC 2)
+// once per album page load when transitioning from an optimistic single-disc
+// state ("skeleton" or flat job "items") into a multi-disc catalog tracklist.
+// Cached opens, single-disc albums, ReduceMotion, and subsequent list scrolling
+// skip the animation and render headers at full height immediately.
+type discRevealState struct {
+	at      time.Time
+	delay   time.Duration
+	dur     time.Duration
+	ctx     *ui.Context
+	rev     *ui.Signal[uint64]
+	loop    *ui.FrameLoop
+	openGen uint64
+	sawOpt  string
+	optKind string
+}
+
+func (d *discRevealState) ensureSignal() {
+	if d.rev == nil {
+		d.rev = ui.NewSignal(uint64(0))
+	}
+}
+
+func (d *discRevealState) bind(c *ui.Context) {
+	d.ensureSignal()
+	d.ctx = c
+	loop := ui.OnFrame(func(f ui.Frame) bool {
+		if d.at.IsZero() {
+			return false
+		}
+		since := f.Now.Sub(d.at)
+		d.rev.Set(d.rev.Peek() + 1)
+		if since < 0 || since >= d.delay+d.dur {
+			d.at = time.Time{}
+			return false
+		}
+		return true
+	})
+	if d.at.IsZero() {
+		loop.Stop()
+	}
+	prev := d.loop
+	d.loop = loop
+	ui.OnCleanup(func() {
+		loop.Stop()
+		if d.loop == loop {
+			d.loop = prev
+		}
+		if d.ctx == c {
+			d.ctx = nil
+		}
+	})
+}
+
+func (d *discRevealState) reset() {
+	d.openGen++
+	d.at = time.Time{}
+	d.delay = 0
+	d.dur = 0
+	d.sawOpt = ""
+	d.optKind = ""
+	if d.loop != nil {
+		d.loop.Stop()
+	}
+}
+
+func (d *discRevealState) noteOptimistic(scope, kind string) {
+	if scope == "" {
+		return
+	}
+	d.sawOpt = scope
+	d.optKind = kind
+}
+
+func (d *discRevealState) consumeOptimistic(scope string) string {
+	if scope == "" || d.sawOpt != scope {
+		return ""
+	}
+	kind := d.optKind
+	d.sawOpt = ""
+	d.optKind = ""
+	return kind
+}
+
+func (d *discRevealState) start(c *ui.Context, delay, dur time.Duration) {
+	d.ensureSignal()
+	if c == nil {
+		c = d.ctx
+	}
+	if c == nil || ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) || dur <= 0 {
+		d.at = time.Time{}
+		if d.loop != nil {
+			d.loop.Stop()
+		}
+		return
+	}
+	d.ctx = c
+	d.at = c.Now()
+	d.delay = max(0, delay)
+	d.dur = dur
+	if d.loop != nil {
+		d.loop.Start()
+	}
+}
+
+// progress returns the eased expansion factor in [0, 1] for disc headers.
+// Returns 1 immediately whenever no reveal is active.
+func (d *discRevealState) progress(pageMotion bool) float32 {
+	d.ensureSignal()
+	_ = d.rev.Get()
+	if !pageMotion || d.at.IsZero() || d.dur <= 0 {
+		return 1
+	}
+	c := d.ctx
+	if c == nil {
+		c = ui.Current()
+	}
+	if c == nil || c.Preferences().ReduceMotion {
+		return 1
+	}
+	since := c.Now().Sub(d.at)
+	if since <= d.delay {
+		return 0
+	}
+	elapsed := since - d.delay
+	if elapsed >= d.dur {
+		return 1
+	}
+	p := float32(elapsed) / float32(d.dur)
+	inv := 1 - p
+	return 1 - inv*inv*inv // ease-out cubic
+}
+
+func (a *App) discRevealScope() string {
+	id := a.Store.Search.Album.ID
+	if id == "" {
+		return ""
+	}
+	return id + "\x00" + a.pageKey
+}
+
+func (a *App) maybeStartDiscReveal(discCount int) {
+	optKind := a.discReveal.consumeOptimistic(a.discRevealScope())
+	if optKind == "" || discCount <= 1 || !a.pageCanSwapFade() {
+		return
+	}
+	c := ui.Current()
+	if c == nil {
+		c = a.uiCtx()
+	}
+	if c == nil || ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
+		return
+	}
+	var delay time.Duration
+	if optKind == "skeleton" {
+		delay = a.tune.scaleDuration(searchSwitchIn.Delay)
+	}
+	dur := a.tune.scaleDuration(discRevealDuration)
+	a.discReveal.start(c, delay, dur)
+	if !a.tune.rec.recording {
+		virtualDur := discRevealDuration + 80*time.Millisecond
+		if optKind == "skeleton" {
+			virtualDur += searchSwitchIn.Delay
+		}
+		a.beginMotionCapture("Disc headers", virtualDur)
+	}
+}
+
+// trackPaneTransition dissolves a departing skeleton pane with progressive blur
+// (U-03 single crisp layer rule) and fades the incoming tracklist in crisp
+// after searchSwitchIn.Delay, honoring the motion debugger's speed scaler.
+func (a *App) trackPaneTransition(el ui.Element) {
+	if !a.PageMotion {
+		return
+	}
+	el.Style(style.Dynamic(func() style.Attr {
+		_ = a.sig.fly.Get()
+		_ = a.sig.screen.Get()
+		_ = a.sig.revTune.Get()
+		if a.pageCanSwapFade() {
+			return a.scaledAttr(
+				trackPaneTransitionAttr,
+				trackPaneTransitionSpec,
+				style.Enter(style.Opacity(0)),
+				style.Exit(searchExitBlur),
+			)
+		}
+		return ui.Animate(nil)
+	}))
+}
+
+func (a *App) trackSkeletonRow(i int) {
+	ui.Column().Key(i).Style(style.Width(style.Fill), style.Padding(0, scrollGutter, 0, 0)).Children(func() {
+		ui.Column().Style(
+			style.Padding(trackInset, 0, trackInset, 0),
+			style.BorderColor(adaptiveInk.Line),
+			style.BorderWidth(0, 0, 1, 0),
+		).Children(func() {
+			ui.Row().Style(stTrackRow).Children(func() {
+				ui.Row().Style(style.Width(trackNumber), style.Justify(style.End)).Children(func() {
+					skeleton(18, 10)
+				})
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Justify(style.Center)).Children(func() {
+					skeleton(float32(140+(i*53)%160), 11)
+				})
+				ui.Row().Style(style.Width(trackLength), style.Justify(style.End)).Children(func() {
+					skeleton(32, 10)
+				})
+				ui.Box().Style(style.Width(trackStateWidth), style.Height(trackControl))
+			})
+		})
+	})
+}
 
 // pageTracks lists the page's songs in the lower panel: the album's by
 // disc once read, in the state its download gives each, else the
@@ -40,6 +275,7 @@ const (
 // there; a failed read of the album says so only where no download lists
 // them. The stage bars show while the download runs.
 func (a *App) pageTracks(accent func() style.Color) {
+	a.discReveal.bind(ui.Current())
 	s := a.Store
 	col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Padding(14, 24, 0, 32))
 	bar := ui.AnimateTo(func() float32 {
@@ -55,25 +291,28 @@ func (a *App) pageTracks(accent func() style.Color) {
 	type trackPaneKey struct {
 		state string
 		id    string
+		gen   uint64
 	}
 	trackStateFn := func() trackPaneKey {
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.screen.Get()
 		p := &s.Search.Album
 		j := s.Detail()
+		gen := a.discReveal.openGen
 		var items []domain.JobItem
 		if j != nil {
 			items = s.JobItems(j.ID)
 		}
 		switch {
 		case p.ID != "" && p.Status == store.SearchReady:
-			return trackPaneKey{state: "ready", id: p.ID}
+			return trackPaneKey{state: "ready", id: p.ID, gen: gen}
 		case len(items) > 0:
-			return trackPaneKey{state: "items", id: j.ID}
+			return trackPaneKey{state: "items", id: j.ID, gen: gen}
 		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
-			return trackPaneKey{state: "failed", id: p.ID}
+			return trackPaneKey{state: "failed", id: p.ID, gen: gen}
 		default:
-			return trackPaneKey{state: "skeleton"}
+			return trackPaneKey{state: "skeleton", id: p.ID, gen: gen}
 		}
 	}
 
@@ -88,21 +327,25 @@ func (a *App) pageTracks(accent func() style.Color) {
 			}
 			return st
 		}, func(paneKey string) {
-			pane := ui.Column().Key(paneKey).Style(style.Grow(1), style.MinHeight(0))
-			a.restFadeTransition(pane)
+			pane := ui.Column().Key(paneKey).Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip))
+			a.trackPaneTransition(pane)
 			pane.Children(func() {
 				ui.DynamicOn(trackStateFn, func(tk trackPaneKey) {
 					switch tk.state {
 					case "ready":
+						a.maybeStartDiscReveal(s.Search.Album.Album.DiscCount)
 						a.albumTracks(accent, bar)
 					case "items":
+						a.discReveal.noteOptimistic(a.discRevealScope(), "items")
 						a.trackList(accent, bar)
 					case "failed":
+						a.discReveal.consumeOptimistic(a.discRevealScope())
 						searchFailed(s.Search.Album.Err, func() {
 							s.RetryAlbum()
 							a.Sync()
 						})
 					default:
+						a.discReveal.noteOptimistic(a.discRevealScope(), "skeleton")
 						ui.DynamicOn(func() int {
 							_ = a.sig.revAlbum.Get()
 							_ = a.sig.revJobStatus.Get()
@@ -110,14 +353,13 @@ func (a *App) pageTracks(accent func() style.Color) {
 							if j := s.Detail(); j != nil && j.TotalItems > 0 {
 								n = j.TotalItems
 							}
-							return min(max(n, 6), 14)
+							if n <= 0 {
+								return 8
+							}
+							return min(n, 14)
 						}, func(count int) {
 							for i := range count {
-								ui.Row().Key(i).Style(style.Height(trackHeight), style.Padding(0, 4, 0, 4), style.Gap(16), style.Align(style.Center)).Children(func() {
-									ui.Row().Style(style.Width(trackNumber), style.Justify(style.End)).Children(func() { skeleton(18, 10) })
-									ui.Column().Style(style.Grow(1)).Children(func() { skeleton(float32(140+(i*53)%160), 10) })
-									skeleton(32, 10)
-								})
+								a.trackSkeletonRow(i)
 							}
 						})
 					}
@@ -221,8 +463,35 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 					if r.first {
 						top = 4
 					}
-					ui.Row().Key(r.key).Style(style.Height(28), style.PaddingStart(trackLead), style.Margin(top, 0, 2, 0), style.Align(style.Center)).Children(func() {
-						label(locales.AlbumDiscNumber(r.disc))
+					fullH := top + 28 + 2
+					ui.Column().Key(r.key).Style(
+						style.Width(style.Fill),
+						style.Height(func() style.Length {
+							p := a.discReveal.progress(a.PageMotion)
+							if p >= 1 {
+								return style.Px(fullH)
+							}
+							return style.Px(fullH * p)
+						}),
+						style.Justify(style.End),
+						style.Overflow(style.Clip),
+					).Children(func() {
+						ui.Row().Style(
+							style.Height(28),
+							style.NoShrink(true),
+							style.PaddingStart(trackLead),
+							style.Margin(top, 0, 2, 0),
+							style.Align(style.Center),
+							ui.LiveOpacity(func() float32 {
+								p := a.discReveal.progress(a.PageMotion)
+								if p >= 1 {
+									return 1
+								}
+								return unit((p - 0.35) / 0.65)
+							}),
+						).Children(func() {
+							label(locales.AlbumDiscNumber(r.disc))
+						})
 					})
 					return
 				}
@@ -247,7 +516,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 					return t
 				}, r.key, r.trackIdx, accent, bar)
 			})
-		}).EstimatedRowHeight(56)
+		}).EstimatedRowHeight(trackRowHeight)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("album").TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)

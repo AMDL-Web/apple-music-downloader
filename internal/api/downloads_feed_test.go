@@ -101,6 +101,7 @@ func TestDownloadsFeedPushesUpsertsAndDeletes(t *testing.T) {
 	if msg.StatusCounts != (domain.JobStatusCounts{Completed: 1, Running: 1, Total: 2}) {
 		t.Fatalf("live status_counts = %+v, want completed=1 running=1 total=2", msg.StatusCounts)
 	}
+	upsertID := msg.EventID
 
 	// Live delete: removing a terminal job pushes download_deleted with the
 	// persisted tombstone event_id.
@@ -108,11 +109,19 @@ func TestDownloadsFeedPushesUpsertsAndDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	et, msg = readMessage()
+	// Delete also invalidates stats. If it lands between the previous
+	// milestone drain and pushInvalidations, the beacon arrives first.
+	if et == "state_invalidated" {
+		if msg.Invalidation == nil || msg.Invalidation.Domain != domain.StateStats || msg.EventID != upsertID {
+			t.Fatalf("unexpected pre-delete invalidation: %+v at cursor %d, want stats at %d", msg.Invalidation, msg.EventID, upsertID)
+		}
+		et, msg = readMessage()
+	}
 	if et != "download_deleted" || msg.JobID != "job1" {
 		t.Fatalf("delete message = %s %+v, want download_deleted for job1", et, msg)
 	}
-	if msg.EventID == 0 {
-		t.Fatal("delete event_id = 0, want persisted tombstone cursor")
+	if msg.EventID <= upsertID {
+		t.Fatalf("delete event_id = %d, want persisted tombstone after %d", msg.EventID, upsertID)
 	}
 	if msg.StatusCounts != (domain.JobStatusCounts{Running: 1, Total: 1}) {
 		t.Fatalf("delete status_counts = %+v, want running=1 total=1", msg.StatusCounts)
