@@ -115,6 +115,9 @@ func TestQueueClearAllCollapsesShowcaseSmoothly(t *testing.T) {
 	a.Store.SeedQueue([]store.Record{rec1, rec2})
 	a.Sync()
 
+	// Start on Done so Clear All also exercises resetting back to TabAll.
+	a.Tab = int(store.TabDone)
+
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.SetScale(1)
 	tt.SetDark(true)
@@ -136,26 +139,30 @@ func TestQueueClearAllCollapsesShowcaseSmoothly(t *testing.T) {
 	a.Store.SeedQueue(nil)
 	a.Sync()
 
-	// Mid-collapse frames must step smoothly between barBefore.Y and settled Y.
-	tt.Advance(40 * time.Millisecond)
-	barMid, ok := tt.Find(locales.QueueTabAll())
+	// Mid-collapse: showcase + toolbar collapse smoothly together, so the
+	// centered empty state enters below its final centered Y and glides upward.
+	tt.Advance(60 * time.Millisecond)
+	emptyMid, ok := tt.Find(locales.StateNothingDownloading())
 	if !ok {
-		t.Fatalf("expected Queue toolbar tab mid-collapse")
+		t.Fatalf("expected empty state mid-collapse")
 	}
 
 	// Settle completely.
 	for range 25 {
 		tt.Advance(20 * time.Millisecond)
 	}
-	barAfter, ok := tt.Find(locales.QueueTabAll())
+	if _, ok := tt.Find(locales.QueueTabAll()); ok {
+		t.Fatalf("expected Queue filter capsule to hide when queue is completely empty")
+	}
+	emptyAfter, ok := tt.Find(locales.StateNothingDownloading())
 	if !ok {
-		t.Fatalf("expected Queue toolbar tab after collapse")
+		t.Fatalf("expected empty state after collapse")
 	}
-	if barAfter.Y >= barBefore.Y-150 {
-		t.Fatalf("expected toolbar to move up after clearing showcase: before=%.1f after=%.1f", barBefore.Y, barAfter.Y)
+	if _, ok := tt.Find(locales.StateNewDownload()); !ok {
+		t.Fatalf("expected New download action on empty queue after clearing from Done")
 	}
-	if !(barMid.Y < barBefore.Y-10 && barMid.Y > barAfter.Y+10) {
-		t.Fatalf("expected smooth intermediate collapse Y at +40ms: before=%.1f mid=%.1f after=%.1f", barBefore.Y, barMid.Y, barAfter.Y)
+	if !(emptyMid.Y > emptyAfter.Y+20) {
+		t.Fatalf("expected smooth upward glide of empty state during header collapse: mid=%.1f after=%.1f", emptyMid.Y, emptyAfter.Y)
 	}
 }
 
@@ -299,5 +306,94 @@ func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
 		if bar, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(bar.Y-bar0.Y)) > 0.5 {
 			t.Fatalf("after last finish frame %d: toolbar Y drifted: before=%.1f now=%.1f", i, bar0.Y, bar.Y)
 		}
+	}
+}
+
+// TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam verifies that switching to an
+// empty filter tab (e.g. Active 0 or Failed 0) while a vibrant hero backdrop
+// sits above leaves zero leaked backdrop glow below the Queue toolbar and a
+// smooth gradient across the toolbar's upper edge.
+func TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = false
+	a.FlatBackdrop = false
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabActive)
+
+	now := time.Now()
+	t1, t2 := now.Add(-1*time.Minute), now.Add(-2*time.Minute)
+	j1 := domain.Job{
+		ID: "j1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a1",
+		Title: "Album One", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "2868d8", TotalItems: 8, CompletedItems: 8,
+		CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	j2 := domain.Job{
+		ID: "j2", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a2",
+		Title: "Album Two", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "4080e0", TotalItems: 10, CompletedItems: 10,
+		CreatedAt: t2, UpdatedAt: t2, FinishedAt: &t2,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    []domain.Job{j1, j2},
+	})
+	rec1 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album One", By: "Artist", ResolvedAt: true, ActivityAt: t1}
+	rec1.State, rec1.TracksDone, rec1.TracksWanted = domain.RecordComplete, 8, 8
+	rec2 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, Name: "Album Two", By: "Artist", ResolvedAt: true, ActivityAt: t2}
+	rec2.State, rec2.TracksDone, rec2.TracksWanted = domain.RecordComplete, 10, 10
+	a.Store.SeedQueue([]store.Record{rec1, rec2})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 20 {
+		tt.Advance(25 * time.Millisecond)
+	}
+
+	bar, ok := tt.Find(locales.QueueTabAll())
+	if !ok {
+		t.Fatalf("expected Queue toolbar tab")
+	}
+	img := tt.Image()
+	// Sample an open background column to the right of the tab pills and left
+	// of the Clear button, plus one right below the Queue title on the left.
+	ground := img.RGBAAt(900, 760)
+	barBottom := int(math.Ceil(float64(bar.Y + bar.H + 10)))
+
+	// 1. Below the toolbar (barBottom .. 560, where the 560-DIP backdrop still
+	//    extends behind queue-stage), every background pixel must match Ground
+	//    with zero leaked backdrop glow seam.
+	for _, x := range []int{250, 520, 860} {
+		for y := barBottom + 2; y <= 560; y += 6 {
+			px := img.RGBAAt(x, y)
+			dr := absInt(int(px.R) - int(ground.R))
+			dg := absInt(int(px.G) - int(ground.G))
+			db := absInt(int(px.B) - int(ground.B))
+			if dr > 2 || dg > 2 || db > 2 {
+				t.Fatalf("backdrop glow leaked below toolbar at (%d,%d): got rgb(%d,%d,%d), ground rgb(%d,%d,%d) (barBottom=%d)",
+					x, y, px.R, px.G, px.B, ground.R, ground.G, ground.B, barBottom)
+			}
+		}
+	}
+
+	// 2. Along the open column x=860 across the 160-DIP feather down to
+	//    barBottom, adjacent 2px rows must have no sudden step/crease (> 3/255).
+	prev := img.RGBAAt(860, barBottom-int(queueGroundFeatherH))
+	for y := barBottom - int(queueGroundFeatherH) + 2; y <= barBottom+4; y += 2 {
+		cur := img.RGBAAt(860, y)
+		step := max(absInt(int(cur.R)-int(prev.R)), max(absInt(int(cur.G)-int(prev.G)), absInt(int(cur.B)-int(prev.B))))
+		if step > 3 {
+			t.Fatalf("abrupt gradient step at y=%d (barBottom=%d): prev=rgb(%d,%d,%d) cur=rgb(%d,%d,%d)",
+				y, barBottom, prev.R, prev.G, prev.B, cur.R, cur.G, cur.B)
+		}
+		prev = cur
 	}
 }

@@ -604,138 +604,203 @@ func (a *App) queueScreen(_ bool) {
 		hasShowcase := func() bool {
 			return readHeroKey().kind != ""
 		}
-		// Wrap hero + recentWall in one collapsing band so Clear All smoothly
-		// glides the Queue toolbar up instead of snapping ~314px in 1 frame.
-		ui.Show(hasShowcase, func() {
-			lastHero := ui.Untrack(readHeroKey)
-			lastHeroJob := ui.Untrack(a.heroJob)
-			ui.Column().Key("queue-showcase").Style(a.revealMotion()).Children(func() {
-				ui.DynamicOn(func() queueHeroKey {
-					hk := readHeroKey()
-					if hk.kind != "" {
-						lastHero = hk
-						lastHeroJob = a.heroJob()
-					}
-					return lastHero
-				}, func(hk queueHeroKey) {
-					switch hk.kind {
-					case "now":
-						j := a.effectiveNowJob()
-						if j == nil {
-							j = lastHeroJob
-						}
-						if j != nil {
-							a.hero(j, hk.compact)
-						}
-					case "latest":
-						var j *store.Job
-						if f := s.Finished(); len(f) > 0 {
-							j = f[0]
-						}
-						if j == nil {
-							j = lastHeroJob
-						}
-						if j != nil {
-							a.latestHero(j, hk.compact)
-						}
-					}
-				})
-
-				ui.Show(func() bool {
-					return winSize.Get().Height >= wallShort
-				}, func() {
-					a.recentWall(isCompact, func() bool { return !hasShowcase() })
-				})
-			})
-		})
-
-		// The bar's ground rises from clear at its top to the list's at its
-		// bottom, so the light over the hero ends in the bar rather than at
-		// its edge.
-		top := ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center), ui.GradientFill(groundRise()))
-		// The list's top, which the album page's lower panel flies from.
-		a.flyEdge(top)
-		top.Children(func() {
-			display(locales.NavQueue(), 22).Style(style.SingleLine(true))
-			// Each count keeps the room of two digits, so a count going from 9 to 10
-			// moves no tab; reactive labels keep the sliding pill mounted across
-			// live count changes.
-			roomCount := func(n int) string {
-				if n >= 100 {
-					return fmt.Sprint(n)
-				}
-				return "00"
+		hasQueueContent := func() bool {
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revNowHandoff.Get()
+			_ = a.sig.revQueue.Get()
+			_ = a.sig.revRecords.Get()
+			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 {
+				return true
 			}
-			segmentedRoomFn("tabs", a.sig.tab,
-				[]func() string{
-					func() string { return locales.QueueTabAll() },
-					func() string {
-						_ = a.sig.revJobStatus.Get()
-						return locales.QueueTabActive(fmt.Sprint(s.QueueCount(store.TabActive)))
-					},
-					func() string {
-						_ = a.sig.revQueue.Get()
-						return locales.QueueTabDone(fmt.Sprint(s.QueueCount(store.TabDone)))
-					},
-					func() string {
-						_ = a.sig.revQueue.Get()
-						return locales.QueueTabFailed(fmt.Sprint(s.QueueCount(store.TabFailed)))
-					},
-				},
-				[]func() string{
-					nil,
-					func() string {
-						_ = a.sig.revJobStatus.Get()
-						return locales.QueueTabActive(roomCount(s.QueueCount(store.TabActive)))
-					},
-					func() string {
-						_ = a.sig.revQueue.Get()
-						return locales.QueueTabDone(roomCount(s.QueueCount(store.TabDone)))
-					},
-					func() string {
-						_ = a.sig.revQueue.Get()
-						return locales.QueueTabFailed(roomCount(s.QueueCount(store.TabFailed)))
-					},
-				},
-				func(idx int) style.Color {
-					if idx == int(store.TabFailed) {
-						_ = a.sig.revQueue.Get()
-						if s.QueueCount(store.TabFailed) > 0 {
-							return adaptiveInk.Bad
-						}
-					}
-					return style.Color{}
-				},
-			)
-			ui.Spacer()
-			// As tall as a button whatever it holds, so Done's Download missing
-			// moves nothing.
-			ui.Row().Style(style.Height(30), style.Gap(10), style.Align(style.Center), style.MinWidth(0), style.Shrink(1)).Children(func() {
-				ui.Show(func() bool {
-					return store.Tab(a.sig.tab.Get()) == store.TabDone
-				}, func() {
-					a.missingBar()
-				}, func() {
+			counts := s.QueueClearCounts()
+			if counts.Queued > 0 || counts.Running > 0 || counts.Pending > 0 || counts.Done > 0 || counts.Failed > 0 || counts.History > 0 {
+				return true
+			}
+			if len(s.Queue.Adds) > 0 {
+				return true
+			}
+			for _, t := range []store.Tab{store.TabAll, store.TabDone, store.TabFailed} {
+				if rows, _ := s.QueueRows(t); len(rows) > 0 {
+					return true
+				}
+				if s.Queue.List(t).Status == store.SearchFailed {
+					return true
+				}
+			}
+			return false
+		}
+		// When the entire queue becomes empty (e.g. after Clear All from Done
+		// or Failed), return to TabAll so the centered empty state shows
+		// "Nothing downloading" with the New download action instead of a
+		// stranded filter capsule.
+		ui.Watch(hasQueueContent, func(has, _ bool) {
+			if !has && a.sig.tab.Peek() != int(store.TabAll) {
+				a.Tab = int(store.TabAll)
+				a.tabShown = int(store.TabAll)
+				a.sig.tab.Set(int(store.TabAll))
+			}
+		})
+		// Keep queue-header as a non-collapsing wrapper so header-ground-feather
+		// stays full-opacity and anchored to queue-stage's exact top edge on
+		// every frame — including mid-collapse on Clear All — while the single
+		// inner queue-header-body collapses showcase + toolbar together as one
+		// unit (zero double-slicing and zero sharp blue-to-ground line).
+		ui.Column().Key("queue-header").Children(func() {
+			ui.Box().Key("header-ground-feather").Style(
+				style.Position(style.Absolute),
+				style.Left(0), style.Right(0), style.Bottom(0),
+				style.Height(queueGroundFeatherH),
+				style.MaxHeight(style.Percent(100)),
+				ui.GradientFill(groundRise()),
+			).PassThrough(true)
+
+			ui.Show(hasQueueContent, func() {
+				hadShowcase := ui.Untrack(hasShowcase)
+				ui.Column().Key("queue-header-body").Style(a.revealMotion()).Children(func() {
+					// Keep showcase mounted while the whole header exits on
+					// Clear All; when only showcase toggles while content
+					// remains, it expands/collapses smoothly on its own.
 					ui.Show(func() bool {
-						_ = a.sig.revJobStatus.Get()
-						_ = a.sig.revQueue.Get()
-						_ = a.sig.revRecords.Get()
-						if isCompact() {
-							return false
+						if !hasQueueContent() {
+							return hadShowcase
 						}
-						tab := store.Tab(a.sig.tab.Get())
-						snap := a.queueTabSnapshot(tab, false)
-						return len(snap.running)+len(snap.queued) == 0 && len(snap.rows) > 0
+						hadShowcase = hasShowcase()
+						return hadShowcase
 					}, func() {
-						ui.Text(locales.QueueNewestFirst()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+						lastHero := ui.Untrack(readHeroKey)
+						lastHeroJob := ui.Untrack(a.heroJob)
+						ui.Column().Key("queue-showcase").Style(a.revealMotion()).Children(func() {
+							ui.DynamicOn(func() queueHeroKey {
+								hk := readHeroKey()
+								if hk.kind != "" {
+									lastHero = hk
+									lastHeroJob = a.heroJob()
+								}
+								return lastHero
+							}, func(hk queueHeroKey) {
+								switch hk.kind {
+								case "now":
+									j := a.effectiveNowJob()
+									if j == nil {
+										j = lastHeroJob
+									}
+									if j != nil {
+										a.hero(j, hk.compact)
+									}
+								case "latest":
+									var j *store.Job
+									if f := s.Finished(); len(f) > 0 {
+										j = f[0]
+									}
+									if j == nil {
+										j = lastHeroJob
+									}
+									if j != nil {
+										a.latestHero(j, hk.compact)
+									}
+								}
+							})
+
+							ui.Show(func() bool {
+								return winSize.Get().Height >= wallShort
+							}, func() {
+								a.recentWall(isCompact, func() bool { return !hasShowcase() })
+							})
+						})
+					})
+
+					top := ui.Row().Key("queue-toolbar").Style(
+						style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center),
+					)
+					// The list's top, which the album page's lower panel flies from.
+					a.flyEdge(top)
+					top.Children(func() {
+						display(locales.NavQueue(), 22).Style(style.SingleLine(true))
+						// Each count keeps the room of two digits, so a count going from 9 to 10
+						// moves no tab; reactive labels keep the sliding pill mounted across
+						// live count changes.
+						roomCount := func(n int) string {
+							if n >= 100 {
+								return fmt.Sprint(n)
+							}
+							return "00"
+						}
+						segmentedRoomFn("tabs", a.sig.tab,
+							[]func() string{
+								func() string { return locales.QueueTabAll() },
+								func() string {
+									_ = a.sig.revJobStatus.Get()
+									return locales.QueueTabActive(fmt.Sprint(s.QueueCount(store.TabActive)))
+								},
+								func() string {
+									_ = a.sig.revQueue.Get()
+									return locales.QueueTabDone(fmt.Sprint(s.QueueCount(store.TabDone)))
+								},
+								func() string {
+									_ = a.sig.revQueue.Get()
+									return locales.QueueTabFailed(fmt.Sprint(s.QueueCount(store.TabFailed)))
+								},
+							},
+							[]func() string{
+								nil,
+								func() string {
+									_ = a.sig.revJobStatus.Get()
+									return locales.QueueTabActive(roomCount(s.QueueCount(store.TabActive)))
+								},
+								func() string {
+									_ = a.sig.revQueue.Get()
+									return locales.QueueTabDone(roomCount(s.QueueCount(store.TabDone)))
+								},
+								func() string {
+									_ = a.sig.revQueue.Get()
+									return locales.QueueTabFailed(roomCount(s.QueueCount(store.TabFailed)))
+								},
+							},
+							func(idx int) style.Color {
+								if idx == int(store.TabFailed) {
+									_ = a.sig.revQueue.Get()
+									if s.QueueCount(store.TabFailed) > 0 {
+										return adaptiveInk.Bad
+									}
+								}
+								return style.Color{}
+							},
+						)
+						ui.Spacer()
+						// As tall as a button whatever it holds, so Done's Download missing
+						// moves nothing.
+						ui.Row().Style(style.Height(30), style.Gap(10), style.Align(style.Center), style.MinWidth(0), style.Shrink(1)).Children(func() {
+							ui.Show(func() bool {
+								return store.Tab(a.sig.tab.Get()) == store.TabDone
+							}, func() {
+								a.missingBar()
+							}, func() {
+								ui.Show(func() bool {
+									_ = a.sig.revJobStatus.Get()
+									_ = a.sig.revQueue.Get()
+									_ = a.sig.revRecords.Get()
+									if isCompact() {
+										return false
+									}
+									tab := store.Tab(a.sig.tab.Get())
+									snap := a.queueTabSnapshot(tab, false)
+									return len(snap.running)+len(snap.queued) == 0 && len(snap.rows) > 0
+								}, func() {
+									ui.Text(locales.QueueNewestFirst()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+								})
+							})
+							a.clearMenuButton(isCompact)
+						})
 					})
 				})
-				a.clearMenuButton(isCompact)
 			})
 		})
 
 		qf := &a.qf
-		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip))
+		// Paint opaque Ground on the whole stage (not just queueList) so empty
+		// and failed filter tabs under an active hero backdrop never let the
+		// 560-DIP backdrop glow pop back out below the Queue bar's opaque bottom.
+		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(adaptiveInk.Ground))
 		if a.PageMotion {
 			// Same-tab state swaps (e.g. Clear All list -> empty) dissolve the
 			// departing layer with blur while tab switches keep switchSlide.
@@ -993,14 +1058,26 @@ func (a *App) queueList(tab store.Tab, compact func() bool) {
 	})
 }
 
-// groundRise is the ground going from clear at the top to opaque at the
-// bottom, an inward ramp where a lit band meets an opaque list.
+// queueGroundFeatherH spans the bottom of queue-showcase and the entire Queue
+// toolbar so the backdrop glow dissolves into opaque Ground over 160 DIPs with
+// zero top shelf or bottom seam.
+const queueGroundFeatherH = float32(160)
+
+// smootherstep is Ken Perlin's C2-continuous quintic curve (zero 1st and 2nd
+// derivatives at both endpoints) to prevent Mach-band creases on dark grounds.
+func smootherstep(t float32) float32 {
+	t = max(0, min(t, 1))
+	return t * t * t * (t*(t*6-15) + 10)
+}
+
+// groundRise is a single C2-continuous ramp from clear to opaque Ground where
+// the lit queue header meets the opaque queue stage.
 func groundRise() ui.LinearGradient {
-	stops := make([]ui.GradientStop, 0, 9)
-	for i := range 9 {
-		t := float32(i) / 8
-		// Smoothstep, so that neither end shows a crease.
-		stops = append(stops, ui.GradientStop{Color: adaptiveInk.Ground.Alpha(t * t * (3 - 2*t)), At: t})
+	const steps = 16
+	stops := make([]ui.GradientStop, 0, steps+1)
+	for i := range steps + 1 {
+		t := float32(i) / steps
+		stops = append(stops, ui.GradientStop{Color: adaptiveInk.Ground.Alpha(smootherstep(t)), At: t})
 	}
 	return ui.LinearGradient{Angle: 180, Stops: stops}
 }
