@@ -27,40 +27,88 @@ import (
 // segment older keys end with.
 const legacyDestinationSegmentLen = 12
 
-// canonicalKey joins the three segments, verbatim and human-readable.
-func canonicalKey(jobType, storefront, id string) string {
-	return jobType + ":" + storefront + ":" + id
+// CanonicalKey is the parsed identity of a one-off run ("type:storefront:id").
+type CanonicalKey struct {
+	Type       string
+	Storefront string
+	ID         string
 }
 
-// ParseCanonicalKey recovers the submission-time parse result from a stored
-// key. It reports false for a key it cannot make sense of, leaving the caller
-// to fall back to re-parsing the raw input.
+// NewCanonicalKey normalizes segments at the boundary and reports false when
+// any segment is empty.
+func NewCanonicalKey(jobType, storefront, id string) (CanonicalKey, bool) {
+	k := CanonicalKey{
+		Type:       strings.TrimSpace(jobType),
+		Storefront: strings.ToLower(strings.TrimSpace(storefront)),
+		ID:         strings.TrimSpace(id),
+	}
+	if !k.Valid() {
+		return CanonicalKey{}, false
+	}
+	return k, true
+}
+
+// Valid reports whether all three segments of the key are non-empty.
+func (k CanonicalKey) Valid() bool {
+	return k.Type != "" && k.Storefront != "" && k.ID != ""
+}
+
+// String formats k as "type:storefront:id", or "" when invalid.
+func (k CanonicalKey) String() string {
+	if !k.Valid() {
+		return ""
+	}
+	return k.Type + ":" + k.Storefront + ":" + k.ID
+}
+
+// canonicalKey joins the three segments, verbatim and human-readable.
+func canonicalKey(jobType, storefront, id string) string {
+	return CanonicalKey{Type: jobType, Storefront: storefront, ID: id}.String()
+}
+
+// ParseKey recovers the submission-time parse result from a stored key without
+// heap allocations. It reports false for a key it cannot make sense of, leaving
+// the caller to fall back to re-parsing the raw input.
 //
 // It accepts the four-segment keys of older rows, so no data migration is
 // needed: those rows keep resolving to the same type/storefront/adam id.
-func ParseCanonicalKey(key string) (jobType, storefront, id string, ok bool) {
-	parts := strings.Split(key, ":")
-	if len(parts) < 3 {
-		return "", "", "", false
+func ParseKey(key string) (CanonicalKey, bool) {
+	first := strings.IndexByte(key, ':')
+	if first <= 0 {
+		return CanonicalKey{}, false
 	}
-	idParts := parts[2:]
+	rest := key[first+1:]
+	second := strings.IndexByte(rest, ':')
+	if second <= 0 {
+		return CanonicalKey{}, false
+	}
+	jobType := key[:first]
+	storefront := rest[:second]
+	id := rest[second+1:]
+	if id == "" {
+		return CanonicalKey{}, false
+	}
 	// Drop an older key's trailing destination segment, but only when
-	// something is left for the id. The length guard is what keeps a
-	// three-segment key whose adam id happens to be 12 hex-looking digits
-	// from being read as a destination with an empty id.
-	if len(idParts) > 1 && isLegacyDestinationSegment(idParts[len(idParts)-1]) {
-		idParts = idParts[:len(idParts)-1]
+	// something is left for the id. Requiring a ':' before the 12-hex suffix
+	// keeps a three-segment key whose adam id happens to be 12 hex-looking
+	// digits from being misread as a destination with an empty id.
+	if last := strings.LastIndexByte(id, ':'); last >= 0 && isLegacyDestinationSegment(id[last+1:]) {
+		id = id[:last]
 	}
-	// Re-join instead of taking idParts[0]. An adam id is the last path
-	// segment of a submitted URL, ':' is legal there and nothing rejects it,
-	// so an id containing one has to survive the round trip intact — this is
-	// the case a plain fixed-count split would silently truncate.
-	id = strings.Join(idParts, ":")
-	jobType, storefront = parts[0], parts[1]
-	if jobType == "" || storefront == "" || id == "" {
+	k := CanonicalKey{Type: jobType, Storefront: storefront, ID: id}
+	if !k.Valid() {
+		return CanonicalKey{}, false
+	}
+	return k, true
+}
+
+// ParseCanonicalKey is the positional wrapper around ParseKey.
+func ParseCanonicalKey(key string) (jobType, storefront, id string, ok bool) {
+	k, ok := ParseKey(key)
+	if !ok {
 		return "", "", "", false
 	}
-	return jobType, storefront, id, true
+	return k.Type, k.Storefront, k.ID, true
 }
 
 func isLegacyDestinationSegment(s string) bool {
