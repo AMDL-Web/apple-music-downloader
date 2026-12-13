@@ -1127,8 +1127,9 @@ func (c *Client) nativeLyrics(ctx context.Context, adamID string, opts amcore.Ly
 	return c.mgr.Lyrics(ctx, adamID, opts)
 }
 
-// WarmCrossRegionEligibility pre-checks catalog asset fingerprint parity across
-// loaded storefronts for targetSongs.
+// WarmCrossRegionEligibility pre-checks cross-region eligibility across loaded
+// storefronts for targetSongs (under CrossRegionEAFP, peer storefronts are
+// checked by exact song adamID and playable asset availability).
 func (c *Client) WarmCrossRegionEligibility(ctx context.Context, storefront string, targetSongs []ampapi.Song) error {
 	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
 		return nil
@@ -1153,8 +1154,9 @@ func (c *Client) NoteTargetCatalog(storefront string, targetSongs []ampapi.Song)
 	c.mgr.NoteTargetCatalog(storefront, targetSongs)
 }
 
-// WarmCrossRegionPeer verifies catalog parity for targetSongs against a single
-// peer storefront on demand (used by EAFP jobs after a peer regional refusal).
+// WarmCrossRegionPeer verifies exact song adamID and playable asset
+// availability for targetSongs against a single peer storefront on demand
+// (used by EAFP jobs after a peer regional refusal).
 func (c *Client) WarmCrossRegionPeer(ctx context.Context, storefront, peerRegion string, targetSongs []ampapi.Song) error {
 	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
 		return nil

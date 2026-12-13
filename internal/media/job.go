@@ -43,12 +43,13 @@ func tracksToAMPSongs(tracks []applemusic.Song) []ampapi.Song {
 			continue
 		}
 		targetSongs = append(targetSongs, ampapi.Song{
-			ID:               t.ID,
-			ISRC:             t.ISRC,
-			ContentRating:    t.ContentRating,
-			DurationInMillis: t.DurationInMillis,
-			AudioTraits:      t.AudioTraits,
-			EnhancedHLS:      t.EnhancedHLS,
+			ID:                        t.ID,
+			ISRC:                      t.ISRC,
+			ContentRating:             t.ContentRating,
+			DurationInMillis:          t.DurationInMillis,
+			AudioTraits:               t.AudioTraits,
+			EnhancedHLS:               t.EnhancedHLS,
+			ExtendedAssetURLsResolved: t.ExtendedAssetURLsResolved,
 		})
 	}
 	return targetSongs
@@ -57,9 +58,10 @@ func tracksToAMPSongs(tracks []applemusic.Song) []ampapi.Song {
 // noteTargetCatalogTracks attests authoritative target-storefront track records
 // into the native engine (zero HTTP calls). Unresolved collection stubs (such
 // as playlist/station entries fetched without extendedAssetUrls) are skipped so
-// they neither falsely attest nor revoke playability; confirmed placeholders
-// (ExtendedAssetURLsResolved with empty EnhancedHLS) are passed through to
-// revoke any stale positive state.
+// they neither falsely attest nor revoke playability; resolved no-HLS tracks
+// (DurationInMillis > 0, empty EnhancedHLS) revoke stale HLS state without
+// denying WebPlayback, while confirmed placeholders (DurationInMillis <= 0,
+// empty EnhancedHLS) revoke both.
 func (d *Downloader) noteTargetCatalogTracks(storefront string, tracks []applemusic.Song) {
 	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
 		return

@@ -245,7 +245,8 @@ func TestPlaylistStubsAttestTargetCatalogAfterMetadataResolution(t *testing.T) {
 	cat := &playlistStubBatchCatalog{
 		batch: map[string]applemusic.Song{
 			"p1": {ID: "p1", Name: "Track 1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/p1.m3u8", ExtendedAssetURLsResolved: true},
-			"p2": {ID: "p2", Name: "Track 2", DurationInMillis: 0, EnhancedHLS: "", ExtendedAssetURLsResolved: true}, // confirmed placeholder
+			"p2": {ID: "p2", Name: "Track 2", DurationInMillis: 0, EnhancedHLS: "", ExtendedAssetURLsResolved: true},      // confirmed placeholder
+			"p4": {ID: "p4", Name: "Track 4", DurationInMillis: 195000, EnhancedHLS: "", ExtendedAssetURLsResolved: true}, // resolved no-HLS (WebPlayback-capable)
 		},
 		byID: map[string]applemusic.Song{
 			"p3": {ID: "p3", Name: "Track 3", DurationInMillis: 210000, EnhancedHLS: "https://example.org/p3.m3u8", ExtendedAssetURLsResolved: true},
@@ -253,7 +254,12 @@ func TestPlaylistStubsAttestTargetCatalogAfterMetadataResolution(t *testing.T) {
 	}
 	d := &Downloader{wrapper: warmer, catalog: cat, background: &sync.WaitGroup{}}
 
-	stubs := []applemusic.Song{{ID: "p1", Name: "Track 1"}, {ID: "p2", Name: "Track 2"}, {ID: "p3", Name: "Track 3"}}
+	stubs := []applemusic.Song{
+		{ID: "p1", Name: "Track 1"},
+		{ID: "p2", Name: "Track 2"},
+		{ID: "p4", Name: "Track 4"},
+		{ID: "p3", Name: "Track 3"},
+	}
 	_, closeEAFP := d.attachCrossRegionEAFP(context.Background(), "jp", stubs)
 	defer closeEAFP()
 
@@ -264,30 +270,33 @@ func TestPlaylistStubsAttestTargetCatalogAfterMetadataResolution(t *testing.T) {
 	}
 	warmer.mu.Unlock()
 
-	// Batch prefetch attests resolved playable & confirmed placeholder records.
+	// Batch prefetch attests resolved playable, confirmed placeholder, and resolved no-HLS records.
 	resolver := newTrackMetadataResolver(d, "jp")
-	prefetched := resolver.prefetchSongs(context.Background(), stubs[:2], applemusic.TypePlaylist)
-	if len(prefetched) != 2 {
-		t.Fatalf("prefetchSongs = %d, want 2", len(prefetched))
+	prefetched := resolver.prefetchSongs(context.Background(), stubs[:3], applemusic.TypePlaylist)
+	if len(prefetched) != 3 {
+		t.Fatalf("prefetchSongs = %d, want 3", len(prefetched))
 	}
 	// Per-track fallback also attests resolved song metadata before playback.
-	got, err := resolver.song(context.Background(), stubs[2], applemusic.TypePlaylist)
+	got, err := resolver.song(context.Background(), stubs[3], applemusic.TypePlaylist)
 	if err != nil || got.EnhancedHLS == "" {
 		t.Fatalf("resolver.song(p3) = (%+v, %v)", got, err)
 	}
 
 	warmer.mu.Lock()
-	seen := make(map[string]string, len(warmer.notedSongs))
+	seen := make(map[string]ampapi.Song, len(warmer.notedSongs))
 	for _, s := range warmer.notedSongs {
-		seen[s.ID] = s.EnhancedHLS
+		seen[s.ID] = s
 	}
 	peerCalls := len(warmer.calls)
 	warmer.mu.Unlock()
-	if seen["p1"] != "https://example.org/p1.m3u8" || seen["p3"] != "https://example.org/p3.m3u8" {
+	if seen["p1"].EnhancedHLS != "https://example.org/p1.m3u8" || seen["p3"].EnhancedHLS != "https://example.org/p3.m3u8" {
 		t.Fatalf("resolved playable playlist tracks missing from NoteTargetCatalog: %+v", seen)
 	}
-	if hls, ok := seen["p2"]; !ok || hls != "" {
-		t.Fatalf("confirmed placeholder p2 should be passed to NoteTargetCatalog with empty HLS, got ok=%v hls=%q", ok, hls)
+	if s, ok := seen["p2"]; !ok || s.EnhancedHLS != "" || s.DurationInMillis != 0 || !s.ExtendedAssetURLsResolved {
+		t.Fatalf("confirmed placeholder p2 = (%+v, ok=%v), want resolved dur=0 empty HLS", s, ok)
+	}
+	if s, ok := seen["p4"]; !ok || s.EnhancedHLS != "" || s.DurationInMillis != 195000 || !s.ExtendedAssetURLsResolved {
+		t.Fatalf("resolved no-HLS p4 = (%+v, ok=%v), want resolved dur=195000 empty HLS", s, ok)
 	}
 	if peerCalls != 0 {
 		t.Fatalf("playlist attestation triggered %d peer catalog calls, want 0", peerCalls)
