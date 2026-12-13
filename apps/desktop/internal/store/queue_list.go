@@ -251,8 +251,8 @@ func (s *Store) ClearHistory(scope string) {
 			default:
 				s.setNotice(locales.StoreClearedRecords(removed), false)
 			}
-			if removed > 0 {
-				s.applyClearedHistory(scope, res)
+			if removed > 0 && res.SkippedActive == 0 {
+				s.applyClearedHistory(scope)
 			}
 			s.recordsChanged()
 		})
@@ -262,8 +262,10 @@ func (s *Store) ClearHistory(scope string) {
 // applyClearedHistory reconciles local jobs, queue rows, record marks and tab
 // counts synchronously in the same UI frame as ClearHistory's response toast so
 // the screen never displays stale hero/wall/rows while waiting for SSE or
-// follow-up HTTP refreshes, and never flashes intermediate states.
-func (s *Store) applyClearedHistory(scope string, res client.ClearDownloadsResult) {
+// follow-up HTTP refreshes, and never flashes intermediate states. Only called
+// when SkippedActive == 0 so hook-protected or finalizing terminal downloads
+// retained by the server are left to authoritative SSE tombstones.
+func (s *Store) applyClearedHistory(scope string) {
 	q := &s.Queue
 	recordMatchesScope := func(r *Record) bool {
 		if r == nil || s.LiveRun(r) != nil {
@@ -383,7 +385,7 @@ func (s *Store) applyClearedHistory(scope string, res client.ClearDownloadsResul
 				kept = append(kept, row)
 			}
 			st.items = kept
-			if res.SkippedActive == 0 && (scope == "all" || (scope == "completed" && t == TabDone) || (scope == "failed" && t == TabFailed)) {
+			if scope == "all" || (scope == "completed" && t == TabDone) || (scope == "failed" && t == TabFailed) {
 				st.total = len(st.items)
 			} else {
 				st.total = max(len(st.items), st.total-dropped)
@@ -413,30 +415,13 @@ func (s *Store) applyClearedHistory(scope string, res client.ClearDownloadsResul
 	q.Summary = nil
 	switch scope {
 	case "all":
-		if res.SkippedActive == 0 {
-			q.done, q.failed, q.history, q.stationTerm = 0, 0, 0, 0
-		} else {
-			q.done = max(0, q.done-res.RemovedRecords-res.RemovedRuns)
-			q.history = max(0, q.history-res.RemovedRecords-res.RemovedRuns-res.RemovedPending)
-		}
+		q.done, q.failed, q.history, q.stationTerm = 0, 0, 0, 0
 	case "completed":
-		if res.SkippedActive == 0 {
-			q.history = max(0, q.history-q.done)
-			q.done = 0
-		} else {
-			d := res.RemovedRecords + res.RemovedRuns
-			q.done = max(0, q.done-d)
-			q.history = max(0, q.history-d)
-		}
+		q.history = max(0, q.history-q.done)
+		q.done = 0
 	case "failed":
-		if res.SkippedActive == 0 {
-			q.history = max(0, q.history-q.failed)
-			q.failed = 0
-		} else {
-			d := res.RemovedRecords + res.RemovedRuns + res.RemovedPending
-			q.failed = max(0, q.failed-d)
-			q.history = max(0, q.history-d)
-		}
+		q.history = max(0, q.history-q.failed)
+		q.failed = 0
 	}
 	s.dirty.AllJobs = true
 	s.markDirty(DirtyJobs | DirtyJobStatus | DirtyQueue | DirtyRecords | DirtySummary | DirtyLibrary)
