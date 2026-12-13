@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/config"
@@ -103,6 +104,10 @@ func (b *blockingCoverBody) Close() error { return nil }
 // non-retryable ErrCoverTimeout once its bounded total budget expires.
 func TestFetchCoverTimeoutDoesNotDowngradeSizeAndIsNonRetryable(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testCoverBudgetTimeout)
+}
+
+func testCoverBudgetTimeout(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
@@ -118,9 +123,11 @@ func TestFetchCoverTimeoutDoesNotDowngradeSizeAndIsNonRetryable(t *testing.T) {
 		}
 	})
 	client.coverPolicy = coverFetchPolicy{
+		// Force the total budget to expire while both attempts are still
+		// active. The adapter must preserve the SDK's timeout classification.
 		TotalBudget:    120 * time.Millisecond,
-		AttemptTimeout: 55 * time.Millisecond,
-		StallTimeout:   35 * time.Millisecond,
+		AttemptTimeout: time.Second,
+		StallTimeout:   time.Second,
 		HedgeDelay:     25 * time.Millisecond,
 	}
 
@@ -154,6 +161,47 @@ func TestFetchCoverTimeoutDoesNotDowngradeSizeAndIsNonRetryable(t *testing.T) {
 	if !slices.Contains(events, CoverEventTimeout) {
 		t.Fatalf("expected CoverEventTimeout on budget exhaustion, events=%v", events)
 	}
+}
+
+func TestFetchCoverSharesOneBudgetAcrossArtworkSources(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int32
+		client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
+			if requests.Add(1) == 1 {
+				time.Sleep(75 * time.Millisecond)
+				return jsonResponse(http.StatusNotFound, "")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+				Body: &blockingCoverBody{ctx: req.Context()}, Request: req}
+		})
+		client.coverPolicy = coverFetchPolicy{TotalBudget: 120 * time.Millisecond}
+		start := time.Now()
+		_, err := client.FetchCover(t.Context(), []string{
+			"https://is1-ssl.mzstatic.com/image/song.jpg",
+			"https://is1-ssl.mzstatic.com/image/album.jpg",
+			"https://is1-ssl.mzstatic.com/image/extra.jpg",
+		}, "jpg", "600x200")
+		if elapsed := time.Since(start); !errors.Is(err, ErrCoverTimeout) || requests.Load() != 2 || elapsed != client.coverPolicy.TotalBudget {
+			t.Fatalf("requests=%d elapsed=%s error=%v", requests.Load(), elapsed, err)
+		}
+	})
+}
+
+func TestFetchCoverPreservesCallerDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+				Body: &blockingCoverBody{ctx: req.Context()}, Request: req}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		_, err := client.FetchCover(ctx, []string{"https://is1-ssl.mzstatic.com/image/thumb/a.jpg"}, "jpg", "")
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrCoverTimeout) {
+			t.Fatalf("caller deadline classified as CDN failure: %v", err)
+		}
+	})
 }
 
 // Regression test: when the primary CDN edge stalls past HedgeDelay, FetchCover
