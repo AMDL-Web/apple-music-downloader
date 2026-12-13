@@ -1,10 +1,9 @@
 // The status store (lib/status-store.js) bound to the API and the page: one
 // read per status endpoint for the whole tab, shared by Overview, System,
-// Settings, New download and the shell. Keys and intervals:
-//   health, system, wrapper, accounts, librarySync, hooks  30 s
-//   stats (GET /stats?days=STATS_DAYS)           60 s (the server caches 30 s)
-//   logs (errors of the last 24 h, by cursor)     60 s
-//   config                                        no interval: first subscribe, invalidate, epoch
+// Settings, New download and the shell. All keys are push-invalidated via SSE
+// state_invalidated beacons (and reconciled on SSE reconnect); views that
+// display OS-external drift metrics (disk free space, DB health) attach a
+// scoped drift-poll lease via useStatusPoll while mounted and visible.
 // An entry is {data, error, at, okAt}: `error` set when the last read failed,
 // `data` from the last read that succeeded (at okAt); undefined before the
 // first answer.
@@ -15,6 +14,21 @@ import { createStatusStore } from '../lib/status-store.js';
 import { STATS_DAYS, logsQuery, mergeLogs } from '../lib/sysdata.js';
 
 export { STATS_DAYS };
+
+/** Backend state_invalidated domain name -> status-store key(s). */
+export const DOMAIN_STATUS_KEYS = Object.freeze({
+  accounts: ['accounts'],
+  config: ['config'],
+  wrapper: ['wrapper'],
+  library_sync: ['librarySync'],
+  hooks: ['hooks'],
+  stats: ['stats'],
+  logs: ['logs'],
+  system: ['system'],
+  upgrades: ['upgrades'],
+});
+
+const ALL_STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config', 'upgrades'];
 
 // The error log of the last 24 hours: one read of it, then only what is
 // newer (the cursor). With none in that window, `last` is the latest error
@@ -50,7 +64,7 @@ const store = createStatusStore({
     config: getConfig,
     upgrades: listUpgrades,
   },
-  every: { health: 30000, system: 30000, wrapper: 30000, accounts: 30000, librarySync: 30000, hooks: 30000, upgrades: 30000, stats: 60000, logs: 60000 },
+  every: {},
   visible: () => document.visibilityState === 'visible',
 });
 
@@ -81,10 +95,36 @@ export function useStatus(keys) {
 
 /** Extra poll for an active operation, sharing the regular reader. */
 export const pollStatus = (key) => store.poll(key);
+
+/**
+ * Attaches a scoped periodic drift-poll lease for OS-external metrics while
+ * the calling view is mounted (and only while the tab is visible).
+ */
+export function useStatusPoll(keys, intervalMs) {
+  const id = `${intervalMs}:${keys.join(' ')}`;
+  useEffect(() => {
+    if (!keys.length || !(intervalMs > 0)) return undefined;
+    return store.lease(keys, intervalMs);
+  }, [id]);
+}
 /** Reads `key` again now (a Retry or Refresh button). */
 export const refreshStatus = (key) => store.refresh(key);
 /** Reads `keys` again: now where shown, else on their next subscribe. */
 export const invalidateStatus = (keys) => store.invalidate(keys);
+/** Invalidates only keys currently holding an active drift-poll lease. */
+export const invalidateIfPolled = (keys) => store.invalidateIfPolled(keys);
+/** Maps backend state_invalidated domain names to status-store invalidations. */
+export function invalidateDomains(domains) {
+  const keys = [];
+  for (const d of domains || []) {
+    for (const k of DOMAIN_STATUS_KEYS[d] || []) {
+      if (!keys.includes(k)) keys.push(k);
+    }
+  }
+  if (keys.length > 0) store.invalidate(keys);
+}
+/** Reconciles subscribed control-plane slices after a brief SSE reconnect or tab unpause. */
+export const invalidateAllStatus = () => store.invalidate(ALL_STATUS_KEYS);
 /** Stores an answer of the same GET read elsewhere. */
 export const primeStatus = (key, data) => store.prime(key, data);
 /** The feed came back after an outage (app.epoch went up); the server may have restarted, so the log cursor too. */

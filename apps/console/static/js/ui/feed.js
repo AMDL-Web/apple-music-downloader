@@ -10,6 +10,7 @@ import { jobTitle, typeLabel, isUnresolved } from '../lib/format.js';
 import { rowView } from '../lib/jobview.js';
 import { isTerminal } from '../lib/status.js';
 import { BURST_MS, endsWatch, addEnded, finishedToast } from '../lib/watch.js';
+import { invalidateDomains, invalidateAllStatus, invalidateIfPolled } from './system-status.js';
 
 const ANNOUNCE_GAP_MS = 5000;
 
@@ -147,7 +148,19 @@ export function useFeed({ toast, route }) {
       const prev = feedRef.current;
       const next = batch.reduce(applyFeedMessage, prev);
       feedRef.current = next;
-      if (next.counts !== prev.counts) setCounts(next.counts);
+      if (next.counts !== prev.counts) {
+        setCounts(next.counts);
+        if (!prev.counts || prev.counts.running !== next.counts.running || prev.counts.queued !== next.counts.queued) {
+          invalidateIfPolled(['system']);
+        }
+      }
+      const domains = [];
+      for (const msg of batch) {
+        if (msg.type === 'state_invalidated' && msg.invalidation && msg.invalidation.domain) {
+          domains.push(msg.invalidation.domain);
+        }
+      }
+      if (domains.length > 0) invalidateDomains(domains);
       for (const fn of listeners.current) fn(batch);
       noteTransitions(batch);
     }, 100);
@@ -207,7 +220,10 @@ export function useFeed({ toast, route }) {
           // not a proxy closing an idle stream) bumps the epoch, which tells
           // every page to refetch what it could not load meanwhile (error
           // panels, defaults, previews).
-          onReconnect: refreshCounts,
+          onReconnect: () => {
+            refreshCounts();
+            invalidateAllStatus();
+          },
           resyncAfterMs: EPOCH_AFTER_MS,
           onResync: () => setEpoch((e) => e + 1),
           onEnd: ({ status }) => setConn({ state: 'offline', retryAt: null, downSince: Date.now(), endStatus: status }),

@@ -27,12 +27,21 @@ export function createStatusStore({ fetchers, every = {}, now = Date.now, setTim
     if (!Object.hasOwn(fetchers, key)) throw new Error(`unknown status key: ${key}`);
     let s = slots.get(key);
     if (!s) {
-      s = { entry: undefined, subs: 0, gen: 0, inflight: null, ranAt: 0, stale: false, timer: null };
+      s = { entry: undefined, subs: 0, gen: 0, inflight: null, ranAt: 0, stale: false, timer: null, polls: new Set() };
       slots.set(key, s);
     }
     return s;
   };
-  const interval = (key) => (every[key] > 0 ? every[key] : 0);
+  const interval = (key) => {
+    let ms = every[key] > 0 ? every[key] : 0;
+    const s = slots.get(key);
+    if (s && s.polls.size > 0) {
+      for (const lease of s.polls) {
+        if (lease.intervalMs > 0 && (ms === 0 || lease.intervalMs < ms)) ms = lease.intervalMs;
+      }
+    }
+    return ms;
+  };
 
   const publish = (key, entry) => {
     slot(key).entry = entry;
@@ -155,6 +164,46 @@ export function createStatusStore({ fetchers, every = {}, now = Date.now, setTim
 
     /** Reads the subscribed keys of `keys` again now; the others on their next subscribe. */
     invalidate,
+
+    /** Invalidates only the keys in `keys` that currently hold an active drift-poll lease. */
+    invalidateIfPolled(keys) {
+      const polled = keys.filter((k) => {
+        const s = slots.get(k);
+        return Boolean(s && s.polls.size > 0);
+      });
+      if (polled.length > 0) invalidate(polled);
+    },
+
+    /**
+     * Attaches a ref-counted periodic drift-poll lease for `keys` while a view
+     * displaying OS-external metrics (disk free space, DB health) is mounted.
+     * Releasing the last lease stops the timer immediately.
+     */
+    lease(keys, intervalMs) {
+      if (!(intervalMs > 0)) return () => {};
+      const lease = { intervalMs };
+      const unique = [...new Set(keys)];
+      for (const key of unique) {
+        const s = slot(key);
+        s.polls.add(lease);
+        if (s.subs > 0) {
+          if (visible() && !s.inflight && s.entry !== undefined && now() - s.ranAt >= interval(key)) {
+            run(key, false);
+          }
+          arm(key);
+        }
+      }
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        for (const key of unique) {
+          const s = slot(key);
+          s.polls.delete(lease);
+          arm(key);
+        }
+      };
+    },
 
     /** After an outage every answer is suspect: invalidates every key. */
     bumpEpoch: () => invalidate(Object.keys(fetchers)),

@@ -214,3 +214,60 @@ test('fast polls share a slow read while a post-write refresh overtakes it', asy
   await r.answer('a', 'running');
   assert.equal(r.store.get('a').data, 'done');
 });
+
+test('scoped poll leases drive drift polling only while attached and stop on release', async () => {
+  const r = rig({ every: {}, keys: ['system', 'health', 'accounts'] });
+  const offSub = r.store.subscribe(['system', 'accounts'], () => {});
+  assert.equal(r.calls.system, 1);
+  assert.equal(r.calls.accounts, 1);
+  await r.answer('system', { free: 100 });
+  await r.answer('accounts', []);
+
+  // Without a poll lease, idle time produces zero periodic reads.
+  await r.advance(120000);
+  assert.equal(r.calls.system, 1);
+  assert.equal(r.calls.accounts, 1);
+  assert.equal(r.timers(), 0);
+
+  // Attaching a 30s drift lease on system catches up stale data and polls while mounted.
+  const stopOverview = r.store.lease(['system'], 60000);
+  assert.equal(r.calls.system, 2, 'stale key refreshes on entering drift view');
+  await r.answer('system', { free: 95 });
+  const stopSettings = r.store.lease(['system'], 30000);
+  await r.advance(30000);
+  assert.equal(r.calls.system, 3, 'shortest active lease wins (30s)');
+  await r.answer('system', { free: 90 });
+
+  // Releasing the 30s lease relaxes back to 60s; releasing both stops timers completely.
+  stopSettings();
+  await r.advance(30000);
+  assert.equal(r.calls.system, 3, 'no longer polling at 30s');
+  await r.advance(30000);
+  assert.equal(r.calls.system, 4, 'still polling at 60s');
+  await r.answer('system', { free: 85 });
+
+  stopOverview();
+  assert.equal(r.timers(), 0, 'all drift timers cleared when last lease ends');
+  await r.advance(120000);
+  assert.equal(r.calls.system, 4, 'zero reads after all leases release');
+  assert.equal(r.calls.accounts, 1, 'unpolled key never polled');
+  offSub();
+});
+
+test('invalidateIfPolled refreshes only keys with an active drift-poll lease', async () => {
+  const r = rig({ every: {}, keys: ['system', 'accounts'] });
+  const offSub = r.store.subscribe(['system', 'accounts'], () => {});
+  await r.answer('system', 1);
+  await r.answer('accounts', 1);
+
+  r.store.invalidateIfPolled(['system', 'accounts']);
+  assert.equal(r.calls.system, 1, 'no lease -> no fetch');
+  assert.equal(r.calls.accounts, 1);
+
+  const unpoll = r.store.lease(['system'], 30000);
+  r.store.invalidateIfPolled(['system', 'accounts']);
+  assert.equal(r.calls.system, 2, 'active poll lease -> refreshed');
+  assert.equal(r.calls.accounts, 1, 'no poll lease -> untouched');
+  unpoll();
+  offSub();
+});
