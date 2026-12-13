@@ -11,9 +11,29 @@ import (
 
 // HookTest is the last test of one webhook.
 type HookTest struct {
+	seq     uint64
 	Running bool
 	client.HookTest
 	At time.Time
+}
+
+// The empty name owns the master switch. Independent entries may be
+// edited concurrently, but a list read must not undo any of those edits.
+func (s *Store) beginHookWrite(name string) uint64 {
+	if s.hookWrites == nil {
+		s.hookWrites = make(map[string]uint64)
+	}
+	s.hookRevision++
+	s.hookWrites[name] = s.hookRevision
+	return s.hookRevision
+}
+
+func (s *Store) finishHookWrite(name string, seq uint64) bool {
+	if s.hookWrites[name] != seq {
+		return false
+	}
+	delete(s.hookWrites, name)
+	return true
 }
 
 // SetHooksEnabled sets hooks.yaml's master switch.
@@ -26,13 +46,22 @@ func (s *Store) SetHooksEnabled(on bool) {
 		h.Enabled = on
 		s.markDirty(DirtyHooks | DirtyServer)
 	}
+	seq := s.beginHookWrite("")
 	go func() {
 		h, err := c.SetHooksEnabled(ctx, on)
 		s.postIf(ctx, func() {
+			if !s.finishHookWrite("", seq) {
+				return
+			}
 			if err != nil {
 				s.setNotice(locales.StoreHooksDidNotChange(Reason(err)), true)
 				s.refreshServer()
 				return
+			}
+			// Publish the acknowledgement without replacing entries that
+			// may have been edited independently while the PUT was out.
+			if current := s.Server.Hooks; current != nil {
+				h.Entries = current.Entries
 			}
 			s.Server.Hooks = &h
 			s.markDirty(DirtyHooks | DirtyServer)
@@ -47,9 +76,13 @@ func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string
 	if c == nil {
 		return
 	}
+	seq := s.beginHookWrite(name)
 	go func() {
 		e, err := c.PutHook(ctx, name, w)
 		s.postIf(ctx, func() {
+			if !s.finishHookWrite(name, seq) {
+				return
+			}
 			if err != nil {
 				done(Reason(err))
 				return
@@ -92,9 +125,13 @@ func (s *Store) DeleteHook(name string) {
 	if c == nil {
 		return
 	}
+	seq := s.beginHookWrite(name)
 	go func() {
 		err := c.DeleteHook(ctx, name)
 		s.postIf(ctx, func() {
+			if !s.finishHookWrite(name, seq) {
+				return
+			}
 			if err != nil {
 				s.setNotice(locales.StoreHookNotDeleted(name, Reason(err)), true)
 				return
@@ -118,7 +155,9 @@ func (s *Store) TestHook(name string) {
 	if s.HookTests == nil {
 		s.HookTests = map[string]HookTest{}
 	}
-	s.HookTests[name] = HookTest{Running: true, At: s.now()}
+	s.requestSeq++
+	seq := s.requestSeq
+	s.HookTests[name] = HookTest{seq: seq, Running: true, At: s.now()}
 	s.markDirty(DirtyHooks)
 	go func() {
 		// The backend bounds the send itself; this bounds the answer.
@@ -129,6 +168,9 @@ func (s *Store) TestHook(name string) {
 			r = client.HookTest{Error: Reason(err)}
 		}
 		s.postIf(ctx, func() {
+			if s.HookTests[name].seq != seq {
+				return
+			}
 			s.HookTests[name] = HookTest{HookTest: r, At: s.now()}
 			s.markDirty(DirtyHooks)
 			if !r.Succeeded {

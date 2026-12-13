@@ -136,6 +136,9 @@ export function createStatusStore({ fetchers, every = {}, now = Date.now, setTim
       };
     },
 
+    /** An extra polling tick joins any read already in flight. */
+    poll: (key) => run(key, false),
+
     /** Reads `key` now, overtaking a read in flight; the interval restarts. */
     refresh,
 

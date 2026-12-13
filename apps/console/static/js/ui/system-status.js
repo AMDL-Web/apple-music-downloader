@@ -20,16 +20,21 @@ export { STATS_DAYS };
 // newer (the cursor). With none in that window, `last` is the latest error
 // kept at all, read once.
 let logState = null;
+let logGeneration = 0;
 async function readLogs() {
+  // The status store fences publication. The private cursor must also
+  // wait for both requests and belong to the same read as the result.
+  const gen = ++logGeneration;
+  const prev = logState;
   const now = Date.now();
-  const page = await listLogs(logsQuery(logState, now));
-  const last = logState ? logState.last : undefined;
-  logState = { ...mergeLogs(logState, page, now), last };
-  if (logState.entries.length === 0 && last === undefined) {
+  const page = await listLogs(logsQuery(prev, now));
+  const next = { ...mergeLogs(prev, page, now), last: prev ? prev.last : undefined };
+  if (gen === logGeneration && next.entries.length === 0 && next.last === undefined) {
     const one = await listLogs({ level: 'error', limit: 1 });
-    logState = { ...logState, last: (one && Array.isArray(one.logs) && one.logs[one.logs.length - 1]) || null };
+    next.last = (one && Array.isArray(one.logs) && one.logs[one.logs.length - 1]) || null;
   }
-  return logState;
+  if (gen === logGeneration) logState = next;
+  return next;
 }
 
 const store = createStatusStore({
@@ -74,6 +79,8 @@ export function useStatus(keys) {
   return out;
 }
 
+/** Extra poll for an active operation, sharing the regular reader. */
+export const pollStatus = (key) => store.poll(key);
 /** Reads `key` again now (a Retry or Refresh button). */
 export const refreshStatus = (key) => store.refresh(key);
 /** Reads `keys` again: now where shown, else on their next subscribe. */
@@ -82,6 +89,7 @@ export const invalidateStatus = (keys) => store.invalidate(keys);
 export const primeStatus = (key, data) => store.prime(key, data);
 /** The feed came back after an outage (app.epoch went up); the server may have restarted, so the log cursor too. */
 export const statusEpoch = () => {
+  logGeneration++;
   logState = null;
   store.bumpEpoch();
 };

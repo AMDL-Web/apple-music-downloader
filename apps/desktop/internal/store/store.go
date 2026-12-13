@@ -171,7 +171,9 @@ type Store struct {
 	// Notice is the latest message for a toast, or zero.
 	Notice Notice
 	// HookTests are the webhooks' last tests, by name.
-	HookTests map[string]HookTest
+	HookTests    map[string]HookTest
+	hookWrites   map[string]uint64
+	hookRevision uint64
 	// Server is the backend's health, resources and settings in effect, for
 	// Settings and the tray panel.
 	Server Server
@@ -181,6 +183,7 @@ type Store struct {
 	Login Login
 	// AccountSubs caches Apple Music subscription probes per account ID.
 	AccountSubs map[string]AccountSubState
+	requestSeq  uint64 // survives removal and reuse of a resource key
 	// DeviceSlots holds the state of the "Manage Devices" dialog.
 	DeviceSlots DeviceSlotsState
 	// Upgrades holds backend-hosted major-upgrade migration tools.
@@ -258,6 +261,7 @@ func (s *Store) reset() {
 	s.Omni.reset()
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
+	s.HookTests, s.hookWrites = nil, nil
 	s.AccountSubs = map[string]AccountSubState{}
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}

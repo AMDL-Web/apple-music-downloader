@@ -202,3 +202,15 @@ test('a read still in flight at its tick waits a full interval instead of spinni
   await r.advance(30000);
   assert.equal(r.calls.a, 2);
 });
+
+test('fast polls share a slow read while a post-write refresh overtakes it', async () => {
+  const r = rig();
+  const poll = r.store.poll('a');
+  assert.equal(r.store.poll('a'), poll);
+  const saved = r.store.refresh('a');
+  assert.equal(r.store.poll('a'), saved);
+  assert.equal(r.calls.a, 2);
+  await r.answer('a', 'done', 1);
+  await r.answer('a', 'running');
+  assert.equal(r.store.get('a').data, 'done');
+});

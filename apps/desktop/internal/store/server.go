@@ -60,13 +60,10 @@ type Server struct {
 	// stale asks for a read before ServerEvery is up, after a change the
 	// state shows; the last read stays on screen meanwhile.
 	stale bool
-	// readSeq increments each time WatchServerWithin starts a read.
-	// autoProbePending / autoProbeAfterSeq ensure an auto-probe armed by
-	// SetConfig only consumes a /system snapshot read AFTER that save and is
-	// not dropped if another probe was already in flight.
-	readSeq           int
-	autoProbePending  bool
-	autoProbeAfterSeq int
+	// A refresh invalidates the entire in-flight snapshot. Only a read
+	// started after the latest save can consume autoProbePending.
+	readSeq          uint64
+	autoProbePending bool
 }
 
 // StorageProbeState tracks POST /api/v1/system/storage-probe for Settings.
@@ -75,12 +72,13 @@ type StorageProbeState struct {
 	Since   time.Time
 	Result  *client.StorageProbeResult
 	Err     string
-	seq     int
+	seq     uint64
 }
 
 // refreshServer reads the server's state again on the next WatchServer,
 // keeping the last read on screen until the new one lands.
 func (s *Store) refreshServer() {
+	s.Server.readSeq++
 	s.Server.stale = true
 	s.markDirty(DirtyServer)
 }
@@ -152,6 +150,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 	sv.reading, sv.stale = true, false
 	sv.readSeq++
 	mySeq := sv.readSeq
+	hooksRev, readHooks := s.hookRevision, len(s.hookWrites) == 0
 	c, ctx := s.client, s.ctx
 	presets := sv.HookPresets
 	// The sidebar may already be fetching the same list this frame.
@@ -209,11 +208,13 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				next.Sync = &v
 			}
 		})
-		read(func(ctx context.Context) {
-			if v, err := c.Hooks(ctx); err == nil {
-				next.Hooks = &v
-			}
-		})
+		if readHooks {
+			read(func(ctx context.Context) {
+				if v, err := c.Hooks(ctx); err == nil {
+					next.Hooks = &v
+				}
+			})
+		}
 		if presets == nil {
 			read(func(ctx context.Context) {
 				if v, err := c.HookPresets(ctx); err == nil {
@@ -223,6 +224,12 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 		}
 		wg.Wait()
 		s.postIf(ctx, func() {
+			if mySeq != sv.readSeq {
+				sv.reading = false
+				// Stale is actionable again. Wake settings without publishing this read.
+				s.markDirty(DirtyServer)
+				return
+			}
 			// Drop transient disconnect snapshots that raced with an in-place
 			// backend restart so the status board never flashes "Unable to
 			// connect" while the embedded server is coming right back up.
@@ -232,16 +239,18 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				sv.stale = true
 				return
 			}
-			// A change made while this read ran asks for one more.
-			next.Read, next.Active, next.stale = s.now(), sv.Active, sv.stale
+			next.Read, next.Active = s.now(), sv.Active
+			if !readHooks || hooksRev != s.hookRevision {
+				next.Hooks = sv.Hooks
+			}
 			next.StorageProbe = sv.StorageProbe
-			next.readSeq, next.autoProbePending, next.autoProbeAfterSeq = sv.readSeq, sv.autoProbePending, sv.autoProbeAfterSeq
-			// Drop any cached live probe result once configured paths or mounted volumes move.
-			if next.StorageProbe.Result != nil && next.System != nil {
+			next.readSeq, next.autoProbePending = mySeq, sv.autoProbePending
+			// A remount can also retire a probe that hasn't answered yet.
+			if next.System != nil {
 				dl, tmp := next.DownloadsStorage(), next.TempStorage()
-				if !probeMatchesStorage(next.StorageProbe.Result, dl, tmp) {
-					next.StorageProbe.Result = nil
-					next.StorageProbe.Err = ""
+				if storageMoved(sv.DownloadsStorage(), dl) || storageMoved(sv.TempStorage(), tmp) ||
+					(next.StorageProbe.Result != nil && !probeMatchesStorage(next.StorageProbe.Result, dl, tmp)) {
+					next.invalidateStorageProbe()
 				}
 			}
 			if !readAccounts || !s.accountsCurrent(version) || next.Accounts == nil {
@@ -256,7 +265,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				}
 			}
 			shouldAutoProbe := false
-			if next.autoProbePending && mySeq > next.autoProbeAfterSeq && next.System != nil && !next.StorageProbe.Testing {
+			if next.autoProbePending && next.System != nil && !next.StorageProbe.Testing {
 				next.autoProbePending = false
 				dl, tmp := next.DownloadsStorage(), next.TempStorage()
 				hasNetwork := (dl != nil && dl.IsNetwork != nil && *dl.IsNetwork) || (tmp != nil && tmp.IsNetwork != nil && *tmp.IsNetwork)
@@ -351,6 +360,15 @@ func (sv *Server) SameVolume() (same, known bool) {
 	return false, false
 }
 
+func storageMoved(old, next *client.Storage) bool {
+	return old != nil && (next == nil || old.Path != next.Path ||
+		(old.VolumeID != "" && next.VolumeID != "" && old.VolumeID != next.VolumeID))
+}
+
+func (sv *Server) invalidateStorageProbe() {
+	sv.StorageProbe = StorageProbeState{seq: sv.StorageProbe.seq + 1}
+}
+
 // ProbeStorage runs POST /api/v1/system/storage-probe off the UI thread and
 // refreshes /system once it finishes.
 func (s *Store) ProbeStorage(refresh bool) {
@@ -381,8 +399,6 @@ func (s *Store) ProbeStorage(refresh bool) {
 			sv.StorageProbe.Result = &cp
 			sv.StorageProbe.Err = ""
 			s.refreshServer()
-			// If a directory change was saved while this probe was running,
-			// the next WatchServerWithin snapshot will consume autoProbePending.
 		})
 	}()
 }

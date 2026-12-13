@@ -61,9 +61,13 @@ type Config struct {
 	// whether it failed or not, as the server's state does, so a change made
 	// elsewhere (the console, the CLI) shows within it.
 	tried time.Time
-	// edits counts the answers that replaced Values with a newer
-	// configuration than a read sent before them can hold.
-	edits int
+	// edits invalidates reads across a successful write or a restart.
+	edits uint64
+	// Writes return whole snapshots, but only own their key's pending edit.
+	// Probe IDs must also survive ClearProbe removing the map entry.
+	seq, applied, recoveredSeq uint64
+	autoRestartPending         bool
+	saves                      map[string]uint64
 	// pending holds the values on their way, which Value shows until the
 	// backend answers, and sent when each left.
 	pending map[string]any
@@ -103,7 +107,7 @@ type NetworkProbe struct {
 	Detail    string
 	Err       string
 	Value     string
-	seq       int
+	seq       uint64
 }
 
 // ClearProbe drops any previous connectivity check result for key.
@@ -128,7 +132,8 @@ func (s *Store) TestNetworkWithToken(key, target, value, token string) {
 	if cf.Probes == nil {
 		cf.Probes = map[string]NetworkProbe{}
 	}
-	seq := cf.Probes[key].seq + 1
+	cf.seq++
+	seq := cf.seq
 	cf.Probes[key] = NetworkProbe{Testing: true, Value: value, seq: seq}
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
@@ -178,9 +183,62 @@ func (s *Store) TestNetworkWithToken(key, target, value, token string) {
 	}()
 }
 
-// SetRemoteWrapper saves wrapper.address and optional wrapper.token in a single
-// atomic PUT /api/v1/config call and refreshes server status immediately.
+func (cf *Config) beginSave(key string, now time.Time) uint64 {
+	if cf.Saving == nil {
+		cf.Saving, cf.Failed, cf.Refused = map[string]bool{}, map[string]string{}, map[string]any{}
+		cf.pending, cf.sent = map[string]any{}, map[string]time.Time{}
+	}
+	if cf.saves == nil {
+		cf.saves = make(map[string]uint64)
+	}
+	cf.seq++
+	cf.saves[key], cf.Saving[key], cf.sent[key] = cf.seq, true, now
+	cf.ForgetRefusal(key)
+	return cf.seq
+}
+
+func (cf *Config) finishSave(key string, seq uint64) bool {
+	if cf.saves[key] != seq {
+		return false
+	}
+	delete(cf.saves, key)
+	delete(cf.Saving, key)
+	delete(cf.sent, key)
+	delete(cf.pending, key)
+	return true
+}
+
+// A late success may have reached the server last. Reconcile on the next
+// watch instead of rolling back other keys with its full response.
+func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
+	cf.edits++
+	if seq < cf.applied {
+		cf.tried = time.Time{}
+		return false
+	}
+	cf.applied = seq
+	cf.Err = ""
+	cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
+	return true
+}
+
+// SetRemoteWrapper saves wrapper.address and optional wrapper.token atomically.
 func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
+	patch := map[string]any{"address": address}
+	if token != "" {
+		patch["token"] = token
+	}
+	s.saveRemoteWrapper(patch, done)
+}
+
+// ClearRemoteWrapper clears both wrapper.address and wrapper.token in one PUT.
+func (s *Store) ClearRemoteWrapper() {
+	s.Config.ClearProbe("wrapper.address")
+	s.saveRemoteWrapper(map[string]any{"address": "", "token": ""}, nil)
+}
+
+func (s *Store) saveRemoteWrapper(patch map[string]any, done func(string)) {
+	const key = "wrapper.address"
 	cf := &s.Config
 	if s.client == nil {
 		if done != nil {
@@ -188,18 +246,7 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 		}
 		return
 	}
-	if cf.Saving == nil {
-		cf.Saving, cf.Failed, cf.Refused, cf.pending, cf.sent = map[string]bool{}, map[string]string{}, map[string]any{}, map[string]any{}, map[string]time.Time{}
-	}
-	patch := map[string]any{
-		"address": address,
-	}
-	if token != "" {
-		patch["token"] = token
-	}
-	cf.Saving["wrapper.address"] = true
-	cf.sent["wrapper.address"] = s.now()
-	cf.ForgetRefusal("wrapper.address")
+	seq := cf.beginSave(key, s.now())
 	cf.ForgetRefusal("wrapper.token")
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
@@ -210,65 +257,20 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 			err = json.Unmarshal(raw, &ans)
 		}
 		s.postIf(ctx, func() {
-			delete(cf.Saving, "wrapper.address")
-			delete(cf.sent, "wrapper.address")
-			s.markDirty(DirtyConfig)
-			if err != nil {
-				reason := Reason(err)
-				cf.Failed["wrapper.address"] = reason
-				if done != nil {
-					done(reason)
-				}
+			if !cf.finishSave(key, seq) {
 				return
 			}
-			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
-			cf.edits++
-			s.refreshServer()
-			s.WatchServer()
+			s.markDirty(DirtyConfig)
+			if err != nil {
+				cf.Failed[key] = Reason(err)
+			} else {
+				cf.acceptWrite(seq, ans)
+				s.refreshServer()
+				s.WatchServer()
+			}
 			if done != nil {
-				done("")
+				done(cf.Failed[key])
 			}
-		})
-	}()
-}
-
-// ClearRemoteWrapper clears both wrapper.address and wrapper.token in one
-// atomic PUT /api/v1/config call and refreshes server status immediately.
-func (s *Store) ClearRemoteWrapper() {
-	cf := &s.Config
-	if s.client == nil {
-		return
-	}
-	if cf.Saving == nil {
-		cf.Saving, cf.Failed, cf.Refused, cf.pending, cf.sent = map[string]bool{}, map[string]string{}, map[string]any{}, map[string]any{}, map[string]time.Time{}
-	}
-	cf.Saving["wrapper.address"] = true
-	cf.sent["wrapper.address"] = s.now()
-	cf.ForgetRefusal("wrapper.address")
-	cf.ForgetRefusal("wrapper.token")
-	cf.ClearProbe("wrapper.address")
-	s.markDirty(DirtyConfig)
-	c, ctx := s.client, s.ctx
-	go func() {
-		var ans configAnswer
-		raw, err := c.Call(ctx, http.MethodPut, "/api/v1/config", nil, map[string]any{
-			"wrapper": map[string]any{"address": "", "token": ""},
-		})
-		if err == nil {
-			err = json.Unmarshal(raw, &ans)
-		}
-		s.postIf(ctx, func() {
-			delete(cf.Saving, "wrapper.address")
-			delete(cf.sent, "wrapper.address")
-			s.markDirty(DirtyConfig)
-			if err != nil {
-				cf.Failed["wrapper.address"] = Reason(err)
-				return
-			}
-			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
-			cf.edits++
-			s.refreshServer()
-			s.WatchServer()
 		})
 	}()
 }
@@ -307,7 +309,7 @@ const (
 // another client shows while one is on screen.
 func (s *Store) WatchConfig() {
 	cf := &s.Config
-	if s.client == nil || cf.reading ||
+	if s.client == nil || cf.reading || (cf.Restarting && !cf.stale) ||
 		(cf.Values != nil && !cf.stale && s.now().Sub(cf.tried) < ServerEvery) ||
 		(cf.Values == nil && cf.Err != "" && s.now().Sub(cf.tried) < ServerEvery) ||
 		(cf.stale && s.now().Sub(cf.tried) < restartPoll) {
@@ -323,6 +325,9 @@ func (s *Store) WatchConfig() {
 		}
 		s.postIf(ctx, func() {
 			cf.reading = false
+			if edits != cf.edits {
+				return
+			}
 			wasRestarting := cf.Restarting || cf.stale
 			if err != nil {
 				if cf.stale && s.now().Sub(cf.restartSince) < restartWithin {
@@ -339,14 +344,19 @@ func (s *Store) WatchConfig() {
 			}
 			cf.Err, cf.Restarting, cf.stale = "", false, false
 			s.markDirty(DirtyConfig)
-			// A change answered while this read was out is newer than it.
-			if edits != cf.edits {
-				return
-			}
 			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
 			if wasRestarting {
+				// The recovered backend has applied every pre-restart snapshot.
+				cf.seq++
+				cf.applied, cf.recoveredSeq = cf.seq, cf.seq
+				cf.autoRestartPending = false
 				s.refreshServer()
 				s.WatchServer()
+			} else if cf.autoRestartPending {
+				cf.autoRestartPending = false
+				if s.AutoRestart && len(ans.PendingRestart) > 0 {
+					s.RestartServer()
+				}
 			}
 		})
 	}()
@@ -361,11 +371,8 @@ func (s *Store) SetConfig(key string, v any) {
 	if s.client == nil || !ok {
 		return
 	}
-	if cf.Saving == nil {
-		cf.Saving, cf.Failed, cf.Refused, cf.pending, cf.sent = map[string]bool{}, map[string]string{}, map[string]any{}, map[string]any{}, map[string]time.Time{}
-	}
-	cf.Saving[key], cf.pending[key], cf.sent[key] = true, v, s.now()
-	cf.ForgetRefusal(key)
+	seq := cf.beginSave(key, s.now())
+	cf.pending[key] = v
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
@@ -375,28 +382,28 @@ func (s *Store) SetConfig(key string, v any) {
 			err = json.Unmarshal(raw, &ans)
 		}
 		s.postIf(ctx, func() {
-			delete(cf.Saving, key)
-			delete(cf.pending, key)
-			delete(cf.sent, key)
+			if !cf.finishSave(key, seq) {
+				return
+			}
 			s.markDirty(DirtyConfig)
 			if err != nil {
 				cf.Failed[key], cf.Refused[key] = Reason(err), v
 				return
 			}
-			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
-			cf.edits++
+			current := cf.acceptWrite(seq, ans)
 			// Folders and switches show in the server's state, such as
 			// the free space of a new downloads folder.
 			if key == "download.downloads_dir" || key == "download.temp_dir" {
-				s.Server.StorageProbe.Result = nil
-				s.Server.StorageProbe.Err = ""
+				s.Server.invalidateStorageProbe()
 				s.Server.autoProbePending = true
-				s.Server.autoProbeAfterSeq = s.Server.readSeq
 				s.markDirty(DirtyServer)
 			}
-			if s.AutoRestart && len(ans.PendingRestart) > 0 {
+			if current && s.AutoRestart && len(ans.PendingRestart) > 0 {
 				s.RestartServer()
 			} else {
+				if !current && s.AutoRestart && !cf.Restarting && seq > cf.recoveredSeq && len(ans.PendingRestart) > 0 {
+					cf.autoRestartPending = true
+				}
 				s.refreshServer()
 			}
 		})
@@ -409,6 +416,8 @@ func (s *Store) ReloadConfig() {
 	if s.client == nil || cf.Reloading {
 		return
 	}
+	cf.seq++
+	seq := cf.seq
 	cf.Reloading, cf.ReloadSince = true, s.now()
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
@@ -427,8 +436,7 @@ func (s *Store) ReloadConfig() {
 			case ans.ReloadError != "":
 				cf.ReloadErr = ans.ReloadError
 			default:
-				cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
-				cf.edits++
+				cf.acceptWrite(seq, ans)
 				s.refreshServer()
 			}
 		})
@@ -443,7 +451,10 @@ func (s *Store) RestartServer() {
 	if s.client == nil || cf.Restarting {
 		return
 	}
+	cf.edits++
+	cf.autoRestartPending = false
 	cf.Restarting = true
+	s.refreshServer()
 	cf.restartSince = s.now()
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
