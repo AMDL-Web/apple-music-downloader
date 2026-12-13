@@ -99,9 +99,8 @@ func setMultiValueCustom(multi map[string][]string, key string, values []string)
 	multi[key] = clean
 }
 
-// itunesTagID converts a catalog ID for the int32 plID/atID/cnID fields.
-// Catalog IDs are approaching 2^31-1; an ID that no longer fits is left out of
-// the tags, which is logged at debug level so the omission is explainable.
+// itunesTagID applies AMDL's signed 32-bit limit to atID and cnID.
+// Omit values outside that range and log the reason at debug level.
 func itunesTagID(ctx context.Context, field, value string) int32 {
 	if value == "" {
 		return 0

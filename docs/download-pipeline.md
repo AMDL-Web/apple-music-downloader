@@ -45,7 +45,8 @@ and ReplayGain updates rewrite the head without moving `mdat` or shifting offset
 On overflow, a 1–7 byte gap too small for a box, or a tail `moov`, a streaming
 remux refreshes the 16 KiB reserve and recalculates `stco`/`co64` offsets.
 External editors such as TagLib and Mutagen can reuse adjacent padding, subject
-to their own padding policies and the size of the edit.
+to their own padding policies and the size of the edit. See the
+[third-party compatibility checks](media-compatibility.md) for the test procedure.
 
 If `temp_dir` and `downloads_dir` share a filesystem, the final move is an atomic rename;
 across filesystems it is one copy through a `.part` file, which preserves complete-file
@@ -91,14 +92,18 @@ in pure Go (`amcore-hiro-go/mp4#ALACDecoder`) and encoded in a single pass with
 `go-flac` (`download.flac_compression_level`, `0..8`, default `5`) into `.flac`
 files carrying `STREAMINFO` (with exact audio MD5), `SEEKTABLE`, full Vorbis
 Comments (including multi-value `ARTISTS`/`ALBUMARTISTS` and `LYRICS`),
-`METADATA_BLOCK_PICTURE`, and a `16 KiB` `PADDING` block so future lyrics
-refreshes rewrite in place. Lossy and spatial codecs (AAC, HE-AAC, Dolby Atmos,
-AC-3, Live Radio) stay `.m4a`. Because the FLAC specification caps any single
-metadata block at 16 MiB (`16,777,215` bytes) and ~10% of 5000px Apple Music
-PNG covers exceed this limit, `download.embed_cover_format: "jpg"` (or
-`download.cover_format: "jpg"`) is strongly recommended with FLAC; oversized
-covers skip embedding with a warning while keeping any standalone `cover.png`
-file intact. Existing ALAC libraries can be
+a native `PICTURE` block when artwork is embedded, and a `PADDING` reserve
+(normally around 16–32 KiB). Lyrics and ReplayGain updates can reuse padding
+even if another editor placed artwork between the comment and the padding.
+Edits spanning up to 4 MiB of metadata can use a single in-place write. Larger
+edits use a staging file and retain the audio offset when the space fits.
+Lossy and spatial codecs (AAC, HE-AAC, Dolby Atmos, AC-3, Live Radio) stay `.m4a`.
+
+FLAC caps each metadata block's payload at `16,777,215` bytes. Oversized covers
+skip embedding with a warning. Some readers have a lower limit for the whole
+metadata region. Use `download.embed_cover_size` and
+`download.embed_cover_format: "jpg"` to keep a smaller copy in the audio file
+while preserving full-size standalone art. Existing ALAC libraries can be
 converted via the opt-in `alac-to-flac-v1` migration tool (**Settings →
 Migrations** or `amdl migrate run alac-to-flac-v1`).
 
@@ -188,12 +193,12 @@ stereo downloads (multichannel Dolby Atmos `ec3` and AC-3 `ac3` are skipped):
 - **Tags**: FLAC writes uppercase Vorbis Comments (`REPLAYGAIN_TRACK_GAIN`,
   `REPLAYGAIN_TRACK_PEAK`, `REPLAYGAIN_ALBUM_GAIN`, `REPLAYGAIN_ALBUM_PEAK`); M4A writes
   lowercase `com.apple.iTunes` freeform atoms (`replaygain_track_gain`, etc.).
-- **Album completion**: in `"album"` mode, track tags are committed immediately per track,
-  and album tags are patched in place inside each file's pre-reserved head padding slot once
-  every available track in the album slot is complete. **Completing a partial album
-  also updates existing files**: AMDL reads previously downloaded stereo tracks in
-  that slot and writes both track and album tags to them. Audio samples are unchanged.
-  Playlists, stations, and standalone songs write track gain only.
+- In `"album"` mode, track tags are committed immediately. Album gain is finalized
+  per quality slot using files recorded for that album. Pending or failed rows
+  defer finalization. A song link can create a record containing only the selected
+  track, so album gain can initially equal track gain. Adding the remaining tracks
+  can update previously downloaded files in that slot. Audio samples are unchanged.
+  Playlists and stations use track gain only. Choose `"track"` for track-only tags.
 
 ## Transfers
 
@@ -402,7 +407,8 @@ track list (`internal/media#libraryTrackPath`).
   compilations, and sort/performer tags unchanged). Whenever Apple returns multiple
   structured artists, tagging by default also embeds single-atom multi-value `ARTISTS` and
   `ALBUMARTISTS` iTunes freeform atoms (`----:com.apple.iTunes:ARTISTS` / `ALBUMARTISTS`)
-  for multi-artist indexers such as Navidrome and Jellyfin.
+  and repeated Vorbis fields in FLAC. Indexers that use the display string alone
+  may group all artists under one name. See the [scanner results](media-compatibility-2026-12.md).
 - `{SongNumber}` is the track's number in its album as released: Apple's track number,
   counting on across the disc boundary instead of restarting (disc 2 of a 12-track first
   disc starts at 13). A storefront can withhold a track from the album's track list (cn

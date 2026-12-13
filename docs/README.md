@@ -20,6 +20,8 @@ here or its type here disagrees with the page.
 | [api.md](api.md) | reference | Every endpoint with curl examples, job overrides, error codes, SSE stream semantics |
 | [configuration.md](configuration.md) | reference | Config file, runtime, restart and file-only keys, restart, simulate mode |
 | [download-pipeline.md](download-pipeline.md) | reference | Stages, retries, codec fallback, concurrency pools, encrypted checkpoints, lyrics, output paths |
+| [media-compatibility.md](media-compatibility.md) | runbook | Major-upgrade checks for M4A and FLAC, external tools, library scanners and official references |
+| [media-compatibility-2026-12.md](media-compatibility-2026-12.md) | record | Measured editor round trips, decode results, server imports and known compatibility limits |
 | [automation.md](automation.md) | reference | Job hooks and library sync |
 | [install.md](install.md) | runbook | Installing the `amdl` binary and desktop app on macOS, Linux and Windows: install scripts, Homebrew and Scoop, the in-process native engine, the background service, upgrade and uninstall |
 | [deployment.md](deployment.md) | runbook | Single-container pure-Go Docker deployment (amd64 & arm64), Cloudflare WARP catalog proxy, mounts, `PUID`/`PGID`, config seeding, releases and image tags |

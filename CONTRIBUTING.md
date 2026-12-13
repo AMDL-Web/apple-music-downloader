@@ -75,6 +75,7 @@ detector (`make race`) as parallel jobs, and the console's browser tests
 | Static | `make vet`, `make lint` (staticcheck), `tools/repocheck` | repocheck keeps Markdown links and path pointers honest |
 | Unit | `*_test.go` next to the code | Table-driven; concurrency and timeouts on `testing/synctest`'s virtual clock, not real sleeps |
 | Integration | real listeners (`httptest`), a real SQLite store; `internal/media/integration` | The slow ones skip under `go test -short` |
+| Media compatibility | [`make media-interop`](docs/media-compatibility.md) | External tag editors and decoders on generated fixtures and optional copies of fresh downloads |
 | End to end | `apps/amdl/testdata/script/*.txtar` | testscript drives the real `amdl` binary: CLI, MCP, `serve`, a download against the demo backend |
 | Contract | `internal/api/openapitest` | Every API test response is checked against `internal/api/openapi.yaml` |
 | Browser | `apps/console/e2e` | Playwright on the console's main paths, axe accessibility checks, a few screenshots |
@@ -96,6 +97,9 @@ impact, how you verified it, and what you could not verify. Automated reviewers
 follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 
 ## Releases
+
+Before a major upgrade, run the [media compatibility checklist](docs/media-compatibility.md)
+and record the tool versions, results and any untested cases.
 
 Maintainers cut releases from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
