@@ -196,6 +196,9 @@ type Store struct {
 	Upgrades UpgradesState
 	// accountOps counts the account changes waiting for their answer.
 	accountOps int
+	// A poll started before a completed account change cannot publish its
+	// snapshot, even if the mutation has already left accountOps.
+	accountsVersion uint64
 	// accountsRead is when the accounts were last read, by WatchAccounts or
 	// the server's state; accountsReading is set while a read is out.
 	accountsRead    time.Time

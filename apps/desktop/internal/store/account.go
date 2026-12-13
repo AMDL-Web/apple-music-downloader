@@ -73,6 +73,7 @@ func (s *Store) loginStep(path string, body any) {
 	s.Login.Busy, s.Login.Since, s.Login.cancel = true, s.now(), cancel
 	s.markDirty(DirtyLogin)
 	c := s.client.WithTimeout(client.LoginWait)
+	version := s.accountsVersion
 	go func() {
 		var ans loginAnswer
 		raw, err := c.Call(ctx, http.MethodPost, path, nil, body)
@@ -111,10 +112,10 @@ func (s *Store) loginStep(path string, body any) {
 			case ans.Status == "needs_2fa":
 				l.LoginID = ans.LoginID
 			default:
-				if hasRefreshedAccounts {
+				if hasRefreshedAccounts && s.accountsCurrent(version) {
 					s.Server.Accounts = refreshedAccounts
 					s.accountsRead = s.now()
-					s.markDirty(DirtyServer | DirtySearch)
+					s.accountListChanged()
 				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
@@ -138,6 +139,7 @@ func (s *Store) Logout(user string) {
 	s.Login.Busy, s.Login.Since, s.Login.cancel = true, s.now(), cancel
 	s.markDirty(DirtyLogin)
 	c := s.client.WithTimeout(client.LoginWait)
+	version := s.accountsVersion
 	go func() {
 		_, err := c.Call(ctx, http.MethodPost, "/api/v1/wrapper/logout", nil, map[string]string{"username": user})
 		var refreshedAccounts []client.Account
@@ -159,10 +161,10 @@ func (s *Store) Logout(user string) {
 				s.Login.Err, s.Login.Code = Reason(err), client.ErrorCode(err)
 				return
 			}
-			if hasRefreshedAccounts {
+			if hasRefreshedAccounts && s.accountsCurrent(version) {
 				s.Server.Accounts = refreshedAccounts
 				s.accountsRead = s.now()
-				s.markDirty(DirtyServer | DirtySearch)
+				s.accountListChanged()
 			}
 			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()
@@ -177,12 +179,25 @@ var AccountsSettle = 1500 * time.Millisecond
 // refreshAccounts reads the server's state now, and again once the backend
 // has had time to find the wrapper's accounts.
 func (s *Store) refreshAccounts() {
+	s.accountsVersion++
 	s.refreshServer()
 	if s.ctx == nil {
 		return
 	}
 	ctx := s.ctx
 	s.after(AccountsSettle, func() { s.postIf(ctx, s.refreshServer) })
+}
+
+func (s *Store) accountsCurrent(version uint64) bool {
+	return s.accountOps == 0 && s.accountsVersion == version
+}
+
+// Recheck visible personal results even when the home search field hasn't
+// changed. An optimistic PATCH still has to finish before we can read under
+// the new account.
+func (s *Store) accountListChanged() {
+	s.markDirty(DirtyServer | DirtySearch)
+	s.followSearchOwner()
 }
 
 // AccountChanging reports whether a change to an account waits for its
@@ -290,18 +305,19 @@ func (s *Store) SetDefaultAccount(id string) {
 func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 	c, ctx := s.client, s.ctx
 	s.accountOps++
-	s.markDirty(DirtyServer | DirtySearch)
+	s.accountListChanged()
 	go func() {
 		got, err := c.UpdateAccount(ctx, id, p)
 		s.postIf(ctx, func() {
 			s.accountOps--
+			s.accountsVersion++
 			if err != nil {
 				revert()
 				s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
 			} else if a := s.account(id); a != nil {
 				*a = got
 			}
-			s.markDirty(DirtyServer | DirtySearch)
+			s.accountListChanged()
 			s.refreshServer()
 		})
 	}()
@@ -327,7 +343,7 @@ func (s *Store) DeleteAccount(id, label string) {
 			}
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
 			delete(s.AccountSubs, id)
-			s.markDirty(DirtyServer | DirtySearch)
+			s.accountListChanged()
 			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()
 		})

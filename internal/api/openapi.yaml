@@ -1259,9 +1259,9 @@ paths:
       tags: [Accounts]
       summary: Say where an account's media-user-token comes from
       description: >-
-        The account's media_user_token as GET /accounts gives it, without the
-        token. It also answers for the legacy fallback id "wrapper" before any
-        account is listed, which GET /accounts does not.
+        Looks up the source for one account even when GET /accounts omitted
+        media_user_token. The response never includes the token. It also
+        accepts the fallback id "wrapper" before any account is listed.
       operationId: getAccountToken
       responses:
         '200':
@@ -3819,6 +3819,7 @@ components:
             An active account that recently hit Apple's 10-device authorization
             limit (3058) and needs an unused device slot unbound.
         media_user_token:
+          description: Omitted from account listings when the source is not cached. Read the selected account's media-user-token endpoint for details.
           $ref: '#/components/schemas/AccountToken'
     AccountToken:
       type: object
@@ -5304,7 +5305,10 @@ components:
           description: The account's apple_library switch (PATCH /accounts/{account_id}).
         available:
           type: boolean
-          description: The account's switch is on and a usable media-user-token is there to sync with.
+          description: The account is enabled and eligible to sync. A cold token is checked on demand.
+        token_pending:
+          type: boolean
+          description: The token source has not yet been checked for this login. A sync still requires a usable token.
         reason:
           type: string
           enum: [no_token, token_refused, disabled]

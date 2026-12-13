@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -283,5 +288,180 @@ func TestHitMarkForgetsARecordRemovedElsewhere(t *testing.T) {
 		Resource: map[string]any{"state": "none", "tracks_done": 0, "tracks_wanted": 2, "paused": true}})
 	if m, _ := s.HitMark(h); m != MarkPaused {
 		t.Errorf("record added again: mark %v, want the feed's", m)
+	}
+}
+
+func TestArtistCacheFollowsMembershipOwnerAndIgnoresLatePages(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	s.Server.Accounts = accountsIn("jp")
+	a := &s.Search.Artist
+	s.OpenArtist("7")
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeAll, client.ArtistAlbums{Albums: *group(25, hit("album", "original"))}, nil, false)
+	s.MoreArtist()
+	oldGen := a.gen
+	s.Server.Accounts[0].ID = "another"
+	s.OpenArtist("7")
+	s.applyArtist(oldGen, "7", "", domain.ArtistIncludeAll, client.ArtistAlbums{Albums: *group(0, hit("album", "late"))}, nil, true)
+	if a.Status != SearchLoading || len(a.Albums.Items) > 0 {
+		t.Fatalf("old account's shelf survived the switch: %s", ids(a.Albums.Items))
+	}
+	s.OpenArtist("")
+	s.OpenArtist("7")
+	if a.Status != SearchLoading {
+		t.Fatal("late page populated the new owner's cache")
+	}
+}
+
+func TestArtistCacheRevalidatesOnlyWholeShelves(t *testing.T) {
+	t.Parallel()
+	var n atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/artists/7/albums", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"artist":{"id":"7"},"albums":{"items":[{"id":"v%d"}]}}`, n.Add(1))
+	})
+	s, settle := live(t, mux)
+	now := time.Unix(1_800_000_000, 0)
+	s.SetClock(func() time.Time { return now })
+	a := &s.Search.Artist
+	open := func() { s.OpenArtistIn(hit("artist", "7"), "jp") }
+	open()
+	settle(func() bool { return a.Status == SearchReady })
+	s.OpenArtist("")
+	now = now.Add(time.Minute)
+	for range 5 {
+		open()
+		if a.Status != SearchReady || ids(a.Albums.Items) != "v1" {
+			t.Fatalf("lost whole shelf during refresh: %v %s", a.Status, ids(a.Albums.Items))
+		}
+	}
+	settle(func() bool { return ids(a.Albums.Items) == "v2" })
+	if n.Load() != 2 {
+		t.Fatalf("repeated artist reads: %d", n.Load())
+	}
+	s.applyArtist(a.gen, "7", "jp", domain.ArtistIncludeAll, client.ArtistAlbums{Albums: *group(0, hit("album", "another-page"))}, nil, true)
+	s.OpenArtist("")
+	now = now.Add(time.Minute)
+	open()
+	if a.Status != SearchLoading || len(a.Albums.Items) > 0 {
+		t.Fatalf("reopened an old multi-page shelf: %s", ids(a.Albums.Items))
+	}
+}
+
+func TestSearchDoesNotCacheAnOldOwnersAnswer(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	s.Server.Accounts = accountsIn("jp")
+	s.WantSearch("t")
+	s.startSearch("t")
+	q := &s.Search
+	s.Server.Accounts[0].ID = "another"
+	s.applySearch(q.gen, "t", client.SearchResult{Albums: group(0, hit("album", "old"))}, nil)
+	if q.Status != SearchLoading || q.Result != nil || s.showCachedSearch("t") {
+		t.Fatalf("late search result reused by another account: %v", q.Result)
+	}
+}
+
+func TestArtistStartupCanAdoptOnlyUnmarkedCatalogResults(t *testing.T) {
+	t.Parallel()
+	for _, personal := range []bool{false, true} {
+		s, _ := newTestStore(t)
+		offlineClient(t, s)
+		a := &s.Search.Artist
+		s.OpenArtistIn(hit("artist", "7"), "us")
+		s.Server.Accounts = accountsIn("us")
+		h := hit("album", "1")
+		if personal {
+			h.InAppleLibrary = new(true)
+		}
+		s.applyArtist(a.gen, "7", "us", domain.ArtistIncludeAll, client.ArtistAlbums{Storefront: "us", Albums: *group(0, h)}, nil, false)
+		if personal && a.Status != SearchLoading || !personal && a.Status != SearchReady {
+			t.Fatalf("personal=%v, status=%v", personal, a.Status)
+		}
+	}
+}
+
+func TestArtistShelfSwitchWaitsForTheCurrentAccount(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	a := &s.Search.Artist
+	s.OpenArtist("7")
+	artist := hit("artist", "7")
+	artist.InAppleLibrary = new(true)
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeAll, client.ArtistAlbums{Artist: artist, Albums: *group(0, hit("album", "old"))}, nil, false)
+	s.Server.Accounts = accountsIn("jp")
+	s.SelectArtistInclude(domain.ArtistIncludeSingles)
+	if !a.Switching || a.Artist.InAppleLibrary != nil || len(a.Albums.Items) != 0 {
+		t.Fatal("shelf change completed before the first account-bound answer or leaked old marks")
+	}
+	s.Server.Accounts[0].ID = "another"
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeSingles, client.ArtistAlbums{Albums: *group(0, hit("album", "late"))}, nil, false)
+	if !a.Switching || len(a.Albums.Items) != 0 {
+		t.Fatal("a superseded reply ended the transition")
+	}
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeSingles, client.ArtistAlbums{Albums: *group(0, hit("album", "current"))}, nil, false)
+	if a.Switching || ids(a.Albums.Items) != "current" {
+		t.Fatalf("current shelf: %v %s", a.Switching, ids(a.Albums.Items))
+	}
+}
+
+func TestVisibleSearchFollowsSameRegionAccountChanges(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	s.Server.Accounts = accountsIn("jp")
+	s.WantSearch("t")
+	q := &s.Search
+	h := hit("album", "1")
+	h.InAppleLibrary = new(true)
+	gen := q.gen
+	s.applySearch(gen, "t", client.SearchResult{Storefront: "jp", Albums: group(0, h)}, nil)
+	s.WantSearch("t")
+	if q.Status != SearchReady || q.Result == nil || q.gen != gen {
+		t.Fatal("an unchanged frame restarted the search")
+	}
+	s.Server.Accounts[0].ID = "another"
+	s.WantSearch("t")
+	s.WantSearch("t")
+	if q.Status != SearchLoading || q.Result != nil || q.gen != gen+1 {
+		t.Fatalf("owner change left status=%v result=%v generation=%d", q.Status, q.Result, q.gen)
+	}
+}
+
+func TestAccountPollRefreshesVisibleSearchAndArtistWithoutTyping(t *testing.T) {
+	t.Parallel()
+	var searches, shelves atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/accounts", func(w http.ResponseWriter, r *http.Request) {
+		accounts := accountsIn("jp")
+		accounts[0].ID = "next"
+		testkit.Reply(w, http.StatusOK, client.AccountList{Accounts: accounts})
+	})
+	mux.HandleFunc("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		searches.Add(1)
+		testkit.Reply(w, http.StatusOK, client.SearchResult{Storefront: "jp", Albums: group(0, hit("album", "new"))})
+	})
+	mux.HandleFunc("/api/v1/artists/7/albums", func(w http.ResponseWriter, r *http.Request) {
+		shelves.Add(1)
+		testkit.Reply(w, http.StatusOK, client.ArtistAlbums{Storefront: "jp", Albums: *group(0, hit("album", "new"))})
+	})
+	s, settle := live(t, mux)
+	s.Server.Accounts = accountsIn("jp")
+	old := hit("album", "old")
+	old.InAppleLibrary = new(true)
+	q := &s.Search
+	q.cache.put(s.searchKey("t"), client.SearchResult{Storefront: "jp", Albums: group(0, old)})
+	s.WantSearch("t")
+	q.Artist.cache.put(s.artistCacheKey("7", domain.ArtistIncludeAll, "jp"), artistEntry{
+		ArtistAlbums: client.ArtistAlbums{Storefront: "jp", Albums: *group(0, old)}, readAt: s.now(),
+	})
+	s.OpenArtist("7")
+	s.WatchAccounts()
+	settle(func() bool { return !s.accountsReading && q.Status == SearchReady && q.Artist.Status == SearchReady })
+	if ids(q.Result.Albums.Items) != "new" || ids(q.Artist.Albums.Items) != "new" || searches.Load() != 1 || shelves.Load() != 1 {
+		t.Fatalf("after poll: search=%s (%d reads) shelf=%s (%d reads)", ids(q.Result.Albums.Items), searches.Load(), ids(q.Artist.Albums.Items), shelves.Load())
 	}
 }

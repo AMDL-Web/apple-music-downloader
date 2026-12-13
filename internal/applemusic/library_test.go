@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"amdl/internal/config"
+	"amdl/internal/usertoken"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
@@ -129,5 +130,54 @@ func TestLibraryReadsRequireAMediaUserToken(t *testing.T) {
 	}
 	if _, _, err := client.LibraryAlbumCatalogURL(context.Background(), "", "l.abc"); err == nil {
 		t.Fatal("LibraryAlbumCatalogURL without a token: want an error")
+	}
+}
+
+func TestLibraryPassRenewsAtRejectedPage(t *testing.T) {
+	t.Parallel()
+	old, next := strings.Repeat("A", 32), strings.Repeat("B", 32)
+	var reads int
+	tokens := usertoken.NewReading(func(id string) (string, error) {
+		if id != "chosen" {
+			t.Errorf("renewed wrong account %q", id)
+		}
+		reads++
+		if reads == 1 {
+			return old, nil
+		}
+		return next, nil
+	})
+	pass := tokens.BeginPass(t.Context(), "chosen")
+	if pass == nil {
+		t.Fatal("missing pass")
+	}
+	ctx, cancel := pass.Bind(t.Context())
+	defer cancel()
+	var visits []string
+	c := newTestClient(t, libraryConfig, func(req *http.Request) *http.Response {
+		page := req.URL.Query().Get("offset")
+		if page == "" {
+			page = "0"
+		}
+		switch req.Header.Get("Media-User-Token") {
+		case old:
+			visits = append(visits, page+"-old")
+			if page != "0" {
+				return jsonResponse(403, "{}")
+			}
+		case next:
+			visits = append(visits, page+"-new")
+		default:
+			t.Error("lost account identity")
+		}
+		return jsonResponse(200, `{"data":[]}`)
+	})
+	for page := range 3 {
+		if _, _, err := c.LibrarySongsNewestFirst(ctx, old, page, 1); err != nil {
+			t.Fatalf("page %d, credential reads=%d: %v", page, reads, err)
+		}
+	}
+	if reads != 2 || !reflect.DeepEqual(visits, []string{"0-old", "1-old", "1-new", "2-new"}) {
+		t.Fatalf("visits=%v credential reads=%d", visits, reads)
 	}
 }

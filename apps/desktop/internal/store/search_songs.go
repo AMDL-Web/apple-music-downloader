@@ -130,7 +130,7 @@ func (s *Store) applySongs(gen int, term string, read map[string]client.SearchHi
 	q := &s.Search
 	q.songReading = max(q.songReading-1, 0)
 	s.markDirty(DirtySearch)
-	if err != nil || q.gen != gen || q.Term != term || q.Result == nil || q.Result.Songs == nil {
+	if err != nil || q.gen != gen || q.Term != term || q.Result == nil || q.Result.Songs == nil || s.restartMovedSearch(term) {
 		return
 	}
 	g := *q.Result.Songs

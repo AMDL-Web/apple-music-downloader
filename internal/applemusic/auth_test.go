@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 func TestWebTokenColdForceRefreshDoesNotProbeProvider(t *testing.T) {
@@ -171,4 +172,26 @@ func TestRunTokenRefresherStopsOnCancel(t *testing.T) {
 	}()
 	cancel()
 	<-done
+}
+
+func TestNestedWebTokenLateRejectionKeepsNewerCredential(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	c := newTestCatalogClient(enUS, nil, withDeveloperTokenProvider(func(context.Context, bool) (string, time.Time, error) {
+		n := calls.Add(1)
+		return []string{"", "one", "two", "unneeded"}[min(n, 3)], time.Now().Add(time.Hour), nil
+	}))
+	outer := ampapi.NewClient(ampapi.Config{DeveloperTokenProvider: c.WebTokenProvider()})
+	old, err := outer.DeveloperToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, _, err := c.WebToken(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := outer.RefreshDeveloperToken(t.Context(), old)
+	if err != nil || got != latest || calls.Load() != 2 {
+		t.Fatalf("late 401 caused %d total fetches, err=%v", calls.Load(), err)
+	}
 }

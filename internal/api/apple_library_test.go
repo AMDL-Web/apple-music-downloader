@@ -14,6 +14,7 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/usertoken"
+	"amdl/internal/wrapper"
 )
 
 // defaultLibrary drives the default account's engine of a Set.
@@ -38,6 +39,9 @@ func firstAccount(t *testing.T, got map[string]any) map[string]any {
 // tokenOf is a provider whose wrapper holds token for every account; "" is
 // none.
 func tokenOf(token string) *usertoken.Provider {
+	if token == "" {
+		return usertoken.New()
+	}
 	return usertoken.NewReading(func(string) (string, error) { return token, nil })
 }
 
@@ -479,5 +483,72 @@ func TestAppleLibraryDownloadValidation(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("body %s: status = %d, want 400 (%s)", body, rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestPublicSearchDoesNotWaitForColdLogin(t *testing.T) {
+	t.Parallel()
+	p := usertoken.New()
+	defer p.Close()
+	started, release := make(chan struct{}), make(chan struct{})
+	p.UseNative(usertoken.NativeSource{Fetch: func(ctx context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+		close(started)
+		select {
+		case <-release:
+			return wrapper.TokenReply{MusicToken: mutToken}, nil
+		case <-ctx.Done():
+			return wrapper.TokenReply{}, ctx.Err()
+		}
+	}})
+	catalog := &fakeCatalog{t: t, search: sampleSearch()}
+	cfg := config.Default()
+	cfg.Catalog.DefaultStorefront = "us"
+	s := newServer(t, Deps{Config: config.NewStore(cfg), Catalog: catalog, Tokens: p, AppleLibrary: &fakeAppleLibrary{}}).Routes()
+	done := make(chan int, 1)
+	go func() { done <- requestJSON(t, s, http.MethodGet, "/api/v1/search?term=cold", "").Code }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("cold search did not warm token")
+	}
+	select {
+	case status := <-done:
+		if status != 200 || catalog.searchToken != "" {
+			t.Fatalf("cold search returned %d or waited for credentials", status)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		<-done
+		t.Fatal("public search blocked on optional account")
+	}
+	close(release)
+	if p.Token(cfg).Value == "" {
+		t.Fatal("credential never warmed")
+	}
+	if status := requestJSON(t, s, http.MethodGet, "/api/v1/search?term=warm", "").Code; status != 200 || catalog.searchToken != mutToken {
+		t.Fatalf("warm search returned %d or lost credential", status)
+	}
+}
+
+func TestSearchStopsOfferingRefusedManualCredential(t *testing.T) {
+	t.Parallel()
+	p := usertoken.New()
+	if err := p.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SetManual(p.DefaultAccount(), mutToken, usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
+	catalog := &fakeCatalog{t: t, search: sampleSearch()}
+	catalog.search.TokenRejected = true
+	cfg := config.Default()
+	cfg.Catalog.DefaultStorefront = "us"
+	server := newServer(t, Deps{Config: config.NewStore(cfg), Catalog: catalog, Tokens: p, AppleLibrary: &fakeAppleLibrary{}}).Routes()
+	for i, term := range []string{"first", "second"} {
+		res := requestJSON(t, server, http.MethodGet, "/api/v1/search?term="+term, "")
+		if res.Code != 200 || (catalog.searchToken != "") != (i == 0) {
+			t.Fatalf("request %d status=%d credential attached=%v", i, res.Code, catalog.searchToken != "")
+		}
+		catalog.search.TokenRejected = false
 	}
 }

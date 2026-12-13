@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -106,7 +107,10 @@ func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
 	if result.Status == wrapper.LoginStatusNeedsTwoStep {
 		status = http.StatusAccepted
 	} else {
-		s.tokens.RefreshSoon()
+		// A completed native login returns the account ID in LoginID.
+		// Only a pending two-step challenge exposes it on the wire.
+		s.tokens.RefreshAccount(cmp.Or(result.LoginID, amcore.AccountID(req.Username)))
+		result.LoginID = ""
 		s.syncAccountsNow(r.Context())
 	}
 	writeJSON(w, status, result)
@@ -145,7 +149,8 @@ func (s *Server) wrapperTwoStep(w http.ResponseWriter, r *http.Request) {
 		"status", result.Status,
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
-	s.tokens.RefreshSoon()
+	s.tokens.RefreshAccount(cmp.Or(result.LoginID, loginID))
+	result.LoginID = ""
 	s.syncAccountsNow(r.Context())
 	writeJSON(w, http.StatusOK, result)
 }
@@ -192,7 +197,7 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logging.FromContext(r.Context(), s.logger).Debug("wrapper logout completed", "account_id", logging.RedactString(req.AccountID))
-	s.tokens.RefreshSoon()
+	s.tokens.RefreshAccount(cmp.Or(req.AccountID, amcore.AccountID(req.Username)))
 	s.syncAccountsNow(r.Context())
 	out := map[string]string{"status": "logged_out"}
 	if req.AccountID != "" {

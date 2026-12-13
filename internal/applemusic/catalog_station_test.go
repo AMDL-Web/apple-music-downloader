@@ -4,7 +4,10 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
+
+	"amdl/internal/usertoken"
 )
 
 const stationTracksBody = `{"data":[{"id":"ra.1","type":"stations","attributes":{"name":"My Station","isLive":false,"artwork":{"url":"station-art"},"playParams":{"format":"tracks"}}}]}`
@@ -70,6 +73,86 @@ func TestStationTracksRefusesBeforeNextTracks(t *testing.T) {
 			})
 			if _, err := client.StationTracks(context.Background(), "us", tt.id, tt.mediaToken); err == nil {
 				t.Fatal("StationTracks succeeded, want a refusal")
+			}
+		})
+	}
+}
+
+func TestStationReusesClassificationWithoutCachingNextTracks(t *testing.T) {
+	t.Parallel()
+	var metadata, next int
+	client := newTestClient(t, enUS, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/v1/catalog/us/stations/ra.1", "/v1/catalog/jp/stations/ra.1":
+			metadata++
+			return jsonResponse(http.StatusOK, stationTracksBody)
+		case "/v1/me/stations/next-tracks/ra.1":
+			next++
+			return jsonResponse(http.StatusOK, `{"data":[]}`)
+		}
+		t.Errorf("unexpected request %s", r.URL)
+		return jsonResponse(http.StatusNotFound, `{}`)
+	})
+	if _, err := client.Station(t.Context(), "us", "ra.1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sf := range []string{"us", "us", "jp"} {
+		if _, err := client.StationTracks(t.Context(), sf, "ra.1", "media-token"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if metadata != 2 || next != 3 {
+		t.Fatalf("station reads = %d, next-tracks = %d", metadata, next)
+	}
+}
+
+func TestStationRefusalBelongsOnlyToTheAuthenticatedRequestAndLogin(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"lookup", "tracks", "replaced"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			p := usertoken.New()
+			defer p.Close()
+			if err := p.LoadManual(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			id := p.DefaultAccount()
+			raw := strings.Repeat("A", 32)
+			set := func() {
+				if _, err := p.SetManual(id, raw, usertoken.ManualOverride); err != nil {
+					t.Error(err)
+				}
+			}
+			set()
+			pass := p.BeginPass(t.Context(), id)
+			ctx, cancel := pass.Bind(t.Context())
+			defer cancel()
+			posts := 0
+			c := newTestClient(t, libraryConfig, func(r *http.Request) *http.Response {
+				if r.Method == http.MethodGet {
+					if r.Header.Get("Media-User-Token") != "" {
+						t.Error("personal token on metadata read")
+					}
+					if stage == "lookup" {
+						return jsonResponse(403, "{}")
+					}
+					return jsonResponse(200, stationTracksBody)
+				}
+				posts++
+				if r.Header.Get("Media-User-Token") != raw {
+					t.Error("wrong credential on next-tracks")
+				}
+				if stage == "replaced" {
+					set()
+				}
+				return jsonResponse(403, "{}")
+			})
+			if _, err := c.StationTracks(ctx, "jp", "ra.1", pass.Initial()); err == nil {
+				t.Fatal("expected rejection")
+			}
+			m, _ := p.ManualFor(id)
+			if m.Rejected != (stage == "tracks") || posts > 1 || (posts == 0) != (stage == "lookup") {
+				t.Fatalf("rejected=%v posts=%d", m.Rejected, posts)
 			}
 		})
 	}

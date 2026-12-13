@@ -14,6 +14,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // searchTimeout bounds GET /search and GET /artists/{id}/albums: the console
@@ -102,9 +103,13 @@ type artistAlbumsResponse struct {
 	Albums       hitGroup        `json:"albums"`
 }
 
-type cachedDiscography struct {
-	disc      applemusic.ArtistDiscography
-	expiresAt time.Time
+type discographyKey struct{ storefront, language, id string }
+type discographyCache = ampapi.Cache[discographyKey, applemusic.ArtistDiscography]
+
+func newDiscographyCache() *discographyCache {
+	// Each complete, immutable discography costs one slot. All include and
+	// offset variants page over that same snapshot until expiry.
+	return ampapi.NewCache[discographyKey, applemusic.ArtistDiscography](artistCacheMax)
 }
 
 const artistCacheTTL = 60 * time.Second
@@ -265,7 +270,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
-	res, err := s.catalog.Search(ctx, storefront, term, types, limit, offset, s.tokens.TokenFor(s.currentConfig(), storefront).Value)
+	account := s.tokens.AccountFor(storefront)
+	pass := s.tokens.OptionalPass(ctx, account)
+	var credential string
+	if pass != nil {
+		credential = pass.Initial()
+	}
+	res, err := s.catalog.Search(ctx, storefront, term, types, limit, offset, credential)
+	if pass != nil {
+		if res.TokenRejected {
+			pass.Reject()
+		}
+		if !pass.Current() || s.tokens.AccountFor(storefront) != account {
+			res.InLibrary = nil
+		}
+	}
 	if err != nil {
 		s.writeCatalogError(ctx, w, r, err, searchTimeout, nil, "search failed", "term", term, "storefront", storefront)
 		return
@@ -401,36 +420,10 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) artistDiscography(ctx context.Context, storefront, id string) (applemusic.ArtistDiscography, error) {
-	key := storefront + ":" + id
-	now := time.Now()
-	s.artistCacheMu.Lock()
-	if entry, ok := s.artistCache[key]; ok && now.Before(entry.expiresAt) {
-		s.artistCacheMu.Unlock()
-		return entry.disc, nil
-	}
-	s.artistCacheMu.Unlock()
-
-	disc, err := s.catalog.ArtistDiscography(ctx, storefront, id)
-	if err != nil {
-		return applemusic.ArtistDiscography{}, err
-	}
-	s.artistCacheMu.Lock()
-	if s.artistCache == nil {
-		s.artistCache = make(map[string]cachedDiscography)
-	}
-	if len(s.artistCache) >= artistCacheMax {
-		for k, v := range s.artistCache {
-			if !now.Before(v.expiresAt) {
-				delete(s.artistCache, k)
-			}
-		}
-		if len(s.artistCache) >= artistCacheMax {
-			clear(s.artistCache)
-		}
-	}
-	s.artistCache[key] = cachedDiscography{disc: disc, expiresAt: now.Add(artistCacheTTL)}
-	s.artistCacheMu.Unlock()
-	return disc, nil
+	key := discographyKey{storefront: storefront, language: s.currentConfig().Catalog.Language, id: id}
+	return s.artistCache.Do(ctx, key, artistCacheTTL, func(applemusic.ArtistDiscography) int64 { return 1 }, func(fetch context.Context) (applemusic.ArtistDiscography, error) {
+		return s.catalog.ArtistDiscography(fetch, storefront, id)
+	})
 }
 
 // parseSearchTypes reads types, a subset of songs, albums, playlists and

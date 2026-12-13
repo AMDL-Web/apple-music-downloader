@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"amdl/internal/db"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 // The days query parameter of GET /stats: default and inclusive bounds.
@@ -67,6 +69,7 @@ type statsHook struct {
 type statsCache struct {
 	mu      sync.Mutex
 	entries map[int]statsResponse
+	flights schedule.FlightGroup[int, statsResponse]
 }
 
 // get returns the entry for days if it was generated less than statsCacheTTL
@@ -81,17 +84,39 @@ func (c *statsCache) get(days int, now time.Time) (statsResponse, bool) {
 	return entry, true
 }
 
-func (c *statsCache) put(entry statsResponse) {
+func (c *statsCache) put(ctx context.Context, entry statsResponse) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if c.entries == nil {
 		c.entries = make(map[int]statsResponse, 1)
 	}
 	c.entries[entry.Days] = entry
 }
 
-// stats answers GET /stats?days=N. Two requests that miss the cache at the
-// same time both query the store; the later result replaces the earlier.
+// load shares an expensive scan across dashboards. Only the last departing
+// waiter cancels it. Retain the actual scan time, including across UTC midnight.
+func (c *statsCache) load(ctx context.Context, days int, now time.Time, read func(context.Context, time.Time, int) (db.Stats, error)) (statsResponse, error) {
+	if hit, ok := c.get(days, now); ok {
+		return hit, nil
+	}
+	return c.flights.Do(ctx, days, func(fetch context.Context) (statsResponse, error) {
+		if hit, ok := c.get(days, now); ok {
+			return hit, nil
+		}
+		summary, err := read(fetch, now, days)
+		if err != nil {
+			return statsResponse{}, err
+		}
+		result := newStatsResponse(now, days, summary)
+		c.put(fetch, result)
+		return result, nil
+	})
+}
+
+// stats answers GET /stats?days=N.
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	days := statsDefaultDays
 	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
@@ -102,18 +127,11 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 		days = n
 	}
-	now := s.clock().UTC()
-	if cached, ok := s.statsCache.get(days, now); ok {
-		writeJSON(w, http.StatusOK, cached)
-		return
-	}
-	summary, err := s.store.Stats(r.Context(), now, days)
+	resp, err := s.statsCache.load(r.Context(), days, s.clock().UTC(), s.store.Stats)
 	if err != nil {
 		writeStoreError(w, "read stats", err)
 		return
 	}
-	resp := newStatsResponse(now, days, summary)
-	s.statsCache.put(resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 

@@ -361,3 +361,29 @@ func TestDeleteJobPersistsOverviewTombstone(t *testing.T) {
 		t.Fatalf("GetJob after delete err = %v, want sql.ErrNoRows", err)
 	}
 }
+
+func TestQueueOneOffArbitratesOnlyTheActiveKey(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	now := time.Now().UTC()
+	job := domain.Job{ID: "one", Type: "station", Input: "station|us|1", CanonicalKey: "station:us:1", Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now}
+	order, existing, err := store.QueueOneOff(t.Context(), job)
+	if err != nil || existing != "" || order != QueueOrderGap {
+		t.Fatalf("insert: order=%d existing=%s err=%v", order, existing, err)
+	}
+	other := job
+	other.CanonicalKey = "station:us:2"
+	if _, dup, err := store.QueueOneOff(t.Context(), other); err == nil || errors.Is(err, ErrDuplicateActive) || dup != "" {
+		t.Fatalf("ID collision mapped to an active key: %q %v", dup, err)
+	}
+	job.ID = "two"
+	if _, dup, err := store.QueueOneOff(t.Context(), job); err != nil || dup != "one" {
+		t.Fatalf("wrong winner %q err=%v", dup, err)
+	}
+	if err := store.UpdateJobStatus(t.Context(), "one", domain.JobCompleted, now); err != nil {
+		t.Fatal(err)
+	}
+	if n, dup, err := store.QueueOneOff(t.Context(), job); err != nil || n != 2*QueueOrderGap || dup != "" {
+		t.Fatalf("resubmit: order=%d existing=%s err=%v", n, dup, err)
+	}
+}

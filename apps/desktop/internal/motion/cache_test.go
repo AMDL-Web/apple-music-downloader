@@ -321,6 +321,9 @@ func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
 	if n := len(f.started()); n != 2 {
 		t.Errorf("%d decoders started, not the first and a new one", n)
 	}
+	if n := h.asked("a"); n != 1 {
+		t.Errorf("player restart fetched the master %d times", n)
+	}
 }
 
 // A cover actively held by a mounted view survives past idleClose (in MyGo 1.0,
@@ -505,7 +508,7 @@ func TestStartupTrimCompletesBeforeActiveFetchWritesPart(t *testing.T) {
 	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	// Wait for the real startup trimDir spawned by newFakes, then replace
-	// trimDone with a gated channel to prove file() waits before touching dir.
+	// trimDone with a gated channel to prove fetch() waits before touching dir.
 	<-f.trimDone
 	gate := make(chan struct{})
 	f.trimDone = gate
@@ -517,7 +520,7 @@ func TestStartupTrimCompletesBeforeActiveFetchWritesPart(t *testing.T) {
 
 	m := h.master("a")
 	f.Get(m, 512)
-	// Give the load goroutine time to reach file() and block on trimDone.
+	// Give the load goroutine time to reach fetch() and block on trimDone.
 	time.Sleep(15 * time.Millisecond)
 	entries, err := os.ReadDir(f.dir)
 	if err != nil {
@@ -746,5 +749,89 @@ func TestMotionMasterSubscriptionsReclaimedAfterUnmount(t *testing.T) {
 	f.Resume()
 	if got := len(f.masters); got != 0 {
 		t.Fatalf("len(masters) after Pause/Resume = %d, want 0", got)
+	}
+}
+
+func TestMotionDiskHitSurvivesOfflineRestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	h := newHLS(t, fakeMedia)
+	k := key{h.master("offline"), 512}
+	fetch := func(k key) (string, error) {
+		c := New(func(fn func()) { fn() }, dir, nil)
+		defer c.Close()
+		c.http = h.Client()
+		return c.fetch(t.Context(), k, false)
+	}
+	first, err := fetch(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	second, err := fetch(k)
+	if err != nil || second != first {
+		t.Fatalf("offline hit = %q, %v, want %q", second, err, first)
+	}
+	if _, err := fetch(key{k.master, 1024}); err == nil {
+		t.Fatal("another size reused the cached path")
+	}
+	if err := os.Truncate(first, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetch(k); err == nil {
+		t.Fatal("accepted a truncated rendition")
+	}
+}
+
+func TestMotionRepairsTruncatedRendition(t *testing.T) {
+	t.Parallel()
+	h := newHLS(t, fakeMedia)
+	c := New(func(fn func()) { fn() }, t.TempDir(), nil)
+	defer c.Close()
+	c.http = h.Client()
+	k := key{h.master("repair"), 512}
+	path, err := c.fetch(t.Context(), k, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.fetch(t.Context(), k, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, fakeMedia) {
+		t.Fatalf("rendition not repaired, bytes = %d, err = %v", len(got), err)
+	}
+	if _, err := c.fetch(t.Context(), k, false); err != nil || h.asked("repair") != 2 {
+		t.Fatalf("repair wasn't cached: %v, reads = %d", err, h.asked("repair"))
+	}
+}
+
+func TestMotionRejectsDamagedAndLinkedReferences(t *testing.T) {
+	t.Parallel()
+	c := &Cache{dir: t.TempDir()}
+	id := cacheID("rendition")
+	path := filepath.Join(c.dir, id+".mp4")
+	index := c.indexPath(key{"master", 512})
+	if err := os.WriteFile(path, fakeMedia, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index, fmt.Appendf(nil, "%s %d\ntrailing", id, len(fakeMedia)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readIndex(index); err == nil {
+		t.Fatal("accepted a reference with trailing data")
+	}
+	if err := writeIndex(index, path); err != nil {
+		t.Fatal(err)
+	}
+	link := index + ".link"
+	if err := os.Symlink(index, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := c.readIndex(link); err == nil {
+		t.Fatal("followed a symlink instead of rejecting a non-regular reference")
 	}
 }

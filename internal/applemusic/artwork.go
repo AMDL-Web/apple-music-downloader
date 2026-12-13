@@ -2,6 +2,7 @@ package applemusic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -72,8 +73,10 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 	if totalBudget <= 0 {
 		totalBudget = DefaultCoverTotalBudget
 	}
-	budgetCtx, cancelBudget := context.WithTimeout(ctx, totalBudget)
-	defer cancelBudget()
+	// Share the deadline across artwork sources, but let cdnhttp enforce
+	// the remaining budget. A second timer on its parent would turn an
+	// internal cover timeout into a retryable caller deadline.
+	deadline := time.Now().Add(totalBudget)
 
 	sizes := coverSizeFallbacks(size)
 	edge, customClient := c.coverTransportAndClient()
@@ -86,20 +89,19 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if budgetCtx.Err() != nil {
-			break
-		}
 		candidates := make([]string, len(sizes))
 		for i, s := range sizes {
 			candidates[i] = formatArtworkURL(artworkURL, format, s)
 		}
-		remBudget := totalBudget
-		if deadline, ok := budgetCtx.Deadline(); ok {
-			if rem := time.Until(deadline); rem > 0 {
-				remBudget = rem
-			} else {
-				break
+		remBudget := time.Until(deadline)
+		if remBudget <= 0 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			if errors.Is(lastErr, ErrCoverTimeout) {
+				return nil, lastErr
+			}
+			return nil, WrapCoverTimeout(pref, context.DeadlineExceeded)
 		}
 		opts := cdnhttp.CoverFetchOptions{
 			TotalBudget:    remBudget,
@@ -113,7 +115,7 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 			RetryDelay:     c.retryDelay,
 			HTTPClient:     customClient,
 		}
-		data, _, err := cdnhttp.FetchCover(budgetCtx, edge, candidates, opts)
+		data, _, err := cdnhttp.FetchCover(ctx, edge, candidates, opts)
 		if err == nil && len(data) > 0 {
 			return data, nil
 		}

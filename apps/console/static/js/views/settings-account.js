@@ -96,7 +96,7 @@ export function AccountPanel() {
     };
   }, [activeKey]);
 
-  if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} /></div>`;
+  if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} /></div>`;
 
   const w = res && !res.error ? res.data : null;
   const remoteActive = Boolean(w && w.remote && w.remote.active && w.remote.ready);
@@ -174,7 +174,7 @@ export function AccountPanel() {
     ${res && !(w && w.login_supported === false)
       ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
       : null}
-    <${TokenForm} accounts=${accounts} />
+    <${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} />
     ${devicesAccount
       ? html`<${DevicesDialog}
           account=${devicesAccount}
@@ -564,7 +564,7 @@ const TOKEN_SOURCE = { wrapper: 'from Apple ID sign-in', manual: 'given here', n
  * reads a token back; it shows where each account's comes from. With no
  * account listed it targets the wrapper's one account, id wrapper.
  */
-function TokenForm({ accounts }) {
+function TokenForm({ accounts, ready }) {
   const app = useApp();
   const targets = accounts.length ? accounts : [{ id: 'wrapper' }];
   const [id, setId] = useState('');
@@ -573,19 +573,23 @@ function TokenForm({ accounts }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const target = targets.find((a) => a.id === id) || targets[0];
-  // GET /accounts has no row for the wrapper's one account before it lists
-  // any, so its token's source is read on its own.
-  const implicit = !accounts.length;
-  const [implicitInfo, setImplicitInfo] = useState(null);
-  const loadImplicit = () =>
-    getAccountToken('wrapper').then(
-      (body) => setImplicitInfo(body || null),
-      () => setImplicitInfo(null),
-    );
+  // Only the selected account needs a cold lookup. Drop replies that race
+  // an account switch, a mutation or a newer list snapshot.
+  const [detail, setDetail] = useState(null);
   useEffect(() => {
-    if (implicit) loadImplicit();
-  }, [implicit]);
-  const info = (implicit ? implicitInfo : target.media_user_token) || {};
+    setDetail(null);
+    if (!ready || busy || target.media_user_token) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    getAccountToken(target.id, { signal }).then(
+      (body) => { if (!signal.aborted) setDetail({ id: target.id, body }); },
+      (err) => { if (!signal.aborted) setDetail({ id: target.id, error: err }); },
+    );
+    return () => controller.abort();
+  }, [target.id, target.media_user_token, ready, busy]);
+  const cold = !target.media_user_token && detail?.id === target.id ? detail : null;
+  const info = target.media_user_token || cold?.body || {};
+  const failure = error || cold?.error;
   const manual = info.manual || null;
   const run = async (fn, message) => {
     setBusy(true);
@@ -595,7 +599,6 @@ function TokenForm({ accounts }) {
       app.toast({ message, role: 'success' });
       setToken('');
       refreshStatus('accounts');
-      if (implicit) loadImplicit();
     } catch (e) {
       setError(e);
     } finally {
@@ -634,7 +637,7 @@ function TokenForm({ accounts }) {
         <option value="override">Instead of the session token</option>
       </select>
     </div>
-    ${error ? html`<${Notice} role="danger" icon="circle-x"><span>${error.message || String(error)}</span></${Notice}>` : null}
+    ${failure ? html`<${Notice} role="danger" icon="circle-x"><span>${failure.message || String(failure)}</span></${Notice}>` : null}
     <div class="form-actions">
       <${Button} type="submit" variant="primary" icon="key" aria-disabled=${busy || !token.trim() ? 'true' : undefined}>Save token</${Button}>
       ${manual ? html`<${Button} variant="secondary" disabled=${busy} onClick=${() => run(() => clearAccountToken(manual.account || target.id), 'Given token removed')}>Remove given token</${Button}>` : null}

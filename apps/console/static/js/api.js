@@ -159,7 +159,9 @@ export const updateAccount = (id, body) =>
 /** Give an account's media-user-token; mode 'fallback' (used while the wrapper has none) or 'override'. */
 export const setAccountToken = (id, token, mode) =>
   request('PUT', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`, undefined, { body: { token, mode } });
-export const getAccountToken = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`);
+/** Read just the selected account's source if its list entry omitted it. */
+export const getAccountToken = (id, { signal } = {}) =>
+  request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`, undefined, { timeoutMs: LOOKUP_TIMEOUT_MS, signal });
 export const clearAccountToken = (id) => request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/media-user-token`);
 /** Native Apple Music subscription probe for an account: {active, state, expires_at?, reason?, source?}. */
 export const getAccountSubscription = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/subscription`);

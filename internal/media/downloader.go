@@ -344,6 +344,11 @@ func (d *Downloader) validateStorefront(ctx context.Context, storefront, which s
 		// wrapper or its supported-storefront list.
 		return nil
 	}
+	// A healthy local match is authoritative. Keep the full probe for
+	// diagnostics, unknown regions and remote-only accounts.
+	if local, ok := d.wrapper.(interface{ HasReadyLocalAccount(string) bool }); ok && storefront != "" && local.HasReadyLocalAccount(storefront) {
+		return nil
+	}
 	status, err := d.wrapper.Status(ctx)
 	if err != nil {
 		message := fmt.Sprintf("cannot reach the Apple Music engine: %v", err)

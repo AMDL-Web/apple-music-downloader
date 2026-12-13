@@ -50,29 +50,85 @@ func decodeOverrides(raw string) (*config.DownloadOverrides, error) {
 	return parsed, nil
 }
 
+var insertJobSQL = `INSERT INTO runs(id,input,type,storefront,title,artwork_url,artist_name,artist_url,curator_name,release_date,genre,artwork_bg_color,artwork_text_color1,artwork_text_color2,artwork_text_color3,artwork_text_color4,canonical_key,overrides,status,total_items,error,started_at,finished_at,created_at,updated_at,resource_kind,resource_id,trigger,priority,plan,scope,queue_order)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,(` + nextQueueOrderSelect + `)))`
+
+func jobInsertArgs(job domain.Job) ([]any, error) {
+	overrides, err := encodeOverrides(job.Overrides)
+	if err != nil {
+		return nil, err
+	}
+	var queueOrder any
+	if job.QueueOrder != nil {
+		queueOrder = *job.QueueOrder
+	}
+	return []any{job.ID, job.Input, job.Type, job.Storefront, job.Title, job.ArtworkURL, job.ArtistName, job.ArtistURL, job.CuratorName, job.ReleaseDate, job.Genre,
+		job.ArtworkBgColor, job.ArtworkTextColor1, job.ArtworkTextColor2, job.ArtworkTextColor3, job.ArtworkTextColor4, job.CanonicalKey, overrides, string(job.Status), job.TotalItems,
+		job.Error, formatOptionalTime(job.StartedAt), formatOptionalTime(job.FinishedAt), formatTime(job.CreatedAt), formatTime(job.UpdatedAt),
+		nullIfEmpty(string(job.ResourceKind)), nullIfEmpty(job.ResourceID), runTrigger(job.Trigger), job.Priority, job.Plan, planScope(job.Plan), queueOrder}, nil
+}
+
 // CreateJob inserts a new run row. An empty Trigger stores manual; an empty
 // ResourceKind or ResourceID stores NULL (stations and record-less history). Its item counters are not stored; reads
 // derive them from run_items. A nil QueueOrder puts the job at the end of the
 // run order (NextQueueOrder). ErrDuplicateActive reports a canonical_key or a
 // record that another queued or running run already holds.
 func (s *Store) CreateJob(ctx context.Context, job domain.Job) error {
-	overrides, err := encodeOverrides(job.Overrides)
+	args, err := jobInsertArgs(job)
 	if err != nil {
 		return err
 	}
-	var queueOrder any
-	if job.QueueOrder != nil {
-		queueOrder = *job.QueueOrder
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO runs(id,input,type,storefront,title,artwork_url,artist_name,artist_url,curator_name,release_date,genre,artwork_bg_color,artwork_text_color1,artwork_text_color2,artwork_text_color3,artwork_text_color4,canonical_key,overrides,status,total_items,error,started_at,finished_at,created_at,updated_at,resource_kind,resource_id,trigger,priority,plan,scope,queue_order)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,(`+nextQueueOrderSelect+`)))`, job.ID, job.Input, job.Type, job.Storefront, job.Title, job.ArtworkURL, job.ArtistName, job.ArtistURL, job.CuratorName, job.ReleaseDate, job.Genre,
-		job.ArtworkBgColor, job.ArtworkTextColor1, job.ArtworkTextColor2, job.ArtworkTextColor3, job.ArtworkTextColor4, job.CanonicalKey, overrides, string(job.Status), job.TotalItems,
-		job.Error, formatOptionalTime(job.StartedAt), formatOptionalTime(job.FinishedAt), formatTime(job.CreatedAt), formatTime(job.UpdatedAt),
-		nullIfEmpty(string(job.ResourceKind)), nullIfEmpty(job.ResourceID), runTrigger(job.Trigger), job.Priority, job.Plan, planScope(job.Plan), queueOrder)
+	_, err = s.db.ExecContext(ctx, insertJobSQL, args...)
 	if err != nil && isUniqueConstraintErr(err) {
 		return ErrDuplicateActive
 	}
 	return err
+}
+
+// Match the predicate of idx_runs_active_key exactly. SQLite can use the
+// partial index both to arbitrate the insert and to identify the winner.
+const activeKeyPredicate = `status IN ('queued','running') AND canonical_key <> ''`
+const activeJobIDSQL = `SELECT id FROM runs WHERE canonical_key=? AND ` + activeKeyPredicate
+
+// ActiveJobID returns the active input's ID, or "" when there is none.
+func (s *Store) ActiveJobID(ctx context.Context, key string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, activeJobIDSQL, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// QueueOneOff appends a recordless run in one statement on the common path.
+// A conflict specifically on its active key returns the existing ID within
+// the same transaction. Other constraints and failures remain errors.
+func (s *Store) QueueOneOff(ctx context.Context, job domain.Job) (order int64, existing string, err error) {
+	if job.CanonicalKey == "" || job.ResourceID != "" || job.Status != domain.JobQueued {
+		return 0, "", errors.New("queue one-off: expected a queued, keyed run without a record")
+	}
+	args, err := jobInsertArgs(job)
+	if err != nil {
+		return 0, "", err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	defer tx.Rollback()
+	stmt := insertJobSQL + ` ON CONFLICT(canonical_key) WHERE ` + activeKeyPredicate + ` DO NOTHING RETURNING queue_order`
+	err = tx.QueryRowContext(ctx, stmt, args...).Scan(&order)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, activeJobIDSQL, job.CanonicalKey).Scan(&existing)
+		return 0, existing, err
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, "", err
+	}
+	return order, "", nil
 }
 
 // jobBaseColumns selects all persisted columns of runs j without the four

@@ -156,7 +156,7 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
 	read := s.readStorefront(ctx, parsed)
-	resp, err := s.previewLink(ctx, read, s.tokens.TokenFor(cfg, read.Storefront).Value)
+	resp, err := s.previewLink(ctx, read)
 	switch {
 	case err == nil:
 		resp.lookupLinkFields = link
@@ -258,7 +258,7 @@ func songLookupResponse(song applemusic.Song) lookupResponse {
 // previewLink reads the catalog metadata of parsed, filling the display fields
 // the way the job pipeline fills a job's (internal/media resolveCollection),
 // but from the lightest read that has them.
-func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, mediaUserToken string) (lookupResponse, error) {
+func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (lookupResponse, error) {
 	var resp lookupResponse
 	switch parsed.Type {
 	case applemusic.TypeSong:
@@ -281,7 +281,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, m
 		resp.TrackCount = len(album.Tracks)
 		resp.ContentRating, resp.AppleDigitalMaster, resp.AudioTraits = album.ContentRating, album.AppleDigitalMaster, album.AudioTraits
 	case applemusic.TypePlaylist:
-		playlist, err := s.catalog.Playlist(ctx, parsed.Storefront, parsed.ID, mediaUserToken)
+		playlist, err := s.catalog.Playlist(ctx, parsed.Storefront, parsed.ID, s.tokens.PlaylistCoverToken(ctx, parsed.Storefront, parsed.ID))
 		if err != nil {
 			return resp, err
 		}

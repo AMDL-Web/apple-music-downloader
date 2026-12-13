@@ -114,26 +114,18 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 		fileCfg      = config.Default()
 		fileExplicit map[string]bool
 	)
-	if opts.ConfigPath != "" {
-		if _, statErr := os.Stat(opts.ConfigPath); statErr == nil {
-			fileExists = true
-			rawPeek, readErr := os.ReadFile(opts.ConfigPath)
-			if readErr != nil {
-				return nil, fmt.Errorf("load config: %w", readErr)
-			}
-			fileIsGen = config.IsGeneratedFile(rawPeek)
-			if opts.LocalMode && fileIsGen {
-				fileCfg, fileExplicit, res.droppedKeys, fileRaw, err = config.LoadPartialGenerated(opts.ConfigPath)
-			} else {
-				res.retiredKeys = config.RetiredKeys(opts.ConfigPath)
-				fileCfg, fileExplicit, fileRaw, err = config.LoadPartial(opts.ConfigPath)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("load config: %w", err)
-			}
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("stat config %s: %w", opts.ConfigPath, statErr)
+	fileRaw, fileExists, err = readOptionalFile(opts.ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	if fileExists {
+		fileIsGen = config.IsGeneratedFile(fileRaw)
+		parsed, err := config.ParsePartial(opts.ConfigPath, fileRaw, opts.LocalMode && fileIsGen)
+		if err != nil {
+			return nil, fmt.Errorf("load config: %w", err)
 		}
+		fileCfg, fileExplicit = parsed.Config, parsed.Explicit
+		res.retiredKeys, res.droppedKeys = parsed.Retired, parsed.Dropped
 	}
 
 	// Loopback server.listen repair (e.g. Docker container upgrading an old
@@ -149,20 +141,13 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 
 	// 4. Validate optional hooks.yaml early so a broken hooks file fails fast
 	// before creating data directories or opening amdl.db.
-	var (
-		hooksFileExists bool
-		parsedHooks     hooks.Config
-	)
-	if opts.HooksPath != "" {
-		if _, statErr := os.Stat(opts.HooksPath); statErr == nil {
-			hooksFileExists = true
-			parsedHooks, err = hooks.LoadConfig(opts.HooksPath)
-			if err != nil {
-				return nil, fmt.Errorf("load hooks config %s: %w", opts.HooksPath, err)
-			}
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("load hooks config %s: %w", opts.HooksPath, statErr)
-		}
+	var parsedHooks hooks.Config
+	hooksRaw, hooksFileExists, err := readOptionalFile(opts.HooksPath)
+	if err == nil && hooksFileExists {
+		parsedHooks, err = hooks.ParseConfig(hooksRaw)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load hooks config %s: %w", opts.HooksPath, err)
 	}
 
 	// 5. Resolve bootstrap keys (CLI > env > config.yaml > --init > Default).
@@ -467,10 +452,8 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 		if len(execEntries) == 0 && !alternateDB {
 			// Safe to archive hooks.yaml when it contains no exec hooks and we
 			// are migrating the installation's primary database.
-			if rawHooks, readErr := os.ReadFile(opts.HooksPath); readErr == nil {
-				if err := archiveMigratedFile(opts.HooksPath, rawHooks); err != nil {
-					res.migrationWarns = append(res.migrationWarns, fmt.Sprintf("could not archive %s after migrating webhooks to amdl.db: %v", opts.HooksPath, err))
-				}
+			if err := archiveMigratedFile(opts.HooksPath, hooksRaw); err != nil {
+				res.migrationWarns = append(res.migrationWarns, fmt.Sprintf("could not archive %s after migrating webhooks to amdl.db: %v", opts.HooksPath, err))
 			}
 		} else if len(execEntries) == 0 && alternateDB {
 			res.migrationWarns = append(res.migrationWarns, fmt.Sprintf("keeping legacy %s intact because database.path targets an alternate database (%s)", opts.HooksPath, dbPath))
@@ -515,8 +498,7 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 // read-only / bind-mounted paths it returns a warning and leaves the file intact.
 func archiveAndSlimLegacyConfig(opts Options, fileCfg config.Config, fileExplicit map[string]bool, raw []byte) (activePath string, remainingExplicit map[string]bool, warn string) {
 	path := opts.ConfigPath
-	backupPath := path + ".migrated"
-	if err := config.CopyFileBackup(backupPath, raw); err != nil {
+	if err := config.BackupMigration(path, raw); err != nil {
 		return path, fileExplicit, fmt.Sprintf("migrated settings to amdl.db, but could not back up %s (%v); keys in %s remain active as read-only file overrides until removed", path, err, path)
 	}
 
@@ -577,11 +559,22 @@ func sameFilePathOS(a, b string, caseInsensitive bool) bool {
 }
 
 func archiveMigratedFile(path string, raw []byte) error {
-	if err := config.CopyFileBackup(path+".migrated", raw); err != nil {
+	if err := config.BackupMigration(path, raw); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+func readOptionalFile(path string) ([]byte, bool, error) {
+	if path == "" {
+		return nil, false, nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	return raw, err == nil, err
 }

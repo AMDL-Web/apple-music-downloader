@@ -31,9 +31,12 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 // not validate leaves the previous snapshot in place; the response is still
 // 200 and reload_error says why, because the request itself succeeded.
 func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
+	prevWrapper := s.currentConfig().Wrapper
 	reloadErr := s.cfg.Reload()
 	s.applyLoggingConfig()
-	s.applyWrapperConfig(r.Context())
+	if reloadErr == nil && s.currentConfig().Wrapper != prevWrapper {
+		s.applyWrapperConfig(r.Context())
+	}
 	s.writeConfigView(w, reloadErr)
 }
 

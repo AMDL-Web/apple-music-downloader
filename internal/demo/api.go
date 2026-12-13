@@ -54,6 +54,21 @@ func (b *Backend) handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, list)
 	})
+	m.HandleFunc("GET /api/v1/accounts/{account_id}/media-user-token", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("account_id")
+		b.mu.Lock()
+		in, enabled := b.signedIn, b.accountEnabled
+		b.mu.Unlock()
+		if id != domain.ImplicitAccountID && (!in || id != demoAccountID) {
+			writeError(w, http.StatusNotFound, "account_not_found", "no account has id "+id)
+			return
+		}
+		source := "none"
+		if in && enabled && id == demoAccountID {
+			source = "wrapper"
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"source": source})
+	})
 	m.HandleFunc("PATCH /api/v1/accounts/{account_id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("account_id") != demoAccountID {
 			writeError(w, http.StatusNotFound, "account_not_found", "no account has id "+r.PathValue("account_id"))

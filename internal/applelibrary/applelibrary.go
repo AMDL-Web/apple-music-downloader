@@ -132,6 +132,7 @@ type Progress struct {
 // AppleLibraryAccountStatus schema that Engine knows.
 type Status struct {
 	Available      bool           `json:"available"`
+	TokenPending   bool           `json:"token_pending,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
 	State          string         `json:"state"`
 	Current        *Progress      `json:"current,omitempty"`
@@ -209,9 +210,9 @@ type Engine struct {
 	lastRun *Run
 	// lastFullAt is the end of the last successful full pass.
 	lastFullAt *time.Time
-	// refused is the digest of the token Apple last refused; a different
-	// token clears it.
-	refused [sha256.Size]byte
+	// A refusal and the failure backoff only apply to the login that ran.
+	lastLogin <-chan struct{}
+	refused   [sha256.Size]byte
 	// capNoted holds the lists whose page cap is already logged.
 	capNoted map[string]bool
 	loaded   bool
@@ -263,10 +264,10 @@ func (e *Engine) loop(ctx context.Context, every time.Duration) {
 	defer timer.Stop()
 	for {
 		if mode := e.due(); mode != "" {
-			if token := e.token(); token != "" && !e.isRefused(token) {
+			if pass := e.tokens.BeginPass(ctx, e.account); pass != nil && !e.isRefused(pass.Initial()) {
 				if e.begin(mode, TriggerSchedule) == nil {
 					e.passes.Add(1)
-					e.pass(ctx, token)
+					e.pass(ctx, pass)
 				}
 			}
 		}
@@ -314,7 +315,7 @@ func (e *Engine) due() string {
 		return ""
 	}
 	now := e.now()
-	if e.lastRun != nil && !e.lastRun.OK && e.lastRun.FinishedAt != nil && now.Sub(*e.lastRun.FinishedAt) < failureBackoff {
+	if e.lastRun != nil && !e.lastRun.OK && e.lastLoginCurrentLocked() && e.lastRun.FinishedAt != nil && now.Sub(*e.lastRun.FinishedAt) < failureBackoff {
 		return ""
 	}
 	if e.lastFullAt == nil {
@@ -330,12 +331,23 @@ func (e *Engine) due() string {
 	return ""
 }
 
-func (e *Engine) token() string { return e.tokens.Account(e.cfg.Get(), e.account).Value }
+func (e *Engine) token(ctx context.Context) string {
+	return e.tokens.AccountContext(ctx, e.cfg.Get(), e.account).Value
+}
+
+func (e *Engine) lastLoginCurrentLocked() bool {
+	select {
+	case <-e.lastLogin:
+		return false
+	default:
+		return true
+	}
+}
 
 func (e *Engine) isRefused(token string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.refused == sha256.Sum256([]byte(token))
+	return e.lastLoginCurrentLocked() && e.refused == sha256.Sum256([]byte(token))
 }
 
 // begin claims the single pass slot.
@@ -365,8 +377,8 @@ func (e *Engine) Trigger(ctx context.Context, mode string) (Status, error) {
 	if !e.isEnabled() {
 		return e.Status(ctx), UnavailableError{Reason: ReasonDisabled}
 	}
-	token := e.token()
-	if token == "" {
+	pass := e.tokens.BeginPass(ctx, e.account)
+	if pass == nil {
 		return e.Status(ctx), UnavailableError{Reason: ReasonNoToken}
 	}
 	if err := e.begin(mode, TriggerManual); err != nil {
@@ -379,7 +391,7 @@ func (e *Engine) Trigger(ctx context.Context, mode string) (Status, error) {
 		base = context.Background()
 	}
 	e.passes.Add(1)
-	go e.pass(base, token)
+	go e.pass(base, pass)
 	return e.Status(ctx), nil
 }
 
@@ -390,15 +402,15 @@ func (e *Engine) SyncNow(ctx context.Context, mode string) (Run, error) {
 	if !e.isEnabled() {
 		return Run{}, UnavailableError{Reason: ReasonDisabled}
 	}
-	token := e.token()
-	if token == "" {
+	pass := e.tokens.BeginPass(ctx, e.account)
+	if pass == nil {
 		return Run{}, UnavailableError{Reason: ReasonNoToken}
 	}
 	if err := e.begin(mode, TriggerManual); err != nil {
 		return Run{}, err
 	}
 	e.passes.Add(1)
-	return e.pass(ctx, token), nil
+	return e.pass(ctx, pass), nil
 }
 
 // Running reports the id of the pass under way, "" when idle.
@@ -416,7 +428,12 @@ func (e *Engine) Running() string {
 func (e *Engine) Status(ctx context.Context) Status {
 	e.load(ctx)
 	cfg := e.cfg.Get().AppleLibrary
-	token := e.token()
+	enabled := e.isEnabled()
+	var token usertoken.Token
+	known := true
+	if enabled {
+		token, known = e.tokens.Snapshot(e.account)
+	}
 	counts, err := e.store.AppleLibraryCounts(ctx, e.account)
 	if err != nil {
 		counts = map[string]int{}
@@ -430,12 +447,14 @@ func (e *Engine) Status(ctx context.Context) Status {
 	defer e.mu.Unlock()
 	st := Status{Available: true, State: "idle", Counts: counts, LastFullSyncAt: e.lastFullAt}
 	switch {
-	case !e.isEnabled():
+	case !enabled:
 		st.Available, st.Reason = false, ReasonDisabled
-	case token == "":
-		st.Available, st.Reason = false, ReasonNoToken
-	case e.refused == sha256.Sum256([]byte(token)):
+	case e.lastLoginCurrentLocked() && e.refused != ([sha256.Size]byte{}) && (token.Value == "" || e.refused == sha256.Sum256([]byte(token.Value))):
 		st.Available, st.Reason = false, ReasonTokenRefused
+	case !known:
+		st.TokenPending = true
+	case token.Value == "":
+		st.Available, st.Reason = false, ReasonNoToken
 	}
 	if e.lastRun != nil {
 		run := *e.lastRun
@@ -472,7 +491,7 @@ func (e *Engine) nextSyncLocked(cfg config.AppleLibraryConfig) *time.Time {
 	if cfg.SyncIntervalMinutes > 0 {
 		consider(e.lastRun.FinishedAt.Add(time.Duration(cfg.SyncIntervalMinutes) * time.Minute))
 	}
-	if next != nil && !e.lastRun.OK {
+	if next != nil && !e.lastRun.OK && e.lastLoginCurrentLocked() {
 		if retry := e.lastRun.FinishedAt.Add(failureBackoff); next.Before(retry) {
 			next = &retry
 		}
@@ -491,9 +510,16 @@ func (e *Engine) List(ctx context.Context, q Query) (Page, error) {
 	}
 	state := e.kindState(ctx, q.Kind)
 	if state.FullAt == nil && total == 0 && q.Q == "" {
-		if st := e.Status(ctx); !st.Available {
-			if counts := st.Counts; counts["albums"]+counts["songs"]+counts["playlists"]+counts["artists"] == 0 {
+		st := e.Status(ctx)
+		if counts := st.Counts; counts["albums"]+counts["songs"]+counts["playlists"]+counts["artists"] == 0 {
+			if !st.Available {
 				return Page{}, UnavailableError{Reason: st.Reason}
+			}
+			if st.TokenPending && e.token(ctx) == "" {
+				if err := ctx.Err(); err != nil {
+					return Page{}, err
+				}
+				return Page{}, UnavailableError{Reason: ReasonNoToken}
 			}
 		}
 	}

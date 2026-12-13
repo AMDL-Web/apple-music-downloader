@@ -33,6 +33,12 @@ func TestTokenAndStorefrontFollowTheAccount(t *testing.T) {
 	if lastToken(calls) != strings.Repeat("J", 100) {
 		t.Fatalf("a jp job read with %q…, want the jp account's token", lastToken(calls)[:1])
 	}
+	if _, err := d.resolveCollection(t.Context(), applemusic.ParsedURL{Storefront: "us", Type: applemusic.TypePlaylist, ID: "pl.u-abc"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if lastToken(calls) != strings.Repeat("U", 100) {
+		t.Fatal("shared playlist cover used the previous storefront's token")
+	}
 	ctx := context.Background()
 	if sf, err := d.RunStorefront(ctx, "jp"); err != nil || sf != "jp" {
 		t.Fatalf("pinned = %q, %v", sf, err)

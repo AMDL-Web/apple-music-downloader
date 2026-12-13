@@ -65,46 +65,63 @@ func LoadPartial(path string) (Config, map[string]bool, []byte, error) {
 	if err != nil {
 		return Default(), nil, nil, err
 	}
-	cleaned, _ := dropRetiredKeys(raw)
-	cfg, err := decodeBytes(path, cleaned)
-	if err != nil {
-		return Default(), nil, raw, err
-	}
-	return cfg, explicitKeys(cleaned), raw, nil
+	parsed, err := ParsePartial(path, raw, false)
+	return parsed.Config, parsed.Explicit, raw, err
 }
 
-// LoadPartialGenerated is LoadPartial for a client-generated legacy config.yaml
-// (internal/local): unknown keys from older builds are dropped and reported
-// rather than failing startup.
+// LoadPartialGenerated accepts unknown keys in a legacy generated config.
 func LoadPartialGenerated(path string) (Config, map[string]bool, []string, []byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Default(), nil, nil, nil, err
 	}
-	cleaned, _ := dropRetiredKeys(raw)
-	unknown := unknownKeys(cleaned)
-	if len(unknown) > 0 {
-		var doc map[string]any
-		if err := yaml.Unmarshal(cleaned, &doc); err != nil {
-			return Default(), nil, nil, raw, fmt.Errorf("decode %s: %w", path, err)
-		}
-		for _, key := range unknown {
-			section, leaf, ok := strings.Cut(key, ".")
-			if !ok {
-				delete(doc, section)
-			} else if m, isMap := doc[section].(map[string]any); isMap {
-				delete(m, leaf)
+	parsed, err := ParsePartial(path, raw, true)
+	return parsed.Config, parsed.Explicit, parsed.Dropped, raw, err
+}
+
+// Partial contains the settings and diagnostics of one configuration snapshot.
+type Partial struct {
+	Config   Config
+	Explicit map[string]bool
+	Retired  []RetiredKey
+	Dropped  []string
+}
+
+// ParsePartial decodes a file already read by the caller. Only client-generated
+// files in local mode may discard settings unknown to the current version.
+func ParsePartial(path string, raw []byte, allowUnknown bool) (Partial, error) {
+	p := Partial{Config: Default()}
+	cleaned, removed := dropRetiredKeys(raw)
+	if !allowUnknown {
+		p.Retired = retiredReplacements(removed)
+	} else {
+		unknown := unknownKeys(cleaned)
+		p.Dropped = unknown
+		if len(unknown) > 0 {
+			var doc map[string]any
+			if err := yaml.Unmarshal(cleaned, &doc); err != nil {
+				return p, fmt.Errorf("decode %s: %w", path, err)
+			}
+			for _, key := range unknown {
+				section, leaf, ok := strings.Cut(key, ".")
+				if !ok {
+					delete(doc, section)
+				} else if m, isMap := doc[section].(map[string]any); isMap {
+					delete(m, leaf)
+				}
+			}
+			var err error
+			if cleaned, err = yaml.Marshal(doc); err != nil {
+				return p, err
 			}
 		}
-		if cleaned, err = yaml.Marshal(doc); err != nil {
-			return Default(), nil, nil, raw, err
-		}
 	}
-	cfg, err := decodeBytes(path, cleaned)
+	cfg, err := decodeCleaned(path, cleaned)
 	if err != nil {
-		return Default(), nil, unknown, raw, err
+		return p, err
 	}
-	return cfg, explicitKeys(cleaned), unknown, raw, nil
+	p.Config, p.Explicit = cfg, explicitKeys(cleaned)
+	return p, nil
 }
 
 // explicitKeys returns every known dotted key explicitly present in raw.
@@ -164,9 +181,17 @@ func WriteBootstrapFile(path, listen, dbPath string) error {
 	return writeFileAtomic(path, append([]byte(bootstrapFileHeader), out...), 0o600)
 }
 
-// CopyFileBackup copies raw to dst with mode 0o600 only if dst does not already
-// exist, preserving the original pre-migration file across retries.
-func CopyFileBackup(dst string, raw []byte) error {
+// BackupMigration preserves the original snapshot across retries. Recheck
+// only when about to archive or rewrite the source after database work.
+func BackupMigration(path string, raw []byte) error {
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, raw) {
+		return fmt.Errorf("%s changed during migration; leaving it in place", path)
+	}
+	dst := path + ".migrated"
 	exists, err := fileExists(dst)
 	if err != nil || exists {
 		return err

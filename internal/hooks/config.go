@@ -162,11 +162,11 @@ func LoadConfig(path string) (Config, error) {
 		}
 		return Default(), err
 	}
-	return parseConfig(raw)
+	return ParseConfig(raw)
 }
 
-// parseConfig decodes and validates the contents of a hooks.yaml.
-func parseConfig(raw []byte) (Config, error) {
+// ParseConfig decodes and validates the contents of a hooks.yaml.
+func ParseConfig(raw []byte) (Config, error) {
 	cfg := Default()
 	if removed := removedKeys(raw); len(removed) > 0 {
 		return cfg, fmt.Errorf("removed hooks key(s) %s; every hook now gets the payload and runs with a fixed %s timeout and at most %d hooks at once, see %s",

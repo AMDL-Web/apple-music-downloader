@@ -112,12 +112,8 @@ func Inspect(dirs Dirs) Status {
 	)
 	if raw, err := os.ReadFile(legacyPath); err == nil {
 		fileIsGen = config.IsGeneratedFile(raw)
-		if fileIsGen {
-			if cfg, explicit, _, _, err := config.LoadPartialGenerated(legacyPath); err == nil {
-				fileExists, fileCfg, fileExplicit = true, cfg, explicit
-			}
-		} else if cfg, explicit, _, err := config.LoadPartial(legacyPath); err == nil {
-			fileExists, fileCfg, fileExplicit = true, cfg, explicit
+		if parsed, err := config.ParsePartial(legacyPath, raw, fileIsGen); err == nil {
+			fileExists, fileCfg, fileExplicit = true, parsed.Config, parsed.Explicit
 		}
 		if fileExists && fileExplicit["database.path"] && fileCfg.Database.Path != "" {
 			dbPath = fileCfg.Database.Path
@@ -166,24 +162,16 @@ func (b Backend) EnsureInitialized(ctx context.Context) (retErr error) {
 		legacyIsGen    bool
 		legacyRaw      []byte
 	)
-	if rawPeek, readErr := os.ReadFile(legacyPath); readErr == nil {
+	if raw, readErr := os.ReadFile(legacyPath); readErr == nil {
 		legacyExists = true
-		legacyIsGen = config.IsGeneratedFile(rawPeek)
-		if legacyIsGen {
-			var dropped []string
-			legacyCfg, legacyExplicit, dropped, legacyRaw, err = config.LoadPartialGenerated(legacyPath)
-			if err != nil {
-				return fmt.Errorf("read %s: %w", legacyPath, err)
-			}
-			if len(dropped) > 0 && b.LogOutput != nil {
-				fmt.Fprintf(b.LogOutput, "config.yaml: dropped %s, which this version no longer has (%s)\n",
-					strings.Join(dropped, ", "), config.UpgradeGuide)
-			}
-		} else {
-			legacyCfg, legacyExplicit, legacyRaw, err = config.LoadPartial(legacyPath)
-			if err != nil {
-				return fmt.Errorf("read %s: %w", legacyPath, err)
-			}
+		legacyIsGen = config.IsGeneratedFile(raw)
+		parsed, err := config.ParsePartial(legacyPath, raw, legacyIsGen)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", legacyPath, err)
+		}
+		legacyCfg, legacyExplicit, legacyRaw = parsed.Config, parsed.Explicit, raw
+		if len(parsed.Dropped) > 0 && b.LogOutput != nil {
+			fmt.Fprintf(b.LogOutput, "config.yaml: dropped %s, which this version no longer has (%s)\n", strings.Join(parsed.Dropped, ", "), config.UpgradeGuide)
 		}
 		if legacyExplicit["database.path"] && legacyCfg.Database.Path != "" {
 			dbPath = legacyCfg.Database.Path
@@ -220,12 +208,16 @@ func (b Backend) EnsureInitialized(ctx context.Context) (retErr error) {
 		if _, err := store.ImportLegacyConfig(ctx, entries); err != nil {
 			return err
 		}
-		if err := config.CopyFileBackup(legacyPath+".migrated", legacyRaw); err == nil {
+		archiveErr := config.BackupMigration(legacyPath, legacyRaw)
+		if archiveErr == nil {
 			if sameLocalPath(dbPath, b.Dirs.DBPath()) {
-				_ = os.Remove(legacyPath)
+				archiveErr = os.Remove(legacyPath)
 			} else {
-				_ = config.WriteBootstrapFile(legacyPath, "", dbPath)
+				archiveErr = config.WriteBootstrapFile(legacyPath, "", dbPath)
 			}
+		}
+		if archiveErr != nil && b.LogOutput != nil {
+			fmt.Fprintf(b.LogOutput, "could not archive %s after migration: %v\n", legacyPath, archiveErr)
 		}
 	}
 

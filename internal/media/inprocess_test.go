@@ -297,3 +297,42 @@ func TestWrapperOnlyLyricsResolvesStorefrontDefaultLanguage(t *testing.T) {
 		t.Fatalf("lookup-error fallback opts = %+v, want empty language", gotOpts)
 	}
 }
+
+type rejectingLyrics struct{ recordingPlayback }
+type lyricsKey struct{}
+
+func (r rejectingLyrics) SongLyrics(ctx context.Context, token, _, _, _ string) (string, error) {
+	r.record("lyrics", token)
+	if pass := usertoken.BoundPass(ctx, token); pass != nil {
+		// The SDK passes request-scoped rejection information into renewal.
+		if _, err := pass.Refresh(context.WithValue(ctx, lyricsKey{}, true), token); err != nil {
+			return "", err
+		}
+	}
+	return "", tokenRejected{}
+}
+func TestLyricsRefusalDoesNotRestartNativeExchangeInWrapper(t *testing.T) {
+	t.Parallel()
+	calls := &callLog{}
+	d := inProcessDownloader("", rejectingLyrics{recordingPlayback{calls: calls, storefront: "jp"}}, calls)
+	tokens := usertoken.New()
+	defer tokens.Close()
+	tokens.UseNative(usertoken.NativeSource{Fetch: func(ctx context.Context, _ string, force bool) (wrapper.TokenReply, error) {
+		if force {
+			if ctx.Value(lyricsKey{}) != true {
+				t.Error("renewal lost rejection metadata")
+			}
+			calls.add("renew")
+			return wrapper.TokenReply{MusicToken: inProcessTestToken + "B"}, nil
+		}
+		return wrapper.TokenReply{MusicToken: inProcessTestToken}, nil
+	}})
+	d.tokens = tokens
+	_, err := (realMedia{d: d}).lyrics(t.Context(), "1", lyricsRequest(d.cfg, true))
+	if !applemusic.IsUserTokenRejected(err) || !slices.Equal(calls.list(), []string{"storefront", "lyrics", "renew"}) {
+		t.Fatalf("calls=%v err=%v", calls.list(), err)
+	}
+	if token, _ := tokens.Snapshot(tokens.DefaultAccount()); token.Value != "" {
+		t.Fatal("second refused credential is still available")
+	}
+}

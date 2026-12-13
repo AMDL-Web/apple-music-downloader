@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strconv"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -268,4 +272,82 @@ func TestSearchISRCListsAllEditionsWithPaginationAndValidation(t *testing.T) {
 	// Invalid ISRC syntax -> 400.
 	recBad := requestJSON(t, srv, http.MethodGet, "/api/v1/search?term=isrc:bad", "")
 	assertErrorCode(t, recBad, http.StatusBadRequest, CodeInvalidRequest)
+}
+
+func TestArtistPagesKeepHotSnapshotsAndIsolateLanguage(t *testing.T) {
+	t.Parallel()
+	catalog := &fakeCatalog{t: t, discography: &applemusic.ArtistDiscography{Artist: applemusic.Artist{ID: "1"}}}
+	s := newServer(t, Deps{Catalog: catalog})
+	get := func(region, id string) {
+		t.Helper()
+		if _, err := s.artistDiscography(t.Context(), region, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range artistCacheMax {
+		get("us", strconv.Itoa(i+1))
+	}
+	get("us", "1")
+	get("us", "extra")
+	get("us", "1")
+	if len(catalog.calls) != artistCacheMax+1 {
+		t.Fatalf("another artist evicted the hot snapshot; calls=%d", len(catalog.calls))
+	}
+	get("jp", "1")
+	cfg := s.currentConfig()
+	cfg.Catalog.Language = "ja-JP"
+	s.cfg.Set(cfg)
+	get("us", "1")
+	if len(catalog.calls) != artistCacheMax+3 {
+		t.Fatalf("reused results across storefronts or languages; calls=%d", len(catalog.calls))
+	}
+}
+
+type heldArtistCatalog struct {
+	*fakeCatalog
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (c *heldArtistCatalog) ArtistDiscography(ctx context.Context, _, _ string) (applemusic.ArtistDiscography, error) {
+	c.calls.Add(1)
+	select {
+	case <-c.release:
+		return applemusic.ArtistDiscography{Artist: applemusic.Artist{ID: "1"}}, nil
+	case <-ctx.Done():
+		return applemusic.ArtistDiscography{}, ctx.Err()
+	}
+}
+
+func TestConcurrentArtistPagesShareOneSnapshot(t *testing.T) {
+	t.Parallel()
+	catalog := &heldArtistCatalog{fakeCatalog: &fakeCatalog{t: t}}
+	s := newServer(t, Deps{Catalog: catalog})
+	synctest.Test(t, func(t *testing.T) {
+		catalog.release = make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		read := func(ctx context.Context) error { _, err := s.artistDiscography(ctx, "us", "1"); return err }
+		left := make(chan error, 1)
+		go func() { left <- read(ctx) }()
+		synctest.Wait()
+		results := make(chan error, 8)
+		for range cap(results) {
+			go func() { results <- read(t.Context()) }()
+		}
+		synctest.Wait()
+		cancel()
+		if err := <-left; err != context.Canceled {
+			t.Fatalf("canceled reader: %v", err)
+		}
+		close(catalog.release)
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if catalog.calls.Load() != 1 {
+			t.Fatalf("fetches=%d", catalog.calls.Load())
+		}
+	})
 }

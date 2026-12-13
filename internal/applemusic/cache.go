@@ -14,6 +14,7 @@ const (
 
 	searchCacheTTL        = 60 * time.Second
 	songCacheTTL          = 2 * time.Minute
+	stationCacheTTL       = 30 * time.Second
 	albumCacheTTL         = 2 * time.Minute
 	artistCacheTTL        = 5 * time.Minute
 	motionArtworkCacheTTL = 30 * time.Minute
@@ -35,7 +36,7 @@ type catalogCacheKey struct {
 
 // catalogCache is a process-wide byte-bounded LRU + TTL cache with
 // waiter-isolated singleflight coalescing for immutable/short-lived catalog
-// reads (songs, albums, artists, motion artwork), backed by ampapi.Cache.
+// reads (songs, albums, artists, stations, motion artwork), backed by ampapi.Cache.
 type catalogCache = ampapi.Cache[catalogCacheKey, any]
 
 func newCatalogCache() *catalogCache {
@@ -100,6 +101,11 @@ func artistCacheBytes(v any) int64 {
 		n += 16 + len(g)
 	}
 	return int64(n)
+}
+
+func stationCacheBytes(v any) int64 {
+	s := v.(StationInfo)
+	return int64(256 + len(s.ID) + len(s.Name) + len(s.Format) + len(s.ArtworkURL))
 }
 
 func motionCacheBytes(v any) int64 {

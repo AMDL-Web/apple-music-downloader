@@ -644,3 +644,15 @@ func TestDeletionWhilePagingRetainsCheckpointForRetry(t *testing.T) {
 		t.Fatalf("retry missed an album: %d writes, %v", store.writes, jobs.batches)
 	}
 }
+
+func TestTickAcquiresOneCredentialPerPass(t *testing.T) {
+	t.Parallel()
+	lib := &fakeLibrary{}
+	w := newWatcher(t, lib, &fakeStore{}, &fakeSubmitter{}, nil)
+	var reads int
+	w.tokens = usertoken.NewReading(func(string) (string, error) { reads++; return strings.Repeat("A", 32), nil })
+	w.tick(t.Context())
+	if reads != 1 || lib.pageCalls != 1 {
+		t.Fatalf("credential reads=%d library pages=%d", reads, lib.pageCalls)
+	}
+}

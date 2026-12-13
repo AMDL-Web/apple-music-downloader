@@ -92,10 +92,49 @@ func (s *Store) searchStorefrontFor(term string) string {
 	return s.searchStorefront()
 }
 
-// searchKey keys an answer of the search or of an artist by the region it
-// was read in, so a switch back finds its own hits.
+// browseOwner distinguishes account-specific library marks and implicit
+// storefronts across a change of the active or default account.
+func (s *Store) browseOwner(sf string) string {
+	var fallback string
+	for _, a := range s.Server.Accounts {
+		if !a.Enabled || a.State == client.AccountMissing {
+			continue
+		}
+		key := a.ID + ":" + a.Region
+		if sf != "" && a.Region == sf {
+			return key
+		}
+		if a.Default {
+			fallback = key
+		}
+	}
+	return fallback
+}
+
+// A read started before the account list arrived may still finish without
+// a second round trip if the region matches and it has no personal marks.
+// A non-empty owner prefix always stays bound to its original account.
+func publicFirstPage(key, served, want string, groups ...*client.HitGroup) bool {
+	if !strings.HasPrefix(key, "\x00") || served == "" || served != want {
+		return false
+	}
+	for _, group := range groups {
+		if group == nil {
+			continue
+		}
+		for _, h := range group.Items {
+			if h.InAppleLibrary != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// searchKey scopes results to both the storefront and the library owner.
 func (s *Store) searchKey(k string) string {
-	return cmp.Or(SearchTermStorefront(k), s.SearchRegion()) + "\x00" + k
+	sf := cmp.Or(SearchTermStorefront(k), s.SearchRegion())
+	return s.browseOwner(sf) + "\x00" + sf + "\x00" + k
 }
 
 // SetSearchRegion searches region instead: the artist opened from the hits
@@ -118,6 +157,7 @@ func (s *Store) SetSearchRegion(region string) {
 	q.gen++
 	s.OpenArtist("")
 	if q.want != "" && !s.showCachedSearch(q.want) {
+		q.Result = nil
 		s.startSearch(q.want)
 	}
 }
@@ -126,7 +166,8 @@ func (s *Store) SetSearchRegion(region string) {
 // chosen, and reports whether there was one.
 func (s *Store) showCachedSearch(term string) bool {
 	q := &s.Search
-	r, ok := q.cache.get(s.searchKey(term))
+	q.key = s.searchKey(term)
+	r, ok := q.cache.get(q.key)
 	if ok {
 		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchReady, &r, false, "", nil
 		s.markDirty(DirtySearch)

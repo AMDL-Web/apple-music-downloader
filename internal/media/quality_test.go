@@ -428,8 +428,8 @@ func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
 			}
 		}},
 		{name: "playlist", url: "https://beta.music.apple.com/cn/playlist/example/pl.1", wantType: applemusic.TypePlaylist, wantID: "pl.1", wantSongs: []string{"s2", "s1"}, check: func(t *testing.T, calls *callLog) {
-			if got := calls.with("token "); !reflect.DeepEqual(got, []string{userToken}) {
-				t.Fatalf("playlist tokens = %#v", got)
+			if got := calls.with("token "); !reflect.DeepEqual(got, []string{""}) {
+				t.Fatalf("public playlist received an account token")
 			}
 		}},
 		{name: "station", url: "https://music.apple.com/cn/station/example/ra.1", wantType: applemusic.TypeStation, wantID: "ra.1", wantSongs: []string{"s1", "s3"}, check: func(t *testing.T, calls *callLog) {

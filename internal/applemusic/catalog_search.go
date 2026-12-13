@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,13 +34,18 @@ var SearchTypes = []SearchType{SearchSongs, SearchAlbums, SearchPlaylists, Searc
 // holds only the hits Apple answered for (songs, albums and playlists, and
 // only when the search carried a usable media-user-token).
 type SearchResults struct {
-	Songs      []Song
-	Albums     []Collection
-	Playlists  []Collection
-	Artists    []Artist
-	NextOffset map[SearchType]int
-	InLibrary  map[SearchType]map[string]bool
+	Songs         []Song
+	Albums        []Collection
+	Playlists     []Collection
+	Artists       []Artist
+	NextOffset    map[SearchType]int
+	InLibrary     map[SearchType]map[string]bool
+	TokenRejected bool // the search endpoint refused the supplied user token
 }
+
+// An anonymous response is usable by the caller, but not a cacheable answer
+// for the authenticated key. Cache.Do shares the result and skips insertion.
+var errAnonymousSearch = errors.New("catalog search fell back to anonymous access")
 
 func searchCacheID(term string, types []SearchType, limit, offset int, mediaUserToken string) string {
 	sorted := make([]string, 0, len(types))
@@ -69,18 +75,32 @@ func (c *CatalogClient) Search(ctx context.Context, storefront, term string, typ
 		id:         searchCacheID(term, types, limit, offset, mediaUserToken),
 	}
 	val, err := c.cache.Do(ctx, key, searchCacheTTL, searchResultsCacheBytes, func(fetchCtx context.Context) (any, error) {
-		return c.fetchSearch(fetchCtx, storefront, term, types, limit, offset, mediaUserToken)
+		result, err := c.fetchSearch(fetchCtx, storefront, term, types, limit, offset, mediaUserToken)
+		if result.TokenRejected && err == nil {
+			return result, errAnonymousSearch
+		}
+		return result, err
 	})
-	if err != nil {
+	if errors.Is(err, errAnonymousSearch) {
+		err = nil
+	}
+	if val == nil {
 		return SearchResults{}, err
 	}
-	return cloneSearchResults(val.(SearchResults)), nil
+	return cloneSearchResults(val.(SearchResults)), err
 }
 
 func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string, types []SearchType, limit, offset int, mediaUserToken string) (SearchResults, error) {
 	names := make([]string, 0, len(types))
 	for _, t := range types {
 		names = append(names, string(t))
+	}
+	var rejected bool
+	if mediaUserToken != "" {
+		ctx = ampapi.WithUserTokenRefresh(ctx, mediaUserToken, func(context.Context) (string, error) {
+			rejected = true
+			return "", nil // let AMP remove extend=inLibrary and retry anonymously
+		})
 	}
 	resp, err := c.api.Search(ctx, storefront, term, ampapi.SearchOptions{
 		Types:          names,
@@ -89,9 +109,9 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 		MediaUserToken: mediaUserToken,
 	})
 	if err != nil {
-		return SearchResults{}, cleanAMPAPIError(err)
+		return SearchResults{TokenRejected: rejected}, cleanAMPAPIError(err)
 	}
-	out := SearchResults{NextOffset: map[SearchType]int{}, InLibrary: map[SearchType]map[string]bool{}}
+	out := SearchResults{TokenRejected: rejected, NextOffset: map[SearchType]int{}, InLibrary: map[SearchType]map[string]bool{}}
 	for _, typ := range SearchTypes {
 		group := resp.Results[string(typ)]
 		if group == nil {
@@ -115,7 +135,7 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 				out.Artists = append(out.Artists, mapSearchArtist(raw))
 				continue
 			}
-			if a := raw.Attrs(); a.InLibraryKnown {
+			if a := raw.Attrs(); mediaUserToken != "" && !rejected && a.InLibraryKnown {
 				if out.InLibrary[typ] == nil {
 					out.InLibrary[typ] = map[string]bool{}
 				}

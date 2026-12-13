@@ -234,14 +234,10 @@ func (w *Watcher) tick(ctx context.Context) {
 		if !st.lastRun.IsZero() && time.Since(st.lastRun) < cfg.LibrarySync.Interval() {
 			continue
 		}
-		if w.tokens.Account(cfg, a.ID).Value == "" {
-			// Look again next tick, not an interval later: a wrapper login
-			// supplies the token at any moment.
-			st.noteIdle(IdleNoToken)
-			continue
-		}
-		st.lastRun = time.Now()
-		w.runOnce(ctx, st, a.Region)
+		started := time.Now()
+		if w.runOnce(ctx, st, a.Region) {
+			st.lastRun = started
+		} // Without a token, check again next tick.
 	}
 }
 
@@ -259,17 +255,19 @@ func (w *Watcher) RunOnce(ctx context.Context, accountID string) {
 	w.runOnce(ctx, w.state(accountID), region)
 }
 
-func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) {
+func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) bool {
 	ctx = limits.WithPriority(ctx, limits.BackgroundPriority)
-	token := w.tokens.Account(w.cfg.Get(), st.id).Value
-	if token == "" {
+	pass := w.tokens.BeginPass(ctx, st.id)
+	if pass == nil {
 		// Not an error worth repeating every tick: nothing is broken, the
 		// watcher simply has no credential that can read a personal library.
 		st.noteIdle(IdleNoToken)
-		return
+		return false
 	}
 	st.noteIdle("")
-	submitted, err := w.pass(ctx, st, token, region)
+	ctx, cancel := pass.Bind(ctx)
+	defer cancel()
+	submitted, err := w.pass(ctx, st, pass.Initial(), region)
 	now := time.Now()
 	st.mu.Lock()
 	st.lastPollAt = &now
@@ -282,11 +280,12 @@ func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) 
 	}
 	st.mu.Unlock()
 	if applemusic.IsUserTokenRejected(err) {
-		w.tokens.NoteRejected(token)
+		pass.Reject()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		st.logger.Warn("library sync pass failed", "error", err)
 	}
+	return true
 }
 
 func (w *Watcher) pass(ctx context.Context, st *accountState, token, region string) (int, error) {
@@ -332,7 +331,10 @@ func (w *Watcher) pass(ctx context.Context, st *accountState, token, region stri
 	submitted := 0
 	var pending []string
 	if len(added) > 0 {
-		submitted, pending = w.submitAlbums(ctx, st, token, region, added)
+		submitted, pending, err = w.submitAlbums(ctx, st, token, region, added)
+		if err != nil {
+			return submitted, err
+		}
 	}
 	if len(pending) > 0 {
 		// Keeping the previous anchor leaves every song above it "new" for the

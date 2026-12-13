@@ -148,6 +148,7 @@ func (p *Provider) SetManual(accountID, raw string, mode ManualMode) (Manual, er
 	if err := manualStore(p.manualDir, accountID).saveJSON(st); err != nil {
 		return Manual{}, err
 	}
+	p.manualChangedLocked(accountID)
 	p.manual[accountID] = manualEntry{value: v, Manual: m}
 	return m, nil
 }
@@ -167,7 +168,10 @@ func (p *Provider) ClearManual(accountID string) error {
 	if err := manualStore(p.manualDir, accountID).drop(); err != nil {
 		return err
 	}
-	delete(p.manual, accountID)
+	if _, ok := p.manual[accountID]; ok {
+		p.manualChangedLocked(accountID)
+		delete(p.manual, accountID)
+	}
 	return nil
 }
 
@@ -187,8 +191,12 @@ func (p *Provider) manualToken(accountID string) (manualEntry, bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.manualLocked(accountID)
+}
+
+func (p *Provider) manualLocked(accountID string) (manualEntry, bool) {
 	e, ok := p.manual[accountID]
-	if !ok && accountID != implicitID {
+	if !ok && accountID != implicitID && !identity(p.accounts, implicitID).Disabled {
 		e, ok = p.manual[implicitID]
 	}
 	return e, ok

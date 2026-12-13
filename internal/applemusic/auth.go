@@ -2,22 +2,46 @@ package applemusic
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
-// WebToken satisfies ampapi.DeveloperTokenProvider so an embedded
-// *amcore.Manager shares this CatalogClient's scraped web-player JWT cache
-// instead of scraping music.apple.com independently.
+// WebTokenProvider binds a single downstream AMP client to this cache.
+// Its force flag refers to the last token that client received, which can
+// lag the catalog's current token. Keep the two clients' transports separate.
+func (c *CatalogClient) WebTokenProvider() ampapi.DeveloperTokenProvider {
+	var delivered atomic.Pointer[string]
+	return func(ctx context.Context, force bool) (string, time.Time, error) {
+		var previous string
+		if last := delivered.Load(); last != nil {
+			previous = *last
+		}
+		tok, until, err := c.webToken(ctx, force, previous)
+		if err == nil {
+			delivered.Store(&tok)
+		}
+		return tok, until, err
+	}
+}
+
+// WebToken reads or explicitly refreshes the catalog's own credential.
 func (c *CatalogClient) WebToken(ctx context.Context, forceRefresh bool) (string, time.Time, error) {
+	var current string
+	if forceRefresh {
+		current, _ = c.api.CachedDeveloperToken()
+	}
+	return c.webToken(ctx, forceRefresh, current)
+}
+
+func (c *CatalogClient) webToken(ctx context.Context, forceRefresh bool, previous string) (string, time.Time, error) {
 	var (
 		tok string
 		err error
 	)
 	if forceRefresh {
-		cur, _ := c.api.CachedDeveloperToken()
-		tok, err = c.api.RefreshDeveloperToken(ctx, cur)
+		tok, err = c.api.RefreshDeveloperToken(ctx, previous)
 	} else {
 		tok, err = c.api.DeveloperToken(ctx)
 	}

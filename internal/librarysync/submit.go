@@ -28,7 +28,7 @@ const maxClientErrorPasses = 3
 //
 // Each album is pinned to the storefront of the catalog link the account's
 // library gave, else the account's region.
-func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, region string, added []applemusic.LibrarySong) (int, []string) {
+func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, region string, added []applemusic.LibrarySong) (int, []string, error) {
 	type albumInfo struct {
 		name   string
 		artist string
@@ -71,6 +71,8 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 		if bl, ok := w.library.(batchLibrary); ok {
 			if urls, err := bl.LibraryAlbumsCatalogURLs(ctx, token, order); err == nil {
 				batchURLs = urls
+			} else if stopAlbumLookup(err) {
+				return 0, nil, fmt.Errorf("resolve library albums: %w", err)
 			}
 		}
 	}
@@ -88,6 +90,9 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 			catalogURL, ok, err = w.library.LibraryAlbumCatalogURL(ctx, token, albumID)
 		}
 		if err != nil {
+			if stopAlbumLookup(err) {
+				return 0, nil, fmt.Errorf("resolve library album %s: %w", albumID, err)
+			}
 			if st.giveUpOnAlbum(albumID, err) {
 				st.logger.Warn("library album lookup keeps failing with a client error; skipping it",
 					"album", info.name, "artist", info.artist, "library_album_id", albumID, "passes", maxClientErrorPasses, "error", err)
@@ -124,7 +129,7 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 			"album", info.name, "artist", info.artist, "new_songs", info.songs, "album_id", parsed.ID)
 	}
 	if len(catalogIDs) == 0 {
-		return 0, pending
+		return 0, pending, nil
 	}
 	outcomes, err := w.jobs.AddAlbums(ctx, domain.SourceLibrarySync, storefront, catalogIDs)
 	queued := 0
@@ -147,16 +152,21 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 		}
 	}
 	st.logger.Info("library sync added albums", "albums", len(outcomes), "queued", queued)
-	return queued, pending
+	return queued, pending, nil
+}
+
+// These failures affect the whole pass. Retrying each album would hide
+// the refused credential or keep sending requests during a cooldown.
+func stopAlbumLookup(err error) bool {
+	_, limited := applemusic.IsRateLimited(err)
+	return limited || applemusic.IsUserTokenRejected(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // giveUpOnAlbum records a failed catalog lookup and reports whether the album
 // should be skipped instead of left pending. Only a non-retryable error counts
 // (a 4xx other than 408 and 429, see applemusic's NonRetryable marker), and
-// only maxClientErrorPasses passes in a row. An expired media-user-token is
-// not mistaken for one: the library listing at the start of the pass uses the
-// same token and fails first, so no lookup runs. A transient error resets the
-// count.
+// only maxClientErrorPasses passes in a row. The caller already excluded
+// account-wide failures. A transient album error resets the count.
 func (st *accountState) giveUpOnAlbum(albumID string, err error) bool {
 	var marker interface{ NonRetryable() bool }
 	st.mu.Lock()

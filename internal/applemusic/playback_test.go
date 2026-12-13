@@ -8,7 +8,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"amdl/internal/usertoken"
+	"amdl/internal/wrapper"
 )
 
 const testUserToken = "user-token-value-0123456789"
@@ -304,4 +308,59 @@ func TestSongLyricsSeesStorefrontCachedDirectlyBySDK(t *testing.T) {
 	if len(*reqs) != 2 || (*reqs)[1].URL.Query().Get("l[lyrics]") != "ja" {
 		t.Fatal("lyrics did not use the SDK storefront cache")
 	}
+}
+
+func TestStorefrontRenewalSurvivesFirstPassCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		old, next := strings.Repeat("A", 32), strings.Repeat("B", 32)
+		tokens := usertoken.New()
+		defer tokens.Close()
+		var forced int
+		tokens.UseNative(usertoken.NativeSource{Fetch: func(_ context.Context, _ string, force bool) (wrapper.TokenReply, error) {
+			if force {
+				forced++
+				return wrapper.TokenReply{MusicToken: next}, nil
+			}
+			return wrapper.TokenReply{MusicToken: old}, nil
+		}})
+		release := make(chan struct{})
+		calls := 0
+		c := newTestClient(t, libraryConfig, func(r *http.Request) *http.Response {
+			calls++
+			if r.Header.Get("Media-User-Token") == old {
+				<-release
+				return jsonResponse(http.StatusForbidden, "{}")
+			}
+			return jsonResponse(200, `{"data":[{"id":"jp"}]}`)
+		})
+		start := func() (*usertoken.Pass, context.CancelFunc, <-chan error) {
+			pass := tokens.BeginPass(t.Context(), "one")
+			if pass == nil {
+				t.Fatal("no pass")
+			}
+			ctx, cancel := pass.Bind(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				sf, err := c.AccountStorefront(ctx, pass.Initial())
+				if err == nil && sf != "jp" {
+					err = errors.New("wrong storefront")
+				}
+				done <- err
+			}()
+			synctest.Wait()
+			return pass, cancel, done
+		}
+		_, stop, first := start()
+		follower, finish, second := start()
+		defer finish()
+		stop()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatalf("first lookup: %v", err)
+		}
+		close(release)
+		if err := <-second; err != nil || forced != 1 || calls != 2 || follower.Value() != next {
+			t.Fatalf("surviving pass: err=%v, forced=%d, calls=%d, updated=%v", err, forced, calls, follower.Value() == next)
+		}
+	})
 }
