@@ -331,7 +331,10 @@ func (w *Watcher) pass(ctx context.Context, st *accountState, token, region stri
 	submitted := 0
 	var pending []string
 	if len(added) > 0 {
-		submitted, pending = w.submitAlbums(ctx, st, token, region, added)
+		submitted, pending, err = w.submitAlbums(ctx, st, token, region, added)
+		if err != nil {
+			return submitted, err
+		}
 	}
 	if len(pending) > 0 {
 		// Keeping the previous anchor leaves every song above it "new" for the

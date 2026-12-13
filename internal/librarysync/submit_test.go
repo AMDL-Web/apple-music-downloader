@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"amdl/internal/jobs"
+	"amdl/internal/usertoken"
 )
 
 // clientError carries applemusic's NonRetryable marker, like a 4xx catalog
@@ -250,5 +252,71 @@ func TestSubmitAlbumsUsesBatchLookupWithSingleFallback(t *testing.T) {
 	}
 	if store.anchor[0].SongID != "i.song0" {
 		t.Fatalf("anchor head = %q, want i.song0", store.anchor[0].SongID)
+	}
+}
+
+type albumRefusal struct{ refusedToken }
+
+func (albumRefusal) NonRetryable() bool { return true }
+
+type albumCooldown struct{}
+
+func (albumCooldown) Error() string             { return "slow down" }
+func (albumCooldown) RateLimited() bool         { return true }
+func (albumCooldown) RetryDelay() time.Duration { return time.Minute }
+
+type refusingAlbumLibrary struct {
+	*fakeLibrary
+	batch   bool
+	failure error
+	singles int
+}
+
+func (f *refusingAlbumLibrary) LibraryAlbumsCatalogURLs(context.Context, string, []string) (map[string]string, error) {
+	if f.batch {
+		return nil, f.failure
+	}
+	return map[string]string{}, nil
+}
+func (f *refusingAlbumLibrary) LibraryAlbumCatalogURL(context.Context, string, string) (string, bool, error) {
+	f.singles++
+	return "", false, f.failure
+}
+
+func TestAlbumMappingFailureStopsThePassWithoutConsumingAdditions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		batch    bool
+		err      error
+		rejected bool
+	}{
+		{"batch refusal", true, albumRefusal{}, true},
+		{"single refusal", false, albumRefusal{}, true},
+		{"rate limit", true, albumCooldown{}, false},
+		{"cancellation", false, context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			songs, catalog := library(200, nil)
+			lib := &refusingAlbumLibrary{fakeLibrary: &fakeLibrary{songs: songs, catalog: catalog}, batch: tc.batch, failure: tc.err}
+			store := &fakeStore{anchor: toEntries(songs[3 : 3+anchorSize])}
+			jobs := &fakeSubmitter{}
+			w := newWatcher(t, lib.fakeLibrary, store, jobs, nil)
+			w.library = lib
+			defer w.tokens.Close()
+			if err := w.tokens.LoadManual(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.tokens.SetManual(testAccount, strings.Repeat("m", 32), usertoken.ManualOverride); err != nil {
+				t.Fatal(err)
+			}
+			w.RunOnce(t.Context(), testAccount)
+			m, _ := w.tokens.ManualFor(testAccount)
+			counts := w.state(testAccount).clientErrorPasses
+			if m.Rejected != tc.rejected || len(counts) != 0 || store.writes != 0 || len(jobs.batches) != 0 || lib.singles > 1 || (lib.singles == 0) != lib.batch {
+				t.Fatalf("refused=%v album failures=%v writes=%d submissions=%d single reads=%d", m.Rejected, counts, store.writes, len(jobs.batches), lib.singles)
+			}
+		})
 	}
 }
