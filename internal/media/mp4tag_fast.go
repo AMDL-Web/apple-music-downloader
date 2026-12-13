@@ -104,11 +104,18 @@ func writeMP4LyricsWithLimit(ctx context.Context, path, lyrics string, streamLim
 // the MP4 faststart head slot (preserving all other tags and trak/udta/ludt),
 // acquiring streamLimit only if a tail-moov file requires a streaming remux.
 func writeMP4ReplayGainWithLimit(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore) error {
+	return writeMP4ReplayGainDirect(ctx, path, rg, streamLimit, false)
+}
+
+// writeMP4ReplayGainDirect writes ReplayGain tags to path, skipping the
+// pre-write ProbeFaststart open when knownFaststart confirms the file was
+// already written with a head faststart slot (e.g. freshly muxed in this run).
+func writeMP4ReplayGainDirect(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore, knownFaststart bool) error {
 	custom := rg.mp4CustomMap()
 	if len(custom) == 0 {
 		return nil
 	}
-	if streamLimit != nil {
+	if streamLimit != nil && !knownFaststart {
 		if st, err := ammp4.ProbeFaststart(path); err == nil && st.NeedsMigration() {
 			release, err := streamLimit.Acquire(ctx)
 			if err != nil {

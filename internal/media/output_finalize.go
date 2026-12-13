@@ -170,7 +170,16 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			d.recordALACDamage(ctx, out, &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets})
 		}
 		stopVerifyWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "verifying audio integrity")
-		verifyErr := d.verifyStaged(ctx, backend, out)
+		wantSampleRate := out.item.SampleRate == 0 && out.staged.sampleRate == 0
+		var verifiedSampleRate int
+		var verifyErr error
+		if v, ok := backend.(interface {
+			verifyWithSampleRate(context.Context, stagedFile, bool) (int, error)
+		}); ok {
+			verifiedSampleRate, verifyErr = v.verifyWithSampleRate(ctx, out.staged, wantSampleRate)
+		} else {
+			verifyErr = d.verifyStaged(ctx, backend, out)
+		}
 		stopVerifyWatch()
 		if verifyErr != nil {
 			verifySpan.End("err", verifyErr.Error())
@@ -187,6 +196,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			repairSpan.End()
 		} else {
 			verifySpan.End()
+			if verifiedSampleRate > 0 && out.item.SampleRate == 0 {
+				out.item.SampleRate = verifiedSampleRate
+			}
 		}
 		if out.timings != nil {
 			out.timings.verify += time.Since(verifyStart)
@@ -194,11 +206,12 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		set(domain.ItemSaving, out.labels.verified, markVerified)
 	}
 	// AAC variants name no sample rate in the master playlist, so the staged
-	// file's own header fills it. The output path is built from the manifest
-	// before this point and is not touched. A file that cannot be read just
-	// leaves the rate unreported.
+	// file's own header fills it. When progressive muxing or verifyWithSampleRate
+	// already extracted it from the open file handle, skip reopening staged.
 	if out.item.SampleRate == 0 {
-		if rate, err := backend.sampleRate(out.staged); err == nil {
+		if out.staged.sampleRate > 0 {
+			out.item.SampleRate = out.staged.sampleRate
+		} else if rate, err := backend.sampleRate(out.staged); err == nil {
 			out.item.SampleRate = rate
 		}
 	}
@@ -362,7 +375,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	commitSpan.End("bytes", size)
 	if d.albumRG != nil {
-		d.albumRG.recordDownloaded(out.outPath, outCodec, out.song.DurationInMillis, measuredLoudness)
+		d.albumRG.recordDownloadedWithLayout(out.outPath, outCodec, out.song.DurationInMillis, measuredLoudness, staged.headFaststart)
 	}
 	logging.FromContext(ctx, d.logger).Debug("track output committed",
 		"item_id", out.item.ID, "adam_id", out.item.AdamID, "codec", outCodec,
@@ -485,13 +498,13 @@ func stageFileAtomic(path string, data []byte) (install func() error, discard fu
 	tmpPath := tmp.Name()
 	_, writeErr := tmp.Write(data)
 	if writeErr == nil {
+		writeErr = tmp.Chmod(0o644)
+	}
+	if writeErr == nil {
 		writeErr = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); writeErr == nil {
 		writeErr = closeErr
-	}
-	if writeErr == nil {
-		writeErr = os.Chmod(tmpPath, 0o644)
 	}
 	if writeErr != nil {
 		_ = os.Remove(tmpPath)
@@ -572,13 +585,23 @@ func finalizeToOutput(src, dst string) error {
 }
 
 func finalizeToOutputWithLimit(src, dst string, commitLimit *limits.Semaphore) error {
-	return finalizeToOutputWithRename(src, dst, commitLimit, os.Rename)
+	_, err := finalizeToOutputWithSize(src, dst, commitLimit)
+	return err
+}
+
+func finalizeToOutputWithSize(src, dst string, commitLimit *limits.Semaphore) (int64, error) {
+	return finalizeToOutputWithRenameSize(src, dst, commitLimit, os.Rename)
 }
 
 func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) error {
+	_, err := finalizeToOutputWithRenameSize(src, dst, commitLimit, rename)
+	return err
+}
+
+func finalizeToOutputWithRenameSize(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) (int64, error) {
 	if err := rename(src, dst); err != nil {
 		if !isCrossDeviceRenameError(err) {
-			return err
+			return -1, err
 		}
 		if commitLimit != nil {
 			release, acqErr := commitLimit.Acquire(context.Background())
@@ -586,11 +609,18 @@ func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, 
 				defer release()
 			}
 		}
-		if err := copyIntoPlace(src, dst); err != nil {
-			return err
+		written, chmodDone, err := copyIntoPlaceWithSize(src, dst)
+		if err != nil {
+			return -1, err
 		}
+		if !chmodDone {
+			if err := os.Chmod(dst, 0o644); err != nil {
+				return -1, err
+			}
+		}
+		return written, nil
 	}
-	return os.Chmod(dst, 0o644)
+	return -1, os.Chmod(dst, 0o644)
 }
 
 // copyIntoPlace materialises src at dst across a filesystem boundary: copy to a
@@ -609,29 +639,26 @@ func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, 
 // layout. A per-call name makes "a staging file belongs to exactly one writer"
 // true of the naming itself.
 func copyIntoPlace(src, dst string) error {
+	_, _, err := copyIntoPlaceWithSize(src, dst)
+	return err
+}
+
+func copyIntoPlaceWithSize(src, dst string) (written int64, chmodDone bool, err error) {
 	staging, err := os.CreateTemp(filepath.Dir(dst), stagingPattern(dst))
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	partPath := staging.Name()
-	// copyFile reopens the path with os.Create, which truncates but leaves an
-	// existing file's mode alone — so CreateTemp's 0600 is what the bytes land
-	// under.
-	_ = staging.Close()
-	if err := copyFile(src, partPath); err != nil {
+	written, chmodDone, err = copyFileToHandle(src, staging)
+	if err != nil {
 		_ = os.Remove(partPath)
-		return err
+		return 0, false, err
 	}
-	// os.CreateTemp makes the file 0600 where the previous os.Create left it at
-	// 0666&^umask. finalizeToOutput chmods the finished dst either way, so this
-	// only narrows the window in which the file is owner-only; a failure here is
-	// left for that authoritative chmod to report.
-	_ = os.Chmod(partPath, 0o644)
 	if err := os.Rename(partPath, dst); err != nil {
 		_ = os.Remove(partPath)
-		return err
+		return 0, false, err
 	}
-	return nil
+	return written, chmodDone, nil
 }
 
 // stagingPattern builds the os.CreateTemp pattern for dst's staging file:
@@ -675,27 +702,31 @@ func isStagedPart(name, outName string) bool {
 	return strings.IndexFunc(middle, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
-func copyFile(src, dst string) error {
+func copyFileToHandle(src string, out *os.File) (written int64, chmodDone bool, err error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		_ = out.Close()
+		return 0, false, err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	written, err = io.Copy(out, in)
 	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
-		return err
+		return 0, false, err
 	}
+	// Apply 0644 on the open handle (fchmod on Unix) before Sync+Close so
+	// cross-volume/SMB commits avoid path-based chmod reopen roundtrips.
+	chmodDone = out.Chmod(0o644) == nil
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return err
+		return 0, false, err
 	}
 	fadviseDontNeed(in)
 	fadviseDontNeed(out)
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return 0, false, err
+	}
+	return written, chmodDone, nil
 }
 
 // cleanupFailedOutput removes what a failed attempt left in flight: the staging
@@ -735,19 +766,44 @@ func cleanupFailedOutput(outPath string) {
 // removeStagedFileParts drops crash-leftover staging files for outPath itself
 // (leaving lyrics sidecar staging files untouched).
 func removeStagedFileParts(outPath string) {
-	_ = os.Remove(outPath + partSuffix)
-	dir := filepath.Dir(outPath)
-	owner := filepath.Base(outPath)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	removeStagedFilePartsBatch([]string{outPath})
+}
+
+// removeStagedFilePartsBatch drops crash-leftover "<name>.<digits>.part" and
+// legacy "<name>.part" files for every path in paths while calling os.ReadDir
+// at most once per unique parent directory.
+func removeStagedFilePartsBatch(paths []string) {
+	if len(paths) == 0 {
 		return
 	}
-	for _, entry := range entries {
-		if entry.IsDir() {
+	byDir := make(map[string][]string)
+	for _, outPath := range paths {
+		if outPath == "" {
 			continue
 		}
-		if isStagedPart(entry.Name(), owner) {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		_ = os.Remove(outPath + partSuffix)
+		dir := filepath.Dir(outPath)
+		byDir[dir] = append(byDir[dir], filepath.Base(outPath))
+	}
+	for dir, owners := range byDir {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !strings.HasSuffix(name, partSuffix) {
+				continue
+			}
+			for _, owner := range owners {
+				if isStagedPart(name, owner) {
+					_ = os.Remove(filepath.Join(dir, name))
+					break
+				}
+			}
 		}
 	}
 }

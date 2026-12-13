@@ -328,6 +328,60 @@ func TestCopyIntoPlaceLeavesCompleteFileAndKeepsSource(t *testing.T) {
 	}
 }
 
+func TestCopyIntoPlaceWithSizePreservesModeAndExactByteCount(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "flat-xyz.m4a")
+	dst := filepath.Join(dir, "out", "Track.m4a")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte("audio-frame-"), 1024)
+	if err := os.WriteFile(src, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written, chmodDone, err := copyIntoPlaceWithSize(src, dst)
+	if err != nil {
+		t.Fatalf("copyIntoPlaceWithSize: %v", err)
+	}
+	if written != int64(len(want)) {
+		t.Fatalf("written = %d, want %d", written, len(want))
+	}
+	if runtime.GOOS != "windows" && !chmodDone {
+		t.Fatalf("expected fchmod on open staging handle to succeed")
+	}
+	assertMode0644(t, dst)
+}
+
+func TestRemoveStagedFilePartsBatchSweepsMultipleTracks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	t1 := filepath.Join(dir, "01. One.m4a")
+	t2 := filepath.Join(dir, "02. Two.m4a")
+	bystander := filepath.Join(dir, "03. Three.m4a.1111111111"+partSuffix)
+	orphans := []string{
+		t1 + partSuffix,
+		t1 + ".1234567890" + partSuffix,
+		t2 + ".9876543210" + partSuffix,
+	}
+	for _, p := range append([]string{t1, t2, bystander}, orphans...) {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeStagedFilePartsBatch([]string{t1, t2})
+	for _, p := range orphans {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("orphan %s survived batch sweep", filepath.Base(p))
+		}
+	}
+	for _, p := range []string{t1, t2, bystander} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("kept file %s removed by batch sweep: %v", filepath.Base(p), err)
+		}
+	}
+}
+
 // TestCopyIntoPlaceConcurrentWritersToSameDestination is the regression test for
 // the shared staging file. It drives copyIntoPlace directly rather than through
 // ProcessJob: the collision needs two writers inside the EXDEV branch aimed at

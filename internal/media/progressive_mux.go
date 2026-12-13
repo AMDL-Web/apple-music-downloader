@@ -20,6 +20,8 @@ type inlineAudioCheck struct {
 type progressiveMuxResult struct {
 	codec         string
 	outputCodec   string // "flac" when ALAC was streamed directly to native FLAC
+	sampleRate    int    // container sample rate in Hz when already known during muxing
+	headFaststart bool   // true when moov was placed at head with faststart padding
 	check         inlineAudioCheck
 	appleLoudness *ammp4.Loudness
 	pcmLoudness   *trackLoudness

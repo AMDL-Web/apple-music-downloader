@@ -208,6 +208,12 @@ func (s *liveDecryptSession) run(
 		outputCodec: func(c string) {
 			staged.codec = c
 		},
+		sampleRate: func(sr int) {
+			staged.sampleRate = sr
+		},
+		headFaststart: func(ok bool) {
+			staged.headFaststart = ok
+		},
 		loudness: func(apple *ammp4.Loudness, pcm *trackLoudness) {
 			staged.appleLoudness = apple
 			staged.pcmLoudness = pcm
