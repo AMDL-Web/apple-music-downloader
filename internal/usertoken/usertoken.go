@@ -91,21 +91,6 @@ type NativeSource struct {
 	Logger *slog.Logger
 }
 
-type nativeFlight struct {
-	done  chan struct{}
-	token string
-	err   error
-}
-
-type nativeSlot struct {
-	token        string
-	nextRefresh  time.Time
-	forceRefresh bool
-	retryAfter   time.Time
-	lastErr      string
-	flight       *nativeFlight
-}
-
 // Provider reads native engine tokens and manual overrides and picks the
 // effective one. The zero value and a nil *Provider both behave as "no token".
 // It is safe for concurrent use.
@@ -119,6 +104,8 @@ type Provider struct {
 	accounts     []Account
 	extraRegions map[string]bool
 	slots        map[string]*nativeSlot
+	closed       bool
+	workers      sync.WaitGroup
 
 	// manualDir and manual are the tokens the user gave (manual.go); manual
 	// is nil until LoadManual.
@@ -187,8 +174,8 @@ func (p *Provider) SetAccounts(accounts []Account) {
 	defer p.mu.Unlock()
 	p.accounts = sorted
 	for id := range p.slots {
-		if len(sorted) > 0 && !active[id] {
-			delete(p.slots, id)
+		if !active[id] {
+			p.dropLocked(id)
 		}
 	}
 }
@@ -211,18 +198,16 @@ func (p *Provider) Accounts() []Account {
 	return append([]Account(nil), p.accounts...)
 }
 
-// RefreshSoon invalidates cached native token timestamps and transient error
-// cooldowns so the next read re-queries the in-process native engine
-// immediately (after a login, logout, or account deletion).
+// RefreshSoon starts a new login generation. Never carry a cached token or
+// a pending exchange across login, logout or wrapper reconfiguration.
 func (p *Provider) RefreshSoon() {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, slot := range p.slots {
-		slot.nextRefresh = time.Time{}
-		slot.retryAfter = time.Time{}
+	for id := range p.slots {
+		p.dropLocked(id)
 	}
 }
 
@@ -250,6 +235,8 @@ func (p *Provider) NoteRejected(value string) {
 		}
 		got := sha256.Sum256([]byte(slot.token))
 		if subtle.ConstantTimeCompare(want[:], got[:]) == 1 {
+			slot.rejected = want
+			slot.token = ""
 			slot.forceRefresh = true
 			slot.nextRefresh = time.Time{}
 			slot.retryAfter = time.Time{}
@@ -270,7 +257,7 @@ func (p *Provider) Forget(accountID string) error {
 		delete(p.manual, accountID)
 		manualErr = manualStore(p.manualDir, accountID).drop()
 	}
-	delete(p.slots, accountID)
+	p.dropLocked(accountID)
 	if p.manualDir != "" {
 		// Best-effort cleanup of any legacy wrapper-era account-*.json copy.
 		return errors.Join(manualErr, tokenStore{dir: p.manualDir, name: storeFileName(accountID)}.drop())
@@ -408,18 +395,38 @@ func (p *Provider) PlaylistCoverToken(cfg config.Config, storefront, id string) 
 // order (manual override, then native engine, then manual fallback), none when
 // amdl has none for it.
 func (p *Provider) Account(cfg config.Config, accountID string) Token {
+	return p.AccountContext(context.Background(), cfg, accountID)
+}
+
+// AccountContext allows a request to abandon a cold lookup without
+// canceling the shared exchange.
+func (p *Provider) AccountContext(ctx context.Context, _ config.Config, accountID string) Token {
+	return p.account(ctx, accountID, true)
+}
+
+func (p *Provider) account(ctx context.Context, accountID string, wait bool) Token {
+	empty := Token{Account: accountID}
+	if ctx.Err() != nil {
+		return empty
+	}
 	// A token given for the implicit account, often before the engine listed
 	// any, serves every account that has none of its own.
 	given, hasGiven := p.manualToken(accountID)
 	if hasGiven && given.Mode == ManualOverride {
+		if given.Rejected {
+			return empty
+		}
 		return Token{Value: given.value, Source: SourceManual, Account: accountID}
 	}
-	v, err := p.Wrapper(cfg, accountID)
+	v, err := p.wrapper(ctx, accountID, wait)
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return empty
+	}
 	p.noteErr(err)
 	if err == nil && v != "" {
 		return Token{Value: v, Source: SourceWrapper, Account: accountID}
 	}
-	if hasGiven {
+	if hasGiven && !given.Rejected {
 		return Token{Value: given.value, Source: SourceManual, Account: accountID}
 	}
 	return Token{Account: accountID}
@@ -428,10 +435,14 @@ func (p *Provider) Account(cfg config.Config, accountID string) Token {
 // Wrapper returns an account's native engine token: "" with a nil error when
 // there is none.
 func (p *Provider) Wrapper(_ config.Config, accountID string) (string, error) {
+	return p.wrapper(context.Background(), accountID, true)
+}
+
+func (p *Provider) wrapper(ctx context.Context, accountID string, wait bool) (string, error) {
 	if p == nil {
 		return "", nil
 	}
-	if v, err := p.fetchNative(accountID); err != nil || v != "" {
+	if v, err := p.fetchNative(ctx, accountID, wait); err != nil || v != "" {
 		return v, err
 	}
 	return p.readTest(accountID)
@@ -456,107 +467,6 @@ func (p *Provider) activeInstanceLocked(accountID string) (instance string, ok b
 		}
 	}
 	return "", false
-}
-
-func (p *Provider) fetchNative(accountID string) (string, error) {
-	p.mu.Lock()
-	if p.native == nil || p.native.Fetch == nil {
-		p.mu.Unlock()
-		return "", nil
-	}
-	instance, ok := p.activeInstanceLocked(accountID)
-	if !ok {
-		p.mu.Unlock()
-		return "", nil
-	}
-	if p.slots == nil {
-		p.slots = map[string]*nativeSlot{}
-	}
-	slot := p.slots[accountID]
-	if slot == nil {
-		slot = &nativeSlot{}
-		p.slots[accountID] = slot
-	}
-	now := p.clock()
-	if !slot.forceRefresh && slot.token != "" && !slot.nextRefresh.IsZero() && now.Before(slot.nextRefresh) {
-		tok := slot.token
-		p.mu.Unlock()
-		return tok, nil
-	}
-	if !slot.retryAfter.IsZero() && now.Before(slot.retryAfter) {
-		tok := slot.token
-		p.mu.Unlock()
-		return tok, nil
-	}
-	if f := slot.flight; f != nil {
-		p.mu.Unlock()
-		<-f.done
-		return f.token, f.err
-	}
-	force := slot.forceRefresh
-	f := &nativeFlight{done: make(chan struct{})}
-	slot.flight = f
-	fetch := p.native.Fetch
-	logger := p.native.Logger
-	p.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), nativeFetchTimeout)
-	reply, err := fetch(ctx, instance, force)
-	cancel()
-
-	var validated string
-	if err == nil {
-		validated, err = Validate(reply.MusicToken)
-	}
-
-	p.mu.Lock()
-	slot.flight = nil
-	stillPresent := p.slots[accountID] == slot
-	finished := p.clock()
-	switch {
-	case !stillPresent:
-		f.token, f.err = "", nil
-	case err == nil:
-		slot.token = validated
-		slot.forceRefresh = false
-		slot.retryAfter = time.Time{}
-		slot.lastErr = ""
-		if reply.NextRefreshAt > 0 {
-			slot.nextRefresh = time.Unix(reply.NextRefreshAt, 0)
-		} else {
-			slot.nextRefresh = finished.Add(nativeDefaultTTL)
-		}
-		f.token, f.err = validated, nil
-	case errors.Is(err, wrapper.ErrNoToken), errors.Is(err, wrapper.ErrAccountNotFound):
-		slot.token = ""
-		slot.nextRefresh = time.Time{}
-		slot.forceRefresh = false
-		slot.retryAfter = finished.Add(nativeErrorRetry)
-		slot.lastErr = ""
-		f.token, f.err = "", nil
-	case errors.Is(err, ErrInvalid):
-		slot.forceRefresh = false
-		slot.retryAfter = finished.Add(nativeErrorRetry)
-		f.token, f.err = "", err
-	default:
-		slot.retryAfter = finished.Add(nativeErrorRetry)
-		if force {
-			// The cached token was explicitly rejected by Apple and force-refresh
-			// failed transiently: drop it so fallback tokens (if any) can serve,
-			// while keeping forceRefresh=true for the next retry after cooldown.
-			slot.token = ""
-		}
-		if msg := err.Error(); msg != slot.lastErr {
-			slot.lastErr = msg
-			if logger != nil {
-				logger.Warn("native media-user-token fetch failed", "account", accountID, "force_refresh", force, "error", msg)
-			}
-		}
-		f.token, f.err = slot.token, nil
-	}
-	p.mu.Unlock()
-	close(f.done)
-	return f.token, f.err
 }
 
 // readTest reads and validates NewReading's source; "" without one.

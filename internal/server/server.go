@@ -258,6 +258,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return fmt.Errorf("open native Apple Music engine: %w", err)
 	}
 	defer closeLogged(logger, "close native Apple Music engine", wrapperClient.Close)
+	defer tokens.Close()
 	tokens.UseNative(usertoken.NativeSource{
 		Fetch:  wrapperClient.MusicTokenWithRefresh,
 		Logger: logSystem.Logger.With("component", "usertoken"),
