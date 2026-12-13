@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,17 +26,30 @@ func (c *Cache) indexPath(k key) string {
 // A reference contains only a digest and the size of a completed rendition.
 // Never store signed links or trust an arbitrary path read back from disk.
 func (c *Cache) readIndex(index string) (string, error) {
+	// A FIFO would block both the fetch and Cache.Close on open. Avoid
+	// following a symlink when updating a reference's last-used time.
+	st, err := os.Lstat(index)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || st.Size() > 64 {
+		return "", errors.New("motion: invalid cache reference")
+	}
 	f, err := os.Open(index)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	var id string
-	var size int64
-	if _, err := fmt.Fscan(io.LimitReader(f, 64), &id, &size); err != nil {
+	data, err := io.ReadAll(io.LimitReader(f, 65))
+	if err != nil {
 		return "", err
 	}
-	if _, err := hex.DecodeString(id); err != nil || len(id) != 20 || size <= 0 {
+	id, n, _ := strings.Cut(strings.TrimSuffix(string(data), "\n"), " ")
+	size, err := strconv.ParseInt(n, 10, 64)
+	if err != nil || size <= 0 || len(id) != 20 {
+		return "", errors.New("motion: invalid cache reference")
+	}
+	if _, err := hex.DecodeString(id); err != nil {
 		return "", errors.New("motion: invalid cache reference")
 	}
 	path := filepath.Join(c.dir, id+".mp4")

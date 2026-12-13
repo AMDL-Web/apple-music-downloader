@@ -808,3 +808,30 @@ func TestMotionRepairsTruncatedRendition(t *testing.T) {
 		t.Fatalf("repair wasn't cached: %v, reads = %d", err, h.asked("repair"))
 	}
 }
+
+func TestMotionRejectsDamagedAndLinkedReferences(t *testing.T) {
+	t.Parallel()
+	c := &Cache{dir: t.TempDir()}
+	id := cacheID("rendition")
+	path := filepath.Join(c.dir, id+".mp4")
+	index := c.indexPath(key{"master", 512})
+	if err := os.WriteFile(path, fakeMedia, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index, fmt.Appendf(nil, "%s %d\ntrailing", id, len(fakeMedia)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readIndex(index); err == nil {
+		t.Fatal("accepted a reference with trailing data")
+	}
+	if err := writeIndex(index, path); err != nil {
+		t.Fatal(err)
+	}
+	link := index + ".link"
+	if err := os.Symlink(index, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := c.readIndex(link); err == nil {
+		t.Fatal("followed a symlink instead of rejecting a non-regular reference")
+	}
+}
