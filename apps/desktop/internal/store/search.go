@@ -167,12 +167,12 @@ func SearchTerm(text string, hasLinks bool) (term string, tooLong bool) {
 // HitKey is the key a hit is tracked by: its type and id, as a job of it is.
 func HitKey(h client.SearchHit) string { return h.Type + ":" + h.ID }
 
-// WantSearch asks for term's hits. The screen calls it every frame it shows
-// the search: a new term starts once typing pauses, an answer already read
-// for it comes back at once, and "" clears the search.
+// WantSearch asks for term's hits. A new term starts once typing pauses,
+// a cached answer comes back at once, and "" clears the search.
 func (s *Store) WantSearch(term string) {
 	q := &s.Search
 	if term == q.want {
+		s.followSearchOwner()
 		return
 	}
 	q.want = term
@@ -229,6 +229,20 @@ func (s *Store) startSearch(term string) {
 	}()
 }
 
+func (s *Store) followSearchOwner() {
+	if s.AccountChanging() {
+		return
+	}
+	q := &s.Search
+	if q.Status == SearchReady && q.Term != "" {
+		s.restartMovedSearch(q.Term)
+	}
+	a := &q.Artist
+	if a.Status == SearchReady && a.ID != "" && a.key != s.artistCacheKey(a.ID, a.Include, a.Storefront) {
+		s.openShelf(a.ID, a.Storefront, a.Include, a.Artist, a.Switching)
+	}
+}
+
 // restartMovedSearch prevents an old account's membership marks from
 // following a page into a new account's cache, even within one storefront.
 func (s *Store) restartMovedSearch(term string) bool {
@@ -238,7 +252,9 @@ func (s *Store) restartMovedSearch(term string) bool {
 	}
 	q.gen++
 	q.Result = nil
-	s.startSearch(term)
+	if !s.showCachedSearch(term) {
+		s.startSearch(term)
+	}
 	return true
 }
 

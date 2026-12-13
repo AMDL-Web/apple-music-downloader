@@ -115,7 +115,7 @@ func (s *Store) loginStep(path string, body any) {
 				if hasRefreshedAccounts && s.accountsCurrent(version) {
 					s.Server.Accounts = refreshedAccounts
 					s.accountsRead = s.now()
-					s.markDirty(DirtyServer | DirtySearch)
+					s.accountListChanged()
 				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
@@ -164,7 +164,7 @@ func (s *Store) Logout(user string) {
 			if hasRefreshedAccounts && s.accountsCurrent(version) {
 				s.Server.Accounts = refreshedAccounts
 				s.accountsRead = s.now()
-				s.markDirty(DirtyServer | DirtySearch)
+				s.accountListChanged()
 			}
 			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()
@@ -190,6 +190,14 @@ func (s *Store) refreshAccounts() {
 
 func (s *Store) accountsCurrent(version uint64) bool {
 	return s.accountOps == 0 && s.accountsVersion == version
+}
+
+// Recheck visible personal results even when the home search field hasn't
+// changed. An optimistic PATCH still has to finish before we can read under
+// the new account.
+func (s *Store) accountListChanged() {
+	s.markDirty(DirtyServer | DirtySearch)
+	s.followSearchOwner()
 }
 
 // AccountChanging reports whether a change to an account waits for its
@@ -297,7 +305,7 @@ func (s *Store) SetDefaultAccount(id string) {
 func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 	c, ctx := s.client, s.ctx
 	s.accountOps++
-	s.markDirty(DirtyServer | DirtySearch)
+	s.accountListChanged()
 	go func() {
 		got, err := c.UpdateAccount(ctx, id, p)
 		s.postIf(ctx, func() {
@@ -309,7 +317,7 @@ func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 			} else if a := s.account(id); a != nil {
 				*a = got
 			}
-			s.markDirty(DirtyServer | DirtySearch)
+			s.accountListChanged()
 			s.refreshServer()
 		})
 	}()
@@ -335,7 +343,7 @@ func (s *Store) DeleteAccount(id, label string) {
 			}
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
 			delete(s.AccountSubs, id)
-			s.markDirty(DirtyServer | DirtySearch)
+			s.accountListChanged()
 			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()
 		})

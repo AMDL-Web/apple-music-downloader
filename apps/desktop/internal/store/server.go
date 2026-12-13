@@ -130,7 +130,7 @@ func (s *Store) WatchAccounts() {
 				return false
 			}
 			s.Server.Accounts = next
-			s.markDirty(DirtyServer | DirtySearch)
+			s.accountListChanged()
 			return true
 		})
 	}()
@@ -265,7 +265,8 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				}
 			}
 			*sv = next
-			s.markDirty(DirtyServer | DirtyHooks | DirtySearch)
+			s.markDirty(DirtyHooks)
+			s.accountListChanged()
 			if shouldAutoProbe {
 				s.ProbeStorage(false)
 			}
