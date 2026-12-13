@@ -228,7 +228,6 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.librarySync.Forget(id)
-	s.tokens.RefreshSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "logged_out": loggedOut})
 }
 

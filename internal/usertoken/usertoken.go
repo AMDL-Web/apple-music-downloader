@@ -211,8 +211,23 @@ func (p *Provider) Accounts() []Account {
 	return append([]Account(nil), p.accounts...)
 }
 
-// RefreshSoon starts a new login generation. Never carry a cached token or
-// a pending exchange across login, logout or wrapper reconfiguration.
+// RefreshAccount retires just the login that changed. A standalone wrapper
+// uses the implicit slot until its first complete account listing.
+func (p *Provider) RefreshAccount(id string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endLoginLocked(id)
+	p.dropLocked(id)
+	if len(p.accounts) == 0 || len(p.accounts) == 1 && p.accounts[0].ID == implicitID {
+		p.endLoginLocked(implicitID)
+		p.dropLocked(implicitID)
+	}
+}
+
+// RefreshSoon starts new login generations after a global reconfiguration.
 func (p *Provider) RefreshSoon() {
 	if p == nil {
 		return

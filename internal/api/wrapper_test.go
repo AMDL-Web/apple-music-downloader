@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
+
 	"amdl/internal/config"
 	"amdl/internal/logging"
 	"amdl/internal/usertoken"
@@ -262,5 +264,52 @@ func TestWrapperLoginAndTwoStepFailuresEmitSanitizedWarnLogs(t *testing.T) {
 				t.Errorf("flight log leaked %q: %s", secret, line)
 			}
 		}
+	}
+}
+
+type configurableTestWrapper struct {
+	*fakeWrapperService
+	configured int
+}
+
+func (f *configurableTestWrapper) ConfigureRemote(config.WrapperConfig) error {
+	f.configured++
+	return nil
+}
+func (f *configurableTestWrapper) TokenSet() bool { return false }
+
+func TestAccountChangesOnlyRetireTheirOwnPass(t *testing.T) {
+	t.Parallel()
+	b := amcore.AccountID("b@example.com")
+	for _, tt := range []struct{ name, method, path, body string }{
+		{"login", "POST", "/api/v1/wrapper/login", `{"username":"b@example.com","password":"dummy"}`},
+		{"two step", "POST", "/api/v1/wrapper/login/" + b + "/2fa", `{"two_step_code":"123456"}`},
+		{"logout id", "POST", "/api/v1/wrapper/logout", `{"account_id":"` + b + `"}`},
+		{"logout name", "POST", "/api/v1/wrapper/logout", `{"username":"B@example.com"}`},
+		{"delete", "DELETE", "/api/v1/accounts/" + b, ""},
+		{"unchanged config", "POST", "/api/v1/config/reload", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			result := wrapper.LoginResult{Status: wrapper.LoginStatusLoggedIn, LoginID: b}
+			fake := &configurableTestWrapper{fakeWrapperService: &fakeWrapperService{startResult: result, verifyResult: result, statusResult: wrapper.Status{
+				Ready: true, Listed: true, LoginSupported: true, Instances: []wrapper.Instance{{ID: "a", Region: "jp", Ready: true}, {ID: b, Name: "b@example.com", Region: "us", Ready: true}},
+			}}}
+			p := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat("A", 32) + id, nil })
+			defer p.Close()
+			s := newServer(t, Deps{Wrapper: fake, Tokens: p, LibrarySync: &fakeLibrarySync{}})
+			s.syncAccountsNow(t.Context())
+			first, second := p.BeginPass(t.Context(), "a"), p.BeginPass(t.Context(), b)
+			if first == nil || second == nil {
+				t.Fatal("missing initial passes")
+			}
+			r := requestJSON(t, s.Routes(), tt.method, tt.path, tt.body)
+			if r.Code != http.StatusOK {
+				t.Fatalf("%s: status %d", tt.name, r.Code)
+			}
+			if !first.Current() || second.Current() != (tt.name == "unchanged config") || fake.configured != 0 {
+				t.Fatalf("passes still current: A=%v B=%v, remote changes=%d", first.Current(), second.Current(), fake.configured)
+			}
+		})
 	}
 }
