@@ -234,11 +234,12 @@ func (s *Store) followSearchOwner() {
 		return
 	}
 	q := &s.Search
-	if q.Status == SearchReady && q.Term != "" {
+	// Only results published by a store read have an owner to compare.
+	if q.Status == SearchReady && q.key != "" {
 		s.restartMovedSearch(q.Term)
 	}
 	a := &q.Artist
-	if a.Status == SearchReady && a.ID != "" && a.key != s.artistCacheKey(a.ID, a.Include, a.Storefront) {
+	if a.Status == SearchReady && a.key != "" && a.key != s.artistCacheKey(a.ID, a.Include, a.Storefront) {
 		s.openShelf(a.ID, a.Storefront, a.Include, a.Artist, a.Switching)
 	}
 }

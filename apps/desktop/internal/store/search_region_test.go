@@ -128,6 +128,9 @@ func TestSearchKeepsEachRegionsAnswer(t *testing.T) {
 	q := &s.Search
 	s.applySearch(q.gen, "t", client.SearchResult{Songs: group(0, hit("song", "us1"))}, nil)
 	s.SetSearchRegion("jp")
+	if q.Status != SearchLoading || q.Result != nil || q.Stale {
+		t.Fatalf("pending JP search still shows the previous account's hits: %s", ids(q.ShownHits()))
+	}
 	s.applySearch(q.gen, "t", client.SearchResult{Songs: group(0, hit("song", "jp1"))}, nil)
 	if ids(q.ShownHits()) != "jp1" {
 		t.Fatalf("jp shows %s", ids(q.ShownHits()))
