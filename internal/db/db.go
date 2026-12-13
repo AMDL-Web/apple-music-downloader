@@ -55,6 +55,26 @@ type Options struct {
 // Open is OpenWith without options.
 func Open(path string) (*Store, error) { return OpenWith(path, Options{}) }
 
+func writerDSN(path string) (dsn, backupPath string, err error) {
+	const baseParams = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)"
+	if path == "" {
+		return "file:?" + baseParams, "", nil
+	}
+	if strings.HasPrefix(path, "?") {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", "", err
+		}
+		return sqliteFileURI(filepath.ToSlash(abs), baseParams), path, nil
+	}
+	file, params, hasQuery := strings.Cut(path, "?")
+	dsn = file + "?" + baseParams
+	if hasQuery && params != "" {
+		dsn += "&" + params
+	}
+	return dsn, file, nil
+}
+
 // OpenWith opens (creating if needed) the database at path and applies every
 // pending schema migration (see migrations) before returning. Nothing
 // schema-shaped runs after that. A database a 2.0 release candidate wrote is
@@ -63,13 +83,9 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	// Keep connection-local settings in the DSN so they survive connection
 	// replacement (including after cancellation). Only journal_mode persists
 	// and must wait until after the release-candidate check.
-	file, params, _ := strings.Cut(path, "?")
-	if file == "" {
-		file = "file:" // SQLite's unnamed temporary database
-	}
-	dsn := file + "?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)"
-	if params != "" {
-		dsn += "&" + params
+	dsn, backupPath, err := writerDSN(path)
+	if err != nil {
+		return nil, err
 	}
 	writer, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -77,7 +93,7 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	}
 	writer.SetMaxOpenConns(1)
 	store := &Store{db: writer, readDB: writer}
-	if err := store.initialize(path, opts); err != nil {
+	if err := store.initialize(path, backupPath, opts); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
@@ -85,7 +101,7 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) initialize(path string, opts Options) error {
+func (s *Store) initialize(path, backupPath string, opts Options) error {
 	ctx := context.Background()
 	version, err := schemaVersion(ctx, s.db)
 	if err != nil {
@@ -95,19 +111,23 @@ func (s *Store) initialize(path string, opts Options) error {
 		return refuseReleaseCandidate(path, version)
 	}
 
-	var journal string
+	var journal, lockingMode string
 	if err := s.db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&journal); err != nil {
 		return fmt.Errorf("enable WAL: %w", err)
 	}
+	if err := s.db.QueryRow(`PRAGMA locking_mode`).Scan(&lockingMode); err != nil {
+		return fmt.Errorf("read locking_mode: %w", err)
+	}
 	// Ask SQLite for the actual filename, including for escaped file: URIs.
-	// Keep the existing backup policy (plain paths only).
+	// Keep the existing backup policy beside the configured plain path (even if
+	// symlinked) so documented rollback finds <path>.v<N>.bak where expected.
 	var seq int
 	var name, filename string
 	if err := s.db.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &filename); err != nil {
 		return fmt.Errorf("locate database: %w", err)
 	}
-	if isDiskPath(path) {
-		if err := backupBeforeMigration(ctx, s.db, filename, version); err != nil {
+	if isDiskPath(backupPath) {
+		if err := backupBeforeMigration(ctx, s.db, backupPath, version); err != nil {
 			return err
 		}
 	}
@@ -124,7 +144,7 @@ func (s *Store) initialize(path string, opts Options) error {
 			return fmt.Errorf("restrict database permissions for %s: %w", databaseFile, err)
 		}
 	}
-	if journal != "wal" {
+	if journal != "wal" || strings.EqualFold(lockingMode, "exclusive") {
 		return nil
 	}
 

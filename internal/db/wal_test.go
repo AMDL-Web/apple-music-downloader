@@ -298,3 +298,55 @@ func TestWALProgressCursorAcrossFinalize(t *testing.T) {
 		t.Fatalf("resume after %d got %+v", cursor, page)
 	}
 }
+
+func TestOpenWithEdgeCases(t *testing.T) {
+	// 1. Exclusive locking mode stays on the single connection so reads succeed.
+	exclPath := filepath.Join(t.TempDir(), "excl.db") + "?_pragma=locking_mode(exclusive)"
+	exclStore, err := Open(exclPath)
+	must(t, err)
+	defer exclStore.Close()
+	if exclStore.readDB != exclStore.db {
+		t.Fatal("expected single-connection readDB when locking_mode=exclusive")
+	}
+	must(t, exclStore.CreateJob(t.Context(), domain.Job{ID: "j1", Type: "album", Status: domain.JobQueued, CreatedAt: now(), UpdatedAt: now()}))
+	if got, err := exclStore.GetJob(t.Context(), "j1"); err != nil || got.ID != "j1" {
+		t.Fatalf("GetJob under exclusive locking = (%+v, %v)", got, err)
+	}
+
+	if runtime.GOOS != "windows" {
+		// 2. Symlinked database writes pre-migration backup beside the configured link.
+		realDir, linkDir := t.TempDir(), t.TempDir()
+		realDB := filepath.Join(realDir, "target.db")
+		seedRaw, err := sql.Open("sqlite", realDB)
+		must(t, err)
+		seedRaw.SetMaxOpenConns(1)
+		prevVer := latestSchemaVersion() - 1
+		must(t, migrateWith(t.Context(), seedRaw, prevVer, migrationEnv{now: now()}))
+		must(t, seedRaw.Close())
+		linkDB := filepath.Join(linkDir, "amdl.db")
+		must(t, os.Symlink(realDB, linkDB))
+		symStore, err := Open(linkDB)
+		must(t, err)
+		must(t, symStore.Close())
+		if _, err := os.Stat(preMigrationBackupPath(linkDB, prevVer)); err != nil {
+			t.Fatalf("expected backup beside symlink: %v", err)
+		}
+
+		// 3. Relative literal filename starting with '?' persists across reopen.
+		wd, err := os.Getwd()
+		must(t, err)
+		tmpWD := t.TempDir()
+		must(t, os.Chdir(tmpWD))
+		defer func() { _ = os.Chdir(wd) }()
+		qStore, err := Open("?literal.db")
+		must(t, err)
+		must(t, qStore.CreateJob(t.Context(), domain.Job{ID: "q1", Type: "album", Status: domain.JobQueued, CreatedAt: now(), UpdatedAt: now()}))
+		must(t, qStore.Close())
+		qReopen, err := Open("?literal.db")
+		must(t, err)
+		defer qReopen.Close()
+		if got, err := qReopen.GetJob(t.Context(), "q1"); err != nil || got.ID != "q1" {
+			t.Fatalf("GetJob after reopening ?literal.db = (%+v, %v)", got, err)
+		}
+	}
+}
