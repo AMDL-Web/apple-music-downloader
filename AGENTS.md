@@ -1,7 +1,7 @@
 # amdl
 
 - Single-user, intentionally unauthenticated HTTP/SSE backend (`internal/api/doc.go`); do not add auth or report missing auth.
-- Land changes via PR from a feature branch on `origin/main` with DCO (`git commit -s`); run `make verify`.
+- Land changes via PR from a feature branch on `origin/main` with DCO (`git commit -s`) following `.github/pull_request_template.md`; any PR touching visible UI in `apps/desktop`, `apps/console`, or `apps/site` must include real-data screenshots in `## UI / Visual Evidence` (or `<!-- no-visual-change: <reason> -->` for non-visual internal changes); run `make verify`.
 - Confirm with the maintainer before migrating a real DB, cutting a release, or deleting remote resources.
 - **Authoritative Apple metadata only**: never infer release classification or persisted audio-file metadata (tags, release type, discography shelves) from title/filename suffixes (` - EP`, ` - Single`), track counts, or fabricated defaults (e.g. defaulting unknown to `Album`). Verify official Apple Music API/Feed field definitions first (`isSingle` only means a single-track album, not a release type); when authoritative metadata is unavailable, omit the field or escalate rather than guessing, enforced for `internal/` by `tools/repocheck/catalog_test.go`.
 - **Third-party metadata belongs in user-defined post-download hooks**: keep external lookups (e.g. MusicBrainz or Discogs for `RELEASETYPE`) and custom tagging or classification rules out of the core downloader, even as opt-in fallbacks. Point users to `exec` hooks in [`configs/hooks.example.yaml`](configs/hooks.example.yaml). If a workflow needs more context, extend the generic hook payload rather than adding provider-specific integrations.
