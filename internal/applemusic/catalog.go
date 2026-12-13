@@ -10,6 +10,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/limits"
+	"amdl/internal/usertoken"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
@@ -335,6 +336,11 @@ func (c *CatalogClient) StationTracks(ctx context.Context, storefront, id, media
 	}
 	tracks, err := c.api.StationNextTracks(ctx, id, mediaUserToken, stationNextTracksLimit)
 	if err != nil {
+		// Only next-tracks carried the credential. Record a refusal for
+		// that login without replaying the personalized POST.
+		if pass := usertoken.BoundPass(ctx, mediaUserToken); pass != nil && ampapi.IsUserTokenRejected(err) {
+			pass.Reject()
+		}
 		return Collection{}, cleanAMPAPIError(err)
 	}
 	return Collection{

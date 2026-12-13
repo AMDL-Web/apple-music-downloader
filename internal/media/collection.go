@@ -63,10 +63,16 @@ func (d *Downloader) resolveCollection(ctx context.Context, parsed applemusic.Pa
 		}
 		return playlistCollection(playlist), nil
 	case applemusic.TypeStation:
-		token := d.tokens.AccountContext(ctx, d.cfg, d.tokens.AccountFor(parsed.Storefront))
-		station, err := d.catalog.StationTracks(ctx, parsed.Storefront, parsed.ID, token.Value)
-		if applemusic.IsUserTokenRejected(err) {
-			d.tokens.NoteRejected(token.Value)
+		var token string
+		if pass := d.tokens.BeginPass(ctx, d.tokens.AccountFor(parsed.Storefront)); pass != nil {
+			var release context.CancelFunc
+			ctx, release = pass.Bind(ctx)
+			defer release()
+			token = pass.Initial()
+		}
+		station, err := d.catalog.StationTracks(ctx, parsed.Storefront, parsed.ID, token)
+		if ctx.Err() != nil {
+			return resolvedCollection{}, ctx.Err()
 		}
 		if err != nil {
 			return resolvedCollection{}, err

@@ -295,3 +295,23 @@ func TestResolveSongPlacesItInItsAlbum(t *testing.T) {
 		})
 	}
 }
+
+func TestStationResolutionDoesNotInferTokenRejectionFromMetadata(t *testing.T) {
+	t.Parallel()
+	p := usertoken.New()
+	defer p.Close()
+	if err := p.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	id := p.DefaultAccount()
+	if _, err := p.SetManual(id, strings.Repeat("A", 32), usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
+	d := &Downloader{tokens: p, catalog: fakeDownloaderCatalog{calls: &callLog{}, stationErr: tokenRejected{}}}
+	if _, err := d.resolveCollection(t.Context(), applemusic.ParsedURL{Storefront: "us", Type: applemusic.TypeStation, ID: "ra.1"}, false); err == nil {
+		t.Fatal("station lookup did not fail")
+	}
+	if m, ok := p.ManualFor(id); !ok || m.Rejected {
+		t.Fatal("unattributed station error disabled a manual token")
+	}
+}
