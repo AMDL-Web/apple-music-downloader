@@ -92,7 +92,7 @@ func (a *App) flightGuard() {
 	guard.Children(func() {
 		ui.Show(func() bool {
 			_ = a.sig.fly.Get()
-			return a.sig.screen.Get() != ScreenAlbum && f.src[partCover].ok
+			return a.sig.screen.Get() != ScreenAlbum && f.lostAt == 0 && f.src[partCover].ok
 		}, func() {
 			again := ui.ButtonBase().Key("reopen").Label(locales.ActionOpenAgain()).Style(
 				style.Position(style.Absolute),
