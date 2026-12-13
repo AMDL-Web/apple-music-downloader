@@ -438,46 +438,46 @@ func hostOf(u string) string {
 // sections, so neither the sections nor the connection card move.
 const nowHeight, nowGap = 56, 8
 
-// nowSlot holds the small card of the job downloading now, at the
-// sidebar's foot (MyGo 云音乐's now-playing card). It opens as a download
-// starts and closes after the last one, showing the job it last showed
-// while it closes.
+// Keep the last reading mounted through the closing slide. Within a batch
+// a change of lead album only updates bindings, not the card or its height.
 func (a *App) nowSlot() {
-	nowJob := ui.NewSignal(a.Store.Now())
-	if j := nowJob.Peek(); j != nil {
-		a.nowShown = j
-	}
-	shown := ui.AnimateTo(func() float32 {
+	current := ui.NewMemo(func() store.Batch {
 		_ = a.sig.revJobStatus.Get()
-		if a.Store.Now() != nil {
+		b := a.Store.Batch()
+		if b.Total() < 2 && b.Running == 0 {
+			return store.Batch{}
+		}
+		return b
+	})
+	live := func() bool { return current.Get().Covers[0] != nil }
+	reading := ui.NewSignal(ui.Untrack(current.Get))
+	a.nowShown = reading.Peek().Covers[0]
+	shown := ui.AnimateTo(func() float32 {
+		if live() {
 			return 1
 		}
 		return 0
 	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
 
-	ui.Watch(func() *store.Job {
-		_ = a.sig.revJobStatus.Get()
-		return a.Store.Now()
-	}, func(j, _ *store.Job) {
-		if j != nil {
+	ui.Watch(current.Get, func(b, _ store.Batch) {
+		if j := b.Covers[0]; j != nil {
 			a.nowShown = j
-			nowJob.Set(j)
+			reading.Set(b)
 		}
 	})
 	ui.Watch(func() bool {
-		_ = a.sig.revJobStatus.Get()
-		return a.Store.Now() == nil && (shown.Get() < 0.01 || a.nowShown == nil)
+		return !live() && (shown.Get() < 0.01 || a.nowShown == nil)
 	}, func(clear, _ bool) {
 		if clear {
 			a.nowShown = nil
-			nowJob.Set(nil)
+			reading.Set(store.Batch{})
 		}
 	})
 
 	slot := ui.Column().Key("now-slot").Style(
 		style.Overflow(style.Clip),
 		style.Height(func() style.Length {
-			if nowJob.Get() == nil {
+			if reading.Get().Covers[0] == nil {
 				return style.Px(0)
 			}
 			return style.Px((nowHeight + nowGap) * shown.Get())
@@ -485,26 +485,35 @@ func (a *App) nowSlot() {
 		ui.LiveOpacity(shown),
 	)
 	slot.Children(func() {
-		ui.DynamicOn(func() string {
-			if j := nowJob.Get(); j != nil {
-				return j.ID
+		type cardKey struct {
+			batch bool
+			job   *store.Job
+		}
+		ui.DynamicOn(func() cardKey {
+			b := reading.Get()
+			if b.Total() > 1 {
+				return cardKey{batch: true}
 			}
-			return ""
-		}, func(id string) {
-			if id == "" {
-				return
-			}
-			if j := nowJob.Peek(); j != nil {
-				a.nowCard(j)
+			return cardKey{job: b.Covers[0]}
+		}, func(k cardKey) {
+			if k.batch {
+				a.batchCard(reading.Get, live)
+			} else if k.job != nil {
+				a.nowCard(k.job)
 			}
 		})
 	})
 }
 
-func (a *App) nowCard(j *store.Job) {
-	c := ui.Current()
+func nowButton() ui.Element {
 	card := ui.ButtonBase().Key("now").Style(style.Height(nowHeight), style.Padding(8), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(locales.SidebarDownloadingNow())
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
+	return card
+}
+
+func (a *App) nowCard(j *store.Job) {
+	c := ui.Current()
+	card := nowButton()
 	a.flySourceCard(card, "now:"+j.ID, radiusControl)
 	card.OnClick(func() {
 		a.openingFrom("now:" + j.ID)

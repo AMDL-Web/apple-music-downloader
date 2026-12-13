@@ -439,6 +439,8 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 	}
 	s.byID = keep
+	s.batch.snapshot(keep)
+	s.batch.partial = s.Count(TabActive) > len(s.batch.active)
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		s.DetailID = ""
 	}
@@ -534,6 +536,8 @@ func (s *Store) upsert(dj domain.Job) *Job {
 
 // noteStatus tells the notifier about a run that just finished, once.
 func (s *Store) noteStatus(j *Job) {
+	s.batch.observe(j)
+	s.batch.resetIfIdle()
 	prev, seen := s.notified[j.ID]
 	if !client.Terminal(j.Status) {
 		if seen {
@@ -558,6 +562,8 @@ func (s *Store) remove(id string) {
 	}
 	s.Queue.runFeed(s, j, true)
 	delete(s.byID, id)
+	delete(s.batch.active, id)
+	s.batch.resetIfIdle()
 	s.Search.gone[id] = true
 	delete(s.Selection, id)
 	delete(s.notified, id)
