@@ -181,8 +181,8 @@ func TestKeyFailoverMarksExactExpiredAccountAndPrepareKeysRace(t *testing.T) {
 	if !slices.Equal(gotExpired, []string{"acct-yuriik"}) {
 		t.Fatalf("onSessionExpired = %v, want [acct-yuriik]", gotExpired)
 	}
-	if !c.isSessionExpired("acct-yuriik") || c.isSessionExpired("acct-lyjw") {
-		t.Fatalf("expired flags mismatch: yuriik=%v lyjw=%v", c.isSessionExpired("acct-yuriik"), c.isSessionExpired("acct-lyjw"))
+	if !c.health.State("acct-yuriik").SessionExpired || c.health.State("acct-lyjw").SessionExpired {
+		t.Fatalf("unexpected health: yuriik=%v lyjw=%v", c.health.State("acct-yuriik"), c.health.State("acct-lyjw"))
 	}
 }
 

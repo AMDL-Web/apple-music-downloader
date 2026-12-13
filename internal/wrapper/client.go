@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"amdl/internal/config"
-	"amdl/internal/limits"
 	"amdl/internal/logging"
 
 	"github.com/SyngUp/amcore-hiro-go"
@@ -144,8 +143,7 @@ type Client struct {
 	mgr *amcore.Manager
 
 	stateMu          sync.RWMutex
-	expired          map[string]bool
-	deviceLimited    map[string]time.Time
+	health           amcore.AccountHealth
 	accountOrder     []string
 	onSessionExpired func(accountID string)
 	onDeviceLimit    func(accountID string)
@@ -308,78 +306,8 @@ func (c *Client) resolveAccountID(selector string) string {
 	return sel
 }
 
-func (c *Client) markSessionExpired(selector string) {
-	if c == nil {
-		return
-	}
-	id := c.resolveAccountID(selector)
-	if id == "" {
-		return
-	}
-	c.stateMu.Lock()
-	if c.expired == nil {
-		c.expired = make(map[string]bool)
-	}
-	changed := !c.expired[id]
-	c.expired[id] = true
-	cb := c.onSessionExpired
-	c.stateMu.Unlock()
-	if changed && cb != nil {
-		cb(id)
-	}
-}
-
-func (c *Client) isSessionExpired(id string) bool {
-	if c == nil {
-		return false
-	}
-	c.stateMu.RLock()
-	exp := c.expired[id]
-	c.stateMu.RUnlock()
-	return exp
-}
-
-func (c *Client) markDeviceLimited(selector string) {
-	if c == nil {
-		return
-	}
-	id := c.resolveAccountID(selector)
-	if id == "" {
-		return
-	}
-	now := c.now()
-	until := now.Add(deviceLimitCooldown)
-	c.stateMu.Lock()
-	if c.deviceLimited == nil {
-		c.deviceLimited = make(map[string]time.Time)
-	}
-	prevUntil, had := c.deviceLimited[id]
-	changed := !had || !now.Before(prevUntil)
-	c.deviceLimited[id] = until
-	cb := c.onDeviceLimit
-	c.stateMu.Unlock()
-	if changed && cb != nil {
-		cb(id)
-	}
-}
-
 func (c *Client) clearAccountFailures(selector string) {
-	if c == nil {
-		return
-	}
-	id := c.resolveAccountID(selector)
-	if id == "" {
-		return
-	}
-	c.stateMu.Lock()
-	_, hadLimited := c.deviceLimited[id]
-	delete(c.expired, id)
-	delete(c.deviceLimited, id)
-	cb := c.onDeviceLimit
-	c.stateMu.Unlock()
-	if hadLimited && cb != nil {
-		cb(id)
-	}
+	c.observeError(context.Background(), selector, nil)
 }
 
 func (c *Client) accountLabelByID(id string) string {
@@ -394,40 +322,40 @@ func (c *Client) accountLabelByID(id string) string {
 	return id
 }
 
-func (c *Client) isDeviceLimitedAt(id string, now time.Time) bool {
-	if c == nil {
-		return false
+// Normalize errors that have already crossed the wrapper adapter.
+func nativeOutcome(err error) error {
+	switch {
+	case errors.Is(err, ErrSessionExpired):
+		return amcore.ErrSessionExpired
+	case errors.Is(err, ErrDeviceLimitReached):
+		return amcore.ErrDeviceLimitReached
 	}
-	c.stateMu.RLock()
-	until, ok := c.deviceLimited[id]
-	c.stateMu.RUnlock()
-	return ok && now.Before(until)
+	return err
 }
 
 func isAccountFailoverError(err error) bool {
-	return errors.Is(err, amcore.ErrDeviceLimitReached) ||
-		errors.Is(err, ErrDeviceLimitReached) ||
-		errors.Is(err, amcore.ErrSessionExpired) ||
-		errors.Is(err, ErrSessionExpired) ||
-		errors.Is(err, amcore.ErrSubscriptionInactive)
+	return amcore.IsAccountFailure(nativeOutcome(err))
 }
 
 func (c *Client) observeError(ctx context.Context, selector string, err error) {
 	if c == nil {
 		return
 	}
-	if selector == "" && ctx != nil {
+	if selector == "" {
 		selector = amcore.AccountFromContext(ctx)
 	}
-	if err == nil {
-		c.clearAccountFailures(selector)
-		return
+	id := c.resolveAccountID(selector)
+	now := c.now()
+	before, after := c.health.Observe(id, nativeOutcome(err), now, deviceLimitCooldown)
+	c.stateMu.RLock()
+	expired, limited := c.onSessionExpired, c.onDeviceLimit
+	c.stateMu.RUnlock()
+	if !before.SessionExpired && after.SessionExpired && expired != nil {
+		expired(id)
 	}
-	if errors.Is(err, amcore.ErrSessionExpired) || errors.Is(err, ErrSessionExpired) {
-		c.markSessionExpired(selector)
-	}
-	if errors.Is(err, amcore.ErrDeviceLimitReached) || errors.Is(err, ErrDeviceLimitReached) {
-		c.markDeviceLimited(selector)
+	if limited != nil && (now.Before(before.DeviceLimitUntil) != now.Before(after.DeviceLimitUntil) ||
+		!before.DeviceLimitUntil.IsZero() && after.DeviceLimitUntil.IsZero()) {
+		limited(id)
 	}
 }
 
@@ -469,6 +397,7 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 		HTTPClient:      opts.HTTPClient,
 		AMPClient:       opts.AMPClient,
 		CrossRegionMode: amcore.CrossRegionSpillover,
+		Health:          &c.health,
 		OnAccountOutcome: func(accountID string, err error) {
 			c.observeError(context.Background(), accountID, err)
 		},
@@ -621,7 +550,7 @@ func (c *Client) hasReadyLocalAccount(selector string) bool {
 	sel := strings.TrimSpace(selector)
 	now := c.now()
 	for _, a := range c.localAccounts() {
-		if !a.Ready || c.isSessionExpired(a.ID) || c.isDeviceLimitedAt(a.ID, now) {
+		if !a.Ready || c.health.State(a.ID).Degraded(now) {
 			continue
 		}
 		if sel == "" || accountMatchesExplicit(a, sel) || strings.EqualFold(a.Region, sel) {
@@ -637,41 +566,7 @@ func (c *Client) hasReadyLocalAccount(selector string) bool {
 // returns same-region accounts in priority order, preferring healthy accounts
 // and falling back to degraded ones only when no healthy candidate remains.
 func (c *Client) localCandidates(selector string) (ids []string, explicit bool) {
-	sel := strings.TrimSpace(selector)
-	accts := c.orderedLocalAccounts()
-	if len(accts) == 0 {
-		return nil, false
-	}
-	if sel != "" {
-		for _, a := range accts {
-			if accountMatchesExplicit(a, sel) {
-				return []string{a.ID}, true
-			}
-		}
-	}
-	targetRegion := sel
-	if targetRegion == "" {
-		targetRegion = accts[0].Region
-		if targetRegion == "" {
-			return []string{accts[0].ID}, false
-		}
-	}
-	now := c.now()
-	var healthy, degraded []string
-	for _, a := range accts {
-		if !strings.EqualFold(a.Region, targetRegion) {
-			continue
-		}
-		if a.Ready && !c.isSessionExpired(a.ID) && !c.isDeviceLimitedAt(a.ID, now) {
-			healthy = append(healthy, a.ID)
-		} else {
-			degraded = append(degraded, a.ID)
-		}
-	}
-	if len(healthy) > 0 {
-		return healthy, false
-	}
-	return degraded, false
+	return c.health.Candidates(c.orderedLocalAccounts(), selector, c.now())
 }
 
 func (c *Client) remoteFallbackFor(ctx context.Context, selector string) (*amwrapper.Client, bool) {
@@ -695,7 +590,7 @@ func runLocalWithFailover[T any](
 ) (T, error) {
 	var zero T
 	if rc, ok := c.routeRemote(ctx); ok {
-		return remoteOp(forwardRemotePriority(ctx), rc)
+		return remoteOp(ctx, rc)
 	}
 	sel := ""
 	if ctx != nil {
@@ -734,7 +629,7 @@ func runLocalWithFailover[T any](
 	}
 	if !explicit && isAccountFailoverError(lastErr) {
 		if rc, ok := c.remoteFallbackFor(ctx, sel); ok {
-			return remoteOp(forwardRemotePriority(ctx), rc)
+			return remoteOp(ctx, rc)
 		}
 	}
 	if len(failedAccounts) > 0 && isAccountFailoverError(lastErr) {
@@ -759,7 +654,7 @@ func runPooledLocal[T any](
 		return runLocalWithFailover(c, ctx, localOp, remoteOp)
 	}
 	if rc, ok := c.routeRemote(ctx); ok {
-		return remoteOp(forwardRemotePriority(ctx), rc)
+		return remoteOp(ctx, rc)
 	}
 	sel := ""
 	if ctx != nil {
@@ -778,7 +673,7 @@ func runPooledLocal[T any](
 	}
 	if isAccountFailoverError(err) {
 		if rc, ok := c.remoteFallbackFor(ctx, sel); ok {
-			return remoteOp(forwardRemotePriority(ctx), rc)
+			return remoteOp(ctx, rc)
 		}
 	}
 	var zero T
@@ -955,8 +850,9 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	instances := make([]Instance, 0, len(accts))
 	now := c.now()
 	for _, a := range accts {
-		expired := c.isSessionExpired(a.ID)
-		deviceLimited := c.isDeviceLimitedAt(a.ID, now)
+		state := c.health.State(a.ID)
+		expired := state.SessionExpired
+		deviceLimited := now.Before(state.DeviceLimitUntil)
 		instances = append(instances, Instance{
 			ID:                 a.ID,
 			Name:               a.Name,
@@ -1326,7 +1222,7 @@ func (c *Client) PrefetchKeys(ctx context.Context, adamID string, keys []string)
 		return nil
 	}
 	if rc, ok := c.routeRemote(ctx); ok {
-		return mapError(rc.PrefetchKeys(forwardRemotePriority(ctx), adamID, keys))
+		return mapError(rc.PrefetchKeys(ctx, adamID, keys))
 	}
 	return c.PrepareKeys(ampapi.WithPriority(ctx, ampapi.BackgroundPriority), adamID, keys)
 }
@@ -1505,16 +1401,6 @@ func (c *Client) StopLease(selector string) {
 		return
 	}
 	c.mgr.StopLease(selector)
-}
-
-func forwardRemotePriority(ctx context.Context) context.Context {
-	if p, ok := limits.PriorityFromContext(ctx); ok {
-		ctx = amwrapper.WithPriority(ctx, p)
-	}
-	if sub, ok := limits.SubpriorityFromContext(ctx); ok {
-		ctx = amwrapper.WithSubpriority(ctx, sub)
-	}
-	return ctx
 }
 
 func mapError(err error) error {
