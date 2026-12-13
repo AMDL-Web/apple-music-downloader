@@ -377,7 +377,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
 				a.trackRow(initial, r, accent, bar)
 			})
-		}).EstimatedRowHeight(56)
+		}).EstimatedRowHeight(trackRowHeight)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
