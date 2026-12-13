@@ -106,18 +106,20 @@ func (s *Store) AppleLibraryOn() bool {
 // accounts' Apple library switches, which another client may change. The
 // main window calls it every frame and redraws after ServerEvery.
 func (s *Store) WatchAccounts() {
-	if s.client == nil || s.accountsReading || s.now().Sub(s.accountsRead) < ServerEvery {
+	if s.client == nil || s.accountsReading || s.Server.reading || s.accountOps > 0 || s.now().Sub(s.accountsRead) < ServerEvery {
 		return
 	}
 	s.accountsReading = true
-	c, ctx := s.client, s.ctx
+	c, ctx, version := s.client, s.ctx, s.accountsVersion
 	go func() {
 		v, err := c.ListAccounts(ctx)
 		s.postMaybeIf(ctx, func() bool {
-			s.accountsReading, s.accountsRead = false, s.now()
-			// A change on its way keeps the list it made; a failed read
-			// keeps the last one.
-			if err != nil || s.accountOps > 0 {
+			s.accountsReading = false
+			if !s.accountsCurrent(version) {
+				return false
+			}
+			s.accountsRead = s.now()
+			if err != nil {
 				return false
 			}
 			next := v.Accounts
@@ -152,6 +154,8 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 	mySeq := sv.readSeq
 	c, ctx := s.client, s.ctx
 	presets := sv.HookPresets
+	// The sidebar may already be fetching the same list this frame.
+	readAccounts, version := !s.accountsReading && s.accountOps == 0, s.accountsVersion
 	go func() {
 		next := Server{HookPresets: presets}
 		var wg sync.WaitGroup
@@ -183,14 +187,16 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				next.WrapperErr = err.Error()
 			}
 		})
-		read(func(ctx context.Context) {
-			if v, err := c.ListAccounts(ctx); err == nil {
-				next.Accounts = v.Accounts
-				if next.Accounts == nil {
-					next.Accounts = []client.Account{}
+		if readAccounts {
+			read(func(ctx context.Context) {
+				if v, err := c.ListAccounts(ctx); err == nil {
+					next.Accounts = v.Accounts
+					if next.Accounts == nil {
+						next.Accounts = []client.Account{}
+					}
 				}
-			}
-		})
+			})
+		}
 		// Backends older than these endpoints answer 404; their cards then
 		// say nothing rather than fail the screen.
 		read(func(ctx context.Context) {
@@ -238,12 +244,9 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 					next.StorageProbe.Err = ""
 				}
 			}
-			// While a change to an account is on its way, the list keeps
-			// it: this read may have left before it.
-			if s.accountOps > 0 {
+			if !readAccounts || !s.accountsCurrent(version) || next.Accounts == nil {
 				next.Accounts = sv.Accounts
-			}
-			if next.Accounts != nil {
+			} else {
 				s.accountsRead = s.now()
 			}
 			if next.System != nil {
