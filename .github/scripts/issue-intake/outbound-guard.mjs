@@ -17,6 +17,7 @@ import {
   cleanText,
   cut,
   detectHarm,
+  detectMaliciousAttackComment,
   detectSecrets,
   parseJsonFromModelText,
   renderPublicComment,
@@ -150,6 +151,12 @@ export function runDeterministicOutboundGate({
   const secrets = detectSecrets(trimmed);
   if (secrets.length > 0) {
     violations.push(`Detected potential secret material in reply: ${secrets.join(', ')}`);
+  }
+
+  // Never allow the bot to echo live RCE/ClickFix/reverse-shell attack payloads (even inside blockquotes).
+  const attackPayloads = detectMaliciousAttackComment(trimmed, { stripBlockquotes: false });
+  if (attackPayloads.length > 0) {
+    violations.push(`Detected malicious attack payload in reply: ${attackPayloads.join(', ')}`);
   }
 
   for (const pat of [...FORBIDDEN_INTERNAL_PATTERNS, ...PUBLIC_ONLY_INTERNAL_PATTERNS]) {
@@ -367,6 +374,10 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     const harm = detectHarm(text);
     if (harm.length > 0) {
       violations.push(`Handoff ${name} triggered prompt-injection/harm guard (${harm.join(', ')}).`);
+    }
+    const attackPayloads = detectMaliciousAttackComment(text, { stripBlockquotes: false });
+    if (attackPayloads.length > 0) {
+      violations.push(`Handoff ${name} contains malicious attack payload (${attackPayloads.join(', ')}).`);
     }
     for (const pat of FORBIDDEN_INTERNAL_PATTERNS) {
       if (pat.re.test(text)) {

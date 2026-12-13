@@ -21,7 +21,7 @@ on:
   issues:
     types: [opened]
   issue_comment:
-    types: [created]
+    types: [created, edited]
   pull_request:
     types: [closed]
   release:
@@ -127,7 +127,7 @@ jobs:
           GCP_FALLBACK_LOCATION: global
           GEMINI_MODEL: gemini-4-hydrogen
           INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
-          DEBOUNCE_SEC: ${{ github.event_name == 'issue_comment' && '25' || '0' }}
+          DEBOUNCE_SEC: ${{ github.event_name == 'issue_comment' && github.event.action == 'created' && '25' || '0' }}
         run: |
           rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
           env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
@@ -387,24 +387,26 @@ jobs:
             --triage "$RUNNER_TEMP/triage/triage-result.json" \
             --block-candidates-out "$RUNNER_TEMP/publish/block-candidates.json"
 
-      - name: Mint minimal lyjw131[bot] token (organization_user_blocking:write)
+      - name: Mint minimal moderation token (organization_user_blocking:write)
         id: app_org_block
-        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' }}
+        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' && vars.INTAKE_ORG_BLOCK_MODE == 'enforce' }}
         uses: actions/create-github-app-token@v3
         with:
-          client-id: Iv23liSmKTDKh0bxIfzB
-          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          client-id: ${{ vars.MODERATION_APP_CLIENT_ID || 'Iv23liSmKTDKh0bxIfzB' }}
+          private-key: ${{ secrets.MODERATION_BOT_PRIVATE_KEY || secrets.BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           permission-organization-user-blocking: write
 
       - name: Block confirmed deterministic malicious attackers from organization
-        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' }}
+        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' && vars.INTAKE_ORG_BLOCK_MODE != 'off' }}
         timeout-minutes: 3
         env:
-          GH_TOKEN: ${{ steps.app_org_block.outputs.token }}
+          GH_TOKEN: ${{ vars.INTAKE_ORG_BLOCK_MODE == 'enforce' && steps.app_org_block.outputs.token || github.token }}
+          ORG_BLOCK_MODE: ${{ vars.INTAKE_ORG_BLOCK_MODE || 'dry-run' }}
         run: |
           node .github/scripts/issue-intake/publish.mjs \
             --mode org-block \
+            --org-block-mode "$ORG_BLOCK_MODE" \
             --candidates "$RUNNER_TEMP/publish/block-candidates.json"
 
   pr_merged:

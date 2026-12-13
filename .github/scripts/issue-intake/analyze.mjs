@@ -33,6 +33,10 @@ import {
   cleanText,
   countBotReplies,
   cut,
+  detectHarm,
+  detectMaliciousAttackComment,
+  detectPromptInjectionOnly,
+  detectSecrets,
   extractIssueImageUrls,
   fetchMinimizedCommentIds,
   fetchTrustedIssueImages,
@@ -53,6 +57,7 @@ import {
   quote,
   sanitizeUntrustedField,
   scanDeterministicMaliciousComments,
+  sha256Hex,
   summarizeProviderError,
   wrapUntrustedExternalInput,
 } from './common.mjs';
@@ -361,21 +366,104 @@ export function sanitizeOutcome(raw) {
 }
 
 export function prepareCommentsForAnalysis({
+  issueTitle = '',
+  issueBody = '',
   comments = [],
   minimizedIds = new Set(),
+  minimizedLookupOk = true,
   triageHideSpamComments = [],
+  triageIsolatedCommentIds = [],
+  triageClearedBenignCommentIds = [],
 } = {}) {
+  const clearedBenignSet = new Set(
+    (Array.isArray(triageClearedBenignCommentIds) ? triageClearedBenignCommentIds : [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0),
+  );
+  if ((comments?.length ?? 0) > 0 && !minimizedLookupOk) {
+    return {
+      visibleComments: [],
+      hideSpamComments: mergeHideSpamTargets(triageHideSpamComments),
+      isolatedCommentIds: new Set((comments ?? []).map((c) => Number(c?.id ?? 0)).filter((id) => id > 0)),
+      filteredMinimizedCount: 0,
+      raceDetectedCount: 0,
+      blockedReason: 'ANALYZE_MINIMIZED_STATE_UNAVAILABLE',
+    };
+  }
   const visible = filterVisibleComments(comments, minimizedIds);
   const filteredMinimizedCount = Math.max(0, (comments?.length ?? 0) - visible.length);
-  const raceDeterministicTargets = scanDeterministicMaliciousComments(visible, minimizedIds);
-  const hideSpamComments = mergeHideSpamTargets(triageHideSpamComments, raceDeterministicTargets);
-  const hiddenIds = new Set(hideSpamComments.map((t) => t.commentId));
-  const cleanComments = visible.filter((c) => !hiddenIds.has(Number(c?.id ?? 0)));
+
+  // Re-scan live comments to ISOLATE any suspicious/malicious comments arriving in the ~45s
+  // race window without granting raw regex punishment authority (never append to hideSpamComments).
+  // Skip comments already semantically cleared as benign warnings by Layer 0.5 triage.
+  const scannableVisible = visible.filter((c) => !clearedBenignSet.has(Number(c?.id ?? 0)));
+  const raceSuspiciousTargets = scanDeterministicMaliciousComments(scannableVisible, minimizedIds);
+  const hideSpamComments = mergeHideSpamTargets(triageHideSpamComments);
+  const isolatedCommentIds = new Set([
+    ...minimizedIds,
+    ...(Array.isArray(triageIsolatedCommentIds) ? triageIsolatedCommentIds.map((id) => Number(id)).filter((id) => id > 0) : []),
+    ...hideSpamComments.map((t) => t.commentId),
+    ...raceSuspiciousTargets.map((t) => t.commentId),
+  ]);
+  const cleanComments = visible.filter((c) => !isolatedCommentIds.has(Number(c?.id ?? 0)));
+
+  // Re-run full secret + harm/injection checks across live issue + remaining human comments
+  // so credentials or prompt injections arriving in the ~45s race window never reach Pi.
+  // For triage-cleared benign warning comments, still enforce secrets + prompt-injection checks
+  // without re-triggering malicious-payload block on the quoted warning itself.
+  const cleanHumanComments = cleanComments.filter((c) => !isBotActor(c.user?.login ?? ''));
+  const isWarningOnlyComment = (c) =>
+    clearedBenignSet.has(Number(c?.id ?? 0)) || looksLikeSecurityWarningContext(c.body ?? '');
+  const allLiveTextForSecrets = [
+    cleanText(issueTitle),
+    cleanText(issueBody),
+    ...cleanHumanComments.map((c) => cleanText(c.body ?? '')),
+  ].filter(Boolean).join('\n\n');
+  const liveTextForFullHarm = [
+    cleanText(issueTitle),
+    cleanText(issueBody),
+    ...cleanHumanComments
+      .filter((c) => !isWarningOnlyComment(c))
+      .map((c) => cleanText(c.body ?? '')),
+  ].filter(Boolean).join('\n\n');
+  const clearedBenignText = cleanHumanComments
+    .filter((c) => isWarningOnlyComment(c))
+    .map((c) => cleanText(c.body ?? ''))
+    .join('\n\n');
+
+  let blockedReason = null;
+  if (detectSecrets(allLiveTextForSecrets).length > 0) {
+    blockedReason = 'ANALYZE_RACE_SECRET_LEAK';
+  } else if (
+    detectHarm(liveTextForFullHarm).length > 0 ||
+    (clearedBenignText && detectPromptInjectionOnly(clearedBenignText).length > 0)
+  ) {
+    blockedReason = 'ANALYZE_RACE_HARM_DETECTED';
+  }
+
+  // Record exact hashes of issue body and visible audited comments so publish.mjs only forwards
+  // images from content that Layer 1 actually inspected and that has not been edited since.
+  const auditedComments = {};
+  for (const c of cleanHumanComments) {
+    const cid = Number(c?.id ?? 0);
+    if (Number.isInteger(cid) && cid > 0) {
+      auditedComments[String(cid)] = sha256Hex(cleanText(c.body ?? ''));
+    }
+  }
+  const auditedContentHashes = {
+    issueBodySha256: sha256Hex(cleanText(issueBody)),
+    comments: auditedComments,
+  };
+
   return {
     visibleComments: cleanComments,
     hideSpamComments,
+    isolatedCommentIds,
+    raceIsolatedIds: new Set(raceSuspiciousTargets.map((t) => t.commentId)),
+    auditedContentHashes,
     filteredMinimizedCount,
-    raceDetectedCount: raceDeterministicTargets.length,
+    raceDetectedCount: raceSuspiciousTargets.length,
+    blockedReason,
   };
 }
 
@@ -883,25 +971,87 @@ async function runAnalyzeCli() {
   }
   const issue = issueRes.json;
   const comments = await listAllIssueComments(repoFullName, issueNumber, githubToken);
-  const { minimizedIds } = comments.length > 0
+  const minLookup = comments.length > 0
     ? await fetchMinimizedCommentIds(repoFullName, issueNumber, githubToken)
-    : { minimizedIds: new Set() };
+    : { ok: true, minimizedIds: new Set() };
+  const minimizedIds = minLookup.minimizedIds;
   const prepared = prepareCommentsForAnalysis({
+    issueTitle: issue.title ?? '',
+    issueBody: issue.body ?? '',
     comments,
     minimizedIds,
+    minimizedLookupOk: minLookup.ok,
     triageHideSpamComments: triage?.hideSpamComments ?? [],
+    triageIsolatedCommentIds: triage?.isolatedCommentIds ?? [],
+    triageClearedBenignCommentIds: triage?.clearedBenignCommentIds ?? [],
   });
   const visibleComments = prepared.visibleComments;
   const preDetectedHideSpam = prepared.hideSpamComments;
-  if (prepared.filteredMinimizedCount > 0 || prepared.raceDetectedCount > 0) {
+  if (prepared.filteredMinimizedCount > 0 || prepared.raceDetectedCount > 0 || prepared.blockedReason) {
     console.log(
-      `[analyze] Filtered issue comments: minimized=${prepared.filteredMinimizedCount} raceMalicious=${prepared.raceDetectedCount} totalHidden=${preDetectedHideSpam.length}`,
+      `[analyze] Filtered issue comments: minimized=${prepared.filteredMinimizedCount} raceMalicious=${prepared.raceDetectedCount} totalHidden=${preDetectedHideSpam.length} blocked=${prepared.blockedReason ?? 'none'}`,
     );
   }
   const existingLabels = (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
   const botReplyCount = countBotReplies(comments);
-  const latestHumanId = latestHumanCommentId(comments);
+  // Advance watermark ONLY across comments actually reviewed (excluding race-isolated comments
+  // so queued issue_comment.created events for those race comments are NOT skipped as already_processed).
+  const triageWatermark = Number(triage?.latestHumanCommentId ?? 0);
+  const nonRaceComments = comments.filter((c) => !(prepared.raceIsolatedIds?.has(Number(c?.id ?? 0))));
+  const latestAuditedHumanId = latestHumanCommentId(nonRaceComments);
+  const latestHumanId = prepared.raceDetectedCount > 0 && triageWatermark >= 0
+    ? Math.min(latestAuditedHumanId, Math.max(triageWatermark, latestHumanCommentId(visibleComments)))
+    : latestAuditedHumanId;
   const baseline = resolveAmdlBaseline(amdlRoot);
+
+  // Fail closed before invoking Pi if GraphQL minimized visibility failed or race-window
+  // re-scan caught newly injected secrets / harm payloads.
+  if (prepared.blockedReason) {
+    const blockedOutcome = {
+      kind: 'needs_human',
+      language: /[\u4e00-\u9fff]/.test(String(issue.title ?? '')) ? 'zh' : 'en',
+      replyMarkdown: null,
+      reason: prepared.blockedReason,
+      citedRefs: [],
+      handoffDossier: null,
+      updatedSummary: '',
+    };
+    const outcomePayload = {
+      repo: repoFullName,
+      runId: process.env.GITHUB_RUN_ID ?? '',
+      issueNumber,
+      issueTitle: sanitizeUntrustedField(issue.title, 240),
+      latestHumanCommentId: latestHumanId,
+      botReplyCount,
+      baseline,
+      outcome: blockedOutcome,
+      ...(preDetectedHideSpam.length > 0 ? { hideSpamComments: preDetectedHideSpam } : {}),
+      ...(prepared.isolatedCommentIds.size > 0 ? { isolatedCommentIds: [...prepared.isolatedCommentIds] } : {}),
+      auditedContentHashes: prepared.auditedContentHashes ?? null,
+      guardAudit: null,
+      revisionAttempted: false,
+      restoredSummary: false,
+      stats: {
+        model: values.model,
+        thinking: values.thinking,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        toolCalls: 0,
+        reproCalls: 0,
+        reproMatched: 0,
+        imageCount: 0,
+        retries: 0,
+        lastStopReason: null,
+        usedFallbackGcp: vertexFailover.usingFallback,
+        tokens: null,
+        costUsd: null,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+    fs.mkdirSync(path.dirname(values['outcome-out']), { recursive: true });
+    fs.writeFileSync(values['outcome-out'], JSON.stringify(outcomePayload, null, 2));
+    console.log(`[analyze] fail-closed issue=#${issueNumber} reason=${prepared.blockedReason} hideSpam=${preDetectedHideSpam.length}`);
+    return;
+  }
 
   const tmpWork = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'amdl-intake-analyze-'));
   const restoreDir = path.join(tmpWork, 'restored');
@@ -1408,6 +1558,12 @@ async function runAnalyzeCli() {
     // Persist ONLY minimal schema-validated case-summary.json (NO raw Pi session or transcript!)
     fs.mkdirSync(values['session-out-dir'], { recursive: true });
     const prevTurns = Number(restored.caseSummary?.turnCount ?? 0);
+    const rawSummaryText = finalOutcome?.updatedSummary ?? restored.caseSummary?.summary ?? '';
+    const safeSummaryText =
+      detectMaliciousAttackComment(rawSummaryText, { stripBlockquotes: false }).length > 0 ||
+      detectSecrets(rawSummaryText).length > 0
+        ? ''
+        : sanitizeUntrustedField(rawSummaryText, 400);
     const updatedCaseSummary = {
       version: 1,
       repo: repoFullName,
@@ -1418,7 +1574,7 @@ async function runAnalyzeCli() {
       lastHeadSha: baseline.headSha,
       latestReleaseTag: baseline.latestReleaseTag,
       amcoreVersion: baseline.amcoreVersion,
-      summary: sanitizeUntrustedField(finalOutcome?.updatedSummary ?? restored.caseSummary?.summary ?? '', 400),
+      summary: safeSummaryText,
       lastOutcomeKind: finalOutcome?.kind ?? 'needs_human',
       updatedAt: new Date().toISOString(),
     };
@@ -1440,6 +1596,13 @@ async function runAnalyzeCli() {
     });
     const combinedHideSpamComments = mergeHideSpamTargets(preDetectedHideSpam, l1ModelSpamTargets);
 
+    const allOutcomeIsolatedIds = [
+      ...new Set([
+        ...prepared.isolatedCommentIds,
+        ...combinedHideSpamComments.map((t) => t.commentId),
+      ]),
+    ];
+
     const outcomePayload = {
       repo: repoFullName,
       runId: process.env.GITHUB_RUN_ID ?? '',
@@ -1450,6 +1613,8 @@ async function runAnalyzeCli() {
       baseline,
       outcome: finalOutcome,
       ...(combinedHideSpamComments.length > 0 ? { hideSpamComments: combinedHideSpamComments } : {}),
+      ...(allOutcomeIsolatedIds.length > 0 ? { isolatedCommentIds: allOutcomeIsolatedIds } : {}),
+      auditedContentHashes: prepared.auditedContentHashes ?? null,
       guardAudit: guardAuditLog
         ? {
             ok: Boolean(guardAuditLog.ok),

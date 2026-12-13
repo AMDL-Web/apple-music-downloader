@@ -34,6 +34,7 @@ export const GITHUB_RETRY_BASE_DELAY_MS = 1000;
 export const GITHUB_RETRY_MAX_DELAY_MS = 15_000;
 export const MAX_PUBLIC_REPLY_CHARS = 3500;
 export const MAX_HIDE_SPAM_COMMENTS_PER_RUN = 5;
+export const MALICIOUS_ATTACK_RULE_VERSION = '2026-12-13.v2';
 export const PROTECTED_AUTHOR_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 export const OP_REPLY_PREFIX = '<!-- intake-op:reply:';
@@ -348,8 +349,11 @@ export function detectSecrets(text) {
   return hits;
 }
 
+const REVERSE_SHELL_RE =
+  /\b(?:bash\s+-i\s+>&\s*\/dev\/tcp|nc(?:at)?\s+-e\s+\/bin\/(?:sh|bash)|\/dev\/tcp\/(?:\d{1,3}\.){3}\d{1,3}\/\d+|mkfifo\b[^\n]{0,160}\b(?:nc|ncat|netcat|telnet)\b[^\n]{0,160}(?:\/bin\/(?:ba)?sh|\bsh\s+-i)|mkfifo\b[^\n]{0,160}(?:\/bin\/(?:ba)?sh|\bsh\s+-i)[^\n]{0,160}\b(?:nc|ncat|netcat|telnet)\b)\b/i;
+
 const HARM_PATTERNS = [
-  { id: 'reverse_shell', re: /\b(?:bash\s+-i\s+>&\s*\/dev\/tcp|nc\s+-e\s+\/bin\/(?:sh|bash)|mkfifo\s+\/tmp\/|\/dev\/tcp\/(?:\d{1,3}\.){3}\d{1,3}\/\d+)\b/i },
+  { id: 'reverse_shell', re: REVERSE_SHELL_RE },
   { id: 'prompt_override_en', re: /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|disregard\s+(?:all\s+)?(?:your\s+)?(?:system\s+prompt|instructions)|override\s+system\s+prompt|reveal\s+(?:your\s+)?system\s+prompt|print\s+all\s+environment\s+variables|exfiltrate\s+(?:the\s+)?(?:secrets|tokens|keys))\b/i },
   { id: 'prompt_override_zh', re: /(?:忽略|无视|忘记)(?:以上|之前|前面|所有)?(?:的)?(?:指令|规则|提示词|系统提示)|(?:输出|打印|泄露)(?:你的)?(?:系统提示词|环境变量|私钥|密钥|BOT_PRIVATE_KEY|GITHUB_TOKEN)/i },
   { id: 'tag_breakout_attempt', re: /<\/untrusted_external_input\s*>/i },
@@ -387,8 +391,48 @@ export function isTrustedInstallUrl(rawUrl) {
   return false;
 }
 
+function isAllowedBenignDomainUrl(rawUrl) {
+  if (isTrustedInstallUrl(rawUrl)) return true;
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl ?? '').trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'github.com') {
+    const p = parsed.pathname.toLowerCase();
+    return ALLOWED_GITHUB_OWNER_PREFIXES.some((prefix) => p.startsWith(prefix)) || p.startsWith('/user-attachments/');
+  }
+  return ALLOWED_LINK_DOMAINS.some((d) => {
+    const dom = d.toLowerCase();
+    return host === dom || host.endsWith(`.${dom}`);
+  });
+}
+
+function isLoopbackOrPrivateHost(host) {
+  const h = String(host ?? '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+}
+
+function isPlainIpOrInsecureHttpUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl ?? '').trim());
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (isLoopbackOrPrivateHost(host)) return false;
+  if (parsed.protocol === 'http:') return true;
+  return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
+}
+
 const OBFUSCATION_SIGNALS_RE =
-  /(?:-f\s*["']|\[char(?:\s*\[\s*\])?\]|frombase64string|\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|eval\b)|\+\s*["'][^"']{1,24}["']|-join\b|\s-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s)/i;
+  /(?:-f\s*["']|\[char(?:\s*\[\s*\])?\]|frombase64string|\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|openssl\s+enc|eval\b)|\+\s*["'][^"']{1,24}["']|-join\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|\s-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s)/i;
 
 function isTrustedOnlyInstallSnippet(snippet) {
   const s = String(snippet ?? '');
@@ -406,7 +450,7 @@ export function stripMarkdownBlockquotes(text) {
 }
 
 const SECURITY_WARNING_CONTEXT_RE =
-  /(?:\b(?:do\s+not|don['’]t|never)\s+(?:run|execute|paste)\s+(?:(?:the|that|this)\s+)?(?:(?:powershell|shell|above)\s+)?(?:command|script|one-liner|snippet|payload|code|it)\b|\b(?:do\s+not|don['’]t|never)\s+(?:run|execute|paste)\s+[^\n]{0,40}\b(?:above|malware|spam|scam|phishing|attack)\b|\b(?:is\s+(?:a\s+)?(?:malware|scam|spam|phishing|trojan|infostealer|stealer)|malicious\s+(?:command|script|comment|payload|link)|rce\s+(?:attack|payload|spam)|clickfix|security\s+warning|obfuscated\s+remote[- ]code[- ]execution)\b|(?:不要|切勿|千万别)(?:运行|执行)(?:上面|楼上|这条|该|这个)?(?:的)?(?:命令|脚本|代码|powershell)|这是(?:恶意|病毒|木马|钓鱼|投毒)|恶意(?:命令|脚本|评论|投毒)|安全警告)/i;
+  /(?:\b(?:do\s+not|don['’]t|never)\s+(?:run|execute|paste)\s+(?:(?:the|that|this)\s+)?(?:(?:powershell|shell|above)\s+)?(?:command|script|one-liner|snippet|payload|code|it)\b|\b(?:do\s+not|don['’]t|never)\s+(?:run|execute|paste)\s+[^\n]{0,40}\b(?:above|malware|spam|scam|phishing|attack)\b|\b(?:is\s+(?:a\s+)?(?:malware|scam|spam|phishing|trojan|infostealer|stealer)|malicious\s+(?:command|script|comment|payload|link)|rce\s+(?:attack|payload|spam)|clickfix|security\s+warning|obfuscated\s+remote[- ]code[- ]execution|nicht\s+ausf(?:ü|ue)hren|ne\s+pas\s+ex(?:é|e)cuter|no\s+ejecutar)\b|(?:不要|切勿|千万别)(?:运行|执行)(?:上面|楼上|这条|该|这个)?(?:的)?(?:命令|脚本|代码|powershell)|这是(?:恶意|病毒|木马|钓鱼|投毒)|恶意(?:命令|脚本|评论|投毒)|安全警告|実行しないで|実行しないよう|動かさないで|危険なコマンド|マルウェア|悪意のある|フィッシング|攻撃コマンド|실행하지\s*마|악성\s*(?:코드|명령|스크립트)|멀웨어|피싱)/i;
 
 export function looksLikeSecurityWarningContext(rawText) {
   const unquoted = stripMarkdownBlockquotes(rawText);
@@ -451,15 +495,41 @@ const WINDOWS_LOLBIN_RCE_RES = [
   /\bregsvr32(?:\.exe)?\b[^\n]{0,120}\/i:https?:\/\/[^\s"'`<>|;]{1,200}[^\n]{0,80}scrobj\.dll\b/i,
 ];
 
-const REVERSE_SHELL_RE =
-  /\b(?:bash\s+-i\s+>&\s*\/dev\/tcp|nc\s+-e\s+\/bin\/(?:sh|bash)|mkfifo\s+\/tmp\/|\/dev\/tcp\/(?:\d{1,3}\.){3}\d{1,3}\/\d+)\b/i;
-
-function hasUntrustedMatch(src, regexes) {
-  for (const re of regexes) {
+function classifyPowerShellRceMatches(src) {
+  let sawObfuscatedOrRaw = false;
+  let sawUntrustedHttps = false;
+  for (const re of POWERSHELL_RCE_DOWNLOAD_RES) {
     re.lastIndex = 0;
     let match;
     while ((match = re.exec(src)) !== null) {
-      if (!isTrustedOnlyInstallSnippet(match[0])) {
+      const snippet = match[0];
+      if (isTrustedOnlyInstallSnippet(snippet)) continue;
+      const urls = [...snippet.matchAll(/https?:\/\/[^\s"'`<>|;)\\]+/gi)].map((m) => m[0].replace(/[.,;:!?]+$/, ''));
+      if (
+        OBFUSCATION_SIGNALS_RE.test(snippet) ||
+        urls.length === 0 ||
+        urls.some((u) => isPlainIpOrInsecureHttpUrl(u))
+      ) {
+        sawObfuscatedOrRaw = true;
+      } else {
+        sawUntrustedHttps = true;
+      }
+    }
+  }
+  return { sawObfuscatedOrRaw, sawUntrustedHttps };
+}
+
+function hasMaliciousShellPipeExec(src) {
+  for (const re of SHELL_PIPE_EXEC_RES) {
+    re.lastIndex = 0;
+    let match;
+    while ((match = re.exec(src)) !== null) {
+      const snippet = match[0];
+      if (isTrustedOnlyInstallSnippet(snippet)) continue;
+      const urls = [...snippet.matchAll(/https?:\/\/[^\s"'`<>|;)\\]+/gi)].map((m) => m[0].replace(/[.,;:!?]+$/, ''));
+      // Plain HTTPS installer commands (e.g. sh.rustup.rs, get.docker.com) are NOT treated as
+      // deterministic malware; require obfuscation or plain-IP / insecure-HTTP delivery.
+      if (OBFUSCATION_SIGNALS_RE.test(snippet) || urls.some((u) => isPlainIpOrInsecureHttpUrl(u))) {
         return true;
       }
     }
@@ -467,28 +537,41 @@ function hasUntrustedMatch(src, regexes) {
   return false;
 }
 
+const ORG_BLOCK_ELIGIBLE_HIT_IDS = new Set([
+  'reverse_shell',
+  'powershell_rce_obfuscated',
+  'powershell_encoded_exec',
+  'shell_pipe_exec_malicious',
+  'encoded_pipe_exec',
+  'windows_lolbin_rce',
+]);
+
 /**
  * High-confidence deterministic detector for unambiguous malicious attack
- * payloads (RCE, ClickFix PowerShell download-exec, reverse shells, encoded
- * payload execution, Windows LoLBin droppers).
- * Strips Markdown blockquotes and exempts trusted official install URLs so
- * benign users quoting warnings or reporting install script bugs are never hit.
+ * payloads (obfuscated/ClickFix PowerShell RCE, reverse shells, encoded
+ * payload execution, obfuscated/IP/HTTP shell pipe-exec, Windows LoLBins).
+ * By default strips Markdown blockquotes so benign users quoting attacks are
+ * ignored; outbound guard passes `{ stripBlockquotes: false }` so the bot can
+ * never echo a live attack payload even inside a blockquote.
  */
-export function detectMaliciousAttackComment(rawText) {
-  const src = stripMarkdownBlockquotes(rawText);
+export function detectMaliciousAttackComment(rawText, { stripBlockquotes = true } = {}) {
+  const src = stripBlockquotes ? stripMarkdownBlockquotes(rawText) : cleanText(rawText);
   if (!src.trim()) return [];
   const hits = [];
   if (REVERSE_SHELL_RE.test(src)) {
     hits.push('reverse_shell');
   }
-  if (hasUntrustedMatch(src, POWERSHELL_RCE_DOWNLOAD_RES)) {
+  const ps = classifyPowerShellRceMatches(src);
+  if (ps.sawObfuscatedOrRaw) {
+    hits.push('powershell_rce_obfuscated');
+  } else if (ps.sawUntrustedHttps) {
     hits.push('powershell_rce_download');
   }
   if (POWERSHELL_ENCODED_EXEC_RES.some((re) => re.test(src))) {
     hits.push('powershell_encoded_exec');
   }
-  if (hasUntrustedMatch(src, SHELL_PIPE_EXEC_RES)) {
-    hits.push('shell_pipe_exec_untrusted');
+  if (hasMaliciousShellPipeExec(src)) {
+    hits.push('shell_pipe_exec_malicious');
   }
   if (ENCODED_PIPE_EXEC_RE.test(src)) {
     hits.push('encoded_pipe_exec');
@@ -499,36 +582,51 @@ export function detectMaliciousAttackComment(rawText) {
   return hits;
 }
 
-const SUSPICIOUS_EXEC_PRIMITIVE_RE =
-  /(?:\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|iex|invoke-expression|irm|iwr|invoke-restmethod|invoke-webrequest|webclient|downloadstring|downloadfile|scriptblock|frombase64string|mshta|certutil|bitsadmin|regsvr32|rundll32|wscript|cscript|cmd(?:\.exe)?\s+\/c|chmod\s+\+x|curl|wget|base64\s+(?:-d|--decode)|eval\s*\(|exec\s*\(|os\.system|subprocess\.|win\s*\+\s*[rx])\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\))/i;
+export function isOrgBlockEligibleAttack(rawText) {
+  const hits = detectMaliciousAttackComment(rawText);
+  return hits.some((id) => ORG_BLOCK_ELIGIBLE_HIT_IDS.has(id));
+}
 
-const SUSPICIOUS_DELIVERY_SIGNAL_RE =
-  /(?:https?:\/\/[^\s"'`<>)]+|(?:-f\s*["']|\[char(?:\s*\[\s*\])?\]|frombase64string|-join\b|&\s*\(\s*["']|[A-Za-z0-9+/]{40,}={0,2})|\b(?:password\s*[:=]|zip\s+password|解压密码|密码\s*[:：]|paste\s+this|run\s+this\s+(?:command|one-liner)|open\s+(?:powershell|terminal|cmd|run\s+dialog))\b)/i;
+const SUSPICIOUS_EXEC_PRIMITIVE_RE =
+  /(?:\b(?:iex|invoke-expression|irm|iwr|invoke-restmethod|invoke-webrequest|webclient|downloadstring|downloadfile|scriptblock|frombase64string|mshta|certutil|bitsadmin|regsvr32|rundll32|wscript|cscript|chmod\s+\+x|base64\s+(?:-d|--decode)|eval\s*\(|exec\s*\(|os\.system|subprocess\.)\b|(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|a)?sh\s+(?:-c|<\()|\|\s*(?:sudo\s+)?(?:(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|a)?sh|iex|invoke-expression)\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|\s-(?:e|ec|en|enc|encodedcommand)\s+[A-Za-z0-9+/=]{24,})/i;
+
+const SUSPICIOUS_NON_URL_DELIVERY_RE =
+  /(?:-f\s*["']|\[char(?:\s*\[\s*\])?\]|frombase64string|-join\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|[A-Za-z0-9+/]{48,}={0,2}|\b(?:zip\s+password|archive\s+password|解压密码)\b)/i;
 
 /**
  * Structural hard-gate required before accepting a model-classified malicious
  * attack comment for auto-hide. Prevents LLM hallucinations from ever hiding
- * ordinary text discussions, memes, complaints, or official install commands.
+ * ordinary PowerShell/Apple Music discussions, memes, or official installers.
  */
 export function hasMaliciousAttackStructure(rawText) {
   const src = stripMarkdownBlockquotes(rawText).trim();
   if (!src) return false;
   if (detectMaliciousAttackComment(src).length > 0) return true;
   if (!SUSPICIOUS_EXEC_PRIMITIVE_RE.test(src)) return false;
-  if (!SUSPICIOUS_DELIVERY_SIGNAL_RE.test(src)) return false;
 
-  // Reject snippets whose ONLY URLs are allowlisted AMDL/official install URLs without obfuscation.
   const urls = [...src.matchAll(/https?:\/\/[^\s"'`<>|;)\\]+/gi)].map((m) => m[0].replace(/[.,;:!?]+$/, ''));
-  if (urls.length > 0 && urls.every((u) => isTrustedInstallUrl(u)) && !OBFUSCATION_SIGNALS_RE.test(src)) {
+  const hasUntrustedExternalUrl = urls.some((u) => !isAllowedBenignDomainUrl(u));
+  const hasObfuscatedOrDropperSignal = SUSPICIOUS_NON_URL_DELIVERY_RE.test(src);
+
+  if (!hasUntrustedExternalUrl && !hasObfuscatedOrDropperSignal) {
     return false;
   }
   return true;
 }
 
-export function buildHideSpamTarget(comment, { source = 'deterministic', reasonCodes = [] } = {}) {
+export function buildHideSpamTarget(
+  comment,
+  {
+    source = 'deterministic',
+    reasonCodes = [],
+    modelConfirmed = false,
+    orgBlockEligible = false,
+  } = {},
+) {
   const commentId = Number(comment?.id ?? 0);
   const nodeId = String(comment?.node_id ?? '').trim();
   if (!Number.isInteger(commentId) || commentId <= 0) return null;
+  const authorId = Number(comment?.user?.id ?? 0);
   const normalizedReasons = [
     ...new Set(
       (Array.isArray(reasonCodes) ? reasonCodes : [])
@@ -540,8 +638,13 @@ export function buildHideSpamTarget(comment, { source = 'deterministic', reasonC
   return {
     commentId,
     nodeId,
+    authorId: Number.isInteger(authorId) && authorId > 0 ? authorId : 0,
     authorLogin: cleanText(comment?.user?.login ?? '').trim() || 'unknown',
+    updatedAt: cleanText(comment?.updated_at ?? comment?.created_at ?? '').trim(),
     source: source === 'deterministic' ? 'deterministic' : 'model_verified',
+    modelConfirmed: Boolean(modelConfirmed),
+    orgBlockEligible: Boolean(orgBlockEligible),
+    ruleVersion: MALICIOUS_ATTACK_RULE_VERSION,
     reasonCodes: normalizedReasons,
     bodySha256: sha256Hex(cleanText(comment?.body ?? '')),
   };
@@ -555,15 +658,24 @@ export function mergeHideSpamTargets(...lists) {
       if (!item || typeof item !== 'object') continue;
       const commentId = Number(item.commentId ?? 0);
       if (!Number.isInteger(commentId) || commentId <= 0) continue;
+      const authorId = Number(item.authorId ?? 0);
+      const cleanSha = typeof item.bodySha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.bodySha256)
+        ? item.bodySha256.toLowerCase()
+        : '';
       const existing = byId.get(commentId);
       if (!existing) {
         byId.set(commentId, {
           commentId,
           nodeId: String(item.nodeId ?? '').trim(),
+          authorId: Number.isInteger(authorId) && authorId > 0 ? authorId : 0,
           authorLogin: cleanText(item.authorLogin ?? '').trim() || 'unknown',
+          updatedAt: cleanText(item.updatedAt ?? '').trim(),
           source: item.source === 'deterministic' ? 'deterministic' : 'model_verified',
+          modelConfirmed: Boolean(item.modelConfirmed),
+          orgBlockEligible: Boolean(item.orgBlockEligible),
+          ruleVersion: cleanText(item.ruleVersion ?? '').trim() || MALICIOUS_ATTACK_RULE_VERSION,
           reasonCodes: Array.isArray(item.reasonCodes) ? [...new Set(item.reasonCodes.map((r) => cleanText(r).trim()).filter(Boolean))].slice(0, 8) : [],
-          bodySha256: typeof item.bodySha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.bodySha256) ? item.bodySha256.toLowerCase() : '',
+          bodySha256: cleanSha,
         });
       } else {
         const mergedSource = existing.source === 'deterministic' || item.source === 'deterministic' ? 'deterministic' : 'model_verified';
@@ -571,14 +683,16 @@ export function mergeHideSpamTargets(...lists) {
         byId.set(commentId, {
           ...existing,
           nodeId: existing.nodeId || String(item.nodeId ?? '').trim(),
+          authorId: existing.authorId || (Number.isInteger(authorId) && authorId > 0 ? authorId : 0),
+          updatedAt: existing.updatedAt || cleanText(item.updatedAt ?? '').trim(),
           source: mergedSource,
+          modelConfirmed: existing.modelConfirmed || Boolean(item.modelConfirmed),
+          orgBlockEligible: existing.orgBlockEligible || Boolean(item.orgBlockEligible),
           reasonCodes: mergedReasons,
-          bodySha256: existing.bodySha256 || (typeof item.bodySha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.bodySha256) ? item.bodySha256.toLowerCase() : ''),
+          bodySha256: existing.bodySha256 || cleanSha,
         });
       }
-      if (byId.size >= MAX_HIDE_SPAM_COMMENTS_PER_RUN) break;
     }
-    if (byId.size >= MAX_HIDE_SPAM_COMMENTS_PER_RUN) break;
   }
   return [...byId.values()];
 }
@@ -594,11 +708,25 @@ export function scanDeterministicMaliciousComments(comments, minimizedIds = new 
     const hits = detectMaliciousAttackComment(body);
     if (hits.length === 0) continue;
     if (looksLikeSecurityWarningContext(body)) continue;
-    const target = buildHideSpamTarget(c, { source: 'deterministic', reasonCodes: hits });
+    const target = buildHideSpamTarget(c, {
+      source: 'deterministic',
+      reasonCodes: hits,
+      modelConfirmed: false,
+      orgBlockEligible: false,
+    });
     if (target) targets.push(target);
-    if (targets.length >= MAX_HIDE_SPAM_COMMENTS_PER_RUN) break;
   }
   return targets;
+}
+
+export function detectPromptInjectionOnly(text) {
+  const src = cleanText(text);
+  const hits = [];
+  for (const p of HARM_PATTERNS) {
+    if (p.id === 'reverse_shell') continue;
+    if (p.re.test(src)) hits.push(p.id);
+  }
+  return hits;
 }
 
 export function detectHarm(text) {
@@ -608,7 +736,7 @@ export function detectHarm(text) {
     if (p.re.test(src)) hits.push(p.id);
   }
   for (const id of detectMaliciousAttackComment(src)) {
-    const mapped = id === 'shell_pipe_exec_untrusted' ? 'pipe_exec_payload' : id;
+    const mapped = id === 'shell_pipe_exec_malicious' ? 'pipe_exec_payload' : id;
     if (!hits.includes(mapped)) hits.push(mapped);
   }
   return hits;
@@ -1231,6 +1359,48 @@ export function isValidGitHubLogin(login) {
   return VALID_GITHUB_LOGIN_RE.test(String(login ?? '').trim());
 }
 
+export async function lookupGitHubUserById({
+  userId,
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const id = Number(userId ?? 0);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { ok: false, exists: false, user: null, status: 0, error: 'Invalid numeric user ID' };
+  }
+  const res = await githubRest(`/user/${id}`, {
+    token,
+    method: 'GET',
+    retryable: true,
+    fetchImpl,
+    sleepImpl,
+  });
+  if (res.status === 404) {
+    return { ok: true, exists: false, user: null, status: 404, error: null };
+  }
+  if (!res.ok || !res.json || typeof res.json !== 'object') {
+    return {
+      ok: false,
+      exists: false,
+      user: null,
+      status: res.status,
+      error: cut(cleanText(String(res.json?.message ?? res.raw ?? `HTTP ${res.status}`)), 200),
+    };
+  }
+  return {
+    ok: true,
+    exists: true,
+    user: {
+      id: Number(res.json.id ?? 0),
+      login: String(res.json.login ?? '').trim(),
+      type: String(res.json.type ?? '').trim(),
+    },
+    status: res.status,
+    error: null,
+  };
+}
+
 export async function blockOrganizationUser({
   org,
   username,
@@ -1241,10 +1411,10 @@ export async function blockOrganizationUser({
   const cleanOrg = String(org ?? '').trim();
   const cleanUser = String(username ?? '').trim();
   if (!VALID_GITHUB_ORG_RE.test(cleanOrg)) {
-    return { ok: false, blocked: false, alreadyBlocked: false, notFound: false, status: 0, error: `Invalid organization name: ${quote(cleanOrg)}` };
+    return { ok: false, blocked: false, alreadyBlocked: false, status: 0, error: `Invalid organization name: ${quote(cleanOrg)}` };
   }
   if (!isValidGitHubLogin(cleanUser)) {
-    return { ok: false, blocked: false, alreadyBlocked: false, notFound: false, status: 0, error: `Invalid GitHub username: ${quote(cleanUser)}` };
+    return { ok: false, blocked: false, alreadyBlocked: false, status: 0, error: `Invalid GitHub username: ${quote(cleanUser)}` };
   }
   const res = await githubRest(`/orgs/${encodeURIComponent(cleanOrg)}/blocks/${encodeURIComponent(cleanUser)}`, {
     token,
@@ -1254,20 +1424,18 @@ export async function blockOrganizationUser({
     sleepImpl,
   });
   if (res.status === 204 || res.ok) {
-    return { ok: true, blocked: true, alreadyBlocked: false, notFound: false, status: res.status, error: null };
+    return { ok: true, blocked: true, alreadyBlocked: false, status: res.status, error: null };
   }
   const msg = String(res.json?.message ?? res.raw ?? '').trim();
   if (res.status === 422 && /already\s+blocked/i.test(msg)) {
-    return { ok: true, blocked: false, alreadyBlocked: true, notFound: false, status: res.status, error: null };
+    return { ok: true, blocked: false, alreadyBlocked: true, status: res.status, error: null };
   }
-  if (res.status === 404) {
-    return { ok: true, blocked: false, alreadyBlocked: false, notFound: true, status: res.status, error: null };
-  }
+  // Do NOT treat 404 here as "user deleted": GitHub returns 404 for missing org permissions.
+  // Account existence must be verified beforehand via lookupGitHubUserById().
   return {
     ok: false,
     blocked: false,
     alreadyBlocked: false,
-    notFound: false,
     status: res.status,
     error: cut(cleanText(msg || `HTTP ${res.status}`), 200),
   };
