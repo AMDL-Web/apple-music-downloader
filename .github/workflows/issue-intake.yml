@@ -10,7 +10,12 @@ name: Issue Intake
 #   only minimal schema-validated `case-summary.json` and audited `outcome.json`.
 # - `publish` is the sole job that mints a minimal `lyjw131[bot]` token
 #   (`issues: write` only) to post audited replies, sync `intake: *` labels,
-#   and dispatch HMAC-signed handoff dossiers to T3 Code (which NEVER auto-merges).
+#   hide verified malicious attack comments as `SPAM` via GraphQL
+#   `minimizeComment`, and dispatch HMAC-signed handoff dossiers to T3 Code
+#   (which NEVER auto-merges). Only when deterministic malicious attack
+#   comments are confirmed and minimized does an isolated follow-up step mint a
+#   separate `organization_user_blocking: write` token to block the attacker at
+#   the organization level.
 
 on:
   issues:
@@ -70,6 +75,7 @@ jobs:
       prefer_fallback_gcp: ${{ steps.run.outputs.prefer_fallback_gcp }}
       should_analyze: ${{ steps.run.outputs.should_analyze }}
       should_publish: ${{ steps.run.outputs.should_publish }}
+      has_spam_comments: ${{ steps.run.outputs.has_spam_comments }}
     steps:
       - name: Checkout trusted main branch
         uses: actions/checkout@v7
@@ -349,7 +355,7 @@ jobs:
           path: ${{ runner.temp }}/outcome
 
       - name: Download triage artifact
-        if: ${{ needs.triage.outputs.should_publish == 'true' }}
+        if: ${{ needs.triage.outputs.should_publish == 'true' || needs.triage.outputs.has_spam_comments == 'true' }}
         timeout-minutes: 3
         uses: actions/download-artifact@v8
         with:
@@ -364,7 +370,8 @@ jobs:
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           permission-issues: write
 
-      - name: Publish comment, labels, and optional T3 handoff
+      - name: Publish comment, labels, spam moderation, and optional T3 handoff
+        id: publish_run
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -377,7 +384,28 @@ jobs:
             --issue-number "$ISSUE_NUMBER" \
             --event-name "$GITHUB_EVENT_NAME" \
             --outcome "$RUNNER_TEMP/outcome/outcome.json" \
-            --triage "$RUNNER_TEMP/triage/triage-result.json"
+            --triage "$RUNNER_TEMP/triage/triage-result.json" \
+            --block-candidates-out "$RUNNER_TEMP/publish/block-candidates.json"
+
+      - name: Mint minimal lyjw131[bot] token (organization_user_blocking:write)
+        id: app_org_block
+        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-organization-user-blocking: write
+
+      - name: Block confirmed deterministic malicious attackers from organization
+        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' }}
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ steps.app_org_block.outputs.token }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode org-block \
+            --candidates "$RUNNER_TEMP/publish/block-candidates.json"
 
   pr_merged:
     name: Mark Issues Pending Release
