@@ -5,10 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -42,34 +39,6 @@ type SearchResults struct {
 	Artists    []Artist
 	NextOffset map[SearchType]int
 	InLibrary  map[SearchType]map[string]bool
-}
-
-type searchAttributes struct {
-	ampapi.Attributes
-	// InLibrary shadows ampapi.Attributes.InLibrary (bool) with *bool so Search
-	// distinguishes an explicit false from an absent attribute.
-	InLibrary *bool `json:"inLibrary"`
-}
-
-type searchResource struct {
-	ID            string                          `json:"id"`
-	Type          string                          `json:"type"`
-	Attributes    searchAttributes                `json:"attributes"`
-	Relationships map[string]*ampapi.Relationship `json:"relationships"`
-}
-
-type catalogSearchResponse struct {
-	Results struct {
-		Songs     searchGroup `json:"songs"`
-		Albums    searchGroup `json:"albums"`
-		Playlists searchGroup `json:"playlists"`
-		Artists   searchGroup `json:"artists"`
-	} `json:"results"`
-}
-
-type searchGroup struct {
-	Data []searchResource `json:"data"`
-	Next string           `json:"next"`
 }
 
 func searchCacheID(term string, types []SearchType, limit, offset int, mediaUserToken string) string {
@@ -113,92 +82,45 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 	for _, t := range types {
 		names = append(names, string(t))
 	}
-	params := url.Values{
-		"term":  []string{term},
-		"types": []string{strings.Join(names, ",")},
-		"limit": []string{strconv.Itoa(limit)},
-	}
-	c.setLanguage(params)
-	if slices.Contains(types, SearchSongs) {
-		params.Set("include[songs]", "albums,artists")
-	}
-	if slices.Contains(types, SearchAlbums) {
-		params.Set("include[albums]", "artists")
-	}
-	if offset > 0 {
-		params.Set("offset", strconv.Itoa(offset))
-	}
-	path := fmt.Sprintf("/v1/catalog/%s/search", storefront)
-	var resp catalogSearchResponse
-	var err error
-	if mediaUserToken != "" {
-		marked := url.Values{"extend": []string{"inLibrary"}}
-		for k, v := range params {
-			marked[k] = v
-		}
-		err = c.api.DoJSON(ctx, ampapi.RequestOptions{
-			Method:         http.MethodGet,
-			PathOrURL:      path,
-			Query:          marked,
-			MediaUserToken: mediaUserToken,
-		}, &resp)
-		if err != nil && IsUserTokenRejected(err) {
-			resp = catalogSearchResponse{}
-			err = c.api.DoJSON(ctx, ampapi.RequestOptions{
-				Method:    http.MethodGet,
-				PathOrURL: path,
-				Query:     params,
-			}, &resp)
-		}
-	} else {
-		err = c.api.DoJSON(ctx, ampapi.RequestOptions{
-			Method:    http.MethodGet,
-			PathOrURL: path,
-			Query:     params,
-		}, &resp)
-	}
+	resp, err := c.api.Search(ctx, storefront, term, ampapi.SearchOptions{
+		Types:          names,
+		Limit:          limit,
+		Offset:         offset,
+		MediaUserToken: mediaUserToken,
+	})
 	if err != nil {
 		return SearchResults{}, cleanAMPAPIError(err)
 	}
 	out := SearchResults{NextOffset: map[SearchType]int{}, InLibrary: map[SearchType]map[string]bool{}}
-	mark := func(group SearchType, id string, in *bool) {
-		if in == nil {
-			return
+	for _, typ := range SearchTypes {
+		group := resp.Results[string(typ)]
+		if group == nil {
+			continue
 		}
-		if out.InLibrary[group] == nil {
-			out.InLibrary[group] = map[string]bool{}
+		if group.NextOffset > 0 {
+			out.NextOffset[typ] = group.NextOffset
 		}
-		out.InLibrary[group][id] = *in
-	}
-	for _, raw := range resp.Results.Songs.Data {
-		if raw.Type == "songs" {
-			out.Songs = append(out.Songs, mapSearchSong(raw))
-			mark(SearchSongs, raw.ID, raw.Attributes.InLibrary)
-		}
-	}
-	for _, raw := range resp.Results.Albums.Data {
-		if raw.Type == "albums" {
-			out.Albums = append(out.Albums, mapSearchAlbum(raw))
-			mark(SearchAlbums, raw.ID, raw.Attributes.InLibrary)
-		}
-	}
-	for _, raw := range resp.Results.Playlists.Data {
-		if raw.Type == "playlists" {
-			out.Playlists = append(out.Playlists, mapSearchPlaylist(raw))
-			mark(SearchPlaylists, raw.ID, raw.Attributes.InLibrary)
-		}
-	}
-	for _, raw := range resp.Results.Artists.Data {
-		out.Artists = append(out.Artists, mapSearchArtist(raw))
-	}
-	for group, next := range map[SearchType]string{
-		SearchSongs:     resp.Results.Songs.Next,
-		SearchAlbums:    resp.Results.Albums.Next,
-		SearchPlaylists: resp.Results.Playlists.Next,
-		SearchArtists:   resp.Results.Artists.Next,
-	} {
-		if n := nextOffset(next, offset+limit); n > 0 {
-			out.NextOffset[group] = n
+		for _, raw := range resp.All(group.Data) {
+			if raw.Type != string(typ) {
+				continue
+			}
+			switch typ {
+			case SearchSongs:
+				out.Songs = append(out.Songs, mapSearchSong(raw))
+			case SearchAlbums:
+				out.Albums = append(out.Albums, mapSearchAlbum(raw))
+			case SearchPlaylists:
+				out.Playlists = append(out.Playlists, mapSearchPlaylist(raw))
+			case SearchArtists:
+				out.Artists = append(out.Artists, mapSearchArtist(raw))
+				continue
+			}
+			if a := raw.Attrs(); a.InLibraryKnown {
+				if out.InLibrary[typ] == nil {
+					out.InLibrary[typ] = map[string]bool{}
+				}
+				out.InLibrary[typ][raw.ID] = a.InLibrary
+			}
 		}
 	}
 	return out, nil
@@ -228,8 +150,8 @@ func resourceArtistNames(data []*ampapi.Resource) []string {
 	return names
 }
 
-func mapSearchSong(raw searchResource) Song {
-	a := raw.Attributes
+func mapSearchSong(raw *ampapi.Resource) Song {
+	a := raw.Attrs()
 	hasTimeSynced := a.HasTimeSyncedLyrics != nil && *a.HasTimeSyncedLyrics
 	plainLyricsOnly := a.HasLyrics && a.HasTimeSyncedLyrics != nil && !*a.HasTimeSyncedLyrics
 	artURL := ""
@@ -240,10 +162,7 @@ func mapSearchSong(raw searchResource) Song {
 	if a.ExtendedAssetURLs != nil {
 		enhHLS = a.ExtendedAssetURLs.EnhancedHLS
 	}
-	var artistsData []*ampapi.Resource
-	if rel := raw.Relationships["artists"]; rel != nil {
-		artistsData = rel.Data
-	}
+	artistsData := raw.Related("artists").Data
 	s := Song{
 		ID:                 raw.ID,
 		Name:               a.Name,
@@ -269,7 +188,7 @@ func mapSearchSong(raw searchResource) Song {
 		AudioTraits:        a.AudioTraits,
 		URL:                a.URL,
 	}
-	if rel := raw.Relationships["albums"]; rel != nil && len(rel.Data) > 0 && rel.Data[0] != nil {
+	if rel := raw.Related("albums"); len(rel.Data) > 0 && rel.Data[0] != nil {
 		al := rel.Data[0]
 		aa := al.Attrs()
 		s.AlbumID = al.ID
@@ -298,11 +217,11 @@ func mapSearchSong(raw searchResource) Song {
 	return s
 }
 
-func mapSearchAlbum(raw searchResource) Collection {
-	a := raw.Attributes
+func mapSearchAlbum(raw *ampapi.Resource) Collection {
+	a := raw.Attrs()
 	var artistID, artistArt, artistURL string
 	var artists []string
-	if rel := raw.Relationships["artists"]; rel != nil && len(rel.Data) > 0 && rel.Data[0] != nil {
+	if rel := raw.Related("artists"); len(rel.Data) > 0 && rel.Data[0] != nil {
 		ar := rel.Data[0]
 		artistID = ar.ID
 		if ar.Attrs().Artwork != nil {
@@ -342,8 +261,8 @@ func mapSearchAlbum(raw searchResource) Collection {
 	}
 }
 
-func mapSearchPlaylist(raw searchResource) Collection {
-	a := raw.Attributes
+func mapSearchPlaylist(raw *ampapi.Resource) Collection {
+	a := raw.Attrs()
 	artURL := ""
 	if a.Artwork != nil {
 		artURL = a.Artwork.URL
@@ -360,8 +279,8 @@ func mapSearchPlaylist(raw searchResource) Collection {
 	}
 }
 
-func mapSearchArtist(raw searchResource) Artist {
-	a := raw.Attributes
+func mapSearchArtist(raw *ampapi.Resource) Artist {
+	a := raw.Attrs()
 	artURL := ""
 	if a.Artwork != nil {
 		artURL = a.Artwork.URL
@@ -374,19 +293,4 @@ func mapSearchArtist(raw searchResource) Artist {
 		ArtworkURL:    artURL,
 		ArtworkColors: a.Artwork.Colors(),
 	}
-}
-
-// nextOffset reads the offset query parameter of Apple's next link, falling
-// back to fallback when the link has none it can parse; no link means 0.
-func nextOffset(next string, fallback int) int {
-	next = strings.TrimSpace(next)
-	if next == "" {
-		return 0
-	}
-	if u, err := url.Parse(next); err == nil {
-		if n, err := strconv.Atoi(u.Query().Get("offset")); err == nil && n > 0 {
-			return n
-		}
-	}
-	return fallback
 }

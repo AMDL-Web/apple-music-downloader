@@ -30,7 +30,10 @@ metadata, manifests, and FairPlay keys resolve) → encrypted input → fragment
 decrypt → pure-Go streaming progressive M4A muxer (reserving a head `free` slot sized
 from the cached cover, track duration, and ~16 KiB cushion, with inline bitstream
 verification) → container layout check → zero-copy faststart head-`moov` tagging → final
-save. No plaintext whole track is ever written to disk. Flatten, verify and tag all happen
+save. The progressive M4A path uses `download.ProgressiveM4A` from amcore to stage the
+mux in a private file and install it only after the stream completes. A canceled or
+failed mux preserves any prior output. AMDL owns transfer checkpoints, verification,
+ReplayGain, tagging, FLAC conversion and the final destination. Flatten, verify and tag all happen
 in `download.temp_dir`, so a possibly slow downloads volume only ever sees one sequential
 write.
 
@@ -339,8 +342,12 @@ Enhanced HLS media selection run for real, and then the same pipeline code runs 
 a real download: the same statuses, progress bands, status messages, events, retries
 and codec fallback. Only the backend's work is pretended: transfers and decryption are
 paced by a speed drawn from `simulate.min_speed_kbps`..`max_speed_kbps`, cover art and
-lyrics are stand-ins, and nothing is written, deleted or sent to Apple's playback/key
-endpoints (no signed-in account required). An output that already exists on disk is still
+lyrics are stand-ins, and no media file is written or decrypted. A catalog playlist
+is used as-is. If it's missing, a configured wrapper can be asked for a device
+playlist. Without a manifest or usable account, AAC and HE-AAC can use simulated
+renditions. Network errors, expired sessions and rate limits are reported instead
+of being treated as missing renditions. No WebPlayback fallback or key request is
+made for the simulated transfer. An output that already exists on disk is still
 reported as skipped (with `download.overwrite_existing`, as downloaded again), and
 simulate mode never deletes or replaces a real file. A simulated run records its slots as
 downloaded like a real one, so a disk check finds their files missing.

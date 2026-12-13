@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
+	"github.com/SyngUp/amcore-hiro-go/download"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
@@ -31,7 +31,7 @@ type decryptToFlatOptions struct {
 // decryptToFlatAudioFile streams an encrypted (or clear) fragmented MP4 through
 // amcore-hiro-go/mp4, fusing in-place sample decryption with adaptive
 // multi-core inline bitstream verification while writing either a progressive
-// faststart M4A (via DecryptToProgressiveM4A) or a direct native FLAC file
+// faststart M4A (via download.ProgressiveM4A) or a direct native FLAC file
 // (via DecryptAudioSamples + flacStreamWriter when outputFLAC is enabled).
 func (p *MP4Processor) decryptToFlatAudioFile(
 	ctx context.Context,
@@ -61,17 +61,6 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		return decryptToProgressiveFLAC(ctx, r, outPath, keyOf, repairMode, opts)
 	}
 
-	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
-	if err != nil {
-		return progressiveMuxResult{}, fmt.Errorf("progressive mux: open output: %w", err)
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-	}()
-
 	var rgObserver *alacLoudnessObserver
 	var sampleObserver ammp4.SampleStreamHandler
 	if opts.measureReplayGain {
@@ -79,7 +68,8 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		sampleObserver = rgObserver
 	}
 
-	res, err := ammp4.DecryptToProgressiveM4A(ctx, r, f, keyOf, ammp4.ProgressiveDecryptOptions{
+	dst := download.File{Path: outPath, Overwrite: true}
+	res, err := download.ProgressiveM4A(ctx, r, dst, keyOf, ammp4.ProgressiveDecryptOptions{
 		MaxMdatBytes:       maxDirectFragmentMdatBytes,
 		VerifyInline:       opts.verifyInline,
 		ALACRepair:         repairMode,
@@ -94,11 +84,6 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	})
 	if err != nil {
 		return progressiveMuxResult{}, err
-	}
-
-	closed = true
-	if err := f.Close(); err != nil {
-		return progressiveMuxResult{}, fmt.Errorf("progressive mux: close output: %w", err)
 	}
 
 	var pcmLoudness *trackLoudness

@@ -15,11 +15,35 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
+	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 )
+
+// selectedMediaInfo is the subset of playback.EnhancedSelection the AMDL
+// transfer and tagging stages consume.
+type selectedMediaInfo struct {
+	MediaURI   string
+	Keys       []string
+	CodecID    string
+	BitDepth   int
+	SampleRate int
+	Bandwidth  int
+}
+
+type codecNotFoundError struct {
+	Codec string
+}
+
+func (e codecNotFoundError) Error() string {
+	return fmt.Sprintf("codec %s not found in manifest; amdl quality <url> lists the codecs a track has", e.Codec)
+}
+
+func (e codecNotFoundError) NonRetryable() bool {
+	return true
+}
 
 // selectedDownloadMedia is one enhanced codec's chosen stream and, after the
 // fetch phase, its encrypted media.
@@ -52,65 +76,9 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 	return selectedDownloadMedia{info: info, songID: song.ID, estimatedBytes: estimatedMediaBytes(song.DurationInMillis, info.Bandwidth)}, nil
 }
 
-// alacSatisfiesCeiling reports whether an ALAC rendition chosen from catalog
-// enhancedHls already meets the caller's (maxSampleRate, maxBitDepth) ceiling,
-// making a native subPlaybackDispatch round-trip provably unnecessary.
-func alacSatisfiesCeiling(selected variant, maxSampleRate, maxBitDepth int) bool {
-	return playback.ALACSatisfiesCeiling([]amhls.AudioVariant{{
-		URI:        selected.URI,
-		Audio:      selected.Audio,
-		Codecs:     selected.Codecs,
-		Bandwidth:  selected.Bandwidth,
-		BitDepth:   selected.BitDepth,
-		SampleRate: selected.SampleRate,
-	}}, maxSampleRate, maxBitDepth)
-}
-
-// wantsDeviceManifest reports whether codec's rendition for song may require
-// the native device master playlist (subPlaybackDispatch) rather than relying
-// solely on the catalog's extendedAssetUrls.enhancedHls fast path.
-func (d *Downloader) wantsDeviceManifest(song applemusic.Song, codec string) bool {
-	if strings.TrimSpace(song.EnhancedHLS) == "" {
-		return true
-	}
-	if !song.HiResLossless {
-		return false
-	}
-	return playback.WantsDeviceManifest(codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth)
-}
-
-// selectEnhancedStream is the download boundary between media discovery and
-// transfer. Quality inventory shares its source resolver and variant selector,
-// but stops at the master playlist instead of validating a concrete media
-// playlist here. It runs for real in simulate mode too.
-func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
-	if d.cfg.Simulate.Enabled {
-		if song.EnhancedHLS != "" {
-			info, err := extractMedia(ctx, d.http, song.EnhancedHLS, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
-			if err != nil {
-				return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
-			}
-			return info, nil
-		}
-		if d.wrapper != nil {
-			if masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song); err == nil {
-				info, err := extractMedia(ctx, d.http, masterURL, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
-				if err != nil {
-					return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
-				}
-				return info, nil
-			}
-		}
-		switch codec {
-		case "aac":
-			return selectedMediaInfo{CodecID: "mp4a.40.2", Bandwidth: 256_000, SampleRate: 44100}, nil
-		case "he":
-			return selectedMediaInfo{CodecID: "mp4a.40.5", Bandwidth: 64_000, SampleRate: 44100}, nil
-		default:
-			return selectedMediaInfo{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
-		}
-	}
-
+// Inventory and downloads share the same request gate, configured ceilings
+// and account routing. An empty codec requests a master-only inventory.
+func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, codec string) playback.EnhancedSelectOptions {
 	opts := playback.EnhancedSelectOptions{
 		SongID:        song.ID,
 		Codec:         codec,
@@ -129,7 +97,7 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 		opts.InvalidateDeviceManifest = func(ictx context.Context) {
 			d.wrapper.InvalidateM3U8(amcore.WithAccount(ictx, storefront), song.ID)
 		}
-		if codec == amhls.CodecAAC || codec == amhls.CodecHE {
+		if codec == "" || codec == amhls.CodecAAC || codec == amhls.CodecHE {
 			if wp, ok := d.wrapper.(webPlaybackVariantResolver); ok {
 				opts.WebPlaybackFallback = func(wctx context.Context) ([]amhls.AudioVariant, error) {
 					return wp.WebPlaybackVariants(amcore.WithAccount(wctx, storefront), song.ID)
@@ -137,9 +105,32 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 			}
 		}
 	}
+	return opts
+}
 
+func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
+	opts := d.enhancedOptions(storefront, song, codec)
+	if d.cfg.Simulate.Enabled {
+		// Simulation reads real playlists but never needs WebPlayback or a
+		// signed-in device when a catalog URL is available.
+		if opts.EnhancedHLS != "" {
+			opts.DeviceManifest = nil
+		}
+		opts.InvalidateDeviceManifest = nil
+		opts.WebPlaybackFallback = nil
+	}
 	sel, err := playback.SelectEnhancedStream(ctx, opts)
 	if err != nil {
+		if d.cfg.Simulate.Enabled && (errors.Is(err, playback.ErrNoEnhancedHLS) || errors.Is(err, wrapper.ErrNoToken) ||
+			errors.Is(err, wrapper.ErrUnavailable) || errors.Is(err, wrapper.ErrAccountNotFound)) {
+			switch codec {
+			case "aac":
+				return selectedMediaInfo{CodecID: "mp4a.40.2", Bandwidth: 256_000, SampleRate: 44100}, nil
+			case "he":
+				return selectedMediaInfo{CodecID: "mp4a.40.5", Bandwidth: 64_000, SampleRate: 44100}, nil
+			}
+			err = playback.ErrNoEnhancedHLS
+		}
 		if errors.Is(err, amhls.ErrCodecNotFound) {
 			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
 		}
@@ -160,26 +151,6 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 
 type webPlaybackVariantResolver interface {
 	WebPlaybackVariants(context.Context, string) ([]amhls.AudioVariant, error)
-}
-
-// resolveEnhancedMaster resolves the song's native device master playlist URL
-// through amcore.Manager (which provides per-account TTL/LRU caching and
-// singleflight deduplication).
-func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront string, song applemusic.Song) (string, error) {
-	if d.wrapper == nil {
-		return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
-	}
-	m3u8, err := d.wrapper.M3U8(amcore.WithAccount(ctx, storefront), song.ID)
-	if err != nil {
-		if errors.Is(err, amcore.ErrNoHLSPlaylist) {
-			return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
-		}
-		return "", fmt.Errorf("request device m3u8: %w", err)
-	}
-	if m3u8 == "" {
-		return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
-	}
-	return m3u8, nil
 }
 
 // acquirePermitSpan takes a permit from sem, calling onWait and emitting a

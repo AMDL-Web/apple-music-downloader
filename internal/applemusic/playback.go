@@ -2,8 +2,6 @@ package applemusic
 
 import (
 	"context"
-	"crypto/sha256"
-	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
@@ -26,12 +24,8 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 // cached by AccountStorefront or StorefrontDefaultLanguage (if known), or omits
 // l[lyrics] otherwise.
 func (c *CatalogClient) SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error) {
-	lang := strings.TrimSpace(language)
-	if lang == "" && !c.hasCachedLyricsLanguage(mediaUserToken, storefront) {
-		lang = omitLanguageSentinel
-	}
 	doc, err := c.api.SongLyricsWithHint(ctx, storefront, id, mediaUserToken, ampapi.LyricsOptions{
-		Language:  lang,
+		Language:  language,
 		Script:    ampapi.DefaultLyricsScript,
 		PlainOnly: plainOnly,
 	})
@@ -41,37 +35,13 @@ func (c *CatalogClient) SongLyricsWithHint(ctx context.Context, mediaUserToken, 
 	return doc, nil
 }
 
-func (c *CatalogClient) hasCachedLyricsLanguage(mediaUserToken, storefront string) bool {
-	c.langMu.RLock()
-	defer c.langMu.RUnlock()
-	if mediaUserToken != "" {
-		if c.accountLangs[sha256.Sum256([]byte(mediaUserToken))] != "" {
-			return true
-		}
-	}
-	if sf := strings.ToLower(strings.TrimSpace(storefront)); sf != "" {
-		if c.storefrontLangs[sf] != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // StorefrontDefaultLanguage returns Apple Music's defaultLanguageTag for
 // storefront (for example "zh-Hans-CN" for "cn" or "ja" for "jp") via the
 // public /v1/storefronts/{storefront} endpoint, cached per storefront for the
 // lifetime of the client.
 func (c *CatalogClient) StorefrontDefaultLanguage(ctx context.Context, storefront string) (string, error) {
 	tag, err := c.api.StorefrontDefaultLanguage(ctx, storefront)
-	if err != nil {
-		return "", cleanAMPAPIError(err)
-	}
-	if sf := strings.ToLower(strings.TrimSpace(storefront)); sf != "" && tag != "" {
-		c.langMu.Lock()
-		c.storefrontLangs[sf] = tag
-		c.langMu.Unlock()
-	}
-	return tag, nil
+	return tag, cleanAMPAPIError(err)
 }
 
 // AccountStorefront returns the storefront of the account mediaUserToken
@@ -79,19 +49,6 @@ func (c *CatalogClient) StorefrontDefaultLanguage(ctx context.Context, storefron
 // coalescing. The storefront's defaultLanguageTag from the same response is
 // cached alongside it for SongLyricsWithHint when catalog.language is empty.
 func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken string) (string, error) {
-	info, err := c.api.AccountStorefrontInfo(ctx, mediaUserToken)
-	if err != nil {
-		return "", cleanAMPAPIError(err)
-	}
-	if info.DefaultLanguageTag != "" {
-		c.langMu.Lock()
-		if mediaUserToken != "" {
-			c.accountLangs[sha256.Sum256([]byte(mediaUserToken))] = info.DefaultLanguageTag
-		}
-		if info.ID != "" {
-			c.storefrontLangs[strings.ToLower(info.ID)] = info.DefaultLanguageTag
-		}
-		c.langMu.Unlock()
-	}
-	return info.ID, nil
+	sf, err := c.api.AccountStorefront(ctx, mediaUserToken)
+	return sf, cleanAMPAPIError(err)
 }

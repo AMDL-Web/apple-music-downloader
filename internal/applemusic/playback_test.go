@@ -289,26 +289,19 @@ func TestSongLyricsFallbackSurfacesNonMissErrors(t *testing.T) {
 	})
 }
 
-func TestAppleCheckRedirectBlocksOffAllowlistWithAuth(t *testing.T) {
+func TestSongLyricsSeesStorefrontCachedDirectlyBySDK(t *testing.T) {
 	t.Parallel()
-	orig, _ := http.NewRequest(http.MethodGet, "https://amp-api.music.apple.com/v1/me/storefront", nil)
-	orig.Header.Set("Authorization", "Bearer jwt")
-	orig.Header.Set("Media-User-Token", "secret-mut")
-
-	evil, _ := http.NewRequest(http.MethodGet, "https://evil.example/steal", nil)
-	evil.Header.Set("Authorization", "Bearer jwt")
-	evil.Header.Set("Media-User-Token", "secret-mut")
-
-	if err := appleCheckRedirect(evil, []*http.Request{orig}); err == nil {
-		t.Fatal("appleCheckRedirect allowed redirect to evil.example with credentials")
+	client, reqs, _ := playbackClient(t, routes(map[string]string{
+		"/v1/storefronts/jp":            `{"data":[{"id":"jp","attributes":{"defaultLanguageTag":"ja"}}]}`,
+		"/v1/catalog/jp/songs/1/lyrics": `{"data":[{"attributes":{"text":"line"}}]}`,
+	}))
+	if _, err := client.api.Storefront(t.Context(), "jp"); err != nil {
+		t.Fatal(err)
 	}
-	if evil.Header.Get("Authorization") != "" || evil.Header.Get("Media-User-Token") != "" {
-		t.Fatal("appleCheckRedirect failed to strip credentials before rejecting")
+	if _, err := client.SongLyricsWithHint(t.Context(), testUserToken, "jp", "1", "", true); err != nil {
+		t.Fatal(err)
 	}
-
-	okReq, _ := http.NewRequest(http.MethodGet, "https://api.music.apple.com/v1/catalog/us/songs/1", nil)
-	okReq.Header.Set("Authorization", "Bearer jwt")
-	if err := appleCheckRedirect(okReq, []*http.Request{orig}); err != nil {
-		t.Fatalf("appleCheckRedirect rejected allowed Apple host: %v", err)
+	if len(*reqs) != 2 || (*reqs)[1].URL.Query().Get("l[lyrics]") != "ja" {
+		t.Fatal("lyrics did not use the SDK storefront cache")
 	}
 }

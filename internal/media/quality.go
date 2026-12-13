@@ -8,7 +8,8 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
-	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // QualityRequest asks which qualities the tracks behind URL are offered in.
@@ -130,14 +131,17 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 }
 
 func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
-	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]variant, error) {
-		return d.resolveQualityMasterVariants(ctx, storefront, song)
+	opts := d.enhancedOptions(storefront, song, "")
+	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]hls.AudioVariant, error) {
+		set, err := playback.ResolveEnhancedVariants(ctx, opts)
+		if errors.Is(err, playback.ErrNoEnhancedHLS) {
+			return nil, nil // No source is an empty inventory, not a failed probe.
+		}
+		if err != nil {
+			return nil, err
+		}
+		return set.Variants, nil
 	}, nil)
-	if errors.Is(err, applemusic.ErrNoEnhancedHLS) {
-		// amp-api lists no Enhanced HLS master for this song: it is offered in
-		// none of the enhanced codecs, not a failed query.
-		variants, err = nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -147,12 +151,12 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 	// configured download fallback subset. It inventories the one fetched
 	// master playlist with the same selector downloads use, but intentionally
 	// stops before fetching any concrete media playlist.
+	limits := hls.SelectOptions{MaxSampleRate: opts.MaxSampleRate, MaxBitDepth: opts.MaxBitDepth, MaxBitRate: opts.MaxBitRate}
 	for _, spec := range qualitySpecs {
 		option := QualityOption{ID: spec.id, Label: spec.label, Codec: spec.codec}
-		selected, err := selectVariant(variants, spec.id, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth)
+		selected, err := hls.SelectAudioVariant(variants, spec.id, limits)
 		if err != nil {
-			var notFound codecNotFoundError
-			if errors.As(err, &notFound) {
+			if errors.Is(err, hls.ErrCodecNotFound) {
 				qualities = append(qualities, option)
 				continue
 			}
@@ -168,84 +172,6 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 		qualities = append(qualities, option)
 	}
 	return qualities, nil
-}
-
-// resolveQualityMasterVariants fetches the master playlist variants for quality
-// inventory, using catalog extendedAssetUrls.enhancedHls directly whenever the
-// track does not require a native device manifest (or when enhancedHls already
-// satisfies the configured ALAC Hi-Res ceiling) to avoid unnecessary Store
-// subPlaybackDispatch traffic during album/playlist quality queries.
-func (d *Downloader) resolveQualityMasterVariants(ctx context.Context, storefront string, song applemusic.Song) ([]variant, error) {
-	webURL := strings.TrimSpace(song.EnhancedHLS)
-	var (
-		webVariants []variant
-		webErr      error
-	)
-	if webURL != "" {
-		webVariants, webErr = fetchMasterVariants(ctx, d.http, webURL, d.requestGate)
-		if !d.wantsDeviceManifest(song, "alac") {
-			if webErr == nil {
-				return webVariants, nil
-			}
-			if ctx.Err() != nil || d.wrapper == nil {
-				return nil, webErr
-			}
-		} else if webErr == nil {
-			maxRate := d.cfg.Download.ALACMaxSampleRate
-			maxBits := d.cfg.Download.ALACMaxBitDepth
-			if selected, selErr := selectVariant(webVariants, "alac", maxRate, maxBits); selErr == nil && alacSatisfiesCeiling(selected, maxRate, maxBits) {
-				return webVariants, nil
-			}
-		} else if ctx.Err() != nil {
-			return nil, webErr
-		}
-	}
-	masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
-	if err != nil {
-		if errors.Is(err, applemusic.ErrNoEnhancedHLS) {
-			if webURL != "" && webErr == nil {
-				return webVariants, nil
-			}
-			if ctx.Err() == nil {
-				if wp, ok := d.wrapper.(webPlaybackVariantResolver); ok {
-					wpVariants, wpErr := wp.WebPlaybackVariants(amcore.WithAccount(ctx, storefront), song.ID)
-					if wpErr != nil {
-						return nil, fmt.Errorf("request webPlayback variants: %w", wpErr)
-					}
-					if len(wpVariants) > 0 {
-						out := make([]variant, len(wpVariants))
-						for i, v := range wpVariants {
-							out[i] = variant{
-								URI:        v.URI,
-								Audio:      v.Audio,
-								Codecs:     v.Codecs,
-								Bandwidth:  v.Bandwidth,
-								BitDepth:   v.BitDepth,
-								SampleRate: v.SampleRate,
-							}
-						}
-						return out, nil
-					}
-				}
-			}
-			if webURL != "" && webErr != nil {
-				return nil, webErr
-			}
-		}
-		return nil, err
-	}
-	if masterURL == webURL && webURL != "" {
-		if webErr == nil {
-			return webVariants, nil
-		}
-		return nil, webErr
-	}
-	variants, err := fetchMasterVariants(ctx, d.http, masterURL, d.requestGate)
-	if err != nil && d.wrapper != nil {
-		// Evict a potentially stale master URL so the next attempt asks afresh.
-		d.wrapper.InvalidateM3U8(amcore.WithAccount(ctx, storefront), song.ID)
-	}
-	return variants, err
 }
 
 func qualitySong(song applemusic.Song) QualitySong {

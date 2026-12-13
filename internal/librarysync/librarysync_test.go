@@ -22,11 +22,12 @@ import (
 // fakeLibrary serves a fixed newest-first song list, counting requests so tests
 // can assert the request budget as well as the behaviour.
 type fakeLibrary struct {
-	songs     []applemusic.LibrarySong
-	pageCalls int
-	lastToken string
-	catalog   map[string]string // library album id -> catalog URL; missing = no counterpart
-	failURL   map[string]bool
+	songs      []applemusic.LibrarySong
+	pageCalls  int
+	beforePage func(int)
+	lastToken  string
+	catalog    map[string]string // library album id -> catalog URL; missing = no counterpart
+	failURL    map[string]bool
 	// clientErrorURL fails these lookups with a non-retryable client error.
 	clientErrorURL map[string]bool
 	// onResolve, when set, runs at the start of every LibraryAlbumCatalogURL
@@ -41,6 +42,9 @@ func (f *fakeLibrary) LibrarySongsNewestFirst(_ context.Context, token string, o
 		return nil, false, fmt.Errorf("missing token")
 	}
 	f.pageCalls++
+	if f.beforePage != nil {
+		f.beforePage(f.pageCalls)
+	}
 	f.lastToken = token
 	if f.pageErr != nil {
 		return nil, false, f.pageErr
@@ -599,5 +603,44 @@ func TestStatusLoadsPersistedAnchorSizeBeforeFirstPoll(t *testing.T) {
 	}
 	if st := w.statusOf(t); st.AnchorSize != 0 {
 		t.Fatalf("post-reset Status AnchorSize = %d, want 0", st.AnchorSize)
+	}
+}
+
+// An insertion between pages can repeat the last song and shift the offset.
+func TestUnstablePassKeepsAnchorAndSubmitsNothing(t *testing.T) {
+	t.Parallel()
+	songs, catalog := library(300, nil)
+	store := &fakeStore{anchor: toEntries(songs[60 : 60+anchorSize])}
+	songs[anchorSize+margin] = songs[anchorSize+margin-1]
+	lib := &fakeLibrary{songs: songs, catalog: catalog}
+	jobs := &fakeSubmitter{}
+	w := newWatcher(t, lib, store, jobs, nil)
+	w.RunOnce(t.Context(), testAccount)
+	if store.writes != 0 || len(jobs.batches) != 0 || w.statusOf(t).LastError == "" {
+		t.Fatalf("unstable pass wrote %d anchors, submitted %v, status %+v", store.writes, jobs.batches, w.statusOf(t))
+	}
+}
+
+// A deletion on an earlier page must not hide the last new album forever.
+func TestDeletionWhilePagingRetainsCheckpointForRetry(t *testing.T) {
+	t.Parallel()
+	const added = anchorSize + margin + 1
+	songs, catalog := library(200, nil)
+	lib := &fakeLibrary{songs: songs, catalog: catalog}
+	lib.beforePage = func(page int) {
+		if page == 2 {
+			lib.songs = lib.songs[1:]
+		}
+	}
+	store := &fakeStore{anchor: toEntries(songs[added : added+anchorSize])}
+	jobs := &fakeSubmitter{}
+	w := newWatcher(t, lib, store, jobs, nil)
+	w.RunOnce(t.Context(), testAccount)
+	if store.writes != 0 || len(jobs.batches) != 0 || w.statusOf(t).LastError == "" {
+		t.Fatalf("unstable scan wrote %d and enqueued %d batches", store.writes, len(jobs.batches))
+	}
+	w.RunOnce(t.Context(), testAccount)
+	if store.writes != 1 || len(jobs.batches) != 1 || len(jobs.batches[0]) != added-1 {
+		t.Fatalf("retry missed an album: %d writes, %v", store.writes, jobs.batches)
 	}
 }

@@ -176,20 +176,36 @@ func TestArtistAlbumsPagePastTheEndIsEmpty(t *testing.T) {
 	}
 }
 
-func TestNextOffset(t *testing.T) {
+func TestSearchMapsRelationshipCreditsAndGroupPages(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		next     string
-		fallback int
-		want     int
-	}{
-		{"", 25, 0},
-		{"/v1/catalog/us/search?offset=50&term=a&types=songs", 25, 50},
-		{"/v1/catalog/us/artists/1/albums", 25, 25},
-	} {
-		if got := nextOffset(c.next, c.fallback); got != c.want {
-			t.Errorf("nextOffset(%q, %d) = %d, want %d", c.next, c.fallback, got, c.want)
-		}
+	client := newTestClient(t, zhCN, func(*http.Request) *http.Response {
+		return jsonResponse(http.StatusOK, `{"results":{
+			"songs":{"next":"/v1/catalog/us/search?offset=50&term=a&types=songs","data":[
+				{"type":"songs","id":"1","attributes":{"name":"A"},"relationships":{
+					"artists":{"data":[{"type":"artists","id":"2","attributes":{"name":"Guest"}}]},
+					"albums":{"data":[{"type":"albums","id":"3","attributes":{"upc":"0001"},"relationships":{
+						"artists":{"data":[{"type":"artists","id":"4","attributes":{"name":"Lead"}}]}
+					}}]}
+				}}
+			]},
+			"albums":{"next":"/v1/catalog/us/search?types=albums","data":[]},
+			"artists":{"data":[]}
+		}}`)
+	})
+	res, err := client.Search(t.Context(), "us", "a", SearchTypes, 10, 15, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[SearchType]int{SearchSongs: 50, SearchAlbums: 25}; !reflect.DeepEqual(res.NextOffset, want) {
+		t.Fatalf("next offsets = %v, want %v", res.NextOffset, want)
+	}
+	if len(res.Songs) != 1 {
+		t.Fatalf("songs = %+v", res.Songs)
+	}
+	s := res.Songs[0]
+	if s.ArtistID != "2" || s.AlbumID != "3" || s.UPC != "0001" ||
+		!reflect.DeepEqual(s.Artists, []string{"Guest"}) || !reflect.DeepEqual(s.AlbumArtists, []string{"Lead"}) {
+		t.Fatalf("lost search relationships: %+v", s)
 	}
 }
 
@@ -300,11 +316,26 @@ func TestSearchCachesHitsAndSeparatesTokens(t *testing.T) {
 	}
 
 	// A search carrying a media-user-token uses a separate cache key.
-	if _, err := client.Search(context.Background(), "us", "x", []SearchType{SearchSongs, SearchAlbums}, 5, 0, testUserToken); err != nil {
+	withToken, err := client.Search(t.Context(), "us", "x", []SearchType{SearchSongs, SearchAlbums}, 5, 0, testUserToken)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 {
 		t.Fatalf("upstream calls after tokenized search = %d, want 2", calls)
+	}
+	withToken.InLibrary[SearchSongs]["s2"] = true
+	again, err := client.Search(t.Context(), "us", "x", []SearchType{SearchSongs, SearchAlbums}, 5, 0, testUserToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, ok := again.InLibrary[SearchSongs]["s2"]; !ok || in || calls != 2 {
+		t.Fatalf("cached negative mark changed: marks=%v, calls=%d", again.InLibrary, calls)
+	}
+	if _, err := client.Search(t.Context(), "us", "x", []SearchType{SearchSongs, SearchAlbums}, 5, 0, testUserToken+"B"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("a different token reused another account's cached marks: calls=%d", calls)
 	}
 }
 

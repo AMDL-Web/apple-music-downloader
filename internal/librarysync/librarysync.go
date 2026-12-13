@@ -36,6 +36,8 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/usertoken"
+
+	amlibrary "github.com/SyngUp/amcore-hiro-go/ampapi/library"
 )
 
 // Accounts lists the accounts (internal/accounts.Service.List).
@@ -309,41 +311,24 @@ func (w *Watcher) pass(ctx context.Context, st *accountState, token, region stri
 		return 0, nil
 	}
 
-	oldest := anchor[len(anchor)-1].SongID
-	scanned, foundAnchor, err := w.scanUntil(ctx, token, oldest, len(anchor)+margin)
+	ids := make([]string, len(anchor))
+	for i, entry := range anchor {
+		ids[i] = entry.SongID
+	}
+	scan, err := amlibrary.ScanNewSongs(ctx, ids, margin, scanCap, func(ctx context.Context, offset, limit int) ([]applemusic.LibrarySong, bool, error) {
+		return w.library.LibrarySongsNewestFirst(ctx, token, offset, limit)
+	})
 	if err != nil {
 		return 0, fmt.Errorf("read library: %w", err)
 	}
-	if !foundAnchor {
-		// The oldest remembered song is gone from the library, so there is no
-		// boundary to measure against. Treating the whole scan as new would
-		// queue hundreds of albums, so re-anchor quietly instead.
+	if !scan.FoundAnchor {
+		// A missing boundary must never enqueue a whole library.
 		st.logger.Warn("library sync anchor not found; re-anchoring without submitting",
-			"scanned", len(scanned), "oldest_anchor_song", oldest)
-		return 0, w.saveAnchor(ctx, st, generation, head(scanned, anchorSize))
+			"scanned", len(scan.Scanned), "oldest_anchor_song", ids[len(ids)-1])
+		return 0, w.saveAnchor(ctx, st, generation, head(scan.Scanned, anchorSize))
 	}
 
-	// Only songs ahead of the oldest remembered one can be new. The margin read
-	// beyond it is older than the anchor by construction; those songs are
-	// absent from the anchor merely because it holds a fixed number of entries.
-	cut := len(scanned)
-	for i, song := range scanned {
-		if song.ID == oldest {
-			cut = i
-			break
-		}
-	}
-	known := make(map[string]bool, len(anchor))
-	for _, e := range anchor {
-		known[e.SongID] = true
-	}
-	var added []applemusic.LibrarySong
-	for _, song := range scanned[:cut] {
-		if !known[song.ID] {
-			added = append(added, song)
-		}
-	}
-
+	added := scan.Added
 	submitted := 0
 	var pending []string
 	if len(added) > 0 {
@@ -368,7 +353,7 @@ func (w *Watcher) pass(ctx context.Context, st *accountState, token, region stri
 		return submitted, fmt.Errorf("%d new album(s) not submitted, retrying next pass: %s",
 			len(pending), strings.Join(head(pending, maxReportedPending), "; "))
 	}
-	if err := w.saveAnchor(ctx, st, generation, head(scanned, anchorSize)); err != nil {
+	if err := w.saveAnchor(ctx, st, generation, head(scan.Scanned, anchorSize)); err != nil {
 		return submitted, err
 	}
 	return submitted, nil
@@ -402,31 +387,6 @@ func (w *Watcher) saveAnchor(ctx context.Context, st *accountState, generation u
 	st.setAnchorSize(len(songs))
 	st.clearClientErrors()
 	return nil
-}
-
-// scanUntil reads newest-first until untilID reappears, the library ends, or
-// scanCap is reached.
-func (w *Watcher) scanUntil(ctx context.Context, token, untilID string, want int) ([]applemusic.LibrarySong, bool, error) {
-	var out []applemusic.LibrarySong
-	for {
-		limit := want - len(out)
-		if limit <= 0 {
-			limit = 100
-		}
-		page, hasMore, err := w.library.LibrarySongsNewestFirst(ctx, token, len(out), limit)
-		if err != nil {
-			return out, false, err
-		}
-		out = append(out, page...)
-		for _, song := range page {
-			if song.ID == untilID {
-				return out, true, nil
-			}
-		}
-		if len(page) == 0 || !hasMore || len(out) >= scanCap {
-			return out, false, nil
-		}
-	}
 }
 
 // ResetAnchor forgets an account's watermark and reports how many entries

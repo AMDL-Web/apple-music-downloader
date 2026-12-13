@@ -56,7 +56,7 @@ type LibraryPage struct {
 // LibraryItems reads one page of the user's library category kind, delegating
 // to amcore-hiro-go/ampapi/library.
 func (c *CatalogClient) LibraryItems(ctx context.Context, mediaUserToken string, kind LibraryKind, newestFirst bool, offset, limit int) (LibraryPage, error) {
-	page, err := c.lib.Items(ctx, mediaUserToken, kind, library.ItemsOptions{
+	page, err := c.data(mediaUserToken).Library().Items(ctx, kind, library.ItemsOptions{
 		NewestFirst: newestFirst,
 		Offset:      offset,
 		Limit:       limit,
@@ -70,7 +70,7 @@ func (c *CatalogClient) LibraryItems(ctx context.Context, mediaUserToken string,
 // LibraryPlaylistTracks reads one page of a library playlist's tracks in
 // playlist order, delegating to amcore-hiro-go/ampapi/library.
 func (c *CatalogClient) LibraryPlaylistTracks(ctx context.Context, mediaUserToken, playlistID string, offset, limit int) (LibraryPage, error) {
-	page, err := c.lib.PlaylistTracks(ctx, mediaUserToken, playlistID, offset, limit)
+	page, err := c.data(mediaUserToken).Playlists().Tracks(ctx, playlistID, offset, limit)
 	if err != nil {
 		return LibraryPage{}, cleanAMPAPIError(err)
 	}
