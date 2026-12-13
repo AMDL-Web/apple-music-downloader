@@ -67,7 +67,7 @@
 | 形态 | 目录 | 特性 | 文档 |
 | --- | --- | --- | --- |
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，支持单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
-| **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `454 KiB`），自适应桌面与移动端 | [部署指南](docs/deployment.md) |
+| **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `457 KiB`），自适应桌面与移动端 | [部署指南](docs/deployment.md) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
 | **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 57 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -132,6 +132,8 @@ AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程
 | **客户端与 I/O 优化** | 网页控制台预压缩 gzip `1,254 → 419 KiB`（**-66.6%**），桌面端隐藏至托盘最高释放 **384 MiB** 且列表虚拟化 `<= 3 allocs/row`，TUI ANSI 输出 **-4.7% 至 -18.5%** |
 
 ## 目录结构与自动化
+
+可通过 `download.disabled_tags` 逐项排除不想写入 M4A 和 FLAC 的标签，也可为 `.lrc` 单独设置时间轴和附加行，不影响内嵌歌词。[ReplayGain](docs/download-pipeline.md#replaygain) 默认关闭。开启 `album` 模式后，补齐专辑时也会回写这张专辑同一音质下已有立体声曲目的标签。
 
 单曲、专辑与艺人共用 `download.downloads_dir`（Docker 默认 `./data/downloads`）下的去重资料库，支持多碟子目录（`download.disc_folder_format`）、多艺人分隔符（`download.artist_separator`）、独立封面以及 `.lrc` / `.ttml` 歌词附属文件：
 

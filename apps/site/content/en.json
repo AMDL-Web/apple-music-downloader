@@ -156,9 +156,9 @@
       "codec": "Quality",
       "cover": "Cover art",
       "lyrics": "Lyrics",
-      "lyricsValue": "`LRC`, timed by line or word",
+      "lyricsValue": "Separate tag and `.lrc` timing",
       "tags": "Tags",
-      "tagsValue": "Title, artist, album, track number",
+      "tagsValue": "Selectable tags, optional ReplayGain",
       "verify": "Verification",
       "verifyValue": "Pure-Go inline (`0` ffmpeg)"
     },
@@ -187,7 +187,7 @@
     },
     "console": {
       "tab": "Web console",
-      "caption": "Served at `/console/` with zero client install (`454 KiB` pre-compressed gzip), guided library migrations, account device management, and balanced 2×2 hook presets.",
+      "caption": "Served at `/console/` with zero client install (`457 KiB` pre-compressed gzip), guided library migrations, account device management, and balanced 2×2 hook presets.",
       "doc": "Read console docs",
       "label": "Web console Overview page with one failed link under Needs attention, three albums downloading as cards tinted in their cover colors, and one queued link."
     },
