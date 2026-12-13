@@ -92,6 +92,25 @@ func (s *Store) searchStorefrontFor(term string) string {
 	return s.searchStorefront()
 }
 
+// browseOwner distinguishes account-specific library marks and implicit
+// storefronts across a change of the active or default account.
+func (s *Store) browseOwner(sf string) string {
+	var fallback string
+	for _, a := range s.Server.Accounts {
+		if !a.Enabled || a.State == client.AccountMissing {
+			continue
+		}
+		key := a.ID + ":" + a.Region
+		if sf != "" && a.Region == sf {
+			return key
+		}
+		if a.Default {
+			fallback = key
+		}
+	}
+	return fallback
+}
+
 // searchKey keys an answer of the search or of an artist by the region it
 // was read in, so a switch back finds its own hits.
 func (s *Store) searchKey(k string) string {

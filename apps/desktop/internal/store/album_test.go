@@ -2,7 +2,11 @@ package store
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -189,5 +193,92 @@ func TestCompletedJobAlbumAndRecordMarkResolveWithoutFeed(t *testing.T) {
 	}
 	if ref, ok := s.HitRef(song); !ok || ref != (domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-9"}) {
 		t.Fatalf("HitRef(song) = (%+v, %v), want album alb-9", ref, ok)
+	}
+}
+
+func TestAlbumReopenScopesTracksToStorefrontAndKind(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	p := &s.Search.Album
+	jp, us := hit("album", "42"), hit("album", "42")
+	jp.URL = "https://music.apple.com/jp/album/x/42"
+	us.URL = "https://music.apple.com/us/album/x/42"
+	s.OpenAlbum(jp)
+	s.applyAlbum(p.gen, jp.ID, client.Album{Title: "JP", Tracks: []client.AlbumTrack{{ID: "1"}}}, nil)
+	s.OpenAlbum(us)
+	if p.Status != SearchLoading || p.Album.Title != "" || p.Storefront != "us" {
+		t.Fatalf("reused the JP page in %q: %q", p.Storefront, p.Album.Title)
+	}
+	usGen := p.gen
+	s.OpenAlbum(jp)
+	s.applyAlbum(usGen, us.ID, client.Album{Title: "US"}, nil)
+	if p.Status != SearchReady || p.Album.Title != "JP" {
+		t.Fatalf("lost JP cache on return: %q", p.Album.Title)
+	}
+	jp.Type = "playlist"
+	s.OpenAlbum(jp)
+	if p.Status != SearchLoading || p.Album.Title != "" {
+		t.Fatalf("reused album for playlist: %q", p.Album.Title)
+	}
+}
+
+func TestAlbumReopenRevalidatesOnceAndBoundsOldTracks(t *testing.T) {
+	t.Parallel()
+	var n atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/albums/42", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"id":"42","title":"v%d","tracks":[{"id":"7"}]}`, n.Add(1))
+	})
+	s, settle := live(t, mux)
+	now := time.Unix(1_800_000_000, 0)
+	s.SetClock(func() time.Time { return now })
+	h := hit("album", "42")
+	p := &s.Search.Album
+	s.OpenAlbum(h)
+	settle(func() bool { return p.Status == SearchReady })
+	s.CloseAlbum()
+	now = now.Add(2 * time.Minute)
+	for range 8 {
+		s.OpenAlbum(h)
+		if p.Status != SearchReady || p.Album.Title != "v1" {
+			t.Fatalf("lost tracks during revalidation: %v %q", p.Status, p.Album.Title)
+		}
+	}
+	settle(func() bool { return p.Album.Title == "v2" })
+	now = now.Add(4 * time.Minute)
+	s.OpenAlbum(h)
+	if p.Status != SearchLoading || len(p.Album.Tracks) > 0 {
+		t.Fatalf("showed expired tracks: %q", p.Album.Title)
+	}
+	settle(func() bool { return p.Status == SearchReady })
+	if p.Album.Title != "v3" || n.Load() != 3 {
+		t.Fatalf("title=%q calls=%d", p.Album.Title, n.Load())
+	}
+}
+
+func TestAlbumRefreshDoesNotReviveInvalidatedOrFailedReads(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	p := &s.Search.Album
+	now := time.Unix(1_800_000_000, 0)
+	s.SetClock(func() time.Time { return now })
+	h := hit("album", "42")
+	s.OpenAlbum(h)
+	s.applyAlbum(p.gen, h.ID, client.Album{Title: "Shown", Tracks: []client.AlbumTrack{{ID: "1"}}}, nil)
+	now = now.Add(2 * time.Minute)
+	s.OpenAlbum(h)
+	late := p.gen
+	s.albumMoved(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: h.ID})
+	s.applyAlbum(late, h.ID, client.Album{Title: "Old"}, nil)
+	s.applyAlbum(p.gen, h.ID, client.Album{}, errors.New("offline"))
+	if p.Status != SearchReady || p.Album.Title != "Shown" {
+		t.Fatalf("lost visible tracks: %v %q", p.Status, p.Album.Title)
+	}
+	s.CloseAlbum()
+	s.OpenAlbum(h)
+	if p.Status != SearchLoading {
+		t.Fatal("a late refresh revived an invalidated cache entry")
 	}
 }

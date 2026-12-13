@@ -32,8 +32,10 @@ type AlbumPage struct {
 	// store, read once from the backend (WatchRun).
 	Run PageRun
 
-	gen   int
-	cache *lru[client.Album]
+	gen    int
+	cancel context.CancelFunc
+	key    string
+	cache  *lru[albumEntry]
 	// items are the tracks of jobs the feed does not hold, read once.
 	items map[string][]domain.JobItem
 	read  map[string]bool
@@ -53,8 +55,15 @@ type PageRun struct {
 	OK            bool
 }
 
+type albumEntry struct {
+	album  client.Album
+	readAt time.Time
+}
+
+const albumFreshFor = 2 * time.Minute
+
 func newAlbumPage() AlbumPage {
-	return AlbumPage{cache: newLRU[client.Album](searchCacheMax), items: map[string][]domain.JobItem{}, read: map[string]bool{}}
+	return AlbumPage{cache: newLRU[albumEntry](searchCacheMax), items: map[string][]domain.JobItem{}, read: map[string]bool{}}
 }
 
 // PageSource is where the album screen reads its songs: the catalog, the
@@ -71,31 +80,62 @@ func (s *Store) OpenAlbum(h client.SearchHit) { s.OpenAlbumFrom(h, PageSource{})
 // OpenAlbumFrom is OpenAlbum reading the songs from from.
 func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 	p := &s.Search.Album
-	if h.ID == p.ID && from == p.From && p.Status != SearchIdle && p.Status != SearchFailed {
+	sf := LinkStorefront(h.URL)
+	key := s.albumCacheKey(h, sf, from)
+	same := p.ID == h.ID && p.key == key && p.From == from
+	e, cached := p.cache.get(key)
+	age := s.now().Sub(e.readAt)
+	if same && p.cancel != nil {
+		// An overlapping foreground open joins the read already in flight.
+		// Once the old tracks age out it must also stop showing them.
+		if cached && age >= 2*albumFreshFor {
+			p.Status, p.Album = SearchLoading, client.Album{}
+			p.cache.drop(key)
+		}
 		p.Hit = h
 		s.markDirty(DirtyAlbum)
 		return
 	}
-	p.gen++
-	p.ID, p.Hit, p.Storefront, p.From, p.Album, p.Err = h.ID, h, LinkStorefront(h.URL), from, client.Album{}, ""
-	// The figures read for the record shown before are not this one's.
-	p.Run = PageRun{}
-	s.markDirty(DirtyAlbum)
-	if a, ok := p.cache.get(p.cacheKey()); ok {
-		p.Status, p.Album = SearchReady, a
-		if p.Hit.Resource == nil && a.Resource != nil {
-			p.Hit.Resource = a.Resource
-		}
-		return
+	p.stopRead()
+	if !same {
+		p.Run = PageRun{}
 	}
-	s.readAlbum()
+	p.ID, p.Hit, p.Storefront, p.From, p.key, p.Album, p.Err = h.ID, h, sf, from, key, client.Album{}, ""
+	s.markDirty(DirtyAlbum)
+	if cached {
+		// Only a successful catalog album pinned to its own storefront
+		// can remain visible for one more interval during a refresh.
+		revalidate := age >= albumFreshFor && age < 2*albumFreshFor &&
+			sf != "" && from.Playlist == "" && p.Kind() == domain.ResourceAlbum && len(e.album.Tracks) > 0
+		if age < albumFreshFor || revalidate {
+			p.Status, p.Album = SearchReady, e.album
+			if p.Hit.Resource == nil {
+				p.Hit.Resource = e.album.Resource
+			}
+			if revalidate {
+				s.readAlbum(true)
+			}
+			return
+		}
+		p.cache.drop(key)
+	}
+	s.readAlbum(false)
+}
+
+func (p *AlbumPage) stopRead() {
+	p.gen++
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
 }
 
 // CloseAlbum leaves the album the album screen showed, for the page of a
 // download that is not an album's.
 func (s *Store) CloseAlbum() {
 	p := &s.Search.Album
-	p.gen++
+	p.stopRead()
+	p.key = ""
 	p.ID, p.Hit, p.Storefront, p.From, p.Status, p.Album, p.Err = "", client.SearchHit{}, "", PageSource{}, SearchIdle, client.Album{}, ""
 	p.Run = PageRun{}
 	s.markDirty(DirtyAlbum)
@@ -173,40 +213,38 @@ func (s *Store) albumMoved(ref domain.ResourceRef) {
 	if p.ID != id || p.Kind() != ref.Kind || p.Status != SearchReady || s.client == nil {
 		return
 	}
+	p.stopRead()
 	if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID != "" {
 		if j := s.byID[m.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
 			return
 		}
 	}
-	read, ctx, gen, storefront := s.pageRead(), s.ctx, p.gen, p.Storefront
-	go func() {
-		a, err := read(ctx, id, storefront)
-		s.postIf(ctx, func() {
-			// A failed read keeps the songs the page shows.
-			if err == nil {
-				s.applyAlbum(gen, id, a, nil)
-			}
-		})
-	}()
+	s.readAlbum(true)
 }
 
 // RetryAlbum reads the album again after an error.
 func (s *Store) RetryAlbum() {
 	if p := &s.Search.Album; p.Status == SearchFailed && p.ID != "" {
-		p.gen++
-		s.readAlbum()
+		p.stopRead()
+		s.readAlbum(false)
 	}
 }
 
-func (s *Store) readAlbum() {
+func (s *Store) readAlbum(background bool) {
 	p := &s.Search.Album
-	p.Status, p.Err = SearchLoading, ""
-	s.markDirty(DirtyAlbum)
+	if !background {
+		p.Status, p.Err = SearchLoading, ""
+		s.markDirty(DirtyAlbum)
+	}
 	if s.client == nil {
-		p.Status, p.Err = SearchFailed, locales.StoreNotConnected()
+		if !background {
+			p.Status, p.Err = SearchFailed, locales.StoreNotConnected()
+		}
 		return
 	}
-	read, ctx, gen, id, storefront := s.pageRead(), s.ctx, p.gen, p.ID, p.Storefront
+	ctx, cancel := context.WithCancel(s.ctx)
+	p.cancel = cancel
+	read, gen, id, storefront := s.pageRead(), p.gen, p.ID, p.Storefront
 	go func() {
 		a, err := read(ctx, id, storefront)
 		s.postIf(ctx, func() { s.applyAlbum(gen, id, a, err) })
@@ -245,12 +283,17 @@ func libraryAlbum(h client.SearchHit, t client.AppleLibraryTracks) client.Album 
 	return a
 }
 
-// cacheKey keys the page's songs by where they are read.
-func (p *AlbumPage) cacheKey() string {
-	if p.From.Playlist != "" {
-		return "library:" + p.From.Account + ":" + albumKey("", p.From.Playlist)
+// An unpinned page follows the backend's default account. Keep its
+// tracks separate from explicit catalog links and private library copies.
+func (s *Store) albumCacheKey(h client.SearchHit, sf string, from PageSource) string {
+	if from.Playlist != "" {
+		return "library:" + cmp.Or(from.Account, s.browseOwner("")) + ":" + albumKey("", from.Playlist)
 	}
-	return albumKey(p.Storefront, p.ID)
+	scope := sf
+	if sf == "" {
+		scope = "default:" + s.browseOwner("")
+	}
+	return string(PageKind(h)) + ":" + albumKey(scope, h.ID)
 }
 
 // applyAlbum takes the album read at gen, unless another one opened since.
@@ -259,12 +302,27 @@ func (s *Store) applyAlbum(gen int, id string, a client.Album, err error) {
 	if p.gen != gen || p.ID != id {
 		return
 	}
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+	if p.key != s.albumCacheKey(p.Hit, p.Storefront, p.From) {
+		if p.From.Playlist != "" {
+			s.CloseAlbum()
+		} else {
+			s.OpenAlbumFrom(p.Hit, p.From)
+		}
+		return
+	}
 	if err != nil {
+		if p.Status == SearchReady {
+			return
+		}
 		p.Status, p.Err = SearchFailed, err.Error()
 		s.markDirty(DirtyAlbum)
 		return
 	}
-	p.cache.put(p.cacheKey(), a)
+	p.cache.put(p.key, albumEntry{a, s.now()})
 	p.Status, p.Album = SearchReady, a
 	if p.Hit.Resource == nil && a.Resource != nil {
 		p.Hit.Resource = a.Resource
