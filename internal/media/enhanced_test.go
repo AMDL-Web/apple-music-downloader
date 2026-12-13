@@ -3,11 +3,13 @@ package media
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,8 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
@@ -320,5 +324,79 @@ alac192/media.m3u8
 				t.Fatalf("same-URL fallback fetched /alac96.m3u8 %d times, want 1 (reused)", web96Hits.Load()-before96)
 			}
 		})
+	}
+}
+
+func TestSelectEnhancedStreamAndQualityWebPlaybackAACFallback(t *testing.T) {
+	t.Parallel()
+	const afsKey = "skd://itunes.apple.com/afs_1436643507_31"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cbcp256.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n" +
+				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"" + afsKey + "\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n" +
+				"#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4.0,\nseg0.m4s\n"))
+		case "/cbcp64.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n" +
+				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"" + afsKey + "\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n" +
+				"#EXT-X-MAP:URI=\"init-he.mp4\"\n#EXTINF:4.0,\nseg0.m4s\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	variants := []amhls.AudioVariant{
+		{Audio: "audio-stereo-192", Codecs: "mp4a.40.2", Bandwidth: 192000, SampleRate: 44100, URI: srv.URL + "/cbcp256.m3u8"},
+		{Audio: "audio-HE-stereo-56", Codecs: "mp4a.40.5", Bandwidth: 56000, SampleRate: 44100, URI: srv.URL + "/cbcp64.m3u8"},
+	}
+	cfg := config.Default()
+	d := newTestDownloader(&Downloader{
+		cfg:  cfg,
+		http: srv.Client(),
+		wrapper: fakeDownloaderWrapper{
+			status:              readyWrapper,
+			m3u8Err:             amcore.ErrNoHLSPlaylist,
+			webPlaybackVariants: variants,
+			calls:               &callLog{},
+		},
+	})
+	song := applemusic.Song{ID: "1436643507", Name: "Legacy AAC"}
+
+	// 1. AAC selects WebPlayback 30:cbcp256 with real FairPlay key (no PrefetchKey).
+	infoAAC, err := d.selectEnhancedStream(context.Background(), "jp", song, "aac")
+	if err != nil {
+		t.Fatalf("selectEnhancedStream(aac): %v", err)
+	}
+	if infoAAC.CodecID != "audio-stereo-192" || !slices.Equal(infoAAC.Keys, []string{afsKey}) {
+		t.Fatalf("unexpected AAC info: %+v", infoAAC)
+	}
+
+	// 2. HE-AAC selects WebPlayback 34:cbcp64.
+	infoHE, err := d.selectEnhancedStream(context.Background(), "jp", song, "he")
+	if err != nil {
+		t.Fatalf("selectEnhancedStream(he): %v", err)
+	}
+	if infoHE.CodecID != "audio-HE-stereo-56" || !slices.Equal(infoHE.Keys, []string{afsKey}) {
+		t.Fatalf("unexpected HE info: %+v", infoHE)
+	}
+
+	// 3. ALAC reports ErrNoEnhancedHLS (non-retryable) so fallback proceeds to AAC without altering ALAC-only semantics.
+	_, err = d.selectEnhancedStream(context.Background(), "jp", song, "alac")
+	if !errors.Is(err, applemusic.ErrNoEnhancedHLS) {
+		t.Fatalf("selectEnhancedStream(alac) err = %v, want ErrNoEnhancedHLS", err)
+	}
+
+	// 4. Quality query surfaces AAC and HE-AAC as available for legacy AAC-only tracks.
+	opts, err := d.querySongQualities(context.Background(), "jp", song)
+	if err != nil {
+		t.Fatalf("querySongQualities: %v", err)
+	}
+	avail := map[string]bool{}
+	for _, opt := range opts {
+		avail[opt.ID] = opt.Available
+	}
+	if !avail["aac"] || !avail["he"] || avail["alac"] {
+		t.Fatalf("unexpected quality availability: %+v", avail)
 	}
 }

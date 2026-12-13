@@ -190,7 +190,9 @@ stereo downloads (multichannel Dolby Atmos `ec3` and AC-3 `ac3` are skipped):
   lowercase `com.apple.iTunes` freeform atoms (`replaygain_track_gain`, etc.).
 - **Album completion**: in `"album"` mode, track tags are committed immediately per track,
   and album tags are patched in place inside each file's pre-reserved head padding slot once
-  every available track in the album slot is complete (including after partial retries).
+  every available track in the album slot is complete. **Completing a partial album
+  also updates existing files**: AMDL reads previously downloaded stereo tracks in
+  that slot and writes both track and album tags to them. Audio samples are unchanged.
   Playlists, stations, and standalone songs write track gain only.
 
 ## Transfers

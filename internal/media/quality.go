@@ -202,11 +202,35 @@ func (d *Downloader) resolveQualityMasterVariants(ctx context.Context, storefron
 	}
 	masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
 	if err != nil {
-		if errors.Is(err, applemusic.ErrNoEnhancedHLS) && webURL != "" {
-			if webErr == nil {
+		if errors.Is(err, applemusic.ErrNoEnhancedHLS) {
+			if webURL != "" && webErr == nil {
 				return webVariants, nil
 			}
-			return nil, webErr
+			if ctx.Err() == nil {
+				if wp, ok := d.wrapper.(webPlaybackVariantResolver); ok {
+					wpVariants, wpErr := wp.WebPlaybackVariants(amcore.WithAccount(ctx, storefront), song.ID)
+					if wpErr != nil {
+						return nil, fmt.Errorf("request webPlayback variants: %w", wpErr)
+					}
+					if len(wpVariants) > 0 {
+						out := make([]variant, len(wpVariants))
+						for i, v := range wpVariants {
+							out[i] = variant{
+								URI:        v.URI,
+								Audio:      v.Audio,
+								Codecs:     v.Codecs,
+								Bandwidth:  v.Bandwidth,
+								BitDepth:   v.BitDepth,
+								SampleRate: v.SampleRate,
+							}
+						}
+						return out, nil
+					}
+				}
+			}
+			if webURL != "" && webErr != nil {
+				return nil, webErr
+			}
 		}
 		return nil, err
 	}
