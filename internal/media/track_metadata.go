@@ -106,6 +106,7 @@ func (r *trackMetadataResolver) prefetchSongs(ctx context.Context, tracks []appl
 		out = append(out, s)
 	}
 	r.mu.Unlock()
+	r.downloader.noteTargetCatalogTracks(r.storefront, out)
 	return out
 }
 
@@ -176,6 +177,7 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 		if err != nil {
 			return applemusic.Song{}, err
 		}
+		r.downloader.noteTargetCatalogTracks(r.storefront, []applemusic.Song{song})
 	}
 	song = mergeResolvedSong(song, initial)
 	if collectionType == applemusic.TypeAlbum || collectionType == applemusic.TypeArtist {

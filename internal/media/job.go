@@ -32,6 +32,10 @@ type crossRegionPeerWarmer interface {
 	WarmCrossRegionPeer(ctx context.Context, storefront, peerRegion string, targetSongs []ampapi.Song) error
 }
 
+func isTargetCatalogAttestable(t applemusic.Song) bool {
+	return t.ID != "" && (t.ExtendedAssetURLsResolved || strings.TrimSpace(t.EnhancedHLS) != "")
+}
+
 func tracksToAMPSongs(tracks []applemusic.Song) []ampapi.Song {
 	targetSongs := make([]ampapi.Song, 0, len(tracks))
 	for _, t := range tracks {
@@ -50,50 +54,87 @@ func tracksToAMPSongs(tracks []applemusic.Song) []ampapi.Song {
 	return targetSongs
 }
 
+// noteTargetCatalogTracks attests authoritative target-storefront track records
+// into the native engine (zero HTTP calls). Unresolved collection stubs (such
+// as playlist/station entries fetched without extendedAssetUrls) are skipped so
+// they neither falsely attest nor revoke playability; confirmed placeholders
+// (ExtendedAssetURLsResolved with empty EnhancedHLS) are passed through to
+// revoke any stale positive state.
+func (d *Downloader) noteTargetCatalogTracks(storefront string, tracks []applemusic.Song) {
+	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
+		return
+	}
+	noter, ok := d.wrapper.(crossRegionTargetCatalogNoter)
+	if !ok {
+		return
+	}
+	attestable := make([]applemusic.Song, 0, len(tracks))
+	for _, t := range tracks {
+		if isTargetCatalogAttestable(t) {
+			attestable = append(attestable, t)
+		}
+	}
+	if len(attestable) == 0 {
+		return
+	}
+	noter.NoteTargetCatalog(storefront, tracksToAMPSongs(attestable))
+}
+
 // attachCrossRegionEAFP configures per-job EAFP cross-region scheduling with
-// zero upfront peer catalog calls:
-//  1. Attests target-storefront playability from already-resolved target
-//     catalog tracks (in memory; placeholders revoke prior positive state).
+// zero upfront peer catalog calls and returns a teardown function that must be
+// deferred before the job returns so late detached refusal callbacks cannot
+// register background work while shutdown is draining d.background:
+//  1. Attests target-storefront playability for already-resolved target tracks
+//     (skipping unresolved playlist/station stubs until trackMetadataResolver
+//     loads authoritative song records).
 //  2. Scopes peer blind-trial suspension to this job so a regional-exclusive
 //     album pauses blind peer retries immediately on the first refusal without
 //     affecting unrelated concurrent jobs.
 //  3. On multi-track jobs, triggers at most one background peer catalog check
 //     per refusing peer so mixed albums resume balancing on verified shared
 //     tracks while exclusive tracks stay on primary even if the check fails.
-func (d *Downloader) attachCrossRegionEAFP(ctx context.Context, storefront string, tracks []applemusic.Song) context.Context {
+func (d *Downloader) attachCrossRegionEAFP(ctx context.Context, storefront string, tracks []applemusic.Song) (context.Context, func()) {
 	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
-		return ctx
+		return ctx, func() {}
 	}
 	targetSongs := tracksToAMPSongs(tracks)
 	if len(targetSongs) == 0 {
-		return ctx
+		return ctx, func() {}
 	}
-	if noter, ok := d.wrapper.(crossRegionTargetCatalogNoter); ok {
-		noter.NoteTargetCatalog(storefront, targetSongs)
-	}
+	d.noteTargetCatalogTracks(storefront, tracks)
 	ctx = amcore.WithCrossRegionScope(ctx)
 	if len(targetSongs) <= 1 {
-		return ctx
+		return ctx, func() {}
 	}
 	warmer, ok := d.wrapper.(crossRegionPeerWarmer)
 	if !ok {
-		return ctx
+		return ctx, func() {}
 	}
 	var (
 		mu      sync.Mutex
+		closed  bool
 		checked = make(map[string]bool)
 	)
-	return wrapper.WithCrossRegionRefusalObserver(ctx, func(ev amcore.CrossRegionRefusalEvent) {
+	teardown := func() {
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+	}
+	wrapped := wrapper.WithCrossRegionRefusalObserver(ctx, func(ev amcore.CrossRegionRefusalEvent) {
 		peer := strings.ToLower(strings.TrimSpace(ev.AccountRegion))
 		if peer == "" {
 			return
 		}
 		mu.Lock()
-		if checked[peer] {
+		if closed || ctx.Err() != nil || checked[peer] {
 			mu.Unlock()
 			return
 		}
 		checked[peer] = true
+		bg := d.background
+		if bg != nil {
+			bg.Add(1)
+		}
 		mu.Unlock()
 		run := func() {
 			warmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -107,16 +148,16 @@ func (d *Downloader) attachCrossRegionEAFP(ctx context.Context, storefront strin
 			}
 			span.End()
 		}
-		if d.background != nil {
-			d.background.Add(1)
+		if bg != nil {
 			go func() {
-				defer d.background.Done()
+				defer bg.Done()
 				run()
 			}()
 		} else {
 			go run()
 		}
 	})
+	return wrapped, teardown
 }
 
 // ProcessJob implements jobs.Processor: a record run downloads the slots its
@@ -276,7 +317,9 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	ctx, flushRoutes := d.attachRouteTracker(ctx, job.ID, reporter)
 	defer flushRoutes()
 	if !d.cfg.Simulate.Enabled && len(tracks) > 0 {
-		ctx = d.attachCrossRegionEAFP(ctx, parsed.Storefront, tracks)
+		var closeEAFP func()
+		ctx, closeEAFP = d.attachCrossRegionEAFP(ctx, parsed.Storefront, tracks)
+		defer closeEAFP()
 	}
 	collectionName := resolved.Name
 	collectionID := resolved.ID

@@ -80,14 +80,16 @@ func TestJobRouteTrackerEmitsSameRegionCrossRegionAndSummaryWithoutSpam(t *testi
 
 type recordingPeerWarmer struct {
 	fakeDownloaderWrapper
-	mu    sync.Mutex
-	noted []string
-	calls []string
+	mu         sync.Mutex
+	noted      []string
+	notedSongs []ampapi.Song
+	calls      []string
 }
 
 func (r *recordingPeerWarmer) NoteTargetCatalog(storefront string, songs []ampapi.Song) {
 	r.mu.Lock()
 	r.noted = append(r.noted, storefront+":"+string(rune('0'+len(songs))))
+	r.notedSongs = append(r.notedSongs, songs...)
 	r.mu.Unlock()
 }
 
@@ -104,8 +106,9 @@ func TestAttachCrossRegionEAFPNotesTargetAndVerifiesOncePerPeerOnDemand(t *testi
 	d := &Downloader{wrapper: warmer, background: &sync.WaitGroup{}}
 
 	// Single-track jobs attest target catalog and attach a scope, but skip batch peer verification.
-	singleCtx := d.attachCrossRegionEAFP(context.Background(), "jp", []applemusic.Song{{ID: "s1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s1.m3u8"}})
+	singleCtx, closeSingle := d.attachCrossRegionEAFP(context.Background(), "jp", []applemusic.Song{{ID: "s1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s1.m3u8", ExtendedAssetURLsResolved: true}})
 	wrapper.NotifyCrossRegionRefusal(singleCtx, amcore.CrossRegionRefusalEvent{Op: "key", AdamID: "s1", TargetRegion: "jp", AccountRegion: "cn"})
+	closeSingle()
 	d.background.Wait()
 	warmer.mu.Lock()
 	if len(warmer.noted) != 1 || warmer.noted[0] != "jp:1" {
@@ -117,13 +120,14 @@ func TestAttachCrossRegionEAFPNotesTargetAndVerifiesOncePerPeerOnDemand(t *testi
 	warmer.mu.Unlock()
 
 	songs := []applemusic.Song{
-		{ID: "s1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s1.m3u8"},
-		{ID: "s2", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s2.m3u8"},
-		{ID: "s3"}, // placeholder passed through so core can revoke stale target state
+		{ID: "s1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s1.m3u8", ExtendedAssetURLsResolved: true},
+		{ID: "s2", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s2.m3u8", ExtendedAssetURLsResolved: true},
+		{ID: "s3", ExtendedAssetURLsResolved: true}, // confirmed placeholder passed through so core can revoke stale state
+		{ID: "s4"}, // unresolved playlist stub skipped until metadata resolution
 	}
-	ctx := d.attachCrossRegionEAFP(context.Background(), "jp", songs)
+	ctx, closeBatch := d.attachCrossRegionEAFP(context.Background(), "jp", songs)
 
-	// Zero AMP peer calls before any refusal occurs.
+	// Zero AMP peer calls before any refusal occurs; unresolved stub s4 omitted from NoteTargetCatalog.
 	warmer.mu.Lock()
 	if len(warmer.noted) != 2 || warmer.noted[1] != "jp:3" {
 		t.Fatalf("multi-track noted = %v, want [jp:1 jp:3]", warmer.noted)
@@ -153,6 +157,7 @@ func TestAttachCrossRegionEAFPNotesTargetAndVerifiesOncePerPeerOnDemand(t *testi
 		AccountRegion: "us",
 	})
 	wg.Wait()
+	closeBatch()
 	d.background.Wait()
 
 	warmer.mu.Lock()
@@ -160,5 +165,131 @@ func TestAttachCrossRegionEAFPNotesTargetAndVerifiesOncePerPeerOnDemand(t *testi
 	warmer.mu.Unlock()
 	if len(got) != 2 {
 		t.Fatalf("peer verification calls = %v, want 2 (1 cn + 1 us)", got)
+	}
+}
+
+func TestAttachCrossRegionEAFPIgnoresLateRefusalAfterTeardownDuringDrain(t *testing.T) {
+	t.Parallel()
+	warmer := &recordingPeerWarmer{}
+	bg := &sync.WaitGroup{}
+	d := &Downloader{wrapper: warmer, background: bg}
+
+	jobCtx, cancel := context.WithCancel(context.Background())
+	songs := []applemusic.Song{
+		{ID: "s1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s1.m3u8", ExtendedAssetURLsResolved: true},
+		{ID: "s2", DurationInMillis: 180000, EnhancedHLS: "https://example.org/s2.m3u8", ExtendedAssetURLsResolved: true},
+	}
+	ctx, closeEAFP := d.attachCrossRegionEAFP(jobCtx, "jp", songs)
+
+	// Simulate an existing background task finishing while shutdown drains bg.
+	bg.Add(1)
+	releaseTask := make(chan struct{})
+	go func() {
+		defer bg.Done()
+		<-releaseTask
+	}()
+
+	// Job cancels and returns (running deferred teardown) before shutdown drains.
+	cancel()
+	closeEAFP()
+
+	drained := make(chan struct{})
+	go func() {
+		bg.Wait()
+		close(drained)
+	}()
+
+	// Deliver late detached refusal callbacks right as the last task exits and
+	// shutdown drains bg; must never panic on WaitGroup reuse or spawn work.
+	close(releaseTask)
+	for range 8 {
+		wrapper.NotifyCrossRegionRefusal(ctx, amcore.CrossRegionRefusalEvent{
+			Op:            "m3u8",
+			AdamID:        "s1",
+			TargetRegion:  "jp",
+			AccountRegion: "cn",
+		})
+	}
+	<-drained
+
+	warmer.mu.Lock()
+	defer warmer.mu.Unlock()
+	if len(warmer.calls) != 0 {
+		t.Fatalf("late refusal after teardown triggered %v, want 0", warmer.calls)
+	}
+}
+
+type playlistStubBatchCatalog struct {
+	fakeDownloaderCatalog
+	batch map[string]applemusic.Song
+	byID  map[string]applemusic.Song
+}
+
+func (c *playlistStubBatchCatalog) SongsBatch(_ context.Context, _ string, ids []string) (map[string]applemusic.Song, error) {
+	out := make(map[string]applemusic.Song, len(ids))
+	for _, id := range ids {
+		if s, ok := c.batch[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+
+func (c *playlistStubBatchCatalog) SongMetadata(_ context.Context, _ string, id string) (applemusic.Song, error) {
+	return c.byID[id], nil
+}
+
+func TestPlaylistStubsAttestTargetCatalogAfterMetadataResolution(t *testing.T) {
+	t.Parallel()
+	warmer := &recordingPeerWarmer{}
+	cat := &playlistStubBatchCatalog{
+		batch: map[string]applemusic.Song{
+			"p1": {ID: "p1", Name: "Track 1", DurationInMillis: 180000, EnhancedHLS: "https://example.org/p1.m3u8", ExtendedAssetURLsResolved: true},
+			"p2": {ID: "p2", Name: "Track 2", DurationInMillis: 0, EnhancedHLS: "", ExtendedAssetURLsResolved: true}, // confirmed placeholder
+		},
+		byID: map[string]applemusic.Song{
+			"p3": {ID: "p3", Name: "Track 3", DurationInMillis: 210000, EnhancedHLS: "https://example.org/p3.m3u8", ExtendedAssetURLsResolved: true},
+		},
+	}
+	d := &Downloader{wrapper: warmer, catalog: cat, background: &sync.WaitGroup{}}
+
+	stubs := []applemusic.Song{{ID: "p1", Name: "Track 1"}, {ID: "p2", Name: "Track 2"}, {ID: "p3", Name: "Track 3"}}
+	_, closeEAFP := d.attachCrossRegionEAFP(context.Background(), "jp", stubs)
+	defer closeEAFP()
+
+	// Unresolved playlist stubs must not call NoteTargetCatalog up front.
+	warmer.mu.Lock()
+	if len(warmer.notedSongs) != 0 {
+		t.Fatalf("unresolved stubs attested up front: %+v", warmer.notedSongs)
+	}
+	warmer.mu.Unlock()
+
+	// Batch prefetch attests resolved playable & confirmed placeholder records.
+	resolver := newTrackMetadataResolver(d, "jp")
+	prefetched := resolver.prefetchSongs(context.Background(), stubs[:2], applemusic.TypePlaylist)
+	if len(prefetched) != 2 {
+		t.Fatalf("prefetchSongs = %d, want 2", len(prefetched))
+	}
+	// Per-track fallback also attests resolved song metadata before playback.
+	got, err := resolver.song(context.Background(), stubs[2], applemusic.TypePlaylist)
+	if err != nil || got.EnhancedHLS == "" {
+		t.Fatalf("resolver.song(p3) = (%+v, %v)", got, err)
+	}
+
+	warmer.mu.Lock()
+	seen := make(map[string]string, len(warmer.notedSongs))
+	for _, s := range warmer.notedSongs {
+		seen[s.ID] = s.EnhancedHLS
+	}
+	peerCalls := len(warmer.calls)
+	warmer.mu.Unlock()
+	if seen["p1"] != "https://example.org/p1.m3u8" || seen["p3"] != "https://example.org/p3.m3u8" {
+		t.Fatalf("resolved playable playlist tracks missing from NoteTargetCatalog: %+v", seen)
+	}
+	if hls, ok := seen["p2"]; !ok || hls != "" {
+		t.Fatalf("confirmed placeholder p2 should be passed to NoteTargetCatalog with empty HLS, got ok=%v hls=%q", ok, hls)
+	}
+	if peerCalls != 0 {
+		t.Fatalf("playlist attestation triggered %d peer catalog calls, want 0", peerCalls)
 	}
 }
