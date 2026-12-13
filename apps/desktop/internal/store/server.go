@@ -226,6 +226,8 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 		s.postIf(ctx, func() {
 			if mySeq != sv.readSeq {
 				sv.reading = false
+				// Stale is actionable again. Wake settings without publishing this read.
+				s.markDirty(DirtyServer)
 				return
 			}
 			// Drop transient disconnect snapshots that raced with an in-place

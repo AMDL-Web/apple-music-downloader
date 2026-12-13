@@ -120,7 +120,11 @@ func TestDirectoryChangeFencesStorageAndServerReads(t *testing.T) {
 	probe := next()
 	s.SetConfig("download.temp_dir", "/new")
 	next()()
+	s.TakeDirty() // the save was painted while the server was still reading
 	snapshot()
+	if s.TakeDirty().Domains&DirtyServer == 0 {
+		t.Error("stale read did not wake the retained view for a fresh poll")
+	}
 	probe()
 	if s.Server.System != nil || !s.Server.Stale() || !s.Server.autoProbePending {
 		t.Errorf("old system snapshot published after save: %+v", s.Server)
