@@ -21,6 +21,7 @@ import { refreshKeys } from '../lib/facts.js';
 import {
   flattenConfig,
   changedKeys,
+  pruneCleanDraft,
   buildPatch,
   fieldErrors,
   validateDraft,
@@ -177,6 +178,8 @@ export function SettingsPage({ route }) {
   // edits: Discard is the way to see the server's values again.
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const baseRef = useRef(cfg.base);
+  baseRef.current = cfg.base;
   useEffect(() => {
     if (!dirtyRef.current) readConfig((error) => setCfg((c) => ({ ...c, error })));
     return () => {
@@ -190,6 +193,7 @@ export function SettingsPage({ route }) {
   useEffect(() => {
     if (!configEntry || !configEntry.data || configEntry.data === lastAppliedConfig.current || dirtyRef.current) return;
     configRead.current++;
+    setDraft((d) => pruneCleanDraft(baseRef.current, d));
     applyConfigState(configEntry.data);
   }, [configEntry, applyConfigState]);
 
@@ -211,7 +215,7 @@ export function SettingsPage({ route }) {
   }, [dirtyKeys.length]);
 
   const setValue = useCallback((key, value) => {
-    setDraft((d) => ({ ...d, [key]: value }));
+    setDraft((d) => pruneCleanDraft(baseRef.current, { ...d, [key]: value }));
     if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover' || key === 'download.embed_cover_format') {
       setFlacPngDismissed(false);
     }

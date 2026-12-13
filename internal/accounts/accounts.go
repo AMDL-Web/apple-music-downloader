@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -91,6 +92,11 @@ type Service struct {
 	// deviceLimited are the accounts that recently hit Apple's 10-device
 	// authorization limit (3058) (domain.Account.DeviceLimitReached).
 	deviceLimited map[string]bool
+	// extraRegions and remoteReady track remote wrapper storefront state from
+	// the last discovery so remote region changes emit SSE invalidations even
+	// when the local SQLite account list is unchanged.
+	extraRegions []string
+	remoteReady  bool
 }
 
 // New builds the service. It does no I/O; Run runs discovery.
@@ -225,7 +231,8 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	s.tokens.SetAccounts(providerAccounts(after))
 	s.syncWrapperOrder(after)
 	var extraRegions []string
-	if status.Remote != nil && status.Remote.Active && status.Remote.Ready {
+	remoteReady := status.Remote != nil && status.Remote.Active && status.Remote.Ready
+	if remoteReady {
 		extraRegions = status.Remote.Regions
 	} else if !status.Listed && len(status.Regions) > 1 {
 		extraRegions = status.Regions[1:]
@@ -240,8 +247,12 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	s.lmu.Lock()
 	was := s.signedOut
 	wasLimited := s.deviceLimited
+	wasRegions := s.extraRegions
+	wasRemoteReady := s.remoteReady
 	s.signedOut = signedOut
 	s.deviceLimited = deviceLimited
+	s.extraRegions = slices.Clone(extraRegions)
+	s.remoteReady = remoteReady
 	s.lmu.Unlock()
 	for id := range signedOut {
 		if !was[id] {
@@ -253,7 +264,7 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 			s.logger.Warn("account hit Apple's 10-device authorization limit (3058); unbind an unused device to recover", "account", id)
 		}
 	}
-	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) {
+	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) || wasRemoteReady != remoteReady || !slices.Equal(wasRegions, extraRegions) {
 		s.changed()
 	}
 	return nil

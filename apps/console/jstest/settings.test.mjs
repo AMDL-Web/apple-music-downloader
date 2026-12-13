@@ -8,6 +8,7 @@ import {
   flattenConfig,
   sameValue,
   changedKeys,
+  pruneCleanDraft,
   buildPatch,
   draftAfterSave,
   parseLockedKey,
@@ -453,4 +454,17 @@ test('explanatory setting help and option hints stay concise for single-line des
       }
     }
   }
+});
+
+test('pruneCleanDraft drops reverted edits so external SSE config updates are not overwritten', () => {
+  const base1 = flattenConfig({ download: { check_integrity: true, max_attempts: 3 } });
+  let draft = pruneCleanDraft(base1, { 'download.check_integrity': false });
+  assert.deepEqual(changedKeys(base1, draft), ['download.check_integrity']);
+  // User toggles check_integrity back to true (matching base1).
+  draft = pruneCleanDraft(base1, { ...draft, 'download.check_integrity': true });
+  assert.deepEqual(draft, {});
+  // Another client turns check_integrity off via SSE; editing max_attempts must not resend check_integrity: true.
+  const base2 = flattenConfig({ download: { check_integrity: false, max_attempts: 3 } });
+  draft = pruneCleanDraft(base2, { ...draft, 'download.max_attempts': 5 });
+  assert.deepEqual(buildPatch(base2, draft), { download: { max_attempts: 5 } });
 });
