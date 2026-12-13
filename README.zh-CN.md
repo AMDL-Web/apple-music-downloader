@@ -50,7 +50,7 @@
 
 - **能并行的全藏进下载时间：** 任务拿到元数据的 `T = 0 ms` 即异步**抢跑预热 5000px 封面**入缓存，首曲开写 `.m4a` 前即命中封面体积；同时 **FairPlay 密钥与歌词** 在后台并行拉取，解密与校验也**边下边跑**，下载结束时额外等待为 `0 ms`。
 - **拉流吃满带宽：** ≥16 MiB 曲目自动 **4 路并发 Range 分段** + 慢节点尾部对冲，绕开单流限速与慢边缘卡顿，同时保留可断点续传的加密检查点。
-- **本地开销压进毫秒级，默认输出 faststart 黄金布局：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）；零 FFmpeg 纯 Go 流式封装头部预留 `free` 槽位 + **faststart 头置 `moov`（`ftyp → moov → free → mdat`）原地零拷贝打标**不重写整首歌——下载完成 **3.5–5.5 ms** 原子落盘（详见 [完整实测数据](docs/benchmarks.md)）。
+- **本地开销压进毫秒级，默认输出 faststart M4A：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）。纯 Go 流式封装时在文件头预留空间，标签放得下就能在 **faststart 布局（`ftyp → moov → mdat`）原地打标**，无需重写音频数据。剩余空间紧邻 `ilst`，方便兼容的外部标签工具复用。详见[历次实测数据](docs/benchmarks.md)。
 
 ## 其它亮点
 

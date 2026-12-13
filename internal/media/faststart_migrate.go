@@ -10,11 +10,9 @@ import (
 type FaststartProbeStatus = ammp4.FaststartState
 
 const (
-	// FaststartCompliant means moov already precedes all mdat boxes.
+	// FaststartCompliant means no relocation or tag-padding upgrade is needed.
 	FaststartCompliant FaststartProbeStatus = ammp4.FaststartCompliant
-	// FaststartNeedsMigration means the file is a valid progressive MP4 with
-	// tail-placed moov (mdat precedes moov) that can be losslessly rewritten to
-	// ftyp -> moov -> free (16 KiB) -> mdat.
+	// FaststartNeedsMigration covers tail moov and reusable legacy padding.
 	FaststartNeedsMigration FaststartProbeStatus = ammp4.FaststartNeedsMigration
 	// FaststartUnsupported means the file should not be rewritten (symlink,
 	// fragmented moof, encrypted sample entries, malformed boxes, or non-MP4).
@@ -46,10 +44,10 @@ type FaststartMigrateResult struct {
 // enough free space to safely stage a faststart rewrite beside the source file.
 var ErrInsufficientDiskSpace = ammp4.ErrInsufficientDiskSpace
 
-// ProbeFaststart inspects path's top-level MP4 boxes without reading mdat
+// ProbeFaststart inspects the MP4 layout without reading mdat
 // payload bytes and reports whether it needs faststart migration.
 func ProbeFaststart(path string) (FaststartProbeResult, error) {
-	st, err := ammp4.ProbeFaststart(path)
+	st, err := ammp4.ProbeFaststartWithOptions(path, ammp4.FaststartMigrateOptions{RepackMetadataPadding: true})
 	if err != nil {
 		return FaststartProbeResult{}, err
 	}
@@ -61,11 +59,10 @@ func ProbeFaststart(path string) (FaststartProbeResult, error) {
 	}, nil
 }
 
-// MigrateFileToFaststart losslessly rewrites a tail-moov M4A/MP4 file into
-// Apple/ecosystem faststart layout (ftyp -> moov -> free(16 KiB) -> mdat)
-// while preserving mdat bytes verbatim and every existing metadata/track atom.
+// MigrateFileToFaststart moves moov ahead of media or repacks a legacy
+// reservation beside ilst, preserving media bytes and existing tags.
 //
-// Files already in faststart layout or classified unsupported are left untouched.
+// Compliant and unsupported files are left untouched.
 // Concurrent writes to the same canonical path are serialized through
 // processOutputLocks.
 func MigrateFileToFaststart(ctx context.Context, path string, opts FaststartMigrateOptions) (FaststartMigrateResult, error) {
@@ -78,6 +75,7 @@ func MigrateFileToFaststart(ctx context.Context, path string, opts FaststartMigr
 	}
 	defer releaseLock()
 
+	opts.RepackMetadataPadding = true
 	res, err := ammp4.MigrateFileToFaststartWithOptions(ctx, path, opts)
 	if err != nil {
 		return FaststartMigrateResult{}, err

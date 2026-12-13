@@ -27,8 +27,7 @@ type progressiveMuxResult struct {
 
 const (
 	progressiveMuxWriteBufSize = 256 << 10
-	// faststartFreePaddingBytes is the trailing free-box cushion kept right
-	// after moov (ftyp -> moov -> free -> mdat).
+	// Fresh padding follows ilst inside moov/udta/meta for tagged files.
 	faststartFreePaddingBytes = 16 << 10
 )
 

@@ -573,10 +573,10 @@ func StatusRemoteWrapperUnreachable(reason string) string {
 
 func UpgradeGuideSubtitle() string {
 	return pickLang(
-		"New downloads default to faststart M4A. Upgrade your existing library losslessly.",
-		"新下载已默认流式秒开，可顺手无损升级存量曲库。",
-		"新下載已預設串流秒開，可順手無損升級現有曲庫。",
-		"新規は faststart M4A が標準です。既存ライブラリも無劣化で移行できます。",
+		"One migration improves streaming and tag editing. New downloads are ready.",
+		"一次迁移就能让旧歌更快起播，也更方便改标签。新下载的歌曲已采用新布局。",
+		"一次移轉就能讓舊歌更快播放，也更方便改標籤。新下載的歌曲已採用新配置。",
+		"再生開始とタグ編集を一度で最適化。新規分は適用済みです。",
 	)
 }
 
@@ -619,10 +619,81 @@ func UpgradeFaststartTitle() string {
 	return pickLang("Faststart M4A migration", "Faststart M4A 封装迁移", "Faststart M4A 封裝遷移", "Faststart M4A 移行")
 }
 
+func UpgradeLegacyFaststartSub() string {
+	return pickLang("Move the index to the front for faster playback.", "将索引移到文件开头，让歌曲更快起播。", "將索引移到檔案開頭，讓歌曲更快播放。", "索引を先頭に移して再生開始を速くします。")
+}
+
+func UpgradeTagTitle() string {
+	return pickLang("Faster M4A tag editing", "更快地编辑 M4A 标签", "更快地編輯 M4A 標籤", "M4A タグ編集を高速化")
+}
+
+func UpgradeTagOptional() string {
+	return pickLang("Optional", "可选优化", "選用最佳化", "任意の最適化")
+}
+
+func UpgradeTagSubtitle() string {
+	return pickLang("Playback is already optimized. Skip this if you rarely use external tag editors.",
+		"上次迁移已优化起播。如果你很少用外部工具改标签，可以跳过这次优化。",
+		"上次移轉已加快播放。如果很少用外部工具改標籤，可以略過這次最佳化。",
+		"再生は最適化済みです。外部タグ編集を使わなければ不要です。")
+}
+
+func UpgradeTagOldCaption() string {
+	return pickLang("Some editors cannot use this space and rewrite the whole file for small edits.",
+		"预留空间和标签分开，部分工具即使只改歌名，也可能重写整个文件。",
+		"預留空間和標籤分開，部分工具即使只改歌名，也可能重寫整個檔案。",
+		"余白がタグと離れており、曲名変更でもファイル全体の書き換えが起こります。")
+}
+
+func UpgradeTagNewCaption() string {
+	return pickLang("With space next to tags, supported editors update titles or lyrics in the header.",
+		"把预留空间移到标签旁边。以后改歌名或歌词时，部分外部工具通常只需读写文件头。",
+		"將預留空間移到標籤旁。日後改歌名或歌詞時，部分外部工具通常只需讀寫檔頭。",
+		"タグの隣に余白を移し、対応ツールでは先頭だけで曲名や歌詞を編集できます。")
+}
+
+func UpgradeTagNotice() string {
+	return pickLang("Edit titles or lyrics without full rewrites. See Settings → Migrations.",
+		"在「设置 → 迁移工具」优化旧歌后，部分外部工具改歌名或歌词时只需读写文件头。",
+		"部分外部工具改歌名、歌詞時可免去整首重寫。可前往「設定 → 遷移工具」啟用。",
+		"タグ編集の高速化は「設定 → 移行ツール」から実行できます。")
+}
+
+func UpgradeTagOldBadge() string {
+	return pickLang("After the first migration", "上次迁移后", "上次移轉後", "前回の移行後")
+}
+
+func UpgradeTagOldTag() string {
+	return pickLang("Playback optimized", "起播已优化", "播放已最佳化", "再生は最適化済み")
+}
+
+func UpgradeTagNewTag() string {
+	return pickLang("Same file size", "文件大小不变", "檔案大小不變", "サイズは変わりません")
+}
+
+func UpgradeTagNewMoov() string {
+	return pickLang("moov · index + tag space", "moov · 索引与标签预留空间", "moov · 索引與標籤預留空間", "moov · 索引とタグ用余白")
+}
+
+func UpgradeTagSub(size string) string {
+	return fmt.Sprintf(pickLang("Move tag space · Rewrite %s once", "仅移动标签预留空间 · 本次需重写 %s", "僅移動標籤預留空間 · 本次需重寫 %s", "タグ用余白を移動 · 今回のみ %s 書き換え"), size)
+}
+
+func UpgradeTagHashBody() string {
+	return pickLang("This one-time rewrite changes the checksum and may trigger a cloud sync.",
+		"这次优化需要重写一次文件，校验值会变化，云盘可能会重新同步。",
+		"這次最佳化需重寫一次檔案，校驗值會變更，雲端硬碟可能會重新同步。",
+		"ハッシュ値が変わり、クラウド再同期が走る場合があります。")
+}
+
+func UpgradeTagLater() string {
+	return pickLang("Not now", "暂不优化", "暫不最佳化", "今はしない")
+}
+
 func UpgradeFaststartSub(sizeText string) string {
 	return fmt.Sprintf(pickLang(
 		"Head moov + tag buffer · %s",
-		"头置 moov 与标签缓冲 · 预计重写 %s",
+		"优化起播和标签编辑 · 预计重写 %s",
 		"頭置 moov 與標籤緩衝 · 預計重寫 %s",
 		"moov 先頭配置 + バッファ · %s",
 	), sizeText)
@@ -825,7 +896,7 @@ func UpgradeStageEyebrow(current, total int, name string) string {
 func UpgradeFaststartCompareOldCaption() string {
 	return pickLang(
 		"Index sits at the tail — NAS, Plex/Jellyfin, and car players must read to the end before starting.",
-		"索引在文件末尾，NAS / Emby / Plex 与车载播放器需先读到末尾才能起播或拖动。",
+		"索引在文件末尾，从 NAS 串流播放时，播放器可能要先读取文件尾部。",
 		"索引在檔案尾端，NAS / Emby / Plex 與車載播放器需先讀至尾端才能起播或拖曳。",
 		"末尾に索引があるため、再生前に末尾読込が必要です。",
 	)
@@ -833,10 +904,10 @@ func UpgradeFaststartCompareOldCaption() string {
 
 func UpgradeFaststartCompareNewCaption() string {
 	return pickLang(
-		"Moves index to the front for instant start and in-place tagging.",
-		"索引移至开头，播放秒开且日后改标签无需整首重写。",
-		"索引移至開頭，播放秒開且日後改標籤無需整首重寫。",
-		"先頭に索引を配置し、即再生とその場タグ編集に対応します。",
+		"Playback starts sooner, and supported editors update tags without rewriting files.",
+		"索引移到文件开头，起播更快。部分外部工具改歌名或歌词时，不必重写整个文件。",
+		"索引移到檔案開頭，播放更快。部分外部工具改歌名或歌詞時，不必重寫整個檔案。",
+		"先頭索引で即再生。対応ツールなら全体書き換えなしで編集できます。",
 	)
 }
 
@@ -845,7 +916,7 @@ func UpgradeFaststartDetailOldBadge() string {
 }
 
 func UpgradeFaststartDetailNewBadge() string {
-	return pickLang("Golden layout", "黄金格式", "黃金格式", "ゴールデン形式")
+	return pickLang("After migration", "迁移后", "移轉後", "移行後")
 }
 
 func UpgradeFaststartDetailSegMdat() string {
@@ -977,11 +1048,11 @@ func SetupUpgradeDetailSegNative() string {
 }
 
 func UpgradeFaststartOldTag() string {
-	return pickLang("Seeks to end first", "起播需先读至末尾", "起播需先讀至尾端", "再生前に末尾読込")
+	return pickLang("Index at the end", "索引在末尾", "索引在尾端", "索引は末尾")
 }
 
 func UpgradeFaststartNewTag() string {
-	return pickLang("Starts at 0 B · +16 KiB headroom", "从 0 B 秒开 · 预留 16 KiB", "從 0 B 秒開 · 預留 16 KiB", "0 B 即再生 · 16 KiB 余白")
+	return pickLang("No re-encoding", "音质不变", "音質不變", "音質はそのまま")
 }
 
 func SetupUpgradeFactKeepTitle() string {
@@ -1033,7 +1104,7 @@ func UpgradeWelcomeMoreTitle(version string) string {
 func UpgradeWelcomeSubtitle() string {
 	return pickLang(
 		"Faster downloads, clearer errors, and smoother playback ready to use.",
-		"除了曲库迁移，这次更新还带来了以下直接可感知的体验提升。",
+		"看看这次更新有哪些变化。",
 		"除了曲庫遷移，這次更新還帶來了以下直接可感知的體驗提升。",
 		"ライブラリ移行に加え、日々の使い勝手も大きく向上しました。",
 	)

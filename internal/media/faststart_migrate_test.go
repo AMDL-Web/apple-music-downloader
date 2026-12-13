@@ -59,7 +59,7 @@ func TestFaststartMigrateTailToGoldenAndIdempotent(t *testing.T) {
 		t.Fatalf("ModTime = %v, want %v", st.ModTime().UTC(), origMod)
 	}
 
-	// Verify box layout: ftyp -> moov -> free (16 KiB) -> mdat and byte-identical payload.
+	// Verify nested tag padding and byte-identical media.
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -69,14 +69,15 @@ func TestFaststartMigrateTailToGoldenAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readTopLevelMP4Boxes: %v", err)
 	}
-	if len(boxes) != 4 || boxes[0].typ != "ftyp" || boxes[1].typ != "moov" || boxes[2].typ != "free" || boxes[3].typ != "mdat" {
-		t.Fatalf("unexpected top-level boxes: %+v", boxes)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if boxes[2].size != faststartFreePaddingBytes {
-		t.Fatalf("free box size = %d, want %d", boxes[2].size, faststartFreePaddingBytes)
+	if got := tagPaddingSize(t, raw, boxes); got != faststartFreePaddingBytes {
+		t.Fatalf("free box size = %d, want %d", got, faststartFreePaddingBytes)
 	}
 	gotPayload := make([]byte, len(payload))
-	if _, err := f.ReadAt(gotPayload, boxes[3].start+boxes[3].headerSize); err != nil {
+	if _, err := f.ReadAt(gotPayload, boxes[2].start+boxes[2].headerSize); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(gotPayload, payload) {

@@ -248,6 +248,19 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(tt, "faststart-step1-old-cap", locales.UpgradeFaststartCompareOldCaption(), 12, 1.45)
 			assertOneLine(tt, "faststart-step1-new-cap", locales.UpgradeFaststartCompareNewCaption(), 12, 1.45)
 
+			probe := a.Store.Upgrades.Tools[0].Probe
+			probe.MetadataPadding = probe.Actionable
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "tag-space-sub", locales.UpgradeTagSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, "tag-space-old", locales.UpgradeTagOldCaption(), 12, 1.45)
+			assertOneLine(tt, "tag-space-new", locales.UpgradeTagNewCaption(), 12, 1.45)
+			a.su.upgradeStep = 1
+			a.Sync()
+			tt.Frame()
+			assertOneLine(tt, "tag-space-hash", locales.UpgradeTagHashBody(), 13, 1.55)
+			probe.MetadataPadding = 0
+			a.su.upgradeStep = 0
 			a.Store.Upgrades.Tools[0].State = client.UpgradeStateScanning
 			a.Sync()
 			tt.Frame()
@@ -288,8 +301,10 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			// 1c. Release Welcome highlights page (single concise stage after migrations).
 			a.AppVersion = "v2.5.0"
+			a.Settings.DismissUpgrade(client.UpgradeToolFaststartM4A)
 			a.OpenReleaseWelcome(false, true)
 			tt.Frame()
+			assertOneLine(tt, "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
 			assertOneLine(tt, "welcome-sub", locales.UpgradeWelcomeSubtitle(), 13.5, 1.55)
 			for _, f := range welcomeHighlightFacts() {
 				assertOneLine(tt, "welcome-fact:"+f.Title, f.Body, 13, 1.55)

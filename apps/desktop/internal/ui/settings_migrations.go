@@ -78,9 +78,18 @@ func (a *App) migrationSettingsRow(toolID string) {
 		})
 
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
+				if a.upgradeTool(toolID).PaddingOnly() {
+					return locales.UpgradeTagTitle() + " · " + locales.UpgradeTagOptional()
+				}
+				return title
+			}).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				if t := a.upgradeTool(toolID); toolID == client.UpgradeToolFaststartM4A && t != nil && t.Probe == nil && t.State == client.UpgradeStateIdle && a.supportsTagPadding() && a.alreadyOfferedFaststart() {
+					return locales.UpgradeFaststartCompareNewCaption()
+				}
 				return a.toolSubText(toolID)
 			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 		})

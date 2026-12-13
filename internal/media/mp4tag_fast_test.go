@@ -71,6 +71,27 @@ func readTestMP4Tags(t *testing.T, path string) ammp4.TrackTags {
 	return tags
 }
 
+func tagPaddingSize(t *testing.T, raw []byte, boxes []topLevelMP4Box) int {
+	t.Helper()
+	if len(boxes) != 3 || boxes[0].typ != "ftyp" || boxes[1].typ != "moov" || boxes[2].typ != "mdat" {
+		t.Fatalf("expected ftyp moov mdat, got %+v", boxes)
+	}
+	meta := findTestMP4Box(raw, "moov", "udta", "meta")
+	if len(meta) < 12 {
+		t.Fatal("missing meta")
+	}
+	r := bytes.NewReader(meta)
+	_, end, _, ok, err := findMP4ChildBoxAt(r, 12, int64(len(meta)), "ilst")
+	if err != nil || !ok {
+		t.Fatalf("missing ilst: %v", err)
+	}
+	start, stop, _, ok, err := findMP4ChildBoxAt(r, end, int64(len(meta)), "free")
+	if err != nil || !ok || start != end {
+		t.Fatal("expected free directly after ilst inside meta")
+	}
+	return int(stop - start)
+}
+
 func findTestMP4Box(data []byte, path ...string) []byte {
 	if len(path) == 0 {
 		return data
@@ -532,11 +553,8 @@ func TestRewriteLyricsSkipsUnchangedTrackAndUpdatesOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(boxes) != 4 || boxes[0].typ != "ftyp" || boxes[1].typ != "moov" || boxes[2].typ != "free" || boxes[3].typ != "mdat" {
-		t.Fatalf("boxes after overflow rewriteLyrics = %+v, want [ftyp moov free mdat]", boxes)
-	}
-	if boxes[2].size != faststartFreePaddingBytes {
-		t.Fatalf("refreshed free padding = %d, want %d", boxes[2].size, faststartFreePaddingBytes)
+	if got := tagPaddingSize(t, raw, boxes); got != faststartFreePaddingBytes {
+		t.Fatalf("refreshed free padding = %d, want %d", got, faststartFreePaddingBytes)
 	}
 }
 

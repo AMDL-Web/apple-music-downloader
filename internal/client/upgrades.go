@@ -59,6 +59,8 @@ type UpgradeProbeDamagedFile struct {
 type UpgradeProbeSummary struct {
 	Scanned           int                       `json:"scanned"`
 	Actionable        int                       `json:"actionable"`
+	MetadataPadding   int                       `json:"metadata_padding,omitempty"`
+	PaddingChecked    bool                      `json:"padding_checked,omitempty"`
 	Compliant         int                       `json:"compliant"`
 	Unsupported       int                       `json:"unsupported"`
 	Missing           int                       `json:"missing"`
@@ -72,6 +74,11 @@ type UpgradeProbeSummary struct {
 	DBPathSyncFiles   []string                  `json:"db_path_sync_files,omitempty"`
 	Scope             string                    `json:"scope"`
 	CompletedAt       *time.Time                `json:"completed_at,omitempty"`
+}
+
+func (t *UpgradeTool) PaddingOnly() bool {
+	return t != nil && t.ID == UpgradeToolFaststartM4A && t.Probe != nil &&
+		t.Probe.Actionable > 0 && t.Probe.MetadataPadding == t.Probe.Actionable
 }
 
 // UpgradeProgress captures live scan or migration progress.
@@ -104,16 +111,17 @@ type UpgradeRunSummary struct {
 
 // UpgradeTool is one registered upgrade migration tool reported by the server.
 type UpgradeTool struct {
-	ID          string               `json:"id"`
-	MinVersion  string               `json:"min_version"`
-	State       string               `json:"state"`
-	Dismissed   bool                 `json:"dismissed"`
-	DismissedAt *time.Time           `json:"dismissed_at,omitempty"`
-	Options     UpgradeOptions       `json:"options"`
-	Probe       *UpgradeProbeSummary `json:"probe,omitempty"`
-	Progress    *UpgradeProgress     `json:"progress,omitempty"`
-	LastRun     *UpgradeRunSummary   `json:"last_run,omitempty"`
-	LastError   string               `json:"last_error,omitempty"`
+	SupportsTagPadding bool                 `json:"supports_tag_padding,omitempty"`
+	ID                 string               `json:"id"`
+	MinVersion         string               `json:"min_version"`
+	State              string               `json:"state"`
+	Dismissed          bool                 `json:"dismissed"`
+	DismissedAt        *time.Time           `json:"dismissed_at,omitempty"`
+	Options            UpgradeOptions       `json:"options"`
+	Probe              *UpgradeProbeSummary `json:"probe,omitempty"`
+	Progress           *UpgradeProgress     `json:"progress,omitempty"`
+	LastRun            *UpgradeRunSummary   `json:"last_run,omitempty"`
+	LastError          string               `json:"last_error,omitempty"`
 }
 
 // UpgradeList is the response of GET /api/v1/system/upgrades.
