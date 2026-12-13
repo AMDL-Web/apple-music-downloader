@@ -355,6 +355,9 @@ func (s *Store) WatchConfig() {
 		s.postIf(ctx, func() {
 			cf.reading = false
 			if edits != cf.edits {
+				if cf.dirty && !cf.stale && !cf.Restarting && s.client != nil {
+					s.WatchConfig()
+				}
 				return
 			}
 			wasRestarting := cf.Restarting || cf.stale
@@ -364,6 +367,9 @@ func (s *Store) WatchConfig() {
 				}
 				cf.Err, cf.stale, cf.Restarting = Reason(err), false, false
 				s.markDirty(DirtyConfig)
+				if cf.dirty && s.client != nil {
+					s.WatchConfig()
+				}
 				return
 			}
 			// If a restart just began and this read hit the old backend before
@@ -386,6 +392,11 @@ func (s *Store) WatchConfig() {
 				if s.AutoRestart && len(ans.PendingRestart) > 0 {
 					s.RestartServer()
 				}
+			}
+			// An invalidation arrived while this read was in flight: issue one
+			// coalesced follow-up read so external updates are not dropped.
+			if cf.dirty && !cf.stale && !cf.Restarting && s.client != nil {
+				s.WatchConfig()
 			}
 		})
 	}()

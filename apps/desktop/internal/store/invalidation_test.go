@@ -236,3 +236,306 @@ func TestWatchSystemOnlyReadsSystemAndPreservesUnloadedServerRead(t *testing.T) 
 		t.Fatal("expected SystemStale after SSE reconnect")
 	}
 }
+
+func TestUpgradesFailureDoesNotSpinAndRecoversOnInvalidationOrReconnect(t *testing.T) {
+	t.Parallel()
+	var (
+		mu       sync.Mutex
+		status   = http.StatusNotFound
+		requests int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}, EventCursor: 1})
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/system/upgrades":
+			mu.Lock()
+			requests++
+			code := status
+			mu.Unlock()
+			if code != http.StatusOK {
+				http.Error(w, "not found", code)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.UpgradeList{Tools: []client.UpgradeTool{{ID: client.UpgradeToolFaststartM4A, State: client.UpgradeStateIdle}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	posted := make(chan func(), 64)
+	s := New(func(fn func()) { posted <- fn }, nil)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Connect(c)
+	t.Cleanup(s.Close)
+
+	settle := func(done func() bool) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for !done() {
+			select {
+			case fn := <-posted:
+				fn()
+			case <-deadline:
+				t.Fatal("timed out waiting for store to settle")
+			}
+		}
+	}
+	settle(func() bool { return s.Conn.Phase == client.Live })
+
+	if !s.Upgrades.NeedsLoad() {
+		t.Fatal("expected NeedsLoad() == true before first load")
+	}
+	s.LoadUpgrades(nil)
+	settle(func() bool { return !s.Upgrades.Loading })
+
+	if s.Upgrades.Loaded {
+		t.Fatal("expected Loaded == false after 404")
+	}
+	if s.Upgrades.NeedsLoad() {
+		t.Fatal("NeedsLoad() stayed true after 404 failure (would cause infinite UI retry loop)")
+	}
+	mu.Lock()
+	afterFail := requests
+	mu.Unlock()
+	if afterFail != 1 {
+		t.Fatalf("upgrades requests after 404 = %d, want 1", afterFail)
+	}
+
+	// Reconnect marks failed upgrades dirty so a newly upgraded backend can be probed once.
+	s.setConn(client.ConnState{Phase: client.Offline})
+	s.setConn(client.ConnState{Phase: client.Live})
+	if !s.Upgrades.NeedsLoad() {
+		t.Fatal("expected NeedsLoad() == true after SSE reconnect")
+	}
+	s.LoadUpgrades(nil)
+	settle(func() bool { return !s.Upgrades.Loading })
+	if s.Upgrades.NeedsLoad() {
+		t.Fatal("expected NeedsLoad() == false after second 404 failure")
+	}
+
+	// Backend now serves upgrades and emits an upgrades invalidation beacon.
+	mu.Lock()
+	status = http.StatusOK
+	mu.Unlock()
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "state_invalidated",
+		Invalidation: &domain.StateInvalidation{Domain: domain.StateUpgrades, Rev: 1},
+	})
+	if !s.Upgrades.NeedsLoad() {
+		t.Fatal("expected NeedsLoad() == true after state_invalidated(upgrades)")
+	}
+	s.LoadUpgrades(nil)
+	settle(func() bool { return !s.Upgrades.Loading && s.Upgrades.Loaded })
+	if s.Upgrades.NeedsLoad() {
+		t.Fatal("expected NeedsLoad() == false after successful load")
+	}
+}
+
+func TestInFlightInvalidationTriggersCoalescedFollowUpRead(t *testing.T) {
+	t.Parallel()
+	var (
+		mu           sync.Mutex
+		appleLib     = true
+		overwrite    = false
+		hooksEnabled = true
+		counts       = map[string]int{}
+		accGate      = make(chan struct{})
+		cfgGate      = make(chan struct{})
+		hooksGate    = make(chan struct{})
+		accEntered   = make(chan struct{}, 4)
+		cfgEntered   = make(chan struct{}, 4)
+		hooksEntered = make(chan struct{}, 4)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		counts[r.URL.Path]++
+		n := counts[r.URL.Path]
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}, EventCursor: 1})
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/accounts":
+			// Snapshot state before blocking on request #1 (initial read) and #3
+			// (second WatchAccounts invalidation while a refresh is in flight).
+			mu.Lock()
+			al := appleLib
+			mu.Unlock()
+			if n == 1 || n == 3 {
+				accEntered <- struct{}{}
+				<-accGate
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.AccountList{
+				Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: al, State: client.AccountActive}},
+			})
+		case "/api/v1/config":
+			mu.Lock()
+			ow := overwrite
+			mu.Unlock()
+			if n == 1 {
+				cfgEntered <- struct{}{}
+				<-cfgGate
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config":          map[string]any{"download": map[string]any{"overwrite_existing": ow}},
+				"persisted":       true,
+				"pending_restart": []string{},
+			})
+		case "/api/v1/hooks":
+			mu.Lock()
+			he := hooksEnabled
+			mu.Unlock()
+			if n == 1 {
+				hooksEntered <- struct{}{}
+				<-hooksGate
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.Hooks{Enabled: he})
+		case "/api/v1/hooks/presets":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"presets": []client.HookPreset{}})
+		case "/api/v1/health":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.Health{Status: "ok"})
+		case "/api/v1/system":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.SystemInfo{Version: "2.5.3"})
+		case "/api/v1/wrapper/status":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.WrapperStatus{Ready: true, LoggedIn: true})
+		case "/api/v1/stats":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.Stats{Days: StatsDays})
+		case "/api/v1/library-sync":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(client.LibrarySync{})
+		case "/api/v1/logs":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"logs": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	posted := make(chan func(), 128)
+	s := New(func(fn func()) { posted <- fn }, nil)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Connect(c)
+	t.Cleanup(s.Close)
+
+	settle := func(done func() bool) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for !done() {
+			select {
+			case fn := <-posted:
+				fn()
+			case <-deadline:
+				t.Fatal("timed out waiting for store to settle")
+			}
+		}
+	}
+	settle(func() bool { return s.Conn.Phase == client.Live })
+
+	// 1) WatchAccounts first-ever read in flight (no prior cache yet): beacon
+	// arrives mid-flight and must trigger one coalesced follow-up read.
+	s.WatchAccounts()
+	<-accEntered
+	mu.Lock()
+	appleLib = false
+	mu.Unlock()
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "state_invalidated", Invalidation: &domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 1}})
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "state_invalidated", Invalidation: &domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 2}})
+	accGate <- struct{}{}
+	settle(func() bool { return !s.accountsReading && s.Server.Accounts != nil && !s.AppleLibraryOn() })
+
+	mu.Lock()
+	accReads1 := counts["/api/v1/accounts"]
+	mu.Unlock()
+	if accReads1 != 2 {
+		t.Fatalf("accounts reads after initial in-flight invalidation = %d, want 2", accReads1)
+	}
+
+	// 2) Subsequent WatchAccounts refresh in flight: a second invalidation while
+	// request #3 is in flight must trigger request #4 once #3 lands.
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "state_invalidated", Invalidation: &domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 3}})
+	s.WatchAccounts()
+	<-accEntered
+	mu.Lock()
+	appleLib = true
+	mu.Unlock()
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "state_invalidated", Invalidation: &domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 4}})
+	accGate <- struct{}{}
+	settle(func() bool { return !s.accountsReading && s.AppleLibraryOn() })
+
+	mu.Lock()
+	accReads2 := counts["/api/v1/accounts"]
+	mu.Unlock()
+	if accReads2 != 4 {
+		t.Fatalf("accounts reads after second in-flight invalidation = %d, want 4", accReads2)
+	}
+
+	// 3) First-ever WatchConfig and WatchServer reads in flight (no prior cache
+	// yet): beacons arriving mid-flight must trigger one coalesced follow-up read.
+	s.WatchConfig()
+	s.WatchServer()
+	<-cfgEntered
+	<-hooksEntered
+
+	mu.Lock()
+	overwrite = true
+	hooksEnabled = false
+	mu.Unlock()
+	for rev := uint64(1); rev <= 2; rev++ {
+		s.ApplyMessage(domain.DownloadFeedMessage{Type: "state_invalidated", Invalidation: &domain.StateInvalidation{Domain: domain.StateConfig, Rev: rev}})
+		s.ApplyMessage(domain.DownloadFeedMessage{Type: "state_invalidated", Invalidation: &domain.StateInvalidation{Domain: domain.StateHooks, Rev: rev}})
+	}
+
+	close(cfgGate)
+	close(hooksGate)
+
+	settle(func() bool {
+		return !s.Config.reading && !s.Server.reading &&
+			s.Config.Value("download.overwrite_existing") == true &&
+			s.Server.Hooks != nil && !s.Server.Hooks.Enabled
+	})
+
+	mu.Lock()
+	cfgReads := counts["/api/v1/config"]
+	hooksReads := counts["/api/v1/hooks"]
+	mu.Unlock()
+	if cfgReads != 2 {
+		t.Fatalf("config reads = %d, want 2 (initial + 1 coalesced follow-up)", cfgReads)
+	}
+	if hooksReads != 2 {
+		t.Fatalf("hooks reads = %d, want 2 (initial + 1 coalesced follow-up)", hooksReads)
+	}
+}

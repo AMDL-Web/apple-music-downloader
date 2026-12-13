@@ -125,23 +125,30 @@ func (s *Store) WatchAccounts() {
 		v, err := c.ListAccounts(ctx)
 		s.postMaybeIf(ctx, func() bool {
 			s.accountsReading = false
-			if !s.accountsCurrent(version) {
-				return false
+			followUp := s.accountsDirty
+			changed := false
+			// A change on its way keeps the list it made; a failed read
+			// keeps the last one.
+			if s.accountsCurrent(version) {
+				s.accountsRead = s.now()
+				if err == nil {
+					next := v.Accounts
+					if next == nil {
+						next = []client.Account{}
+					}
+					if s.Server.Accounts == nil || !slices.Equal(s.Server.Accounts, next) {
+						s.Server.Accounts = next
+						s.accountListChanged()
+						changed = true
+					}
+				}
 			}
-			s.accountsRead = s.now()
-			if err != nil {
-				return false
+			// An invalidation arrived while this read was in flight: coalesce
+			// into a single follow-up read so the newer mutation is never lost.
+			if followUp && s.client != nil && s.accountOps == 0 {
+				s.WatchAccounts()
 			}
-			next := v.Accounts
-			if next == nil {
-				next = []client.Account{}
-			}
-			if s.Server.Accounts != nil && slices.Equal(s.Server.Accounts, next) {
-				return false
-			}
-			s.Server.Accounts = next
-			s.accountListChanged()
-			return true
+			return changed
 		})
 	}()
 }

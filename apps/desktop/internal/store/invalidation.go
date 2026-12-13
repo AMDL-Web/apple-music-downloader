@@ -90,80 +90,89 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 	switch inv.Domain {
 	case domain.StateAccounts:
 		s.markAccountsDirty()
-		if !s.Server.Read.IsZero() || s.Server.Accounts != nil {
+		if !s.Server.Read.IsZero() || s.Server.Accounts != nil || s.Server.readingDomains&DomainAccounts != 0 {
 			s.markServerDomainsDirty(DomainAccounts)
 		}
 		s.markDirty(DirtyServer)
 	case domain.StateConfig:
-		if s.Config.Values != nil || s.Config.Err != "" {
+		if s.Config.Values != nil || s.Config.Err != "" || s.Config.reading {
 			s.Config.dirty = true
 			s.Config.invSeq++
 			s.markDirty(DirtyConfig)
 		}
 	case domain.StateWrapper:
-		if !s.Server.Read.IsZero() || s.Server.Wrapper != nil {
+		if !s.Server.Read.IsZero() || s.Server.Wrapper != nil || s.Server.readingDomains&DomainWrapper != 0 {
 			s.markServerDomainsDirty(DomainWrapper)
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateLibrarySync:
-		if !s.Server.Read.IsZero() || s.Server.Sync != nil {
+		if !s.Server.Read.IsZero() || s.Server.Sync != nil || s.Server.readingDomains&DomainLibrarySync != 0 {
 			s.markServerDomainsDirty(DomainLibrarySync)
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateHooks:
-		if !s.Server.Read.IsZero() || s.Server.Hooks != nil {
+		if !s.Server.Read.IsZero() || s.Server.Hooks != nil || s.Server.readingDomains&DomainHooks != 0 {
 			s.markServerDomainsDirty(DomainHooks)
 			s.markDirty(DirtyServer | DirtyHooks)
 		}
 	case domain.StateStats:
-		if !s.Server.Read.IsZero() || s.Server.Stats != nil {
+		if !s.Server.Read.IsZero() || s.Server.Stats != nil || s.Server.readingDomains&DomainStats != 0 {
 			s.markServerDomainsDirty(DomainStats)
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateLogs:
-		if !s.Server.Read.IsZero() || s.Server.Errors != nil {
+		if !s.Server.Read.IsZero() || s.Server.Errors != nil || s.Server.readingDomains&DomainErrors != 0 {
 			s.markServerDomainsDirty(DomainErrors)
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateSystem:
-		if !s.Server.Read.IsZero() || s.Server.System != nil {
+		if !s.Server.Read.IsZero() || s.Server.System != nil || s.Server.readingDomains&DomainSystem != 0 {
 			s.markServerDomainsDirty(DomainSystem)
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateUpgrades:
-		if s.Upgrades.Loaded {
+		if s.Upgrades.Loaded || s.Upgrades.Loading || s.Upgrades.attempted {
 			s.Upgrades.dirty = true
 			s.markDirty(DirtyServer)
 		}
 	}
 }
 
-// invalidateControlPlane marks every previously loaded control-plane slice
-// dirty after an SSE reconnect so any beacons missed during the outage are
-// reconciled on demand.
+// invalidateControlPlane marks every previously loaded or in-flight
+// control-plane slice dirty after an SSE reconnect so any beacons missed
+// during the outage are reconciled on demand.
 func (s *Store) invalidateControlPlane() {
 	var dirty DirtyDomain
-	if !s.accountsRead.IsZero() {
+	if !s.accountsRead.IsZero() || s.accountsReading {
 		s.markAccountsDirty()
 		dirty |= DirtyServer
 	}
-	if s.Config.Values != nil || s.Config.Err != "" {
+	if s.Config.Values != nil || s.Config.Err != "" || s.Config.reading {
 		s.Config.dirty = true
 		s.Config.invSeq++
 		dirty |= DirtyConfig
 	}
-	switch {
-	case !s.Server.Read.IsZero():
+	if !s.Server.Read.IsZero() {
 		s.markServerDomainsDirty(DomainAll)
 		dirty |= DirtyServer | DirtyHooks
-	case s.Server.Wrapper != nil:
-		s.markServerDomainsDirty(DomainSetup)
-		dirty |= DirtyServer
-	case s.Server.System != nil:
-		s.markServerDomainsDirty(DomainSystem)
-		dirty |= DirtyServer
+	} else {
+		var domains ServerDomain
+		if s.Server.Wrapper != nil {
+			domains |= DomainSetup
+		}
+		if s.Server.System != nil {
+			domains |= DomainSystem
+		}
+		domains |= s.Server.readingDomains
+		if domains != 0 {
+			s.markServerDomainsDirty(domains)
+			dirty |= DirtyServer
+			if domains&DomainHooks != 0 {
+				dirty |= DirtyHooks
+			}
+		}
 	}
-	if s.Upgrades.Loaded {
+	if s.Upgrades.Loaded || s.Upgrades.Loading || s.Upgrades.attempted {
 		s.Upgrades.dirty = true
 		dirty |= DirtyServer
 	}
@@ -439,6 +448,12 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			}
 			if shouldAutoProbe {
 				s.ProbeStorage(false)
+			}
+			// Re-fetch any domain from this batch that received a fresh
+			// invalidation while the request was in flight (coalesced to one
+			// follow-up read per affected domain).
+			if followUp := (sv.dirtyDomains & domains) &^ sv.readingDomains; followUp != 0 && s.client != nil && !s.Config.Restarting {
+				s.fetchServerDomains(followUp, false)
 			}
 		})
 	}()
