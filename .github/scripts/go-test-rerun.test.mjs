@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseGoTestJson,
+  runGoTestWithRerun,
+  splitGoTestArgs,
+} from './go-test-rerun.mjs';
+
+test('splitGoTestArgs preserves coverage and race flags while stripping -run/-count/-json and keeping -args at end', () => {
+  const cover = splitGoTestArgs([
+    '-cover',
+    '-covermode=set',
+    '-coverpkg=./...',
+    './...',
+    '-args',
+    '-test.gocoverdir=/tmp/cover',
+  ]);
+  assert.deepEqual(cover.initialArgs, [
+    '-json',
+    '-cover',
+    '-covermode=set',
+    '-coverpkg=./...',
+    './...',
+    '-args',
+    '-test.gocoverdir=/tmp/cover',
+  ]);
+  assert.deepEqual(cover.preArgs, ['-cover', '-covermode=set', '-coverpkg=./...']);
+  assert.deepEqual(cover.postArgs, ['-args', '-test.gocoverdir=/tmp/cover']);
+
+  const shard = splitGoTestArgs([
+    '-race',
+    '-run',
+    '^(TestA|TestB)$',
+    '-count=1',
+    'amdl/internal/api',
+  ]);
+  assert.deepEqual(shard.preArgs, ['-race']);
+  assert.deepEqual(shard.postArgs, []);
+});
+
+test('parseGoTestJson separates test-level failures from package-level build/TestMain failures', () => {
+  const events = [
+    JSON.stringify({ Action: 'pass', Package: 'amdl/internal/ok', Elapsed: 0.5 }),
+    JSON.stringify({ Action: 'output', Package: 'amdl/internal/media', Test: 'TestFlaky/sub', Output: 'fail sub\n' }),
+    JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestFlaky/sub' }),
+    JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestFlaky' }),
+    JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media' }),
+    JSON.stringify({ Action: 'output', Package: 'amdl/internal/broken', Output: 'compile error\n' }),
+    JSON.stringify({ Action: 'fail', Package: 'amdl/internal/broken' }),
+  ].join('\n');
+
+  const parsed = parseGoTestJson(events);
+  assert.deepEqual(parsed.passedPackages, [{ pkg: 'amdl/internal/ok', elapsed: 0.5 }]);
+  assert.deepEqual(parsed.unrerunnablePackages, ['amdl/internal/broken']);
+  assert.deepEqual(parsed.rerunPlan, [
+    { pkg: 'amdl/internal/media', tests: ['TestFlaky'], regex: '^(TestFlaky)$' },
+  ]);
+});
+
+test('runGoTestWithRerun recovers a flaky test with ::warning:: and fails on persistent or build failures', () => {
+  // 1. Flaky test passes on rerun -> exit 0 + ::warning::
+  const calls = [];
+  let out = '';
+  let err = '';
+  const rc1 = runGoTestWithRerun(
+    ['--rerun-fails=1', '--', 'go', 'test', '-race', '-run', '^(TestA|TestB)$', 'amdl/internal/media'],
+    {
+      writeOut: (s) => { out += s; },
+      writeErr: (s) => { err += s; },
+      exec: (_cmd, args) => {
+        calls.push(args);
+        if (calls.length === 1) {
+          return {
+            status: 1,
+            stdout: [
+              JSON.stringify({ Action: 'output', Package: 'amdl/internal/media', Test: 'TestFlaky', Output: 'boom\n' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestFlaky' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media' }),
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { status: 0, stdout: 'ok amdl/internal/media 0.1s\n', stderr: '' };
+      },
+    }
+  );
+  assert.equal(rc1, 0);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ['test', '-race', '-count=1', '-run', '^(TestFlaky)$', 'amdl/internal/media']);
+  assert.match(out, /::warning title=Flaky test on main::Reran flaky test\(s\) passed: amdl\/internal\/media:TestFlaky/);
+  assert.match(err, /boom/);
+
+  // 2. Persistent failure -> still fails with exit 1
+  const rc2 = runGoTestWithRerun(
+    ['--rerun-fails=1', '--', 'go', 'test', '-race', './...'],
+    {
+      writeOut: () => {},
+      writeErr: () => {},
+      exec: (_cmd, args) => {
+        if (args.includes('-json')) {
+          return {
+            status: 1,
+            stdout: [
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestAlwaysRed' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media' }),
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { status: 1, stdout: 'FAIL\n', stderr: '' };
+      },
+    }
+  );
+  assert.equal(rc2, 1);
+
+  // 3. Package-level build failure without Test name -> refuses rerun
+  let buildExecs = 0;
+  const rc3 = runGoTestWithRerun(
+    ['--rerun-fails=1', '--', 'go', 'test', './...'],
+    {
+      writeOut: () => {},
+      writeErr: () => {},
+      exec: () => {
+        buildExecs++;
+        return {
+          status: 1,
+          stdout: JSON.stringify({ Action: 'fail', Package: 'amdl/internal/broken' }),
+          stderr: '',
+        };
+      },
+    }
+  );
+  assert.equal(rc3, 1);
+  assert.equal(buildExecs, 1);
+});

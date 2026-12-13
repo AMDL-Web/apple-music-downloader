@@ -1296,10 +1296,15 @@ func TestPrefetchEmbeddedCoversAndPeekOrWaitSize(t *testing.T) {
 			}
 			resCh <- err
 		}()
-		time.Sleep(25 * time.Millisecond)
-		close(releaseCancel)
-		if err := <-resCh; err != nil {
-			t.Fatalf("live fetchCover after stop() was poisoned: %v (calls=%d)", err, calls.Load())
+		select {
+		case err := <-resCh:
+			close(releaseCancel)
+			if err != nil {
+				t.Fatalf("live fetchCover after stop() was poisoned: %v (calls=%d)", err, calls.Load())
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseCancel)
+			t.Fatal("live fetchCover after stop() blocked on canceled pending")
 		}
 		if got := calls.Load(); got != 2 {
 			t.Fatalf("calls = %d, want 2", got)
@@ -1413,7 +1418,25 @@ func TestSeparateEmbeddedAndStandaloneCoverRenditions(t *testing.T) {
 	go func() { errCh <- d2.saveAlbumCover(t.Context(), song, dirA, false) }()
 	<-started
 	go func() { errCh <- d2.saveAlbumCover(t.Context(), song, dirB, false) }()
-	time.Sleep(20 * time.Millisecond)
+	waitKey := coverCacheKey{url: song.ArtworkURL, format: "png", size: "5000x5000"}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		dedupCache.mu.Lock()
+		pending := dedupCache.results[waitKey]
+		waiters := 0
+		if pending != nil {
+			waiters = pending.waiters
+		}
+		dedupCache.mu.Unlock()
+		if waiters >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatalf("timed out waiting for second saveAlbumCover to coalesce (waiters=%d)", waiters)
+		}
+		time.Sleep(1 * time.Millisecond)
+	}
 	close(release)
 	for range 2 {
 		if err := <-errCh; err != nil {

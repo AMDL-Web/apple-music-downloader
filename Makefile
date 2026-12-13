@@ -89,10 +89,12 @@ test-short: ## Run the Go tests without the slow integration ones (-short)
 # with no threshold; one that cannot be built warns and never fails the run.
 COVER_DIR = build/cover
 COVER_PROFILE = $(COVER_DIR)/coverage.out
+GO_TEST_RERUN ?= 0
+GO_TEST = $(if $(filter-out 0,$(GO_TEST_RERUN)),node .github/scripts/go-test-rerun.mjs --rerun-fails=$(GO_TEST_RERUN) -- $(GO) test,$(GO) test)
 
 cover: ## Run the Go tests with coverage across packages and print a summary
 	@rm -rf build/cover && mkdir -p build/cover/data
-	$(GO) test -cover -covermode=set -coverpkg=./... ./... -args -test.gocoverdir=$(CURDIR)/$(COVER_DIR)/data
+	$(GO_TEST) -cover -covermode=set -coverpkg=./... ./... -args -test.gocoverdir=$(CURDIR)/$(COVER_DIR)/data
 	$(GO) tool covdata textfmt -i=$(COVER_DIR)/data -o=$(COVER_PROFILE)
 	@summary="$$(sh .github/scripts/cover-summary.sh $(COVER_PROFILE))" \
 		&& echo "$$summary" \
@@ -114,22 +116,22 @@ race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2, api:1/2, 
 	spec="$(RACE_SHARD)"; \
 	case "$$spec" in \
 		"") \
-			echo "$(GO) test -race <every package but the desktop ui and golden>"; \
-			$(GO) test -race $$all_pkgs ;; \
+			echo "$(GO_TEST) -race <every package but the desktop ui and golden>"; \
+			$(GO_TEST) -race $$all_pkgs ;; \
 		api:*) \
 			sub="$${spec#api:}"; \
 			regex="$$($(GO) test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests "$$sub")" && test -n "$$regex" || { echo "race: shard $$spec selected no tests" >&2; exit 1; }; \
-			echo "$(GO) test -race <shard $$spec>"; \
-			$(GO) test -race -run "$$regex" amdl/internal/api ;; \
+			echo "$(GO_TEST) -race <shard $$spec>"; \
+			$(GO_TEST) -race -run "$$regex" amdl/internal/api ;; \
 		other:*) \
 			sub="$${spec#other:}"; \
 			pkgs="$$(printf '%s\n' "$$all_pkgs" | grep -vx 'amdl/internal/api' | node .github/scripts/race-packages.mjs "$$sub")" && test -n "$$pkgs" || { echo "race: shard $$spec selected no packages" >&2; exit 1; }; \
-			echo "$(GO) test -race <shard $$spec>"; \
-			$(GO) test -race $$pkgs ;; \
+			echo "$(GO_TEST) -race <shard $$spec>"; \
+			$(GO_TEST) -race $$pkgs ;; \
 		*) \
 			pkgs="$$(printf '%s\n' "$$all_pkgs" | node .github/scripts/race-packages.mjs "$$spec")" && test -n "$$pkgs" || { echo "race: shard $$spec selected no packages" >&2; exit 1; }; \
-			echo "$(GO) test -race <shard $$spec>"; \
-			$(GO) test -race $$pkgs ;; \
+			echo "$(GO_TEST) -race <shard $$spec>"; \
+			$(GO_TEST) -race $$pkgs ;; \
 	esac
 
 lint: ## Run staticcheck (checks in staticcheck.conf)
