@@ -342,3 +342,32 @@ func TestRetryOfQueuedCancelledJobRunsItOnce(t *testing.T) {
 		t.Errorf("job %s entered ProcessJob a second time", <-processor.entered)
 	}
 }
+
+func TestFullBatchStillReportsExistingOneOffAndOneEvent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := newTestManager(t)
+	m.capacity = 1
+	const station = "station|us|1"
+	first := m.SubmitBatch(ctx, []string{station}, nil)
+	if first.Accepted != 1 {
+		t.Fatalf("initial admission: %+v", first)
+	}
+	id := first.Results[0].Job.ID
+	batch := m.SubmitBatch(ctx, []string{"station|us|2", station}, nil)
+	if batch.Results[0].Status != domain.SubmitQueueFull || batch.Results[1].Status != domain.SubmitDuplicateActive || batch.Results[1].ExistingJobID != id {
+		t.Fatalf("full batch lost the duplicate: %+v", batch.Results)
+	}
+	m.capacity = 2
+	same := m.SubmitBatch(ctx, []string{station}, nil)
+	if same.Accepted != 0 || same.Results[0].ExistingJobID != id {
+		t.Fatal("uncontended insert lost duplicate id")
+	}
+	log, err := m.store.ListEventsAfterLimit(ctx, id, 0, 10)
+	if err != nil || len(log) != 1 || log[0].Type != domain.EventJobQueued {
+		t.Fatalf("events=%v err=%v", log, err)
+	}
+	if m.waiting.admitted() != 1 {
+		t.Fatalf("waiting=%d", m.waiting.admitted())
+	}
+}

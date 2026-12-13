@@ -170,7 +170,7 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 		}
 	}
 	if queueFull {
-		return queueFullResult(url)
+		return m.duplicateOrFull(ctx, url, key)
 	}
 	return m.submitOneOff(ctx, url, key, valid, overrides, now)
 }
@@ -269,48 +269,42 @@ func (m *Manager) addLibraryPlaylist(ctx context.Context, url, playlistID string
 	return domain.SubmitResult{URL: url, Status: domain.SubmitPending}, true
 }
 
-// submitOneOff queues a run that downloads no record: a station, or a
-// library playlist the cache does not hold. An active run of the same input
-// answers duplicate_active (canonical_key).
-func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time) domain.SubmitResult {
-	existing, found, err := m.store.FindActiveJobByKey(ctx, key)
+// Keep duplicate_active ahead of queue_full, including later batch entries.
+// Capacity is exhausted, so only the active ID is needed. Never try a write.
+func (m *Manager) duplicateOrFull(ctx context.Context, url, key string) domain.SubmitResult {
+	existing, err := m.store.ActiveJobID(ctx, key)
 	if err != nil {
 		return storeFailure(url, "look up active jobs", err)
 	}
-	if found {
-		return duplicateActiveResult(url, existing.ID)
+	if existing != "" {
+		return duplicateActiveResult(url, existing)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, result, _ := m.admitLocked(ctx, url, valid, key, overrides, now)
-	return result
+	return queueFullResult(url)
 }
 
-// admitLocked creates one queued one-off run at the end of the run order and
-// announces it (admittedLocked). Caller holds submitMu and m.mu and has
-// checked dedup.
-func (m *Manager) admitLocked(ctx context.Context, url string, valid ValidationResult, key string, overrides *config.DownloadOverrides, now time.Time) (domain.Job, domain.SubmitResult, bool) {
+// submitOneOff queues a station or a library playlist without a record.
+// The partial unique index arbitrates duplicates before any events fire.
+func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time) domain.SubmitResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.waiting.admitted() >= m.capacity {
-		return domain.Job{}, queueFullResult(url), false
-	}
-	order, err := m.store.NextQueueOrder(ctx)
-	if err != nil {
-		return domain.Job{}, storeFailure(url, "read queue order", err), false
+		return m.duplicateOrFull(ctx, url, key)
 	}
 	job := domain.Job{
 		ID: ids.NewID("job"), Input: url, Type: valid.Type, Storefront: valid.Storefront, CanonicalKey: key,
-		Overrides: overrides, Status: domain.JobQueued, QueueOrder: &order, CreatedAt: now, UpdatedAt: now,
+		Overrides: overrides, Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now,
 		Trigger: domain.TriggerManual, Priority: domain.PriorityManual,
 	}
-	if err := m.store.CreateJob(ctx, job); err != nil {
-		if errors.Is(err, db.ErrDuplicateActive) {
-			return domain.Job{}, duplicateActiveResult(url, ""), false
-		}
-		return domain.Job{}, storeFailure(url, "create job", err), false
+	order, existing, err := m.store.QueueOneOff(ctx, job)
+	if err != nil {
+		return storeFailure(url, "create job", err)
 	}
+	if existing != "" {
+		return duplicateActiveResult(url, existing)
+	}
+	job.QueueOrder = &order
 	m.admittedLocked(ctx, job)
-	accepted := job
-	return job, domain.SubmitResult{URL: url, Status: domain.SubmitAccepted, Job: &accepted}, true
+	return domain.SubmitResult{URL: url, Status: domain.SubmitAccepted, Job: &job}
 }
 
 // Retry is RetryRun without the new run.
@@ -379,9 +373,9 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		logging.FromContext(ctx, m.logger).Info("job retry queued", "job_id", run.ID, "retried_job_id", jobID)
 		return RecordDownloadResult{Job: &run}, nil
 	}
-	if _, found, err := m.store.FindActiveJobByKey(ctx, job.CanonicalKey); err != nil {
+	if id, err := m.store.ActiveJobID(ctx, job.CanonicalKey); err != nil {
 		return RecordDownloadResult{}, err
-	} else if found {
+	} else if id != "" {
 		return RecordDownloadResult{}, db.ErrDuplicateActive
 	}
 	// A run of no record (a 1.x import, a station) is retried as its link
@@ -450,8 +444,7 @@ func queueFullResult(url string) domain.SubmitResult {
 }
 
 // duplicateActiveResult is the result for a URL whose download already runs
-// in a queued or running job. existingJobID is empty when the store's unique
-// index caught the race instead of the lookup.
+// in a queued or running job.
 func duplicateActiveResult(url, existingJobID string) domain.SubmitResult {
 	return domain.SubmitResult{URL: url, Status: domain.SubmitDuplicateActive, ExistingJobID: existingJobID, Error: &domain.SubmitError{
 		Code: domain.SubmitCodeDuplicateActive, Message: "an active job already downloads this input",

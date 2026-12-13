@@ -80,7 +80,7 @@ func (m *Manager) RecordPin(ctx context.Context, kind domain.ResourceKind, id st
 }
 
 // queueRecordRunLocked inserts a queued run for a record, unless it already
-// has one, and admits it as admitLocked admits a station: job_queued event
+// has one, and admits it as submitOneOff admits a station: job_queued event
 // and hook, wait list, worker wake. The run takes the record's priority class
 // and overrides. It returns the run and whether it is new; an existing active
 // run comes back with false. ErrQueueFull leaves the record to the picker.
