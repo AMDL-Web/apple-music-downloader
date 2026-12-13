@@ -509,11 +509,7 @@ func (s *Store) SelectArtistInclude(include string) {
 	if sameOwner && include == a.Include && (a.cancel != nil || a.Status == SearchReady && s.now().Sub(a.readAt) < artistFreshFor) {
 		return
 	}
-	h := a.Artist
-	if !sameOwner {
-		h = client.SearchHit{}
-	}
-	s.openShelf(a.ID, a.Storefront, include, h, sameOwner && a.Status == SearchReady && a.Include != include)
+	s.openShelf(a.ID, a.Storefront, include, a.Artist, a.Status == SearchReady && a.Include != include)
 }
 
 // Only a complete, non-empty shelf fetched in one read can be revalidated
@@ -521,6 +517,12 @@ func (s *Store) SelectArtistInclude(include string) {
 func (s *Store) openShelf(id, storefront, include string, h client.SearchHit, switching bool) {
 	a := &s.Search.Artist
 	a.stopRead()
+	if id == a.ID && a.key != s.artistCacheKey(a.ID, a.Include, a.Storefront) {
+		// The selected shelf stays pending across an account change, but
+		// its previous rows and membership cannot follow it.
+		h.InAppleLibrary = nil
+		a.Albums, a.PrimaryTotal, a.Sections = client.HitGroup{}, 0, nil
+	}
 	key := s.artistCacheKey(id, include, storefront)
 	if e, ok := a.cache.get(key); ok {
 		age := s.now().Sub(e.readAt)
@@ -618,7 +620,7 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 		a.key = s.artistCacheKey(id, include, storefront)
 	}
 	if a.key != s.artistCacheKey(id, include, storefront) {
-		s.openShelf(id, storefront, include, client.SearchHit{}, false)
+		s.openShelf(id, storefront, include, a.Artist, a.Switching)
 		return
 	}
 	switch {

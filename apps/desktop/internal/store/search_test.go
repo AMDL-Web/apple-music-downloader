@@ -381,3 +381,28 @@ func TestArtistStartupCanAdoptOnlyUnmarkedCatalogResults(t *testing.T) {
 		}
 	}
 }
+
+func TestArtistShelfSwitchWaitsForTheCurrentAccount(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	a := &s.Search.Artist
+	s.OpenArtist("7")
+	artist := hit("artist", "7")
+	artist.InAppleLibrary = new(true)
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeAll, client.ArtistAlbums{Artist: artist, Albums: *group(0, hit("album", "old"))}, nil, false)
+	s.Server.Accounts = accountsIn("jp")
+	s.SelectArtistInclude(domain.ArtistIncludeSingles)
+	if !a.Switching || a.Artist.InAppleLibrary != nil || len(a.Albums.Items) != 0 {
+		t.Fatal("shelf change completed before the first account-bound answer or leaked old marks")
+	}
+	s.Server.Accounts[0].ID = "another"
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeSingles, client.ArtistAlbums{Albums: *group(0, hit("album", "late"))}, nil, false)
+	if !a.Switching || len(a.Albums.Items) != 0 {
+		t.Fatal("a superseded reply ended the transition")
+	}
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeSingles, client.ArtistAlbums{Albums: *group(0, hit("album", "current"))}, nil, false)
+	if a.Switching || ids(a.Albums.Items) != "current" {
+		t.Fatalf("current shelf: %v %s", a.Switching, ids(a.Albums.Items))
+	}
+}
