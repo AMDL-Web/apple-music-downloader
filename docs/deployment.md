@@ -482,8 +482,11 @@ Releases are cut from `main` by running the `Release` workflow manually
   release before publishing atomically, and then cascade into `Docker Publish`.
 - **Prereleases / RCs** fast-track directly from `main` with no prep PR needed:
   by default (`run_gates=auto`, `publish_docker=auto`), they skip duplicate CI
-  gates and Docker image publishing (opt in with `run_gates=true` or
-  `publish_docker=true`, or trigger `Docker Publish` manually against the tag).
+  gates, Docker image publishing (opt in with `run_gates=true` or
+  `publish_docker=true`, or trigger `Docker Publish` manually against the tag),
+  and desktop delta patch generation (`updates.deltas = 0` in
+  `apps/desktop/mygo.config.ts`; full signed update archives and
+  `update-<os>-<arch>.json` manifests are still attached).
 
 Pushing a tag does not trigger a release.
 

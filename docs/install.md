@@ -122,7 +122,7 @@ uninstalling the app leaves in place.
 The desktop app checks for updates under Settings › Updates, with options to check
 automatically, download updates in the background, and include prereleases. Releases
 built with an Ed25519 update signing key (`MYGO_UPDATER_PRIVATE_KEY` from
-`go tool mygo keygen`) attach signed update archives, delta patches, and per-platform
+`go tool mygo keygen`) attach signed update archives, delta patches (on stable releases), and per-platform
 `update-<os>-<arch>.json` manifests so writable installs (the Windows installer, Linux
 `.tar.gz` unpacked to a user folder, and writable macOS `.app` bundles) update in place
 and restart. Upgrading across minor releases (or from a prerelease to stable) opens
