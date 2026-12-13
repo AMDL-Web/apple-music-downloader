@@ -2,8 +2,6 @@ package motion
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -60,7 +58,7 @@ type Cache struct {
 	ctx   context.Context
 	stop  context.CancelFunc
 	loads sync.WaitGroup
-	// trimDone closes once the startup trimDir pass finishes. Both file() and
+	// trimDone closes once the startup trimDir pass finishes. Both fetch() and
 	// Close() wait on it so trimDir never deletes an active .part download or
 	// touches dir after Close returns.
 	trimDone chan struct{}
@@ -328,10 +326,11 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 		return nil
 	}
 	e.loading = true
+	retry := !e.failedAt.IsZero()
 	ctx := c.ctx
 	c.loads.Add(1)
 	go func() {
-		file, err := c.load(ctx, k)
+		file, err := c.load(ctx, k, retry)
 		c.post(func() {
 			e.loading = false
 			if c.closed || c.entries[k] != e {
@@ -356,6 +355,7 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 			default:
 				p.SetLoop(true).SetMuted(true)
 				e.player = p
+				e.failedAt = time.Time{}
 				c.bumpMaster(k.master)
 				// The view may have left while it opened: the sweep stops it
 				// in time even if nothing asks again.
@@ -403,6 +403,9 @@ func (c *Cache) sweep(now time.Time, notify bool) {
 		case e.holders > 0 && e.player != nil:
 			e.used = now
 			heldCount++
+		case !e.failedAt.IsZero() && now.Sub(e.failedAt) < retryAfter+idleClose:
+			// Keep the failed entry through the first retry window. Otherwise
+			// idle eviction at retryAfter would reopen the same broken file.
 		case now.Sub(e.used) > idleClose:
 			if e.player != nil {
 				e.player.Close()
@@ -449,7 +452,7 @@ func (c *Cache) sweepUntracked(now time.Time, notify bool) {
 
 // load fetches k's cached rendition in one of the slots unless ctx ends first,
 // and is done with the directory once it returns.
-func (c *Cache) load(ctx context.Context, k key) (string, error) {
+func (c *Cache) load(ctx context.Context, k key, retry bool) (string, error) {
 	defer c.loads.Done()
 	select {
 	case c.slots <- struct{}{}:
@@ -457,7 +460,7 @@ func (c *Cache) load(ctx context.Context, k key) (string, error) {
 		return "", ctx.Err()
 	}
 	defer func() { <-c.slots }()
-	file, err := c.fetch(ctx, k)
+	file, err := c.fetch(ctx, k, retry)
 	if err == nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -466,9 +469,25 @@ func (c *Cache) load(ctx context.Context, k key) (string, error) {
 
 // fetch downloads the rendition for k when it is not cached yet and returns
 // the local cache file path.
-func (c *Cache) fetch(ctx context.Context, k key) (string, error) {
+func (c *Cache) fetch(ctx context.Context, k key, retry bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if c.trimDone != nil {
+		select {
+		case <-c.trimDone:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	index := c.indexPath(k)
+	if !retry {
+		path, err := c.readIndex(index)
+		if err == nil {
+			return path, nil
+		}
+		// A damaged entry must not be re-adopted from the variant cache.
+		retry = !errors.Is(err, os.ErrNotExist)
+	}
 	base, err := url.Parse(k.master)
 	if err != nil {
 		return "", err
@@ -481,32 +500,23 @@ func (c *Cache) fetch(ctx context.Context, k key) (string, error) {
 	if !ok {
 		return "", errors.New("motion: no video rendition")
 	}
-	file, err := c.file(ctx, v)
+	file, err := c.file(ctx, v, retry)
 	if err != nil {
 		return "", err
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if err := writeIndex(index, file); err != nil {
+		c.log.Debug("motion cover index not saved", "error", err)
+	}
 	return file, nil
 }
 
 // file returns the cached copy of v, fetching it first when there is none.
-func (c *Cache) file(ctx context.Context, v Variant) (string, error) {
-	if c.trimDone != nil {
-		select {
-		case <-c.trimDone:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	sum := sha1.Sum([]byte(v.URL))
-	path := filepath.Join(c.dir, hex.EncodeToString(sum[:10])+".mp4")
-	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
-		now := time.Now()
-		// Only the cache's trimming reads the time; failing to touch it
-		// trims this file a little early.
-		_ = os.Chtimes(path, now, now)
+func (c *Cache) file(ctx context.Context, v Variant, retry bool) (string, error) {
+	path := filepath.Join(c.dir, cacheID(v.URL)+".mp4")
+	if !retry && useRendition(path, 0) {
 		return path, nil
 	}
 	if err := os.MkdirAll(c.dir, 0o755); err != nil {
@@ -541,6 +551,9 @@ func (c *Cache) file(ctx context.Context, v Variant) (string, error) {
 	}
 	if err := tmp.Close(); err != nil {
 		return "", err
+	}
+	if written == 0 {
+		return "", io.ErrUnexpectedEOF
 	}
 	return path, os.Rename(tmp.Name(), path)
 }
