@@ -3,6 +3,8 @@ package applemusic
 import (
 	"context"
 
+	"amdl/internal/usertoken"
+
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
@@ -24,6 +26,11 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 // cached by AccountStorefront or StorefrontDefaultLanguage (if known), or omits
 // l[lyrics] otherwise.
 func (c *CatalogClient) SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error) {
+	if pass := usertoken.BoundPass(ctx, mediaUserToken); pass != nil {
+		ctx = ampapi.WithUserTokenRefresh(ctx, mediaUserToken, func(ctx context.Context) (string, error) {
+			return pass.Refresh(ctx, mediaUserToken)
+		})
+	}
 	doc, err := c.api.SongLyricsWithHint(ctx, storefront, id, mediaUserToken, ampapi.LyricsOptions{
 		Language:  language,
 		Script:    ampapi.DefaultLyricsScript,
@@ -49,6 +56,23 @@ func (c *CatalogClient) StorefrontDefaultLanguage(ctx context.Context, storefron
 // coalescing. The storefront's defaultLanguageTag from the same response is
 // cached alongside it for SongLyricsWithHint when catalog.language is empty.
 func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken string) (string, error) {
-	sf, err := c.api.AccountStorefront(ctx, mediaUserToken)
+	// The released SDK coalesces storefront reads by token. Renew outside
+	// that shared request so each surviving caller owns its cancellation
+	// and joins the provider's exchange for the same login.
+	pass := usertoken.BoundPass(ctx, mediaUserToken)
+	sent := mediaUserToken
+	if pass != nil {
+		sent = pass.Value()
+	}
+	sf, err := c.api.AccountStorefront(ctx, sent)
+	if pass != nil && ampapi.IsUserTokenRejected(err) {
+		next, refreshErr := pass.Refresh(ctx, sent)
+		if refreshErr != nil {
+			return "", refreshErr
+		}
+		if next != "" && next != sent {
+			sf, err = c.api.AccountStorefront(ctx, next)
+		}
+	}
 	return sf, cleanAMPAPIError(err)
 }

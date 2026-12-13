@@ -4,8 +4,6 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
-
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // A login spans token rotations, but never a change of account, storefront,
@@ -113,8 +111,8 @@ func (s *Pass) Value() string {
 type passKey struct{}
 
 // Bind once, on the scan's lifetime (which may outlive its triggering HTTP
-// request). The direct storefront read uses the AMP hook. SDK operations
-// supply their own hook and call Refresh with the value they actually sent.
+// request). Callers install renewal only at the operation that sent the
+// token. A shared storefront lookup must never inherit one waiter's hook.
 func (s *Pass) Bind(parent context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
 	stop := context.AfterFunc(s.login.Context, cancel)
@@ -122,7 +120,7 @@ func (s *Pass) Bind(parent context.Context) (context.Context, context.CancelFunc
 		cancel()
 	}
 	bound := context.WithValue(ctx, passKey{}, s)
-	return ampapi.WithUserTokenRefresh(bound, s.Initial(), s.renewWithContext), func() { stop(); cancel() }
+	return bound, func() { stop(); cancel() }
 }
 
 func (s *Pass) renewWithContext(ctx context.Context) (string, error) {
