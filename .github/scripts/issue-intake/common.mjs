@@ -1224,6 +1224,55 @@ export function filterVisibleComments(comments, minimizedIds = new Set()) {
 
 const VALID_GRAPHQL_NODE_ID_RE = /^[A-Za-z0-9_=-]{4,128}$/;
 
+const VALID_GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const VALID_GITHUB_ORG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+export function isValidGitHubLogin(login) {
+  return VALID_GITHUB_LOGIN_RE.test(String(login ?? '').trim());
+}
+
+export async function blockOrganizationUser({
+  org,
+  username,
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const cleanOrg = String(org ?? '').trim();
+  const cleanUser = String(username ?? '').trim();
+  if (!VALID_GITHUB_ORG_RE.test(cleanOrg)) {
+    return { ok: false, blocked: false, alreadyBlocked: false, notFound: false, status: 0, error: `Invalid organization name: ${quote(cleanOrg)}` };
+  }
+  if (!isValidGitHubLogin(cleanUser)) {
+    return { ok: false, blocked: false, alreadyBlocked: false, notFound: false, status: 0, error: `Invalid GitHub username: ${quote(cleanUser)}` };
+  }
+  const res = await githubRest(`/orgs/${encodeURIComponent(cleanOrg)}/blocks/${encodeURIComponent(cleanUser)}`, {
+    token,
+    method: 'PUT',
+    retryable: true,
+    fetchImpl,
+    sleepImpl,
+  });
+  if (res.status === 204 || res.ok) {
+    return { ok: true, blocked: true, alreadyBlocked: false, notFound: false, status: res.status, error: null };
+  }
+  const msg = String(res.json?.message ?? res.raw ?? '').trim();
+  if (res.status === 422 && /already\s+blocked/i.test(msg)) {
+    return { ok: true, blocked: false, alreadyBlocked: true, notFound: false, status: res.status, error: null };
+  }
+  if (res.status === 404) {
+    return { ok: true, blocked: false, alreadyBlocked: false, notFound: true, status: res.status, error: null };
+  }
+  return {
+    ok: false,
+    blocked: false,
+    alreadyBlocked: false,
+    notFound: false,
+    status: res.status,
+    error: cut(cleanText(msg || `HTTP ${res.status}`), 200),
+  };
+}
+
 export async function minimizeIssueCommentAsSpam({
   nodeId,
   token,

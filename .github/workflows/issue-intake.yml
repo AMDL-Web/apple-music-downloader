@@ -12,7 +12,10 @@ name: Issue Intake
 #   (`issues: write` only) to post audited replies, sync `intake: *` labels,
 #   hide verified malicious attack comments as `SPAM` via GraphQL
 #   `minimizeComment`, and dispatch HMAC-signed handoff dossiers to T3 Code
-#   (which NEVER auto-merges).
+#   (which NEVER auto-merges). Only when deterministic malicious attack
+#   comments are confirmed and minimized does an isolated follow-up step mint a
+#   separate `organization_user_blocking: write` token to block the attacker at
+#   the organization level.
 
 on:
   issues:
@@ -368,6 +371,7 @@ jobs:
           permission-issues: write
 
       - name: Publish comment, labels, spam moderation, and optional T3 handoff
+        id: publish_run
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -380,7 +384,28 @@ jobs:
             --issue-number "$ISSUE_NUMBER" \
             --event-name "$GITHUB_EVENT_NAME" \
             --outcome "$RUNNER_TEMP/outcome/outcome.json" \
-            --triage "$RUNNER_TEMP/triage/triage-result.json"
+            --triage "$RUNNER_TEMP/triage/triage-result.json" \
+            --block-candidates-out "$RUNNER_TEMP/publish/block-candidates.json"
+
+      - name: Mint minimal lyjw131[bot] token (organization_user_blocking:write)
+        id: app_org_block
+        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-organization-user-blocking: write
+
+      - name: Block confirmed deterministic malicious attackers from organization
+        if: ${{ steps.publish_run.outputs.has_block_candidates == 'true' }}
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ steps.app_org_block.outputs.token }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode org-block \
+            --candidates "$RUNNER_TEMP/publish/block-candidates.json"
 
   pr_merged:
     name: Mark Issues Pending Release

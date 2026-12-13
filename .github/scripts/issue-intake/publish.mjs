@@ -7,6 +7,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -15,12 +16,15 @@ import {
   DEFAULT_GEMINI_MODEL,
   IGNORE_LABELS,
   INTAKE_LABEL_SPECS,
+  MAINTAINER_USER_IDS,
+  MAX_HIDE_SPAM_COMMENTS_PER_RUN,
   MAX_PUBLIC_REPLIES,
   MAX_PUBLIC_REPLY_CHARS,
   PR_PREVIEW_IMAGE_HOSTS,
   PR_PREVIEW_IMAGE_PATH_PREFIX,
   PROGRESS_LABELS,
   REPO_FULL_NAME,
+  blockOrganizationUser,
   buildDeterministicOpId,
   cleanText,
   countBotReplies,
@@ -35,6 +39,7 @@ import {
   isBotActor,
   isProtectedCommentAuthor,
   isRetryableHttpStatus,
+  isValidGitHubLogin,
   latestHumanCommentId,
   listAllIssueComments,
   looksLikeSecurityWarningContext,
@@ -263,7 +268,7 @@ export async function hideMaliciousSpamComments({
 }) {
   const normalized = mergeHideSpamTargets(targets);
   if (normalized.length === 0) {
-    return { attempted: 0, minimized: [], skipped: [], failed: [] };
+    return { attempted: 0, minimized: [], skipped: [], failed: [], blockCandidates: [] };
   }
 
   const comments = Array.isArray(liveComments)
@@ -277,6 +282,7 @@ export async function hideMaliciousSpamComments({
   const minimized = [];
   const skipped = [];
   const failed = [];
+  const blockCandidateByLogin = new Map();
 
   for (const target of normalized) {
     const cid = target.commentId;
@@ -298,8 +304,10 @@ export async function hideMaliciousSpamComments({
       skipped.push({ commentId: cid, reason: 'warning_context' });
       continue;
     }
+    let liveDeterministicHits = [];
     if (target.source === 'deterministic') {
-      if (detectMaliciousAttackComment(liveBody).length === 0) {
+      liveDeterministicHits = detectMaliciousAttackComment(liveBody);
+      if (liveDeterministicHits.length === 0) {
         skipped.push({ commentId: cid, reason: 'live_deterministic_recheck_failed' });
         continue;
       }
@@ -329,6 +337,28 @@ export async function hideMaliciousSpamComments({
         nodeId: liveNodeId,
         minimizedReason: res.minimizedReason ?? 'SPAM',
       });
+      // Only deterministic, live-verified malicious attack comments from ordinary external User
+      // accounts are eligible for automated organization-level blocking (never model_verified).
+      const userLogin = String(live.user?.login ?? '').trim();
+      const userId = Number(live.user?.id ?? 0);
+      const userType = String(live.user?.type ?? 'User');
+      if (
+        target.source === 'deterministic' &&
+        liveDeterministicHits.length > 0 &&
+        userType === 'User' &&
+        isValidGitHubLogin(userLogin) &&
+        !isProtectedCommentAuthor(live)
+      ) {
+        const key = userLogin.toLowerCase();
+        if (!blockCandidateByLogin.has(key) && blockCandidateByLogin.size < MAX_HIDE_SPAM_COMMENTS_PER_RUN) {
+          blockCandidateByLogin.set(key, {
+            login: userLogin,
+            userId: Number.isInteger(userId) && userId > 0 ? userId : 0,
+            commentId: cid,
+            reasonCodes: liveDeterministicHits,
+          });
+        }
+      }
     } else {
       failed.push({
         commentId: cid,
@@ -342,6 +372,79 @@ export async function hideMaliciousSpamComments({
   return {
     attempted: normalized.length,
     minimized,
+    skipped,
+    failed,
+    blockCandidates: [...blockCandidateByLogin.values()],
+  };
+}
+
+export async function blockOrgMaliciousUsers({
+  repoFullName = REPO_FULL_NAME,
+  org = '',
+  candidates = [],
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const targetOrg = String(org || String(repoFullName ?? '').split('/')[0] || '').trim();
+  const seen = new Set();
+  const normalized = [];
+  for (const item of Array.isArray(candidates) ? candidates : []) {
+    if (!item || typeof item !== 'object') continue;
+    const login = String(item.login ?? '').trim();
+    const userId = Number(item.userId ?? 0);
+    if (!login) continue;
+    const key = login.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push({
+      login,
+      userId: Number.isInteger(userId) && userId > 0 ? userId : 0,
+      commentId: Number(item.commentId ?? 0) || 0,
+      reasonCodes: Array.isArray(item.reasonCodes) ? item.reasonCodes : [],
+    });
+    if (normalized.length >= MAX_HIDE_SPAM_COMMENTS_PER_RUN) break;
+  }
+
+  if (normalized.length === 0) {
+    return { org: targetOrg, attempted: 0, blocked: [], skipped: [], failed: [] };
+  }
+
+  const blocked = [];
+  const skipped = [];
+  const failed = [];
+
+  for (const cand of normalized) {
+    if (isBotActor(cand.login) || (cand.userId > 0 && MAINTAINER_USER_IDS.has(cand.userId))) {
+      skipped.push({ login: cand.login, reason: 'protected_user' });
+      continue;
+    }
+    if (!isValidGitHubLogin(cand.login)) {
+      skipped.push({ login: cand.login, reason: 'invalid_login' });
+      continue;
+    }
+    const res = await blockOrganizationUser({
+      org: targetOrg,
+      username: cand.login,
+      token,
+      fetchImpl,
+      sleepImpl,
+    });
+    if (!res.ok) {
+      failed.push({ login: cand.login, status: res.status, error: res.error ?? 'org_block_failed' });
+    } else if (res.blocked) {
+      blocked.push({ login: cand.login, userId: cand.userId, commentId: cand.commentId });
+    } else if (res.alreadyBlocked) {
+      skipped.push({ login: cand.login, reason: 'already_blocked' });
+    } else if (res.notFound) {
+      skipped.push({ login: cand.login, reason: 'user_not_found' });
+    }
+  }
+
+  return {
+    org: targetOrg,
+    attempted: normalized.length,
+    blocked,
     skipped,
     failed,
   };
@@ -360,7 +463,7 @@ export async function publishIssueOutcome({
   fetchImpl = globalThis.fetch,
   sleepImpl = sleep,
 }) {
-  const emptyHidden = { attempted: 0, minimized: [], skipped: [], failed: [] };
+  const emptyHidden = { attempted: 0, minimized: [], skipped: [], failed: [], blockCandidates: [] };
 
   // Verify payload binding (prevent cross-repo/cross-issue artifact confusion)
   if (outcomePayload) {
@@ -1512,6 +1615,13 @@ function appendStepSummary(lines) {
   fs.appendFileSync(summaryPath, `${lines.join('\n')}\n`);
 }
 
+function writeGithubOutput(pairs) {
+  const outFile = process.env.GITHUB_OUTPUT;
+  if (!outFile) return;
+  const lines = Object.entries(pairs).map(([k, v]) => `${k}=${String(v ?? '')}`);
+  fs.appendFileSync(outFile, `${lines.join('\n')}\n`);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
     options: {
@@ -1519,6 +1629,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       'issue-number': { type: 'string', default: '' },
       outcome: { type: 'string', default: '' },
       triage: { type: 'string', default: '' },
+      'block-candidates-out': { type: 'string', default: '' },
+      candidates: { type: 'string', default: '' },
       event: { type: 'string', default: process.env.GITHUB_EVENT_PATH ?? '' },
       'event-name': { type: 'string', default: process.env.GITHUB_EVENT_NAME ?? '' },
       'repo-dir': { type: 'string', default: '.' },
@@ -1553,8 +1665,28 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       t3WebhookUrl: process.env.T3_HANDOFF_WEBHOOK_URL ?? '',
       t3WebhookSecret: process.env.T3_HANDOFF_WEBHOOK_SECRET ?? '',
     });
-    const hidden = res.hiddenComments ?? { attempted: 0, minimized: [], skipped: [], failed: [] };
-    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
+    const hidden = res.hiddenComments ?? { attempted: 0, minimized: [], skipped: [], failed: [], blockCandidates: [] };
+    const blockCandidates = Array.isArray(hidden.blockCandidates) ? hidden.blockCandidates : [];
+    if (values['block-candidates-out']) {
+      fs.mkdirSync(path.dirname(values['block-candidates-out']), { recursive: true });
+      fs.writeFileSync(
+        values['block-candidates-out'],
+        JSON.stringify(
+          {
+            repo: repoFullName,
+            org: repoFullName.split('/')[0] ?? '',
+            issueNumber,
+            candidates: blockCandidates,
+          },
+          null,
+          2,
+        ),
+      );
+    }
+    writeGithubOutput({
+      has_block_candidates: blockCandidates.length > 0 ? 'true' : 'false',
+    });
+    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} blockCandidates=${blockCandidates.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
     appendStepSummary([
       `### AMDL Issue Intake Publish (#${issueNumber})`,
       `- **Action**: \`${res.action}\``,
@@ -1563,6 +1695,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
       ...(hidden.attempted > 0
         ? [`- **Hidden SPAM Comments**: minimized=${hidden.minimized.length} (${hidden.minimized.map((m) => `#${m.commentId}`).join(', ') || 'none'}), skipped=${hidden.skipped.length}, failed=${hidden.failed.length}`]
+        : []),
+      ...(blockCandidates.length > 0
+        ? [`- **Org Block Candidates**: ${blockCandidates.map((c) => `\`${c.login}\``).join(', ')}`]
         : []),
       ...(res.t3Handoff ? [`- **T3 Handoff**: sent=\`${res.t3Handoff.sent}\` (\`${res.t3Handoff.code}\`)`] : []),
     ]);
@@ -1576,6 +1711,40 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (res.reasonCode === 'ANALYZE_MISSING_OUTCOME') {
       console.error(`[publish] Missing analyze outcome artifact for #${issueNumber}; failing publish without locking issue labels.`);
+      process.exit(1);
+    }
+  } else if (values.mode === 'org-block') {
+    if (!values.candidates || !fs.existsSync(values.candidates)) {
+      console.log('[publish] mode=org-block no candidates file; skipping.');
+      process.exit(0);
+    }
+    const payload = JSON.parse(fs.readFileSync(values.candidates, 'utf8'));
+    if (String(payload?.repo ?? '').toLowerCase() !== repoFullName.toLowerCase()) {
+      console.error(`[publish] mode=org-block repo mismatch: expected ${repoFullName}, got ${payload?.repo ?? 'empty'}`);
+      process.exit(1);
+    }
+    const expectedOrg = repoFullName.split('/')[0] ?? '';
+    const res = await blockOrgMaliciousUsers({
+      repoFullName,
+      org: expectedOrg,
+      candidates: payload.candidates ?? [],
+      token,
+    });
+    console.log(
+      `[publish] mode=org-block org=${res.org} attempted=${res.attempted} blocked=${res.blocked.length} skipped=${res.skipped.length} failed=${res.failed.length}`,
+    );
+    appendStepSummary([
+      `### AMDL Organization Block Moderation (\`${res.org}\`)`,
+      `- **Blocked**: ${res.blocked.length > 0 ? res.blocked.map((b) => `\`${b.login}\` (comment #${b.commentId})`).join(', ') : 'none'}`,
+      `- **Skipped**: ${res.skipped.length > 0 ? res.skipped.map((s) => `\`${s.login}\` (${s.reason})`).join(', ') : 'none'}`,
+      `- **Failed**: ${res.failed.length}`,
+    ]);
+    if (res.failed.length > 0) {
+      for (const f of res.failed) {
+        console.error(
+          `::error::Failed to block malicious attacker ${f.login} in org ${res.org} (HTTP ${f.status}): ${f.error}. Verify the lyjw131[bot] GitHub App has Organization permission "Blocking users: Read and write" approved on ${res.org}.`,
+        );
+      }
       process.exit(1);
     }
   } else if (values.mode === 'pr-merged') {
