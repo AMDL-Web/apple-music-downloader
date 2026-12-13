@@ -635,6 +635,56 @@ export function appendClarifyingQuestions(
   return base;
 }
 
+function excerptHeadTail(raw, maxChars) {
+  const s = cleanText(raw ?? '').trim();
+  const limit = Math.max(64, Number(maxChars) || 1000);
+  if (s.length <= limit) return s;
+  const marker = '\n[... truncated ...]\n';
+  const budget = Math.max(20, limit - marker.length);
+  const headLen = Math.ceil(budget * 0.6);
+  const tailLen = Math.max(1, budget - headLen);
+  return `${s.slice(0, headLen).trimEnd()}${marker}${s.slice(-tailLen).trimStart()}`;
+}
+
+export function formatRecentHumanCommentsForJudge(
+  comments = [],
+  { maxTotalChars = 2400, perCommentMaxChars = 900 } = {},
+) {
+  const human = (Array.isArray(comments) ? comments : []).filter(
+    (c) => !isBotActor(c?.user?.login ?? c?.author ?? ''),
+  );
+  if (human.length === 0) return '';
+
+  const sep = '\n\n---\n\n';
+  const selected = [];
+  let used = 0;
+  let omittedOlder = 0;
+
+  // Fill budget newest-first so the latest reporter answers are never crowded out
+  // by an earlier multi-kilobyte log dump, then restore chronological order.
+  for (let i = human.length - 1; i >= 0; i -= 1) {
+    const c = human[i];
+    const author = c?.user?.login ?? c?.author ?? 'user';
+    const body = excerptHeadTail(c?.body ?? '', perCommentMaxChars);
+    if (!body) continue;
+    const entry = `[by ${author}]\n${body}`;
+    const extra = selected.length > 0 ? sep.length : 0;
+    if (selected.length === 0) {
+      selected.push(excerptHeadTail(entry, maxTotalChars));
+      used = selected[0].length;
+    } else if (used + extra + entry.length <= maxTotalChars) {
+      selected.push(entry);
+      used += extra + entry.length;
+    } else {
+      omittedOlder += 1;
+    }
+  }
+
+  selected.reverse();
+  const prefix = omittedOlder > 0 ? `[${omittedOlder} earlier comment(s) omitted]\n\n` : '';
+  return `${prefix}${selected.join(sep)}`;
+}
+
 /**
  * Independent, zero-history clarifying question relevance evaluator.
  * Uses the same model as the primary analyzer (passed via `model`) and runs
@@ -719,17 +769,17 @@ export async function evaluateClarifyingQuestions({
     };
   }
 
-  const humanComments = (Array.isArray(comments) ? comments : [])
-    .filter((c) => !isBotActor(c?.user?.login ?? c?.author ?? ''))
-    .map((c) => `[by ${c?.user?.login ?? c?.author ?? 'user'}]\n${cleanText(c?.body ?? '')}`)
-    .join('\n\n---\n\n');
+  const humanComments = formatRecentHumanCommentsForJudge(comments, {
+    maxTotalChars: 2400,
+    perCommentMaxChars: 900,
+  });
 
   const threadText = [
     `Title: ${cut(cleanText(issueTitle), 240)}`,
     '',
     'Issue Body:',
-    cut(cleanText(issueBody), 2000) || '(empty body)',
-    ...(humanComments ? ['', 'Human Follow-up Comments:', cut(humanComments, 1800)] : []),
+    excerptHeadTail(issueBody, 2400) || '(empty body)',
+    ...(humanComments ? ['', 'Human Follow-up Comments:', humanComments] : []),
   ].join('\n');
 
   const candidateList = normalized

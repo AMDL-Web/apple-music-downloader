@@ -1694,23 +1694,45 @@ async function runAnalyzeCli() {
         const revisionTimeoutMs = Math.min(180_000, Math.max(60_000, analysisDeadlineMs - Date.now()));
         await runBoundedPrompt(
           [
-            `The independent Outbound Guard rejected \`replyMarkdown\` with fixed reason code(s): ${guardAuditLog.reasonCodes.join(', ')}.`,
-            'Revise ONLY `replyMarkdown` to resolve those code(s) while keeping your verified facts and baseline accurate (do NOT add new unvetted clarifying questions), then call `submit_outcome` again.',
+            `The independent Outbound Guard rejected the assembled public reply with fixed reason code(s): ${guardAuditLog.reasonCodes.join(', ')}.`,
+            'Revise `replyMarkdown` and (if a clarifying question caused the violation) edit or remove `clarifyingQuestions` to resolve those code(s) while keeping your verified facts and baseline accurate, then call `submit_outcome` again.',
           ].join('\n'),
           revisionTimeoutMs,
         );
         const revised = sanitizeOutcome(submittedRaw);
         if (revised && revised.replyMarkdown) {
-          // Lock original kind, handoffDossier & already-vetted clarifyingQuestions so revision
-          // cannot escalate, mutate dossier, or bypass the clarifying-question judge.
-          candidate = {
-            ...candidate,
-            replyMarkdown: appendClarifyingQuestions(
-              revised.replyMarkdown,
-              filtered.keptQuestions ?? [],
-              candidate.language,
-            ),
-          };
+          // Lock original kind & handoffDossier so revision cannot escalate or mutate dossier,
+          // and re-run the clarifying-question relevance judge on revised questions so vetoed
+          // questions can be fixed/dropped without bypassing relevance vetting.
+          const revisedFiltered = await applyClarifyingQuestionFilter({
+            candidate: {
+              ...candidate,
+              replyMarkdown: revised.replyMarkdown,
+              ...(revised.clarifyingQuestions?.length ? { clarifyingQuestions: revised.clarifyingQuestions } : {}),
+            },
+            issueNumber,
+            issueTitle: issue.title,
+            issueBody: issue.body ?? '',
+            comments: visibleComments,
+            vertexAccessToken,
+            gcpProjectId,
+            gcpLocation,
+            fallbackVertexAccessToken,
+            fallbackGcpProjectId,
+            fallbackGcpLocation,
+            preferFallbackVertex: vertexFailover.usingFallback,
+            model: values.model,
+          });
+          candidate = revisedFiltered.candidate;
+          questionFilterLog = revisedFiltered.questionFilter;
+          if (questionFilterLog && questionFilterLog.proposedCount > 0) {
+            const decisionSummary = questionFilterLog.decisions
+              .map((d) => `${d.index}:${d.keep ? 'keep' : 'drop'}(${d.code})`)
+              .join(',');
+            console.log(
+              `[question-filter] attempt=2 model=${values.model} evaluated=${questionFilterLog.evaluated} proposed=${questionFilterLog.proposedCount} kept=${questionFilterLog.keptCount} dropped=${questionFilterLog.droppedCount} fallback=${questionFilterLog.fallbackKeptAll} decisions=${decisionSummary || 'none'}`,
+            );
+          }
           guardAuditLog = await enforceOutcomeAudit({
             candidate,
             issueNumber,

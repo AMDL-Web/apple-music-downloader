@@ -51,6 +51,7 @@ import {
   computeAuditPayloadDigest,
   evaluateClarifyingQuestions,
   findUnwhitelistedLinks,
+  formatRecentHumanCommentsForJudge,
   normalizeClarifyingQuestions,
   normalizeHandoffDossier,
   normalizeRootCauseCluster,
@@ -3668,6 +3669,52 @@ test('clarifyingQuestions: removes 2-question quota, runs same-model relevance j
   assert.equal(failOpen.evaluated, false);
   assert.equal(failOpen.fallbackKeptAll, true);
   assert.equal(failOpen.keptQuestions.length, 1);
+
+  // 8. Long thread regression: newest reporter answers and oversized issue body tail MUST reach the judge
+  let capturedJudgePrompt = '';
+  const longLog = `DEBUG LOG LINE\n`.repeat(200);
+  const longBody = `${'Context paragraph.\n'.repeat(160)}\nIMPORTANT_TAIL_DETAIL: storefront is JP and output is FLAC.`;
+  await evaluateClarifyingQuestions({
+    issueNumber: 502,
+    issueTitle: 'Download failure',
+    issueBody: longBody,
+    comments: [
+      { id: 1, user: { login: 'reporter' }, body: longLog },
+      { id: 2, user: { login: 'lyjw131[bot]' }, body: 'Which storefront are you using?' },
+      { id: 3, user: { login: 'reporter' }, body: 'LATEST_REPORTER_ANSWER: My storefront is Japan (JP).' },
+    ],
+    replyMarkdown: 'Checking logs.',
+    clarifyingQuestions: [{ question: 'Which storefront region is your account in?', blockingReason: 'Storefront needed.' }],
+    accessToken: 'tok',
+    projectId: 'proj',
+    model: 'gemini-4-neon',
+    fetchImpl: async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}'));
+      capturedJudgePrompt = req?.contents?.[0]?.parts?.[0]?.text ?? '';
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify({ decisions: [{ index: 0, keep: false, code: 'ALREADY_ANSWERED', reason: 'Answered in latest comment' }] }) }] } },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.ok(capturedJudgePrompt.includes('LATEST_REPORTER_ANSWER: My storefront is Japan (JP).'));
+  assert.ok(capturedJudgePrompt.includes('IMPORTANT_TAIL_DETAIL: storefront is JP and output is FLAC.'));
+
+  const formattedRecent = formatRecentHumanCommentsForJudge(
+    [
+      { user: { login: 'alice' }, body: 'A'.repeat(2000) },
+      { user: { login: 'alice' }, body: 'B'.repeat(2000) },
+      { user: { login: 'alice' }, body: 'C'.repeat(2000) },
+      { user: { login: 'alice' }, body: 'FINAL_ANSWER_HERE' },
+    ],
+    { maxTotalChars: 1200, perCommentMaxChars: 500 },
+  );
+  assert.ok(formattedRecent.includes('FINAL_ANSWER_HERE'));
+  assert.ok(formattedRecent.includes('earlier comment(s) omitted'));
 });
 
 test('malicious comment redaction: high-confidence gate, redaction-before-minimize ordering, marker spoof defense, and non-fatal degradation', async () => {
