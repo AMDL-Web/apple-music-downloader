@@ -74,3 +74,31 @@ func TestStationTracksRefusesBeforeNextTracks(t *testing.T) {
 		})
 	}
 }
+
+func TestStationReusesClassificationWithoutCachingNextTracks(t *testing.T) {
+	t.Parallel()
+	var metadata, next int
+	client := newTestClient(t, enUS, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/v1/catalog/us/stations/ra.1", "/v1/catalog/jp/stations/ra.1":
+			metadata++
+			return jsonResponse(http.StatusOK, stationTracksBody)
+		case "/v1/me/stations/next-tracks/ra.1":
+			next++
+			return jsonResponse(http.StatusOK, `{"data":[]}`)
+		}
+		t.Errorf("unexpected request %s", r.URL)
+		return jsonResponse(http.StatusNotFound, `{}`)
+	})
+	if _, err := client.Station(t.Context(), "us", "ra.1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sf := range []string{"us", "us", "jp"} {
+		if _, err := client.StationTracks(t.Context(), sf, "ra.1", "media-token"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if metadata != 2 || next != 3 {
+		t.Fatalf("station reads = %d, next-tracks = %d", metadata, next)
+	}
+}

@@ -296,20 +296,28 @@ func (c *CatalogClient) PlaylistSummary(ctx context.Context, storefront, id, med
 	return col, nil
 }
 
-// Station fetches a radio station's catalog metadata.
+// Station shares the short-lived catalog read between preview, live-stream
+// classification and track resolution. The next-tracks POST stays uncached.
 func (c *CatalogClient) Station(ctx context.Context, storefront, id string) (StationInfo, error) {
-	st, err := c.api.Station(ctx, storefront, id)
+	key := catalogCacheKey{kind: "station", storefront: storefront, language: c.cfg.Language, id: id}
+	val, err := c.cache.Do(ctx, key, stationCacheTTL, stationCacheBytes, func(fetchCtx context.Context) (any, error) {
+		st, err := c.api.Station(fetchCtx, storefront, id)
+		if err != nil {
+			return StationInfo{}, cleanAMPAPIError(err)
+		}
+		return StationInfo{
+			ID:            st.ID,
+			Name:          st.Name,
+			ArtworkURL:    st.ArtworkURL,
+			ArtworkColors: st.ArtworkColors,
+			Format:        st.Format,
+			IsLive:        st.IsLive,
+		}, nil
+	})
 	if err != nil {
-		return StationInfo{}, cleanAMPAPIError(err)
+		return StationInfo{}, err
 	}
-	return StationInfo{
-		ID:            st.ID,
-		Name:          st.Name,
-		ArtworkURL:    st.ArtworkURL,
-		ArtworkColors: st.ArtworkColors,
-		Format:        st.Format,
-		IsLive:        st.IsLive,
-	}, nil
+	return val.(StationInfo), nil
 }
 
 // StationTracks resolves a personalized/curated radio station into a finite
