@@ -278,9 +278,9 @@ func TestReplayGainOmitsUnknownZeroPeakAndLyricsSuppressesUntimedLRCSidecar(t *t
 		t.Fatalf("LRC-only plain lyrics status=%q sidecar=%q, want fetched and empty sidecar", lrcOnlyRes.status, lrcOnlyRes.lyrics.sidecar("lrc"))
 	}
 
-	// Catalog language selects matching translation track (including underscore locale tags).
+	// Catalog language selects matching script translation track even when zh-Hant precedes zh-Hans.
 	multiLangTTML := `<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line"><head><metadata><iTunesMetadata><translations>` +
-		`<translation xml:lang="fr-FR"><text for="L1">Bonjour</text></translation>` +
+		`<translation xml:lang="zh-Hant"><text for="L1">繁體</text></translation>` +
 		`<translation xml:lang="zh-Hans"><text for="L1">你好</text></translation>` +
 		`</translations></iTunesMetadata></metadata></head><body><div><p begin="1.000" itunes:key="L1">Hello</p></div></body></tt>`
 	cfg.LyricsExtras = []string{"translation"}
@@ -288,7 +288,7 @@ func TestReplayGainOmitsUnknownZeroPeakAndLyricsSuppressesUntimedLRCSidecar(t *t
 	if err != nil {
 		t.Fatalf("renderLyrics multiLang: %v", err)
 	}
-	if !strings.Contains(zhRes.embedded, "你好") || strings.Contains(zhRes.embedded, "Bonjour") {
+	if !strings.Contains(zhRes.embedded, "你好") || strings.Contains(zhRes.embedded, "繁體") {
 		t.Fatalf("catalog language selection failed: %q", zhRes.embedded)
 	}
 }

@@ -555,11 +555,15 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 	}
 	coverRefetched := false
 	if len(cover) > 0 {
-		_, oversized, _ := encodeFLACPicturePayload(cover)
+		payload, oversized, _ := encodeFLACPicturePayload(cover)
+		unencodable := len(payload) == 0 && !oversized
 		switch coverMode {
 		case FLACCoverModeNone:
 			if oversized {
 				return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
+			}
+			if unencodable {
+				return ALACToFLACMigrateResult{}, fmt.Errorf("unsupported embedded cover format (%d bytes)", len(cover))
 			}
 		case FLACCoverModeOversized:
 			if oversized {
@@ -569,14 +573,18 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 				} else {
 					return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
 				}
+			} else if unencodable {
+				return ALACToFLACMigrateResult{}, fmt.Errorf("unsupported embedded cover format (%d bytes)", len(cover))
 			}
 		default: // FLACCoverModeAllJPEG
-			if !isJPEGBytes(cover) || oversized {
+			if !isJPEGBytes(cover) || oversized || unencodable {
 				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
 					cover = fresh
 					coverRefetched = true
 				} else if oversized {
 					return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
+				} else if unencodable {
+					return ALACToFLACMigrateResult{}, fmt.Errorf("unsupported embedded cover format (%d bytes)", len(cover))
 				}
 			}
 		}
