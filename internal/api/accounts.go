@@ -29,8 +29,8 @@ type AccountsService interface {
 // the default and where its media-user-token comes from.
 type accountResponse struct {
 	domain.Account
-	Default        bool                 `json:"default"`
-	MediaUserToken accountTokenResponse `json:"media_user_token"`
+	Default        bool                  `json:"default"`
+	MediaUserToken *accountTokenResponse `json:"media_user_token,omitempty"`
 }
 
 // accountTokenResponse is the AccountToken schema. It never carries a token.
@@ -48,15 +48,27 @@ type manualTokenResponse struct {
 }
 
 func (s *Server) accountResponse(a domain.Account) accountResponse {
-	return accountResponse{Account: a, Default: a.Position == 0 && a.Enabled, MediaUserToken: s.accountToken(a.ID)}
+	out := accountResponse{Account: a, Default: a.Position == 0 && a.Enabled}
+	if token, known := s.tokens.Snapshot(a.ID); known {
+		out.MediaUserToken = s.describeToken(token)
+	}
+	return out
 }
 
-func (s *Server) accountToken(id string) accountTokenResponse {
-	out := accountTokenResponse{Source: string(s.tokens.Account(s.currentConfig(), id).Source)}
+func (s *Server) accountWithToken(ctx context.Context, a domain.Account) accountResponse {
+	return accountResponse{Account: a, Default: a.Position == 0 && a.Enabled, MediaUserToken: s.accountToken(ctx, a.ID)}
+}
+
+func (s *Server) accountToken(ctx context.Context, id string) *accountTokenResponse {
+	return s.describeToken(s.tokens.AccountContext(ctx, s.currentConfig(), id))
+}
+
+func (s *Server) describeToken(token usertoken.Token) *accountTokenResponse {
+	out := &accountTokenResponse{Source: string(token.Source)}
 	if out.Source == "" {
 		out.Source = "none"
 	}
-	if m, ok := s.tokens.ManualFor(id); ok {
+	if m, ok := s.tokens.ManualFor(token.Account); ok {
 		out.Manual = &manualTokenResponse{Account: m.Account, Mode: m.Mode, SetAt: m.SetAt, Rejected: m.Rejected}
 	}
 	return out
@@ -111,7 +123,7 @@ func (s *Server) setAccountToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.accounts.Nudge()
-	writeJSON(w, http.StatusOK, s.accountResponse(a))
+	writeJSON(w, http.StatusOK, s.accountWithToken(r.Context(), a))
 }
 
 // getAccountToken answers GET /accounts/{account_id}/media-user-token: where
@@ -126,7 +138,7 @@ func (s *Server) getAccountToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, CodeAccountNotFound, "no account has id "+id)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.accountToken(id))
+	writeJSON(w, http.StatusOK, s.accountToken(r.Context(), id))
 }
 
 // clearAccountToken answers DELETE /accounts/{account_id}/media-user-token:
@@ -147,7 +159,7 @@ func (s *Server) clearAccountToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.accounts.Nudge()
-	writeJSON(w, http.StatusOK, s.accountResponse(a))
+	writeJSON(w, http.StatusOK, s.accountWithToken(r.Context(), a))
 }
 
 // listAccounts answers GET /accounts: every account, the default first.

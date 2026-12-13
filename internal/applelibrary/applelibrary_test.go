@@ -107,7 +107,10 @@ func newEngine(t *testing.T, token string) (*Engine, *fakeApple, *db.Store) {
 	t.Helper()
 	store := dbtest.Open(t)
 	cfg := config.Default()
-	tokens := usertoken.NewReading(func(string) (string, error) { return token, nil })
+	tokens := usertoken.New()
+	if token != "" {
+		tokens = usertoken.NewReading(func(string) (string, error) { return token, nil })
+	}
 	apple := &fakeApple{items: map[applemusic.LibraryKind][]applemusic.LibraryItem{}, tracks: map[string][]applemusic.LibraryItem{}}
 	apple.set(applemusic.LibrarySongs, songs(250, "a")...)
 	apple.set(applemusic.LibraryAlbums, applemusic.LibraryItem{ID: "l.1", CatalogID: "900", CatalogURL: "https://music.apple.com/cn/album/x/900?l=en-GB", Name: "Album", ArtistName: "Artist", TrackCount: 3})
@@ -650,5 +653,18 @@ func TestDisabledStatusSkipsTokenLookup(t *testing.T) {
 	e.tokens = usertoken.NewReading(func(string) (string, error) { t.Error("status fetched a token for disabled sync"); return "", nil })
 	if s := e.Status(t.Context()); s.Available || s.Reason != ReasonDisabled {
 		t.Fatalf("disabled status = %+v", s)
+	}
+}
+
+func TestStatusLeavesColdNativeAccountPending(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newEngine(t, "")
+	calls := 0
+	e.tokens = usertoken.NewReading(func(string) (string, error) { calls++; return "", nil })
+	if st := e.Status(t.Context()); !st.TokenPending || !st.Available {
+		t.Errorf("cold status %+v", st)
+	}
+	if calls != 0 {
+		t.Fatalf("status triggered %d token lookups", calls)
 	}
 }

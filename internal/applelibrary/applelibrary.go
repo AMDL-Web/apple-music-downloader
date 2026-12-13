@@ -132,6 +132,7 @@ type Progress struct {
 // AppleLibraryAccountStatus schema that Engine knows.
 type Status struct {
 	Available      bool           `json:"available"`
+	TokenPending   bool           `json:"token_pending,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
 	State          string         `json:"state"`
 	Current        *Progress      `json:"current,omitempty"`
@@ -263,7 +264,7 @@ func (e *Engine) loop(ctx context.Context, every time.Duration) {
 	defer timer.Stop()
 	for {
 		if mode := e.due(); mode != "" {
-			if token := e.token(); token != "" && !e.isRefused(token) {
+			if token := e.token(ctx); token != "" && !e.isRefused(token) {
 				if e.begin(mode, TriggerSchedule) == nil {
 					e.passes.Add(1)
 					e.pass(ctx, token)
@@ -330,7 +331,9 @@ func (e *Engine) due() string {
 	return ""
 }
 
-func (e *Engine) token() string { return e.tokens.Account(e.cfg.Get(), e.account).Value }
+func (e *Engine) token(ctx context.Context) string {
+	return e.tokens.AccountContext(ctx, e.cfg.Get(), e.account).Value
+}
 
 func (e *Engine) isRefused(token string) bool {
 	e.mu.Lock()
@@ -365,7 +368,7 @@ func (e *Engine) Trigger(ctx context.Context, mode string) (Status, error) {
 	if !e.isEnabled() {
 		return e.Status(ctx), UnavailableError{Reason: ReasonDisabled}
 	}
-	token := e.token()
+	token := e.token(ctx)
 	if token == "" {
 		return e.Status(ctx), UnavailableError{Reason: ReasonNoToken}
 	}
@@ -390,7 +393,7 @@ func (e *Engine) SyncNow(ctx context.Context, mode string) (Run, error) {
 	if !e.isEnabled() {
 		return Run{}, UnavailableError{Reason: ReasonDisabled}
 	}
-	token := e.token()
+	token := e.token(ctx)
 	if token == "" {
 		return Run{}, UnavailableError{Reason: ReasonNoToken}
 	}
@@ -417,9 +420,10 @@ func (e *Engine) Status(ctx context.Context) Status {
 	e.load(ctx)
 	cfg := e.cfg.Get().AppleLibrary
 	enabled := e.isEnabled()
-	var token string
+	var token usertoken.Token
+	known := true
 	if enabled {
-		token = e.token()
+		token, known = e.tokens.Snapshot(e.account)
 	}
 	counts, err := e.store.AppleLibraryCounts(ctx, e.account)
 	if err != nil {
@@ -436,10 +440,12 @@ func (e *Engine) Status(ctx context.Context) Status {
 	switch {
 	case !enabled:
 		st.Available, st.Reason = false, ReasonDisabled
-	case token == "":
-		st.Available, st.Reason = false, ReasonNoToken
-	case e.refused == sha256.Sum256([]byte(token)):
+	case e.refused != ([sha256.Size]byte{}) && (token.Value == "" || e.refused == sha256.Sum256([]byte(token.Value))):
 		st.Available, st.Reason = false, ReasonTokenRefused
+	case !known:
+		st.TokenPending = true
+	case token.Value == "":
+		st.Available, st.Reason = false, ReasonNoToken
 	}
 	if e.lastRun != nil {
 		run := *e.lastRun
@@ -495,9 +501,16 @@ func (e *Engine) List(ctx context.Context, q Query) (Page, error) {
 	}
 	state := e.kindState(ctx, q.Kind)
 	if state.FullAt == nil && total == 0 && q.Q == "" {
-		if st := e.Status(ctx); !st.Available {
-			if counts := st.Counts; counts["albums"]+counts["songs"]+counts["playlists"]+counts["artists"] == 0 {
+		st := e.Status(ctx)
+		if counts := st.Counts; counts["albums"]+counts["songs"]+counts["playlists"]+counts["artists"] == 0 {
+			if !st.Available {
 				return Page{}, UnavailableError{Reason: st.Reason}
+			}
+			if st.TokenPending && e.token(ctx) == "" {
+				if err := ctx.Err(); err != nil {
+					return Page{}, err
+				}
+				return Page{}, UnavailableError{Reason: ReasonNoToken}
 			}
 		}
 	}

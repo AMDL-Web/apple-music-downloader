@@ -38,6 +38,9 @@ func firstAccount(t *testing.T, got map[string]any) map[string]any {
 // tokenOf is a provider whose wrapper holds token for every account; "" is
 // none.
 func tokenOf(token string) *usertoken.Provider {
+	if token == "" {
+		return usertoken.New()
+	}
 	return usertoken.NewReading(func(string) (string, error) { return token, nil })
 }
 

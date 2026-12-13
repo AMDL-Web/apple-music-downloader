@@ -18,7 +18,12 @@ func TestAccountRoutes(t *testing.T) {
 	t.Parallel()
 	fake := &fakeWrapperService{statusResult: wrapper.Status{Ready: true, Listed: true, LoginSupported: true,
 		Instances: []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com"}, {ID: "jp-id", Region: "jp", Name: "j@icloud.com"}}}}
-	tokens := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat("A", 96) + id[:2] + "zz", nil })
+	calls := 0
+	tokens := usertoken.New()
+	tokens.UseNative(usertoken.NativeSource{Fetch: func(_ context.Context, id string, _ bool) (wrapper.TokenReply, error) {
+		calls++
+		return wrapper.TokenReply{MusicToken: strings.Repeat("A", 96) + id[:2] + "zz"}, nil
+	}})
 	sync := &fakeLibrarySync{}
 	server := newServer(t, Deps{Wrapper: fake, Tokens: tokens, LibrarySync: sync})
 	if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
@@ -32,11 +37,20 @@ func TestAccountRoutes(t *testing.T) {
 	list := got["accounts"].([]any)
 	first, second := list[0].(map[string]any), list[1].(map[string]any)
 	if len(list) != 2 || first["id"] != "us-id" || first["default"] != true || first["name"] != "u@icloud.com" ||
-		first["media_user_token"].(map[string]any)["source"] != "wrapper" || second["default"] != false || second["state"] != "active" {
+		first["media_user_token"] != nil || second["media_user_token"] != nil || calls != 0 || second["default"] != false || second["state"] != "active" {
 		t.Fatalf("accounts = %v", got)
 	}
 	if strings.Contains(requestJSON(t, handler, http.MethodGet, "/api/v1/accounts", "").Body.String(), strings.Repeat("A", 16)) {
 		t.Fatal("the account list carries a token")
+	}
+
+	source := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/us-id/media-user-token", "").Body.Bytes())
+	if source["source"] != "wrapper" || calls != 1 {
+		t.Fatalf("detail = %v, calls %d", source, calls)
+	}
+	warm := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts", "").Body.Bytes())["accounts"].([]any)
+	if warm[0].(map[string]any)["media_user_token"].(map[string]any)["source"] != "wrapper" || warm[1].(map[string]any)["media_user_token"] != nil || calls != 1 {
+		t.Fatalf("warm snapshot %v, calls %d", warm, calls)
 	}
 
 	recorder := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/jp-id", `{"library_sync":true,"apple_library":true,"position":0}`)

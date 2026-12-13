@@ -187,6 +187,10 @@ func (p *Provider) manualToken(accountID string) (manualEntry, bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.manualLocked(accountID)
+}
+
+func (p *Provider) manualLocked(accountID string) (manualEntry, bool) {
 	e, ok := p.manual[accountID]
 	if !ok && accountID != implicitID {
 		e, ok = p.manual[implicitID]

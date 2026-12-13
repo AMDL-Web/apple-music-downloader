@@ -573,19 +573,20 @@ function TokenForm({ accounts }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const target = targets.find((a) => a.id === id) || targets[0];
-  // GET /accounts has no row for the wrapper's one account before it lists
-  // any, so its token's source is read on its own.
-  const implicit = !accounts.length;
-  const [implicitInfo, setImplicitInfo] = useState(null);
-  const loadImplicit = () =>
-    getAccountToken('wrapper').then(
-      (body) => setImplicitInfo(body || null),
-      () => setImplicitInfo(null),
-    );
+  // Only the selected account needs a cold lookup. Drop replies that race
+  // an account switch, a mutation or a newer list snapshot.
+  const [detail, setDetail] = useState(null);
   useEffect(() => {
-    if (implicit) loadImplicit();
-  }, [implicit]);
-  const info = (implicit ? implicitInfo : target.media_user_token) || {};
+    setDetail(null);
+    if (busy || target.media_user_token) return;
+    let current = true;
+    getAccountToken(target.id).then(
+      (body) => { if (current) setDetail({ id: target.id, body }); },
+      (err) => { if (current) setError(err); },
+    );
+    return () => { current = false; };
+  }, [target.id, target.media_user_token, busy]);
+  const info = target.media_user_token || (detail?.id === target.id && detail.body) || {};
   const manual = info.manual || null;
   const run = async (fn, message) => {
     setBusy(true);
@@ -595,7 +596,6 @@ function TokenForm({ accounts }) {
       app.toast({ message, role: 'success' });
       setToken('');
       refreshStatus('accounts');
-      if (implicit) loadImplicit();
     } catch (e) {
       setError(e);
     } finally {

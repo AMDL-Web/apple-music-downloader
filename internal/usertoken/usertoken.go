@@ -508,3 +508,38 @@ func Validate(raw string) (string, error) {
 	}
 	return strings.TrimSpace(raw), nil
 }
+
+// Snapshot returns the effective token if its source can be determined from
+// local state. It never starts a lookup. A cold active account is unknown.
+func (p *Provider) Snapshot(id string) (Token, bool) {
+	empty := Token{Account: id}
+	if p == nil {
+		return empty, true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return empty, true
+	}
+	entry, manual := p.manualLocked(id)
+	if manual && entry.Mode == ManualOverride {
+		if entry.Rejected {
+			return empty, true
+		}
+		return Token{Account: id, Value: entry.value, Source: SourceManual}, true
+	}
+	if _, active := p.activeInstanceLocked(id); active && (p.native != nil || p.read != nil) {
+		slot := p.slots[id]
+		now := p.clock()
+		if slot != nil && slot.token != "" && now.Before(slot.hardExpiry) {
+			return Token{Account: id, Value: slot.token, Source: SourceWrapper}, true
+		}
+		if slot == nil || !now.Before(slot.retryAfter) {
+			return empty, false
+		}
+	}
+	if manual && !entry.Rejected {
+		return Token{Account: id, Value: entry.value, Source: SourceManual}, true
+	}
+	return empty, true
+}
