@@ -6,7 +6,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { REPO_FULL_NAME, cleanText, cut, githubRest, verifyTrustedSessionArtifact } from './common.mjs';
+import {
+  REPO_FULL_NAME,
+  cleanText,
+  cut,
+  detectMaliciousAttackComment,
+  detectSecrets,
+  githubRest,
+  verifyTrustedSessionArtifact,
+} from './common.mjs';
 
 const MAX_ARTIFACT_ZIP_BYTES = 256 * 1024;
 const ALLOWED_ARCHIVE_ENTRIES = new Set(['case-summary.json']);
@@ -31,6 +39,13 @@ export function validateCaseSummarySchema(raw, expectedRepo, expectedIssueNumber
     ? rawReproCalls
     : 0;
 
+  const rawSummary = typeof raw.summary === 'string' ? cut(cleanText(raw.summary).trim(), 400) : '';
+  const safeSummary =
+    rawSummary &&
+    (detectMaliciousAttackComment(rawSummary, { stripBlockquotes: false }).length > 0 || detectSecrets(rawSummary).length > 0)
+      ? ''
+      : rawSummary;
+
   return {
     version: 1,
     repo: expectedRepo,
@@ -41,7 +56,7 @@ export function validateCaseSummarySchema(raw, expectedRepo, expectedIssueNumber
     lastHeadSha: typeof raw.lastHeadSha === 'string' && /^[0-9a-f]{7,40}$/i.test(raw.lastHeadSha) ? raw.lastHeadSha : null,
     latestReleaseTag: typeof raw.latestReleaseTag === 'string' && /^v[0-9A-Za-z._-]{1,40}$/.test(raw.latestReleaseTag) ? raw.latestReleaseTag : null,
     amcoreVersion: typeof raw.amcoreVersion === 'string' && /^v[0-9A-Za-z._-]{1,40}$/.test(raw.amcoreVersion) ? raw.amcoreVersion : null,
-    summary: typeof raw.summary === 'string' ? cut(cleanText(raw.summary).trim(), 400) : '',
+    summary: safeSummary,
     lastOutcomeKind: ['reply', 'handoff', 'needs_human'].includes(raw.lastOutcomeKind) ? raw.lastOutcomeKind : 'needs_human',
     updatedAt: typeof raw.updatedAt === 'string' ? cut(raw.updatedAt, 40) : '',
   };
