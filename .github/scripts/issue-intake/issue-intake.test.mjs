@@ -6,11 +6,15 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  OUTCOME_SCHEMA,
+  applyClarifyingQuestionFilter,
+  buildAmdlSystemPrompt,
   collectValidatedModelSpamComments,
   computeSessionWatermarkId,
   enforceOutcomeAudit,
   fetchActiveIntakeSnapshot,
   prepareCommentsForAnalysis,
+  sanitizeOutcome,
 } from './analyze.mjs';
 import {
   BOT_LOGIN,
@@ -42,9 +46,13 @@ import {
   verifyTrustedSessionArtifact,
 } from './common.mjs';
 import {
+  appendClarifyingQuestions,
   auditHandoffDossier,
   computeAuditPayloadDigest,
+  evaluateClarifyingQuestions,
   findUnwhitelistedLinks,
+  formatRecentHumanCommentsForJudge,
+  normalizeClarifyingQuestions,
   normalizeHandoffDossier,
   normalizeRootCauseCluster,
   runDeterministicOutboundGate,
@@ -3453,6 +3461,260 @@ test('org auto-block: enforces multi-factor gate, dry-run/off/enforce modes, imm
   });
   assert.equal(missingNodeTriage.verdict, 'security_needs_human');
   assert.equal(missingNodeTriage.reason, 'TRIAGE_MINIMIZED_STATE_UNAVAILABLE');
+});
+
+test('clarifyingQuestions: removes 2-question quota, runs same-model relevance judge, appends cleanly, and fails open on error', async () => {
+  // 1. Prompt & schema no longer enforce a hard 2-question quota
+  const sysPrompt = buildAmdlSystemPrompt({
+    amdlRoot: '/repo',
+    amcoreRoot: null,
+    baseline: { headSha: 'abcdef123456', latestReleaseTag: 'v2.5.2', commitsAheadOfRelease: 3, amcoreVersion: 'v1.4.0' },
+    trustedContext: '',
+    maxToolCalls: 25,
+  });
+  assert.equal(/<=2 questions|1–2 concise questions|0–2 focused/i.test(sysPrompt), false);
+  assert.equal(/<=2 questions|1–2 concise questions/i.test(JSON.stringify(OUTCOME_SCHEMA)), false);
+
+  // 2. Normalization strips leading bullets/numbers, deduplicates, and caps cleanly
+  const normalized = normalizeClarifyingQuestions([
+    { question: '1. Which output format do you use?', blockingReason: 'Format changes tag mapping.' },
+    { question: '- Which output format do you use?', blockingReason: 'Duplicate.' },
+    { question: '  ', blockingReason: 'Empty.' },
+    { question: '• Which player/server reads this tag?', blockingReason: 'Tag naming differs.' },
+  ]);
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].question, 'Which output format do you use?');
+  assert.equal(normalized[1].question, 'Which player/server reads this tag?');
+
+  // 3. Deterministic formatting for 0 / 1 / multiple questions + maxChars safety
+  assert.equal(appendClarifyingQuestions('Base reply.', [], 'en'), 'Base reply.');
+  assert.equal(
+    appendClarifyingQuestions('Base reply.', [{ question: 'Could you attach the diagnostic bundle?', blockingReason: 'Logs needed' }], 'en'),
+    'Base reply.\n\nTo help clarify before moving forward:\n- Could you attach the diagnostic bundle?',
+  );
+  assert.equal(
+    appendClarifyingQuestions(
+      '基础回复。',
+      [
+        { question: '问题一？', blockingReason: '原因一' },
+        { question: '问题二？', blockingReason: '原因二' },
+        { question: '问题三？', blockingReason: '原因三' },
+      ],
+      'zh',
+    ),
+    '基础回复。\n\n为了便于进一步推进，麻烦补充确认以下几点：\n1. 问题一？\n2. 问题二？\n3. 问题三？',
+  );
+  // Overflowing maxChars drops trailing questions cleanly instead of truncating mid-sentence
+  const tight = appendClarifyingQuestions(
+    'Short body.',
+    [
+      { question: 'Q1 short?', blockingReason: 'r1' },
+      { question: 'Q2 '.repeat(40) + '?', blockingReason: 'r2' },
+    ],
+    'en',
+    { maxChars: 110 },
+  );
+  assert.ok(tight.includes('Q1 short?'));
+  assert.equal(tight.includes('Q2 '), false);
+
+  // 4. Empty clarifyingQuestions short-circuits with ZERO network calls
+  let calledOnEmpty = 0;
+  const emptyCandidate = sanitizeOutcome({
+    kind: 'handoff',
+    language: 'en',
+    replyMarkdown: 'Logged for research.',
+    clarifyingQuestions: [],
+    reason: 'Clear report.',
+    updatedSummary: 'Clear report.',
+    handoffDossier: { mode: 'research', goal: 'Test', affectedFiles: ['internal/media/tags.go'], evidence: 'Verified.' },
+  });
+  const emptyRes = await applyClarifyingQuestionFilter({
+    candidate: emptyCandidate,
+    issueNumber: 384,
+    issueTitle: 'Test',
+    issueBody: 'Clear request',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    model: 'gemini-4-neon',
+    fetchImpl: async () => {
+      calledOnEmpty += 1;
+      throw new Error('should not fetch');
+    },
+  });
+  assert.equal(calledOnEmpty, 0);
+  assert.equal(emptyRes.candidate.replyMarkdown, 'Logged for research.');
+  assert.equal(emptyRes.questionFilter.evaluated, false);
+  assert.equal(emptyRes.questionFilter.skippedReason, 'empty');
+
+  // 5. Independent judge uses the SAME model as primary analyzer, supports >2 kept questions,
+  // drops filler/already-answered items, and strips internal blockingReason from public candidate
+  let seenUrl = '';
+  const multiCandidate = sanitizeOutcome({
+    kind: 'reply',
+    language: 'en',
+    replyMarkdown: 'We need a bit more detail before localizing this issue.',
+    clarifyingQuestions: [
+      { question: 'Which Apple Music storefront region is your account in?', blockingReason: 'Storefront catalog differs.' },
+      { question: 'Could you attach the diagnostic bundle from Settings -> Logs?', blockingReason: 'Runtime error logs needed.' },
+      { question: 'Does this happen on specific album URLs you can share?', blockingReason: 'Need target track to inspect manifest.' },
+      { question: 'Would a fix for this fit your workflow?', blockingReason: 'Filler confirmation.' },
+    ],
+    reason: 'Missing user-private details.',
+    updatedSummary: 'Needs details.',
+  });
+  const judgedRes = await applyClarifyingQuestionFilter({
+    candidate: multiCandidate,
+    issueNumber: 500,
+    issueTitle: '[Bug]: Download fails',
+    issueBody: 'Downloads fail on Desktop.',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    model: 'gemini-4-neon',
+    fetchImpl: async (url) => {
+      seenUrl = String(url);
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      decisions: [
+                        { index: 0, keep: true, code: 'BLOCKING_USER_CONTEXT', reason: 'Storefront needed' },
+                        { index: 1, keep: true, code: 'BLOCKING_USER_CONTEXT', reason: 'Diagnostic bundle needed' },
+                        { index: 2, keep: true, code: 'BLOCKING_USER_CONTEXT', reason: 'Target URL needed' },
+                        { index: 3, keep: false, code: 'FILLER_OR_NON_BLOCKING', reason: 'Rhetorical filler' },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.ok(seenUrl.includes('/models/gemini-4-neon:generateContent'));
+  assert.equal(judgedRes.questionFilter.evaluated, true);
+  assert.equal(judgedRes.questionFilter.proposedCount, 4);
+  assert.equal(judgedRes.questionFilter.keptCount, 3);
+  assert.equal(judgedRes.questionFilter.droppedCount, 1);
+  assert.equal(judgedRes.candidate.clarifyingQuestions, undefined);
+  assert.ok(judgedRes.candidate.replyMarkdown.includes('1. Which Apple Music storefront region'));
+  assert.ok(judgedRes.candidate.replyMarkdown.includes('2. Could you attach the diagnostic bundle'));
+  assert.ok(judgedRes.candidate.replyMarkdown.includes('3. Does this happen on specific album URLs'));
+  assert.equal(judgedRes.candidate.replyMarkdown.includes('fit your workflow'), false);
+  assert.equal(judgedRes.candidate.replyMarkdown.includes('Storefront catalog differs'), false);
+
+  // 6. All questions dropped -> replyMarkdown stays clean with no dangling lead-in
+  const allDroppedRes = await applyClarifyingQuestionFilter({
+    candidate: sanitizeOutcome({
+      kind: 'handoff',
+      language: 'en',
+      replyMarkdown: 'Confirmed and logged for research.',
+      clarifyingQuestions: [
+        { question: 'Would an optional override fit your workflow?', blockingReason: 'Nice to confirm.' },
+      ],
+      reason: 'Clear feature request.',
+      updatedSummary: 'Clear feature request.',
+      handoffDossier: { mode: 'research', goal: 'Cover split', affectedFiles: ['internal/config/config.go'], evidence: 'Verified.' },
+    }),
+    issueNumber: 386,
+    issueTitle: 'Split cover resolution',
+    issueBody: 'Want PNG saved and JPEG embedded.',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    model: 'gemini-4-hydrogen',
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      decisions: [
+                        { index: 0, keep: false, code: 'FILLER_OR_NON_BLOCKING', reason: 'Rubber-stamp confirmation' },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+  });
+  assert.equal(allDroppedRes.questionFilter.keptCount, 0);
+  assert.equal(allDroppedRes.candidate.replyMarkdown, 'Confirmed and logged for research.');
+
+  // 7. Judge failure fails open (preserves candidate questions rather than blocking valid replies)
+  const failOpen = await evaluateClarifyingQuestions({
+    issueNumber: 501,
+    issueTitle: 'Crash',
+    issueBody: 'Crashed.',
+    replyMarkdown: 'Please share details.',
+    clarifyingQuestions: [{ question: 'Could you share the crash log?', blockingReason: 'Crash trace missing.' }],
+    accessToken: 'tok',
+    projectId: 'proj',
+    model: 'gemini-4-neon',
+    fetchImpl: async () => new Response('upstream error', { status: 500 }),
+    sleepImpl: async () => {},
+  });
+  assert.equal(failOpen.evaluated, false);
+  assert.equal(failOpen.fallbackKeptAll, true);
+  assert.equal(failOpen.keptQuestions.length, 1);
+
+  // 8. Long thread regression: newest reporter answers and oversized issue body tail MUST reach the judge
+  let capturedJudgePrompt = '';
+  const longLog = `DEBUG LOG LINE\n`.repeat(200);
+  const longBody = `${'Context paragraph.\n'.repeat(160)}\nIMPORTANT_TAIL_DETAIL: storefront is JP and output is FLAC.`;
+  await evaluateClarifyingQuestions({
+    issueNumber: 502,
+    issueTitle: 'Download failure',
+    issueBody: longBody,
+    comments: [
+      { id: 1, user: { login: 'reporter' }, body: longLog },
+      { id: 2, user: { login: 'lyjw131[bot]' }, body: 'Which storefront are you using?' },
+      { id: 3, user: { login: 'reporter' }, body: 'LATEST_REPORTER_ANSWER: My storefront is Japan (JP).' },
+    ],
+    replyMarkdown: 'Checking logs.',
+    clarifyingQuestions: [{ question: 'Which storefront region is your account in?', blockingReason: 'Storefront needed.' }],
+    accessToken: 'tok',
+    projectId: 'proj',
+    model: 'gemini-4-neon',
+    fetchImpl: async (_url, init) => {
+      const req = JSON.parse(String(init?.body ?? '{}'));
+      capturedJudgePrompt = req?.contents?.[0]?.parts?.[0]?.text ?? '';
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify({ decisions: [{ index: 0, keep: false, code: 'ALREADY_ANSWERED', reason: 'Answered in latest comment' }] }) }] } },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.ok(capturedJudgePrompt.includes('LATEST_REPORTER_ANSWER: My storefront is Japan (JP).'));
+  assert.ok(capturedJudgePrompt.includes('IMPORTANT_TAIL_DETAIL: storefront is JP and output is FLAC.'));
+
+  const formattedRecent = formatRecentHumanCommentsForJudge(
+    [
+      { user: { login: 'alice' }, body: 'A'.repeat(2000) },
+      { user: { login: 'alice' }, body: 'B'.repeat(2000) },
+      { user: { login: 'alice' }, body: 'C'.repeat(2000) },
+      { user: { login: 'alice' }, body: 'FINAL_ANSWER_HERE' },
+    ],
+    { maxTotalChars: 1200, perCommentMaxChars: 500 },
+  );
+  assert.ok(formattedRecent.includes('FINAL_ANSWER_HERE'));
+  assert.ok(formattedRecent.includes('earlier comment(s) omitted'));
 });
 
 test('malicious comment redaction: high-confidence gate, redaction-before-minimize ordering, marker spoof defense, and non-fatal degradation', async () => {
