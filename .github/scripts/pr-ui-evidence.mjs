@@ -15,7 +15,10 @@ export function classifyUiSurface(filename) {
   if (!path || TEST_OR_FIXTURE_RE.test(path)) {
     return null;
   }
-  if (/^apps\/desktop\/internal\/ui\/.+\.go$/i.test(path)) {
+  if (/^apps\/desktop\/internal\/ui\/.+\.(?:go|ttf|otf|woff2?|svg|png)$/i.test(path)) {
+    return 'Desktop';
+  }
+  if (/^apps\/desktop\/internal\/widgets\/.+\.go$/i.test(path)) {
     return 'Desktop';
   }
   if (/^apps\/desktop\/locales\/.+\.(?:json|go)$/i.test(path)) {
@@ -30,19 +33,104 @@ export function classifyUiSurface(filename) {
   return null;
 }
 
+export function stripMarkdownCode(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const kept = [];
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (const line of lines) {
+    const trimmed = line.replace(/^ {0,3}/, '');
+    if (!fenceChar) {
+      const open = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (open && !(open[1][0] === '`' && trimmed.slice(open[1].length).includes('`'))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        continue;
+      }
+      kept.push(line);
+    } else {
+      const close = new RegExp(`^${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (close.test(trimmed)) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    }
+  }
+
+  // Strip inline backtick code spans without crossing paragraph breaks.
+  const joined = kept.join('\n');
+  let out = '';
+  let i = 0;
+  while (i < joined.length) {
+    if (joined[i] !== '`') {
+      out += joined[i];
+      i += 1;
+      continue;
+    }
+    let ticks = 0;
+    while (i + ticks < joined.length && joined[i + ticks] === '`') {
+      ticks += 1;
+    }
+    const paraEnd = joined.indexOf('\n\n', i + ticks);
+    const limit = paraEnd === -1 ? joined.length : paraEnd;
+    let closeAt = -1;
+    let j = i + ticks;
+    while (j < limit) {
+      if (joined[j] !== '`') {
+        j += 1;
+        continue;
+      }
+      let run = 0;
+      while (j + run < limit && joined[j + run] === '`') {
+        run += 1;
+      }
+      if (run === ticks) {
+        closeAt = j;
+        break;
+      }
+      j += run;
+    }
+    if (closeAt !== -1) {
+      out += ' ';
+      i = closeAt + ticks;
+    } else {
+      out += joined.slice(i, i + ticks);
+      i += ticks;
+    }
+  }
+  return out;
+}
+
 export function stripHtmlComments(text) {
-  return String(text || '').replace(/<!--[\s\S]*?-->/g, '');
+  const input = String(text || '');
+  let out = '';
+  let cursor = 0;
+  while (cursor < input.length) {
+    const start = input.indexOf('<!--', cursor);
+    if (start === -1) {
+      out += input.slice(cursor);
+      break;
+    }
+    out += input.slice(cursor, start);
+    const end = input.indexOf('-->', start + 4);
+    if (end === -1) {
+      break;
+    }
+    cursor = end + 3;
+  }
+  return out;
 }
 
 export function extractNoVisualChangeReason(body) {
-  const match = NO_VISUAL_CHANGE_RE.exec(String(body || ''));
+  const match = NO_VISUAL_CHANGE_RE.exec(stripMarkdownCode(body));
   if (!match) return null;
   const reason = match[1].trim();
   return reason.length > 0 ? reason : null;
 }
 
 export function hasVisualEvidence(body) {
-  const visible = stripHtmlComments(body);
+  const visible = stripHtmlComments(stripMarkdownCode(body));
   return (
     MARKDOWN_IMAGE_RE.test(visible) ||
     HTML_MEDIA_RE.test(visible) ||
@@ -175,8 +263,8 @@ async function main() {
 
   const result = evaluateUiEvidence({
     files,
-    body: pr?.body ?? event?.pull_request?.body ?? '',
-    draft: Boolean(pr?.draft ?? event?.pull_request?.draft),
+    body: pr?.body ?? '',
+    draft: Boolean(pr?.draft),
   });
 
   if (result.ok) {

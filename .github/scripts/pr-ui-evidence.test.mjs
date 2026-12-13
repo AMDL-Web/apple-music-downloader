@@ -9,6 +9,8 @@ import {
 
 test('classifyUiSurface detects visible Desktop, Console, and Site files and ignores tests/docs', () => {
   assert.equal(classifyUiSurface('apps/desktop/internal/ui/accounts.go'), 'Desktop');
+  assert.equal(classifyUiSurface('apps/desktop/internal/ui/fonts/JetBrainsMono-Medium.ttf'), 'Desktop');
+  assert.equal(classifyUiSurface('apps/desktop/internal/widgets/cover.go'), 'Desktop');
   assert.equal(classifyUiSurface('apps/desktop/locales/zh-Hans.json'), 'Desktop');
   assert.equal(classifyUiSurface('apps/desktop/locales/catalog_gen.go'), 'Desktop');
   assert.equal(classifyUiSurface('apps/console/static/js/views/settings-account.js'), 'Console');
@@ -19,7 +21,9 @@ test('classifyUiSurface detects visible Desktop, Console, and Site files and ign
 
   for (const ignored of [
     'apps/desktop/internal/ui/accounts_test.go',
+    'apps/desktop/internal/ui/fonts/JetBrainsMono-OFL.txt',
     'apps/desktop/internal/ui/testdata/fixture.json',
+    'apps/desktop/internal/widgets/cover_test.go',
     'apps/desktop/internal/store/account.go',
     'apps/desktop/internal/golden/golden_test.go',
     'apps/console/jstest/settings.test.mjs',
@@ -34,7 +38,7 @@ test('classifyUiSurface detects visible Desktop, Console, and Site files and ign
   }
 });
 
-test('hasVisualEvidence recognizes markdown images, html media, and github attachments while ignoring HTML comments', () => {
+test('hasVisualEvidence recognizes real media while ignoring HTML comments and Markdown code contexts', () => {
   assert.equal(
     hasVisualEvidence('## UI / Visual Evidence\n![shot](https://previews.amdl.dev/amdl/pr-425/zh.png)'),
     true,
@@ -56,17 +60,33 @@ test('hasVisualEvidence recognizes markdown images, html media, and github attac
     false,
   );
   assert.equal(
+    hasVisualEvidence('```md\n![example](https://example.com/in-fence.png)\n```'),
+    false,
+  );
+  assert.equal(
+    hasVisualEvidence('Use `![alt](https://example.com/inline.png)` or `<img src="https://example.com/a.png">` in docs.'),
+    false,
+  );
+  assert.equal(
     hasVisualEvidence('Verified locally with headless Desktop screenshot verification.'),
     false,
   );
 });
 
-test('extractNoVisualChangeReason requires a non-empty reason', () => {
+test('extractNoVisualChangeReason requires a non-empty reason outside Markdown code blocks and spans', () => {
   assert.equal(
     extractNoVisualChangeReason('<!-- no-visual-change: pure state sync refactor -->'),
     'pure state sync refactor',
   );
   assert.equal(extractNoVisualChangeReason('<!-- no-visual-change:    -->'), null);
+  assert.equal(
+    extractNoVisualChangeReason('Declare `<!-- no-visual-change: example -->` when needed.'),
+    null,
+  );
+  assert.equal(
+    extractNoVisualChangeReason('```html\n<!-- no-visual-change: in fenced block -->\n```'),
+    null,
+  );
   assert.equal(extractNoVisualChangeReason('no comment'), null);
 });
 
