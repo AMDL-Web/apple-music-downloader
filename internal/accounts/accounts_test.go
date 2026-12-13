@@ -339,3 +339,34 @@ func TestEnabledMasterSwitchSyncsWrapperAndTokens(t *testing.T) {
 		t.Fatal("re-enabled cn-main should serve storefront cn again")
 	}
 }
+
+func TestDisablingAccountStopsManualUseAndPendingPass(t *testing.T) {
+	t.Parallel()
+	p := usertoken.New()
+	if err := p.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	a := domain.Account{ID: "one", Enabled: true, Region: "jp", State: domain.AccountActive}
+	update := func() { p.SetAccounts(providerAccounts([]domain.Account{a})) }
+	update()
+	if _, err := p.SetManual(a.ID, strings.Repeat("T", 64), usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
+	pass := p.BeginPass(t.Context(), a.ID)
+	if pass == nil {
+		t.Fatal("no pass")
+	}
+	a.Enabled = false
+	update()
+	if pass.Current() || pass.Reject() || p.OptionalPass(t.Context(), a.ID) != nil || p.TokenFor(config.Config{}, "jp").Value != "" {
+		t.Fatal("disabled account still usable")
+	}
+	if tok, known := p.Snapshot(a.ID); !known || tok.Value != "" {
+		t.Fatal("disabled override still advertised")
+	}
+	a.Enabled = true
+	update()
+	if p.TokenFor(config.Config{}, "jp").Source != usertoken.SourceManual {
+		t.Fatal("switching off lost the manual configuration")
+	}
+}

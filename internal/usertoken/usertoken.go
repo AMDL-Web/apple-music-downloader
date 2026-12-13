@@ -82,6 +82,9 @@ type Account struct {
 	Region   string
 	Position int
 	Active   bool
+	// Disabled is the account master switch. Unlike a temporarily missing
+	// native login, a disabled account cannot supply a manual credential.
+	Disabled bool
 }
 
 // NativeSource supplies an account's media-user-token directly from the
@@ -165,6 +168,7 @@ func (p *Provider) SetAccounts(accounts []Account) {
 			continue
 		}
 		a.Region = strings.ToLower(strings.TrimSpace(a.Region))
+		a.Active = a.Active && !a.Disabled
 		sorted = append(sorted, a)
 		if a.Active {
 			active[a.ID] = true
@@ -173,6 +177,9 @@ func (p *Provider) SetAccounts(accounts []Account) {
 	sortAccounts(sorted)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if identity(p.accounts, implicitID).Disabled != identity(sorted, implicitID).Disabled {
+		p.manualChangedLocked(implicitID)
+	}
 	for id := range p.logins {
 		if identity(p.accounts, id) != identity(sorted, id) {
 			p.endLoginLocked(id)
@@ -418,12 +425,16 @@ func (p *Provider) AccountContext(ctx context.Context, _ config.Config, accountI
 
 func (p *Provider) account(ctx context.Context, accountID string, wait bool) Token {
 	empty := Token{Account: accountID}
-	if ctx.Err() != nil {
+	if p == nil || ctx.Err() != nil {
 		return empty
 	}
-	// A token given for the implicit account, often before the engine listed
-	// any, serves every account that has none of its own.
-	given, hasGiven := p.manualToken(accountID)
+	p.mu.Lock()
+	if p.closed || identity(p.accounts, accountID).Disabled {
+		p.mu.Unlock()
+		return empty
+	}
+	given, hasGiven := p.manualLocked(accountID)
+	p.mu.Unlock()
 	if hasGiven && given.Mode == ManualOverride {
 		if given.Rejected {
 			return empty
@@ -535,7 +546,7 @@ func (p *Provider) Snapshot(id string) (Token, bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.closed || identity(p.accounts, id).Disabled {
 		return empty, true
 	}
 	entry, manual := p.manualLocked(id)

@@ -497,7 +497,7 @@ func TestSetSchedulingExcludedFiltersPooledLocalCandidates(t *testing.T) {
 	if explicit || len(got) != 0 {
 		t.Fatalf("localCandidates(cn all excluded) = %v (explicit=%v), want empty", got, explicit)
 	}
-	if c.hasReadyLocalAccount("cn") {
-		t.Fatal("hasReadyLocalAccount(cn) = true when all cn accounts are excluded, want false")
+	if c.HasReadyLocalAccount("cn") {
+		t.Fatal("HasReadyLocalAccount(cn) = true when all cn accounts are excluded, want false")
 	}
 }

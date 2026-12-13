@@ -196,7 +196,7 @@ func (p *Provider) manualToken(accountID string) (manualEntry, bool) {
 
 func (p *Provider) manualLocked(accountID string) (manualEntry, bool) {
 	e, ok := p.manual[accountID]
-	if !ok && accountID != implicitID {
+	if !ok && accountID != implicitID && !identity(p.accounts, implicitID).Disabled {
 		e, ok = p.manual[implicitID]
 	}
 	return e, ok

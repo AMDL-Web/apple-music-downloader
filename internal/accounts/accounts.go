@@ -387,7 +387,7 @@ func (s *Service) syncWrapperOrder(accounts []domain.Account) {
 func providerAccounts(accounts []domain.Account) []usertoken.Account {
 	out := make([]usertoken.Account, 0, len(accounts))
 	for _, a := range accounts {
-		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive && a.Enabled})
+		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive && a.Enabled, Disabled: !a.Enabled})
 	}
 	return out
 }
