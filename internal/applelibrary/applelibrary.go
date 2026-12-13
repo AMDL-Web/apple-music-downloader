@@ -210,9 +210,9 @@ type Engine struct {
 	lastRun *Run
 	// lastFullAt is the end of the last successful full pass.
 	lastFullAt *time.Time
-	// refused is the digest of the token Apple last refused; a different
-	// token clears it.
-	refused [sha256.Size]byte
+	// A refusal and the failure backoff only apply to the login that ran.
+	lastLogin <-chan struct{}
+	refused   [sha256.Size]byte
 	// capNoted holds the lists whose page cap is already logged.
 	capNoted map[string]bool
 	loaded   bool
@@ -315,7 +315,7 @@ func (e *Engine) due() string {
 		return ""
 	}
 	now := e.now()
-	if e.lastRun != nil && !e.lastRun.OK && e.lastRun.FinishedAt != nil && now.Sub(*e.lastRun.FinishedAt) < failureBackoff {
+	if e.lastRun != nil && !e.lastRun.OK && e.lastLoginCurrentLocked() && e.lastRun.FinishedAt != nil && now.Sub(*e.lastRun.FinishedAt) < failureBackoff {
 		return ""
 	}
 	if e.lastFullAt == nil {
@@ -335,10 +335,19 @@ func (e *Engine) token(ctx context.Context) string {
 	return e.tokens.AccountContext(ctx, e.cfg.Get(), e.account).Value
 }
 
+func (e *Engine) lastLoginCurrentLocked() bool {
+	select {
+	case <-e.lastLogin:
+		return false
+	default:
+		return true
+	}
+}
+
 func (e *Engine) isRefused(token string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.refused == sha256.Sum256([]byte(token))
+	return e.lastLoginCurrentLocked() && e.refused == sha256.Sum256([]byte(token))
 }
 
 // begin claims the single pass slot.
@@ -440,7 +449,7 @@ func (e *Engine) Status(ctx context.Context) Status {
 	switch {
 	case !enabled:
 		st.Available, st.Reason = false, ReasonDisabled
-	case e.refused != ([sha256.Size]byte{}) && (token.Value == "" || e.refused == sha256.Sum256([]byte(token.Value))):
+	case e.lastLoginCurrentLocked() && e.refused != ([sha256.Size]byte{}) && (token.Value == "" || e.refused == sha256.Sum256([]byte(token.Value))):
 		st.Available, st.Reason = false, ReasonTokenRefused
 	case !known:
 		st.TokenPending = true
@@ -482,7 +491,7 @@ func (e *Engine) nextSyncLocked(cfg config.AppleLibraryConfig) *time.Time {
 	if cfg.SyncIntervalMinutes > 0 {
 		consider(e.lastRun.FinishedAt.Add(time.Duration(cfg.SyncIntervalMinutes) * time.Minute))
 	}
-	if next != nil && !e.lastRun.OK {
+	if next != nil && !e.lastRun.OK && e.lastLoginCurrentLocked() {
 		if retry := e.lastRun.FinishedAt.Add(failureBackoff); next.Before(retry) {
 			next = &retry
 		}

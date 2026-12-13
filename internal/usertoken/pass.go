@@ -102,6 +102,10 @@ func (s *Pass) Initial() string { return s.initial.Value }
 // Current checks the bound login, including after an in-flight SDK call.
 func (s *Pass) Current() bool { return s.login.Err() == nil }
 
+// LoginContext ends with the login, independently of individual requests.
+// It carries no credentials and can bound bookkeeping after a pass times out.
+func (s *Pass) LoginContext() context.Context { return s.login.Context }
+
 func (s *Pass) Value() string {
 	s.provider.mu.Lock()
 	defer s.provider.mu.Unlock()

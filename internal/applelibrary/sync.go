@@ -91,10 +91,11 @@ func (e *Engine) pass(ctx context.Context, credentials *usertoken.Pass) Run {
 		run.Error = err.Error()
 	}
 	e.mu.Lock()
+	e.lastLogin = credentials.LoginContext().Done()
 	if applemusic.IsUserTokenRejected(err) && credentials.Reject() {
 		e.refused = sha256.Sum256([]byte(credentials.Value()))
 		run.Error = UnavailableError{Reason: ReasonTokenRefused}.Error()
-	} else if run.OK || e.refused == sha256.Sum256([]byte(credentials.Initial())) {
+	} else {
 		e.refused = [sha256.Size]byte{}
 	}
 	if run.OK && run.Mode == ModeFull {

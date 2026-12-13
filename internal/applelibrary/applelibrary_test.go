@@ -16,6 +16,7 @@ import (
 	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/usertoken"
+	"amdl/internal/wrapper"
 )
 
 // Tokens the wrapper stand-in hands out; they pass usertoken.Validate.
@@ -666,5 +667,37 @@ func TestStatusLeavesColdNativeAccountPending(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("status triggered %d token lookups", calls)
+	}
+}
+
+func TestColdLibraryCanDiscoverReplacementLoginAfterRefusal(t *testing.T) {
+	t.Parallel()
+	e, apple, _ := newEngine(t, "")
+	defer e.tokens.Close()
+	value, calls := expiredToken, 0
+	e.tokens.UseNative(usertoken.NativeSource{Fetch: func(context.Context, string, bool) (wrapper.TokenReply, error) {
+		calls++
+		return wrapper.TokenReply{MusicToken: value}, nil
+	}})
+	apple.err = tokenRefused{}
+	if run, err := e.SyncNow(t.Context(), ModeFull); err != nil || run.OK {
+		t.Fatalf("refused pass: %v %v", run, err)
+	}
+	if st := e.Status(t.Context()); st.Reason != ReasonTokenRefused || st.TokenPending || e.due() != "" {
+		t.Fatalf("lost refusal for current login: %+v", st)
+	}
+	value, apple.err = testToken, nil
+	e.tokens.RefreshSoon()
+	if st := e.Status(t.Context()); !st.TokenPending || !st.Available || calls != 1 {
+		t.Fatalf("new login: available=%v pending=%v reason=%q reads=%d", st.Available, st.TokenPending, st.Reason, calls)
+	}
+	if e.isRefused(expiredToken) || e.due() != ModeFull {
+		t.Fatal("previous login still controls this login's schedule")
+	}
+	if _, err := e.List(t.Context(), Query{Kind: "songs", Sort: "added", Limit: 10}); err != nil || calls != 2 {
+		t.Fatalf("cold list: err=%v, reads=%d", err, calls)
+	}
+	if st := e.Status(t.Context()); !st.Available || st.TokenPending {
+		t.Fatalf("replacement token did not restore availability: %+v", st)
 	}
 }
