@@ -32,15 +32,17 @@ func (b *downloadBatch) observe(j *Job) {
 	delete(b.active, j.ID)
 }
 
-func (b *downloadBatch) resetIfIdle() {
-	if len(b.active) == 0 {
+func (b *downloadBatch) resetIfIdle(activeCount int) {
+	// An empty page need not mean an empty queue. For complete snapshots
+	// trust the tracked rows: the detail stream may be ahead of the counts.
+	if len(b.active) == 0 && (!b.partial || activeCount == 0) {
 		*b = downloadBatch{}
 	}
 }
 
-// A reconnect replaces all rows together. Keep a batch only if an active
-// run bridges the two snapshots, independent of the order of the rows.
-func (b *downloadBatch) snapshot(jobs map[string]*Job) {
+// A reconnect replaces all rows together. An overlapping active run or
+// a still-busy partial queue bridges snapshots regardless of row order.
+func (b *downloadBatch) snapshot(jobs map[string]*Job, activeCount int) {
 	for id := range b.active {
 		if j := jobs[id]; j != nil {
 			b.observe(j)
@@ -48,12 +50,13 @@ func (b *downloadBatch) snapshot(jobs map[string]*Job) {
 			delete(b.active, id)
 		}
 	}
-	b.resetIfIdle()
+	b.resetIfIdle(activeCount)
 	for _, j := range jobs {
 		if TabActive.Matches(j) {
 			b.observe(j)
 		}
 	}
+	b.partial = activeCount > len(b.active)
 }
 
 // Batch is the sidebar's queue-wide reading. Each run carries one share:
@@ -69,7 +72,8 @@ func (b Batch) Total() int { return b.Running + b.Queued + b.Completed }
 
 // BatchProgress reads only active runs on track ticks, not the history.
 func (s *Store) BatchProgress() float64 {
-	if len(s.batch.active) == 0 {
+	active := s.batchSize()
+	if active == 0 {
 		return 0
 	}
 	sum := float64(s.batch.done)
@@ -78,7 +82,7 @@ func (s *Store) BatchProgress() float64 {
 			sum += j.Progress
 		}
 	}
-	return sum / float64(s.batch.done+s.batchSize())
+	return sum / float64(s.batch.done+active)
 }
 
 func (s *Store) batchSize() int {

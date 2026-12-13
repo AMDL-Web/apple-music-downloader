@@ -51,4 +51,23 @@ func TestBatchIncludesUnseenQueueTail(t *testing.T) {
 	if b := s.Batch(); b.Total() != 250 || !b.Mixed || s.BatchProgress() != .5/250 {
 		t.Fatalf("truncated batch: %+v progress %v", b, s.BatchProgress())
 	}
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "download_upserted",
+		Job:          &domain.Job{ID: "a", Type: "album", Status: domain.JobCompleted},
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Queued: 249, Total: 250}})
+	if b := s.Batch(); b.Completed != 1 || b.Total() != 250 || s.BatchProgress() != 1.0/250 {
+		t.Fatalf("lost progress between pages: %+v progress %v", b, s.BatchProgress())
+	}
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "download_upserted",
+		Job:          &domain.Job{ID: "b", Type: "album", Status: domain.JobRunning, TotalItems: 4, CompletedItems: 1},
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Running: 1, Queued: 248, Total: 250}})
+	if b := s.Batch(); b.Completed != 1 || b.Running != 1 || b.Queued != 248 || s.BatchProgress() != 1.25/250 {
+		t.Fatalf("previously unseen run started a new batch: %+v progress %v", b, s.BatchProgress())
+	}
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "download_deleted", JobID: "b",
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Queued: 1, Total: 2}})
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "download_deleted", JobID: "unseen",
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1}})
+	if b := s.Batch(); b.Total() != 0 || s.BatchProgress() != 0 {
+		t.Fatalf("batch survived removal of the unseen tail: %+v", b)
+	}
 }
