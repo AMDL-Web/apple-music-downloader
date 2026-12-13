@@ -16,8 +16,8 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
-// jobRouteTracker aggregates same-region load balancing and cross-region
-// spillover telemetry for one download job and emits concise, low-noise
+// jobRouteTracker aggregates same-region and cross-region load balancing
+// telemetry for one download job and emits concise, low-noise
 // domain.EventLoadBalanced entries for the side activity log.
 type jobRouteTracker struct {
 	jobID    string
@@ -99,7 +99,7 @@ func (t *jobRouteTracker) observe(ev amcore.PlaybackRouteEvent) {
 		})
 	}
 	if emitCross {
-		msg := fmt.Sprintf("Cross-region spillover: %s busy, using %s", targetReg, peerRegion)
+		msg := fmt.Sprintf("Cross-region balance: sharing %s with %s", targetReg, peerRegion)
 		t.emit("cross_region", msg, map[string]any{
 			"mode":          "cross_region",
 			"target_region": targetReg,

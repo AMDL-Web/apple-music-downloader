@@ -3118,7 +3118,7 @@
       }
     }
   },
-  "activityLoadBalancedCrossRegion": "Cross-region spillover · {region} busy, using {peer}",
+  "activityLoadBalancedCrossRegion": "Cross-region balance · {region} + {peer}",
   "@activityLoadBalancedCrossRegion": {
     "placeholders": {
       "region": {

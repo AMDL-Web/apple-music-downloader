@@ -89,8 +89,8 @@ const (
 	EventOperationRetry     EventType = "operation_retry"
 	EventOperationExhausted EventType = "operation_exhausted"
 	EventOperationRecovered EventType = "operation_recovered"
-	// EventLoadBalanced records same-region load balancing and cross-region
-	// spillover milestones (activation and end-of-job summary) for a job.
+	// EventLoadBalanced records same-region and cross-region load balancing
+	// milestones (activation and end-of-job summary) for a job.
 	EventLoadBalanced EventType = "load_balanced"
 )
 
