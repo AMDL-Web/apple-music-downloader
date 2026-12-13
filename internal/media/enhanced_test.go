@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -20,7 +21,73 @@ import (
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
+
+func TestSelectEnhancedStreamTranslatesMissingCodecAndSelectedKeys(t *testing.T) {
+	t.Parallel()
+	web, _ := hiResManifests(t)
+	song := applemusic.Song{ID: "song-1", EnhancedHLS: web}
+	d := newTestDownloader(&Downloader{cfg: config.Default()})
+	_, err := d.selectEnhancedStream(t.Context(), "jp", song, "ec3")
+	var missing codecNotFoundError
+	if !errors.As(err, &missing) || !missing.NonRetryable() || missing.Codec != "ec3" {
+		t.Fatalf("missing codec error = %v", err)
+	}
+	got, err := d.selectEnhancedStream(t.Context(), "jp", song, "alac")
+	if err != nil || !slices.Equal(got.Keys, []string{amhls.PrefetchKey, "skd://itunes.apple.com/P000000000/s1/e1/c23"}) ||
+		!strings.HasSuffix(got.MediaURI, "/alac-48/encrypted.mp4") {
+		t.Fatalf("selection = %+v, %v", got, err)
+	}
+}
+
+func TestSimulationOnlySynthesizesAudioForMissingSources(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Simulate.Enabled = true
+	for _, failure := range []error{wrapper.ErrNoToken, wrapper.ErrSessionExpired, context.DeadlineExceeded} {
+		d := newTestDownloader(&Downloader{cfg: cfg, wrapper: fakeDownloaderWrapper{calls: &callLog{}, m3u8Err: failure}})
+		got, err := d.selectEnhancedStream(t.Context(), "jp", applemusic.Song{ID: "42"}, "aac")
+		if failure == wrapper.ErrNoToken {
+			if err != nil || got.CodecID != "mp4a.40.2" {
+				t.Fatalf("missing source: %+v, %v", got, err)
+			}
+		} else if !errors.Is(err, failure) || got.CodecID != "" {
+			t.Fatalf("simulation masked %v: %+v, %v", failure, got, err)
+		}
+	}
+}
+
+func TestEnhancedPlaylistCooldownStopsSourceChanges(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "31")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	log := &callLog{}
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	d := newTestDownloader(&Downloader{cfg: cfg, http: server.Client(), wrapper: fakeDownloaderWrapper{
+		calls: log, m3u8: server.URL + "/device.m3u8",
+	}})
+	d.requestGate = nil // Surface the CDN response directly, without the gate's timed retry.
+	song := applemusic.Song{ID: "song-1", EnhancedHLS: server.URL + "/catalog.m3u8?token=private"}
+	_, probeErr := d.querySongQualities(t.Context(), "jp", song)
+	song.EnhancedHLS = ""
+	_, streamErr := d.selectEnhancedStream(t.Context(), "jp", song, "aac")
+	for _, err := range []error{probeErr, streamErr} {
+		diag := playback.Diagnose(err)
+		if diag.Status != 429 || diag.RetryAfter != 31*time.Second || strings.Contains(err.Error(), "private") {
+			t.Fatalf("cooldown = %+v, err=%v", diag, err)
+		}
+	}
+	if hits.Load() != 2 || !slices.Equal(log.list(), []string{"wrapper m3u8 song-1"}) {
+		t.Fatalf("unexpected retry: hits=%d calls=%v", hits.Load(), log.list())
+	}
+}
 
 func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
 	t.Parallel()

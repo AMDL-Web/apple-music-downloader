@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"amdl/internal/limits"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
@@ -109,7 +110,12 @@ func downloadText(ctx context.Context, client *http.Client, uri string, gates ..
 		if resp.StatusCode >= 300 {
 			drainResponseBody(resp.Body)
 			_ = resp.Body.Close()
-			return "", fmt.Errorf("download %s failed: %s", uri, resp.Status)
+			// Preserve the gate's cooldown across source selection and host
+			// retries. An ordinary 403/404 can still be a stale signed URL.
+			if resp.StatusCode == http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" {
+				return "", ampapi.RequestError{StatusCode: resp.StatusCode, RetryAfter: limits.DefaultRetryDelay(resp.Header)}
+			}
+			return "", fmt.Errorf("download playlist failed: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 		}
 		raw, readErr := readAllLimited(resp.Body, maxPlaylistBytes)
 		_ = resp.Body.Close()

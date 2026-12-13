@@ -21,6 +21,7 @@ import (
 	"amdl/internal/limits"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 const qualityTestMediaPlaylist = `#EXTM3U
@@ -281,6 +282,7 @@ func TestQualityQueryHiResTrackReadsDeviceManifest(t *testing.T) {
 		wantM3U8Calls int
 	}{
 		{name: "hi-res track takes the device manifest when web lacks top tier", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 88200, wantM3U8Calls: 1},
+		{name: "no device master keeps below-ceiling catalog inventory", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: amcore.ErrNoHLSPlaylist}, wantRate: 48000, wantM3U8Calls: 1},
 		{name: "wrapper error propagates instead of falling back to web", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: errors.New("wrapper m3u8: no session")}, wantErr: true, wantM3U8Calls: 1},
 		{name: "non-hi-res track reuses catalog enhancedHls without device dispatch", hiRes: false, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 0},
 		{name: "a 48 kHz cap reuses catalog enhancedHls without device dispatch", hiRes: true, maxRate: 48000, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 0},
@@ -342,12 +344,21 @@ func TestSelectEnhancedStreamHiResDownloadsFromDeviceManifest(t *testing.T) {
 
 func TestResolveEnhancedHLSHiResDoesNotFallBackWhenCancelled(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: ctx.Err()}})
-	master, err := d.resolveEnhancedMaster(ctx, "cn", applemusic.Song{ID: "song-1", EnhancedHLS: "https://web.invalid/master.m3u8", HiResLossless: true})
-	if !errors.Is(err, context.Canceled) || master != "" {
-		t.Fatalf("resolveEnhancedMaster = %q, %v; want context.Canceled, not the web manifest", master, err)
+	webMaster, _ := hiResManifests(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: fakeDownloaderWrapper{
+		m3u8Hook: func(ctx context.Context, id string) (string, error) {
+			if amcore.AccountFromContext(ctx) != "cn" || id != "song-1" {
+				t.Fatal("inventory lost account or song selection")
+			}
+			cancel()
+			return "", amcore.ErrNoHLSPlaylist
+		},
+	}})
+	qualities, err := d.querySongQualities(ctx, "cn", applemusic.Song{ID: "song-1", EnhancedHLS: webMaster, HiResLossless: true})
+	if !errors.Is(err, context.Canceled) || qualities != nil {
+		t.Fatalf("querySongQualities = %v, %v; want context.Canceled, not the web manifest", qualities, err)
 	}
 }
 
