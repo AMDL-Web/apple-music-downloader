@@ -81,7 +81,7 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	if kind == domain.ResourcePlaylist {
 		position, order = "t.position", "t.position, f.song_id, f.slot"
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, t.name, t.artist_name, t.duration_ms,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, t.name, t.artist_name, t.duration_ms,
 			COALESCE((SELECT m.path FROM files m WHERE m.owner_kind = f.owner_kind AND m.owner_id = f.owner_id
 				AND m.song_id = f.song_id AND m.slot = 'main' AND f.slot <> 'main'), '')
 		FROM `+join+` AND `+cond+` ORDER BY `+order, append([]any{id}, args...)...)
@@ -111,6 +111,11 @@ func (f scannerFunc) Scan(dest ...any) error { return f(dest...) }
 // unresolved, or one of its slots is due (DueSlots). Paused, catalog state and
 // active runs are not considered; ListEligibleRecords adds those.
 func (s *Store) RecordNeedsRun(ctx context.Context, kind domain.ResourceKind, id string, now time.Time) (bool, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	table, err := recordTable(kind)
 	if err != nil {
 		return false, err
@@ -120,7 +125,7 @@ func (s *Store) RecordNeedsRun(ctx context.Context, kind domain.ResourceKind, id
 		return false, err
 	}
 	var resolved sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT resolved_at FROM `+table+` WHERE id = ?`, id).Scan(&resolved); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT resolved_at FROM `+table+` WHERE id = ?`, id).Scan(&resolved); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrRecordNotFound
 		}
@@ -130,14 +135,14 @@ func (s *Store) RecordNeedsRun(ctx context.Context, kind domain.ResourceKind, id
 		return true, nil
 	}
 	var due bool
-	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+join+` AND `+slotDue+`)`, id, formatTime(now)).Scan(&due)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+join+` AND `+slotDue+`)`, id, formatTime(now)).Scan(&due)
 	return due, err
 }
 
 // ActiveRunID returns the record's queued or running run, if any.
 func (s *Store) ActiveRunID(ctx context.Context, kind domain.ResourceKind, id string) (string, bool, error) {
 	var runID string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM runs WHERE resource_kind = ? AND resource_id = ? AND status IN ('queued','running')`,
+	err := s.readDB.QueryRowContext(ctx, `SELECT id FROM runs WHERE resource_kind = ? AND resource_id = ? AND status IN ('queued','running')`,
 		string(kind), id).Scan(&runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil

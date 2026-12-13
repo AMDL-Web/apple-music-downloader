@@ -14,11 +14,16 @@ import (
 // has no page cap, so bulk queue clearing sees the entire backlog. Runs with
 // corrupt overrides are still returned so they can be stopped.
 func (s *Store) ListActiveJobs(ctx context.Context, includeRunning bool) ([]domain.Job, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	where := `j.status = '` + string(domain.JobQueued) + `'`
 	if includeRunning {
 		where = `j.status IN ('` + string(domain.JobQueued) + `','` + string(domain.JobRunning) + `')`
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j
+	rows, err := tx.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j
 		WHERE `+where+`
 		ORDER BY CASE WHEN j.status = '`+string(domain.JobQueued)+`' THEN 0 ELSE 1 END,
 			j.priority ASC, j.queue_order ASC, j.rowid ASC`)
@@ -37,7 +42,7 @@ func (s *Store) ListActiveJobs(ctx context.Context, includeRunning bool) ([]doma
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.fillJobItemCounts(ctx, out); err != nil {
+	if err := fillJobItemCounts(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -56,7 +61,7 @@ func (s *Store) ListNoRecordTerminalJobIDs(ctx context.Context, statuses []domai
 		}
 		args = append(args, string(st))
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE resource_id IS NULL AND status IN (`+placeholders(len(args))+`) ORDER BY rowid ASC`, args...)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id FROM runs WHERE resource_id IS NULL AND status IN (`+placeholders(len(args))+`) ORDER BY rowid ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +81,7 @@ func (s *Store) ListNoRecordTerminalJobIDs(ctx context.Context, statuses []domai
 // reached audio_state = 'done'.
 func (s *Store) RecordHasDoneFiles(ctx context.Context, kind domain.ResourceKind, id string) (bool, error) {
 	var has bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = ?)`,
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = ?)`,
 		string(kind), id, string(domain.AudioDone)).Scan(&has)
 	return has, err
 }
@@ -85,7 +90,7 @@ func (s *Store) RecordHasDoneFiles(ctx context.Context, kind domain.ResourceKind
 // state ok that have no run yet (for example, records admitted past the queue
 // capacity waiting for the picker to create their first run).
 func (s *Store) ListOverflowQueuedRecords(ctx context.Context) ([]RecordRef, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT 'album', a.id, a.priority, a.added_at FROM albums a
 		WHERE a.paused = 0 AND a.catalog_state = 'ok' AND a.resolved_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'album' AND r.resource_id = a.id)

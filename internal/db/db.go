@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync/atomic"
 
 	"modernc.org/sqlite"
@@ -33,10 +36,10 @@ func isUniqueConstraintErr(err error) bool {
 
 // Store is the SQLite-backed persistence for records, their files, runs,
 // items, events, pending adds and the library-sync anchor. It is safe for
-// concurrent use; the pool has one connection, so statements run one at a
-// time.
+// concurrent use.
 type Store struct {
-	db           *sql.DB
+	db           *sql.DB // sole writer, including all read-modify-write transactions
+	readDB       *sql.DB // query-only WAL connections, or db for private databases
 	downloadsDir atomic.Pointer[string]
 	// downloadsDirFn, when set, is the live downloads dir (FollowDownloadsDir).
 	downloadsDirFn func() string
@@ -52,70 +55,115 @@ type Options struct {
 // Open is OpenWith without options.
 func Open(path string) (*Store, error) { return OpenWith(path, Options{}) }
 
+func writerDSN(path string) (dsn, backupPath string, err error) {
+	const baseParams = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)"
+	if path == "" {
+		return "file:?" + baseParams, "", nil
+	}
+	if strings.HasPrefix(path, "?") {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", "", err
+		}
+		return sqliteFileURI(filepath.ToSlash(abs), baseParams), path, nil
+	}
+	file, params, hasQuery := strings.Cut(path, "?")
+	dsn = file + "?" + baseParams
+	if hasQuery && params != "" {
+		dsn += "&" + params
+	}
+	return dsn, file, nil
+}
+
 // OpenWith opens (creating if needed) the database at path and applies every
 // pending schema migration (see migrations) before returning. Nothing
 // schema-shaped runs after that. A database a 2.0 release candidate wrote is
 // refused before anything is written to it.
 func OpenWith(path string, opts Options) (*Store, error) {
-	database, err := sql.Open("sqlite", path)
+	// Keep connection-local settings in the DSN so they survive connection
+	// replacement (including after cancellation). Only journal_mode persists
+	// and must wait until after the release-candidate check.
+	dsn, backupPath, err := writerDSN(path)
 	if err != nil {
 		return nil, err
 	}
-	database.SetMaxOpenConns(1)
-	// Set busy_timeout before reading schemaVersion or switching to WAL so an
-	// immediate restart while a previous connection finishes closing/checkpointing
-	// does not spuriously fail with SQLITE_BUSY. This is a connection-local
-	// setting and writes nothing to the database file.
-	if _, err := database.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		_ = database.Close()
-		return nil, fmt.Errorf("apply PRAGMA busy_timeout=5000: %w", err)
-	}
-	version, err := schemaVersion(context.Background(), database)
+	writer, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		_ = database.Close()
 		return nil, err
 	}
-	if isReleaseCandidateSchema(version) {
-		_ = database.Close()
-		return nil, refuseReleaseCandidate(path, version)
-	}
-	// WAL avoids a full journal+fsync cycle per statement; NORMAL still syncs
-	// at WAL checkpoints, which is durable enough for resumable download state.
-	// cache_size=-8000 caps the SQLite page cache at ~8 MiB so larger libraries
-	// stop thrashing the default 2 MiB cache while staying safe inside 512 MiB
-	// containers.
-	for _, pragma := range []string{
-		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=NORMAL`,
-		`PRAGMA cache_size=-8000`,
-	} {
-		if _, err := database.Exec(pragma); err != nil {
-			_ = database.Close()
-			return nil, fmt.Errorf("apply %s: %w", pragma, err)
-		}
-	}
-	if err := backupBeforeMigration(context.Background(), database, path, version); err != nil {
-		_ = database.Close()
+	writer.SetMaxOpenConns(1)
+	store := &Store{db: writer, readDB: writer}
+	if err := store.initialize(path, backupPath, opts); err != nil {
+		_ = store.Close()
 		return nil, err
 	}
-	if err := migrateWith(context.Background(), database, latestSchemaVersion(), migrationEnv{downloadsDir: opts.DownloadsDir, now: now()}); err != nil {
-		_ = database.Close()
-		return nil, err
-	}
-	// Job rows written before overrides lost media_user_token may still hold
-	// one. Keep the database and its live WAL files owner-only, matching the
-	// managed config file, which holds wrapper.token. SQLite derives future sidecar modes from the main file.
-	if isDiskPath(path) {
-		for _, databaseFile := range []string{path, path + "-wal", path + "-shm"} {
-			if err := os.Chmod(databaseFile, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-				_ = database.Close()
-				return nil, fmt.Errorf("restrict database permissions for %s: %w", databaseFile, err)
-			}
-		}
-	}
-	store := &Store{db: database}
 	store.SetDownloadsDir(opts.DownloadsDir)
 	return store, nil
+}
+
+func (s *Store) initialize(path, backupPath string, opts Options) error {
+	ctx := context.Background()
+	version, err := schemaVersion(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	if isReleaseCandidateSchema(version) {
+		return refuseReleaseCandidate(path, version)
+	}
+
+	var journal, lockingMode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&journal); err != nil {
+		return fmt.Errorf("enable WAL: %w", err)
+	}
+	if err := s.db.QueryRow(`PRAGMA locking_mode`).Scan(&lockingMode); err != nil {
+		return fmt.Errorf("read locking_mode: %w", err)
+	}
+	// Ask SQLite for the actual filename, including for escaped file: URIs.
+	// Keep the existing backup policy beside the configured plain path (even if
+	// symlinked) so documented rollback finds <path>.v<N>.bak where expected.
+	var seq int
+	var name, filename string
+	if err := s.db.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &filename); err != nil {
+		return fmt.Errorf("locate database: %w", err)
+	}
+	if isDiskPath(backupPath) {
+		if err := backupBeforeMigration(ctx, s.db, backupPath, version); err != nil {
+			return err
+		}
+	}
+	if err := migrateWith(ctx, s.db, latestSchemaVersion(), migrationEnv{downloadsDir: opts.DownloadsDir, now: now()}); err != nil {
+		return err
+	}
+	// Job rows written before overrides lost media_user_token may still hold
+	// one. SQLite derives future sidecar modes from the main file.
+	if filename == "" {
+		return nil
+	}
+	for _, databaseFile := range []string{filename, filename + "-wal", filename + "-shm"} {
+		if err := os.Chmod(databaseFile, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("restrict database permissions for %s: %w", databaseFile, err)
+		}
+	}
+	if journal != "wal" || strings.EqualFold(lockingMode, "exclusive") {
+		return nil
+	}
+
+	// Open only after migration. Private caches avoid shared-cache table
+	// locks, even for a file: URI that requested cache=shared on the writer.
+	// The readers together get at most the writer's ~8 MiB page budget.
+	dsn := sqliteFileURI(filepath.ToSlash(filename), "mode=ro&cache=private&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)")
+	readers, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return err
+	}
+	s.readDB = readers
+	limit := min(runtime.GOMAXPROCS(0), 4)
+	readers.SetMaxOpenConns(limit)
+	readers.SetMaxIdleConns(limit)
+	if err := readers.Ping(); err != nil {
+		return fmt.Errorf("open WAL reader: %w", err)
+	}
+	return nil
 }
 
 // SetDownloadsDir changes the directory file paths are stored relative to,
@@ -138,14 +186,32 @@ func (s *Store) DownloadsDir() string {
 	return *s.downloadsDir.Load()
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.readDB == s.db {
+		return s.db.Close()
+	}
+	return errors.Join(s.readDB.Close(), s.db.Close())
+}
 
 func (s *Store) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	if err := s.db.PingContext(ctx); err != nil || s.db == s.readDB {
+		return err
+	}
+	return s.readDB.PingContext(ctx)
 }
 
 // execer is satisfied by both *sql.DB and *sql.Tx, letting the same query
 // helper run standalone or as part of a larger transaction.
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// readTx pins related SELECTs to one committed snapshot. Pass the transaction
+// through to helpers, never borrow a second connection while holding it.
+func (s *Store) readTx(ctx context.Context) (*sql.Tx, error) {
+	return s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
+type rowsQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }

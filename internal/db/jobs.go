@@ -281,12 +281,17 @@ func (s *Store) SetJobPreviewMetadata(ctx context.Context, id string, meta JobPr
 
 // GetJob returns the job with id, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
-	job, scanErr := scanJobBase(s.db.QueryRowContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id=?`, id))
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	defer tx.Rollback()
+	job, scanErr := scanJobBase(tx.QueryRowContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id=?`, id))
 	if scanErr != nil && !errors.Is(scanErr, ErrCorruptOverrides) {
 		return domain.Job{}, scanErr
 	}
 	jobs := []domain.Job{job}
-	if err := s.fillJobItemCounts(ctx, jobs); err != nil {
+	if err := fillJobItemCounts(ctx, tx, jobs); err != nil {
 		return domain.Job{}, err
 	}
 	return jobs[0], scanErr
@@ -296,7 +301,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 // avoiding item-count scans and JSON override decoding on SSE wake hot paths.
 func (s *Store) GetJobStatus(ctx context.Context, id string) (domain.JobStatus, error) {
 	var status string
-	if err := s.db.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
 		return "", err
 	}
 	return domain.JobStatus(status), nil
@@ -436,18 +441,23 @@ func escapeLike(s string) string {
 // all; a run whose overrides do not decode is listed without them
 // (ErrCorruptOverrides).
 func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Job, int, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
 	filter.Normalize()
 	where, args := filter.whereClause()
 
 	var total int
 	countQuery := `SELECT COUNT(*) FROM runs j` + where
-	if err := s.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if total == 0 {
 		return make([]domain.Job, 0), 0, nil
 	}
-	out, err := s.queryJobsPage(ctx, filter, where, args)
+	out, err := queryJobsPage(ctx, tx, filter, where, args)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -457,17 +467,22 @@ func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Jo
 // ListJobsWithCounts returns a page of matching jobs, per-status counts, and
 // the matching total in one grouped count query instead of scanning runs twice.
 func (s *Store) ListJobsWithCounts(ctx context.Context, filter JobListFilter) ([]domain.Job, map[domain.JobStatus]int, int, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer tx.Rollback()
 	filter.Normalize()
 	where, args := filter.whereClause()
 
-	counts, total, err := s.countJobsByStatusWhere(ctx, where, args)
+	counts, total, err := countJobsByStatusWhere(ctx, tx, where, args)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	if total == 0 {
 		return make([]domain.Job, 0), counts, 0, nil
 	}
-	out, err := s.queryJobsPage(ctx, filter, where, args)
+	out, err := queryJobsPage(ctx, tx, filter, where, args)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -477,13 +492,18 @@ func (s *Store) ListJobsWithCounts(ctx context.Context, filter JobListFilter) ([
 // ListRunningJobs returns up to limit currently running jobs without running a
 // separate COUNT(*) query.
 func (s *Store) ListRunningJobs(ctx context.Context, limit int) ([]domain.Job, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	filter := JobListFilter{Statuses: []domain.JobStatus{domain.JobRunning}, Limit: limit}
 	filter.Normalize()
 	where, args := filter.whereClause()
-	return s.queryJobsPage(ctx, filter, where, args)
+	return queryJobsPage(ctx, tx, filter, where, args)
 }
 
-func (s *Store) queryJobsPage(ctx context.Context, filter JobListFilter, where string, args []any) ([]domain.Job, error) {
+func queryJobsPage(ctx context.Context, tx *sql.Tx, filter JobListFilter, where string, args []any) ([]domain.Job, error) {
 	orderDir := "DESC"
 	if filter.Order == JobListOrderAsc {
 		orderDir = "ASC"
@@ -508,7 +528,7 @@ func (s *Store) queryJobsPage(ctx context.Context, filter JobListFilter, where s
 	// submitted or updated between two page requests still shifts the offsets,
 	// as with any offset paging. rowid is stable here because the store never
 	// runs VACUUM and jobs is not WITHOUT ROWID.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j`+where+` ORDER BY `+orderBy+`, j.rowid ASC LIMIT ? OFFSET ?`,
+	rows, err := tx.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j`+where+` ORDER BY `+orderBy+`, j.rowid ASC LIMIT ? OFFSET ?`,
 		listArgs...)
 	if err != nil {
 		return nil, err
@@ -525,7 +545,7 @@ func (s *Store) queryJobsPage(ctx context.Context, filter JobListFilter, where s
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.fillJobItemCounts(ctx, out); err != nil {
+	if err := fillJobItemCounts(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -537,12 +557,12 @@ func (s *Store) queryJobsPage(ctx context.Context, filter JobListFilter, where s
 // stable zero-valued response shape.
 func (s *Store) CountJobsByStatus(ctx context.Context, filter JobListFilter) (map[domain.JobStatus]int, error) {
 	where, args := filter.whereClause()
-	counts, _, err := s.countJobsByStatusWhere(ctx, where, args)
+	counts, _, err := countJobsByStatusWhere(ctx, s.readDB, where, args)
 	return counts, err
 }
 
-func (s *Store) countJobsByStatusWhere(ctx context.Context, where string, args []any) (map[domain.JobStatus]int, int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.status, COUNT(*) FROM runs j`+where+` GROUP BY j.status`, args...)
+func countJobsByStatusWhere(ctx context.Context, q rowsQueryer, where string, args []any) (map[domain.JobStatus]int, int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT j.status, COUNT(*) FROM runs j`+where+` GROUP BY j.status`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -566,7 +586,7 @@ func (s *Store) countJobsByStatusWhere(ctx context.Context, where string, args [
 
 // fillJobItemCounts populates CompletedItems, SkippedItems, FailedItems and
 // CancelledItems for jobs in a single grouped query per 500 jobs.
-func (s *Store) fillJobItemCounts(ctx context.Context, jobs []domain.Job) error {
+func fillJobItemCounts(ctx context.Context, tx *sql.Tx, jobs []domain.Job) error {
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -581,7 +601,7 @@ func (s *Store) fillJobItemCounts(ctx context.Context, jobs []domain.Job) error 
 		for i := start; i < end; i++ {
 			args[i-start] = jobs[i].ID
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT job_id, status, COUNT(*) FROM run_items WHERE job_id IN (`+placeholders(len(args))+`) GROUP BY job_id, status`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT job_id, status, COUNT(*) FROM run_items WHERE job_id IN (`+placeholders(len(args))+`) GROUP BY job_id, status`, args...)
 		if err != nil {
 			return err
 		}
@@ -671,7 +691,12 @@ func deleteRun(ctx context.Context, tx *sql.Tx, id string) (domain.Event, error)
 // the running jobs, then the queued ones, each in run order (queue_order,
 // then insertion).
 func (s *Store) ListRecoverableJobs(ctx context.Context) ([]domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status IN (?,?)
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status IN (?,?)
 		ORDER BY CASE WHEN j.status = ? THEN 0 ELSE 1 END, j.queue_order ASC, j.rowid ASC`,
 		string(domain.JobQueued), string(domain.JobRunning), string(domain.JobRunning))
 	if err != nil {
@@ -689,7 +714,7 @@ func (s *Store) ListRecoverableJobs(ctx context.Context) ([]domain.Job, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.fillJobItemCounts(ctx, out); err != nil {
+	if err := fillJobItemCounts(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	return out, nil

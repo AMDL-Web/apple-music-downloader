@@ -44,13 +44,17 @@ func readOnlySQLiteURI(path string) (string, error) {
 }
 
 func readOnlySQLiteURIFromSlash(slashPath string) string {
+	return sqliteFileURI(slashPath, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)")
+}
+
+func sqliteFileURI(slashPath, params string) string {
 	if !strings.HasPrefix(slashPath, "/") {
 		slashPath = "/" + slashPath
 	}
 	u := url.URL{
 		Scheme:   "file",
 		Path:     slashPath,
-		RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)",
+		RawQuery: params,
 	}
 	return u.String()
 }
@@ -135,7 +139,7 @@ func InspectRuntimeConfig(ctx context.Context, path string) (initialized bool, e
 
 // LoadRuntimeConfig returns every persisted runtime_config key -> JSON value.
 func (s *Store) LoadRuntimeConfig(ctx context.Context) (map[string]json.RawMessage, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value_json FROM runtime_config ORDER BY key ASC`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT key, value_json FROM runtime_config ORDER BY key ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("query runtime_config: %w", err)
 	}
@@ -176,8 +180,12 @@ func (s *Store) SaveRuntimeConfig(ctx context.Context, entries map[string]json.R
 
 // GetConfigMeta returns the config_meta value for key and whether it exists.
 func (s *Store) GetConfigMeta(ctx context.Context, key string) (string, bool, error) {
+	return getConfigMeta(ctx, s.readDB, key)
+}
+
+func getConfigMeta(ctx context.Context, q rowQueryer, key string) (string, bool, error) {
 	var val string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, key).Scan(&val)
+	err := q.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -300,14 +308,19 @@ func upsertRuntimeConfigTx(ctx context.Context, tx *sql.Tx, entries map[string]j
 // LoadHooksState returns the master switch from config_meta (and whether it
 // was explicitly stored) along with all persisted webhook_hooks in display order.
 func (s *Store) LoadHooksState(ctx context.Context) (enabled bool, enabledSet bool, webhooks []WebhookRow, err error) {
-	if raw, ok, err := s.GetConfigMeta(ctx, MetaHooksEnabled); err != nil {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return false, false, nil, err
+	}
+	defer tx.Rollback()
+	if raw, ok, err := getConfigMeta(ctx, tx, MetaHooksEnabled); err != nil {
 		return false, false, nil, err
 	} else if ok {
 		enabledSet = true
 		enabled = raw == metaBoolTrue || raw == "true"
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT name, position, entry_json FROM webhook_hooks ORDER BY position ASC, name ASC`)
+	rows, err := tx.QueryContext(ctx, `SELECT name, position, entry_json FROM webhook_hooks ORDER BY position ASC, name ASC`)
 	if err != nil {
 		return false, false, nil, fmt.Errorf("query webhook_hooks: %w", err)
 	}

@@ -11,7 +11,7 @@ import (
 // that account (or was reset) and should re-anchor without submitting
 // anything.
 func (s *Store) LoadLibrarySyncAnchor(ctx context.Context, accountID string) ([]domain.LibraryAnchorEntry, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT song_id,song_name,album_name FROM library_sync_anchor WHERE account_id=? ORDER BY position ASC`, accountID)
 	if err != nil {
 		return nil, err

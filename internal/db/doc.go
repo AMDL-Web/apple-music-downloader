@@ -2,8 +2,14 @@
 // their tracks and per-slot files), the runs that download them with their
 // items and event log, pending adds, tombstones and the library-sync anchor.
 //
-// OpenWith applies the pending schema migrations and returns a Store on a
-// single-connection pool, so every statement is serialized.
+// OpenWith runs backups and migrations on the sole writer (Store.db).
+// Write transactions begin IMMEDIATE. Keep checks, modifications, rollups
+// and readbacks on the same transaction. Queue admission, claim selection
+// and library order allocation also consult the writer.
+//
+// WAL snapshots use a separate query-only pool capped at four connections.
+// A new read sees all prior commits. Private in-memory, temporary and non-WAL
+// databases keep the single connection for both reads and writes.
 //
 // Invariants:
 //   - The schema version is PRAGMA user_version. The migrations version map

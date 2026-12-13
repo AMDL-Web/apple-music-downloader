@@ -67,7 +67,7 @@ func (s *Store) NextQueuedJobID(ctx context.Context, skip map[string]bool) (stri
 
 // QueuedJobIDs returns the ids of the queued jobs in run order.
 func (s *Store) QueuedJobIDs(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE `+queuedRunOrder)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id FROM runs WHERE `+queuedRunOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) QueuedJobIDs(ctx context.Context) ([]string, error) {
 // an empty title, in claim order (priority, queue_order, rowid), so metadata
 // prefetch fills the runs closest to starting first.
 func (s *Store) ListQueuedJobsWithoutTitle(ctx context.Context, limit int) ([]domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status = ? AND j.title = '' ORDER BY j.priority ASC, j.queue_order ASC, j.rowid ASC LIMIT ?`,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status = ? AND j.title = '' ORDER BY j.priority ASC, j.queue_order ASC, j.rowid ASC LIMIT ?`,
 		string(domain.JobQueued), sqlLimit(limit))
 	if err != nil {
 		return nil, err

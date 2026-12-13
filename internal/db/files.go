@@ -49,7 +49,7 @@ func fileKeyArgs(k domain.FileKey) []any {
 
 // GetFile returns one slot, or ErrFileNotFound.
 func (s *Store) GetFile(ctx context.Context, key domain.FileKey) (domain.File, error) {
-	f, err := scanFile(s.db.QueryRowContext(ctx, `SELECT `+fileColumns+` FROM files WHERE `+fileKeyWhere, fileKeyArgs(key)...))
+	f, err := scanFile(s.readDB.QueryRowContext(ctx, `SELECT `+fileColumns+` FROM files WHERE `+fileKeyWhere, fileKeyArgs(key)...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.File{}, ErrFileNotFound
 	}
@@ -58,7 +58,7 @@ func (s *Store) GetFile(ctx context.Context, key domain.FileKey) (domain.File, e
 
 // ListFiles returns a record's slots by song, main slot first.
 func (s *Store) ListFiles(ctx context.Context, kind domain.ResourceKind, ownerID string) ([]domain.File, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileColumns+` FROM files WHERE owner_kind = ? AND owner_id = ?
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+fileColumns+` FROM files WHERE owner_kind = ? AND owner_id = ?
 		ORDER BY song_id, slot <> 'main', slot`, string(kind), ownerID)
 	if err != nil {
 		return nil, err
@@ -79,7 +79,7 @@ func (s *Store) ListFiles(ctx context.Context, kind domain.ResourceKind, ownerID
 // audio_state = 'failed'.
 func (s *Store) HasFailedFile(ctx context.Context, kind domain.ResourceKind, ownerID string) (bool, error) {
 	var has bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = 'failed')`,
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = 'failed')`,
 		string(kind), ownerID).Scan(&has)
 	return has, err
 }

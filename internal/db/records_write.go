@@ -517,7 +517,7 @@ func recordRunIDs(ctx context.Context, tx *sql.Tx, kind domain.ResourceKind, id 
 // RecordRuns returns every run of a record, a run whose overrides do not
 // decode among them (ErrCorruptOverrides).
 func (s *Store) RecordRuns(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM runs j WHERE j.resource_kind = ? AND j.resource_id = ?`, string(kind), id)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+jobColumns+` FROM runs j WHERE j.resource_kind = ? AND j.resource_id = ?`, string(kind), id)
 	if err != nil {
 		return nil, err
 	}
