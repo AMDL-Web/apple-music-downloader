@@ -401,10 +401,10 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 				}),
 			)
 			ui.Show(isDefaultMemo.Get, func() {
-				chip(locales.AccountDefault(), style.Color{}).Style(style.NoShrink(true))
+				chip(locales.AccountDefault(), adaptiveInk.Accent).Style(style.NoShrink(true), style.Background(adaptiveInk.AccentSoft))
 			})
 			ui.Show(disabledBadgeMemo.Get, func() {
-				chip(locales.AccountStatusDisabled(), style.Color{}).Style(style.NoShrink(true))
+				chip(locales.AccountStatusDisabled(), adaptiveInk.Faint).Style(style.NoShrink(true), style.Background(adaptiveInk.Wash))
 			})
 			ui.DynamicOn(subInfoMemo.Get, func(sub struct {
 				kind    uint8
