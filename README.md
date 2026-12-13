@@ -67,7 +67,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
-| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`454 KiB` pre-compressed gzip), desktop & mobile responsive | [Deployment](docs/deployment.md) |
+| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`457 KiB` pre-compressed gzip), desktop & mobile responsive | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 57 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -132,6 +132,8 @@ Measured performance summary (full methodology, hardware provenance, and histori
 | **Clients & I/O** | Web Console gzip `1,254 → 419 KiB` (**-66.6%**), Desktop tray hide frees up to **384 MiB** & `<= 3 allocs/row`, TUI ANSI **-4.7% to -18.5%** |
 
 ## Library layout & automation
+
+You can omit individual M4A and FLAC tags with `download.disabled_tags` and configure `.lrc` timing and extra lines separately from embedded lyrics. [ReplayGain](docs/download-pipeline.md#replaygain) is off by default. In `album` mode, completing a partial album also updates the tags of previously downloaded stereo tracks of the same quality.
 
 Songs, albums, and artists converge into one deduplicated library under `download.downloads_dir` (`./data/downloads` in Docker), with optional multi-disc folders (`download.disc_folder_format`), multi-artist separators (`download.artist_separator`), standalone covers, and `.lrc` / `.ttml` sidecars:
 
