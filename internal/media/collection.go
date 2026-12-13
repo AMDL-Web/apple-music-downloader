@@ -32,14 +32,6 @@ type resolvedCollection struct {
 	ArtworkColors applemusic.ArtworkColors
 }
 
-// mediaUserToken returns the effective media-user-token (internal/usertoken)
-// of the account that serves the storefront this job reads in, else the
-// default account's, as amdl has it from the wrapper. A submission cannot
-// supply its own.
-func (d *Downloader) mediaUserToken() string {
-	return d.tokens.TokenFor(d.cfg, d.storefront).Value
-}
-
 // resolveCollection reads the link's resource and the tracks it downloads.
 // With place, a song is placed in the library: its album is read to find its
 // position there, and a failed read, a song without an album or one missing
@@ -71,7 +63,11 @@ func (d *Downloader) resolveCollection(ctx context.Context, parsed applemusic.Pa
 		}
 		return playlistCollection(playlist), nil
 	case applemusic.TypeStation:
-		station, err := d.catalog.StationTracks(ctx, parsed.Storefront, parsed.ID, d.mediaUserToken())
+		token := d.tokens.AccountContext(ctx, d.cfg, d.tokens.AccountFor(parsed.Storefront))
+		station, err := d.catalog.StationTracks(ctx, parsed.Storefront, parsed.ID, token.Value)
+		if applemusic.IsUserTokenRejected(err) {
+			d.tokens.NoteRejected(token.Value)
+		}
 		if err != nil {
 			return resolvedCollection{}, err
 		}

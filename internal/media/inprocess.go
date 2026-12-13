@@ -10,6 +10,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
+	"amdl/internal/usertoken"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 )
@@ -142,13 +143,11 @@ func (d *Downloader) wrapperLyricsLanguage(ctx context.Context, language string)
 	return lang
 }
 
-// inProcessToken is the media-user-token for an in-process request, or ""
-// when the request goes to the wrapper.
-func (d *Downloader) inProcessToken() string {
+func (d *Downloader) playbackPass(ctx context.Context) *usertoken.Pass {
 	if d.playback == nil {
-		return ""
+		return nil
 	}
-	return d.mediaUserToken()
+	return d.tokens.BeginPass(ctx, d.tokens.AccountFor(d.storefront))
 }
 
 type remoteRoutingWrapper interface {
@@ -161,22 +160,34 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 	if rr, ok := d.wrapper.(remoteRoutingWrapper); ok && rr.UsesRemoteFor(amcore.WithAccount(ctx, d.storefront)) {
 		return "", false, nil
 	}
-	token := d.inProcessToken()
-	if token == "" {
-		return "", false, nil
-	}
-	storefront, err := d.playback.AccountStorefront(ctx, token)
-	if err != nil {
+	pass := d.playbackPass(ctx)
+	if pass == nil {
 		if ctx.Err() != nil {
 			return "", true, ctx.Err()
 		}
-		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
 		return "", false, nil
 	}
-	if hinted, ok := d.playback.(hintedLyricsClient); ok && plainOnly {
-		doc, err = hinted.SongLyricsWithHint(ctx, token, storefront, songID, language, true)
-	} else {
-		doc, err = d.playback.SongLyrics(ctx, token, storefront, songID, language)
+	ctx, cancel := pass.Bind(ctx)
+	defer cancel()
+	storefront, err := d.playback.AccountStorefront(ctx, pass.Initial())
+	haveStorefront := err == nil
+	if haveStorefront {
+		token := pass.Value()
+		if hinted, ok := d.playback.(hintedLyricsClient); ok && plainOnly {
+			doc, err = hinted.SongLyricsWithHint(ctx, token, storefront, songID, language, true)
+		} else {
+			doc, err = d.playback.SongLyrics(ctx, token, storefront, songID, language)
+		}
+	}
+	if ctx.Err() != nil {
+		return "", true, ctx.Err()
+	}
+	if !pass.Current() {
+		return "", true, context.Canceled
+	}
+	token := pass.Value()
+	if pass.TriedNativeRefresh() {
+		d.lyricsTokens.forget(pass.Initial())
 	}
 	switch {
 	case err == nil:
@@ -184,8 +195,12 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 		return doc, true, nil
 	case applemusic.IsUserTokenRejected(err):
 		d.lyricsTokens.forget(token)
-		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
-		return "", false, nil
+		pass.Reject()
+		if pass.TriedNativeRefresh() {
+			return "", true, err
+		}
+	case !haveStorefront:
+		// Wrapper routing can still resolve the region.
 	case applemusic.IsNotFound(err), errors.Is(err, applemusic.ErrNoLyrics):
 		if d.storefront != "" && storefront != "" && !strings.EqualFold(storefront, d.storefront) {
 			// Local token belongs to a different storefront than this cross-region
@@ -195,21 +210,10 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 		if d.lyricsTokens.trustMiss(token) {
 			return "", true, lyricsNotFoundError{err}
 		}
-		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
-		return "", false, nil
 	default:
 		return "", true, err
 	}
-}
-
-// noteWrapperFallback logs an in-process request handed to the native engine's
-// fallback lyrics path, and when Apple refused token marks it for immediate
-// native force-refresh. err comes from applemusic, whose messages never carry
-// a token.
-func (d *Downloader) noteWrapperFallback(ctx context.Context, request, songID, token string, err error) {
-	if applemusic.IsUserTokenRejected(err) {
-		d.tokens.NoteRejected(token)
-	}
 	logging.FromContext(ctx, d.logger).Info("in-process request not answered; asking native engine fallback",
-		"request", request, "song_id", songID, "error", err)
+		"request", "lyrics", "song_id", songID, "error", err)
+	return "", false, nil
 }

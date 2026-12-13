@@ -3,6 +3,7 @@ package usertoken
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
@@ -48,15 +49,18 @@ func (p *Provider) manualChangedLocked(id string) {
 	p.endLoginLocked(id)
 }
 
-// Pass pins the identity for a library scan. Parallel playlist readers share
+// Pass pins the identity for a personal read. Parallel playlist readers share
 // one renewal. An override or fallback must never renew into a different
 // library, even if the native engine comes online during the scan.
 type Pass struct {
-	provider *Provider
-	login    login
-	initial  Token
-	value    string // guarded by provider.mu
-	renew    func() (string, error)
+	provider    *Provider
+	login       login
+	initial     Token
+	value       string // guarded by provider.mu
+	once        sync.Once
+	renewed     string
+	renewErr    error
+	triedNative atomic.Bool
 }
 
 // BeginPass returns nil if no usable credential belongs to this login.
@@ -117,27 +121,6 @@ func (s *Pass) Bind(parent context.Context) (context.Context, context.CancelFunc
 	if !s.Current() {
 		cancel()
 	}
-	s.renew = sync.OnceValues(func() (string, error) {
-		if !s.Reject() || s.initial.Source != SourceWrapper {
-			return "", ctx.Err()
-		}
-		next, err := s.provider.wrapper(ctx, s.initial.Account, true)
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if err != nil || next == "" || next == s.Initial() {
-			s.provider.noteErr(err)
-			// Keep AMP's original refusal when renewal is unavailable.
-			return "", nil
-		}
-		s.provider.mu.Lock()
-		defer s.provider.mu.Unlock()
-		if !s.Current() {
-			return "", context.Canceled
-		}
-		s.value = next
-		return next, nil
-	})
 	bound := context.WithValue(ctx, passKey{}, s)
 	return ampapi.WithUserTokenRefresh(bound, s.Initial(), s.renewWithContext), func() { stop(); cancel() }
 }
@@ -146,7 +129,38 @@ func (s *Pass) renewWithContext(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return s.renew()
+	s.once.Do(func() { s.renewed, s.renewErr = s.renew(ctx) })
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.renewed, s.renewErr
+}
+
+// TriedNativeRefresh reports whether AMP has already asked this login for a
+// replacement. A refusal at this point must not restart the same operation.
+func (s *Pass) TriedNativeRefresh() bool { return s.triedNative.Load() }
+
+func (s *Pass) renew(ctx context.Context) (string, error) {
+	if !s.Reject() || s.initial.Source != SourceWrapper {
+		return "", ctx.Err()
+	}
+	s.triedNative.Store(true)
+	next, err := s.provider.wrapper(ctx, s.initial.Account, true)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil || next == "" || next == s.Initial() {
+		s.provider.noteErr(err)
+		// Keep AMP's original refusal when renewal is unavailable.
+		return "", nil
+	}
+	s.provider.mu.Lock()
+	defer s.provider.mu.Unlock()
+	if !s.Current() {
+		return "", context.Canceled
+	}
+	s.value = next
+	return next, nil
 }
 
 // BoundPass never attaches a personal identity to an unrelated request.

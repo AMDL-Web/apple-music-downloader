@@ -32,8 +32,16 @@ func (d *Downloader) AccountStorefront(ctx context.Context) (string, error) {
 	cfg := d.baseConfig()
 	cd := d.withConfig(cfg)
 	cd.storefront = ""
-	if token := cd.inProcessToken(); token != "" {
-		storefront, err := cd.playback.AccountStorefront(ctx, token)
+	if pass := cd.playbackPass(ctx); pass != nil {
+		bound, cancel := pass.Bind(ctx)
+		storefront, err := cd.playback.AccountStorefront(bound, pass.Initial())
+		cancel()
+		if applemusic.IsUserTokenRejected(err) {
+			pass.Reject()
+		}
+		if !pass.Current() {
+			return "", context.Canceled
+		}
 		if err == nil && storefront != "" {
 			return storefront, nil
 		}

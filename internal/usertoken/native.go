@@ -96,7 +96,7 @@ func (p *Provider) fetchNative(ctx context.Context, id string, wait bool) (strin
 		}
 		now := p.clock()
 		if s.flight == nil && !now.Before(s.nextRefresh) && !now.Before(s.retryAfter) {
-			p.startLocked(id, instance, s)
+			p.startLocked(ctx, id, instance, s)
 		}
 		if s.token != "" && now.Before(s.hardExpiry) {
 			return s.token, nil
@@ -114,8 +114,10 @@ func (p *Provider) fetchNative(ctx context.Context, id string, wait bool) (strin
 	}
 }
 
-func (p *Provider) startLocked(id, instance string, s *nativeSlot) {
-	ctx, cancel := context.WithTimeout(context.Background(), nativeFetchTimeout)
+func (p *Provider) startLocked(parent context.Context, id, instance string, s *nativeSlot) {
+	// Retain SDK rejection metadata but detach the shared work from any
+	// individual waiter's deadline. The login and Close own cancellation.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), nativeFetchTimeout)
 	f := &nativeFlight{done: make(chan struct{}), cancel: cancel}
 	s.flight = f
 	force, src := s.forceRefresh, p.native
@@ -164,7 +166,7 @@ func (p *Provider) startLocked(id, instance string, s *nativeSlot) {
 				s.retryAfter, s.lastErr = time.Time{}, nil
 				if !now.Before(next) {
 					if legacy && !force {
-						p.startLocked(id, instance, s)
+						p.startLocked(ctx, id, instance, s)
 					} else {
 						// The core has already started its own background refresh.
 						s.retryAfter = earlierDeadline(hard, now.Add(time.Second))
