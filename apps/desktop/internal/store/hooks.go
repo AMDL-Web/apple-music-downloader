@@ -58,11 +58,12 @@ func (s *Store) SetHooksEnabled(on bool) {
 				s.refreshServer()
 				return
 			}
-			if s.Server.Hooks == nil {
-				s.Server.Hooks = &h
-			} else {
-				s.Server.Hooks.Enabled = h.Enabled
+			// Publish the acknowledgement without replacing entries that
+			// may have been edited independently while the PUT was out.
+			if current := s.Server.Hooks; current != nil {
+				h.Entries = current.Entries
 			}
+			s.Server.Hooks = &h
 			s.markDirty(DirtyHooks | DirtyServer)
 		})
 	}()
