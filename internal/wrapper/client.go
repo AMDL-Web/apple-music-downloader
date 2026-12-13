@@ -7,14 +7,12 @@ package wrapper
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1698,9 +1696,11 @@ func mapError(err error) error {
 
 // migrateLegacyHiroAccounts copies any accounts from an earlier local Hiro test
 // layout (<legacyDir>/instances/*) into <stateDir>/accounts/ when <stateDir>
-// does not yet hold any accounts. Two-letter storefront folder names (e.g.
-// instances/jp) are canonicalized to non-storefront account IDs during this
-// initial import so legacy folders never collide with region codes.
+// does not yet hold any accounts. Legacy folder names (including two-letter
+// storefront names such as instances/jp) are preserved verbatim so SQLite
+// account settings (enabled, position, library_sync) and owned library rows
+// remain attached to the existing account ID while WithRegion handles pooled
+// storefront routing.
 func migrateLegacyHiroAccounts(legacyDir, stateDir string) {
 	dstAccounts := filepath.Join(stateDir, "accounts")
 	dstEntries, err := os.ReadDir(dstAccounts)
@@ -1716,52 +1716,14 @@ func migrateLegacyHiroAccounts(legacyDir, stateDir string) {
 	if err != nil || len(entries) == 0 {
 		return
 	}
-	used := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		src := filepath.Join(srcInstances, e.Name())
-		baseName := canonicalLegacyAccountDirName(src, e.Name())
-		dstName := baseName
-		for suffix := 2; used[strings.ToLower(dstName)]; suffix++ {
-			dstName = baseName + "-" + strconv.Itoa(suffix)
-		}
-		used[strings.ToLower(dstName)] = true
-		dst := filepath.Join(dstAccounts, dstName)
+		dst := filepath.Join(dstAccounts, e.Name())
 		_ = copyDirNonDestructive(src, dst)
 	}
-}
-
-func canonicalLegacyAccountDirName(srcDir, rawName string) string {
-	trimmed := strings.TrimSpace(rawName)
-	if trimmed == "" {
-		return "acct"
-	}
-	if !ampapi.ValidStorefront(strings.ToLower(trimmed)) {
-		return trimmed
-	}
-	var ident struct {
-		Username string `json:"username"`
-	}
-	if data, err := os.ReadFile(filepath.Join(srcDir, "identity.json")); err == nil {
-		if json.Unmarshal(data, &ident) == nil && strings.TrimSpace(ident.Username) != "" {
-			if id := amcore.AccountID(ident.Username); id != "" && !ampapi.ValidStorefront(strings.ToLower(id)) {
-				return id
-			}
-		}
-	}
-	var sess struct {
-		DSID string `json:"dsid"`
-	}
-	if data, err := os.ReadFile(filepath.Join(srcDir, "session.json")); err == nil {
-		if json.Unmarshal(data, &sess) == nil && strings.TrimSpace(sess.DSID) != "" {
-			if id := amcore.AccountID(sess.DSID); id != "" && !ampapi.ValidStorefront(strings.ToLower(id)) {
-				return id
-			}
-		}
-	}
-	return "acct-" + strings.ToLower(trimmed)
 }
 
 func copyDirNonDestructive(src, dst string) error {

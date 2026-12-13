@@ -629,7 +629,7 @@ func TestWithRegionRoutingAndExclusionWithStorefrontNamedIDs(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyHiroAccountsCanonicalizesStorefrontFolderNames(t *testing.T) {
+func TestMigrateLegacyHiroAccountsPreservesIDsAndSkipsUnreadableTarget(t *testing.T) {
 	t.Parallel()
 	legacyDir := t.TempDir()
 	stateDir := t.TempDir()
@@ -644,11 +644,8 @@ func TestMigrateLegacyHiroAccountsCanonicalizesStorefrontFolderNames(t *testing.
 			t.Fatal(err)
 		}
 	}
-	jpHash := amcore.AccountID("jp@example.com")
 	writeFile("instances/jp/identity.json", `{"username":"jp@example.com"}`)
-	writeFile("instances/ "+jpHash+" /marker.txt", "padded-duplicate")
 	writeFile("instances/cn/session.json", `{"dsid":"30001"}`)
-	writeFile("instances/us/marker.txt", "ok")
 	writeFile("instances/custom-acct/marker.txt", "ok")
 
 	migrateLegacyHiroAccounts(legacyDir, stateDir)
@@ -662,16 +659,9 @@ func TestMigrateLegacyHiroAccountsCanonicalizesStorefrontFolderNames(t *testing.
 		got = append(got, e.Name())
 	}
 	slices.Sort(got)
-	want := []string{
-		amcore.AccountID("30001"),
-		"acct-us",
-		"custom-acct",
-		jpHash,
-		jpHash + "-2",
-	}
-	slices.Sort(want)
+	want := []string{"cn", "custom-acct", "jp"}
 	if !slices.Equal(got, want) {
-		t.Fatalf("migrated account dirs = %v, want %v", got, want)
+		t.Fatalf("migrated account dirs = %v, want %v (must preserve legacy IDs for SQLite account state)", got, want)
 	}
 
 	// Unreadable non-empty accounts directory (0300) must not trigger legacy migration.
