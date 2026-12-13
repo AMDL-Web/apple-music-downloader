@@ -243,6 +243,10 @@ type stagedFile struct {
 	// terminator repair when applicable) produced during pure-Go progressive
 	// muxing.
 	inlineCheck *inlineAudioCheck
+	// headFaststart records whether progressive muxing placed moov at head
+	// with faststart padding so post-commit album ReplayGain patching can
+	// skip redundant ProbeFaststart file opens.
+	headFaststart bool
 	// appleLoudness carries ISO/IEC 14496-12 ludt metadata parsed from the
 	// init segment during progressive decrypt.
 	appleLoudness *ammp4.Loudness
@@ -283,6 +287,12 @@ type decryptHooks struct {
 	// outputCodec, when set, receives the container codec written by progressive
 	// decrypt (for example "flac" when ALAC was streamed directly to native FLAC).
 	outputCodec func(string)
+	// sampleRate, when set, receives the container sample rate in Hz already
+	// discovered during progressive decrypt so finalize avoids reopening staged.
+	sampleRate func(int)
+	// headFaststart, when set, reports whether progressive M4A muxing wrote a
+	// head-placed faststart moov slot.
+	headFaststart func(bool)
 	// loudness, when set, receives parsed Apple ludt metadata and/or inline PCM
 	// BS.1770-4 loudness captured during progressive decrypt/FLAC encoding.
 	loudness func(*ammp4.Loudness, *trackLoudness)
@@ -444,6 +454,12 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	if res.outputCodec != "" && hooks.outputCodec != nil {
 		hooks.outputCodec(res.outputCodec)
 	}
+	if res.sampleRate > 0 && hooks.sampleRate != nil {
+		hooks.sampleRate(res.sampleRate)
+	}
+	if res.headFaststart && hooks.headFaststart != nil {
+		hooks.headFaststart(true)
+	}
 	if (res.appleLoudness != nil || res.pcmLoudness != nil) && hooks.loudness != nil {
 		hooks.loudness(res.appleLoudness, res.pcmLoudness)
 	}
@@ -481,21 +497,32 @@ func (m realMedia) enhancedKeySource(ctx context.Context, songID string, keys []
 }
 
 func (m realMedia) verify(ctx context.Context, staged stagedFile) error {
+	_, err := m.verifyWithSampleRate(ctx, staged, false)
+	return err
+}
+
+func (m realMedia) verifyWithSampleRate(ctx context.Context, staged stagedFile, wantSampleRate bool) (int, error) {
 	if staged.inlineCheck != nil && staged.inlineCheck.verified {
 		if staged.inlineCheck.err != nil {
-			return staged.inlineCheck.err
+			return 0, staged.inlineCheck.err
 		}
 		if staged.codec == "flac" {
-			_, err := readFLACStreamInfo(staged.path)
-			return err
+			si, err := readFLACStreamInfo(staged.path)
+			if err != nil {
+				return 0, err
+			}
+			return si.SampleRate, nil
 		}
-		return checkMP4ContainerLayout(staged.path, staged.inlineCheck.sampleCount)
+		return checkMP4ContainerLayoutAndSampleRate(staged.path, staged.inlineCheck.sampleCount, wantSampleRate)
 	}
 	if staged.codec == "flac" {
-		_, err := readFLACStreamInfo(staged.path)
-		return err
+		si, err := readFLACStreamInfo(staged.path)
+		if err != nil {
+			return 0, err
+		}
+		return si.SampleRate, nil
 	}
-	return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
+	return 0, m.d.mp4.checkIntegrityQuick(ctx, staged.path)
 }
 
 func (m realMedia) sampleRate(staged stagedFile) (int, error) {
@@ -673,10 +700,16 @@ func (m realMedia) measureLoudness(ctx context.Context, staged stagedFile, codec
 }
 
 func (m realMedia) patchReplayGain(ctx context.Context, path string, rg replayGainTags) error {
+	return m.patchReplayGainFast(ctx, path, rg, false, false)
+}
+
+func (m realMedia) patchReplayGainFast(ctx context.Context, path string, rg replayGainTags, knownFaststart, skipPartSweep bool) error {
 	if !rg.hasAny() {
 		return nil
 	}
-	removeStagedFileParts(path)
+	if !skipPartSweep {
+		removeStagedFileParts(path)
+	}
 	var commitLimit *limits.Semaphore
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
@@ -684,7 +717,7 @@ func (m realMedia) patchReplayGain(ctx context.Context, path string, rg replayGa
 	if isFLACFilePath(path) || isFLACMagic(path) {
 		return patchFLACReplayGain(ctx, path, rg, commitLimit)
 	}
-	return writeMP4ReplayGainWithLimit(ctx, path, rg, commitLimit)
+	return writeMP4ReplayGainDirect(ctx, path, rg, commitLimit, knownFaststart)
 }
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
@@ -692,8 +725,12 @@ func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
 	}
-	if err := finalizeToOutputWithLimit(staged.path, outPath, commitLimit); err != nil {
+	size, err := finalizeToOutputWithSize(staged.path, outPath, commitLimit)
+	if err != nil {
 		return 0, err
+	}
+	if size >= 0 {
+		return size, nil
 	}
 	return outputFileSize(outPath), nil
 }

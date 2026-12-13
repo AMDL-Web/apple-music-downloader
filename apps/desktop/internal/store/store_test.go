@@ -453,10 +453,11 @@ func TestDecodeFeedResourceAcceptsRawJSONAndTypedRecords(t *testing.T) {
 func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestStore(t)
-	now := time.Now()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
-		{ID: "j1", Status: domain.JobCompleted, FinishedAt: &now},
-		{ID: "j2", Status: domain.JobQueued, CreatedAt: now},
+		{ID: "j1", Status: domain.JobCompleted, FinishedAt: &now, CompletedItems: 5},
+		{ID: "j2", Status: domain.JobQueued, CreatedAt: now, TotalItems: 3},
 	}})
 	f1 := s.Finished()
 	f2 := s.Finished()
@@ -468,14 +469,37 @@ func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
 	if len(q1) != 1 || &q1[0] != &q2[0] {
 		t.Fatalf("expected cached Queued slice across unchanged reads")
 	}
-	// In-place job mutation must still invalidate the cache.
-	s.byID["j2"].Status = domain.JobCompleted
-	s.byID["j2"].FinishedAt = &now
+	if sum := s.Summary(); sum.Queued != 1 || sum.CompletedToday != 1 || sum.TracksToday != 5 {
+		t.Fatalf("unexpected initial summary: %+v", sum)
+	}
+	// Feed upsert transitions j2 to completed and invalidates every derived cache in O(1).
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "download_upserted",
+		Job:  &domain.Job{ID: "j2", Status: domain.JobCompleted, CreatedAt: now, FinishedAt: &now, TotalItems: 3, CompletedItems: 3},
+	})
 	if got := s.Finished(); len(got) != 2 {
-		t.Fatalf("Finished after in-place mutation = %d, want 2", len(got))
+		t.Fatalf("Finished after upsert = %d, want 2", len(got))
 	}
 	if got := s.Queued(); len(got) != 0 {
-		t.Fatalf("Queued after in-place mutation = %d, want 0", len(got))
+		t.Fatalf("Queued after upsert = %d, want 0", len(got))
+	}
+	if sum := s.Summary(); sum.Queued != 0 || sum.CompletedToday != 2 || sum.TracksToday != 8 {
+		t.Fatalf("unexpected summary after upsert: %+v", sum)
+	}
+	// Midnight rollover invalidates Summary even when jobsVer is unchanged.
+	nextDay := now.Add(24 * time.Hour)
+	s.SetClock(func() time.Time { return nextDay })
+	if sum := s.Summary(); sum.CompletedToday != 0 || sum.TracksToday != 0 {
+		t.Fatalf("Summary did not roll over at midnight: %+v", sum)
+	}
+	// Manual test-only in-place mutation invalidates via InvalidateJobs.
+	s.byID["j2"].Status = domain.JobRunning
+	s.InvalidateJobs()
+	if got := s.Now(); got == nil || got.ID != "j2" {
+		t.Fatalf("Now after InvalidateJobs = %v, want j2", got)
+	}
+	if got := s.Finished(); len(got) != 1 {
+		t.Fatalf("Finished after InvalidateJobs = %d, want 1", len(got))
 	}
 }
 

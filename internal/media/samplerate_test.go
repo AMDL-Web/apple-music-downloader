@@ -143,3 +143,102 @@ func TestAdoptedCodecReadsTheFileKind(t *testing.T) {
 		}
 	}
 }
+
+type sampleRateCountingMedia struct {
+	sidecarOnlyMedia
+	sampleRateCalls int
+}
+
+func (m *sampleRateCountingMedia) sampleRate(staged stagedFile) (int, error) {
+	m.sampleRateCalls++
+	return m.sidecarOnlyMedia.sampleRate(staged)
+}
+
+// When staged.sampleRate is already populated by progressive muxing, or when
+// verifyWithSampleRate extracts it from the open container-check handle,
+// finalizeTrackOutput must not reopen staged via backend.sampleRate.
+func TestFinalizeSkipsSampleRateReopenWhenAlreadyKnown(t *testing.T) {
+	t.Parallel()
+	t.Run("from staged mux metadata", func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Download.CheckIntegrity = false
+		d := newTestDownloader(&Downloader{cfg: cfg})
+		spy := &sampleRateCountingMedia{sidecarOnlyMedia: sidecarOnlyMedia{realMedia{d: d}}}
+		item := &domain.JobItem{ID: "item-1"}
+		out := filepath.Join(t.TempDir(), "Album", "01. Song.m4a")
+		err := d.finalizeTrackOutput(context.Background(), spy, trackOutput{
+			item: item, song: applemusic.Song{Name: "Song"}, codec: "aac",
+			staged: stagedFile{path: writeAACInit(t, 44100), sampleRate: 48000}, outPath: out, labels: enhancedOutputLabels,
+		}, noopStage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.SampleRate != 48000 {
+			t.Fatalf("item.SampleRate = %d, want 48000", item.SampleRate)
+		}
+		if spy.sampleRateCalls != 0 {
+			t.Fatalf("sampleRateCalls = %d, want 0", spy.sampleRateCalls)
+		}
+	})
+
+	t.Run("reused from verify open handle", func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Download.CheckIntegrity = true
+		d := newTestDownloader(&Downloader{cfg: cfg})
+		spy := &sampleRateCountingMedia{sidecarOnlyMedia: sidecarOnlyMedia{realMedia{d: d}}}
+		initSeg := mp4.CreateEmptyInit()
+		trak := initSeg.AddEmptyTrack(44100, "audio", "und")
+		if err := trak.SetAACDescriptor(aac.AAClc, 44100); err != nil {
+			t.Fatal(err)
+		}
+		payload := []byte{0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c}
+		stbl := trak.Mdia.Minf.Stbl
+		stbl.Stts.SampleCount = []uint32{1}
+		stbl.Stts.SampleTimeDelta = []uint32{1024}
+		if err := stbl.Stsc.AddEntry(1, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		stbl.Stsz.SampleNumber = 1
+		stbl.Stsz.SampleSize = []uint32{uint32(len(payload))}
+		stbl.Stco.ChunkOffset = []uint32{0}
+		mediaOffset := uint32(initSeg.Ftyp.Size() + initSeg.Moov.Size() + 8)
+		stbl.Stco.ChunkOffset = []uint32{mediaOffset}
+
+		stagedPath := filepath.Join(t.TempDir(), "flat.m4a")
+		f, err := os.Create(stagedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := initSeg.Encode(f); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if _, err := f.Write(mp4Box("mdat", payload)); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		item := &domain.JobItem{ID: "item-2"}
+		out := filepath.Join(t.TempDir(), "Album", "02. Song.m4a")
+		err = d.finalizeTrackOutput(context.Background(), spy, trackOutput{
+			item: item, song: applemusic.Song{Name: "Song"}, codec: "aac",
+			staged: stagedFile{
+				path:        stagedPath,
+				inlineCheck: &inlineAudioCheck{codec: "mp4a", verified: true, sampleCount: 1},
+			},
+			outPath: out, labels: enhancedOutputLabels,
+		}, noopStage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.SampleRate != 44100 {
+			t.Fatalf("item.SampleRate = %d, want 44100", item.SampleRate)
+		}
+		if spy.sampleRateCalls != 0 {
+			t.Fatalf("sampleRateCalls = %d, want 0 (should reuse verify fd)", spy.sampleRateCalls)
+		}
+	})
+}

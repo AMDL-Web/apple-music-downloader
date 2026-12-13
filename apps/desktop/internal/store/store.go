@@ -25,17 +25,8 @@ const sseCoalesceInterval = 33 * time.Millisecond
 // WantTracks when scrolling rapidly through completed queue rows.
 const tracksConcurrency = 4
 
-type jobsKey struct {
-	ver   uint64
-	len   int
-	hash  uint64
-	first *Job
-	last  *Job
-	move  *queueMove
-}
-
 type queueRowsCacheEntry struct {
-	jobsKey  jobsKey
+	jobsVer  uint64
 	queueVer uint64
 	rows     []QueueRow
 	more     bool
@@ -215,15 +206,22 @@ type Store struct {
 	tracksSem  chan struct{}
 
 	// Monotonic versions and derived per-frame caches (UI-thread only).
-	jobsVer        uint64
-	queueVer       uint64
-	finishedKey    jobsKey
-	finishedValid  bool
-	finishedCache  []*Job
-	queuedKey      jobsKey
-	queuedValid    bool
-	queuedCache    []*Job
-	queueRowsCache [TabFailed + 1]queueRowsCacheEntry
+	jobsVer         uint64
+	queueVer        uint64
+	finishedVer     uint64
+	finishedValid   bool
+	finishedCache   []*Job
+	queuedVer       uint64
+	queuedValid     bool
+	queuedCache     []*Job
+	nowVer          uint64
+	nowValid        bool
+	nowCache        *Job
+	summaryVer      uint64
+	summaryMidnight time.Time
+	summaryValid    bool
+	summaryCache    Summary
+	queueRowsCache  [TabFailed + 1]queueRowsCacheEntry
 
 	dirty        DirtyDelta
 	postObserver func(func())
@@ -254,6 +252,8 @@ func (s *Store) reset() {
 	s.queueVer++
 	s.finishedValid, s.finishedCache = false, nil
 	s.queuedValid, s.queuedCache = false, nil
+	s.nowValid, s.nowCache = false, nil
+	s.summaryValid, s.summaryCache, s.summaryMidnight = false, Summary{}, time.Time{}
 	s.queueRowsCache = [TabFailed + 1]queueRowsCacheEntry{}
 	s.Omni.reset()
 	s.Search.reset()
@@ -272,34 +272,19 @@ func (s *Store) bumpJobs() {
 	s.jobsVer++
 	s.markDirty(DirtyJobs | DirtySummary)
 }
+
+// InvalidateJobs advances the monotonic jobs version so derived per-frame
+// caches (Finished, Queued, QueueRows, Now, Summary) recompute on the next
+// read. Store mutators advance it automatically; tests that mutate s.Jobs or
+// a Job field in place call InvalidateJobs afterward.
+func (s *Store) InvalidateJobs() {
+	s.bumpJobs()
+}
+
 func (s *Store) bumpQueue() {
 	s.queueVer++
 	s.Queue.byRefValid = false
 	s.markDirty(DirtyQueue)
-}
-
-func (s *Store) jobsStamp() jobsKey {
-	var h uint64 = 14695981039346656037
-	const prime uint64 = 1099511628211
-	for _, j := range s.Jobs {
-		h = (h ^ uint64(len(j.ID)) ^ (uint64(len(j.Status)) << 16)) * prime
-		if n := len(j.Status); n > 0 {
-			h = (h ^ uint64(j.Status[0]) ^ (uint64(j.Status[n-1]) << 8)) * prime
-		}
-		if j.QueueOrder != nil {
-			h = (h ^ uint64(*j.QueueOrder) ^ 0x9e3779b97f4a7c15) * prime
-		}
-		h = (h ^ uint64(j.UpdatedAt.UnixNano())) * prime
-		if j.FinishedAt != nil {
-			h = (h ^ uint64(j.FinishedAt.UnixNano())) * prime
-		}
-	}
-	k := jobsKey{ver: s.jobsVer, len: len(s.Jobs), hash: h, move: s.move}
-	if len(s.Jobs) > 0 {
-		k.first = s.Jobs[0]
-		k.last = s.Jobs[len(s.Jobs)-1]
-	}
-	return k
 }
 
 // SetClock replaces the clock the store stamps requests with, which a test

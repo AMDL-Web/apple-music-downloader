@@ -51,6 +51,7 @@ func panelBusy(s *store.Store, now time.Time) {
 	q2 := &store.Job{Job: domain.Job{ID: "q2", Type: "album", Status: domain.JobQueued, Title: "Third Album", ArtistName: "Someone Else", TotalItems: 7, CreatedAt: now}}
 	s.Loaded = true
 	s.Jobs = []*store.Job{running, q1, q2}
+	s.InvalidateJobs()
 }
 
 // panelIdle is what panelBusy turns into once every download finished.
@@ -63,6 +64,7 @@ func panelIdle(s *store.Store, now time.Time) {
 		done := now
 		j.Status, j.FinishedAt, j.CompletedItems = domain.JobCompleted, &done, j.TotalItems
 	}
+	s.InvalidateJobs()
 }
 
 // settledPanelHeight is the height a panel newly opened on a state fits

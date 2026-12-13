@@ -11,8 +11,7 @@ import (
 // last first, each record once by its latest run: the queue shows it large
 // while nothing downloads, and the ones before it as a row of covers.
 func (s *Store) Finished() []*Job {
-	key := s.jobsStamp()
-	if s.finishedValid && s.finishedKey == key {
+	if s.finishedValid && s.finishedVer == s.jobsVer {
 		return s.finishedCache
 	}
 	var out []*Job
@@ -46,7 +45,7 @@ func (s *Store) Finished() []*Job {
 			kept = append(kept, j)
 		}
 	}
-	s.finishedKey, s.finishedValid, s.finishedCache = key, true, kept
+	s.finishedVer, s.finishedValid, s.finishedCache = s.jobsVer, true, kept
 	return kept
 }
 

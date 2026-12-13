@@ -64,6 +64,7 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 	again := job("a0", "Newest Album", domain.JobCompleted, now.Add(-5*time.Hour), &earlier)
 	again.ArtistName = "Artist a"
 	s.Jobs = append(s.Jobs, again)
+	s.InvalidateJobs()
 	tt := stillTester(a.View, 1280, 800)
 	for _, want := range []string{"LATEST DOWNLOAD · FINISHED " + strings.ToUpper(dayClock(later, now)), "Newest Album", "Older Album", "12 downloaded"} {
 		if !tt.HasText(want) {
@@ -86,6 +87,7 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 	// A download under way takes the hero's place; the covers stay. The
 	// Active tab lists neither finished album, so only the covers name them.
 	s.Jobs = append([]*store.Job{job("c", "Running Album", domain.JobRunning, now, nil)}, s.Jobs...)
+	s.InvalidateJobs()
 	a.Sync()
 	tt.Frame()
 	if _, ok := tt.Find("Open Running Album"); !ok || tt.HasText("LATEST DOWNLOAD · FINISHED "+strings.ToUpper(dayClock(later, now))) {

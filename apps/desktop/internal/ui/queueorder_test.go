@@ -183,6 +183,7 @@ func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
 	}
 	zero := int64(-1 << 40)
 	started.Status, started.QueueOrder = domain.JobQueued, &zero
+	a.Store.InvalidateJobs()
 	a.Store.MoveJob(started.ID, 3)
 	if got := queuedIDs(a); got[len(got)-1] != started.ID {
 		t.Fatalf("the move did not show at once: %v", got)

@@ -95,6 +95,7 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 
 	return progressiveMuxResult{
 		codec:         res.Codec,
+		headFaststart: res.HeadFaststart,
 		check:         inlineCheckFromAMCore(res.InlineVerify),
 		appleLoudness: res.Loudness,
 		pcmLoudness:   pcmLoudness,
@@ -119,9 +120,10 @@ func inlineCheckFromAMCore(v ammp4.InlineVerifyResult) inlineAudioCheck {
 }
 
 type progressiveFLACSampleHandler struct {
-	outPath string
-	opts    decryptToFlatOptions
-	writer  *flacStreamWriter
+	outPath    string
+	opts       decryptToFlatOptions
+	writer     *flacStreamWriter
+	sampleRate int
 }
 
 func (h *progressiveFLACSampleHandler) OnInit(info ammp4.SampleStreamInfo) error {
@@ -160,6 +162,7 @@ func (h *progressiveFLACSampleHandler) OnInit(info ammp4.SampleStreamInfo) error
 		return fmt.Errorf("progressive flac: %w", err)
 	}
 	h.writer = fw
+	h.sampleRate = sampleRate
 	return nil
 }
 
@@ -213,6 +216,7 @@ func decryptToProgressiveFLAC(
 	return progressiveMuxResult{
 		codec:         res.Codec,
 		outputCodec:   "flac",
+		sampleRate:    handler.sampleRate,
 		check:         inlineCheckFromAMCore(res.InlineVerify),
 		appleLoudness: res.Loudness,
 		pcmLoudness:   flacRes.Loudness,

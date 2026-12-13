@@ -397,6 +397,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				s.Records.marks[ref] = mark
 				s.markRecordDirty(ref)
+				s.bumpJobs()
 				for _, songID := range songs {
 					if songID != "" {
 						s.Search.sent[HitKey(client.SearchHit{Type: "song", ID: songID})] = job.ID

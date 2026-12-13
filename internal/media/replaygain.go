@@ -973,7 +973,13 @@ func analyzeALACFileLoudness(ctx context.Context, path string) (trackLoudness, b
 	if err != nil {
 		return trackLoudness{}, false, err
 	}
-	layout, err := ammp4.InspectMP4Layout(f, stat.Size())
+	return analyzeALACReaderLoudness(ctx, f, stat.Size(), 0)
+}
+
+// analyzeALACReaderLoudness decodes an already-open progressive ALAC .m4a file
+// handle without reopening the path.
+func analyzeALACReaderLoudness(ctx context.Context, f *os.File, size int64, fallbackSampleRate int) (trackLoudness, bool, error) {
+	layout, err := ammp4.InspectMP4Layout(f, size)
 	if err != nil {
 		return trackLoudness{}, false, fmt.Errorf("inspect ALAC layout: %w", err)
 	}
@@ -993,8 +999,11 @@ func analyzeALACFileLoudness(ctx context.Context, path string) (trackLoudness, b
 	}
 	sampleRate := int(params.SampleRate)
 	if sampleRate <= 0 {
-		if info := readAdoptedAudioInfo(path); info.sampleRate > 0 {
-			sampleRate = info.sampleRate
+		sampleRate = fallbackSampleRate
+	}
+	if sampleRate <= 0 {
+		if info, probeErr := ammp4.ProbeAudioInfo(f, size); probeErr == nil && info.SampleRate > 0 {
+			sampleRate = info.SampleRate
 		}
 	}
 	if sampleRate <= 0 {
@@ -1062,7 +1071,11 @@ func analyzeFLACFileLoudness(ctx context.Context, path string) (trackLoudness, b
 		return trackLoudness{}, false, err
 	}
 	defer f.Close()
-	dec, err := flacpcm.NewDecoder(f)
+	return analyzeFLACReaderLoudness(ctx, f)
+}
+
+func analyzeFLACReaderLoudness(ctx context.Context, r io.Reader) (trackLoudness, bool, error) {
+	dec, err := flacpcm.NewDecoder(r)
 	if err != nil {
 		return trackLoudness{}, false, fmt.Errorf("init FLAC decoder: %w", err)
 	}
@@ -1127,41 +1140,42 @@ func analyzeFLACFileLoudness(ctx context.Context, path string) (trackLoudness, b
 // lossless stereo (FLAC / ALAC), or container ludt / existing ReplayGain tags
 // for lossy stereo M4A. Multichannel Dolby tracks return ok=false.
 func analyzeExistingOutputLoudness(ctx context.Context, path string, durationMS int) (trackLoudness, bool, error) {
-	if isFLACFilePath(path) || isFLACMagic(path) {
+	if isFLACFilePath(path) {
 		return analyzeFLACFileLoudness(ctx, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return trackLoudness{}, false, err
 	}
+	defer f.Close()
+	// Check for fLaC magic on the already-open handle (ReadAt leaves offset at 0)
+	// so misnamed FLAC files do not reopen the path.
+	var magic [4]byte
+	if _, err := f.ReadAt(magic[:], 0); err == nil && string(magic[:]) == "fLaC" {
+		return analyzeFLACReaderLoudness(ctx, f)
+	}
 	stat, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
 		return trackLoudness{}, false, err
 	}
 	info, probeErr := ammp4.ProbeAudioInfo(f, stat.Size())
 	if probeErr != nil {
-		_ = f.Close()
 		return trackLoudness{}, false, probeErr
 	}
 	if !isReplayGainStereoCodec(info.Codec) {
-		_ = f.Close()
 		return trackLoudness{}, false, nil
 	}
 	if info.Codec == "alac" {
-		_ = f.Close()
-		return analyzeALACFileLoudness(ctx, path)
+		return analyzeALACReaderLoudness(ctx, f, stat.Size(), info.SampleRate)
 	}
 
 	durSec := float64(durationMS) / 1000.0
 	if l, ok := ammp4.ReadLoudnessAt(f, stat.Size()); ok {
-		_ = f.Close()
 		tl, valid := trackLoudnessFromAppleLudt(&l, durSec)
 		return tl, valid, nil
 	}
 	// Fallback: read previously written ReplayGain track tags from ilst if ludt was absent.
 	tags, tagErr := ammp4.ReadTags(f, stat.Size())
-	_ = f.Close()
 	if tagErr != nil {
 		return trackLoudness{}, false, nil
 	}
@@ -1195,6 +1209,7 @@ type albumTrackReplayGain struct {
 	durationMS      int
 	loudness        *trackLoudness
 	newlyDownloaded bool
+	headFaststart   bool
 }
 
 type albumReplayGainCollector struct {
@@ -1210,6 +1225,10 @@ func newAlbumReplayGainCollector() *albumReplayGainCollector {
 }
 
 func (c *albumReplayGainCollector) recordDownloaded(path, codec string, durationMS int, l *trackLoudness) {
+	c.recordDownloadedWithLayout(path, codec, durationMS, l, false)
+}
+
+func (c *albumReplayGainCollector) recordDownloadedWithLayout(path, codec string, durationMS int, l *trackLoudness, headFaststart bool) {
 	if c == nil || path == "" {
 		return
 	}
@@ -1230,6 +1249,7 @@ func (c *albumReplayGainCollector) recordDownloaded(path, codec string, duration
 		durationMS:      durationMS,
 		loudness:        cp,
 		newlyDownloaded: true,
+		headFaststart:   headFaststart,
 	}
 }
 
@@ -1379,6 +1399,7 @@ func (d *Downloader) finalizeAlbumReplayGain(ctx context.Context, job domain.Job
 			absPath         string
 			loudness        trackLoudness
 			needsTrackPatch bool
+			knownFaststart  bool
 		}
 		var measured []measuredTarget
 		var measurements []trackLoudness
@@ -1388,8 +1409,9 @@ func (d *Downloader) finalizeAlbumReplayGain(ctx context.Context, job domain.Job
 			}
 			if tf.rec != nil && tf.rec.loudness != nil {
 				measured = append(measured, measuredTarget{
-					absPath:  tf.absPath,
-					loudness: *tf.rec.loudness,
+					absPath:        tf.absPath,
+					loudness:       *tf.rec.loudness,
+					knownFaststart: tf.rec.headFaststart,
 				})
 				measurements = append(measurements, *tf.rec.loudness)
 				continue
@@ -1421,6 +1443,16 @@ func (d *Downloader) finalizeAlbumReplayGain(ctx context.Context, job domain.Job
 		albumGainStr := formatReplayGainDB(albumGainDB)
 		albumPeakStr := formatReplayGainPeak(albumPeak)
 		span := logging.BeginPerfSpan(ctx, d.logger, "replaygain_album_patch", "slot", slot, "tracks", len(measured))
+		fastPatcher, hasFastPatcher := backend.(interface {
+			patchReplayGainFast(context.Context, string, replayGainTags, bool, bool) error
+		})
+		if hasFastPatcher {
+			paths := make([]string, len(measured))
+			for i, mt := range measured {
+				paths[i] = mt.absPath
+			}
+			removeStagedFilePartsBatch(paths)
+		}
 		for _, mt := range measured {
 			if ctx.Err() != nil {
 				span.End("err", ctx.Err().Error())
@@ -1434,9 +1466,15 @@ func (d *Downloader) finalizeAlbumReplayGain(ctx context.Context, job domain.Job
 				rg.TrackGain = formatReplayGainDB(mt.loudness.trackGainDB())
 				rg.TrackPeak = formatReplayGainPeak(mt.loudness.Peak)
 			}
-			if err := backend.patchReplayGain(ctx, mt.absPath, rg); err != nil {
+			var patchErr error
+			if hasFastPatcher {
+				patchErr = fastPatcher.patchReplayGainFast(ctx, mt.absPath, rg, mt.knownFaststart, true)
+			} else {
+				patchErr = backend.patchReplayGain(ctx, mt.absPath, rg)
+			}
+			if patchErr != nil {
 				log.Warn("replaygain: patch album tags failed",
-					"job_id", job.ID, "slot", slot, "path", mt.absPath, "error", err)
+					"job_id", job.ID, "slot", slot, "path", mt.absPath, "error", patchErr)
 			}
 		}
 		span.End()
@@ -1468,6 +1506,7 @@ func (d *Downloader) finalizeOneOffAlbumReplayGain(ctx context.Context) {
 		absPath         string
 		loudness        trackLoudness
 		needsTrackPatch bool
+		knownFaststart  bool
 	}
 	var measured []measuredTarget
 	var measurements []trackLoudness
@@ -1480,7 +1519,7 @@ func (d *Downloader) finalizeOneOffAlbumReplayGain(ctx context.Context) {
 			continue
 		}
 		if r.loudness != nil {
-			measured = append(measured, measuredTarget{absPath: r.path, loudness: *r.loudness})
+			measured = append(measured, measuredTarget{absPath: r.path, loudness: *r.loudness, knownFaststart: r.headFaststart})
 			measurements = append(measurements, *r.loudness)
 			continue
 		}
@@ -1508,6 +1547,16 @@ func (d *Downloader) finalizeOneOffAlbumReplayGain(ctx context.Context) {
 	albumGainStr := formatReplayGainDB(albumGainDB)
 	albumPeakStr := formatReplayGainPeak(albumPeak)
 	backend := d.backend()
+	fastPatcher, hasFastPatcher := backend.(interface {
+		patchReplayGainFast(context.Context, string, replayGainTags, bool, bool) error
+	})
+	if hasFastPatcher {
+		paths := make([]string, len(measured))
+		for i, mt := range measured {
+			paths[i] = mt.absPath
+		}
+		removeStagedFilePartsBatch(paths)
+	}
 	for _, mt := range measured {
 		if ctx.Err() != nil {
 			return
@@ -1520,8 +1569,14 @@ func (d *Downloader) finalizeOneOffAlbumReplayGain(ctx context.Context) {
 			rg.TrackGain = formatReplayGainDB(mt.loudness.trackGainDB())
 			rg.TrackPeak = formatReplayGainPeak(mt.loudness.Peak)
 		}
-		if err := backend.patchReplayGain(ctx, mt.absPath, rg); err != nil {
-			log.Warn("replaygain: patch album tags failed", "path", mt.absPath, "error", err)
+		var patchErr error
+		if hasFastPatcher {
+			patchErr = fastPatcher.patchReplayGainFast(ctx, mt.absPath, rg, mt.knownFaststart, true)
+		} else {
+			patchErr = backend.patchReplayGain(ctx, mt.absPath, rg)
+		}
+		if patchErr != nil {
+			log.Warn("replaygain: patch album tags failed", "path", mt.absPath, "error", patchErr)
 		}
 	}
 }

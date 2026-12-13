@@ -698,6 +698,17 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 	if res.pcmLoudness == nil {
 		t.Fatal("expected inline pcmLoudness from progressive M4A ALAC SampleObserver")
 	}
+	if !res.headFaststart {
+		t.Fatal("expected res.headFaststart = true for head-reserved progressive M4A")
+	}
+	// Verify analyzeExistingOutputLoudness single-open ALAC path matches inline analysis.
+	diskL, ok, err := analyzeExistingOutputLoudness(context.Background(), m4aPath, 8000)
+	if err != nil || !ok {
+		t.Fatalf("analyzeExistingOutputLoudness(alac) = (%+v, %v, %v), want ok", diskL, ok, err)
+	}
+	if math.Abs(diskL.LUFS-res.pcmLoudness.LUFS) > 0.01 || math.Abs(diskL.Peak-res.pcmLoudness.Peak) > 1e-6 {
+		t.Fatalf("single-open ALAC loudness %+v != inline %+v", diskL, *res.pcmLoudness)
+	}
 
 	// Disk-based parallel analysis must match inline SampleObserver bit-for-bit.
 	diskRes, ok, err := analyzeALACFileLoudness(context.Background(), m4aPath)

@@ -20,8 +20,7 @@ type queueMove struct {
 // lowest queue_order first. A move waiting for its answer already shows in
 // its new place.
 func (s *Store) Queued() []*Job {
-	key := s.jobsStamp()
-	if s.queuedValid && s.queuedKey == key {
+	if s.queuedValid && s.queuedVer == s.jobsVer {
 		return s.queuedCache
 	}
 	var out []*Job
@@ -47,7 +46,7 @@ func (s *Store) Queued() []*Job {
 			return oka && !okb
 		})
 	}
-	s.queuedKey, s.queuedValid, s.queuedCache = key, true, out
+	s.queuedVer, s.queuedValid, s.queuedCache = s.jobsVer, true, out
 	return out
 }
 

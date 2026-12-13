@@ -139,14 +139,21 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		cancelCover     context.CancelCauseFunc
 		coverDetached   bool
 		stopCoverWarmup func()
+		alreadyOnDisk   []bool
 	)
+	if plan.Scope != jobs.ScopeLyrics {
+		alreadyOnDisk = make([]bool, len(runs))
+		for i, run := range runs {
+			alreadyOnDisk[i] = run.isAlreadyOnDisk()
+		}
+	}
 	if plan.Scope == jobs.ScopeAudio {
 		var flushRoutes func()
 		ctx, flushRoutes = d.attachRouteTracker(ctx, job.ID, reporter)
 		defer flushRoutes()
 		plannedTracks := make([]applemusic.Song, 0, len(runs))
-		for _, run := range runs {
-			if !run.isAlreadyOnDisk() {
+		for i, run := range runs {
+			if !alreadyOnDisk[i] {
 				plannedTracks = append(plannedTracks, run.initial)
 			}
 		}
@@ -198,8 +205,8 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		// that will not be immediately adopted from disk.
 		metadata := runs[0].metadata
 		needed := make([]applemusic.Song, 0, len(runs))
-		for _, run := range runs {
-			if !run.isAlreadyOnDisk() {
+		for i, run := range runs {
+			if !alreadyOnDisk[i] {
 				needed = append(needed, run.initial)
 			}
 		}
