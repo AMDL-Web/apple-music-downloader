@@ -397,12 +397,31 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 	colorAnim := ui.NewAnimated(initColor, ui.Smooth)
 	shownPlayer := ui.NewSignal(initPlayer)
 
+	artIDOf := func(cv Cover) artIdentity {
+		if cv.ArtTemplate == "" || cv.HoldArt == nil {
+			return artIdentity{}
+		}
+		if cv.ArtKey != nil {
+			k, b := cv.ArtKey(cv.ArtTemplate, cv.ArtPx)
+			return artIdentity{key: k, bucket: b, hasArt: k != ""}
+		}
+		return artIdentity{key: cv.ArtTemplate, bucket: cv.ArtPx, hasArt: true}
+	}
+
 	var heldSig *ui.Signal[*ui.Signal[ui.ImageSource]]
 	var prevImg *ui.Signal[ui.ImageSource]
 	if cv0.HoldArt != nil {
-		heldSig = ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
-		prevImg = ui.NewSignal[ui.ImageSource](nil)
+		// Acquire the initial artwork hold synchronously during mount so covers
+		// already decoded in cache start at revealAnim=1 with zero 1-frame
+		// placeholder flash (matching showStaticCover).
+		curID := artIDOf(cv0)
+		var initSig *ui.Signal[ui.ImageSource]
 		var holdRel func()
+		if curID.hasArt {
+			initSig, holdRel = cv0.HoldArt(cv0.ArtTemplate, cv0.ArtPx)
+		}
+		heldSig = ui.NewSignal[*ui.Signal[ui.ImageSource]](initSig)
+		prevImg = ui.NewSignal[ui.ImageSource](nil)
 		ui.OnCleanup(func() {
 			if holdRel != nil {
 				holdRel()
@@ -410,16 +429,13 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 			}
 		})
 		ui.Watch(func() artIdentity {
-			cv := read()
-			if cv.ArtTemplate == "" || cv.HoldArt == nil {
-				return artIdentity{}
+			return artIDOf(read())
+		}, func(next, _ artIdentity) {
+			if next == curID {
+				return
 			}
-			if cv.ArtKey != nil {
-				k, b := cv.ArtKey(cv.ArtTemplate, cv.ArtPx)
-				return artIdentity{key: k, bucket: b, hasArt: k != ""}
-			}
-			return artIdentity{key: cv.ArtTemplate, bucket: cv.ArtPx, hasArt: true}
-		}, func(next, prev artIdentity) {
+			prev := curID
+			curID = next
 			var carry ui.ImageSource
 			if next.hasArt && prev.hasArt && next.key == prev.key {
 				if cur := heldSig.Peek(); cur != nil {

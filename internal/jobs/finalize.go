@@ -138,10 +138,24 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 // under m.mu, which run()'s claim and Cancel's queued path also hold, so a job
 // cannot start (or finish) finalizing between the check and the delete.
 func (m *Manager) Delete(ctx context.Context, jobID string) error {
+	deleted, err := m.deleteJobUnpublished(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	// Broadcast the persisted tombstone so live overview subscribers can drop the
+	// job immediately; missed broadcasts are replayed from run_events by cursor.
+	m.hub.Publish(deleted)
+	logging.FromContext(ctx, m.logger).Info("job deleted", "job_id", jobID)
+	return nil
+}
+
+// deleteJobUnpublished removes a terminal job and returns its persisted
+// tombstone event without waking overview SSE subscribers yet.
+func (m *Manager) deleteJobUnpublished(ctx context.Context, jobID string) (domain.Event, error) {
 	m.mu.Lock()
 	if m.cancels[jobID] != nil || m.finalizing[jobID] || m.hooks.Pending(jobID) {
 		m.mu.Unlock()
-		return db.ErrJobNotTerminal
+		return domain.Event{}, db.ErrJobNotTerminal
 	}
 	// The full row is only needed to locate leftover artifacts. A terminal row
 	// whose persisted overrides no longer decode must stay deletable — its
@@ -150,23 +164,19 @@ func (m *Manager) Delete(ctx context.Context, jobID string) error {
 	job, jobErr := m.store.GetJob(ctx, jobID)
 	if jobErr != nil && errors.Is(jobErr, sql.ErrNoRows) {
 		m.mu.Unlock()
-		return db.ErrJobNotFound
+		return domain.Event{}, db.ErrJobNotFound
 	}
 	deleted, err := m.store.DeleteJob(ctx, jobID)
 	m.mu.Unlock()
 	if err != nil {
-		return err
+		return domain.Event{}, err
 	}
 	if jobErr != nil {
 		logging.FromContext(ctx, m.logger).Warn("job deleted without artifact cleanup", "job_id", jobID, "error", jobErr)
 	} else if cleaner, ok := m.processor.(ArtifactCleaner); ok {
 		cleaner.CleanupJobArtifacts(job)
 	}
-	// Broadcast the persisted tombstone so live overview subscribers can drop the
-	// job immediately; missed broadcasts are replayed from run_events by cursor.
-	m.hub.Publish(deleted)
-	logging.FromContext(ctx, m.logger).Info("job deleted", "job_id", jobID)
-	return nil
+	return deleted, nil
 }
 
 // run processes a job claimNext marked running under ctx, whose cancel func

@@ -1,11 +1,16 @@
 package ui
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func TestQueueClearButtonAndConfirmDialog(t *testing.T) {
@@ -68,4 +73,327 @@ func TestQueueClearButtonAndConfirmDialog(t *testing.T) {
 	}
 	tt.Frame()
 	run(func() bool { return a.Store.QueueCount(2) == 0 })
+}
+
+// TestQueueClearAllCollapsesShowcaseSmoothly verifies that clearing all history
+// under PageMotion=true smoothly collapses the top hero+recentWall showcase
+// over multiple frames instead of snapping the Queue toolbar ~314px in 1 frame.
+func TestQueueClearAllCollapsesShowcaseSmoothly(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabAll)
+
+	now := time.Now()
+	t1, t2 := now.Add(-1*time.Minute), now.Add(-2*time.Minute)
+	j1 := domain.Job{
+		ID: "j1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a1",
+		Title: "Album One", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "3050a0", TotalItems: 8, CompletedItems: 8,
+		CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	j2 := domain.Job{
+		ID: "j2", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a2",
+		Title: "Album Two", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "a03050", TotalItems: 10, CompletedItems: 10,
+		CreatedAt: t2, UpdatedAt: t2, FinishedAt: &t2,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    []domain.Job{j1, j2},
+	})
+	rec1 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album One", By: "Artist", ResolvedAt: true, ActivityAt: t1}
+	rec1.State, rec1.TracksDone, rec1.TracksWanted = domain.RecordComplete, 8, 8
+	rec2 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, Name: "Album Two", By: "Artist", ResolvedAt: true, ActivityAt: t2}
+	rec2.State, rec2.TracksDone, rec2.TracksWanted = domain.RecordComplete, 10, 10
+	a.Store.SeedQueue([]store.Record{rec1, rec2})
+	a.Sync()
+
+	// Start on Done so Clear All also exercises resetting back to TabAll.
+	a.Tab = int(store.TabDone)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 12 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	barBefore, ok := tt.Find(locales.QueueTabAll())
+	if !ok {
+		t.Fatalf("expected Queue toolbar tab before clear")
+	}
+	if barBefore.Y < 250 {
+		t.Fatalf("expected showcase above Queue toolbar before clear, got tab Y=%.1f", barBefore.Y)
+	}
+
+	// Atomically clear all history (matching ClearHistory / batched SSE).
+	a.Store.ApplySnapshot(client.DownloadList{})
+	a.Store.SeedQueue(nil)
+	a.Sync()
+
+	// Mid-collapse: showcase + toolbar collapse smoothly together, so the
+	// centered empty state enters below its final centered Y and glides upward.
+	tt.Advance(60 * time.Millisecond)
+	emptyMid, ok := tt.Find(locales.StateNothingDownloading())
+	if !ok {
+		t.Fatalf("expected empty state mid-collapse")
+	}
+
+	// Settle completely.
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if _, ok := tt.Find(locales.QueueTabAll()); ok {
+		t.Fatalf("expected Queue filter capsule to hide when queue is completely empty")
+	}
+	emptyAfter, ok := tt.Find(locales.StateNothingDownloading())
+	if !ok {
+		t.Fatalf("expected empty state after collapse")
+	}
+	if _, ok := tt.Find(locales.StateNewDownload()); !ok {
+		t.Fatalf("expected New download action on empty queue after clearing from Done")
+	}
+	if !(emptyMid.Y > emptyAfter.Y+20) {
+		t.Fatalf("expected smooth upward glide of empty state during header collapse: mid=%.1f after=%.1f", emptyMid.Y, emptyAfter.Y)
+	}
+}
+
+// TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce verifies that when a
+// running download finishes while another queued job starts 16ms later:
+//  1. The Queue toolbar Y stays constant (0px shift between hero and latestHero).
+//  2. The 16ms handoff gap does not flash latestHero ("Latest download").
+//  3. Existing earlier completed rows below do not drop down +65px (yoyo bounce).
+func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabAll)
+
+	now := time.Now()
+	tOld := now.Add(-5 * time.Minute)
+	order0 := int64(0)
+	runJob := domain.Job{
+		ID: "j-run", Type: "album", Status: domain.JobRunning,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a-run",
+		Title: "Running Album", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "3060c0", TotalItems: 10, CompletedItems: 9,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	queuedJob := domain.Job{
+		ID: "j-q", Type: "album", Status: domain.JobQueued,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a-q",
+		Title: "Queued Album", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "30a060", TotalItems: 8, QueueOrder: &order0,
+		CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+	}
+	oldJob := domain.Job{
+		ID: "j-old", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a-old",
+		Title: "Earlier Album", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "a03050", TotalItems: 6, CompletedItems: 6,
+		CreatedAt: tOld, UpdatedAt: tOld, FinishedAt: &tOld,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Completed: 1, Total: 3},
+		Downloads:    []domain.Job{runJob, queuedJob, oldJob},
+	})
+	oldRec := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a-old"}, Name: "Earlier Album", By: "Artist", ResolvedAt: true, ActivityAt: tOld}
+	oldRec.State, oldRec.TracksDone, oldRec.TracksWanted = domain.RecordComplete, 6, 6
+	a.Store.SeedQueue([]store.Record{oldRec})
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 900)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 15 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	bar0, ok := tt.Find(locales.QueueTabAll())
+	if !ok {
+		t.Fatal("missing Queue toolbar before finish")
+	}
+	earlierRow0, ok := tt.Find("Earlier Album")
+	if !ok {
+		t.Fatal("missing Earlier Album row before finish")
+	}
+
+	// Step 1: Running job completes 16ms before the queued job is marked running.
+	finAt := now.Add(2 * time.Second)
+	runDone := runJob
+	runDone.Status = domain.JobCompleted
+	runDone.CompletedItems = 10
+	runDone.FinishedAt = &finAt
+	runDone.UpdatedAt = finAt
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &runDone,
+		StatusCounts: domain.JobStatusCounts{Queued: 1, Completed: 2, Total: 3},
+	})
+	doneRec := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a-run"}, Name: "Running Album", By: "Artist", ResolvedAt: true, ActivityAt: finAt}
+	doneRec.State, doneRec.TracksDone, doneRec.TracksWanted = domain.RecordComplete, 10, 10
+	a.Store.SeedQueue([]store.Record{doneRec, oldRec})
+	a.Sync()
+
+	tt.Advance(16 * time.Millisecond)
+
+	// During the 16ms handoff gap, latestHero must NOT flash and toolbar Y must not shift.
+	if a.effectiveNowJob() == nil {
+		t.Fatal("expected effectiveNowJob handoff hold during 16ms queued promotion gap")
+	}
+	if barGap, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(barGap.Y-bar0.Y)) > 0.5 {
+		t.Fatalf("toolbar Y jumped during handoff gap: before=%.1f gap=%.1f", bar0.Y, barGap.Y)
+	}
+	if rGap, ok := tt.Find("Earlier Album"); ok && rGap.Y > earlierRow0.Y+8 {
+		t.Fatalf("Earlier Album dropped down on completion (yoyo bounce): before=%.1f gap=%.1f", earlierRow0.Y, rGap.Y)
+	}
+
+	// Step 2: Queued job promotes to running 16ms later.
+	qRunning := queuedJob
+	qRunning.Status = domain.JobRunning
+	qRunning.QueueOrder = nil
+	qRunning.UpdatedAt = finAt.Add(16 * time.Millisecond)
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &qRunning,
+		StatusCounts: domain.JobStatusCounts{Running: 1, Completed: 2, Total: 3},
+	})
+	a.Sync()
+
+	// Advance through the slide animation and verify zero toolbar jitter and zero downward yoyo.
+	for i := range 20 {
+		tt.Advance(16 * time.Millisecond)
+		if bar, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(bar.Y-bar0.Y)) > 0.5 {
+			t.Fatalf("frame %d: toolbar Y drifted: before=%.1f now=%.1f", i, bar0.Y, bar.Y)
+		}
+		if r, ok := tt.Find("Earlier Album"); ok && r.Y > earlierRow0.Y+8 {
+			t.Fatalf("frame %d: Earlier Album dropped down (yoyo bounce): before=%.1f now=%.1f", i, earlierRow0.Y, r.Y)
+		}
+	}
+
+	// Step 3: Last running job completes -> latestHero must keep exact same toolbar Y (0px shift).
+	finAt2 := finAt.Add(time.Second)
+	qDone := qRunning
+	qDone.Status = domain.JobCompleted
+	qDone.CompletedItems = 8
+	qDone.FinishedAt = &finAt2
+	qDone.UpdatedAt = finAt2
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &qDone,
+		StatusCounts: domain.JobStatusCounts{Completed: 3, Total: 3},
+	})
+	doneRec2 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a-q"}, Name: "Queued Album", By: "Artist", ResolvedAt: true, ActivityAt: finAt2}
+	doneRec2.State, doneRec2.TracksDone, doneRec2.TracksWanted = domain.RecordComplete, 8, 8
+	a.Store.SeedQueue([]store.Record{doneRec2, doneRec, oldRec})
+	a.Sync()
+
+	for i := range 20 {
+		tt.Advance(16 * time.Millisecond)
+		if bar, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(bar.Y-bar0.Y)) > 0.5 {
+			t.Fatalf("after last finish frame %d: toolbar Y drifted: before=%.1f now=%.1f", i, bar0.Y, bar.Y)
+		}
+	}
+}
+
+// TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam verifies that switching to an
+// empty filter tab (e.g. Active 0 or Failed 0) while a vibrant hero backdrop
+// sits above leaves zero leaked backdrop glow below the Queue toolbar and a
+// smooth gradient across the toolbar's upper edge.
+func TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = false
+	a.FlatBackdrop = false
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabActive)
+
+	now := time.Now()
+	t1, t2 := now.Add(-1*time.Minute), now.Add(-2*time.Minute)
+	j1 := domain.Job{
+		ID: "j1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a1",
+		Title: "Album One", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "2868d8", TotalItems: 8, CompletedItems: 8,
+		CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	j2 := domain.Job{
+		ID: "j2", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "a2",
+		Title: "Album Two", ArtistName: "Artist", Storefront: "jp",
+		ArtworkBgColor: "4080e0", TotalItems: 10, CompletedItems: 10,
+		CreatedAt: t2, UpdatedAt: t2, FinishedAt: &t2,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    []domain.Job{j1, j2},
+	})
+	rec1 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album One", By: "Artist", ResolvedAt: true, ActivityAt: t1}
+	rec1.State, rec1.TracksDone, rec1.TracksWanted = domain.RecordComplete, 8, 8
+	rec2 := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, Name: "Album Two", By: "Artist", ResolvedAt: true, ActivityAt: t2}
+	rec2.State, rec2.TracksDone, rec2.TracksWanted = domain.RecordComplete, 10, 10
+	a.Store.SeedQueue([]store.Record{rec1, rec2})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 20 {
+		tt.Advance(25 * time.Millisecond)
+	}
+
+	bar, ok := tt.Find(locales.QueueTabAll())
+	if !ok {
+		t.Fatalf("expected Queue toolbar tab")
+	}
+	img := tt.Image()
+	// Sample an open background column to the right of the tab pills and left
+	// of the Clear button, plus one right below the Queue title on the left.
+	ground := img.RGBAAt(900, 760)
+	barBottom := int(math.Ceil(float64(bar.Y + bar.H + 10)))
+
+	// 1. Below the toolbar (barBottom .. 560, where the 560-DIP backdrop still
+	//    extends behind queue-stage), every background pixel must match Ground
+	//    with zero leaked backdrop glow seam.
+	for _, x := range []int{250, 520, 860} {
+		for y := barBottom + 2; y <= 560; y += 6 {
+			px := img.RGBAAt(x, y)
+			dr := absInt(int(px.R) - int(ground.R))
+			dg := absInt(int(px.G) - int(ground.G))
+			db := absInt(int(px.B) - int(ground.B))
+			if dr > 2 || dg > 2 || db > 2 {
+				t.Fatalf("backdrop glow leaked below toolbar at (%d,%d): got rgb(%d,%d,%d), ground rgb(%d,%d,%d) (barBottom=%d)",
+					x, y, px.R, px.G, px.B, ground.R, ground.G, ground.B, barBottom)
+			}
+		}
+	}
+
+	// 2. Along the open column x=860 across the 160-DIP feather down to
+	//    barBottom, adjacent 2px rows must have no sudden step/crease (> 3/255).
+	prev := img.RGBAAt(860, barBottom-int(queueGroundFeatherH))
+	for y := barBottom - int(queueGroundFeatherH) + 2; y <= barBottom+4; y += 2 {
+		cur := img.RGBAAt(860, y)
+		step := max(absInt(int(cur.R)-int(prev.R)), max(absInt(int(cur.G)-int(prev.G)), absInt(int(cur.B)-int(prev.B))))
+		if step > 3 {
+			t.Fatalf("abrupt gradient step at y=%d (barBottom=%d): prev=rgb(%d,%d,%d) cur=rgb(%d,%d,%d)",
+				y, barBottom, prev.R, prev.G, prev.B, cur.R, cur.G, cur.B)
+		}
+		prev = cur
+	}
 }

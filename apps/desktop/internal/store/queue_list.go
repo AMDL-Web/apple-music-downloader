@@ -251,9 +251,182 @@ func (s *Store) ClearHistory(scope string) {
 			default:
 				s.setNotice(locales.StoreClearedRecords(removed), false)
 			}
+			if removed > 0 && res.SkippedActive == 0 {
+				s.applyClearedHistory(scope)
+			}
 			s.recordsChanged()
 		})
 	}()
+}
+
+// applyClearedHistory reconciles local jobs, queue rows, record marks and tab
+// counts synchronously in the same UI frame as ClearHistory's response toast so
+// the screen never displays stale hero/wall/rows while waiting for SSE or
+// follow-up HTTP refreshes, and never flashes intermediate states. Only called
+// when SkippedActive == 0 so hook-protected or finalizing terminal downloads
+// retained by the server are left to authoritative SSE tombstones.
+func (s *Store) applyClearedHistory(scope string) {
+	q := &s.Queue
+	recordMatchesScope := func(r *Record) bool {
+		if r == nil || s.LiveRun(r) != nil {
+			return false
+		}
+		switch scope {
+		case "completed":
+			return r.State == domain.RecordComplete
+		case "failed":
+			return failedOf(*r)
+		case "all":
+			return true
+		default:
+			return false
+		}
+	}
+	runMatchesScope := func(j *Job) bool {
+		if j == nil || !j.Status.IsTerminal() {
+			return false
+		}
+		if j.ResourceID != "" {
+			ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+			if r := q.Find(ref); r != nil {
+				return recordMatchesScope(r)
+			}
+			if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID != "" {
+				if live := s.byID[m.ActiveJobID]; live != nil && !live.Status.IsTerminal() {
+					return false
+				}
+			}
+		}
+		switch scope {
+		case "completed":
+			return j.Status == domain.JobCompleted
+		case "failed":
+			return j.Status == domain.JobFailed
+		case "all":
+			return true
+		default:
+			return false
+		}
+	}
+
+	// Collect cleared record refs first before pruning tabs/jobs.
+	clearedRefs := map[domain.ResourceRef]bool{}
+	for t := TabAll; t <= TabFailed; t++ {
+		if t == TabActive {
+			continue
+		}
+		for i := range q.tabs[t].streams[:streamStations] {
+			for _, row := range q.tabs[t].streams[i].items {
+				if recordMatchesScope(row.Record) {
+					clearedRefs[row.Record.Ref] = true
+				}
+			}
+		}
+	}
+
+	// Prune matching terminal jobs from the live feed snapshot.
+	keptJobs := s.Jobs[:0]
+	for _, j := range s.Jobs {
+		drop := runMatchesScope(j)
+		if !drop && j.ResourceID != "" {
+			ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+			if clearedRefs[ref] && j.Status.IsTerminal() {
+				drop = true
+			}
+		}
+		if !drop {
+			keptJobs = append(keptJobs, j)
+			continue
+		}
+		delete(s.byID, j.ID)
+		s.Search.gone[j.ID] = true
+		delete(s.Selection, j.ID)
+		delete(s.notified, j.ID)
+		if cancel := s.followers[j.ID]; cancel != nil {
+			cancel()
+			delete(s.followers, j.ID)
+			delete(s.histories, j.ID)
+		}
+		if s.DetailID == j.ID {
+			s.DetailID = ""
+		}
+		switch j.Status {
+		case domain.JobCompleted:
+			s.Counts.Completed = max(0, s.Counts.Completed-1)
+		case domain.JobFailed:
+			s.Counts.Failed = max(0, s.Counts.Failed-1)
+		case domain.JobCancelled:
+			s.Counts.Cancelled = max(0, s.Counts.Cancelled-1)
+		}
+		s.Counts.Total = max(0, s.Counts.Total-1)
+	}
+	s.Jobs = keptJobs
+
+	// Prune matching rows from every loaded queue tab.
+	for t := TabAll; t <= TabFailed; t++ {
+		if t == TabActive {
+			continue
+		}
+		for i := range q.tabs[t].streams {
+			st := &q.tabs[t].streams[i]
+			kept := st.items[:0]
+			dropped := 0
+			for _, row := range st.items {
+				drop := false
+				if row.Record != nil {
+					drop = clearedRefs[row.Record.Ref] || recordMatchesScope(row.Record)
+				} else if row.Run != nil {
+					drop = runMatchesScope(row.Run)
+				}
+				if drop {
+					dropped++
+					continue
+				}
+				kept = append(kept, row)
+			}
+			st.items = kept
+			if scope == "all" || (scope == "completed" && t == TabDone) || (scope == "failed" && t == TabFailed) {
+				st.total = len(st.items)
+			} else {
+				st.total = max(len(st.items), st.total-dropped)
+			}
+		}
+	}
+
+	// Forget removed record marks and library entries.
+	for ref := range clearedRefs {
+		delete(s.Records.marks, ref)
+		s.Records.gone[ref] = true
+		delete(s.Library.Kept, ref.ID)
+		delete(s.Library.Marks, ref)
+		s.Library.recordForgotten(ref)
+		s.markRecordDirty(ref)
+		if ref.Kind == domain.ResourceAlbum || ref.Kind == domain.ResourcePlaylist {
+			s.albumMoved(ref)
+		}
+		s.songsMoved(ref)
+	}
+
+	if scope == "failed" || scope == "all" {
+		q.Adds = q.Adds[:0]
+	}
+	// Clear cached summary so QueueClearCounts immediately reflects the pruned
+	// counts instead of keeping stale pre-clear totals until LibrarySummary lands.
+	q.Summary = nil
+	switch scope {
+	case "all":
+		q.done, q.failed, q.history, q.stationTerm = 0, 0, 0, 0
+	case "completed":
+		q.history = max(0, q.history-q.done)
+		q.done = 0
+	case "failed":
+		q.history = max(0, q.history-q.failed)
+		q.failed = 0
+	}
+	s.dirty.AllJobs = true
+	s.markDirty(DirtyJobs | DirtyJobStatus | DirtyQueue | DirtyRecords | DirtySummary | DirtyLibrary)
+	s.bumpJobs()
+	s.bumpQueue()
 }
 
 // SetCounts sets the counts of Done and Failed as a read would; tests use

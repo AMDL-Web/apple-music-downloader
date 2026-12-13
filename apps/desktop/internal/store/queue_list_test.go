@@ -274,3 +274,148 @@ func TestTheStoreIsNotLoadedWhileATabIsStillBeingRead(t *testing.T) {
 		t.Errorf("loaded with All %v, want ready", st)
 	}
 }
+
+// TestClearHistoryPrunesLocalStateSynchronouslyWithNotice verifies that
+// ClearHistory prunes cleared terminal jobs, queue rows, and tab counts in the
+// same UI turn that sets Store.Notice (before SSE or follow-up HTTP reads land),
+// eliminating the 1-frame toast-over-stale-records flicker while preserving
+// active runs.
+func TestClearHistoryPrunesLocalStateSynchronouslyWithNotice(t *testing.T) {
+	t.Parallel()
+	holdRefresh := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(holdRefresh) }) }
+	t.Cleanup(release)
+
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/downloads/clear" && r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(client.ClearDownloadsResult{
+				RemovedRecords: 2,
+				SkippedActive:  0,
+			})
+			return
+		}
+		// Hold follow-up recordsChanged() reads so we inspect the exact state
+		// on the ClearHistory response frame itself.
+		select {
+		case <-holdRefresh:
+		case <-r.Context().Done():
+		}
+		switch r.URL.Path {
+		case "/api/v1/library/albums", "/api/v1/library/playlists":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		case "/api/v1/downloads":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
+		case "/api/v1/library/summary":
+			_ = json.NewEncoder(w).Encode(client.LibrarySummary{})
+		case "/api/v1/library/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, h)
+	now := time.Now()
+	s.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads: []domain.Job{
+			{ID: "j1", Type: "album", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "a1", Title: "Album 1", CreatedAt: now, UpdatedAt: now, FinishedAt: &now},
+			{ID: "j2", Type: "album", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "a2", Title: "Album 2", CreatedAt: now.Add(-time.Minute), UpdatedAt: now, FinishedAt: &now},
+		},
+	})
+	rec1 := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album 1", ActivityAt: now}
+	rec1.State, rec1.TracksDone, rec1.TracksWanted = domain.RecordComplete, 10, 10
+	rec2 := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, Name: "Album 2", ActivityAt: now.Add(-time.Minute)}
+	rec2.State, rec2.TracksDone, rec2.TracksWanted = domain.RecordComplete, 8, 8
+	s.SeedQueue([]Record{rec1, rec2})
+	sum := client.LibrarySummary{}
+	sum.Albums.Total = 2
+	sum.Albums.States = map[domain.RecordState]int{domain.RecordComplete: 2}
+	s.Queue.Summary = &sum
+
+	s.ClearHistory("all")
+	settle(func() bool { return s.Notice.Text != "" })
+
+	// On the exact turn Notice appears, before any SSE or follow-up HTTP lands:
+	if got := len(s.Finished()); got != 0 {
+		t.Fatalf("Finished() = %d when Notice appeared, want 0 (stale hero flash)", got)
+	}
+	if rows, _ := s.QueueRows(TabAll); len(rows) != 0 {
+		t.Fatalf("QueueRows(TabAll) = %d when Notice appeared, want 0 (stale list flash)", len(rows))
+	}
+	if got := s.QueueCount(TabDone); got != 0 {
+		t.Fatalf("QueueCount(TabDone) = %d when Notice appeared, want 0", got)
+	}
+	if got := s.QueueClearCounts().History; got != 0 {
+		t.Fatalf("QueueClearCounts().History = %d when Notice appeared, want 0 (stale Clear button)", got)
+	}
+}
+
+// TestClearHistoryPreservesHookProtectedDownloadWhenSkippedActive verifies
+// that when ClearDownloads reports SkippedActive > 0 (e.g. a completed download
+// whose post-download hook is still pending), ClearHistory does not
+// optimistically discard retained terminal jobs from s.Jobs and instead lets
+// authoritative SSE tombstones remove only the records the server deleted.
+func TestClearHistoryPreservesHookProtectedDownloadWhenSkippedActive(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	seedDownloads := []domain.Job{
+		{ID: "j-hook", Type: "album", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "a-hook", Title: "Hook Protected", CreatedAt: now, UpdatedAt: now, FinishedAt: &now},
+		{ID: "j-del", Type: "album", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "a-del", Title: "Deleted Album", CreatedAt: now.Add(-time.Minute), UpdatedAt: now, FinishedAt: &now},
+	}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/downloads/clear":
+			_ = json.NewEncoder(w).Encode(client.ClearDownloadsResult{
+				RemovedRecords: 1,
+				SkippedActive:  1,
+			})
+		case "/api/v1/library/albums", "/api/v1/library/playlists":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		case "/api/v1/downloads":
+			if r.URL.Query().Get("no_record") == "true" {
+				_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.DownloadList{
+				StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+				Downloads:    seedDownloads,
+			})
+		case "/api/v1/library/summary":
+			_ = json.NewEncoder(w).Encode(client.LibrarySummary{})
+		case "/api/v1/library/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, h)
+	s.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    seedDownloads,
+	})
+	recHook := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a-hook"}, Name: "Hook Protected", ActivityAt: now}
+	recHook.State, recHook.TracksDone, recHook.TracksWanted = domain.RecordComplete, 10, 10
+	recDel := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a-del"}, Name: "Deleted Album", ActivityAt: now.Add(-time.Minute)}
+	recDel.State, recDel.TracksDone, recDel.TracksWanted = domain.RecordComplete, 8, 8
+	s.SeedQueue([]Record{recHook, recDel})
+
+	s.ClearHistory("all")
+	settle(func() bool { return s.Notice.Text != "" })
+
+	// The hook-protected completed job must remain in Finished() until/unless
+	// an authoritative download_deleted SSE arrives for it.
+	if s.Job("j-hook") == nil {
+		t.Fatal("hook-protected completed job was dropped locally when SkippedActive > 0")
+	}
+	// Applying the server's authoritative deletion for j-del removes only j-del.
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "download_deleted", JobID: "j-del", StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1}})
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "resource_deleted", ResourceKind: domain.ResourceAlbum, ResourceID: "a-del", StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1}})
+	if fin := s.Finished(); len(fin) != 1 || fin[0].ID != "j-hook" {
+		t.Fatalf("Finished() = %+v, want only j-hook retained", fin)
+	}
+}

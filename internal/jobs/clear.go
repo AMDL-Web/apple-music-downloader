@@ -155,17 +155,29 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 	}
 
 	// Remove records that have no downloaded tracks yet; keep partially
-	// downloaded records paused so their progress stays tracked.
+	// downloaded records paused so their progress stays tracked. Defer hub
+	// publication until the whole batch has been written so overview SSE
+	// clients receive every removal in a single flush instead of flashing
+	// through intermediate states.
+	var (
+		tombstones  []domain.Event
+		changedRefs []domain.ResourceRef
+	)
+	defer func() {
+		m.publishClearBatch(ctx, tombstones, changedRefs)
+	}()
 	for _, key := range touchedRecords {
 		hasDone, err := m.store.RecordHasDoneFiles(ctx, key.kind, key.id)
 		if err != nil {
 			return out, err
 		}
 		if !hasDone {
-			err := m.DeleteRecord(ctx, key.kind, key.id)
+			evs, err := m.deleteRecordUnpublished(ctx, key.kind, key.id)
 			switch {
 			case err == nil:
 				out.RemovedRecords++
+				tombstones = append(tombstones, evs...)
+				changedRefs = append(changedRefs, domain.ResourceRef{Kind: key.kind, ID: key.id})
 				continue
 			case errors.Is(err, db.ErrRecordNotFound):
 				continue
@@ -177,7 +189,7 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 			}
 		}
 		out.PausedRecords++
-		m.recordChanged(ctx, key.kind, key.id)
+		changedRefs = append(changedRefs, domain.ResourceRef{Kind: key.kind, ID: key.id})
 	}
 
 	return out, nil
@@ -253,11 +265,21 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 			refs = append(refs, domain.ResourceRef{Kind: kind, ID: id})
 		}
 	}
+	var (
+		tombstones  []domain.Event
+		changedRefs []domain.ResourceRef
+	)
+	defer func() {
+		m.publishClearBatch(ctx, tombstones, changedRefs)
+	}()
+
 	for _, ref := range refs {
-		err := m.DeleteRecord(ctx, ref.Kind, ref.ID)
+		evs, err := m.deleteRecordUnpublished(ctx, ref.Kind, ref.ID)
 		switch {
 		case err == nil:
 			out.RemovedRecords++
+			tombstones = append(tombstones, evs...)
+			changedRefs = append(changedRefs, ref)
 		case errors.Is(err, db.ErrRunActive):
 			out.SkippedActive++
 		case errors.Is(err, db.ErrRecordNotFound):
@@ -271,10 +293,11 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 		return out, err
 	}
 	for _, id := range runIDs {
-		err := m.Delete(ctx, id)
+		ev, err := m.deleteJobUnpublished(ctx, id)
 		switch {
 		case err == nil:
 			out.RemovedRuns++
+			tombstones = append(tombstones, ev)
 		case errors.Is(err, db.ErrJobNotTerminal):
 			out.SkippedActive++
 		case errors.Is(err, db.ErrJobNotFound):
@@ -292,4 +315,30 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 	}
 
 	return out, nil
+}
+
+// publishClearBatch persists record_changed milestones for changedRefs in one
+// transaction and then wakes SSE subscribers with the full batch of tombstones
+// and record changes together.
+func (m *Manager) publishClearBatch(ctx context.Context, tombstones []domain.Event, changedRefs []domain.ResourceRef) {
+	if len(tombstones) == 0 && len(changedRefs) == 0 {
+		return
+	}
+	var recordEvents []domain.Event
+	if len(changedRefs) > 0 {
+		var err error
+		recordEvents, err = m.store.AddRecordChanges(context.WithoutCancel(ctx), changedRefs)
+		if err != nil {
+			m.logger.Warn("record batch clear changes for the feed", "count", len(changedRefs), "error", err)
+		}
+	}
+	if m.hub == nil {
+		return
+	}
+	for _, ev := range tombstones {
+		m.hub.Publish(ev)
+	}
+	for _, ev := range recordEvents {
+		m.hub.Publish(ev)
+	}
 }

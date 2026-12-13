@@ -443,8 +443,14 @@ const nowHeight, nowGap = 56, 8
 func (a *App) nowSlot() {
 	current := ui.NewMemo(func() store.Batch {
 		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revNowHandoff.Get()
 		b := a.Store.Batch()
 		if b.Total() < 2 && b.Running == 0 {
+			if j := a.effectiveNowJob(); j != nil {
+				b.Running = 1
+				b.Covers[0] = j
+				return b
+			}
 			return store.Batch{}
 		}
 		return b

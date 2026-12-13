@@ -404,4 +404,34 @@ func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
 	if c := ttCached.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
 		t.Fatalf("cached-at-mount pixel = %v, want immediate full red without fade-in flash", c)
 	}
+	ttCached.Close()
+
+	// Dynamically mounting ShowCover after initial frame with already-cached
+	// artwork (e.g. hero -> latestHero, recentWall, or completed row mount)
+	// must also render at full opacity on its very first painted frame without
+	// flashing the placeholder color.
+	show := ui.NewSignal(false)
+	ttDyn := ui.NewTester(func() {
+		ui.Show(show.Get, func() {
+			ShowCover(func() Cover {
+				return Cover{
+					ArtTemplate: "https://cdn.test/cached-dyn/{w}x{h}bb.jpg",
+					ArtPx:       128,
+					HoldArt:     func(string, int) (*ui.Signal[ui.ImageSource], func()) { return cachedSig, nil },
+					Placeholder: style.RGB(0, 0, 255),
+					Size:        40,
+					Color:       1,
+				}
+			})
+		})
+	}, 40, 40)
+	ttDyn.SetScale(1)
+	ttDyn.Frame()
+	ttDyn.Advance(16 * time.Millisecond)
+	show.Set(true)
+	ttDyn.Frame()
+	if c := ttDyn.Image().RGBAAt(20, 20); c.R < 240 || c.B > 15 {
+		t.Fatalf("dynamically mounted cached ShowCover frame-0 pixel = %v, want full red (placeholder flash regression)", c)
+	}
+	ttDyn.Close()
 }

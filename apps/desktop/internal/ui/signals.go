@@ -153,13 +153,13 @@ type appSignals struct {
 	entityPruneQueued bool
 
 	// Bounded reactive stores reconciled via ui.Reconcile + ui.ForStore.
-	hooksStore         *ui.Store[[]hookSnap]
-	accountsStore      *ui.Store[[]accountSnap]
-	failedAddsStore    *ui.Store[[]failedAddSnap]
-	omniLinksStore     *ui.Store[[]omniLinkSnap]
-	panelMiniStore     *ui.Store[[]panelMiniSnap]
-	upNextRunningStore *ui.Store[[]upNextJobSnap]
-	upNextQueuedStore  *ui.Store[[]upNextJobSnap]
+	hooksStore      *ui.Store[[]hookSnap]
+	accountsStore   *ui.Store[[]accountSnap]
+	failedAddsStore *ui.Store[[]failedAddSnap]
+	omniLinksStore  *ui.Store[[]omniLinkSnap]
+	panelMiniStore  *ui.Store[[]panelMiniSnap]
+	upNextStore     *ui.Store[[]upNextJobSnap]
+	revNowHandoff   *ui.Signal[uint64]
 
 	// Hidden-window deferral: while the main window is hidden and the tray
 	// panel is closed, background Store domain + entity deltas accumulate here
@@ -241,6 +241,7 @@ func (a *App) ensureSignals() {
 	a.sig.revQueueDrag = ui.NewSignal(uint64(1))
 	a.sig.revHookForm = ui.NewSignal(uint64(1))
 	a.sig.revTune = ui.NewSignal(uint64(1))
+	a.sig.revNowHandoff = ui.NewSignal(uint64(1))
 	a.sig.revSearchUI = ui.NewSignal(uint64(1))
 	a.sig.revLibraryUI = ui.NewSignal(uint64(1))
 	a.sig.configSigs = map[string]*ui.Signal[any]{}

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -114,11 +116,30 @@ func (a *App) clearDialog() {
 		ui.Watch(includeSig.Get, func(v, _ bool) { ask.includeRunning = v })
 
 		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
-		panel.Key("clear-queue-history").Style(
+		panelAttrs := []s.Attr{
 			s.Width(440), s.Padding(padCard), s.Gap(12), s.Radius(radiusCard),
 			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
 			s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: s.RGBA(0, 0, 0, 0.4)}),
-		)
+		}
+		if a.PageMotion {
+			c := ui.Current()
+			panelAttrs = append(panelAttrs, s.Dynamic(func() s.Attr {
+				_ = a.sig.revTune.Get()
+				if c.Preferences().ReduceMotion {
+					return s.Attr{}
+				}
+				tr := a.tune.slowedTransition(ui.Transition{
+					Animation:    ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+					Opacity:      true,
+					Pose:         true,
+					ExitDuration: 110 * time.Millisecond,
+					ExitEase:     ui.EaseOut,
+				})
+				gone := s.Of(s.Opacity(0), s.Scale(0.97))
+				return s.Of(s.Enter(gone), s.Exit(gone), ui.Animate(&tr))
+			}))
+		}
+		panel.Key("clear-queue-history").Style(panelAttrs...)
 
 		var title, body, confirmLabel string
 		counts := a.Store.QueueClearCounts()
@@ -163,6 +184,9 @@ func (a *App) clearDialog() {
 				a.Sync()
 			})
 			button(buttonPrimary, confirmLabel, nil).Style(s.Background(adaptiveInk.Bad)).OnClick(func() {
+				if a.PageMotion {
+					a.beginMotionCapture("Queue clear", 380*time.Millisecond)
+				}
 				switch ask.kind {
 				case clearKindQueue:
 					a.Store.ClearQueue(includeSig.Peek())

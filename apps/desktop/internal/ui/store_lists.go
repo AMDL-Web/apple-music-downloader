@@ -385,23 +385,22 @@ func (a *App) snapshotPanelMini() []panelMiniSnap {
 	return out
 }
 
-func (a *App) snapshotUpNext() (running, queued []upNextJobSnap) {
+func (a *App) snapshotUpNext() []upNextJobSnap {
 	if a.Store == nil {
-		return nil, nil
+		return nil
 	}
 	runJobs, order, _ := a.upNextJobs()
 	d := &a.qd
-	running = make([]upNextJobSnap, len(runJobs))
+	out := make([]upNextJobSnap, 0, len(runJobs)+len(order))
 	for i, j := range runJobs {
-		running[i] = upNextJobSnap{
+		out = append(out, upNextJobSnap{
 			ID:           j.ID,
 			Running:      true,
 			Index:        i,
 			RunningCount: len(runJobs),
 			QueuedCount:  len(order),
-		}
+		})
 	}
-	queued = make([]upNextJobSnap, len(order))
 	for i, id := range order {
 		var landGen uint64
 		var landNano int64
@@ -411,7 +410,7 @@ func (a *App) snapshotUpNext() (running, queued []upNextJobSnap) {
 				landNano = d.landAt.UnixNano()
 			}
 		}
-		queued[i] = upNextJobSnap{
+		out = append(out, upNextJobSnap{
 			ID:           id,
 			Running:      false,
 			Index:        i,
@@ -420,9 +419,9 @@ func (a *App) snapshotUpNext() (running, queued []upNextJobSnap) {
 			Dragged:      d.item == id,
 			LandGen:      landGen,
 			LandAtNano:   landNano,
-		}
+		})
 	}
-	return running, queued
+	return out
 }
 
 func makeWallJobSnaps(jobs []*store.Job) []wallJobSnap {
@@ -484,31 +483,22 @@ func (a *App) omniLinksListStore() *ui.Store[[]omniLinkSnap] {
 	return a.sig.omniLinksStore
 }
 
-func (a *App) upNextStores() (*ui.Store[[]upNextJobSnap], *ui.Store[[]upNextJobSnap]) {
+func (a *App) upNextStore() *ui.Store[[]upNextJobSnap] {
 	a.ensureSignals()
-	if a.sig.upNextRunningStore == nil || a.sig.upNextQueuedStore == nil {
-		run, queued := a.snapshotUpNext()
-		a.sig.upNextRunningStore = ui.NewStore(run)
-		a.sig.upNextQueuedStore = ui.NewStore(queued)
+	if a.sig.upNextStore == nil {
+		a.sig.upNextStore = ui.NewStore(a.snapshotUpNext())
 	}
-	return a.sig.upNextRunningStore, a.sig.upNextQueuedStore
+	return a.sig.upNextStore
 }
 
 func (a *App) reconcileUpNext() {
-	if a.sig.upNextRunningStore == nil && a.sig.upNextQueuedStore == nil {
+	if a.sig.upNextStore == nil {
 		return
 	}
-	run, queued := a.snapshotUpNext()
-	if a.sig.upNextRunningStore != nil {
-		a.sig.upNextRunningStore.Update(func(dst *[]upNextJobSnap) {
-			ui.Reconcile(dst, run, func(s upNextJobSnap) string { return s.ID })
-		})
-	}
-	if a.sig.upNextQueuedStore != nil {
-		a.sig.upNextQueuedStore.Update(func(dst *[]upNextJobSnap) {
-			ui.Reconcile(dst, queued, func(s upNextJobSnap) string { return s.ID })
-		})
-	}
+	fresh := a.snapshotUpNext()
+	a.sig.upNextStore.Update(func(dst *[]upNextJobSnap) {
+		ui.Reconcile(dst, fresh, func(s upNextJobSnap) string { return s.ID })
+	})
 }
 
 func (a *App) reconcileBoundedLists(mask store.DirtyDomain, forceAll bool) {
@@ -542,7 +532,7 @@ func (a *App) reconcileBoundedLists(mask store.DirtyDomain, forceAll bool) {
 			ui.Reconcile(dst, fresh, func(s panelMiniSnap) string { return s.ID })
 		})
 	}
-	if (a.sig.upNextRunningStore != nil || a.sig.upNextQueuedStore != nil) && (forceAll || mask&store.DirtyJobStatus != 0) {
+	if a.sig.upNextStore != nil && (forceAll || mask&store.DirtyJobStatus != 0) {
 		a.reconcileUpNext()
 	}
 }

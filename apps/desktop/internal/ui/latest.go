@@ -43,7 +43,9 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
-	ui.Row().Style(s.Padding(18, 28, 20, 28), s.Gap(28), s.Align(s.End)).Children(func() {
+	// Match hero()'s vertical padding (18 top, 24 bottom) so transitioning
+	// between downloading now and latest download shifts nothing below (0px).
+	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.End)).Children(func() {
 		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
@@ -163,7 +165,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 // recentWall is the downloads that finished before the hero's, newest
 // first, as one row of covers as wide as the screen. A cover opens its
 // page, and its motion cover plays under the pointer.
-func (a *App) recentWall(compact func() bool) {
+func (a *App) recentWall(compact func() bool, holdWhile func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	type wallSnap struct {
@@ -175,7 +177,7 @@ func (a *App) recentWall(compact func() bool) {
 	wallInfo := func() wallSnap {
 		finished := a.Store.Finished()
 		var hero *store.Job
-		if a.Store.Now() == nil && len(finished) > 0 {
+		if a.effectiveNowJob() == nil && len(finished) > 0 {
 			hero = finished[0]
 		}
 		seen := map[string]bool{}
@@ -209,16 +211,23 @@ func (a *App) recentWall(compact func() bool) {
 		show bool
 		size float32
 	}
+	var lastMK wallMountKey
 	ui.DynamicOn(func() wallMountKey {
 		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revNowHandoff.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.appRuntime.Get()
 		ws := wallInfo()
 		if len(ws.jobs) == 0 {
+			if holdWhile != nil && holdWhile() && lastMK.show {
+				return lastMK
+			}
+			lastMK = wallMountKey{}
 			return wallMountKey{}
 		}
-		return wallMountKey{show: true, size: ws.size}
+		lastMK = wallMountKey{show: true, size: ws.size}
+		return lastMK
 	}, func(mk wallMountKey) {
 		if !mk.show {
 			return
@@ -236,6 +245,7 @@ func (a *App) recentWall(compact func() bool) {
 		ui.Column().Style(s.Padding(0, 28, 10, 28), s.Gap(8)).Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revNowHandoff.Get()
 				_ = a.sig.revQueue.Get()
 				_ = a.sig.revRecords.Get()
 				_ = a.sig.appRuntime.Get()
@@ -250,11 +260,17 @@ func (a *App) recentWall(compact func() bool) {
 			})
 			ui.Row().Style(s.Gap(wallGap), s.Padding(2, 0, 4, 0)).Children(func() {
 				wallStore := ui.NewStore(makeWallJobSnaps(ui.Untrack(func() []*store.Job { return wallInfo().jobs })))
-				ui.Watch(func() [3]uint64 {
+				ui.Watch(func() [4]uint64 {
 					_ = compact()
-					return [3]uint64{a.sig.revJobStatus.Get(), uint64(winSize.Get().Width), a.sig.revQueue.Get()}
-				}, func(_, _ [3]uint64) {
-					fresh := makeWallJobSnaps(wallInfo().jobs)
+					return [4]uint64{a.sig.revJobStatus.Get(), a.sig.revNowHandoff.Get(), uint64(winSize.Get().Width), a.sig.revQueue.Get()}
+				}, func(_, _ [4]uint64) {
+					ws := wallInfo()
+					if len(ws.jobs) == 0 && holdWhile != nil && holdWhile() {
+						// Preserve the last covers while the parent showcase
+						// collapses out on Clear All.
+						return
+					}
+					fresh := makeWallJobSnaps(ws.jobs)
 					wallStore.Update(func(dst *[]wallJobSnap) {
 						ui.Reconcile(dst, fresh, func(st wallJobSnap) string { return st.ID })
 					})
