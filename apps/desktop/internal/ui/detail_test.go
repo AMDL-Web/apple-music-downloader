@@ -284,8 +284,8 @@ func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
 	}
 }
 
-// Hiding the window pauses the periodic ServerEvery timer so the hidden app
-// does not poll the backend every 15s; showing it resumes polling.
+// Hiding the window defers SSE account invalidation fetches until the window
+// is visible again, and once visible an idle live window does not poll.
 func TestWindowHiddenPausesServerPolling(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -305,10 +305,15 @@ func TestWindowHiddenPausesServerPolling(t *testing.T) {
 	tt := stillTester(a.View, 1280, 800)
 	run(func() bool {
 		tt.Frame()
-		return len(a.Store.Server.Accounts) == 1 && a.Store.Server.Accounts[0].ID == "a1"
+		return a.Store.Conn.Phase == client.Live && len(a.Store.Server.Accounts) == 1 && a.Store.Server.Accounts[0].ID == "a1"
 	})
 
 	tt.SetWindowHidden(true)
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "state_invalidated",
+		Invalidation: &domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 1},
+	})
+	a.SyncStore()
 	now = now.Add(2 * store.ServerEvery)
 	tt.Advance(2 * store.ServerEvery)
 	if got := polls.Load(); got != 1 {
@@ -316,12 +321,17 @@ func TestWindowHiddenPausesServerPolling(t *testing.T) {
 	}
 
 	tt.SetWindowHidden(false)
-	now = now.Add(store.ServerEvery + time.Second)
-	tt.Advance(store.ServerEvery + time.Second)
 	run(func() bool {
 		tt.Frame()
 		return len(a.Store.Server.Accounts) == 1 && a.Store.Server.Accounts[0].ID == "a2"
 	})
+
+	// Once caught up and visible with no new invalidation, idle time sends zero polls.
+	now = now.Add(2 * store.ServerEvery)
+	tt.Advance(2 * store.ServerEvery)
+	if got := polls.Load(); got != 2 {
+		t.Errorf("idle visible live window polled accounts %d times, want 2 total", got)
+	}
 }
 
 // Regression test for #303: continuous scrolling in a 48-track multi-disc

@@ -197,6 +197,9 @@ type Store struct {
 	// the server's state; accountsReading is set while a read is out.
 	accountsRead    time.Time
 	accountsReading bool
+	accountsDirty   bool
+	accountsInvSeq  uint64
+	everLive        bool
 
 	nextSeq   int
 	followers map[string]context.CancelFunc
@@ -265,7 +268,7 @@ func (s *Store) reset() {
 	s.AccountSubs = map[string]AccountSubState{}
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}
-	s.accountsRead, s.accountsReading = time.Time{}, false
+	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive = time.Time{}, false, false, 0, false
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
@@ -410,6 +413,11 @@ func (s *Store) setConn(st client.ConnState) {
 	s.Conn = st
 	s.markDirty(DirtyConn)
 	if prev != client.Live && st.Phase == client.Live {
+		if s.everLive {
+			s.invalidateControlPlane()
+		} else {
+			s.everLive = true
+		}
 		if s.Config.Restarting || s.Config.stale {
 			s.Config.tried = time.Time{}
 			s.WatchConfig()

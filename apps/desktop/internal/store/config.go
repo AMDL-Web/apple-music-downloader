@@ -54,8 +54,11 @@ type Config struct {
 
 	reading bool
 	// stale asks WatchConfig for a read though Values are there, from
-	// restartSince.
+	// restartSince; dirty asks for an immediate read after an SSE
+	// state_invalidated beacon or reconnect.
 	stale        bool
+	dirty        bool
+	invSeq       uint64
 	restartSince time.Time
 	// tried is when the last read started: the next waits ServerEvery,
 	// whether it failed or not, as the server's state does, so a change made
@@ -73,6 +76,13 @@ type Config struct {
 	pending map[string]any
 	sent    map[string]time.Time
 }
+
+// Stale reports whether the configuration was invalidated by a restart, an SSE
+// beacon, or a reconnect and should be re-read when watched.
+func (cf *Config) Stale() bool { return cf.stale || cf.dirty }
+
+// InvSeq returns a monotonic counter bumped on every config invalidation.
+func (cf *Config) InvSeq() uint64 { return cf.invSeq }
 
 // SavingFor is how long key's change has been on its way, and whether one
 // is.
@@ -214,6 +224,8 @@ func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
 	cf.edits++
 	if seq < cf.applied {
 		cf.tried = time.Time{}
+		cf.dirty = true
+		cf.invSeq++
 		return false
 	}
 	cf.applied = seq
@@ -303,19 +315,36 @@ const (
 	restartWithin = 90 * time.Second
 )
 
-// WatchConfig reads the configuration when it has not been read on this
-// connection, the last read is older than ServerEvery, or a restart made it
-// stale. Views that show it call it every frame, so a change made by
-// another client shows while one is on screen.
+// WatchConfig reads the configuration on first load, immediately when an SSE
+// beacon/reconnect marks it dirty, during a restart (restartPoll), or after
+// ServerEvery when SSE is not live.
 func (s *Store) WatchConfig() {
 	cf := &s.Config
-	if s.client == nil || cf.reading || (cf.Restarting && !cf.stale) ||
-		(cf.Values != nil && !cf.stale && s.now().Sub(cf.tried) < ServerEvery) ||
-		(cf.Values == nil && cf.Err != "" && s.now().Sub(cf.tried) < ServerEvery) ||
-		(cf.stale && s.now().Sub(cf.tried) < restartPoll) {
+	if s.client == nil || cf.reading || (cf.Restarting && !cf.stale) {
 		return
 	}
-	cf.reading, cf.tried = true, s.now()
+	if cf.stale {
+		if s.now().Sub(cf.tried) < restartPoll {
+			return
+		}
+	} else if !cf.dirty {
+		if s.Conn.Phase == client.Live {
+			if cf.Values != nil {
+				return
+			}
+			if cf.Err != "" && s.now().Sub(cf.tried) < ServerEvery {
+				return
+			}
+		} else {
+			if cf.Values != nil && s.now().Sub(cf.tried) < ServerEvery {
+				return
+			}
+			if cf.Values == nil && cf.Err != "" && s.now().Sub(cf.tried) < ServerEvery {
+				return
+			}
+		}
+	}
+	cf.reading, cf.dirty, cf.tried = true, false, s.now()
 	c, ctx, edits := s.client, s.ctx, cf.edits
 	go func() {
 		var ans configAnswer

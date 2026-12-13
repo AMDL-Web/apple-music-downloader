@@ -19,7 +19,11 @@ type UpgradesState struct {
 
 	revision uint64
 	polling  bool
+	dirty    bool
 }
+
+// Stale reports whether an SSE invalidation or reconnect marked Upgrades dirty.
+func (u *UpgradesState) Stale() bool { return u.dirty }
 
 // Tool returns a pointer to the tool matching id, or nil.
 func (u *UpgradesState) Tool(id string) *client.UpgradeTool {
@@ -83,6 +87,7 @@ func (s *Store) LoadUpgrades(done func()) {
 	s.Upgrades.revision++
 	rev := s.Upgrades.revision
 	s.Upgrades.Loading = true
+	s.Upgrades.dirty = false
 	s.Upgrades.Err = ""
 	s.markDirty(DirtyServer)
 	go func() {

@@ -331,27 +331,42 @@ func (a *App) settingsSections(width func() float32) {
 		}
 	})
 	type pollModeKey struct {
-		restarting bool
-		needConfig bool
-		needServer bool
+		restarting   bool
+		needConfig   bool
+		needServer   bool
+		serverInvSeq uint64
+		configInvSeq uint64
+		running      bool
+		live         bool
 	}
 	ui.Watch(func() pollModeKey {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revConn.Get()
+		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
 		cf, sv := &s.Config, &s.Server
 		return pollModeKey{
-			restarting: cf.Restarting,
-			needConfig: cf.Values == nil || cf.Restarting,
-			needServer: sv.Read.IsZero() || sv.Stale(),
+			restarting:   cf.Restarting,
+			needConfig:   cf.Values == nil || cf.Restarting || cf.Stale(),
+			needServer:   sv.Read.IsZero() || sv.Stale(),
+			serverInvSeq: sv.InvSeq(),
+			configInvSeq: cf.InvSeq(),
+			running:      s.Counts.Running > 0,
+			live:         s.Conn.Phase == client.Live,
 		}
 	}, func(next, prev pollModeKey) {
 		if hidden.Peek() {
 			return
 		}
-		if (next.restarting && !prev.restarting) || (next.needConfig && !prev.needConfig) || (next.needServer && !prev.needServer) {
+		if (next.restarting && !prev.restarting) ||
+			(next.needConfig && !prev.needConfig) ||
+			(next.needServer && !prev.needServer) ||
+			(next.serverInvSeq != prev.serverInvSeq) ||
+			(next.configInvSeq != prev.configInvSeq) ||
+			(next.running != prev.running) ||
+			(next.live != prev.live) {
 			s.WatchServer()
 			s.WatchConfig()
 			pollTick.Set(pollTick.Peek() + 1)
@@ -369,6 +384,8 @@ func (a *App) settingsSections(width func() float32) {
 			every := store.ServerEvery
 			if s.Config.Restarting {
 				every = 200 * time.Millisecond
+			} else if s.Conn.Phase == client.Live {
+				every = s.ServerDriftEvery()
 			}
 			cancelPoll = c.After(every, func() {
 				pollTick.Set(pollTick.Peek() + 1)

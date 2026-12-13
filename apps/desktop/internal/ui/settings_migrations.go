@@ -14,7 +14,8 @@ import (
 func (a *App) migrationsSettings() {
 	ui.Effect(func() {
 		_ = a.sig.revConn.Get()
-		if a.Store.Client() != nil && !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
+		_ = a.sig.revServer.Get()
+		if a.Store.Client() != nil && (!a.Store.Upgrades.Loaded || a.Store.Upgrades.Stale()) && !a.Store.Upgrades.Loading {
 			a.Store.LoadUpgrades(nil)
 		}
 	})

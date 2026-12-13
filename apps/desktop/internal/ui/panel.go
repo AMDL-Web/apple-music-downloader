@@ -57,10 +57,19 @@ func (a *App) Panel() {
 	var cancelPoll func()
 	var poll func()
 	poll = func() {
-		s.WatchServer()
-		cancelPoll = c.After(store.ServerEvery, poll)
+		s.WatchSystem(store.SystemDriftEvery)
+		cancelPoll = c.After(store.SystemDriftEvery, poll)
 	}
 	poll()
+	ui.Watch(func() uint64 {
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
+		return s.Server.InvSeq()
+	}, func(_, _ uint64) {
+		if s.Server.SystemStale() {
+			s.WatchSystem(store.SystemDriftEvery)
+		}
+	})
 	ui.OnCleanup(func() {
 		if cancelPoll != nil {
 			cancelPoll()

@@ -56,11 +56,19 @@ func (a *App) home(page func() float32) {
 
 	// A download's sheet reads the server's codec priority (download).
 	s.WatchConfig()
-	ui.Watch(func() bool {
+	type homeCfgKey struct {
+		connected bool
+		invSeq    uint64
+	}
+	ui.Watch(func() homeCfgKey {
 		_ = a.sig.revConn.Get()
-		return s.Client() != nil
-	}, func(connected, _ bool) {
-		if connected {
+		_ = a.sig.revConfig.Get()
+		return homeCfgKey{
+			connected: s.Client() != nil,
+			invSeq:    s.Config.InvSeq(),
+		}
+	}, func(next, _ homeCfgKey) {
+		if next.connected && (s.Config.Values == nil || s.Config.Stale()) {
 			s.WatchConfig()
 		}
 	})

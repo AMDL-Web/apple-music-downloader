@@ -50,32 +50,51 @@ func (a *App) setupLocal() {
 			cancelPoll()
 		}
 	})
-	ui.Watch(func() bool {
+	type setupWatchKey struct {
+		active bool
+		srvSeq uint64
+		accSeq uint64
+	}
+	ui.Watch(func() setupWatchKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
+		_ = a.sig.revConn.Get()
 		_ = a.sig.appRuntime.Get()
-		return appliedMemo.Peek() && clientMemo.Peek() != nil && a.Store.Server.Stale()
-	}, func(stale, prev bool) {
-		if stale && !prev && !hidden.Peek() {
-			a.Store.WatchServerWithin(serverEvery)
+		return setupWatchKey{
+			active: appliedMemo.Peek() && clientMemo.Peek() != nil,
+			srvSeq: a.Store.Server.InvSeq(),
+			accSeq: a.Store.AccountsInvSeq(),
+		}
+	}, func(next, prev setupWatchKey) {
+		if next.active && (next.srvSeq != prev.srvSeq || next.accSeq != prev.accSeq) && !hidden.Peek() {
+			a.Store.WatchSetup(serverEvery)
 			pollTick.Set(pollTick.Peek() + 1)
 		}
+	})
+	setupReadyMemo := ui.NewMemo(func() bool {
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
+		sv := &a.Store.Server
+		return sv.Wrapper != nil && sv.Wrapper.Ready && sv.System != nil && a.Store.Conn.Phase == client.Live
 	})
 	ui.Effect(func() {
 		applied := appliedMemo.Get()
 		cl := clientMemo.Get()
+		ready := setupReadyMemo.Get()
 		_ = pollTick.Get()
 		if cancelPoll != nil {
 			cancelPoll()
 			cancelPoll = nil
 		}
 		if applied && cl != nil && !hidden.Get() {
-			a.Store.WatchServerWithin(serverEvery)
-			cancelPoll = c.After(serverEvery, func() {
-				pollTick.Set(pollTick.Peek() + 1)
-			})
+			a.Store.WatchSetup(serverEvery)
+			if !ready {
+				cancelPoll = c.After(serverEvery, func() {
+					pollTick.Set(pollTick.Peek() + 1)
+				})
+			}
 		}
 	})
 
