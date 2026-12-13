@@ -4,8 +4,8 @@
 // live progress polling, background continuation, and clean cancellation.
 
 import { html, useState, useEffect, useRef, useCallback } from '../ui/preact.js';
-import { listUpgrades, scanUpgrade, runUpgrade, cancelUpgrade } from '../api.js';
-import { primeStatus, refreshStatus } from '../ui/system-status.js';
+import { scanUpgrade, runUpgrade, cancelUpgrade } from '../api.js';
+import { pollStatus, refreshStatus } from '../ui/system-status.js';
 import {
   TOOL_FLAC,
   SCOPES,
@@ -61,22 +61,14 @@ export function MigrationsPanel({ upgradesEntry, offline, initialTool = '', onCl
     if (initialTool) setOpenToolId(initialTool);
   }, [initialTool]);
 
-  const pollNow = useCallback(async () => {
-    try {
-      const data = await listUpgrades();
-      primeStatus('upgrades', data);
-      return data;
-    } catch {
-      return null;
-    }
-  }, []);
+  const refresh = useCallback(() => refreshStatus('upgrades'), []);
 
-  // Poll rapidly while any migration tool is scanning or running.
+  // Fast polls share the tab's read. A mutation starts a fresh one.
   useEffect(() => {
     if (!anyActive || offline) return undefined;
-    const t = setInterval(pollNow, POLL_MS);
+    const t = setInterval(() => pollStatus('upgrades'), POLL_MS);
     return () => clearInterval(t);
-  }, [anyActive, offline, pollNow]);
+  }, [anyActive, offline]);
 
   const closeDialog = () => {
     setOpenToolId('');
@@ -133,7 +125,7 @@ export function MigrationsPanel({ upgradesEntry, offline, initialTool = '', onCl
       ? html`<${MigrationGuideDialog}
           tool=${activeTool}
           offline=${offline}
-          onRefresh=${pollNow}
+          onRefresh=${refresh}
           onClose=${closeDialog}
           toast=${app.toast}
         />`

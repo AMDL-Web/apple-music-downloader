@@ -96,6 +96,7 @@ export function SettingsPage({ route }) {
   const [flacPngDismissed, setFlacPngDismissed] = useState(false);
   const [flacMigrateDismissed, setFlacMigrateDismissed] = useState(false);
   const errorRef = useRef(null);
+  const configRead = useRef(0);
 
   const sectionOf = (key) => (fieldByKey(key) || {}).section;
   const dirtyKeys = useMemo(() => changedKeys(cfg.base, draft), [cfg.base, draft]);
@@ -128,11 +129,22 @@ export function SettingsPage({ route }) {
     });
   }, []);
 
+  // The editor reads separately from the display-only status store.
+  // Retire both the data and error paths before either can update the page.
+  const readConfig = useCallback((onError) => {
+    const gen = ++configRead.current;
+    getConfig().then(
+      (res) => gen === configRead.current && apply(res),
+      (error) => gen === configRead.current && onError(error),
+    );
+  }, [apply]);
+
   // A save can change what /system and /library-sync report (simulate,
   // folders, library sync): the keys its changes touch are read again
   // (lib/facts.js refreshKeys). A reload from the file may change any.
   const applyWritten = useCallback(
     (res, keys) => {
+      configRead.current++;
       apply(res);
       invalidateStatus(keys ? refreshKeys(keys) : ['system', 'librarySync']);
     },
@@ -146,7 +158,7 @@ export function SettingsPage({ route }) {
     pending: cfg.pending,
     toast: app.toast,
     onRestarted: () => {
-      getConfig().then(apply, () => setLoadSeq((n) => n + 1));
+      readConfig(() => setLoadSeq((n) => n + 1));
       invalidateStatus(STATUS_KEYS);
     },
   });
@@ -156,16 +168,11 @@ export function SettingsPage({ route }) {
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
   useEffect(() => {
-    if (dirtyRef.current) return undefined;
-    let cancelled = false;
-    getConfig().then(
-      (res) => !cancelled && apply(res),
-      (error) => !cancelled && setCfg((c) => ({ ...c, error })),
-    );
+    if (!dirtyRef.current) readConfig((error) => setCfg((c) => ({ ...c, error })));
     return () => {
-      cancelled = true;
+      configRead.current++;
     };
-  }, [loadSeq, apply]);
+  }, [loadSeq, readConfig]);
 
   // Announce the unsaved count politely, after the typing pauses. A save or
   // discard that empties the draft has its own toast, so it stays quiet here.
