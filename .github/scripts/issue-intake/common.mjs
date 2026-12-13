@@ -1295,9 +1295,10 @@ export async function fetchMinimizedCommentIds(
   sleepImpl = sleep,
 ) {
   const minimizedIds = new Set();
+  const seenIds = new Set();
   const [owner, name] = String(repoFullName ?? '').split('/');
   if (!owner || !name || !Number.isInteger(Number(issueNumber)) || Number(issueNumber) <= 0 || !token) {
-    return { ok: false, minimizedIds };
+    return { ok: false, minimizedIds, seenIds };
   }
 
   const query = `
@@ -1323,22 +1324,37 @@ export async function fetchMinimizedCommentIds(
         { token, retryable: true, fetchImpl, sleepImpl },
       );
     } catch {
-      return { ok: false, minimizedIds };
+      return { ok: false, minimizedIds, seenIds };
     }
     const conn = res.data?.repository?.issue?.comments;
     if (!res.ok || !conn || !Array.isArray(conn.nodes)) {
-      return { ok: false, minimizedIds };
+      return { ok: false, minimizedIds, seenIds };
     }
     for (const node of conn.nodes) {
       const dbId = Number(node?.databaseId ?? 0);
-      if (node?.isMinimized && Number.isInteger(dbId) && dbId > 0) {
+      if (!Number.isInteger(dbId) || dbId <= 0) continue;
+      seenIds.add(dbId);
+      if (node?.isMinimized) {
         minimizedIds.add(dbId);
       }
     }
     if (!conn.pageInfo?.hasNextPage || !conn.pageInfo?.endCursor) break;
     after = conn.pageInfo.endCursor;
   }
-  return { ok: true, minimizedIds };
+  return { ok: true, minimizedIds, seenIds };
+}
+
+export function hasCompleteMinimizedCoverage(comments, lookup) {
+  if (!lookup?.ok) return false;
+  const seen = lookup.seenIds instanceof Set ? lookup.seenIds : null;
+  if (!seen) return false;
+  for (const c of comments ?? []) {
+    const id = Number(c?.id ?? 0);
+    if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function filterVisibleComments(comments, minimizedIds = new Set()) {

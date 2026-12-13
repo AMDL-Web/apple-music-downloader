@@ -35,6 +35,7 @@ import {
   fetchMinimizedCommentIds,
   formatTelemetryFooter,
   githubRest,
+  hasCompleteMinimizedCoverage,
   hasExistingOpComment,
   hasMaliciousAttackStructure,
   isBotActor,
@@ -296,10 +297,13 @@ export async function hideMaliciousSpamComments({
   const comments = Array.isArray(liveComments)
     ? liveComments
     : await listAllIssueComments(repoFullName, issueNumber, token, fetchImpl, sleepImpl);
+  const targetComments = normalized
+    .map((t) => comments.find((c) => Number(c?.id ?? 0) === t.commentId))
+    .filter(Boolean);
   let minimizedSet = minimizedIds instanceof Set ? minimizedIds : null;
   if (!minimizedSet) {
     const minRes = await fetchMinimizedCommentIds(repoFullName, issueNumber, token, fetchImpl, sleepImpl);
-    if (!minRes.ok) {
+    if (!hasCompleteMinimizedCoverage(targetComments, minRes)) {
       return failClosedUnverified();
     }
     minimizedSet = minRes.minimizedIds;
@@ -770,9 +774,9 @@ export async function publishIssueOutcome({
     (outcome.kind === 'handoff' && liveComments.length > 0);
   const minLookup = needMinimizedLookup
     ? await fetchMinimizedCommentIds(repoFullName, issueNumber, token, fetchImpl, sleepImpl)
-    : { ok: true, minimizedIds: new Set() };
+    : { ok: true, minimizedIds: new Set(), seenIds: new Set() };
   const minimizedIds = minLookup.minimizedIds;
-  const minimizedLookupOk = minLookup.ok;
+  const minimizedLookupOk = !needMinimizedLookup || hasCompleteMinimizedCoverage(liveComments, minLookup);
   // Isolate late-arriving deterministic suspicious comments from handoff images, WITHOUT granting
   // raw regex punishment authority here (let the follow-up issue_comment run perform full semantic triage).
   const lateSuspiciousTargets = newerComments.length > 0
@@ -949,9 +953,9 @@ export async function publishIssueOutcome({
     });
 
     if (outcome.kind === 'handoff') {
-      // Fail closed on handoff images: when auditedContentHashes is provided by Layer 1,
-      // ONLY forward images from issue body / comments whose live SHA-256 matches what Layer 1
-      // actually audited (blocking isolated comments, edited old comments, and edited issue bodies).
+      // Fail closed on handoff images: ONLY forward images when auditedContentHashes is present
+      // and the live SHA-256 matches what Layer 1 actually audited (never fall back to forwarding
+      // unaudited images when hashes are missing).
       const audited = outcomePayload?.auditedContentHashes && typeof outcomePayload.auditedContentHashes === 'object'
         ? outcomePayload.auditedContentHashes
         : null;
@@ -969,16 +973,6 @@ export async function publishIssueOutcome({
             if (isBotActor(c.user?.login ?? '') || c.isMinimized || isolatedCommentIds.has(cid)) continue;
             const expectedHash = audited.comments[String(cid)];
             if (typeof expectedHash === 'string' && expectedHash === sha256Hex(cleanText(c.body ?? ''))) {
-              safeImageSources.push(c.body ?? '');
-            }
-          }
-        }
-      } else {
-        safeImageSources.push(liveIssue.body ?? '');
-        if (minimizedLookupOk) {
-          for (const c of liveComments) {
-            const cid = Number(c.id ?? 0);
-            if (!isBotActor(c.user?.login ?? '') && !c.isMinimized && !isolatedCommentIds.has(cid)) {
               safeImageSources.push(c.body ?? '');
             }
           }

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   collectValidatedModelSpamComments,
+  computeSessionWatermarkId,
   enforceOutcomeAudit,
   fetchActiveIntakeSnapshot,
   prepareCommentsForAnalysis,
@@ -2421,7 +2422,8 @@ test('triage & publish: semantic verifier gates hide/block, handles edited attac
                       verdict: 'proceed',
                       complexity: 'simple',
                       tightenedAudit: false,
-                      maliciousAttackCommentIds: [],
+                      // Even if Stage B tries to re-flag the verifier-cleared comment ID, benign veto MUST win!
+                      maliciousAttackCommentIds: [7001],
                       reason: 'Benign user warning.',
                     }),
                   },
@@ -2448,8 +2450,10 @@ test('triage & publish: semantic verifier gates hide/block, handles edited attac
   assert.equal(warnTriage.verdict, 'proceed');
   assert.equal(warnTriage.hideSpamComments, undefined);
   assert.deepEqual(warnTriage.clearedBenignCommentIds, [7001]);
+  assert.equal(warnTriage.clearedBenignComments.length, 1);
 
-  // Passing triageClearedBenignCommentIds into analyze must NOT re-generate hide targets or block_harm!
+  // Passing triageClearedBenignComments into analyze keeps identical body cleared AND blocks L1 re-flagging,
+  // while an edited body with the same ID loses benign clearance immediately!
   const warnPrep = prepareCommentsForAnalysis({
     issueTitle: '[Bug]: AAC download fails',
     issueBody: 'AAC album fails.',
@@ -2457,11 +2461,34 @@ test('triage & publish: semantic verifier gates hide/block, handles edited attac
     minimizedIds: new Set(),
     minimizedLookupOk: true,
     triageHideSpamComments: [],
-    triageClearedBenignCommentIds: warnTriage.clearedBenignCommentIds,
+    triageClearedBenignComments: warnTriage.clearedBenignComments,
   });
   assert.equal(warnPrep.blockedReason, null);
   assert.equal(warnPrep.hideSpamComments.length, 0);
   assert.deepEqual(warnPrep.visibleComments.map((c) => c.id), [7001]);
+
+  assert.deepEqual(
+    collectValidatedModelSpamComments({
+      commentIds: [7001],
+      comments: [unknownLangWarning],
+      minimizedIds: new Set(),
+      triageClearedBenignComments: warnTriage.clearedBenignComments,
+    }),
+    [],
+  );
+
+  const editedSameIdAttack = { ...unknownLangWarning, body: attackBody };
+  const editedSameIdPrep = prepareCommentsForAnalysis({
+    issueTitle: '[Bug]: AAC download fails',
+    issueBody: 'AAC album fails.',
+    comments: [editedSameIdAttack],
+    minimizedIds: new Set(),
+    minimizedLookupOk: true,
+    triageHideSpamComments: [],
+    triageClearedBenignComments: warnTriage.clearedBenignComments,
+  });
+  assert.equal(editedSameIdPrep.isolatedCommentIds.has(7001), true);
+  assert.equal(editedSameIdPrep.visibleComments.length, 0);
 
   // 8. GraphQL permission/API failure surfaces explicitly (never swallowed)
   const failEnv = mkEnv({ comments: [openAttackComment], graphqlError: 'Resource not accessible by integration' });
@@ -2760,6 +2787,10 @@ test('triage, analyze & publish: isolates minimized/race/failed-hide comments wi
       issueNumber: 415,
       issueTitle: '[Bug]: AAC download fails',
       latestHumanCommentId: 25,
+      auditedContentHashes: {
+        issueBodySha256: buildHideSpamTarget({ id: 1, body: '![legit](https://user-images.githubusercontent.com/1001/legit.png)' }).bodySha256,
+        comments: {},
+      },
       outcome: { kind: 'handoff', language: 'en', replyMarkdown: replyText, reason: 'confirmed', handoffDossier: dossier },
       guardAudit: { ok: true, stage: 'passed', reasonCodes: [], payloadDigest: digest },
     },
@@ -3196,4 +3227,83 @@ test('org auto-block: enforces multi-factor gate, dry-run/off/enforce modes, imm
     },
   });
   assert.deepEqual(capturedWebhook.issueImageUrls, []);
+
+  // 5f. Missing auditedContentHashes fails closed with ZERO forwarded images;
+  //     session watermark never advances past first newly race-isolated comment (20 -> 21 isolated, 22 normal => watermark stays 20);
+  //     GraphQL HTTP 200 missing a REST comment ID fails closed as TRIAGE_MINIMIZED_STATE_UNAVAILABLE.
+  let noHashWebhook = null;
+  await publishIssueOutcome({
+    issueNumber: 415,
+    outcomePayload: {
+      repo: REPO_FULL_NAME,
+      issueNumber: 415,
+      issueTitle: '[Bug]: AAC',
+      latestHumanCommentId: 8810,
+      outcome: { kind: 'handoff', language: 'en', replyMarkdown: handoffReply, reason: 'ok', handoffDossier },
+      guardAudit: { ok: true, stage: 'passed', reasonCodes: [], payloadDigest: handoffDigest },
+    },
+    token: 'tok',
+    t3WebhookUrl: 'https://t3.example.test/webhook',
+    t3WebhookSecret: 'secret123',
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method ?? 'GET';
+      if (u.startsWith('https://t3.example.test/webhook')) {
+        noHashWebhook = JSON.parse(init.body);
+        return new Response('{"ok":true}', { status: 202 });
+      }
+      if (u === 'https://api.github.com/graphql') {
+        return new Response(
+          JSON.stringify({ data: { repository: { issue: { comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ databaseId: 8810, isMinimized: false }] } } } } }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments') && method === 'GET') return new Response(JSON.stringify([originalNormal]), { status: 200 });
+      if (u.includes('/comments') && method === 'POST') return new Response(JSON.stringify({ id: 9997 }), { status: 201 });
+      if (u.includes('/labels')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(
+        JSON.stringify({ number: 415, state: 'open', title: '[Bug]: AAC', body: originalIssueBody, html_url: 'https://github.com/AMDL-Web/apple-music-downloader/issues/415', user: { id: 1001, login: 'goodboydheeraj' }, labels: [] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.deepEqual(noHashWebhook.issueImageUrls, []);
+
+  assert.equal(
+    computeSessionWatermarkId({
+      comments: [
+        { id: 20, user: { login: 'alice' } },
+        { id: 21, user: { login: 'attacker' } },
+        { id: 22, user: { login: 'bob' } },
+      ],
+      raceIsolatedIds: new Set([21]),
+    }),
+    20,
+  );
+
+  const missingNodeTriage = await runTriage({
+    issueNumber: 415,
+    eventName: 'issue_comment',
+    eventPayload: { action: 'created', sender: { login: 'goodboydheeraj' }, comment: originalNormal },
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u === 'https://api.github.com/graphql') {
+        // HTTP 200, valid GraphQL shape, but omits databaseId 8810 present in REST list -> MUST fail closed!
+        return new Response(
+          JSON.stringify({ data: { repository: { issue: { comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments')) return new Response(JSON.stringify([originalNormal]), { status: 200 });
+      return new Response(
+        JSON.stringify({ number: 415, state: 'open', title: '[Bug]: AAC', body: 'Bug', user: { id: 1001, login: 'goodboydheeraj' }, labels: [] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(missingNodeTriage.verdict, 'security_needs_human');
+  assert.equal(missingNodeTriage.reason, 'TRIAGE_MINIMIZED_STATE_UNAVAILABLE');
 });

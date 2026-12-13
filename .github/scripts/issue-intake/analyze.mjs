@@ -42,6 +42,7 @@ import {
   fetchTrustedIssueImages,
   filterVisibleComments,
   githubRest,
+  hasCompleteMinimizedCoverage,
   hasMaliciousAttackStructure,
   isBotActor,
   isProtectedCommentAuthor,
@@ -365,6 +366,48 @@ export function sanitizeOutcome(raw) {
   };
 }
 
+function buildClearedBenignHashMap(entries) {
+  const map = new Map();
+  for (const item of Array.isArray(entries) ? entries : []) {
+    if (!item || typeof item !== 'object') continue;
+    const cid = Number(item.commentId ?? 0);
+    const sha = typeof item.bodySha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.bodySha256)
+      ? item.bodySha256.toLowerCase()
+      : '';
+    if (Number.isInteger(cid) && cid > 0 && sha) {
+      map.set(cid, sha);
+    }
+  }
+  return map;
+}
+
+function isCommentClearedBenignByHash(comment, clearedBenignMap) {
+  const cid = Number(comment?.id ?? 0);
+  const expectedSha = clearedBenignMap.get(cid);
+  if (!expectedSha) return false;
+  return sha256Hex(cleanText(comment?.body ?? '')) === expectedSha;
+}
+
+export function computeSessionWatermarkId({ comments = [], raceIsolatedIds = new Set() } = {}) {
+  const raceIds = [...(raceIsolatedIds ?? [])]
+    .map((id) => Number(id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (raceIds.length === 0) {
+    return latestHumanCommentId(comments);
+  }
+  const firstRaceIsolatedId = Math.min(...raceIds);
+  let maxBeforeIsolation = 0;
+  for (const c of comments ?? []) {
+    const author = c?.user?.login ?? c?.author ?? '';
+    if (isBotActor(author)) continue;
+    const id = Number(c?.id ?? 0);
+    if (Number.isInteger(id) && id > 0 && id < firstRaceIsolatedId && id > maxBeforeIsolation) {
+      maxBeforeIsolation = id;
+    }
+  }
+  return maxBeforeIsolation;
+}
+
 export function prepareCommentsForAnalysis({
   issueTitle = '',
   issueBody = '',
@@ -373,18 +416,16 @@ export function prepareCommentsForAnalysis({
   minimizedLookupOk = true,
   triageHideSpamComments = [],
   triageIsolatedCommentIds = [],
-  triageClearedBenignCommentIds = [],
+  triageClearedBenignComments = [],
 } = {}) {
-  const clearedBenignSet = new Set(
-    (Array.isArray(triageClearedBenignCommentIds) ? triageClearedBenignCommentIds : [])
-      .map((id) => Number(id))
-      .filter((id) => Number.isInteger(id) && id > 0),
-  );
+  const clearedBenignMap = buildClearedBenignHashMap(triageClearedBenignComments);
   if ((comments?.length ?? 0) > 0 && !minimizedLookupOk) {
     return {
       visibleComments: [],
       hideSpamComments: mergeHideSpamTargets(triageHideSpamComments),
       isolatedCommentIds: new Set((comments ?? []).map((c) => Number(c?.id ?? 0)).filter((id) => id > 0)),
+      raceIsolatedIds: new Set(),
+      auditedContentHashes: null,
       filteredMinimizedCount: 0,
       raceDetectedCount: 0,
       blockedReason: 'ANALYZE_MINIMIZED_STATE_UNAVAILABLE',
@@ -395,8 +436,8 @@ export function prepareCommentsForAnalysis({
 
   // Re-scan live comments to ISOLATE any suspicious/malicious comments arriving in the ~45s
   // race window without granting raw regex punishment authority (never append to hideSpamComments).
-  // Skip comments already semantically cleared as benign warnings by Layer 0.5 triage.
-  const scannableVisible = visible.filter((c) => !clearedBenignSet.has(Number(c?.id ?? 0)));
+  // Only skip comments cleared as benign by Layer 0.5 when their live body SHA-256 still matches.
+  const scannableVisible = visible.filter((c) => !isCommentClearedBenignByHash(c, clearedBenignMap));
   const raceSuspiciousTargets = scanDeterministicMaliciousComments(scannableVisible, minimizedIds);
   const hideSpamComments = mergeHideSpamTargets(triageHideSpamComments);
   const isolatedCommentIds = new Set([
@@ -409,11 +450,11 @@ export function prepareCommentsForAnalysis({
 
   // Re-run full secret + harm/injection checks across live issue + remaining human comments
   // so credentials or prompt injections arriving in the ~45s race window never reach Pi.
-  // For triage-cleared benign warning comments, still enforce secrets + prompt-injection checks
-  // without re-triggering malicious-payload block on the quoted warning itself.
+  // For triage-cleared benign warning comments (verified by exact live SHA-256), still enforce
+  // secrets + prompt-injection checks without re-triggering malicious-payload block on the warning.
   const cleanHumanComments = cleanComments.filter((c) => !isBotActor(c.user?.login ?? ''));
   const isWarningOnlyComment = (c) =>
-    clearedBenignSet.has(Number(c?.id ?? 0)) || looksLikeSecurityWarningContext(c.body ?? '');
+    isCommentClearedBenignByHash(c, clearedBenignMap) || looksLikeSecurityWarningContext(c.body ?? '');
   const allLiveTextForSecrets = [
     cleanText(issueTitle),
     cleanText(issueBody),
@@ -455,11 +496,13 @@ export function prepareCommentsForAnalysis({
     comments: auditedComments,
   };
 
+  const raceIsolatedIds = new Set(raceSuspiciousTargets.map((t) => t.commentId));
   return {
     visibleComments: cleanComments,
     hideSpamComments,
     isolatedCommentIds,
-    raceIsolatedIds: new Set(raceSuspiciousTargets.map((t) => t.commentId)),
+    raceIsolatedIds,
+    sessionWatermarkId: computeSessionWatermarkId({ comments, raceIsolatedIds }),
     auditedContentHashes,
     filteredMinimizedCount,
     raceDetectedCount: raceSuspiciousTargets.length,
@@ -471,8 +514,10 @@ export function collectValidatedModelSpamComments({
   commentIds = [],
   comments = [],
   minimizedIds = new Set(),
+  triageClearedBenignComments = [],
 } = {}) {
   if (!Array.isArray(commentIds) || commentIds.length === 0) return [];
+  const clearedBenignMap = buildClearedBenignHashMap(triageClearedBenignComments);
   const byId = new Map((comments ?? []).map((c) => [Number(c?.id ?? 0), c]));
   const targets = [];
   for (const rawId of commentIds) {
@@ -481,6 +526,7 @@ export function collectValidatedModelSpamComments({
     if (minimizedIds.has(cid)) continue;
     const comment = byId.get(cid);
     if (!comment || comment.isMinimized) continue;
+    if (isCommentClearedBenignByHash(comment, clearedBenignMap)) continue;
     if (isProtectedCommentAuthor(comment)) continue;
     const body = comment.body ?? '';
     if (looksLikeSecurityWarningContext(body)) continue;
@@ -973,17 +1019,18 @@ async function runAnalyzeCli() {
   const comments = await listAllIssueComments(repoFullName, issueNumber, githubToken);
   const minLookup = comments.length > 0
     ? await fetchMinimizedCommentIds(repoFullName, issueNumber, githubToken)
-    : { ok: true, minimizedIds: new Set() };
+    : { ok: true, minimizedIds: new Set(), seenIds: new Set() };
   const minimizedIds = minLookup.minimizedIds;
+  const minimizedLookupComplete = comments.length === 0 || hasCompleteMinimizedCoverage(comments, minLookup);
   const prepared = prepareCommentsForAnalysis({
     issueTitle: issue.title ?? '',
     issueBody: issue.body ?? '',
     comments,
     minimizedIds,
-    minimizedLookupOk: minLookup.ok,
+    minimizedLookupOk: minimizedLookupComplete,
     triageHideSpamComments: triage?.hideSpamComments ?? [],
     triageIsolatedCommentIds: triage?.isolatedCommentIds ?? [],
-    triageClearedBenignCommentIds: triage?.clearedBenignCommentIds ?? [],
+    triageClearedBenignComments: triage?.clearedBenignComments ?? [],
   });
   const visibleComments = prepared.visibleComments;
   const preDetectedHideSpam = prepared.hideSpamComments;
@@ -994,14 +1041,11 @@ async function runAnalyzeCli() {
   }
   const existingLabels = (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
   const botReplyCount = countBotReplies(comments);
-  // Advance watermark ONLY across comments actually reviewed (excluding race-isolated comments
-  // so queued issue_comment.created events for those race comments are NOT skipped as already_processed).
-  const triageWatermark = Number(triage?.latestHumanCommentId ?? 0);
-  const nonRaceComments = comments.filter((c) => !(prepared.raceIsolatedIds?.has(Number(c?.id ?? 0))));
-  const latestAuditedHumanId = latestHumanCommentId(nonRaceComments);
-  const latestHumanId = prepared.raceDetectedCount > 0 && triageWatermark >= 0
-    ? Math.min(latestAuditedHumanId, Math.max(triageWatermark, latestHumanCommentId(visibleComments)))
-    : latestAuditedHumanId;
+  // Publish watermark tracks the highest human comment present in this run (for stale-comment guard);
+  // session watermark NEVER advances past the first newly race-isolated comment so queued
+  // issue_comment.created events for that comment are not skipped as already_processed.
+  const latestHumanId = latestHumanCommentId(comments);
+  const sessionWatermarkId = prepared.sessionWatermarkId ?? latestHumanId;
   const baseline = resolveAmdlBaseline(amdlRoot);
 
   // Fail closed before invoking Pi if GraphQL minimized visibility failed or race-window
@@ -1569,7 +1613,7 @@ async function runAnalyzeCli() {
       repo: repoFullName,
       issueNumber,
       turnCount: prevTurns + 1,
-      lastProcessedCommentId: latestHumanId,
+      lastProcessedCommentId: sessionWatermarkId,
       reproCallsUsed: Math.min(100, priorReproCalls + reproCalls),
       lastHeadSha: baseline.headSha,
       latestReleaseTag: baseline.latestReleaseTag,
@@ -1593,6 +1637,7 @@ async function runAnalyzeCli() {
       commentIds: finalOutcome?.maliciousAttackCommentIds ?? [],
       comments: visibleComments,
       minimizedIds,
+      triageClearedBenignComments: triage?.clearedBenignComments ?? [],
     });
     const combinedHideSpamComments = mergeHideSpamTargets(preDetectedHideSpam, l1ModelSpamTargets);
 

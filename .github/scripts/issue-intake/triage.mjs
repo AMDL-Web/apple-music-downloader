@@ -28,6 +28,7 @@ import {
   fetchMinimizedCommentIds,
   filterVisibleComments,
   githubRest,
+  hasCompleteMinimizedCoverage,
   hasIntakeOptOutCheckbox,
   hasMaliciousAttackStructure,
   isBotActor,
@@ -41,6 +42,7 @@ import {
   parseJsonFromModelText,
   quote,
   scanDeterministicMaliciousComments,
+  sha256Hex,
   vertexGenerateContent,
   wrapUntrustedExternalInput,
 } from './common.mjs';
@@ -296,7 +298,7 @@ export async function runTriage({
       const triggered = liveComments.find((c) => Number(c?.id ?? 0) === triggerCommentId);
       if (triggered) {
         const minRes = await fetchMinimizedCommentIds(repoFullName, issueNumber, githubToken, fetchImpl, sleepImpl);
-        if (!minRes.ok) {
+        if (!hasCompleteMinimizedCoverage([triggered], minRes)) {
           return {
             verdict: 'security_needs_human',
             reason: 'TRIAGE_MINIMIZED_STATE_UNAVAILABLE',
@@ -377,7 +379,7 @@ export async function runTriage({
   let minimizedIds = new Set();
   if (comments.length > 0) {
     const minRes = await fetchMinimizedCommentIds(repoFullName, issueNumber, githubToken, fetchImpl, sleepImpl);
-    if (!minRes.ok) {
+    if (!hasCompleteMinimizedCoverage(comments, minRes)) {
       return {
         verdict: 'security_needs_human',
         reason: 'TRIAGE_MINIMIZED_STATE_UNAVAILABLE',
@@ -509,6 +511,12 @@ export async function runTriage({
   const deterministicSpamIds = new Set(deterministicHideTargets.map((t) => t.commentId));
   const isolatedOnlyIds = deterministicVerify.isolatedOnlyIds;
   const clearedBenignWarningIds = deterministicVerify.clearedCommentIds;
+  const clearedBenignComments = [...clearedBenignWarningIds]
+    .map((cid) => {
+      const c = newCommentsById.get(cid);
+      return c ? { commentId: cid, bodySha256: sha256Hex(cleanText(c.body ?? '')) } : null;
+    })
+    .filter(Boolean);
   const excludedFromContextIds = new Set([...deterministicSpamIds, ...isolatedOnlyIds]);
   const remainingHumanComments = newHumanComments.filter((c) => !excludedFromContextIds.has(Number(c.id ?? 0)));
   const issueAuthorId = Number(issue.user?.id ?? 0);
@@ -594,6 +602,7 @@ export async function runTriage({
     ...(hideTargets.length > 0 ? { hideSpamComments: hideTargets } : {}),
     ...(excludedFromContextIds.size > 0 ? { isolatedCommentIds: [...excludedFromContextIds] } : {}),
     ...(clearedBenignWarningIds.size > 0 ? { clearedBenignCommentIds: [...clearedBenignWarningIds] } : {}),
+    ...(clearedBenignComments.length > 0 ? { clearedBenignComments } : {}),
   });
   const withHideTargets = (obj) => withTriageModerationMeta(obj, deterministicHideTargets);
 
@@ -806,6 +815,8 @@ export async function runTriage({
           for (const rawId of parsed.maliciousAttackCommentIds) {
             const cid = Number(rawId);
             if (!Number.isInteger(cid) || cid <= 0) continue;
+            // Explicit benign verdict from the dedicated security verifier takes precedence over Stage B.
+            if (clearedBenignWarningIds.has(cid)) continue;
             const comment = remainingById.get(cid);
             if (!comment || isProtectedCommentAuthor(comment)) continue;
             const body = comment.body ?? '';
