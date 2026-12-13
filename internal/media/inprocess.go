@@ -157,7 +157,7 @@ type remoteRoutingWrapper interface {
 // lyricsInProcess fetches songID's lyrics document from Apple. handled is
 // false when the wrapper should be asked instead.
 func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language string, plainOnly bool) (doc string, handled bool, err error) {
-	if rr, ok := d.wrapper.(remoteRoutingWrapper); ok && rr.UsesRemoteFor(amcore.WithAccount(ctx, d.storefront)) {
+	if rr, ok := d.wrapper.(remoteRoutingWrapper); ok && rr.UsesRemoteFor(amcore.WithRegion(ctx, d.storefront)) {
 		return "", false, nil
 	}
 	pass := d.playbackPass(ctx)

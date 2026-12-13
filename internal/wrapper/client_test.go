@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -272,7 +273,11 @@ func (f testRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { 
 
 func seedWrapperTestAccount(t *testing.T, stateDir, user, storefront, dsid string) {
 	t.Helper()
-	id := amcore.AccountID(user)
+	seedWrapperTestAccountWithID(t, stateDir, amcore.AccountID(user), user, storefront, dsid, "")
+}
+
+func seedWrapperTestAccountWithID(t *testing.T, stateDir, id, user, storefront, dsid, mut string) {
+	t.Helper()
 	ad := filepath.Join(stateDir, "accounts", id)
 	devID, err := fairplay.IdentityFromUsername(user)
 	if err != nil {
@@ -292,11 +297,13 @@ func seedWrapperTestAccount(t *testing.T, stateDir, user, storefront, dsid strin
 		},
 	}
 	sess := &account.StoreSession{
-		DSID:          dsid,
-		PasswordToken: "tok-" + dsid,
-		Storefront:    storefront,
-		GUID:          devID.GUID,
-		Cookies:       &account.CookieJar{},
+		DSID:                     dsid,
+		PasswordToken:            "tok-" + dsid,
+		Storefront:               storefront,
+		GUID:                     devID.GUID,
+		Cookies:                  &account.CookieJar{},
+		MediaUserToken:           mut,
+		MediaUserTokenAcquiredAt: float64(time.Now().Unix()),
 	}
 	if err := account.SaveProfile(filepath.Join(ad, "device.json"), prof); err != nil {
 		t.Fatal(err)
@@ -499,5 +506,195 @@ func TestSetSchedulingExcludedFiltersPooledLocalCandidates(t *testing.T) {
 	}
 	if c.HasReadyLocalAccount("cn") {
 		t.Fatal("HasReadyLocalAccount(cn) = true when all cn accounts are excluded, want false")
+	}
+}
+
+func TestWithRegionRoutingAndExclusionWithStorefrontNamedIDs(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"ready": true, "regions": []string{"jp"}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	var expiredIDs []string
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+	c.onSessionExpired = func(id string) { expiredIDs = append(expiredIDs, id) }
+	c.localAccountsFn = func() []amcore.AccountInfo {
+		return []amcore.AccountInfo{
+			{ID: "jp", Name: "jp1@example.com", Region: "jp", Ready: true, Default: true},
+			{ID: "jp-alt", Name: "jp2@example.com", Region: "jp", Ready: true},
+			{ID: "cn", Name: "cn@example.com", Region: "cn", Ready: true},
+		}
+	}
+	c.SetAccountOrder([]string{"jp", "jp-alt", "cn"})
+
+	// 1. WithRegion("jp") treats literal ID=="jp" as part of the regional pool (explicit=false).
+	regCtx := amcore.WithRegion(context.Background(), "jp")
+	sel, regOnly, ids, explicit := c.localCandidatesForContext(regCtx)
+	if sel != "jp" || !regOnly || explicit || !slices.Equal(ids, []string{"jp", "jp-alt"}) {
+		t.Fatalf("localCandidatesForContext(WithRegion(jp)) = (%q, %v, %v, %v), want (jp, true, [jp jp-alt], false)", sel, regOnly, ids, explicit)
+	}
+	if c.UsesRemoteFor(regCtx) {
+		t.Fatal("expected local Hiro for WithRegion(jp) when ready local JP accounts exist")
+	}
+
+	// 2. Excluding "jp" filters it from WithRegion("jp"), and excluding all JP accounts
+	// lets WithRegion("jp") fail over to remote without blaming excluded "jp" or redirecting explicit WithAccount("jp").
+	c.SetSchedulingExcluded([]string{"jp"})
+	_, _, ids, explicit = c.localCandidatesForContext(regCtx)
+	if explicit || !slices.Equal(ids, []string{"jp-alt"}) {
+		t.Fatalf("after excluding jp: ids=%v explicit=%v, want [jp-alt] false", ids, explicit)
+	}
+
+	c.SetSchedulingExcluded([]string{"jp", "jp-alt"})
+	if !c.UsesRemoteFor(regCtx) {
+		t.Fatal("expected UsesRemoteFor(WithRegion(jp)) == true when all local JP accounts are excluded and remote covers jp")
+	}
+	if c.UsesRemoteFor(amcore.WithAccount(context.Background(), "jp")) {
+		t.Fatal("explicit WithAccount(jp) must never redirect to remote wrapper")
+	}
+
+	// Empty local candidates under WithRegion("jp") must not blame excluded account "jp".
+	if err := c.ConfigureRemote(config.WrapperConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	c.nativeLyricsFn = func(context.Context, string, amcore.LyricsOptions) (string, error) {
+		return "", amcore.ErrSessionExpired
+	}
+	_, _ = c.Lyrics(regCtx, "123", LyricsRequestOptions{})
+	if len(expiredIDs) != 0 {
+		t.Fatalf("WithRegion(jp) with 0 enabled candidates falsely marked %v expired", expiredIDs)
+	}
+
+	// 3. Mid-flight exclusion inside onSessionExpired must prevent Lyrics failover from hitting newly excluded sibling.
+	c.SetSchedulingExcluded(nil)
+	var seenLyrics []string
+	c.onSessionExpired = func(id string) {
+		if id == "jp" {
+			c.SetSchedulingExcluded([]string{"jp-alt"})
+		}
+	}
+	c.nativeLyricsFn = func(callCtx context.Context, _ string, _ amcore.LyricsOptions) (string, error) {
+		acct := amcore.AccountFromContext(callCtx)
+		seenLyrics = append(seenLyrics, acct)
+		if acct == "jp" {
+			return "", amcore.ErrSessionExpired
+		}
+		return "<tt>ok</tt>", nil
+	}
+	if _, err := c.Lyrics(regCtx, "123", LyricsRequestOptions{}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("Lyrics err when failover sibling excluded mid-flight = %v, want ErrSessionExpired", err)
+	}
+	if !slices.Equal(seenLyrics, []string{"jp"}) {
+		t.Fatalf("Lyrics failover hit excluded sibling: seen=%v, want [jp]", seenLyrics)
+	}
+
+	// 4. MusicToken(WithRegion("jp"), "") when default "jp" is excluded must update health for "jp-alt", not "jp".
+	tokDir := t.TempDir()
+	seedWrapperTestAccountWithID(t, tokDir, "jp", "jp1@example.com", "143462-1,31", "20001", "MUT_JP_1")
+	seedWrapperTestAccountWithID(t, tokDir, "jp-alt", "jp2@example.com", "143462-1,31", "20002", "MUT_JP_2")
+	tokClient, err := Open(tokDir, OpenOptions{KeyCacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokClient.Close()
+	tokClient.SetAccountOrder([]string{"jp", "jp-alt"})
+	tokClient.observeError(context.Background(), "jp", amcore.ErrSessionExpired)
+	tokClient.observeError(context.Background(), "jp-alt", amcore.ErrSessionExpired)
+	tokClient.SetSchedulingExcluded([]string{"jp"})
+
+	rep, err := tokClient.MusicToken(amcore.WithRegion(context.Background(), "jp"), "")
+	if err != nil || rep.MusicToken != "MUT_JP_2" {
+		t.Fatalf("MusicToken(WithRegion(jp)) = (%+v, %v), want MUT_JP_2", rep, err)
+	}
+	if !tokClient.health.State("jp").SessionExpired {
+		t.Fatal("MusicToken(WithRegion(jp)) cleared excluded default jp's SessionExpired flag")
+	}
+	if tokClient.health.State("jp-alt").SessionExpired {
+		t.Fatal("MusicToken(WithRegion(jp)) failed to clear active jp-alt's SessionExpired flag")
+	}
+}
+
+func TestMigrateLegacyHiroAccountsCanonicalizesStorefrontFolderNames(t *testing.T) {
+	t.Parallel()
+	legacyDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(legacyDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jpHash := amcore.AccountID("jp@example.com")
+	writeFile("instances/jp/identity.json", `{"username":"jp@example.com"}`)
+	writeFile("instances/ "+jpHash+" /marker.txt", "padded-duplicate")
+	writeFile("instances/cn/session.json", `{"dsid":"30001"}`)
+	writeFile("instances/us/marker.txt", "ok")
+	writeFile("instances/custom-acct/marker.txt", "ok")
+
+	migrateLegacyHiroAccounts(legacyDir, stateDir)
+
+	entries, err := os.ReadDir(filepath.Join(stateDir, "accounts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	slices.Sort(got)
+	want := []string{
+		amcore.AccountID("30001"),
+		"acct-us",
+		"custom-acct",
+		jpHash,
+		jpHash + "-2",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("migrated account dirs = %v, want %v", got, want)
+	}
+
+	// Unreadable non-empty accounts directory (0300) must not trigger legacy migration.
+	if os.Geteuid() != 0 {
+		protectedState := t.TempDir()
+		protectedAccounts := filepath.Join(protectedState, "accounts")
+		if err := os.MkdirAll(filepath.Join(protectedAccounts, "existing"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(protectedAccounts, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(protectedAccounts, 0o700) })
+		migrateLegacyHiroAccounts(legacyDir, protectedState)
+		if err := os.Chmod(protectedAccounts, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pEntries, err := os.ReadDir(protectedAccounts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pEntries) != 1 || pEntries[0].Name() != "existing" {
+			t.Fatalf("unreadable accounts dir was modified: %v", pEntries)
+		}
 	}
 }

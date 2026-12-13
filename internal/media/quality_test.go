@@ -349,8 +349,8 @@ func TestResolveEnhancedHLSHiResDoesNotFallBackWhenCancelled(t *testing.T) {
 	defer cancel()
 	d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: fakeDownloaderWrapper{
 		m3u8Hook: func(ctx context.Context, id string) (string, error) {
-			if amcore.AccountFromContext(ctx) != "cn" || id != "song-1" {
-				t.Fatal("inventory lost account or song selection")
+			if amcore.RegionFromContext(ctx) != "cn" || id != "song-1" {
+				t.Fatal("inventory lost region or song selection")
 			}
 			cancel()
 			return "", amcore.ErrNoHLSPlaylist

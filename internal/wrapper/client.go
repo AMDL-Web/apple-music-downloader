@@ -7,12 +7,14 @@ package wrapper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -381,10 +383,16 @@ func (c *Client) observeError(ctx context.Context, selector string, err error) {
 	if c == nil {
 		return
 	}
-	if selector == "" {
+	if strings.TrimSpace(selector) == "" {
+		if amcore.RegionFromContext(ctx) != "" {
+			return
+		}
 		selector = amcore.AccountFromContext(ctx)
 	}
 	id := c.resolveAccountID(selector)
+	if id == "" {
+		return
+	}
 	now := c.now()
 	before, after := c.health.Observe(id, nativeOutcome(err), now, deviceLimitCooldown)
 	c.stateMu.RLock()
@@ -630,12 +638,42 @@ func (c *Client) HasReadyLocalAccount(selector string) bool {
 	return false
 }
 
+func selectorFromContext(ctx context.Context) (sel string, regionOnly bool) {
+	if ctx == nil {
+		return "", false
+	}
+	if reg := strings.TrimSpace(amcore.RegionFromContext(ctx)); reg != "" {
+		return reg, true
+	}
+	return strings.TrimSpace(amcore.AccountFromContext(ctx)), false
+}
+
+func (c *Client) localRegionCandidates(region string) []string {
+	ordered := c.orderedLocalAccounts()
+	if len(ordered) == 0 {
+		return nil
+	}
+	enabled := make([]amcore.AccountInfo, 0, len(ordered))
+	for _, a := range ordered {
+		if !c.isSchedulingExcluded(a.ID) {
+			enabled = append(enabled, a)
+		}
+	}
+	if len(enabled) == 0 {
+		return nil
+	}
+	return c.health.RegionCandidates(enabled, region, c.now())
+}
+
 // localCandidates resolves the ordered local account IDs to try for selector.
 // An explicit account ID/name/DSID returns only that single account with
 // explicit=true (never failing over to a sibling). A region or empty selector
 // returns enabled same-region accounts in priority order, preferring healthy
 // accounts and strictly omitting disabled accounts.
 func (c *Client) localCandidates(selector string) (ids []string, explicit bool) {
+	if strings.TrimSpace(selector) == "" {
+		return c.localRegionCandidates(""), false
+	}
 	ids, explicit = c.health.Candidates(c.orderedLocalAccounts(), selector, c.now())
 	if explicit || len(ids) == 0 {
 		return ids, explicit
@@ -647,6 +685,15 @@ func (c *Client) localCandidates(selector string) (ids []string, explicit bool) 
 		}
 	}
 	return enabled, false
+}
+
+func (c *Client) localCandidatesForContext(ctx context.Context) (sel string, regionOnly bool, ids []string, explicit bool) {
+	sel, regionOnly = selectorFromContext(ctx)
+	if regionOnly || sel == "" {
+		return sel, regionOnly, c.localRegionCandidates(sel), false
+	}
+	ids, explicit = c.localCandidates(sel)
+	return sel, false, ids, explicit
 }
 
 func (c *Client) remoteFallbackFor(ctx context.Context, selector string) (*amwrapper.Client, bool) {
@@ -672,19 +719,24 @@ func runLocalWithFailover[T any](
 	if rc, ok := c.routeRemote(ctx); ok {
 		return remoteOp(ctx, rc)
 	}
-	sel := ""
-	if ctx != nil {
-		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
-	}
-	candidates, explicit := c.localCandidates(sel)
+	sel, regionOnly, candidates, explicit := c.localCandidatesForContext(ctx)
 	if len(candidates) == 0 {
 		v, err := localOp(ctx)
-		c.observeError(ctx, sel, err)
+		if !regionOnly && sel != "" {
+			c.observeError(ctx, sel, err)
+		}
 		return v, err
 	}
-	var lastErr error
-	var failedAccounts []string
+	var (
+		lastErr        error
+		failedAccounts []string
+		triedAny       bool
+	)
 	for _, id := range candidates {
+		if !explicit && c.isSchedulingExcluded(id) {
+			continue
+		}
+		triedAny = true
 		acctCtx := amcore.WithAccount(ctx, id)
 		v, err := localOp(acctCtx)
 		c.observeError(acctCtx, id, err)
@@ -706,6 +758,13 @@ func runLocalWithFailover[T any](
 			}
 			return zero, err
 		}
+	}
+	if !triedAny {
+		v, err := localOp(ctx)
+		if !regionOnly && sel != "" {
+			c.observeError(ctx, sel, err)
+		}
+		return v, err
 	}
 	if !explicit && isAccountFailoverError(lastErr) {
 		if rc, ok := c.remoteFallbackFor(ctx, sel); ok {
@@ -736,11 +795,8 @@ func runPooledLocal[T any](
 	if rc, ok := c.routeRemote(ctx); ok {
 		return remoteOp(ctx, rc)
 	}
-	sel := ""
-	if ctx != nil {
-		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
-	}
-	if _, explicit := c.localCandidates(sel); explicit {
+	sel, _, _, explicit := c.localCandidatesForContext(ctx)
+	if explicit {
 		return runLocalWithFailover(c, ctx, localOp, remoteOp)
 	}
 	v, err := localOp(ctx)
@@ -848,17 +904,19 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 	if rc == nil {
 		return nil, false
 	}
-	sel := ""
-	if ctx != nil {
-		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
-	}
+	sel, regionOnly := selectorFromContext(ctx)
 	if sel != "" {
 		// A removed login or a legacy alias is not a remote storefront, even
 		// if no ready local account remains to match it.
 		if !ampapi.ValidStorefront(strings.ToLower(sel)) {
 			return nil, false
 		}
-		if _, explicit := c.localCandidates(sel); explicit || c.HasReadyLocalAccount(sel) {
+		if !regionOnly {
+			if _, explicit := c.localCandidates(sel); explicit {
+				return nil, false
+			}
+		}
+		if c.HasReadyLocalAccount(sel) {
 			return nil, false
 		}
 		c.ensureRemoteRegions(ctx)
@@ -1178,14 +1236,39 @@ func (c *Client) MusicToken(ctx context.Context, instance string) (TokenReply, e
 	return c.MusicTokenWithRefresh(ctx, instance, false)
 }
 
+func (c *Client) resolveCallSelector(ctx context.Context, selector string) (string, error) {
+	if strings.TrimSpace(selector) != "" {
+		return selector, nil
+	}
+	if reg := strings.TrimSpace(amcore.RegionFromContext(ctx)); reg != "" {
+		_, info, err := c.mgr.AccountForRegion(reg)
+		if err != nil {
+			return "", err
+		}
+		return info.ID, nil
+	}
+	return "", nil
+}
+
 // MusicTokenWithRefresh reads or force-refreshes a media-user-token directly
 // from the in-process native Apple Music engine.
 func (c *Client) MusicTokenWithRefresh(ctx context.Context, instance string, forceRefresh bool) (TokenReply, error) {
 	if c == nil || c.mgr == nil {
 		return TokenReply{}, ErrUnavailable
 	}
-	tok, err := c.mgr.MediaUserToken(ctx, instance, forceRefresh)
-	c.observeError(ctx, instance, err)
+	resolved, err := c.resolveCallSelector(ctx, instance)
+	if err != nil {
+		if errors.Is(err, amcore.ErrNoAccount) || errors.Is(err, amcore.ErrAccountNotFound) {
+			return TokenReply{}, ErrNoToken
+		}
+		return TokenReply{}, mapError(err)
+	}
+	tok, err := c.mgr.MediaUserToken(ctx, resolved, forceRefresh)
+	observed := resolved
+	if err == nil && tok.AccountID != "" {
+		observed = tok.AccountID
+	}
+	c.observeError(ctx, observed, err)
 	if err != nil {
 		if errors.Is(err, amcore.ErrNoAccount) || errors.Is(err, amcore.ErrAccountNotFound) {
 			return TokenReply{}, ErrNoToken
@@ -1237,7 +1320,7 @@ func (c *Client) WarmCrossRegionEligibility(ctx context.Context, storefront stri
 	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
 		return nil
 	}
-	if _, ok := c.routeRemote(amcore.WithAccount(ctx, storefront)); ok {
+	if _, ok := c.routeRemote(amcore.WithRegion(ctx, storefront)); ok {
 		return nil
 	}
 	return c.mgr.WarmCrossRegionEligibilityWithTarget(ctx, storefront, targetSongs)
@@ -1251,7 +1334,7 @@ func (c *Client) NoteTargetCatalog(storefront string, targetSongs []ampapi.Song)
 	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
 		return
 	}
-	if _, ok := c.routeRemote(amcore.WithAccount(context.Background(), storefront)); ok {
+	if _, ok := c.routeRemote(amcore.WithRegion(context.Background(), storefront)); ok {
 		return
 	}
 	c.mgr.NoteTargetCatalog(storefront, targetSongs)
@@ -1264,7 +1347,7 @@ func (c *Client) WarmCrossRegionPeer(ctx context.Context, storefront, peerRegion
 	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
 		return nil
 	}
-	if _, ok := c.routeRemote(amcore.WithAccount(ctx, storefront)); ok {
+	if _, ok := c.routeRemote(amcore.WithRegion(ctx, storefront)); ok {
 		return nil
 	}
 	return c.mgr.WarmCrossRegionPeerWithTarget(ctx, storefront, peerRegion, targetSongs)
@@ -1520,8 +1603,12 @@ func (c *Client) EnsurePlaybackLease(ctx context.Context, selector, adamID strin
 	if c == nil || c.mgr == nil {
 		return nil, ErrUnavailable
 	}
-	lease, err := c.mgr.EnsurePlaybackLease(ctx, selector, adamID)
-	c.observeError(ctx, selector, err)
+	resolved, err := c.resolveCallSelector(ctx, selector)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	lease, err := c.mgr.EnsurePlaybackLease(ctx, resolved, adamID)
+	c.observeError(ctx, resolved, err)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -1533,8 +1620,12 @@ func (c *Client) DownloadLease(ctx context.Context, selector, adamID string) (*a
 	if c == nil || c.mgr == nil {
 		return nil, ErrUnavailable
 	}
-	lease, err := c.mgr.DownloadLease(ctx, selector, adamID)
-	c.observeError(ctx, selector, err)
+	resolved, err := c.resolveCallSelector(ctx, selector)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	lease, err := c.mgr.DownloadLease(ctx, resolved, adamID)
+	c.observeError(ctx, resolved, err)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -1607,10 +1698,17 @@ func mapError(err error) error {
 
 // migrateLegacyHiroAccounts copies any accounts from an earlier local Hiro test
 // layout (<legacyDir>/instances/*) into <stateDir>/accounts/ when <stateDir>
-// does not yet hold any accounts.
+// does not yet hold any accounts. Two-letter storefront folder names (e.g.
+// instances/jp) are canonicalized to non-storefront account IDs during this
+// initial import so legacy folders never collide with region codes.
 func migrateLegacyHiroAccounts(legacyDir, stateDir string) {
 	dstAccounts := filepath.Join(stateDir, "accounts")
-	if entries, err := os.ReadDir(dstAccounts); err == nil && len(entries) > 0 {
+	dstEntries, err := os.ReadDir(dstAccounts)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	} else if len(dstEntries) > 0 {
 		return
 	}
 	srcInstances := filepath.Join(legacyDir, "instances")
@@ -1618,14 +1716,52 @@ func migrateLegacyHiroAccounts(legacyDir, stateDir string) {
 	if err != nil || len(entries) == 0 {
 		return
 	}
+	used := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		src := filepath.Join(srcInstances, e.Name())
-		dst := filepath.Join(dstAccounts, e.Name())
+		baseName := canonicalLegacyAccountDirName(src, e.Name())
+		dstName := baseName
+		for suffix := 2; used[strings.ToLower(dstName)]; suffix++ {
+			dstName = baseName + "-" + strconv.Itoa(suffix)
+		}
+		used[strings.ToLower(dstName)] = true
+		dst := filepath.Join(dstAccounts, dstName)
 		_ = copyDirNonDestructive(src, dst)
 	}
+}
+
+func canonicalLegacyAccountDirName(srcDir, rawName string) string {
+	trimmed := strings.TrimSpace(rawName)
+	if trimmed == "" {
+		return "acct"
+	}
+	if !ampapi.ValidStorefront(strings.ToLower(trimmed)) {
+		return trimmed
+	}
+	var ident struct {
+		Username string `json:"username"`
+	}
+	if data, err := os.ReadFile(filepath.Join(srcDir, "identity.json")); err == nil {
+		if json.Unmarshal(data, &ident) == nil && strings.TrimSpace(ident.Username) != "" {
+			if id := amcore.AccountID(ident.Username); id != "" && !ampapi.ValidStorefront(strings.ToLower(id)) {
+				return id
+			}
+		}
+	}
+	var sess struct {
+		DSID string `json:"dsid"`
+	}
+	if data, err := os.ReadFile(filepath.Join(srcDir, "session.json")); err == nil {
+		if json.Unmarshal(data, &sess) == nil && strings.TrimSpace(sess.DSID) != "" {
+			if id := amcore.AccountID(sess.DSID); id != "" && !ampapi.ValidStorefront(strings.ToLower(id)) {
+				return id
+			}
+		}
+	}
+	return "acct-" + strings.ToLower(trimmed)
 }
 
 func copyDirNonDestructive(src, dst string) error {
