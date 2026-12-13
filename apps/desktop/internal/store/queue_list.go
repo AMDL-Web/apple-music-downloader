@@ -300,8 +300,7 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 	if t == TabActive {
 		return nil, false
 	}
-	jk := s.jobsStamp()
-	if ce := &s.queueRowsCache[t]; ce.valid && ce.jobsKey == jk && ce.queueVer == s.queueVer {
+	if ce := &s.queueRowsCache[t]; ce.valid && ce.jobsVer == s.jobsVer && ce.queueVer == s.queueVer {
 		return ce.rows, ce.more
 	}
 	l := &s.Queue.tabs[t]
@@ -334,7 +333,7 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 		}
 	}
 	sort.SliceStable(rows, func(a, b int) bool { return rows[a].at().After(rows[b].at()) })
-	s.queueRowsCache[t] = queueRowsCacheEntry{jobsKey: jk, queueVer: s.queueVer, rows: rows, more: more, valid: true}
+	s.queueRowsCache[t] = queueRowsCacheEntry{jobsVer: s.jobsVer, queueVer: s.queueVer, rows: rows, more: more, valid: true}
 	return rows, more
 }
 

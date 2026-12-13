@@ -34,6 +34,7 @@ func TestAWholeRecordWithoutARunReadsItsSizeAndTime(t *testing.T) {
 	h.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordComplete,
 		TracksDone: done.TotalItems, TracksWanted: done.TotalItems, WantedAll: true}
 	s.Jobs = nil
+	s.InvalidateJobs()
 	a.OpenAlbum(h)
 	run(func() bool { return s.Search.Album.Status == store.SearchReady })
 	tt := stillTester(a.View, 1280, 800)

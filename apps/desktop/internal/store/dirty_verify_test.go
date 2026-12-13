@@ -149,6 +149,52 @@ func assertDirtyCovers(t *testing.T, label string, before, after map[DirtyDomain
 	}
 }
 
+func derivedCacheSnapshot(s *Store) string {
+	jobIDs := func(list []*Job) []string {
+		out := make([]string, len(list))
+		for i, j := range list {
+			out[i] = fmt.Sprintf("%s:%s", j.ID, j.Status)
+		}
+		return out
+	}
+	rowKeys := func(t Tab) string {
+		rows, more := s.QueueRows(t)
+		keys := make([]string, len(rows))
+		for i, r := range rows {
+			keys[i] = r.Key()
+		}
+		return fmt.Sprintf("%v:%v", more, keys)
+	}
+	nowID := ""
+	if n := s.Now(); n != nil {
+		nowID = n.ID
+	}
+	sum := s.Summary()
+	sum.Now = nil
+	return fmt.Sprintf("fin=%v q=%v now=%q sum=%+v rows=[%s|%s|%s]",
+		jobIDs(s.Finished()), jobIDs(s.Queued()), nowID, sum,
+		rowKeys(TabAll), rowKeys(TabDone), rowKeys(TabFailed))
+}
+
+// assertDerivedCachesFresh verifies that the O(1) jobsVer/queueVer caches match
+// a cold recomputation after every Store mutation, proving no mutator forgot
+// bumpJobs/bumpQueue.
+func assertDerivedCachesFresh(t *testing.T, label string, s *Store) {
+	t.Helper()
+	cached := derivedCacheSnapshot(s)
+	s.finishedValid = false
+	s.queuedValid = false
+	s.nowValid = false
+	s.summaryValid = false
+	for i := range s.queueRowsCache {
+		s.queueRowsCache[i].valid = false
+	}
+	fresh := derivedCacheSnapshot(s)
+	if cached != fresh {
+		t.Errorf("%s left stale O(1) derived cache:\n  cached: %s\n  fresh:  %s", label, cached, fresh)
+	}
+}
+
 // TestDirtyTrackingCompletenessAndIsolation runs real store flows against the
 // demo backend with a before/after domain fingerprint verifier around every
 // post closure and direct mutator, proving both completeness (zero silent
@@ -163,18 +209,22 @@ func TestDirtyTrackingCompletenessAndIsolation(t *testing.T) {
 
 	s.postObserver = func(fn func()) {
 		before := domainFingerprints(s)
+		_ = derivedCacheSnapshot(s) // keep caches hot before every async mutation
 		fn()
 		after := domainFingerprints(s)
 		assertDirtyCovers(t, "postObserver", before, after, s.DirtyMask())
+		assertDerivedCachesFresh(t, "postObserver", s)
 	}
 
 	check := func(name string, fn func()) {
 		t.Helper()
 		_ = s.TakeDirty()
 		before := domainFingerprints(s)
+		_ = derivedCacheSnapshot(s) // keep caches hot before every direct mutation
 		fn()
 		after := domainFingerprints(s)
 		assertDirtyCovers(t, name, before, after, s.DirtyMask())
+		assertDerivedCachesFresh(t, name, s)
 	}
 
 	s.Connect(c)

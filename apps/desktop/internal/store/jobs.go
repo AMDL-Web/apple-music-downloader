@@ -789,6 +789,9 @@ func (s *Store) Filter(t Tab, query string) []*Job {
 // Now returns the job the "downloading now" card shows: the running job
 // that started last, or nil.
 func (s *Store) Now() *Job {
+	if s.nowValid && s.nowVer == s.jobsVer {
+		return s.nowCache
+	}
 	var now *Job
 	for _, j := range s.Jobs {
 		if j.Status != domain.JobRunning {
@@ -798,6 +801,7 @@ func (s *Store) Now() *Job {
 			now = j
 		}
 	}
+	s.nowVer, s.nowValid, s.nowCache = s.jobsVer, true, now
 	return now
 }
 
@@ -827,9 +831,12 @@ type Summary struct {
 
 // Summary sums up the jobs the store knows.
 func (s *Store) Summary() Summary {
-	var sum Summary
 	now := s.now()
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if s.summaryValid && s.summaryVer == s.jobsVer && s.summaryMidnight.Equal(midnight) {
+		return s.summaryCache
+	}
+	var sum Summary
 	weighted := 0.0
 	var today []*Job
 	var todayIdx map[string]int
@@ -888,6 +895,7 @@ func (s *Store) Summary() Summary {
 		sum.Progress = weighted / float64(sum.TracksTotal)
 	}
 	sum.Now = s.Now()
+	s.summaryVer, s.summaryMidnight, s.summaryValid, s.summaryCache = s.jobsVer, midnight, true, sum
 	return sum
 }
 
