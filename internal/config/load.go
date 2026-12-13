@@ -62,6 +62,10 @@ func RetiredKeys(path string) []RetiredKey {
 		return nil
 	}
 	_, dropped := dropRetiredKeys(raw)
+	return retiredReplacements(dropped)
+}
+
+func retiredReplacements(dropped []string) []RetiredKey {
 	out := make([]RetiredKey, 0, len(dropped))
 	for _, key := range dropped {
 		out = append(out, RetiredKey{Key: key, Replacement: retiredKeys[key]})
@@ -264,13 +268,12 @@ func LoadGenerated(path string) (Config, []string, error) {
 	return cfg, unknown, err
 }
 
-// decodeBytes parses raw YAML into Default() with retired keys dropped,
+// decodeCleaned parses YAML after retired keys have been dropped, with
 // unknown keys rejected, and legacy quality aliases normalized, without
 // running cross-field validation yet. Callers loading a standalone file (Load)
 // clamp limits and Validate immediately; callers loading a partial override
 // file (LoadPartial) validate after merging with amdl.db and env layers.
-func decodeBytes(path string, raw []byte) (Config, error) {
-	raw, _ = dropRetiredKeys(raw)
+func decodeCleaned(path string, raw []byte) (Config, error) {
 	cfg := Default()
 	if unknown := unknownKeys(raw); len(unknown) > 0 {
 		return cfg, fmt.Errorf("%s: unknown config key(s) %s; removed keys and their replacements are listed in %s",
@@ -288,7 +291,8 @@ func decodeBytes(path string, raw []byte) (Config, error) {
 // loadBytes is Load for a file already read; path labels its errors. Retired
 // keys are dropped first (RetiredKeys).
 func loadBytes(path string, raw []byte) (Config, error) {
-	cfg, err := decodeBytes(path, raw)
+	raw, _ = dropRetiredKeys(raw)
+	cfg, err := decodeCleaned(path, raw)
 	if err != nil {
 		return cfg, err
 	}

@@ -489,3 +489,43 @@ func TestSameFilePathOSCaseInsensitivity(t *testing.T) {
 		t.Fatal("expected case-sensitive POSIX paths not to match")
 	}
 }
+
+func TestArchivePreservesEditsAfterParsing(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"config.yaml", "hooks.yaml"} {
+		path := filepath.Join(t.TempDir(), name)
+		original, edited := []byte("# imported\n"), []byte("# updated by user\n")
+		if err := os.WriteFile(path, edited, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "config.yaml" {
+			_, _, warning := archiveAndSlimLegacyConfig(Options{ConfigPath: path}, config.Default(), nil, original)
+			if warning == "" {
+				t.Error("stale config archive had no warning")
+			}
+		} else if err := archiveMigratedFile(path, original); err == nil {
+			t.Error("stale hooks archive succeeded")
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != string(edited) {
+			t.Errorf("lost newer %s: %v", name, err)
+		}
+	}
+}
+
+func TestOptionalBootstrapFileOnlyDefaultsWhenAbsent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "override.yaml")
+	if _, exists, err := readOptionalFile(path); err != nil || exists {
+		t.Fatalf("missing file: exists=%v err=%v", exists, err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, err := readOptionalFile(path); err != nil || !exists {
+		t.Fatalf("empty file: exists=%v err=%v", exists, err)
+	}
+	if _, _, err := readOptionalFile(dir); err == nil {
+		t.Fatal("directory treated as missing config")
+	}
+}
