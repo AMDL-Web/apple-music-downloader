@@ -94,8 +94,7 @@ type Server struct {
 	accountStorefront func(ctx context.Context) (string, error)
 	tokens            *usertoken.Provider
 	console           http.Handler
-	artistCacheMu     sync.Mutex
-	artistCache       map[string]cachedDiscography
+	artistCache       *discographyCache
 	hooks             HooksService
 	restart           func()
 	upgrades          UpgradeService
@@ -156,6 +155,7 @@ func New(deps Deps) (*Server, error) {
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
 		storageProbeSem: make(chan struct{}, 1),
+		artistCache:     newDiscographyCache(),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
 	// logging.buffer_size is a restart key, so the snapshot read here is the

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/db"
@@ -175,4 +177,52 @@ func TestStatsEndpointCachesPerDays(t *testing.T) {
 	if fresh := getStats(t, server, "?days=7"); fresh.Totals.TracksCompleted != 2 || !fresh.GeneratedAt.Equal(now) {
 		t.Fatalf("after the TTL: totals %+v generated %v; want a fresh result at %v", fresh.Totals, fresh.GeneratedAt, now)
 	}
+}
+
+func TestStatsReadersShareWorkUntilLastCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var cache statsCache
+		now := time.Now()
+		gate := make(chan struct{})
+		var calls atomic.Int32
+		read := func(ctx context.Context, _ time.Time, _ int) (db.Stats, error) {
+			calls.Add(1)
+			select {
+			case <-ctx.Done():
+				return db.Stats{}, ctx.Err()
+			case <-gate:
+				return db.Stats{}, nil
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first := make(chan error, 1)
+		go func() { _, err := cache.load(ctx, 7, now, read); first <- err }()
+		synctest.Wait()
+		replies := make(chan statsResponse, 8)
+		for range cap(replies) {
+			go func() {
+				r, err := cache.load(t.Context(), 7, now, read)
+				if err != nil {
+					t.Error(err)
+				}
+				replies <- r
+			}()
+		}
+		synctest.Wait()
+		cancel()
+		if err := <-first; err != context.Canceled {
+			t.Fatalf("first reader: %v", err)
+		}
+		close(gate)
+		for range cap(replies) {
+			if got := <-replies; got.Days != 7 || !got.GeneratedAt.Equal(now) {
+				t.Fatal("unexpected statistics window")
+			}
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("scans=%d", calls.Load())
+		}
+	})
 }
