@@ -869,7 +869,7 @@ func (c *Client) UsesRemoteFor(ctx context.Context) bool {
 // routeRemote picks the remote *amwrapper.Client when ctx should be served by
 // the remote wrapper instead of the local Hiro engine.
 //
-// Routing order when a remote wrapper is configured:
+// Explicit local logins never change identity. For storefronts:
 //  1. If a ready local Hiro account covers the requested storefront, use local.
 //  2. Otherwise, if the remote wrapper covers that storefront, route directly
 //     to the remote wrapper (bypassing unrelated local accounts).
@@ -884,8 +884,10 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 	if ctx != nil {
 		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
 	}
-	if sel != "" && c.hasReadyLocalAccount(sel) {
-		return nil, false
+	if sel != "" {
+		if _, explicit := c.localCandidates(sel); explicit || c.hasReadyLocalAccount(sel) {
+			return nil, false
+		}
 	}
 	c.ensureRemoteRegions(ctx)
 	if sel != "" && c.remoteCovers(sel) {

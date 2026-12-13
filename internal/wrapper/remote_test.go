@@ -213,6 +213,18 @@ func TestHybridRoutesRemoteRegionsFirstAndLocalForUncovered(t *testing.T) {
 		t.Fatal("expected UsesRemoteFor(hk) == false when neither covers hk and local has a ready account")
 	}
 
+	// An unavailable *storefront* may use the remote wrapper. A request for
+	// one particular login must not silently switch identity instead.
+	c.observeError(ctx, "local-us", amcore.ErrSessionExpired)
+	if !c.UsesRemoteFor(usCtx) {
+		t.Fatal("expected regional fallback after the only local login expired")
+	}
+	for _, sel := range []string{"local-us", "me@icloud.com"} {
+		if c.UsesRemoteFor(amcore.WithAccount(ctx, sel)) {
+			t.Fatalf("explicit account %q was redirected", sel)
+		}
+	}
+
 	// Clearing remote address stops routing to remote.
 	if err := c.ConfigureRemote(config.WrapperConfig{}); err != nil {
 		t.Fatalf("ConfigureRemote(empty): %v", err)
