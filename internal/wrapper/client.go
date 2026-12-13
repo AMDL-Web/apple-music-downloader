@@ -800,17 +800,7 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	probeCtx, cancel := context.WithTimeout(probeCtx, min(cfg.Timeout(), hybridRemoteStatusTimeout))
 	defer cancel()
 	st, err := rc.Status(probeCtx)
-	if err != nil {
-		c.remoteMu.Lock()
-		c.remoteProbeAt = time.Now()
-		c.remoteMu.Unlock()
-		return
-	}
-	if st.Ready {
-		c.setRemoteRegions(st.Regions)
-	} else {
-		c.setRemoteRegions(nil)
-	}
+	c.recordRemoteStatus(rc, st, err)
 }
 
 func (c *Client) remoteCovers(selector string) bool {
@@ -871,10 +861,10 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 		if _, explicit := c.localCandidates(sel); explicit || c.hasReadyLocalAccount(sel) {
 			return nil, false
 		}
-	}
-	c.ensureRemoteRegions(ctx)
-	if sel != "" && c.remoteCovers(sel) {
-		return rc, true
+		c.ensureRemoteRegions(ctx)
+		if c.remoteCovers(sel) {
+			return rc, true
+		}
 	}
 	if c.hasReadyLocalAccount("") {
 		return nil, false
@@ -976,8 +966,10 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 		rst, err := rc.Status(probeCtx)
 		cancel()
+		if !c.recordRemoteStatus(rc, rst, err) {
+			return Status{}, ErrUnavailable
+		}
 		if err != nil {
-			c.setRemoteRegions(nil)
 			out.Remote = &RemoteStatus{
 				Configured: true,
 				Active:     true,
@@ -987,7 +979,6 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 				Error:      mapError(err).Error(),
 			}
 		} else {
-			c.setRemoteRegions(rst.Regions)
 			out.Remote = &RemoteStatus{
 				Configured:  true,
 				Active:      true,
@@ -1007,16 +998,21 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return out, nil
 }
 
-func (c *Client) setRemoteRegions(regions []string) {
+// A status request outlives its configuration when the user changes
+// remotes. Neither its regions nor its error cooldown belong to the new one.
+func (c *Client) recordRemoteStatus(rc *amwrapper.Client, st amwrapper.Status, err error) bool {
 	c.remoteMu.Lock()
-	if len(regions) == 0 {
-		c.remoteRegions = nil
-	} else {
-		c.remoteRegions = append([]string(nil), regions...)
+	defer c.remoteMu.Unlock()
+	if c.remote != rc {
+		return false
 	}
-	c.remoteRegionsKnown = true
+	c.remoteRegions = nil
+	if err == nil && st.Ready {
+		c.remoteRegions = append([]string(nil), st.Regions...)
+	}
+	c.remoteRegionsKnown = err == nil
 	c.remoteProbeAt = time.Now()
-	c.remoteMu.Unlock()
+	return true
 }
 
 func mergeRegions(primary, secondary []string) []string {
