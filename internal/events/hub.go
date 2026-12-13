@@ -64,9 +64,19 @@ func (h *Hub) Subscribe(jobID string) (<-chan struct{}, func()) {
 // job whose type is an overview milestone (domain.IsOverviewMilestone). It
 // coalesces and cancels like Subscribe.
 func (h *Hub) SubscribeAll() (<-chan struct{}, func()) {
+	ch, cancel, _ := h.SubscribeAllWithState()
+	return ch, cancel
+}
+
+// SubscribeAllWithState atomically registers an overview wake channel and
+// snapshots the current control-plane domain revisions under the same lock, so
+// no invalidation occurring between subscribe and stream startup can be missed.
+func (h *Hub) SubscribeAllWithState() (<-chan struct{}, func(), map[domain.StateDomain]uint64) {
 	ch := make(chan struct{}, 1)
 	h.mu.Lock()
 	h.allSubs[ch] = struct{}{}
+	revs := make(map[domain.StateDomain]uint64, len(h.stateRevs))
+	maps.Copy(revs, h.stateRevs)
 	h.mu.Unlock()
 	var once sync.Once
 	return ch, func() {
@@ -76,7 +86,7 @@ func (h *Hub) SubscribeAll() (<-chan struct{}, func()) {
 			delete(h.allSubs, ch)
 			close(ch)
 		})
-	}
+	}, revs
 }
 
 // Publish wakes the subscribers of ev's job and, for an overview milestone,

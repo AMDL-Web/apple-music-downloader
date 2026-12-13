@@ -7483,10 +7483,13 @@ components:
             event that triggered this job snapshot; for download_deleted it is the
             id of the deletion tombstone event, or of the job's latest event when
             the job no longer exists (neither is the largest id pushed in the same
-            batch). After processing, clients use it as the next resume
-            point; it strictly increases from message to message. On reconnect,
-            undelivered updates are only ever resent (upsert and delete are both
-            idempotent), never skipped.
+            batch). Control and non-persisted frames (state_invalidated,
+            check_updated, and progress-only updates) reuse the latest persisted
+            milestone event_id without advancing the cursor. After processing,
+            clients use it as the next resume point; it is monotonically
+            non-decreasing from message to message. On reconnect, undelivered
+            updates are only ever resent (upsert and delete are both idempotent),
+            never skipped.
     DownloadDetail:
       type: object
       required: [job, items, hooks, event_cursor]

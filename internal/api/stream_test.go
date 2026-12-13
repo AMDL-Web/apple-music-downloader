@@ -381,7 +381,7 @@ func TestStreamLoopsSendKeepaliveAndEndOnWriteError(t *testing.T) {
 	keepalive <- time.Now()
 	feedSink := &scriptedSink{keepaliveErr: gone}
 	runUntilReturn(t, func() {
-		server.runDownloadsFeed(ctx, feedSink, 0, make(chan struct{}), ticks)
+		server.runDownloadsFeed(ctx, feedSink, 0, make(chan struct{}), nil, ticks)
 	})
 	if feedSink.keepalives != 1 {
 		t.Fatalf("feed keepalives = %d, want 1", feedSink.keepalives)

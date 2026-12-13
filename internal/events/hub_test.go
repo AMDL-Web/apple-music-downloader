@@ -274,3 +274,29 @@ func TestHubConcurrentInvalidateAndSnapshot(t *testing.T) {
 		t.Fatalf("expected non-zero rev after concurrent invalidations")
 	}
 }
+
+func TestHubSubscribeAllWithStateIsAtomic(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+	hub.Invalidate(domain.StateHooks)
+
+	wake, cancel, initial := hub.SubscribeAllWithState()
+	defer cancel()
+	if initial[domain.StateHooks] != 1 {
+		t.Fatalf("initial hooks rev = %d, want 1", initial[domain.StateHooks])
+	}
+	if got := hub.ChangedState(initial); len(got) != 0 {
+		t.Fatalf("ChangedState right after SubscribeAllWithState = %+v, want empty", got)
+	}
+
+	// An invalidation immediately after subscribe must wake the subscriber and
+	// appear in ChangedState(initial), even before the stream loop starts.
+	hub.Invalidate(domain.StateAccounts)
+	if !received(wake) {
+		t.Fatal("SubscribeAllWithState subscriber not woken after Invalidate")
+	}
+	changed := hub.ChangedState(initial)
+	if len(changed) != 1 || changed[0] != (domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 1}) {
+		t.Fatalf("ChangedState(initial) = %+v, want accounts@1", changed)
+	}
+}

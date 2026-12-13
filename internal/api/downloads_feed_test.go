@@ -300,7 +300,7 @@ func TestDownloadsFeedReplaysMilestonesAcrossDatabasePages(t *testing.T) {
 			cancel()
 		}
 	}}
-	server.runDownloadsFeed(ctx, sink, 0, make(chan struct{}), streamTicks{})
+	server.runDownloadsFeed(ctx, sink, 0, make(chan struct{}), nil, streamTicks{})
 	var got []domain.DownloadFeedMessage
 	for _, frame := range sink.frames {
 		var msg domain.DownloadFeedMessage
@@ -343,7 +343,7 @@ func TestDownloadsFeedDeletesAJobWhoseLatestEventFollowsItsTombstone(t *testing.
 
 	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})
 	sink := &recordingSink{onSend: func(int) { cancel() }}
-	server.runDownloadsFeed(ctx, sink, finished.ID, make(chan struct{}), streamTicks{})
+	server.runDownloadsFeed(ctx, sink, finished.ID, make(chan struct{}), nil, streamTicks{})
 	if len(sink.frames) != 1 {
 		t.Fatalf("frames = %d, want one download_deleted", len(sink.frames))
 	}
@@ -448,7 +448,7 @@ func TestDownloadsFeedSendsARunningJobsProgressAsItMoves(t *testing.T) {
 		ticks <- time.Now()
 		<-sent
 	}()
-	server.runDownloadsFeed(ctx, sink, 0, make(chan struct{}), streamTicks{progress: ticks})
+	server.runDownloadsFeed(ctx, sink, 0, make(chan struct{}), nil, streamTicks{progress: ticks})
 
 	var got []float64
 	for _, frame := range sink.frames {
@@ -576,5 +576,40 @@ func TestDownloadsFeedPushesStateInvalidations(t *testing.T) {
 	}
 	if sseID != ev.ID || msg.EventID != ev.ID {
 		t.Fatalf("stats invalidation moved cursor: id=%d event_id=%d, want %d", sseID, msg.EventID, ev.ID)
+	}
+}
+
+// TestDownloadsFeedDeliversInvalidationDuringSubscribeWindow ensures that an
+// invalidation occurring after SubscribeAllWithState returns (e.g. while SSE
+// headers flush) but before runDownloadsFeed starts its loop is pushed instead
+// of being silently absorbed into the initial snapshot.
+func TestDownloadsFeedDeliversInvalidationDuringSubscribeWindow(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	hub := events.NewHub()
+	server := newServer(t, Deps{Store: store, Hub: hub, Manager: jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)})
+
+	// Pre-subscribe invalidation must not be replayed.
+	hub.Invalidate(domain.StateHooks)
+	wake, cancelSub, seenState := hub.SubscribeAllWithState()
+	defer cancelSub()
+
+	// Invalidation landing in the window between subscribe and runDownloadsFeed.
+	hub.Invalidate(domain.StateAccounts)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sink := &recordingSink{onSend: func(int) { cancel() }}
+	server.runDownloadsFeed(ctx, sink, 0, wake, seenState, streamTicks{})
+
+	if len(sink.frames) != 1 {
+		t.Fatalf("frames = %d, want 1 state_invalidated(accounts)", len(sink.frames))
+	}
+	var msg domain.DownloadFeedMessage
+	if err := json.Unmarshal(sink.frames[0].data, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "state_invalidated" || msg.Invalidation == nil || msg.Invalidation.Domain != domain.StateAccounts || msg.Invalidation.Rev != 1 {
+		t.Fatalf("frame = %+v, want state_invalidated accounts@1", msg)
 	}
 }

@@ -42,12 +42,13 @@ func (s *Server) invalidateConfigDomains(changedKeys []string, wrapperChanged bo
 }
 
 // syncRev clears cached GET /stats snapshots whenever the stats domain revision
-// moves, so clients refreshing immediately on state_invalidated(stats) never
-// read a stale 30s cache entry.
+// advances monotonically, so clients refreshing immediately on
+// state_invalidated(stats) never read a stale 30s cache entry and a delayed
+// goroutine reading an older rev cannot roll c.rev backwards.
 func (c *statsCache) syncRev(rev uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if rev != c.rev {
+	if rev > c.rev {
 		clear(c.entries)
 		c.rev = rev
 	}

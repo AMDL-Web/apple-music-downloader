@@ -152,7 +152,7 @@ func (b *Backend) handler() http.Handler {
 	})
 	m.HandleFunc("GET /api/v1/config", b.getConfig)
 	m.HandleFunc("PUT /api/v1/config", b.putConfig)
-	m.HandleFunc("POST /api/v1/config/reload", b.getConfig)
+	m.HandleFunc("POST /api/v1/config/reload", b.reloadConfig)
 	m.HandleFunc("POST /api/v1/config/test-network", b.testNetwork)
 	m.HandleFunc("GET /api/v1/downloads", b.list)
 	m.HandleFunc("POST /api/v1/downloads", b.submit)
@@ -274,6 +274,12 @@ func (b *Backend) stats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Backend) getConfig(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+}
+
+func (b *Backend) reloadConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.invalidate(domain.StateConfig, domain.StateSystem)

@@ -65,13 +65,24 @@ type statsHook struct {
 	LastFailedAt *time.Time `json:"last_failed_at,omitempty"`
 }
 
+type statsFlightKey struct {
+	days int
+	rev  uint64
+}
+
 // statsCache holds the last GET /stats result per days value. The zero value
 // is ready to use.
 type statsCache struct {
 	mu      sync.Mutex
 	rev     uint64
 	entries map[int]statsResponse
-	flights schedule.FlightGroup[int, statsResponse]
+	flights schedule.FlightGroup[statsFlightKey, statsResponse]
+}
+
+func (c *statsCache) currentRev() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rev
 }
 
 // get returns the entry for days if it was generated less than statsCacheTTL
@@ -86,10 +97,12 @@ func (c *statsCache) get(days int, now time.Time) (statsResponse, bool) {
 	return entry, true
 }
 
-func (c *statsCache) put(ctx context.Context, entry statsResponse) {
+func (c *statsCache) put(ctx context.Context, entry statsResponse, rev uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ctx.Err() != nil {
+	// Drop cancelled scans or results computed before a newer StateStats
+	// invalidation cleared the cache.
+	if ctx.Err() != nil || rev != c.rev {
 		return
 	}
 	if c.entries == nil {
@@ -104,7 +117,8 @@ func (c *statsCache) load(ctx context.Context, days int, now time.Time, read fun
 	if hit, ok := c.get(days, now); ok {
 		return hit, nil
 	}
-	return c.flights.Do(ctx, days, func(fetch context.Context) (statsResponse, error) {
+	rev := c.currentRev()
+	return c.flights.Do(ctx, statsFlightKey{days: days, rev: rev}, func(fetch context.Context) (statsResponse, error) {
 		if hit, ok := c.get(days, now); ok {
 			return hit, nil
 		}
@@ -113,7 +127,7 @@ func (c *statsCache) load(ctx context.Context, days int, now time.Time, read fun
 			return statsResponse{}, err
 		}
 		result := newStatsResponse(now, days, summary)
-		c.put(fetch, result)
+		c.put(fetch, result, rev)
 		return result, nil
 	})
 }
@@ -132,7 +146,20 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	if s.hub != nil {
 		s.statsCache.syncRev(s.hub.StateRev(domain.StateStats))
 	}
-	resp, err := s.statsCache.load(r.Context(), days, s.clock().UTC(), s.store.Stats)
+	read := s.store.Stats
+	if s.hub != nil {
+		read = func(ctx context.Context, now time.Time, days int) (db.Stats, error) {
+			summary, err := s.store.Stats(ctx, now, days)
+			if err != nil {
+				return db.Stats{}, err
+			}
+			// Sync again before statsCache.put so a scan that started before a
+			// StateStats invalidation never populates the cache with stale data.
+			s.statsCache.syncRev(s.hub.StateRev(domain.StateStats))
+			return summary, nil
+		}
+	}
+	resp, err := s.statsCache.load(r.Context(), days, s.clock().UTC(), read)
 	if err != nil {
 		writeStoreError(w, "read stats", err)
 		return

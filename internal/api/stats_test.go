@@ -252,3 +252,28 @@ func TestStatsCacheInvalidatesImmediatelyOnStatsBeacon(t *testing.T) {
 		t.Fatalf("after stats invalidation: totals %+v, want 2 tracks and 300 bytes", fresh.Totals)
 	}
 }
+
+func TestStatsCacheRejectsStalePutAndMonotonicSyncRev(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 28, 15, 0, 0, 0, time.UTC)
+	var cache statsCache
+
+	// Simulate an in-flight query that started at rev=1 while rev advanced to 2.
+	cache.syncRev(1)
+	cache.syncRev(2)
+	stale := statsResponse{GeneratedAt: now, Days: 7, Totals: statsTotals{TracksCompleted: 1}}
+	cache.put(t.Context(), stale, 1)
+	if _, ok := cache.get(7, now); ok {
+		t.Fatal("stale put at rev=1 populated cache after syncRev(2)")
+	}
+
+	// Put at current rev=2 succeeds, and a lagging goroutine calling syncRev(1)
+	// must NOT roll rev backwards or evict the rev=2 entry.
+	fresh := statsResponse{GeneratedAt: now, Days: 7, Totals: statsTotals{TracksCompleted: 2}}
+	cache.put(t.Context(), fresh, 2)
+	cache.syncRev(1)
+	got, ok := cache.get(7, now)
+	if !ok || got.Totals.TracksCompleted != 2 {
+		t.Fatalf("after lagging syncRev(1): ok=%v totals=%+v, want cached rev=2 entry", ok, got.Totals)
+	}
+}
