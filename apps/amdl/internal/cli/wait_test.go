@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/client"
@@ -128,53 +130,50 @@ func TestDownloadWaitWithOnlyPendingLinksPrintsTheAnswer(t *testing.T) {
 
 func TestFollowTTYRedrawsProgressOnStallTick(t *testing.T) {
 	t.Parallel()
-	streamStarted := make(chan struct{})
-	releaseStream := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/events") {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			if fl, ok := w.(http.Flusher); ok {
-				fl.Flush()
-			}
-			close(streamStarted)
-			select {
-			case <-releaseStream:
-			case <-r.Context().Done():
-			}
-			return
-		}
-		fmt.Fprint(w, `{"job":{"id":"job_a","input":"x","type":"album","status":"running","title":"IGOR","total_items":1,"completed_items":0,"skipped_items":0,"failed_items":0,"cancelled_items":0,"created_at":"2026-10-30T10:00:00Z","updated_at":"2026-10-30T10:01:00Z"},"items":[{"id":"i1","index":1,"status":"downloading","progress":{"resolved":true,"download":0.5}}],"hooks":[],"event_cursor":9}`)
-	}))
-	defer srv.Close()
+	synctest.Test(t, testFollowTTYRedrawsProgressOnStallTick)
+}
 
-	c, err := client.New(srv.URL)
+func testFollowTTYRedrawsProgressOnStallTick(t *testing.T) {
+	c, err := client.NewWith("http://backend.test", silentJobTransport{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stderr syncBuffer
-	ctx, cancel := context.WithCancel(context.Background())
+	const tickInterval = 15 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	e := &env{ctx: ctx, c: c, ErrTTY: true, Stderr: &stderr}
 	done := make(chan error, 1)
 	go func() {
-		_, ferr := e.follow(ctx, "job_a", false, watchOpts{progressTick: 15 * time.Millisecond})
-		done <- ferr
+		_, err := e.follow(ctx, "job_a", false, watchOpts{progressTick: tickInterval})
+		done <- err
 	}()
-	<-streamStarted
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Count(stderr.String(), "\r\x1b[K") >= 3 {
-			break
+	synctest.Wait()
+	redraws := func() int { return strings.Count(stderr.String(), "\r\x1b[K") }
+	if got := redraws(); got != 1 {
+		t.Fatalf("initial redraws = %d, want 1", got)
+	}
+	for tick := 1; tick <= 2; tick++ {
+		time.Sleep(tickInterval)
+		synctest.Wait()
+		if got := redraws(); got != tick+1 {
+			t.Fatalf("redraws after tick %d = %d, want %d", tick, got, tick+1)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	close(releaseStream)
 	<-done
-	if n := strings.Count(stderr.String(), "\r\x1b[K"); n < 3 {
-		t.Fatalf("expected periodic TTY progress redraws during stream silence, got %d redraws: %q", n, stderr.String())
+}
+
+// Keep the event stream open and silent until the follower cancels it.
+type silentJobTransport struct{}
+
+func (silentJobTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/events") {
+		reader, writer := io.Pipe()
+		context.AfterFunc(r.Context(), func() { writer.CloseWithError(r.Context().Err()) })
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
 	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"job":{"id":"job_a","input":"x","type":"album","status":"running","title":"IGOR","total_items":1,"completed_items":0,"skipped_items":0,"failed_items":0,"cancelled_items":0,"created_at":"2026-10-30T10:00:00Z","updated_at":"2026-10-30T10:01:00Z"},"items":[{"id":"i1","index":1,"status":"downloading","progress":{"resolved":true,"download":0.5}}],"hooks":[],"event_cursor":9}`))}, nil
 }
 
 type syncBuffer struct {
