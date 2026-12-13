@@ -88,13 +88,7 @@ type recordDetail struct {
 
 // resourceKind reads the {kind} path segment: albums or playlists.
 func resourceKind(r *http.Request) (domain.ResourceKind, bool) {
-	switch r.PathValue("kind") {
-	case "albums":
-		return domain.ResourceAlbum, true
-	case "playlists":
-		return domain.ResourcePlaylist, true
-	}
-	return "", false
+	return domain.ParseResourceKindPlural(r.PathValue("kind"))
 }
 
 // recordRef reads {kind} and {id}, answering 404 resource_not_found for an
@@ -130,8 +124,8 @@ func writeRecordError(w http.ResponseWriter, kind domain.ResourceKind, id string
 func parseRecordFilter(q url.Values) (db.RecordFilter, error) {
 	f := db.RecordFilter{Query: strings.TrimSpace(q.Get("q")), Sort: db.RecordSort(q.Get("sort")), Now: time.Now().UTC()}
 	for _, v := range splitCSV(q["state"]) {
-		st := domain.RecordState(v)
-		if st != domain.RecordNone && st != domain.RecordPartial && st != domain.RecordComplete {
+		st, ok := domain.ParseRecordState(v)
+		if !ok {
 			return f, fmt.Errorf("state must be none, partial or complete, not %q", v)
 		}
 		f.States = append(f.States, st)
@@ -144,8 +138,8 @@ func parseRecordFilter(q url.Values) (db.RecordFilter, error) {
 		f.Flags = append(f.Flags, flag)
 	}
 	if v := q.Get("source"); v != "" {
-		src := domain.RecordSource(v)
-		if !slices.Contains([]domain.RecordSource{domain.SourceManual, domain.SourceLibrarySync, domain.SourceArtist, domain.SourceImport1x}, src) {
+		src, ok := domain.ParseRecordSource(v)
+		if !ok {
 			return f, fmt.Errorf("source must be manual, library_sync, artist or import_1x, not %q", v)
 		}
 		f.Source = src
@@ -364,7 +358,8 @@ func (s *Server) addToLibrary(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	if !domain.ValidArtistInclude(req.Include) {
+	include, ok := domain.ParseArtistInclude(req.Include)
+	if !ok {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
@@ -381,7 +376,7 @@ func (s *Server) addToLibrary(w http.ResponseWriter, r *http.Request) {
 		codecs := req.Codecs
 		req.Overrides.QualityPriority = &codecs
 	}
-	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: req.Include}, req.Now)
+	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include}, req.Now)
 }
 
 // listPending answers GET /library/pending.
@@ -603,14 +598,11 @@ func (s *Server) resetLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var kinds []domain.ResourceKind
-	switch req.Kind {
-	case "":
+	if req.Kind == "" {
 		kinds = []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist}
-	case "albums":
-		kinds = []domain.ResourceKind{domain.ResourceAlbum}
-	case "playlists":
-		kinds = []domain.ResourceKind{domain.ResourcePlaylist}
-	default:
+	} else if kind, ok := domain.ParseResourceKindPlural(req.Kind); ok {
+		kinds = []domain.ResourceKind{kind}
+	} else {
 		writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind must be albums or playlists")
 		return
 	}
@@ -687,17 +679,13 @@ func (s *Server) startCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	creq := jobs.CheckRequest{Force: req.Force, Trigger: domain.CheckManual}
-	switch {
-	case req.Kind == "" && req.ID == "":
-	case (req.Kind == "albums" || req.Kind == "playlists") && req.ID != "":
-		kind := domain.ResourceAlbum
-		if req.Kind == "playlists" {
-			kind = domain.ResourcePlaylist
+	if req.Kind != "" || req.ID != "" {
+		kind, ok := domain.ParseResourceKindPlural(req.Kind)
+		if !ok || req.ID == "" {
+			writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind (albums or playlists) and id go together; neither checks the whole library")
+			return
 		}
 		creq.Resource = &domain.ResourceRef{Kind: kind, ID: req.ID}
-	default:
-		writeError(w, http.StatusBadRequest, CodeInvalidScope, "kind (albums or playlists) and id go together; neither checks the whole library")
-		return
 	}
 	run, err := s.manager.StartCheck(r.Context(), creq)
 	switch {

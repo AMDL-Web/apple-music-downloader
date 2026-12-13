@@ -119,6 +119,27 @@ const (
 	EdgeLast  = "last"
 )
 
+// ErrInvalidPlacement reports a Placement that does not name exactly one of
+// Before, After, or a valid Edge (EdgeFirst / EdgeLast).
+var ErrInvalidPlacement = errors.New("invalid placement")
+
+// ParsePlacement validates and constructs a Placement at the request boundary.
+func ParsePlacement(before, after, edge string) (Placement, error) {
+	set := 0
+	for _, field := range []string{before, after, edge} {
+		if field != "" {
+			set++
+		}
+	}
+	if set != 1 {
+		return Placement{}, fmt.Errorf("%w: set exactly one of before, after and to", ErrInvalidPlacement)
+	}
+	if edge != "" && edge != EdgeFirst && edge != EdgeLast {
+		return Placement{}, fmt.Errorf("%w: to must be %s or %s", ErrInvalidPlacement, EdgeFirst, EdgeLast)
+	}
+	return Placement{Before: before, After: after, Edge: edge}, nil
+}
+
 type queuedRow struct {
 	id    string
 	order int64

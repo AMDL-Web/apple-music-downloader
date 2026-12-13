@@ -43,3 +43,27 @@ func TestParseCanonicalKey(t *testing.T) {
 		})
 	}
 }
+
+func TestParseKeyAndNewCanonicalKey(t *testing.T) {
+	t.Parallel()
+	k, ok := NewCanonicalKey(" station ", " JP ", " ra.985484166 ")
+	if !ok || k.Type != "station" || k.Storefront != "jp" || k.ID != "ra.985484166" {
+		t.Fatalf("NewCanonicalKey = (%+v, %v)", k, ok)
+	}
+	if got, want := k.String(), "station:jp:ra.985484166"; got != want {
+		t.Fatalf("String() = %q, want %q", got, want)
+	}
+	parsed, ok := ParseKey(k.String())
+	if !ok || parsed != k {
+		t.Fatalf("ParseKey round-trip = (%+v, %v), want %+v", parsed, ok, k)
+	}
+	if _, ok := ParseKey("song:us::0123456789ab"); ok {
+		t.Fatal("ParseKey accepted empty id with legacy suffix")
+	}
+	if _, ok := NewCanonicalKey("song", "", "123"); ok {
+		t.Fatal("NewCanonicalKey accepted empty storefront")
+	}
+	if got := (CanonicalKey{}).String(); got != "" {
+		t.Fatalf("zero CanonicalKey.String() = %q, want empty", got)
+	}
+}

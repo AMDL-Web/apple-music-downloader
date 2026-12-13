@@ -234,18 +234,19 @@ func (m *Manager) prefetchTarget(ctx context.Context, job domain.Job) (JobMetada
 			Storefront: strings.ToLower(strings.TrimSpace(sf)),
 		}, true
 	}
-	kind, sf, id, ok := ParseCanonicalKey(job.CanonicalKey)
-	if !ok || id == "" {
+	key, ok := ParseKey(job.CanonicalKey)
+	if !ok {
 		return JobMetadataTarget{}, false
 	}
-	switch kind {
+	switch key.Type {
 	case string(domain.ResourceAlbum), string(domain.ResourcePlaylist), "station":
+		sf := key.Storefront
 		if sf == "" {
 			sf = job.Storefront
 		}
 		return JobMetadataTarget{
-			Kind:       kind,
-			ID:         id,
+			Kind:       key.Type,
+			ID:         key.ID,
 			Storefront: strings.ToLower(strings.TrimSpace(sf)),
 		}, true
 	default:

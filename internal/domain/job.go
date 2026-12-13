@@ -17,6 +17,16 @@ const (
 	JobCancelled JobStatus = "cancelled"
 )
 
+// ParseJobStatus parses a persisted or query JobStatus value.
+func ParseJobStatus(raw string) (JobStatus, bool) {
+	switch s := JobStatus(raw); s {
+	case JobQueued, JobRunning, JobCompleted, JobFailed, JobCancelled:
+		return s, true
+	default:
+		return "", false
+	}
+}
+
 // IsTerminal reports whether a job in this status will never emit another
 // event: no worker is running and none will be scheduled.
 func (s JobStatus) IsTerminal() bool {

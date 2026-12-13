@@ -1,10 +1,37 @@
 package applemusic
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
+
+// AlbumTrackURLMode controls how an album-track link (/album/...?i=<songID>) is
+// interpreted at parse time.
+type AlbumTrackURLMode string
+
+const (
+	AlbumTrackModeSong  AlbumTrackURLMode = "song"
+	AlbumTrackModeAlbum AlbumTrackURLMode = "album"
+)
+
+// ErrInvalidAlbumTrackURLMode reports a misconfigured album_track_url_mode
+// (a server config error, not a malformed user URL). Callers should match it
+// with errors.Is instead of inspecting error text.
+var ErrInvalidAlbumTrackURLMode = errors.New("invalid album_track_url_mode")
+
+// ParseAlbumTrackURLMode validates raw into a typed AlbumTrackURLMode.
+func ParseAlbumTrackURLMode(raw string) (AlbumTrackURLMode, error) {
+	switch AlbumTrackURLMode(raw) {
+	case AlbumTrackModeSong:
+		return AlbumTrackModeSong, nil
+	case AlbumTrackModeAlbum:
+		return AlbumTrackModeAlbum, nil
+	default:
+		return "", fmt.Errorf("%w %q (expected song or album)", ErrInvalidAlbumTrackURLMode, raw)
+	}
+}
 
 // URLType identifies the Apple Music resource type parsed from a URL.
 type URLType = ampapi.URLType
@@ -34,11 +61,17 @@ func ValidStorefront(s string) bool {
 	return ampapi.ValidStorefront(s)
 }
 
+// ParseURL parses an Apple Music web link using a typed AlbumTrackURLMode.
+func ParseURL(raw string, mode AlbumTrackURLMode) (ParsedURL, error) {
+	validMode, err := ParseAlbumTrackURLMode(string(mode))
+	if err != nil {
+		return ParsedURL{}, err
+	}
+	return ampapi.ParseURL(raw, string(validMode))
+}
+
 // ParseWithAlbumTrackMode parses an Apple Music web link using an explicit
 // albumTrackURLMode ("song" or "album").
 func ParseWithAlbumTrackMode(raw, albumTrackURLMode string) (ParsedURL, error) {
-	if albumTrackURLMode != "song" && albumTrackURLMode != "album" {
-		return ParsedURL{}, fmt.Errorf("invalid album_track_url_mode %q (expected song or album)", albumTrackURLMode)
-	}
-	return ampapi.ParseURL(raw, albumTrackURLMode)
+	return ParseURL(raw, AlbumTrackURLMode(albumTrackURLMode))
 }

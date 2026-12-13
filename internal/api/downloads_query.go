@@ -11,14 +11,9 @@ import (
 	"amdl/internal/domain"
 )
 
-var (
-	allowedListStatuses = map[domain.JobStatus]struct{}{
-		domain.JobQueued: {}, domain.JobRunning: {}, domain.JobCompleted: {}, domain.JobFailed: {}, domain.JobCancelled: {},
-	}
-	allowedListTypes = map[string]struct{}{
-		"song": {}, "album": {}, "playlist": {}, "artist": {}, "station": {},
-	}
-)
+var allowedListTypes = map[string]struct{}{
+	"song": {}, "album": {}, "playlist": {}, "artist": {}, "station": {},
+}
 
 func parseJobListFilter(r *http.Request) (db.JobListFilter, error) {
 	q := r.URL.Query()
@@ -44,8 +39,8 @@ func parseJobListFilter(r *http.Request) (db.JobListFilter, error) {
 	}
 
 	for _, st := range parseCSVQuery(q, "status") {
-		js := domain.JobStatus(st)
-		if _, ok := allowedListStatuses[js]; !ok {
+		js, ok := domain.ParseJobStatus(st)
+		if !ok {
 			return filter, fmt.Errorf("status %q is not supported; allowed: queued, running, completed, failed, cancelled", st)
 		}
 		filter.Statuses = append(filter.Statuses, js)
@@ -66,12 +61,11 @@ func parseJobListFilter(r *http.Request) (db.JobListFilter, error) {
 	}
 	filter.ResourceID = strings.TrimSpace(q.Get("resource_id"))
 	for _, t := range parseCSVQuery(q, "trigger") {
-		switch tr := domain.RunTrigger(t); tr {
-		case domain.TriggerManual, domain.TriggerLibrarySync, domain.TriggerArtist, domain.TriggerRetry, domain.TriggerReset, domain.TriggerImport1x:
-			filter.Triggers = append(filter.Triggers, tr)
-		default:
+		tr, ok := domain.ParseRunTrigger(t)
+		if !ok {
 			return filter, fmt.Errorf("trigger %q is not supported; allowed: manual, library_sync, artist, retry, reset, import_1x", t)
 		}
+		filter.Triggers = append(filter.Triggers, tr)
 	}
 
 	switch q.Get("current") {

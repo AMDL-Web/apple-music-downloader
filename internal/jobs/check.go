@@ -74,12 +74,11 @@ func (m *Manager) StartCheck(ctx context.Context, req CheckRequest) (domain.Chec
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return domain.CheckRun{}, ErrDownloadsDirUnavailable
 	}
-	scope := "all"
+	scope := domain.NewCheckScope(req.Resource)
 	if req.Resource != nil {
 		if _, err := m.recordStatus(ctx, req.Resource.Kind, req.Resource.ID); err != nil {
 			return domain.CheckRun{}, err
 		}
-		scope = string(req.Resource.Kind) + ":" + req.Resource.ID
 	}
 	if req.Trigger == "" {
 		req.Trigger = domain.CheckManual

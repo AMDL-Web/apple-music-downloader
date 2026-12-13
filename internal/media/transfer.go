@@ -51,6 +51,21 @@ const (
 	checkpointSyncBytes int64 = cdnhttp.DefaultCheckpointSyncBytes
 )
 
+// playlistCooldownError preserves a Retry-After hint from a non-429/non-5xx
+// CDN manifest response (such as a stale signed URL returning 403 with
+// Retry-After) without misclassifying it as an AMP API user-token rejection or
+// a non-retryable client error.
+type playlistCooldownError struct {
+	statusCode int
+	retryAfter time.Duration
+}
+
+func (e playlistCooldownError) Error() string {
+	return fmt.Sprintf("download playlist failed: %d %s", e.statusCode, http.StatusText(e.statusCode))
+}
+
+func (e playlistCooldownError) RetryDelay() time.Duration { return e.retryAfter }
+
 // errTransferStalled is the cause of a media request cancelled because its
 // body stopped arriving for longer than the stall timeout.
 var errTransferStalled = cdnhttp.ErrTransferStalled
@@ -111,9 +126,14 @@ func downloadText(ctx context.Context, client *http.Client, uri string, gates ..
 			drainResponseBody(resp.Body)
 			_ = resp.Body.Close()
 			// Preserve the gate's cooldown across source selection and host
-			// retries. An ordinary 403/404 can still be a stale signed URL.
-			if resp.StatusCode == http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" {
+			// retries. Only 429 and 5xx carry AMP/CDN cooldown semantics on
+			// ampapi.RequestError; a 401/403 CDN response (e.g. stale signed
+			// URL) must never surface as UserTokenRejected or NonRetryable.
+			if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.Header.Get("Retry-After") != "") {
 				return "", ampapi.RequestError{StatusCode: resp.StatusCode, RetryAfter: limits.DefaultRetryDelay(resp.Header)}
+			}
+			if resp.Header.Get("Retry-After") != "" {
+				return "", playlistCooldownError{statusCode: resp.StatusCode, retryAfter: limits.DefaultRetryDelay(resp.Header)}
 			}
 			return "", fmt.Errorf("download playlist failed: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 		}

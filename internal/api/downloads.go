@@ -34,11 +34,12 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	if !domain.ValidArtistInclude(req.Include) {
+	include, ok := domain.ParseArtistInclude(req.Include)
+	if !ok {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
-	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: req.Include}, false)
+	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: include}, false)
 }
 
 // submit adds the links of POST /downloads and POST /library/add. With now,
@@ -243,21 +244,12 @@ func (s *Server) moveDownload(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	set := 0
-	for _, field := range []string{req.Before, req.After, req.To} {
-		if field != "" {
-			set++
-		}
-	}
-	if set != 1 {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "set exactly one of before, after and to")
+	place, err := db.ParsePlacement(req.Before, req.After, req.To)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, strings.TrimPrefix(err.Error(), db.ErrInvalidPlacement.Error()+": "))
 		return
 	}
-	if req.To != "" && req.To != db.EdgeFirst && req.To != db.EdgeLast {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("to must be %s or %s", db.EdgeFirst, db.EdgeLast))
-		return
-	}
-	job, err := s.manager.Move(r.Context(), id, db.Placement{Before: req.Before, After: req.After, Edge: req.To})
+	job, err := s.manager.Move(r.Context(), id, place)
 	if err != nil {
 		if errors.Is(err, db.ErrJobNotQueued) {
 			writeError(w, http.StatusConflict, CodeJobNotQueued, err.Error()+"; only queued jobs have a place in the run order")

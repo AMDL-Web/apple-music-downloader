@@ -258,7 +258,7 @@ func resumeOwner(job domain.Job) string {
 }
 
 func recordResumeOwner(kind domain.ResourceKind, id string) string {
-	return string(kind) + ":" + id
+	return domain.ResourceRef{Kind: kind, ID: id}.Key()
 }
 
 // parseJobInput reconstructs the submission-time parse result of a one-off
@@ -268,8 +268,8 @@ func recordResumeOwner(kind domain.ResourceKind, id string) string {
 // fall back to re-parsing. The split lives in jobs.ParseCanonicalKey next to
 // the code that builds the key.
 func parseJobInput(job domain.Job, albumTrackURLMode string) (applemusic.ParsedURL, error) {
-	if jobType, storefront, id, ok := jobs.ParseCanonicalKey(job.CanonicalKey); ok {
-		return applemusic.ParsedURL{Raw: job.Input, Type: applemusic.URLType(jobType), Storefront: storefront, ID: id}, nil
+	if key, ok := jobs.ParseKey(job.CanonicalKey); ok {
+		return applemusic.ParsedURL{Raw: job.Input, Type: applemusic.URLType(key.Type), Storefront: key.Storefront, ID: key.ID}, nil
 	}
 	return applemusic.ParseWithAlbumTrackMode(job.Input, albumTrackURLMode)
 }

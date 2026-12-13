@@ -2,6 +2,7 @@ package domain
 
 import (
 	"path/filepath"
+	"strings"
 	"time"
 
 	"amdl/internal/config"
@@ -16,6 +17,19 @@ const (
 	ResourcePlaylist ResourceKind = "playlist"
 )
 
+// ParseResourceKindPlural parses a plural API resource kind ("albums" or
+// "playlists") into its singular ResourceKind.
+func ParseResourceKindPlural(raw string) (ResourceKind, bool) {
+	switch raw {
+	case "albums":
+		return ResourceAlbum, true
+	case "playlists":
+		return ResourcePlaylist, true
+	default:
+		return "", false
+	}
+}
+
 // RecordState is a record's stored rollup over the main slots of its wanted,
 // available tracks: none when none is done, complete when every one is and the
 // record is resolved, partial otherwise (an unresolved record with files is
@@ -27,6 +41,16 @@ const (
 	RecordPartial  RecordState = "partial"
 	RecordComplete RecordState = "complete"
 )
+
+// ParseRecordState parses a persisted or query RecordState value.
+func ParseRecordState(raw string) (RecordState, bool) {
+	switch st := RecordState(raw); st {
+	case RecordNone, RecordPartial, RecordComplete:
+		return st, true
+	default:
+		return "", false
+	}
+}
 
 // CatalogState is what the last required catalog read in the account
 // storefront said about a record. Only ok records are picked for runs.
@@ -83,6 +107,16 @@ const (
 	SourceImport1x    RecordSource = "import_1x"
 )
 
+// ParseRecordSource parses a persisted or query RecordSource value.
+func ParseRecordSource(raw string) (RecordSource, bool) {
+	switch src := RecordSource(raw); src {
+	case SourceManual, SourceLibrarySync, SourceArtist, SourceImport1x:
+		return src, true
+	default:
+		return "", false
+	}
+}
+
 // RunTrigger is what started a run.
 type RunTrigger string
 
@@ -94,6 +128,16 @@ const (
 	TriggerReset       RunTrigger = "reset"
 	TriggerImport1x    RunTrigger = "import_1x"
 )
+
+// ParseRunTrigger parses a persisted or query RunTrigger value.
+func ParseRunTrigger(raw string) (RunTrigger, bool) {
+	switch tr := RunTrigger(raw); tr {
+	case TriggerManual, TriggerLibrarySync, TriggerArtist, TriggerRetry, TriggerReset, TriggerImport1x:
+		return tr, true
+	default:
+		return "", false
+	}
+}
 
 // Priority classes, lowest first in claim order. A run copies its record's
 // class; stations get PriorityManual; "download now" sets PriorityNow.
@@ -331,6 +375,69 @@ type ResourceRef struct {
 	ID   string       `json:"id"`
 }
 
+// Valid reports whether r names an album or playlist record with a non-empty id.
+func (r ResourceRef) Valid() bool {
+	return (r.Kind == ResourceAlbum || r.Kind == ResourcePlaylist) && r.ID != ""
+}
+
+// Key formats r as "<kind>:<id>", used for check scopes and resume owners.
+func (r ResourceRef) Key() string {
+	if !r.Valid() {
+		return ""
+	}
+	return string(r.Kind) + ":" + r.ID
+}
+
+// CheckScope names what a disk check inspects: CheckScopeAll ("all") for the
+// whole library or "<kind>:<id>" for one record.
+type CheckScope string
+
+// CheckScopeAll checks every done slot in the library.
+const CheckScopeAll CheckScope = "all"
+
+// NewCheckScope builds a CheckScope for ref, or CheckScopeAll when ref is nil.
+func NewCheckScope(ref *ResourceRef) CheckScope {
+	if ref == nil || !ref.Valid() {
+		return CheckScopeAll
+	}
+	return CheckScope(ref.Key())
+}
+
+// ParseCheckScope validates a persisted or API CheckScope ("all" or "<kind>:<id>").
+func ParseCheckScope(raw string) (CheckScope, bool) {
+	if raw == string(CheckScopeAll) {
+		return CheckScopeAll, true
+	}
+	kind, id, ok := strings.Cut(raw, ":")
+	if !ok {
+		return "", false
+	}
+	ref := ResourceRef{Kind: ResourceKind(kind), ID: id}
+	if !ref.Valid() {
+		return "", false
+	}
+	return CheckScope(raw), true
+}
+
+// IsAll reports whether s covers the whole library.
+func (s CheckScope) IsAll() bool { return s == CheckScopeAll }
+
+// Resource extracts the scoped record when s is not CheckScopeAll.
+func (s CheckScope) Resource() (ResourceRef, bool) {
+	if s.IsAll() {
+		return ResourceRef{}, false
+	}
+	kind, id, ok := strings.Cut(string(s), ":")
+	if !ok {
+		return ResourceRef{}, false
+	}
+	ref := ResourceRef{Kind: ResourceKind(kind), ID: id}
+	if !ref.Valid() {
+		return ResourceRef{}, false
+	}
+	return ref, true
+}
+
 // CheckTrigger is what started a disk check.
 type CheckTrigger string
 
@@ -357,7 +464,7 @@ const (
 type CheckRun struct {
 	ID            int64        `json:"id"`
 	Trigger       CheckTrigger `json:"trigger"`
-	Scope         string       `json:"scope"`
+	Scope         CheckScope   `json:"scope"`
 	StartedAt     time.Time    `json:"started_at"`
 	FinishedAt    *time.Time   `json:"finished_at,omitempty"`
 	Checked       int          `json:"checked"`
