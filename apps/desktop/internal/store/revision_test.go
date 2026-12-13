@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -302,5 +303,98 @@ func TestRemovalSupersedesDeviceRefresh(t *testing.T) {
 	next()()
 	if d := s.DeviceSlots; d.Loading || d.List == nil || d.List.Total != 0 {
 		t.Fatalf("missing post-removal list: %+v", d)
+	}
+}
+
+func TestHookDeletionRetiresPendingTestAndServerList(t *testing.T) {
+	t.Parallel()
+	hooks := client.Hooks{Entries: []client.HookEntry{{Name: "notify"}}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/hooks", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, hooks)
+	})
+	mux.HandleFunc("POST /api/v1/hooks/notify/test", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Fail(w, http.StatusBadGateway, "unavailable", "deleted hook")
+	})
+	mux.HandleFunc("DELETE /api/v1/hooks/notify", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	s, next := queuedStore(t, mux)
+	s.Server.Hooks = &hooks
+	s.WatchServer()
+	list := next()
+	s.TestHook("notify")
+	test := next()
+	s.DeleteHook("notify")
+	next()()
+	if len(s.Server.Hooks.Entries) != 0 {
+		t.Fatal("delete failed")
+	}
+	list()
+	test()
+	if len(s.Server.Hooks.Entries) != 0 || len(s.HookTests) != 0 || s.Notice.Error {
+		t.Fatalf("deleted hook revived: %+v tests=%+v", s.Server.Hooks, s.HookTests)
+	}
+}
+
+func TestHookSwitchBeatsPollAndEarlierWrite(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/hooks", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.Hooks{})
+	})
+	mux.HandleFunc("PUT /api/v1/hooks", func(w http.ResponseWriter, r *http.Request) {
+		var h client.Hooks
+		if err := json.NewDecoder(r.Body).Decode(&h); err != nil {
+			t.Error(err)
+		}
+		testkit.Reply(w, http.StatusOK, h)
+	})
+	s, next := queuedStore(t, mux)
+	s.Server.Hooks = &client.Hooks{}
+	s.SetHooksEnabled(false)
+	first := next()
+	s.SetHooksEnabled(true)
+	last := next()
+	s.WatchServer()
+	next()()
+	if !s.Server.Hooks.Enabled {
+		t.Error("poll erased optimistic switch")
+	}
+	last()
+	first()
+	if !s.Server.Hooks.Enabled {
+		t.Fatal("old PUT erased accepted switch")
+	}
+}
+
+func TestUpgradeMutationSupersedesLoadAndPoll(t *testing.T) {
+	t.Parallel()
+	for _, poll := range []bool{false, true} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/system/upgrades", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.UpgradeList{Tools: []client.UpgradeTool{{ID: "tool", State: client.UpgradeStateIdle}}})
+		})
+		mux.HandleFunc("POST /api/v1/system/upgrades/tool/scan", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusAccepted, client.UpgradeTool{ID: "tool", State: client.UpgradeStateScanning})
+		})
+		s, next := queuedStore(t, mux)
+		var scheduled func()
+		s.SetAfter(func(_ time.Duration, f func()) { scheduled = f })
+		if poll {
+			s.scheduleUpgradePoll(s.ctx)
+			f := scheduled
+			scheduled = nil
+			f()
+		} else {
+			s.LoadUpgrades(nil)
+		}
+		old := next()
+		s.ScanUpgrade("tool", client.UpgradeOptions{})
+		next()()
+		old()
+		if !s.Upgrades.HasActive() || s.Upgrades.Loading || scheduled == nil {
+			t.Errorf("old read erased the scan or stopped polling (poll=%t): %+v", poll, s.Upgrades)
+		}
 	}
 }

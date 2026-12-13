@@ -150,6 +150,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 	sv.reading, sv.stale = true, false
 	sv.readSeq++
 	mySeq := sv.readSeq
+	hooksRev, readHooks := s.hookRevision, len(s.hookWrites) == 0
 	c, ctx := s.client, s.ctx
 	presets := sv.HookPresets
 	// The sidebar may already be fetching the same list this frame.
@@ -207,11 +208,13 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				next.Sync = &v
 			}
 		})
-		read(func(ctx context.Context) {
-			if v, err := c.Hooks(ctx); err == nil {
-				next.Hooks = &v
-			}
-		})
+		if readHooks {
+			read(func(ctx context.Context) {
+				if v, err := c.Hooks(ctx); err == nil {
+					next.Hooks = &v
+				}
+			})
+		}
 		if presets == nil {
 			read(func(ctx context.Context) {
 				if v, err := c.HookPresets(ctx); err == nil {
@@ -235,6 +238,9 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				return
 			}
 			next.Read, next.Active = s.now(), sv.Active
+			if !readHooks || hooksRev != s.hookRevision {
+				next.Hooks = sv.Hooks
+			}
 			next.StorageProbe = sv.StorageProbe
 			next.readSeq, next.autoProbePending = mySeq, sv.autoProbePending
 			// A remount can also retire a probe that hasn't answered yet.

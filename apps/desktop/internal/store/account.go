@@ -438,8 +438,8 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 	if !force && !cur.CheckedAt.IsZero() && s.now().Sub(cur.CheckedAt) < ttl {
 		return
 	}
-	s.subSeq++
-	seq := s.subSeq
+	s.requestSeq++
+	seq := s.requestSeq
 	cur.seq, cur.Loading = seq, true
 	s.AccountSubs[id] = cur
 	s.markDirty(DirtyServer)

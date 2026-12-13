@@ -17,8 +17,8 @@ type UpgradesState struct {
 	Busy    bool
 	Err     string
 
-	pollGen int
-	polling bool
+	revision uint64
+	polling  bool
 }
 
 // Tool returns a pointer to the tool matching id, or nil.
@@ -80,6 +80,8 @@ func (s *Store) LoadUpgrades(done func()) {
 		}
 		return
 	}
+	s.Upgrades.revision++
+	rev := s.Upgrades.revision
 	s.Upgrades.Loading = true
 	s.Upgrades.Err = ""
 	s.markDirty(DirtyServer)
@@ -87,6 +89,13 @@ func (s *Store) LoadUpgrades(done func()) {
 		list, err := c.ListUpgrades(ctx)
 		s.postIf(ctx, func() {
 			s.Upgrades.Loading = false
+			if done != nil {
+				defer done()
+			}
+			s.markDirty(DirtyServer)
+			if rev != s.Upgrades.revision {
+				return
+			}
 			if err != nil {
 				s.Upgrades.Err = err.Error()
 			} else {
@@ -96,10 +105,6 @@ func (s *Store) LoadUpgrades(done func()) {
 				if s.Upgrades.HasActive() {
 					s.scheduleUpgradePoll(ctx)
 				}
-			}
-			s.markDirty(DirtyServer)
-			if done != nil {
-				done()
 			}
 		})
 	}()
@@ -201,6 +206,8 @@ func (s *Store) DismissUpgrade(toolID string, dismissed bool) {
 }
 
 func (s *Store) upsertUpgradeTool(snap client.UpgradeTool) {
+	// A list already on its way cannot describe this mutation.
+	s.Upgrades.revision++
 	for i := range s.Upgrades.Tools {
 		if s.Upgrades.Tools[i].ID == snap.ID {
 			s.Upgrades.Tools[i] = snap
@@ -215,8 +222,8 @@ func (s *Store) scheduleUpgradePoll(ctx context.Context) {
 		return
 	}
 	s.Upgrades.polling = true
-	s.Upgrades.pollGen++
-	gen := s.Upgrades.pollGen
+	s.Upgrades.revision++
+	gen := s.Upgrades.revision
 	c := s.client
 	s.after(upgradePollInterval, func() {
 		if ctx.Err() != nil {
@@ -224,10 +231,13 @@ func (s *Store) scheduleUpgradePoll(ctx context.Context) {
 		}
 		list, err := c.ListUpgrades(ctx)
 		s.postIf(ctx, func() {
-			if s.Upgrades.pollGen != gen {
+			s.Upgrades.polling = false
+			if s.Upgrades.revision != gen {
+				if !s.Upgrades.Loading && s.Upgrades.HasActive() {
+					s.scheduleUpgradePoll(ctx)
+				}
 				return
 			}
-			s.Upgrades.polling = false
 			if err == nil {
 				s.Upgrades.Tools = list.Tools
 				s.Upgrades.Loaded = true
