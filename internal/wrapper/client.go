@@ -24,6 +24,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
@@ -159,11 +160,12 @@ type Client struct {
 	oldRemotes         []*amwrapper.Client
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
-	localAccountsFn func() []amcore.AccountInfo
-	nativeM3U8Fn    func(ctx context.Context, adamID string) (string, error)
-	nativeKeyFn     func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
-	nativeLyricsFn  func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
-	nowFn           func() time.Time
+	localAccountsFn     func() []amcore.AccountInfo
+	nativeM3U8Fn        func(ctx context.Context, adamID string) (string, error)
+	nativeWebPlaybackFn func(ctx context.Context, adamID string) ([]amhls.AudioVariant, error)
+	nativeKeyFn         func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
+	nativeLyricsFn      func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
+	nowFn               func() time.Time
 }
 
 func (c *Client) now() time.Time {
@@ -1225,6 +1227,37 @@ func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 		return "", mapError(err)
 	}
 	return u, nil
+}
+
+// WebPlaybackVariants returns legacy FairPlay HLS AAC media playlist variants
+// (e.g. 30:cbcp256 / 34:cbcp64) for tracks that lack Enhanced HLS master
+// playlists. Remote-only wrapper routes return nil, nil without masking local
+// account errors in hybrid mode.
+func (c *Client) WebPlaybackVariants(ctx context.Context, adamID string) ([]amhls.AudioVariant, error) {
+	if c == nil {
+		return nil, ErrUnavailable
+	}
+	if c.nativeWebPlaybackFn == nil && c.mgr == nil {
+		return nil, nil
+	}
+	if c.nativeWebPlaybackFn == nil {
+		if _, ok := c.routeRemote(ctx); ok {
+			return nil, nil
+		}
+	}
+	var (
+		variants []amhls.AudioVariant
+		err      error
+	)
+	if c.nativeWebPlaybackFn != nil {
+		variants, err = c.nativeWebPlaybackFn(ctx, adamID)
+	} else {
+		variants, err = c.mgr.WebPlaybackVariants(ctx, adamID)
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return variants, nil
 }
 
 // InvalidateM3U8 evicts cached master HLS playlist URLs for adamID.

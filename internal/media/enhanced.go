@@ -123,12 +123,18 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 		},
 	}
 	if d.wrapper != nil {
-		acctCtx := amcore.WithAccount(ctx, storefront)
 		opts.DeviceManifest = func(mctx context.Context) (string, error) {
 			return d.wrapper.M3U8(amcore.WithAccount(mctx, storefront), song.ID)
 		}
 		opts.InvalidateDeviceManifest = func(ictx context.Context) {
-			d.wrapper.InvalidateM3U8(acctCtx, song.ID)
+			d.wrapper.InvalidateM3U8(amcore.WithAccount(ictx, storefront), song.ID)
+		}
+		if codec == amhls.CodecAAC || codec == amhls.CodecHE {
+			if wp, ok := d.wrapper.(webPlaybackVariantResolver); ok {
+				opts.WebPlaybackFallback = func(wctx context.Context) ([]amhls.AudioVariant, error) {
+					return wp.WebPlaybackVariants(amcore.WithAccount(wctx, storefront), song.ID)
+				}
+			}
 		}
 	}
 
@@ -152,6 +158,10 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 	}, nil
 }
 
+type webPlaybackVariantResolver interface {
+	WebPlaybackVariants(context.Context, string) ([]amhls.AudioVariant, error)
+}
+
 // resolveEnhancedMaster resolves the song's native device master playlist URL
 // through amcore.Manager (which provides per-account TTL/LRU caching and
 // singleflight deduplication).
@@ -161,6 +171,9 @@ func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront strin
 	}
 	m3u8, err := d.wrapper.M3U8(amcore.WithAccount(ctx, storefront), song.ID)
 	if err != nil {
+		if errors.Is(err, amcore.ErrNoHLSPlaylist) {
+			return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
+		}
 		return "", fmt.Errorf("request device m3u8: %w", err)
 	}
 	if m3u8 == "" {
