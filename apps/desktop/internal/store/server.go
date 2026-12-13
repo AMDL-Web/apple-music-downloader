@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"amdl/internal/client"
@@ -64,6 +63,11 @@ type Server struct {
 	// started after the latest save can consume autoProbePending.
 	readSeq          uint64
 	autoProbePending bool
+	dirtyDomains     ServerDomain
+	readingDomains   ServerDomain
+	invSeq           uint64
+	driftRead        time.Time
+	systemRead       time.Time
 }
 
 // StorageProbeState tracks POST /api/v1/system/storage-probe for Settings.
@@ -80,13 +84,16 @@ type StorageProbeState struct {
 func (s *Store) refreshServer() {
 	s.Server.readSeq++
 	s.Server.stale = true
+	s.Server.invSeq++
 	s.markDirty(DirtyServer)
 }
 
-// Stale reports whether a mutation marked the server snapshot stale and no
-// refresh is currently in flight, so retained views can kick off WatchServer
-// immediately instead of waiting for the next ServerEvery poll tick.
-func (sv *Server) Stale() bool { return sv.stale && !sv.reading }
+// Stale reports whether a mutation or SSE invalidation marked server state
+// stale and no refresh is currently in flight, so retained views can kick off
+// WatchServer immediately instead of waiting for a drift tick.
+func (sv *Server) Stale() bool {
+	return (sv.stale || (sv.dirtyDomains&^sv.readingDomains) != 0) && !sv.reading
+}
 
 // AppleLibraryOn reports whether an account has amdl copy its Apple Music
 // library, the one thing the Library screen shows.
@@ -99,188 +106,107 @@ func (s *Store) AppleLibraryOn() bool {
 	return false
 }
 
-// WatchAccounts reads the accounts when the last read of them is older than
-// ServerEvery, whichever screen shows: the sidebar's Library follows the
-// accounts' Apple library switches, which another client may change. The
-// main window calls it every frame and redraws after ServerEvery.
+// WatchAccounts reads the accounts on first load, on SSE state_invalidated
+// beacons, or after ServerEvery while SSE is not live.
 func (s *Store) WatchAccounts() {
-	if s.client == nil || s.accountsReading || s.Server.reading || s.accountOps > 0 || s.now().Sub(s.accountsRead) < ServerEvery {
+	if s.client == nil || s.accountsReading || s.Server.reading || s.accountOps > 0 {
 		return
 	}
-	s.accountsReading = true
+	if s.Conn.Phase == client.Live {
+		if !s.accountsRead.IsZero() && !s.accountsDirty {
+			return
+		}
+	} else if !s.accountsDirty && s.now().Sub(s.accountsRead) < ServerEvery {
+		return
+	}
+	s.accountsReading, s.accountsDirty = true, false
 	c, ctx, version := s.client, s.ctx, s.accountsVersion
 	go func() {
 		v, err := c.ListAccounts(ctx)
 		s.postMaybeIf(ctx, func() bool {
 			s.accountsReading = false
-			if !s.accountsCurrent(version) {
-				return false
+			followUp := s.accountsDirty
+			changed := false
+			// A change on its way keeps the list it made; a failed read
+			// keeps the last one.
+			if s.accountsCurrent(version) {
+				s.accountsRead = s.now()
+				if err == nil {
+					next := v.Accounts
+					if next == nil {
+						next = []client.Account{}
+					}
+					if s.Server.Accounts == nil || !slices.Equal(s.Server.Accounts, next) {
+						s.Server.Accounts = next
+						s.accountListChanged()
+						changed = true
+					}
+				}
 			}
-			s.accountsRead = s.now()
-			if err != nil {
-				return false
+			// An invalidation arrived while this read was in flight: coalesce
+			// into a single follow-up read so the newer mutation is never lost.
+			if followUp && s.client != nil && s.accountOps == 0 {
+				s.WatchAccounts()
 			}
-			next := v.Accounts
-			if next == nil {
-				next = []client.Account{}
-			}
-			if s.Server.Accounts != nil && slices.Equal(s.Server.Accounts, next) {
-				return false
-			}
-			s.Server.Accounts = next
-			s.accountListChanged()
-			return true
+			return changed
 		})
 	}()
 }
 
-// WatchServer reads the server's state when the last read is older than
-// ServerEvery. Views that show it call it every frame and redraw after
-// ServerEvery, so it reads only while one of them is on screen.
+// WatchServer reads the server's state: all domains on first load, only
+// invalidated domains on SSE beacons, and only OS-drift endpoints
+// (health/system) on periodic ticks while SSE is live.
 func (s *Store) WatchServer() { s.WatchServerWithin(ServerEvery) }
 
-// WatchServerWithin is WatchServer for a view that follows a change, such as
-// a booting wrapper, and reads when the last read is older than every.
+// WatchServerWithin is WatchServer with a caller-provided periodic interval
+// used for non-SSE fallback and active-download worker sampling.
 func (s *Store) WatchServerWithin(every time.Duration) {
 	sv := &s.Server
 	now := s.now()
-	if s.client == nil || sv.reading || s.Config.Restarting || (!sv.stale && now.Sub(sv.Read) < every) {
+	if s.client == nil || s.Config.Restarting {
 		return
 	}
-	sv.reading, sv.stale = true, false
-	sv.readSeq++
-	mySeq := sv.readSeq
-	hooksRev, readHooks := s.hookRevision, len(s.hookWrites) == 0
-	c, ctx := s.client, s.ctx
-	presets := sv.HookPresets
-	// The sidebar may already be fetching the same list this frame.
-	readAccounts, version := !s.accountsReading && s.accountOps == 0, s.accountsVersion
-	go func() {
-		next := Server{HookPresets: presets}
-		var wg sync.WaitGroup
-		read := func(fn func(context.Context)) {
-			wg.Add(1)
-			go func() { defer wg.Done(); fn(ctx) }()
+	if sv.Read.IsZero() {
+		if !sv.reading {
+			sv.stale = false
+			s.fetchServerDomains(DomainAll, true)
 		}
-		read(func(ctx context.Context) {
-			if h, err := c.Health(ctx); err == nil {
-				next.Health = &h
-			} else {
-				next.HealthErr = err.Error()
-			}
-		})
-		read(func(ctx context.Context) {
-			var v struct {
-				client.SystemInfo
-				Startup *Startup `json:"startup"`
-			}
-			if raw, err := c.Call(ctx, http.MethodGet, "/api/v1/system", nil, nil); err == nil && json.Unmarshal(raw, &v) == nil {
-				next.System, next.Startup = &v.SystemInfo, v.Startup
-			}
-		})
-		read(func(ctx context.Context) { next.Errors = readErrors(ctx, c, now) })
-		read(func(ctx context.Context) {
-			if v, err := c.WrapperStatus(ctx); err == nil {
-				next.Wrapper = &v
-			} else {
-				next.WrapperErr = err.Error()
-			}
-		})
-		if readAccounts {
-			read(func(ctx context.Context) {
-				if v, err := c.ListAccounts(ctx); err == nil {
-					next.Accounts = v.Accounts
-					if next.Accounts == nil {
-						next.Accounts = []client.Account{}
-					}
-				}
-			})
+		return
+	}
+	if sv.stale {
+		if sv.reading {
+			return
 		}
-		// Backends older than these endpoints answer 404; their cards then
-		// say nothing rather than fail the screen.
-		read(func(ctx context.Context) {
-			if v, err := c.Stats(ctx, StatsDays); err == nil {
-				next.Stats = &v
-			}
-		})
-		read(func(ctx context.Context) {
-			if v, err := c.LibrarySync(ctx); err == nil {
-				next.Sync = &v
-			}
-		})
-		if readHooks {
-			read(func(ctx context.Context) {
-				if v, err := c.Hooks(ctx); err == nil {
-					next.Hooks = &v
-				}
-			})
+		domains := sv.dirtyDomains
+		if domains == 0 {
+			domains = DomainAll
 		}
-		if presets == nil {
-			read(func(ctx context.Context) {
-				if v, err := c.HookPresets(ctx); err == nil {
-					next.HookPresets = v
-				}
-			})
+		sv.stale = false
+		s.fetchServerDomains(domains, domains == DomainAll)
+		return
+	}
+	if pending := sv.dirtyDomains &^ sv.readingDomains; pending != 0 {
+		s.fetchServerDomains(pending, false)
+		return
+	}
+	if s.Conn.Phase == client.Live {
+		driftEvery := s.ServerDriftEvery()
+		if every > 0 && every < driftEvery && s.Counts.Running > 0 {
+			driftEvery = every
 		}
-		wg.Wait()
-		s.postIf(ctx, func() {
-			if mySeq != sv.readSeq {
-				sv.reading = false
-				// Stale is actionable again. Wake settings without publishing this read.
-				s.markDirty(DirtyServer)
-				return
-			}
-			// Drop transient disconnect snapshots that raced with an in-place
-			// backend restart so the status board never flashes "Unable to
-			// connect" while the embedded server is coming right back up.
-			if next.Health == nil && next.System == nil && sv.Health != nil &&
-				(s.Config.Restarting || (!s.Config.restartSince.IsZero() && s.now().Sub(s.Config.restartSince) < restartWithin)) {
-				sv.reading = false
-				sv.stale = true
-				return
-			}
-			next.Read, next.Active = s.now(), sv.Active
-			if !readHooks || hooksRev != s.hookRevision {
-				next.Hooks = sv.Hooks
-			}
-			next.StorageProbe = sv.StorageProbe
-			next.readSeq, next.autoProbePending = mySeq, sv.autoProbePending
-			// A remount can also retire a probe that hasn't answered yet.
-			if next.System != nil {
-				dl, tmp := next.DownloadsStorage(), next.TempStorage()
-				if storageMoved(sv.DownloadsStorage(), dl) || storageMoved(sv.TempStorage(), tmp) ||
-					(next.StorageProbe.Result != nil && !probeMatchesStorage(next.StorageProbe.Result, dl, tmp)) {
-					next.invalidateStorageProbe()
-				}
-			}
-			if !readAccounts || !s.accountsCurrent(version) || next.Accounts == nil {
-				next.Accounts = sv.Accounts
-			} else {
-				s.accountsRead = s.now()
-			}
-			if next.System != nil {
-				next.Active = append(next.Active, next.System.Jobs.Active)
-				if len(next.Active) > activeSamples {
-					next.Active = next.Active[len(next.Active)-activeSamples:]
-				}
-			}
-			shouldAutoProbe := false
-			if next.autoProbePending && next.System != nil && !next.StorageProbe.Testing {
-				next.autoProbePending = false
-				dl, tmp := next.DownloadsStorage(), next.TempStorage()
-				hasNetwork := (dl != nil && dl.IsNetwork != nil && *dl.IsNetwork) || (tmp != nil && tmp.IsNetwork != nil && *tmp.IsNetwork)
-				if rel := next.System.StorageRelation; rel != nil && rel.Recommendation == "cross_volume_untested" && !rel.ProbeCached && !hasNetwork {
-					shouldAutoProbe = true
-				}
-			}
-			*sv = next
-			s.markDirty(DirtyHooks)
-			s.accountListChanged()
-			if shouldAutoProbe {
-				s.ProbeStorage(false)
-			}
-		})
-	}()
+		if now.Sub(sv.driftRead) < driftEvery {
+			return
+		}
+		domains := DomainDrift
+		if sv.Wrapper != nil && sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active {
+			domains |= DomainWrapper
+		}
+		s.fetchServerDomains(domains, false)
+		return
+	}
+	if !sv.reading && now.Sub(sv.Read) >= every {
+		s.fetchServerDomains(DomainAll, true)
+	}
 }
 
 // Startup is /system's startup block: configuration the backend reads only
@@ -398,7 +324,7 @@ func (s *Store) ProbeStorage(refresh bool) {
 			cp := res
 			sv.StorageProbe.Result = &cp
 			sv.StorageProbe.Err = ""
-			s.refreshServer()
+			s.refreshServerDomains(DomainSystem)
 		})
 	}()
 }

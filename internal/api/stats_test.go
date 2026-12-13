@@ -226,3 +226,54 @@ func TestStatsReadersShareWorkUntilLastCancellation(t *testing.T) {
 		}
 	})
 }
+
+func TestStatsCacheInvalidatesImmediatelyOnStatsBeacon(t *testing.T) {
+	t.Parallel()
+	server := newServer(t, Deps{})
+	now := time.Date(2026, 10, 28, 15, 0, 0, 0, time.UTC)
+	server.now = func() time.Time { return now }
+	ctx := context.Background()
+	job := domain.Job{ID: "job_inv", Input: "album|us|1", Type: "album", CanonicalKey: "album:us:1", Status: domain.JobCompleted, CreatedAt: now, UpdatedAt: now}
+	if err := server.store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	seedCompletedTrack(t, server.store, job.ID, "item_1", 100, now.Add(-time.Minute))
+	first := getStats(t, server, "?days=7")
+	if first.Totals.TracksCompleted != 1 {
+		t.Fatalf("first totals = %+v", first.Totals)
+	}
+
+	// Simulate another track + job finish publishing through Hub well inside statsCacheTTL.
+	seedCompletedTrack(t, server.store, job.ID, "item_2", 200, now)
+	server.hub.Publish(domain.Event{ID: 1, JobID: job.ID, Type: domain.EventJobFinished})
+	now = now.Add(time.Second)
+	fresh := getStats(t, server, "?days=7")
+	if fresh.Totals.TracksCompleted != 2 || fresh.Totals.BytesWritten != 300 {
+		t.Fatalf("after stats invalidation: totals %+v, want 2 tracks and 300 bytes", fresh.Totals)
+	}
+}
+
+func TestStatsCacheRejectsStalePutAndMonotonicSyncRev(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 28, 15, 0, 0, 0, time.UTC)
+	var cache statsCache
+
+	// Simulate an in-flight query that started at rev=1 while rev advanced to 2.
+	cache.syncRev(1)
+	cache.syncRev(2)
+	stale := statsResponse{GeneratedAt: now, Days: 7, Totals: statsTotals{TracksCompleted: 1}}
+	cache.put(t.Context(), stale, 1)
+	if _, ok := cache.get(7, now); ok {
+		t.Fatal("stale put at rev=1 populated cache after syncRev(2)")
+	}
+
+	// Put at current rev=2 succeeds, and a lagging goroutine calling syncRev(1)
+	// must NOT roll rev backwards or evict the rev=2 entry.
+	fresh := statsResponse{GeneratedAt: now, Days: 7, Totals: statsTotals{TracksCompleted: 2}}
+	cache.put(t.Context(), fresh, 2)
+	cache.syncRev(1)
+	got, ok := cache.get(7, now)
+	if !ok || got.Totals.TracksCompleted != 2 {
+		t.Fatalf("after lagging syncRev(1): ok=%v totals=%+v, want cached rev=2 entry", ok, got.Totals)
+	}
+}

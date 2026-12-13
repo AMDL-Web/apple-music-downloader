@@ -128,6 +128,7 @@ export class StreamClient {
     this.resyncAfterMs = opts.resyncAfterMs ?? 300000;
     this.state = 'idle';
     this.opened = false;
+    this.wasPaused = false;
     this.attempt = 0;
     this.downSince = null;
     this.retryAt = null;
@@ -247,14 +248,16 @@ export class StreamClient {
   async read(res, gen) {
     const { now } = this.env;
     const wasDownSince = this.downSince;
+    const wasPaused = this.wasPaused;
     this.attempt = 0;
     this.downSince = null;
+    this.wasPaused = false;
     this.opened = true;
     this.setState('live');
-    if (wasDownSince !== null) {
+    if (wasDownSince !== null || wasPaused) {
       this.onReconnect();
       if (gen !== this.generation) return;
-      if (now() - wasDownSince >= this.resyncAfterMs) this.onResync();
+      if (wasDownSince !== null && now() - wasDownSince >= this.resyncAfterMs) this.onResync();
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -339,6 +342,7 @@ export class StreamClient {
     this.retryTimer = null;
     this.idleTimer = null;
     this.retryAt = null;
+    this.wasPaused = true;
     this.setState('paused');
   }
 }

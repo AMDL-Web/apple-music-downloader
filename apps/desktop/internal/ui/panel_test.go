@@ -1,13 +1,17 @@
 package ui
 
 import (
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
@@ -271,5 +275,64 @@ func TestPanelPasteLinkPastesClipboardAndShowsWindowAfterStateChange(t *testing.
 		if act.shown != 1 || screenOnShow != ScreenAlbum {
 			t.Fatalf("shown=%d screenOnShow=%v, want 1 and ScreenAlbum", act.shown, screenOnShow)
 		}
+	})
+}
+
+// Opening the tray panel only queries GET /api/v1/system for disk space
+// (instead of fanning out across all 8-9 Settings endpoints), and refreshes at
+// SystemDriftEvery (30s) rather than ServerEvery (10s).
+func TestPanelOnlyQueriesSystemEndpoint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var mu sync.Mutex
+	hits := map[string]int{}
+	record := func(path string, body any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			hits[path]++
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, body)
+		}
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/system":         record("/api/v1/system", client.SystemInfo{Version: "2.5.3", Storage: []client.Storage{{Name: "downloads_dir", FreeBytes: 500_000_000_000, TotalBytes: 1_000_000_000_000}}}),
+		"GET /api/v1/health":         record("/api/v1/health", client.Health{Status: "ok"}),
+		"GET /api/v1/accounts":       record("/api/v1/accounts", client.AccountList{}),
+		"GET /api/v1/wrapper/status": record("/api/v1/wrapper/status", client.WrapperStatus{Ready: true}),
+		"GET /api/v1/stats":          record("/api/v1/stats", client.Stats{Days: store.StatsDays}),
+		"GET /api/v1/library-sync":   record("/api/v1/library-sync", client.LibrarySync{}),
+		"GET /api/v1/hooks":          record("/api/v1/hooks", client.Hooks{}),
+		"GET /api/v1/logs":           record("/api/v1/logs", map[string]any{"logs": []any{}}),
+	})
+	now := time.Now()
+	a.Store.SetClock(func() time.Time { return now })
+	tt := ui.NewTester(a.Panel, PanelWidth, 460)
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Server.System != nil
+	})
+	mu.Lock()
+	sys1 := hits["/api/v1/system"]
+	otherHits := hits["/api/v1/health"] + hits["/api/v1/accounts"] + hits["/api/v1/wrapper/status"] + hits["/api/v1/stats"] + hits["/api/v1/library-sync"] + hits["/api/v1/hooks"] + hits["/api/v1/logs"]
+	mu.Unlock()
+	if sys1 != 1 || otherHits != 0 {
+		t.Fatalf("panel initial calls: system=%d other=%d, want 1 and 0", sys1, otherHits)
+	}
+	// Advancing ServerEvery (10s) must not poll again; SystemDriftEvery (30s) does.
+	now = now.Add(store.ServerEvery)
+	tt.Advance(store.ServerEvery)
+	mu.Lock()
+	sysAt10s := hits["/api/v1/system"]
+	mu.Unlock()
+	if sysAt10s != 1 {
+		t.Fatalf("panel polled at 10s: system=%d, want 1", sysAt10s)
+	}
+	now = now.Add(store.SystemDriftEvery)
+	tt.Advance(store.SystemDriftEvery)
+	run(func() bool {
+		tt.Frame()
+		mu.Lock()
+		defer mu.Unlock()
+		return hits["/api/v1/system"] == 2
 	})
 }

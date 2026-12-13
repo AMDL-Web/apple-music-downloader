@@ -17,8 +17,21 @@ type UpgradesState struct {
 	Busy    bool
 	Err     string
 
-	revision uint64
-	polling  bool
+	revision  uint64
+	polling   bool
+	attempted bool
+	dirty     bool
+}
+
+// Stale reports whether an SSE invalidation or reconnect marked Upgrades dirty.
+func (u *UpgradesState) Stale() bool { return u.dirty }
+
+// NeedsLoad reports whether Upgrades should be fetched by an observing view:
+// either it has never been loaded/attempted yet, or a newer SSE invalidation
+// or reconnect marked it dirty. A failed load does not loop until invalidated
+// or explicitly retried.
+func (u *UpgradesState) NeedsLoad() bool {
+	return !u.Loading && ((!u.Loaded && !u.attempted) || u.dirty)
 }
 
 // Tool returns a pointer to the tool matching id, or nil.
@@ -83,6 +96,8 @@ func (s *Store) LoadUpgrades(done func()) {
 	s.Upgrades.revision++
 	rev := s.Upgrades.revision
 	s.Upgrades.Loading = true
+	s.Upgrades.attempted = true
+	s.Upgrades.dirty = false
 	s.Upgrades.Err = ""
 	s.markDirty(DirtyServer)
 	go func() {
@@ -93,18 +108,21 @@ func (s *Store) LoadUpgrades(done func()) {
 				defer done()
 			}
 			s.markDirty(DirtyServer)
-			if rev != s.Upgrades.revision {
-				return
-			}
-			if err != nil {
-				s.Upgrades.Err = err.Error()
-			} else {
-				s.Upgrades.Tools = list.Tools
-				s.Upgrades.Loaded = true
-				s.Upgrades.Err = ""
-				if s.Upgrades.HasActive() {
-					s.scheduleUpgradePoll(ctx)
+			followUp := s.Upgrades.dirty
+			if rev == s.Upgrades.revision {
+				if err != nil {
+					s.Upgrades.Err = err.Error()
+				} else {
+					s.Upgrades.Tools = list.Tools
+					s.Upgrades.Loaded = true
+					s.Upgrades.Err = ""
+					if s.Upgrades.HasActive() {
+						s.scheduleUpgradePoll(ctx)
+					}
 				}
+			}
+			if followUp && s.client != nil {
+				s.LoadUpgrades(nil)
 			}
 		})
 	}()

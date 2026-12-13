@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"amdl/internal/domain"
 	"amdl/internal/librarysync"
 )
 
@@ -55,6 +56,7 @@ func (s *Server) librarySyncReset(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "reset library sync anchor", err)
 		return
 	}
+	s.invalidate(domain.StateLibrarySync)
 	st, err := s.librarySync.Status(r.Context())
 	if err != nil {
 		writeStoreError(w, "read library sync status", err)

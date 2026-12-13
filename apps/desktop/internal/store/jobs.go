@@ -475,8 +475,13 @@ func (s *Store) applyMessage(m domain.DownloadFeedMessage) {
 func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	m := dm.msg
 	if s.Counts != m.StatusCounts {
+		runningOrQueuedChanged := s.Counts.Running != m.StatusCounts.Running || s.Counts.Queued != m.StatusCounts.Queued
 		s.Counts = m.StatusCounts
 		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
+		if runningOrQueuedChanged && (!s.Server.Read.IsZero() || s.Server.System != nil) {
+			s.markServerDomainsDirty(DomainSystem)
+			s.markDirty(DirtyServer)
+		}
 	}
 	switch m.Type {
 	case "download_upserted":
@@ -492,6 +497,10 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	case "resource_deleted":
 		if m.ResourceKind != "" && m.ResourceID != "" {
 			s.forgetRecord(domain.ResourceRef{Kind: m.ResourceKind, ID: m.ResourceID})
+		}
+	case "state_invalidated":
+		if m.Invalidation != nil {
+			s.applyStateInvalidation(*m.Invalidation)
 		}
 	}
 }

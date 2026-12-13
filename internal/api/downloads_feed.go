@@ -26,9 +26,10 @@ func (s *Server) downloadsFeed(w http.ResponseWriter, r *http.Request) {
 		writeCursorError(w, err)
 		return
 	}
-	// Subscribe before the first drain so a milestone published between the
-	// backlog read and registration still wakes a subsequent drain.
-	wake, cancel := s.hub.SubscribeAll()
+	// Subscribe and snapshot control-plane state revisions atomically before
+	// flushing headers or draining backlog so a milestone or invalidation
+	// published in the subscribe-to-loop window is never absorbed and lost.
+	wake, cancel, seenState := s.hub.SubscribeAllWithState()
 	defer cancel()
 	stream, err := startSSE(w)
 	if err != nil {
@@ -41,7 +42,7 @@ func (s *Server) downloadsFeed(w http.ResponseWriter, r *http.Request) {
 	ticks.progress = progressTicker.C
 	ctx, end := s.streamContext(r)
 	defer end()
-	s.runDownloadsFeed(ctx, stream, int64(cursor), wake, ticks)
+	s.runDownloadsFeed(ctx, stream, int64(cursor), wake, seenState, ticks)
 }
 
 // feedProgressJobs bounds how many running jobs one progress tick reads; no
@@ -52,7 +53,7 @@ const feedProgressJobs = 64
 // newer than lastID into one message per affected job (deduped to the latest
 // action and snapshot) on every wake and re-drain tick. A write error (client
 // gone) ends the loop. The feed never ends on its own.
-func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int64, wake <-chan struct{}, ticks streamTicks) {
+func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int64, wake <-chan struct{}, seenState map[domain.StateDomain]uint64, ticks streamTicks) {
 	writeWith := func(emit func(id, name string, data []byte) error, msg domain.DownloadFeedMessage) error {
 		raw, err := json.Marshal(msg)
 		if err != nil {
@@ -258,7 +259,54 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 		return write(domain.DownloadFeedMessage{Type: "check_updated", Check: &run, EventID: lastID, StatusCounts: makeJobStatusCounts(counts, total)})
 	}
 
+	// seenState holds the control-plane domain revisions captured atomically
+	// when SubscribeAllWithState registered this stream; only invalidations
+	// occurring after subscribe are pushed.
+	if seenState == nil {
+		if s.hub != nil {
+			seenState = s.hub.SnapshotState()
+		} else {
+			seenState = map[domain.StateDomain]uint64{}
+		}
+	}
+	pushInvalidations := func() error {
+		if s.hub == nil {
+			return nil
+		}
+		changed := s.hub.ChangedState(seenState)
+		if len(changed) == 0 {
+			return nil
+		}
+		counts, err := s.store.CountJobsByStatus(ctx, db.JobListFilter{})
+		if err != nil {
+			return nil // retry on the next wake or redrain tick without advancing seenState
+		}
+		total := 0
+		for _, count := range counts {
+			total += count
+		}
+		statusCounts := makeJobStatusCounts(counts, total)
+		return sendSSEBatch(sink, func(emit func(id, name string, data []byte) error) error {
+			for i := range changed {
+				inv := changed[i]
+				if err := writeWith(emit, domain.DownloadFeedMessage{
+					Type:         "state_invalidated",
+					Invalidation: &inv,
+					EventID:      lastID,
+					StatusCounts: statusCounts,
+				}); err != nil {
+					return err
+				}
+				seenState[inv.Domain] = inv.Rev
+			}
+			return nil
+		})
+	}
+
 	if err := drain(); err != nil {
+		return
+	}
+	if err := pushInvalidations(); err != nil {
 		return
 	}
 	for {
@@ -266,11 +314,11 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 		case <-ctx.Done():
 			return
 		case _, ok := <-wake:
-			if !ok || drain() != nil {
+			if !ok || drain() != nil || pushInvalidations() != nil {
 				return
 			}
 		case <-ticks.redrain:
-			if drain() != nil {
+			if drain() != nil || pushInvalidations() != nil {
 				return
 			}
 		case <-ticks.progress:

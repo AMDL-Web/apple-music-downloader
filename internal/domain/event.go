@@ -274,13 +274,52 @@ func IsOverviewMilestone(eventType EventType) bool {
 	return ok
 }
 
+// StateDomain names a control-plane state domain whose REST snapshot clients
+// refresh on demand when the backend broadcasts a state_invalidated beacon
+// over GET /api/v1/downloads/events.
+type StateDomain string
+
+const (
+	StateAccounts    StateDomain = "accounts"
+	StateConfig      StateDomain = "config"
+	StateWrapper     StateDomain = "wrapper"
+	StateLibrarySync StateDomain = "library_sync"
+	StateHooks       StateDomain = "hooks"
+	StateStats       StateDomain = "stats"
+	StateLogs        StateDomain = "logs"
+	StateSystem      StateDomain = "system"
+	StateUpgrades    StateDomain = "upgrades"
+)
+
+// StateDomains is every control-plane invalidation domain the backend emits.
+// The StateDomain enum in internal/api/openapi.yaml lists the same set.
+var StateDomains = []StateDomain{
+	StateAccounts,
+	StateConfig,
+	StateWrapper,
+	StateLibrarySync,
+	StateHooks,
+	StateStats,
+	StateLogs,
+	StateSystem,
+	StateUpgrades,
+}
+
+// StateInvalidation is the payload of a state_invalidated feed message: the
+// control-plane domain that changed and its process-monotonic revision.
+type StateInvalidation struct {
+	Domain StateDomain `json:"domain"`
+	Rev    uint64      `json:"rev"`
+}
+
 // DownloadFeedMessage is one push on the overview (GET /downloads) feed. Type
 // is download_upserted (Job carries the affected job's latest snapshot),
 // download_deleted (only JobID is set), resource_updated (Resource is the
 // record), resource_deleted (the record named by ResourceKind and
-// ResourceID is gone) or check_updated. StatusCounts is the current global
-// summary after the change. EventID is the persisted-event cursor a client
-// hands back to resume.
+// ResourceID is gone), check_updated, or state_invalidated (Invalidation names
+// a control-plane domain whose REST snapshot changed). StatusCounts is the
+// current global summary after the change. EventID is the persisted-event
+// cursor a client hands back to resume.
 type DownloadFeedMessage struct {
 	Type  string `json:"type"`
 	Job   *Job   `json:"job,omitempty"`
@@ -293,7 +332,9 @@ type DownloadFeedMessage struct {
 	ResourceID   string       `json:"resource_id,omitempty"`
 	Resource     any          `json:"resource,omitempty"`
 	// Check is set on check_updated.
-	Check        *CheckRun       `json:"check,omitempty"`
-	EventID      int64           `json:"event_id,omitempty"`
-	StatusCounts JobStatusCounts `json:"status_counts"`
+	Check *CheckRun `json:"check,omitempty"`
+	// Invalidation is set on state_invalidated.
+	Invalidation *StateInvalidation `json:"invalidation,omitempty"`
+	EventID      int64              `json:"event_id,omitempty"`
+	StatusCounts JobStatusCounts    `json:"status_counts"`
 }

@@ -13,7 +13,7 @@
 import { html, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from '../ui/preact.js';
 import { useMedia, useNow } from '../ui/hooks.js';
 import { getConfig, putConfig } from '../api.js';
-import { useStatus, primeStatus, invalidateStatus, refreshStatus } from '../ui/system-status.js';
+import { useStatus, useStatusPoll, primeStatus, invalidateStatus, refreshStatus } from '../ui/system-status.js';
 import { FIELD_KEYS, fieldByKey } from '../lib/settings.js';
 import { SETTINGS_SECTIONS, BOARD_SECTIONS, sectionById, groupById } from '../lib/settings-sections.js';
 import { domainView } from '../lib/domains.js';
@@ -21,6 +21,7 @@ import { refreshKeys } from '../lib/facts.js';
 import {
   flattenConfig,
   changedKeys,
+  pruneCleanDraft,
   buildPatch,
   fieldErrors,
   validateDraft,
@@ -79,6 +80,8 @@ export function SettingsPage({ route }) {
   const boardView = !phone && board;
   const [showKeys] = useShowKeys();
   const st = useStatus(STATUS_KEYS);
+  const remoteWrapperActive = Boolean(st.wrapper && st.wrapper.data && st.wrapper.data.remote && st.wrapper.data.remote.active);
+  useStatusPoll(remoteWrapperActive ? ['health', 'system', 'wrapper'] : ['health', 'system'], 30000);
   const now = useNow(15000);
   const offline = app.conn && app.conn.state === 'offline';
   const ctx = { now, counts: app.counts, conn: app.conn, simulate: app.simulate };
@@ -116,8 +119,9 @@ export function SettingsPage({ route }) {
   }, [cfg.base, draft, dirtyKeys, checks, flacPngDismissed]);
 
   // Every answer is also the status store's display-only config (System's summary).
-  const apply = useCallback((res) => {
-    primeStatus('config', res);
+  const lastAppliedConfig = useRef(null);
+  const applyConfigState = useCallback((res) => {
+    lastAppliedConfig.current = res;
     setCfg({
       loaded: true,
       error: null,
@@ -128,6 +132,13 @@ export function SettingsPage({ route }) {
       lockedKeys: (res && res.locked_keys && typeof res.locked_keys === 'object' ? res.locked_keys : {}),
     });
   }, []);
+  const apply = useCallback(
+    (res) => {
+      primeStatus('config', res);
+      applyConfigState(res);
+    },
+    [applyConfigState],
+  );
 
   // The editor reads separately from the display-only status store.
   // Retire both the data and error paths before either can update the page.
@@ -167,12 +178,24 @@ export function SettingsPage({ route }) {
   // edits: Discard is the way to see the server's values again.
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const baseRef = useRef(cfg.base);
+  baseRef.current = cfg.base;
   useEffect(() => {
     if (!dirtyRef.current) readConfig((error) => setCfg((c) => ({ ...c, error })));
     return () => {
       configRead.current++;
     };
   }, [loadSeq, readConfig]);
+
+  // Keep clean Settings fields synchronized when another client edits config
+  // (delivered via SSE state_invalidated -> status store config refresh).
+  const configEntry = st.config;
+  useEffect(() => {
+    if (!configEntry || !configEntry.data || configEntry.data === lastAppliedConfig.current || dirtyRef.current) return;
+    configRead.current++;
+    setDraft((d) => pruneCleanDraft(baseRef.current, d));
+    applyConfigState(configEntry.data);
+  }, [configEntry, applyConfigState]);
 
   // Announce the unsaved count politely, after the typing pauses. A save or
   // discard that empties the draft has its own toast, so it stays quiet here.
@@ -192,7 +215,7 @@ export function SettingsPage({ route }) {
   }, [dirtyKeys.length]);
 
   const setValue = useCallback((key, value) => {
-    setDraft((d) => ({ ...d, [key]: value }));
+    setDraft((d) => pruneCleanDraft(baseRef.current, { ...d, [key]: value }));
     if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover' || key === 'download.embed_cover_format') {
       setFlacPngDismissed(false);
     }

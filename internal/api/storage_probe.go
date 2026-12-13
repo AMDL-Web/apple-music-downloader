@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"amdl/internal/domain"
 )
 
 const (
@@ -91,8 +93,9 @@ func (s *Server) lookupCachedStorageProbe(key storageProbeKey) *storageProbeResu
 
 func (s *Server) storeCachedStorageProbe(key storageProbeKey, res storageProbeResult) {
 	s.storageCacheMu.Lock()
-	defer s.storageCacheMu.Unlock()
 	s.storageCache = &cachedStorageProbe{key: key, result: res}
+	s.storageCacheMu.Unlock()
+	s.invalidate(domain.StateSystem)
 }
 
 // decodeOptionalStorageProbeRequest accepts either an empty request body or a

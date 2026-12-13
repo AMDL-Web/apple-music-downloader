@@ -25,6 +25,7 @@ import (
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
 	"amdl/internal/jobs"
@@ -294,7 +295,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer stopBackground()
 	// The Apple library cache never submits anything; it only reads.
 	appleLibrary := applelibrary.NewSet(cfgStore, tokens, catalog, store, accountService, logSystem.Logger.With("component", "applelibrary"))
-	accountService.OnChange(func() { appleLibrary.Refresh(backgroundCtx) })
+	accountService.OnChange(func() {
+		appleLibrary.Refresh(backgroundCtx)
+		hub.Invalidate(domain.StateAccounts, domain.StateWrapper, domain.StateLibrarySync, domain.StateSystem)
+	})
+	libraryWatcher.SetOnChange(func() {
+		hub.Invalidate(domain.StateLibrarySync)
+	})
+	logSystem.Store.SetOnError(func() {
+		hub.Invalidate(domain.StateLogs)
+	})
 
 	listener := opts.Listener
 	if listener == nil {
@@ -348,6 +358,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		},
 	)
 	defer upgradeManager.Close()
+	upgradeManager.SetOnTransition(func() {
+		hub.Invalidate(domain.StateUpgrades)
+	})
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
 	restart := make(chan struct{}, 1)

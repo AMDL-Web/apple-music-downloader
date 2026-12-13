@@ -2975,6 +2975,12 @@ paths:
         - check_updated: a disk check started, moved on or ended; data.check
           is the CheckRun. It is no event: it carries the event_id already
           reached, and a client that reconnects reads GET /library/check.
+        - state_invalidated: a control-plane state domain changed (accounts,
+          config, wrapper, library_sync, hooks, stats, logs, system, upgrades);
+          data.invalidation carries {domain, rev}. It is no persisted event: it
+          carries the event_id already reached, and clients re-read only the
+          affected REST endpoint(s) they currently display (and invalidate
+          cached control-plane state on reconnect).
         Every message type carries status_counts, the latest status counts of all
         jobs at the moment the message was generated; in a delete message the
         deleted job has already been subtracted.
@@ -7402,6 +7408,23 @@ components:
         failed: {type: integer, minimum: 0}
         cancelled: {type: integer, minimum: 0}
         total: {type: integer, minimum: 0}
+    StateDomain:
+      type: string
+      enum: [accounts, config, wrapper, library_sync, hooks, stats, logs, system, upgrades]
+      description: >-
+        Control-plane state domain invalidated by a state_invalidated beacon on
+        GET /downloads/events.
+    StateInvalidation:
+      type: object
+      required: [domain, rev]
+      properties:
+        domain:
+          $ref: '#/components/schemas/StateDomain'
+        rev:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Process-monotonic revision counter for the invalidated domain.
     DownloadFeedMessage:
       type: object
       required: [type, status_counts]
@@ -7411,7 +7434,7 @@ components:
       properties:
         type:
           type: string
-          enum: [download_upserted, download_deleted, resource_updated, resource_deleted, check_updated]
+          enum: [download_upserted, download_deleted, resource_updated, resource_deleted, check_updated, state_invalidated]
           description: >-
             download_upserted: a job was created or changed, and job is its latest
             snapshot; download_deleted: a job was deleted, and job_id is the
@@ -7420,7 +7443,8 @@ components:
             resource is the record (AlbumResource or PlaylistResource);
             resource_deleted: the record named by resource_kind and resource_id
             was deleted; check_updated: check is the disk check that started,
-            moved on or ended.
+            moved on or ended; state_invalidated: invalidation names a
+            control-plane domain whose REST snapshot changed.
         job:
           $ref: '#/components/schemas/Job'
         job_id:
@@ -7441,6 +7465,9 @@ components:
         check:
           $ref: '#/components/schemas/CheckRun'
           description: Present only for check_updated.
+        invalidation:
+          $ref: '#/components/schemas/StateInvalidation'
+          description: Present only for state_invalidated.
         status_counts:
           allOf:
             - $ref: '#/components/schemas/DownloadStatusCounts'
@@ -7456,10 +7483,13 @@ components:
             event that triggered this job snapshot; for download_deleted it is the
             id of the deletion tombstone event, or of the job's latest event when
             the job no longer exists (neither is the largest id pushed in the same
-            batch). After processing, clients use it as the next resume
-            point; it strictly increases from message to message. On reconnect,
-            undelivered updates are only ever resent (upsert and delete are both
-            idempotent), never skipped.
+            batch). Control and non-persisted frames (state_invalidated,
+            check_updated, and progress-only updates) reuse the latest persisted
+            milestone event_id without advancing the cursor. After processing,
+            clients use it as the next resume point; it is monotonically
+            non-decreasing from message to message. On reconnect, undelivered
+            updates are only ever resent (upsert and delete are both idempotent),
+            never skipped.
     DownloadDetail:
       type: object
       required: [job, items, hooks, event_cursor]

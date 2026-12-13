@@ -543,6 +543,56 @@ func TestPatchAccountPersistsSwitchesInDemo(t *testing.T) {
 	}
 }
 
+func TestDemoGetConfigDoesNotInvalidateFeed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, c, _ := newDemo(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		msgs := make(chan domain.DownloadFeedMessage, 64)
+		live := make(chan bool, 1)
+		go c.FollowFeed(ctx, client.FeedHandlers{
+			Message: func(m domain.DownloadFeedMessage) { msgs <- m },
+			State: func(s client.ConnState) {
+				if s.Phase == client.Live {
+					live <- true
+				}
+			},
+		})
+		synctest.Wait()
+		if !received(live) {
+			t.Fatal("demo feed never went live")
+		}
+
+		// GET /api/v1/config must be purely read-only and emit zero invalidations.
+		if _, err := c.Call(ctx, http.MethodGet, "/api/v1/config", nil, nil); err != nil {
+			t.Fatalf("GET /config: %v", err)
+		}
+		synctest.Wait()
+		select {
+		case m := <-msgs:
+			t.Fatalf("GET /config unexpectedly emitted SSE frame: %+v", m)
+		default:
+		}
+
+		// POST /api/v1/config/reload still emits config and system invalidations.
+		if _, err := c.Call(ctx, http.MethodPost, "/api/v1/config/reload", nil, nil); err != nil {
+			t.Fatalf("POST /config/reload: %v", err)
+		}
+		synctest.Wait()
+		seen := map[domain.StateDomain]bool{}
+		for len(msgs) > 0 {
+			m := <-msgs
+			if m.Type == "state_invalidated" && m.Invalidation != nil {
+				seen[m.Invalidation.Domain] = true
+			}
+		}
+		if !seen[domain.StateConfig] || !seen[domain.StateSystem] {
+			t.Fatalf("POST /config/reload emitted %v, want config and system", seen)
+		}
+	})
+}
+
 // received reports whether c has a value ready, without waiting.
 func received[T any](c <-chan T) bool {
 	select {

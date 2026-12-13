@@ -13,7 +13,7 @@ import { buildHash, settingsHash } from '../lib/route.js';
 import { useApp, Card, Icon, Badge, ErrorNote, SkeletonJobRows, Skeleton, LinkButton, Button, RelTime, StatusText } from '../ui/components.js';
 import { useNow } from '../ui/hooks.js';
 import { RatesContext, useLiveRates } from '../ui/job-rate.js';
-import { useStatus } from '../ui/system-status.js';
+import { useStatus, useStatusPoll } from '../ui/system-status.js';
 import { cached, remember } from '../lib/cache.js';
 import { JobRow, applyFeedToList } from './queue.js';
 import { RecentSection } from './overview-recent.js';
@@ -26,6 +26,7 @@ import { ThroughputCard } from './throughput.js';
 export function OverviewPage() {
   const app = useApp();
   const status = useStatus(STRIP_KEYS);
+  useStatusPoll(['health', 'system'], 60000);
   // The status line and Needs attention sit above everything and are known
   // only after their reads: what they would push down waits unseen for both
   // answers (or HOLD_MS), so neither grows into a drawn page. While the line

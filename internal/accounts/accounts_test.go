@@ -370,3 +370,35 @@ func TestDisablingAccountStopsManualUseAndPendingPass(t *testing.T) {
 		t.Fatal("switching off lost the manual configuration")
 	}
 }
+
+func TestDiscoverNotifiesOnRemoteWrapperStorefrontChange(t *testing.T) {
+	t.Parallel()
+	st := manager(wrapper.Instance{ID: "us-1", Region: "us", Name: "us@example.com", Ready: true})
+	st.Remote = &wrapper.RemoteStatus{Active: true, Ready: true, Regions: []string{"us"}}
+	w := &fakeWrapper{status: st}
+	s, _, _ := newService(t, w, config.Default())
+	changes := 0
+	s.OnChange(func() { changes++ })
+	ctx := context.Background()
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if changes != 1 {
+		t.Fatalf("initial Discover OnChange count = %d, want 1", changes)
+	}
+	// Unchanged remote regions emit no duplicate notification.
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if changes != 1 {
+		t.Fatalf("repeat unchanged Discover OnChange count = %d, want 1", changes)
+	}
+	// Remote wrapper gains a storefront without local account changes -> must notify.
+	w.status.Remote = &wrapper.RemoteStatus{Active: true, Ready: true, Regions: []string{"us", "jp"}}
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if changes != 2 {
+		t.Fatalf("remote storefront expansion OnChange count = %d, want 2", changes)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 )
@@ -112,6 +113,7 @@ func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
 		s.tokens.RefreshAccount(cmp.Or(result.LoginID, amcore.AccountID(req.Username)))
 		result.LoginID = ""
 		s.syncAccountsNow(r.Context())
+		s.invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
 	}
 	writeJSON(w, status, result)
 }
@@ -152,6 +154,7 @@ func (s *Server) wrapperTwoStep(w http.ResponseWriter, r *http.Request) {
 	s.tokens.RefreshAccount(cmp.Or(result.LoginID, loginID))
 	result.LoginID = ""
 	s.syncAccountsNow(r.Context())
+	s.invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -199,6 +202,7 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 	logging.FromContext(r.Context(), s.logger).Debug("wrapper logout completed", "account_id", logging.RedactString(req.AccountID))
 	s.tokens.RefreshAccount(cmp.Or(req.AccountID, amcore.AccountID(req.Username)))
 	s.syncAccountsNow(r.Context())
+	s.invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
 	out := map[string]string{"status": "logged_out"}
 	if req.AccountID != "" {
 		out["account_id"] = req.AccountID

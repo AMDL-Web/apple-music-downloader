@@ -191,37 +191,55 @@ func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 
 // The window reads the accounts itself: the Library item is there from the
 // start for an account with the Apple library on, without a visit to
-// Settings, and a switch another client makes shows within ServerEvery,
-// taking the Library screen away with the item.
+// Settings; idle live time sends zero extra account polls, and a switch another
+// client makes shows immediately on state_invalidated(accounts), taking the
+// Library screen away with the item.
 func TestTheLibraryItemFollowsTheAccountsWithoutVisitingSettings(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	// Another client's change to the accounts shows in the next read.
 	var mu sync.Mutex
+	reads := 0
 	list := client.AccountList{Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}}}
 	a, run := demoOver(t, map[string]http.HandlerFunc{"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		reads++
 		testkit.Reply(w, http.StatusOK, list)
 	}})
 	now := time.Now()
 	a.Store.SetClock(func() time.Time { return now })
 	tt := ui.NewTester(a.View, 1280, 800)
-	// Each frame asks for what is due; the answers are posted.
 	until := func(cond func() bool) {
 		t.Helper()
 		run(func() bool { tt.Frame(); return cond() })
 	}
-	until(func() bool { return tt.HasText("Library") })
+	until(func() bool { return a.Store.Conn.Phase == client.Live && tt.HasText("Library") })
 	if !a.Store.Server.Read.IsZero() {
 		t.Fatal("the server's state was read: the item must not depend on it")
 	}
 	a.Go(ScreenLibrary)
-	// Another client switches the Apple library off.
+
+	// Idle time while SSE is live must not poll GET /api/v1/accounts.
+	mu.Lock()
+	readsBeforeIdle := reads
+	mu.Unlock()
+	now = now.Add(3 * store.ServerEvery)
+	tt.Advance(3 * store.ServerEvery)
+	mu.Lock()
+	readsAfterIdle := reads
+	mu.Unlock()
+	if readsAfterIdle != readsBeforeIdle {
+		t.Fatalf("idle live sidebar polled accounts %d extra times over 3*ServerEvery, want 0", readsAfterIdle-readsBeforeIdle)
+	}
+
+	// Another client switches the Apple library off and pushes state_invalidated.
 	mu.Lock()
 	list.Accounts[0].AppleLibrary = false
 	mu.Unlock()
-	now = now.Add(store.ServerEvery)
-	tt.Advance(store.ServerEvery)
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "state_invalidated",
+		Invalidation: &domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 1},
+	})
+	a.SyncStore()
 	until(func() bool { return a.Screen != ScreenLibrary && !tt.HasText("Library") })
 }

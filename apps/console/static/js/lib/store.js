@@ -25,7 +25,7 @@ export function countsEqual(a, b) {
  * jobs, and the records and the disk check their runs change. The feed
  * passes these on to the pages, which pick the types they read.
  */
-export const FEED_TYPES = new Set(['download_upserted', 'download_deleted', 'resource_updated', 'resource_deleted', 'check_updated']);
+export const FEED_TYPES = new Set(['download_upserted', 'download_deleted', 'resource_updated', 'resource_deleted', 'check_updated', 'state_invalidated']);
 
 /**
  * Applies one DownloadFeedMessage to the global feed state

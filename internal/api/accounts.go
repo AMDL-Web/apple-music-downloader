@@ -123,6 +123,7 @@ func (s *Server) setAccountToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.accounts.Nudge()
+	s.invalidate(domain.StateAccounts)
 	writeJSON(w, http.StatusOK, s.accountWithToken(r.Context(), a))
 }
 
@@ -159,6 +160,7 @@ func (s *Server) clearAccountToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.accounts.Nudge()
+	s.invalidate(domain.StateAccounts)
 	writeJSON(w, http.StatusOK, s.accountWithToken(r.Context(), a))
 }
 
@@ -207,6 +209,7 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "update account", err)
 		return
 	}
+	s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
 	writeJSON(w, http.StatusOK, s.accountResponse(a))
 }
 
@@ -228,6 +231,7 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.librarySync.Forget(id)
+	s.invalidate(domain.StateAccounts, domain.StateWrapper, domain.StateLibrarySync, domain.StateSystem)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "logged_out": loggedOut})
 }
 
@@ -310,5 +314,6 @@ func (s *Server) removeAccountDevice(w http.ResponseWriter, r *http.Request) {
 		writeWrapperError(w, err)
 		return
 	}
+	s.invalidate(domain.StateAccounts, domain.StateWrapper)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": guid})
 }

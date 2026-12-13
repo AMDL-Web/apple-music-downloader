@@ -180,3 +180,123 @@ func TestHubConcurrentSubscribePublishCancel(t *testing.T) {
 		t.Fatalf("hub retained %d job subscription maps after cancel", remaining)
 	}
 }
+
+func TestHubInvalidateCoalescesAndTracksRevisions(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+	// Pre-existing invalidation before subscribe must be visible in SnapshotState
+	// so new streams do not replay historical beacons on connect.
+	hub.Invalidate(domain.StateConfig)
+	seen := hub.SnapshotState()
+	if got := hub.ChangedState(seen); len(got) != 0 {
+		t.Fatalf("ChangedState right after snapshot = %+v, want empty", got)
+	}
+
+	ch, cancel := hub.SubscribeAll()
+	defer cancel()
+
+	// Multiple invalidations coalesce to a single wake and latest rev per domain.
+	hub.Invalidate(domain.StateAccounts, domain.StateHooks)
+	hub.Invalidate(domain.StateAccounts)
+	if !received(ch) {
+		t.Fatal("overview subscriber not woken by Invalidate")
+	}
+	if received(ch) {
+		t.Fatal("coalesced invalidations left more than one pending wake")
+	}
+
+	changed := hub.ChangedState(seen)
+	if len(changed) != 2 ||
+		changed[0] != (domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 2}) ||
+		changed[1] != (domain.StateInvalidation{Domain: domain.StateHooks, Rev: 1}) {
+		t.Fatalf("ChangedState = %+v, want accounts@2 then hooks@1", changed)
+	}
+	for _, inv := range changed {
+		seen[inv.Domain] = inv.Rev
+	}
+	if got := hub.ChangedState(seen); len(got) != 0 {
+		t.Fatalf("ChangedState after advancing seen = %+v, want empty", got)
+	}
+}
+
+func TestHubPublishInvalidatesStatsOnTerminalAndHookEvents(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+	ch, cancel := hub.SubscribeAll()
+	defer cancel()
+	seen := hub.SnapshotState()
+
+	hub.Publish(domain.Event{ID: 1, JobID: "j1", Type: domain.EventJobStarted})
+	_ = received(ch)
+	if got := hub.ChangedState(seen); len(got) != 0 {
+		t.Fatalf("job_started should not bump stats rev, got %+v", got)
+	}
+
+	// Hook completion is not an overview milestone, yet must wake allSubs via StateStats.
+	hub.Publish(domain.Event{ID: 2, JobID: "j1", Type: domain.EventHookSucceeded})
+	if !received(ch) {
+		t.Fatal("overview subscriber not woken by hook_succeeded stats invalidation")
+	}
+	changed := hub.ChangedState(seen)
+	if len(changed) != 1 || changed[0] != (domain.StateInvalidation{Domain: domain.StateStats, Rev: 1}) {
+		t.Fatalf("ChangedState after hook_succeeded = %+v, want stats@1", changed)
+	}
+}
+
+func TestHubConcurrentInvalidateAndSnapshot(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			d := domain.StateDomains[i%len(domain.StateDomains)]
+			for range 100 {
+				hub.Invalidate(d)
+			}
+		}(i)
+	}
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			seen := hub.SnapshotState()
+			for range 100 {
+				for _, inv := range hub.ChangedState(seen) {
+					seen[inv.Domain] = inv.Rev
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := hub.StateRev(domain.StateAccounts); got == 0 {
+		t.Fatalf("expected non-zero rev after concurrent invalidations")
+	}
+}
+
+func TestHubSubscribeAllWithStateIsAtomic(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+	hub.Invalidate(domain.StateHooks)
+
+	wake, cancel, initial := hub.SubscribeAllWithState()
+	defer cancel()
+	if initial[domain.StateHooks] != 1 {
+		t.Fatalf("initial hooks rev = %d, want 1", initial[domain.StateHooks])
+	}
+	if got := hub.ChangedState(initial); len(got) != 0 {
+		t.Fatalf("ChangedState right after SubscribeAllWithState = %+v, want empty", got)
+	}
+
+	// An invalidation immediately after subscribe must wake the subscriber and
+	// appear in ChangedState(initial), even before the stream loop starts.
+	hub.Invalidate(domain.StateAccounts)
+	if !received(wake) {
+		t.Fatal("SubscribeAllWithState subscriber not woken after Invalidate")
+	}
+	changed := hub.ChangedState(initial)
+	if len(changed) != 1 || changed[0] != (domain.StateInvalidation{Domain: domain.StateAccounts, Rev: 1}) {
+		t.Fatalf("ChangedState(initial) = %+v, want accounts@1", changed)
+	}
+}

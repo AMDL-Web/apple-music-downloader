@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"amdl/internal/client"
+	"amdl/internal/domain"
 	"amdl/internal/hookpreset"
 )
 
@@ -39,6 +40,7 @@ func (b *Backend) setHooksEnabled(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.hooks.Enabled = *req.Enabled
+	b.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, b.hooks)
 }
 
@@ -129,6 +131,7 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 	} else {
 		b.hooks.Entries = append(b.hooks.Entries, e)
 	}
+	b.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, e)
 }
 
@@ -144,6 +147,7 @@ func (b *Backend) deleteHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "hook_read_only", name+" is a command hook; command hooks are edited in hooks.yaml")
 	default:
 		b.hooks.Entries = slices.Delete(b.hooks.Entries, i, i+1)
+		b.invalidate(domain.StateHooks)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}
 }

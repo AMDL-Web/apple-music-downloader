@@ -40,6 +40,7 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("POST /api/v1/wrapper/logout", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.signedIn = false
+		b.invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
 		b.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
 	})
@@ -96,6 +97,7 @@ func (b *Backend) handler() http.Handler {
 		}
 		acc := client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: b.accountEnabled,
 			Enabled: b.accountEnabled, LibrarySync: b.accountSync, AppleLibrary: b.accountApple, State: client.AccountActive, AddedAt: b.now()}
+		b.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
 		b.mu.Unlock()
 		writeJSON(w, http.StatusOK, acc)
 	})
@@ -104,6 +106,9 @@ func (b *Backend) handler() http.Handler {
 		writeJSON(w, http.StatusOK, demoLibrarySync)
 	})
 	m.HandleFunc("POST /api/v1/library-sync/reset", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.invalidate(domain.StateLibrarySync)
+		b.mu.Unlock()
 		writeJSON(w, http.StatusOK, client.LibrarySyncReset{Account: demoAccountID, Cleared: 1, Status: demoLibrarySync})
 	})
 	m.HandleFunc("GET /api/v1/hooks", b.listHooks)
@@ -147,7 +152,7 @@ func (b *Backend) handler() http.Handler {
 	})
 	m.HandleFunc("GET /api/v1/config", b.getConfig)
 	m.HandleFunc("PUT /api/v1/config", b.putConfig)
-	m.HandleFunc("POST /api/v1/config/reload", b.getConfig)
+	m.HandleFunc("POST /api/v1/config/reload", b.reloadConfig)
 	m.HandleFunc("POST /api/v1/config/test-network", b.testNetwork)
 	m.HandleFunc("GET /api/v1/downloads", b.list)
 	m.HandleFunc("POST /api/v1/downloads", b.submit)
@@ -246,6 +251,7 @@ func (b *Backend) twoStep(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	b.signedIn = true
+	b.invalidate(domain.StateWrapper, domain.StateAccounts, domain.StateSystem)
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_in"})
 }
@@ -270,6 +276,13 @@ func (b *Backend) stats(w http.ResponseWriter, r *http.Request) {
 func (b *Backend) getConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+}
+
+func (b *Backend) reloadConfig(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.invalidate(domain.StateConfig, domain.StateSystem)
 	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
 }
 
@@ -361,6 +374,7 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 			m[k] = v
 		}
 	}
+	b.invalidate(domain.StateConfig, domain.StateSystem)
 	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
 }
 

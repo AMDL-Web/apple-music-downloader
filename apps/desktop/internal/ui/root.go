@@ -10,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 // shortcutLabel names the field's shortcut as the platform writes it.
@@ -92,25 +93,46 @@ func (a *App) View() {
 		}
 	})
 
-	// Poll server account status while visible and past setup.
+	// Keep sidebar accounts synced via SSE push invalidation when visible and
+	// past setup; only fall back to periodic polling while the SSE feed is not
+	// live.
 	var cancelPoll func()
 	ui.OnCleanup(func() {
 		if cancelPoll != nil {
 			cancelPoll()
 		}
 	})
+	type accountsWatchKey struct {
+		visible bool
+		live    bool
+		invSeq  uint64
+	}
+	accountsWatch := ui.NewMemo(func() accountsWatchKey {
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revServer.Get()
+		return accountsWatchKey{
+			visible: a.sig.screen.Get() != ScreenSetup && !hidden.Get(),
+			live:    a.Store.Conn.Phase == client.Live,
+			invSeq:  a.Store.AccountsInvSeq(),
+		}
+	})
 	ui.Effect(func() {
+		k := accountsWatch.Get()
 		if cancelPoll != nil {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if a.sig.screen.Get() != ScreenSetup && !hidden.Get() {
+		if !k.visible {
+			return
+		}
+		a.Store.WatchAccounts()
+		if !k.live {
 			var poll func()
 			poll = func() {
 				a.Store.WatchAccounts()
 				cancelPoll = c.After(store.ServerEvery, poll)
 			}
-			poll()
+			cancelPoll = c.After(store.ServerEvery, poll)
 		}
 	})
 

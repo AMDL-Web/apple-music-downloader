@@ -77,3 +77,45 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('link', { name: 'Activity' })).not.toHaveAttribute('aria-current', 'page');
   });
 });
+
+test('external account changes propagate immediately over SSE state_invalidated without polling', async ({ page, context }) => {
+  const controlHits = [];
+  page.on('request', (req) => {
+    const p = new URL(req.url()).pathname;
+    if (/^\/api\/v1\/(health|system|wrapper\/status|accounts|library-sync|hooks|stats|logs|config|system\/upgrades)$/.test(p) && req.method() === 'GET') {
+      controlHits.push(p);
+    }
+  });
+  await open(page, '#/queue');
+  const primary = page.getByRole('navigation', { name: 'Primary' });
+  await expect(page.getByText('Live updates on')).toBeAttached();
+  await expect(primary.getByRole('link', { name: 'Library' })).toBeVisible();
+
+  // After initial load settles on a non-status page, advancing 90s must incur zero control-plane polls.
+  const settledCount = controlHits.length;
+  await page.clock.fastForward(90_000);
+  expect(controlHits.slice(settledCount)).toEqual([]);
+
+  // Mutate the account out-of-band (simulating Desktop/CLI) without touching the UI.
+  const res = await context.request.patch('/api/v1/accounts/demo', { data: { apple_library: false } });
+  expect(res.status()).toBe(200);
+
+  // Console receives state_invalidated(accounts, system) over SSE and hides Library immediately,
+  // fetching only the affected subscribed domains (never hooks/stats/logs/wrapper/library-sync/config).
+  await expect(primary.getByRole('link', { name: 'Library' })).toBeHidden();
+  expect(new Set(controlHits.slice(settledCount))).toEqual(new Set(['/api/v1/accounts', '/api/v1/system']));
+});
+
+test('external config updates sync into clean Settings fields via SSE without polling', async ({ page, context }) => {
+  await open(page, '#/settings?section=quality');
+  await expect(page.getByText('Live updates on')).toBeAttached();
+  const verify = page.getByRole('switch', { name: 'Check file integrity' });
+  const initial = await verify.isChecked();
+
+  // Mutate config out-of-band (simulating Desktop/CLI) while Console Settings has no unsaved draft.
+  const res = await context.request.put('/api/v1/config', { data: { download: { check_integrity: !initial } } });
+  expect(res.status()).toBe(200);
+
+  if (initial) await expect(verify).not.toBeChecked();
+  else await expect(verify).toBeChecked();
+});

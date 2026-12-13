@@ -312,7 +312,17 @@ test('the stream pauses 30 s after the tab hides and resumes from the cursor', a
     bodies.push(b);
     return new Response(b.body, { status: 200 });
   };
-  const client = new StreamClient({ url: 'http://h/x', cursor: 1, env, onEvent: () => {}, idleTimeoutMs: 10 ** 9 }).start();
+  let reconnects = 0;
+  let resyncs = 0;
+  const client = new StreamClient({
+    url: 'http://h/x',
+    cursor: 1,
+    env,
+    onEvent: () => {},
+    onReconnect: () => reconnects++,
+    onResync: () => resyncs++,
+    idleTimeoutMs: 10 ** 9,
+  }).start();
   await settle();
   bodies[0].write('id: 3\nevent: log\ndata: {}\n\n');
   await settle();
@@ -331,6 +341,8 @@ test('the stream pauses 30 s after the tab hides and resumes from the cursor', a
   await settle();
   assert.equal(client.state, 'live');
   assert.equal(urls[1], 'http://h/x?cursor=3');
+  assert.equal(reconnects, 1, 'resuming from hidden pause reconciles missed state beacons via onReconnect');
+  assert.equal(resyncs, 0, 'hidden pause resume does not force a full epoch resync');
   client.stop();
   assert.equal(listeners.size, 0, 'stop removes the visibility listener');
 });

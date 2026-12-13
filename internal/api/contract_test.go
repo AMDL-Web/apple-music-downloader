@@ -289,3 +289,18 @@ func TestEventTypeEnumMatchesDomain(t *testing.T) {
 		t.Fatalf("Event.payload type = %q, want object", spec.Components.Schemas.Event.Properties.Payload.Type)
 	}
 }
+
+// The StateDomain enum in openapi.yaml and domain.StateDomains list the same
+// control-plane invalidation domains.
+func TestStateDomainEnumMatchesDomain(t *testing.T) {
+	t.Parallel()
+	var want []string
+	for _, d := range domain.StateDomains {
+		want = append(want, string(d))
+	}
+	slices.Sort(want)
+	got := specEnum(t, "StateDomain")
+	if !slices.Equal(got, want) {
+		t.Fatalf("openapi StateDomain enum = %v\ndomain.StateDomains       = %v", got, want)
+	}
+}

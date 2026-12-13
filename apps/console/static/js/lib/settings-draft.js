@@ -28,6 +28,14 @@ export function changedKeys(base, draft) {
   return FIELD_KEYS.filter((k) => Object.hasOwn(draft, k) && !sameValue(draft[k], base[k]));
 }
 
+/** Drops draft entries whose value equals `base`, keeping only real unsaved edits. */
+export function pruneCleanDraft(base, draft) {
+  if (!base || !draft) return draft || {};
+  const entries = Object.entries(draft);
+  const kept = entries.filter(([k, v]) => !Object.hasOwn(base, k) || !sameValue(v, base[k]));
+  return kept.length === entries.length ? draft : Object.fromEntries(kept);
+}
+
 /**
  * The draft left after a save of `sent` (the draft the PUT was built from):
  * a key edited again while the request ran keeps its newer value, every
