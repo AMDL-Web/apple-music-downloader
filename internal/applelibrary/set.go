@@ -60,6 +60,10 @@ type Set struct {
 	engines map[string]*setEngine
 	known   map[string]domain.Account
 	loops   sync.WaitGroup
+
+	// Status, the scheduler and account changes can list concurrently.
+	// Only a successful refresh advances the published revision.
+	issued, published uint64
 }
 
 type setEngine struct {
@@ -109,6 +113,11 @@ func (s *Set) Run(ctx context.Context) {
 // Refresh reads the accounts and makes an engine for each new one; call it
 // after a change to the accounts table.
 func (s *Set) Refresh(ctx context.Context) {
+	s.mu.Lock()
+	s.issued++
+	revision := s.issued
+	s.mu.Unlock()
+
 	accounts, err := s.accounts.List(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -123,6 +132,10 @@ func (s *Set) Refresh(ctx context.Context) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if revision < s.published {
+		return
+	}
+	s.published = revision
 	seen := map[string]bool{}
 	for _, a := range accounts {
 		seen[a.ID] = true
