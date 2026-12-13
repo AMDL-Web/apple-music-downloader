@@ -178,6 +178,16 @@ func FindAccount(list []Account, ref string) (Account, error) {
 		if len(list) == 0 {
 			return Account{}, &APIError{Status: http.StatusNotFound, Code: "account_not_found", Message: "no account is signed in"}
 		}
+		for _, a := range list {
+			if a.Default && a.Enabled {
+				return a, nil
+			}
+		}
+		for _, a := range list {
+			if a.Enabled && a.State == AccountActive {
+				return a, nil
+			}
+		}
 		return list[0], nil
 	}
 	for _, a := range list {

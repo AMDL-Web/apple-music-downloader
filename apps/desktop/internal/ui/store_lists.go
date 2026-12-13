@@ -279,7 +279,7 @@ func (a *App) snapshotAccounts() []accountSnap {
 			Region:             acc.Region,
 			State:              acc.State,
 			Default:            acc.Default,
-			IsDefaultRow:       i == 0 && len(list) > 1,
+			IsDefaultRow:       acc.Enabled && i == 0 && len(list) > 1,
 			Position:           acc.Position,
 			Enabled:            acc.Enabled,
 			LibrarySync:        acc.LibrarySync,

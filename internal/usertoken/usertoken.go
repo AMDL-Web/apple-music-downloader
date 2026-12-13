@@ -277,7 +277,8 @@ func (p *Provider) Forget(accountID string) error {
 	return manualErr
 }
 
-// DefaultAccount is the id of the default account: position 0, or the
+// DefaultAccount is the id of the default account: the first active account
+// in position order, else position 0 when all accounts are inactive, or the
 // implicit account before the first SetAccounts.
 func (p *Provider) DefaultAccount() string {
 	if p == nil {
@@ -292,17 +293,27 @@ func (p *Provider) defaultLocked() Account {
 	if len(p.accounts) == 0 {
 		return Account{ID: implicitID, Active: true}
 	}
+	for _, a := range p.accounts {
+		if a.Active {
+			return a
+		}
+	}
 	return p.accounts[0]
 }
 
-// DefaultRegion is the default account's storefront, "" while unknown.
+// DefaultRegion is the default active account's storefront, "" while unknown
+// or when no account is active.
 func (p *Provider) DefaultRegion() string {
 	if p == nil {
 		return ""
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.defaultLocked().Region
+	def := p.defaultLocked()
+	if !def.Active {
+		return ""
+	}
+	return def.Region
 }
 
 // SetExtraRegions records additional storefronts served by an active remote

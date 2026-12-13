@@ -235,6 +235,15 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				}
 			}
 		}
+		current, err := listAccounts(ctx, tx)
+		if err != nil {
+			return out, err
+		}
+		if promoted, changed := promoteEnabledDefault(current); changed {
+			if err := renumberAccounts(ctx, tx, promoted); err != nil {
+				return out, err
+			}
+		}
 		return out, nil
 	})
 }
@@ -344,12 +353,22 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, p AccountPatch) (d
 			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET enabled = ? WHERE id = ?`, *p.Enabled, id); err != nil {
 				return domain.Account{}, err
 			}
+			accounts[from].Enabled = *p.Enabled
 		}
+		order := accounts
+		orderChanged := false
 		if p.Position != nil {
-			to := min(max(*p.Position, 0), len(accounts)-1)
-			moved := accounts[from]
-			order := append(append([]domain.Account{}, accounts[:from]...), accounts[from+1:]...)
+			to := min(max(*p.Position, 0), len(order)-1)
+			moved := order[from]
+			order = append(append([]domain.Account{}, order[:from]...), order[from+1:]...)
 			order = append(order[:to], append([]domain.Account{moved}, order[to:]...)...)
+			orderChanged = true
+		}
+		if promoted, changed := promoteEnabledDefault(order); changed {
+			order = promoted
+			orderChanged = true
+		}
+		if orderChanged {
 			if err := renumberAccounts(ctx, tx, order); err != nil {
 				return domain.Account{}, err
 			}
@@ -357,6 +376,40 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, p AccountPatch) (d
 		a, err := scanAccount(tx.QueryRowContext(ctx, `SELECT `+accountColumns+` FROM accounts WHERE id = ?`, id))
 		return a, err
 	})
+}
+
+// promoteEnabledDefault keeps position 0 on an enabled account whenever one
+// exists (preferring an active enabled account over a missing one), so
+// disabling or deleting the default account hands the default role to the next
+// usable account immediately.
+func promoteEnabledDefault(order []domain.Account) ([]domain.Account, bool) {
+	if len(order) <= 1 || order[0].Enabled {
+		return order, false
+	}
+	promote := -1
+	for i := 1; i < len(order); i++ {
+		if order[i].Enabled && order[i].State == domain.AccountActive {
+			promote = i
+			break
+		}
+	}
+	if promote < 0 {
+		for i := 1; i < len(order); i++ {
+			if order[i].Enabled {
+				promote = i
+				break
+			}
+		}
+	}
+	if promote <= 0 {
+		return order, false
+	}
+	picked := order[promote]
+	next := make([]domain.Account, 0, len(order))
+	next = append(next, picked)
+	next = append(next, order[:promote]...)
+	next = append(next, order[promote+1:]...)
+	return next, true
 }
 
 // renumberAccounts stores order's positions as 0, 1, 2 and so on.
@@ -395,6 +448,9 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 		rest, err := listAccounts(ctx, tx)
 		if err != nil {
 			return struct{}{}, err
+		}
+		if promoted, changed := promoteEnabledDefault(rest); changed {
+			rest = promoted
 		}
 		return struct{}{}, renumberAccounts(ctx, tx, rest)
 	})

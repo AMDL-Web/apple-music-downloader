@@ -517,7 +517,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					a.Sync()
 				})
 			}
-			if !first {
+			if acc.Enabled && !first {
 				m.Item(locales.AccountMakeDefault()).OnClick(func() {
 					s.SetDefaultAccount(id)
 					a.Sync()

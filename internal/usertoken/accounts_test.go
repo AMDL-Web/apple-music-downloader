@@ -138,6 +138,39 @@ func TestImplicitAccountUntilAccountsAreKnown(t *testing.T) {
 	}
 }
 
+func TestDefaultAccountAndRegionSkipInactive(t *testing.T) {
+	t.Parallel()
+	w := &instanceNative{tokens: map[string]string{"cn-id": usTok, "jp-id": jpTok}}
+	p := accountsProvider(w)
+	cfg := cfg0()
+
+	p.SetAccounts([]Account{
+		{ID: "cn-id", Region: "cn", Position: 0, Active: false},
+		{ID: "jp-id", Region: "jp", Position: 1, Active: true},
+	})
+	if got := p.DefaultAccount(); got != "jp-id" {
+		t.Fatalf("DefaultAccount = %q, want jp-id", got)
+	}
+	if got := p.DefaultRegion(); got != "jp" {
+		t.Fatalf("DefaultRegion = %q, want jp", got)
+	}
+	if got := p.Token(cfg); got.Account != "jp-id" || got.Value != jpTok {
+		t.Fatalf("Token = %+v, want jp-id", got)
+	}
+
+	// When every account is inactive, DefaultRegion is empty and no native token is served.
+	p.SetAccounts([]Account{
+		{ID: "cn-id", Region: "cn", Position: 0, Active: false},
+		{ID: "jp-id", Region: "jp", Position: 1, Active: false},
+	})
+	if got := p.DefaultRegion(); got != "" {
+		t.Fatalf("DefaultRegion with all inactive = %q, want empty", got)
+	}
+	if got := p.Token(cfg); got.Value != "" {
+		t.Fatalf("Token with all inactive = %+v, want empty", got)
+	}
+}
+
 // Forget drops a deleted account's in-memory token, manual token, and any
 // legacy wrapper-era disk copy.
 func TestForgetDropsAccountStateAndLegacyCopy(t *testing.T) {

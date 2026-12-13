@@ -270,7 +270,7 @@ func (s *Set) accountStatus(e *Engine, st Status) AccountStatus {
 	s.mu.Lock()
 	a := s.known[e.account]
 	s.mu.Unlock()
-	return AccountStatus{AccountID: e.account, Name: a.Name, Region: a.Region, Default: a.Position == 0,
+	return AccountStatus{AccountID: e.account, Name: a.Name, Region: a.Region, Default: a.Position == 0 && a.Enabled,
 		Enabled: a.Enabled && a.AppleLibrary, Status: st}
 }
 

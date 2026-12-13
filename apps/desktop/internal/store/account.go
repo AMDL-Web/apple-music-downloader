@@ -210,8 +210,44 @@ func (s *Store) SetAccountAppleLibrary(id string, on bool) {
 }
 
 // SetAccountEnabled switches the per-account master switch for account id.
+// Mirroring the backend's default-promotion invariant, disabling position 0
+// promotes the first enabled account optimistically (and enabling while
+// position 0 is disabled promotes the newly enabled account).
 func (s *Store) SetAccountEnabled(id string, on bool) {
-	s.switchAccount(id, client.AccountPatch{Enabled: &on}, func(a *client.Account, v bool) { a.Enabled = v }, on)
+	a := s.account(id)
+	if s.client == nil || a == nil {
+		return
+	}
+	prev := append([]client.Account(nil), s.Server.Accounts...)
+	a.Enabled = on
+	list := s.Server.Accounts
+	if len(list) > 1 && !list[0].Enabled {
+		promote := -1
+		for i := 1; i < len(list); i++ {
+			if list[i].Enabled && list[i].State == client.AccountActive {
+				promote = i
+				break
+			}
+		}
+		if promote < 0 {
+			for i := 1; i < len(list); i++ {
+				if list[i].Enabled {
+					promote = i
+					break
+				}
+			}
+		}
+		if promote > 0 {
+			picked := list[promote]
+			copy(list[1:promote+1], list[:promote])
+			list[0] = picked
+		}
+	}
+	for i := range list {
+		list[i].Position = i
+		list[i].Default = i == 0 && list[i].Enabled
+	}
+	s.updateAccount(id, client.AccountPatch{Enabled: &on}, func() { s.Server.Accounts = prev })
 }
 
 // switchAccount shows a switch's new state at once and sends it; a refusal

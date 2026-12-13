@@ -49,7 +49,7 @@ func (b *Backend) handler() http.Handler {
 		b.mu.Unlock()
 		list := client.AccountList{Accounts: []client.Account{}}
 		if in {
-			list.Accounts = append(list.Accounts, client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: true,
+			list.Accounts = append(list.Accounts, client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: en,
 				Enabled: en, LibrarySync: ls, AppleLibrary: al, State: client.AccountActive, AddedAt: b.now()})
 		}
 		writeJSON(w, http.StatusOK, list)
@@ -79,7 +79,7 @@ func (b *Backend) handler() http.Handler {
 		if patch.AppleLibrary != nil {
 			b.accountApple = *patch.AppleLibrary
 		}
-		acc := client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: true,
+		acc := client.Account{ID: demoAccountID, Name: "demo@example.com", Region: "us", Default: b.accountEnabled,
 			Enabled: b.accountEnabled, LibrarySync: b.accountSync, AppleLibrary: b.accountApple, State: client.AccountActive, AddedAt: b.now()}
 		b.mu.Unlock()
 		writeJSON(w, http.StatusOK, acc)

@@ -49,7 +49,7 @@ export function regionTag(storefront, info) {
  */
 export function defaultAppleAccount(status) {
   const list = status && Array.isArray(status.accounts) ? status.accounts : [];
-  return list.find((a) => a && a.default) || list[0] || null;
+  return list.find((a) => a && a.enabled && a.default) || list.find((a) => a && a.enabled) || list.find((a) => a && a.default) || list[0] || null;
 }
 
 /**

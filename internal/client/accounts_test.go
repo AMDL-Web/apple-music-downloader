@@ -46,6 +46,13 @@ func TestFindAccount(t *testing.T) {
 	if _, err := FindAccount(nil, ""); err == nil {
 		t.Error("no account has no default")
 	}
+	withDisabledFirst := []Account{
+		{ID: "cn", Region: "cn", Position: 0, Default: false, Enabled: false, State: AccountActive},
+		{ID: "jp", Region: "jp", Position: 1, Default: true, Enabled: true, State: AccountActive},
+	}
+	if got, err := FindAccount(withDisabledFirst, ""); err != nil || got.ID != "jp" {
+		t.Errorf("FindAccount(disabled first, \"\") = %q, %v; want jp", got.ID, err)
+	}
 }
 
 func TestAccountCallsTheSpecRoutes(t *testing.T) {

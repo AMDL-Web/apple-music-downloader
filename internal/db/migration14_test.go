@@ -72,3 +72,65 @@ func TestMigrateTo14AddsAccountEnabledDefaultTrue(t *testing.T) {
 		t.Fatalf("replaced account Enabled = true, want preserved false")
 	}
 }
+
+func TestDisablingDefaultAccountPromotesNextEnabledAccount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "amdl.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+		Complete: true,
+		Seen: []SeenAccount{
+			{ID: "cn", Name: "cn@icloud.com", Region: "cn"},
+			{ID: "jp", Name: "jp@icloud.com", Region: "jp"},
+			{ID: "us", Name: "us@icloud.com", Region: "us"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	off, on := false, true
+	// Disabling default "cn" promotes the first enabled active account ("jp") to position 0.
+	updated, err := store.UpdateAccount(ctx, "cn", AccountPatch{Enabled: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Enabled || updated.Position != 1 {
+		t.Fatalf("disabled cn = %+v, want Enabled=false Position=1", updated)
+	}
+	list, err := store.ListAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list[0].ID != "jp" || list[0].Position != 0 || !list[0].Enabled || list[1].ID != "cn" || list[2].ID != "us" {
+		t.Fatalf("order after disabling cn = %+v, want [jp, cn, us]", list)
+	}
+
+	// Deleting default "jp" skips disabled "cn" and promotes enabled "us" to position 0.
+	if err := store.DeleteAccount(ctx, "jp"); err != nil {
+		t.Fatal(err)
+	}
+	list, err = store.ListAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != "us" || list[0].Position != 0 || list[1].ID != "cn" {
+		t.Fatalf("order after deleting jp = %+v, want [us, cn]", list)
+	}
+
+	// Disabling the last enabled account ("us") keeps order; re-enabling "cn" promotes "cn" to position 0.
+	if _, err := store.UpdateAccount(ctx, "us", AccountPatch{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	reEnabled, err := store.UpdateAccount(ctx, "cn", AccountPatch{Enabled: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reEnabled.Enabled || reEnabled.Position != 0 {
+		t.Fatalf("re-enabled cn = %+v, want Enabled=true Position=0", reEnabled)
+	}
+}

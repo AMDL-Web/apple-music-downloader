@@ -48,7 +48,7 @@ type manualTokenResponse struct {
 }
 
 func (s *Server) accountResponse(a domain.Account) accountResponse {
-	return accountResponse{Account: a, Default: a.Position == 0, MediaUserToken: s.accountToken(a.ID)}
+	return accountResponse{Account: a, Default: a.Position == 0 && a.Enabled, MediaUserToken: s.accountToken(a.ID)}
 }
 
 func (s *Server) accountToken(id string) accountTokenResponse {

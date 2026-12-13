@@ -198,8 +198,27 @@ func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				if v, ok := p["enabled"].(bool); ok {
 					f.list[i].Enabled = v
+					if len(f.list) > 1 && !f.list[0].Enabled {
+						for j := 1; j < len(f.list); j++ {
+							if f.list[j].Enabled && f.list[j].State == client.AccountActive {
+								picked := f.list[j]
+								copy(f.list[1:j+1], f.list[:j])
+								f.list[0] = picked
+								break
+							}
+						}
+					}
+					for j := range f.list {
+						f.list[j].Position = j
+						f.list[j].Default = j == 0 && f.list[j].Enabled
+					}
 				}
-				reply(http.StatusOK, f.list[i])
+				for _, acc := range f.list {
+					if acc.ID == id {
+						reply(http.StatusOK, acc)
+						return
+					}
+				}
 				return
 			}
 		}
@@ -265,16 +284,16 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	if err := tt.Click("Disable account"); err != nil {
 		t.Fatal(err)
 	}
-	if sv.Accounts[0].Enabled {
-		t.Error("disabling via menu waits for the answer to move")
+	if sv.Accounts[0].ID != "a2" || !sv.Accounts[0].Default || sv.Accounts[1].ID != "a1" || sv.Accounts[1].Enabled || sv.Accounts[1].Default {
+		t.Errorf("disabling default did not promote a2 optimistically: %+v", sv.Accounts)
 	}
 	run(func() bool { return len(fake.sent()) == 3 })
 	if got := fake.sent()[2]; got != `a1 {"enabled":false}` {
 		t.Errorf("sent %q", got)
 	}
 	run(func() bool { return !a.Store.AccountChanging() })
-	if sv.Accounts[0].Enabled {
-		t.Errorf("disabled account reverted: %+v", sv.Accounts[0])
+	if sv.Accounts[0].ID != "a2" || sv.Accounts[1].Enabled {
+		t.Errorf("disabled account reverted: %+v", sv.Accounts)
 	}
 	tt.Frame()
 	if !tt.HasText("Disabled") {
@@ -288,9 +307,12 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	if len(fake.sent()) != 3 {
 		t.Errorf("disabled sub-switch sent PATCH: %v", fake.sent())
 	}
-	// Re-enabling via the same menu restores the account.
+	// Disabled accounts cannot be made default while disabled; re-enabling restores the account.
 	if err := tt.Click("More actions for a@icloud.com · United States"); err != nil {
 		t.Fatal(err)
+	}
+	if tt.HasText("Make default") {
+		t.Errorf("disabled account menu should not offer Make default: %q", tt.Texts())
 	}
 	if err := tt.Click("Enable account"); err != nil {
 		t.Fatal(err)
@@ -300,8 +322,8 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 		t.Errorf("sent %q", got)
 	}
 	run(func() bool { return !a.Store.AccountChanging() })
-	if !sv.Accounts[0].Enabled {
-		t.Errorf("re-enabled account did not stick: %+v", sv.Accounts[0])
+	if sv.Accounts[0].ID != "a2" || !sv.Accounts[1].Enabled {
+		t.Errorf("re-enabled account did not stick behind promoted default a2: %+v", sv.Accounts)
 	}
 }
 
