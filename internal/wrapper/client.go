@@ -610,10 +610,10 @@ func (c *Client) localAccounts() []amcore.AccountInfo {
 	return c.mgr.Accounts()
 }
 
-// hasReadyLocalAccount reports whether the in-process Hiro engine has a ready,
+// HasReadyLocalAccount reports whether the in-process Hiro engine has a ready,
 // non-expired, non-device-limited account matching selector (or any healthy
 // account when selector is empty).
-func (c *Client) hasReadyLocalAccount(selector string) bool {
+func (c *Client) HasReadyLocalAccount(selector string) bool {
 	if c == nil {
 		return false
 	}
@@ -858,7 +858,7 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 		if !ampapi.ValidStorefront(strings.ToLower(sel)) {
 			return nil, false
 		}
-		if _, explicit := c.localCandidates(sel); explicit || c.hasReadyLocalAccount(sel) {
+		if _, explicit := c.localCandidates(sel); explicit || c.HasReadyLocalAccount(sel) {
 			return nil, false
 		}
 		c.ensureRemoteRegions(ctx)
@@ -866,7 +866,7 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 			return rc, true
 		}
 	}
-	if c.hasReadyLocalAccount("") {
+	if c.HasReadyLocalAccount("") {
 		return nil, false
 	}
 	return rc, true
@@ -911,6 +911,46 @@ func (c *Client) Close() error {
 		return nil
 	}
 	return c.mgr.Close()
+}
+
+type statusBatchKey struct{}
+type statusBatch struct {
+	mu     sync.Mutex
+	remote *amwrapper.Client
+	status amwrapper.Status
+}
+
+// WithStatusBatch shares a successful remote probe only for the validation
+// phase of one submission. Each Status still samples the local accounts.
+func WithStatusBatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, statusBatchKey{}, new(statusBatch))
+}
+
+func (c *Client) remoteStatus(ctx context.Context, rc *amwrapper.Client, timeout time.Duration) (amwrapper.Status, error) {
+	b, _ := ctx.Value(statusBatchKey{}).(*statusBatch)
+	if b != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return amwrapper.Status{}, err
+		}
+		if b.remote == rc {
+			if _, current := c.remoteSnapshot(); current != rc {
+				return amwrapper.Status{}, ErrUnavailable
+			}
+			return b.status, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, min(timeout, hybridRemoteStatusTimeout))
+	defer cancel()
+	st, err := rc.Status(ctx)
+	if !c.recordRemoteStatus(rc, st, err) {
+		return amwrapper.Status{}, ErrUnavailable
+	}
+	if b != nil && err == nil && st.Ready && len(st.Regions) > 0 {
+		b.remote, b.status = rc, st
+	}
+	return st, err
 }
 
 // Status reports authenticated accounts and covered storefronts across the
@@ -962,12 +1002,12 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	}
 
 	if rc != nil {
-		probeTimeout := min(cfg.Timeout(), hybridRemoteStatusTimeout)
-		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-		rst, err := rc.Status(probeCtx)
-		cancel()
-		if !c.recordRemoteStatus(rc, rst, err) {
-			return Status{}, ErrUnavailable
+		rst, err := c.remoteStatus(ctx, rc, cfg.Timeout())
+		if ctx.Err() != nil {
+			return Status{}, ctx.Err()
+		}
+		if errors.Is(err, ErrUnavailable) {
+			return Status{}, err
 		}
 		if err != nil {
 			out.Remote = &RemoteStatus{
@@ -984,7 +1024,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 				Active:      true,
 				Address:     rc.Address(),
 				Ready:       rst.Ready,
-				Regions:     rst.Regions,
+				Regions:     append([]string{}, rst.Regions...),
 				ClientCount: rst.ClientCount,
 				Degraded:    rst.Degraded,
 				CompactKey:  rc.SupportsCompactKey(),

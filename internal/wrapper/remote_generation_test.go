@@ -60,3 +60,43 @@ func TestReconfiguredRemoteDiscardsLateStatus(t *testing.T) {
 		t.Fatalf("replacement probes = %d, regions = %v", hit.Load(), cl.remoteRegions)
 	}
 }
+
+func TestStatusBatchRetriesUnreadyAndFollowsConfiguration(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			io.WriteString(w, `{"code":0,"data":{"ready":false,"regions":["jp"]}}`)
+			return
+		}
+		io.WriteString(w, `{"code":0,"data":{"ready":true,"regions":["us"]}}`)
+	}))
+	defer server.Close()
+	cfg := config.Default().Wrapper
+	cfg.Address = server.URL
+	c, err := Open(t.TempDir(), OpenOptions{KeyCacheDir: t.TempDir(), Wrapper: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := WithStatusBatch(t.Context())
+	if st, err := c.Status(ctx); err != nil || st.LoggedIn || c.remoteCovers("jp") {
+		t.Fatalf("unready = %+v %v", st, err)
+	}
+	for range 2 {
+		st, err := c.Status(ctx)
+		if err != nil || !st.LoggedIn || len(st.Regions) != 1 || st.Regions[0] != "us" {
+			t.Fatalf("ready = %+v %v", st, err)
+		}
+		st.Remote.Regions[0] = "mutated"
+	}
+	if err := c.ConfigureRemote(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("status requests = %d, want 3", hits.Load())
+	}
+}

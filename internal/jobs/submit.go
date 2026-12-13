@@ -13,6 +13,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/ids"
 	"amdl/internal/logging"
+	"amdl/internal/wrapper"
 )
 
 var ErrQueueFull = errors.New("job queue is full")
@@ -75,8 +76,9 @@ func (m *Manager) SubmitBatchWith(ctx context.Context, urls []string, overrides 
 	}
 	var candidates []candidate
 	seenKeys := map[string]bool{}
+	validateCtx := wrapper.WithStatusBatch(ctx)
 	for i, url := range urls {
-		validated, err := m.processor.ValidateRequest(ctx, url)
+		validated, err := m.processor.ValidateRequest(validateCtx, url)
 		if err != nil {
 			results[i] = validationFailure(url, err)
 			continue
