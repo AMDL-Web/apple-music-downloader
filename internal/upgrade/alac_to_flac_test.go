@@ -203,34 +203,23 @@ func TestManagerPartialFailureTransitionsToFailedNotDone(t *testing.T) {
 	if _, err := mgr.StartScan("partial-fail-test", Options{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		snap, _ := mgr.Get("partial-fail-test")
-		if snap.State == StateIdle && snap.Probe != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	snap := waitUntilIdleOrDone(t, mgr, "partial-fail-test")
+	if snap.State != StateIdle || snap.Probe == nil {
+		t.Fatalf("unexpected scan result: %+v", snap)
 	}
 	if _, err := mgr.StartRun("partial-fail-test", Options{}); err != nil {
 		t.Fatal(err)
 	}
-	for time.Now().Before(deadline) {
-		snap, _ := mgr.Get("partial-fail-test")
-		if snap.State != StateRunning {
-			if snap.State != StateFailed {
-				t.Fatalf("partial failure state = %q, want %q", snap.State, StateFailed)
-			}
-			if snap.LastRun == nil || snap.LastRun.Migrated != 2 || snap.LastRun.Failed != 1 {
-				t.Fatalf("unexpected LastRun: %+v", snap.LastRun)
-			}
-			if snap.Probe == nil || snap.Probe.Actionable != 1 {
-				t.Fatalf("expected Actionable decremented to 1 for retry, got %+v", snap.Probe)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	snap = waitUntilIdleOrDone(t, mgr, "partial-fail-test")
+	if snap.State != StateFailed {
+		t.Fatalf("partial failure state = %q, want %q", snap.State, StateFailed)
 	}
-	t.Fatal("timed out waiting for partialFailTool run")
+	if snap.LastRun == nil || snap.LastRun.Migrated != 2 || snap.LastRun.Failed != 1 {
+		t.Fatalf("unexpected LastRun: %+v", snap.LastRun)
+	}
+	if snap.Probe == nil || snap.Probe.Actionable != 1 {
+		t.Fatalf("expected Actionable decremented to 1 for retry, got %+v", snap.Probe)
+	}
 }
 
 func TestALACToFLACWorkersForCPUs(t *testing.T) {

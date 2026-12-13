@@ -5,7 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/egoist/mygo/ui"
 
@@ -16,6 +16,10 @@ import (
 func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
+	synctest.Test(t, testSettingsUpdatesInstallAndRestartFlow)
+}
+
+func testSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	var mu sync.Mutex
 	var pending []func()
 	post := func(fn func()) {
@@ -26,8 +30,8 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	var a *App
 	drain := func(tt *ui.Tester, pred func() bool) {
 		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
+		for {
+			synctest.Wait()
 			mu.Lock()
 			fns := pending
 			pending = nil
@@ -42,7 +46,9 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 			if pred() {
 				return
 			}
-			time.Sleep(5 * time.Millisecond)
+			if len(fns) == 0 {
+				break
+			}
 		}
 		t.Fatalf("timed out waiting for UI state; texts=%q", tt.Texts())
 	}

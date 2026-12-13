@@ -312,13 +312,16 @@ func TestPrefetchFailureDoesNotSpinOrFailJob(t *testing.T) {
 	store := dbtest.Open(t)
 	proc := newPrefetchBlockingProcessor()
 	m := NewManager(store, events.NewHub(), proc, 1, slog.Default())
-	fetched := make(chan struct{}, 4)
+	fetched := make(chan string, 4)
 	cat := &fakePrefetchCatalog{
 		storefront: "cn",
 		err:        errors.New("temporary catalog error"),
 		onFetchStart: func(target JobMetadataTarget) {
-			if target.ID == "404040" {
-				fetched <- struct{}{}
+			if target.Kind == "album" {
+				select {
+				case fetched <- target.ID:
+				default:
+				}
 			}
 		},
 	}
@@ -337,15 +340,25 @@ func TestPrefetchFailureDoesNotSpinOrFailJob(t *testing.T) {
 		t.Fatalf("submit = %+v", resp)
 	}
 	jobID := resp.Results[0].Job.ID
-	select {
-	case <-fetched:
-	case <-time.After(5 * time.Second):
-		t.Fatal("prefetch did not attempt album 404040")
+	expectFetch := func(id string) {
+		t.Helper()
+		select {
+		case got := <-fetched:
+			if got != id {
+				t.Fatalf("next prefetch = %s, want %s", got, id)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("prefetch did not attempt album %s", id)
+		}
 	}
-	// Trigger additional wakes and ensure the failing job is not retried in a loop.
+	expectFetch("404040")
+	// A second queued album forces a new pass over the failed entry.
+	// Observe that pass before checking the attempt count.
 	m.prefetchWake.broadcast()
-	m.prefetchWake.broadcast()
-	time.Sleep(50 * time.Millisecond)
+	if next := m.SubmitBatch(ctx, []string{"album|cn|505050"}, nil); next.Accepted != 1 {
+		t.Fatalf("second submit = %+v", next)
+	}
+	expectFetch("505050")
 
 	cat.mu.Lock()
 	calls := cat.calls["album:404040"]

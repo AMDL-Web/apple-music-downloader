@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/config"
@@ -34,6 +35,10 @@ func TestPerfSpanDisabledAtInfoLevel(t *testing.T) {
 
 func TestPerfSpanEmitsDebugTelemetryWithInheritedMeta(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testPerfSpanEmitsDebugTelemetryWithInheritedMeta)
+}
+
+func testPerfSpanEmitsDebugTelemetryWithInheritedMeta(t *testing.T) {
 	var buf bytes.Buffer
 	sys, err := NewTo(config.LoggingConfig{Level: "debug", Console: true, BufferSize: 32}, &buf)
 	if err != nil {
@@ -71,7 +76,7 @@ func TestPerfSpanEmitsDebugTelemetryWithInheritedMeta(t *testing.T) {
 	}
 	startNS, ok1 := first.Attributes["start_ns"].(int64)
 	endNS, ok2 := first.Attributes["end_ns"].(int64)
-	if !ok1 || !ok2 || endNS < startNS {
+	if !ok1 || !ok2 || endNS-startNS != int64(2*time.Millisecond) || first.Attributes["dur_ms"] != 2.0 {
 		t.Fatalf("invalid start_ns/end_ns: %+v", first.Attributes)
 	}
 

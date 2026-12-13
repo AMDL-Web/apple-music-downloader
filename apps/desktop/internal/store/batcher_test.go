@@ -3,6 +3,7 @@ package store
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -11,6 +12,10 @@ import (
 // not handed over, or the older items would land after the newer post.
 func TestSSEBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testSSEBatcherFlushWaitsForInFlightTimerDelivery)
+}
+
+func testSSEBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 	var (
 		mu      sync.Mutex
 		order   []string
@@ -28,17 +33,21 @@ func TestSSEBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 	defer b.stop()
 	b.push("a")
 	b.push("b")
-	// Stand in for the timer firing (it is an hour away) so the test does
-	// not depend on scheduling.
-	go b.flush()
+	// Blocking here advances virtual time to the real batch timer.
 	<-started
+	// Mutex contention is not a durable block for synctest.Wait.
+	// Check the serialization point while the timer delivery is parked.
+	if b.mu.TryLock() {
+		b.mu.Unlock()
+		close(release)
+		t.Fatal("batcher unlocked before delivery completed")
+	}
 	done := make(chan struct{})
 	go func() {
 		b.flush()
 		record("snapshot")
 		close(done)
 	}()
-	time.Sleep(20 * time.Millisecond)
 	close(release)
 	<-done
 	mu.Lock()
@@ -54,35 +63,25 @@ func TestSSEBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 // holding the replacement for one full coalesce interval.
 func TestSSEBatcherCoalescesRapidTransitionBurstIntoOneBatch(t *testing.T) {
 	t.Parallel()
-	var (
-		mu      sync.Mutex
-		batches [][]string
-		done    = make(chan struct{}, 1)
-	)
-	b := newSSEBatcher[string](15*time.Millisecond, func(batch []string) {
-		mu.Lock()
-		batches = append(batches, append([]string(nil), batch...))
-		mu.Unlock()
-		select {
-		case done <- struct{}{}:
-		default:
-		}
+	synctest.Test(t, testSSEBatcherCoalescesRapidTransitionBurstIntoOneBatch)
+}
+
+func testSSEBatcherCoalescesRapidTransitionBurstIntoOneBatch(t *testing.T) {
+	delivered := make(chan []string, 2)
+	const interval = 15 * time.Millisecond
+	b := newSSEBatcher[string](interval, func(batch []string) {
+		delivered <- batch
 	})
 	defer b.stop()
+	start := time.Now()
 	b.push("waiting_download")
 	b.push("downloading")
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("coalesced batch was not delivered")
+	batch := <-delivered
+	if elapsed := time.Since(start); elapsed != interval {
+		t.Fatalf("first delivery after %v, want %v", elapsed, interval)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(batches) != 1 {
-		t.Fatalf("deliveries = %d (%v), want 1 coalesced batch", len(batches), batches)
-	}
-	if len(batches[0]) != 2 || batches[0][0] != "waiting_download" || batches[0][1] != "downloading" {
-		t.Fatalf("batch = %v, want [waiting_download downloading]", batches[0])
+	synctest.Wait()
+	if len(batch) != 2 || batch[0] != "waiting_download" || batch[1] != "downloading" || len(delivered) != 0 {
+		t.Fatalf("first batch = %v, extra batches = %d, want one coalesced batch", batch, len(delivered))
 	}
 }

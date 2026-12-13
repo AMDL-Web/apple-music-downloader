@@ -611,17 +611,7 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 	}))
 	defer server.Close()
 
-	keysWarmed := make(chan struct{})
-	w := fakeDownloaderWrapper{keys: func(_ context.Context, _ string, _ []string, needed bool) error {
-		if !needed {
-			select {
-			case <-keysWarmed:
-			default:
-				close(keysWarmed)
-			}
-		}
-		return nil
-	}}
+	w := fakeDownloaderWrapper{}
 	cfg := config.Default()
 	cfg.Download.TempDir = t.TempDir()
 	cfg.Download.MaxParallelDownloads = 2
@@ -655,13 +645,9 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 
 	// Wait for the background key prefetch to finish marking keys.warmed.
 	select {
-	case <-keysWarmed:
+	case <-keys.done:
 	case <-time.After(time.Second):
 		t.Fatal("key prefetch did not complete")
-	}
-	deadline := time.Now().Add(time.Second)
-	for !keys.ready([]string{"skd://k"}) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
 	}
 	if !keys.ready([]string{"skd://k"}) {
 		t.Fatal("keyPrefetch never became ready after successful prefetch")

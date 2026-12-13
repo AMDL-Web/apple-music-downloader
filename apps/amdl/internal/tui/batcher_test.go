@@ -3,6 +3,7 @@ package tui
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -11,6 +12,10 @@ import (
 // not handed over, or the older items would land after the newer post.
 func TestTUIBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testTUIBatcherFlushWaitsForInFlightTimerDelivery)
+}
+
+func testTUIBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 	var (
 		mu      sync.Mutex
 		order   []string
@@ -24,7 +29,7 @@ func TestTUIBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 		calls++
 		n := calls
 		mu.Unlock()
-		if n == 2 { // the stand-in timer flush of "b"
+		if n == 2 { // the timer flush of "b"
 			close(started)
 			<-release
 		}
@@ -34,17 +39,21 @@ func TestTUIBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 	})
 	b.push("a") // leading edge: delivered at once
 	b.push("b") // within the interval: left to the timer
-	// Stand in for the timer firing (it is an hour away) so the test does
-	// not depend on scheduling.
-	go b.flush()
+	// Blocking here advances virtual time to the real batch timer.
 	<-started
+	// Mutex contention is not a durable block for synctest.Wait.
+	// Check the serialization point while the timer delivery is parked.
+	if b.mu.TryLock() {
+		b.mu.Unlock()
+		close(release)
+		t.Fatal("batcher unlocked before delivery completed")
+	}
 	done := make(chan struct{})
 	go func() {
 		b.flush()
 		record("snapshot")
 		close(done)
 	}()
-	time.Sleep(20 * time.Millisecond)
 	close(release)
 	<-done
 	mu.Lock()

@@ -1128,12 +1128,13 @@ func TestStreamOverlapLiveDecryptSlotsCap(t *testing.T) {
 	defer server.Close()
 
 	var liveKeyCalls atomic.Int32
+	atCap := make(chan struct{})
 	var released atomic.Bool
 	w := fakeDownloaderWrapper{
 		keys: func(context.Context, string, []string, bool) error { return nil },
 		key: func(context.Context, string, string) (wrapper.SampleDecrypter, error) {
-			if !released.Load() {
-				liveKeyCalls.Add(1)
+			if !released.Load() && liveKeyCalls.Add(1) == maxLiveDecryptSessions {
+				close(atCap)
 			}
 			return dec, nil
 		},
@@ -1182,12 +1183,20 @@ func TestStreamOverlapLiveDecryptSlotsCap(t *testing.T) {
 		close(releaseSecondHalf)
 		t.Fatal("timed out waiting for all 4 tracks to send first half")
 	}
-	// Give the capped live-decrypt sessions time to enter key lookup before releasing.
-	deadline := time.Now().Add(3 * time.Second)
-	for liveKeyCalls.Load() < maxLiveDecryptSessions && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	// Both live sessions must still hold their permits while the network is stalled.
+	select {
+	case <-atCap:
+	case <-time.After(5 * time.Second):
+		close(releaseSecondHalf)
+		wg.Wait()
+		t.Fatal("live decrypt never reached the session cap")
 	}
-	time.Sleep(30 * time.Millisecond)
+	if release, ok := d.liveDecryptLimit.TryAcquire(); ok {
+		release()
+		close(releaseSecondHalf)
+		wg.Wait()
+		t.Fatal("live decrypt admitted an extra session at saturation")
+	}
 	if got := liveKeyCalls.Load(); got != maxLiveDecryptSessions {
 		close(releaseSecondHalf)
 		wg.Wait()

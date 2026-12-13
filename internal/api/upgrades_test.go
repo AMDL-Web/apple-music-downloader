@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"amdl/internal/upgrade"
 )
@@ -34,6 +34,10 @@ func (t stubUpgradeTool) Run(_ context.Context, _ upgrade.Options, _ func(upgrad
 
 func TestUpgradesRoutesContract(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testUpgradesRoutesContract)
+}
+
+func testUpgradesRoutesContract(t *testing.T) {
 
 	mgr := upgrade.NewManager(nil, nil, stubUpgradeTool{id: upgrade.ToolIDFaststartM4A})
 	defer mgr.Close()
@@ -56,19 +60,16 @@ func TestUpgradesRoutesContract(t *testing.T) {
 		t.Fatalf("POST scan status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		rec = requestJSON(t, h, http.MethodGet, "/api/v1/system/upgrades", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("poll status = %d", rec.Code)
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-			t.Fatal(err)
-		}
-		if len(list.Tools) == 1 && list.Tools[0].Probe != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	synctest.Wait()
+	rec = requestJSON(t, h, http.MethodGet, "/api/v1/system/upgrades", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET after scan status = %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Tools) != 1 {
+		t.Fatalf("tools after scan = %+v", list.Tools)
 	}
 	if list.Tools[0].Probe == nil || list.Tools[0].Probe.Actionable != 4 {
 		t.Fatalf("unexpected probe result: %+v", list.Tools[0].Probe)
