@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -19,6 +20,7 @@ type trackLyrics struct {
 	embedded string
 	lrc      string
 	ttml     string
+	valid    bool
 }
 
 // sidecar is the content of the lyrics sidecar in format; "" writes none.
@@ -91,11 +93,11 @@ func fetchLyricsAsync(ctx context.Context, media mediaBackend, cfg config.Config
 	if err != nil {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: err}
 	}
-	lyrics, convertErr := renderLyrics(doc, dlCfg)
+	lyrics, convertErr := renderLyrics(doc, dlCfg, cfg.Catalog.Language)
 	if convertErr != nil {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: convertErr}
 	}
-	if lyrics.lrc == "" {
+	if !lyrics.valid {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures}
 	}
 	return lyricsResult{
@@ -138,13 +140,13 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		_ = r.reporter.UpdateItem(ctx, item)
 		return nil
 	}
-	lyrics, convertErr := renderLyrics(doc, cfg)
+	lyrics, convertErr := renderLyrics(doc, cfg, d.cfg.Catalog.Language)
 	switch {
 	case convertErr != nil:
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics conversion failed; continuing without embedded lyrics: " + convertErr.Error()
 		_ = r.reporter.UpdateItem(ctx, item)
-	case lyrics.lrc == "":
+	case !lyrics.valid:
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics fetch returned an empty document; continuing without embedded lyrics"
 		_ = r.reporter.UpdateItem(ctx, item)
@@ -161,7 +163,7 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 
 // renderLyrics shares the parsed document across both LRC outputs and only
 // formats it twice when both are requested with different settings.
-func renderLyrics(raw string, cfg config.DownloadConfig) (trackLyrics, error) {
+func renderLyrics(raw string, cfg config.DownloadConfig, catalogLang string) (trackLyrics, error) {
 	doc, err := amlyrics.ParseTTML(raw)
 	if err != nil {
 		return trackLyrics{}, err
@@ -170,6 +172,7 @@ func renderLyrics(raw string, cfg config.DownloadConfig) (trackLyrics, error) {
 		WordTiming:    cfg.LyricsTiming == "word",
 		Translation:   slices.Contains(cfg.LyricsExtras, "translation"),
 		Pronunciation: slices.Contains(cfg.LyricsExtras, "pronunciation"),
+		Language:      normalizeLyricsLanguage(catalogLang),
 	}
 	// Without a requested .lrc, format with the defaults as before, including
 	// the empty-document and conversion checks for TTML-only jobs.
@@ -187,7 +190,13 @@ func renderLyrics(raw string, cfg config.DownloadConfig) (trackLyrics, error) {
 	if err != nil || lrc == "" {
 		return trackLyrics{}, err
 	}
-	out := trackLyrics{lrc: lrc}
+	out := trackLyrics{valid: true}
+	// Untimed/plain-text lyrics belong in embedded tags only; writing
+	// timestamp-less text into a .lrc sidecar breaks strict synced-lyric players
+	// (Plex, foobar2000 ESLyric, Walkman/DAPs, VLC) and can shadow embedded tags.
+	if !doc.PlainText && doc.Timing != amlyrics.TimingNone {
+		out.lrc = lrc
+	}
 	if cfg.EmbedLyrics {
 		out.embedded = lrc
 		if file != tag {
@@ -201,4 +210,17 @@ func renderLyrics(raw string, cfg config.DownloadConfig) (trackLyrics, error) {
 		out.ttml = amlyrics.TTMLSidecar(raw)
 	}
 	return out, nil
+}
+
+// normalizeLyricsLanguage converts catalog locale tags (e.g. "zh-Hans_CN",
+// "zh_Hant_TW") to BCP-47 and drops trailing region subtags when a 4-letter
+// ISO 15924 script subtag is present so script-tagged TTML translations
+// ("zh-Hans" vs "zh-Hant") match by script before falling back to primary "zh".
+func normalizeLyricsLanguage(raw string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "_", "-")
+	parts := strings.Split(norm, "-")
+	if len(parts) >= 3 && len(parts[1]) == 4 {
+		return parts[0] + "-" + parts[1]
+	}
+	return norm
 }

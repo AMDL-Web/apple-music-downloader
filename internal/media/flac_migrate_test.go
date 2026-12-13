@@ -231,11 +231,27 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 		t.Fatalf("no .flac should be created on ErrOversizedCover, stat err = %v", err)
 	}
 
+	// FLACCoverModeOversized without a valid replacement must also return
+	// ErrOversizedCover rather than silently stripping artwork and deleting .m4a.
+	if _, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
+		CompressionLevel: 5,
+		CoverMode:        FLACCoverModeOversized,
+	}); !errors.Is(err, ErrOversizedCover) {
+		t.Fatalf("FLACCoverModeOversized without replacement: got %v, want ErrOversizedCover", err)
+	}
+	if _, err := os.Stat(alacPath); err != nil {
+		t.Fatalf("source .m4a must remain untouched when FLACCoverModeOversized cannot replace cover: %v", err)
+	}
+
 	// Verify OnCommitted error rolls back .flac and keeps source .m4a intact.
+	smallJPEG := makeTestJPEG(t, 64, 64)
 	rollbackErr := os.ErrPermission
 	if _, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
 		CompressionLevel: 5,
 		CoverMode:        FLACCoverModeOversized,
+		RefetchCoverJPEG: func(context.Context, string) ([]byte, error) {
+			return smallJPEG, nil
+		},
 		OnCommitted: func(string, int64) error {
 			return rollbackErr
 		},
@@ -250,7 +266,6 @@ func TestMigrateALACToFLACOversizedCoverRefetchAndRollback(t *testing.T) {
 	}
 
 	// Migrate with RefetchCoverJPEG returning a compact JPEG.
-	smallJPEG := makeTestJPEG(t, 64, 64)
 	var gotSongID string
 	res, err := MigrateALACToFLAC(context.Background(), alacPath, ALACToFLACMigrateOptions{
 		CompressionLevel: 5,

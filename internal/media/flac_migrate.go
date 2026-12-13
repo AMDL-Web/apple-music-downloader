@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -553,26 +555,36 @@ func MigrateALACToFLAC(ctx context.Context, path string, opts ALACToFLACMigrateO
 	}
 	coverRefetched := false
 	if len(cover) > 0 {
-		_, oversized, _ := encodeFLACPicturePayload(cover)
+		payload, oversized, _ := encodeFLACPicturePayload(cover)
+		unencodable := len(payload) == 0 && !oversized
 		switch coverMode {
 		case FLACCoverModeNone:
 			if oversized {
 				return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
+			}
+			if unencodable {
+				return ALACToFLACMigrateResult{}, fmt.Errorf("unsupported embedded cover format (%d bytes)", len(cover))
 			}
 		case FLACCoverModeOversized:
 			if oversized {
 				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
 					cover = fresh
 					coverRefetched = true
+				} else {
+					return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
 				}
+			} else if unencodable {
+				return ALACToFLACMigrateResult{}, fmt.Errorf("unsupported embedded cover format (%d bytes)", len(cover))
 			}
 		default: // FLACCoverModeAllJPEG
-			if !isJPEGBytes(cover) || oversized {
+			if !isJPEGBytes(cover) || oversized || unencodable {
 				if fresh, ok := replaceCoverAsJPEG(ctx, cover, songID, opts.RefetchCoverJPEG); ok {
 					cover = fresh
 					coverRefetched = true
 				} else if oversized {
 					return ALACToFLACMigrateResult{}, fmt.Errorf("%w (%d bytes)", ErrOversizedCover, len(cover))
+				} else if unencodable {
+					return ALACToFLACMigrateResult{}, fmt.Errorf("unsupported embedded cover format (%d bytes)", len(cover))
 				}
 			}
 		}
@@ -751,6 +763,9 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 		add("ITUNESARTISTID", strconv.FormatInt(mp4Tags.ArtistID, 10))
 	}
 	add("ITUNESCATALOGID", catalogSongID)
+	if mp4Tags.Compilation {
+		add("COMPILATION", "1")
+	}
 
 	// Deterministic order for custom freeform atoms (PERFORMER, ISRC, LABEL,
 	// UPC, RELEASETIME, multi-value ARTISTS / ALBUMARTISTS, etc.).
@@ -767,16 +782,21 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 	}
 	sort.Strings(customKeys)
 	for _, k := range customKeys {
-		upper := strings.ToUpper(strings.TrimSpace(k))
-		if upper == "" {
+		vorbisKey, ok := mapMP4CustomKeyToVorbis(k)
+		if !ok {
+			continue
+		}
+		if (vorbisKey == "PUBLISHER" && mp4Tags.Publisher != "") ||
+			(vorbisKey == "LYRICS" && mp4Tags.Lyrics != "") ||
+			(vorbisKey == "COMPILATION" && mp4Tags.Compilation) {
 			continue
 		}
 		if multi := mp4Tags.MultiCustom[k]; len(multi) > 0 {
 			for _, v := range multi {
-				add(upper, v)
+				add(vorbisKey, v)
 			}
 		} else if v := mp4Tags.Custom[k]; v != "" {
-			add(upper, v)
+			add(vorbisKey, v)
 		}
 	}
 	add("LYRICS", mp4Tags.Lyrics)
@@ -787,18 +807,62 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 	return tags, cover, catalogSongID, nil
 }
 
+func mapMP4CustomKeyToVorbis(key string) (string, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return "", false
+	}
+	// Drop Apple-MP4-only container/internal freeform atoms that have no
+	// meaning in FLAC Vorbis Comments.
+	switch upper {
+	case "ITUNSMPB", "ITUNNORM", "ITUNMOVI", "ITUNEXTC", "ITUNPGAP":
+		return "", false
+	case "MUSICBRAINZ TRACK ID":
+		return "MUSICBRAINZ_TRACKID", true
+	case "MUSICBRAINZ ALBUM ID":
+		return "MUSICBRAINZ_ALBUMID", true
+	case "MUSICBRAINZ ARTIST ID":
+		return "MUSICBRAINZ_ARTISTID", true
+	case "MUSICBRAINZ ALBUM ARTIST ID":
+		return "MUSICBRAINZ_ALBUMARTISTID", true
+	case "MUSICBRAINZ RELEASE GROUP ID":
+		return "MUSICBRAINZ_RELEASEGROUPID", true
+	case "MUSICBRAINZ RELEASE TRACK ID":
+		return "MUSICBRAINZ_RELEASETRACKID", true
+	}
+	if !isValidVorbisCommentFieldName(upper) {
+		return "", false
+	}
+	return upper, true
+}
+
 func isJPEGBytes(data []byte) bool {
 	return len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
 }
 
-// replaceCoverAsJPEG obtains a compact JPEG replacement for an embedded cover:
-// first preferring Apple Music's native JPEG via refetchFn when songID is known,
-// and falling back to local Go image transcoding (e.g. PNG -> JPEG q92).
+// flattenImageOpaque composites images with transparency onto an opaque white
+// background so JPEG encoding does not turn transparent regions black.
+func flattenImageOpaque(img image.Image) image.Image {
+	if o, ok := img.(interface{ Opaque() bool }); ok && o.Opaque() {
+		return img
+	}
+	b := img.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Over)
+	return dst
+}
+
+// replaceCoverAsJPEG obtains a compact, decodable JPEG replacement for an
+// embedded cover: first preferring Apple Music's native JPEG via refetchFn when
+// songID is known, and falling back to local Go image transcoding (e.g. PNG -> JPEG q92).
 func replaceCoverAsJPEG(ctx context.Context, src []byte, songID string, refetchFn func(ctx context.Context, songID string) ([]byte, error)) ([]byte, bool) {
 	if refetchFn != nil && songID != "" {
-		if freshJPEG, err := refetchFn(ctx, songID); err == nil && len(freshJPEG) > 0 {
-			if _, stillOversized, _ := encodeFLACPicturePayload(freshJPEG); !stillOversized {
-				return freshJPEG, true
+		if freshJPEG, err := refetchFn(ctx, songID); err == nil && isJPEGBytes(freshJPEG) {
+			if _, decErr := jpeg.DecodeConfig(bytes.NewReader(freshJPEG)); decErr == nil {
+				if payload, stillOversized, encErr := encodeFLACPicturePayload(freshJPEG); encErr == nil && !stillOversized && len(payload) > 0 {
+					return freshJPEG, true
+				}
 			}
 		}
 	}
@@ -807,14 +871,14 @@ func replaceCoverAsJPEG(ctx context.Context, src []byte, songID string, refetchF
 		return nil, false
 	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 92}); err != nil {
+	if err := jpeg.Encode(&buf, flattenImageOpaque(img), &jpeg.Options{Quality: 92}); err != nil {
 		return nil, false
 	}
 	out := buf.Bytes()
 	if len(out) == 0 {
 		return nil, false
 	}
-	if _, stillOversized, _ := encodeFLACPicturePayload(out); stillOversized {
+	if payload, stillOversized, encErr := encodeFLACPicturePayload(out); encErr != nil || stillOversized || len(payload) == 0 {
 		return nil, false
 	}
 	return out, true
