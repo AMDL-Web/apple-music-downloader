@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/limits"
 )
 
@@ -343,5 +344,29 @@ func TestDownloadTextBoundsTheRequestWithoutChangingTheClient(t *testing.T) {
 	}
 	if client.Timeout != 0 {
 		t.Fatalf("downloadText changed the caller's client Timeout to %v", client.Timeout)
+	}
+}
+
+func TestDownloadTextCDN403WithRetryAfterIsNotUserTokenRejection(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		http.Error(w, "expired signed url", http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	_, err := downloadText(context.Background(), server.Client(), server.URL)
+	if err == nil {
+		t.Fatal("downloadText succeeded on 403, want error")
+	}
+	if applemusic.IsUserTokenRejected(err) {
+		t.Fatalf("CDN 403+Retry-After falsely triggered IsUserTokenRejected: %v", err)
+	}
+	if isNonRetryableError(err) {
+		t.Fatalf("CDN 403+Retry-After falsely triggered isNonRetryableError: %v", err)
+	}
+	var hint retryDelayHint
+	if !errors.As(err, &hint) || hint.RetryDelay() != 7*time.Second {
+		t.Fatalf("RetryDelay = %v, want 7s", err)
 	}
 }
