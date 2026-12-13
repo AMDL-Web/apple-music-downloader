@@ -1633,18 +1633,19 @@ async function runAnalyzeCli() {
         : typeof stats.totalTokens === 'number'
           ? stats.totalTokens
           : null;
-    const l1ModelSpamTargets = collectValidatedModelSpamComments({
+    // Layer 1 model nominations ONLY isolate suspicious comments from handoff images
+    // without granting direct hide/block authority (dedicated triage verifier is the sole hide issuer).
+    const l1ModelIsolatedTargets = collectValidatedModelSpamComments({
       commentIds: finalOutcome?.maliciousAttackCommentIds ?? [],
       comments: visibleComments,
       minimizedIds,
       triageClearedBenignComments: triage?.clearedBenignComments ?? [],
     });
-    const combinedHideSpamComments = mergeHideSpamTargets(preDetectedHideSpam, l1ModelSpamTargets);
-
     const allOutcomeIsolatedIds = [
       ...new Set([
         ...prepared.isolatedCommentIds,
-        ...combinedHideSpamComments.map((t) => t.commentId),
+        ...preDetectedHideSpam.map((t) => t.commentId),
+        ...l1ModelIsolatedTargets.map((t) => t.commentId),
       ]),
     ];
 
@@ -1657,7 +1658,7 @@ async function runAnalyzeCli() {
       botReplyCount,
       baseline,
       outcome: finalOutcome,
-      ...(combinedHideSpamComments.length > 0 ? { hideSpamComments: combinedHideSpamComments } : {}),
+      ...(preDetectedHideSpam.length > 0 ? { hideSpamComments: preDetectedHideSpam } : {}),
       ...(allOutcomeIsolatedIds.length > 0 ? { isolatedCommentIds: allOutcomeIsolatedIds } : {}),
       auditedContentHashes: prepared.auditedContentHashes ?? null,
       guardAudit: guardAuditLog

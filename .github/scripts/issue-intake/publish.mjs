@@ -369,11 +369,14 @@ export async function hideMaliciousSpamComments({
       continue;
     }
 
-    // Confirmed live-malicious comment MUST stay isolated even if per-run write cap is hit or API fails.
+    // Confirmed live-malicious comment MUST stay isolated even if unverified, capped, or API fails.
     isolatedSet.add(cid);
 
-    if (target.source === 'deterministic' && target.modelConfirmed !== true) {
-      skipped.push({ commentId: cid, reason: 'unverified_deterministic_target' });
+    if (target.modelConfirmed !== true) {
+      skipped.push({
+        commentId: cid,
+        reason: target.source === 'deterministic' ? 'unverified_deterministic_target' : 'unverified_model_target',
+      });
       continue;
     }
 

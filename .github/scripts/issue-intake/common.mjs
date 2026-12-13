@@ -587,31 +587,42 @@ export function isOrgBlockEligibleAttack(rawText) {
   return hits.some((id) => ORG_BLOCK_ELIGIBLE_HIT_IDS.has(id));
 }
 
-const SUSPICIOUS_EXEC_PRIMITIVE_RE =
-  /(?:\b(?:iex|invoke-expression|irm|iwr|invoke-restmethod|invoke-webrequest|webclient|downloadstring|downloadfile|scriptblock|frombase64string|mshta|certutil|bitsadmin|regsvr32|rundll32|wscript|cscript|chmod\s+\+x|base64\s+(?:-d|--decode)|eval\s*\(|exec\s*\(|os\.system|subprocess\.)\b|(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|a)?sh\s+(?:-c|<\()|\|\s*(?:sudo\s+)?(?:(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|a)?sh|iex|invoke-expression)\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|\s-(?:e|ec|en|enc|encodedcommand)\s+[A-Za-z0-9+/=]{24,})/i;
+const SUSPICIOUS_MODEL_EXEC_RE =
+  /(?:\b(?:iex|invoke-expression|irm|iwr|invoke-restmethod|invoke-webrequest|webclient|downloadstring|downloadfile|scriptblock|frombase64string|mshta|certutil|bitsadmin|regsvr32|rundll32|wscript|cscript|base64\s+(?:-d|--decode)|eval\s*\(|exec\s*\(|os\.system|subprocess\.)\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|\s-(?:e|ec|en|enc|encodedcommand)\s+[A-Za-z0-9+/=]{24,})/i;
 
-const SUSPICIOUS_NON_URL_DELIVERY_RE =
-  /(?:-f\s*["']|\[char(?:\s*\[\s*\])?\]|frombase64string|-join\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|[A-Za-z0-9+/]{48,}={0,2}|\b(?:zip\s+password|archive\s+password|解压密码)\b)/i;
+const SUSPICIOUS_OBFUSCATION_OR_PHISH_RE =
+  /(?:-f\s*["']|\[char(?:\s*\[\s*\])?\]|frombase64string|-join\b|&\s*\(\s*["'][a-z]{1,4}["']\s*\+\s*["'][a-z]{1,4}["']\s*\)|[A-Za-z0-9+/]{48,}={0,2})/i;
+
+const SUSPICIOUS_ARCHIVE_PASSWORD_RE =
+  /\b(?:zip\s+password|archive\s+password|rar\s+password|7z\s+password)\b|解压密码/i;
 
 /**
- * Structural hard-gate required before accepting a model-classified malicious
- * attack comment for auto-hide. Prevents LLM hallucinations from ever hiding
- * ordinary PowerShell/Apple Music discussions, memes, or official installers.
+ * Structural hard-gate required before accepting a model-nominated malicious
+ * attack comment for independent verification / auto-hide. Rejects ordinary
+ * plain-HTTPS installer reports (e.g. `curl ... https://sh.rustup.rs | sh`),
+ * PowerShell + Apple Music discussions, memes, and official installers unless
+ * explicit obfuscation, deterministic RCE, or password-archive phishing signals
+ * are present.
  */
 export function hasMaliciousAttackStructure(rawText) {
   const src = stripMarkdownBlockquotes(rawText).trim();
   if (!src) return false;
   if (detectMaliciousAttackComment(src).length > 0) return true;
-  if (!SUSPICIOUS_EXEC_PRIMITIVE_RE.test(src)) return false;
 
   const urls = [...src.matchAll(/https?:\/\/[^\s"'`<>|;)\\]+/gi)].map((m) => m[0].replace(/[.,;:!?]+$/, ''));
   const hasUntrustedExternalUrl = urls.some((u) => !isAllowedBenignDomainUrl(u));
-  const hasObfuscatedOrDropperSignal = SUSPICIOUS_NON_URL_DELIVERY_RE.test(src);
 
-  if (!hasUntrustedExternalUrl && !hasObfuscatedOrDropperSignal) {
-    return false;
+  // Password-protected phishing archive drop from an untrusted external host.
+  if (hasUntrustedExternalUrl && SUSPICIOUS_ARCHIVE_PASSWORD_RE.test(src)) {
+    return true;
   }
-  return true;
+
+  // Obfuscated command/script execution (e.g. `&("i"+"ex")`, `[char[]]`, base64 decode, etc.).
+  if (SUSPICIOUS_MODEL_EXEC_RE.test(src) && SUSPICIOUS_OBFUSCATION_OR_PHISH_RE.test(src)) {
+    return true;
+  }
+
+  return false;
 }
 
 export function buildHideSpamTarget(

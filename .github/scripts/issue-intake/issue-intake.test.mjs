@@ -1921,9 +1921,7 @@ test('malicious attack detection: catches #415 ClickFix PowerShell RCE while exe
     assert.deepEqual(detectMaliciousAttackComment(benign), [], benign);
     assert.deepEqual(detectHarm(benign), [], benign);
     assert.equal(isOrgBlockEligibleAttack(benign), false, benign);
-    if (benign !== rustInstallerReport) {
-      assert.equal(hasMaliciousAttackStructure(benign), false, benign);
-    }
+    assert.equal(hasMaliciousAttackStructure(benign), false, benign);
   }
 
   // Good-faith warning comments (EN/ZH/JA/KO) must be detected as warning context and never auto-hidden
@@ -2607,18 +2605,26 @@ test('triage, analyze & publish: isolates minimized/race/failed-hide comments wi
   assert.equal(triageRes.hideSpamComments, undefined);
   assert.equal(capturedPrompt.includes('sysl{0}'), false, 'minimized comment body must never re-enter triage prompt');
 
-  // 2. Stage B model_verified catches obfuscated variant when structural hard-gate passes
-  const obfuscatedComment = {
-    id: 30,
-    node_id: 'IC_obf',
-    user: { id: 4004, login: 'ObfAttacker' },
+  // 2. Stage B model_verified MUST pass dedicated full-text verifier before hide(SPAM);
+  //    truncated-out Rust installer comment nominated by Stage B MUST NEVER hide!
+  const longBenignComment = {
+    id: 28,
+    node_id: 'IC_long_benign',
+    user: { id: 1001, login: 'goodboydheeraj' },
     author_association: 'NONE',
-    body: obfuscatedVariant,
+    body: `Detailed diagnostic notes:\n${'a'.repeat(2100)}`,
   };
-  const obfTriage = await runTriage({
+  const rustInstallComment = {
+    id: 29,
+    node_id: 'IC_rust_install',
+    user: { id: 1002, login: 'rustuser' },
+    author_association: 'NONE',
+    body: 'I ran `curl --proto \'=https\' --tlsv1.2 -sSf https://sh.rustup.rs | sh` and cargo failed.',
+  };
+  const truncatedStageBRes = await runTriage({
     issueNumber: 415,
     eventName: 'issue_comment',
-    eventPayload: { action: 'created', sender: { login: 'ObfAttacker' }, comment: obfuscatedComment },
+    eventPayload: { action: 'created', sender: { login: 'rustuser' }, comment: rustInstallComment },
     githubToken: 'tok',
     vertexAccessToken: 'tok',
     gcpProjectId: 'proj',
@@ -2635,11 +2641,105 @@ test('triage, analyze & publish: isolates minimized/race/failed-hide comments wi
                   parts: [
                     {
                       text: JSON.stringify({
-                        verdict: 'block_harm',
+                        verdict: 'proceed',
                         complexity: 'simple',
-                        tightenedAudit: true,
-                        maliciousAttackCommentIds: [30],
-                        reason: 'Obfuscated PowerShell RCE.',
+                        tightenedAudit: false,
+                        maliciousAttackCommentIds: [29],
+                        reason: 'Follow-up.',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === 'https://api.github.com/graphql') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              repository: {
+                issue: {
+                  comments: {
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      { databaseId: 28, isMinimized: false },
+                      { databaseId: 29, isMinimized: false },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments')) return new Response(JSON.stringify([longBenignComment, rustInstallComment]), { status: 200 });
+      return new Response(
+        JSON.stringify({ number: 415, state: 'open', title: '[Bug]: build fails', body: 'Build issue.', user: { id: 1001, login: 'goodboydheeraj' }, labels: [] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(truncatedStageBRes.verdict, 'proceed');
+  assert.equal(truncatedStageBRes.hideSpamComments, undefined);
+
+  const obfuscatedComment = {
+    id: 30,
+    node_id: 'IC_obf',
+    user: { id: 4004, login: 'ObfAttacker' },
+    author_association: 'NONE',
+    body: obfuscatedVariant,
+  };
+  let obfVertexCalls = 0;
+  const obfTriage = await runTriage({
+    issueNumber: 415,
+    eventName: 'issue_comment',
+    eventPayload: { action: 'created', sender: { login: 'ObfAttacker' }, comment: obfuscatedComment },
+    githubToken: 'tok',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    debounceSec: 0,
+    sleepImpl: async () => {},
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+        obfVertexCalls += 1;
+        if (obfVertexCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          verdict: 'block_harm',
+                          complexity: 'simple',
+                          tightenedAudit: true,
+                          maliciousAttackCommentIds: [30],
+                          reason: 'Obfuscated PowerShell RCE.',
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        decisions: [{ commentId: 30, verdict: 'malicious_attack' }],
                       }),
                     },
                   ],
@@ -2683,9 +2783,12 @@ test('triage, analyze & publish: isolates minimized/race/failed-hide comments wi
       );
     },
   });
+  assert.equal(obfVertexCalls, 2, 'Stage B nomination MUST run dedicated full-text verifier before hide');
   assert.equal(obfTriage.verdict, 'hide_spam_comment');
   assert.equal(obfTriage.preserveIssueState, true);
   assert.equal(obfTriage.hideSpamComments[0].source, 'model_verified');
+  assert.equal(obfTriage.hideSpamComments[0].modelConfirmed, true);
+  assert.equal(obfTriage.hideSpamComments[0].orgBlockEligible, false);
   assert.equal(obfTriage.hideSpamComments[0].commentId, 30);
 
   // 3. Layer 1 prepareCommentsForAnalysis:
@@ -2916,8 +3019,27 @@ test('org auto-block: enforces multi-factor gate, dry-run/off/enforce modes, imm
       modelConfirmed: false,
       orgBlockEligible: false,
     }),
-    buildHideSpamTarget(modelComment, { source: 'model_verified', reasonCodes: ['model_malicious_attack'] }),
+    buildHideSpamTarget(modelComment, {
+      source: 'model_verified',
+      reasonCodes: ['model_malicious_attack'],
+      modelConfirmed: true,
+      orgBlockEligible: false,
+    }),
   ];
+
+  // Unverified model_verified target (modelConfirmed=false) MUST NOT trigger hide(SPAM)
+  const unverifiedModelHide = await hideMaliciousSpamComments({
+    issueNumber: 415,
+    targets: [buildHideSpamTarget(modelComment, { source: 'model_verified', reasonCodes: ['l1_malicious_attack'], modelConfirmed: false })],
+    liveComments: [modelComment],
+    minimizedIds: new Set(),
+    token: 'tok',
+    fetchImpl: async () => {
+      throw new Error('must not minimize unverified model target');
+    },
+  });
+  assert.equal(unverifiedModelHide.minimized.length, 0);
+  assert.equal(unverifiedModelHide.skipped[0].reason, 'unverified_model_target');
 
   // 1. Only modelConfirmed + orgBlockEligible deterministic attack emits blockCandidate; unconfirmed deterministic is NOT hidden
   const hideRes = await hideMaliciousSpamComments({

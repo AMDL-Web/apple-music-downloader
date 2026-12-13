@@ -195,7 +195,7 @@ export async function verifyDeterministicAttackTargets({
       confirmedTargets.push({
         ...t,
         modelConfirmed: true,
-        orgBlockEligible: isOrgBlockEligibleAttack(body),
+        orgBlockEligible: t.source === 'deterministic' && isOrgBlockEligibleAttack(body),
       });
     } else if (v === 'benign') {
       clearedCommentIds.add(t.commentId);
@@ -812,6 +812,7 @@ export async function runTriage({
 
         if (Array.isArray(parsed.maliciousAttackCommentIds) && remainingHumanComments.length > 0) {
           const remainingById = new Map(remainingHumanComments.map((c) => [Number(c.id), c]));
+          const stageBNominated = [];
           for (const rawId of parsed.maliciousAttackCommentIds) {
             const cid = Number(rawId);
             if (!Number.isInteger(cid) || cid <= 0) continue;
@@ -825,8 +826,51 @@ export async function runTriage({
             const target = buildHideSpamTarget(comment, {
               source: 'model_verified',
               reasonCodes: ['model_malicious_attack'],
+              modelConfirmed: false,
+              orgBlockEligible: false,
             });
-            if (target) modelHideTargets.push(target);
+            if (target) stageBNominated.push(target);
+          }
+
+          // Stage B sends truncated comments (cut to 1800 chars), so every Stage B nomination
+          // MUST pass the dedicated full-text, non-conflicting security verifier before hide(SPAM).
+          if (stageBNominated.length > 0) {
+            const stageBVerify = await verifyDeterministicAttackTargets({
+              targets: stageBNominated,
+              commentsById: remainingById,
+              issueNumber,
+              skipModel,
+              vertexAccessToken,
+              gcpProjectId,
+              gcpLocation,
+              fallbackVertexAccessToken,
+              fallbackGcpProjectId,
+              fallbackGcpLocation,
+              geminiModel,
+              fetchImpl,
+              sleepImpl,
+            });
+            for (const confirmed of stageBVerify.confirmedTargets) {
+              modelHideTargets.push({
+                ...confirmed,
+                source: 'model_verified',
+                modelConfirmed: true,
+                orgBlockEligible: false,
+              });
+            }
+            for (const isoId of stageBVerify.isolatedOnlyIds) {
+              excludedFromContextIds.add(isoId);
+            }
+            for (const benignId of stageBVerify.clearedCommentIds) {
+              clearedBenignWarningIds.add(benignId);
+              const c = remainingById.get(benignId);
+              if (c && !clearedBenignComments.some((e) => e.commentId === benignId)) {
+                clearedBenignComments.push({
+                  commentId: benignId,
+                  bodySha256: sha256Hex(cleanText(c.body ?? '')),
+                });
+              }
+            }
           }
         }
       } else {
