@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"amdl/apps/desktop/locales"
@@ -30,7 +31,8 @@ type Login struct {
 
 	// cancel ends the request on its way; the backend then stops the login
 	// and frees the account for the next one.
-	cancel context.CancelFunc
+	cancel    context.CancelFunc
+	accountID string // existing account being signed in again, including across 2FA
 }
 
 // loginAnswer is the LoggedInResponse or NeedsTwoStepResponse schema.
@@ -42,7 +44,21 @@ type loginAnswer struct {
 // StartLogin logs user in. The password goes to the backend and nowhere
 // else: it is neither kept nor logged here.
 func (s *Store) StartLogin(user, pass string) {
+	if s.client == nil || s.Login.Busy {
+		return
+	}
+	s.Login.accountID = s.loginAccountID(user)
 	s.loginStep("/api/v1/wrapper/login", map[string]string{"username": user, "password": pass})
+}
+
+func (s *Store) loginAccountID(user string) string {
+	user = strings.TrimSpace(user)
+	for _, a := range s.Server.Accounts {
+		if user != "" && (a.ID == user || strings.EqualFold(a.Name, user)) {
+			return a.ID
+		}
+	}
+	return ""
 }
 
 // SubmitCode sends the two-step code of the login that asked for it. The
@@ -117,6 +133,12 @@ func (s *Store) loginStep(path string, body any) {
 					s.accountsRead = s.now()
 					s.accountListChanged()
 				}
+				if id := l.accountID; id != "" {
+					delete(s.AccountSubs, id)
+					if a := s.account(id); a != nil && a.Enabled && a.State == client.AccountActive && !a.NeedsLogin {
+						s.EnsureAccountSubscription(id, false)
+					}
+				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
 				if s.DeviceSlots.ReopenAfterLogin && s.DeviceSlots.AccountID != "" {
@@ -135,6 +157,7 @@ func (s *Store) Logout(user string) {
 	if s.client == nil || s.Login.Busy {
 		return
 	}
+	id := s.loginAccountID(user)
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.Login.Busy, s.Login.Since, s.Login.cancel = true, s.now(), cancel
 	s.markDirty(DirtyLogin)
@@ -166,6 +189,8 @@ func (s *Store) Logout(user string) {
 				s.accountsRead = s.now()
 				s.accountListChanged()
 			}
+			delete(s.AccountSubs, id)
+			s.closeDevicesFor(id)
 			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()
 		})
@@ -234,6 +259,10 @@ func (s *Store) SetAccountEnabled(id string, on bool) {
 		return
 	}
 	prev := append([]client.Account(nil), s.Server.Accounts...)
+	if !on {
+		delete(s.AccountSubs, id)
+		s.closeDevicesFor(id)
+	}
 	a.Enabled = on
 	list := s.Server.Accounts
 	if len(list) > 1 && !list[0].Enabled {
@@ -341,6 +370,7 @@ func (s *Store) DeleteAccount(id, label string) {
 				s.refreshServer()
 				return
 			}
+			s.closeDevicesFor(id)
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
 			delete(s.AccountSubs, id)
 			s.accountListChanged()
@@ -350,8 +380,15 @@ func (s *Store) DeleteAccount(id, label string) {
 	}()
 }
 
+func (s *Store) closeDevicesFor(id string) {
+	if id != "" && s.DeviceSlots.AccountID == id {
+		s.CloseDeviceSlots()
+	}
+}
+
 // AccountSubState holds the last fetched Apple Music subscription status for one account.
 type AccountSubState struct {
+	seq       uint64
 	Loading   bool
 	CheckedAt time.Time
 	Sub       *client.AccountSubscription
@@ -360,6 +397,7 @@ type AccountSubState struct {
 
 // DeviceSlotsState holds the state of the "Manage Devices" modal dialog.
 type DeviceSlotsState struct {
+	seq              uint64
 	Open             bool
 	AccountID        string
 	Label            string
@@ -400,14 +438,16 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 	if !force && !cur.CheckedAt.IsZero() && s.now().Sub(cur.CheckedAt) < ttl {
 		return
 	}
-	cur.Loading = true
+	s.subSeq++
+	seq := s.subSeq
+	cur.seq, cur.Loading = seq, true
 	s.AccountSubs[id] = cur
 	s.markDirty(DirtyServer)
 	go func() {
 		sub, err := c.AccountSubscription(ctx, id)
 		s.postIf(ctx, func() {
-			if s.AccountSubs == nil {
-				s.AccountSubs = map[string]AccountSubState{}
+			if s.AccountSubs[id].seq != seq {
+				return
 			}
 			st := AccountSubState{CheckedAt: s.now()}
 			if err != nil {
@@ -428,6 +468,7 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 // OpenDeviceSlots opens the Manage Devices modal for account id and loads its slots.
 func (s *Store) OpenDeviceSlots(id, label, appleID string) {
 	s.DeviceSlots = DeviceSlotsState{
+		seq:       s.DeviceSlots.seq + 1,
 		Open:      true,
 		AccountID: id,
 		Label:     label,
@@ -441,6 +482,7 @@ func (s *Store) OpenDeviceSlots(id, label, appleID string) {
 // a fresh Apple ID sign-in, and automatically re-opens it once sign-in succeeds.
 func (s *Store) ArmReopenDeviceSlots() {
 	s.DeviceSlots.Open = false
+	s.DeviceSlots.Loading = false
 	s.DeviceSlots.RemovingGUID = ""
 	s.DeviceSlots.ReopenAfterLogin = s.DeviceSlots.AccountID != ""
 	s.markDirty(DirtyServer)
@@ -449,6 +491,7 @@ func (s *Store) ArmReopenDeviceSlots() {
 // CloseDeviceSlots closes the Manage Devices modal.
 func (s *Store) CloseDeviceSlots() {
 	s.DeviceSlots.Open = false
+	s.DeviceSlots.Loading = false
 	s.DeviceSlots.RemovingGUID = ""
 	s.DeviceSlots.ReopenAfterLogin = false
 	s.markDirty(DirtyServer)
@@ -458,9 +501,10 @@ func (s *Store) CloseDeviceSlots() {
 func (s *Store) RefreshDeviceSlots() {
 	c, ctx := s.client, s.ctx
 	id := s.DeviceSlots.AccountID
-	if c == nil || id == "" || s.DeviceSlots.Loading {
+	if c == nil || id == "" || !s.DeviceSlots.Open || s.DeviceSlots.Loading || s.DeviceSlots.RemovingGUID != "" {
 		return
 	}
+	seq := s.DeviceSlots.seq
 	s.DeviceSlots.Loading = true
 	s.DeviceSlots.ReauthRequired = false
 	s.DeviceSlots.Err = ""
@@ -468,7 +512,7 @@ func (s *Store) RefreshDeviceSlots() {
 	go func() {
 		list, err := c.AccountDevices(ctx, id)
 		s.postIf(ctx, func() {
-			if s.DeviceSlots.AccountID != id {
+			if !s.DeviceSlots.Open || s.DeviceSlots.seq != seq {
 				return
 			}
 			s.DeviceSlots.Loading = false
@@ -497,9 +541,13 @@ func (s *Store) RefreshDeviceSlots() {
 func (s *Store) RemoveDeviceSlot(guid, name string) {
 	c, ctx := s.client, s.ctx
 	id := s.DeviceSlots.AccountID
-	if c == nil || id == "" || guid == "" || s.DeviceSlots.RemovingGUID != "" {
+	if c == nil || id == "" || guid == "" || !s.DeviceSlots.Open || s.DeviceSlots.RemovingGUID != "" {
 		return
 	}
+	// The post-removal refresh must never join a pre-removal list read.
+	s.DeviceSlots.seq++
+	seq := s.DeviceSlots.seq
+	s.DeviceSlots.Loading = false
 	s.DeviceSlots.RemovingGUID = guid
 	s.DeviceSlots.ReauthRequired = false
 	s.DeviceSlots.Err = ""
@@ -507,7 +555,7 @@ func (s *Store) RemoveDeviceSlot(guid, name string) {
 	go func() {
 		_, err := c.RemoveAccountDevice(ctx, id, guid)
 		s.postIf(ctx, func() {
-			if s.DeviceSlots.AccountID != id {
+			if !s.DeviceSlots.Open || s.DeviceSlots.seq != seq {
 				return
 			}
 			s.DeviceSlots.RemovingGUID = ""

@@ -181,6 +181,7 @@ type Store struct {
 	Login Login
 	// AccountSubs caches Apple Music subscription probes per account ID.
 	AccountSubs map[string]AccountSubState
+	subSeq      uint64 // survives removal and reuse of an account ID
 	// DeviceSlots holds the state of the "Manage Devices" dialog.
 	DeviceSlots DeviceSlotsState
 	// Upgrades holds backend-hosted major-upgrade migration tools.

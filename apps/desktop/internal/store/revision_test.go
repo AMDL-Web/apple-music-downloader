@@ -2,6 +2,7 @@ package store
 
 import (
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,4 +171,136 @@ func TestRestartRecoverySupersedesOldConfigWrite(t *testing.T) {
 		t.Fatalf("pre-restart write restored pending keys: %+v", s.Config)
 	}
 	next()() // automatic server refresh
+}
+
+func TestSubscriptionCannotReviveDeletedAccount(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/accounts/a/subscription", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AccountSubscription{State: "active"})
+	})
+	mux.HandleFunc("DELETE /api/v1/accounts/a", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AccountDeleted{Deleted: "a"})
+	})
+	s, next := queuedStore(t, mux)
+	s.Server.Accounts = []client.Account{{ID: "a", Enabled: true}}
+	s.EnsureAccountSubscription("a", false)
+	old := next()
+	s.OpenDeviceSlots("a", "A", "")
+	devices := next()
+	s.DeleteAccount("a", "A")
+	next()()
+	old()
+	devices()
+	if s.DeviceSlots.Open || s.DeviceSlots.Err != "" {
+		t.Error("device dialog survived account deletion")
+	}
+	if _, ok := s.AccountSubs["a"]; ok || s.account("a") != nil {
+		t.Fatal("subscription reappeared after deletion")
+	}
+}
+
+func TestSubscriptionResultBelongsToOneActivation(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/accounts/a/subscription", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Fail(w, http.StatusUnauthorized, "session_expired", "previous login")
+	})
+	var changes atomic.Int32
+	mux.HandleFunc("PATCH /api/v1/accounts/a", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.Account{ID: "a", Enabled: changes.Add(1) == 2})
+	})
+	s, next := queuedStore(t, mux)
+	s.Server.Accounts = []client.Account{{ID: "a", Enabled: true}}
+	s.EnsureAccountSubscription("a", false)
+	old := next()
+	s.SetAccountEnabled("a", false)
+	next()()
+	s.SetAccountEnabled("a", true)
+	next()()
+	s.EnsureAccountSubscription("a", true)
+	old()
+	if st := s.AccountSubs["a"]; !st.Loading || st.Err != "" {
+		t.Fatalf("old response displaced new subscription: %+v", st)
+	}
+	next()()
+}
+
+func TestDeviceRepliesBelongToOneOpening(t *testing.T) {
+	t.Parallel()
+	for _, remove := range []bool{false, true} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/accounts/a/devices", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.DeviceSlotList{Total: 1})
+		})
+		mux.HandleFunc("DELETE /api/v1/accounts/a/devices/slot", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Fail(w, http.StatusUnauthorized, "reauth_required", "previous login")
+		})
+		s, next := queuedStore(t, mux)
+		s.OpenDeviceSlots("a", "A", "")
+		if remove {
+			next()()
+			s.RemoveDeviceSlot("slot", "old device")
+		}
+		old := next()
+		s.CloseDeviceSlots()
+		s.OpenDeviceSlots("a", "A", "")
+		fresh := next()
+		old()
+		if d := s.DeviceSlots; !d.Loading || d.List != nil || d.ReauthRequired || d.Err != "" || s.Notice.Error {
+			t.Errorf("old reply mutated reopened dialog (remove=%t): %+v", remove, d)
+		}
+		fresh()
+		if d := s.DeviceSlots; d.Loading || d.List == nil || d.List.Total != 1 || d.Err != "" {
+			t.Errorf("reopened dialog did not settle: %+v", d)
+		}
+	}
+}
+
+func TestReloginRetiresOnlyThatUsersSubscription(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/accounts/a/subscription", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Fail(w, http.StatusUnauthorized, "session_expired", "previous login")
+	})
+	mux.HandleFunc("POST /api/v1/wrapper/login", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, loginAnswer{Status: "logged_in"})
+	})
+	s, next := queuedStore(t, mux)
+	s.Server.Accounts = []client.Account{{ID: "a", Name: "A", Enabled: true, State: client.AccountActive}, {ID: "b", Name: "B", Enabled: true}}
+	s.AccountSubs["b"] = AccountSubState{Sub: &client.AccountSubscription{State: "active"}}
+	s.EnsureAccountSubscription("a", false)
+	old := next()
+	s.StartLogin("A", "fake")
+	next()()
+	old()
+	if !s.AccountSubs["a"].Loading || s.AccountSubs["a"].Err != "" || s.AccountSubs["b"].Sub == nil {
+		t.Fatalf("wrong subscription after login: %+v", s.AccountSubs)
+	}
+	next()()
+}
+
+func TestRemovalSupersedesDeviceRefresh(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/accounts/a/devices", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DeviceSlotList{Total: 2 - int(reads.Add(1))})
+	})
+	mux.HandleFunc("DELETE /api/v1/accounts/a/devices/slot", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DeviceSlotRemoved{Removed: "slot"})
+	})
+	s, next := queuedStore(t, mux)
+	s.OpenDeviceSlots("a", "A", "")
+	old := next()
+	s.RemoveDeviceSlot("slot", "old device")
+	next()()
+	old()
+	if d := s.DeviceSlots; !d.Loading || d.List != nil {
+		t.Fatalf("pre-removal read won: %+v", d)
+	}
+	next()()
+	if d := s.DeviceSlots; d.Loading || d.List == nil || d.List.Total != 0 {
+		t.Fatalf("missing post-removal list: %+v", d)
+	}
 }
