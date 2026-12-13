@@ -488,3 +488,88 @@ func TestEnableLibrarySyncAbortsWhenAnchorResetFails(t *testing.T) {
 		t.Errorf("account LibrarySync flipped true despite failed anchor reset")
 	}
 }
+
+func TestAutoRestartReconcilesOutOfOrderRestartRequiredSave(t *testing.T) {
+	t.Parallel()
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var (
+		mu             sync.Mutex
+		maxJobs        = 2
+		maxAttempts    = 3
+		pendingRestart []string
+		restarts       int
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			var body map[string]map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if jobsPatch, ok := body["jobs"]; ok {
+				if _, isRestart := jobsPatch["max_running_jobs"]; isRestart {
+					close(firstEntered)
+					<-releaseFirst
+					mu.Lock()
+					maxJobs = 4
+					pendingRestart = []string{"jobs.max_running_jobs"}
+					cfgSnap := map[string]any{"jobs": map[string]any{"max_running_jobs": maxJobs, "max_attempts": maxAttempts}}
+					prSnap := append([]string(nil), pendingRestart...)
+					mu.Unlock()
+					testkit.Reply(w, http.StatusOK, map[string]any{"config": cfgSnap, "persisted": true, "pending_restart": prSnap})
+					return
+				}
+				mu.Lock()
+				maxAttempts = 5
+				cfgSnap := map[string]any{"jobs": map[string]any{"max_running_jobs": maxJobs, "max_attempts": maxAttempts}}
+				prSnap := append([]string(nil), pendingRestart...)
+				mu.Unlock()
+				testkit.Reply(w, http.StatusOK, map[string]any{"config": cfgSnap, "persisted": true, "pending_restart": prSnap})
+				return
+			}
+			http.NotFound(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			mu.Lock()
+			cfgSnap := map[string]any{"jobs": map[string]any{"max_running_jobs": maxJobs, "max_attempts": maxAttempts}}
+			prSnap := append([]string(nil), pendingRestart...)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{"config": cfgSnap, "persisted": true, "pending_restart": prSnap})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/system/restart":
+			mu.Lock()
+			restarts++
+			pendingRestart = nil
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{"status": "restarting"})
+		case r.URL.Path == "/api/v1/health":
+			testkit.Reply(w, http.StatusOK, client.Health{Status: "ok"})
+		default:
+			testkit.Reply(w, http.StatusOK, map[string]any{})
+		}
+	})
+	s, settle := live(t, mux)
+	s.AutoRestart = true
+	now := time.Now()
+	s.now = func() time.Time { return now }
+
+	s.SetConfig("jobs.max_running_jobs", 4)
+	<-firstEntered
+	s.SetConfig("jobs.max_attempts", 5)
+	settle(func() bool { return !s.Config.Saving["jobs.max_attempts"] })
+
+	close(releaseFirst)
+	settle(func() bool { return !s.Config.Saving["jobs.max_running_jobs"] })
+
+	// WatchConfig reconciles the out-of-order save and triggers the deferred auto-restart.
+	s.WatchConfig()
+	settle(func() bool { return s.Config.Restarting && s.Config.stale })
+
+	now = now.Add(restartPoll)
+	s.WatchConfig()
+	settle(func() bool { return !s.Config.reading && !s.Config.Restarting })
+
+	mu.Lock()
+	gotRestarts := restarts
+	mu.Unlock()
+	if gotRestarts != 1 {
+		t.Fatalf("restarts = %d, want 1", gotRestarts)
+	}
+}

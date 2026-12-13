@@ -65,8 +65,9 @@ type Config struct {
 	edits uint64
 	// Writes return whole snapshots, but only own their key's pending edit.
 	// Probe IDs must also survive ClearProbe removing the map entry.
-	seq, applied uint64
-	saves        map[string]uint64
+	seq, applied, recoveredSeq uint64
+	autoRestartPending         bool
+	saves                      map[string]uint64
 	// pending holds the values on their way, which Value shows until the
 	// backend answers, and sent when each left.
 	pending map[string]any
@@ -347,9 +348,15 @@ func (s *Store) WatchConfig() {
 			if wasRestarting {
 				// The recovered backend has applied every pre-restart snapshot.
 				cf.seq++
-				cf.applied = cf.seq
+				cf.applied, cf.recoveredSeq = cf.seq, cf.seq
+				cf.autoRestartPending = false
 				s.refreshServer()
 				s.WatchServer()
+			} else if cf.autoRestartPending {
+				cf.autoRestartPending = false
+				if s.AutoRestart && len(ans.PendingRestart) > 0 {
+					s.RestartServer()
+				}
 			}
 		})
 	}()
@@ -394,6 +401,9 @@ func (s *Store) SetConfig(key string, v any) {
 			if current && s.AutoRestart && len(ans.PendingRestart) > 0 {
 				s.RestartServer()
 			} else {
+				if !current && s.AutoRestart && !cf.Restarting && seq > cf.recoveredSeq && len(ans.PendingRestart) > 0 {
+					cf.autoRestartPending = true
+				}
 				s.refreshServer()
 			}
 		})
@@ -442,6 +452,7 @@ func (s *Store) RestartServer() {
 		return
 	}
 	cf.edits++
+	cf.autoRestartPending = false
 	cf.Restarting = true
 	s.refreshServer()
 	cf.restartSince = s.now()
