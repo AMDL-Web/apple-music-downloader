@@ -264,10 +264,10 @@ func (e *Engine) loop(ctx context.Context, every time.Duration) {
 	defer timer.Stop()
 	for {
 		if mode := e.due(); mode != "" {
-			if token := e.token(ctx); token != "" && !e.isRefused(token) {
+			if pass := e.tokens.BeginPass(ctx, e.account); pass != nil && !e.isRefused(pass.Initial()) {
 				if e.begin(mode, TriggerSchedule) == nil {
 					e.passes.Add(1)
-					e.pass(ctx, token)
+					e.pass(ctx, pass)
 				}
 			}
 		}
@@ -368,8 +368,8 @@ func (e *Engine) Trigger(ctx context.Context, mode string) (Status, error) {
 	if !e.isEnabled() {
 		return e.Status(ctx), UnavailableError{Reason: ReasonDisabled}
 	}
-	token := e.token(ctx)
-	if token == "" {
+	pass := e.tokens.BeginPass(ctx, e.account)
+	if pass == nil {
 		return e.Status(ctx), UnavailableError{Reason: ReasonNoToken}
 	}
 	if err := e.begin(mode, TriggerManual); err != nil {
@@ -382,7 +382,7 @@ func (e *Engine) Trigger(ctx context.Context, mode string) (Status, error) {
 		base = context.Background()
 	}
 	e.passes.Add(1)
-	go e.pass(base, token)
+	go e.pass(base, pass)
 	return e.Status(ctx), nil
 }
 
@@ -393,15 +393,15 @@ func (e *Engine) SyncNow(ctx context.Context, mode string) (Run, error) {
 	if !e.isEnabled() {
 		return Run{}, UnavailableError{Reason: ReasonDisabled}
 	}
-	token := e.token(ctx)
-	if token == "" {
+	pass := e.tokens.BeginPass(ctx, e.account)
+	if pass == nil {
 		return Run{}, UnavailableError{Reason: ReasonNoToken}
 	}
 	if err := e.begin(mode, TriggerManual); err != nil {
 		return Run{}, err
 	}
 	e.passes.Add(1)
-	return e.pass(ctx, token), nil
+	return e.pass(ctx, pass), nil
 }
 
 // Running reports the id of the pass under way, "" when idle.

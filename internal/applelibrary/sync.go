@@ -16,6 +16,7 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/limits"
+	"amdl/internal/usertoken"
 )
 
 // Bounds of one pass. A list that reaches a page cap is a partial result for
@@ -65,7 +66,7 @@ type passRun struct {
 }
 
 // pass runs the claimed pass to the end, records it and frees the slot.
-func (e *Engine) pass(ctx context.Context, token string) Run {
+func (e *Engine) pass(ctx context.Context, credentials *usertoken.Pass) Run {
 	defer e.passes.Done()
 	ctx = limits.WithPriority(ctx, limits.BackgroundPriority)
 	e.mu.Lock()
@@ -79,7 +80,9 @@ func (e *Engine) pass(ctx context.Context, token string) Run {
 	defer cancel()
 
 	run := &Run{ID: cur.ID, Mode: cur.Mode, Trigger: cur.Trigger, StartedAt: cur.StartedAt}
-	p := &passRun{e: e, token: token, run: run, mode: cur.Mode}
+	ctx, release := credentials.Bind(ctx)
+	defer release()
+	p := &passRun{e: e, token: credentials.Initial(), run: run, mode: cur.Mode}
 	err := p.sync(ctx)
 	finished := e.now().UTC()
 	run.FinishedAt = &finished
@@ -88,11 +91,10 @@ func (e *Engine) pass(ctx context.Context, token string) Run {
 		run.Error = err.Error()
 	}
 	e.mu.Lock()
-	if applemusic.IsUserTokenRejected(err) {
-		e.tokens.NoteRejected(token)
-		e.refused = sha256.Sum256([]byte(token))
+	if applemusic.IsUserTokenRejected(err) && credentials.Reject() {
+		e.refused = sha256.Sum256([]byte(credentials.Value()))
 		run.Error = UnavailableError{Reason: ReasonTokenRefused}.Error()
-	} else if e.refused == sha256.Sum256([]byte(token)) {
+	} else if run.OK || e.refused == sha256.Sum256([]byte(credentials.Initial())) {
 		e.refused = [sha256.Size]byte{}
 	}
 	if run.OK && run.Mode == ModeFull {

@@ -38,6 +38,7 @@ func (p *Provider) Close() {
 	}
 	p.mu.Lock()
 	p.closed = true
+	p.endAllLoginsLocked()
 	for id := range p.slots {
 		p.dropLocked(id)
 	}
@@ -177,6 +178,9 @@ func (p *Provider) startLocked(id, instance string, s *nativeSlot) {
 		case errors.Is(err, wrapper.ErrNoToken), errors.Is(err, wrapper.ErrAccountNotFound):
 			s.token, s.lastErr = "", nil
 		case errors.Is(err, wrapper.ErrSessionExpired), errors.Is(err, wrapper.ErrReauthRequired), errors.Is(err, wrapper.ErrUnauthorized), errors.Is(err, wrapper.ErrCredentialsUnusable):
+			if s.token != "" {
+				s.rejected = sha256.Sum256([]byte(s.token))
+			}
 			s.token, s.lastErr = "", err
 			s.forceRefresh = true
 		default:

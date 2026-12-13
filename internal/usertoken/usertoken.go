@@ -104,6 +104,7 @@ type Provider struct {
 	accounts     []Account
 	extraRegions map[string]bool
 	slots        map[string]*nativeSlot
+	logins       map[string]login
 	closed       bool
 	workers      sync.WaitGroup
 
@@ -172,12 +173,17 @@ func (p *Provider) SetAccounts(accounts []Account) {
 	sortAccounts(sorted)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.accounts = sorted
+	for id := range p.logins {
+		if identity(p.accounts, id) != identity(sorted, id) {
+			p.endLoginLocked(id)
+		}
+	}
 	for id := range p.slots {
-		if !active[id] {
+		if !active[id] || identity(p.accounts, id) != identity(sorted, id) {
 			p.dropLocked(id)
 		}
 	}
+	p.accounts = sorted
 }
 
 func sortAccounts(accounts []Account) {
@@ -206,6 +212,7 @@ func (p *Provider) RefreshSoon() {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.endAllLoginsLocked()
 	for id := range p.slots {
 		p.dropLocked(id)
 	}
@@ -219,9 +226,13 @@ func (p *Provider) NoteRejected(value string) {
 	if p == nil || value == "" {
 		return
 	}
-	want := sha256.Sum256([]byte(value))
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.rejectLocked(value)
+}
+
+func (p *Provider) rejectLocked(value string) {
+	want := sha256.Sum256([]byte(value))
 	for id, e := range p.manual {
 		got := sha256.Sum256([]byte(e.value))
 		if subtle.ConstantTimeCompare(want[:], got[:]) == 1 {
@@ -257,6 +268,7 @@ func (p *Provider) Forget(accountID string) error {
 		delete(p.manual, accountID)
 		manualErr = manualStore(p.manualDir, accountID).drop()
 	}
+	p.endLoginLocked(accountID)
 	p.dropLocked(accountID)
 	if p.manualDir != "" {
 		// Best-effort cleanup of any legacy wrapper-era account-*.json copy.
