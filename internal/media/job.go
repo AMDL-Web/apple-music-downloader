@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,107 +18,148 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
+	"amdl/internal/wrapper"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
-type crossRegionEligibilityWarmer interface {
-	WarmCrossRegionEligibility(ctx context.Context, storefront string, targetSongs []ampapi.Song) error
+type crossRegionTargetCatalogNoter interface {
+	NoteTargetCatalog(storefront string, targetSongs []ampapi.Song)
 }
 
-type crossRegionWarmupKey struct{}
-
-type crossRegionWarmupWait struct {
-	done    <-chan struct{}
-	timeout time.Duration
+type crossRegionPeerWarmer interface {
+	WarmCrossRegionPeer(ctx context.Context, storefront, peerRegion string, targetSongs []ampapi.Song) error
 }
 
-const (
-	crossRegionWarmupMinTracks = 5
-	crossRegionWarmupWaitCap   = 1500 * time.Millisecond
-)
-
-func waitCrossRegionWarmup(ctx context.Context) {
-	if ctx == nil {
-		return
-	}
-	w, ok := ctx.Value(crossRegionWarmupKey{}).(crossRegionWarmupWait)
-	if !ok || w.done == nil {
-		return
-	}
-	select {
-	case <-w.done:
-		return
-	default:
-	}
-	timeout := w.timeout
-	if timeout <= 0 {
-		timeout = crossRegionWarmupWaitCap
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-w.done:
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+func isTargetCatalogAttestable(t applemusic.Song) bool {
+	return t.ID != "" && (t.ExtendedAssetURLsResolved || strings.TrimSpace(t.EnhancedHLS) != "")
 }
 
-func (d *Downloader) warmCrossRegionEligibilityAsync(ctx context.Context, storefront string, tracks []applemusic.Song) context.Context {
-	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
-		return ctx
-	}
-	warmer, ok := d.wrapper.(crossRegionEligibilityWarmer)
-	if !ok {
-		return ctx
-	}
+func tracksToAMPSongs(tracks []applemusic.Song) []ampapi.Song {
 	targetSongs := make([]ampapi.Song, 0, len(tracks))
 	for _, t := range tracks {
 		if t.ID == "" {
 			continue
 		}
 		targetSongs = append(targetSongs, ampapi.Song{
-			ID:               t.ID,
-			ISRC:             t.ISRC,
-			ContentRating:    t.ContentRating,
-			DurationInMillis: t.DurationInMillis,
-			AudioTraits:      t.AudioTraits,
-			EnhancedHLS:      t.EnhancedHLS,
+			ID:                        t.ID,
+			ISRC:                      t.ISRC,
+			ContentRating:             t.ContentRating,
+			DurationInMillis:          t.DurationInMillis,
+			AudioTraits:               t.AudioTraits,
+			EnhancedHLS:               t.EnhancedHLS,
+			ExtendedAssetURLsResolved: t.ExtendedAssetURLsResolved,
 		})
 	}
-	if len(targetSongs) == 0 {
-		return ctx
+	return targetSongs
+}
+
+// noteTargetCatalogTracks attests authoritative target-storefront track records
+// into the native engine (zero HTTP calls). Unresolved collection stubs (such
+// as playlist/station entries fetched without extendedAssetUrls) are skipped so
+// they neither falsely attest nor revoke playability; resolved no-HLS tracks
+// (DurationInMillis > 0, empty EnhancedHLS) revoke stale HLS state without
+// denying WebPlayback, while confirmed placeholders (DurationInMillis <= 0,
+// empty EnhancedHLS) revoke both.
+func (d *Downloader) noteTargetCatalogTracks(storefront string, tracks []applemusic.Song) {
+	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
+		return
 	}
-	done := make(chan struct{})
-	run := func() {
-		defer close(done)
-		warmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		span := logging.BeginPerfSpan(ctx, d.logger, "cross_region_warmup", "storefront", storefront, "tracks", len(targetSongs))
-		if err := warmer.WarmCrossRegionEligibility(warmCtx, storefront, targetSongs); err != nil && warmCtx.Err() == nil {
-			span.End("err", err.Error())
-			logging.FromContext(ctx, d.logger).Debug("cross-region eligibility warmup skipped",
-				"storefront", storefront, "tracks", len(targetSongs), "error", err)
+	noter, ok := d.wrapper.(crossRegionTargetCatalogNoter)
+	if !ok {
+		return
+	}
+	attestable := make([]applemusic.Song, 0, len(tracks))
+	for _, t := range tracks {
+		if isTargetCatalogAttestable(t) {
+			attestable = append(attestable, t)
+		}
+	}
+	if len(attestable) == 0 {
+		return
+	}
+	noter.NoteTargetCatalog(storefront, tracksToAMPSongs(attestable))
+}
+
+// attachCrossRegionEAFP configures per-job EAFP cross-region scheduling with
+// zero upfront peer catalog calls and returns a teardown function that must be
+// deferred before the job returns so late detached refusal callbacks cannot
+// register background work while shutdown is draining d.background:
+//  1. Attests target-storefront playability for already-resolved target tracks
+//     (skipping unresolved playlist/station stubs until trackMetadataResolver
+//     loads authoritative song records).
+//  2. Scopes peer blind-trial suspension to this job so a regional-exclusive
+//     album pauses blind peer retries immediately on the first refusal without
+//     affecting unrelated concurrent jobs.
+//  3. On multi-track jobs, triggers at most one background peer catalog check
+//     per refusing peer so mixed albums resume balancing on verified shared
+//     tracks while exclusive tracks stay on primary even if the check fails.
+func (d *Downloader) attachCrossRegionEAFP(ctx context.Context, storefront string, tracks []applemusic.Song) (context.Context, func()) {
+	if d == nil || d.cfg.Simulate.Enabled || d.wrapper == nil || len(tracks) == 0 {
+		return ctx, func() {}
+	}
+	targetSongs := tracksToAMPSongs(tracks)
+	if len(targetSongs) == 0 {
+		return ctx, func() {}
+	}
+	d.noteTargetCatalogTracks(storefront, tracks)
+	ctx = amcore.WithCrossRegionScope(ctx)
+	if len(targetSongs) <= 1 {
+		return ctx, func() {}
+	}
+	warmer, ok := d.wrapper.(crossRegionPeerWarmer)
+	if !ok {
+		return ctx, func() {}
+	}
+	var (
+		mu      sync.Mutex
+		closed  bool
+		checked = make(map[string]bool)
+	)
+	teardown := func() {
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+	}
+	wrapped := wrapper.WithCrossRegionRefusalObserver(ctx, func(ev amcore.CrossRegionRefusalEvent) {
+		peer := strings.ToLower(strings.TrimSpace(ev.AccountRegion))
+		if peer == "" {
 			return
 		}
-		span.End()
-	}
-	if d.background != nil {
-		d.background.Add(1)
-		go func() {
-			defer d.background.Done()
-			run()
-		}()
-	} else {
-		go run()
-	}
-	if len(targetSongs) < crossRegionWarmupMinTracks {
-		return ctx
-	}
-	return context.WithValue(ctx, crossRegionWarmupKey{}, crossRegionWarmupWait{
-		done:    done,
-		timeout: crossRegionWarmupWaitCap,
+		mu.Lock()
+		if closed || ctx.Err() != nil || checked[peer] {
+			mu.Unlock()
+			return
+		}
+		checked[peer] = true
+		bg := d.background
+		if bg != nil {
+			bg.Add(1)
+		}
+		mu.Unlock()
+		run := func() {
+			warmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			span := logging.BeginPerfSpan(ctx, d.logger, "cross_region_refusal_verify", "storefront", storefront, "peer", peer, "tracks", len(targetSongs))
+			if err := warmer.WarmCrossRegionPeer(warmCtx, storefront, peer, targetSongs); err != nil && warmCtx.Err() == nil {
+				span.End("err", err.Error())
+				logging.FromContext(ctx, d.logger).Debug("on-demand cross-region peer check skipped",
+					"storefront", storefront, "peer", peer, "tracks", len(targetSongs), "error", err)
+				return
+			}
+			span.End()
+		}
+		if bg != nil {
+			go func() {
+				defer bg.Done()
+				run()
+			}()
+		} else {
+			go run()
+		}
 	})
+	return wrapped, teardown
 }
 
 // ProcessJob implements jobs.Processor: a record run downloads the slots its
@@ -277,7 +319,9 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	ctx, flushRoutes := d.attachRouteTracker(ctx, job.ID, reporter)
 	defer flushRoutes()
 	if !d.cfg.Simulate.Enabled && len(tracks) > 0 {
-		ctx = d.warmCrossRegionEligibilityAsync(ctx, parsed.Storefront, tracks)
+		var closeEAFP func()
+		ctx, closeEAFP = d.attachCrossRegionEAFP(ctx, parsed.Storefront, tracks)
+		defer closeEAFP()
 	}
 	collectionName := resolved.Name
 	collectionID := resolved.ID

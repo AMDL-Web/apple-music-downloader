@@ -12061,13 +12061,13 @@ func (msgs Messages) ActivityLoadBalancedSameRegion(count int, region string) st
 	return Catalog.Format(msgs.locale, "activityLoadBalancedSameRegion", map[string]any{"count": count, "region": region})
 }
 
-// ActivityLoadBalancedCrossRegion says "Cross-region spillover · {region} busy, using {peer}"
+// ActivityLoadBalancedCrossRegion says "Cross-region balance · {region} + {peer}"
 // in the language the app shows.
 func ActivityLoadBalancedCrossRegion(region string, peer string) string {
 	return i18n.Say(func(l string) string { return In(l).ActivityLoadBalancedCrossRegion(region, peer) })
 }
 
-// ActivityLoadBalancedCrossRegion says "Cross-region spillover · {region} busy, using {peer}"
+// ActivityLoadBalancedCrossRegion says "Cross-region balance · {region} + {peer}"
 // in the language of msgs.
 func (msgs Messages) ActivityLoadBalancedCrossRegion(region string, peer string) string {
 	return Catalog.Format(msgs.locale, "activityLoadBalancedCrossRegion", map[string]any{"region": region, "peer": peer})

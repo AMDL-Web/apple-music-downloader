@@ -306,39 +306,31 @@ func seedWrapperTestAccount(t *testing.T, stateDir, user, storefront, dsid strin
 	}
 }
 
-func TestOpenNativePoolCrossRegionSpilloverAndOutcomeObserver(t *testing.T) {
+func TestOpenNativePoolCrossRegionEAFPAndObservers(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	seedWrapperTestAccount(t, dir, "jp@example.com", "143462-1,31", "20001")
 	seedWrapperTestAccount(t, dir, "cn@example.com", "143465-2,31", "30001")
 
-	baseHLS := "https://aod.itunes.apple.com/itunes-assets/HLSMusic221/v4/aa/bb/cc/uuid/P700_default.m3u8"
-	ampRT := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		body := `{"data":[{"id":"7001","type":"songs","attributes":{"name":"Track","isrc":"ISRC7001","durationInMillis":200000,"audioTraits":["lossless"],"extendedAssetUrls":{"enhancedHls":"` + baseHLS + `"}}}]}`
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-		}, nil
-	})
-	ampClient := ampapi.NewClient(ampapi.Config{
-		HTTPClient: &http.Client{Transport: ampRT},
-		DeveloperTokenProvider: func(context.Context, bool) (string, time.Time, error) {
-			return "dev-tok", time.Now().Add(time.Hour), nil
-		},
-	})
-
+	var mode atomic.Int32 // 0 = JP returns 401 (session expired); 1 = CN returns 3076 (regional refusal)
 	storeRT := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		// JP returns 401 -> amcore.Manager should fail over to warmed CN and
-		// fire OnAccountOutcome so wrapper.Client marks JP session expired.
-		if r.Header.Get("X-Dsid") == "20001" {
+		dsid := r.Header.Get("X-Dsid")
+		if mode.Load() == 0 && dsid == "20001" {
 			return &http.Response{
 				StatusCode: http.StatusUnauthorized,
 				Header:     http.Header{},
 				Body:       io.NopCloser(strings.NewReader("unauthorized")),
 			}, nil
 		}
-		plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>songList</key><array><dict><key>hls-playlist-url</key><string>https://cdn.example/cn-spill.m3u8</string></dict></array></dict></plist>`
+		if mode.Load() == 1 && dsid == "30001" {
+			refusal := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>failureType</key><string>3076</string><key>m-allowed</key><false/></dict></plist>`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/x-apple-plist"}},
+				Body:       io.NopCloser(strings.NewReader(refusal)),
+			}, nil
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>songList</key><array><dict><key>hls-playlist-url</key><string>https://cdn.example/` + dsid + `.m3u8</string></dict></array></dict></plist>`
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": {"application/x-apple-plist"}},
@@ -349,7 +341,6 @@ func TestOpenNativePoolCrossRegionSpilloverAndOutcomeObserver(t *testing.T) {
 	c, err := Open(dir, OpenOptions{
 		KeyCacheDir: t.TempDir(),
 		HTTPClient:  &http.Client{Transport: storeRT},
-		AMPClient:   ampClient,
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -364,20 +355,24 @@ func TestOpenNativePoolCrossRegionSpilloverAndOutcomeObserver(t *testing.T) {
 		expiredMu.Unlock()
 	})
 
-	err = c.WarmCrossRegionEligibility(context.Background(), "jp", []ampapi.Song{{
-		ID:               "7001",
-		ISRC:             "ISRC7001",
-		DurationInMillis: 200000,
-		AudioTraits:      []string{"lossless"},
-		EnhancedHLS:      baseHLS,
-	}})
-	if err != nil {
-		t.Fatalf("WarmCrossRegionEligibility: %v", err)
-	}
+	// Attest target catalog playability (zero peer AMP calls).
+	baseHLS := "https://aod.itunes.apple.com/itunes-assets/HLSMusic221/v4/aa/bb/cc/uuid/P700_default.m3u8"
+	c.NoteTargetCatalog("jp", []ampapi.Song{
+		{ID: "7001", ISRC: "ISRC7001", DurationInMillis: 200000, AudioTraits: []string{"lossless"}, EnhancedHLS: baseHLS},
+		{ID: "7002", ISRC: "ISRC7002", DurationInMillis: 200000, AudioTraits: []string{"lossless"}, EnhancedHLS: baseHLS},
+		{ID: "7003", ISRC: "ISRC7003", DurationInMillis: 200000, AudioTraits: []string{"lossless"}, EnhancedHLS: baseHLS},
+		{ID: "7004", ISRC: "ISRC7004", DurationInMillis: 200000, AudioTraits: []string{"lossless"}, EnhancedHLS: baseHLS},
+	})
 
-	u, err := c.M3U8(amcore.WithAccount(context.Background(), "jp"), "7001")
-	if err != nil || u != "https://cdn.example/cn-spill.m3u8" {
-		t.Fatalf("M3U8(jp) = (%q, %v), want CN spillover URL", u, err)
+	// Without any upfront peer WarmCrossRegionEligibility call, EAFP distributes
+	// across JP and CN immediately; across 2 uncached tracks JP is guaranteed
+	// to be tried once, return 401 -> fail over to CN -> fire onSessionExpired.
+	jpCtx := amcore.WithCrossRegionScope(amcore.WithAccount(context.Background(), "jp"))
+	for _, id := range []string{"7001", "7002"} {
+		u, err := c.M3U8(jpCtx, id)
+		if err != nil || u != "https://cdn.example/30001.m3u8" {
+			t.Fatalf("M3U8(jp, %s) = (%q, %v), want CN EAFP URL", id, u, err)
+		}
 	}
 
 	expiredMu.Lock()
@@ -386,6 +381,30 @@ func TestOpenNativePoolCrossRegionSpilloverAndOutcomeObserver(t *testing.T) {
 	wantJPID := amcore.AccountID("jp@example.com")
 	if !slices.Equal(gotExpired, []string{wantJPID}) {
 		t.Fatalf("onSessionExpired = %v, want [%s]", gotExpired, wantJPID)
+	}
+
+	// Verify WithCrossRegionRefusalObserver forwards peer 3076 refusals and
+	// suspends blind trials to CN within the job scope after the first refusal.
+	c.clearAccountFailures(wantJPID)
+	mode.Store(1)
+	var refMu sync.Mutex
+	var refusals []amcore.CrossRegionRefusalEvent
+	obsCtx := WithCrossRegionRefusalObserver(amcore.WithCrossRegionScope(amcore.WithAccount(context.Background(), "jp")), func(ev amcore.CrossRegionRefusalEvent) {
+		refMu.Lock()
+		refusals = append(refusals, ev)
+		refMu.Unlock()
+	})
+	for _, id := range []string{"7003", "7004"} {
+		u, err := c.M3U8(obsCtx, id)
+		if err != nil || u != "https://cdn.example/20001.m3u8" {
+			t.Fatalf("M3U8(jp, %s) = (%q, %v), want JP fallback URL", id, u, err)
+		}
+	}
+	refMu.Lock()
+	gotRefusals := append([]amcore.CrossRegionRefusalEvent(nil), refusals...)
+	refMu.Unlock()
+	if len(gotRefusals) != 1 || gotRefusals[0].AccountRegion != "cn" || gotRefusals[0].TargetRegion != "jp" {
+		t.Fatalf("refusals = %+v, want exactly 1 CN regional refusal event", gotRefusals)
 	}
 }
 

@@ -460,7 +460,7 @@ export function activityView(entry) {
     if (mode === 'cross_region') {
       label = 'Cross-region';
       const peer = (payload && payload.peer_region) || '';
-      if (reg && peer) text = `${reg} busy, spilling over to ${peer}`;
+      if (reg && peer) text = `Sharing ${reg} with ${peer}`;
     } else if (mode === 'same_region') {
       label = 'Same-region';
       const count = Number(payload && payload.same_region_accounts) || 0;

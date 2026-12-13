@@ -364,8 +364,8 @@ type OpenOptions struct {
 }
 
 // PlaybackRouteObserver receives pooled playback routing events (same-region
-// load balancing and cross-region spillover) emitted by the in-process engine
-// for calls executing under a context tagged with [WithPlaybackRouteObserver].
+// and cross-region load balancing) emitted by the in-process engine for calls
+// executing under a context tagged with [WithPlaybackRouteObserver].
 type PlaybackRouteObserver func(amcore.PlaybackRouteEvent)
 
 type playbackRouteObserverKey struct{}
@@ -379,6 +379,33 @@ func WithPlaybackRouteObserver(ctx context.Context, fn PlaybackRouteObserver) co
 	return context.WithValue(ctx, playbackRouteObserverKey{}, fn)
 }
 
+// CrossRegionRefusalObserver receives peer-storefront regional refusal events
+// emitted by the in-process engine under [amcore.CrossRegionEAFP] so batch
+// callers can trigger on-demand peer verification after a failure.
+type CrossRegionRefusalObserver func(amcore.CrossRegionRefusalEvent)
+
+type crossRegionRefusalObserverKey struct{}
+
+// WithCrossRegionRefusalObserver attaches fn to ctx so *Client forwards
+// matching amcore.CrossRegionRefusalEvent notifications for that job.
+func WithCrossRegionRefusalObserver(ctx context.Context, fn CrossRegionRefusalObserver) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, crossRegionRefusalObserverKey{}, fn)
+}
+
+// NotifyCrossRegionRefusal invokes any [CrossRegionRefusalObserver] attached
+// to ctx via [WithCrossRegionRefusalObserver].
+func NotifyCrossRegionRefusal(ctx context.Context, ev amcore.CrossRegionRefusalEvent) {
+	if ctx == nil {
+		return
+	}
+	if obs, ok := ctx.Value(crossRegionRefusalObserverKey{}).(CrossRegionRefusalObserver); ok && obs != nil {
+		obs(ev)
+	}
+}
+
 // Open opens (or initializes) a native Apple Music state directory and
 // configures any optional remote wrapper backend from opts.Wrapper.
 func Open(stateDir string, opts OpenOptions) (*Client, error) {
@@ -390,7 +417,7 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 		KeyCacheDir:     opts.KeyCacheDir,
 		HTTPClient:      opts.HTTPClient,
 		AMPClient:       opts.AMPClient,
-		CrossRegionMode: amcore.CrossRegionSpillover,
+		CrossRegionMode: amcore.CrossRegionEAFP,
 		Health:          &c.health,
 		OnAccountOutcome: func(accountID string, err error) {
 			c.observeError(context.Background(), accountID, err)
@@ -401,6 +428,9 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 					obs(ev)
 				}
 			}
+		},
+		OnCrossRegionRefusal: func(callCtx context.Context, ev amcore.CrossRegionRefusalEvent) {
+			NotifyCrossRegionRefusal(callCtx, ev)
 		},
 	})
 	if err != nil {
@@ -634,7 +664,7 @@ func runLocalWithFailover[T any](
 
 // runPooledLocal delegates stateless playback calls (M3U8, Key) with region or
 // default selectors directly to *amcore.Manager so its built-in same-region
-// load balancing and cross-region spillover pools remain active. Explicit
+// and EAFP cross-region load-balancing pools remain active. Explicit
 // single-account selectors and unit-test mock seams continue through
 // runLocalWithFailover.
 func runPooledLocal[T any](
@@ -1097,9 +1127,9 @@ func (c *Client) nativeLyrics(ctx context.Context, adamID string, opts amcore.Ly
 	return c.mgr.Lyrics(ctx, adamID, opts)
 }
 
-// WarmCrossRegionEligibility pre-checks catalog asset fingerprint parity across
-// loaded storefronts for targetSongs so the in-process engine can safely spill
-// over M3U8 and FairPlay Key requests when the target storefront is saturated.
+// WarmCrossRegionEligibility pre-checks cross-region eligibility across loaded
+// storefronts for targetSongs (under CrossRegionEAFP, peer storefronts are
+// checked by exact song adamID and playable asset availability).
 func (c *Client) WarmCrossRegionEligibility(ctx context.Context, storefront string, targetSongs []ampapi.Song) error {
 	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
 		return nil
@@ -1108,6 +1138,33 @@ func (c *Client) WarmCrossRegionEligibility(ctx context.Context, storefront stri
 		return nil
 	}
 	return c.mgr.WarmCrossRegionEligibilityWithTarget(ctx, storefront, targetSongs)
+}
+
+// NoteTargetCatalog attests target-storefront playability for songs already
+// fetched from storefront's AMP catalog (zero HTTP calls) so CrossRegionEAFP
+// preserves the target storefront's availability boundary without upfront peer
+// catalog queries.
+func (c *Client) NoteTargetCatalog(storefront string, targetSongs []ampapi.Song) {
+	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
+		return
+	}
+	if _, ok := c.routeRemote(amcore.WithAccount(context.Background(), storefront)); ok {
+		return
+	}
+	c.mgr.NoteTargetCatalog(storefront, targetSongs)
+}
+
+// WarmCrossRegionPeer verifies exact song adamID and playable asset
+// availability for targetSongs against a single peer storefront on demand
+// (used by EAFP jobs after a peer regional refusal).
+func (c *Client) WarmCrossRegionPeer(ctx context.Context, storefront, peerRegion string, targetSongs []ampapi.Song) error {
+	if c == nil || c.mgr == nil || len(targetSongs) == 0 {
+		return nil
+	}
+	if _, ok := c.routeRemote(amcore.WithAccount(ctx, storefront)); ok {
+		return nil
+	}
+	return c.mgr.WarmCrossRegionPeerWithTarget(ctx, storefront, peerRegion, targetSongs)
 }
 
 // M3U8 returns the device master HLS playlist URL for adamID.
