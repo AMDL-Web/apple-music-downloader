@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 )
 
 func TestSongsBatchChunksAt64AndPopulatesCache(t *testing.T) {
@@ -171,6 +171,10 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 // identical misses coalesce into a single upstream request.
 func TestCatalogClientCoalescesConcurrentSongMetadata(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testCatalogClientCoalescesConcurrentSongMetadata)
+}
+
+func testCatalogClientCoalescesConcurrentSongMetadata(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var fetches atomic.Int32
@@ -199,7 +203,7 @@ func TestCatalogClientCoalescesConcurrentSongMetadata(t *testing.T) {
 		}
 		errB <- err
 	}()
-	time.Sleep(15 * time.Millisecond)
+	synctest.Wait()
 
 	cancelA()
 	if err := <-errA; err != context.Canceled {
@@ -219,6 +223,10 @@ func TestCatalogClientCoalescesConcurrentSongMetadata(t *testing.T) {
 
 func TestAccountStorefrontCoalescesConcurrentMisses(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testAccountStorefrontCoalescesConcurrentMisses)
+}
+
+func testAccountStorefrontCoalescesConcurrentMisses(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
@@ -249,7 +257,7 @@ func TestAccountStorefrontCoalescesConcurrentMisses(t *testing.T) {
 		})
 	}
 	<-started
-	time.Sleep(10 * time.Millisecond)
+	synctest.Wait()
 	close(release)
 	wg.Wait()
 	close(errs)

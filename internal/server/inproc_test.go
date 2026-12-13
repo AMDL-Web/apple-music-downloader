@@ -9,11 +9,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestInprocGateDrainsInFlightBeforeBaseCancel(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testInprocGateDrainsInFlightBeforeBaseCancel)
+}
+
+func testInprocGateDrainsInFlightBeforeBaseCancel(t *testing.T) {
 
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
@@ -55,10 +60,11 @@ func TestInprocGateDrainsInFlightBeforeBaseCancel(t *testing.T) {
 		waitDone <- gate.wait(ctx)
 	}()
 
+	synctest.Wait()
 	select {
 	case err := <-waitDone:
 		t.Fatalf("wait returned before in-flight handler finished: %v", err)
-	case <-time.After(25 * time.Millisecond):
+	default:
 	}
 
 	close(release)
@@ -75,6 +81,10 @@ func TestInprocGateDrainsInFlightBeforeBaseCancel(t *testing.T) {
 
 func TestInprocGateCancelsStuckHandlerWithBaseContext(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testInprocGateCancelsStuckHandlerWithBaseContext)
+}
+
+func testInprocGateCancelsStuckHandlerWithBaseContext(t *testing.T) {
 
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	entered := make(chan struct{})
@@ -98,8 +108,8 @@ func TestInprocGateCancelsStuckHandlerWithBaseContext(t *testing.T) {
 	gate.close()
 	shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancelShort()
-	if err := gate.wait(shortCtx); err == nil {
-		t.Fatal("wait succeeded while handler was still blocked")
+	if err := gate.wait(shortCtx); err != context.DeadlineExceeded {
+		t.Fatalf("wait with blocked handler = %v, want deadline exceeded", err)
 	}
 
 	cancelBase()
