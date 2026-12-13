@@ -42,6 +42,7 @@ var migrations = []migrationStep{
 	{10, 11, migrateTo11}, // persisted alac_damage JSON on run_items and files + backfill from alac_repaired events
 	{11, 12, migrateTo12}, // persisted codec_fallback JSON on run_items and files + backfill from codec_fallback events
 	{12, 13, migrateTo13}, // runtime_config, config_meta, webhook_hooks tables for SQLite SSOT
+	{13, 14, migrateTo14}, // accounts.enabled per-account master switch
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

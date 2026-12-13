@@ -52,6 +52,13 @@ type accountPrioritySyncer interface {
 	SetAccountOrder(ids []string)
 }
 
+// accountSchedulingSyncer is optionally implemented by *wrapper.Client so the
+// native engine excludes accounts whose Scheduling switch is off from pooled
+// playback scheduling (same-region load balancing and cross-region EAFP).
+type accountSchedulingSyncer interface {
+	SetSchedulingExcluded(ids []string)
+}
+
 // errNotReady is a discovery that found the wrapper not ready; it is tried
 // again soon.
 var errNotReady = errors.New("the Apple Music engine is not ready; accounts will be read again shortly")
@@ -357,23 +364,30 @@ func (s *Service) pushLocked(ctx context.Context) error {
 }
 
 func (s *Service) syncWrapperOrder(accounts []domain.Account) {
-	syncer, ok := s.wrapper.(accountPrioritySyncer)
-	if !ok || syncer == nil {
-		return
-	}
-	ids := make([]string, 0, len(accounts))
-	for _, a := range accounts {
-		if a.State == domain.AccountActive && a.ID != "" {
-			ids = append(ids, a.ID)
+	if syncer, ok := s.wrapper.(accountPrioritySyncer); ok && syncer != nil {
+		ids := make([]string, 0, len(accounts))
+		for _, a := range accounts {
+			if a.State == domain.AccountActive && a.Enabled && a.ID != "" {
+				ids = append(ids, a.ID)
+			}
 		}
+		syncer.SetAccountOrder(ids)
 	}
-	syncer.SetAccountOrder(ids)
+	if syncer, ok := s.wrapper.(accountSchedulingSyncer); ok && syncer != nil {
+		excluded := make([]string, 0, len(accounts))
+		for _, a := range accounts {
+			if a.State == domain.AccountActive && !a.Enabled && a.ID != "" {
+				excluded = append(excluded, a.ID)
+			}
+		}
+		syncer.SetSchedulingExcluded(excluded)
+	}
 }
 
 func providerAccounts(accounts []domain.Account) []usertoken.Account {
 	out := make([]usertoken.Account, 0, len(accounts))
 	for _, a := range accounts {
-		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive})
+		out = append(out, usertoken.Account{ID: a.ID, Region: a.Region, Position: a.Position, Active: a.State == domain.AccountActive && a.Enabled})
 	}
 	return out
 }

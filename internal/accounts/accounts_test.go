@@ -22,6 +22,7 @@ type fakeWrapper struct {
 	loggedOut []string
 	logoutErr error
 	orders    [][]string
+	excluded  [][]string
 }
 
 func (f *fakeWrapper) Status(context.Context) (wrapper.Status, error) { return f.status, f.err }
@@ -33,6 +34,10 @@ func (f *fakeWrapper) LogoutAccount(_ context.Context, id string) error {
 
 func (f *fakeWrapper) SetAccountOrder(ids []string) {
 	f.orders = append(f.orders, append([]string(nil), ids...))
+}
+
+func (f *fakeWrapper) SetSchedulingExcluded(ids []string) {
+	f.excluded = append(f.excluded, append([]string(nil), ids...))
 }
 
 func newService(t *testing.T, w *fakeWrapper, cfg config.Config) (*Service, *db.Store, *usertoken.Provider) {
@@ -275,5 +280,62 @@ func TestDeviceLimitReachedPropagatesToAccountList(t *testing.T) {
 	}
 	if len(list) != 2 || !list[0].DeviceLimitReached || list[0].NeedsLogin || list[1].DeviceLimitReached {
 		t.Fatalf("accounts = %+v, want cn-1 DeviceLimitReached=true NeedsLogin=false", list)
+	}
+}
+
+func TestEnabledMasterSwitchSyncsWrapperAndTokens(t *testing.T) {
+	t.Parallel()
+	w := &fakeWrapper{status: manager(
+		wrapper.Instance{ID: "cn-main", Region: "cn", Name: "main@example.com", Ready: true},
+		wrapper.Instance{ID: "jp-alt", Region: "jp", Name: "jp@example.com", Ready: true},
+	)}
+	s, _, tokens := newService(t, w, config.Default())
+	ctx := context.Background()
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.excluded) == 0 || len(w.excluded[len(w.excluded)-1]) != 0 {
+		t.Fatalf("initial excluded = %v, want empty", w.excluded)
+	}
+	if !tokens.Serves("cn") {
+		t.Fatal("initial tokens should serve cn")
+	}
+
+	off := false
+	updated, err := s.Update(ctx, "cn-main", db.AccountPatch{Enabled: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Enabled {
+		t.Fatalf("updated.Enabled = true, want false")
+	}
+	if got := w.excluded[len(w.excluded)-1]; !slices.Equal(got, []string{"cn-main"}) {
+		t.Fatalf("after disable excluded = %v, want [cn-main]", got)
+	}
+	if got := w.orders[len(w.orders)-1]; !slices.Equal(got, []string{"jp-alt"}) {
+		t.Fatalf("after disable active order = %v, want [jp-alt]", got)
+	}
+	if tokens.Serves("cn") {
+		t.Fatal("disabled cn-main should no longer serve storefront cn in token provider")
+	}
+
+	// Re-loading from SQLite preserves the exclusion list and token state.
+	if err := s.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.excluded[len(w.excluded)-1]; !slices.Equal(got, []string{"cn-main"}) {
+		t.Fatalf("after Load excluded = %v, want [cn-main]", got)
+	}
+
+	// Turning enabled back on clears the exclusion and restores cn token routing.
+	on := true
+	if _, err := s.Update(ctx, "cn-main", db.AccountPatch{Enabled: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.excluded[len(w.excluded)-1]; len(got) != 0 {
+		t.Fatalf("after re-enable excluded = %v, want empty", got)
+	}
+	if !tokens.Serves("cn") {
+		t.Fatal("re-enabled cn-main should serve storefront cn again")
 	}
 }

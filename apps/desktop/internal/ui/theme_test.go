@@ -394,7 +394,7 @@ func TestLiveThemeSwitchPreservesFocusInputAndToggleAnimation(t *testing.T) {
 	// 2. Switching Dark -> Light on the exact same Sync tick as toggling an
 	// account switch must keep animating the switch (Made == 0, no snap).
 	aa, att := accountsSettings([]client.Account{
-		{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+		{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
 	})
 	t.Cleanup(att.Close)
 	att.SetScale(1)

@@ -51,9 +51,10 @@ func TestEachEnabledAccountSyncsWithItsOwnTokenAndPin(t *testing.T) {
 	store := perAccountStore{"jp": {anchor: toEntries(songs[2 : 2+anchorSize])}}
 	jobs := &fakeSubmitter{}
 	accounts := fakeAccounts{
-		{ID: "us", Region: "us", Position: 0, LibrarySync: false, State: domain.AccountActive},
-		{ID: "jp", Region: "jp", Position: 1, LibrarySync: true, State: domain.AccountActive},
-		{ID: "kr", Region: "kr", Position: 2, LibrarySync: true, State: domain.AccountMissing},
+		{ID: "us", Region: "us", Position: 0, Enabled: true, LibrarySync: false, State: domain.AccountActive},
+		{ID: "jp", Region: "jp", Position: 1, Enabled: true, LibrarySync: true, State: domain.AccountActive},
+		{ID: "kr", Region: "kr", Position: 2, Enabled: true, LibrarySync: true, State: domain.AccountMissing},
+		{ID: "cn", Region: "cn", Position: 3, Enabled: false, LibrarySync: true, State: domain.AccountActive},
 	}
 	tokens := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat(strings.ToUpper(id[:1]), 100), nil })
 	tokens.SetAccounts([]usertoken.Account{{ID: "us", Region: "us", Active: true}, {ID: "jp", Region: "jp", Position: 1, Active: true}})
@@ -68,12 +69,15 @@ func TestEachEnabledAccountSyncsWithItsOwnTokenAndPin(t *testing.T) {
 	if len(jobs.batches) != 1 || len(jobs.batches[0]) != 2 || jobs.storefronts[0] != "jp" {
 		t.Fatalf("batches = %v storefronts = %v, want two jp albums", jobs.batches, jobs.storefronts)
 	}
-	if store["us"] != nil || store["kr"] != nil {
-		t.Fatal("an account with its switch off, or missing, was read")
+	if store["us"] != nil || store["kr"] != nil || store["cn"] != nil {
+		t.Fatal("an account with its switch off, disabled, or missing was read")
 	}
 	st, err := w.Status(context.Background())
-	if err != nil || len(st.Accounts) != 3 {
+	if err != nil || len(st.Accounts) != 4 {
 		t.Fatalf("status = %+v, %v", st, err)
+	}
+	if st.Accounts[3].Enabled {
+		t.Fatalf("disabled account cn reported library_sync enabled=true: %+v", st.Accounts[3])
 	}
 	if jp := st.Accounts[1]; jp.AccountID != "jp" || !jp.Enabled || jp.LastSubmitted != 2 || jp.Region != "jp" {
 		t.Fatalf("jp status = %+v", jp)

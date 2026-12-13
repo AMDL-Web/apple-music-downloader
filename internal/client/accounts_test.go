@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -45,6 +46,13 @@ func TestFindAccount(t *testing.T) {
 	if _, err := FindAccount(nil, ""); err == nil {
 		t.Error("no account has no default")
 	}
+	withDisabledFirst := []Account{
+		{ID: "cn", Region: "cn", Position: 0, Default: false, Enabled: false, State: AccountActive},
+		{ID: "jp", Region: "jp", Position: 1, Default: true, Enabled: true, State: AccountActive},
+	}
+	if got, err := FindAccount(withDisabledFirst, ""); err != nil || got.ID != "jp" {
+		t.Errorf("FindAccount(disabled first, \"\") = %q, %v; want jp", got.ID, err)
+	}
 }
 
 func TestAccountCallsTheSpecRoutes(t *testing.T) {
@@ -56,9 +64,9 @@ func TestAccountCallsTheSpecRoutes(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts":
-			_, _ = w.Write([]byte(`{"accounts":[{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`))
+			_, _ = w.Write([]byte(`{"accounts":[{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"enabled":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`))
 		case r.Method == http.MethodPatch:
-			_, _ = w.Write([]byte(`{"id":"a1","name":"","region":"us","position":0,"default":true,"library_sync":false,"apple_library":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}`))
+			_, _ = w.Write([]byte(`{"id":"a1","name":"","region":"us","position":0,"default":true,"enabled":true,"library_sync":false,"apple_library":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}`))
 		case r.Method == http.MethodDelete:
 			_, _ = w.Write([]byte(`{"deleted":"a/1","logged_out":true}`))
 		default:
@@ -128,8 +136,8 @@ func TestResolveAccountsRewritesOnlyWhatIsThere(t *testing.T) {
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		writeJSON(w, http.StatusOK, `{"accounts":[`+
-			`{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false},`+
-			`{"id":"b2","name":"b@icloud.com","region":"jp","position":1,"default":false,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`)
+			`{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"enabled":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false},`+
+			`{"id":"b2","name":"b@icloud.com","region":"jp","position":1,"default":false,"enabled":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`)
 	}))
 	ctx := context.Background()
 	v := map[string]any{"kind": "albums", "limit": 5}
@@ -143,5 +151,23 @@ func TestResolveAccountsRewritesOnlyWhatIsThere(t *testing.T) {
 	v = map[string]any{"account_id": "nowhere"}
 	if err := c.ResolveAccounts(ctx, v); err == nil {
 		t.Fatal("an unknown reference should fail")
+	}
+}
+
+func TestAccountUnmarshalDefaultsEnabledWhenOmitted(t *testing.T) {
+	t.Parallel()
+	var omitted Account
+	if err := json.Unmarshal([]byte(`{"id":"a1","state":"active"}`), &omitted); err != nil {
+		t.Fatalf("unmarshal omitted: %v", err)
+	}
+	if !omitted.Enabled {
+		t.Fatal("missing enabled field should default to true for older servers")
+	}
+	var disabled Account
+	if err := json.Unmarshal([]byte(`{"id":"a1","enabled":false,"state":"active"}`), &disabled); err != nil {
+		t.Fatalf("unmarshal disabled: %v", err)
+	}
+	if disabled.Enabled {
+		t.Fatal("explicit enabled=false should stay false")
 	}
 }

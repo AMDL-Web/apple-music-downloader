@@ -8,6 +8,7 @@ import {
   deviceSlotTitle,
   deviceSlotMeta,
 } from '../static/js/lib/settings-account.js';
+import { accountRegions, appleLibraryOn, defaultAppleAccount } from '../static/js/lib/accounts.js';
 
 test('subscriptionBadgeView maps active, expired, inactive, and unknown states', () => {
   const active = subscriptionBadgeView({ active: true, state: 'active', expires_at: '2027-01-15T00:00:00Z' });
@@ -61,4 +62,23 @@ test('wrapperErrorText preserves cleaned backend detail for authentication_faile
   }, 'login');
   assert.match(fallback401.message, /Apple did not accept/);
   assert.equal(fallback401.detail, 'auth: load bag: dial tcp: no such host');
+});
+
+test('account helpers skip disabled accounts when selecting regions and default Apple library', () => {
+  const accounts = {
+    accounts: [
+      { id: 'cn', region: 'cn', state: 'active', enabled: false, default: false, apple_library: true },
+      { id: 'jp', region: 'jp', state: 'active', enabled: true, default: true, apple_library: false },
+    ],
+  };
+  assert.equal(appleLibraryOn(accounts), false);
+  assert.deepEqual(accountRegions(accounts), { regions: ['jp'], fallback: 'jp' });
+
+  const status = {
+    accounts: [
+      { account_id: 'cn', default: false, enabled: false },
+      { account_id: 'jp', default: true, enabled: true },
+    ],
+  };
+  assert.equal(defaultAppleAccount(status).account_id, 'jp');
 });

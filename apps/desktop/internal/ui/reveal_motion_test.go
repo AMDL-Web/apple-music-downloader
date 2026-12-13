@@ -77,7 +77,7 @@ func TestLibrarySyncBannerCollapsesSmoothly(t *testing.T) {
 	s := a.Store
 	s.Loaded = true
 	s.Conn.Phase = client.Live
-	s.Server.Accounts = []client.Account{{ID: "cn", Name: "cn@example.com", Region: "cn", Default: true, State: client.AccountActive, AppleLibrary: true}}
+	s.Server.Accounts = []client.Account{{ID: "cn", Name: "cn@example.com", Region: "cn", Default: true, Enabled: true, State: client.AccountActive, AppleLibrary: true}}
 	s.Library.AppleKind = "albums"
 	s.Library.AppleAccount = "cn"
 	s.Library.AppleStatus = store.SearchReady
@@ -160,7 +160,7 @@ func TestOfflineBannerCollapsesSmoothly(t *testing.T) {
 	s := a.Store
 	s.Loaded = true
 	s.Conn.Phase = client.Live
-	s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, State: client.AccountActive, AppleLibrary: true}}
+	s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, Enabled: true, State: client.AccountActive, AppleLibrary: true}}
 	s.Library.AppleKind = "albums"
 	s.Library.AppleAccount = "cn"
 	s.Library.AppleStatus = store.SearchReady
@@ -334,8 +334,8 @@ func TestSyncGuideStaleCardCollapsesSmoothly(t *testing.T) {
 	s.Loaded = true
 	s.Config.Values = map[string]any{"library_sync.enabled": false}
 	s.Server.Accounts = []client.Account{
-		{ID: "cn", Name: "cn@example.com", Region: "cn", Default: true, State: client.AccountActive},
-		{ID: "jp", Name: "jp@example.com", Region: "jp", State: client.AccountActive},
+		{ID: "cn", Name: "cn@example.com", Region: "cn", Default: true, Enabled: true, State: client.AccountActive},
+		{ID: "jp", Name: "jp@example.com", Region: "jp", Enabled: true, State: client.AccountActive},
 	}
 	s.Server.Sync = &client.LibrarySync{
 		Accounts: []client.LibrarySyncAccount{
@@ -387,7 +387,7 @@ func TestRevealMotionRespectsReduceMotion(t *testing.T) {
 	s := a.Store
 	s.Loaded = true
 	s.Conn.Phase = client.Live
-	s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, State: client.AccountActive, AppleLibrary: true}}
+	s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, Enabled: true, State: client.AccountActive, AppleLibrary: true}}
 	s.Library.AppleKind = "albums"
 	s.Library.AppleAccount = "cn"
 	s.Library.AppleStatus = store.SearchReady

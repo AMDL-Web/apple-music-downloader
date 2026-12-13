@@ -1720,6 +1720,10 @@
   flex: none;
 }
 
+.account-row.is-disabled .account-name {
+  color: var(--text-secondary);
+}
+
 .devices-dialog {
   width: min(540px, calc(100vw - 2 * var(--s-4)));
   max-height: min(600px, calc(100dvh - 2 * var(--s-4)));

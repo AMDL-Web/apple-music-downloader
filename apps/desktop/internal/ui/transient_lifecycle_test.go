@@ -66,7 +66,7 @@ func TestTransientSingleFrameLifecyclesWithMotionEnabled(t *testing.T) {
 		a.PageMotion = true
 		a.Screen = ScreenLibrary
 		s := a.Store
-		s.Server.Accounts = []client.Account{{ID: "a1", Region: "us", Default: true, AppleLibrary: true}}
+		s.Server.Accounts = []client.Account{{ID: "a1", Region: "us", Default: true, Enabled: true, AppleLibrary: true}}
 		s.Library.AppleStatus = store.SearchReady
 		s.Library.AppleKind = "albums"
 		it := domain.AppleLibraryItem{

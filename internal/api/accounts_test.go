@@ -241,3 +241,36 @@ func TestAccountSubscriptionAndDeviceSlots(t *testing.T) {
 
 	assertErrorCode(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/missing/devices", ""), http.StatusNotFound, CodeAccountNotFound)
 }
+
+func TestUpdateAccountEnabled(t *testing.T) {
+	t.Parallel()
+	server := newServer(t, Deps{})
+	if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
+		Seen: []db.SeenAccount{{ID: "cn-id", Name: "c@icloud.com", Region: "cn"}}, Complete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Routes()
+
+	listed := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts", "").Body.Bytes())
+	first := listed["accounts"].([]any)[0].(map[string]any)
+	if first["enabled"] != true {
+		t.Fatalf("initial enabled = %v, want true", first["enabled"])
+	}
+
+	rec := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/cn-id", `{"enabled":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH enabled=false: %d %s", rec.Code, rec.Body)
+	}
+	if got := decodeBody(t, rec.Body.Bytes())["enabled"]; got != false {
+		t.Fatalf("patched enabled = %v, want false", got)
+	}
+
+	rec = requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/cn-id", `{"enabled":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH enabled=true: %d %s", rec.Code, rec.Body)
+	}
+	if got := decodeBody(t, rec.Body.Bytes())["enabled"]; got != true {
+		t.Fatalf("re-enabled enabled = %v, want true", got)
+	}
+}

@@ -50,12 +50,15 @@ type Backend struct {
 	lastOrder int64
 	config    map[string]any
 	// pending are the restart keys PUT changed since the last restart.
-	pending   map[string]bool
-	signedIn  bool
-	sinceFeed time.Duration
-	feeds     map[chan domain.DownloadFeedMessage]bool
-	covers    map[string][]byte
-	hooks     client.Hooks
+	pending        map[string]bool
+	signedIn       bool
+	accountEnabled bool
+	accountSync    bool
+	accountApple   bool
+	sinceFeed      time.Duration
+	feeds          map[chan domain.DownloadFeedMessage]bool
+	covers         map[string][]byte
+	hooks          client.Hooks
 	// paused and removed are the album records paused and removed from
 	// amdl; check is the last disk check.
 	paused, removed map[string]bool
@@ -78,7 +81,7 @@ type job struct {
 // New returns a backend whose clock is now, with its jobs as they stand at
 // that moment: two running, one waiting, some finished, one failed.
 func New(now func() time.Time) *Backend {
-	b := &Backend{now: now, signedIn: true, pending: map[string]bool{}, feeds: map[chan domain.DownloadFeedMessage]bool{}, covers: map[string][]byte{}, hooks: demoHooks(),
+	b := &Backend{now: now, signedIn: true, accountEnabled: true, accountSync: true, accountApple: true, pending: map[string]bool{}, feeds: map[chan domain.DownloadFeedMessage]bool{}, covers: map[string][]byte{}, hooks: demoHooks(),
 		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade()}
 	view, err := config.MutableView(config.Default())
 	if err != nil {

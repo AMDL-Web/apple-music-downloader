@@ -519,6 +519,30 @@ func TestAppleLibraryBulkDownloadEnqueuesDemoJobs(t *testing.T) {
 	}
 }
 
+func TestPatchAccountPersistsSwitchesInDemo(t *testing.T) {
+	t.Parallel()
+	_, c, _ := newDemo(t)
+	ctx := context.Background()
+
+	list, err := c.ListAccounts(ctx)
+	if err != nil || len(list.Accounts) == 0 || !list.Accounts[0].Enabled {
+		t.Fatalf("initial demo accounts = %+v, %v", list.Accounts, err)
+	}
+	id := list.Accounts[0].ID
+	off := false
+	updated, err := c.UpdateAccount(ctx, id, client.AccountPatch{Enabled: &off})
+	if err != nil {
+		t.Fatalf("UpdateAccount enabled=false: %v", err)
+	}
+	if updated.Enabled {
+		t.Fatalf("updated account enabled = true, want false")
+	}
+	after, err := c.ListAccounts(ctx)
+	if err != nil || len(after.Accounts) == 0 || after.Accounts[0].Enabled {
+		t.Fatalf("persisted demo accounts = %+v, %v", after.Accounts, err)
+	}
+}
+
 // received reports whether c has a value ready, without waiting.
 func received[T any](c <-chan T) bool {
 	select {

@@ -1845,6 +1845,7 @@
   "accountAppleLibrary": "Browse library",
   "accountAppleLibraryTip": "Browse this account's Apple Music library in the Library tab",
   "accountStatusActive": "Active",
+  "accountStatusDisabled": "Disabled",
   "accountStatusMissing": "Missing",
   "accountStatusNeedsLogin": "Needs login",
   "accountDefault": "Default",
@@ -1873,6 +1874,8 @@
       }
     }
   },
+  "accountDisable": "Disable account",
+  "accountEnable": "Enable account",
   "accountMoreActionsFor": "More actions for {name}",
   "@accountMoreActionsFor": {
     "placeholders": {

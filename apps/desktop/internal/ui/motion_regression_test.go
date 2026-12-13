@@ -453,7 +453,7 @@ func TestMotionM3DocumentFlowBannersMonotonic(t *testing.T) {
 		s := a.Store
 		s.Loaded = true
 		s.Conn.Phase = client.Live
-		s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, State: client.AccountActive, AppleLibrary: true}}
+		s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, Enabled: true, State: client.AccountActive, AppleLibrary: true}}
 		s.Library.AppleKind = "albums"
 		s.Library.AppleAccount = "cn"
 		s.Library.AppleStatus = store.SearchReady
@@ -875,7 +875,7 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 		a.Store.Library.AppleKind = "albums"
 		a.Store.Library.AppleAccount = "cn"
 		a.Store.Library.AppleStatus = store.SearchReady
-		a.Store.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, State: client.AccountActive, AppleLibrary: true}}
+		a.Store.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, Enabled: true, State: client.AccountActive, AppleLibrary: true}}
 		items := make([]domain.AppleLibraryItem, 40)
 		for i := range items {
 			items[i] = domain.AppleLibraryItem{
@@ -1088,7 +1088,7 @@ func TestLayer5ExportMotionContactSheets(t *testing.T) {
 		s := a.Store
 		s.Loaded = true
 		s.Conn.Phase = client.Offline
-		s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, State: client.AccountActive, AppleLibrary: true}}
+		s.Server.Accounts = []client.Account{{ID: "cn", Region: "cn", Default: true, Enabled: true, State: client.AccountActive, AppleLibrary: true}}
 		s.Library.AppleKind = "albums"
 		s.Library.AppleAccount = "cn"
 		s.Library.AppleStatus = store.SearchReady

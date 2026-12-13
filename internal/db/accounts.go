@@ -14,7 +14,7 @@ import (
 // ErrAccountNotFound is returned when no account has the id.
 var ErrAccountNotFound = errors.New("account not found")
 
-const accountColumns = `id, name, region, position, library_sync, apple_library, state, added_at, seen_at`
+const accountColumns = `id, name, region, position, library_sync, apple_library, enabled, state, added_at, seen_at`
 
 func scanAccount(row jobScanner) (domain.Account, error) {
 	var (
@@ -22,7 +22,7 @@ func scanAccount(row jobScanner) (domain.Account, error) {
 		state, added string
 		seen         sql.NullString
 	)
-	if err := row.Scan(&a.ID, &a.Name, &a.Region, &a.Position, &a.LibrarySync, &a.AppleLibrary, &state, &added, &seen); err != nil {
+	if err := row.Scan(&a.ID, &a.Name, &a.Region, &a.Position, &a.LibrarySync, &a.AppleLibrary, &a.Enabled, &state, &added, &seen); err != nil {
 		return domain.Account{}, err
 	}
 	a.State = domain.AccountState(state)
@@ -178,19 +178,19 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				}
 				continue
 			}
-			position, librarySync, appleLibrary := next, false, true
+			position, librarySync, appleLibrary, enabled := next, false, true, true
 			var replacing *domain.Account
 			if old, ok := findMissingByName(seen.Name); ok {
 				replacing = &old
 				replacedMissing[old.ID] = true
-				position, librarySync, appleLibrary = old.Position, old.LibrarySync, old.AppleLibrary
+				position, librarySync, appleLibrary, enabled = old.Position, old.LibrarySync, old.AppleLibrary, old.Enabled
 			} else if seen.ID == adopt {
-				position, librarySync, appleLibrary = 0, d.AdoptLibrarySync, true
+				position, librarySync, appleLibrary, enabled = 0, d.AdoptLibrarySync, true, true
 			} else {
 				next++
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(`+accountColumns+`) VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-				seen.ID, seen.Name, region, position, librarySync, appleLibrary, stamp, stamp); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(`+accountColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+				seen.ID, seen.Name, region, position, librarySync, appleLibrary, enabled, stamp, stamp); err != nil {
 				return out, fmt.Errorf("add account %s: %w", seen.ID, err)
 			}
 			if replacing != nil {
@@ -233,6 +233,15 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 						return out, fmt.Errorf("mark account %s missing: %w", a.ID, err)
 					}
 				}
+			}
+		}
+		current, err := listAccounts(ctx, tx)
+		if err != nil {
+			return out, err
+		}
+		if promoted, changed := promoteEnabledDefault(current); changed {
+			if err := renumberAccounts(ctx, tx, promoted); err != nil {
+				return out, err
 			}
 		}
 		return out, nil
@@ -306,6 +315,7 @@ func (s *Store) ResetLegacyAccountsForMigration(ctx context.Context) error {
 
 // AccountPatch changes an account's switches or position; a nil field stays.
 type AccountPatch struct {
+	Enabled      *bool
 	LibrarySync  *bool
 	AppleLibrary *bool
 	// Position moves the account there, shifting the ones between; 0 makes
@@ -339,11 +349,26 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, p AccountPatch) (d
 				return domain.Account{}, err
 			}
 		}
+		if p.Enabled != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET enabled = ? WHERE id = ?`, *p.Enabled, id); err != nil {
+				return domain.Account{}, err
+			}
+			accounts[from].Enabled = *p.Enabled
+		}
+		order := accounts
+		orderChanged := false
 		if p.Position != nil {
-			to := min(max(*p.Position, 0), len(accounts)-1)
-			moved := accounts[from]
-			order := append(append([]domain.Account{}, accounts[:from]...), accounts[from+1:]...)
+			to := min(max(*p.Position, 0), len(order)-1)
+			moved := order[from]
+			order = append(append([]domain.Account{}, order[:from]...), order[from+1:]...)
 			order = append(order[:to], append([]domain.Account{moved}, order[to:]...)...)
+			orderChanged = true
+		}
+		if promoted, changed := promoteEnabledDefault(order); changed {
+			order = promoted
+			orderChanged = true
+		}
+		if orderChanged {
 			if err := renumberAccounts(ctx, tx, order); err != nil {
 				return domain.Account{}, err
 			}
@@ -351,6 +376,40 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, p AccountPatch) (d
 		a, err := scanAccount(tx.QueryRowContext(ctx, `SELECT `+accountColumns+` FROM accounts WHERE id = ?`, id))
 		return a, err
 	})
+}
+
+// promoteEnabledDefault keeps position 0 on an enabled account whenever one
+// exists (preferring an active enabled account over a missing one), so
+// disabling or deleting the default account hands the default role to the next
+// usable account immediately.
+func promoteEnabledDefault(order []domain.Account) ([]domain.Account, bool) {
+	if len(order) <= 1 || order[0].Enabled {
+		return order, false
+	}
+	promote := -1
+	for i := 1; i < len(order); i++ {
+		if order[i].Enabled && order[i].State == domain.AccountActive {
+			promote = i
+			break
+		}
+	}
+	if promote < 0 {
+		for i := 1; i < len(order); i++ {
+			if order[i].Enabled {
+				promote = i
+				break
+			}
+		}
+	}
+	if promote <= 0 {
+		return order, false
+	}
+	picked := order[promote]
+	next := make([]domain.Account, 0, len(order))
+	next = append(next, picked)
+	next = append(next, order[:promote]...)
+	next = append(next, order[promote+1:]...)
+	return next, true
 }
 
 // renumberAccounts stores order's positions as 0, 1, 2 and so on.
@@ -389,6 +448,9 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 		rest, err := listAccounts(ctx, tx)
 		if err != nil {
 			return struct{}{}, err
+		}
+		if promoted, changed := promoteEnabledDefault(rest); changed {
+			rest = promoted
 		}
 		return struct{}{}, renumberAccounts(ctx, tx, rest)
 	})

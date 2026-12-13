@@ -24,6 +24,7 @@ func accountsSetCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return nil
 		})
 	}
+	switchFlag("enabled", "enabled", "enable or pause this account across scheduling, library sync and Apple library")
 	switchFlag("library-sync", "library_sync", "poll the account's library for new albums to download")
 	switchFlag("apple-library", "apple_library", "keep a local copy of the account's Apple Music library")
 	makeDefault := fs.Bool("default", false, "make it the default account, position 0")
@@ -37,7 +38,7 @@ func accountsSetCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	})
 	return func(e *env, args []string) error {
 		if len(args) != 1 {
-			return usageErr("usage: amdl accounts set <account_id> [--library-sync on|off] [--apple-library on|off] [--default]")
+			return usageErr("usage: amdl accounts set <account_id> [--enabled on|off] [--library-sync on|off] [--apple-library on|off] [--default]")
 		}
 		if *makeDefault {
 			if _, ok := values["position"]; ok {
@@ -46,7 +47,7 @@ func accountsSetCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			values["position"] = 0
 		}
 		if len(values) == 0 {
-			return usageErr("nothing to change; give --library-sync, --apple-library or --default")
+			return usageErr("nothing to change; give --enabled, --library-sync, --apple-library or --default")
 		}
 		values["account_id"] = args[0]
 		if err := e.c.ResolveAccounts(e.ctx, values); err != nil {

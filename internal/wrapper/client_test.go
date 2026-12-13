@@ -467,3 +467,37 @@ func TestLoginAndTwoStepFailuresLogSanitizedDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestSetSchedulingExcludedFiltersPooledLocalCandidates(t *testing.T) {
+	t.Parallel()
+	c := &Client{
+		localAccountsFn: func() []amcore.AccountInfo {
+			return []amcore.AccountInfo{
+				{ID: "cn-main", Name: "main@example.com", Region: "cn", Ready: true, Default: true},
+				{ID: "cn-alt", Name: "alt@example.com", Region: "cn", Ready: true},
+			}
+		},
+	}
+	c.SetAccountOrder([]string{"cn-main", "cn-alt"})
+	c.SetSchedulingExcluded([]string{"cn-main"})
+
+	// Region selector omits excluded cn-main when cn-alt is enabled.
+	got, explicit := c.localCandidates("cn")
+	if explicit || len(got) != 1 || got[0] != "cn-alt" {
+		t.Fatalf("localCandidates(cn) = %v (explicit=%v), want [cn-alt]", got, explicit)
+	}
+	// Explicit single-account selector still resolves to excluded cn-main.
+	got, explicit = c.localCandidates("cn-main")
+	if !explicit || len(got) != 1 || got[0] != "cn-main" {
+		t.Fatalf("localCandidates(cn-main) = %v (explicit=%v), want [cn-main] explicit", got, explicit)
+	}
+	// When every account in the region is excluded, no pooled candidate remains.
+	c.SetSchedulingExcluded([]string{"cn-main", "cn-alt"})
+	got, explicit = c.localCandidates("cn")
+	if explicit || len(got) != 0 {
+		t.Fatalf("localCandidates(cn all excluded) = %v (explicit=%v), want empty", got, explicit)
+	}
+	if c.hasReadyLocalAccount("cn") {
+		t.Fatal("hasReadyLocalAccount(cn) = true when all cn accounts are excluded, want false")
+	}
+}

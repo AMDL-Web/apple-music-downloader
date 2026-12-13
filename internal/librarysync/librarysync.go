@@ -170,7 +170,7 @@ func New(cfg *config.Store, tokens *usertoken.Provider, accounts Accounts, libra
 // Accounts.
 func (w *Watcher) listAccounts(ctx context.Context) ([]domain.Account, error) {
 	if w.accounts == nil {
-		return []domain.Account{{ID: w.tokens.DefaultAccount(), LibrarySync: true, State: domain.AccountActive}}, nil
+		return []domain.Account{{ID: w.tokens.DefaultAccount(), Enabled: true, LibrarySync: true, State: domain.AccountActive}}, nil
 	}
 	return w.accounts.List(ctx)
 }
@@ -226,7 +226,7 @@ func (w *Watcher) tick(ctx context.Context) {
 			return
 		}
 		st := w.state(a.ID)
-		if !cfg.LibrarySync.Enabled || !a.LibrarySync || a.State != domain.AccountActive {
+		if !cfg.LibrarySync.Enabled || !a.Enabled || !a.LibrarySync || a.State != domain.AccountActive {
 			st.lastRun = time.Time{} // re-enabling polls promptly, not a full interval later
 			st.noteIdle("")
 			continue
@@ -435,7 +435,7 @@ func (w *Watcher) Status(ctx context.Context) (Status, error) {
 		w.ensureAnchorLoaded(ctx, st)
 		st.mu.Lock()
 		out.Accounts = append(out.Accounts, AccountStatus{
-			AccountID: a.ID, Name: a.Name, Region: a.Region, Enabled: a.LibrarySync,
+			AccountID: a.ID, Name: a.Name, Region: a.Region, Enabled: a.Enabled && a.LibrarySync,
 			AnchorSize:     st.anchorSize,
 			LastPollAt:     st.lastPollAt,
 			LastError:      st.lastError,

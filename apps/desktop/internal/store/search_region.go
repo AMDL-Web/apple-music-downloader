@@ -18,7 +18,7 @@ func (s *Store) SearchRegions() []string {
 	var out []string
 	for _, a := range s.Server.Accounts {
 		r := strings.ToLower(strings.TrimSpace(a.Region))
-		if a.State == client.AccountMissing || r == "" || slices.Contains(out, r) {
+		if a.State == client.AccountMissing || !a.Enabled || r == "" || slices.Contains(out, r) {
 			continue
 		}
 		if a.Default {

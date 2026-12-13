@@ -403,7 +403,7 @@ func TestEnableLibrarySyncResetsAnchorBeforeEnabling(t *testing.T) {
 			mu.Lock()
 			order = append(order, r.Method+" "+r.URL.Path)
 			mu.Unlock()
-			testkit.Reply(w, http.StatusOK, client.Account{ID: "a1", LibrarySync: true, AppleLibrary: true, State: client.AccountActive})
+			testkit.Reply(w, http.StatusOK, client.Account{ID: "a1", Enabled: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
 			mu.Lock()
 			order = append(order, r.Method+" "+r.URL.Path)
@@ -417,7 +417,7 @@ func TestEnableLibrarySyncResetsAnchorBeforeEnabling(t *testing.T) {
 		}
 	})
 	s, settle := live(t, mux)
-	s.Server.Accounts = []client.Account{{ID: "a1", LibrarySync: false, AppleLibrary: true, State: client.AccountActive}}
+	s.Server.Accounts = []client.Account{{ID: "a1", Enabled: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive}}
 	s.Server.Sync = &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "a1", AnchorSize: 50}}}
 	s.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": false}}
 
@@ -469,7 +469,7 @@ func TestEnableLibrarySyncAbortsWhenAnchorResetFails(t *testing.T) {
 		}
 	})
 	s, settle := live(t, mux)
-	s.Server.Accounts = []client.Account{{ID: "a1", LibrarySync: false, State: client.AccountActive}}
+	s.Server.Accounts = []client.Account{{ID: "a1", Enabled: true, LibrarySync: false, State: client.AccountActive}}
 	s.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": false}}
 
 	s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})

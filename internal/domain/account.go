@@ -30,8 +30,13 @@ type Account struct {
 	// wrapper does not say.
 	Name string `json:"name"`
 	// Region is the account's storefront, lower case; empty while unknown.
-	Region       string       `json:"region"`
-	Position     int          `json:"position"`
+	Region   string `json:"region"`
+	Position int    `json:"position"`
+	// Enabled is the per-account master switch. Turning it off pauses the
+	// account across pooled playback/download scheduling, library sync, Apple
+	// library syncing/browsing, and automatic token/storefront routing while
+	// keeping its stored sub-switches and login intact. Default true.
+	Enabled      bool         `json:"enabled"`
 	LibrarySync  bool         `json:"library_sync"`
 	AppleLibrary bool         `json:"apple_library"`
 	State        AccountState `json:"state"`

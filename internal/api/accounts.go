@@ -48,7 +48,7 @@ type manualTokenResponse struct {
 }
 
 func (s *Server) accountResponse(a domain.Account) accountResponse {
-	return accountResponse{Account: a, Default: a.Position == 0, MediaUserToken: s.accountToken(a.ID)}
+	return accountResponse{Account: a, Default: a.Position == 0 && a.Enabled, MediaUserToken: s.accountToken(a.ID)}
 }
 
 func (s *Server) accountToken(id string) accountTokenResponse {
@@ -76,7 +76,7 @@ func (s *Server) findAccount(ctx context.Context, id string) (domain.Account, bo
 		}
 	}
 	if id == domain.ImplicitAccountID {
-		return domain.Account{ID: id, Position: 0, State: domain.AccountActive}, true, nil
+		return domain.Account{ID: id, Position: 0, Enabled: true, State: domain.AccountActive}, true, nil
 	}
 	return domain.Account{}, false, nil
 }
@@ -164,11 +164,12 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
 }
 
-// updateAccount answers PATCH /accounts/{account_id}: the account's library
-// sync and Apple library switches, and its position (0 makes it the
-// default).
+// updateAccount answers PATCH /accounts/{account_id}: the account's master
+// enabled switch, library sync and Apple library switches, and its position
+// (0 makes it the default).
 func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Enabled      *bool `json:"enabled"`
 		LibrarySync  *bool `json:"library_sync"`
 		AppleLibrary *bool `json:"apple_library"`
 		Position     *int  `json:"position"`
@@ -176,8 +177,8 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
-	if req.LibrarySync == nil && req.AppleLibrary == nil && req.Position == nil {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "give library_sync, apple_library or position")
+	if req.Enabled == nil && req.LibrarySync == nil && req.AppleLibrary == nil && req.Position == nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "give enabled, library_sync, apple_library or position")
 		return
 	}
 	if req.Position != nil && *req.Position < 0 {
@@ -185,7 +186,7 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.accounts.Update(r.Context(), r.PathValue("account_id"),
-		db.AccountPatch{LibrarySync: req.LibrarySync, AppleLibrary: req.AppleLibrary, Position: req.Position})
+		db.AccountPatch{Enabled: req.Enabled, LibrarySync: req.LibrarySync, AppleLibrary: req.AppleLibrary, Position: req.Position})
 	if errors.Is(err, db.ErrAccountNotFound) {
 		writeError(w, http.StatusNotFound, CodeAccountNotFound, "no account has id "+r.PathValue("account_id"))
 		return

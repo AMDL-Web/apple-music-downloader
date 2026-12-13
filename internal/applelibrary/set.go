@@ -119,7 +119,7 @@ func (s *Set) Refresh(ctx context.Context) {
 	if len(accounts) == 0 {
 		// Before the first discovery the default (implicit) account stands
 		// in, with its library on, as the single account had it.
-		accounts = []domain.Account{{ID: s.tokens.DefaultAccount(), AppleLibrary: true, State: domain.AccountActive}}
+		accounts = []domain.Account{{ID: s.tokens.DefaultAccount(), Enabled: true, AppleLibrary: true, State: domain.AccountActive}}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,8 +127,8 @@ func (s *Set) Refresh(ctx context.Context) {
 	for _, a := range accounts {
 		seen[a.ID] = true
 		prev, hadPrev := s.known[a.ID]
-		wasOn := hadPrev && prev.AppleLibrary && prev.State == domain.AccountActive
-		nowOn := a.AppleLibrary && a.State == domain.AccountActive
+		wasOn := hadPrev && prev.Enabled && prev.AppleLibrary && prev.State == domain.AccountActive
+		nowOn := a.Enabled && a.AppleLibrary && a.State == domain.AccountActive
 		s.known[a.ID] = a
 		if s.engines[a.ID] == nil {
 			s.engines[a.ID] = &setEngine{Engine: s.newEngineLocked(a.ID)}
@@ -153,7 +153,7 @@ func (s *Set) newEngineLocked(id string) *Engine {
 		s.mu.Lock()
 		a, ok := s.known[id]
 		s.mu.Unlock()
-		return ok && a.AppleLibrary && a.State == domain.AccountActive
+		return ok && a.Enabled && a.AppleLibrary && a.State == domain.AccountActive
 	}
 	return newAccountEngine(s.cfg, s.tokens, s.apple, s.store, s.logger.With("account", id), id, enabled)
 }
@@ -270,8 +270,8 @@ func (s *Set) accountStatus(e *Engine, st Status) AccountStatus {
 	s.mu.Lock()
 	a := s.known[e.account]
 	s.mu.Unlock()
-	return AccountStatus{AccountID: e.account, Name: a.Name, Region: a.Region, Default: a.Position == 0,
-		Enabled: a.AppleLibrary, Status: st}
+	return AccountStatus{AccountID: e.account, Name: a.Name, Region: a.Region, Default: a.Position == 0 && a.Enabled,
+		Enabled: a.Enabled && a.AppleLibrary, Status: st}
 }
 
 // Membership answers for the account that serves storefront

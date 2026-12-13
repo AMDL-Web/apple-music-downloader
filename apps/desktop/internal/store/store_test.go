@@ -484,7 +484,7 @@ func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
 func TestWatchAccountsSkipsRedrawWhenUnchanged(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
-	accounts := []client.Account{{ID: "a", Region: "us", Default: true}}
+	accounts := []client.Account{{ID: "a", Region: "us", Default: true, Enabled: true}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/accounts":
@@ -535,7 +535,7 @@ func TestWatchAccountsSkipsRedrawWhenUnchanged(t *testing.T) {
 		t.Errorf("second identical WatchAccounts poll requested redraw; want no redraw")
 	}
 	mu.Lock()
-	accounts = append(accounts, client.Account{ID: "b", Region: "jp", Position: 1})
+	accounts = append(accounts, client.Account{ID: "b", Region: "jp", Position: 1, Enabled: true})
 	mu.Unlock()
 	clock = clock.Add(ServerEvery + time.Second)
 	if !poll() {

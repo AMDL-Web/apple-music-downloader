@@ -83,7 +83,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			open: func(a *App, tt *ui.Tester) Screen {
 				s := a.Store
 				a.Screen = ScreenLibrary
-				s.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, AppleLibrary: true}}
+				s.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, AppleLibrary: true}}
 				s.Library.AppleStatus = store.SearchReady
 				s.Library.AppleKind = "albums"
 				it := domain.AppleLibraryItem{
@@ -113,7 +113,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			open: func(a *App, tt *ui.Tester) Screen {
 				s := a.Store
 				a.Screen = ScreenLibrary
-				s.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, AppleLibrary: true}}
+				s.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, AppleLibrary: true}}
 				s.Library.AppleStatus = store.SearchReady
 				s.Library.AppleKind = "playlists"
 				it := domain.AppleLibraryItem{
@@ -222,7 +222,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			open: func(a *App, tt *ui.Tester) Screen {
 				s := a.Store
 				a.Screen = ScreenLibrary
-				s.Server.Accounts = []client.Account{{ID: "a1", Region: "jp", Default: true, AppleLibrary: true}}
+				s.Server.Accounts = []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true}}
 				j := domain.Job{
 					ID: "j-now", Type: "album", Status: domain.JobRunning,
 					Input:        "https://music.apple.com/jp/album/now-album/1880587445",

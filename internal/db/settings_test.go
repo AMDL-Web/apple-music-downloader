@@ -36,8 +36,8 @@ func TestMigrateTo13PreservesExistingDataAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 13 {
-		t.Fatalf("schema version = %d, want 13", ver)
+	if ver != latestSchemaVersion() {
+		t.Fatalf("schema version = %d, want %d", ver, latestSchemaVersion())
 	}
 
 	// Reopening is idempotent.
@@ -461,8 +461,8 @@ func TestMigrateFromEveryHistoricalSchemaTo13AndRollback(t *testing.T) {
 			}
 
 			afterVer, afterCounts := tableCounts(t, path)
-			if afterVer != 13 {
-				t.Fatalf("upgraded user_version = %d, want 13", afterVer)
+			if afterVer != latestSchemaVersion() {
+				t.Fatalf("upgraded user_version = %d, want %d", afterVer, latestSchemaVersion())
 			}
 			if afterCounts["runtime_config"] != 1 || afterCounts["webhook_hooks"] != 1 {
 				t.Fatalf("v13 tables after write = runtime_config:%d webhook_hooks:%d", afterCounts["runtime_config"], afterCounts["webhook_hooks"])
@@ -509,8 +509,8 @@ func TestMigrateFromEveryHistoricalSchemaTo13AndRollback(t *testing.T) {
 				}
 				_ = reopen.Close()
 				reVer, _ := tableCounts(t, path)
-				if reVer != 13 {
-					t.Fatalf("after re-upgrade user_version = %d, want 13", reVer)
+				if reVer != latestSchemaVersion() {
+					t.Fatalf("after re-upgrade user_version = %d, want %d", reVer, latestSchemaVersion())
 				}
 			}
 		})
@@ -575,7 +575,7 @@ func TestConcurrentOpenWithMigratesV12Safely(t *testing.T) {
 		file    string
 		wantVer int
 	}{
-		{path, 13},
+		{path, latestSchemaVersion()},
 		{preMigrationBackupPath(path, 12), 12},
 	} {
 		chk, err := sql.Open("sqlite", checkPath.file)

@@ -89,7 +89,7 @@ func TestQueueRegionPillsUpdateWhenAccountsLoadViaSyncStore(t *testing.T) {
 	a.Screen, a.Tab, a.PageMotion = ScreenQueue, int(store.TabAll), false
 	s := a.Store
 	s.Server.Accounts = []client.Account{
-		{ID: "acc-us", Region: "us", State: client.AccountActive, Default: true},
+		{ID: "acc-us", Region: "us", Enabled: true, State: client.AccountActive, Default: true},
 	}
 	s.ApplySnapshot(client.DownloadList{
 		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
@@ -137,7 +137,7 @@ func TestQueueRegionPillsUpdateWhenAccountsLoadViaSyncStore(t *testing.T) {
 
 	// Second region account arrives via DirtyServer | DirtySearch only.
 	s.Server.Accounts = append(s.Server.Accounts, client.Account{
-		ID: "acc-jp", Region: "jp", State: client.AccountActive,
+		ID: "acc-jp", Region: "jp", Enabled: true, State: client.AccountActive,
 	})
 	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer | store.DirtySearch})
 	tt.Frame()
@@ -196,7 +196,7 @@ func TestAlbumPageRegionFigureUpdatesWhenAccountsLoad(t *testing.T) {
 	tt.Frame()
 
 	s.Server.Accounts = []client.Account{
-		{ID: "acc-jp", Region: "jp", State: client.AccountActive, Default: true},
+		{ID: "acc-jp", Region: "jp", Enabled: true, State: client.AccountActive, Default: true},
 	}
 	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer | store.DirtySearch})
 	tt.Frame()

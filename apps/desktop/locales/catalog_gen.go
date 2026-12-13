@@ -8221,6 +8221,18 @@ func (msgs Messages) AccountStatusActive() string {
 	return Catalog.Format(msgs.locale, "accountStatusActive", nil)
 }
 
+// AccountStatusDisabled says "Disabled"
+// in the language the app shows.
+func AccountStatusDisabled() string {
+	return i18n.Say(func(l string) string { return In(l).AccountStatusDisabled() })
+}
+
+// AccountStatusDisabled says "Disabled"
+// in the language of msgs.
+func (msgs Messages) AccountStatusDisabled() string {
+	return Catalog.Format(msgs.locale, "accountStatusDisabled", nil)
+}
+
 // AccountStatusMissing says "Missing"
 // in the language the app shows.
 func AccountStatusMissing() string {
@@ -8303,6 +8315,30 @@ func AccountAppleLibraryFor(name string) string {
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryFor", map[string]any{"name": name})
+}
+
+// AccountDisable says "Disable account"
+// in the language the app shows.
+func AccountDisable() string {
+	return i18n.Say(func(l string) string { return In(l).AccountDisable() })
+}
+
+// AccountDisable says "Disable account"
+// in the language of msgs.
+func (msgs Messages) AccountDisable() string {
+	return Catalog.Format(msgs.locale, "accountDisable", nil)
+}
+
+// AccountEnable says "Enable account"
+// in the language the app shows.
+func AccountEnable() string {
+	return i18n.Say(func(l string) string { return In(l).AccountEnable() })
+}
+
+// AccountEnable says "Enable account"
+// in the language of msgs.
+func (msgs Messages) AccountEnable() string {
+	return Catalog.Format(msgs.locale, "accountEnable", nil)
 }
 
 // AccountMoreActionsFor says "More actions for {name}"
