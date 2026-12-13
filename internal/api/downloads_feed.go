@@ -258,7 +258,50 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 		return write(domain.DownloadFeedMessage{Type: "check_updated", Check: &run, EventID: lastID, StatusCounts: makeJobStatusCounts(counts, total)})
 	}
 
+	// seenState snapshots each control-plane domain revision when the stream
+	// opens so only invalidations occurring after subscribe are pushed.
+	seenState := map[domain.StateDomain]uint64{}
+	if s.hub != nil {
+		seenState = s.hub.SnapshotState()
+	}
+	pushInvalidations := func() error {
+		if s.hub == nil {
+			return nil
+		}
+		changed := s.hub.ChangedState(seenState)
+		if len(changed) == 0 {
+			return nil
+		}
+		counts, err := s.store.CountJobsByStatus(ctx, db.JobListFilter{})
+		if err != nil {
+			return nil // retry on the next wake or redrain tick without advancing seenState
+		}
+		total := 0
+		for _, count := range counts {
+			total += count
+		}
+		statusCounts := makeJobStatusCounts(counts, total)
+		return sendSSEBatch(sink, func(emit func(id, name string, data []byte) error) error {
+			for i := range changed {
+				inv := changed[i]
+				if err := writeWith(emit, domain.DownloadFeedMessage{
+					Type:         "state_invalidated",
+					Invalidation: &inv,
+					EventID:      lastID,
+					StatusCounts: statusCounts,
+				}); err != nil {
+					return err
+				}
+				seenState[inv.Domain] = inv.Rev
+			}
+			return nil
+		})
+	}
+
 	if err := drain(); err != nil {
+		return
+	}
+	if err := pushInvalidations(); err != nil {
 		return
 	}
 	for {
@@ -266,11 +309,11 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 		case <-ctx.Done():
 			return
 		case _, ok := <-wake:
-			if !ok || drain() != nil {
+			if !ok || drain() != nil || pushInvalidations() != nil {
 				return
 			}
 		case <-ticks.redrain:
-			if drain() != nil {
+			if drain() != nil || pushInvalidations() != nil {
 				return
 			}
 		case <-ticks.progress:

@@ -51,9 +51,10 @@ type Store struct {
 	next     uint64
 	// ring holds the retained records. It grows to capacity, after which
 	// head indexes the oldest record and an append overwrites it.
-	ring []Entry
-	head int
-	subs map[chan Entry]query
+	ring    []Entry
+	head    int
+	subs    map[chan Entry]query
+	onError func()
 }
 
 // query is a Filter with its Query lowercased once.
@@ -72,16 +73,31 @@ func NewStore(capacity int) *Store {
 	return &Store{capacity: capacity, ring: make([]Entry, 0, max(capacity, 0)), subs: map[chan Entry]query{}}
 }
 
+// SetOnError registers a callback invoked outside the store lock whenever an
+// error-level entry is appended.
+func (s *Store) SetOnError(fn func()) {
+	s.mu.Lock()
+	s.onError = fn
+	s.mu.Unlock()
+}
+
 func (s *Store) append(entry Entry) {
 	_ = s.appendAndReturnSeq(entry)
 }
 
 func (s *Store) appendAndReturnSeq(entry Entry) uint64 {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.next++
 	entry.Sequence = s.next
 	s.pushLocked(entry)
+	var onErr func()
+	if entry.Level == "error" {
+		onErr = s.onError
+	}
+	s.mu.Unlock()
+	if onErr != nil {
+		onErr()
+	}
 	return entry.Sequence
 }
 
@@ -89,7 +105,6 @@ func (s *Store) appendAndReturnSeq(entry Entry) uint64 {
 // (used by the protected error ring so its sequences match the flight ring).
 func (s *Store) appendWithSeq(entry Entry) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if entry.Sequence == 0 {
 		s.next++
 		entry.Sequence = s.next
@@ -97,6 +112,14 @@ func (s *Store) appendWithSeq(entry Entry) {
 		s.next = entry.Sequence
 	}
 	s.pushLocked(entry)
+	var onErr func()
+	if entry.Level == "error" {
+		onErr = s.onError
+	}
+	s.mu.Unlock()
+	if onErr != nil {
+		onErr()
+	}
 }
 
 func (s *Store) pushLocked(entry Entry) {

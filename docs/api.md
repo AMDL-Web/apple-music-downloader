@@ -701,7 +701,12 @@ downloads page without subscribing to each job. Messages are named `download_ups
 and after a `record_changed`), `resource_deleted` (`{type, resource_kind, resource_id,
 event_id, status_counts}`, after a `record_changed` of a record that is gone) and
 `check_updated` (`{type, check, event_id, status_counts}`, a disk check that
-started, moved on or ended; no event, so it carries the `event_id` already reached);
+started, moved on or ended; no event, so it carries the `event_id` already reached), and
+`state_invalidated` (`{type, invalidation: {domain, rev}, event_id, status_counts}`, a
+control-plane invalidation beacon for `accounts`, `config`, `wrapper`, `library_sync`,
+`hooks`, `stats`, `logs`, `system`, or `upgrades`; no persisted event, so it carries the
+`event_id` already reached and clients refresh only the affected endpoint(s) they display,
+invalidating cached control-plane state on reconnect);
 `status_counts` is global.
 `event_id` is also the SSE id and only moves forward; a resent message is idempotent.
 A move in the queue is a milestone too: queued jobs sort by `queue_order`, so a client

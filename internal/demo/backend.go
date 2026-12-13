@@ -64,6 +64,7 @@ type Backend struct {
 	paused, removed map[string]bool
 	check           *domain.CheckRun
 	upgrade         *demoUpgradeState
+	stateRevs       map[domain.StateDomain]uint64
 }
 
 type job struct {
@@ -422,6 +423,27 @@ func (b *Backend) send(msg domain.DownloadFeedMessage) {
 		case ch <- msg:
 		default:
 		}
+	}
+}
+
+// invalidate broadcasts state_invalidated frames for each domain while b.mu is held.
+func (b *Backend) invalidate(domains ...domain.StateDomain) {
+	if b.stateRevs == nil {
+		b.stateRevs = map[domain.StateDomain]uint64{}
+	}
+	counts := b.counts()
+	for _, d := range domains {
+		if d == "" {
+			continue
+		}
+		b.stateRevs[d]++
+		inv := domain.StateInvalidation{Domain: d, Rev: b.stateRevs[d]}
+		b.send(domain.DownloadFeedMessage{
+			Type:         "state_invalidated",
+			Invalidation: &inv,
+			EventID:      b.seq,
+			StatusCounts: counts,
+		})
 	}
 }
 

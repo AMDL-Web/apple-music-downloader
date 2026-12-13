@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"amdl/internal/domain"
 	"amdl/internal/upgrade"
 )
 
@@ -80,6 +81,7 @@ func (s *Server) scanUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeUpgradeError(w, err)
 		return
 	}
+	s.invalidate(domain.StateUpgrades)
 	writeJSON(w, http.StatusAccepted, snap)
 }
 
@@ -114,6 +116,7 @@ func (s *Server) runUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeUpgradeError(w, err)
 		return
 	}
+	s.invalidate(domain.StateUpgrades)
 	writeJSON(w, http.StatusAccepted, snap)
 }
 
@@ -127,6 +130,7 @@ func (s *Server) cancelUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeUpgradeError(w, err)
 		return
 	}
+	s.invalidate(domain.StateUpgrades)
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -148,6 +152,7 @@ func (s *Server) dismissUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeUpgradeError(w, err)
 		return
 	}
+	s.invalidate(domain.StateUpgrades)
 	writeJSON(w, http.StatusOK, snap)
 }
 

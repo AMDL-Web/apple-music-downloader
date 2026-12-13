@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/domain"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
@@ -68,6 +69,7 @@ type statsHook struct {
 // is ready to use.
 type statsCache struct {
 	mu      sync.Mutex
+	rev     uint64
 	entries map[int]statsResponse
 	flights schedule.FlightGroup[int, statsResponse]
 }
@@ -126,6 +128,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		days = n
+	}
+	if s.hub != nil {
+		s.statsCache.syncRev(s.hub.StateRev(domain.StateStats))
 	}
 	resp, err := s.statsCache.load(r.Context(), days, s.clock().UTC(), s.store.Stats)
 	if err != nil {

@@ -115,8 +115,9 @@ type Watcher struct {
 	jobs     Submitter
 	logger   *slog.Logger
 
-	mu     sync.Mutex
-	states map[string]*accountState
+	mu       sync.Mutex
+	states   map[string]*accountState
+	onChange func()
 }
 
 // accountState is one account's watcher state.
@@ -164,6 +165,23 @@ const pollTick = 15 * time.Second
 func New(cfg *config.Store, tokens *usertoken.Provider, accounts Accounts, library Library, store AnchorStore, jobs Submitter, logger *slog.Logger) *Watcher {
 	return &Watcher{cfg: cfg, tokens: tokens, accounts: accounts, library: library, store: store, jobs: jobs, logger: logger,
 		states: map[string]*accountState{}}
+}
+
+// SetOnChange registers a callback invoked whenever library sync state changes
+// (pass completion, idle reason change, anchor reset, or forgotten account).
+func (w *Watcher) SetOnChange(fn func()) {
+	w.mu.Lock()
+	w.onChange = fn
+	w.mu.Unlock()
+}
+
+func (w *Watcher) notifyChange() {
+	w.mu.Lock()
+	cb := w.onChange
+	w.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 // listAccounts lists the accounts, or the default one alone without
@@ -228,7 +246,9 @@ func (w *Watcher) tick(ctx context.Context) {
 		st := w.state(a.ID)
 		if !cfg.LibrarySync.Enabled || !a.Enabled || !a.LibrarySync || a.State != domain.AccountActive {
 			st.lastRun = time.Time{} // re-enabling polls promptly, not a full interval later
-			st.noteIdle("")
+			if st.noteIdle("") {
+				w.notifyChange()
+			}
 			continue
 		}
 		if !st.lastRun.IsZero() && time.Since(st.lastRun) < cfg.LibrarySync.Interval() {
@@ -261,7 +281,9 @@ func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) 
 	if pass == nil {
 		// Not an error worth repeating every tick: nothing is broken, the
 		// watcher simply has no credential that can read a personal library.
-		st.noteIdle(IdleNoToken)
+		if st.noteIdle(IdleNoToken) {
+			w.notifyChange()
+		}
 		return false
 	}
 	st.noteIdle("")
@@ -279,6 +301,7 @@ func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) 
 		st.lastError = ""
 	}
 	st.mu.Unlock()
+	w.notifyChange()
 	if applemusic.IsUserTokenRejected(err) {
 		pass.Reject()
 	}
@@ -412,6 +435,7 @@ func (w *Watcher) ResetAnchor(ctx context.Context, accountID string) (int64, err
 	st.generation++
 	st.setAnchorSize(0)
 	st.logger.Info("library sync anchor reset", "cleared", cleared)
+	w.notifyChange()
 	return cleared, nil
 }
 
@@ -419,8 +443,12 @@ func (w *Watcher) ResetAnchor(ctx context.Context, accountID string) (int64, err
 // the account (db.Store.DeleteAccount).
 func (w *Watcher) Forget(accountID string) {
 	w.mu.Lock()
+	_, existed := w.states[accountID]
 	delete(w.states, accountID)
 	w.mu.Unlock()
+	if existed {
+		w.notifyChange()
+	}
 }
 
 // Status reports the watcher's current state, merging live config and the
@@ -482,8 +510,9 @@ func (st *accountState) setAnchorSize(n int) {
 }
 
 // noteIdle logs a reason for not polling only when it changes, so an account
-// left enabled without a token does not fill the log.
-func (st *accountState) noteIdle(reason string) {
+// left enabled without a token does not fill the log. It reports whether the
+// idle reason changed.
+func (st *accountState) noteIdle(reason string) bool {
 	st.mu.Lock()
 	changed := st.idleReason != reason
 	st.idleReason = reason
@@ -494,6 +523,7 @@ func (st *accountState) noteIdle(reason string) {
 	if changed && reason != "" {
 		st.logger.Warn("library sync idle", "reason", reason)
 	}
+	return changed
 }
 
 func toEntries(songs []applemusic.LibrarySong) []domain.LibraryAnchorEntry {

@@ -465,3 +465,116 @@ func TestDownloadsFeedSendsARunningJobsProgressAsItMoves(t *testing.T) {
 		t.Fatalf("progress sent = %v, want two rising values between one track and two", got)
 	}
 }
+
+// TestDownloadsFeedPushesStateInvalidations verifies that control-plane writes
+// broadcast lightweight state_invalidated beacons over /downloads/events with
+// accurate global status_counts and without advancing Last-Event-ID, and that
+// newly connected streams do not replay pre-existing invalidations.
+func TestDownloadsFeedPushesStateInvalidations(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	hub := events.NewHub()
+	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
+	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})
+
+	ctx := context.Background()
+	job := domain.Job{ID: "job-inv", Input: "song|us|1", Type: "song", CanonicalKey: "song:1", Status: domain.JobCompleted}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := store.AddEvent(ctx, domain.Event{JobID: job.ID, Type: domain.EventJobFinished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-connect invalidation must NOT be replayed when the SSE stream opens.
+	hub.Invalidate(domain.StateHooks)
+
+	ts := newHTTPServer(t, server.Routes())
+	defer ts.Close()
+	getCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(getCtx, http.MethodGet, ts.URL+"/api/v1/downloads/events?cursor="+strconv.FormatInt(ev.ID, 10), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	reader := bufio.NewReader(resp.Body)
+
+	readFrame := func() (int64, string, domain.DownloadFeedMessage) {
+		t.Helper()
+		var sseID int64
+		var eventType string
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("read feed: %v", err)
+			}
+			if after, ok := strings.CutPrefix(line, "id: "); ok {
+				sseID, _ = strconv.ParseInt(strings.TrimSpace(after), 10, 64)
+			}
+			if after, ok := strings.CutPrefix(line, "event: "); ok {
+				eventType = strings.TrimSpace(after)
+			}
+			if after, ok := strings.CutPrefix(line, "data: "); ok {
+				var msg domain.DownloadFeedMessage
+				if err := json.Unmarshal([]byte(strings.TrimSpace(after)), &msg); err != nil {
+					t.Fatalf("bad feed JSON %q: %v", after, err)
+				}
+				return sseID, eventType, msg
+			}
+		}
+	}
+
+	// Mutate runtime config via PUT /api/v1/config -> expect config + system invalidations.
+	putReq, err := http.NewRequestWithContext(getCtx, http.MethodPut, ts.URL+"/api/v1/config", strings.NewReader(`{"download":{"overwrite_existing":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := ts.Client().Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /config status = %d, want 200", putResp.StatusCode)
+	}
+
+	seen := map[domain.StateDomain]uint64{}
+	for len(seen) < 2 {
+		sseID, eventType, msg := readFrame()
+		if eventType != "state_invalidated" || msg.Type != "state_invalidated" || msg.Invalidation == nil {
+			t.Fatalf("unexpected frame: event=%q msg=%+v", eventType, msg)
+		}
+		if sseID != ev.ID || msg.EventID != ev.ID {
+			t.Fatalf("invalidation moved cursor: id=%d event_id=%d, want %d", sseID, msg.EventID, ev.ID)
+		}
+		if msg.StatusCounts != (domain.JobStatusCounts{Completed: 1, Total: 1}) {
+			t.Fatalf("invalidation status_counts = %+v, want completed=1 total=1", msg.StatusCounts)
+		}
+		seen[msg.Invalidation.Domain] = msg.Invalidation.Rev
+	}
+	if seen[domain.StateConfig] != 1 || seen[domain.StateSystem] != 1 {
+		t.Fatalf("config update invalidated %+v, want config@1 and system@1", seen)
+	}
+	if _, replayed := seen[domain.StateHooks]; replayed {
+		t.Fatalf("pre-connect hooks invalidation was replayed: %+v", seen)
+	}
+
+	// Hook outcome event pushes stats invalidation with unchanged cursor.
+	hub.Publish(domain.Event{ID: ev.ID + 1, JobID: job.ID, Type: domain.EventHookSucceeded})
+	sseID, eventType, msg := readFrame()
+	if eventType != "state_invalidated" || msg.Invalidation == nil || msg.Invalidation.Domain != domain.StateStats || msg.Invalidation.Rev != 1 {
+		t.Fatalf("hook_succeeded frame = %q %+v, want state_invalidated stats@1", eventType, msg)
+	}
+	if sseID != ev.ID || msg.EventID != ev.ID {
+		t.Fatalf("stats invalidation moved cursor: id=%d event_id=%d, want %d", sseID, msg.EventID, ev.ID)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/logging"
 )
 
@@ -36,6 +37,9 @@ func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
 	s.applyLoggingConfig()
 	if reloadErr == nil && s.currentConfig().Wrapper != prevWrapper {
 		s.applyWrapperConfig(r.Context())
+	}
+	if reloadErr == nil {
+		s.invalidate(domain.StateConfig, domain.StateSystem, domain.StateLibrarySync, domain.StateWrapper, domain.StateAccounts)
 	}
 	s.writeConfigView(w, reloadErr)
 }
@@ -273,6 +277,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			"keys", changedKeys,
 			"pending_restart", s.pendingRestart(updated),
 		)
+		s.invalidateConfigDomains(changedKeys, updated.Wrapper != prevWrapper)
 	}
 	s.writeConfigResponse(w, updated, nil)
 }

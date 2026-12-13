@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"amdl/internal/domain"
 	"amdl/internal/hookpreset"
 	"amdl/internal/hooks"
 )
@@ -59,6 +60,7 @@ func (s *Server) setHooksEnabled(w http.ResponseWriter, r *http.Request) {
 		writeHookError(w, "", err)
 		return
 	}
+	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, listing)
 }
 
@@ -133,6 +135,7 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		writeHookError(w, name, err)
 		return
 	}
+	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, entry)
 }
 
@@ -149,6 +152,7 @@ func (s *Server) deleteHook(w http.ResponseWriter, r *http.Request) {
 		writeHookError(w, name, err)
 		return
 	}
+	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

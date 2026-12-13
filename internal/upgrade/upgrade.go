@@ -239,13 +239,14 @@ type toolEntry struct {
 // Manager coordinates registered upgrade tools, ensuring at most one scan or
 // migration runs at a time while keeping status snapshots lock-free for readers.
 type Manager struct {
-	mu       sync.Mutex
-	order    []string
-	tools    map[string]*toolEntry
-	meta     MetaStore
-	logger   *slog.Logger
-	onChange func()
-	now      func() time.Time
+	mu           sync.Mutex
+	order        []string
+	tools        map[string]*toolEntry
+	meta         MetaStore
+	logger       *slog.Logger
+	onChange     func()
+	onTransition func()
+	now          func() time.Time
 
 	activeID     string
 	activeCancel context.CancelFunc
@@ -314,6 +315,15 @@ func (m *Manager) SetOnChange(fn func()) {
 	m.mu.Unlock()
 }
 
+// SetOnTransition registers a callback fired only on discrete lifecycle
+// transitions (scan/run start, completion, failure, cancellation, dismissal),
+// skipping high-frequency per-file progress ticks.
+func (m *Manager) SetOnTransition(fn func()) {
+	m.mu.Lock()
+	m.onTransition = fn
+	m.mu.Unlock()
+}
+
 // List returns snapshots of every registered tool in deterministic order.
 func (m *Manager) List() []ToolSnapshot {
 	m.mu.Lock()
@@ -363,10 +373,13 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 	m.activeCancel = cancel
 	snap := snapshotOf(e)
 	m.wg.Add(1)
-	cb := m.onChange
+	cb, tr := m.onChange, m.onTransition
 	m.mu.Unlock()
 	if cb != nil {
 		cb()
+	}
+	if tr != nil {
+		tr()
 	}
 
 	go func() {
@@ -409,12 +422,15 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 			e.lastError = err.Error()
 		}
 		ps := persistedFromEntry(e)
-		cb := m.onChange
+		cb, tr := m.onChange, m.onTransition
 		m.mu.Unlock()
 
 		m.saveState(id, ps)
 		if cb != nil {
 			cb()
+		}
+		if tr != nil {
+			tr()
 		}
 	}()
 
@@ -451,10 +467,13 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 	m.activeCancel = cancel
 	snap := snapshotOf(e)
 	m.wg.Add(1)
-	cb := m.onChange
+	cb, tr := m.onChange, m.onTransition
 	m.mu.Unlock()
 	if cb != nil {
 		cb()
+	}
+	if tr != nil {
+		tr()
 	}
 
 	go func() {
@@ -533,12 +552,15 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 			e.lastError = err.Error()
 		}
 		ps := persistedFromEntry(e)
-		cb := m.onChange
+		cb, tr := m.onChange, m.onTransition
 		m.mu.Unlock()
 
 		m.saveState(id, ps)
 		if cb != nil {
 			cb()
+		}
+		if tr != nil {
+			tr()
 		}
 	}()
 
@@ -582,7 +604,7 @@ func (m *Manager) Dismiss(ctx context.Context, id string, dismissed bool) (ToolS
 	}
 	ps := persistedFromEntry(e)
 	snap := snapshotOf(e)
-	cb := m.onChange
+	cb, tr := m.onChange, m.onTransition
 	m.mu.Unlock()
 
 	if m.meta != nil {
@@ -596,6 +618,9 @@ func (m *Manager) Dismiss(ctx context.Context, id string, dismissed bool) (ToolS
 	}
 	if cb != nil {
 		cb()
+	}
+	if tr != nil {
+		tr()
 	}
 	return snap, nil
 }
