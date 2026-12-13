@@ -172,6 +172,7 @@ func (a *App) View() {
 		a.syncTheme(c)
 	})
 	a.registerDarkMemo(c)
+	a.bindNowHandoff(c)
 
 	shown := func() bool {
 		return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup

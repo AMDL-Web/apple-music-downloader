@@ -284,6 +284,11 @@ type App struct {
 	// nowShown is the job the sidebar's now card shows, kept while the
 	// card closes after it.
 	nowShown *store.Job
+	// nowHandoff holds the just-finished running job briefly while a queued
+	// job is about to be claimed by the backend worker (typically 1-16ms),
+	// preventing a 1-frame latestHero flash and sidebar nowSlot bounce.
+	nowHandoff      *store.Job
+	nowHandoffUntil time.Time
 	// heroNamesW is how wide each queue hero's names were last laid out,
 	// the one downloading now's and the latest download's, which its
 	// title breaks at (titleBreak).

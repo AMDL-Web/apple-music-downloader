@@ -443,13 +443,14 @@ const nowHeight, nowGap = 56, 8
 // starts and closes after the last one, showing the job it last showed
 // while it closes.
 func (a *App) nowSlot() {
-	nowJob := ui.NewSignal(a.Store.Now())
+	nowJob := ui.NewSignal(a.effectiveNowJob())
 	if j := nowJob.Peek(); j != nil {
 		a.nowShown = j
 	}
 	shown := ui.AnimateTo(func() float32 {
 		_ = a.sig.revJobStatus.Get()
-		if a.Store.Now() != nil {
+		_ = a.sig.revNowHandoff.Get()
+		if a.effectiveNowJob() != nil {
 			return 1
 		}
 		return 0
@@ -457,7 +458,8 @@ func (a *App) nowSlot() {
 
 	ui.Watch(func() *store.Job {
 		_ = a.sig.revJobStatus.Get()
-		return a.Store.Now()
+		_ = a.sig.revNowHandoff.Get()
+		return a.effectiveNowJob()
 	}, func(j, _ *store.Job) {
 		if j != nil {
 			a.nowShown = j
@@ -466,7 +468,8 @@ func (a *App) nowSlot() {
 	})
 	ui.Watch(func() bool {
 		_ = a.sig.revJobStatus.Get()
-		return a.Store.Now() == nil && (shown.Get() < 0.01 || a.nowShown == nil)
+		_ = a.sig.revNowHandoff.Get()
+		return a.effectiveNowJob() == nil && (shown.Get() < 0.01 || a.nowShown == nil)
 	}, func(clear, _ bool) {
 		if clear {
 			a.nowShown = nil

@@ -183,7 +183,8 @@ func (a *App) upNext(compact func() bool) {
 			}
 		}
 	})
-	runStore, queuedStore := a.upNextStores()
+	c := ui.Current()
+	itemsStore := a.upNextStore()
 	ui.Column().Key("up-next").Children(func() {
 		ui.Row().Style(style.Padding(14, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() [2]int {
@@ -211,36 +212,39 @@ func (a *App) upNext(compact func() bool) {
 			})
 		})
 
-		boxH := ui.AnimateTo(func() float32 {
+		targetBoxH := func() float32 {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revQueueDrag.Get()
 			running, order, _ := a.upNextJobs()
 			return float32(len(running)+len(order)) * queueRow
-		}, orderMotion)
+		}
+		boxH := ui.NewAnimated(ui.Untrack(targetBoxH), orderMotion)
+		ui.Watch(targetBoxH, func(h, _ float32) {
+			if !a.PageMotion || c.Preferences().ReduceMotion {
+				boxH.Jump(h)
+				return
+			}
+			boxH.Animate(h, ctxSlowed(c, orderMotion))
+		})
 
 		box := ui.Box().Key("up-next-rows").Ref(&d.rows).Style(
 			style.Height(func() style.Length { return style.Px(boxH.Get()) }),
+			style.Overflow(func() style.OverflowMode {
+				_ = a.sig.revQueueDrag.Get()
+				if d.item != "" || d.landed != "" {
+					return style.Visible
+				}
+				return style.Clip
+			}),
 		)
 		box.Children(func() {
-			ui.ForStore(runStore, func(s upNextJobSnap) string { return s.ID }, func(item *ui.Store[upNextJobSnap]) {
-				id := item.Peek().ID
-				idxMemo := item.Select(func(s *upNextJobSnap) int { return s.Index })
-				a.jobRow(id, a.Store.Job(id), compact, func(row ui.Element) {
-					row.Style(
-						style.Position(style.Absolute),
-						style.Top(func() style.Length {
-							return style.Px(float32(idxMemo.Get()) * queueRow)
-						}),
-						style.Left(0), style.Right(0), style.Height(queueRow),
-						queueSlide,
-					)
-				})
-			})
-
-			ui.ForStore(queuedStore, func(s upNextJobSnap) string { return s.ID }, func(item *ui.Store[upNextJobSnap]) {
+			// Render running and queued rows in one unified ForStore so a
+			// queued job promoted to running keeps its mounted element and
+			// glides smoothly from slot 1 to slot 0 in lockstep with boxH.
+			ui.ForStore(itemsStore, func(s upNextJobSnap) string { return s.ID }, func(item *ui.Store[upNextJobSnap]) {
 				id := item.Peek().ID
 				a.jobRow(id, a.Store.Job(id), compact, func(row ui.Element) {
-					a.queuedRow(row, id, item)
+					a.upNextRow(row, id, item)
 				})
 			})
 
@@ -271,19 +275,25 @@ func (a *App) upNext(compact func() bool) {
 	})
 }
 
-// queuedRow makes row, a queued job's row below running ones, a row that
-// drags and moves with the keyboard.
-func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]) {
+// upNextRow lays out one row of Up next (either running or queued), animating
+// slot moves, queue-to-running promotions, and drag landings through one
+// LivePose spring so rows never teleport or leave gaps while boxH resizes.
+func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]) {
 	c := ui.Current()
 	s, d := a.Store, &a.qd
 
-	topMemo := item.Select(func(st *upNextJobSnap) float32 {
+	slotTop := func(st *upNextJobSnap) float32 {
+		if st.Running {
+			return float32(st.Index) * queueRow
+		}
 		return float32(st.RunningCount+st.Index) * queueRow
-	})
+	}
+	topMemo := item.Select(slotTop)
+	runningMemo := item.Select(func(st *upNextJobSnap) bool { return st.Running })
 
-	// Animate all vertical row motion (sibling slides, keyboard/menu moves,
-	// and drop/cancel landings) through one LivePose spring so layout
-	// transitions and landing offsets never double up.
+	// Animate all vertical row motion (sibling slides, queued->running
+	// promotion, keyboard/menu moves, and drop/cancel landings) through one
+	// LivePose spring so layout transitions and landing offsets never double up.
 	animX := ui.NewAnimated(0, orderMotion)
 	animY := ui.NewAnimated(0, orderMotion)
 	prevTop := ui.Untrack(topMemo.Get)
@@ -295,7 +305,7 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 	}
 	animState := item.Select(func(st *upNextJobSnap) queueRowAnimState {
 		return queueRowAnimState{
-			top:     float32(st.RunningCount+st.Index) * queueRow,
+			top:     slotTop(st),
 			landGen: st.LandGen,
 			dragged: st.Dragged,
 		}
@@ -305,10 +315,16 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 		case st.landGen != 0 && st.landGen != seenLandGen:
 			seenLandGen = st.landGen
 			prevTop = st.top
+			if !a.PageMotion || c.Preferences().ReduceMotion {
+				animX.Jump(0)
+				animY.Jump(0)
+				return
+			}
+			anim := ctxSlowed(c, orderMotion)
 			animX.Jump(d.land.X)
 			animY.Jump(d.land.Y)
-			animX.Set(0)
-			animY.Set(0)
+			animX.Animate(0, anim)
+			animY.Animate(0, anim)
 		case st.dragged:
 			prevTop = st.top
 			animX.Jump(0)
@@ -316,8 +332,12 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 		case st.top != prevTop:
 			delta := (prevTop + animY.Peek()) - st.top
 			prevTop = st.top
+			if !a.PageMotion || c.Preferences().ReduceMotion {
+				animY.Jump(0)
+				return
+			}
 			animY.Jump(delta)
-			animY.Set(0)
+			animY.Animate(0, ctxSlowed(c, orderMotion))
 		}
 	})
 
@@ -325,16 +345,29 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 		if st.LandGen != 0 && st.LandAtNano != 0 && c.Now().Sub(time.Unix(0, st.LandAtNano)) < orderLanding {
 			return 2
 		}
+		if st.Running {
+			return 1
+		}
 		return 0
 	})
 	draggedMemo := item.Select(func(st *upNextJobSnap) bool { return st.Dragged })
-	posMemo := item.Select(func(st *upNextJobSnap) [2]int { return [2]int{st.Index, st.QueuedCount} })
+	posMemo := item.Select(func(st *upNextJobSnap) [2]int {
+		if st.Running {
+			return [2]int{}
+		}
+		return [2]int{st.Index, st.QueuedCount}
+	})
 
-	row.Style(
+	rowAttrs := []style.Attr{
 		style.Position(style.Absolute),
 		style.Top(func() style.Length { return style.Px(topMemo.Get()) }),
 		style.Left(0), style.Right(0), style.Height(queueRow),
-		style.Cursor(style.CursorGrab),
+		style.Cursor(func() style.CursorShape {
+			if runningMemo.Get() {
+				return style.CursorPointer
+			}
+			return style.CursorGrab
+		}),
 		style.ZIndex(zIdxMemo.Get),
 		ui.LiveOpacity(func() float32 {
 			if draggedMemo.Get() {
@@ -343,7 +376,36 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 			return 1
 		}),
 		ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
-	).Drag(jobDrag(id)).Description(queueHint()).Value(func() string {
+	}
+	if a.PageMotion {
+		rowAttrs = append(rowAttrs, style.Dynamic(func() style.Attr {
+			_ = a.sig.revTune.Get()
+			if c.Preferences().ReduceMotion {
+				return style.Attr{}
+			}
+			tr := a.tune.slowedTransition(ui.Transition{
+				Animation:    ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut},
+				Opacity:      true,
+				ExitDuration: 90 * time.Millisecond,
+				ExitEase:     ui.EaseOut,
+			})
+			return style.Of(
+				style.Exit(style.Of(style.Opacity(0), style.Blur(4))),
+				ui.Animate(&tr),
+			)
+		}))
+	}
+	row.Style(rowAttrs...).DragFrom(func() any {
+		if runningMemo.Peek() {
+			return nil
+		}
+		return jobDrag(id)
+	}).Description(func() string {
+		if runningMemo.Get() {
+			return ""
+		}
+		return queueHint()
+	}).Value(func() string {
 		p := posMemo.Get()
 		if p[1] <= 0 {
 			return ""
@@ -352,6 +414,9 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 	})
 
 	row.OnPointer(func(ev ui.PointerEvent) {
+		if runningMemo.Peek() {
+			return
+		}
 		switch ev.Kind {
 		case ui.PointerPress:
 			d.press, d.grabX, d.grabY = id, ev.X, ev.Y
@@ -367,6 +432,9 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 	})
 
 	row.OnDragging(func(dragging bool) {
+		if dragging && runningMemo.Peek() {
+			return
+		}
 		if dragging {
 			_, order, _ := a.upNextJobs()
 			d.item, d.order, d.landed, d.dropped = id, slices.Clone(order), "", false
@@ -420,7 +488,7 @@ func (a *App) queuedRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 	for _, mv := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd} {
 		key := mv
 		row.OnShortcut(ui.Alt, key, func() {
-			if d.item != "" {
+			if runningMemo.Peek() || d.item != "" {
 				return
 			}
 			q := s.Queued()
