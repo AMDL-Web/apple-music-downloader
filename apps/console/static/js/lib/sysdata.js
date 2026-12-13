@@ -42,6 +42,62 @@ export function mergeLogs(state, page, now) {
   };
 }
 
+/**
+ * Whether the server's in-memory log sequence counter rolled back below
+ * `state.cursor` (for example after a fast backend restart under 5 s).
+ */
+export function logsCursorRegressed(state, page) {
+  return Boolean(
+    state &&
+      typeof state.cursor === 'number' &&
+      page &&
+      typeof page.next_cursor === 'number' &&
+      page.next_cursor < state.cursor,
+  );
+}
+
+/**
+ * Stateful reader for the 24 h error-log window: reads the full window first
+ * (and once looks up `last` when empty), then pages forward by cursor. Resets
+ * cleanly on `reset()` or automatically when the backend sequence counter rolls
+ * back after a process restart.
+ */
+export function createErrorLogsReader(listLogs, now = Date.now) {
+  let state = null;
+  let generation = 0;
+  return {
+    reset() {
+      generation++;
+      state = null;
+    },
+    async read() {
+      // The status store fences publication. The private cursor must also
+      // wait for all requests and belong to the same read as the result.
+      const gen = ++generation;
+      let prev = state;
+      const t = now();
+      let page = await listLogs(logsQuery(prev, t));
+      if (gen !== generation) {
+        return { ...mergeLogs(prev, page, t), last: prev ? prev.last : undefined };
+      }
+      if (logsCursorRegressed(prev, page)) {
+        prev = null;
+        page = await listLogs(logsQuery(null, t));
+        if (gen !== generation) {
+          return { ...mergeLogs(null, page, t), last: undefined };
+        }
+      }
+      const next = { ...mergeLogs(prev, page, t), last: prev ? prev.last : undefined };
+      if (gen === generation && next.entries.length === 0 && next.last === undefined) {
+        const one = await listLogs({ level: 'error', limit: 1 });
+        next.last = (one && Array.isArray(one.logs) && one.logs[one.logs.length - 1]) || null;
+      }
+      if (gen === generation) state = next;
+      return next;
+    },
+  };
+}
+
 /** The error count as text: "200+" when the first read hit its limit, "" before any read. */
 export function errorCountLabel(state) {
   if (!state) return '';

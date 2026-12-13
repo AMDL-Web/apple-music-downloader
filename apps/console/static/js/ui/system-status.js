@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from './preact.js';
 import { getHealth, getSystem, getWrapperStatus, getAccounts, getLibrarySync, getHooks, getStats, getConfig, listLogs, listUpgrades } from '../api.js';
 import { createStatusStore } from '../lib/status-store.js';
-import { STATS_DAYS, logsQuery, mergeLogs } from '../lib/sysdata.js';
+import { STATS_DAYS, createErrorLogsReader } from '../lib/sysdata.js';
 
 export { STATS_DAYS };
 
@@ -31,25 +31,11 @@ export const DOMAIN_STATUS_KEYS = Object.freeze({
 const ALL_STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config', 'upgrades'];
 
 // The error log of the last 24 hours: one read of it, then only what is
-// newer (the cursor). With none in that window, `last` is the latest error
-// kept at all, read once.
-let logState = null;
-let logGeneration = 0;
-async function readLogs() {
-  // The status store fences publication. The private cursor must also
-  // wait for both requests and belong to the same read as the result.
-  const gen = ++logGeneration;
-  const prev = logState;
-  const now = Date.now();
-  const page = await listLogs(logsQuery(prev, now));
-  const next = { ...mergeLogs(prev, page, now), last: prev ? prev.last : undefined };
-  if (gen === logGeneration && next.entries.length === 0 && next.last === undefined) {
-    const one = await listLogs({ level: 'error', limit: 1 });
-    next.last = (one && Array.isArray(one.logs) && one.logs[one.logs.length - 1]) || null;
-  }
-  if (gen === logGeneration) logState = next;
-  return next;
-}
+// newer (the cursor). Resets on reconnect or when the server sequence counter
+// rolls back after a restart, and fences superseded reads against advancing
+// the cursor.
+const errorLogs = createErrorLogsReader(listLogs);
+const readLogs = () => errorLogs.read();
 
 const store = createStatusStore({
   fetchers: {
@@ -123,13 +109,19 @@ export function invalidateDomains(domains) {
   }
   if (keys.length > 0) store.invalidate(keys);
 }
-/** Reconciles subscribed control-plane slices after a brief SSE reconnect or tab unpause. */
-export const invalidateAllStatus = () => store.invalidate(ALL_STATUS_KEYS);
+/**
+ * Reconciles subscribed control-plane slices after any SSE reconnect or tab
+ * unpause. Always resets the in-memory log cursor so a fast (<5 s) backend
+ * restart cannot leave the reader stranded past the new process's sequences.
+ */
+export const invalidateAllStatus = () => {
+  errorLogs.reset();
+  store.invalidate(ALL_STATUS_KEYS);
+};
 /** Stores an answer of the same GET read elsewhere. */
 export const primeStatus = (key, data) => store.prime(key, data);
 /** The feed came back after an outage (app.epoch went up); the server may have restarted, so the log cursor too. */
 export const statusEpoch = () => {
-  logGeneration++;
-  logState = null;
+  errorLogs.reset();
   store.bumpEpoch();
 };
