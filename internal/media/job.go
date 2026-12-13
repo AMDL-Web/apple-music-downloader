@@ -258,7 +258,7 @@ func resumeOwner(job domain.Job) string {
 }
 
 func recordResumeOwner(kind domain.ResourceKind, id string) string {
-	return string(kind) + ":" + id
+	return domain.ResourceRef{Kind: kind, ID: id}.Key()
 }
 
 // parseJobInput reconstructs the submission-time parse result of a one-off

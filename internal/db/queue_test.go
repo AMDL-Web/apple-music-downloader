@@ -318,3 +318,29 @@ func TestPreviewMetadataGuardsAndClaimOrder(t *testing.T) {
 		t.Fatalf("second SetRecordPreviewMetadata(album) = (%v, %v), want (false, nil)", applied, err)
 	}
 }
+
+func TestParsePlacement(t *testing.T) {
+	t.Parallel()
+	if got, err := ParsePlacement("j1", "", ""); err != nil || got != (Placement{Before: "j1"}) {
+		t.Fatalf("ParsePlacement(before) = (%+v, %v)", got, err)
+	}
+	if got, err := ParsePlacement("", "j2", ""); err != nil || got != (Placement{After: "j2"}) {
+		t.Fatalf("ParsePlacement(after) = (%+v, %v)", got, err)
+	}
+	if got, err := ParsePlacement("", "", EdgeFirst); err != nil || got != (Placement{Edge: EdgeFirst}) {
+		t.Fatalf("ParsePlacement(first) = (%+v, %v)", got, err)
+	}
+	if got, err := ParsePlacement("", "", EdgeLast); err != nil || got != (Placement{Edge: EdgeLast}) {
+		t.Fatalf("ParsePlacement(last) = (%+v, %v)", got, err)
+	}
+	for _, bad := range [][3]string{
+		{"", "", ""},
+		{"j1", "j2", ""},
+		{"j1", "", EdgeFirst},
+		{"", "", "middle"},
+	} {
+		if _, err := ParsePlacement(bad[0], bad[1], bad[2]); !errors.Is(err, ErrInvalidPlacement) {
+			t.Fatalf("ParsePlacement(%q,%q,%q) err = %v, want ErrInvalidPlacement", bad[0], bad[1], bad[2], err)
+		}
+	}
+}

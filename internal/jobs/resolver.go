@@ -298,8 +298,8 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 		if err != nil {
 			return err
 		}
-		include := row.Include
-		if include == "" {
+		include, ok := domain.ParseArtistInclude(row.Include)
+		if !ok {
 			include = domain.ArtistIncludeAll
 		}
 		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)

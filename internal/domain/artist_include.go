@@ -59,13 +59,23 @@ func ArtistSectionLabel(include string) string {
 	}
 }
 
+// ParseArtistInclude normalizes include into a canonical artist shelf selector
+// (mapping "" to ArtistIncludeAll) and reports false for unsupported values.
+func ParseArtistInclude(include string) (string, bool) {
+	if include == "" {
+		return ArtistIncludeAll, true
+	}
+	switch include {
+	case ArtistIncludeAll, ArtistIncludeAlbums, ArtistIncludeSingles,
+		ArtistIncludeLive, ArtistIncludeCompilations, ArtistIncludeAppearsOn, ArtistIncludeRaw:
+		return include, true
+	}
+	return "", false
+}
+
 // ValidArtistInclude reports whether include picks an artist's releases: one
 // of the ArtistInclude values, or "" for the default.
 func ValidArtistInclude(include string) bool {
-	switch include {
-	case "", ArtistIncludeAll, ArtistIncludeAlbums, ArtistIncludeSingles,
-		ArtistIncludeLive, ArtistIncludeCompilations, ArtistIncludeAppearsOn, ArtistIncludeRaw:
-		return true
-	}
-	return false
+	_, ok := ParseArtistInclude(include)
+	return ok
 }
