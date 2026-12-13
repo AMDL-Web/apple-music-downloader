@@ -60,6 +60,7 @@ type AppleLibraryAccountStatus struct {
 	Default        bool                  `json:"default"`
 	Enabled        bool                  `json:"enabled"`
 	Available      bool                  `json:"available"`
+	TokenPending   bool                  `json:"token_pending,omitempty"`
 	Reason         string                `json:"reason,omitempty"`
 	State          string                `json:"state"`
 	Current        *AppleLibraryProgress `json:"current,omitempty"`

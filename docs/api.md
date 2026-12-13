@@ -323,11 +323,16 @@ curl -X PUT http://localhost:18080/api/v1/accounts/wrapper/media-user-token \
 account; `override` uses it ahead of the native engine's. The implicit id `wrapper` is
 always accepted, so a token can be given before any account is signed in and also serves
 any account without one of its own. amdl keeps it in `usertoken/` next to the database
-(mode `0600`), never in `config.yaml`, never refreshes it and never returns it. Each
-account's `media_user_token` says where its token comes from (`source` `wrapper`, `manual`
-or `none`) and, for a given one, the `account` it was given for (this one or `wrapper`),
-its `mode`, `set_at` and `rejected` (Apple refused it).
-`GET /accounts/{account_id}/media-user-token` answers that object on its own.
+(mode `0600`), never in `config.yaml`, never refreshes it and never returns it.
+
+`GET /accounts` and account switch updates report `media_user_token` only when its
+source is already known. An omitted field means the source still needs a lookup.
+Use `GET /accounts/{account_id}/media-user-token` for a selected account. Its
+`source` is `wrapper`, `manual` or `none` (no usable token). For a supplied token,
+`manual` gives its `account` (this one or `wrapper`), `mode`, `set_at` and `rejected`
+(Apple refused it). A disabled account cannot use a supplied token. Replace or
+clear a refused manual token to change its status.
+
 `DELETE /accounts/{account_id}/media-user-token` clears the manual token and returns to
 the native engine's token alone.
 
@@ -1142,8 +1147,12 @@ account's `apple_library` switch), `available` (and `reason` when false: `no_tok
 active), `state` (`idle`, `running`, `failed`), `current` while a sync
 runs (`{id, mode, trigger, started_at, kind, pages_read, requests}`), `last_sync`
 (`{id, mode, trigger, started_at, finished_at, ok, error, requests, added, removed,
-changed, capped}`), `last_full_sync_at`, `next_sync_at` and `counts` per kind. There is no SSE event for the sync: poll the status every couple of seconds while
-`state` is `running`.
+changed, capped}`), `last_full_sync_at`, `next_sync_at` and `counts` per kind.
+When `token_pending` is true, the account is eligible (`available: true`) and the
+status request left credential discovery to the first operation that needs it.
+Cached items remain readable. A sync still needs a usable token and can return
+`503 apple_library_unavailable`. Poll the status every couple of seconds while
+`state` is `running` because sync has no SSE event.
 
 How a sync keeps up without a change feed (Apple has none, and no per-song add time):
 
