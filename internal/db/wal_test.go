@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -194,5 +195,106 @@ func TestWALCloseAndReopen(t *testing.T) {
 		if s.db.PingContext(ctx) == nil || s.readDB.PingContext(ctx) == nil {
 			t.Fatal("pool remained open after Close")
 		}
+	}
+}
+
+func TestWALJobPageSnapshotUnderContention(t *testing.T) {
+	t.Parallel()
+	s := openStore(t)
+	s.readDB.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	job := domain.Job{ID: "run", Type: "album", Status: domain.JobRunning, CreatedAt: now(), UpdatedAt: now()}
+	must(t, s.CreateJob(ctx, job))
+	must(t, s.CreateItem(ctx, domain.JobItem{ID: "item", JobID: job.ID, Status: domain.ItemDownloading, CreatedAt: now(), UpdatedAt: now()}))
+
+	// Alternate two internally consistent versions. Any mixed result proves
+	// a commit slipped between the grouped count, the page and its item counts.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 40 {
+			status, item := domain.JobRunning, domain.ItemDownloading
+			if i%2 == 0 {
+				status, item = domain.JobCompleted, domain.ItemCompleted
+			}
+			_, err := withTx(ctx, s.db, func(tx *sql.Tx) (sql.Result, error) {
+				if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?`, status); err != nil {
+					return nil, err
+				}
+				return tx.ExecContext(ctx, `UPDATE run_items SET status=?`, item)
+			})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	for range 4 {
+		wg.Go(func() {
+			for range 10 {
+				page, counts, total, err := s.ListJobsWithCounts(ctx, JobListFilter{})
+				if err != nil || total != 1 || len(page) != 1 || counts[page[0].Status] != 1 ||
+					page[0].CompletedItems != counts[domain.JobCompleted] {
+					t.Errorf("inconsistent page %+v, counts %v, total %d, err %v", page, counts, total, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestWALProgressCursorAcrossFinalize(t *testing.T) {
+	t.Parallel()
+	s := openStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	job := domain.Job{ID: "run", Type: "album", Status: domain.JobRunning, CreatedAt: now(), UpdatedAt: now()}
+	must(t, s.CreateJob(ctx, job))
+	const tracks = 12
+	var wg sync.WaitGroup
+	for i := range tracks {
+		wg.Go(func() {
+			item := domain.JobItem{ID: strconv.Itoa(i), JobID: job.ID, Index: i, Status: domain.ItemDownloading, CreatedAt: now(), UpdatedAt: now()}
+			if err := s.CreateItem(ctx, item); err != nil {
+				t.Error(err)
+				return
+			}
+			for _, typ := range []domain.EventType{domain.EventItemProgress, domain.EventItemCompleted} {
+				if typ == domain.EventItemCompleted {
+					item.Status = domain.ItemCompleted
+				}
+				ev := domain.Event{JobID: job.ID, ItemID: item.ID, Type: typ}
+				if _, err := s.UpdateItemAndAddEvent(ctx, item, ev); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	var cursor int64
+	progress := map[string]bool{}
+	for range 2 * tracks {
+		page, err := s.ListEventsAfterLimit(ctx, job.ID, cursor, 1)
+		must(t, err)
+		if len(page) != 1 || page[0].ID <= cursor {
+			t.Fatalf("after %d got %+v", cursor, page)
+		}
+		ev := page[0]
+		if progress[ev.ItemID] != (ev.Type == domain.EventItemCompleted) {
+			t.Fatalf("out-of-order event %+v", ev)
+		}
+		progress[ev.ItemID] = true
+		cursor = ev.ID
+	}
+	job.Status = domain.JobCompleted
+	terminal, err := s.FinalizeJob(ctx, job, domain.Event{JobID: job.ID, Type: domain.EventJobFinished})
+	must(t, err)
+	page, err := s.ListEventsAfterLimit(ctx, job.ID, cursor, 1)
+	must(t, err)
+	if len(page) != 1 || page[0].ID != terminal.ID || page[0].Type != domain.EventJobFinished {
+		t.Fatalf("resume after %d got %+v", cursor, page)
 	}
 }

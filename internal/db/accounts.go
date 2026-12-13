@@ -36,9 +36,7 @@ func (s *Store) ListAccounts(ctx context.Context) ([]domain.Account, error) {
 	return listAccounts(ctx, s.readDB)
 }
 
-func listAccounts(ctx context.Context, q interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}) ([]domain.Account, error) {
+func listAccounts(ctx context.Context, q rowsQueryer) ([]domain.Account, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+accountColumns+` FROM accounts ORDER BY position, added_at, id`)
 	if err != nil {
 		return nil, err

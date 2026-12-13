@@ -111,6 +111,11 @@ func (f scannerFunc) Scan(dest ...any) error { return f(dest...) }
 // unresolved, or one of its slots is due (DueSlots). Paused, catalog state and
 // active runs are not considered; ListEligibleRecords adds those.
 func (s *Store) RecordNeedsRun(ctx context.Context, kind domain.ResourceKind, id string, now time.Time) (bool, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	table, err := recordTable(kind)
 	if err != nil {
 		return false, err
@@ -120,7 +125,7 @@ func (s *Store) RecordNeedsRun(ctx context.Context, kind domain.ResourceKind, id
 		return false, err
 	}
 	var resolved sql.NullString
-	if err := s.readDB.QueryRowContext(ctx, `SELECT resolved_at FROM `+table+` WHERE id = ?`, id).Scan(&resolved); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT resolved_at FROM `+table+` WHERE id = ?`, id).Scan(&resolved); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrRecordNotFound
 		}
@@ -130,7 +135,7 @@ func (s *Store) RecordNeedsRun(ctx context.Context, kind domain.ResourceKind, id
 		return true, nil
 	}
 	var due bool
-	err = s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+join+` AND `+slotDue+`)`, id, formatTime(now)).Scan(&due)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+join+` AND `+slotDue+`)`, id, formatTime(now)).Scan(&due)
 	return due, err
 }
 

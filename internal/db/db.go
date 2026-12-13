@@ -185,3 +185,13 @@ func (s *Store) Ping(ctx context.Context) error {
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
+
+// readTx pins related SELECTs to one committed snapshot. Pass the transaction
+// through to helpers, never borrow a second connection while holding it.
+func (s *Store) readTx(ctx context.Context) (*sql.Tx, error) {
+	return s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
+type rowsQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}

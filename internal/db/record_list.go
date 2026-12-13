@@ -107,12 +107,12 @@ func (s *Store) RecordActivity(ctx context.Context, kind domain.ResourceKind, id
 // ListAlbums returns the album records filter selects, with the total that
 // matches before paging.
 func (s *Store) ListAlbums(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.Album], int, error) {
-	return listRecords(ctx, s.readDB, domain.ResourceAlbum, albumColumns, f, scanAlbum)
+	return listRecords(ctx, s, domain.ResourceAlbum, albumColumns, f, scanAlbum)
 }
 
 // ListPlaylists is ListAlbums for playlist records.
 func (s *Store) ListPlaylists(ctx context.Context, f RecordFilter) ([]RecordListItem[domain.Playlist], int, error) {
-	return listRecords(ctx, s.readDB, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
+	return listRecords(ctx, s, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
 }
 
 // ListRecordIDs returns only the ids of records of kind matching f, skipping
@@ -147,7 +147,7 @@ func (s *Store) ListRecordIDs(ctx context.Context, kind domain.ResourceKind, f R
 	return out, rows.Err()
 }
 
-func listRecords[T any](ctx context.Context, q *sql.DB, kind domain.ResourceKind, columns string, f RecordFilter,
+func listRecords[T any](ctx context.Context, s *Store, kind domain.ResourceKind, columns string, f RecordFilter,
 	scan func(jobScanner) (T, error)) ([]RecordListItem[T], int, error) {
 	table, err := recordTable(kind)
 	if err != nil {
@@ -157,8 +157,13 @@ func listRecords[T any](ctx context.Context, q *sql.DB, kind domain.ResourceKind
 	if err != nil {
 		return nil, 0, err
 	}
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
 	var total int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` r`+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` r`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	order, err := recordOrder(kind, f.Sort)
@@ -173,7 +178,7 @@ func listRecords[T any](ctx context.Context, q *sql.DB, kind domain.ResourceKind
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, f.Limit, f.Offset)
 	}
-	rows, err := q.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -342,6 +347,10 @@ func (s *Store) GetPending(ctx context.Context, id int64) (domain.PendingAdd, er
 // RecordMarks returns the marks of the records of kind among ids, keyed by
 // id; an id without a record is absent.
 func (s *Store) RecordMarks(ctx context.Context, kind domain.ResourceKind, ids []string) (map[string]domain.ResourceMark, error) {
+	return recordMarks(ctx, s.readDB, kind, ids)
+}
+
+func recordMarks(ctx context.Context, q rowsQueryer, kind domain.ResourceKind, ids []string) (map[string]domain.ResourceMark, error) {
 	out := map[string]domain.ResourceMark{}
 	if len(ids) == 0 {
 		return out, nil
@@ -358,7 +367,7 @@ func (s *Store) RecordMarks(ctx context.Context, kind domain.ResourceKind, ids [
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT r.id, r.state, r.tracks_done, r.tracks_wanted, `+withheld+`, `+wantedAll+`, r.paused,
+	rows, err := q.QueryContext(ctx, `SELECT r.id, r.state, r.tracks_done, r.tracks_wanted, `+withheld+`, `+wantedAll+`, r.paused,
 		COALESCE((SELECT j.id FROM runs j WHERE j.resource_kind = '`+string(kind)+`' AND j.resource_id = r.id AND j.status IN ('queued','running') LIMIT 1), '')
 		FROM `+table+` r WHERE r.id IN (`+placeholders(len(ids))+`)`, args...)
 	if err != nil {
@@ -389,7 +398,12 @@ func (s *Store) SongMarks(ctx context.Context, songIDs []string) (map[string]dom
 	for _, id := range songIDs {
 		args = append(args, id)
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT t.song_id, t.album_id, COALESCE(f.audio_state, '') FROM tracks t
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT t.song_id, t.album_id, COALESCE(f.audio_state, '') FROM tracks t
 		LEFT JOIN files f ON f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id AND f.slot = 'main'
 		WHERE t.song_id IN (`+placeholders(len(songIDs))+`) ORDER BY t.song_id, COALESCE(f.audio_state, '') <> 'done', t.album_id`, args...)
 	if err != nil {
@@ -414,7 +428,7 @@ func (s *Store) SongMarks(ctx context.Context, songIDs []string) (map[string]dom
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	marks, err := s.RecordMarks(ctx, domain.ResourceAlbum, albums)
+	marks, err := recordMarks(ctx, tx, domain.ResourceAlbum, albums)
 	if err != nil {
 		return nil, err
 	}

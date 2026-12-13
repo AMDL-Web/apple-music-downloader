@@ -258,6 +258,15 @@ func (s *Store) AppleLibraryMembership(ctx context.Context, accountID, kind stri
 }
 
 func (s *Store) appleLibraryLookup(ctx context.Context, query, accountID, kind string, ids []string) (map[string]bool, error) {
+	var q rowsQueryer = s.readDB
+	if len(ids) > 500 {
+		tx, err := s.readTx(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		q = tx
+	}
 	out := make(map[string]bool, len(ids))
 	for start := 0; start < len(ids); start += 500 {
 		chunk := ids[start:min(start+500, len(ids))]
@@ -266,7 +275,7 @@ func (s *Store) appleLibraryLookup(ctx context.Context, query, accountID, kind s
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := s.readDB.QueryContext(ctx, query+"("+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+")", args...)
+		rows, err := q.QueryContext(ctx, query+"("+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+")", args...)
 		if err != nil {
 			return nil, err
 		}
@@ -277,6 +286,9 @@ func (s *Store) appleLibraryLookup(ctx context.Context, query, accountID, kind s
 				return nil, err
 			}
 			out[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
 		if err := rows.Close(); err != nil {
 			return nil, err
@@ -315,6 +327,11 @@ func (s *Store) AppleLibraryCounts(ctx context.Context, accountID string) (map[s
 // ListAppleLibrary returns one page of a kind and the number of rows matching
 // the query.
 func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]domain.AppleLibraryItem, int, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
 	where := `account_id=? AND kind=?`
 	args := []any{q.AccountID, q.Kind}
 	if q.Q != "" {
@@ -323,7 +340,7 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 		args = append(args, pattern, pattern, pattern)
 	}
 	var total int
-	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM apple_library_items WHERE `+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM apple_library_items WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	dir := "ASC"
@@ -341,7 +358,7 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 	default:
 		return nil, 0, fmt.Errorf("unknown sort %q", q.Sort)
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+appleLibraryColumns+` FROM apple_library_items WHERE `+where+
+	rows, err := tx.QueryContext(ctx, `SELECT `+appleLibraryColumns+` FROM apple_library_items WHERE `+where+
 		` ORDER BY `+order+`, item_id ASC LIMIT ? OFFSET ?`, append(args, q.Limit, q.Offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -424,14 +441,19 @@ func (s *Store) ReplaceAppleLibraryPlaylistTracks(ctx context.Context, accountID
 // playlist whose tracks were never read returns found and no tracks, with
 // readAt empty.
 func (s *Store) AppleLibraryPlaylistTracks(ctx context.Context, accountID, playlistID string) (tracks []domain.AppleLibraryTrack, readAt string, found bool, err error) {
-	err = s.readDB.QueryRowContext(ctx, `SELECT tracks_read_at FROM apple_library_items WHERE account_id=? AND kind='playlists' AND item_id=?`, accountID, playlistID).Scan(&readAt)
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT tracks_read_at FROM apple_library_items WHERE account_id=? AND kind='playlists' AND item_id=?`, accountID, playlistID).Scan(&readAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", false, nil
 	}
 	if err != nil {
 		return nil, "", false, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url
+	rows, err := tx.QueryContext(ctx, `SELECT position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url
 		FROM apple_library_playlist_tracks WHERE account_id=? AND playlist_id=? ORDER BY position`, accountID, playlistID)
 	if err != nil {
 		return nil, "", false, err

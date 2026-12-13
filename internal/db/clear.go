@@ -14,11 +14,16 @@ import (
 // has no page cap, so bulk queue clearing sees the entire backlog. Runs with
 // corrupt overrides are still returned so they can be stopped.
 func (s *Store) ListActiveJobs(ctx context.Context, includeRunning bool) ([]domain.Job, error) {
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	where := `j.status = '` + string(domain.JobQueued) + `'`
 	if includeRunning {
 		where = `j.status IN ('` + string(domain.JobQueued) + `','` + string(domain.JobRunning) + `')`
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j
+	rows, err := tx.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j
 		WHERE `+where+`
 		ORDER BY CASE WHEN j.status = '`+string(domain.JobQueued)+`' THEN 0 ELSE 1 END,
 			j.priority ASC, j.queue_order ASC, j.rowid ASC`)
@@ -37,7 +42,7 @@ func (s *Store) ListActiveJobs(ctx context.Context, includeRunning bool) ([]doma
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.fillJobItemCounts(ctx, out); err != nil {
+	if err := fillJobItemCounts(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
