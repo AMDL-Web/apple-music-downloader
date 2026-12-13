@@ -24,22 +24,38 @@ type RecordCleaner interface {
 // queued, running or finalizing run, or one whose hooks still run, is
 // refused with db.ErrRunActive.
 func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id string) error {
+	tombstones, err := m.deleteRecordUnpublished(ctx, kind, id)
+	if err != nil {
+		return err
+	}
+	for _, ev := range tombstones {
+		m.hub.Publish(ev)
+	}
+	m.recordChanged(ctx, kind, id)
+	return nil
+}
+
+// deleteRecordUnpublished deletes one record and its runs and cleans up local
+// scratch artifacts, returning the persisted tombstone events without waking
+// overview SSE subscribers yet so bulk operations (ClearDownloads, ClearQueue)
+// can publish the whole batch atomically at the end.
+func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.Event, error) {
 	m.mu.Lock()
 	runs, err := m.store.RecordRuns(ctx, kind, id)
 	if err != nil {
 		m.mu.Unlock()
-		return err
+		return nil, err
 	}
 	for _, run := range runs {
 		if m.cancels[run.ID] != nil || m.finalizing[run.ID] || m.hooks.Pending(run.ID) {
 			m.mu.Unlock()
-			return db.ErrRunActive
+			return nil, db.ErrRunActive
 		}
 	}
 	tombstones, err := m.store.DeleteRecord(ctx, kind, id, time.Now().UTC())
 	if err != nil {
 		m.mu.Unlock()
-		return err
+		return nil, err
 	}
 	delete(m.backoff, recordKey{kind, id})
 	if cleaner, ok := m.processor.(RecordCleaner); ok {
@@ -51,11 +67,7 @@ func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id
 			cleaner.CleanupJobArtifacts(run)
 		}
 	}
-	for _, ev := range tombstones {
-		m.hub.Publish(ev)
-	}
-	m.recordChanged(ctx, kind, id)
-	return nil
+	return tombstones, nil
 }
 
 // RecordDownload asks for a record's download now.

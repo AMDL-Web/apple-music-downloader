@@ -263,3 +263,73 @@ func TestClearDownloadsScopesAndSkipsActive(t *testing.T) {
 		t.Fatalf("active1 must remain untouched: %v", err)
 	}
 }
+
+// TestClearDownloadsPublishesAfterAllDeletes verifies that ClearDownloads
+// finishes deleting every matching record and run before waking overview SSE
+// subscribers, so clients never observe intermediate partial-clear frames.
+func TestClearDownloadsPublishesAfterAllDeletes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newTestManager(t)
+	store := m.store
+	hub := m.hub
+	now := time.Now().UTC()
+
+	for _, id := range []string{"alb1", "alb2", "alb3", "alb4"} {
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: id, Name: "Album " + id, ArtistName: "Artist"}, Storefront: "jp", Now: now,
+			Tracks: []domain.Track{{SongID: "s_" + id, TrackNumber: 1, Name: "T1", Availability: domain.Available}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateJob(ctx, domain.Job{
+			ID: "job_" + id, Type: "album", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceAlbum, ResourceID: id,
+			Title: "Album " + id, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wake, cancel := hub.SubscribeAll()
+	defer cancel()
+
+	// Drain any earlier notifications before ClearDownloads begins.
+	select {
+	case <-wake:
+	default:
+	}
+
+	// Watch the first hub wake from ClearDownloads: by the time any subscriber
+	// wakes, every album record and job must already be deleted in SQLite.
+	firstWakeRemaining := make(chan int, 1)
+	go func() {
+		<-wake
+		ids, err := store.ListRecordIDs(ctx, domain.ResourceAlbum, db.RecordFilter{})
+		if err != nil {
+			firstWakeRemaining <- -1
+			return
+		}
+		firstWakeRemaining <- len(ids)
+	}()
+
+	res, err := m.ClearDownloads(ctx, ClearAll)
+	if err != nil {
+		t.Fatalf("ClearDownloads(all): %v", err)
+	}
+	if res.RemovedRecords != 4 {
+		t.Fatalf("RemovedRecords = %d, want 4", res.RemovedRecords)
+	}
+
+	select {
+	case rem := <-firstWakeRemaining:
+		if rem != 0 {
+			t.Fatalf("on first SSE wake during ClearDownloads, %d albums still existed in DB (want 0 atomic batch)", rem)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hub wake after ClearDownloads")
+	}
+}

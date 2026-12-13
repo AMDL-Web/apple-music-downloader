@@ -274,3 +274,81 @@ func TestTheStoreIsNotLoadedWhileATabIsStillBeingRead(t *testing.T) {
 		t.Errorf("loaded with All %v, want ready", st)
 	}
 }
+
+// TestClearHistoryPrunesLocalStateSynchronouslyWithNotice verifies that
+// ClearHistory prunes cleared terminal jobs, queue rows, and tab counts in the
+// same UI turn that sets Store.Notice (before SSE or follow-up HTTP reads land),
+// eliminating the 1-frame toast-over-stale-records flicker while preserving
+// active runs.
+func TestClearHistoryPrunesLocalStateSynchronouslyWithNotice(t *testing.T) {
+	t.Parallel()
+	holdRefresh := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(holdRefresh) }) }
+	t.Cleanup(release)
+
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/downloads/clear" && r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(client.ClearDownloadsResult{
+				RemovedRecords: 2,
+				SkippedActive:  0,
+			})
+			return
+		}
+		// Hold follow-up recordsChanged() reads so we inspect the exact state
+		// on the ClearHistory response frame itself.
+		select {
+		case <-holdRefresh:
+		case <-r.Context().Done():
+		}
+		switch r.URL.Path {
+		case "/api/v1/library/albums", "/api/v1/library/playlists":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		case "/api/v1/downloads":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}})
+		case "/api/v1/library/summary":
+			_ = json.NewEncoder(w).Encode(client.LibrarySummary{})
+		case "/api/v1/library/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	s, settle := live(t, h)
+	now := time.Now()
+	s.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads: []domain.Job{
+			{ID: "j1", Type: "album", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "a1", Title: "Album 1", CreatedAt: now, UpdatedAt: now, FinishedAt: &now},
+			{ID: "j2", Type: "album", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: "a2", Title: "Album 2", CreatedAt: now.Add(-time.Minute), UpdatedAt: now, FinishedAt: &now},
+		},
+	})
+	rec1 := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album 1", ActivityAt: now}
+	rec1.State, rec1.TracksDone, rec1.TracksWanted = domain.RecordComplete, 10, 10
+	rec2 := Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a2"}, Name: "Album 2", ActivityAt: now.Add(-time.Minute)}
+	rec2.State, rec2.TracksDone, rec2.TracksWanted = domain.RecordComplete, 8, 8
+	s.SeedQueue([]Record{rec1, rec2})
+	sum := client.LibrarySummary{}
+	sum.Albums.Total = 2
+	sum.Albums.States = map[domain.RecordState]int{domain.RecordComplete: 2}
+	s.Queue.Summary = &sum
+
+	s.ClearHistory("all")
+	settle(func() bool { return s.Notice.Text != "" })
+
+	// On the exact turn Notice appears, before any SSE or follow-up HTTP lands:
+	if got := len(s.Finished()); got != 0 {
+		t.Fatalf("Finished() = %d when Notice appeared, want 0 (stale hero flash)", got)
+	}
+	if rows, _ := s.QueueRows(TabAll); len(rows) != 0 {
+		t.Fatalf("QueueRows(TabAll) = %d when Notice appeared, want 0 (stale list flash)", len(rows))
+	}
+	if got := s.QueueCount(TabDone); got != 0 {
+		t.Fatalf("QueueCount(TabDone) = %d when Notice appeared, want 0", got)
+	}
+	if got := s.QueueClearCounts().History; got != 0 {
+		t.Fatalf("QueueClearCounts().History = %d when Notice appeared, want 0 (stale Clear button)", got)
+	}
+}
