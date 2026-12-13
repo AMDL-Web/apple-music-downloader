@@ -845,14 +845,16 @@ func flattenImageOpaque(img image.Image) image.Image {
 	return dst
 }
 
-// replaceCoverAsJPEG obtains a compact JPEG replacement for an embedded cover:
-// first preferring Apple Music's native JPEG via refetchFn when songID is known,
-// and falling back to local Go image transcoding (e.g. PNG -> JPEG q92).
+// replaceCoverAsJPEG obtains a compact, decodable JPEG replacement for an
+// embedded cover: first preferring Apple Music's native JPEG via refetchFn when
+// songID is known, and falling back to local Go image transcoding (e.g. PNG -> JPEG q92).
 func replaceCoverAsJPEG(ctx context.Context, src []byte, songID string, refetchFn func(ctx context.Context, songID string) ([]byte, error)) ([]byte, bool) {
 	if refetchFn != nil && songID != "" {
-		if freshJPEG, err := refetchFn(ctx, songID); err == nil && len(freshJPEG) > 0 {
-			if _, stillOversized, _ := encodeFLACPicturePayload(freshJPEG); !stillOversized {
-				return freshJPEG, true
+		if freshJPEG, err := refetchFn(ctx, songID); err == nil && isJPEGBytes(freshJPEG) {
+			if _, decErr := jpeg.DecodeConfig(bytes.NewReader(freshJPEG)); decErr == nil {
+				if payload, stillOversized, encErr := encodeFLACPicturePayload(freshJPEG); encErr == nil && !stillOversized && len(payload) > 0 {
+					return freshJPEG, true
+				}
 			}
 		}
 	}
@@ -868,7 +870,7 @@ func replaceCoverAsJPEG(ctx context.Context, src []byte, songID string, refetchF
 	if len(out) == 0 {
 		return nil, false
 	}
-	if _, stillOversized, _ := encodeFLACPicturePayload(out); stillOversized {
+	if payload, stillOversized, encErr := encodeFLACPicturePayload(out); encErr != nil || stillOversized || len(payload) == 0 {
 		return nil, false
 	}
 	return out, true

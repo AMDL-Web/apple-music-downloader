@@ -287,14 +287,14 @@ func addMultiFLACTags(tags *[]flacTag, key string, values []string) {
 }
 
 // isValidVorbisCommentFieldName reports whether key satisfies RFC 9639 §8.6
-// (non-empty printable ASCII 0x20..0x7D excluding '=' 0x3D).
+// (non-empty printable ASCII 0x20..0x7E excluding '=' 0x3D).
 func isValidVorbisCommentFieldName(key string) bool {
 	if key == "" {
 		return false
 	}
 	for i := 0; i < len(key); i++ {
 		b := key[i]
-		if b < 0x20 || b > 0x7d || b == '=' {
+		if b < 0x20 || b > 0x7e || b == '=' {
 			return false
 		}
 	}
@@ -389,7 +389,7 @@ func encodeFLACPicturePayload(cover []byte) (payload []byte, oversized bool, err
 	if cfg, _, decErr := image.DecodeConfig(bytes.NewReader(cover)); decErr == nil {
 		width = uint32(cfg.Width)
 		height = uint32(cfg.Height)
-		depth, colors = flacPictureColorMetrics(cfg.ColorModel)
+		depth, colors = flacPictureColorMetrics(mime, cover, cfg.ColorModel)
 	}
 
 	buf := make([]byte, 0, totalLen)
@@ -407,23 +407,68 @@ func encodeFLACPicturePayload(cover []byte) (payload []byte, oversized bool, err
 	return buf, false, nil
 }
 
-func flacPictureColorMetrics(m color.Model) (depth, colors uint32) {
+func flacPictureColorMetrics(mime string, cover []byte, m color.Model) (depth, colors uint32) {
+	if mime == "image/png" {
+		return pngIHDRColorMetrics(cover, m)
+	}
 	switch p := m.(type) {
 	case color.Palette:
-		return 8, uint32(len(p))
+		return 24, uint32(len(p))
 	}
 	switch m {
 	case color.GrayModel:
 		return 8, 0
 	case color.Gray16Model:
 		return 16, 0
-	case color.RGBAModel, color.NRGBAModel, color.CMYKModel:
+	case color.YCbCrModel:
+		return 24, 0
+	case color.RGBAModel:
+		if mime == "image/jpeg" {
+			return 24, 0
+		}
+		return 32, 0
+	case color.NRGBAModel, color.CMYKModel, color.NYCbCrAModel:
 		return 32, 0
 	case color.RGBA64Model, color.NRGBA64Model:
 		return 64, 0
 	default:
-		return 24, 0
+		// RFC 9639 §8.8: unknown depth/colors MUST be set to 0.
+		return 0, 0
 	}
+}
+
+func pngIHDRColorMetrics(cover []byte, m color.Model) (depth, colors uint32) {
+	if len(cover) < 26 || binary.BigEndian.Uint32(cover[8:12]) < 13 || string(cover[12:16]) != "IHDR" {
+		return 0, 0
+	}
+	bd := uint32(cover[24])
+	switch cover[25] {
+	case 0: // Grayscale
+		if bd == 1 || bd == 2 || bd == 4 || bd == 8 || bd == 16 {
+			return bd, 0
+		}
+	case 2: // Truecolor RGB
+		if bd == 8 || bd == 16 {
+			return 3 * bd, 0
+		}
+	case 3: // Indexed-color (libFLAC picture.c reports 24-bit PLTE entry depth + palette length)
+		if bd == 1 || bd == 2 || bd == 4 || bd == 8 {
+			var n uint32
+			if p, ok := m.(color.Palette); ok {
+				n = uint32(len(p))
+			}
+			return 24, n
+		}
+	case 4: // Grayscale + Alpha
+		if bd == 8 || bd == 16 {
+			return 2 * bd, 0
+		}
+	case 6: // Truecolor + Alpha (RGBA)
+		if bd == 8 || bd == 16 {
+			return 4 * bd, 0
+		}
+	}
+	return 0, 0
 }
 
 func detectImageMIME(data []byte) string {

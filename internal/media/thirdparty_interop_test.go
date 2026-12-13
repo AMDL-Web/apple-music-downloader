@@ -17,6 +17,8 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
+	"amdl/internal/wrapper"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
@@ -87,14 +89,38 @@ func TestMP4ClearLyricsAndTagCompat(t *testing.T) {
 func TestFLACVorbisKeyValidationPictureMetricsAndMigrationSanitization(t *testing.T) {
 	t.Parallel()
 
-	// 1. Invalid RFC 9639 §8.6 field names must be rejected by encoder.
-	for _, bad := range []string{"", "BAD=KEY", "BAD~KEY", "BAD\nKEY", "非ASCII"} {
+	// 1. Invalid RFC 9639 §8.6 field names must be rejected by encoder, while 0x7E ('~') is valid.
+	for _, bad := range []string{"", "BAD=KEY", "BAD\x7fKEY", "BAD\nKEY", "非ASCII"} {
 		if _, err := encodeVorbisCommentPayload("amdl", []flacTag{{Key: bad, Value: "v"}}); err == nil {
 			t.Errorf("encodeVorbisCommentPayload accepted invalid key %q", bad)
 		}
 	}
+	if _, err := encodeVorbisCommentPayload("amdl", []flacTag{{Key: "VALID~KEY", Value: "v"}}); err != nil {
+		t.Fatalf("encodeVorbisCommentPayload rejected valid RFC 9639 §8.6 key VALID~KEY: %v", err)
+	}
 
-	// 2. Picture block reports real depth & palette colors and rejects unrecognized bytes.
+	// 2. Picture block reports real depth & palette colors (24-bit RGB PNG vs 32-bit RGBA PNG vs paletted) and rejects unrecognized bytes.
+	rgbImg := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			rgbImg.SetRGBA(x, y, color.RGBA{R: 120, G: 60, B: 30, A: 255}) // opaque -> Go png.Encode writes colorType 2 (24-bit RGB)
+		}
+	}
+	var rgbPNG bytes.Buffer
+	if err := png.Encode(&rgbPNG, rgbImg); err != nil {
+		t.Fatal(err)
+	}
+	rgbPayload, oversized, err := encodeFLACPicturePayload(rgbPNG.Bytes())
+	if err != nil || oversized || len(rgbPayload) == 0 {
+		t.Fatalf("encodeFLACPicturePayload(RGB PNG) = (len=%d, oversized=%v, err=%v)", len(rgbPayload), oversized, err)
+	}
+	rgbMimeLen := int(binary.BigEndian.Uint32(rgbPayload[4:8]))
+	rgbDescOff := 8 + rgbMimeLen
+	rgbDescLen := int(binary.BigEndian.Uint32(rgbPayload[rgbDescOff : rgbDescOff+4]))
+	rgbMetricsOff := rgbDescOff + 4 + rgbDescLen
+	if gotDepth, gotColors := binary.BigEndian.Uint32(rgbPayload[rgbMetricsOff+8:rgbMetricsOff+12]), binary.BigEndian.Uint32(rgbPayload[rgbMetricsOff+12:rgbMetricsOff+16]); gotDepth != 24 || gotColors != 0 {
+		t.Fatalf("24-bit RGB PNG picture metrics = (depth=%d, colors=%d), want (24, 0)", gotDepth, gotColors)
+	}
 	rgbaImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	rgbaImg.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 0, B: 0, A: 0})
 	var rgbaPNG bytes.Buffer
@@ -131,14 +157,21 @@ func TestFLACVorbisKeyValidationPictureMetricsAndMigrationSanitization(t *testin
 	metricsOff = descOff + 4 + descLen
 	depth = binary.BigEndian.Uint32(palPayload[metricsOff+8 : metricsOff+12])
 	colors = binary.BigEndian.Uint32(palPayload[metricsOff+12 : metricsOff+16])
-	if depth != 8 || colors != 3 {
-		t.Fatalf("paletted PNG picture metrics = (depth=%d, colors=%d), want (8, 3)", depth, colors)
+	if depth != 24 || colors != 3 {
+		t.Fatalf("paletted PNG picture metrics = (depth=%d, colors=%d), want (24, 3) matching libFLAC", depth, colors)
 	}
 
 	// Unrecognized WebP bytes must be omitted rather than mislabeled as image/jpeg.
 	webp := []byte("RIFF\x10\x00\x00\x00WEBPVP8 ")
 	if p, ov, err := encodeFLACPicturePayload(webp); err != nil || ov || p != nil {
 		t.Fatalf("WebP picture = (len=%d, ov=%v, err=%v), want (0, false, nil)", len(p), ov, err)
+	}
+
+	// Non-image refetch payload must NOT pass replaceCoverAsJPEG (preventing silent cover loss on oversized migration).
+	if got, ok := replaceCoverAsJPEG(context.Background(), []byte("oversized-untranscodable"), "12345", func(context.Context, string) ([]byte, error) {
+		return []byte("<html>502 Bad Gateway</html>"), nil
+	}); ok || got != nil {
+		t.Fatalf("replaceCoverAsJPEG accepted non-JPEG refetch response: ok=%v len=%d", ok, len(got))
 	}
 
 	// 3. Transparent PNG flattened onto opaque white (not black) for JPEG conversion.
@@ -227,6 +260,22 @@ func TestReplayGainOmitsUnknownZeroPeakAndLyricsSuppressesUntimedLRCSidecar(t *t
 	}
 	if plainRes.sidecar("lrc") != "" || plainRes.sidecar("ttml") != "" {
 		t.Fatalf("plain lyrics emitted sidecars: lrc=%q ttml=%q", plainRes.lrc, plainRes.ttml)
+	}
+
+	// When EmbedLyrics is false and only .lrc sidecar is requested, valid plain-text lyrics
+	// skip the untimed .lrc write while remaining valid (LyricsFetched, not LyricsFailed).
+	lrcOnlyCfg := config.Default()
+	lrcOnlyCfg.Download.EmbedLyrics = false
+	lrcOnlyCfg.Download.LyricsFiles = []string{"lrc"}
+	lrcOnlyD := newTestDownloader(&Downloader{
+		cfg: lrcOnlyCfg,
+		wrapper: fakeDownloaderWrapper{lyricsFor: func(wrapper.LyricsRequestOptions) (string, error) {
+			return "plain line 1\nplain line 2", nil
+		}},
+	})
+	lrcOnlyRes := fetchLyricsAsync(context.Background(), realMedia{d: lrcOnlyD}, lrcOnlyCfg, applemusic.Song{ID: "42", HasLyrics: true}, 1)
+	if lrcOnlyRes.status != domain.LyricsFetched || lrcOnlyRes.lyrics.sidecar("lrc") != "" {
+		t.Fatalf("LRC-only plain lyrics status=%q sidecar=%q, want fetched and empty sidecar", lrcOnlyRes.status, lrcOnlyRes.lyrics.sidecar("lrc"))
 	}
 
 	// Catalog language selects matching translation track (including underscore locale tags).

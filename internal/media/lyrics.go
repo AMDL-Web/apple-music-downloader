@@ -20,6 +20,7 @@ type trackLyrics struct {
 	embedded string
 	lrc      string
 	ttml     string
+	valid    bool
 }
 
 // sidecar is the content of the lyrics sidecar in format; "" writes none.
@@ -96,7 +97,7 @@ func fetchLyricsAsync(ctx context.Context, media mediaBackend, cfg config.Config
 	if convertErr != nil {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: convertErr}
 	}
-	if lyrics.embedded == "" && lyrics.lrc == "" && lyrics.ttml == "" {
+	if !lyrics.valid {
 		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures}
 	}
 	return lyricsResult{
@@ -145,7 +146,7 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics conversion failed; continuing without embedded lyrics: " + convertErr.Error()
 		_ = r.reporter.UpdateItem(ctx, item)
-	case lyrics.embedded == "" && lyrics.lrc == "" && lyrics.ttml == "":
+	case !lyrics.valid:
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics fetch returned an empty document; continuing without embedded lyrics"
 		_ = r.reporter.UpdateItem(ctx, item)
@@ -189,7 +190,7 @@ func renderLyrics(raw string, cfg config.DownloadConfig, catalogLang string) (tr
 	if err != nil || lrc == "" {
 		return trackLyrics{}, err
 	}
-	out := trackLyrics{}
+	out := trackLyrics{valid: true}
 	// Untimed/plain-text lyrics belong in embedded tags only; writing
 	// timestamp-less text into a .lrc sidecar breaks strict synced-lyric players
 	// (Plex, foobar2000 ESLyric, Walkman/DAPs, VLC) and can shadow embedded tags.
