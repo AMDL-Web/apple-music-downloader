@@ -39,12 +39,82 @@ type CheckRequest struct {
 	Trigger domain.CheckTrigger
 }
 
-// checkState is the disk check in memory: the running or last check and a
-// version that moves on every change, for the overview feed.
+// defaultDirCacheSettleAge guards against same-second/coarse-mtime races: a
+// directory modified within this window before scan start is not cached until
+// it settles on a subsequent check.
+const defaultDirCacheSettleAge = 2 * time.Second
+
+type dirIdentity struct {
+	dev     uint64
+	ino     uint64
+	mtimeNS int64
+	ctimeNS int64
+}
+
+// checkedDirEntry records a clean local POSIX directory verified with zero
+// missing files and zero symlinks so subsequent non-forced disk checks can
+// skip os.ReadDir when the directory's (dev, ino, mtime_ns, ctime_ns) and
+// expected file set are unchanged.
+type checkedDirEntry struct {
+	id        dirIdentity
+	filesHash uint64
+	fileCount int
+}
+
+// checkState is the disk check in memory: the running or last check, a version
+// that moves on every change for the overview feed, and the in-memory local
+// directory fingerprint cache (zero DB schema migration).
 type checkState struct {
-	mu      sync.Mutex
-	current *domain.CheckRun
-	version uint64
+	mu           sync.Mutex
+	current      *domain.CheckRun
+	version      uint64
+	dirCache     map[string]checkedDirEntry
+	dirSettleAge time.Duration // 0 => defaultDirCacheSettleAge; <0 => disabled (tests)
+}
+
+func (c *checkState) settleAge() time.Duration {
+	if c.dirSettleAge < 0 {
+		return 0
+	}
+	if c.dirSettleAge == 0 {
+		return defaultDirCacheSettleAge
+	}
+	return c.dirSettleAge
+}
+
+func (c *checkState) snapshotDirCache() map[string]checkedDirEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.dirCache) == 0 {
+		return nil
+	}
+	cp := make(map[string]checkedDirEntry, len(c.dirCache))
+	for k, v := range c.dirCache {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (c *checkState) updateDirCache(fullScope bool, scannedDirs []string, next map[string]checkedDirEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if fullScope {
+		c.dirCache = next
+		return
+	}
+	if c.dirCache == nil {
+		if len(next) == 0 {
+			return
+		}
+		c.dirCache = make(map[string]checkedDirEntry, len(next))
+	}
+	for _, dir := range scannedDirs {
+		if entry, ok := next[dir]; ok {
+			c.dirCache[dir] = entry
+		} else {
+			delete(c.dirCache, dir)
+		}
+	}
 }
 
 func (c *checkState) set(run domain.CheckRun) {
@@ -122,7 +192,7 @@ func (m *Manager) runCheck(run domain.CheckRun, req CheckRequest) {
 		finish(domain.CheckAbortedFailed)
 		return
 	}
-	missing := m.scanMissingFiles(files, &run)
+	missing, scannedDirs, nextCache, _ := m.scanMissingFiles(files, &run, req.Force)
 	if !req.Force && len(missing)*2 > len(files) {
 		finish(domain.CheckAbortedTooManyMissing)
 		return
@@ -134,16 +204,23 @@ func (m *Manager) runCheck(run domain.CheckRun, req CheckRequest) {
 		finish(domain.CheckAbortedFailed)
 		return
 	}
+	m.check.updateDirCache(req.Resource == nil, scannedDirs, nextCache)
 	m.recordsChanged(ctx, changed)
 	finish("")
 }
 
+type scanStats struct {
+	readDirs    int
+	skippedDirs int
+}
+
 // scanMissingFiles groups files by parent directory and scans directories in
-// parallel using os.ReadDir, falling back to os.Stat for symlinks, unreadable
-// directories, and non-matching entries (for case-insensitive filesystems).
-func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun) []domain.FileKey {
+// parallel. On confirmed local POSIX filesystems, non-forced checks skip
+// os.ReadDir in O(1) via a single stat when a previously clean directory's
+// (dev, ino, mtime_ns, ctime_ns) and expected file set are unchanged.
+func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun, force bool) ([]domain.FileKey, []string, map[string]checkedDirEntry, scanStats) {
 	if len(files) == 0 {
-		return nil
+		return nil, nil, nil, scanStats{}
 	}
 	type dirGroup struct {
 		dir   string
@@ -162,6 +239,19 @@ func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun) []
 		groups[idx].files = append(groups[idx].files, f)
 	}
 
+	scannedDirs := make([]string, len(groups))
+	for i, g := range groups {
+		scannedDirs[i] = g.dir
+	}
+
+	var prevCache map[string]checkedDirEntry
+	if !force {
+		prevCache = m.check.snapshotDirCache()
+	}
+	devCache := newLocalFSDevCache()
+	scanStartNS := time.Now().UnixNano()
+	settleNS := m.check.settleAge().Nanoseconds()
+
 	workers := min(checkDirWorkers, len(groups))
 	jobsCh := make(chan dirGroup, len(groups))
 	for _, g := range groups {
@@ -174,63 +264,131 @@ func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun) []
 		missing     []domain.FileKey
 		checked     int
 		lastPublish int
+		nextCache   = make(map[string]checkedDirEntry, len(groups))
+		stats       scanStats
 		wg          sync.WaitGroup
 	)
 	for range workers {
 		wg.Go(func() {
 			for g := range jobsCh {
-				dirMissing := scanDirGroup(g.dir, g.files)
+				fHash := expectedFilesHash(g.files)
+				var (
+					dirMissing []domain.FileKey
+					nextEntry  checkedDirEntry
+					hasNext    bool
+					skipped    bool
+				)
+				if prev, ok := prevCache[g.dir]; ok && prev.fileCount == len(g.files) && prev.filesHash == fHash {
+					if id, local := statLocalDirIdentity(g.dir, devCache); local && id == prev.id {
+						skipped = true
+						nextEntry = prev
+						hasNext = true
+					}
+				}
+				if !skipped {
+					var cacheable bool
+					dirMissing, cacheable = scanDirGroup(g.dir, g.files)
+					if cacheable {
+						if id, local := statLocalDirIdentity(g.dir, devCache); local &&
+							(settleNS <= 0 || (scanStartNS-id.mtimeNS >= settleNS && scanStartNS-id.ctimeNS >= settleNS)) {
+							nextEntry = checkedDirEntry{
+								id:        id,
+								filesHash: fHash,
+								fileCount: len(g.files),
+							}
+							hasNext = true
+						}
+					}
+				}
 				mu.Lock()
+				if skipped {
+					stats.skippedDirs++
+				} else {
+					stats.readDirs++
+				}
+				if hasNext {
+					nextCache[g.dir] = nextEntry
+				}
 				checked += len(g.files)
 				if len(dirMissing) > 0 {
 					missing = append(missing, dirMissing...)
 				}
-				run.Checked, run.Missing = checked, len(missing)
-				if checked-lastPublish >= checkProgressEvery {
-					lastPublish = checked
-					snapshot := *run
-					mu.Unlock()
-					m.check.set(snapshot)
-					continue
+				if run != nil {
+					run.Checked, run.Missing = checked, len(missing)
+					if checked-lastPublish >= checkProgressEvery {
+						lastPublish = checked
+						snapshot := *run
+						mu.Unlock()
+						m.check.set(snapshot)
+						continue
+					}
 				}
 				mu.Unlock()
 			}
 		})
 	}
 	wg.Wait()
-	run.Checked, run.Missing = len(files), len(missing)
-	return missing
+	if run != nil {
+		run.Checked, run.Missing = len(files), len(missing)
+	}
+	return missing, scannedDirs, nextCache, stats
 }
 
-func scanDirGroup(dir string, files []db.DoneFile) []domain.FileKey {
+func expectedFilesHash(files []db.DoneFile) uint64 {
+	var sum, xor uint64
+	for _, f := range files {
+		base := filepath.Base(f.Path)
+		var h uint64 = 14695981039346656037
+		for i := range len(base) {
+			h ^= uint64(base[i])
+			h *= 1099511628211
+		}
+		// SplitMix64 avalanche before order-independent combine so differing
+		// sets or duplicate basenames cannot cancel out.
+		h ^= h >> 30
+		h *= 0xbf58476d1ce4e5b9
+		h ^= h >> 27
+		h *= 0x94d049bb133111eb
+		h ^= h >> 31
+		sum += h
+		xor ^= h
+	}
+	return sum ^ (xor * 0x9e3779b97f4a7c15) ^ uint64(len(files))
+}
+
+func scanDirGroup(dir string, files []db.DoneFile) (missing []domain.FileKey, cacheable bool) {
 	entries, dirErr := os.ReadDir(dir)
-	var missing []domain.FileKey
 	if dirErr != nil {
 		if errors.Is(dirErr, fs.ErrNotExist) {
 			missing = make([]domain.FileKey, len(files))
 			for i, f := range files {
 				missing[i] = f.Key
 			}
-			return missing
+			return missing, false
 		}
 		for _, f := range files {
 			if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
 				missing = append(missing, f.Key)
 			}
 		}
-		return missing
+		return missing, false
 	}
 	present := make(map[string]fs.FileMode, len(entries))
 	for _, entry := range entries {
 		present[entry.Name()] = entry.Type()
 	}
+	cacheable = true
 	for _, f := range files {
 		if typ, ok := present[filepath.Base(f.Path)]; ok && typ&fs.ModeSymlink == 0 {
 			continue
 		}
+		// Any symlink or case-insensitive fallback disqualifies the directory
+		// from fingerprint skipping: deleting a symlink's external target does
+		// not change this directory's mtime/ctime.
+		cacheable = false
 		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
 			missing = append(missing, f.Key)
 		}
 	}
-	return missing
+	return missing, cacheable && len(missing) == 0
 }
