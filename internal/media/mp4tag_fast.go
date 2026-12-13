@@ -93,7 +93,11 @@ func writeMP4LyricsWithLimit(ctx context.Context, path, lyrics string, streamLim
 			defer release()
 		}
 	}
-	return ammp4.WriteTags(ctx, path, ammp4.TrackTags{Lyrics: lyrics}, ammp4.TagWriteOptions{})
+	opts := ammp4.TagWriteOptions{}
+	if lyrics == "" {
+		opts.DeleteAtoms = []string{"\xa9lyr"}
+	}
+	return ammp4.WriteTags(ctx, path, ammp4.TrackTags{Lyrics: lyrics}, opts)
 }
 
 // writeMP4ReplayGainWithLimit upserts ReplayGain freeform atoms in place inside

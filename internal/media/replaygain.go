@@ -105,8 +105,8 @@ func formatReplayGainDB(gainDB float64) string {
 }
 
 func formatReplayGainPeak(peak float64) string {
-	if peak < 0 || math.IsNaN(peak) || math.IsInf(peak, 0) {
-		peak = 0
+	if peak <= 0 || math.IsNaN(peak) || math.IsInf(peak, 0) {
+		return ""
 	}
 	return fmt.Sprintf("%.6f", peak)
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -260,6 +261,9 @@ func buildFLACTags(cfg config.DownloadConfig, song applemusic.Song, lyrics strin
 	add("ITUNESALBUMID", song.AlbumID)
 	add("ITUNESARTISTID", song.ArtistID)
 	add("ITUNESCATALOGID", song.ID)
+	if song.IsCompilation {
+		add("COMPILATION", "1")
+	}
 
 	add("LYRICS", lyrics)
 	return slices.DeleteFunc(tags, func(t flacTag) bool {
@@ -282,6 +286,21 @@ func addMultiFLACTags(tags *[]flacTag, key string, values []string) {
 	}
 }
 
+// isValidVorbisCommentFieldName reports whether key satisfies RFC 9639 §8.6
+// (non-empty printable ASCII 0x20..0x7D excluding '=' 0x3D).
+func isValidVorbisCommentFieldName(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		b := key[i]
+		if b < 0x20 || b > 0x7d || b == '=' {
+			return false
+		}
+	}
+	return true
+}
+
 // encodeVorbisCommentPayload encodes a FLAC VORBIS_COMMENT block body.
 func encodeVorbisCommentPayload(vendor string, tags []flacTag) ([]byte, error) {
 	if vendor == "" {
@@ -292,6 +311,9 @@ func encodeVorbisCommentPayload(vendor string, tags []flacTag) ([]byte, error) {
 	buf.WriteString(vendor)
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(tags)))
 	for _, tag := range tags {
+		if !isValidVorbisCommentFieldName(tag.Key) {
+			return nil, fmt.Errorf("invalid FLAC VORBIS_COMMENT field name %q", tag.Key)
+		}
 		entry := tag.Key + "=" + tag.Value
 		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(entry)))
 		buf.WriteString(entry)
@@ -349,18 +371,25 @@ func encodeFLACPicturePayload(cover []byte) (payload []byte, oversized bool, err
 	if len(cover) == 0 {
 		return nil, false, nil
 	}
-	mime := detectImageMIME(cover)
 	const desc = ""
-	totalLen := 32 + len(mime) + len(desc) + len(cover)
+	mime := detectImageMIME(cover)
+	mimeLen := len(mime)
+	if mimeLen == 0 {
+		mimeLen = len("image/jpeg")
+	}
+	totalLen := 32 + mimeLen + len(desc) + len(cover)
 	if totalLen > flacMaxMetadataBlockBytes {
 		return nil, true, nil
 	}
+	if mime == "" {
+		return nil, false, nil
+	}
 
-	var width, height, depth uint32
+	var width, height, depth, colors uint32
 	if cfg, _, decErr := image.DecodeConfig(bytes.NewReader(cover)); decErr == nil {
 		width = uint32(cfg.Width)
 		height = uint32(cfg.Height)
-		depth = 24
+		depth, colors = flacPictureColorMetrics(cfg.ColorModel)
 	}
 
 	buf := make([]byte, 0, totalLen)
@@ -372,17 +401,45 @@ func encodeFLACPicturePayload(cover []byte) (payload []byte, oversized bool, err
 	buf = binary.BigEndian.AppendUint32(buf, width)
 	buf = binary.BigEndian.AppendUint32(buf, height)
 	buf = binary.BigEndian.AppendUint32(buf, depth)
-	buf = binary.BigEndian.AppendUint32(buf, 0) // colors (non-indexed)
+	buf = binary.BigEndian.AppendUint32(buf, colors)
 	buf = binary.BigEndian.AppendUint32(buf, uint32(len(cover)))
 	buf = append(buf, cover...)
 	return buf, false, nil
+}
+
+func flacPictureColorMetrics(m color.Model) (depth, colors uint32) {
+	switch p := m.(type) {
+	case color.Palette:
+		return 8, uint32(len(p))
+	}
+	switch m {
+	case color.GrayModel:
+		return 8, 0
+	case color.Gray16Model:
+		return 16, 0
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel:
+		return 32, 0
+	case color.RGBA64Model, color.NRGBA64Model:
+		return 64, 0
+	default:
+		return 24, 0
+	}
 }
 
 func detectImageMIME(data []byte) string {
 	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
 		return "image/png"
 	}
-	return "image/jpeg"
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	if len(data) >= 6 && (bytes.Equal(data[:6], []byte("GIF87a")) || bytes.Equal(data[:6], []byte("GIF89a"))) {
+		return "image/gif"
+	}
+	if len(data) >= 2 && data[0] == 'B' && data[1] == 'M' {
+		return "image/bmp"
+	}
+	return ""
 }
 
 func writeFLACBlockHeader(w io.Writer, blockType byte, isLast bool, payloadLen int) error {

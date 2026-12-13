@@ -62,9 +62,10 @@ func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path str
 		AlbumSort:       song.AlbumName,
 		AlbumArtistSort: rawAlbumArtist,
 		ComposerSort:    song.ComposerName,
-		AlbumID:         int64(itunesTagID(ctx, "album_id", song.AlbumID)),
+		AlbumID:         itunesTagID64(ctx, "album_id", song.AlbumID),
 		ArtistID:        int64(itunesTagID(ctx, "artist_id", song.ArtistID)),
 		CatalogID:       int64(itunesTagID(ctx, "song_id", song.ID)),
+		Compilation:     song.IsCompilation,
 		Custom:          custom,
 		MultiCustom:     multiCustom,
 	}
@@ -113,9 +114,30 @@ func itunesTagID(ctx context.Context, field, value string) int32 {
 	return int32(id)
 }
 
-func firstGenre(genres []string) string {
-	if len(genres) == 0 {
-		return ""
+// itunesTagID64 converts a catalog ID for the 64-bit plID field.
+func itunesTagID64(ctx context.Context, field, value string) int64 {
+	if value == "" {
+		return 0
 	}
-	return genres[0]
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id <= 0 {
+		logging.FromContext(ctx, nil).Debug("catalog id does not fit the 64-bit mp4 tag; omitted", "field", field, "value", value, "error", err)
+		return 0
+	}
+	return id
+}
+
+func firstGenre(genres []string) string {
+	for _, g := range genres {
+		g = strings.TrimSpace(g)
+		if g != "" && !strings.EqualFold(g, "Music") {
+			return g
+		}
+	}
+	for _, g := range genres {
+		if g = strings.TrimSpace(g); g != "" {
+			return g
+		}
+	}
+	return ""
 }
