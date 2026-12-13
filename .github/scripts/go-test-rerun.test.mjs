@@ -133,3 +133,97 @@ test('runGoTestWithRerun recovers a flaky test with ::warning:: and fails on per
   assert.equal(rc3, 1);
   assert.equal(buildExecs, 1);
 });
+
+test('runGoTestWithRerun refuses rerun on detected data races even when retry would pass', () => {
+  let execCount = 0;
+  let err = '';
+  const rc = runGoTestWithRerun(
+    ['--rerun-fails=1', '--', 'go', 'test', '-race', 'amdl/internal/media'],
+    {
+      writeOut: () => {},
+      writeErr: (s) => { err += s; },
+      exec: () => {
+        execCount++;
+        if (execCount === 1) {
+          return {
+            status: 1,
+            stdout: [
+              JSON.stringify({ Action: 'run', Package: 'amdl/internal/media', Test: 'TestRacy' }),
+              JSON.stringify({ Action: 'output', Package: 'amdl/internal/media', Test: 'TestRacy', Output: '==================\nWARNING: DATA RACE\nWrite at 0x00c000 by goroutine 7:\n' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestRacy' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media' }),
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { status: 0, stdout: 'ok amdl/internal/media 0.1s\n', stderr: '' };
+      },
+    }
+  );
+  assert.equal(rc, 1);
+  assert.equal(execCount, 1);
+  assert.match(err, /refusing rerun.*DATA RACE/i);
+});
+
+test('runGoTestWithRerun refuses rerun when a package times out or leaves a started test without terminal status after a named failure', () => {
+  // 1. Named failure + hung TestB + timeout panic
+  let execCount = 0;
+  let err = '';
+  const rc1 = runGoTestWithRerun(
+    ['--rerun-fails=1', '--', 'go', 'test', 'amdl/internal/media'],
+    {
+      writeOut: () => {},
+      writeErr: (s) => { err += s; },
+      exec: () => {
+        execCount++;
+        if (execCount === 1) {
+          return {
+            status: 1,
+            stdout: [
+              JSON.stringify({ Action: 'run', Package: 'amdl/internal/media', Test: 'TestA' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestA' }),
+              JSON.stringify({ Action: 'run', Package: 'amdl/internal/media', Test: 'TestB' }),
+              JSON.stringify({ Action: 'output', Package: 'amdl/internal/media', Output: 'panic: test timed out after 10m0s\n' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media' }),
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { status: 0, stdout: 'ok amdl/internal/media 0.1s\n', stderr: '' };
+      },
+    }
+  );
+  assert.equal(rc1, 1);
+  assert.equal(execCount, 1);
+  assert.match(err, /refusing rerun/);
+
+  // 2. Named failure + started TestC with no terminal event (even without panic text)
+  let execCount2 = 0;
+  let err2 = '';
+  const rc2 = runGoTestWithRerun(
+    ['--rerun-fails=1', '--', 'go', 'test', 'amdl/internal/media'],
+    {
+      writeOut: () => {},
+      writeErr: (s) => { err2 += s; },
+      exec: () => {
+        execCount2++;
+        if (execCount2 === 1) {
+          return {
+            status: 1,
+            stdout: [
+              JSON.stringify({ Action: 'run', Package: 'amdl/internal/media', Test: 'TestA' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media', Test: 'TestA' }),
+              JSON.stringify({ Action: 'run', Package: 'amdl/internal/media', Test: 'TestC' }),
+              JSON.stringify({ Action: 'fail', Package: 'amdl/internal/media' }),
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { status: 0, stdout: 'ok amdl/internal/media 0.1s\n', stderr: '' };
+      },
+    }
+  );
+  assert.equal(rc2, 1);
+  assert.equal(execCount2, 1);
+  assert.match(err2, /incomplete\/hung test\(s\): TestC/);
+});

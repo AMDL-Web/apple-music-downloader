@@ -63,10 +63,13 @@ export function splitGoTestArgs(testArgs) {
   return { initialArgs, preArgs, postArgs };
 }
 
-export function parseGoTestJson(stdoutText) {
+const NON_RETRYABLE_DIAGNOSTIC_RE = /(?:WARNING:\s*DATA RACE|panic:\s*test timed out|fatal error:|SIGQUIT:|SIGSEGV:|SIGABRT:)/;
+
+export function parseGoTestJson(stdoutText, stderrText = '') {
   const failedPackages = new Set();
   const passedPackages = [];
   const failedTestsByPkg = new Map();
+  const pendingTestsByPkg = new Map();
   const outputsByPkg = new Map();
   const nonJsonLines = [];
 
@@ -83,13 +86,29 @@ export function parseGoTestJson(stdoutText) {
     const pkg = ev.Package || '';
     const testName = ev.Test || '';
     const action = ev.Action || '';
-    if (ev.Output && pkg) {
-      let arr = outputsByPkg.get(pkg);
-      if (!arr) {
-        arr = [];
-        outputsByPkg.set(pkg, arr);
+    if (ev.Output) {
+      if (pkg) {
+        let arr = outputsByPkg.get(pkg);
+        if (!arr) {
+          arr = [];
+          outputsByPkg.set(pkg, arr);
+        }
+        arr.push(ev.Output);
+      } else {
+        nonJsonLines.push(ev.Output);
       }
-      arr.push(ev.Output);
+    }
+    if (testName && pkg) {
+      if (action === 'run') {
+        let pending = pendingTestsByPkg.get(pkg);
+        if (!pending) {
+          pending = new Set();
+          pendingTestsByPkg.set(pkg, pending);
+        }
+        pending.add(testName);
+      } else if (action === 'pass' || action === 'fail' || action === 'skip') {
+        pendingTestsByPkg.get(pkg)?.delete(testName);
+      }
     }
     if (action === 'pass' && !testName && pkg) {
       passedPackages.push({ pkg, elapsed: Number(ev.Elapsed || 0) });
@@ -109,12 +128,31 @@ export function parseGoTestJson(stdoutText) {
     }
   }
 
+  const globalNonRetryable =
+    NON_RETRYABLE_DIAGNOSTIC_RE.test(stderrText || '') ||
+    NON_RETRYABLE_DIAGNOSTIC_RE.test(nonJsonLines.join('\n'));
+
   const unrerunnablePackages = [];
+  const unrerunnableReasons = new Map();
   const rerunPlan = [];
   for (const pkg of [...failedPackages].sort()) {
     const tests = [...(failedTestsByPkg.get(pkg) || [])].sort();
-    if (tests.length === 0) {
+    const incompleteTests = [...(pendingTestsByPkg.get(pkg) || [])].sort();
+    const pkgOut = (outputsByPkg.get(pkg) || []).join('');
+    const diagMatch = pkgOut.match(NON_RETRYABLE_DIAGNOSTIC_RE);
+
+    if (globalNonRetryable) {
       unrerunnablePackages.push(pkg);
+      unrerunnableReasons.set(pkg, 'non-retryable diagnostic in stderr/raw output');
+    } else if (diagMatch) {
+      unrerunnablePackages.push(pkg);
+      unrerunnableReasons.set(pkg, `non-retryable diagnostic (${diagMatch[0]})`);
+    } else if (incompleteTests.length > 0) {
+      unrerunnablePackages.push(pkg);
+      unrerunnableReasons.set(pkg, `incomplete/hung test(s): ${incompleteTests.join(', ')}`);
+    } else if (tests.length === 0) {
+      unrerunnablePackages.push(pkg);
+      unrerunnableReasons.set(pkg, 'package-level failure without named test');
     } else {
       const regex = `^(${tests.map(escapeRegex).join('|')})$`;
       rerunPlan.push({ pkg, tests, regex });
@@ -125,6 +163,7 @@ export function parseGoTestJson(stdoutText) {
     passedPackages,
     failedPackages: [...failedPackages].sort(),
     unrerunnablePackages,
+    unrerunnableReasons,
     rerunPlan,
     outputsByPkg,
     nonJsonLines,
@@ -166,7 +205,7 @@ export function runGoTestWithRerun(argv, options = {}) {
 
   const { initialArgs, preArgs, postArgs } = splitGoTestArgs(testArgs);
   const initial = exec(goBin, ['test', ...initialArgs]);
-  const parsed = parseGoTestJson(initial.stdout);
+  const parsed = parseGoTestJson(initial.stdout, initial.stderr);
 
   for (const line of parsed.nonJsonLines) {
     writeOut(`${line}\n`);
@@ -190,10 +229,9 @@ export function runGoTestWithRerun(argv, options = {}) {
   }
 
   if (parsed.failedPackages.length === 0 || parsed.unrerunnablePackages.length > 0) {
-    if (parsed.unrerunnablePackages.length > 0) {
-      writeErr(
-        `[go-test-rerun] package-level failure without test name in: ${parsed.unrerunnablePackages.join(', ')}; refusing rerun\n`
-      );
+    for (const pkg of parsed.unrerunnablePackages) {
+      const reason = parsed.unrerunnableReasons.get(pkg) || 'non-retryable failure';
+      writeErr(`[go-test-rerun] refusing rerun for ${pkg}: ${reason}\n`);
     }
     return initial.status ?? 1;
   }
