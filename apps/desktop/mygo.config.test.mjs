@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildConfig,
+  isPrereleaseVersion,
+  resolveUpdaterDeltas,
+} from './mygo.config.ts';
+
+const DUMMY_PUB_KEY = Buffer.alloc(32, 7).toString('base64');
+
+test('isPrereleaseVersion distinguishes prerelease suffixes from stable and build metadata', () => {
+  assert.equal(isPrereleaseVersion('2.5.3'), false);
+  assert.equal(isPrereleaseVersion('2.5.3+build.42'), false);
+  assert.equal(isPrereleaseVersion('0.0.0'), false);
+  assert.equal(isPrereleaseVersion('2.5.3-rc.4'), true);
+  assert.equal(isPrereleaseVersion('2.5.3-beta.1+meta.1'), true);
+  assert.equal(isPrereleaseVersion('2.5.3-rc.4 '), true);
+});
+
+test('buildConfig skips updater deltas for prerelease/RC versions and keeps MyGo default for stable', () => {
+  const rc = buildConfig({
+    DESKTOP_VERSION: '2.5.3-rc.4',
+    MYGO_UPDATER_PUBLIC_KEY: DUMMY_PUB_KEY,
+  });
+  assert.equal(rc.version, '2.5.3-rc.4');
+  assert.deepEqual(rc.updates, {
+    publicKey: DUMMY_PUB_KEY,
+    github: 'AMDL-Web/apple-music-downloader',
+    deltas: 0,
+  });
+
+  const stable = buildConfig({
+    DESKTOP_VERSION: '2.5.3',
+    MYGO_UPDATER_PUBLIC_KEY: DUMMY_PUB_KEY,
+  });
+  assert.equal(stable.version, '2.5.3');
+  assert.deepEqual(stable.updates, {
+    publicKey: DUMMY_PUB_KEY,
+    github: 'AMDL-Web/apple-music-downloader',
+  });
+  assert.equal('deltas' in stable.updates, false);
+});
+
+test('MYGO_UPDATER_DELTAS overrides default delta count and rejects invalid values', () => {
+  assert.equal(resolveUpdaterDeltas('2.5.3-rc.4', { MYGO_UPDATER_DELTAS: '2' }), 2);
+  assert.equal(resolveUpdaterDeltas('2.5.3', { MYGO_UPDATER_DELTAS: '0' }), 0);
+
+  const overriddenRC = buildConfig({
+    DESKTOP_VERSION: '2.5.3-rc.4',
+    MYGO_UPDATER_PUBLIC_KEY: DUMMY_PUB_KEY,
+    MYGO_UPDATER_DELTAS: '3',
+  });
+  assert.equal(overriddenRC.updates.deltas, 3);
+
+  for (const bad of ['-1', 'abc', '1.5', '3x']) {
+    assert.throws(
+      () => resolveUpdaterDeltas('2.5.3-rc.4', { MYGO_UPDATER_DELTAS: bad }),
+      /MYGO_UPDATER_DELTAS/,
+    );
+  }
+});
+
+test('buildConfig omits updates block when no updater key is configured', () => {
+  const cfg = buildConfig({ DESKTOP_VERSION: '2.5.3-rc.4' });
+  assert.equal('updates' in cfg, false);
+});

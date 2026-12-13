@@ -4,64 +4,107 @@
 // Signed auto-updates (`mygo.Updater`) activate when MYGO_UPDATER_PUBLIC_KEY
 // or MYGO_UPDATER_PRIVATE_KEY is set: the Ed25519 private key holds the 32-byte
 // public key in its last 32 bytes, so CI only needs MYGO_UPDATER_PRIVATE_KEY.
-const updaterPublicKey = (() => {
-  const pub = process.env.MYGO_UPDATER_PUBLIC_KEY?.trim();
+//
+// Prerelease / RC builds (semver versions with a prerelease suffix like
+// 2.5.3-rc.4) set `updates.deltas = 0` by default to skip downloading previous
+// release archives and generating bsdiff patches while still shipping signed
+// full update archives and update-<os>-<arch>.json manifests. Stable builds
+// keep MyGo's default (3 deltas); set MYGO_UPDATER_DELTAS=<n> to override.
+
+export function resolveUpdaterPublicKey(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const pub = env.MYGO_UPDATER_PUBLIC_KEY?.trim();
   if (pub) return pub;
-  const priv = process.env.MYGO_UPDATER_PRIVATE_KEY?.trim();
+  const priv = env.MYGO_UPDATER_PRIVATE_KEY?.trim();
   if (!priv) return "";
   const raw = Buffer.from(priv, "base64");
   return raw.length === 64 ? raw.subarray(32).toString("base64") : "";
-})();
+}
 
-const macosSigningIdentity = process.env.MACOS_SIGNING_IDENTITY?.trim() || "";
-const macosNotaryProfile = process.env.MACOS_NOTARY_PROFILE?.trim() || "";
-const macosNotaryKeychain = process.env.NOTARY_KEYCHAIN?.trim() || "";
-const macosConfig = {
-  ...(macosSigningIdentity ? { signingIdentity: macosSigningIdentity } : {}),
-  ...(macosNotaryProfile
-    ? {
-        notarize: {
-          keychainProfile: macosNotaryProfile,
-          ...(macosNotaryKeychain ? { keychain: macosNotaryKeychain } : {}),
-        },
-      }
-    : {}),
-};
+export function isPrereleaseVersion(version: string): boolean {
+  const core = version.trim().split("+", 1)[0];
+  return core.includes("-");
+}
 
-export default {
-  name: "AMDL",
-  // The packages' file names: apart from the amdl command line's release
-  // archives, and the Linux executable never shadows the amdl command.
-  slug: "amdl-desktop",
-  // macOS keys the app's permissions and window state on it: keep it.
-  identifier: "me.lyjw.amdl",
+export function resolveUpdaterDeltas(
+  version: string,
+  env: Record<string, string | undefined> = process.env,
+): number | undefined {
+  const raw = env.MYGO_UPDATER_DELTAS?.trim();
+  if (raw !== undefined && raw !== "") {
+    if (!/^\d+$/.test(raw)) {
+      throw new Error(
+        `MYGO_UPDATER_DELTAS must be a non-negative integer, got ${JSON.stringify(raw)}`,
+      );
+    }
+    return Number.parseInt(raw, 10);
+  }
+  return isPrereleaseVersion(version) ? 0 : undefined;
+}
+
+export function buildConfig(
+  env: Record<string, string | undefined> = process.env,
+) {
   // The Makefile sets it from VERSION, without the leading v.
-  version: process.env.DESKTOP_VERSION || "0.0.0",
-  icon: "icon.png",
-  out: "build",
-  i18n: {
-    dir: "locales",
-    source: "en",
-  },
-  ...(updaterPublicKey
-    ? {
-        updates: {
-          publicKey: updaterPublicKey,
-          github: "AMDL-Web/apple-music-downloader",
-        },
-      }
-    : {}),
-  ...(Object.keys(macosConfig).length > 0 ? { macos: macosConfig } : {}),
-  linux: {
-    comment: "Download music from Apple Music",
-    categories: ["AudioVideo", "Audio"],
-    // Native UI only: the package needs GTK, not WebKitGTK.
-    webview: false,
-  },
-  windows: {
-    // %LOCALAPPDATA%\Programs\AMDL would be the command line's own
-    // Programs\amdl, as Windows ignores case: its installer would replace
-    // amdl.exe and its uninstaller remove the folder.
-    installDirName: "AMDL Desktop",
-  },
-};
+  const version = env.DESKTOP_VERSION?.trim() || "0.0.0";
+  const updaterPublicKey = resolveUpdaterPublicKey(env);
+  const updaterDeltas = updaterPublicKey
+    ? resolveUpdaterDeltas(version, env)
+    : undefined;
+
+  const macosSigningIdentity = env.MACOS_SIGNING_IDENTITY?.trim() || "";
+  const macosNotaryProfile = env.MACOS_NOTARY_PROFILE?.trim() || "";
+  const macosNotaryKeychain = env.NOTARY_KEYCHAIN?.trim() || "";
+  const macosConfig = {
+    ...(macosSigningIdentity ? { signingIdentity: macosSigningIdentity } : {}),
+    ...(macosNotaryProfile
+      ? {
+          notarize: {
+            keychainProfile: macosNotaryProfile,
+            ...(macosNotaryKeychain ? { keychain: macosNotaryKeychain } : {}),
+          },
+        }
+      : {}),
+  };
+
+  return {
+    name: "AMDL",
+    // The packages' file names: apart from the amdl command line's release
+    // archives, and the Linux executable never shadows the amdl command.
+    slug: "amdl-desktop",
+    // macOS keys the app's permissions and window state on it: keep it.
+    identifier: "me.lyjw.amdl",
+    version,
+    icon: "icon.png",
+    out: "build",
+    i18n: {
+      dir: "locales",
+      source: "en",
+    },
+    ...(updaterPublicKey
+      ? {
+          updates: {
+            publicKey: updaterPublicKey,
+            github: "AMDL-Web/apple-music-downloader",
+            ...(updaterDeltas !== undefined ? { deltas: updaterDeltas } : {}),
+          },
+        }
+      : {}),
+    ...(Object.keys(macosConfig).length > 0 ? { macos: macosConfig } : {}),
+    linux: {
+      comment: "Download music from Apple Music",
+      categories: ["AudioVideo", "Audio"],
+      // Native UI only: the package needs GTK, not WebKitGTK.
+      webview: false,
+    },
+    windows: {
+      // %LOCALAPPDATA%\Programs\AMDL would be the command line's own
+      // Programs\amdl, as Windows ignores case: its installer would replace
+      // amdl.exe and its uninstaller remove the folder.
+      installDirName: "AMDL Desktop",
+    },
+  };
+}
+
+export default buildConfig();

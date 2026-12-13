@@ -9,9 +9,10 @@ name: Release
 #     artifacts on a Draft release before publishing atomically, and pushes the
 #     multi-arch Docker image (+ tap/bucket when enabled).
 #   - Prerelease / RC (vX.Y.Z-rc.N): fast-tracks by default — skips duplicate
-#     CI gates (main is branch-protected by Build and test) and skips Docker
-#     image publishing unless requested via workflow_dispatch inputs, cutting
-#     end-to-end RC turnaround to ~2 minutes with no prep PR required.
+#     CI gates (main is branch-protected by Build and test), skips Docker
+#     image publishing unless requested via workflow_dispatch inputs, and skips
+#     desktop delta patch generation (`updates.deltas = 0` in mygo.config.ts;
+#     full signed archives and update manifests are still attached).
 on:
   workflow_dispatch:
     inputs:
