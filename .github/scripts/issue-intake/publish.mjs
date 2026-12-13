@@ -25,14 +25,21 @@ import {
   cleanText,
   countBotReplies,
   cut,
+  detectMaliciousAttackComment,
   extractIssueImageUrls,
+  fetchMinimizedCommentIds,
   formatTelemetryFooter,
   githubRest,
   hasExistingOpComment,
+  hasMaliciousAttackStructure,
   isBotActor,
+  isProtectedCommentAuthor,
   isRetryableHttpStatus,
   latestHumanCommentId,
   listAllIssueComments,
+  looksLikeSecurityWarningContext,
+  mergeHideSpamTargets,
+  minimizeIssueCommentAsSpam,
   neutralizeAtMentions,
   neutralizeHtmlComments,
   parseClosingIssues,
@@ -40,6 +47,8 @@ import {
   parseRetryAfterMs,
   quote,
   sanitizeUntrustedField,
+  scanDeterministicMaliciousComments,
+  sha256Hex,
   signHmacSha256,
   vertexGenerateContent,
   wrapUntrustedExternalInput,
@@ -242,6 +251,102 @@ export async function dispatchT3HandoffWebhook({
   return { sent: false, status: lastStatus, code: lastStatus ? `WEBHOOK_HTTP_${lastStatus}` : 'WEBHOOK_NETWORK_ERROR' };
 }
 
+export async function hideMaliciousSpamComments({
+  repoFullName = REPO_FULL_NAME,
+  issueNumber,
+  targets = [],
+  liveComments = null,
+  minimizedIds = null,
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const normalized = mergeHideSpamTargets(targets);
+  if (normalized.length === 0) {
+    return { attempted: 0, minimized: [], skipped: [], failed: [] };
+  }
+
+  const comments = Array.isArray(liveComments)
+    ? liveComments
+    : await listAllIssueComments(repoFullName, issueNumber, token, fetchImpl, sleepImpl);
+  const minimizedSet = minimizedIds instanceof Set
+    ? minimizedIds
+    : (await fetchMinimizedCommentIds(repoFullName, issueNumber, token, fetchImpl, sleepImpl)).minimizedIds;
+  const byId = new Map(comments.map((c) => [Number(c?.id ?? 0), c]));
+
+  const minimized = [];
+  const skipped = [];
+  const failed = [];
+
+  for (const target of normalized) {
+    const cid = target.commentId;
+    const live = byId.get(cid);
+    if (!live) {
+      skipped.push({ commentId: cid, reason: 'comment_not_found' });
+      continue;
+    }
+    if (live.isMinimized || minimizedSet.has(cid)) {
+      skipped.push({ commentId: cid, reason: 'already_minimized' });
+      continue;
+    }
+    if (isProtectedCommentAuthor(live)) {
+      skipped.push({ commentId: cid, reason: 'protected_author' });
+      continue;
+    }
+    const liveBody = live.body ?? '';
+    if (looksLikeSecurityWarningContext(liveBody)) {
+      skipped.push({ commentId: cid, reason: 'warning_context' });
+      continue;
+    }
+    if (target.source === 'deterministic') {
+      if (detectMaliciousAttackComment(liveBody).length === 0) {
+        skipped.push({ commentId: cid, reason: 'live_deterministic_recheck_failed' });
+        continue;
+      }
+    } else {
+      const liveHash = sha256Hex(cleanText(liveBody));
+      if (!target.bodySha256 || liveHash !== target.bodySha256 || !hasMaliciousAttackStructure(liveBody)) {
+        skipped.push({ commentId: cid, reason: 'live_model_recheck_failed' });
+        continue;
+      }
+    }
+
+    const liveNodeId = String(live.node_id ?? '').trim();
+    if (!liveNodeId) {
+      failed.push({ commentId: cid, nodeId: '', status: 0, error: 'missing_live_node_id' });
+      continue;
+    }
+
+    const res = await minimizeIssueCommentAsSpam({
+      nodeId: liveNodeId,
+      token,
+      fetchImpl,
+      sleepImpl,
+    });
+    if (res.ok && res.minimized) {
+      minimized.push({
+        commentId: cid,
+        nodeId: liveNodeId,
+        minimizedReason: res.minimizedReason ?? 'SPAM',
+      });
+    } else {
+      failed.push({
+        commentId: cid,
+        nodeId: liveNodeId,
+        status: res.status,
+        error: res.error ?? 'minimize_failed',
+      });
+    }
+  }
+
+  return {
+    attempted: normalized.length,
+    minimized,
+    skipped,
+    failed,
+  };
+}
+
 export async function publishIssueOutcome({
   repoFullName = REPO_FULL_NAME,
   issueNumber,
@@ -255,7 +360,9 @@ export async function publishIssueOutcome({
   fetchImpl = globalThis.fetch,
   sleepImpl = sleep,
 }) {
-  // Verify outcome payload binding (prevent cross-repo/cross-issue artifact confusion)
+  const emptyHidden = { attempted: 0, minimized: [], skipped: [], failed: [] };
+
+  // Verify payload binding (prevent cross-repo/cross-issue artifact confusion)
   if (outcomePayload) {
     if (
       String(outcomePayload.repo ?? '').toLowerCase() !== repoFullName.toLowerCase() ||
@@ -266,40 +373,92 @@ export async function publishIssueOutcome({
         postedCommentId: null,
         labels: { added: [], removed: [] },
         t3Handoff: null,
+        hiddenComments: emptyHidden,
         reasonCode: 'OUTCOME_BINDING_MISMATCH',
       };
     }
   }
+  if (triagePayload && triagePayload.issueNumber !== undefined && Number(triagePayload.issueNumber) !== Number(issueNumber)) {
+    return {
+      action: 'aborted_payload_mismatch',
+      postedCommentId: null,
+      labels: { added: [], removed: [] },
+      t3Handoff: null,
+      hiddenComments: emptyHidden,
+      reasonCode: 'TRIAGE_BINDING_MISMATCH',
+    };
+  }
 
   const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, { token, fetchImpl, sleepImpl });
   if (issueRes.status === 404 || issueRes.status === 410) {
-    return { action: 'aborted_not_found', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'ISSUE_NOT_FOUND' };
+    return { action: 'aborted_not_found', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, hiddenComments: emptyHidden, reasonCode: 'ISSUE_NOT_FOUND' };
   }
   if (!issueRes.ok || !issueRes.json) {
     throw new Error(`Failed reading live issue #${issueNumber}: HTTP ${issueRes.status}`);
   }
   const liveIssue = issueRes.json;
   if (liveIssue.pull_request) {
-    return { action: 'aborted_pull_request', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'TARGET_IS_PR' };
+    return { action: 'aborted_pull_request', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, hiddenComments: emptyHidden, reasonCode: 'TARGET_IS_PR' };
   }
+
+  const plannedHideTargets = mergeHideSpamTargets(
+    triagePayload?.hideSpamComments,
+    outcomePayload?.hideSpamComments,
+  );
+  const isPureHideSpamOnly =
+    !outcomePayload &&
+    triagePayload?.verdict === 'hide_spam_comment' &&
+    Boolean(triagePayload?.preserveIssueState);
+
+  // Pure third-party malicious attack moderation: hide verified SPAM comments even on
+  // closed or locked issues without altering any labels, posting replies, or waking T3.
+  if (isPureHideSpamOnly) {
+    const hiddenComments = await hideMaliciousSpamComments({
+      repoFullName,
+      issueNumber,
+      targets: plannedHideTargets,
+      token,
+      fetchImpl,
+      sleepImpl,
+    });
+    return {
+      action: 'triage_hide_spam_comment',
+      postedCommentId: null,
+      labels: { added: [], removed: [] },
+      t3Handoff: null,
+      hiddenComments,
+      reasonCode: hiddenComments.failed.length > 0 ? 'HIDE_SPAM_FAILED' : 'TRIAGE_HIDE_SPAM_COMMENT',
+    };
+  }
+
   if (liveIssue.state !== 'open') {
-    return { action: 'aborted_closed', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'ISSUE_NOT_OPEN' };
+    return { action: 'aborted_closed', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, hiddenComments: emptyHidden, reasonCode: 'ISSUE_NOT_OPEN' };
   }
 
   const liveLabels = (liveIssue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
   if (liveLabels.includes('intake: paused')) {
-    return { action: 'aborted_paused', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'LABEL_PAUSED' };
+    return { action: 'aborted_paused', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, hiddenComments: emptyHidden, reasonCode: 'LABEL_PAUSED' };
   }
   if (!isManualDispatch) {
     for (const lbl of liveLabels) {
       if (IGNORE_LABELS.has(lbl)) {
-        return { action: 'aborted_locked_label', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'LABEL_LOCKED' };
+        return { action: 'aborted_locked_label', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, hiddenComments: emptyHidden, reasonCode: 'LABEL_LOCKED' };
       }
     }
   }
 
-  // Case 1: Early triage escalation/rejection (harm / junk / secret leak / budget / rate limit)
+  // Case 1: Early triage escalation/rejection (harm / junk / secret leak / budget / rate limit / self-attack)
   if (!outcomePayload && triagePayload) {
+    const hiddenComments = plannedHideTargets.length > 0
+      ? await hideMaliciousSpamComments({
+          repoFullName,
+          issueNumber,
+          targets: plannedHideTargets,
+          token,
+          fetchImpl,
+          sleepImpl,
+        })
+      : emptyHidden;
     const targetProgress = triagePayload.targetLabel || 'intake: needs-human';
     const labels = await syncIntakeLabels({
       repoFullName,
@@ -315,6 +474,7 @@ export async function publishIssueOutcome({
       postedCommentId: null,
       labels,
       t3Handoff: null,
+      hiddenComments,
       reasonCode: `TRIAGE_${String(triagePayload.verdict ?? 'ESCALATED').toUpperCase()}`,
     };
   }
@@ -329,6 +489,7 @@ export async function publishIssueOutcome({
       postedCommentId: null,
       labels: { added: [], removed: [] },
       t3Handoff: null,
+      hiddenComments: emptyHidden,
       reasonCode: 'ANALYZE_MISSING_OUTCOME',
     };
   }
@@ -338,13 +499,48 @@ export async function publishIssueOutcome({
   const expectedHumanId = Number(outcomePayload.latestHumanCommentId ?? 0);
   const liveBotReplyCount = countBotReplies(liveComments);
 
-  // Stale-reply guard: if a human posted a newer comment while Pi was running, abort with zero writes
-  if ((outcome.kind === 'reply' || outcome.kind === 'handoff') && liveLatestHumanId > expectedHumanId) {
+  // Check for confirmed malicious attack comments (including any arriving during Layer 1)
+  // before evaluating stale-comment abort so spam attackers cannot DoS a valid reply.
+  const newerComments = liveLatestHumanId > expectedHumanId
+    ? liveComments.filter((c) => !isBotActor(c.user?.login ?? '') && Number(c.id ?? 0) > expectedHumanId)
+    : [];
+  const needMinimizedLookup =
+    plannedHideTargets.length > 0 ||
+    newerComments.length > 0 ||
+    (outcome.kind === 'handoff' && liveComments.length > 0);
+  const minimizedIds = needMinimizedLookup
+    ? (await fetchMinimizedCommentIds(repoFullName, issueNumber, token, fetchImpl, sleepImpl)).minimizedIds
+    : new Set();
+  const lateDeterministicTargets = newerComments.length > 0
+    ? scanDeterministicMaliciousComments(newerComments, minimizedIds)
+    : [];
+  const allHideTargets = mergeHideSpamTargets(plannedHideTargets, lateDeterministicTargets);
+  const hiddenComments = allHideTargets.length > 0
+    ? await hideMaliciousSpamComments({
+        repoFullName,
+        issueNumber,
+        targets: allHideTargets,
+        liveComments,
+        minimizedIds,
+        token,
+        fetchImpl,
+        sleepImpl,
+      })
+    : emptyHidden;
+  const hiddenNowIds = new Set(hiddenComments.minimized.map((m) => m.commentId));
+
+  // Stale-reply guard: if a human posted a newer non-minimized, non-hidden comment while Pi was running, abort with zero reply writes
+  const hasNewerLegitHumanComment = newerComments.some((c) => {
+    const cid = Number(c.id ?? 0);
+    return !c.isMinimized && !minimizedIds.has(cid) && !hiddenNowIds.has(cid);
+  });
+  if ((outcome.kind === 'reply' || outcome.kind === 'handoff') && hasNewerLegitHumanComment) {
     return {
       action: 'aborted_stale_comment',
       postedCommentId: null,
       labels: { added: [], removed: [] },
       t3Handoff: null,
+      hiddenComments,
       reasonCode: 'STALE_COMMENT_WATERMARK',
     };
   }
@@ -366,7 +562,7 @@ export async function publishIssueOutcome({
         token,
         fetchImpl,
       });
-      return { action: 'blocked_missing_reply', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'MISSING_REPLY_MARKDOWN' };
+      return { action: 'blocked_missing_reply', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'MISSING_REPLY_MARKDOWN' };
     }
 
     if (outcome.kind === 'handoff') {
@@ -380,7 +576,7 @@ export async function publishIssueOutcome({
           token,
           fetchImpl,
         });
-        return { action: 'blocked_invalid_dossier', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'INVALID_HANDOFF_DOSSIER' };
+        return { action: 'blocked_invalid_dossier', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'INVALID_HANDOFF_DOSSIER' };
       }
     }
 
@@ -398,7 +594,7 @@ export async function publishIssueOutcome({
         token,
         fetchImpl,
       });
-      return { action: 'blocked_missing_audit', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'MISSING_OR_MISMATCHED_AUDIT_DIGEST' };
+      return { action: 'blocked_missing_audit', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'MISSING_OR_MISMATCHED_AUDIT_DIGEST' };
     }
 
     const stats = outcomePayload.stats ?? {};
@@ -433,7 +629,7 @@ export async function publishIssueOutcome({
         token,
         fetchImpl,
       });
-      return { action: 'blocked_hard_gate', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'HARD_GATE_BLOCKED' };
+      return { action: 'blocked_hard_gate', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'HARD_GATE_BLOCKED' };
     }
 
     let postedCommentId = null;
@@ -482,7 +678,12 @@ export async function publishIssueOutcome({
       const issueImageUrls = extractIssueImageUrls(
         [
           liveIssue.body ?? '',
-          ...liveComments.filter((c) => !isBotActor(c.user?.login ?? '')).map((c) => c.body ?? ''),
+          ...liveComments
+            .filter((c) => {
+              const cid = Number(c.id ?? 0);
+              return !isBotActor(c.user?.login ?? '') && !c.isMinimized && !minimizedIds.has(cid) && !hiddenNowIds.has(cid);
+            })
+            .map((c) => c.body ?? ''),
         ],
         4,
       );
@@ -534,6 +735,7 @@ export async function publishIssueOutcome({
       postedCommentId,
       labels,
       t3Handoff,
+      hiddenComments,
       reasonCode:
         outcome.kind === 'handoff'
           ? (t3Handoff?.code ?? (handoffMode === 'research' ? 'HANDOFF_RESEARCH_DONE' : 'HANDOFF_DONE'))
@@ -556,6 +758,7 @@ export async function publishIssueOutcome({
     postedCommentId: null,
     labels,
     t3Handoff: null,
+    hiddenComments,
     reasonCode: 'ESCALATED_NEEDS_HUMAN',
   };
 }
@@ -1350,15 +1553,27 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       t3WebhookUrl: process.env.T3_HANDOFF_WEBHOOK_URL ?? '',
       t3WebhookSecret: process.env.T3_HANDOFF_WEBHOOK_SECRET ?? '',
     });
-    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
+    const hidden = res.hiddenComments ?? { attempted: 0, minimized: [], skipped: [], failed: [] };
+    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
     appendStepSummary([
       `### AMDL Issue Intake Publish (#${issueNumber})`,
       `- **Action**: \`${res.action}\``,
       `- **Code**: \`${res.reasonCode ?? 'OK'}\``,
       `- **Comment ID**: \`${res.postedCommentId ?? 'none'}\``,
       `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
+      ...(hidden.attempted > 0
+        ? [`- **Hidden SPAM Comments**: minimized=${hidden.minimized.length} (${hidden.minimized.map((m) => `#${m.commentId}`).join(', ') || 'none'}), skipped=${hidden.skipped.length}, failed=${hidden.failed.length}`]
+        : []),
       ...(res.t3Handoff ? [`- **T3 Handoff**: sent=\`${res.t3Handoff.sent}\` (\`${res.t3Handoff.code}\`)`] : []),
     ]);
+    if (hidden.failed.length > 0) {
+      for (const f of hidden.failed) {
+        console.error(`::error::Failed to minimize malicious spam comment #${f.commentId} on #${issueNumber}: ${f.error}`);
+      }
+      if (res.reasonCode === 'HIDE_SPAM_FAILED') {
+        process.exit(1);
+      }
+    }
     if (res.reasonCode === 'ANALYZE_MISSING_OUTCOME') {
       console.error(`[publish] Missing analyze outcome artifact for #${issueNumber}; failing publish without locking issue labels.`);
       process.exit(1);

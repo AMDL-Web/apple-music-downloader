@@ -10,7 +10,9 @@ name: Issue Intake
 #   only minimal schema-validated `case-summary.json` and audited `outcome.json`.
 # - `publish` is the sole job that mints a minimal `lyjw131[bot]` token
 #   (`issues: write` only) to post audited replies, sync `intake: *` labels,
-#   and dispatch HMAC-signed handoff dossiers to T3 Code (which NEVER auto-merges).
+#   hide verified malicious attack comments as `SPAM` via GraphQL
+#   `minimizeComment`, and dispatch HMAC-signed handoff dossiers to T3 Code
+#   (which NEVER auto-merges).
 
 on:
   issues:
@@ -70,6 +72,7 @@ jobs:
       prefer_fallback_gcp: ${{ steps.run.outputs.prefer_fallback_gcp }}
       should_analyze: ${{ steps.run.outputs.should_analyze }}
       should_publish: ${{ steps.run.outputs.should_publish }}
+      has_spam_comments: ${{ steps.run.outputs.has_spam_comments }}
     steps:
       - name: Checkout trusted main branch
         uses: actions/checkout@v7
@@ -349,7 +352,7 @@ jobs:
           path: ${{ runner.temp }}/outcome
 
       - name: Download triage artifact
-        if: ${{ needs.triage.outputs.should_publish == 'true' }}
+        if: ${{ needs.triage.outputs.should_publish == 'true' || needs.triage.outputs.has_spam_comments == 'true' }}
         timeout-minutes: 3
         uses: actions/download-artifact@v8
         with:
@@ -364,7 +367,7 @@ jobs:
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           permission-issues: write
 
-      - name: Publish comment, labels, and optional T3 handoff
+      - name: Publish comment, labels, spam moderation, and optional T3 handoff
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
