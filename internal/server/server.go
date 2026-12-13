@@ -245,7 +245,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Logger:                 logSystem.Logger.With("component", "ampapi"),
 		Language:               cfg.Catalog.Language,
 		Gate:                   catalog.RequestGate(),
-		DeveloperTokenProvider: catalog.WebToken,
+		DeveloperTokenProvider: catalog.WebTokenProvider(),
+		TokenTTL:               cfg.Catalog.TokenTTL(),
 	})
 	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
 		KeyCacheDir: keysDir,
