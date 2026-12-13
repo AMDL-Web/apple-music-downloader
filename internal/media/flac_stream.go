@@ -300,7 +300,7 @@ func estimateFLACSeekTable(estSeconds int, sampleRate int) (maxPoints int, seekI
 	return maxPoints, seekInterval
 }
 
-// writeFLACPaddingSpan writes one or two valid FLAC PADDING blocks totalling
+// writeFLACPaddingSpan writes valid FLAC PADDING blocks totalling
 // exactly spanBytes (>= 4). When sparse is true, f is seeked past each PADDING
 // payload rather than writing explicit zero bytes (used when opening a fresh
 // staging file so the OS zero-fills on demand without upfront disk I/O).
@@ -309,24 +309,13 @@ func writeFLACPaddingSpan(bw *bufio.Writer, f *os.File, spanBytes int64, isLast,
 		return fmt.Errorf("flac: invalid padding span %d", spanBytes)
 	}
 	const maxSingleBlock = int64(4 + flacMaxMetadataBlockBytes)
-	var sizes [2]int64
-	count := 1
-	if spanBytes <= maxSingleBlock {
-		sizes[0] = spanBytes
-	} else {
-		// Split into two valid blocks (each >= 4 and <= maxSingleBlock).
-		first := spanBytes / 2
-		second := spanBytes - first
-		if first > maxSingleBlock || second > maxSingleBlock {
-			return fmt.Errorf("flac: padding span %d exceeds two-block ceiling", spanBytes)
-		}
-		sizes[0] = first
-		sizes[1] = second
-		count = 2
-	}
-	for i := range count {
-		blockLast := isLast && i == count-1
-		payloadLen := int(sizes[i] - 4)
+	// Balance the remaining space across the minimum number of blocks.
+	// Filling each block to the limit could leave a 1–3 byte final fragment.
+	for count := 1 + (spanBytes-1)/maxSingleBlock; count > 0; count-- {
+		size := spanBytes / count
+		spanBytes -= size
+		blockLast := isLast && count == 1
+		payloadLen := int(size - 4)
 		if err := writeFLACBlockHeader(bw, flacBlockPadding, blockLast, payloadLen); err != nil {
 			return err
 		}

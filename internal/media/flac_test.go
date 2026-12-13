@@ -279,6 +279,121 @@ func TestRewriteFLACLyricsInPlaceAndOverflow(t *testing.T) {
 	}
 }
 
+func TestFLACCommentGrowthAcrossPicture(t *testing.T) {
+	t.Parallel()
+	// TagLib moves VORBIS_COMMENT before the first PICTURE and pads the tail.
+	// Include an opaque APPLICATION block so a successful edit can't silently
+	// discard or reinterpret metadata between the comment and the padding.
+	picture, _, err := encodeFLACPicturePayload(makeTestJPEG(t, 16, 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendor := "external vendor"
+	tags := []flacTag{{Key: "CUSTOM", Value: "keep me"}}
+	comment, err := encodeVorbisCommentPayload(vendor, tags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lyrics := "[00:00.00]互換"
+	growth := 4 + len("LYRICS=") + len(lyrics)
+	for _, tc := range []struct {
+		name      string
+		extra     int
+		largeHead bool
+		split     bool
+	}{
+		{name: "spare", extra: 64},
+		{name: "exact"},
+		{name: "too-short-for-header", extra: 3},
+		{name: "header-only", extra: 4},
+		{name: "distributed", split: true},
+		{name: "over-write-limit", extra: 64, largeHead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var src bytes.Buffer
+			src.WriteString("fLaC")
+			block := func(kind byte, last bool, data []byte) {
+				t.Helper()
+				if err := writeFLACBlockHeader(&src, kind, last, len(data)); err != nil {
+					t.Fatal(err)
+				}
+				src.Write(data)
+			}
+			app := []byte("test\x00\xff")
+			if tc.largeHead {
+				app = append(app, make([]byte, maxSingleWriteHeadSlotBytes)...)
+			}
+			block(flacBlockStreamInfo, false, make([]byte, 34))
+			tail := growth + tc.extra
+			if tc.split {
+				block(flacBlockPadding, false, make([]byte, 4))
+				block(flacBlockPadding, false, make([]byte, 4))
+				tail -= 16
+			}
+			block(flacBlockVorbisComment, false, comment)
+			block(flacBlockPicture, false, picture)
+			block(2, false, app) // APPLICATION
+			block(flacBlockPadding, true, make([]byte, tail-4))
+			audioStart := src.Len()
+			src.WriteString("untouched frame bytes")
+			path := filepath.Join(t.TempDir(), "edited.flac")
+			if err := os.WriteFile(path, src.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rewriteFLACLyrics(t.Context(), path, lyrics, nil); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			padding := tc.extra
+			wantStart := audioStart
+			if padding > 0 && padding < 4 {
+				padding = 4 + flacDefaultPaddingBytes
+				wantStart += padding - tc.extra
+			}
+			wantInPlace := !tc.largeHead && wantStart == audioStart
+			if os.SameFile(before, after) != wantInPlace {
+				t.Errorf("in-place edit = %t, want %t", !wantInPlace, wantInPlace)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocks, off, err := readFLACMetadataBlocks(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if off != int64(wantStart) || !bytes.Equal(data[off:], src.Bytes()[audioStart:]) {
+				t.Fatalf("unexpected audio offset or bytes (offset %d, want %d)", off, wantStart)
+			}
+			wantComment, err := encodeVorbisCommentPayload(vendor, append(tags, flacTag{Key: "LYRICS", Value: lyrics}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[byte][]byte{flacBlockPicture: picture, 2: app, flacBlockVorbisComment: wantComment}
+			if padding > 0 {
+				want[flacBlockPadding] = make([]byte, padding-4)
+			}
+			for _, b := range blocks[1:] {
+				if payload, ok := want[b.typ]; !ok || !bytes.Equal(payload, data[b.payloadOff:b.payloadOff+b.payloadLen]) {
+					t.Fatalf("unexpected metadata block or payload of type %d", b.typ)
+				}
+				delete(want, b.typ)
+			}
+			if len(want) != 0 {
+				t.Fatalf("lost %d metadata blocks", len(want))
+			}
+		})
+	}
+}
+
 func TestFLACPathsAndResetRetarget(t *testing.T) {
 	t.Parallel()
 	cfg := config.Default()
