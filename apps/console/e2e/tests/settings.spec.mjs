@@ -196,3 +196,29 @@ test('embedded tag exclusions persist independently and can be cleared', async (
   await expect(tag('ARTISTSORT')).toBeChecked();
   await expect(tag('TITLESORT')).toBeChecked();
 });
+
+test('token detail follows only the selected cold account and clears its error on a switch', async ({ page }) => {
+  const asked = [];
+  await page.route('**/api/v1/accounts', (route) => route.fulfill({ json: { accounts: [
+    { id: 'first', name: 'First', state: 'active', enabled: true, default: true, region: 'jp' },
+    { id: 'second', name: 'Second', state: 'active', enabled: true, region: 'jp', media_user_token: { source: 'wrapper' } },
+    { id: 'third', name: 'Third', state: 'active', enabled: true, region: 'us' },
+  ] } }));
+  await page.route('**/api/v1/accounts/*/media-user-token', (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2);
+    asked.push(id);
+    return id === 'first'
+      ? route.fulfill({ status: 503, json: { error: { message: 'First account offline' } } })
+      : route.fulfill({ json: { source: 'manual', manual: { account: id, mode: 'override' } } });
+  });
+  await open(page, '#/settings?section=account');
+  const form = page.getByRole('form', { name: 'Media-user-token' });
+  const select = form.getByRole('combobox', { name: 'Account' });
+  await expect(form.getByText('First account offline')).toBeVisible();
+  await select.selectOption('second');
+  await expect(form.getByText('First account offline')).toBeHidden();
+  await expect(form.getByRole('button', { name: 'Remove given token' })).toBeHidden();
+  await select.selectOption('third');
+  await expect(form.getByRole('button', { name: 'Remove given token' })).toBeVisible();
+  expect(asked).toEqual(['first', 'third']);
+});
