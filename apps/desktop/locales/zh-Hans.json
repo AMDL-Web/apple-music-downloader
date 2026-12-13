@@ -19,6 +19,7 @@
   "actionRevert": "还原",
   "actionClear": "清除",
   "actionCopyLink": "复制链接",
+  "actionCopyPath": "复制路径",
   "actionCopied": "已复制",
   "actionStart": "启动",
   "actionRestart": "重启",

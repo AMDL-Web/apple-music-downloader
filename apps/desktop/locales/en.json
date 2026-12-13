@@ -19,6 +19,7 @@
   "actionRevert": "Revert",
   "actionClear": "Clear",
   "actionCopyLink": "Copy link",
+  "actionCopyPath": "Copy path",
   "actionCopied": "Copied",
   "actionStart": "Start",
   "actionRestart": "Restart",

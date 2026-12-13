@@ -72,10 +72,12 @@ type settingsForm struct {
 	// current Settings session until the user changes a related setting.
 	flacPNGWarnDismissed bool
 	// Diagnostic bundle export state in Settings -> Logs.
-	exporting   bool
-	exportSince time.Time
-	exportPath  string
-	exportErr   string
+	exporting        bool
+	exportSince      time.Time
+	exportPath       string
+	exportErr        string
+	exportCopiedPath string
+	exportCopiedAt   time.Time
 
 	// Reactive signals and mounted element references.
 	pageSig       *ui.Signal[string]

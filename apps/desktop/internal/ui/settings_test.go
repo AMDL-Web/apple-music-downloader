@@ -1169,3 +1169,129 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 	click("ARTISTSORT", "TITLESORT")
 	click("TITLESORT")
 }
+
+func TestSettingsLogExportCopyPath(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, act := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.ensureSignals()
+
+	const (
+		firstPath  = "/Users/alice/Downloads/amdl-diagnostics-20261214-032640.zip"
+		secondPath = "/Users/alice/Desktop/amdl-diagnostics-20261214-032800.zip"
+	)
+	nextPath := firstPath
+	act.exportDiagFn = func(done func(string, string)) {
+		done(nextPath, "")
+	}
+
+	var cardH float32
+	tt := ui.NewTester(func() {
+		a.attachCtx(ui.Current())
+		box := ui.Column().Style(style.Width(640)).Children(func() {
+			a.logExportRow()
+		})
+		ui.Effect(func() {
+			if h := box.Size().Get().Height; h > 0 {
+				cardH = h
+			}
+		})
+	}, 720, 240)
+	defer tt.Close()
+	tt.Frame()
+
+	if tt.HasText(locales.ActionCopyPath()) {
+		t.Fatal("Copy path button should not appear before a diagnostic bundle is exported")
+	}
+
+	// Trigger export and let the reveal animation settle.
+	if err := tt.Click(locales.ActionExportLogs()); err != nil {
+		t.Fatalf("click Export: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	if !tt.HasText(locales.SettingsExportLogsSaved("amdl-diagnostics-20261214-032640.zip")) {
+		t.Fatalf("missing saved filename text: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.ActionCopyPath()) {
+		t.Fatalf("missing Copy path button after export: %q", tt.Texts())
+	}
+	revealBefore, ok := tt.Find(revealLabel())
+	if !ok {
+		t.Fatalf("missing reveal button after export: %q", tt.Texts())
+	}
+	settledH := cardH
+
+	// Clicking Copy path puts the full path on the clipboard without moving
+	// the adjacent reveal button or re-triggering the row's reveal animation.
+	if err := tt.Click(locales.ActionCopyPath()); err != nil {
+		t.Fatalf("click Copy path: %v", err)
+	}
+	tt.Frame()
+	if act.copied != firstPath {
+		t.Fatalf("copied = %q, want %q", act.copied, firstPath)
+	}
+	if !tt.HasText(locales.ActionCopied()) {
+		t.Fatalf("button did not switch to Copied: %q", tt.Texts())
+	}
+	if revealAfter, ok := tt.Find(revealLabel()); !ok || revealAfter != revealBefore {
+		t.Fatalf("reveal button shifted on copy: before=%v after=%v", revealBefore, revealAfter)
+	}
+	if cardH != settledH {
+		t.Fatalf("log-export card height shifted on copy: before=%.1f after=%.1f", settledH, cardH)
+	}
+
+	// A second click within 1.5s extends the Copied timer instead of letting
+	// the earlier timer clear feedback prematurely.
+	tt.Advance(1000 * time.Millisecond)
+	if !tt.HasText(locales.ActionCopied()) {
+		t.Fatalf("Copied feedback cleared early at 1.0s: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionCopied()); err != nil {
+		t.Fatalf("second click on Copied: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(1000 * time.Millisecond)
+	if !tt.HasText(locales.ActionCopied()) {
+		t.Fatalf("earlier timer cleared Copied after second click: %q", tt.Texts())
+	}
+	tt.Advance(600 * time.Millisecond)
+	if !tt.HasText(locales.ActionCopyPath()) {
+		t.Fatalf("button did not return to Copy path after timeout: %q", tt.Texts())
+	}
+
+	// Re-exporting resets active Copied state and binds Copy path + Reveal to
+	// the newly exported path.
+	if err := tt.Click(locales.ActionCopyPath()); err != nil {
+		t.Fatalf("click Copy path before re-export: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.ActionCopied()) {
+		t.Fatalf("expected Copied state before re-export: %q", tt.Texts())
+	}
+	nextPath = secondPath
+	if err := tt.Click(locales.ActionExportLogs()); err != nil {
+		t.Fatalf("re-export click: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.ActionCopyPath()) {
+		t.Fatalf("re-export did not reset Copied state: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionCopyPath()); err != nil {
+		t.Fatalf("copy second path: %v", err)
+	}
+	tt.Frame()
+	if act.copied != secondPath {
+		t.Fatalf("copied after re-export = %q, want %q", act.copied, secondPath)
+	}
+	if err := tt.Click(revealLabel()); err != nil {
+		t.Fatalf("click reveal: %v", err)
+	}
+	tt.Frame()
+	if act.revealed != secondPath {
+		t.Fatalf("revealed = %q, want %q", act.revealed, secondPath)
+	}
+}
