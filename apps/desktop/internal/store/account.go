@@ -209,6 +209,11 @@ func (s *Store) SetAccountAppleLibrary(id string, on bool) {
 	s.switchAccount(id, client.AccountPatch{AppleLibrary: &on}, func(a *client.Account, v bool) { a.AppleLibrary = v }, on)
 }
 
+// SetAccountScheduling switches pooled playback scheduling participation for account id.
+func (s *Store) SetAccountScheduling(id string, on bool) {
+	s.switchAccount(id, client.AccountPatch{Scheduling: &on}, func(a *client.Account, v bool) { a.Scheduling = v }, on)
+}
+
 // switchAccount shows a switch's new state at once and sends it; a refusal
 // puts the switch back.
 func (s *Store) switchAccount(id string, p client.AccountPatch, set func(*client.Account, bool), on bool) {

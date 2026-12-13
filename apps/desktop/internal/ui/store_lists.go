@@ -47,6 +47,7 @@ type accountSnap struct {
 	Position           int
 	LibrarySync        bool
 	AppleLibrary       bool
+	Scheduling         bool
 	NeedsLogin         bool
 	DeviceLimitReached bool
 	SubKind            uint8
@@ -282,6 +283,7 @@ func (a *App) snapshotAccounts() []accountSnap {
 			Position:           acc.Position,
 			LibrarySync:        acc.LibrarySync,
 			AppleLibrary:       acc.AppleLibrary,
+			Scheduling:         acc.Scheduling,
 			NeedsLogin:         acc.NeedsLogin,
 			DeviceLimitReached: acc.DeviceLimitReached,
 			SubKind:            subKind,

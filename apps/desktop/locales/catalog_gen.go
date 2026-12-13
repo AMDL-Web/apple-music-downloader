@@ -8209,6 +8209,30 @@ func (msgs Messages) AccountAppleLibraryTip() string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryTip", nil)
 }
 
+// AccountScheduling says "Scheduling"
+// in the language the app shows.
+func AccountScheduling() string {
+	return i18n.Say(func(l string) string { return In(l).AccountScheduling() })
+}
+
+// AccountScheduling says "Scheduling"
+// in the language of msgs.
+func (msgs Messages) AccountScheduling() string {
+	return Catalog.Format(msgs.locale, "accountScheduling", nil)
+}
+
+// AccountSchedulingTip says "Use this account for same-region and cross-region load balancing"
+// in the language the app shows.
+func AccountSchedulingTip() string {
+	return i18n.Say(func(l string) string { return In(l).AccountSchedulingTip() })
+}
+
+// AccountSchedulingTip says "Use this account for same-region and cross-region load balancing"
+// in the language of msgs.
+func (msgs Messages) AccountSchedulingTip() string {
+	return Catalog.Format(msgs.locale, "accountSchedulingTip", nil)
+}
+
 // AccountStatusActive says "Active"
 // in the language the app shows.
 func AccountStatusActive() string {
@@ -8303,6 +8327,18 @@ func AccountAppleLibraryFor(name string) string {
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryFor", map[string]any{"name": name})
+}
+
+// AccountSchedulingFor says "Scheduling for {name}"
+// in the language the app shows.
+func AccountSchedulingFor(name string) string {
+	return i18n.Say(func(l string) string { return In(l).AccountSchedulingFor(name) })
+}
+
+// AccountSchedulingFor says "Scheduling for {name}"
+// in the language of msgs.
+func (msgs Messages) AccountSchedulingFor(name string) string {
+	return Catalog.Format(msgs.locale, "accountSchedulingFor", map[string]any{"name": name})
 }
 
 // AccountMoreActionsFor says "More actions for {name}"

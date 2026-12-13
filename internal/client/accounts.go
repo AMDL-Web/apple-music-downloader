@@ -23,6 +23,7 @@ type Account struct {
 	Default      bool `json:"default"`
 	LibrarySync  bool `json:"library_sync"`
 	AppleLibrary bool `json:"apple_library"`
+	Scheduling   bool `json:"scheduling"`
 	// State is AccountActive or AccountMissing.
 	State   string     `json:"state"`
 	AddedAt time.Time  `json:"added_at"`
@@ -51,6 +52,7 @@ type AccountList struct {
 type AccountPatch struct {
 	LibrarySync  *bool `json:"library_sync,omitempty"`
 	AppleLibrary *bool `json:"apple_library,omitempty"`
+	Scheduling   *bool `json:"scheduling,omitempty"`
 	Position     *int  `json:"position,omitempty"`
 }
 

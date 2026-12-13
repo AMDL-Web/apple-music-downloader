@@ -16,7 +16,7 @@ import (
 
 // accountSwitchWidth is the room of each switch column of the account
 // list, its heading's included.
-const accountSwitchWidth = 104
+const accountSwitchWidth = 96
 
 // accountLabel names an account: its Apple ID and region, either alone, or
 // its id when the backend knows neither yet.
@@ -163,6 +163,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 					for _, h := range []struct{ title, tip string }{
 						{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
 						{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
+						{locales.AccountScheduling(), locales.AccountSchedulingTip()},
 					} {
 						ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
 					}
@@ -308,12 +309,14 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	})
 	syncSig := ui.NewSignal(initAcc.LibrarySync)
 	appleSig := ui.NewSignal(initAcc.AppleLibrary)
-	switchesMemo := item.Select(func(acc *accountSnap) [2]bool {
-		return [2]bool{acc.LibrarySync, acc.AppleLibrary}
+	schedSig := ui.NewSignal(initAcc.Scheduling)
+	switchesMemo := item.Select(func(acc *accountSnap) [3]bool {
+		return [3]bool{acc.LibrarySync, acc.AppleLibrary, acc.Scheduling}
 	})
-	ui.Watch(switchesMemo.Get, func(v, _ [2]bool) {
+	ui.Watch(switchesMemo.Get, func(v, _ [3]bool) {
 		syncSig.Set(v[0])
 		appleSig.Set(v[1])
+		schedSig.Set(v[2])
 	})
 
 	type accStatusSnap struct {
@@ -457,6 +460,16 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 				}).
 				OnChange(func() {
 					s.SetAccountAppleLibrary(id, appleSig.Peek())
+					a.Sync()
+				})
+		})
+		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
+			toggle("sched-"+id, schedSig, locales.AccountSchedulingFor(accountSnapLabel(initAcc))).
+				Label(func() string {
+					return locales.AccountSchedulingFor(labelMemo.Get())
+				}).
+				OnChange(func() {
+					s.SetAccountScheduling(id, schedSig.Peek())
 					a.Sync()
 				})
 		})

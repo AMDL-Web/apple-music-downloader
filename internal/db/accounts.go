@@ -14,7 +14,7 @@ import (
 // ErrAccountNotFound is returned when no account has the id.
 var ErrAccountNotFound = errors.New("account not found")
 
-const accountColumns = `id, name, region, position, library_sync, apple_library, state, added_at, seen_at`
+const accountColumns = `id, name, region, position, library_sync, apple_library, scheduling, state, added_at, seen_at`
 
 func scanAccount(row jobScanner) (domain.Account, error) {
 	var (
@@ -22,7 +22,7 @@ func scanAccount(row jobScanner) (domain.Account, error) {
 		state, added string
 		seen         sql.NullString
 	)
-	if err := row.Scan(&a.ID, &a.Name, &a.Region, &a.Position, &a.LibrarySync, &a.AppleLibrary, &state, &added, &seen); err != nil {
+	if err := row.Scan(&a.ID, &a.Name, &a.Region, &a.Position, &a.LibrarySync, &a.AppleLibrary, &a.Scheduling, &state, &added, &seen); err != nil {
 		return domain.Account{}, err
 	}
 	a.State = domain.AccountState(state)
@@ -178,19 +178,19 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				}
 				continue
 			}
-			position, librarySync, appleLibrary := next, false, true
+			position, librarySync, appleLibrary, scheduling := next, false, true, true
 			var replacing *domain.Account
 			if old, ok := findMissingByName(seen.Name); ok {
 				replacing = &old
 				replacedMissing[old.ID] = true
-				position, librarySync, appleLibrary = old.Position, old.LibrarySync, old.AppleLibrary
+				position, librarySync, appleLibrary, scheduling = old.Position, old.LibrarySync, old.AppleLibrary, old.Scheduling
 			} else if seen.ID == adopt {
-				position, librarySync, appleLibrary = 0, d.AdoptLibrarySync, true
+				position, librarySync, appleLibrary, scheduling = 0, d.AdoptLibrarySync, true, true
 			} else {
 				next++
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(`+accountColumns+`) VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-				seen.ID, seen.Name, region, position, librarySync, appleLibrary, stamp, stamp); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(`+accountColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+				seen.ID, seen.Name, region, position, librarySync, appleLibrary, scheduling, stamp, stamp); err != nil {
 				return out, fmt.Errorf("add account %s: %w", seen.ID, err)
 			}
 			if replacing != nil {
@@ -308,6 +308,7 @@ func (s *Store) ResetLegacyAccountsForMigration(ctx context.Context) error {
 type AccountPatch struct {
 	LibrarySync  *bool
 	AppleLibrary *bool
+	Scheduling   *bool
 	// Position moves the account there, shifting the ones between; 0 makes
 	// it the default. A position past the end moves it last.
 	Position *int
@@ -336,6 +337,11 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, p AccountPatch) (d
 		}
 		if p.AppleLibrary != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET apple_library = ? WHERE id = ?`, *p.AppleLibrary, id); err != nil {
+				return domain.Account{}, err
+			}
+		}
+		if p.Scheduling != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET scheduling = ? WHERE id = ?`, *p.Scheduling, id); err != nil {
 				return domain.Account{}, err
 			}
 		}

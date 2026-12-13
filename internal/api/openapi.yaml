@@ -3759,7 +3759,7 @@ components:
         placeholder id "wrapper" is still accepted by token routes). amdl
         refreshes the account list at start, periodically, and after a login or
         logout.
-      required: [id, name, region, position, default, library_sync, apple_library, state, added_at, needs_login]
+      required: [id, name, region, position, default, library_sync, apple_library, scheduling, state, added_at, needs_login]
       properties:
         id:
           type: string
@@ -3788,6 +3788,12 @@ components:
         apple_library:
           type: boolean
           description: The Apple library cache syncs this account. A new account starts off.
+        scheduling:
+          type: boolean
+          description: >-
+            Whether this account participates in pooled playback scheduling
+            (same-region load balancing and cross-region EAFP borrowing). A new
+            account starts on.
         state:
           type: string
           enum: [active, missing]
@@ -3870,6 +3876,9 @@ components:
       properties:
         library_sync: {type: boolean}
         apple_library: {type: boolean}
+        scheduling:
+          type: boolean
+          description: Include this account in pooled playback and download load balancing.
         position:
           type: integer
           minimum: 0

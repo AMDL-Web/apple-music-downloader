@@ -14,6 +14,7 @@ import {
   getAccountSubscription,
   listAccountDevices,
   removeAccountDevice,
+  updateAccount,
 } from '../api.js';
 import {
   wrapperErrorText,
@@ -45,6 +46,7 @@ function WrapperError({ error, step, role = 'danger' }) {
 }
 
 export function AccountPanel() {
+  const app = useApp();
   const { wrapper: res, accounts: accountsRes } = useStatus(['wrapper', 'accounts']);
   // The account list follows a login or logout a moment later (the backend
   // discovers the wrapper's accounts after it).
@@ -59,6 +61,8 @@ export function AccountPanel() {
   const [logout, setLogout] = useState(null);
   // Active account whose authorized device slots modal is open, or null.
   const [devicesAccount, setDevicesAccount] = useState(null);
+  // Per-account scheduling switch mutations in flight (account id -> boolean target).
+  const [schedulingBusy, setSchedulingBusy] = useState({});
   // Apple ID prefilled into LoginForm when re-authenticating from the devices modal.
   const [prefillUser, setPrefillUser] = useState('');
   const [prefillSeq, setPrefillSeq] = useState(0);
@@ -99,6 +103,23 @@ export function AccountPanel() {
   const showUnlisted = Boolean(w && w.logged_in && w.login_supported !== false && !remoteActive);
   const nativeManageSupported = Boolean(!remoteActive && !(w && w.login_supported === false));
 
+  const toggleScheduling = async (a, next) => {
+    if (schedulingBusy[a.id] !== undefined) return;
+    setSchedulingBusy((prev) => ({ ...prev, [a.id]: next }));
+    try {
+      await updateAccount(a.id, { scheduling: next });
+      refreshStatus('accounts');
+    } catch (error) {
+      app.toast({ message: `Couldn't update scheduling: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+    } finally {
+      setSchedulingBusy((prev) => {
+        const copy = { ...prev };
+        delete copy[a.id];
+        return copy;
+      });
+    }
+  };
+
   return html`<div class="account">
     ${res && res.error
       ? html`<section class="account-block" aria-label="Apple Music accounts"><${WrapperError} error=${res.error} step="status" role="warning" /></section>`
@@ -118,6 +139,18 @@ export function AccountPanel() {
                     ${a.device_limit_reached ? html`<${Badge} view=${DEVICE_LIMIT} />` : null}
                     ${a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
                     <span class="account-row-actions">
+                      <label class="account-sched-toggle" title="Use this account for same-region and cross-region load balancing">
+                        <span class="account-sched-label">Scheduling</span>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          class="field-switch"
+                          aria-label=${`Scheduling for ${accountLabel(a) || a.id}`}
+                          checked=${schedulingBusy[a.id] !== undefined ? schedulingBusy[a.id] : a.scheduling !== false}
+                          disabled=${schedulingBusy[a.id] !== undefined}
+                          onChange=${(e) => toggleScheduling(a, e.currentTarget.checked)}
+                        />
+                      </label>
                       ${nativeManageSupported && a.state === 'active'
                         ? html`<${Button}
                             variant=${a.device_limit_reached ? 'secondary' : 'ghost'}

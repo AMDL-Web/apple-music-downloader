@@ -142,11 +142,12 @@ type Status struct {
 type Client struct {
 	mgr *amcore.Manager
 
-	stateMu          sync.RWMutex
-	health           amcore.AccountHealth
-	accountOrder     []string
-	onSessionExpired func(accountID string)
-	onDeviceLimit    func(accountID string)
+	stateMu            sync.RWMutex
+	health             amcore.AccountHealth
+	accountOrder       []string
+	schedulingExcluded []string
+	onSessionExpired   func(accountID string)
+	onDeviceLimit      func(accountID string)
 
 	remoteMu           sync.RWMutex
 	remoteProbeMu      sync.Mutex
@@ -230,6 +231,51 @@ func (c *Client) SetAccountOrder(ids []string) {
 			}
 		}
 	}
+}
+
+// SetSchedulingExcluded marks the listed account IDs as opted out of pooled
+// playback scheduling (same-region sibling balancing and cross-region EAFP
+// borrowing) in the in-process native engine. Passing nil or an empty slice
+// re-enables scheduling for all accounts.
+func (c *Client) SetSchedulingExcluded(ids []string) {
+	if c == nil {
+		return
+	}
+	excluded := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		excluded = append(excluded, id)
+	}
+	c.stateMu.Lock()
+	c.schedulingExcluded = excluded
+	c.stateMu.Unlock()
+
+	if c.mgr != nil {
+		c.mgr.SetSchedulingExcluded(excluded)
+	}
+}
+
+func (c *Client) isSchedulingExcluded(id string) bool {
+	if c == nil || id == "" {
+		return false
+	}
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	for _, sel := range c.schedulingExcluded {
+		if strings.EqualFold(sel, id) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) orderedLocalAccounts() []amcore.AccountInfo {
@@ -590,7 +636,20 @@ func (c *Client) hasReadyLocalAccount(selector string) bool {
 // returns same-region accounts in priority order, preferring healthy accounts
 // and falling back to degraded ones only when no healthy candidate remains.
 func (c *Client) localCandidates(selector string) (ids []string, explicit bool) {
-	return c.health.Candidates(c.orderedLocalAccounts(), selector, c.now())
+	ids, explicit = c.health.Candidates(c.orderedLocalAccounts(), selector, c.now())
+	if explicit || len(ids) <= 1 {
+		return ids, explicit
+	}
+	enabled := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !c.isSchedulingExcluded(id) {
+			enabled = append(enabled, id)
+		}
+	}
+	if len(enabled) > 0 {
+		return enabled, false
+	}
+	return ids[:1], false
 }
 
 func (c *Client) remoteFallbackFor(ctx context.Context, selector string) (*amwrapper.Client, bool) {

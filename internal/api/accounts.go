@@ -165,19 +165,20 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateAccount answers PATCH /accounts/{account_id}: the account's library
-// sync and Apple library switches, and its position (0 makes it the
-// default).
+// sync, Apple library and scheduling switches, and its position (0 makes it
+// the default).
 func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LibrarySync  *bool `json:"library_sync"`
 		AppleLibrary *bool `json:"apple_library"`
+		Scheduling   *bool `json:"scheduling"`
 		Position     *int  `json:"position"`
 	}
 	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
-	if req.LibrarySync == nil && req.AppleLibrary == nil && req.Position == nil {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "give library_sync, apple_library or position")
+	if req.LibrarySync == nil && req.AppleLibrary == nil && req.Scheduling == nil && req.Position == nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "give library_sync, apple_library, scheduling or position")
 		return
 	}
 	if req.Position != nil && *req.Position < 0 {
@@ -185,7 +186,7 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.accounts.Update(r.Context(), r.PathValue("account_id"),
-		db.AccountPatch{LibrarySync: req.LibrarySync, AppleLibrary: req.AppleLibrary, Position: req.Position})
+		db.AccountPatch{LibrarySync: req.LibrarySync, AppleLibrary: req.AppleLibrary, Scheduling: req.Scheduling, Position: req.Position})
 	if errors.Is(err, db.ErrAccountNotFound) {
 		writeError(w, http.StatusNotFound, CodeAccountNotFound, "no account has id "+r.PathValue("account_id"))
 		return

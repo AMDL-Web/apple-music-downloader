@@ -18,9 +18,9 @@ import (
 
 func threeAccounts() []client.Account {
 	return []client.Account{
-		{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
-		{ID: "a2", Name: "b@icloud.com", Region: "jp", Position: 1, AppleLibrary: true, State: client.AccountActive},
-		{ID: "a3", Name: "", Region: "gb", Position: 2, State: client.AccountMissing},
+		{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, LibrarySync: true, AppleLibrary: true, Scheduling: true, State: client.AccountActive},
+		{ID: "a2", Name: "b@icloud.com", Region: "jp", Position: 1, AppleLibrary: true, Scheduling: true, State: client.AccountActive},
+		{ID: "a3", Name: "", Region: "gb", Position: 2, Scheduling: false, State: client.AccountMissing},
 	}
 }
 
@@ -48,7 +48,7 @@ func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 	})
 	t.Run("one", func(t *testing.T) {
 		_, tt := accountsSettings(threeAccounts()[:1])
-		for _, want := range []string{"a@icloud.com · United States", "Auto-download", "Browse library", "Add account"} {
+		for _, want := range []string{"a@icloud.com · United States", "Auto-download", "Browse library", "Scheduling", "Add account"} {
 			if !tt.HasText(want) {
 				t.Errorf("no %q: %q", want, tt.Texts())
 			}
@@ -196,6 +196,9 @@ func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if v, ok := p["apple_library"].(bool); ok {
 					f.list[i].AppleLibrary = v
 				}
+				if v, ok := p["scheduling"].(bool); ok {
+					f.list[i].Scheduling = v
+				}
 				reply(http.StatusOK, f.list[i])
 				return
 			}
@@ -253,6 +256,22 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	}
 	if got := fake.sent(); len(got) != 2 || got[1] != `a1 {"apple_library":false}` {
 		t.Errorf("sent %q", got)
+	}
+
+	tt.Frame()
+	if err := tt.Click("Scheduling for a@icloud.com · United States"); err != nil {
+		t.Fatal(err)
+	}
+	if sv.Accounts[0].Scheduling {
+		t.Error("the scheduling switch waits for the answer to move")
+	}
+	run(func() bool { return len(fake.sent()) == 3 })
+	if got := fake.sent()[2]; got != `a1 {"scheduling":false}` {
+		t.Errorf("sent %q", got)
+	}
+	run(func() bool { return !a.Store.AccountChanging() })
+	if sv.Accounts[0].Scheduling {
+		t.Errorf("a taken scheduling switch reverted: %+v", sv.Accounts[0])
 	}
 }
 

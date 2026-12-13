@@ -56,9 +56,9 @@ func TestAccountCallsTheSpecRoutes(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts":
-			_, _ = w.Write([]byte(`{"accounts":[{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`))
+			_, _ = w.Write([]byte(`{"accounts":[{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"library_sync":true,"apple_library":false,"scheduling":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`))
 		case r.Method == http.MethodPatch:
-			_, _ = w.Write([]byte(`{"id":"a1","name":"","region":"us","position":0,"default":true,"library_sync":false,"apple_library":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}`))
+			_, _ = w.Write([]byte(`{"id":"a1","name":"","region":"us","position":0,"default":true,"library_sync":false,"apple_library":true,"scheduling":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}`))
 		case r.Method == http.MethodDelete:
 			_, _ = w.Write([]byte(`{"deleted":"a/1","logged_out":true}`))
 		default:
@@ -128,8 +128,8 @@ func TestResolveAccountsRewritesOnlyWhatIsThere(t *testing.T) {
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		writeJSON(w, http.StatusOK, `{"accounts":[`+
-			`{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false},`+
-			`{"id":"b2","name":"b@icloud.com","region":"jp","position":1,"default":false,"library_sync":true,"apple_library":false,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`)
+			`{"id":"a1","name":"a@icloud.com","region":"us","position":0,"default":true,"library_sync":true,"apple_library":false,"scheduling":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false},`+
+			`{"id":"b2","name":"b@icloud.com","region":"jp","position":1,"default":false,"library_sync":true,"apple_library":false,"scheduling":true,"state":"active","added_at":"2026-11-02T08:30:00Z","needs_login":false}]}`)
 	}))
 	ctx := context.Background()
 	v := map[string]any{"kind": "albums", "limit": 5}

@@ -1844,6 +1844,8 @@
   "accountLibrarySyncTip": "Automatically download new albums added to this Apple Music library",
   "accountAppleLibrary": "Browse library",
   "accountAppleLibraryTip": "Browse this account's Apple Music library in the Library tab",
+  "accountScheduling": "Scheduling",
+  "accountSchedulingTip": "Use this account for same-region and cross-region load balancing",
   "accountStatusActive": "Active",
   "accountStatusMissing": "Missing",
   "accountStatusNeedsLogin": "Needs login",
@@ -1867,6 +1869,14 @@
   },
   "accountAppleLibraryFor": "Browse library for {name}",
   "@accountAppleLibraryFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "accountSchedulingFor": "Scheduling for {name}",
+  "@accountSchedulingFor": {
     "placeholders": {
       "name": {
         "type": "String"
