@@ -10,12 +10,14 @@ name: Issue Intake
 #   only minimal schema-validated `case-summary.json` and audited `outcome.json`.
 # - `publish` is the sole job that mints a minimal `lyjw131[bot]` token
 #   (`issues: write` only) to post audited replies, sync `intake: *` labels,
-#   hide verified malicious attack comments as `SPAM` via GraphQL
-#   `minimizeComment`, and dispatch HMAC-signed handoff dossiers to T3 Code
-#   (which NEVER auto-merges). Only when deterministic malicious attack
-#   comments are confirmed and minimized does an isolated follow-up step mint a
-#   separate `organization_user_blocking: write` token to block the attacker at
-#   the organization level.
+#   redact high-confidence deterministic malicious attack comment bodies before
+#   hiding verified malicious comments as `SPAM` via GraphQL `minimizeComment`,
+#   and dispatch HMAC-signed handoff dossiers to T3 Code (which NEVER
+#   auto-merges). Only when deterministic malicious attack comments are
+#   confirmed and minimized does an isolated follow-up step mint a separate
+#   `organization_user_blocking: write` token to block the attacker at the
+#   organization level (strictly after redaction, because org-blocking revokes
+#   comment update access).
 
 on:
   issues:

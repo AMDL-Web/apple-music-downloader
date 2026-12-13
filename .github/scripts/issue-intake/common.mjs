@@ -546,6 +546,16 @@ const ORG_BLOCK_ELIGIBLE_HIT_IDS = new Set([
   'windows_lolbin_rce',
 ]);
 
+export const REDACTED_MALICIOUS_COMMENT_MARKER = '<!-- amdl-redacted-malicious-comment -->';
+
+export const REDACTED_MALICIOUS_COMMENT_BODY = [
+  REDACTED_MALICIOUS_COMMENT_MARKER,
+  '> [!CAUTION]',
+  '> **Malicious script/command content removed by automated moderation.**',
+  '>',
+  '> This comment was automatically redacted and hidden as spam pending maintainer review because it contained a confirmed malicious command or social-engineering payload. Do **not** run any commands from its edit history.',
+].join('\n');
+
 /**
  * High-confidence deterministic detector for unambiguous malicious attack
  * payloads (obfuscated/ClickFix PowerShell RCE, reverse shells, encoded
@@ -1519,6 +1529,72 @@ export async function minimizeIssueCommentAsSpam({
     status: res.status,
     error: mc.isMinimized ? null : 'minimizeComment returned isMinimized=false',
   };
+}
+
+export async function redactIssueCommentBody({
+  repoFullName = REPO_FULL_NAME,
+  commentId,
+  body = REDACTED_MALICIOUS_COMMENT_BODY,
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const numericId = Number(commentId ?? 0);
+  if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+    return {
+      ok: false,
+      redacted: false,
+      commentId: 0,
+      status: 0,
+      error: `Invalid GitHub comment ID: ${quote(String(commentId ?? ''))}`,
+    };
+  }
+  const replacement = String(body ?? '').trim();
+  if (!replacement) {
+    return {
+      ok: false,
+      redacted: false,
+      commentId: numericId,
+      status: 0,
+      error: 'Empty redaction replacement body',
+    };
+  }
+  try {
+    const res = await githubRest(`/repos/${repoFullName}/issues/comments/${numericId}`, {
+      token,
+      method: 'PATCH',
+      retryable: true,
+      body: { body: replacement },
+      fetchImpl,
+      sleepImpl,
+    });
+    if (res.ok) {
+      return {
+        ok: true,
+        redacted: true,
+        commentId: numericId,
+        status: res.status,
+        error: null,
+      };
+    }
+    const msg = String(res.json?.message ?? res.raw ?? '').trim();
+    return {
+      ok: false,
+      redacted: false,
+      commentId: numericId,
+      status: res.status,
+      error: cut(cleanText(msg || `HTTP ${res.status}`), 200),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? 'redact_network_error');
+    return {
+      ok: false,
+      redacted: false,
+      commentId: numericId,
+      status: 0,
+      error: cut(cleanText(msg), 200),
+    };
+  }
 }
 
 const TRUSTED_IMAGE_SOURCE_HOSTS = new Set([
