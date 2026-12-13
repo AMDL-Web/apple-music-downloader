@@ -137,6 +137,7 @@ type Library struct {
 
 	open         bool
 	appleReading bool
+	cancelRead   context.CancelFunc
 	syncPolling  bool
 	gen          int
 	// songReadGen tracks per-album GET /library/albums/{id} generations so
@@ -183,6 +184,7 @@ func (s *Store) OpenLibrary() {
 func (s *Store) CloseLibrary() {
 	if s.Library.open {
 		s.Library.open = false
+		s.Library.stopRead()
 		s.markDirty(DirtyLibrary)
 	}
 }
@@ -268,14 +270,10 @@ func (l *Library) reconcileAccountStatus(st client.AppleLibraryStatus) bool {
 
 	prev := l.AppleAccount
 	l.AppleSync = &st
-	next := appleAccountOf(st, prev)
-	if next != "" && !present[next] {
+	next, removed := appleListAccount(st, prev)
+	if removed {
 		// The previously selected account was removed and no enabled account
 		// replaced it: clear the stale selection and any displayed rows.
-		next = ""
-		if len(st.Accounts) > 0 {
-			next = st.Accounts[0].AccountID
-		}
 		l.AppleAccount = next
 		l.Apple = client.AppleLibraryPage{}
 		l.AppleLoadingMore = false
@@ -696,12 +694,42 @@ func playlistRecord(p client.PlaylistRecord) Record {
 		Rollup: p.Rollup, WantedAll: true, ActivityAt: p.ActivityAt}
 }
 
+func (l *Library) stopRead() {
+	if l.cancelRead != nil {
+		l.cancelRead()
+		l.cancelRead = nil
+	}
+	l.appleReading = false
+	l.AppleLoadingMore = false
+}
+
+// A removed account may have no enabled replacement. Use the same fallback
+// for the list as reconcileAccountStatus uses for the selection.
+func appleListAccount(st client.AppleLibraryStatus, current string) (id string, removed bool) {
+	id = appleAccountOf(st, current)
+	if id == "" {
+		return "", false
+	}
+	for _, a := range st.Accounts {
+		if a.AccountID == id {
+			return id, false
+		}
+	}
+	if len(st.Accounts) > 0 {
+		return st.Accounts[0].AccountID, true
+	}
+	return "", true
+}
+
 // readApple reads the Apple tab's list, its sync status and the ids of
 // every record, which mark the items amdl keeps. Status is posted as soon as
 // it arrives so an active sync shows immediately, and multi-page lists stream
 // progressively batch by batch instead of stalling until the final page.
 func (l *Library) readApple(s *Store, gen int) {
-	c, ctx, kind, account := s.client, s.ctx, l.AppleKind, l.AppleAccount
+	l.stopRead()
+	c, kind, account := s.client, l.AppleKind, l.AppleAccount
+	ctx, cancel := context.WithCancel(s.ctx)
+	l.cancelRead = cancel
 	l.appleReading = true
 	l.inFlightSongMarks = nil
 	l.AppleLoadingMore = false
@@ -711,68 +739,78 @@ func (l *Library) readApple(s *Store, gen int) {
 	}
 	s.markDirty(DirtyLibrary)
 	go func() {
+		var albums, plists []Record
+		var wg sync.WaitGroup
+		wg.Go(func() { albums = readAllRecords(ctx, c, domain.ResourceAlbum) })
+		wg.Go(func() { plists = readAllRecords(ctx, c, domain.ResourcePlaylist) })
+
+		publish := func(id string, part client.AppleLibraryPage) {
+			s.postIf(ctx, func() {
+				// Keep the larger displayed list until the full refresh arrives.
+				if l.gen != gen || l.AppleAccount != id || l.AppleKind != kind || len(part.Items) < len(l.Apple.Items) {
+					return
+				}
+				if kind == "songs" {
+					s.mergeInFlightSongMarks(part.Items)
+				}
+				l.Apple = part
+				l.AppleErr = ""
+				l.AppleLoadingMore = len(part.Items) < part.Total
+				if !l.AppleLoadingMore {
+					l.AppleStatus = SearchReady
+				}
+				s.markDirty(DirtyLibrary)
+			})
+		}
+
+		// Only speculate on the first local page, and only for an explicit
+		// account. Hold further pagination until status confirms the selection.
+		var page client.AppleLibraryPage
+		var err error
+		firstCtx, stopFirst := context.WithCancel(ctx)
+		var first sync.WaitGroup
+		if account != "" {
+			id := account
+			first.Go(func() {
+				page, err = c.AppleLibrary(firstCtx, kind, client.AppleLibraryQuery{Limit: applePage, Account: id})
+				if err == nil && len(page.Items) > 0 {
+					partial := page
+					partial.Items = slices.Clone(page.Items)
+					publish(id, partial)
+				}
+			})
+		}
 		st, stErr := c.AppleLibraryStatus(ctx)
+		resolved := account
 		if stErr == nil {
-			resolved := appleAccountOf(st, account)
-			present := false
-			for _, e := range st.Accounts {
-				if e.AccountID == resolved {
-					present = true
-					break
-				}
+			resolved, _ = appleListAccount(st, account)
+			if resolved != account {
+				stopFirst()
 			}
-			if resolved != "" && !present {
-				resolved = ""
-				if len(st.Accounts) > 0 {
-					resolved = st.Accounts[0].AccountID
-				}
-			}
-			account = resolved
-			statusCopy := st
 			s.postIf(ctx, func() {
 				if l.gen != gen {
 					return
 				}
-				l.reconcileAccountStatus(statusCopy)
+				l.reconcileAccountStatus(st)
 				s.markDirty(DirtyLibrary)
 			})
 		}
-		var (
-			page   client.AppleLibraryPage
-			err    error
-			albums []Record
-			plists []Record
-			wg     sync.WaitGroup
-		)
-		wg.Add(3)
-		go func() {
-			defer wg.Done()
-			page, err = readAppleList(ctx, c, kind, account, func(partial client.AppleLibraryPage) {
-				s.postIf(ctx, func() {
-					if l.gen != gen || l.AppleAccount != account {
-						return
-					}
-					// Never shrink an already-populated list during a background refresh.
-					if len(partial.Items) >= len(l.Apple.Items) {
-						if kind == "songs" {
-							s.mergeInFlightSongMarks(partial.Items)
-						}
-						l.Apple = partial
-						l.AppleErr = ""
-						l.AppleLoadingMore = len(partial.Items) < partial.Total
-						s.markDirty(DirtyLibrary)
-					}
-				})
-			})
-		}()
-		go func() {
-			defer wg.Done()
-			albums = readAllRecords(ctx, c, domain.ResourceAlbum)
-		}()
-		go func() {
-			defer wg.Done()
-			plists = readAllRecords(ctx, c, domain.ResourcePlaylist)
-		}()
+		first.Wait()
+		stopFirst()
+		if stErr != nil && account == "" {
+			err = stErr // Never guess an identity on the first read.
+		} else if ctx.Err() == nil && (account == "" || resolved != account) {
+			account = resolved
+			page, err = c.AppleLibrary(ctx, kind, client.AppleLibraryQuery{Limit: applePage, Account: account})
+			if err == nil && len(page.Items) > 0 && len(page.Items) < page.Total {
+				partial := page
+				partial.Items = slices.Clone(page.Items)
+				publish(account, partial)
+			}
+		}
+		if err == nil && ctx.Err() == nil {
+			page, err = readAppleRemaining(ctx, c, kind, account, page, func(part client.AppleLibraryPage) { publish(account, part) })
+		}
 		wg.Wait()
 
 		kept := make(map[string]bool, len(albums)+len(plists))
@@ -789,12 +827,11 @@ func (l *Library) readApple(s *Store, gen int) {
 			if l.gen != gen {
 				return
 			}
-			l.appleReading = false
-			l.AppleLoadingMore = false
-			if stErr == nil {
-				l.reconcileAccountStatus(st)
-			} else if l.AppleAccount != account {
-				l.AppleAccount = account
+			l.stopRead()
+			if l.AppleAccount != account || l.AppleKind != kind {
+				// A newer status poll changed accounts during the read.
+				l.refresh(s)
+				return
 			}
 			// A record the store learned of while the read was out may be
 			// newer than the read's lists: the read never takes its keep away.
@@ -829,7 +866,7 @@ func (l *Library) readApple(s *Store, gen int) {
 				l.appleSyncedCount = map[string]int{}
 			}
 			l.appleSyncedCount[key] = max(page.Total, len(page.Items))
-			if len(page.Items) == 0 && page.SyncedAt == nil {
+			if stErr == nil && len(page.Items) == 0 && page.SyncedAt == nil {
 				s.maybeAutoSyncApple()
 			}
 		})
@@ -922,19 +959,13 @@ func readAllRecords(ctx context.Context, c *client.Client, kind domain.ResourceK
 	return out
 }
 
-// readAppleList reads all of the Apple library's list of kind, up to
+// readAppleRemaining reads all of the Apple library's list of kind, up to
 // applePages of them, fetching remaining pages concurrently in batches of 4
 // while preserving strict offset order and delivering partial progress via
-// onPartial as page 0 and each batch complete.
-func readAppleList(ctx context.Context, c *client.Client, kind, account string, onPartial func(client.AppleLibraryPage)) (client.AppleLibraryPage, error) {
-	page, err := c.AppleLibrary(ctx, kind, client.AppleLibraryQuery{Limit: applePage, Account: account})
-	if err != nil || len(page.Items) == 0 || len(page.Items) >= page.Total {
-		return page, err
-	}
-	if onPartial != nil {
-		partial := page
-		partial.Items = slices.Clone(page.Items)
-		onPartial(partial)
+// onPartial as each further batch completes.
+func readAppleRemaining(ctx context.Context, c *client.Client, kind, account string, page client.AppleLibraryPage, onPartial func(client.AppleLibraryPage)) (client.AppleLibraryPage, error) {
+	if len(page.Items) == 0 || len(page.Items) >= page.Total {
+		return page, nil
 	}
 	step := len(page.Items)
 	pages := min(applePages, (page.Total+step-1)/step)
@@ -986,13 +1017,13 @@ func (s *Store) PollAppleSync() {
 	if !l.open || s.client == nil || l.syncPolling {
 		return
 	}
-	c, ctx := s.client, s.ctx
+	c, ctx, gen := s.client, s.ctx, l.gen
 	l.syncPolling = true
 	go func() {
 		st, err := c.AppleLibraryStatus(ctx)
 		s.postIf(ctx, func() {
 			l.syncPolling = false
-			if err != nil {
+			if err != nil || l.gen != gen {
 				return
 			}
 			prevEntry := l.AppleEntry()
@@ -1005,7 +1036,7 @@ func (s *Store) PollAppleSync() {
 			nowSyncing := curEntry != nil && curEntry.Current != nil
 			curRunID := appleSyncRunID(curEntry)
 
-			if !l.open || l.appleReading {
+			if !l.open || (l.appleReading && !acctChanged) {
 				return
 			}
 			if acctChanged {

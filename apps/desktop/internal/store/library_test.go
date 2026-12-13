@@ -827,3 +827,94 @@ func TestAppleLibrarySongHoldsActiveInFlightAndDropsOutOfOrderResponse(t *testin
 		t.Fatalf("out-of-order response regressed AppleSongMark to %v, want MarkDone", got)
 	}
 }
+
+func TestSelectedAppleAccountReadsWhileStatusIsPending(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	var mu sync.Mutex
+	var lists []string
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{AccountID: "new", Enabled: true, Default: true}}})
+		case "/api/v1/apple-library/albums":
+			id := r.URL.Query().Get("account")
+			mu.Lock()
+			lists = append(lists, id)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{Kind: "albums", Total: 1, Items: []domain.AppleLibraryItem{{ID: id, Kind: "albums"}}})
+		default:
+			_, _ = w.Write([]byte(`{"items":[],"total":0}`))
+		}
+	}))
+	s.SetAppleAccount("selected")
+	s.OpenLibrary()
+	l := &s.Library
+	settle(func() bool { return len(l.Apple.Items) == 1 && l.AppleStatus == SearchReady })
+	if l.Apple.Items[0].ID != "selected" || !l.appleReading {
+		t.Fatal("explicit selection was not shown during the status read")
+	}
+	unblock()
+	settle(func() bool { return !l.appleReading })
+	if l.AppleAccount != "new" || len(l.Apple.Items) != 1 || l.Apple.Items[0].ID != "new" {
+		t.Fatal("displayed a removed account after status reconciliation")
+	}
+	if _, old := l.appleRead["selected\x00albums"]; old {
+		t.Fatal("retained removed account rows")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(lists) != "[selected new]" {
+		t.Fatalf("list requests=%v", lists)
+	}
+}
+
+func TestAppleAccountSwitchCancelsEarlierList(t *testing.T) {
+	t.Parallel()
+	started, canceled := make(chan struct{}), make(chan struct{})
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "one", Enabled: true, Default: true}, {AccountID: "two", Enabled: true},
+			}})
+		case "/api/v1/apple-library/albums":
+			id := r.URL.Query().Get("account")
+			if id == "one" {
+				close(started)
+				<-r.Context().Done()
+				close(canceled)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{Kind: "albums", Total: 1, Items: []domain.AppleLibraryItem{{ID: id, Kind: "albums"}}})
+		default:
+			_, _ = w.Write([]byte(`{"items":[],"total":0}`))
+		}
+	}))
+	s.SetAppleAccount("one")
+	s.OpenLibrary()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first request missing")
+	}
+	s.SetAppleAccount("two")
+	settle(func() bool { return !s.Library.appleReading })
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("old request still running")
+	}
+	l := &s.Library
+	if l.AppleAccount != "two" || len(l.Apple.Items) != 1 || l.Apple.Items[0].ID != "two" {
+		t.Fatal("wrong account shown")
+	}
+}
