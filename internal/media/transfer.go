@@ -211,7 +211,7 @@ func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, u
 	return path, live, err
 }
 
-func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress, onStreamReady checkpointStreamHook) (string, *liveDecryptSession, int64, error) {
+func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress, onStreamReady checkpointStreamHook) (string, *liveDecryptSession, cdnhttp.DownloadResult, error) {
 	path, metadataPath := resumableDownloadPaths(dir, owner, resumeKey)
 	dl := cdnhttp.NewSegmentedDownloader(segments.toSegmentedOptions(client, stall))
 
@@ -238,10 +238,10 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 		if currentLive != nil {
 			currentLive.abort()
 		}
-		return "", nil, res.Written, err
+		return "", nil, res, err
 	}
 	if currentLive != nil {
 		currentLive.notifyDownloadDone()
 	}
-	return path, currentLive, res.Written, nil
+	return path, currentLive, res, nil
 }

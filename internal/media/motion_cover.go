@@ -240,7 +240,7 @@ func (d *Downloader) downloadMotionCoverFile(ctx context.Context, masterURL, des
 			_ = tmp.Close()
 			return err
 		}
-		defer release()
+		defer d.diskController().returnPermits(release, nil)
 	}
 
 	bw := bufio.NewWriterSize(tmp, transferBufferBytes)
