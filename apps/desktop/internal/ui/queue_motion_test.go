@@ -363,3 +363,103 @@ func TestQueueFilterCapsuleSlowMotionAndReduceMotion(t *testing.T) {
 		t.Fatalf("ReduceMotion All switch missing %q", doneTitle)
 	}
 }
+
+// Regression test for Devin Review on PR #453: switching from a scrolled Done
+// tab to an empty Failed tab (or across a retained All <-> Done glide) must
+// keep Done's scroll position instead of handing it to Failed or resetting it.
+func TestQueueFilterCapsulePreservesScrollAcrossEmptyAndAllSwitches(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabDone)
+
+	now := time.Now()
+	downloads := make([]domain.Job, 0, 30)
+	recs := make([]store.Record, 0, 30)
+	for i := range 30 {
+		at := now.Add(-time.Duration(i+1) * time.Minute)
+		id := fmt.Sprintf("alb-scroll-%02d", i)
+		title := fmt.Sprintf("Scroll Album %02d", i)
+		downloads = append(downloads, domain.Job{
+			ID: fmt.Sprintf("j-scroll-%02d", i), Type: "album", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceAlbum, ResourceID: id,
+			Title: title, ArtistName: "Artist", Storefront: "jp",
+			TotalItems: 5, CompletedItems: 5,
+			CreatedAt: at, UpdatedAt: at, FinishedAt: &at,
+		})
+		r := store.Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id},
+			Name:       title,
+			By:         "Artist",
+			ResolvedAt: true,
+			Catalog:    domain.CatalogOK,
+			ActivityAt: at,
+		}
+		r.State, r.TracksDone, r.TracksWanted, r.WantedAll = domain.RecordComplete, 5, 5, true
+		recs = append(recs, r)
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: len(recs), Total: len(downloads)},
+		Downloads:    downloads,
+	})
+	a.Store.SeedQueue(recs)
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 760)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 12 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Scroll partway down Done.
+	tt.Scroll(ui.Point{X: 700, Y: 620}, 0, 360)
+	tt.Frame()
+	doneY := a.queueListState(store.TabDone).Y()
+	if doneY < 100 {
+		t.Fatalf("expected Done list to scroll, got Y=%.1f", doneY)
+	}
+
+	tabDoneLabel := locales.QueueTabDone(fmt.Sprint(len(recs)))
+	tabFailedLabel := locales.QueueTabFailed("0")
+
+	// 1. Scrolled Done -> empty Failed -> Done must preserve Done's scroll offset.
+	if err := tt.Click(tabFailedLabel); err != nil {
+		t.Fatalf("click Failed: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done after Failed: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if got := a.queueListState(store.TabDone).Y(); math.Abs(float64(got-doneY)) > 2 {
+		t.Fatalf("Done -> Failed(empty) -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
+	}
+
+	// 2. Scrolled Done -> All (retained list) -> Done must also restore Done's scroll offset.
+	if err := tt.Click(locales.QueueTabAll()); err != nil {
+		t.Fatalf("click All from Done: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done from All: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if got := a.qf.listScroll.Y(); math.Abs(float64(got-doneY)) > 2 {
+		t.Fatalf("Done -> All -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
+	}
+}

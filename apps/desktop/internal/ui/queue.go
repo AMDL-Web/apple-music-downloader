@@ -408,6 +408,7 @@ const queueGlideWindow = 460 * time.Millisecond
 // freshly-completed rows.
 type queueForm struct {
 	lists         map[store.Tab]*ui.ScrollState
+	savedScroll   map[store.Tab]float32
 	lastState     string
 	lastStageTab  store.Tab
 	stageGen      int
@@ -562,11 +563,29 @@ func (a *App) beginQueueGlide(c *ui.Context, prevTab, nextTab store.Tab) {
 	qf.prevActive = nil
 	qf.justFinished = nil
 
-	if !a.PageMotion || c == nil || c.Preferences().ReduceMotion {
-		a.stopQueueGlide()
-		if qf.listEl != nil && qf.listEl.Valid() {
+	var scrollY float32
+	if qf.listScroll != nil {
+		scrollY = qf.listScroll.Y()
+		if qf.savedScroll == nil {
+			qf.savedScroll = map[store.Tab]float32{}
+		}
+		qf.savedScroll[prevTab] = scrollY
+	}
+	targetScrollY := float32(0)
+	if qf.savedScroll != nil {
+		targetScrollY = qf.savedScroll[nextTab]
+	}
+	restoreTargetScroll := func() {
+		if targetScrollY > 1 && qf.listScroll != nil {
+			qf.listScroll.ScrollTo(0, targetScrollY)
+		} else if qf.listEl != nil && qf.listEl.Valid() {
 			qf.listEl.ScrollTo(0, style.Start)
 		}
+	}
+
+	if !a.PageMotion || c == nil || c.Preferences().ReduceMotion {
+		a.stopQueueGlide()
+		restoreTargetScroll()
 		return
 	}
 
@@ -585,17 +604,14 @@ func (a *App) beginQueueGlide(c *ui.Context, prevTab, nextTab store.Tab) {
 	if qf.listArea.Valid() {
 		area = qf.listArea.Bounds()
 	}
-	var scrollY float32
-	if qf.listScroll != nil {
-		scrollY = qf.listScroll.Y()
-	}
 
 	prevVisibleKeys := map[string]bool{}
 	var departBands []queueDepartBand
+	farScroll := scrollY > groupGlideMax || targetScrollY > groupGlideMax
 	if area.W > 0 && area.H > 0 {
-		if scrollY > groupGlideMax {
-			// Far-scrolled filter switch: none of the target tab's top rows
-			// were on screen, so blur out the entire visible list viewport.
+		if farScroll {
+			// Far-scrolled filter switch: target rows are far from the current
+			// viewport, so blur out the entire visible list viewport cleanly.
 			departBands = []queueDepartBand{{top: 0, height: area.H}}
 		} else {
 			for k, el := range qf.rowEls {
@@ -620,8 +636,8 @@ func (a *App) beginQueueGlide(c *ui.Context, prevTab, nextTab store.Tab) {
 	}
 
 	firstShared, lastShared := -1, -1
-	sharedMoved := scrollY > 1
-	if scrollY <= groupGlideMax {
+	sharedMoved := scrollY > 1 || targetScrollY > 1
+	if !farScroll {
 		for i, it := range nextItems {
 			if !prevVisibleKeys[it.key] {
 				continue
@@ -699,10 +715,8 @@ func (a *App) beginQueueGlide(c *ui.Context, prevTab, nextTab store.Tab) {
 
 	if qf.listEl != nil && qf.listEl.Valid() {
 		qf.listEl.MoveAnimation(a.tune.slowed(switchGlide))
-		// Anchor back to row 0 so prepending Up next / Earlier on Subtab -> All
-		// glides shared rows down instead of staying anchored below Up next.
-		qf.listEl.ScrollTo(0, style.Start)
 	}
+	restoreTargetScroll()
 }
 
 func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
@@ -1492,14 +1506,21 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			})
 		}
 		ui.OnCleanup(func() {
-			if qf.listGen == stageGen {
-				if curTab := store.Tab(a.Tab); curTab != mountTab && st != nil {
-					if a.qf.lists == nil {
-						a.qf.lists = map[store.Tab]*ui.ScrollState{}
-					}
-					a.qf.lists[curTab] = st
-					a.qf.lists[mountTab] = ui.NewScrollState()
+			if st != nil {
+				if qf.savedScroll == nil {
+					qf.savedScroll = map[store.Tab]float32{}
 				}
+				// Persist the scroll offset under the tab this list actually
+				// showed (lastTab, frozen on stageGen bump) — never under a.Tab,
+				// which may already point to an empty destination tab.
+				curY := st.Y()
+				qf.savedScroll[lastTab] = curY
+				if lastTab != mountTab {
+					a.queueListState(lastTab).ScrollTo(0, curY)
+					st.ScrollTo(0, qf.savedScroll[mountTab])
+				}
+			}
+			if qf.listGen == stageGen {
 				qf.listArea = ui.Element{}
 				qf.listEl = nil
 				qf.listScroll = nil
