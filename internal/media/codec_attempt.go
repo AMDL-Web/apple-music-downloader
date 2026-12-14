@@ -14,10 +14,11 @@ import (
 
 // codecAttempt is one codec's state shared by its fetch and decrypt phases.
 type codecAttempt struct {
-	codec    string
-	outPath  string
-	skipped  bool
-	enhanced selectedDownloadMedia
+	codec         string
+	outPath       string
+	checkpointKey string
+	skipped       bool
+	enhanced      selectedDownloadMedia
 	// keys fetches the enhanced stream's keys across the fetch phase's
 	// attempts until the codec is done.
 	keys keyPrefetch
@@ -31,7 +32,10 @@ func (a *codecAttempt) releaseInFlight() {
 // runCodec runs one codec's fetch phase and decrypt phase, each with its own
 // retry budget, so a decrypt failure never re-downloads bytes already fetched.
 // done reports that the item reached a terminal state (completed or skipped).
-func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, lastErr error, set publishStage) (done bool, err error) {
+// When fetch failed after starting a resumable transfer, failedCheckpoint names
+// the checkpoint key left behind so runCodecs can discard it if a later
+// fallback codec succeeds.
+func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, lastErr error, set publishStage) (done bool, failedCheckpoint string, err error) {
 	d, item := r.d, &r.item
 	codec := codecs[index]
 	codecName := strings.ToUpper(codec)
@@ -84,14 +88,15 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	})
 	if attempt.skipped && fetchErr == nil {
 		r.output.release()
-		return true, nil
+		return true, "", nil
 	}
 	if fetchErr != nil {
 		r.output.release()
 		if ctx.Err() == nil {
 			d.reportCodecFailed(ctx, r.reporter, r.job, *item, codec, "download", maxAttempts, fetchAttempts, fetchErr)
+			return false, attempt.checkpointKey, fetchErr
 		}
-		return false, fetchErr
+		return false, "", fetchErr
 	}
 	if fetchAttempts > 1 {
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "download", codec, fetchAttempts)
@@ -127,7 +132,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		if ctx.Err() == nil {
 			d.reportCodecFailed(ctx, r.reporter, r.job, *item, codec, "decrypt", maxAttempts, decryptAttempts, decryptErr)
 		}
-		return false, decryptErr
+		return false, "", decryptErr
 	}
 	if decryptAttempts > 1 {
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "decrypt", codec, decryptAttempts)
@@ -198,7 +203,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	}
 	r.cover = nil
 	r.output.release()
-	return true, nil
+	return true, "", nil
 }
 
 // fetch is one attempt of a codec's fetch phase: pick the stream, take the
@@ -251,8 +256,9 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 		coverURLs:  trackCoverURLs(r.song, r.target.collectionType),
 	}
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
+	attempt.checkpointKey = attempt.outPath
 	dlStart := time.Now()
-	selected, err = d.downloadSelectedEnhancedMedia(ctx, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
+	selected, err = d.downloadSelectedEnhancedMediaWithBackend(ctx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
 	r.timings.download += time.Since(dlStart)
 	if err != nil {
 		return err

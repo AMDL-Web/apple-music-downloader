@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 )
@@ -529,6 +530,152 @@ func TestCleanupResumeOwnerRemovesAllCodecArtifacts(t *testing.T) {
 	cleanupResumeOwner(dir, owner)
 	if _, err := os.Stat(ownerDir); !os.IsNotExist(err) {
 		t.Fatalf("owner checkpoint directory still exists: %v", err)
+	}
+}
+
+func TestCleanupEmptyResumeOwnerPreservesCheckpointsAndRemovesEmptyDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	owner := "playlist:pl.123"
+	path, metadataPath := mustResumePaths(t, dir, owner, "01. Track.m4a")
+	for _, candidate := range []string{path, metadataPath} {
+		if err := os.WriteFile(candidate, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownerDir := resumeOwnerDir(dir, owner)
+	cleanupEmptyResumeOwner(dir, owner)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("non-empty owner directory was removed: %v", err)
+	}
+	cleanupResumableDownload(path)
+	cleanupEmptyResumeOwner(dir, owner)
+	if _, err := os.Stat(ownerDir); !os.IsNotExist(err) {
+		t.Fatalf("empty owner directory still exists: %v", err)
+	}
+}
+
+func TestRunCodecsFallbackCheckpointCleanup(t *testing.T) {
+	t.Parallel()
+	t.Run("fallback success discards earlier failed codec checkpoint", func(t *testing.T) {
+		t.Parallel()
+		cfg := simulateConfig(t)
+		cfg.Download.MaxAttempts = 1
+		cfg.Download.QualityPriority = []string{"aac", "he"}
+		cfg.Download.CodecAlternative = false
+		cfg.Download.EmbedCover = false
+		cfg.Download.PlaylistPathFormat = "{PlaylistName}/{SongNumber}. {SongName} [{Codec}]"
+
+		d := newTestDownloader(&Downloader{cfg: cfg})
+		job := domain.Job{ID: "job-fb", ResourceKind: domain.ResourcePlaylist, ResourceID: "pl.1"}
+		owner := resumeOwner(job)
+		song := applemusic.Song{
+			ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumName: "Album",
+			DurationInMillis: 60_000,
+		}
+		var discarded []string
+		var firstOutPath string
+		mb := &fallbackTestBackend{
+			mediaBackend: d.backend(),
+			onFetch: func(req fetchRequest) (encryptedMedia, error) {
+				if req.codec == "aac" {
+					firstOutPath = req.outPath
+					cp, meta := mustResumePaths(t, cfg.Download.TempDir, req.owner, req.outPath)
+					if err := os.WriteFile(cp, []byte("partial"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(meta, []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					return encryptedMedia{}, errors.New("cdn 503")
+				}
+				return encryptedMedia{codec: req.codec, size: 1024}, nil
+			},
+			onDiscard: func(o, outPath string) {
+				discarded = append(discarded, outPath)
+				cleanupResumeForKey(cfg.Download.TempDir, o, outPath)
+			},
+		}
+		run := d.newTrackRun(job, domain.JobItem{ID: "item-1", JobID: job.ID, AdamID: song.ID}, song, trackTarget{
+			storefront: "us", collectionType: applemusic.TypePlaylist, collectionName: "Mix", collectionIndex: 1,
+		}, newTrackMetadataResolver(d, "us"), newStoreReporter())
+		run.media = mb
+		run.song = song
+		if err := run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context())); err != nil {
+			t.Fatalf("runCodecs = %v, want nil after fallback", err)
+		}
+		if firstOutPath == "" || len(discarded) != 1 || discarded[0] != firstOutPath {
+			t.Fatalf("discarded = %v, want [%q]", discarded, firstOutPath)
+		}
+		cp, _ := resumableDownloadPaths(cfg.Download.TempDir, owner, firstOutPath)
+		if _, err := os.Stat(cp); !os.IsNotExist(err) {
+			t.Fatalf("failed codec checkpoint still exists after fallback success: %v", err)
+		}
+	})
+
+	t.Run("all codecs fail keeps earlier checkpoint for retry", func(t *testing.T) {
+		t.Parallel()
+		cfg := simulateConfig(t)
+		cfg.Download.MaxAttempts = 1
+		cfg.Download.QualityPriority = []string{"aac", "he"}
+		cfg.Download.CodecAlternative = false
+		cfg.Download.EmbedCover = false
+
+		d := newTestDownloader(&Downloader{cfg: cfg})
+		job := domain.Job{ID: "job-fail", ResourceKind: domain.ResourcePlaylist, ResourceID: "pl.2"}
+		owner := resumeOwner(job)
+		song := applemusic.Song{
+			ID: "song-2", Name: "Track", ArtistName: "Artist", AlbumName: "Album",
+			DurationInMillis: 60_000,
+		}
+		var firstOutPath string
+		mb := &fallbackTestBackend{
+			mediaBackend: d.backend(),
+			onFetch: func(req fetchRequest) (encryptedMedia, error) {
+				if firstOutPath == "" {
+					firstOutPath = req.outPath
+				}
+				cp, meta := mustResumePaths(t, cfg.Download.TempDir, req.owner, req.outPath)
+				if err := os.WriteFile(cp, []byte("partial"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(meta, []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return encryptedMedia{}, errors.New("cdn timeout")
+			},
+			onDiscard: func(o, outPath string) {
+				cleanupResumeForKey(cfg.Download.TempDir, o, outPath)
+			},
+		}
+		run := d.newTrackRun(job, domain.JobItem{ID: "item-2", JobID: job.ID, AdamID: song.ID}, song, trackTarget{
+			storefront: "us", collectionType: applemusic.TypePlaylist, collectionName: "Mix", collectionIndex: 1,
+		}, newTrackMetadataResolver(d, "us"), newStoreReporter())
+		run.media = mb
+		run.song = song
+		if err := run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context())); err == nil {
+			t.Fatal("runCodecs = nil, want failure")
+		}
+		cp, _ := resumableDownloadPaths(cfg.Download.TempDir, owner, firstOutPath)
+		if _, err := os.Stat(cp); err != nil {
+			t.Fatalf("checkpoint must remain when all codecs fail: %v", err)
+		}
+	})
+}
+
+type fallbackTestBackend struct {
+	mediaBackend
+	onFetch   func(fetchRequest) (encryptedMedia, error)
+	onDiscard func(owner, outPath string)
+}
+
+func (b *fallbackTestBackend) fetch(_ context.Context, req fetchRequest, _ transferProgress) (encryptedMedia, error) {
+	return b.onFetch(req)
+}
+
+func (b *fallbackTestBackend) discardCheckpoint(owner, outPath string) {
+	if b.onDiscard != nil {
+		b.onDiscard(owner, outPath)
 	}
 }
 

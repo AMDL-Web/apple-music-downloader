@@ -54,22 +54,32 @@ func TestCleanupStaleTempRemovesOnlyDownloaderArtifacts(t *testing.T) {
 	}
 }
 
-// A startup sweep keeps the checkpoints of records and live one-off runs and
-// removes the others.
+// A startup sweep keeps non-empty checkpoints of live owners and removes both
+// stale owners and empty live owner directories.
 func TestCleanupStaleResumeKeepsLiveOwners(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	live, gone := resumeOwnerDir(dir, "album:1"), resumeOwnerDir(dir, "album:2")
-	for _, d := range []string{live, gone} {
+	liveWithFile := resumeOwnerDir(dir, "album:1")
+	liveEmpty := resumeOwnerDir(dir, "album:3")
+	gone := resumeOwnerDir(dir, "album:2")
+	for _, d := range []string{liveWithFile, liveEmpty, gone} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	CleanupStaleResume(dir, []string{"album:1"}, nil)
-	if _, err := os.Stat(live); err != nil {
+	for _, d := range []string{liveWithFile, gone} {
+		if err := os.WriteFile(filepath.Join(d, "resume-track.mp4"), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	CleanupStaleResume(dir, []string{"album:1", "album:3"}, nil)
+	if _, err := os.Stat(filepath.Join(liveWithFile, "resume-track.mp4")); err != nil {
 		t.Errorf("a live record's checkpoints went: %v", err)
 	}
+	if _, err := os.Stat(liveEmpty); !os.IsNotExist(err) {
+		t.Errorf("an empty live owner folder stayed: %v", err)
+	}
 	if _, err := os.Stat(gone); !os.IsNotExist(err) {
-		t.Errorf("a deleted record's checkpoints stay: %v", err)
+		t.Errorf("a deleted or completed record's checkpoints stay: %v", err)
 	}
 }

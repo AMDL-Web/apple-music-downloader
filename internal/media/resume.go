@@ -59,3 +59,14 @@ func cleanupResumeOwner(dir, owner string) {
 	}
 	_ = os.RemoveAll(resumeOwnerDir(dir, owner))
 }
+
+// cleanupEmptyResumeOwner removes the owner's resume directory only when it is
+// already empty. Unlike cleanupResumeOwner, it never deletes checkpoints inside
+// the directory, so it is safe after a record run ends (or pauses/fails without
+// partial checkpoints left behind) while preserving any active resume files.
+func cleanupEmptyResumeOwner(dir, owner string) {
+	if dir == "" || owner == "" {
+		return
+	}
+	_ = os.Remove(resumeOwnerDir(dir, owner))
+}

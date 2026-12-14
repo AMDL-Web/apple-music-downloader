@@ -126,11 +126,39 @@ func (s *Store) DoneFiles(ctx context.Context, kind domain.ResourceKind, id stri
 	return out, rows.Err()
 }
 
-// ResumeOwners lists who may own resume checkpoints: every record as
-// "<kind>:<id>", and each queued or running run without a record by its id.
+// HasResumableSlots reports whether the record still has at least one
+// wanted (album) or listed (playlist), available audio slot in pending,
+// running, or failed state — matching the predicate used by ResumeOwners and
+// DueSlots (without the backoff timestamp filter).
+func (s *Store) HasResumableSlots(ctx context.Context, kind domain.ResourceKind, id string) (bool, error) {
+	join, err := slotJoin(kind)
+	if err != nil {
+		return false, err
+	}
+	var exists int
+	err = s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+join+` AND f.audio_state IN ('pending', 'running', 'failed'))`, id).Scan(&exists)
+	return exists == 1, err
+}
+
+// ResumeOwners lists who may still own resume checkpoints: records with at
+// least one wanted/listed available audio slot in pending, running or failed
+// state (as "<kind>:<id>"), and each queued or running run without a record
+// by its id. Completed records are excluded so startup cleanup reclaims any
+// leftover resume-job-* folders.
 func (s *Store) ResumeOwners(ctx context.Context) ([]string, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT 'album:' || id FROM albums UNION ALL SELECT 'playlist:' || id FROM playlists
-		UNION ALL SELECT id FROM runs WHERE status IN ('queued','running') AND resource_id IS NULL`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT DISTINCT 'album:' || f.owner_id
+		FROM files f
+		JOIN tracks t ON t.album_id = f.owner_id AND t.song_id = f.song_id
+		WHERE f.owner_kind = 'album' AND f.audio_state IN ('pending', 'running', 'failed')
+			AND t.wanted = 1 AND t.availability = 'available'
+		UNION ALL
+		SELECT DISTINCT 'playlist:' || f.owner_id
+		FROM files f
+		JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id
+		WHERE f.owner_kind = 'playlist' AND f.audio_state IN ('pending', 'running', 'failed')
+			AND t.removed_at IS NULL AND t.availability = 'available'
+		UNION ALL
+		SELECT id FROM runs WHERE status IN ('queued','running') AND resource_id IS NULL`)
 	if err != nil {
 		return nil, err
 	}

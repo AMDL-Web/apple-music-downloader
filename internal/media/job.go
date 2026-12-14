@@ -200,10 +200,22 @@ func (d *Downloader) ProcessJob(ctx context.Context, job domain.Job, reporter jo
 	jobDownloader.standaloneCoverState = newStandaloneCoverState()
 	if job.ResourceID != "" {
 		err = jobDownloader.processRecordRun(ctx, job, reporter)
-		if ctx.Err() != nil && !isShutdown(ctx) {
-			// Paused (or stopped): the items end cancelled, and the record's
-			// checkpoints stay for the run that resumes it.
+		switch {
+		case ctx.Err() != nil && isShutdown(ctx):
+			// Interrupted by shutdown: keep items and checkpoints for recovery.
+		case ctx.Err() != nil:
+			// Paused (or stopped): the items end cancelled, and any partial
+			// checkpoints stay for the run that resumes it; remove the folder
+			// only if it is already empty.
 			jobDownloader.cancelUnfinishedItems(ctx, job.ID, reporter)
+			cleanupEmptyResumeOwner(cfg.Download.TempDir, resumeOwner(job))
+		default:
+			// All track goroutines have exited. Remove the folder immediately
+			// if empty (preserving any partial checkpoints from failed tracks
+			// or sibling slots in backoff); Manager.run removes the whole
+			// owner folder via CleanupRecordArtifacts once no resumable slots
+			// remain on the record.
+			cleanupEmptyResumeOwner(cfg.Download.TempDir, resumeOwner(job))
 		}
 		return err
 	}
@@ -224,6 +236,11 @@ func (d *Downloader) ProcessJob(ctx context.Context, job domain.Job, reporter jo
 		// checkpoint owned by this job, including an earlier codec that later
 		// fell back successfully.
 		cleanupResumeOwner(cfg.Download.TempDir, job.ID)
+	default:
+		// Failed one-off runs keep partial checkpoints for Retry, but drop an
+		// empty owner folder (for example when failure happened before fetch or
+		// after decrypt already discarded the checkpoint).
+		cleanupEmptyResumeOwner(cfg.Download.TempDir, job.ID)
 	}
 	return err
 }
@@ -242,7 +259,8 @@ func (d *Downloader) CleanupJobArtifacts(job domain.Job) {
 }
 
 // CleanupRecordArtifacts implements jobs.RecordCleaner: it removes the resume
-// checkpoints of a record when the record is deleted.
+// checkpoints of a record once no resumable slots remain or when the record is
+// deleted.
 func (d *Downloader) CleanupRecordArtifacts(kind domain.ResourceKind, id string) {
 	cleanupResumeOwner(d.baseConfig().Download.TempDir, recordResumeOwner(kind, id))
 }
