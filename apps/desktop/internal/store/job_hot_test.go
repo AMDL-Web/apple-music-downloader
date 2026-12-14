@@ -737,3 +737,196 @@ func TestHotInPlaceIndexChangePreservesAppendSortOrder(t *testing.T) {
 	}
 	assertJobMatchesReference(t, "after index move + append", j, nil, now)
 }
+
+func TestProgressVersionIsolatesStructuralCachesAndUpdatesSummary(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	started := now.Add(-10 * time.Second)
+	finished := now.Add(-5 * time.Minute)
+	ord := int64(100)
+
+	s, _ := newTestStore(t)
+	s.SetClock(func() time.Time { return now })
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{ID: "run1", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-run", Status: domain.JobRunning, TotalItems: 2, StartedAt: &started, CreatedAt: started},
+			{ID: "q1", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-q", Status: domain.JobQueued, TotalItems: 10, QueueOrder: &ord, CreatedAt: finished},
+			{ID: "done1", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-done", Status: domain.JobCompleted, TotalItems: 8, CompletedItems: 8, FinishedAt: &finished, CreatedAt: finished},
+		},
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Completed: 1, Total: 3},
+	})
+	s.SeedQueue([]Record{
+		{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-run"}, State: domain.RecordPartial, ActiveJobID: "run1", ActivityAt: started},
+		{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-q"}, State: domain.RecordNone, ActiveJobID: "q1", ActivityAt: finished},
+		{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-done"}, State: domain.RecordComplete, ActivityAt: finished},
+	})
+	s.applyDetail("run1", client.DownloadDetail{
+		Job: s.Job("run1").Job,
+		Items: []domain.JobItem{
+			{ID: "t1", Index: 1, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.2}},
+			{ID: "t2", Index: 2, Status: domain.ItemQueued},
+		},
+		EventCursor: 1,
+	})
+
+	// Warm all structural and summary caches.
+	fin1 := s.Finished()
+	q1 := s.Queued()
+	rows1, _ := s.QueueRows(TabAll)
+	now1 := s.Now()
+	sum1 := s.Summary()
+	jobsVerBefore := s.jobsVer
+	progressVerBefore := s.progressVer
+
+	// 1. Running-job item progress advances progressVer ONLY; structural caches stay untouched.
+	it1 := domain.JobItem{ID: "t1", Index: 1, Status: domain.ItemCompleted, FileSize: 30 << 20, UpdatedAt: now, Progress: domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true, Saved: true}}
+	s.applyDecodedEvents("run1", []decodedJobEvent{
+		{ev: domain.Event{ID: 2, ItemID: "t1", Type: domain.EventItemCompleted, Payload: mustJSON(it1), CreatedAt: now}, item: &it1},
+	})
+	if s.jobsVer != jobsVerBefore {
+		t.Fatalf("running item event bumped jobsVer from %d to %d", jobsVerBefore, s.jobsVer)
+	}
+	if s.progressVer != progressVerBefore+1 {
+		t.Fatalf("progressVer = %d, want %d", s.progressVer, progressVerBefore+1)
+	}
+	fin2 := s.Finished()
+	q2 := s.Queued()
+	rows2, _ := s.QueueRows(TabAll)
+	now2 := s.Now()
+	if &fin1[0] != &fin2[0] || &q1[0] != &q2[0] || &rows1[0] != &rows2[0] || now1 != now2 {
+		t.Fatalf("structural caches rebuilt unexpectedly on running item progress")
+	}
+	sum2 := s.Summary()
+	if sum2.TracksDone != 1 || sum2.TracksTotal != 2 || sum2.Progress <= sum1.Progress || sum2.CompletedToday != 1 || sum2.TracksToday != 8 || sum2.Queued != 1 {
+		t.Fatalf("two-level Summary mismatch after running item progress: %+v (was %+v)", sum2, sum1)
+	}
+	assertDerivedCachesFresh(t, "after running progress", s)
+
+	// 2. Late item event on a completed (non-running) job MUST still advance jobsVer so TracksToday stays fresh.
+	doneJob := s.Job("done1")
+	dj := doneJob.Job
+	dj.TotalItems = 2
+	s.applyDetail("done1", client.DownloadDetail{
+		Job: dj,
+		Items: []domain.JobItem{
+			{ID: "d1", Index: 1, Status: domain.ItemCompleted},
+			{ID: "d2", Index: 2, Status: domain.ItemFailed},
+		},
+		EventCursor: 10,
+	})
+	if got := s.Summary().TracksToday; got != 1 {
+		t.Fatalf("TracksToday before late completion = %d, want 1", got)
+	}
+	verBeforeLate := s.jobsVer
+	lateItem := domain.JobItem{ID: "d2", Index: 2, Status: domain.ItemCompleted}
+	s.applyDecodedEvents("done1", []decodedJobEvent{
+		{ev: domain.Event{ID: 11, ItemID: "d2", Type: domain.EventItemCompleted, Payload: mustJSON(lateItem), CreatedAt: now}, item: &lateItem},
+	})
+	if s.jobsVer == verBeforeLate {
+		t.Fatalf("late item event on non-running job failed to advance jobsVer")
+	}
+	if got := s.Summary().TracksToday; got != 2 {
+		t.Fatalf("TracksToday after late completion = %d, want 2", got)
+	}
+	assertDerivedCachesFresh(t, "after late non-running item", s)
+
+	// 3. Midnight rollover invalidates both summaryBase and summaryCache even when versions are unchanged.
+	s.SetClock(func() time.Time { return now.Add(24 * time.Hour) })
+	sumNextDay := s.Summary()
+	if sumNextDay.CompletedToday != 0 || sumNextDay.TracksToday != 0 || sumNextDay.Running != 1 || sumNextDay.TracksDone != 1 {
+		t.Fatalf("Summary midnight rollover wrong: %+v", sumNextDay)
+	}
+	assertDerivedCachesFresh(t, "after midnight rollover", s)
+}
+
+func TestTerminalUpsertDropsStaleMidRunItems(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	started := now.Add(-10 * time.Second)
+	s, _ := newTestStore(t)
+	s.SetClock(func() time.Time { return now })
+
+	dj := domain.Job{
+		ID: "ost-race", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-race",
+		Status: domain.JobRunning, TotalItems: 4, StartedAt: &started, CreatedAt: started,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{dj}})
+	s.applyDetail(dj.ID, client.DownloadDetail{
+		Job: dj,
+		Items: []domain.JobItem{
+			{ID: "t1", Index: 1, Status: domain.ItemCompleted},
+			{ID: "t2", Index: 2, Status: domain.ItemCompleted},
+			{ID: "t3", Index: 3, Status: domain.ItemDownloading},
+			{ID: "t4", Index: 4, Status: domain.ItemQueued},
+		},
+		EventCursor: 5,
+	})
+	s.tracksRead[dj.ID] = true
+
+	// Overview feed announces JobCompleted (4/4) before FollowJob delivers t3/t4 completions.
+	fin := dj
+	fin.Status = domain.JobCompleted
+	fin.CompletedItems = 4
+	fin.FinishedAt = &now
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &fin,
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+	})
+
+	j := s.Job(dj.ID)
+	if j.CompletedItems != 4 || j.Done() != 4 || len(j.Items) != 0 {
+		t.Fatalf("stale mid-run items corrupted terminal job: completed=%d done=%d items=%d",
+			j.CompletedItems, j.Done(), len(j.Items))
+	}
+	if s.tracksRead[dj.ID] {
+		t.Fatalf("tracksRead was not cleared for pruned stale terminal job")
+	}
+	if sum := s.Summary(); sum.CompletedToday != 1 || sum.TracksToday != 4 {
+		t.Fatalf("Summary after terminal upsert = %+v, want CompletedToday=1 TracksToday=4", sum)
+	}
+	assertDerivedCachesFresh(t, "after terminal upsert pruning stale items", s)
+
+	// Subcase 2: job is currently open in Detail with an active follower when
+	// terminal upsert arrives, and Detail closes before FollowJob delivers the
+	// remaining item events.
+	dj2 := domain.Job{
+		ID: "ost-detail-race", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-detail-race",
+		Status: domain.JobRunning, TotalItems: 4, StartedAt: &started, CreatedAt: started,
+	}
+	s.upsert(dj2)
+	s.applyDetail(dj2.ID, client.DownloadDetail{
+		Job: dj2,
+		Items: []domain.JobItem{
+			{ID: "d1", Index: 1, Status: domain.ItemCompleted},
+			{ID: "d2", Index: 2, Status: domain.ItemDownloading},
+			{ID: "d3", Index: 3, Status: domain.ItemQueued},
+			{ID: "d4", Index: 4, Status: domain.ItemQueued},
+		},
+		EventCursor: 5,
+	})
+	s.DetailID = dj2.ID
+	s.followers[dj2.ID] = func() {}
+	s.tracksRead[dj2.ID] = true
+
+	fin2 := dj2
+	fin2.Status = domain.JobCompleted
+	fin2.CompletedItems = 4
+	fin2.FinishedAt = &now
+	s.upsert(fin2)
+	// While Detail is open and follower active, items stay attached for smooth drain.
+	if len(s.Job(dj2.ID).Items) != 4 {
+		t.Fatalf("detail items dropped while follower still active: len=%d", len(s.Job(dj2.ID).Items))
+	}
+	// Navigating away cancels the follower before d2..d4 arrive: must restore 4/4.
+	s.CloseDetail()
+	j2 := s.Job(dj2.ID)
+	if j2.CompletedItems != 4 || j2.Done() != 4 || len(j2.Items) != 0 {
+		t.Fatalf("CloseDetail after terminal upsert left stale count: completed=%d done=%d items=%d",
+			j2.CompletedItems, j2.Done(), len(j2.Items))
+	}
+	if sum := s.Summary(); sum.CompletedToday != 2 || sum.TracksToday != 8 {
+		t.Fatalf("Summary after CloseDetail = %+v, want CompletedToday=2 TracksToday=8", sum)
+	}
+	assertDerivedCachesFresh(t, "after CloseDetail terminal reconciliation", s)
+}

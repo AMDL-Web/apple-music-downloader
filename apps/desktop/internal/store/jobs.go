@@ -58,6 +58,10 @@ type Job struct {
 	hotValid    bool
 	runsDirty   bool
 	indexDirty  bool
+	// termCounts holds the backend's authoritative [completed, skipped, failed,
+	// cancelled] item counters from the latest terminal job snapshot so early
+	// follower teardown can restore them if mid-run items never finished draining.
+	termCounts [4]int
 }
 
 // link is parseLink of the job's Input, parsed once: the views ask for it
@@ -397,6 +401,8 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		j.Job = dj
 		j.seq = s.nextSeq
 		s.nextSeq++
+		j.saveTerminalCounts(dj)
+		s.pruneStaleTerminalItems(j, dj)
 		j.recompute(s.now())
 		keep[j.ID] = j
 		s.Jobs = append(s.Jobs, j)
@@ -494,6 +500,8 @@ func (s *Store) upsert(dj domain.Job) *Job {
 	} else {
 		j.Job = dj
 	}
+	j.saveTerminalCounts(dj)
+	s.pruneStaleTerminalItems(j, dj)
 	j.recompute(s.now())
 	s.markJobDirty(j.ID)
 	s.markDirty(DirtyJobStatus)
@@ -506,6 +514,67 @@ func (s *Store) upsert(dj domain.Job) *Job {
 	}
 	s.Queue.runFeed(s, j, false)
 	return j
+}
+
+func (j *Job) saveTerminalCounts(dj domain.Job) {
+	if dj.Status.IsTerminal() {
+		j.termCounts = [4]int{dj.CompletedItems, dj.SkippedItems, dj.FailedItems, dj.CancelledItems}
+	} else {
+		j.termCounts = [4]int{}
+	}
+}
+
+// pruneStaleTerminalItems drops a mid-run track snapshot when the overview feed
+// or a reconnect snapshot already reports the job as terminal while its
+// follower will not stay alive to deliver the remaining item events. Without
+// this, recompute() would overwrite the backend's authoritative CompletedItems
+// with the stale in-flight item counts, and WantTracks would skip refetching
+// because len(j.Items) > 0.
+func (s *Store) pruneStaleTerminalItems(j *Job, dj domain.Job) bool {
+	if !dj.Status.IsTerminal() || len(j.Items) == 0 {
+		return false
+	}
+	if j.ID == s.DetailID && s.followers[j.ID] != nil {
+		return false
+	}
+	j.ensureHotSynced()
+	sc := &j.hotAgg.statusCounts
+	stale := j.hotAgg.litCount() < len(j.hot) ||
+		dj.CompletedItems > sc[hotStatusCompleted] ||
+		dj.SkippedItems > sc[hotStatusSkipped]+sc[hotStatusUnavailable] ||
+		dj.FailedItems > sc[hotStatusFailed] ||
+		dj.CancelledItems > sc[hotStatusCancelled]
+	if !stale {
+		return false
+	}
+	j.Items = nil
+	j.hot = nil
+	j.itemIdx = nil
+	j.finScratch = nil
+	j.hotAgg = hotAgg{}
+	j.hotItemsPtr = nil
+	j.hotValid = false
+	j.albumOK = false
+	delete(s.tracksRead, j.ID)
+	return true
+}
+
+func (s *Store) reconcileTerminalAfterUnfollow(j *Job) {
+	if j == nil || !j.Status.IsTerminal() || len(j.Items) == 0 {
+		return
+	}
+	dj := j.Job
+	dj.CompletedItems = max(dj.CompletedItems, j.termCounts[0])
+	dj.SkippedItems = max(dj.SkippedItems, j.termCounts[1])
+	dj.FailedItems = max(dj.FailedItems, j.termCounts[2])
+	dj.CancelledItems = max(dj.CancelledItems, j.termCounts[3])
+	if s.pruneStaleTerminalItems(j, dj) {
+		j.Job = dj
+		j.recompute(s.now())
+		s.markJobDirty(j.ID)
+		s.markDirty(DirtyJobStatus)
+		s.bumpJobs()
+	}
 }
 
 // noteStatus tells the notifier about a run that just finished, once.
@@ -708,7 +777,11 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 		if metaChanged {
 			s.markDirty(DirtyJobStatus)
 		}
-		s.bumpJobs()
+		if j.Status == domain.JobRunning {
+			s.bumpJobProgress()
+		} else {
+			s.bumpJobs()
+		}
 	}
 }
 
@@ -836,26 +909,51 @@ type Summary struct {
 	Now *Job
 }
 
-// Summary sums up the jobs the store knows.
+// Summary sums up the jobs the store knows. It uses a two-level cache:
+// the cold structural base (queued/today counts and running job pointers)
+// rebuilds only on jobsVer or midnight changes, while running track progress
+// ticks (progressVer) recompute in O(Running) with zero allocations.
 func (s *Store) Summary() Summary {
 	now := s.now()
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	if s.summaryValid && s.summaryVer == s.jobsVer && s.summaryMidnight.Equal(midnight) {
+	if s.summaryValid && s.summaryVer == s.jobsVer && s.summaryProgressVer == s.progressVer && s.summaryMidnight.Equal(midnight) {
 		return s.summaryCache
 	}
-	var sum Summary
+	if !s.summaryBaseValid || s.summaryBaseVer != s.jobsVer || !s.summaryBaseMidnight.Equal(midnight) {
+		s.rebuildSummaryBase(midnight)
+	}
+	sum := s.summaryBase
 	weighted := 0.0
+	for _, j := range s.summaryRunning {
+		sum.TracksDone += j.Done()
+		sum.TracksTotal += j.TotalItems
+		weighted += j.Progress * float64(max(j.TotalItems, 1))
+	}
+	if sum.TracksTotal > 0 {
+		sum.Progress = weighted / float64(sum.TracksTotal)
+	}
+	sum.Now = s.Now()
+	s.summaryVer = s.jobsVer
+	s.summaryProgressVer = s.progressVer
+	s.summaryMidnight = midnight
+	s.summaryValid = true
+	s.summaryCache = sum
+	return sum
+}
+
+func (s *Store) rebuildSummaryBase(midnight time.Time) {
+	var base Summary
+	clear(s.summaryRunning)
+	s.summaryRunning = s.summaryRunning[:0]
 	var today []*Job
-	var todayIdx map[string]int
+	var todayIdx map[targetKey]int
 	for _, j := range s.Jobs {
 		switch j.Status {
 		case domain.JobRunning:
-			sum.Running++
-			sum.TracksDone += j.Done()
-			sum.TracksTotal += j.TotalItems
-			weighted += j.Progress * float64(max(j.TotalItems, 1))
+			base.Running++
+			s.summaryRunning = append(s.summaryRunning, j)
 		case domain.JobQueued:
-			sum.Queued++
+			base.Queued++
 		case domain.JobFailed, domain.JobCompleted:
 			if j.FinishedAt == nil || j.FinishedAt.Before(midnight) {
 				continue
@@ -863,12 +961,12 @@ func (s *Store) Summary() Summary {
 			at := -1
 			if len(today) >= 8 {
 				if todayIdx == nil {
-					todayIdx = make(map[string]int, len(today)+8)
+					todayIdx = make(map[targetKey]int, len(today)+8)
 					for i, k := range today {
-						todayIdx[k.Target()] = i
+						todayIdx[k.targetKey()] = i
 					}
 				}
-				if i, ok := todayIdx[j.Target()]; ok {
+				if i, ok := todayIdx[j.targetKey()]; ok {
 					at = i
 				}
 			} else {
@@ -882,7 +980,7 @@ func (s *Store) Summary() Summary {
 			switch {
 			case at < 0:
 				if todayIdx != nil {
-					todayIdx[j.Target()] = len(today)
+					todayIdx[j.targetKey()] = len(today)
 				}
 				today = append(today, j)
 			case j.FinishedAt.After(*today[at].FinishedAt):
@@ -892,18 +990,16 @@ func (s *Store) Summary() Summary {
 	}
 	for _, j := range today {
 		if j.Status == domain.JobFailed {
-			sum.FailedToday++
+			base.FailedToday++
 		} else {
-			sum.CompletedToday++
-			sum.TracksToday += j.CompletedItems
+			base.CompletedToday++
+			base.TracksToday += j.CompletedItems
 		}
 	}
-	if sum.TracksTotal > 0 {
-		sum.Progress = weighted / float64(sum.TracksTotal)
-	}
-	sum.Now = s.Now()
-	s.summaryVer, s.summaryMidnight, s.summaryValid, s.summaryCache = s.jobsVer, midnight, true, sum
-	return sum
+	s.summaryBaseVer = s.jobsVer
+	s.summaryBaseMidnight = midnight
+	s.summaryBaseValid = true
+	s.summaryBase = base
 }
 
 // Select makes id the only selected job; with extend it toggles id instead.

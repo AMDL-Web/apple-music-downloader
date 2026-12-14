@@ -461,3 +461,259 @@ func BenchmarkSSESingleEventActivePlaylist5000(b *testing.B) {
 		step++
 	}
 }
+
+func seedMassOSTBenchmarkEnv(b *testing.B, completedToday, queuedCount, activeJobs, tracksPerAlbum, batchSize int) *benchPlaylistEnv {
+	b.Helper()
+	totalJobs := completedToday + queuedCount + activeJobs
+	clock := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	s := New(func(fn func()) { fn() }, nil)
+	s.SetClock(func() time.Time { return clock })
+
+	downloads := make([]domain.Job, 0, totalJobs)
+	records := make([]Record, 0, totalJobs)
+	activeIDs := make([]string, 0, activeJobs)
+
+	for i := range totalJobs {
+		// Keep all timestamps within today [05:30, 18:00] so every completed OST
+		// counts toward Summary().CompletedToday / TracksToday.
+		created := clock.Add(-time.Duration(i+1) * 15 * time.Second)
+		dj := domain.Job{
+			ID:           fmt.Sprintf("ost-%04d", i),
+			Type:         "album",
+			Title:        fmt.Sprintf("Original Soundtrack Vol. %04d (2-Disc Edition)", i+1),
+			ArtistName:   fmt.Sprintf("Composer %03d", i%64),
+			ResourceKind: domain.ResourceAlbum,
+			ResourceID:   fmt.Sprintf("ost-alb-%04d", i),
+			TotalItems:   tracksPerAlbum,
+			CreatedAt:    created,
+			UpdatedAt:    created.Add(5 * time.Second),
+		}
+		switch {
+		case i < activeJobs:
+			dj.Status = domain.JobRunning
+			started := created.Add(2 * time.Second)
+			dj.StartedAt = &started
+			activeIDs = append(activeIDs, dj.ID)
+			records = append(records, Record{
+				Ref:         domain.ResourceRef{Kind: domain.ResourceAlbum, ID: dj.ResourceID},
+				State:       domain.RecordPartial,
+				ActiveJobID: dj.ID,
+				ActivityAt:  started,
+			})
+		case i < activeJobs+queuedCount:
+			dj.Status = domain.JobQueued
+			ord := int64((i - activeJobs + 1) * 100)
+			dj.QueueOrder = &ord
+			records = append(records, Record{
+				Ref:         domain.ResourceRef{Kind: domain.ResourceAlbum, ID: dj.ResourceID},
+				State:       domain.RecordNone,
+				ActiveJobID: dj.ID,
+				ActivityAt:  created,
+			})
+		default:
+			dj.Status = domain.JobCompleted
+			done := created.Add(10 * time.Second)
+			dj.FinishedAt = &done
+			dj.CompletedItems = tracksPerAlbum
+			records = append(records, Record{
+				Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: dj.ResourceID},
+				State:      domain.RecordComplete,
+				ActivityAt: done,
+			})
+		}
+		downloads = append(downloads, dj)
+	}
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: downloads,
+		StatusCounts: domain.JobStatusCounts{
+			Running:   activeJobs,
+			Queued:    queuedCount,
+			Completed: completedToday,
+			Total:     totalJobs,
+		},
+	})
+	s.SeedQueue(records)
+
+	batches := make([][][]decodedJobEvent, activeJobs)
+	for aj, jobID := range activeIDs {
+		j := s.Job(jobID)
+		started := *j.StartedAt
+		nCompleted := tracksPerAlbum * 40 / 100
+		nSkipped := tracksPerAlbum * 5 / 100
+		nFailed := 1
+		activeStart := nCompleted + nSkipped + nFailed
+		activeWindow := min(max(batchSize, 12), tracksPerAlbum-activeStart)
+
+		items := make([]domain.JobItem, tracksPerAlbum)
+		for idx := range tracksPerAlbum {
+			it := domain.JobItem{
+				ID:          fmt.Sprintf("%s-tr-%02d", jobID, idx),
+				JobID:       jobID,
+				AdamID:      fmt.Sprintf("ost-adam-%d-%d", aj, idx),
+				Kind:        "song",
+				Index:       idx + 1,
+				Title:       fmt.Sprintf("Disc %d - Track %02d", idx/(tracksPerAlbum/2)+1, idx%(tracksPerAlbum/2)+1),
+				Artist:      j.ArtistName,
+				Album:       j.Title,
+				DurationMS:  205_000,
+				ArtworkURL:  "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cc/cover.jpg/600x600bb.jpg",
+				Codec:       "alac",
+				BitDepth:    24,
+				SampleRate:  48000,
+				CreatedAt:   started,
+				UpdatedAt:   started.Add(time.Duration(idx+1) * 10 * time.Millisecond),
+				MaxAttempts: 3,
+				Attempt:     1,
+			}
+			switch {
+			case idx < nCompleted:
+				it.Status = domain.ItemCompleted
+				it.FileSize = 38_000_000
+				it.OutputPath = fmt.Sprintf("/music/ost/%s/%02d.m4a", jobID, idx+1)
+				it.Progress = domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, DownloadBytes: 38_000_000, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+			case idx < nCompleted+nSkipped:
+				it.Status = domain.ItemSkipped
+				it.OutputPath = fmt.Sprintf("/music/ost/%s/%02d.m4a", jobID, idx+1)
+				it.Progress = domain.ItemProgress{Resolved: true}
+			case idx < activeStart:
+				it.Status = domain.ItemFailed
+				it.Error = "transient network timeout"
+				it.Progress = domain.ItemProgress{Resolved: true, Download: 0.35, DownloadBytes: 12_000_000}
+			case idx < activeStart+activeWindow:
+				if idx%4 == 0 {
+					it.Status = domain.ItemDecrypting
+					it.Progress = domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 0.4, DownloadBytes: 34_000_000}
+				} else {
+					it.Status = domain.ItemDownloading
+					it.Progress = domain.ItemProgress{Resolved: true, Download: 0.25, DownloadBytes: 10_000_000}
+				}
+			default:
+				it.Status = domain.ItemQueued
+			}
+			items[idx] = it
+		}
+		s.applyDetail(jobID, client.DownloadDetail{
+			Job:         j.Job,
+			Items:       items,
+			EventCursor: 1,
+		})
+
+		const numPhases = 16
+		jobBatches := make([][]decodedJobEvent, numPhases)
+		toggleSlot := activeStart + activeWindow - 1
+		for phase := range numPhases {
+			batch := make([]decodedJobEvent, batchSize)
+			for k := range batchSize {
+				slot := activeStart + (k % max(1, activeWindow-1))
+				it := items[slot]
+				evType := domain.EventItemProgress
+				if k == batchSize-1 && (phase == 7 || phase == 15) {
+					slot = toggleSlot
+					it = items[slot]
+					if phase == 7 {
+						it.Status = domain.ItemCompleted
+						it.FileSize = 40_000_000
+						it.OutputPath = fmt.Sprintf("/music/ost/%s/%02d.m4a", jobID, slot+1)
+						it.Progress = domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, DownloadBytes: 40_000_000, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+						it.UpdatedAt = clock.Add(time.Duration(phase+1) * time.Second)
+						evType = domain.EventItemCompleted
+					} else {
+						it.Status = domain.ItemDownloading
+						it.FileSize = 0
+						it.OutputPath = ""
+						it.Progress = domain.ItemProgress{Resolved: true, Download: 0.15, DownloadBytes: 6_000_000}
+						it.UpdatedAt = clock.Add(time.Duration(phase+1) * time.Second)
+					}
+				} else {
+					frac := 0.10 + float64((phase*7+k*3)%85)/100.0
+					it.Status = domain.ItemDownloading
+					it.Progress = domain.ItemProgress{
+						Resolved:      true,
+						Download:      frac,
+						DownloadBytes: int64(frac * 38_000_000),
+					}
+					it.UpdatedAt = clock.Add(time.Duration(phase*batchSize+k) * time.Millisecond)
+				}
+				raw, err := json.Marshal(it)
+				if err != nil {
+					b.Fatal(err)
+				}
+				itCopy := it
+				batch[k] = decodedJobEvent{
+					ev: domain.Event{
+						ID:        int64(phase*batchSize + k + 2),
+						JobID:     jobID,
+						ItemID:    itCopy.ID,
+						Type:      evType,
+						Payload:   raw,
+						CreatedAt: itCopy.UpdatedAt,
+					},
+					item: &itCopy,
+				}
+			}
+			jobBatches[phase] = batch
+		}
+		batches[aj] = jobBatches
+	}
+
+	s.OpenDetail(activeIDs[0])
+	sum := s.Summary()
+	if sum.Running != activeJobs || sum.Queued != queuedCount || sum.CompletedToday != completedToday {
+		b.Fatalf("unexpected mass OST summary seed: %+v", sum)
+	}
+	if len(s.Finished()) != completedToday || len(s.Queued()) != queuedCount {
+		b.Fatalf("unexpected Finished/Queued counts: fin=%d q=%d", len(s.Finished()), len(s.Queued()))
+	}
+	if rows, _ := s.QueueRows(TabAll); len(rows) != completedToday {
+		b.Fatalf("unexpected QueueRows(TabAll) len=%d, want %d", len(rows), completedToday)
+	}
+	_ = s.TakeDirty()
+
+	return &benchPlaylistEnv{
+		store:     s,
+		clock:     &clock,
+		activeIDs: activeIDs,
+		batches:   batches,
+	}
+}
+
+func readMassOSTUIFrame(s *Store, now time.Time) {
+	_ = s.Summary()
+	_ = s.Now()
+	_ = s.Finished()
+	_ = s.Queued()
+	_, _ = s.QueueRows(TabAll)
+	if d := s.Detail(); d != nil {
+		_ = d.Album()
+		_ = d.Phase()
+		_ = d.ShownSpeed(now)
+		_ = d.RemainingAt(now)
+	}
+	_ = s.TakeDirty()
+}
+
+// BenchmarkMassOSTQueue3000Albums models 3,000 multi-disc OST albums (40 tracks
+// each = 120,000 tracks total: 1,500 completed today, 1,496 queued, 4 running)
+// receiving 33ms SSE progress batches while the Queue screen, detail view, and
+// top-bar/tray read every derived Store projection each frame.
+func BenchmarkMassOSTQueue3000Albums(b *testing.B) {
+	env := seedMassOSTBenchmarkEnv(b, 1500, 1496, 4, 40, 16)
+	seq := int64(10)
+	step := 0
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		*env.clock = env.clock.Add(sseCoalesceInterval)
+		aj := step % len(env.activeIDs)
+		phase := (step / len(env.activeIDs)) % len(env.batches[aj])
+		batch := env.batches[aj][phase]
+		for i := range batch {
+			seq++
+			batch[i].ev.ID = seq
+		}
+		deliverBenchJobBatch(env.store, env.activeIDs[aj], batch)
+		readMassOSTUIFrame(env.store, *env.clock)
+		step++
+	}
+}
