@@ -35,15 +35,15 @@ const (
 // and library pagination to amcore-hiro-go/ampapi and ampapi/library while
 // maintaining amdl's process-wide bounded catalog metadata cache.
 type CatalogClient struct {
-	cfg         config.CatalogConfig
-	http        *http.Client
-	api         *ampapi.Client
+	cfg              config.CatalogConfig
+	http             *http.Client
+	api              *ampapi.Client
 	artworkEdge      *cdnhttp.EdgeTransport
 	coverHedgeBudget *cdnhttp.CoverHedgeBudget
 	coverMaxHedges   int
 	coverPolicy      coverFetchPolicy
-	logger      *slog.Logger
-	gate        *limits.RequestGate
+	logger           *slog.Logger
+	gate             *limits.RequestGate
 	// retryDelay is replaceable by same-package tests so 429 behavior can be
 	// verified without sleeping through the production fallback delay.
 	retryDelay func(http.Header) time.Duration

@@ -430,8 +430,11 @@ func TestCoverHedgeSettingsConstrainedVsDefault(t *testing.T) {
 	if maxHedges != 2 {
 		t.Fatalf("default maxHedges = %d, want 2", maxHedges)
 	}
-	if !budget.TryAcquire() || !budget.TryAcquire() {
-		t.Fatal("default cover hedge budget should admit 2 concurrent hedges")
+	if !budget.TryAcquire() {
+		t.Fatal("default cover hedge budget should admit 1st concurrent hedge")
+	}
+	if !budget.TryAcquire() {
+		t.Fatal("default cover hedge budget should admit 2nd concurrent hedge")
 	}
 	if budget.TryAcquire() {
 		t.Fatal("default cover hedge budget should reject a 3rd concurrent hedge")
@@ -513,7 +516,7 @@ func TestFetchCoverStagedHedgingAndRedactedDiagnostics(t *testing.T) {
 		t.Fatalf("diagnostic IPs = winner:%v primary:%v, want winner:%s primary:%s", attrs["winner_ip"], attrs["primary_ip"], fastIP, slowIP)
 	}
 	for k, v := range attrs {
-		if strings.Contains(strings.ToLower(k), "url") || strings.Contains(strings.ToLower(strings.TrimSpace(strings.Join([]string{k}, ""))), "token") {
+		if strings.Contains(strings.ToLower(k), "url") || strings.Contains(strings.ToLower(k), "token") {
 			t.Fatalf("unexpected sensitive key %q in diagnostic log", k)
 		}
 		if s, ok := v.(string); ok && strings.Contains(s, "secret-token") {
