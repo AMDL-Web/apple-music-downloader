@@ -245,9 +245,9 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   pool sizes, free space of `downloads_dir` and `temp_dir`.
 
   ```json
-  {"version": "v2.5.2", "commit": "51b2cd6e", "build_date": "2026-12-13T12:00:00Z",
+  {"version": "v2.5.3", "commit": "bee8355d", "build_date": "2026-12-14T12:00:00Z",
    "go_version": "go1.27.5", "os": "linux", "arch": "amd64",
-   "started_at": "2026-12-13T12:00:05Z", "uptime_seconds": 3600,
+   "started_at": "2026-12-14T12:00:05Z", "uptime_seconds": 3600,
    "simulate": false, "motion_artwork_enabled": true,
    "jobs": {"workers": 3, "active": 1, "queue_depth": 0, "queue_capacity": 256, "recovery_backlog": 0},
    "pools": {"downloads": 16, "decrypts": 32, "wrapper_requests": 4},
@@ -302,9 +302,10 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   `resource_sources`, `deleted_resources`, `check_runs` and the Apple library cache.
   It imports the 1.x jobs tables in the same transaction (`internal/db#import1x`) and
   drops them. Versions 2 to 5 belonged to the release candidates; `Open` refuses them.
-- Migrations 7 through 13 evolve the 2.x schema incrementally (v7–v9 multi-account and
+- Migrations 7 through 14 evolve the 2.x schema incrementally (v7–v9 multi-account and
   backfills, v10 indexes and `runs.scope`, v11 `alac_damage`, v12 `codec_fallback`, v13
-  SQLite SSOT `runtime_config` / `config_meta` / `webhook_hooks`). Before running any
+  SQLite SSOT `runtime_config` / `config_meta` / `webhook_hooks`, v14 `accounts.enabled`
+  per-account master switch). Before running any
   migration, `Open` writes an automatic backup (`amdl.db.v<N>.bak`).
 - Migrations preserve every row of user data (runs, items, milestone events, records,
   files, the library-sync anchor). A test builds a database from the frozen 1.x schema
