@@ -1,0 +1,465 @@
+package ui
+
+import (
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+func queueMotionFixture(t *testing.T) (*App, *ui.Tester, string, string) {
+	t.Helper()
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabAll)
+
+	now := time.Now()
+	runJob := domain.Job{
+		ID: "j-run", Type: "album", Status: domain.JobRunning,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-run",
+		Title: "Active Motion Album", ArtistName: "Aimer", Storefront: "jp",
+		ArtworkBgColor: "3050a0", TotalItems: 10, CompletedItems: 5,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	downloads := []domain.Job{runJob}
+	recs := make([]store.Record, 0, 8)
+	for i := range 8 {
+		at := now.Add(-time.Duration(i+1) * time.Minute)
+		id := fmt.Sprintf("alb-done-%d", i+1)
+		title := fmt.Sprintf("Completed Motion Album %d", i+1)
+		downloads = append(downloads, domain.Job{
+			ID: fmt.Sprintf("j-done-%d", i+1), Type: "album", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceAlbum, ResourceID: id,
+			Title: title, ArtistName: "MyGO!!!!!", Storefront: "jp",
+			ArtworkBgColor: "283048", TotalItems: 8, CompletedItems: 8,
+			CreatedAt: at, UpdatedAt: at, FinishedAt: &at,
+		})
+		r := store.Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id},
+			Name:       title,
+			By:         "MyGO!!!!!",
+			ResolvedAt: true,
+			Catalog:    domain.CatalogOK,
+			ActivityAt: at,
+		}
+		r.State, r.TracksDone, r.TracksWanted, r.WantedAll = domain.RecordComplete, 8, 8, true
+		recs = append(recs, r)
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Completed: len(recs), Total: len(downloads)},
+		Downloads:    downloads,
+	})
+	a.Store.SeedQueue(recs)
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 900)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 12 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	return a, tt, runJob.Title, recs[0].Name
+}
+
+func queueRowBounds(t *testing.T, a *App, key string) ui.Rect {
+	t.Helper()
+	el, ok := a.qf.rowEls[key]
+	if !ok || !el.Valid() {
+		t.Fatalf("missing mounted queue row %q (keys=%v)", key, mapKeys(a.qf.rowEls))
+	}
+	return el.Bounds()
+}
+
+func mapKeys(m map[string]ui.Element) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch verifies that Queue's
+// filter capsule mirrors Search's two distinct motion paths:
+//   - All <-> Subtab list switches keep the stage mounted (no stageGen remount,
+//     no horizontal slide) so shared rows glide smoothly vertically while
+//     departing visible items dissolve with blur in one viewport layer;
+//   - Subtab <-> Subtab switches remount the stage with directional blur-out +
+//     55 ms delayed crisp slide-in (stageSlideDir = ±1), preventing crisp
+//     double-ghosting overlap;
+//   - All <-> empty subset dissolves in place with stageSlideDir = 0.
+func TestQueueFilterCapsuleOverviewGlideVsSubtabStageSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, tt, activeTitle, doneTitle := queueMotionFixture(t)
+
+	tabActiveLabel := locales.QueueTabActive("1")
+	tabDoneLabel := locales.QueueTabDone("8")
+	tabFailedLabel := locales.QueueTabFailed("0")
+	const upNextKey = "up-next"
+	const doneKey = "rec:album:alb-done-1"
+
+	allActiveRect := queueRowBounds(t, a, upNextKey)
+	allDoneRect := queueRowBounds(t, a, doneKey)
+	if allDoneRect.Y <= allActiveRect.Y+60 {
+		t.Fatalf("expected %q below %q in All: upNext=%.1f done=%.1f", doneTitle, activeTitle, allActiveRect.Y, allDoneRect.Y)
+	}
+	initialGen := a.qf.stageGen
+	initialAllImg := tt.Image()
+
+	// 1. All -> Done: shared completed rows glide UP while Up next + Earlier
+	// dissolve smoothly behind them via the single-layer departing blur ghost.
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done: %v", err)
+	}
+	adFirstFrameImg := tt.Image()
+	if a.qf.stageGen != initialGen {
+		t.Fatalf("All -> Done remounted stageGen (%d -> %d)", initialGen, a.qf.stageGen)
+	}
+	if a.qf.stageSlideDir != 0 {
+		t.Fatalf("All -> Done set horizontal slideDir = %d, want 0", a.qf.stageSlideDir)
+	}
+	if !a.qf.glide.active {
+		t.Fatalf("All -> Done did not activate overview glide")
+	}
+	var midUpY float32
+	for frame := range 35 {
+		tt.Advance(16 * time.Millisecond)
+		if frame == 2 {
+			midUpY = queueRowBounds(t, a, doneKey).Y
+		}
+	}
+	settledDoneImg := tt.Image()
+	settledDoneRect := queueRowBounds(t, a, doneKey)
+	if settledDoneRect.Y >= allDoneRect.Y-80 {
+		t.Fatalf("All -> Done did not move %q up: all=%.1f done=%.1f", doneTitle, allDoneRect.Y, settledDoneRect.Y)
+	}
+	if midUpY <= settledDoneRect.Y+10 || midUpY >= allDoneRect.Y-1 {
+		t.Fatalf("All -> Done did not glide smoothly up: frame2=%.1f all=%.1f done=%.1f", midUpY, allDoneRect.Y, settledDoneRect.Y)
+	}
+	// Verify departing Up next was mid-dissolve on frame 1 (not popped out at 0 ms).
+	initUpNextDiff := rectMeanAbsDiff(initialAllImg, settledDoneImg, allActiveRect)
+	firstUpNextDiff := rectMeanAbsDiff(adFirstFrameImg, settledDoneImg, allActiveRect)
+	if initUpNextDiff > 4 && (firstUpNextDiff < 1.5 || firstUpNextDiff >= initUpNextDiff*0.98) {
+		t.Fatalf("All -> Done frame 1: departing Up next diff=%.2f (init=%.2f), expected smooth blur+fade exit", firstUpNextDiff, initUpNextDiff)
+	}
+	if a.qf.ghost != nil {
+		t.Fatalf("All -> Done departing ghost leaked after settle")
+	}
+
+	// 2. Done -> Active (Subtab <-> Subtab): directional stage remount (dir = -1)
+	// with smooth blur-out on Done and 55 ms delayed crisp slide-in on Active.
+	if err := tt.Click(tabActiveLabel); err != nil {
+		t.Fatalf("click Active from Done: %v", err)
+	}
+	daFirstFrameImg := tt.Image()
+	if a.qf.stageGen != initialGen+1 {
+		t.Fatalf("Done -> Active stageGen = %d, want %d", a.qf.stageGen, initialGen+1)
+	}
+	if a.qf.stageSlideDir != -1 {
+		t.Fatalf("Done -> Active slideDir = %d, want -1", a.qf.stageSlideDir)
+	}
+	if a.qf.glide.active {
+		t.Fatalf("Done -> Active left overview glide active")
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	settledActiveImg := tt.Image()
+	if _, stillThere := a.qf.rowEls[doneKey]; stillThere {
+		t.Fatalf("Done -> Active: outgoing %q still mounted after settle", doneTitle)
+	}
+	activeInActiveTab := queueRowBounds(t, a, upNextKey)
+	// Verify Done stage was mid-fade-out on frame 1 (using a lower row band
+	// that Active does not occupy so we measure pure departing Done pixels).
+	lowerDoneBand := ui.Rect{X: settledDoneRect.X, Y: settledDoneRect.Y + 180, W: settledDoneRect.W, H: 60}
+	initSubtabDiff := rectMeanAbsDiff(settledDoneImg, settledActiveImg, lowerDoneBand)
+	firstSubtabDiff := rectMeanAbsDiff(daFirstFrameImg, settledActiveImg, lowerDoneBand)
+	if initSubtabDiff > 4 && (firstSubtabDiff < 1.0 || firstSubtabDiff >= initSubtabDiff*0.98) {
+		t.Fatalf("Done -> Active frame 1: departing Done diff=%.2f (init=%.2f), expected smooth blur+slide exit", firstSubtabDiff, initSubtabDiff)
+	}
+
+	// 3. Active -> Done (Subtab <-> Subtab): reverse direction (dir = +1).
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done from Active: %v", err)
+	}
+	if a.qf.stageGen != initialGen+2 {
+		t.Fatalf("Active -> Done stageGen = %d, want %d", a.qf.stageGen, initialGen+2)
+	}
+	if a.qf.stageSlideDir != 1 {
+		t.Fatalf("Active -> Done slideDir = %d, want +1", a.qf.stageSlideDir)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	genOnDone := a.qf.stageGen
+
+	// 4. Done -> All: shared completed rows glide smoothly DOWN while Up next
+	// and Earlier re-enter cleanly above them without remounting stageGen.
+	if err := tt.Click(locales.QueueTabAll()); err != nil {
+		t.Fatalf("click All from Done: %v", err)
+	}
+	if a.qf.stageGen != genOnDone {
+		t.Fatalf("Done -> All remounted stageGen (%d -> %d)", genOnDone, a.qf.stageGen)
+	}
+	if a.qf.stageSlideDir != 0 {
+		t.Fatalf("Done -> All set horizontal slideDir = %d, want 0", a.qf.stageSlideDir)
+	}
+	var midDownY float32
+	for frame := range 35 {
+		tt.Advance(16 * time.Millisecond)
+		if frame == 2 {
+			midDownY = queueRowBounds(t, a, doneKey).Y
+		}
+	}
+	returnedDoneRect := queueRowBounds(t, a, doneKey)
+	if math.Abs(float64(returnedDoneRect.Y-allDoneRect.Y)) > 1.5 {
+		t.Fatalf("Done -> All settled Y=%.1f, want %.1f", returnedDoneRect.Y, allDoneRect.Y)
+	}
+	if midDownY <= settledDoneRect.Y+1 || midDownY >= allDoneRect.Y-10 {
+		t.Fatalf("Done -> All did not glide smoothly down: frame2=%.1f done=%.1f all=%.1f", midDownY, settledDoneRect.Y, allDoneRect.Y)
+	}
+	if r := queueRowBounds(t, a, upNextKey); math.Abs(float64(r.Y-allActiveRect.Y)) > 1.5 {
+		t.Fatalf("Done -> All Up next settled Y=%.1f, want %.1f", r.Y, allActiveRect.Y)
+	}
+
+	// 5. All -> Active: Up next stays anchored at the exact same Y (0px jump)
+	// while Earlier + completed rows blur-fade out below.
+	if err := tt.Click(tabActiveLabel); err != nil {
+		t.Fatalf("click Active from All: %v", err)
+	}
+	if a.qf.stageGen != genOnDone {
+		t.Fatalf("All -> Active remounted stageGen (%d -> %d)", genOnDone, a.qf.stageGen)
+	}
+	for frame := range 25 {
+		tt.Advance(16 * time.Millisecond)
+		r := queueRowBounds(t, a, upNextKey)
+		if math.Abs(float64(r.Y-activeInActiveTab.Y)) > 1.0 {
+			t.Fatalf("All -> Active frame %d: Up next jumped to Y=%.1f (want %.1f)", frame, r.Y, activeInActiveTab.Y)
+		}
+	}
+
+	// 6. Active -> All: Up next stays anchored while Earlier + rows fade back in.
+	if err := tt.Click(locales.QueueTabAll()); err != nil {
+		t.Fatalf("click All from Active: %v", err)
+	}
+	if a.qf.stageGen != genOnDone {
+		t.Fatalf("Active -> All remounted stageGen (%d -> %d)", genOnDone, a.qf.stageGen)
+	}
+	for range 25 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	_ = queueRowBounds(t, a, doneKey)
+
+	// 7. All -> Failed (empty): in-place cross-dissolve with NO horizontal slide.
+	if err := tt.Click(tabFailedLabel); err != nil {
+		t.Fatalf("click Failed (empty) from All: %v", err)
+	}
+	if a.qf.stageSlideDir != 0 {
+		t.Fatalf("All -> Failed (empty) slideDir = %d, want 0", a.qf.stageSlideDir)
+	}
+	if !a.qf.stageFadeIn {
+		t.Fatalf("All -> Failed (empty) expected stageFadeIn=true")
+	}
+	for range 25 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if len(a.qf.rowEls) != 0 {
+		t.Fatalf("All -> Failed (empty): stale rows still mounted after settle: %v", mapKeys(a.qf.rowEls))
+	}
+
+	// 8. Failed (empty) -> Done (Subtab <-> Subtab): directional slide (dir = -1).
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done from Failed: %v", err)
+	}
+	if a.qf.stageSlideDir != -1 {
+		t.Fatalf("Failed -> Done slideDir = %d, want -1", a.qf.stageSlideDir)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	_ = queueRowBounds(t, a, doneKey)
+}
+
+func TestQueueFilterCapsuleSlowMotionAndReduceMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, tt, _, doneTitle := queueMotionFixture(t)
+	tabDoneLabel := locales.QueueTabDone("8")
+
+	// Under 0.25x motion debugger speed, departing blur-out (140ms -> 560ms)
+	// stays alive past 250ms and clears cleanly after 700ms.
+	a.tune.Slow = 0.25
+	a.bumpTune()
+	tt.Frame()
+
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done under 0.25x: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if a.qf.ghost == nil {
+		t.Fatalf("0.25x All -> Done departing ghost cleared too early at 250ms (expected ~560ms)")
+	}
+	tt.Advance(550 * time.Millisecond)
+	if a.qf.ghost != nil {
+		t.Fatalf("0.25x All -> Done departing ghost did not clear by 800ms")
+	}
+
+	// Verify 2x HiDPI scale keeps departing ghost band geometry in DIPs and
+	// renders cleanly back to All -> Done without panic or misalignment.
+	a.tune.Slow = 1
+	a.bumpTune()
+	tt.SetScale(2)
+	tt.Frame()
+	if err := tt.Click(locales.QueueTabAll()); err != nil {
+		t.Fatalf("click All at 2x scale: %v", err)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done at 2x scale: %v", err)
+	}
+	if a.qf.ghost == nil || len(a.qf.ghost.bands) == 0 {
+		t.Fatalf("2x scale All -> Done did not capture departing ghost bands")
+	}
+	if a.qf.ghost.winW != 1280 || a.qf.ghost.winH != 900 {
+		t.Fatalf("2x scale ghost window size = %.0fx%.0f, want 1280x900 DIPs", a.qf.ghost.winW, a.qf.ghost.winH)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.qf.ghost != nil {
+		t.Fatalf("2x scale departing ghost did not clear after settle")
+	}
+
+	// Under ReduceMotion, switching back to All settles immediately with no ghost or glide.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+
+	if err := tt.Click(locales.QueueTabAll()); err != nil {
+		t.Fatalf("click All under ReduceMotion: %v", err)
+	}
+	if a.qf.glide.active {
+		t.Fatalf("ReduceMotion All switch activated glide")
+	}
+	if a.qf.ghost != nil {
+		t.Fatalf("ReduceMotion All switch created departing ghost")
+	}
+	if _, ok := tt.Find(doneTitle); !ok {
+		t.Fatalf("ReduceMotion All switch missing %q", doneTitle)
+	}
+}
+
+// Regression test for Devin Review on PR #453: switching from a scrolled Done
+// tab to an empty Failed tab (or across a retained All <-> Done glide) must
+// keep Done's scroll position instead of handing it to Failed or resetting it.
+func TestQueueFilterCapsulePreservesScrollAcrossEmptyAndAllSwitches(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabDone)
+
+	now := time.Now()
+	downloads := make([]domain.Job, 0, 30)
+	recs := make([]store.Record, 0, 30)
+	for i := range 30 {
+		at := now.Add(-time.Duration(i+1) * time.Minute)
+		id := fmt.Sprintf("alb-scroll-%02d", i)
+		title := fmt.Sprintf("Scroll Album %02d", i)
+		downloads = append(downloads, domain.Job{
+			ID: fmt.Sprintf("j-scroll-%02d", i), Type: "album", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceAlbum, ResourceID: id,
+			Title: title, ArtistName: "Artist", Storefront: "jp",
+			TotalItems: 5, CompletedItems: 5,
+			CreatedAt: at, UpdatedAt: at, FinishedAt: &at,
+		})
+		r := store.Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id},
+			Name:       title,
+			By:         "Artist",
+			ResolvedAt: true,
+			Catalog:    domain.CatalogOK,
+			ActivityAt: at,
+		}
+		r.State, r.TracksDone, r.TracksWanted, r.WantedAll = domain.RecordComplete, 5, 5, true
+		recs = append(recs, r)
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: len(recs), Total: len(downloads)},
+		Downloads:    downloads,
+	})
+	a.Store.SeedQueue(recs)
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 760)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	t.Cleanup(tt.Close)
+	for range 12 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	// Scroll partway down Done.
+	tt.Scroll(ui.Point{X: 700, Y: 620}, 0, 360)
+	tt.Frame()
+	doneY := a.queueListState(store.TabDone).Y()
+	if doneY < 100 {
+		t.Fatalf("expected Done list to scroll, got Y=%.1f", doneY)
+	}
+
+	tabDoneLabel := locales.QueueTabDone(fmt.Sprint(len(recs)))
+	tabFailedLabel := locales.QueueTabFailed("0")
+
+	// 1. Scrolled Done -> empty Failed -> Done must preserve Done's scroll offset.
+	if err := tt.Click(tabFailedLabel); err != nil {
+		t.Fatalf("click Failed: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done after Failed: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if got := a.queueListState(store.TabDone).Y(); math.Abs(float64(got-doneY)) > 2 {
+		t.Fatalf("Done -> Failed(empty) -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
+	}
+
+	// 2. Scrolled Done -> All (retained list) -> Done must also restore Done's scroll offset.
+	if err := tt.Click(locales.QueueTabAll()); err != nil {
+		t.Fatalf("click All from Done: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if err := tt.Click(tabDoneLabel); err != nil {
+		t.Fatalf("click Done from All: %v", err)
+	}
+	for range 25 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if got := a.qf.listScroll.Y(); math.Abs(float64(got-doneY)) > 2 {
+		t.Fatalf("Done -> All -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
+	}
+}

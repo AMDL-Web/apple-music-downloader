@@ -373,17 +373,60 @@ type queueRowEnter struct {
 	collapse bool
 }
 
-// queueForm holds the Queue screen's per-tab scroll states, slide state, and
-// transient transition hints for state swaps and freshly-completed rows.
+type queueDepartBand struct {
+	top, height float32
+}
+
+type queueDepartGhost struct {
+	gen     uint64
+	listGen int
+	snap    *ui.Bitmap
+	winW    float32
+	winH    float32
+	areaX   float32
+	areaY   float32
+	bands   []queueDepartBand
+}
+
+type queueGlideState struct {
+	gen          uint64
+	active       bool
+	hasDeparting bool
+	sharedMoved  bool
+	firstShared  int
+	lastShared   int
+	fromTab      store.Tab
+	toTab        store.Tab
+	startedAt    time.Time
+	cancel       func()
+}
+
+const queueGlideWindow = 460 * time.Millisecond
+
+// queueForm holds the Queue screen's per-tab scroll states, stage-switch /
+// overview-glide transition state, and transient hints for state swaps and
+// freshly-completed rows.
 type queueForm struct {
-	lists        map[store.Tab]*ui.ScrollState
-	lastState    string
-	lastStageTab store.Tab
-	stateSwap    bool
-	fadeInAt     time.Time
-	slide        switchSlide
-	prevActive   map[string]bool
-	justFinished map[string]queueRowEnter
+	lists         map[store.Tab]*ui.ScrollState
+	savedScroll   map[store.Tab]float32
+	lastState     string
+	lastStageTab  store.Tab
+	stageGen      int
+	stageSlideDir int
+	stageFadeIn   bool
+	fadeInAt      time.Time
+	glide         queueGlideState
+	ghost         *queueDepartGhost
+	ghostSig      *ui.Signal[uint64]
+	ghostCancel   func()
+	listGen       int
+	listArea      ui.Element
+	listEl        *ui.ListElement[queueListItem, string]
+	listScroll    *ui.ScrollState
+	rowEls        map[string]ui.Element
+	rowItems      []queueListItem
+	prevActive    map[string]bool
+	justFinished  map[string]queueRowEnter
 }
 
 func (a *App) queueListState(tab store.Tab) *ui.ScrollState {
@@ -400,13 +443,280 @@ func (a *App) queueListState(tab store.Tab) *ui.ScrollState {
 
 func queueScrollKey(tab store.Tab) string { return fmt.Sprintf("queue-%d", tab) }
 
-func (a *App) beginQueueSlide(dir int) {
-	q := &a.qf
-	if q.lastState == "" || q.lastState == "reading" {
-		q.slide.reset()
+func queueTabDebugName(tab store.Tab) string {
+	switch tab {
+	case store.TabAll:
+		return locales.QueueTabAll()
+	case store.TabActive:
+		return locales.QueueTabActive("")
+	case store.TabDone:
+		return locales.QueueTabDone("")
+	case store.TabFailed:
+		return locales.QueueTabFailed("")
+	default:
+		return fmt.Sprintf("Tab %d", tab)
+	}
+}
+
+func isQueueOverviewSwitch(prev, next store.Tab) bool {
+	return prev != next && (prev == store.TabAll || next == store.TabAll)
+}
+
+func isQueueSubtabSwitch(prev, next store.Tab) bool {
+	return prev != next && prev != store.TabAll && next != store.TabAll
+}
+
+func mergeDepartBands(bands []queueDepartBand) []queueDepartBand {
+	if len(bands) <= 1 {
+		return bands
+	}
+	slices.SortFunc(bands, func(a, b queueDepartBand) int {
+		switch {
+		case a.top < b.top:
+			return -1
+		case a.top > b.top:
+			return 1
+		default:
+			return 0
+		}
+	})
+	out := bands[:1]
+	for _, b := range bands[1:] {
+		last := &out[len(out)-1]
+		lastEnd := last.top + last.height
+		if b.top <= lastEnd+1 {
+			if end := b.top + b.height; end > lastEnd {
+				last.height = end - last.top
+			}
+		} else {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (a *App) clearQueueDepartGhost() {
+	qf := &a.qf
+	if qf.ghostCancel != nil {
+		qf.ghostCancel()
+		qf.ghostCancel = nil
+	}
+	qf.ghost = nil
+	if qf.ghostSig != nil && qf.ghostSig.Peek() != 0 {
+		qf.ghostSig.Set(0)
+	}
+}
+
+func (a *App) stopQueueGlide() {
+	qf := &a.qf
+	if qf.glide.cancel != nil {
+		qf.glide.cancel()
+		qf.glide.cancel = nil
+	}
+	qf.glide.gen++
+	qf.glide.active = false
+	qf.glide.hasDeparting = false
+	qf.glide.sharedMoved = false
+	qf.glide.firstShared = -1
+	qf.glide.lastShared = -1
+	if a.PageMotion && qf.listEl != nil && qf.listEl.Valid() {
+		qf.listEl.MoveAnimation(a.tune.slowed(orderMotion))
+	}
+}
+
+func (a *App) buildQueueListItems(tab store.Tab) []queueListItem {
+	s := a.Store
+	snap := a.queueTabSnapshot(tab, false)
+	l := s.Queue.List(tab)
+	upNext := len(snap.running)+len(snap.queued) > 0
+	failedMore := snap.more && l.More == store.PageFailed
+	items := make([]queueListItem, 0, len(snap.rows)+4)
+	if upNext {
+		items = append(items, queueListItem{part: partUpNext, key: "up-next"})
+	}
+	if len(snap.adds) > 0 {
+		items = append(items, queueListItem{part: partAdds, key: "adds"})
+	}
+	if upNext && len(snap.rows) > 0 {
+		items = append(items, queueListItem{part: partEarlier, key: "earlier"})
+	}
+	for _, r := range snap.rows {
+		if r.Record != nil {
+			rk := "rec:" + string(r.Record.Ref.Kind) + ":" + r.Record.Ref.ID
+			items = append(items, queueListItem{part: partRow, key: rk, hasRecord: true, ref: r.Record.Ref})
+		} else if r.Run != nil {
+			rk := "run:" + r.Run.ID
+			items = append(items, queueListItem{part: partRow, key: rk, jobID: r.Run.ID})
+		}
+	}
+	if failedMore {
+		items = append(items, queueListItem{part: partMore, key: "more"})
+	}
+	return items
+}
+
+func (a *App) beginQueueGlide(c *ui.Context, prevTab, nextTab store.Tab) {
+	qf := &a.qf
+	a.clearQueueDepartGhost()
+	// Reset completion-handoff tracking across filter switches so rows
+	// revealed by switching to TabAll are never misclassified as just-finished.
+	qf.prevActive = nil
+	qf.justFinished = nil
+
+	var scrollY float32
+	if qf.listScroll != nil {
+		scrollY = qf.listScroll.Y()
+		if qf.savedScroll == nil {
+			qf.savedScroll = map[store.Tab]float32{}
+		}
+		qf.savedScroll[prevTab] = scrollY
+	}
+	targetScrollY := float32(0)
+	if qf.savedScroll != nil {
+		targetScrollY = qf.savedScroll[nextTab]
+	}
+	restoreTargetScroll := func() {
+		if targetScrollY > 1 && qf.listScroll != nil {
+			qf.listScroll.ScrollTo(0, targetScrollY)
+		} else if qf.listEl != nil && qf.listEl.Valid() {
+			qf.listEl.ScrollTo(0, style.Start)
+		}
+	}
+
+	if !a.PageMotion || c == nil || c.Preferences().ReduceMotion {
+		a.stopQueueGlide()
+		restoreTargetScroll()
 		return
 	}
-	a.startSwitchSlide(&q.slide, dir, "Queue tab")
+
+	nextItems := a.buildQueueListItems(nextTab)
+	nextKeys := make(map[string]bool, len(nextItems))
+	for _, it := range nextItems {
+		nextKeys[it.key] = true
+	}
+
+	oldIndex := make(map[string]int, len(qf.rowItems))
+	for i, it := range qf.rowItems {
+		oldIndex[it.key] = i
+	}
+
+	var area ui.Rect
+	if qf.listArea.Valid() {
+		area = qf.listArea.Bounds()
+	}
+
+	prevVisibleKeys := map[string]bool{}
+	var departBands []queueDepartBand
+	farScroll := scrollY > groupGlideMax || targetScrollY > groupGlideMax
+	if area.W > 0 && area.H > 0 {
+		if farScroll {
+			// Far-scrolled filter switch: target rows are far from the current
+			// viewport, so blur out the entire visible list viewport cleanly.
+			departBands = []queueDepartBand{{top: 0, height: area.H}}
+		} else {
+			for k, el := range qf.rowEls {
+				if !el.Valid() {
+					continue
+				}
+				rb := el.Bounds()
+				if rb.H <= 0 || rb.Y+rb.H <= area.Y || rb.Y >= area.Y+area.H {
+					continue
+				}
+				prevVisibleKeys[k] = true
+				if !nextKeys[k] {
+					top := max(float32(0), rb.Y-area.Y)
+					bot := min(area.H, rb.Y+rb.H-area.Y)
+					if bot > top {
+						departBands = append(departBands, queueDepartBand{top: top, height: bot - top})
+					}
+				}
+			}
+			departBands = mergeDepartBands(departBands)
+		}
+	}
+
+	firstShared, lastShared := -1, -1
+	sharedMoved := scrollY > 1 || targetScrollY > 1
+	if !farScroll {
+		for i, it := range nextItems {
+			if !prevVisibleKeys[it.key] {
+				continue
+			}
+			if firstShared < 0 {
+				firstShared = i
+			}
+			lastShared = i
+			if oldI, ok := oldIndex[it.key]; !ok || oldI != i {
+				sharedMoved = true
+			}
+		}
+	}
+
+	a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(nextTab), 420*time.Millisecond)
+
+	// Capture departing visible rows from the previous frame's vector scene
+	// into ONE viewport-bounded GPU blur layer behind ui.List (U-03).
+	hasDeparting := false
+	if len(departBands) > 0 && area.W > 0 && area.H > 0 {
+		if snap := c.Snapshot(); snap != nil {
+			if qf.ghostSig == nil {
+				qf.ghostSig = ui.NewSignal(uint64(0))
+			}
+			win := c.Size().Peek()
+			gen := qf.ghostSig.Peek() + 1
+			if gen == 0 {
+				gen = 1
+			}
+			qf.ghost = &queueDepartGhost{
+				gen:     gen,
+				listGen: qf.listGen,
+				snap:    snap,
+				winW:    win.Width,
+				winH:    win.Height,
+				areaX:   area.X,
+				areaY:   area.Y,
+				bands:   departBands,
+			}
+			qf.ghostSig.Set(gen)
+			hasDeparting = true
+			dur := a.tune.scaleDuration(searchSwitchOut.Duration) + 32*time.Millisecond
+			qf.ghostCancel = c.After(dur, func() {
+				if qf.ghost != nil && qf.ghost.gen == gen {
+					qf.ghostCancel = nil
+					qf.ghost = nil
+					if qf.ghostSig != nil {
+						qf.ghostSig.Set(0)
+					}
+				}
+			})
+		}
+	}
+
+	if qf.glide.cancel != nil {
+		qf.glide.cancel()
+		qf.glide.cancel = nil
+	}
+	qf.glide.gen++
+	glideGen := qf.glide.gen
+	qf.glide.active = true
+	qf.glide.hasDeparting = hasDeparting
+	qf.glide.sharedMoved = sharedMoved
+	qf.glide.firstShared = firstShared
+	qf.glide.lastShared = lastShared
+	qf.glide.fromTab = prevTab
+	qf.glide.toTab = nextTab
+	qf.glide.startedAt = c.Now()
+	qf.glide.cancel = c.After(a.tune.scaleDuration(queueGlideWindow), func() {
+		if qf.glide.gen != glideGen {
+			return
+		}
+		a.stopQueueGlide()
+	})
+
+	if qf.listEl != nil && qf.listEl.Valid() {
+		qf.listEl.MoveAnimation(a.tune.slowed(switchGlide))
+	}
+	restoreTargetScroll()
 }
 
 func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
@@ -454,7 +764,7 @@ func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
 }
 
 type queueStageKey struct {
-	tab    store.Tab
+	gen    int
 	state  string
 	latest bool
 }
@@ -473,7 +783,13 @@ func (a *App) queueScreen(_ bool) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
-	a.qf.slide.bind(c)
+	if a.qf.ghostSig == nil {
+		a.qf.ghostSig = ui.NewSignal(uint64(0))
+	}
+	ui.OnCleanup(func() {
+		a.clearQueueDepartGhost()
+		a.stopQueueGlide()
+	})
 	winSize := c.Size()
 	isCompact := func() bool {
 		w := winSize.Get().Width
@@ -507,7 +823,6 @@ func (a *App) queueScreen(_ bool) {
 		tab := store.Tab(v[1])
 		s.OpenQueue(tab)
 		if a.tabShown != v[1] {
-			a.beginQueueSlide(switchDir(a.tabShown, v[1]))
 			a.tabShown = v[1]
 			s.ShowQueueTab(tab)
 		}
@@ -541,7 +856,8 @@ func (a *App) queueScreen(_ bool) {
 		}
 		qf.lastState = state
 		if state == "reading" {
-			qf.slide.reset()
+			a.clearQueueDepartGhost()
+			a.stopQueueGlide()
 		}
 	})
 
@@ -801,24 +1117,27 @@ func (a *App) queueScreen(_ bool) {
 		// and failed filter tabs under an active hero backdrop never let the
 		// 560-DIP backdrop glow pop back out below the Queue bar's opaque bottom.
 		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(adaptiveInk.Ground))
-		if a.PageMotion {
-			// Same-tab state swaps (e.g. Clear All list -> empty) dissolve the
-			// departing layer with blur while tab switches keep switchSlide.
-			stage.ChildExit(style.Dynamic(func() style.Attr {
-				if qf.stateSwap && !c.Preferences().ReduceMotion {
-					return searchExitBlur
-				}
-				return style.Attr{}
-			}))
-		}
+		// Subtab <-> Subtab switches share the directional blur-out + 55 ms
+		// delayed crisp slide-in stage transition (like Search & Library);
+		// same-tab state swaps and TabAll <-> empty/failed dissolve in place
+		// (dir = 0). TabAll <-> Subtab list switches keep the stage mounted
+		// for shared-element vertical glide.
+		a.bindSwitchStage(stage, func() int { return qf.stageSlideDir }, true)
 		stage.Children(func() {
-			prevStage := ui.Untrack(func() queueStageKey {
+			type queueStageSnap struct {
+				tab    store.Tab
+				state  string
+				latest bool
+			}
+			prevSnap := ui.Untrack(func() queueStageSnap {
 				tab := store.Tab(a.sig.tab.Get())
 				hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
 				st := a.queueTabSnapshot(tab, hasLatest).state
-				return queueStageKey{tab: tab, state: st, latest: st == "empty" && hasLatest}
+				return queueStageSnap{tab: tab, state: st, latest: st == "empty" && hasLatest}
 			})
-			qf.lastStageTab = prevStage.tab
+			qf.lastStageTab = prevSnap.tab
+			qf.stageSlideDir = 0
+			qf.stageFadeIn = false
 			ui.DynamicOn(func() queueStageKey {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revNowHandoff.Get()
@@ -827,54 +1146,103 @@ func (a *App) queueScreen(_ bool) {
 				tab := store.Tab(a.sig.tab.Get())
 				hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
 				st := a.queueTabSnapshot(tab, hasLatest).state
-				next := queueStageKey{tab: tab, state: st, latest: st == "empty" && hasLatest}
-				qf.stateSwap = next.tab == prevStage.tab && next.state != prevStage.state && prevStage.state != "" && prevStage.state != "reading" && next.state != "reading"
-				prevStage = next
-				qf.lastStageTab = next.tab
-				return next
+				cur := queueStageSnap{tab: tab, state: st, latest: st == "empty" && hasLatest}
+				if cur != prevSnap {
+					prevTab, prevState := prevSnap.tab, prevSnap.state
+					nonReading := prevState != "" && prevState != "reading" && cur.state != "reading"
+					switch {
+					case prevTab == cur.tab:
+						if cur.state != prevState && nonReading {
+							a.clearQueueDepartGhost()
+							a.stopQueueGlide()
+							qf.stageSlideDir = 0
+							qf.stageFadeIn = true
+							qf.stageGen++
+						} else if prevState == "reading" && cur.state != "reading" {
+							qf.stageSlideDir = 0
+							qf.stageFadeIn = false
+							qf.fadeInAt = c.Now()
+						}
+					case isQueueOverviewSwitch(prevTab, cur.tab) && prevState == "list" && cur.state == "list":
+						// Overview (All) <-> Subtab list switch: keep stage
+						// mounted so shared rows glide vertically in place
+						// while departing items blur out behind them.
+						qf.stageSlideDir = 0
+						qf.stageFadeIn = false
+						a.beginQueueGlide(c, prevTab, cur.tab)
+					case isQueueSubtabSwitch(prevTab, cur.tab):
+						// Subtab <-> Subtab: directional blur-out + delayed
+						// crisp slide-in (matching Search & Library capsules).
+						a.clearQueueDepartGhost()
+						a.stopQueueGlide()
+						qf.stageFadeIn = false
+						if a.PageMotion && !c.Preferences().ReduceMotion && nonReading {
+							qf.stageSlideDir = switchDir(int(prevTab), int(cur.tab))
+							a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(cur.tab), stageSwitchCaptureWindow)
+						} else {
+							qf.stageSlideDir = 0
+						}
+						qf.stageGen++
+					default:
+						// All <-> empty/failed subset: in-place blur-out and
+						// delayed crisp fade-in (no horizontal slide).
+						a.clearQueueDepartGhost()
+						a.stopQueueGlide()
+						qf.stageSlideDir = 0
+						if a.PageMotion && !c.Preferences().ReduceMotion && nonReading {
+							qf.stageFadeIn = true
+							a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(cur.tab), stageSwitchCaptureWindow)
+						} else {
+							qf.stageFadeIn = false
+						}
+						qf.stageGen++
+					}
+					prevSnap = cur
+					qf.lastStageTab = cur.tab
+				}
+				return queueStageKey{gen: qf.stageGen, state: cur.state, latest: cur.latest}
 			}, func(sk queueStageKey) {
+				mountTab := store.Tab(a.sig.tab.Peek())
 				attrs := []style.Attr{
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-					ui.LiveOpacity(func() float32 {
-						sliding, alpha, _ := qf.slide.eval(a.PageMotion)
-						if sliding {
-							return alpha
-						}
-						return 1
-					}),
-					ui.LivePose(func() style.Transform {
-						sliding, _, offsetX := qf.slide.eval(a.PageMotion)
-						if sliding {
-							return style.Transform{X: offsetX}
-						}
-						return style.Transform{}
-					}),
 				}
-				if a.PageMotion && !ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
-					if qf.stateSwap {
-						// Incoming empty/list layer enters crisp after a short
-						// delay while the departing layer blurs out (U-03).
+				if a.PageMotion {
+					switch {
+					case qf.stageSlideDir != 0:
+						attrs = append(attrs, a.stageSwitchMotion(stageEnterForDir(qf.stageSlideDir, false), true))
+					case qf.stageFadeIn:
 						attrs = append(attrs, a.stageSwitchMotion(stageEnterFade, true))
-					} else if !qf.fadeInAt.IsZero() && c.Now().Equal(qf.fadeInAt) {
-						attrs = append(attrs, style.Enter(style.Opacity(0)), ui.Animate(&ui.Transition{Animation: groupFade, Opacity: true, Colors: true}))
-					} else {
+					case !qf.fadeInAt.IsZero() && c.Now().Equal(qf.fadeInAt):
+						attrs = append(attrs, style.Dynamic(func() style.Attr {
+							_ = a.sig.revTune.Get()
+							tr := a.tune.slowedTransition(ui.Transition{
+								Animation:    groupFade,
+								Opacity:      true,
+								Colors:       true,
+								ExitDuration: searchSwitchOut.Duration,
+								ExitEase:     searchSwitchOut.Ease,
+								ExitDelay:    -1,
+							})
+							return style.Of(style.Enter(style.Opacity(0)), style.Exit(searchExitBlur), ui.Animate(&tr))
+						}))
+					default:
 						attrs = append(attrs, a.stageSwitchMotion(stageEnterNone, true))
 					}
 				}
-				shown := ui.Column().Key(fmt.Sprintf("queue-%d-%s", sk.tab, sk.state)).Style(attrs...)
+				shown := ui.Column().Key(fmt.Sprintf("queue-%d-%s", sk.gen, sk.state)).Style(attrs...)
 				shown.Children(func() {
 					switch sk.state {
 					case "failed":
-						l := s.Queue.List(sk.tab)
+						l := s.Queue.List(mountTab)
 						queueFailed(l.Err, func() {
-							a.Store.RetryQueue(sk.tab)
+							a.Store.RetryQueue(mountTab)
 							a.Sync()
 						})
 					case "empty":
 						hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
 						a.emptyQueue(hasLatest)
 					case "list":
-						a.queueList(sk.tab, isCompact)
+						a.queueList(sk.gen, mountTab, isCompact)
 					}
 				})
 			})
@@ -901,13 +1269,28 @@ type queueListItem struct {
 }
 
 // queueList is the queue's list of filter tab: Up next, the failed adds,
-// then rows, one each, newest activity first, page after page.
-func (a *App) queueList(tab store.Tab, compact func() bool) {
+// then rows, one each, newest activity first, page after page. A mounted
+// queueList stays alive across All <-> Subtab switches (same stageGen) so
+// shared rows glide vertically via MoveAnimation while departing visible
+// rows dissolve behind them in one viewport-bounded GPU blur layer.
+func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	c := ui.Current()
 	s := a.Store
 	qf := &a.qf
-	key := queueScrollKey(tab)
-	st := a.queueListState(tab)
+	key := queueScrollKey(mountTab)
+	st := a.queueListState(mountTab)
+	localRows := map[string]ui.Element{}
+	lastTab := mountTab
+
+	// Once stageGen advances (Subtab <-> Subtab or list -> empty), freeze the
+	// departing list's tab so its rows stay intact while blurring & sliding out.
+	liveTab := func() store.Tab {
+		if qf.stageGen != stageGen {
+			return lastTab
+		}
+		lastTab = store.Tab(a.sig.tab.Get())
+		return lastTab
+	}
 
 	activeRowKey := func(j *store.Job) string {
 		if j == nil {
@@ -923,14 +1306,14 @@ func (a *App) queueList(tab store.Tab, compact func() bool) {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
+		tab := liveTab()
 		snap := a.queueTabSnapshot(tab, false)
-		l := s.Queue.List(tab)
 		upNext := len(snap.running)+len(snap.queued) > 0
 
 		// Track jobs that just left Up next so their newly-mounted completed
 		// rows in Earlier expand in lockstep with Up next shrinking (zero
 		// 65px down-up yoyo bounce on earlier rows below).
-		if tab == store.TabAll {
+		if tab == store.TabAll && !qf.glide.active {
 			curActive := make(map[string]bool, len(snap.running)+len(snap.queued))
 			for _, j := range snap.running {
 				if rk := activeRowKey(j); rk != "" {
@@ -961,50 +1344,118 @@ func (a *App) queueList(tab store.Tab, compact func() bool) {
 			qf.prevActive = curActive
 		}
 
-		failedMore := snap.more && l.More == store.PageFailed
-		capN := len(snap.rows) + 4
-		items := make([]queueListItem, 0, capN)
-		if upNext {
-			items = append(items, queueListItem{part: partUpNext, key: "up-next"})
+		out := a.buildQueueListItems(tab)
+		if qf.listGen == stageGen {
+			qf.rowItems = out
 		}
-		if len(snap.adds) > 0 {
-			items = append(items, queueListItem{part: partAdds, key: "adds"})
-		}
-		if upNext && len(snap.rows) > 0 {
-			items = append(items, queueListItem{part: partEarlier, key: "earlier"})
-		}
-		for _, r := range snap.rows {
-			if r.Record != nil {
-				rk := "rec:" + string(r.Record.Ref.Kind) + ":" + r.Record.Ref.ID
-				items = append(items, queueListItem{part: partRow, key: rk, hasRecord: true, ref: r.Record.Ref})
-			} else if r.Run != nil {
-				rk := "run:" + r.Run.ID
-				items = append(items, queueListItem{part: partRow, key: rk, jobID: r.Run.ID})
-			}
-		}
-		if failedMore {
-			items = append(items, queueListItem{part: partMore, key: "more"})
-		}
-		return items
+		return out
 	}, slices.Equal)
 
 	// The list fades under the bar above it (fadeEdges), over the ground,
 	// not the backdrop behind the page.
-	ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(adaptiveInk.Ground)).Children(func() {
+	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(adaptiveInk.Ground))
+	qf.listGen = stageGen
+	qf.listArea = area
+	qf.listScroll = st
+	qf.rowEls = localRows
+	qf.rowItems = ui.Untrack(items.Get)
+
+	area.Children(func() {
+		// Departing visible items from All <-> Subtab switches dissolve in ONE
+		// viewport-bounded GPU blur layer behind the gliding list (U-03).
+		if qf.ghostSig != nil {
+			ui.DynamicOn(qf.ghostSig.Get, func(gen uint64) {
+				g := qf.ghost
+				if gen == 0 || g == nil || g.gen != gen || g.listGen != stageGen || g.snap == nil || len(g.bands) == 0 {
+					return
+				}
+				tr := a.tune.slowedTransition(ui.Transition{Animation: searchSwitchOut, Opacity: true})
+				ui.Box().Key(fmt.Sprintf("queue-depart-%d", gen)).Style(
+					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Overflow(style.Clip),
+					style.Enter(style.Of(style.Opacity(1), style.Blur(0))),
+					style.Opacity(0), style.Blur(searchSwitchBlur),
+					ui.Animate(&tr),
+				).PassThrough(true).Children(func() {
+					for i, band := range g.bands {
+						ui.Box().Key(fmt.Sprintf("band-%d", i)).Style(
+							style.Position(style.Absolute),
+							style.Top(band.top), style.Left(0), style.Right(0), style.Height(band.height),
+							style.Overflow(style.Clip),
+						).PassThrough(true).Children(func() {
+							ui.Image(g.snap).Fit(ui.FillBox).Style(
+								style.Position(style.Absolute),
+								style.Left(-g.areaX),
+								style.Top(-(g.areaY + band.top)),
+								style.Width(g.winW),
+								style.Height(g.winH),
+							)
+						})
+					}
+				})
+			})
+		}
+
+		applyGlideRowEnter := func(lr ui.ListRow) {
+			if !a.PageMotion || !qf.glide.active || ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
+				return
+			}
+			if c.Now().Sub(qf.glide.startedAt) >= a.tune.scaleDuration(60*time.Millisecond) {
+				return
+			}
+			idx := ui.Untrack(lr.Index)
+			switch {
+			case qf.glide.firstShared < 0:
+				if qf.glide.hasDeparting {
+					tr := a.tune.slowedTransition(ui.Transition{Animation: searchSwitchIn, Opacity: true})
+					lr.Element().Style(style.Enter(style.Opacity(0)), ui.Animate(&tr))
+				} else {
+					tr := a.tune.slowedTransition(ui.Transition{Animation: groupFade, Opacity: true})
+					lr.Element().Style(style.Enter(style.Opacity(0)), ui.Animate(&tr))
+				}
+			case idx < qf.glide.firstShared:
+				// Entering above downward-gliding rows (e.g. Up next + Earlier on
+				// Done -> All): glideIn slides them down in lockstep while a
+				// gentle opacity fade softens emergence under the toolbar.
+				tr := a.tune.slowedTransition(ui.Transition{Animation: groupFade, Opacity: true})
+				lr.Element().Style(style.Enter(style.Opacity(0)), ui.Animate(&tr))
+			case idx > qf.glide.firstShared && idx < qf.glide.lastShared:
+				// Interleaved between gliding rows: de-blur from soft focus so
+				// crisp gliding rows never collide with crisp appearing rows (U-03).
+				tr := a.tune.slowedTransition(groupEnterBlurTransition)
+				lr.Element().Style(style.Enter(searchExitBlur), ui.Animate(&tr))
+			case !qf.glide.sharedMoved:
+				// Entering below stationary shared rows (e.g. Active -> All).
+				tr := a.tune.slowedTransition(ui.Transition{Animation: groupFade, Opacity: true})
+				lr.Element().Style(style.Enter(style.Opacity(0)), ui.Animate(&tr))
+			}
+		}
+
 		list := ui.List(items, func(it queueListItem) string { return it.key }, func(it queueListItem, lr ui.ListRow) {
+			rowEl := lr.Element()
+			localRows[it.key] = rowEl
+			ui.OnCleanup(func() {
+				if localRows[it.key] == rowEl {
+					delete(localRows, it.key)
+				}
+			})
+
 			switch it.part {
 			case partMore:
+				applyGlideRowEnter(lr)
 				ui.Row().Key("more").Style(style.Height(44), style.Gap(10), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
 					ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 					button(buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
-						s.MoreQueue(tab)
+						s.MoreQueue(store.Tab(a.sig.tab.Peek()))
 						a.Sync()
 					})
 				})
 			case partRow:
+				handledFinished := false
 				if a.PageMotion {
 					if ent, ok := qf.justFinished[it.key]; ok && c.Now().Sub(ent.at) < 150*time.Millisecond {
 						delete(qf.justFinished, it.key)
+						handledFinished = true
 						if !ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
 							if ent.collapse {
 								tr := a.tune.slowedTransition(ui.Transition{Animation: orderMotion, Opacity: true})
@@ -1022,12 +1473,18 @@ func (a *App) queueList(tab store.Tab, compact func() bool) {
 						}
 					}
 				}
+				if !handledFinished {
+					applyGlideRowEnter(lr)
+				}
 				a.queueRow(it, compact)
 			case partUpNext:
+				applyGlideRowEnter(lr)
 				a.upNext(compact)
 			case partAdds:
+				applyGlideRowEnter(lr)
 				a.failedAdds()
 			case partEarlier:
+				applyGlideRowEnter(lr)
 				ui.Row().Style(style.Padding(18, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(locales.QueueEarlier()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
 					ui.Spacer()
@@ -1037,9 +1494,40 @@ func (a *App) queueList(tab store.Tab, compact func() bool) {
 				})
 			}
 		}).EstimatedRowHeight(72)
+		qf.listEl = list
 		if a.PageMotion {
-			list.MoveAnimation(a.tune.slowed(orderMotion))
+			ui.Effect(func() {
+				_ = a.sig.revTune.Get()
+				if qf.glide.active {
+					list.MoveAnimation(a.tune.slowed(switchGlide))
+				} else {
+					list.MoveAnimation(a.tune.slowed(orderMotion))
+				}
+			})
 		}
+		ui.OnCleanup(func() {
+			if st != nil {
+				if qf.savedScroll == nil {
+					qf.savedScroll = map[store.Tab]float32{}
+				}
+				// Persist the scroll offset under the tab this list actually
+				// showed (lastTab, frozen on stageGen bump) — never under a.Tab,
+				// which may already point to an empty destination tab.
+				curY := st.Y()
+				qf.savedScroll[lastTab] = curY
+				if lastTab != mountTab {
+					a.queueListState(lastTab).ScrollTo(0, curY)
+					st.ScrollTo(0, qf.savedScroll[mountTab])
+				}
+			}
+			if qf.listGen == stageGen {
+				qf.listArea = ui.Element{}
+				qf.listEl = nil
+				qf.listScroll = nil
+				qf.rowEls = nil
+				qf.rowItems = nil
+			}
+		})
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key(key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll(key, st)
@@ -1049,6 +1537,7 @@ func (a *App) queueList(tab store.Tab, compact func() bool) {
 		// The next page is read as the end of the list comes near.
 		ui.Effect(func() {
 			_ = a.sig.revQueue.Get()
+			tab := liveTab()
 			_, more := s.QueueRows(tab)
 			l := s.Queue.List(tab)
 			if more && l.More == store.PageIdle && st.MaxY() > 0 && st.MaxY()-st.Y() < loadAhead {
