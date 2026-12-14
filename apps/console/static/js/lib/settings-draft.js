@@ -23,17 +23,36 @@ export function sameValue(a, b) {
   return a === b;
 }
 
+function normalizedFieldValue(key, v) {
+  const f = BY_KEY.get(key);
+  if (f && typeof f.normalize === 'function' && typeof v === 'string' && v !== '') {
+    const norm = f.normalize(v);
+    if (norm) return norm;
+  }
+  return v;
+}
+
 /** Keys whose draft value differs from the base, in field order. */
 export function changedKeys(base, draft) {
-  return FIELD_KEYS.filter((k) => Object.hasOwn(draft, k) && !sameValue(draft[k], base[k]));
+  return FIELD_KEYS.filter((k) => Object.hasOwn(draft, k) && !sameValue(normalizedFieldValue(k, draft[k]), normalizedFieldValue(k, base[k])));
 }
 
 /** Drops draft entries whose value equals `base`, keeping only real unsaved edits. */
 export function pruneCleanDraft(base, draft) {
   if (!base || !draft) return draft || {};
   const entries = Object.entries(draft);
-  const kept = entries.filter(([k, v]) => !Object.hasOwn(base, k) || !sameValue(v, base[k]));
+  const kept = entries.filter(([k, v]) => !Object.hasOwn(base, k) || !sameValue(normalizedFieldValue(k, v), normalizedFieldValue(k, base[k])));
   return kept.length === entries.length ? draft : Object.fromEntries(kept);
+}
+
+/**
+ * Updates one draft key, pruning entries equal to `base` unless a save PUT is
+ * in flight (when `base` is still the pre-save value and would otherwise drop
+ * an edit that reverts toward the old base while a different value is saving).
+ */
+export function setDraftValue(base, draft, key, value, { saving = false } = {}) {
+  const next = { ...draft, [key]: value };
+  return saving ? next : pruneCleanDraft(base, next);
 }
 
 /**
@@ -56,7 +75,7 @@ export function buildPatch(base, draft) {
   const body = {};
   for (const key of changedKeys(base, draft)) {
     const [section, name] = key.split('.');
-    const v = draft[key];
+    const v = normalizedFieldValue(key, draft[key]);
     (body[section] ||= {})[name] = Array.isArray(v) ? [...v] : v;
   }
   return body;
@@ -278,3 +297,58 @@ export function parseNumberInput(text) {
 
 /** "1 unsaved change" / "3 unsaved changes". */
 export const changesLabel = (n) => `${n} unsaved ${n === 1 ? 'change' : 'changes'}`;
+
+/** Initial UI state for a custom-capable select control. */
+export function createCustomSelectState({ value, changed = false } = {}) {
+  return { custom: false, draftText: null, fromInput: false, pendingSync: false, prevValue: value, prevChanged: changed };
+}
+
+/**
+ * Transitions UI state for a custom-capable select control.
+ * User keystrokes (`input`) keep the custom text box open and preserve raw
+ * text even when an intermediate value matches a preset option or normalizes
+ * to the saved base (which `pruneCleanDraft` removes from the draft). External
+ * `value` / `changed` updates (Save, Undo, Discard, Reset, SSE reload) clear
+ * the local text and let `known` decide whether the custom box stays open —
+ * except while the custom input itself holds keyboard focus, in which case the
+ * reset is deferred (`pendingSync`) until `blur` (or superseded by fresh input).
+ */
+export function reduceCustomSelect(state, action) {
+  switch (action.type) {
+    case 'select_custom':
+      return { ...state, custom: true, draftText: null, fromInput: false, pendingSync: false };
+    case 'select_preset':
+      return { ...state, custom: false, draftText: null, fromInput: false, pendingSync: false };
+    case 'focus':
+      return state.custom ? state : { ...state, custom: true };
+    case 'blur':
+      return state.pendingSync ? { ...state, custom: false, draftText: null, pendingSync: false } : state;
+    case 'input':
+      return { ...state, custom: true, draftText: action.raw, fromInput: true, pendingSync: false };
+    case 'sync': {
+      const valueChanged = state.prevValue !== action.value;
+      const cleared = state.prevChanged && !action.changed;
+      const next = { ...state, fromInput: false, prevValue: action.value, prevChanged: action.changed };
+      if (state.fromInput || (!valueChanged && !cleared)) return next;
+      if (action.focused) return { ...next, pendingSync: true };
+      return { ...next, custom: false, draftText: null, pendingSync: false };
+    }
+    default:
+      return state;
+  }
+}
+
+/** Derives whether a custom select shows its text input and the text inside it. */
+export function viewCustomSelect(state, field, value) {
+  const known = field.options.some((o) => o.value === value);
+  const typing = Boolean(field.custom && (state.custom || (!known && value !== undefined)));
+  const displayValue =
+    state.draftText !== null
+      ? state.draftText
+      : value === undefined
+        ? ''
+        : field.formatCustom
+          ? field.formatCustom(value)
+          : String(value);
+  return { known, typing, displayValue };
+}

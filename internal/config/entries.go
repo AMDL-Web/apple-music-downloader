@@ -268,7 +268,7 @@ func EncodeSeedValue(seed Seed) (json.RawMessage, error) {
 	ft := reflect.TypeOf(Config{}).FieldByIndex(field.index).Type
 	switch ft.Kind() {
 	case reflect.String:
-		return json.Marshal(seed.Value)
+		return json.Marshal(normalizeSeedValue(seed.Key, seed.Value))
 	case reflect.Bool:
 		v, err := strconv.ParseBool(strings.TrimSpace(seed.Value))
 		if err != nil {
@@ -319,6 +319,7 @@ func ApplyDBEntries(base Config, entries map[string]json.RawMessage) (Config, []
 	clampCatalogLimits(&base.Catalog)
 	clampDownloadLimits(&base.Download)
 	base.Download.QualityPriority = normalizeLegacyQualityPriority(base.Download.QualityPriority)
+	normalizeCoverSizes(&base.Download)
 	return base, ignored, nil
 }
 
@@ -351,15 +352,17 @@ func ApplyOverrideEntries(base Config, entries map[string]json.RawMessage) (Conf
 		fv.Set(val)
 	}
 	base.Download.QualityPriority = normalizeLegacyQualityPriority(base.Download.QualityPriority)
+	normalizeCoverSizes(&base.Download)
 	return base, nil
 }
 
 // ClampLimits clamps bounded catalog and download limits on cfg in place and
-// normalizes retired codec aliases (such as "aac-lc" -> "aac").
+// normalizes retired codec aliases (such as "aac-lc" -> "aac") and cover sizes.
 func ClampLimits(cfg *Config) {
 	clampCatalogLimits(&cfg.Catalog)
 	clampDownloadLimits(&cfg.Download)
 	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
+	normalizeCoverSizes(&cfg.Download)
 }
 
 // CopyKeys copies only the keys accepted by keep from source into target.

@@ -80,6 +80,22 @@ func fieldString(cfg Config, field configField) string {
 	return fmt.Sprint(reflect.ValueOf(cfg).FieldByIndex(field.index).Interface())
 }
 
+func normalizeSeedValue(key, value string) string {
+	switch key {
+	case "download.cover_size":
+		if norm, ok := NormalizeCoverSize(value); ok {
+			return norm
+		}
+	case "download.embed_cover_size":
+		if value != "" {
+			if norm, ok := NormalizeCoverSize(value); ok {
+				return norm
+			}
+		}
+	}
+	return value
+}
+
 // applySeeds sets each seed's key in raw, a config.yaml, editing only the
 // key's line so the comments and layout around it stay: the key's line is
 // replaced, or added under its section, or the section is appended. The
@@ -92,7 +108,7 @@ func applySeeds(path string, raw []byte, seeds []Seed) ([]byte, error) {
 			return nil, err
 		}
 		section, leaf, _ := strings.Cut(seed.Key, ".")
-		lines = setLeaf(lines, section, leaf, seedValue(field, seed.Value))
+		lines = setLeaf(lines, section, leaf, seedValue(field, normalizeSeedValue(seed.Key, seed.Value)))
 	}
 	out := []byte(strings.Join(lines, "\n"))
 	cfg, err := loadBytes(path, out)
@@ -101,7 +117,8 @@ func applySeeds(path string, raw []byte, seeds []Seed) ([]byte, error) {
 	}
 	for _, seed := range seeds {
 		field, _ := seedField(seed.Key)
-		if got := fieldString(cfg, field); got != seed.Value {
+		want := normalizeSeedValue(seed.Key, seed.Value)
+		if got := fieldString(cfg, field); got != want {
 			return nil, fmt.Errorf("apply --init %s=%s: the file reads back %q", seed.Key, seed.Value, got)
 		}
 	}
@@ -190,7 +207,7 @@ func reconcileSeeds(path string, raw []byte, seeds []Seed) ([]byte, Bootstrap, e
 			return nil, b, err
 		}
 		have := fieldString(cfg, field)
-		if have == seed.Value {
+		if have == normalizeSeedValue(seed.Key, seed.Value) {
 			continue
 		}
 		note := SeedNote{Key: seed.Key, File: have, Seed: seed.Value}

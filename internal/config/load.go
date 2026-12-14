@@ -285,6 +285,7 @@ func decodeCleaned(path string, raw []byte) (Config, error) {
 		return cfg, fmt.Errorf("decode %s: %w", path, err)
 	}
 	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
+	normalizeCoverSizes(&cfg.Download)
 	return cfg, nil
 }
 

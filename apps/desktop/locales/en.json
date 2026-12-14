@@ -1779,7 +1779,7 @@
   "fieldArtistSepLabel": "Multi-artist separator",
   "fieldArtistSepHelp": "e.g. \"; \"; blank keeps Apple’s wording.",
   "fieldCoverSizeLabel": "Cover size",
-  "fieldCoverSizeHint": "Width x height in whole pixels, as 2000x2000",
+  "fieldCoverSizeHint": "Pixels, e.g. 2000 or 1200x800",
   "fieldCoverFormatLabel": "Cover format",
   "fieldEmbedCoverLabel": "Embedded cover",
   "fieldEmbedCoverSizeLabel": "Embedded cover size",

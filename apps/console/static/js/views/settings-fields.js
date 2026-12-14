@@ -2,9 +2,9 @@
 // control by type, and its error and warning lines) and the controls themselves. The
 // field list in lib/settings.js decides which control a key gets.
 
-import { html, useState, useRef } from '../ui/preact.js';
+import { html, useState, useReducer, useRef, useLayoutEffect } from '../ui/preact.js';
 import { testNetworkConfig } from '../api.js';
-import { parseNumberInput, sameValue } from '../lib/settings-draft.js';
+import { parseNumberInput, sameValue, createCustomSelectState, reduceCustomSelect, viewCustomSelect } from '../lib/settings-draft.js';
 import { valueLabel } from '../lib/settings.js';
 import { Button, Icon } from '../ui/components.js';
 import { ListEditor } from './settings-list.js';
@@ -63,7 +63,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   const picked = field.type === 'select' ? field.options.find((o) => o.value === value) : null;
   const hint = picked && picked.hint ? picked.hint : '';
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
-  const ctl = { field, id, value, losslessFormat, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
+  const ctl = { field, id, value, changed, losslessFormat, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
   const grouped = GROUPED.has(field.type);
   const [expanded, setExpanded] = useState(false);
   const tagList = field.key === 'download.disabled_tags';
@@ -189,10 +189,17 @@ const CUSTOM = '__custom__';
  * "Custom…", which reveals a text box for any other value; a saved value
  * that is not listed opens it.
  */
-function SelectControl({ field, id, value, invalid, described, onChange }) {
-  const known = field.options.some((o) => o.value === value);
-  const [custom, setCustom] = useState(false);
-  const typing = field.custom && (custom || (!known && value !== undefined));
+function SelectControl({ field, id, value, changed, invalid, described, onChange }) {
+  const [cs, dispatch] = useReducer(reduceCustomSelect, { value, changed }, createCustomSelectState);
+  const inputRef = useRef(null);
+  const { known, typing, displayValue } = viewCustomSelect(cs, field, value);
+  useLayoutEffect(() => {
+    if (!field.custom) return;
+    if (cs.fromInput || cs.prevValue !== value || cs.prevChanged !== changed) {
+      const focused = Boolean(inputRef.current && document.activeElement === inputRef.current);
+      dispatch({ type: 'sync', value, changed, focused });
+    }
+  });
   const options = known || value === undefined || field.custom ? field.options : [...field.options, { value, label: `${value} (current, not a listed value)` }];
   return html`<div class="field-select">
     <select
@@ -204,10 +211,10 @@ function SelectControl({ field, id, value, invalid, described, onChange }) {
       onChange=${(e) => {
         const v = e.currentTarget.value;
         if (v === CUSTOM) {
-          setCustom(true);
+          dispatch({ type: 'select_custom' });
           return;
         }
-        setCustom(false);
+        dispatch({ type: 'select_preset' });
         const o = options.find((x) => String(x.value) === v);
         onChange(o ? o.value : v);
       }}
@@ -217,16 +224,24 @@ function SelectControl({ field, id, value, invalid, described, onChange }) {
     </select>
     ${typing
       ? html`<input
+          ref=${inputRef}
           type="text"
           class="field-input field-custom"
-          value=${value === undefined ? '' : String(value)}
+          value=${displayValue}
           placeholder=${field.customPlaceholder || ''}
           aria-label=${`${field.label}, custom value`}
           aria-invalid=${invalid ? 'true' : undefined}
           aria-describedby=${described}
           autocomplete="off"
           spellcheck="false"
-          onInput=${(e) => onChange(e.currentTarget.value)}
+          onFocus=${() => dispatch({ type: 'focus' })}
+          onBlur=${() => dispatch({ type: 'blur' })}
+          onInput=${(e) => {
+            const raw = e.currentTarget.value;
+            if (cs.custom && cs.draftText === raw) return;
+            dispatch({ type: 'input', raw });
+            onChange(raw);
+          }}
         />`
       : null}
   </div>`;

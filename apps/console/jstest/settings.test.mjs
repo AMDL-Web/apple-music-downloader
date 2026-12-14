@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../static/js/lib/lyrics-settings.js';
-import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
+import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import { paletteItems } from '../static/js/lib/palette.js';
 import {
@@ -9,6 +9,7 @@ import {
   sameValue,
   changedKeys,
   pruneCleanDraft,
+  setDraftValue,
   buildPatch,
   draftAfterSave,
   parseLockedKey,
@@ -24,6 +25,9 @@ import {
   splitReloadError,
   firstErrorKey,
   rangeError,
+  createCustomSelectState,
+  reduceCustomSelect,
+  viewCustomSelect,
 } from '../static/js/lib/settings-draft.js';
 import { templateInvalidSpecs, templateUnknownVars, templateExample, templateKind, formatReleaseDate } from '../static/js/lib/settings-template.js';
 import { wrapperUnreachable } from '../static/js/lib/settings-account.js';
@@ -234,7 +238,20 @@ test('validateDraft blocks unsendable numbers and warns on odd values', () => {
   });
   assert.deepEqual(Object.keys(errors).sort(), ['download.give_up_after_runs', 'download.max_attempts', 'download.quality_priority', 'library_sync.interval_minutes']);
   assert.ok('download.cover_size' in warnings);
-  for (const [v, warned] of [['0x0', true], ['05000x5000', true], ['5000x0', true], ['5000x5000', false], ['1400x1400', false]]) {
+  for (const [v, warned] of [
+    ['0', true],
+    ['05000', true],
+    ['0x0', true],
+    ['05000x5000', true],
+    ['5000x0', true],
+    ['5000x5000', false],
+    ['1400x1400', false],
+    ['2000', false],
+    ['2000×2000', false],
+    ['2000X2000', false],
+    ['2000 x 2000', false],
+    ['1200x800', false],
+  ]) {
     assert.equal('download.cover_size' in validateDraft({ 'download.cover_size': v }).warnings, warned, v);
   }
   assert.match(warnings['download.library_path_format'], /\{Track\}/);
@@ -467,4 +484,273 @@ test('pruneCleanDraft drops reverted edits so external SSE config updates are no
   const base2 = flattenConfig({ download: { check_integrity: false, max_attempts: 3 } });
   draft = pruneCleanDraft(base2, { ...draft, 'download.max_attempts': 5 });
   assert.deepEqual(buildPatch(base2, draft), { download: { max_attempts: 5 } });
+});
+
+test('cover_size presets use N px labels and normalize shorthand in draft and patch', () => {
+  const cover = fieldByKey('download.cover_size');
+  assert.deepEqual(
+    cover.options.map((o) => o.label),
+    ['5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+  );
+  const embed = fieldByKey('download.embed_cover_size');
+  assert.deepEqual(
+    embed.options.map((o) => o.label),
+    ['Use default', '5000 px', '3000 px', '1400 px', '600 px', '300 px'],
+  );
+
+  const base = flattenConfig({ download: { cover_size: '2000x2000', embed_cover_size: '' } });
+  assert.deepEqual(changedKeys(base, { 'download.cover_size': '2000' }), []);
+  assert.deepEqual(pruneCleanDraft(base, { 'download.cover_size': '2000' }), {});
+  assert.deepEqual(changedKeys(base, { 'download.cover_size': '3000' }), ['download.cover_size']);
+  assert.deepEqual(
+    buildPatch(base, { 'download.cover_size': '3000', 'download.embed_cover_size': '1400 × 1400' }),
+    { download: { cover_size: '3000x3000', embed_cover_size: '1400x1400' } },
+  );
+});
+
+test('custom select keeps input mounted across keystrokes matching saved or preset values and collapses on external updates', () => {
+  const drive = (key, initialBase) => {
+    const field = fieldByKey(key);
+    let base = { [key]: initialBase };
+    let draft = {};
+    const curProps = () => ({
+      value: Object.hasOwn(draft, key) ? draft[key] : base[key],
+      changed: changedKeys(base, draft).includes(key),
+    });
+    let cs = createCustomSelectState(curProps());
+    const sync = () => {
+      const p = curProps();
+      if (cs.fromInput || cs.prevValue !== p.value || cs.prevChanged !== p.changed) {
+        cs = reduceCustomSelect(cs, { type: 'sync', value: p.value, changed: p.changed });
+      }
+      return { ...p, ...viewCustomSelect(cs, field, p.value) };
+    };
+    return {
+      view: () => {
+        const p = curProps();
+        return { ...p, ...viewCustomSelect(cs, field, p.value) };
+      },
+      selectCustom: () => {
+        cs = reduceCustomSelect(cs, { type: 'select_custom' });
+        return sync();
+      },
+      selectPreset: (val) => {
+        cs = reduceCustomSelect(cs, { type: 'select_preset' });
+        draft = pruneCleanDraft(base, { ...draft, [key]: val });
+        return sync();
+      },
+      input: (raw) => {
+        if (!(cs.custom && cs.draftText === raw)) {
+          cs = reduceCustomSelect(cs, { type: 'input', raw });
+          draft = pruneCleanDraft(base, { ...draft, [key]: raw });
+        }
+        return sync();
+      },
+      external: (nextBase, nextDraft = {}) => {
+        base = { [key]: nextBase };
+        draft = nextDraft;
+        return sync();
+      },
+      patch: () => buildPatch(base, draft),
+    };
+  };
+
+  // Regression: saved 300 px -> Custom -> type "3001" key by key must not unmount at "300".
+  const c300 = drive('download.cover_size', '300x300');
+  assert.equal(c300.view().typing, false);
+  assert.equal(c300.selectCustom().displayValue, '300');
+  for (const step of ['', '3', '30', '300', '3001']) {
+    const v = c300.input(step);
+    assert.equal(v.typing, true, `custom box stayed open at "${step}"`);
+    assert.equal(v.displayValue, step, `custom box preserved raw text "${step}"`);
+  }
+  assert.deepEqual(c300.patch(), { download: { cover_size: '3001x3001' } });
+  // Undo collapses back to 300 px preset.
+  assert.equal(c300.external('300x300', {}).typing, false);
+
+  // Regression: saved 5000 px -> Custom -> type "5000x4200" and "5000 × 4200" (including trailing space).
+  const c5000 = drive('download.cover_size', '5000x5000');
+  c5000.selectCustom();
+  for (const step of ['', '5', '50', '500', '5000', '5000 ', '5000 ×', '5000 × 4200']) {
+    const v = c5000.input(step);
+    assert.equal(v.typing, true, `custom box stayed open at "${step}"`);
+    assert.equal(v.displayValue, step, `custom box preserved "${step}"`);
+  }
+  assert.deepEqual(c5000.patch(), { download: { cover_size: '5000x4200' } });
+
+  // External Save to preset ("3000" or "3000x3000") collapses back to preset dropdown.
+  c5000.input('3000');
+  assert.equal(c5000.external('3000x3000', {}).typing, false);
+  c5000.selectCustom();
+  const typedPreset = c5000.input('3000x3000');
+  assert.equal(typedPreset.typing, true, 'typing a listed preset value keeps the input mounted');
+  assert.equal(c5000.external('1400x1400', {}).typing, false, 'SSE update to listed preset collapses custom');
+
+  // Saved non-preset 2000x2000: typing through a preset value stays open; Save non-preset keeps formatted box; Reset collapses.
+  const cCustom = drive('download.cover_size', '2000x2000');
+  assert.equal(cCustom.view().typing, true);
+  assert.equal(cCustom.view().displayValue, '2000');
+  assert.equal(cCustom.input('3000x3000').typing, true);
+  assert.equal(cCustom.input('3000x3001').displayValue, '3000x3001');
+  const savedNonPreset = cCustom.external('3000x3001', {});
+  assert.equal(savedNonPreset.typing, true);
+  assert.equal(savedNonPreset.displayValue, '3000x3001');
+  const afterReset = cCustom.external('3000x3001', { 'download.cover_size': '5000x5000' });
+  assert.equal(afterReset.typing, false);
+
+  // Other custom selects (disc_folder_format) also survive typing through a preset option.
+  const disc = drive('download.disc_folder_format', '');
+  disc.selectCustom();
+  assert.equal(disc.input('CD{DiscNumber}').typing, true);
+  assert.equal(disc.input('CD{DiscNumber} - Bonus').displayValue, 'CD{DiscNumber} - Bonus');
+  assert.deepEqual(disc.patch(), { download: { disc_folder_format: 'CD{DiscNumber} - Bonus' } });
+});
+
+test('in-flight save preserves new keystrokes equal to the stale base and keeps custom input open', () => {
+  const key = 'download.cover_size';
+  const field = fieldByKey(key);
+  let base = { [key]: '5000x5000' };
+  let draft = {};
+  const curProps = () => ({
+    value: Object.hasOwn(draft, key) ? draft[key] : base[key],
+    changed: changedKeys(base, draft).includes(key),
+  });
+  let cs = createCustomSelectState(curProps());
+  const sync = () => {
+    const p = curProps();
+    if (cs.fromInput || cs.prevValue !== p.value || cs.prevChanged !== p.changed) {
+      cs = reduceCustomSelect(cs, { type: 'sync', value: p.value, changed: p.changed });
+    }
+    return { ...p, ...viewCustomSelect(cs, field, p.value) };
+  };
+
+  // Start saving 3000x3000 while base is still 5000x5000.
+  cs = reduceCustomSelect(cs, { type: 'select_custom' });
+  sync();
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '3000x3000' });
+  draft = setDraftValue(base, draft, key, '3000x3000');
+  sync();
+  const sent = draft;
+
+  // While PUT is in flight, clear and re-type "5000" (normalizes to stale base 5000x5000).
+  for (const raw of ['', '5', '50', '500', '5000']) {
+    cs = reduceCustomSelect(cs, { type: 'input', raw });
+    draft = setDraftValue(base, draft, key, raw, { saving: true });
+    const v = sync();
+    assert.equal(v.typing, true, `stayed open in-flight at "${raw}"`);
+    assert.equal(v.displayValue, raw);
+  }
+  assert.equal(draft[key], '5000', 'in-flight edit equal to stale base must not be pruned');
+
+  // PUT resolves with 3000x3000: draftAfterSave keeps "5000", custom input stays open and focused.
+  base = { [key]: '3000x3000' };
+  draft = draftAfterSave(draft, sent);
+  const afterPut = sync();
+  assert.equal(afterPut.typing, true);
+  assert.equal(afterPut.displayValue, '5000');
+  assert.equal(afterPut.changed, true);
+
+  // Also survives if the in-flight edit literally matched a preset option ("5000x5000") before editing further.
+  const sent2 = { [key]: '3000x3000' };
+  base = { [key]: '5000x5000' };
+  draft = setDraftValue(base, sent2, key, '5000x5000', { saving: true });
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '5000x5000' });
+  sync();
+  base = { [key]: '3000x3000' };
+  draft = draftAfterSave(draft, sent2);
+  const afterPutLiteral = sync();
+  assert.equal(afterPutLiteral.typing, true, 'literal preset typed in-flight must not collapse when PUT resolves');
+  assert.equal(afterPutLiteral.displayValue, '5000x5000');
+
+  // User continues typing "5000x4200".
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '5000x4200' });
+  draft = setDraftValue(base, draft, key, '5000x4200');
+  const finalView = sync();
+  assert.equal(finalView.typing, true);
+  assert.equal(finalView.displayValue, '5000x4200');
+  assert.deepEqual(buildPatch(base, draft), { download: { cover_size: '5000x4200' } });
+
+  // Regression: saving "300" while user refocuses and re-types "300" before PUT resolves.
+  // When PUT returns 300x300 and clears `changed` (draftAfterSave drops identical "300"),
+  // a focused input must stay mounted so the trailing "1" lands as "3001".
+  base = { [key]: '5000x5000' };
+  draft = {};
+  cs = createCustomSelectState(curProps());
+  const syncFocused = (focused) => {
+    const p = curProps();
+    if (cs.fromInput || cs.prevValue !== p.value || cs.prevChanged !== p.changed) {
+      cs = reduceCustomSelect(cs, { type: 'sync', value: p.value, changed: p.changed, focused });
+    }
+    return { ...p, ...viewCustomSelect(cs, field, p.value) };
+  };
+  cs = reduceCustomSelect(cs, { type: 'select_custom' });
+  syncFocused(true);
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '300' });
+  draft = setDraftValue(base, draft, key, '300');
+  syncFocused(true);
+  const sent300 = draft;
+
+  // Refocus and re-type "300" while PUT is in flight.
+  for (const raw of ['', '3', '30', '300']) {
+    cs = reduceCustomSelect(cs, { type: 'input', raw });
+    draft = setDraftValue(base, draft, key, raw, { saving: true });
+    syncFocused(true);
+  }
+  // PUT resolves to 300x300 while input is focused: must NOT unmount.
+  base = { [key]: '300x300' };
+  draft = draftAfterSave(draft, sent300);
+  const mid300 = syncFocused(true);
+  assert.equal(mid300.typing, true, 'focused custom input must stay mounted when PUT resolves');
+  assert.equal(mid300.displayValue, '300');
+
+  // Typing trailing "1" produces 3001 -> 3001x3001.
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '3001' });
+  draft = setDraftValue(base, draft, key, '3001');
+  const end3001 = syncFocused(true);
+  assert.equal(end3001.typing, true);
+  assert.equal(end3001.displayValue, '3001');
+  assert.deepEqual(buildPatch(base, draft), { download: { cover_size: '3001x3001' } });
+
+  // Regression: external update while input is clean & focused defers collapse until blur.
+  base = { [key]: '5000x5000' };
+  draft = {};
+  cs = createCustomSelectState(curProps());
+  cs = reduceCustomSelect(cs, { type: 'select_custom' });
+  syncFocused(true);
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '501' });
+  draft = setDraftValue(base, draft, key, '501');
+  syncFocused(true);
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '5000' });
+  draft = setDraftValue(base, draft, key, '5000');
+  syncFocused(true);
+
+  // Another client updates cover_size to 1400x1400 while input stays focused: keep focus for now.
+  base = { [key]: '1400x1400' };
+  const duringFocus = syncFocused(true);
+  assert.equal(duringFocus.typing, true, 'must not steal focus mid-edit');
+  assert.equal(duringFocus.displayValue, '5000');
+
+  // Once the user blurs (e.g. Tab), the deferred external update applies cleanly.
+  cs = reduceCustomSelect(cs, { type: 'blur' });
+  const afterBlur = syncFocused(false);
+  assert.equal(afterBlur.typing, false, 'blur must flush deferred external update to listed preset');
+  assert.equal(afterBlur.value, '1400x1400');
+
+  // Conversely, if the user keeps typing instead of blurring, new input supersedes the deferred sync.
+  base = { [key]: '5000x5000' };
+  draft = {};
+  cs = createCustomSelectState(curProps());
+  cs = reduceCustomSelect(cs, { type: 'select_custom' });
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '5000' });
+  draft = setDraftValue(base, draft, key, '5000');
+  syncFocused(true);
+  base = { [key]: '1400x1400' };
+  syncFocused(true);
+  cs = reduceCustomSelect(cs, { type: 'input', raw: '50001' });
+  draft = setDraftValue(base, draft, key, '50001');
+  syncFocused(true);
+  cs = reduceCustomSelect(cs, { type: 'blur' });
+  const typedAfterExternal = syncFocused(false);
+  assert.equal(typedAfterExternal.typing, true, 'fresh input after external update must survive blur');
+  assert.equal(typedAfterExternal.displayValue, '50001');
 });

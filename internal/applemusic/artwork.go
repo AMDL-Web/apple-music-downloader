@@ -11,6 +11,8 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+
+	"amdl/internal/config"
 )
 
 // DefaultCoverTotalBudget is the default wall-clock budget for fetching a
@@ -64,6 +66,9 @@ type coverFetchPolicy struct {
 func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, format, size string) ([]byte, error) {
 	if format == "" {
 		format = "jpg"
+	}
+	if norm, ok := config.NormalizeCoverSize(size); ok {
+		size = norm
 	}
 	pref := size
 	if pref == "" {
@@ -159,6 +164,9 @@ func (c *CatalogClient) coverTransportAndClient() (*cdnhttp.EdgeTransport, *http
 
 func coverSizeFallbacks(preferred string) []string {
 	defaults := []string{"5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}
+	if norm, ok := config.NormalizeCoverSize(preferred); ok {
+		preferred = norm
+	}
 	if preferred == "" {
 		return defaults
 	}

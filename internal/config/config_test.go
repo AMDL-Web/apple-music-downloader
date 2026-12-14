@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -341,14 +342,36 @@ func TestLoadRejectsUnknownKeysNamingThemAndTheUpgradeGuide(t *testing.T) {
 // the setting would silently never apply.
 func TestValidateCoverSize(t *testing.T) {
 	t.Parallel()
-	for _, size := range []string{"5000x5000", "600x600", "1200x800", "1x1"} {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"5000x5000", "5000x5000"},
+		{"600x600", "600x600"},
+		{"1200x800", "1200x800"},
+		{"1x1", "1x1"},
+		{"5000", "5000x5000"},
+		{"2000", "2000x2000"},
+		{" 1400 ", "1400x1400"},
+		{"\u30002000\u3000", "2000x2000"},
+		{"2000×2000", "2000x2000"},
+		{"2000X2000", "2000x2000"},
+		{"2000 x 2000", "2000x2000"},
+		{"2000\u3000×\u30001400", "2000x1400"},
+		{"2000\u00a0×\u00a01400", "2000x1400"},
+		{"1200*800", "1200x800"},
+	} {
+		norm, ok := NormalizeCoverSize(tc.raw)
+		if !ok || norm != tc.want {
+			t.Errorf("NormalizeCoverSize(%q) = (%q, %v), want (%q, true)", tc.raw, norm, ok, tc.want)
+		}
 		cfg := Default()
-		cfg.Download.CoverSize = size
+		cfg.Download.CoverSize = tc.raw
 		if err := cfg.Validate(); err != nil {
-			t.Errorf("Validate() rejected cover_size %q: %v", size, err)
+			t.Errorf("Validate() rejected cover_size %q: %v", tc.raw, err)
 		}
 	}
-	for _, size := range []string{"big", "", "0x0", "05000x5000", "5000X5000"} {
+	for _, size := range []string{"big", "", "   ", "0", "05000", "0x0", "05000x5000", "5000x0", "5000x", "x5000"} {
 		cfg := Default()
 		cfg.Download.CoverSize = size
 		if err := cfg.Validate(); err == nil || !strings.HasPrefix(err.Error(), "download.cover_size ") {
@@ -357,16 +380,69 @@ func TestValidateCoverSize(t *testing.T) {
 	}
 }
 
+func TestNormalizeCoverSizeOnLoadAndOverrides(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("download:\n  cover_size: 2000\n  embed_cover_size: \"1400 × 1400\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() rejected shorthand cover_size: %v", err)
+	}
+	if cfg.Download.CoverSize != "2000x2000" {
+		t.Errorf("CoverSize = %q, want 2000x2000", cfg.Download.CoverSize)
+	}
+	if cfg.Download.EmbedCoverSize != "1400x1400" {
+		t.Errorf("EmbedCoverSize = %q, want 1400x1400", cfg.Download.EmbedCoverSize)
+	}
+
+	// Layered DB and env overrides normalize into canonical WxH.
+	fromDB, _, err := ApplyDBEntries(Default(), map[string]json.RawMessage{
+		"download.cover_size":       json.RawMessage(`"3000"`),
+		"download.embed_cover_size": json.RawMessage(`"1200 X 800"`),
+	})
+	if err != nil {
+		t.Fatalf("ApplyDBEntries: %v", err)
+	}
+	if fromDB.Download.CoverSize != "3000x3000" || fromDB.Download.EmbedCoverSize != "1200x800" {
+		t.Fatalf("ApplyDBEntries cover sizes = (%q, %q), want (3000x3000, 1200x800)", fromDB.Download.CoverSize, fromDB.Download.EmbedCoverSize)
+	}
+	fromEnv, err := ApplyOverrideEntries(Default(), map[string]json.RawMessage{
+		"download.cover_size": json.RawMessage(`"1400"`),
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrideEntries: %v", err)
+	}
+	if fromEnv.Download.CoverSize != "1400x1400" {
+		t.Fatalf("ApplyOverrideEntries CoverSize = %q, want 1400x1400", fromEnv.Download.CoverSize)
+	}
+
+	// --init seed accepts shorthand and passes read-back verification.
+	seedPath := filepath.Join(dir, "seeded.yaml")
+	if _, err := EnsureFile(seedPath, []byte("download:\n  cover_size: \"5000x5000\"\n"), Seed{Key: "download.cover_size", Value: "2000"}, Seed{Key: "download.embed_cover_size", Value: "1400×1400"}); err != nil {
+		t.Fatalf("EnsureFile with cover_size seeds: %v", err)
+	}
+	seeded, err := Load(seedPath)
+	if err != nil {
+		t.Fatalf("Load seeded: %v", err)
+	}
+	if seeded.Download.CoverSize != "2000x2000" || seeded.Download.EmbedCoverSize != "1400x1400" {
+		t.Fatalf("seeded cover sizes = (%q, %q), want (2000x2000, 1400x1400)", seeded.Download.CoverSize, seeded.Download.EmbedCoverSize)
+	}
+}
+
 func TestValidateAndResolveEmbedCoverOverrides(t *testing.T) {
 	t.Parallel()
-	for _, size := range []string{"", "5000x5000", "1400x1400", "600x600", "1200x800"} {
+	for _, size := range []string{"", "5000x5000", "1400x1400", "600x600", "1200x800", "1400", "1400×1400", "1400 X 1400"} {
 		cfg := Default()
 		cfg.Download.EmbedCoverSize = size
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("Validate() rejected embed_cover_size %q: %v", size, err)
 		}
 	}
-	for _, size := range []string{"big", "0x0", "01400x1400", "1400X1400"} {
+	for _, size := range []string{"big", "   ", "0", "01400", "0x0", "01400x1400", "1400x0"} {
 		cfg := Default()
 		cfg.Download.EmbedCoverSize = size
 		if err := cfg.Validate(); err == nil || !strings.HasPrefix(err.Error(), "download.embed_cover_size ") {
