@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -769,4 +770,50 @@ func TestSongsBatchCachesEarlierChunksOnError(t *testing.T) {
 	if song, err := client.SongMetadata(t.Context(), "us", "1"); err != nil || song.ID != "1" {
 		t.Fatalf("cached song = %v, %v", song, err)
 	}
+}
+
+func TestAlbumJoiningBatchWithSiblingTrackPage404RetriesDirectLookup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var directCalls atomic.Int32
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			switch {
+			case req.URL.Path == "/v1/catalog/us/albums" && req.URL.Query().Get("ids") == "A,B":
+				<-release
+				return jsonResponse(http.StatusOK, `{"data":[
+					{"id":"A","type":"albums","attributes":{"name":"Album A","trackCount":2},"relationships":{"tracks":{"next":"/v1/catalog/us/albums/A/tracks?offset=1","data":[{"id":"s1","type":"songs","attributes":{"name":"Track 1"}}]}} },
+					{"id":"B","type":"albums","attributes":{"name":"Album B","trackCount":1},"relationships":{"tracks":{"data":[{"id":"s2","type":"songs","attributes":{"name":"Track B"}}]}} }
+				]}`)
+			case req.URL.Path == "/v1/catalog/us/albums/A/tracks":
+				return jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+			case req.URL.Path == "/v1/catalog/us/albums/B":
+				directCalls.Add(1)
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"B","type":"albums","attributes":{"name":"Album B","trackCount":1},"relationships":{"tracks":{"data":[{"id":"s2","type":"songs","attributes":{"name":"Track B"}}]}}}]}`)
+			default:
+				t.Errorf("unexpected lookup: %s", req.URL)
+				return jsonResponse(http.StatusNotFound, "{}")
+			}
+		})
+		go func() {
+			if _, err := client.AlbumsBatch(t.Context(), "us", []string{"A", "B"}); !IsNotFound(err) {
+				t.Errorf("AlbumsBatch err = %v, want 404", err)
+			}
+		}()
+		synctest.Wait()
+		for range 2 {
+			go func() {
+				album, err := client.Album(t.Context(), "us", "B")
+				if err != nil || album.ID != "B" || len(album.Tracks) != 1 || album.Tracks[0].ID != "s2" {
+					t.Errorf("joined Album(B) = %+v, %v", album, err)
+				}
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if got := directCalls.Load(); got != 1 {
+			t.Fatalf("coalesced direct Album(B) calls = %d, want 1", got)
+		}
+	})
 }

@@ -2,6 +2,7 @@ package applemusic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -152,18 +153,49 @@ func (c *CatalogClient) Song(ctx context.Context, storefront, id string) (Song, 
 	return song, nil
 }
 
+// batchLookupError marks an error produced by a multi-item DoBatch fetch so a
+// single-key Do waiter (SongMetadata or Album) that joined the batch can retry
+// its own ID directly instead of inheriting a sibling item's failure (such as
+// another album's paginated track 404).
+type batchLookupError struct{ err error }
+
+func (e batchLookupError) Error() string { return e.err.Error() }
+func (e batchLookupError) Unwrap() error { return e.err }
+
+func wrapBatchError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return batchLookupError{err: err}
+}
+
+func unwrapBatchError(err error) (error, bool) {
+	var be batchLookupError
+	if errors.As(err, &be) {
+		return be.err, true
+	}
+	return err, false
+}
+
 // SongMetadata reads the song resource without following its album
 // relationship, served through the process-wide catalog metadata cache.
 func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string) (Song, error) {
 	key := c.catalogKey("song", storefront, id)
-	val, err := c.cache.Do(ctx, key, songCacheTTL, songCacheBytes, func(fetchCtx context.Context) (any, error) {
-		song, err := c.api.SongMetadata(fetchCtx, storefront, id)
-		if err != nil {
-			return Song{}, cleanAMPAPIError(err)
-		}
-		return song, nil
-	})
+	load := func() (any, error) {
+		return c.cache.Do(ctx, key, songCacheTTL, songCacheBytes, func(fetchCtx context.Context) (any, error) {
+			song, err := c.api.SongMetadata(fetchCtx, storefront, id)
+			if err != nil {
+				return Song{}, cleanAMPAPIError(err)
+			}
+			return song, nil
+		})
+	}
+	val, err := load()
+	if _, fromBatch := unwrapBatchError(err); fromBatch && ctx.Err() == nil {
+		val, err = load()
+	}
 	if err != nil {
+		err, _ = unwrapBatchError(err)
 		return Song{}, err
 	}
 	return cloneSong(val.(Song)), nil
@@ -186,7 +218,7 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 			}
 			if err != nil {
 				chunkErr = cleanAMPAPIError(err)
-				return fetched, chunkErr
+				return fetched, wrapBatchError(chunkErr)
 			}
 			for _, song := range songs {
 				fetched[c.catalogKey("song", storefront, song.ID)] = song
@@ -197,7 +229,9 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 	// A joined SongMetadata may have returned 404 before our own chunk
 	// error in input order. Omit that song without hiding the chunk error.
 	// Only a canceled DoBatch can return before fetch finishes.
-	if IsNotFound(err) {
+	if raw, fromBatch := unwrapBatchError(err); fromBatch {
+		err = raw
+	} else if IsNotFound(err) {
 		err = chunkErr
 	}
 	out := make(map[string]Song, len(values))
@@ -211,14 +245,21 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 // album-level fields (album artist, release, label, disc and track totals).
 func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Collection, error) {
 	key := c.catalogKey("album", storefront, id)
-	val, err := c.cache.Do(ctx, key, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context) (any, error) {
-		col, err := c.api.Album(fetchCtx, storefront, id)
-		if err != nil {
-			return Collection{}, cleanAMPAPIError(err)
-		}
-		return col, nil
-	})
+	load := func() (any, error) {
+		return c.cache.Do(ctx, key, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context) (any, error) {
+			col, err := c.api.Album(fetchCtx, storefront, id)
+			if err != nil {
+				return Collection{}, cleanAMPAPIError(err)
+			}
+			return col, nil
+		})
+	}
+	val, err := load()
+	if _, fromBatch := unwrapBatchError(err); fromBatch && ctx.Err() == nil {
+		val, err = load()
+	}
 	if err != nil {
+		err, _ = unwrapBatchError(err)
 		return Collection{}, err
 	}
 	return cloneCollection(val.(Collection)), nil
@@ -235,8 +276,9 @@ func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids 
 		for id, album := range albums {
 			fetched[c.catalogKey("album", storefront, id)] = album
 		}
-		return fetched, cleanAMPAPIError(err)
+		return fetched, wrapBatchError(cleanAMPAPIError(err))
 	})
+	err, _ = unwrapBatchError(err)
 	out := make(map[string]Collection, len(values))
 	for key, value := range values {
 		out[key.id] = cloneCollection(value.(Collection))
