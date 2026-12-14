@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -82,6 +84,152 @@ func TestCheckGitHubRelease(t *testing.T) {
 	rel, err = CheckGitHubRelease(context.Background(), srv.Client(), srv.URL, "org/app", "v2.2.0", true)
 	if err != nil || rel == nil || rel.Version != "2.3.0-rc.1" {
 		t.Fatalf("prerelease check: %+v, %v", rel, err)
+	}
+}
+
+func TestCheckGitHubReleaseSkipsUnavailableRCForUnsupportedTarget(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/app/releases":
+			fmt.Fprint(w, `[
+				{
+					"tag_name": "v2.5.4-rc.1",
+					"prerelease": true,
+					"html_url": "https://github.com/org/app/releases/tag/v2.5.4-rc.1",
+					"assets": [
+						{"name": "amdl_v2.5.4-rc.1_linux_arm64.tar.gz"},
+						{"name": "amdl-desktop-2.5.4-rc.1-arm64.dmg"},
+						{"name": "amdl-desktop-setup-2.5.4-rc.1-amd64.exe"},
+						{"name": "amdl-desktop_2.5.4~rc.1_amd64.deb"},
+						{"name": "amdl-desktop-2.5.4-rc.1-linux-amd64.tar.gz"},
+						{"name": "update-darwin-arm64.json"},
+						{"name": "update-windows-amd64.json"},
+						{"name": "update-linux-amd64.json"}
+					]
+				},
+				{
+					"tag_name": "v2.5.3",
+					"prerelease": false,
+					"html_url": "https://github.com/org/app/releases/tag/v2.5.3",
+					"assets": [
+						{"name": "amdl-desktop-2.5.3-arm64.dmg"},
+						{"name": "amdl-desktop-2.5.3-amd64.dmg"},
+						{"name": "amdl-desktop-setup-2.5.3-amd64.exe"},
+						{"name": "amdl-desktop-setup-2.5.3-arm64.exe"},
+						{"name": "amdl-desktop_2.5.3_amd64.deb"},
+						{"name": "amdl-desktop_2.5.3_arm64.deb"},
+						{"name": "update-darwin-amd64.json"},
+						{"name": "update-windows-arm64.json"},
+						{"name": "update-linux-arm64.json"}
+					]
+				}
+			]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Unsupported RC targets (linux/arm64, windows/arm64, darwin/amd64) skip
+	// v2.5.4-rc.1 and still receive the eligible v2.5.3 stable update.
+	for _, target := range [][2]string{{"linux", "arm64"}, {"windows", "arm64"}, {"darwin", "amd64"}} {
+		rel, err := CheckGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, "org/app", "v2.5.2", true, target[0], target[1])
+		if err != nil || rel == nil || rel.Version != "2.5.3" {
+			t.Fatalf("%s/%s from v2.5.2: got %+v, %v; want v2.5.3", target[0], target[1], rel, err)
+		}
+		// Already on v2.5.3 must report up-to-date rather than offering the unavailable RC.
+		rel, err = CheckGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, "org/app", "v2.5.3", true, target[0], target[1])
+		if err != nil || rel != nil {
+			t.Fatalf("%s/%s from v2.5.3: got %+v, %v; want nil", target[0], target[1], rel, err)
+		}
+	}
+
+	// Supported RC targets (darwin/arm64, windows/amd64, linux/amd64) pick v2.5.4-rc.1.
+	for _, target := range [][2]string{{"darwin", "arm64"}, {"windows", "amd64"}, {"linux", "amd64"}} {
+		rel, err := CheckGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, "org/app", "v2.5.3", true, target[0], target[1])
+		if err != nil || rel == nil || rel.Version != "2.5.4-rc.1" {
+			t.Fatalf("%s/%s from v2.5.3: got %+v, %v; want v2.5.4-rc.1", target[0], target[1], rel, err)
+		}
+	}
+}
+
+func TestGitHubUpdateSourceFiltersPrereleaseManifestsByTarget(t *testing.T) {
+	t.Parallel()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/app/releases":
+			fmt.Fprintf(w, `[
+				{
+					"tag_name": "v2.5.4-rc.1",
+					"prerelease": true,
+					"assets": [
+						{"name": "update-darwin-arm64.json", "browser_download_url": "%s/org/app/releases/download/v2.5.4-rc.1/update-darwin-arm64.json"},
+						{"name": "update-linux-amd64.json", "browser_download_url": "%s/org/app/releases/download/v2.5.4-rc.1/update-linux-amd64.json"},
+						{"name": "update-windows-amd64.json", "browser_download_url": "%s/org/app/releases/download/v2.5.4-rc.1/update-windows-amd64.json"}
+					]
+				},
+				{
+					"tag_name": "v2.5.3",
+					"prerelease": false,
+					"assets": [
+						{"name": "update-darwin-amd64.json", "browser_download_url": "%s/org/app/releases/download/v2.5.3/update-darwin-amd64.json"},
+						{"name": "update-linux-arm64.json", "browser_download_url": "%s/org/app/releases/download/v2.5.3/update-linux-arm64.json"},
+						{"name": "update-windows-arm64.json", "browser_download_url": "%s/org/app/releases/download/v2.5.3/update-windows-arm64.json"}
+					]
+				}
+			]`, srv.URL, srv.URL, srv.URL, srv.URL, srv.URL, srv.URL)
+		case "/org/app/releases/download/v2.5.4-rc.1/update-darwin-arm64.json":
+			fmt.Fprint(w, `{"version":"2.5.4-rc.1"}`)
+		case "/org/app/releases/download/v2.5.3/update-linux-arm64.json":
+			fmt.Fprint(w, `{"version":"2.5.3"}`)
+		case "/org/app/releases/latest/download/update-linux-arm64.json":
+			fmt.Fprint(w, `{"version":"2.5.3"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Linux ARM64 with prereleases enabled skips v2.5.4-rc.1 and resolves v2.5.3's manifest.
+	armSrc := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "linux", "arm64", srv.Client().Transport)
+	rc, err := armSrc.Manifest(context.Background(), true)
+	if err != nil {
+		t.Fatalf("linux/arm64 prerelease manifest: %v", err)
+	}
+	body, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), `"2.5.3"`) {
+		t.Fatalf("linux/arm64 prerelease body = %q, err=%v", string(body), err)
+	}
+
+	// Stable channel goes directly to /releases/latest/download/update-<target>.json.
+	rc, err = armSrc.Manifest(context.Background(), false)
+	if err != nil {
+		t.Fatalf("linux/arm64 stable manifest: %v", err)
+	}
+	body, err = io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), `"2.5.3"`) {
+		t.Fatalf("linux/arm64 stable body = %q, err=%v", string(body), err)
+	}
+
+	// macOS ARM64 with prereleases enabled resolves v2.5.4-rc.1's manifest.
+	macSrc := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "darwin", "arm64", srv.Client().Transport)
+	rc, err = macSrc.Manifest(context.Background(), true)
+	if err != nil {
+		t.Fatalf("darwin/arm64 prerelease manifest: %v", err)
+	}
+	body, err = io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), `"2.5.4-rc.1"`) {
+		t.Fatalf("darwin/arm64 prerelease body = %q, err=%v", string(body), err)
+	}
+
+	// Non-HTTPS non-loopback URLs are rejected.
+	if _, err := macSrc.Open(context.Background(), "http://example.com/update-darwin-arm64.json"); err == nil || !strings.Contains(err.Error(), "updates need HTTPS") {
+		t.Fatalf("expected HTTPS error, got %v", err)
 	}
 }
 

@@ -95,7 +95,9 @@ const (
 
 // SystemDeps returns Deps backed by mygo.Updater and GitHub Releases.
 func SystemDeps() Deps {
-	hc := &http.Client{Timeout: checkTimeout}
+	tr := newUpdateTransport()
+	hc := &http.Client{Transport: tr, Timeout: checkTimeout}
+	mygo.Updater.SetSource(newGitHubUpdateSource(DefaultGitHubAPI, DefaultGitHubBase, DefaultRepo, runtime.GOOS, runtime.GOARCH, tr))
 	return Deps{
 		Enabled: mygo.Updater.Enabled,
 		CurrentVersion: func() string {
