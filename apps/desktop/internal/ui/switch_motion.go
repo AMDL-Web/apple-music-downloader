@@ -10,17 +10,17 @@ import (
 // A segmented switch changes what a screen shows in one shared way across
 // Desktop:
 //   - Capsule stage switches (Home search subtabs & storefront regions,
-//     Library kind & account tabs) share the blur-out / crisp-fade-in stage
-//     transition (bindSwitchStage + stageSwitchMotion): the departing view
-//     fades out with progressive blur (140 ms) and shifts -dir*14 DIPs while
-//     the incoming view waits 55 ms and enters crisp (no blur) from
-//     +dir*14 DIPs over 180 ms so crisp outgoing and incoming layers never
-//     overlap.
-//   - Search's Overview <-> single-group switches keep scoped shared-element
-//     glide (searchSwitchOut, searchSwitchIn, switchGlide) following the same
-//     rule.
-//   - Lightweight single-layer switches (Queue filters, Artist shelves) use
-//     switchSlide (140 ms directional micro-slide).
+//     Library kind & account tabs, Queue subtab <-> subtab switches) share
+//     the blur-out / crisp-fade-in stage transition (bindSwitchStage +
+//     stageSwitchMotion): the departing view fades out with progressive blur
+//     (140 ms) and shifts -dir*14 DIPs while the incoming view waits 55 ms
+//     and enters crisp (no blur) from +dir*14 DIPs over 180 ms so crisp
+//     outgoing and incoming layers never overlap.
+//   - Overview/All <-> single-group switches (Search Overview <-> group tabs,
+//     Queue All <-> filter tabs) keep scoped shared-element glide
+//     (searchSwitchOut, searchSwitchIn, switchGlide) following the same rule.
+//   - Lightweight single-layer switches (Artist shelves) use switchSlide
+//     (140 ms directional micro-slide).
 //   - hero.go shares switchOut/switchIn for resting metadata swaps.
 const (
 	switchSlideDuration      = 140 * time.Millisecond
