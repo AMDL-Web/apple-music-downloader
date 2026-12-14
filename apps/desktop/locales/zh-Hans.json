@@ -1091,5 +1091,9 @@
   "upgradeFLACSyncOnlyAction": "同步 {count} 条数据库路径",
   "upgradeFLACSyncedStat": "已同步 {count} 条路径",
   "upgradeFLACMigratedAndSyncedStat": "已转换 {migrated} 首 · 同步 {synced} 条",
-  "upgradeFLACSyncOnlySub": "{count} 条已转 FLAC 曲目待同步数据库路径"
+  "upgradeFLACSyncOnlySub": "{count} 条已转 FLAC 曲目待同步数据库路径",
+  "sidebarClassicConsole": "传统网页控制台",
+  "settingsWebConsoleTitle": "网页控制台",
+  "settingsWebConsoleBetaHelp": "当前在浏览器中运行 Beta 版 WebAssembly 控制台。",
+  "actionSwitchClassicConsole": "切回传统控制台"
 }

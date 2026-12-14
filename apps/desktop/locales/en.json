@@ -3414,5 +3414,9 @@
         "type": "int"
       }
     }
-  }
+  },
+  "sidebarClassicConsole": "Classic web console",
+  "settingsWebConsoleTitle": "Web console",
+  "settingsWebConsoleBetaHelp": "Running the Beta WebAssembly console in this browser.",
+  "actionSwitchClassicConsole": "Switch to classic"
 }

@@ -1091,5 +1091,9 @@
   "upgradeFLACSyncOnlyAction": "{count} 件の DB パスを同期",
   "upgradeFLACSyncedStat": "{count} 件同期済み",
   "upgradeFLACMigratedAndSyncedStat": "{migrated} 曲変換・{synced} 件同期",
-  "upgradeFLACSyncOnlySub": "FLAC 変換済み {count} 件の DB パスを同期可能"
+  "upgradeFLACSyncOnlySub": "FLAC 変換済み {count} 件の DB パスを同期可能",
+  "sidebarClassicConsole": "従来の Web コンソール",
+  "settingsWebConsoleTitle": "Web コンソール",
+  "settingsWebConsoleBetaHelp": "ブラウザで Beta 版 WebAssembly コンソールを実行中です。",
+  "actionSwitchClassicConsole": "従来版に切り替え"
 }

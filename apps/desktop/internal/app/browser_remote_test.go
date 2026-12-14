@@ -38,6 +38,22 @@ func TestResolveBrowserRemote(t *testing.T) {
 	}
 }
 
+func TestResolveBrowserConsoleBase(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"http://127.0.0.1:18080/wasm/":           "http://127.0.0.1:18080",
+		"http://127.0.0.1:18080/wasm/index.html": "http://127.0.0.1:18080",
+		"https://nas.example/amdl/wasm/":         "https://nas.example/amdl",
+		"https://nas.example/a/b/wasm/?foo=1":    "https://nas.example/a/b",
+		"file:///tmp/index.html":                 "",
+	}
+	for in, want := range cases {
+		if got := resolveBrowserConsoleBase(in); got != want {
+			t.Errorf("resolveBrowserConsoleBase(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestResolveBrowserOptions(t *testing.T) {
 	t.Parallel()
 

@@ -66,6 +66,9 @@ type Options struct {
 	Demo bool
 	// Tune opens the motion debugger overlay automatically on launch.
 	Tune bool
+	// BrowserConsole marks a production /wasm/ browser session hosted by amdl
+	// serve (as opposed to the desktop app or standalone browser demo).
+	BrowserConsole bool
 }
 
 // App is the running desktop app. Its fields belong to the UI thread.
@@ -208,7 +211,21 @@ func (a *App) initView() error {
 		art = artwork.New(a.postNoSync).WithDisk(filepath.Join(dirs.Cache, "artwork"))
 	}
 	// Shots capture each screen as it settles, not on its way in.
-	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
+	a.view = &appui.App{
+		Store:          a.store,
+		Art:            art,
+		Settings:       a.settings,
+		Dirs:           dirs,
+		Act:            a,
+		Theme:          a.opts.Theme,
+		Demo:           a.demo != nil,
+		BrowserConsole: a.opts.BrowserConsole,
+		PageMotion:     a.opts.Shots == "",
+		EdgeFades:      true,
+	}
+	if a.opts.BrowserConsole {
+		a.view.SwitchToClassicConsole = switchToClassicConsole
+	}
 	motionDir := ""
 	if dirs.Cache != "" {
 		motionDir = filepath.Join(dirs.Cache, "motion")
@@ -471,6 +488,9 @@ func (a *App) load() error {
 func (a *App) newClient(address string) (*client.Client, error) {
 	if a.demo != nil {
 		return client.NewWith(address, a.demo.Transport())
+	}
+	if a.opts.BrowserConsole || runtime.GOOS == "js" {
+		return client.NewAtBase(address)
 	}
 	return client.New(address)
 }

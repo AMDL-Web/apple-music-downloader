@@ -445,6 +445,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"storage-keep-fast":    locales.StorageKeepFastTempBody(),
 				"storage-move-dl":      locales.StorageMoveToDownloadsBody(),
 				"storage-untested":     locales.StorageUntestedBody(),
+				"settings-wasm-beta":   locales.SettingsWebConsoleBetaHelp(),
 			} {
 				assertOneLineInBox(name, txt, 738, 12, 1.45)
 			}

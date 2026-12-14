@@ -13128,3 +13128,51 @@ func UpgradeFLACSyncOnlySub(count int) string {
 func (msgs Messages) UpgradeFLACSyncOnlySub(count int) string {
 	return Catalog.Format(msgs.locale, "upgradeFLACSyncOnlySub", map[string]any{"count": count})
 }
+
+// SidebarClassicConsole says "Classic web console"
+// in the language the app shows.
+func SidebarClassicConsole() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarClassicConsole() })
+}
+
+// SidebarClassicConsole says "Classic web console"
+// in the language of msgs.
+func (msgs Messages) SidebarClassicConsole() string {
+	return Catalog.Format(msgs.locale, "sidebarClassicConsole", nil)
+}
+
+// SettingsWebConsoleTitle says "Web console"
+// in the language the app shows.
+func SettingsWebConsoleTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsWebConsoleTitle() })
+}
+
+// SettingsWebConsoleTitle says "Web console"
+// in the language of msgs.
+func (msgs Messages) SettingsWebConsoleTitle() string {
+	return Catalog.Format(msgs.locale, "settingsWebConsoleTitle", nil)
+}
+
+// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// in the language the app shows.
+func SettingsWebConsoleBetaHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsWebConsoleBetaHelp() })
+}
+
+// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// in the language of msgs.
+func (msgs Messages) SettingsWebConsoleBetaHelp() string {
+	return Catalog.Format(msgs.locale, "settingsWebConsoleBetaHelp", nil)
+}
+
+// ActionSwitchClassicConsole says "Switch to classic"
+// in the language the app shows.
+func ActionSwitchClassicConsole() string {
+	return i18n.Say(func(l string) string { return In(l).ActionSwitchClassicConsole() })
+}
+
+// ActionSwitchClassicConsole says "Switch to classic"
+// in the language of msgs.
+func (msgs Messages) ActionSwitchClassicConsole() string {
+	return Catalog.Format(msgs.locale, "actionSwitchClassicConsole", nil)
+}
