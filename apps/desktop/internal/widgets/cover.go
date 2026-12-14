@@ -46,6 +46,10 @@ type Cover struct {
 	// in once its first frame is there, and out, still playing, once Video
 	// is unset. The still stays underneath as its poster.
 	Video *ui.VideoPlayer
+	// VideoFadeOut attenuates the motion cover toward the static still
+	// underneath (0 shows the video at full opacity; 1 hides it completely),
+	// e.g. while a cover flies back to or from a static card.
+	VideoFadeOut float32
 	// HoldVideo, when set, is called when a VideoPlayer is mounted in the
 	// cover and returns a release callback run on unmount (keeping active
 	// motion covers alive past idleClose in retained mode).
@@ -227,9 +231,16 @@ func showStaticCover(cv Cover) ui.Element {
 		s.Background(bg),
 		s.Shadow(shadows[0], shadows[1:]...),
 	}
+	videoScale := 1 - min(max(cv.VideoFadeOut, 0), 1)
+	videoOpacity := func() float32 {
+		if videoAnim == nil {
+			return 0
+		}
+		return videoAnim.Get() * videoScale
+	}
 	if shownPlayer != nil {
 		attrs = append(attrs, s.Overflow(func() s.OverflowMode {
-			if shownPlayer.Get() != nil && videoAnim.Get() > 0.001 {
+			if shownPlayer.Get() != nil && videoOpacity() > 0.001 {
 				return s.Clip
 			}
 			return s.Visible
@@ -238,7 +249,7 @@ func showStaticCover(cv Cover) ui.Element {
 	box := ui.Box().Style(attrs...)
 
 	roundRadius := func() float32 {
-		if shownPlayer != nil && shownPlayer.Get() != nil && videoAnim.Get() > 0.001 {
+		if shownPlayer != nil && shownPlayer.Get() != nil && videoOpacity() > 0.001 {
 			return 0
 		}
 		return cv.Radius
@@ -301,7 +312,7 @@ func showStaticCover(cv Cover) ui.Element {
 				ui.Video(p).Fit(ui.Cover).Style(
 					s.Width(s.Fill), s.Height(s.Fill),
 					s.Position(s.Absolute), s.Top(0), s.Left(0),
-					ui.LiveOpacity(videoAnim),
+					ui.LiveOpacity(videoOpacity),
 				)
 			})
 		}
@@ -553,8 +564,12 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		}
 	})
 
+	videoOpacity := func() float32 {
+		fade := min(max(read().VideoFadeOut, 0), 1)
+		return videoAnim.Get() * (1 - fade)
+	}
 	clipped := func() bool {
-		return shownPlayer.Get() != nil && videoAnim.Get() > 0.001
+		return shownPlayer.Get() != nil && videoOpacity() > 0.001
 	}
 	roundRadius := func() float32 {
 		if clipped() {
@@ -637,7 +652,7 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 			ui.Video(p).Fit(ui.Cover).Style(
 				s.Width(s.Fill), s.Height(s.Fill),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
-				ui.LiveOpacity(videoAnim),
+				ui.LiveOpacity(videoOpacity),
 			)
 		})
 		ui.Show(func() bool {

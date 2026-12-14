@@ -63,6 +63,16 @@ func (a *App) motionShown(master string) bool {
 	return a.Motion.Has(master)
 }
 
+// motionActive reports whether master already has a ready motion cover player
+// without subscribing or registering an OnCleanup callback (safe in stepFlight).
+func (a *App) motionActive(master string) bool {
+	c := a.uiCtx()
+	if a.Motion == nil || a.NoMotion || master == "" || (c != nil && c.Preferences().ReduceMotion) {
+		return false
+	}
+	return a.Motion.Has(master)
+}
+
 // holdMotion keeps an actively displayed VideoPlayer alive past idleClose
 // until its ShowCover element unmounts.
 func (a *App) holdMotion(p *ui.VideoPlayer) func() {

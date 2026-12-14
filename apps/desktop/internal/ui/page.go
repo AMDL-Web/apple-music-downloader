@@ -343,23 +343,24 @@ func (a *App) albumScreen(_ float32) {
 					}
 					master, _ := a.pageMotion()
 					video := a.motionPlayer(master)
-					tone, dim, shadow, border, jump := a.flyCover()
+					tone, dim, shadow, border, videoFade, jump := a.flyCover()
 					return widgets.Cover{
-						ArtTemplate: artwork,
-						ArtPx:       512,
-						HoldArt:     a.holdArt,
-						ArtKey:      artKey,
-						Placeholder: a.pagePalette().Bg,
-						Size:        size,
-						Radius:      radiusCover,
-						Color:       tone,
-						Dim:         dim,
-						Jump:        jump,
-						Shadow:      shadow,
-						Border:      border,
-						Video:       video,
-						HoldVideo:   a.holdMotion,
-						Place:       a.placeCover,
+						ArtTemplate:  artwork,
+						ArtPx:        512,
+						HoldArt:      a.holdArt,
+						ArtKey:       artKey,
+						Placeholder:  a.pagePalette().Bg,
+						Size:         size,
+						Radius:       radiusCover,
+						Color:        tone,
+						Dim:          dim,
+						Jump:         jump,
+						Shadow:       shadow,
+						Border:       border,
+						Video:        video,
+						VideoFadeOut: videoFade,
+						HoldVideo:    a.holdMotion,
+						Place:        a.placeCover,
 					}
 				}).Label(locales.AlbumArtworkLabel())
 				a.flyCoverSlot(el)

@@ -78,6 +78,10 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 	if reg.shadowFn != nil {
 		shadow = ui.Untrack(reg.shadowFn)
 	}
+	hasVideo := false
+	if reg.hasVideoFn != nil {
+		hasVideo = ui.Untrack(reg.hasVideoFn)
+	}
 	size := reg.size
 	ink := float32(0)
 	if reg.hasSpan && box.W > 0 {
@@ -110,6 +114,7 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 		dim:        dim,
 		shadow:     shadow,
 		border:     reg.border,
+		hasVideo:   hasVideo,
 	}
 	return true
 }
@@ -225,19 +230,21 @@ func lightCoverBorder() s.Color {
 	return adaptiveInk.CoverBorder
 }
 
-// flySourceCoverFn is flySourceCover whose tone, dim, and shadow are read live
-// on each flight frame (for retained rows and lifted wall covers).
-func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32) {
+// flySourceCoverFn is flySourceCover whose tone, dim, shadow and motion-video
+// state are read live on each flight frame (for heroes, retained rows and
+// lifted wall covers).
+func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32, hasVideoFn func() bool) {
 	a.registerSource(&flightSourceReg{
-		el:       el,
-		from:     from,
-		part:     partCover,
-		size:     radius,
-		hide:     true,
-		tone:     1,
-		toneFn:   toneFn,
-		dimFn:    dimFn,
-		shadowFn: shadowFn,
+		el:         el,
+		from:       from,
+		part:       partCover,
+		size:       radius,
+		hide:       true,
+		tone:       1,
+		toneFn:     toneFn,
+		dimFn:      dimFn,
+		shadowFn:   shadowFn,
+		hasVideoFn: hasVideoFn,
 	})
 }
 

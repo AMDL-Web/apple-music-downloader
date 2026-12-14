@@ -38,7 +38,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
-		a.heroCover(curJob, func() ui.Element {
+		a.heroCover(curJob, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
 				j := curJob()
@@ -406,7 +406,7 @@ func (a *App) heroRateText(j *store.Job) string {
 // button does, lifting a little under the pointer; the cover flies to the
 // album page's. Another job's cover is another element, which takes
 // nothing over from this one, as its motion cover fading out.
-func (a *App) heroCover(curJob func() *store.Job, show func() ui.Element) {
+func (a *App) heroCover(curJob func() *store.Job, compact bool, show func() ui.Element) {
 	j0 := curJob()
 	jobID := j0.ID
 	from := heroFrom(j0)
@@ -423,6 +423,8 @@ func (a *App) heroCover(curJob func() *store.Job, show func() ui.Element) {
 		a.OpenJob(jobID)
 	})
 	b.Children(func() {
-		a.flySourceCover(show(), from, radiusCover, 1, 0, 1, s.Color{})
+		a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
+			return !compact && a.motionActive(curJob().MotionArtworkURL)
+		})
 	})
 }

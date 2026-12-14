@@ -366,6 +366,21 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 	return nil
 }
 
+// Seed installs an already-opened VideoPlayer for (master, px) into the cache
+// so deterministic UI tests and offline motion captures can exercise motion
+// cover transitions without network HLS fetches or OS video decoders.
+func (c *Cache) Seed(master string, px int, p *ui.VideoPlayer) {
+	if master == "" || p == nil || c.closed {
+		return
+	}
+	k := key{master, bucket(px)}
+	if prev := c.entries[k]; prev != nil && prev.player != nil && prev.player != p {
+		prev.player.Close()
+	}
+	c.entries[k] = &entry{player: p, used: c.now()}
+	c.bumpMaster(master)
+}
+
 // Has reports whether a player of master has a decoded frame ready to show,
 // without asking for one.
 func (c *Cache) Has(master string) bool {

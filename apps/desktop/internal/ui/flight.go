@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -74,6 +75,13 @@ const (
 	// changes from its match's lines to the page's, or back: late, where
 	// the two nearly coincide, and while it still moves.
 	textSwap = 0.12
+	// coverVideoFrom and coverVideoTo bound the sqrt(lead) progress interval
+	// over which a motion cover crossfades toward or from a static source cover.
+	// Using sqrt(t) counteracts the spring's fast initial drop so the crossfade
+	// unfolds evenly across the full flight duration and finishes cleanly right
+	// before landing (q <= coverVideoFrom^2 ≈ 0.014), eliminating any hard cut.
+	coverVideoFrom = 0.12
+	coverVideoTo   = 0.92
 )
 
 // flightPart is a part of the page that can fly from the screen under it.
@@ -143,6 +151,7 @@ type flightSrc struct {
 
 	tone, dim, shadow float32
 	border            style.Color
+	hasVideo          bool
 }
 
 // flightText is where a text of the page that morphs is laid out, its
@@ -175,31 +184,32 @@ type flightTag struct {
 // flightSourceReg tracks a retained source element mounted on a screen under
 // the album page.
 type flightSourceReg struct {
-	el       ui.Element
-	from     string
-	part     flightPart
-	text     string
-	textFn   func() string
-	size     float32
-	maxLines int
-	color    style.Color
-	colorFn  func() style.Color
-	build    func() ui.Element
-	span     ui.Span
-	spanFn   func() ui.Span
-	hasSpan  bool
-	hi       bool
-	hiFn     func() bool
-	hide     bool
-	tone     float32
-	toneFn   func() float32
-	dim      float32
-	dimFn    func() float32
-	shadow   float32
-	shadowFn func() float32
-	border   style.Color
-	trunc    ui.Reader[bool]
-	hidden   bool
+	el         ui.Element
+	from       string
+	part       flightPart
+	text       string
+	textFn     func() string
+	size       float32
+	maxLines   int
+	color      style.Color
+	colorFn    func() style.Color
+	build      func() ui.Element
+	span       ui.Span
+	spanFn     func() ui.Span
+	hasSpan    bool
+	hi         bool
+	hiFn       func() bool
+	hide       bool
+	tone       float32
+	toneFn     func() float32
+	dim        float32
+	dimFn      func() float32
+	shadow     float32
+	shadowFn   func() float32
+	border     style.Color
+	hasVideoFn func() bool
+	trunc      ui.Reader[bool]
+	hidden     bool
 }
 
 type flightCardReg struct {
@@ -1185,22 +1195,27 @@ func (a *App) flyCoverSlot(el ui.Element) {
 	})
 }
 
-// flyCover is the album page's cover's tone, dim, shadow, hairline border and
-// jump flag in this frame (widgets.Cover's Color, Dim, Shadow, Border and
-// Jump): its own, but on the way to or from the cover it flies from, as far
-// between the two as it has come, a search tile's shadow staying with its
-// screen (hitTile).
-func (a *App) flyCover() (tone, dim, shadow float32, border style.Color, jump bool) {
+// flyCover is the album page's cover's tone, dim, shadow, hairline border,
+// motion-cover fade-out and jump flag in this frame (widgets.Cover's Color,
+// Dim, Shadow, Border, VideoFadeOut and Jump): its own, but on the way to or
+// from the cover it flies from, as far between the two as it has come, a
+// search tile's shadow staying with its screen (hitTile). When the source
+// cover is static (hasVideo == false), VideoFadeOut crossfades the playing
+// motion cover to or from the static still underneath before handoff.
+func (a *App) flyCover() (tone, dim, shadow float32, border style.Color, videoFade float32, jump bool) {
 	f := &a.fly
 	src := f.src[partCover]
 	if !f.moving || f.still || !src.ok {
-		return 1, 0, 1, style.Color{}, false
+		return 1, 0, 1, style.Color{}, 0, false
 	}
 	t := unit(f.lead())
 	if src.border.A > 0 && t < 1 {
 		border = src.border.Alpha(1 - t)
 	}
-	return lerp(src.tone, 1, t), lerp(src.dim, 0, t), lerp(src.shadow, 1, t), border, true
+	if !src.hasVideo && f.lostAt == 0 {
+		videoFade = 1 - smoothstep(coverVideoFrom, coverVideoTo, float32(math.Sqrt(float64(t))))
+	}
+	return lerp(src.tone, 1, t), lerp(src.dim, 0, t), lerp(src.shadow, 1, t), border, videoFade, true
 }
 
 func lerp(a, b, k float32) float32 { return a + (b-a)*k }
