@@ -67,7 +67,7 @@
 | 形态 | 目录 | 特性 | 文档 |
 | --- | --- | --- | --- |
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，支持单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
-| **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `457 KiB`），自适应桌面与移动端 | [部署指南](docs/deployment.md) |
+| **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `462 KiB`），自适应桌面与移动端 | [部署指南](docs/deployment.md) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
 | **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 57 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
@@ -116,7 +116,7 @@ docker compose up -d
 ## 架构与实测性能
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg、零外部 wrapper 单体 Go 引擎，后端由 SQLite Schema v13、4 路自适应 Range 传输、amcore-hiro-go 进程内设备注册与 FairPlay 解密及纯 Go 渐进式 M4A 封装校验组成">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg、零外部 wrapper 单体 Go 引擎，后端由 SQLite Schema v14、4 路自适应 Range 传输、amcore-hiro-go 进程内设备注册与 FairPlay 解密及纯 Go 渐进式 M4A 封装校验组成">
 </p>
 
 AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程内原生完成 Apple Music 设备注册、FairPlay 密钥获取与硬件加速 AES-128-CBC 解密，并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
