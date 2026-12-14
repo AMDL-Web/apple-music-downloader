@@ -461,7 +461,7 @@ export async function runModelOutboundAudit({
   const baselineLine = baseline
     ? baseline.upstreamRepo
       ? `Upstream dependency check: ${baseline.upstreamRepo}@${baseline.upstreamTag ?? 'unknown'} (baseline=${baseline.baselineVersion ?? 'unknown'}), AMDL default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)})`
-      : `Default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)}), Latest Release Tag: ${baseline.latestReleaseTag ?? 'none'} (commits ahead of release: ${baseline.commitsAheadOfRelease ?? 'unknown'}), amcore-go: ${baseline.amcoreVersion ?? 'unknown'}`
+      : `Default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)}), Latest Formal Release Tag: ${baseline.latestReleaseTag ?? 'none'} (commits ahead of formal release: ${baseline.commitsAheadOfRelease ?? 'unknown'})${baseline.latestPrereleaseTag ? `, Latest Pre-release RC: ${baseline.latestPrereleaseTag} (commits ahead of RC: ${baseline.commitsAheadOfPrerelease ?? 'unknown'})` : ''}, amcore-go: ${baseline.amcoreVersion ?? 'unknown'}`
     : 'Baseline: not provided';
 
   const systemPrompt = [

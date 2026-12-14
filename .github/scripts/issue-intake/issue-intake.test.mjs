@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,10 +11,14 @@ import {
   applyClarifyingQuestionFilter,
   buildAmdlSystemPrompt,
   collectValidatedModelSpamComments,
+  compareSemverTags,
   computeSessionWatermarkId,
   enforceOutcomeAudit,
   fetchActiveIntakeSnapshot,
+  fetchLatestGithubReleaseTag,
   prepareCommentsForAnalysis,
+  resolveAmdlBaseline,
+  runInspectReleaseRef,
   sanitizeOutcome,
 } from './analyze.mjs';
 import {
@@ -3873,4 +3878,151 @@ test('malicious comment redaction: high-confidence gate, redaction-before-minimi
     assert.deepEqual(degradeRes.blockCandidates.map((c) => c.login), ['Updatezatreat']);
     assert.equal(degradeOps.at(-1), 'minimize');
   }
+});
+
+test('release baseline: separates formal Latest release from prerelease RCs, supports GitHub override, and inspects release refs safely', async () => {
+  // 1. Semver comparator orders formal above same-series RC and compares numeric RC ordinals
+  assert.ok(compareSemverTags('v2.5.2', 'v2.5.2-rc.3') > 0);
+  assert.ok(compareSemverTags('v2.5.3-rc.10', 'v2.5.3-rc.2') > 0);
+  assert.ok(compareSemverTags('v2.5.3-rc.1', 'v2.5.2') > 0);
+
+  // 2. Real git repo with mixed formal & RC tags
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-baseline-test-'));
+  const git = (...args) =>
+    execFileSync('git', ['-C', tmpRepo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    git('config', 'tag.gpgSign', 'false');
+
+    fs.writeFileSync(path.join(tmpRepo, 'validate.go'), 'package config\n// stable v2.5.2 behavior\nconst Pattern = "WxH"\n');
+    git('add', 'validate.go');
+    git('commit', '-qm', 'initial v2.5.2');
+    git('tag', 'v2.5.1');
+    git('tag', 'v2.5.2-rc.1');
+    git('tag', 'v2.5.2-rc.3');
+    git('tag', 'v2.5.2');
+
+    fs.writeFileSync(path.join(tmpRepo, 'validate.go'), 'package config\n// rc.6 behavior\nconst Pattern = "WxH-rc6"\n');
+    git('add', 'validate.go');
+    git('commit', '-qm', 'rc.6 update');
+    git('tag', 'v2.5.3-rc.2');
+    git('tag', 'v2.5.3-rc.6');
+    git('tag', 'v2.5.3-rc.10');
+
+    fs.writeFileSync(path.join(tmpRepo, 'validate.go'), 'package config\n// main behavior\nconst Pattern = "WxH-main"\n');
+    git('add', 'validate.go');
+    git('commit', '-qm', 'post-rc main commit');
+
+    // Without override: formal release is v2.5.2 (NOT v2.5.3-rc.10 or v2.5.2-rc.3), prerelease is v2.5.3-rc.10
+    const b1 = resolveAmdlBaseline(tmpRepo);
+    assert.equal(b1.latestReleaseTag, 'v2.5.2');
+    assert.equal(b1.commitsAheadOfRelease, 2);
+    assert.equal(b1.latestPrereleaseTag, 'v2.5.3-rc.10');
+    assert.equal(b1.commitsAheadOfPrerelease, 1);
+
+    // Override from GitHub /releases/latest takes precedence when tag exists in git; invalid override falls back
+    const bOverride = resolveAmdlBaseline(tmpRepo, { latestReleaseTagOverride: 'v2.5.1' });
+    assert.equal(bOverride.latestReleaseTag, 'v2.5.1');
+    const bBadOverride = resolveAmdlBaseline(tmpRepo, { latestReleaseTagOverride: 'v9.9.9' });
+    assert.equal(bBadOverride.latestReleaseTag, 'v2.5.2');
+
+    // Prompt exposes Latest formal release, RC, main, and inspect_release_ref guidance
+    const sysPrompt = buildAmdlSystemPrompt({
+      amdlRoot: tmpRepo,
+      amcoreRoot: null,
+      baseline: b1,
+      trustedContext: '',
+      maxToolCalls: 20,
+    });
+    assert.match(sysPrompt, /latest formal Release \(GitHub `Latest`\)=v2\.5\.2/);
+    assert.match(sysPrompt, /latest pre-release RC=v2\.5\.3-rc\.10/);
+    assert.match(sysPrompt, /inspect_release_ref/);
+
+    // inspect_release_ref: reads formal v2.5.2 file, diffs v2.5.2..HEAD, and rejects traversal/arbitrary refs
+    const readLatest = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'latest',
+      mode: 'read_file',
+      filePath: 'validate.go',
+    });
+    assert.equal(readLatest.ok, true);
+    assert.equal(readLatest.tag, 'v2.5.2');
+    assert.match(readLatest.text, /stable v2\.5\.2 behavior/);
+    assert.doesNotMatch(readLatest.text, /WxH-main/);
+
+    const readRc = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'prerelease',
+      mode: 'read_file',
+      filePath: 'validate.go',
+    });
+    assert.equal(readRc.ok, true);
+    assert.equal(readRc.tag, 'v2.5.3-rc.10');
+    assert.match(readRc.text, /WxH-rc6/);
+
+    const diffLatest = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'latest',
+      mode: 'diff',
+      filePath: 'validate.go',
+    });
+    assert.equal(diffLatest.ok, true);
+    assert.match(diffLatest.text, /Comparison: v2\.5\.2\.\.HEAD/);
+    assert.match(diffLatest.text, /post-rc main commit/);
+    assert.match(diffLatest.text, /\+const Pattern = "WxH-main"/);
+
+    // Reject disallowed tags and sensitive/traversal paths
+    assert.equal(runInspectReleaseRef({ amdlRoot: tmpRepo, baseline: b1, tag: 'v2.5.1', mode: 'diff' }).ok, false);
+    assert.equal(runInspectReleaseRef({ amdlRoot: tmpRepo, baseline: b1, tag: 'HEAD~1', mode: 'diff' }).ok, false);
+    assert.equal(
+      runInspectReleaseRef({ amdlRoot: tmpRepo, baseline: b1, tag: 'latest', mode: 'read_file', filePath: '../etc/passwd' }).ok,
+      false,
+    );
+    assert.equal(
+      runInspectReleaseRef({ amdlRoot: tmpRepo, baseline: b1, tag: 'latest', mode: 'read_file', filePath: '.git/config' }).ok,
+      false,
+    );
+    assert.equal(
+      runInspectReleaseRef({ amdlRoot: tmpRepo, baseline: b1, tag: 'latest', mode: 'read_file', filePath: '.env' }).ok,
+      false,
+    );
+
+    // Once v2.5.3 formal release is tagged, older v2.5.3-rc.10 is no longer surfaced as latestPrereleaseTag
+    git('tag', 'v2.5.3');
+    const b2 = resolveAmdlBaseline(tmpRepo);
+    assert.equal(b2.latestReleaseTag, 'v2.5.3');
+    assert.equal(b2.commitsAheadOfRelease, 0);
+    assert.equal(b2.latestPrereleaseTag, null);
+    assert.equal(b2.commitsAheadOfPrerelease, null);
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+
+  // 3. fetchLatestGithubReleaseTag validates formal Latest release and degrades safely
+  const okLatest = await fetchLatestGithubReleaseTag({
+    repoFullName: 'AMDL-Web/apple-music-downloader',
+    githubToken: 'tok',
+    githubRestImpl: async () => ({ ok: true, status: 200, json: { tag_name: 'v2.5.2', draft: false, prerelease: false } }),
+  });
+  assert.equal(okLatest, 'v2.5.2');
+
+  const preIgnored = await fetchLatestGithubReleaseTag({
+    repoFullName: 'AMDL-Web/apple-music-downloader',
+    githubToken: 'tok',
+    githubRestImpl: async () => ({ ok: true, status: 200, json: { tag_name: 'v2.5.3-rc.6', draft: false, prerelease: true } }),
+  });
+  assert.equal(preIgnored, null);
+
+  const errFallback = await fetchLatestGithubReleaseTag({
+    repoFullName: 'AMDL-Web/apple-music-downloader',
+    githubToken: 'tok',
+    githubRestImpl: async () => ({ ok: false, status: 404, json: null }),
+  });
+  assert.equal(errFallback, null);
 });
