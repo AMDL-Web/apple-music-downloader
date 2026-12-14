@@ -20,7 +20,7 @@ import { loadSprite, spriteLoaded } from './ui/icons.js';
 import { useHashRouter } from './ui/router.js';
 import { useFeed } from './ui/feed.js';
 import { useStatus, statusEpoch } from './ui/system-status.js';
-import { useWasmConsole } from './ui/wasm-console.js';
+import { useWasmConsole, WasmConsoleCompatDialog } from './ui/wasm-console.js';
 import { OverviewPage } from './views/overview.js';
 import { QueuePage } from './views/queue.js';
 import { LibraryPage } from './views/library.js';
@@ -432,6 +432,7 @@ export function App() {
     ${route.record ? html`<${RecordDrawer} record=${route.record} onClose=${closeDrawer} />` : null}
     ${overlay === 'palette' ? html`<${CommandPalette} onClose=${() => setOverlay(null)} navigate=${navigate} setTheme=${setTheme} />` : null}
     ${overlay === 'shortcuts' ? html`<${ShortcutSheet} onClose=${() => setOverlay(null)} />` : null}
+    <${WasmConsoleCompatDialog} wasm=${wasm} />
     <${ToastStack} toasts=${toasts} toastsRef=${toastsRef} dismissToast=${dismissToast} />
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">${liveText}</div>
   </${AppContext.Provider}>`;

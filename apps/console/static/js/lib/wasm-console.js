@@ -3,6 +3,7 @@
 // reverse-proxy-safe URL/cookie path resolution.
 
 export const WASM_BANNER_DISMISSED_KEY = 'amdl.console.wasmBannerDismissedVersion';
+export const WASM_SWITCH_CONFIRMED_KEY = 'amdl.console.wasmSwitchConfirmedVersion';
 export const WASM_PREF_COOKIE = 'amdl_console';
 
 // Desktop UI requires at least 820 DIP; only show the proactive banner on
@@ -10,7 +11,88 @@ export const WASM_PREF_COOKIE = 'amdl_console';
 export const WASM_BANNER_MIN_WIDTH = 900;
 export const WASM_BANNER_MEDIA_QUERY = `(min-width: ${WASM_BANNER_MIN_WIDTH}px)`;
 
+// Minimum major versions of modern desktop browsers eligible for the proactive
+// top banner (WebGL2 + WebAssembly streaming mature baseline).
+export const WASM_MIN_BROWSER_VERSIONS = Object.freeze({
+  chromium: 110,
+  firefox: 115,
+  safari: 16,
+});
+
+const MOBILE_UA_RE = /\b(?:Mobile|Android|iPhone|iPad|iPod|Tablet|Windows Phone|HarmonyOS|Mobi|CriOS|FxiOS|EdgiOS|OPiOS)\b/i;
+const LEGACY_UA_RE = /\b(?:MSIE|Trident)\b|\bEdge\/\d/i;
+
 export const WASM_ACTION_ROOMS = Object.freeze(['Downloading 100%', 'Enable & switch']);
+
+/**
+ * Reports whether the current browser identifies as a modern desktop browser
+ * capable of running the WebGL2 + WebAssembly console smoothly.
+ */
+export function isModernDesktopBrowser(env = {}) {
+  return wasmBrowserWarning(env) === null;
+}
+
+/**
+ * Checks browser compatibility on switch/enable and returns a concise warning
+ * message for unsupported, outdated, or mobile browsers (or null when ready).
+ */
+export function wasmBrowserWarning({
+  userAgent = '',
+  userAgentData = null,
+  maxTouchPoints = 0,
+  hasWebAssembly = true,
+  hasWebGL2 = true,
+} = {}) {
+  if (!hasWebAssembly) {
+    return 'This browser lacks required WebAssembly support; the Beta console may fail to load.';
+  }
+  if (!hasWebGL2) {
+    return 'WebGL 2 is unavailable in this browser; graphics and animations may run slowly.';
+  }
+
+  const ua = typeof userAgent === 'string' ? userAgent : '';
+  const isMobile =
+    Boolean(userAgentData && userAgentData.mobile === true) ||
+    MOBILE_UA_RE.test(ua) ||
+    (/\bMacintosh\b/i.test(ua) && maxTouchPoints > 1);
+  if (isMobile) {
+    return 'The Beta WebAssembly console is designed for desktop browsers and may feel cramped or slow on mobile devices.';
+  }
+
+  const legacyWarning =
+    'This browser appears outdated or unrecognized; for smooth animations we recommend Chrome 110+, Edge 110+, Firefox 115+, or Safari 16+.';
+
+  if (!ua || LEGACY_UA_RE.test(ua)) return legacyWarning;
+
+  if (userAgentData && Array.isArray(userAgentData.brands)) {
+    for (const b of userAgentData.brands) {
+      if (!b || typeof b.brand !== 'string') continue;
+      if (/^(?:Chromium|Google Chrome|Microsoft Edge|Opera|Brave)$/i.test(b.brand)) {
+        const major = parseInt(String(b.version || ''), 10);
+        if (Number.isFinite(major)) {
+          return major >= WASM_MIN_BROWSER_VERSIONS.chromium ? null : legacyWarning;
+        }
+      }
+    }
+  }
+
+  const chromeMatch = ua.match(/\b(?:Chrome|Chromium|Edg)\/(\d+)/);
+  if (chromeMatch) {
+    return parseInt(chromeMatch[1], 10) >= WASM_MIN_BROWSER_VERSIONS.chromium ? null : legacyWarning;
+  }
+
+  const firefoxMatch = ua.match(/\bFirefox\/(\d+)/);
+  if (firefoxMatch && !/\bSeamonkey\b/i.test(ua)) {
+    return parseInt(firefoxMatch[1], 10) >= WASM_MIN_BROWSER_VERSIONS.firefox ? null : legacyWarning;
+  }
+
+  const safariMatch = ua.match(/\bVersion\/(\d+)(?:\.\d+)?\b.*\bSafari\//);
+  if (safariMatch) {
+    return parseInt(safariMatch[1], 10) >= WASM_MIN_BROWSER_VERSIONS.safari ? null : legacyWarning;
+  }
+
+  return legacyWarning;
+}
 
 /** Reports whether the server can offer the Beta WASM console (ready or installable). */
 export function canOfferWasmConsole(status) {
@@ -27,6 +109,62 @@ export function isWasmBannerDismissed(dismissedVersion, currentVersion) {
   const dismissed = typeof dismissedVersion === 'string' ? dismissedVersion.trim() : '';
   const current = typeof currentVersion === 'string' ? currentVersion.trim() : '';
   return dismissed !== '' && current !== '' && dismissed === current;
+}
+
+/**
+ * Reports whether the user has already confirmed switching to the Beta WASM
+ * console in this browser for `currentVersion`.
+ */
+export function isWasmSwitchConfirmed(confirmedVersion, currentVersion) {
+  return isWasmBannerDismissed(confirmedVersion, currentVersion);
+}
+
+/**
+ * Dynamic, non-hardcoded download/transfer notice shown in the pre-switch
+ * confirmation dialog. Uses the server-reported compressed `bundle_bytes` when
+ * a bundle is already on disk, and avoids guessing sizes before download.
+ */
+export function wasmTransferNotice(status) {
+  const bytes = status && Number.isFinite(status.bundle_bytes) && status.bundle_bytes > 0 ? status.bundle_bytes : 0;
+  if (status && status.state === 'ready') {
+    const size = bytes > 0 ? `a ${formatMB(bytes)}` : 'a larger';
+    return `First load transfers ${size} WebAssembly bundle to this browser (cached afterward). You can switch back to the classic console anytime.`;
+  }
+  if (status && status.state === 'update_available') {
+    return 'Downloads the updated WebAssembly bundle on the server and transfers it to this browser on first load (larger than classic, cached afterward).';
+  }
+  return 'Downloads the WebAssembly bundle on the server and transfers it to this browser on first load (larger than classic, cached afterward).';
+}
+
+/**
+ * Builds the pre-switch confirmation dialog descriptor. Merges browser
+ * compatibility guidance and the dynamic download/transfer notice into a single
+ * dialog so users are never prompted twice.
+ */
+export function wasmSwitchDialog(status, browserWarning = null) {
+  const transfer = wasmTransferNotice(status);
+  if (browserWarning) {
+    return {
+      title: 'Browser compatibility notice',
+      lines: [browserWarning, transfer],
+      cancelLabel: 'Stay on classic',
+      confirmLabel: 'Switch anyway',
+      confirmFocus: false,
+    };
+  }
+  let title = 'Enable the Beta WebAssembly console?';
+  if (status && status.state === 'ready') {
+    title = 'Switch to the Beta WebAssembly console?';
+  } else if (status && status.state === 'update_available') {
+    title = 'Update and switch to the Beta console?';
+  }
+  return {
+    title,
+    lines: [transfer],
+    cancelLabel: 'Stay on classic',
+    confirmLabel: wasmActionLabel(status),
+    confirmFocus: true,
+  };
 }
 
 /** Reports whether the top-of-page WASM console banner should be displayed. */

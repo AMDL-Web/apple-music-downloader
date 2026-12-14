@@ -5,11 +5,15 @@ import { getWasmConsoleStatus, installWasmConsole } from '../api.js';
 import { readPref, writePref } from '../lib/prefs.js';
 import {
   WASM_BANNER_DISMISSED_KEY,
+  WASM_SWITCH_CONFIRMED_KEY,
   WASM_BANNER_MEDIA_QUERY,
   WASM_PREF_COOKIE,
   WASM_ACTION_ROOMS,
   canOfferWasmConsole,
+  isWasmSwitchConfirmed,
   shouldShowWasmBanner,
+  wasmBrowserWarning,
+  wasmSwitchDialog,
   wasmActionLabel,
   wasmBannerCopy,
   wasmSettingsCopy,
@@ -18,6 +22,7 @@ import {
 } from '../lib/wasm-console.js';
 import { useMedia } from './hooks.js';
 import { Button, Icon, Notice, useApp } from './components.js';
+import { ConfirmDialog } from './dialogs.js';
 
 const getStorage = () => {
   try {
@@ -41,6 +46,21 @@ function navigateToWasm() {
   window.location.assign(wasmConsoleUrl(baseURI));
 }
 
+function detectWasmBrowserWarning() {
+  try {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    return wasmBrowserWarning({
+      userAgent: nav ? nav.userAgent : '',
+      userAgentData: nav ? nav.userAgentData : null,
+      maxTouchPoints: nav && typeof nav.maxTouchPoints === 'number' ? nav.maxTouchPoints : 0,
+      hasWebAssembly: typeof WebAssembly === 'object' && typeof WebAssembly.instantiateStreaming === 'function',
+      hasWebGL2: typeof WebGL2RenderingContext === 'function',
+    });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Shared hook managing Beta WASM console status, version-locked banner
  * dismissal, viewport width gating, and first-enable on-demand download.
@@ -50,7 +70,11 @@ export function useWasmConsole() {
   const [dismissedVersion, setDismissedVersion] = useState(() =>
     readPref(getStorage(), WASM_BANNER_DISMISSED_KEY, (v) => (typeof v === 'string' ? v : '')),
   );
+  const [confirmedVersion, setConfirmedVersion] = useState(() =>
+    readPref(getStorage(), WASM_SWITCH_CONFIRMED_KEY, (v) => (typeof v === 'string' ? v : '')),
+  );
   const [activating, setActivating] = useState(false);
+  const [switchDialog, setSwitchDialog] = useState(null);
   const autoNavigateRef = useRef(false);
   const wideEnough = useMedia(WASM_BANNER_MEDIA_QUERY);
 
@@ -99,7 +123,7 @@ export function useWasmConsole() {
     writePref(getStorage(), WASM_BANNER_DISMISSED_KEY, ver);
   }, [status]);
 
-  const activate = useCallback(async () => {
+  const performActivate = useCallback(async () => {
     if (!status || activating || status.state === 'downloading') return;
     if (status.state === 'ready') {
       navigateToWasm();
@@ -126,14 +150,42 @@ export function useWasmConsole() {
     }
   }, [status, activating]);
 
+  const activate = useCallback(() => {
+    if (!status || activating || status.state === 'downloading') return;
+    const warning = detectWasmBrowserWarning();
+    const alreadyConfirmed = isWasmSwitchConfirmed(confirmedVersion, status.version);
+    if (!alreadyConfirmed) {
+      setSwitchDialog(wasmSwitchDialog(status, warning));
+      return;
+    }
+    performActivate();
+  }, [status, activating, confirmedVersion, performActivate]);
+
+  const cancelSwitchDialog = useCallback(() => {
+    setSwitchDialog(null);
+  }, []);
+
+  const confirmSwitchDialog = useCallback(() => {
+    const ver = status && status.version ? status.version : '';
+    if (ver) {
+      setConfirmedVersion(ver);
+      writePref(getStorage(), WASM_SWITCH_CONFIRMED_KEY, ver);
+    }
+    setSwitchDialog(null);
+    performActivate();
+  }, [status, performActivate]);
+
   return {
     status,
     wideEnough,
+    switchDialog,
     available: canOfferWasmConsole(status),
     showBanner: shouldShowWasmBanner({ status, dismissedVersion, wideEnough }),
     busy: activating || Boolean(status && status.state === 'downloading'),
     dismissBanner,
     activate,
+    cancelSwitchDialog,
+    confirmSwitchDialog,
   };
 }
 
@@ -161,6 +213,24 @@ export function WasmConsoleBanner({ wasm }) {
       ><${Icon} name="x" size="sm" /></button>
     </div>`}
   >${wasmBannerCopy(wasm.status)}</${Notice}>`;
+}
+
+/** On-click first-switch & browser-compatibility dialog rendered at the app's root overlay layer. */
+export function WasmConsoleCompatDialog({ wasm }) {
+  if (!wasm || !wasm.switchDialog) return null;
+  const dlg = wasm.switchDialog;
+  return html`<${ConfirmDialog}
+    title=${dlg.title}
+    cancelLabel=${dlg.cancelLabel}
+    confirmLabel=${dlg.confirmLabel}
+    confirmFocus=${dlg.confirmFocus}
+    onCancel=${wasm.cancelSwitchDialog}
+    onConfirm=${wasm.confirmSwitchDialog}
+  >
+    ${dlg.lines.length === 1
+      ? dlg.lines[0]
+      : dlg.lines.map((line, i) => html`<p key=${i} style=${i > 0 ? 'margin-top:8px' : undefined}>${line}</p>`)}
+  </${ConfirmDialog}>`;
 }
 
 /** Explicit Settings card to enable or switch to the Beta WASM console. */

@@ -355,3 +355,37 @@ func TestExtractTarGzRejectsZipSlip(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusReportsBundleBytesWhenReady(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	m := writeFakeBundle(t, dir, "v2.6.0", []byte("\x00asm\x01\x00\x00\x00hello-wasm-payload"))
+
+	mgr := NewManager(Options{Version: "v2.6.0", CustomDir: dir})
+	defer mgr.Close()
+	st := mgr.Status()
+	if st.State != StateReady || st.BundleBytes != m.WASMGzipBytes || st.BundleBytes <= 0 {
+		t.Fatalf("Status() = %+v, want State=ready BundleBytes=%d", st, m.WASMGzipBytes)
+	}
+
+	// Fallback to os.Stat when manifest omits wasm_gzip_bytes.
+	m.WASMGzipBytes = 0
+	if err := os.WriteFile(filepath.Join(dir, ManifestName), mustMarshalJSON(t, m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st2 := mgr.Status()
+	info, err := os.Stat(filepath.Join(dir, m.WASMGzipFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2.BundleBytes != info.Size() {
+		t.Fatalf("fallback BundleBytes = %d, want %d", st2.BundleBytes, info.Size())
+	}
+
+	// Not installed must report 0 (never fabricate a size).
+	uninstalled := NewManager(Options{Version: "v2.6.0", ManagedDir: t.TempDir()})
+	defer uninstalled.Close()
+	if got := uninstalled.Status().BundleBytes; got != 0 {
+		t.Fatalf("not_installed BundleBytes = %d, want 0", got)
+	}
+}

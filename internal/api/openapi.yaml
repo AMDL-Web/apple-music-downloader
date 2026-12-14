@@ -8042,5 +8042,9 @@ components:
         total_bytes:
           type: integer
           format: int64
+        bundle_bytes:
+          type: integer
+          format: int64
+          description: Compressed transfer size in bytes of the installed WASM bundle when ready.
         error:
           type: string

@@ -57,6 +57,7 @@ type Status struct {
 	Stage            string `json:"stage,omitempty"`
 	DownloadedBytes  int64  `json:"downloaded_bytes,omitempty"`
 	TotalBytes       int64  `json:"total_bytes,omitempty"`
+	BundleBytes      int64  `json:"bundle_bytes,omitempty"`
 	Error            string `json:"error,omitempty"`
 }
 
@@ -221,6 +222,7 @@ func (m *Manager) Status() Status {
 		st.TotalBytes = m.totalBytes
 	case m.hasActive:
 		st.State = StateReady
+		st.BundleBytes = m.activeBundleBytesLocked()
 	case m.lastErr != "":
 		st.State = StateError
 		st.Error = m.lastErr
@@ -328,6 +330,21 @@ func (m *Manager) StartInstall(baseCtx context.Context) (Status, error) {
 	return st, nil
 }
 
+func (m *Manager) activeBundleBytesLocked() int64 {
+	if !m.hasActive {
+		return 0
+	}
+	if m.activeManifest.WASMGzipBytes > 0 {
+		return m.activeManifest.WASMGzipBytes
+	}
+	if m.activeDir != "" && m.activeManifest.WASMGzipFile != "" {
+		if info, err := os.Stat(filepath.Join(m.activeDir, m.activeManifest.WASMGzipFile)); err == nil && info.Size() > 0 {
+			return info.Size()
+		}
+	}
+	return 0
+}
+
 func (m *Manager) statusSnapshotLocked() Status {
 	st := Status{
 		Version:          m.version,
@@ -349,6 +366,7 @@ func (m *Manager) statusSnapshotLocked() Status {
 		st.TotalBytes = m.totalBytes
 	case m.hasActive:
 		st.State = StateReady
+		st.BundleBytes = m.activeBundleBytesLocked()
 	case m.lastErr != "":
 		st.State = StateError
 		st.Error = m.lastErr
