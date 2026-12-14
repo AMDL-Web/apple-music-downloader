@@ -10,9 +10,11 @@ name: Release
 #     multi-arch Docker image (+ tap/bucket when enabled).
 #   - Prerelease / RC (vX.Y.Z-rc.N): fast-tracks by default — skips duplicate
 #     CI gates (main is branch-protected by Build and test), skips Docker
-#     image publishing unless requested via workflow_dispatch inputs, and skips
-#     desktop delta patch generation (`updates.deltas = 0` in mygo.config.ts;
-#     full signed archives and update manifests are still attached).
+#     image publishing unless requested via workflow_dispatch inputs, narrows
+#     desktop packaging to linux/amd64, windows/amd64, and darwin/arm64, and
+#     skips desktop delta patch generation (`updates.deltas = 0` in
+#     mygo.config.ts; full signed archives and update manifests for those
+#     targets are still attached).
 on:
   workflow_dispatch:
     inputs:
@@ -75,6 +77,13 @@ jobs:
       base_tag: ${{ steps.base.outputs.base_tag }}
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
       use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
+      desktop_artifact_dirs: ${{ steps.desktop_plan.outputs.artifact_dirs }}
+      desktop_update_targets: ${{ steps.desktop_plan.outputs.update_targets }}
+      desktop_expected_dmg: ${{ steps.desktop_plan.outputs.expected_dmg }}
+      desktop_expected_exe: ${{ steps.desktop_plan.outputs.expected_exe }}
+      desktop_expected_linux_tgz: ${{ steps.desktop_plan.outputs.expected_linux_tgz }}
+      desktop_expected_linux_deb: ${{ steps.desktop_plan.outputs.expected_linux_deb }}
+      desktop_expected_manifests: ${{ steps.desktop_plan.outputs.expected_manifests }}
     steps:
       - name: Resolve version and release track
         id: meta
@@ -178,6 +187,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '26'
+
+      - name: Resolve desktop release matrix
+        id: desktop_plan
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: node .github/scripts/desktop-release-matrix.mjs
 
       - name: Select heavy Linux runner
         id: runner
@@ -488,6 +503,13 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
+          DESKTOP_ARTIFACT_DIRS: ${{ needs.prepare.outputs.desktop_artifact_dirs }}
+          DESKTOP_UPDATE_TARGETS: ${{ needs.prepare.outputs.desktop_update_targets }}
+          EXPECTED_DMG: ${{ needs.prepare.outputs.desktop_expected_dmg }}
+          EXPECTED_EXE: ${{ needs.prepare.outputs.desktop_expected_exe }}
+          EXPECTED_LINUX_TGZ: ${{ needs.prepare.outputs.desktop_expected_linux_tgz }}
+          EXPECTED_LINUX_DEB: ${{ needs.prepare.outputs.desktop_expected_linux_deb }}
+          EXPECTED_MANIFESTS: ${{ needs.prepare.outputs.desktop_expected_manifests }}
         run: |
           set -eu
           mkdir -p upload/packages upload/manifests
@@ -499,7 +521,16 @@ jobs:
             exit 1
           fi
 
-          for os_dir in desktop-macOS-arm64 desktop-macOS-amd64 desktop-Linux desktop-Windows; do
+          # Ensure staged desktop artifacts match the exact planned directories
+          # (6 platforms for stable; linux/amd64, windows/amd64, darwin/arm64 for RC).
+          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')
+          expected_desktop_dirs=$(printf '%s\n' $DESKTOP_ARTIFACT_DIRS | sort | tr '\n' ' ' | sed 's/ $//')
+          if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then
+            echo "::error::staged desktop artifact dirs ($staged_desktop_dirs) != expected ($expected_desktop_dirs)"
+            exit 1
+          fi
+
+          for os_dir in $DESKTOP_ARTIFACT_DIRS; do
             cp "staged/$os_dir/packages/"* upload/packages/
             if [ -d "staged/$os_dir/manifests" ]; then
               for m in "staged/$os_dir/manifests/"*.json; do
@@ -508,15 +539,41 @@ jobs:
             fi
           done
 
-          # Verify expected desktop installers are present (all 6 pure-Go platforms).
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*.dmg' | wc -l)" -eq 2
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq 2
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq 2
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq 2
+          # Verify expected desktop installers are present for every planned target
+          # and total counts match.
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*.dmg' | wc -l)" -eq "$EXPECTED_DMG"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq "$EXPECTED_EXE"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq "$EXPECTED_LINUX_TGZ"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq "$EXPECTED_LINUX_DEB"
+          for target in $DESKTOP_UPDATE_TARGETS; do
+            os="${target%-*}"
+            arch="${target#*-}"
+            case "$os" in
+              darwin)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-${arch}.dmg" | wc -l)" -eq 1
+                ;;
+              windows)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-setup-*-${arch}.exe" | wc -l)" -eq 1
+                ;;
+              linux)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-linux-${arch}.tar.gz" | wc -l)" -eq 1
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop_*_${arch}.deb" | wc -l)" -eq 1
+                ;;
+              *)
+                echo "::error::unexpected desktop target $target"
+                exit 1
+                ;;
+            esac
+          done
 
           if [ "$SIGNED_UPDATES" = "true" ]; then
             expected_ver="${VERSION#v}"
-            for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64 windows-amd64 windows-arm64; do
+            manifest_count=$(find upload/manifests -maxdepth 1 -name 'update-*.json' | wc -l)
+            if [ "$manifest_count" -ne "$EXPECTED_MANIFESTS" ]; then
+              echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
+              exit 1
+            fi
+            for target in $DESKTOP_UPDATE_TARGETS; do
               manifest="upload/manifests/update-${target}.json"
               if [ ! -f "$manifest" ]; then
                 echo "::error::missing signed update manifest $manifest"

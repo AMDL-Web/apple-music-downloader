@@ -1,29 +1,37 @@
 name: Desktop
 
-# Package the desktop app (make desktop): two macOS disk images (signed and
-# notarized with Developer ID when signing secrets are configured), the Windows
-# installer, and the Linux archive and Debian package. release.yml calls this
-# in parallel with the release gates (with upload=false, building github.sha),
-# then verifies and uploads all platform artifacts atomically in its publish
-# job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
-# directly to an existing release tag (upload=true).
+# Package the desktop app (make desktop): macOS disk image(s) (signed and
+# notarized with Developer ID when signing secrets are configured), Windows
+# installer(s), and Linux archive(s) and Debian package(s).
+#
+# Target matrix (resolved by .github/scripts/desktop-release-matrix.mjs):
+#   - Stable releases (vX.Y.Z): full 6-platform matrix
+#     (darwin/{arm64,amd64}, windows/{amd64,arm64}, linux/{amd64,arm64}).
+#   - Prereleases / RCs (vX.Y.Z-rc.N): narrowed 3-platform matrix
+#     (darwin/arm64, windows/amd64, linux/amd64).
+#
+# release.yml calls this in parallel with the release gates (with upload=false,
+# building github.sha), then verifies and uploads all platform artifacts
+# atomically in its publish job. Run by hand via workflow_dispatch to rehearse
+# (upload=false) or upload directly to an existing release tag (upload=true).
 #
 # macOS runner routing (per-arch parallel race):
-#   1. macos-probe checks whether a repository self-hosted macOS runner
-#      ([self-hosted, macOS, amdl-macos]) is online (via MACOS_RUNNER_PROBE_TOKEN
-#      with Administration: Read-only).
+#   1. prepare resolves the target matrix for inputs.version and checks whether
+#      a repository self-hosted macOS runner ([self-hosted, macOS, amdl-macos])
+#      is online (via MACOS_RUNNER_PROBE_TOKEN with Administration: Read-only).
 #   2. When an online self-hosted runner is available (and not disabled via
-#      vars.MACOS_SELF_HOSTED_ENABLED=false), macos-race runs a [arm64, amd64]
-#      matrix in parallel. Each arch dispatches two isolated
-#      desktop-macos-worker.yml runs — one on GitHub's official macos-latest
-#      runner and one on [self-hosted, macOS, amdl-macos].
+#      vars.MACOS_SELF_HOSTED_ENABLED=false), macos runs the planned macOS arch
+#      matrix ([arm64, amd64] for stable, [arm64] for RC) in parallel. Each
+#      arch dispatches two isolated desktop-macos-worker.yml runs — one on
+#      GitHub's official macos-latest runner and one on [self-hosted, macOS,
+#      amdl-macos].
 #   3. Whichever worker finishes first with a verified desktop-macOS-<arch>
-#      artifact wins; macos-race cancels the slower run immediately (even if
-#      still queued), attaches the winning desktop-macOS-<arch> artifact to this
-#      run, and performs the single authoritative release upload when upload=true.
+#      artifact wins; macos cancels the slower run immediately (even if still
+#      queued), attaches the winning desktop-macOS-<arch> artifact to this run,
+#      and performs the single authoritative release upload when upload=true.
 #   4. If the self-hosted runner is offline, disabled, on a fork, missing the
-#      probe token, or worker dispatch is unavailable, build-macos runs the
-#      [arm64, amd64] matrix directly on macos-latest without dispatch overhead.
+#      probe token, or worker dispatch is unavailable, desktop-macos-race.yml
+#      runs directly on macos-latest without dispatch overhead.
 on:
   workflow_call:
     inputs:
@@ -60,64 +68,24 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # count is how many packages the row makes; files finds them.
-          - { name: Windows, os: ubuntu-latest, platforms: 'windows/amd64,windows/arm64', files: '*/*-setup-*.exe', count: 2 }
-          - { name: Linux, os: ubuntu-latest, platforms: 'linux/amd64,linux/arm64', files: '*/*.tar.gz */*.deb', count: 4 }
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Build and verify desktop packages
-        uses: ./.github/actions/desktop-build
-        with:
-          target-os: ${{ matrix.name }}
-          platforms: ${{ matrix.platforms }}
-          files: ${{ matrix.files }}
-          count: ${{ matrix.count }}
-          version: ${{ inputs.version }}
-          commit: ${{ inputs.commit }}
-          build-date: ${{ inputs.build_date }}
-          upload: ${{ inputs.upload }}
-          gh-token: ${{ github.token }}
-          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
-          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-
-  macos-probe:
-    name: macOS (probe)
+  prepare:
+    name: Prepare desktop matrix
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      build_matrix: ${{ steps.matrix.outputs.build_matrix }}
+      macos_arches: ${{ steps.matrix.outputs.macos_arches }}
       use_self_hosted: ${{ steps.pick.outputs.use_self_hosted }}
       macos_mode: ${{ steps.pick.outputs.macos_mode }}
       reason: ${{ steps.pick.outputs.reason }}
     steps:
-      - name: Check the version
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if ! printf '%s' "$VERSION" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
-            echo "::error::Version \"$VERSION\" is not vX.Y.Z (an optional suffix like -pre.1 or -rc.1 is allowed)."
-            exit 1
-          fi
-
-      - name: Checkout macOS race scripts
+      - name: Checkout desktop release scripts
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: .github/scripts/select-macos-runner.mjs
+          sparse-checkout: |
+            .github/scripts/desktop-release-matrix.mjs
+            .github/scripts/select-macos-runner.mjs
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 
@@ -125,6 +93,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '26'
+
+      - name: Resolve desktop build matrix
+        id: matrix
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node .github/scripts/desktop-release-matrix.mjs
 
       - name: Probe self-hosted macOS runner availability
         id: pick
@@ -153,17 +127,50 @@ jobs:
             node .github/scripts/select-macos-runner.mjs
           rm -f "$runners_file"
 
+  build:
+    name: ${{ matrix.name }}
+    needs: prepare
+    if: ${{ needs.prepare.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Build and verify desktop packages
+        uses: ./.github/actions/desktop-build
+        with:
+          target-os: ${{ matrix.name }}
+          platforms: ${{ matrix.platforms }}
+          files: ${{ matrix.files }}
+          count: ${{ matrix.count }}
+          version: ${{ inputs.version }}
+          commit: ${{ inputs.commit }}
+          build-date: ${{ inputs.build_date }}
+          upload: ${{ inputs.upload }}
+          gh-token: ${{ github.token }}
+          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+
   macos:
     name: macOS (${{ matrix.arch }})
-    needs: macos-probe
-    if: ${{ needs.macos-probe.result == 'success' }}
+    needs: prepare
+    if: ${{ needs.prepare.result == 'success' }}
     permissions:
       contents: write
       actions: write
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, amd64]
+        arch: ${{ fromJSON(needs.prepare.outputs.macos_arches) }}
     uses: ./.github/workflows/desktop-macos-race.yml
     with:
       arch: ${{ matrix.arch }}
@@ -171,7 +178,7 @@ jobs:
       upload: ${{ inputs.upload }}
       commit: ${{ inputs.commit }}
       build_date: ${{ inputs.build_date }}
-      use_self_hosted: ${{ needs.macos-probe.outputs.use_self_hosted == 'true' }}
+      use_self_hosted: ${{ needs.prepare.outputs.use_self_hosted == 'true' }}
     secrets:
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
       MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
