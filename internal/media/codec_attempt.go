@@ -10,7 +10,6 @@ import (
 
 	"amdl/internal/domain"
 	"amdl/internal/logging"
-	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 // codecAttempt is one codec's state shared by its fetch and decrypt phases.
@@ -220,14 +219,12 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	d, item := r.d, &r.item
 	codecName := strings.ToUpper(attempt.codec)
 	// Leave full recovery enabled while retries remain. On the final try (and
-	// fallback probes), cap control-plane selection to 0 extra retries so 429s
-	// are not amplified across codecs, while keeping 1 in-place Range segment
-	// retry on the data plane so one transient EOF does not scrap a large track.
-	selectCtx := ctx
-	dlCtx := ctx
+	// fallback probes), cap control-plane selection and Store/FPS key prefetch
+	// to 0 extra retries so 429s are not amplified across codecs, while keeping
+	// 1 in-place Range segment retry on the CDN media transfer.
+	selectCtx, dlCtx := ctx, ctx
 	if n == attempts {
-		selectCtx = schedule.WithMaxRetries(ctx, 0)
-		dlCtx = schedule.WithMaxRetries(ctx, 1)
+		selectCtx, dlCtx = withFinalAttemptCaps(ctx)
 	}
 	// When the output path does not depend on codec/quality (the default
 	// template on playlists/stations where early placement skip did not run)

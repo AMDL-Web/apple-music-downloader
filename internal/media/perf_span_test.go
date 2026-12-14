@@ -2,7 +2,9 @@ package media
 
 import (
 	"context"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -169,6 +171,20 @@ func TestEnrichSubstageTimingsCacheHitAndSlowLyricsDiagnostic(t *testing.T) {
 		}
 		if entries[0].Attributes["item_id"] != "item-1" || entries[0].Attributes["status"] != string(domain.LyricsFetched) {
 			t.Fatalf("unexpected lyrics diagnostic attrs: %+v", entries[0].Attributes)
+		}
+
+		// Fast empty-document failure (<3s, err==nil, LyricsFailed) and errors
+		// carrying signed URL query strings must both record redacted diagnostics.
+		logSlowOrFailedLyrics(sys.Logger, "job-1", "item-empty", "a-empty", false, 50*time.Millisecond, 1, domain.LyricsFailed, nil)
+		logSlowOrFailedLyrics(sys.Logger, "job-1", "item-err", "a-err", false, 80*time.Millisecond, 1, domain.LyricsFailed,
+			errors.New("Get \"https://amp-api.music.apple.com/v1/catalog/jp/songs/1/lyrics?sig=supersecret&token=abc\": EOF"))
+		entries = sys.Flight.Snapshot(logging.Filter{Query: "lyrics fetch diagnostic"})
+		if len(entries) != 3 {
+			t.Fatalf("lyrics fetch diagnostic count = %d, want 3", len(entries))
+		}
+		errText, _ := entries[2].Attributes["err"].(string)
+		if strings.Contains(errText, "supersecret") || strings.Contains(errText, "token=abc") {
+			t.Fatalf("lyrics diagnostic leaked URL query secret: %q", errText)
 		}
 	})
 }

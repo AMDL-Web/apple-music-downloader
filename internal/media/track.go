@@ -707,7 +707,7 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 				e.lyrics.elapsed = time.Since(lyricsStart)
 				logSlowOrFailedLyrics(log, jobID, itemID, adamID, song.PlainLyricsOnly, e.lyrics.elapsed, e.lyrics.attempts, e.lyrics.status, e.lyrics.err)
 				if e.lyrics.err != nil {
-					span.End("err", e.lyrics.err.Error())
+					span.End("err", redactLyricsError(e.lyrics.err))
 				} else {
 					span.End("detail", string(e.lyrics.status))
 				}

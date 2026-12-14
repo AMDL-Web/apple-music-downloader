@@ -16,6 +16,7 @@ import (
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 	amlyrics "github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // trackLyrics holds the tag and sidecars derived from one lyrics request.
@@ -169,8 +170,15 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 	return nil
 }
 
+func redactLyricsError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return logging.RedactString(playback.RedactURLs(err).Error())
+}
+
 func logSlowOrFailedLyrics(log *slog.Logger, jobID, itemID, adamID string, plainOnly bool, elapsed time.Duration, attempts int, status domain.LyricsStatus, err error) {
-	if log == nil || (elapsed <= slowLyricsFetchThreshold && err == nil) {
+	if log == nil || (elapsed <= slowLyricsFetchThreshold && err == nil && status != domain.LyricsFailed) {
 		return
 	}
 	attrs := []any{
@@ -183,7 +191,7 @@ func logSlowOrFailedLyrics(log *slog.Logger, jobID, itemID, adamID string, plain
 		"dur_ms", elapsed.Milliseconds(),
 	}
 	if err != nil {
-		attrs = append(attrs, "err", err.Error())
+		attrs = append(attrs, "err", redactLyricsError(err))
 	}
 	log.Debug("lyrics fetch diagnostic", attrs...)
 }

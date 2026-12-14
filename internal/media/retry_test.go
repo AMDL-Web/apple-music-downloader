@@ -185,4 +185,62 @@ func TestTrackFetchSplitsSelectAndDownloadRetryCapsOnFinalAttempt(t *testing.T) 
 	if !slices.Equal(selectCaps, []int{0}) {
 		t.Fatalf("control-plane select retry caps = %v, want [0] on final attempt", selectCaps)
 	}
+
+	// Verify Store/FPS key prefetch keeps cap=0 while CDN media transfer gets cap=1.
+	keyCapCh := make(chan int, 1)
+	var fetchCap int
+	base := newOutputRun(d, newStoreReporter(), false).media
+	probe := &finalAttemptKeyAndTransferProbe{
+		mediaBackend: base,
+		onPrefetchKeys: func(ctx context.Context) {
+			if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+				keyCapCh <- limit
+			} else {
+				keyCapCh <- -1
+			}
+		},
+		onFetch: func(ctx context.Context) {
+			if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+				fetchCap = limit
+			} else {
+				fetchCap = -1
+			}
+		},
+	}
+	var keys keyPrefetch
+	defer keys.end()
+	_, dlCtx := withFinalAttemptCaps(t.Context())
+	_, _ = d.downloadSelectedEnhancedMediaWithBackend(
+		dlCtx,
+		probe,
+		selectedDownloadMedia{
+			songID: "s-cap",
+			info:   selectedMediaInfo{MediaURI: "https://cdn.test/seg.mp4", Keys: []string{"skd://itunes.apple.com/P1/s1/e1"}},
+		},
+		"alac",
+		"owner-1",
+		t.TempDir()+"/out.m4a",
+		&keys,
+		run.stageSetter(t.Context()),
+	)
+	gotKeyCap := <-keyCapCh
+	if gotKeyCap != 0 || fetchCap != 1 {
+		t.Fatalf("final attempt caps: keyPrefetch=%d transfer=%d, want 0 and 1", gotKeyCap, fetchCap)
+	}
+}
+
+type finalAttemptKeyAndTransferProbe struct {
+	mediaBackend
+	onPrefetchKeys func(context.Context)
+	onFetch        func(context.Context)
+}
+
+func (p *finalAttemptKeyAndTransferProbe) prefetchKeys(ctx context.Context, _ string, _ []string) (bool, error) {
+	p.onPrefetchKeys(ctx)
+	return false, errors.New("fps 429")
+}
+
+func (p *finalAttemptKeyAndTransferProbe) fetch(ctx context.Context, _ fetchRequest, _ transferProgress) (encryptedMedia, error) {
+	p.onFetch(ctx)
+	return encryptedMedia{}, errors.New("stop after probe")
 }

@@ -534,3 +534,44 @@ func TestFetchCoverStagedHedgingAndRedactedDiagnostics(t *testing.T) {
 		t.Fatalf("fast unhedged cover should not emit extra diagnostic entry, got %d", len(entriesAfter))
 	}
 }
+
+func TestFetchCoverSerialFallbackPastMultipleRefusedEdges(t *testing.T) {
+	t.Parallel()
+	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "third-edge-cover-ok")
+	}))
+	defer goodSrv.Close()
+
+	goodAddr := goodSrv.Listener.Addr().String()
+	const (
+		deadIP1 = "198.51.100.21"
+		deadIP2 = "198.51.100.22"
+		goodIP  = "198.51.100.23"
+	)
+
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if host == goodIP {
+			return (&net.Dialer{}).DialContext(ctx, network, goodAddr)
+		}
+		return nil, errors.New("connection refused")
+	}
+	lookup := func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP(deadIP1)},
+			{IP: net.ParseIP(deadIP2)},
+			{IP: net.ParseIP(goodIP)},
+		}, nil
+	}
+
+	client := newTestCatalogClient(config.CatalogConfig{}, nil)
+	client.artworkEdge = cdnhttp.NewCoverEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialContext:  baseDial,
+		LookupIPAddr: lookup,
+	}, cdnhttp.CoverIPPoolOptions{})
+
+	data, err := client.FetchCover(t.Context(), []string{"http://cdn.refused.test/img/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
+	if err != nil || string(data) != "third-edge-cover-ok" {
+		t.Fatalf("FetchCover() = (%q, %v), want (third-edge-cover-ok, nil)", data, err)
+	}
+}

@@ -11,6 +11,10 @@ var (
 	// or https://token@wrapper.example.com.
 	urlUserInfoRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?|ftp|wss?)://)([^\s/@"'<>]+@)`)
 
+	// urlQueryRe redacts URL query strings (such as signed parameters or tokens)
+	// while keeping the scheme, host, and path readable for diagnostics.
+	urlQueryRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?|ftp|wss?)://[^\s"'<>?#]+)\?[^\s"'<>#]+`)
+
 	// bearerRe redacts Bearer tokens in headers or error text.
 	bearerRe = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
 
@@ -37,6 +41,7 @@ func RedactString(s string) string {
 		return s
 	}
 	s = urlUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
+	s = urlQueryRe.ReplaceAllString(s, "${1}?[REDACTED]")
 	s = bearerRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = headerSecretRe.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	s = jwtRe.ReplaceAllString(s, "[REDACTED_JWT]")
