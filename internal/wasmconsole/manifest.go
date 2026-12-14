@@ -1,0 +1,119 @@
+// Package wasmconsole manages and serves the optional Beta WebAssembly
+// console (the MyGo desktop UI compiled for js/wasm) under /wasm/.
+//
+// The bundle lives outside the amdl binary: either in an explicit directory
+// (--wasm-dir / AMDL_WASM_DIR) or downloaded on demand into the backend's data
+// directory the first time a user enables it from the classic web console.
+package wasmconsole
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// SchemaVersion is the bundle manifest format version supported by this build.
+const SchemaVersion = 1
+
+// ManifestName is the metadata filename written at the root of a WASM bundle.
+const ManifestName = "manifest.json"
+
+// Manifest describes a built WASM console bundle on disk.
+type Manifest struct {
+	SchemaVersion int    `json:"schema_version"`
+	Version       string `json:"version"`
+	Commit        string `json:"commit,omitempty"`
+	BuildDate     string `json:"build_date,omitempty"`
+	WASMFile      string `json:"wasm_file"`
+	WASMGzipFile  string `json:"wasm_gzip_file"`
+	WASMBrotli    string `json:"wasm_brotli_file,omitempty"`
+	WASMSha256    string `json:"wasm_sha256,omitempty"`
+	WASMRawBytes  int64  `json:"wasm_raw_bytes,omitempty"`
+	WASMGzipBytes int64  `json:"wasm_gzip_bytes,omitempty"`
+	LoaderFile    string `json:"loader_file"`
+	BootJSFile    string `json:"boot_js_file"`
+	BootCSSFile   string `json:"boot_css_file"`
+	IconFile      string `json:"icon_file,omitempty"`
+}
+
+// LoadManifest reads and validates manifest.json from dir, confirming that
+// every referenced asset exists as a regular file inside dir.
+func LoadManifest(dir string) (Manifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, ManifestName))
+	if err != nil {
+		return Manifest{}, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Manifest{}, fmt.Errorf("parse %s: %w", ManifestName, err)
+	}
+	if err := m.Validate(dir); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
+// Validate checks manifest fields and confirms referenced files exist in dir.
+func (m Manifest) Validate(dir string) error {
+	if m.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("unsupported wasm bundle schema_version %d (want %d)", m.SchemaVersion, SchemaVersion)
+	}
+	required := []struct {
+		field string
+		name  string
+	}{
+		{"wasm_file", m.WASMFile},
+		{"wasm_gzip_file", m.WASMGzipFile},
+		{"loader_file", m.LoaderFile},
+		{"boot_js_file", m.BootJSFile},
+		{"boot_css_file", m.BootCSSFile},
+	}
+	for _, r := range required {
+		if !isSafeAssetName(r.name) {
+			return fmt.Errorf("invalid %s %q", r.field, r.name)
+		}
+	}
+	if m.WASMBrotli != "" && !isSafeAssetName(m.WASMBrotli) {
+		return fmt.Errorf("invalid wasm_brotli_file %q", m.WASMBrotli)
+	}
+	if m.IconFile != "" && !isSafeAssetName(m.IconFile) {
+		return fmt.Errorf("invalid icon_file %q", m.IconFile)
+	}
+	if dir == "" {
+		return nil
+	}
+	files := []string{"index.html", m.WASMGzipFile, m.LoaderFile, m.BootJSFile, m.BootCSSFile}
+	if m.WASMBrotli != "" {
+		files = append(files, m.WASMBrotli)
+	}
+	if m.IconFile != "" {
+		files = append(files, m.IconFile)
+	}
+	for _, f := range files {
+		info, err := os.Stat(filepath.Join(dir, f))
+		if err != nil {
+			return fmt.Errorf("missing bundle file %s: %w", f, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("bundle entry %s is not a regular file", f)
+		}
+	}
+	return nil
+}
+
+// isSafeAssetName ensures a manifest filename is a flat, clean relative file
+// name inside the bundle directory with no path separators or traversal.
+func isSafeAssetName(name string) bool {
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return false
+	}
+	return fs.ValidPath(name)
+}
+
+// ArchiveName returns the release archive filename for version.
+func ArchiveName(version string) string {
+	return "amdl-wasm_" + version + ".tar.gz"
+}

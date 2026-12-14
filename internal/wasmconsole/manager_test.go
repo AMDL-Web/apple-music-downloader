@@ -1,0 +1,279 @@
+package wasmconsole
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeFakeBundle(t *testing.T, dir, version string, rawWASM []byte) Manifest {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write(rawWASM); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(rawWASM)
+	sumHex := hex.EncodeToString(sum[:])
+	short := sumHex[:12]
+
+	m := Manifest{
+		SchemaVersion: SchemaVersion,
+		Version:       version,
+		WASMFile:      "amdl-desktop." + short + ".wasm",
+		WASMGzipFile:  "amdl-desktop." + short + ".wasm.gz",
+		WASMSha256:    sumHex,
+		WASMRawBytes:  int64(len(rawWASM)),
+		WASMGzipBytes: int64(gzBuf.Len()),
+		LoaderFile:    "wasm_exec.111111111111.js",
+		BootJSFile:    "boot.222222222222.js",
+		BootCSSFile:   "boot.333333333333.css",
+		IconFile:      "icon.444444444444.png",
+	}
+	files := map[string][]byte{
+		"index.html":    []byte("<!doctype html><title>AMDL</title>"),
+		m.WASMGzipFile:  gzBuf.Bytes(),
+		m.LoaderFile:    []byte("// wasm_exec"),
+		m.BootJSFile:    []byte("// boot"),
+		m.BootCSSFile:   []byte("body{margin:0}"),
+		m.IconFile:      []byte{0x89, 'P', 'N', 'G'},
+		ManifestName:    mustMarshalJSON(t, m),
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m
+}
+
+func mustMarshalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func packTarGz(t *testing.T, srcDir string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		body, err := os.ReadFile(filepath.Join(srcDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.WriteHeader(&tar.Header{
+			Name: e.Name(),
+			Mode: 0o644,
+			Size: int64(len(body)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestHandlerServesGzipAndFallbackAndCSP(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rawWASM := append([]byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}, bytes.Repeat([]byte("hello-wasm-"), 128)...)
+	m := writeFakeBundle(t, dir, "v2.6.0", rawWASM)
+
+	mgr := NewManager(Options{Version: "v2.6.0", CustomDir: dir})
+	defer mgr.Close()
+	if !mgr.Ready() {
+		t.Fatal("expected manager Ready() for valid custom dir")
+	}
+
+	h := http.StripPrefix("/wasm", mgr.Handler())
+
+	// 1. index.html carries CSP and no-cache.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /wasm/ = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "'wasm-unsafe-eval'") || !strings.Contains(got, "media-src 'self' https: blob:") {
+		t.Fatalf("unexpected CSP: %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("index Cache-Control = %q, want no-cache", got)
+	}
+
+	// 2. .wasm with Accept-Encoding: gzip serves pre-compressed gzip stream directly.
+	req := httptest.NewRequest(http.MethodGet, "/wasm/"+m.WASMFile, nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET wasm (gzip) = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/wasm" {
+		t.Fatalf("Content-Type = %q, want application/wasm", got)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Fatalf("wasm Cache-Control = %q, want immutable", got)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("gunzip response: %v", err)
+	}
+	gotRaw, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || !bytes.Equal(gotRaw, rawWASM) {
+		t.Fatalf("decompressed wasm mismatch (err=%v, len=%d)", err, len(gotRaw))
+	}
+
+	// 3. .wasm without Accept-Encoding decompresses on the fly.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/"+m.WASMFile, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET wasm (plain) = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("plain Content-Encoding = %q, want empty", got)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), rawWASM) {
+		t.Fatalf("plain wasm body mismatch")
+	}
+
+	// 4. manifest.json is not exposed publicly.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/"+ManifestName, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET manifest.json = %d, want 404", rec.Code)
+	}
+}
+
+func TestOnDemandInstallAndVersionMismatch(t *testing.T) {
+	t.Parallel()
+	const ver = "v2.6.0"
+	bundleSrc := t.TempDir()
+	rawWASM := []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00, 0x09, 0x08}
+	writeFakeBundle(t, bundleSrc, ver, rawWASM)
+	archiveBytes := packTarGz(t, bundleSrc)
+	sum := sha256.Sum256(archiveBytes)
+	archiveName := ArchiveName(ver)
+	sumsBody := hex.EncodeToString(sum[:]) + "  " + archiveName + "\n"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + ver + "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsBody))
+		case "/" + ver + "/" + archiveName:
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	managed := filepath.Join(t.TempDir(), "wasm")
+	mgr := NewManager(Options{
+		Version:    ver,
+		ManagedDir: managed,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	defer mgr.Close()
+
+	// Before install: not_installed, and GET /wasm/ redirects to ../console/.
+	st := mgr.Status()
+	if st.State != StateNotInstalled || !st.CanInstall {
+		t.Fatalf("initial status = %+v, want not_installed + can_install", st)
+	}
+	rec := httptest.NewRecorder()
+	http.StripPrefix("/wasm", mgr.Handler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "../console/" {
+		t.Fatalf("uninstalled GET /wasm/ = %d loc=%q, want 302 ../console/", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Start on-demand install and wait until ready.
+	if _, err := mgr.StartInstall(context.Background()); err != nil {
+		t.Fatalf("StartInstall: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st = mgr.Status()
+		if st.State == StateReady {
+			break
+		}
+		if st.State == StateError {
+			t.Fatalf("install failed: %s", st.Error)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st.State != StateReady || st.InstalledVersion != ver {
+		t.Fatalf("final status = %+v, want ready (%s)", st, ver)
+	}
+
+	// Simulate backend upgrade to v2.7.0: old v2.6.0 bundle reports update_available.
+	mgrUpgraded := NewManager(Options{
+		Version:    "v2.7.0",
+		ManagedDir: managed,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	defer mgrUpgraded.Close()
+	if st2 := mgrUpgraded.Status(); st2.State != StateUpdateAvailable || st2.InstalledVersion != ver {
+		t.Fatalf("upgraded status = %+v, want update_available with installed=%s", st2, ver)
+	}
+}
+
+func TestIsReleaseVersion(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		v    string
+		want bool
+	}{
+		{"v2.6.0", true},
+		{"v2.6.0-rc.1", true},
+		{"dev", false},
+		{"v2.5.4-12-gabcdef0", false},
+		{"v2.6.0-dirty", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isReleaseVersion(tc.v); got != tc.want {
+			t.Errorf("isReleaseVersion(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+}
