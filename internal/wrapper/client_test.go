@@ -218,7 +218,7 @@ func TestExhaustedLocalAccountsFallBackToRemoteOrRecoverWhenRetried(t *testing.T
 
 	c, err := Open(t.TempDir(), OpenOptions{
 		KeyCacheDir: t.TempDir(),
-		Wrapper:     config.WrapperConfig{Address: srv.URL},
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -526,7 +526,7 @@ func TestWithRegionRoutingAndExclusionWithStorefrontNamedIDs(t *testing.T) {
 	var expiredIDs []string
 	c, err := Open(t.TempDir(), OpenOptions{
 		KeyCacheDir: t.TempDir(),
-		Wrapper:     config.WrapperConfig{Address: srv.URL},
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

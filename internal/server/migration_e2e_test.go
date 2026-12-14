@@ -365,14 +365,16 @@ entries:
 		srv1.stop(t)
 		t.Fatalf("GET /config = %d %s", code, rawCfg)
 	}
-	// Secrets must be redacted in API response while migrated into amdl.db.
-	if strings.Contains(string(rawCfg), "super-secret-wrapper-token") || strings.Contains(string(rawCfg), "user:pass@") {
+	// Proxy passwords stay redacted in GET /config, while wrapper.token is
+	// returned verbatim for local Settings reveal/edit (diagnostic ZIP exports
+	// still redact wrapper.token separately).
+	if strings.Contains(string(rawCfg), "user:pass@") {
 		srv1.stop(t)
-		t.Fatalf("secrets leaked unredacted in GET /config: %s", rawCfg)
+		t.Fatalf("proxy password leaked unredacted in GET /config: %s", rawCfg)
 	}
-	if !strings.Contains(string(rawCfg), `"token":"..."`) {
+	if !strings.Contains(string(rawCfg), `"token":"super-secret-wrapper-token"`) {
 		srv1.stop(t)
-		t.Fatalf("expected redacted wrapper.token in GET /config: %s", rawCfg)
+		t.Fatalf("expected migrated wrapper.token in GET /config: %s", rawCfg)
 	}
 	code, rawHooks := apiCall(t, http.MethodGet, srv1.base+"/api/v1/hooks", "")
 	if code != http.StatusOK || !strings.Contains(string(rawHooks), `"jellyfin-scan"`) {

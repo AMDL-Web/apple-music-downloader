@@ -302,12 +302,19 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 	ui.TakeTurn(t)
 
 	t.Run("embedded tags", func(t *testing.T) {
+		// Disable async sidebar cover decoding so a background thumbnail
+		// fade-in cannot race with full-frame pixel comparison during noFlash.
 		a, until := demoApp(t)
+		a.Art = nil
 		a.GoSettings("files")
 		tt := stillTester(a.View, 1280, 1750)
 		defer tt.Close()
 		tt.Frame()
-		until(func() bool { return a.Store.Config.Values != nil })
+		until(func() bool {
+			return a.Store.Config.Values != nil &&
+				a.Store.Conn.Phase == client.Live &&
+				!a.Store.Server.Read.IsZero()
+		})
 		for range 6 {
 			tt.Frame()
 		}

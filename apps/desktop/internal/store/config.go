@@ -244,19 +244,29 @@ func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
 	return true
 }
 
-// SetRemoteWrapper saves wrapper.address and optional wrapper.token atomically.
+// SetRemoteWrapper saves wrapper.address and optional wrapper.token atomically,
+// enabling the remote wrapper unless wrapper.enabled is locked by an override.
 func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 	patch := map[string]any{"address": address}
+	if s.Config.LockedBy("wrapper.enabled") == "" {
+		patch["enabled"] = true
+	}
 	if token != "" {
 		patch["token"] = token
 	}
 	s.saveRemoteWrapper(patch, done)
 }
 
-// ClearRemoteWrapper clears both wrapper.address and wrapper.token in one PUT.
+// ClearRemoteWrapper clears both wrapper.address and wrapper.token in one PUT,
+// and restores wrapper.enabled to true if it was paused and unlocked so the
+// next configured address activates immediately.
 func (s *Store) ClearRemoteWrapper() {
 	s.Config.ClearProbe("wrapper.address")
-	s.saveRemoteWrapper(map[string]any{"address": "", "token": ""}, nil)
+	patch := map[string]any{"address": "", "token": ""}
+	if enabled, ok := s.Config.Value("wrapper.enabled").(bool); ok && !enabled && s.Config.LockedBy("wrapper.enabled") == "" {
+		patch["enabled"] = true
+	}
+	s.saveRemoteWrapper(patch, nil)
 }
 
 func (s *Store) saveRemoteWrapper(patch map[string]any, done func(string)) {
@@ -278,6 +288,14 @@ func (s *Store) saveRemoteWrapper(patch map[string]any, done func(string)) {
 		delete(cf.saves, "wrapper.token")
 		delete(cf.Saving, "wrapper.token")
 		delete(cf.sent, "wrapper.token")
+	}
+	if _, hasEnabled := patch["enabled"]; hasEnabled {
+		cf.ForgetRefusal("wrapper.enabled")
+		delete(cf.queued, "wrapper.enabled")
+		delete(cf.pending, "wrapper.enabled")
+		delete(cf.saves, "wrapper.enabled")
+		delete(cf.Saving, "wrapper.enabled")
+		delete(cf.sent, "wrapper.enabled")
 	}
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
@@ -482,6 +500,9 @@ func (s *Store) sendConfig(key, section, leaf string, v any, seq uint64) {
 				return
 			}
 			current := cf.acceptWrite(seq, ans)
+			if key == "wrapper.address" {
+				cf.ForgetRefusal("wrapper.token")
+			}
 			// Folders and switches show in the server's state, such as
 			// the free space of a new downloads folder.
 			if key == "download.downloads_dir" || key == "download.temp_dir" {

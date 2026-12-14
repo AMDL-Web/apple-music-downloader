@@ -76,6 +76,7 @@
     },
     "wrapper": {
       "address": "",
+      "enabled": true,
       "timeout_seconds": 30,
       "token": ""
     }

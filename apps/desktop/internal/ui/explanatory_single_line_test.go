@@ -435,6 +435,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("sync-guide-continue", locales.SyncGuideContinueOldDesc(), 428, 12, 1.45)
 
 			// --- 5. Account Notices & Storage Advice Cards (742px / 738px, fs 12) ---
+			assertOneLineInBox("remote-wrapper-paused-detail", locales.RemoteWrapperPausedDetail(), 520, 11.5, 1.45)
 			assertOneLineInBox("account-notice-limit", locales.AccountNoticeDeviceLimit(), 742, 12, 1.45)
 			assertOneLineInBox("account-notice-login", locales.AccountNoticeNeedsLogin(), 742, 12, 1.45)
 			for name, txt := range map[string]string{

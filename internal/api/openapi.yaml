@@ -4795,6 +4795,12 @@ components:
         wrapper:
           type: object
           properties:
+            enabled:
+              type: boolean
+              description: >-
+                Whether the configured remote wrapper is active (default true).
+                Turn off to pause remote decryption while keeping wrapper.address
+                and wrapper.token saved.
             address:
               type: string
               description: >-

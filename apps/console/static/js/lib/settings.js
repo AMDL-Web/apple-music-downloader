@@ -95,6 +95,15 @@ export const FIELDS = [
     patternHint: 'Write a language tag, for example ko-KR.',
   },
   {
+    key: 'wrapper.enabled',
+    section: 'account',
+    group: 'wrapper',
+    type: 'switch',
+    label: 'Enable remote wrapper',
+    help: 'Turn off to pause remote decryption while keeping the URL and token.',
+    defaultValue: true,
+  },
+  {
     key: 'wrapper.address',
     section: 'account',
     group: 'wrapper',
@@ -648,6 +657,7 @@ const usesLyricsDefault = (override) => (v) => v('download.embed_lyrics') === tr
 // Fields that apply only while another value allows them: shown disabled,
 // never hidden, so the section keeps its height when a switch flips.
 const REQUIRES = {
+  'wrapper.enabled': (v) => String(v('wrapper.address') || '').trim() !== '',
   'download.alac_escape_repair': (v) => v('download.check_integrity') === true,
   'library_sync.interval_minutes': (v) => v('library_sync.enabled') === true,
   'download.alac_max_sample_rate': (v) => has(v('download.quality_priority'), 'alac'),

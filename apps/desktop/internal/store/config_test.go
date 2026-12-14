@@ -748,3 +748,50 @@ func TestClearRemoteWrapperDiscardsQueuedTokenSave(t *testing.T) {
 		t.Fatalf("client wrapper.token = %v, want empty", got)
 	}
 }
+
+func TestClearRemoteWrapperRestoresEnabledWhenPaused(t *testing.T) {
+	t.Parallel()
+	var (
+		mu       sync.Mutex
+		gotPatch map[string]any
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			var body struct {
+				Wrapper map[string]any `json:"wrapper"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotPatch = body.Wrapper
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"config":    map[string]any{"wrapper": map[string]any{"enabled": true, "address": "", "token": ""}},
+				"persisted": true,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"config":    map[string]any{"wrapper": map[string]any{"enabled": false, "address": "https://wrapper.example.com", "token": "secret"}},
+				"persisted": true,
+			})
+		default:
+			testkit.Reply(w, http.StatusOK, map[string]any{})
+		}
+	})
+	s, settle := live(t, mux)
+	s.WatchConfig()
+	settle(func() bool { return s.Config.Values != nil })
+
+	s.ClearRemoteWrapper()
+	settle(func() bool { return !s.Config.Saving["wrapper.address"] })
+
+	mu.Lock()
+	patch := gotPatch
+	mu.Unlock()
+	if patch["address"] != "" || patch["token"] != "" || patch["enabled"] != true {
+		t.Fatalf("ClearRemoteWrapper patch = %v, want address=\"\" token=\"\" enabled=true", patch)
+	}
+	if got := s.Config.Value("wrapper.enabled"); got != true {
+		t.Fatalf("wrapper.enabled after clear = %v, want true", got)
+	}
+}
