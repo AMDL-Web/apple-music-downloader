@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,9 +55,18 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	a.Sync()
 
 	const scale = 2
-	// Width 1106 (matching a 2212px @2x macOS window) keeps Queue Hero title on
-	// 2 lines ("Cosmic Princess" / "Kaguya!") and Detail Page title on 1 line.
-	tt := ui.NewTester(a.View, 1106, 800)
+	// Derive window width from the active platform font's 42pt title width so
+	// the queue hero column (~winW - 700) always wraps "Cosmic Princess Kaguya!"
+	// onto 2 lines while the wider detail page hero (~winW - 564) keeps it on
+	// 1 line at 36pt across Linux (DejaVu/Adwaita), macOS (SF Pro), and Windows.
+	const title = "Cosmic Princess Kaguya!"
+	var w42 float32
+	stillTester(func() {
+		w42 = titleWidth(title, heroTitle)
+	}, 600, 100).Frame()
+	winW := max(float32(900), float32(math.Round(float64(w42)*0.80+700)))
+
+	tt := ui.NewTester(a.View, winW, 800)
 	tt.SetScale(scale)
 	tt.SetDark(true)
 	if locale != "" {
@@ -66,9 +76,19 @@ func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 		tt.Advance(20 * time.Millisecond)
 	}
 
-	heroTitleBox, ok := tt.Find("Cosmic Princess\nKaguya!")
-	if !ok {
-		t.Fatalf("expected 2-line queue hero title, texts=%q", tt.Texts())
+	var heroTitleBox ui.Rect
+	foundWrapped := false
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, "Cosmic") && strings.Contains(txt, "\n") {
+			if r, ok := tt.Find(txt); ok {
+				heroTitleBox = r
+				foundWrapped = true
+				break
+			}
+		}
+	}
+	if !foundWrapped {
+		t.Fatalf("expected 2-line queue hero title at winW=%.0f (w42=%.1f), texts=%q", winW, w42, tt.Texts())
 	}
 
 	pxBox := func(r ui.Rect) (x0, x1, y0, y1 int) {
