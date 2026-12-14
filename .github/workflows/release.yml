@@ -448,7 +448,7 @@ jobs:
         run: |
           set -eu
           ls -la dist
-          test "$(ls dist | wc -l)" -eq 9
+          test "$(ls dist | wc -l)" -eq 10
 
       - name: Upload CLI release files
         uses: actions/upload-artifact@v7
@@ -516,8 +516,8 @@ jobs:
 
           cp staged/cli-dist/* upload/packages/
           cli_count=$(find staged/cli-dist -maxdepth 1 -type f | wc -l)
-          if [ "$cli_count" -ne 9 ]; then
-            echo "::error::expected 9 CLI files, got $cli_count"
+          if [ "$cli_count" -ne 10 ]; then
+            echo "::error::expected 10 CLI/WASM release files, got $cli_count"
             exit 1
           fi
 
