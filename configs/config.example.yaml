@@ -59,11 +59,14 @@ logging:
 
 wrapper:
   # Optional decrypt-only remote wrapper backend (SyngUp/wrapper wrapper-lite, multi-region relays, or
-  # AMDL-Web/native-lite). When address is set, local Apple IDs serve their own storefronts first; storefronts
-  # not covered locally route directly to the remote wrapper. Empty disables remote routing.
+  # AMDL-Web/native-lite). When enabled is true and address is set, local Apple IDs serve their own
+  # storefronts first; storefronts not covered locally route directly to the remote wrapper.
+  # bool: true activates the configured remote wrapper; false pauses remote decryption while keeping
+  # address and token saved. Runtime-mutable; no restart is required.
+  enabled: true
   # string URL: base URL ("http://host:port" or "https://host"), for example "https://wrapper.example.com" or
   # "http://wrapper.lan:12340". Pasting a URL with embedded userinfo such as "https://<key>@wrapper.example.com"
-  # automatically extracts <key> into wrapper.token and redacts it from API views. Runtime-mutable; no restart.
+  # automatically extracts <key> into wrapper.token. Empty disables remote routing. Runtime-mutable; no restart.
   address: ""
   # string: optional Bearer API key sent as "Authorization: Bearer <token>" on every remote wrapper request.
   # Runtime-mutable; no restart is required.

@@ -99,11 +99,17 @@ type LoggingConfig struct {
 
 // WrapperConfig configures an optional decrypt-only remote wrapper backend
 // (SyngUp/wrapper wrapper-lite, multi-region relays, or AMDL-Web/native-lite).
-// When Address is non-empty, ready local Hiro accounts serve their own
-// storefronts first, and storefronts covered only by the remote wrapper route
-// directly to it. Empty Address runs purely in-process. All fields are
-// runtime-mutable and take effect immediately without a server restart.
+// When Enabled is true and Address is non-empty, ready local Hiro accounts
+// serve their own storefronts first, and storefronts covered only by the
+// remote wrapper route directly to it. Setting Enabled to false pauses remote
+// decryption while preserving Address and Token. Empty Address runs purely
+// in-process. All fields are runtime-mutable and take effect immediately
+// without a server restart.
 type WrapperConfig struct {
+	// Enabled toggles whether the configured remote wrapper is active.
+	// Defaults to true so any configured Address works immediately while
+	// allowing users to pause remote decryption without clearing Address/Token.
+	Enabled bool `yaml:"enabled" json:"enabled"`
 	// Address is the remote wrapper base URL ("http://..." or "https://...").
 	// Embedded URL userinfo (such as "https://<key>@wrapper.example.com") is supported
 	// and automatically extracted into Bearer auth. Empty disables remote use.
@@ -351,7 +357,7 @@ func Default() Config {
 		Server:   ServerConfig{Listen: "127.0.0.1:18080"},
 		Database: DatabaseConfig{Path: "data/db/amdl.db"},
 		Logging:  LoggingConfig{Level: "info", Console: true, AccessLog: false, BufferSize: 2000},
-		Wrapper:  WrapperConfig{Address: "", Token: "", TimeoutSeconds: 30},
+		Wrapper:  WrapperConfig{Enabled: true, Address: "", Token: "", TimeoutSeconds: 30},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "",
 			MaxParallelRequests:  16,

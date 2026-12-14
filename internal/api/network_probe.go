@@ -90,7 +90,12 @@ func (s *Server) testNetwork(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "wrapper.address is required to test a remote wrapper")
 			return
 		}
+		if probe := config.NormalizeWrapperConfig(config.WrapperConfig{Address: addr}); probe.Token != "" && (tok == "" || tok == saved.Token) {
+			addr = probe.Address
+			tok = probe.Token
+		}
 		probeCfg := config.NormalizeWrapperConfig(config.WrapperConfig{
+			Enabled:        true,
 			Address:        addr,
 			Token:          tok,
 			TimeoutSeconds: int(networkProbeTimeout.Seconds()),

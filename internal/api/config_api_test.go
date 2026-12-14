@@ -626,3 +626,94 @@ func TestUpdateConfigNormalizesCoverSizeShorthand(t *testing.T) {
 	bad := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"download":{"cover_size":"0"}}`)
 	assertErrorCode(t, bad, http.StatusUnprocessableEntity, CodeInvalidConfig)
 }
+
+func TestUpdateConfigWrapperTokenPlaintextEmbeddedReplaceAndToggle(t *testing.T) {
+	t.Parallel()
+	store := config.NewStore(config.Default())
+	routes := newServer(t, Deps{Config: store}).Routes()
+
+	type wrapperView struct {
+		Config struct {
+			Wrapper struct {
+				Enabled bool   `json:"enabled"`
+				Address string `json:"address"`
+				Token   string `json:"token"`
+			} `json:"wrapper"`
+		} `json:"config"`
+	}
+	decodeWrapper := func(body []byte) wrapperView {
+		t.Helper()
+		var v wrapperView
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		return v
+	}
+
+	// 1. Pasting an embedded-credential URL extracts the token and returns the
+	// real token verbatim in both PUT and GET /config (never "...").
+	const tok1 = "tok_9xK2pL7vQ4mR8nT3"
+	put1 := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"wrapper":{"address":"https://`+tok1+`@wrapper.example.com"}}`)
+	if put1.Code != http.StatusOK {
+		t.Fatalf("PUT embedded URL = %d %s", put1.Code, put1.Body.String())
+	}
+	v1 := decodeWrapper(put1.Body.Bytes())
+	if !v1.Config.Wrapper.Enabled || v1.Config.Wrapper.Address != "https://wrapper.example.com" || v1.Config.Wrapper.Token != tok1 {
+		t.Fatalf("PUT response wrapper = %+v, want enabled=true address=https://wrapper.example.com token=%q", v1.Config.Wrapper, tok1)
+	}
+	get1 := requestJSON(t, routes, http.MethodGet, "/api/v1/config", "")
+	if get1.Code != http.StatusOK {
+		t.Fatalf("GET /config = %d %s", get1.Code, get1.Body.String())
+	}
+	if vg := decodeWrapper(get1.Body.Bytes()); vg.Config.Wrapper.Token != tok1 || vg.Config.Wrapper.Address != "https://wrapper.example.com" {
+		t.Fatalf("GET response wrapper = %+v, want plaintext token %q", vg.Config.Wrapper, tok1)
+	}
+
+	// Diagnostic export view must still redact wrapper.token.
+	redacted, err := redactedConfigView(store.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wv, _ := redacted["wrapper"].(map[string]any); wv["token"] != secretMask {
+		t.Fatalf("redactedConfigView wrapper.token = %v, want %q", wv["token"], secretMask)
+	}
+
+	// 2. Pasting a new embedded-credential URL while an older token is already
+	// saved replaces the old token when wrapper.token was not explicitly edited.
+	const tok2 = "rotated-secret-token-42"
+	put2 := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"wrapper":{"address":"https://`+tok2+`@wrapper2.example.com"}}`)
+	if put2.Code != http.StatusOK {
+		t.Fatalf("PUT replacement embedded URL = %d %s", put2.Code, put2.Body.String())
+	}
+	if v2 := decodeWrapper(put2.Body.Bytes()); v2.Config.Wrapper.Address != "https://wrapper2.example.com" || v2.Config.Wrapper.Token != tok2 {
+		t.Fatalf("replacement wrapper = %+v, want address=https://wrapper2.example.com token=%q", v2.Config.Wrapper, tok2)
+	}
+
+	// 3. Passing an explicit new token alongside a URL with userinfo keeps the explicit token.
+	put3 := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"wrapper":{"address":"https://ignored@wrapper3.example.com","token":"explicit-token"}}`)
+	if put3.Code != http.StatusOK {
+		t.Fatalf("PUT explicit token = %d %s", put3.Code, put3.Body.String())
+	}
+	if v3 := decodeWrapper(put3.Body.Bytes()); v3.Config.Wrapper.Address != "https://wrapper3.example.com" || v3.Config.Wrapper.Token != "explicit-token" {
+		t.Fatalf("explicit token wrapper = %+v", v3.Config.Wrapper)
+	}
+
+	// 4. Pausing via wrapper.enabled=false preserves address and token; re-enabling restores active state.
+	pause := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":false}}`)
+	if pause.Code != http.StatusOK {
+		t.Fatalf("PUT wrapper.enabled=false = %d %s", pause.Code, pause.Body.String())
+	}
+	if vp := decodeWrapper(pause.Body.Bytes()); vp.Config.Wrapper.Enabled || vp.Config.Wrapper.Address != "https://wrapper3.example.com" || vp.Config.Wrapper.Token != "explicit-token" {
+		t.Fatalf("paused wrapper = %+v, want enabled=false with preserved credentials", vp.Config.Wrapper)
+	}
+	resume := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":true}}`)
+	if resume.Code != http.StatusOK {
+		t.Fatalf("PUT wrapper.enabled=true = %d %s", resume.Code, resume.Body.String())
+	}
+	if vr := decodeWrapper(resume.Body.Bytes()); !vr.Config.Wrapper.Enabled || vr.Config.Wrapper.Address != "https://wrapper3.example.com" || vr.Config.Wrapper.Token != "explicit-token" {
+		t.Fatalf("resumed wrapper = %+v, want enabled=true with preserved credentials", vr.Config.Wrapper)
+	}
+}

@@ -70,6 +70,7 @@ func TestHybridAndRemoteWrapperRouting(t *testing.T) {
 	c, err := Open(stateDir, OpenOptions{
 		KeyCacheDir: t.TempDir(),
 		Wrapper: config.WrapperConfig{
+			Enabled: true,
 			Address: addrWithKey,
 		},
 	})
@@ -110,6 +111,30 @@ func TestHybridAndRemoteWrapperRouting(t *testing.T) {
 	}
 	if lyr, err := c.Lyrics(gbCtx, "123", LyricsRequestOptions{Syllable: true}); err != nil || lyr != "<tt>remote</tt>" {
 		t.Fatalf("Lyrics(gb) = (%q, %v)", lyr, err)
+	}
+
+	// Pausing at runtime keeps Address/Token configured while stopping remote routing.
+	if err := c.ConfigureRemote(config.WrapperConfig{
+		Enabled: false,
+		Address: addrWithKey,
+	}); err != nil {
+		t.Fatalf("ConfigureRemote(paused): %v", err)
+	}
+	if !c.TokenSet() {
+		t.Fatal("expected TokenSet() == true while remote wrapper is paused")
+	}
+	stPaused, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status(paused): %v", err)
+	}
+	if stPaused.LoggedIn || len(stPaused.Regions) != 0 {
+		t.Fatalf("paused remote wrapper should not count as logged in: %+v", stPaused)
+	}
+	if stPaused.Remote == nil || !stPaused.Remote.Configured || stPaused.Remote.Active || stPaused.Remote.Ready || strings.Contains(stPaused.Remote.Address, wantToken) {
+		t.Fatalf("unexpected paused remote block: %+v", stPaused.Remote)
+	}
+	if c.UsesRemoteFor(gbCtx) {
+		t.Fatal("expected UsesRemoteFor(gb) == false while remote wrapper is paused")
 	}
 
 	// Clearing address at runtime disables remote routing cleanly.
@@ -165,6 +190,7 @@ func TestHybridRoutesRemoteRegionsFirstAndLocalForUncovered(t *testing.T) {
 	c, err := Open(t.TempDir(), OpenOptions{
 		KeyCacheDir: t.TempDir(),
 		Wrapper: config.WrapperConfig{
+			Enabled: true,
 			Address: srv.URL,
 		},
 	})

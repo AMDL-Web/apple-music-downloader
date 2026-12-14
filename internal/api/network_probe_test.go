@@ -246,3 +246,36 @@ func TestProbeMediaCDNTargetHTTPViaPoolAndServerErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkProbeRemoteWrapperPrefersNewEmbeddedTokenOverSavedToken(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Wrapper.Address = "https://old.wrapper.example.com"
+	cfg.Wrapper.Token = "old-saved-token"
+	var probed config.WrapperConfig
+	srv := newServer(t, Deps{Config: config.NewStore(cfg)})
+	srv.probeRemoteWrapper = func(_ context.Context, w config.WrapperConfig) NetworkTestResult {
+		probed = w
+		return NetworkTestResult{Succeeded: true, LatencyMS: 12}
+	}
+
+	// Client sends a newly pasted URL with embedded token while token box still holds the old saved token.
+	rec := requestJSON(t, srv.Routes(), http.MethodPost, "/api/v1/config/test-network",
+		`{"target":"remote_wrapper","value":"https://new-url-token@new.wrapper.example.com","token":"old-saved-token"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe status = %d %s", rec.Code, rec.Body.String())
+	}
+	if probed.Address != "https://new.wrapper.example.com" || probed.Token != "new-url-token" {
+		t.Fatalf("probed = (%q, %q), want (https://new.wrapper.example.com, new-url-token)", probed.Address, probed.Token)
+	}
+
+	// Explicit unsaved token in token box overrides the URL's embedded token.
+	rec2 := requestJSON(t, srv.Routes(), http.MethodPost, "/api/v1/config/test-network",
+		`{"target":"remote_wrapper","value":"https://new-url-token@new.wrapper.example.com","token":"typed-override-token"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("probe explicit status = %d %s", rec2.Code, rec2.Body.String())
+	}
+	if probed.Address != "https://new.wrapper.example.com" || probed.Token != "typed-override-token" {
+		t.Fatalf("probed explicit = (%q, %q), want (https://new.wrapper.example.com, typed-override-token)", probed.Address, probed.Token)
+	}
+}

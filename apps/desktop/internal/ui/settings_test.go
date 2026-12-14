@@ -728,15 +728,59 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	}
 	a.Store.Config.Values = map[string]any{
 		"catalog": map[string]any{"default_storefront": "cn", "language": ""},
-		"wrapper": map[string]any{"address": "https://wrapper.example.com", "token": "..."},
+		"wrapper": map[string]any{"enabled": true, "address": "https://wrapper.example.com", "token": "tok_9xK2pL7vQ4mR8nT3"},
 	}
 	tt := ui.NewTester(a.View, 1280, 1400)
+	defer tt.Close()
 	tt.Frame()
 	if !tt.HasText("Connected") || !tt.HasText("aes128cbc") || !tt.HasText("Clear") {
 		t.Fatalf("remote wrapper status missing: %q", tt.Texts())
 	}
 	if tt.HasText("Log out…") || tt.HasText("Apple ID") {
 		t.Fatalf("remote-only mode should not show local Apple ID login/logout: %q", tt.Texts())
+	}
+
+	// Clicking the token eye button toggles password masking off (Show -> Hide)
+	// while the input carries the real saved token rather than "...".
+	if err := tt.Click(locales.ActionShow()); err != nil {
+		t.Fatalf("click token eye: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.ActionHide()) {
+		t.Fatalf("token eye button did not flip to Hide: %q", tt.Texts())
+	}
+	if got := valueText(a.configVal("wrapper.token")); got != "tok_9xK2pL7vQ4mR8nT3" {
+		t.Fatalf("wrapper.token value = %q, want real token", got)
+	}
+
+	// Pausing via the status-row switch preserves address/token and keeps the
+	// fields below locked at the exact same Y coordinate (0px vertical jitter).
+	beforeAddr, ok := tt.Find(locales.FieldWrapperAddressLabel())
+	if !ok {
+		t.Fatalf("wrapper address label not found")
+	}
+	if err := tt.Click(locales.FieldWrapperEnabledLabel()); err != nil {
+		t.Fatalf("click wrapper.enabled toggle: %v", err)
+	}
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = false
+	a.Store.Server.Wrapper.Remote.Active = false
+	a.Store.Server.Wrapper.Remote.Ready = false
+	a.Store.Server.Wrapper.Remote.Regions = nil
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.RemoteWrapperPaused()) || !tt.HasText(locales.RemoteWrapperPausedDetail()) {
+		t.Fatalf("paused remote wrapper status missing: %q", tt.Texts())
+	}
+	if valueText(a.configVal("wrapper.address")) != "https://wrapper.example.com" || valueText(a.configVal("wrapper.token")) != "tok_9xK2pL7vQ4mR8nT3" {
+		t.Fatalf("pausing must preserve address and token: addr=%q tok=%q",
+			valueText(a.configVal("wrapper.address")), valueText(a.configVal("wrapper.token")))
+	}
+	afterAddr, ok := tt.Find(locales.FieldWrapperAddressLabel())
+	if !ok {
+		t.Fatalf("wrapper address label missing after pause")
+	}
+	if diff := afterAddr.Y - beforeAddr.Y; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("wrapper address shifted vertically on pause: beforeY=%.1f afterY=%.1f", beforeAddr.Y, afterAddr.Y)
 	}
 }
 

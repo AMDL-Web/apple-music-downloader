@@ -510,7 +510,7 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 	}
 	norm := config.NormalizeWrapperConfig(cfg)
 	var nextRemote *amwrapper.Client
-	if norm.Address != "" {
+	if norm.Address != "" && norm.Enabled {
 		var ks amwrapper.KeyStore
 		if c.mgr != nil {
 			ks = c.mgr.KeyStore()
@@ -1089,6 +1089,14 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 				out.Regions = mergeRegions(out.Regions, rst.Regions)
 				out.LoggedIn = true
 			}
+		}
+	} else if cfg.Address != "" {
+		out.Remote = &RemoteStatus{
+			Configured: true,
+			Active:     false,
+			Address:    config.RedactWrapperAddress(cfg.Address),
+			Ready:      false,
+			Regions:    []string{},
 		}
 	}
 	return out, nil

@@ -344,6 +344,10 @@ func FieldGroupRemoteWrapper() string {
 	return pickLang("Remote wrapper (decryption backend)", "远程 Wrapper（解密后端）", "遠端 Wrapper（解密後端）", "リモート Wrapper（復号バックエンド）")
 }
 
+func FieldWrapperEnabledLabel() string {
+	return pickLang("Use remote wrapper", "启用远程 Wrapper", "啟用遠端 Wrapper", "リモート Wrapper を有効にする")
+}
+
 func FieldWrapperAddressLabel() string {
 	return pickLang("Remote wrapper URL", "远程 Wrapper 地址", "遠端 Wrapper 位址", "リモート Wrapper URL")
 }
@@ -358,6 +362,10 @@ func RemoteWrapperConnected() string {
 
 func RemoteWrapperPaused() string {
 	return pickLang("Paused", "已暂停", "已暫停", "一時停止")
+}
+
+func RemoteWrapperPausedDetail() string {
+	return pickLang("Saved address and token are kept", "已保留地址与密钥", "已保留位址與金鑰", "アドレスとトークンは保持されます")
 }
 
 func RemoteWrapperUnavailable() string {

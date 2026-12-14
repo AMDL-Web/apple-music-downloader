@@ -78,8 +78,11 @@ func (s *Server) lockedKeys() map[string]string {
 	return s.cfg.LockedKeys()
 }
 
-// redactedConfigView builds the mutable config view with secrets masked.
-func redactedConfigView(cfg config.Config) (map[string]any, error) {
+// configView builds the mutable config view returned by GET/PUT/reload
+// /api/v1/config. Embedded URL credentials in wrapper.address and
+// catalog.proxy are redacted, while wrapper.token is returned verbatim so
+// local clients can reveal and edit it in place.
+func configView(cfg config.Config) (map[string]any, error) {
 	view, err := config.MutableView(cfg)
 	if err != nil {
 		return nil, err
@@ -87,13 +90,6 @@ func redactedConfigView(cfg config.Config) (map[string]any, error) {
 	if wrapperView, ok := view["wrapper"].(map[string]any); ok {
 		if _, ok := wrapperView["address"]; ok {
 			wrapperView["address"] = config.RedactWrapperAddress(cfg.Wrapper.Address)
-		}
-		if _, ok := wrapperView["token"]; ok {
-			if cfg.Wrapper.Token != "" {
-				wrapperView["token"] = secretMask
-			} else {
-				wrapperView["token"] = ""
-			}
 		}
 	}
 	if catalogView, ok := view["catalog"].(map[string]any); ok {
@@ -104,11 +100,29 @@ func redactedConfigView(cfg config.Config) (map[string]any, error) {
 	return view, nil
 }
 
+// redactedConfigView builds the mutable config view with all secrets masked
+// (including wrapper.token), for shareable diagnostic exports.
+func redactedConfigView(cfg config.Config) (map[string]any, error) {
+	view, err := configView(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if wrapperView, ok := view["wrapper"].(map[string]any); ok {
+		if _, ok := wrapperView["token"]; ok {
+			if cfg.Wrapper.Token != "" {
+				wrapperView["token"] = secretMask
+			} else {
+				wrapperView["token"] = ""
+			}
+		}
+	}
+	return view, nil
+}
+
 // writeConfigResponse answers GET, PUT and POST /config/reload alike: the
-// ConfigResponse schema for cfg, the configuration as saved, with
-// wrapper.token hidden.
+// ConfigResponse schema for cfg, the configuration as saved.
 func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, reloadErr error) {
-	view, err := redactedConfigView(cfg)
+	view, err := configView(cfg)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "render config: "+err.Error())
 		return
@@ -182,7 +196,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		tokLocked := lockedMap["wrapper.token"] != ""
 		addrChanged := merged.Wrapper.Address != current.Wrapper.Address
 		tokChanged := merged.Wrapper.Token != current.Wrapper.Token
-		if !addrLocked && addrChanged && merged.Wrapper.Address != "" && (tokenWasMasked || strings.TrimSpace(merged.Wrapper.Token) == "") {
+		if !addrLocked && !tokLocked && addrChanged && merged.Wrapper.Address != "" && (!tokChanged || strings.TrimSpace(merged.Wrapper.Token) == "") {
 			probe := config.NormalizeWrapperConfig(config.WrapperConfig{Address: merged.Wrapper.Address})
 			if probe.Token != "" {
 				merged.Wrapper.Token = probe.Token

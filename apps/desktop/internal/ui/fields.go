@@ -197,6 +197,7 @@ var configFields = []configField{
 			{value: "zh-Hant_TW", labelFn: locales.FieldCatalogLangZhHant},
 		},
 		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint},
+	{key: "wrapper.enabled", section: "account", group: "Remote wrapper", kind: fieldSwitch, labelFn: locales.FieldWrapperEnabledLabel},
 	{key: "wrapper.address", section: "account", group: "Remote wrapper", kind: fieldText, labelFn: locales.FieldWrapperAddressLabel,
 		placeholder: "https://wrapper.example.com", probeTarget: "remote_wrapper"},
 	{key: "wrapper.token", section: "account", group: "Remote wrapper", kind: fieldToken, labelFn: locales.FieldRemoteWrapperTokenLabel},
