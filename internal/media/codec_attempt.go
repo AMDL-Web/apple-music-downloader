@@ -219,11 +219,15 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts int, set publishStage) error {
 	d, item := r.d, &r.item
 	codecName := strings.ToUpper(attempt.codec)
-	// Leave segment recovery enabled while retries remain. The final try
-	// and any subsequent fallback probes get one Store/CDN attempt each.
-	fetchCtx := ctx
+	// Leave full recovery enabled while retries remain. On the final try (and
+	// fallback probes), cap control-plane selection to 0 extra retries so 429s
+	// are not amplified across codecs, while keeping 1 in-place Range segment
+	// retry on the data plane so one transient EOF does not scrap a large track.
+	selectCtx := ctx
+	dlCtx := ctx
 	if n == attempts {
-		fetchCtx = schedule.WithMaxRetries(ctx, 0)
+		selectCtx = schedule.WithMaxRetries(ctx, 0)
+		dlCtx = schedule.WithMaxRetries(ctx, 1)
 	}
 	// When the output path does not depend on codec/quality (the default
 	// template on playlists/stations where early placement skip did not run)
@@ -248,7 +252,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Selecting %s (%d/%d)", codecName, n, attempts))
 	selectStart := time.Now()
 	selectSpan := logging.BeginPerfSpan(ctx, d.logger, "select_stream", "codec", attempt.codec)
-	selected, err := d.selectEnhancedMedia(fetchCtx, r.job, item, r.song, attempt.codec, r.reporter, set)
+	selected, err := d.selectEnhancedMedia(selectCtx, r.job, item, r.song, attempt.codec, r.reporter, set)
 	r.timings.selectStream += time.Since(selectStart)
 	if err != nil {
 		selectSpan.End("err", err.Error())
@@ -270,7 +274,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
 	attempt.checkpointKey = attempt.outPath
 	dlStart := time.Now()
-	selected, err = d.downloadSelectedEnhancedMediaWithBackend(fetchCtx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
+	selected, err = d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
 	r.timings.download += time.Since(dlStart)
 	if err != nil {
 		return err

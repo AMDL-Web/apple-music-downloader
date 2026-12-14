@@ -3,12 +3,14 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
@@ -113,8 +115,8 @@ type retryProbeBackend struct {
 
 func (b *retryProbeBackend) fetch(ctx context.Context, req fetchRequest, _ transferProgress) (encryptedMedia, error) {
 	label := req.codec
-	if limit, ok := schedule.MaxRetriesFromContext(ctx); ok && limit == 0 {
-		label += "/no-retry"
+	if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+		label += fmt.Sprintf("/cap=%d", limit)
 	}
 	b.calls = append(b.calls, label)
 	if req.codec == "aac" {
@@ -125,8 +127,8 @@ func (b *retryProbeBackend) fetch(ctx context.Context, req fetchRequest, _ trans
 
 func TestTrackFetchRetryBudget(t *testing.T) {
 	t.Parallel()
-	fullFallback := []string{"aac", "he", "he", "he/no-retry"}
-	fastFallback := []string{"aac", "aac", "aac/no-retry", "he/no-retry"}
+	fullFallback := []string{"aac", "he", "he", "he/cap=1"}
+	fastFallback := []string{"aac", "aac", "aac/cap=1", "he/cap=1"}
 	for _, tc := range []struct {
 		name     string
 		firstErr error
@@ -155,5 +157,32 @@ func TestTrackFetchRetryBudget(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTrackFetchSplitsSelectAndDownloadRetryCapsOnFinalAttempt(t *testing.T) {
+	t.Parallel()
+	var selectCaps []int
+	w := fakeDownloaderWrapper{
+		m3u8Hook: func(ctx context.Context, _ string) (string, error) {
+			if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+				selectCaps = append(selectCaps, limit)
+			} else {
+				selectCaps = append(selectCaps, -1)
+			}
+			return "", errors.New("manifest failed")
+		},
+	}
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	cfg.Download.EmbedCover = false
+	d := newTestDownloader(&Downloader{cfg: cfg, wrapper: w, logger: discardLogger()})
+	run := newOutputRun(d, newStoreReporter(), false)
+	run.song = applemusic.Song{ID: "s-cap", Name: "Song", EnhancedHLS: "https://hls.test/master.m3u8"}
+	if err := run.runCodecs(t.Context(), []string{"alac"}, run.stageSetter(t.Context())); err == nil {
+		t.Fatal("expected manifest failure error")
+	}
+	if !slices.Equal(selectCaps, []int{0}) {
+		t.Fatalf("control-plane select retry caps = %v, want [0] on final attempt", selectCaps)
 	}
 }
