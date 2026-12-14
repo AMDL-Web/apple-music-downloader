@@ -46,7 +46,7 @@ func (d *Downloader) savePlaylistCover(ctx context.Context, artworkURL, playlist
 		return err
 	}
 	path := filepath.Join(playlistDir, "cover."+ext)
-	if err := d.ensureStandaloneCover(ctx, path, func(context.Context) (string, error) {
+	if err := d.ensureStandaloneCover(withCoverCacheSkip(ctx), path, func(context.Context) (string, error) {
 		return artworkURL, nil
 	}, replace); err != nil {
 		return fmt.Errorf("save playlist cover: %w", err)
@@ -134,7 +134,7 @@ func (d *Downloader) saveArtistCover(ctx context.Context, song applemusic.Song, 
 	if err != nil {
 		return err
 	}
-	if err := d.ensureStandaloneCover(ctx, filepath.Join(artistDir, "artist."+ext), func(ctx context.Context) (string, error) {
+	if err := d.ensureStandaloneCover(withCoverCacheSkip(ctx), filepath.Join(artistDir, "artist."+ext), func(ctx context.Context) (string, error) {
 		artistID, artworkURL := albumArtistCoverSource(song)
 		if artworkURL != "" {
 			return artworkURL, nil

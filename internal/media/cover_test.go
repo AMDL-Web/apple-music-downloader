@@ -1456,3 +1456,197 @@ func TestSeparateEmbeddedAndStandaloneCoverRenditions(t *testing.T) {
 		t.Fatalf("uncached standalone entry left %d entries in coverCache, want 0", remaining)
 	}
 }
+
+func TestStandaloneArtistAndPlaylistCoversSkipLRUWithoutEvictingAlbumCover(t *testing.T) {
+	t.Parallel()
+	albumBytes := bytes.Repeat([]byte("A"), 1200)
+	artistBytes := bytes.Repeat([]byte("R"), 1500)
+	playlistBytes := bytes.Repeat([]byte("P"), 1500)
+
+	var albumFetches, artistFetches, playlistFetches atomic.Int32
+	catalog, _ := coverCatalog(func(_ context.Context, url, _, _ string) ([]byte, error) {
+		switch url {
+		case "https://art.test/album.png":
+			albumFetches.Add(1)
+			return albumBytes, nil
+		case "https://art.test/artist.png":
+			artistFetches.Add(1)
+			return artistBytes, nil
+		case "https://art.test/playlist.png":
+			playlistFetches.Add(1)
+			return playlistBytes, nil
+		default:
+			return nil, errors.New("unexpected url " + url)
+		}
+	})
+
+	cfg := config.Default()
+	cfg.Download.CoverFormat = "png"
+	cfg.Download.CoverSize = "5000x5000"
+	cfg.Download.EmbedCover = true
+	// Leave EmbedCoverFormat/Size empty so standalone and embedded specs match.
+	cfg.Download.SaveAlbumCover = true
+	cfg.Download.SaveArtistCover = true
+	cfg.Download.SavePlaylistCover = true
+
+	// Tight 2 KiB cap: fits the 1200 B album cover, while caching either 1500 B
+	// artist or playlist cover would evict it.
+	cache := newCoverCacheWithLimit(catalog, 2048)
+	d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: cache})
+
+	song := applemusic.Song{
+		ID:                    "1",
+		ArtworkURL:            "https://art.test/album.png",
+		AlbumArtworkURL:       "https://art.test/album.png",
+		AlbumArtistID:         "artist-1",
+		AlbumArtistArtworkURL: "https://art.test/artist.png",
+	}
+
+	if _, err := d.fetchCover(t.Context(), []string{song.ArtworkURL}, "png", "5000x5000"); err != nil {
+		t.Fatalf("warm album cover: %v", err)
+	}
+	if err := d.saveArtistCover(t.Context(), song, "cn", t.TempDir(), false); err != nil {
+		t.Fatalf("saveArtistCover: %v", err)
+	}
+	if err := d.savePlaylistCover(t.Context(), "https://art.test/playlist.png", t.TempDir(), false); err != nil {
+		t.Fatalf("savePlaylistCover: %v", err)
+	}
+
+	// Album cover must still be cached (no second upstream fetch).
+	got, err := d.fetchCover(t.Context(), []string{song.ArtworkURL}, "png", "5000x5000")
+	if err != nil || !bytes.Equal(got, albumBytes) {
+		t.Fatalf("subsequent album fetch = (%d bytes, %v)", len(got), err)
+	}
+	if albumFetches.Load() != 1 || artistFetches.Load() != 1 || playlistFetches.Load() != 1 {
+		t.Fatalf("fetches album=%d artist=%d playlist=%d, want 1 each", albumFetches.Load(), artistFetches.Load(), playlistFetches.Load())
+	}
+}
+
+func TestCoverCacheOversizedSingleImagePreservesExistingLRUAndCompactsCapacity(t *testing.T) {
+	t.Parallel()
+	// Return a slice with large excess backing capacity (simulating bytes.Buffer growth).
+	smallBacking := make([]byte, 512, 4096)
+	for i := range smallBacking {
+		smallBacking[i] = 'S'
+	}
+	oversized := bytes.Repeat([]byte("O"), 3000)
+
+	var smallCalls, bigCalls atomic.Int32
+	catalog, _ := coverCatalog(func(_ context.Context, url, _, _ string) ([]byte, error) {
+		if url == "https://art.test/small.png" {
+			smallCalls.Add(1)
+			return smallBacking, nil
+		}
+		bigCalls.Add(1)
+		return oversized, nil
+	})
+
+	cache := newCoverCacheWithLimit(catalog, 2048)
+	gotSmall, err := cache.fetch(t.Context(), []string{"https://art.test/small.png"}, "png", "5000x5000")
+	if err != nil || !bytes.Equal(gotSmall, smallBacking) {
+		t.Fatalf("small fetch = (%d bytes, %v)", len(gotSmall), err)
+	}
+	if cap(gotSmall) != len(gotSmall) {
+		t.Fatalf("cached slice cap = %d, want compacted cap == len (%d)", cap(gotSmall), len(gotSmall))
+	}
+
+	// Oversized image (> 2048 B maxBytes) must return normally without evicting small.png.
+	gotBig, err := cache.fetch(t.Context(), []string{"https://art.test/big.png"}, "png", "5000x5000")
+	if err != nil || !bytes.Equal(gotBig, oversized) {
+		t.Fatalf("oversized fetch = (%d bytes, %v)", len(gotBig), err)
+	}
+
+	// small.png must still be served from LRU.
+	gotSmallAgain, err := cache.fetch(t.Context(), []string{"https://art.test/small.png"}, "png", "5000x5000")
+	if err != nil || !bytes.Equal(gotSmallAgain, smallBacking) {
+		t.Fatalf("second small fetch = (%d bytes, %v)", len(gotSmallAgain), err)
+	}
+	if smallCalls.Load() != 1 {
+		t.Fatalf("small.png fetched %d times, want 1 (oversized cover must not flush LRU)", smallCalls.Load())
+	}
+	if bigCalls.Load() != 1 {
+		t.Fatalf("big.png fetched %d times, want 1", bigCalls.Load())
+	}
+}
+
+func TestCoverCachePrefetchEarlyCancelDoesNotStrandJoinedWaiter(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	catalog, _ := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return []byte("prefetched-cover"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+
+	cfg := config.Default()
+	cfg.Download.EmbedCover = true
+	cfg.Download.CoverFormat = "png"
+	cfg.Download.CoverSize = "5000x5000"
+	cache := newCoverCacheWithLimit(catalog, 64<<10)
+	d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog, covers: cache})
+
+	song := applemusic.Song{ID: "1", ArtworkURL: "https://art.test/early-cancel.png"}
+	prefetchCtx, cancelPrefetch := context.WithCancel(t.Context())
+	stop := d.prefetchEmbeddedCoversForTracks(prefetchCtx, applemusic.TypeAlbum, []applemusic.Song{song}, "")
+
+	// Track joins the registered pending cover, then prefetch cancels immediately.
+	trackDone := make(chan []byte, 1)
+	trackErr := make(chan error, 1)
+	go func() {
+		data, err := d.fetchCover(t.Context(), []string{song.ArtworkURL}, "png", "5000x5000")
+		trackDone <- data
+		trackErr <- err
+	}()
+
+	key := coverCacheKey{url: song.ArtworkURL, format: "png", size: "5000x5000"}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cache.mu.Lock()
+		p := cache.results[key]
+		w := 0
+		if p != nil {
+			w = p.waiters
+		}
+		cache.mu.Unlock()
+		if w >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatalf("timed out waiting for track to join pending prefetch (waiters=%d)", w)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cancelPrefetch()
+	stop()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("runFetch never started for registered prefetch entry")
+	}
+	close(release)
+
+	select {
+	case err := <-trackErr:
+		if err != nil {
+			t.Fatalf("joined track fetchCover error = %v", err)
+		}
+		data := <-trackDone
+		if string(data) != "prefetched-cover" {
+			t.Fatalf("joined track cover = %q, want prefetched-cover", data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("joined track hung after prefetch cancelled early")
+	}
+}
