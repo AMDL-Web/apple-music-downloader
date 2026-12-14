@@ -91,13 +91,17 @@ function renderDownloadsFooter({ version, prerelease, docker = true, repo }) {
   }
   cliParts.push(`[Install guide / 安装文档](${installDoc})`);
 
+  const desktopLine = prerelease
+    ? '- **Desktop app / 桌面端 (RC)**: `amdl-desktop-*` for macOS (`.dmg`, Apple Silicon `arm64`), Windows (`-setup-*.exe`, portable `.tar.gz`, `amd64`), and Linux (`.deb`, `.tar.gz`, `amd64`, requires GTK 4.14+). Intel macOS (`amd64`) and `arm64` Windows/Linux desktop packages are built for stable releases. No external runtime tools (such as FFmpeg) are required:'
+    : '- **Desktop app / 桌面端**: `amdl-desktop-*` for macOS (`.dmg`, Apple Silicon `arm64` / Intel `amd64`), Windows (`-setup-*.exe`, portable `.tar.gz`, `amd64` / `arm64`), and Linux (`.deb`, `.tar.gz`, `amd64` / `arm64`, requires GTK 4.14+). No external runtime tools (such as FFmpeg) are required:';
+
   const lines = [
     FOOTER_MARKER,
     '---',
     '',
     '## Packages & Install · 安装包与说明',
     '',
-    `- **Desktop app / 桌面端**: \`amdl-desktop-*\` for macOS (\`.dmg\`, Apple Silicon \`arm64\` / Intel \`amd64\`), Windows (\`-setup-*.exe\`, portable \`.tar.gz\`, \`amd64\` / \`arm64\`), and Linux (\`.deb\`, \`.tar.gz\`, \`amd64\` / \`arm64\`, requires GTK 4.14+). No external runtime tools (such as FFmpeg) are required:`,
+    desktopLine,
     '  - **macOS**: signed with an Apple Developer ID certificate and notarized by Apple — drag **AMDL** to Applications and open directly, with Ed25519-verified in-app auto-updates.（已通过 Apple Developer ID 签名与公证，拖入「应用程序」即可直接打开，支持 Ed25519 校验应用内自动更新。）',
     '  - **Windows**: installers are not code-signed yet; click *More info › Run anyway* when SmartScreen prompts.（Windows 安装包暂未代码签名，SmartScreen 提示时点「更多信息 › 仍要运行」。）',
     `- **CLI & Server / 命令行与服务端**: ${cliParts.join(' · ')}`,

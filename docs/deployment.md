@@ -485,8 +485,10 @@ Releases are cut from `main` by running the `Release` workflow manually
   gates, Docker image publishing (opt in with `run_gates=true` or
   `publish_docker=true`, or trigger `Docker Publish` manually against the tag),
   and desktop delta patch generation (`updates.deltas = 0` in
-  `apps/desktop/mygo.config.ts`; full signed update archives and
-  `update-<os>-<arch>.json` manifests are still attached).
+  `apps/desktop/mygo.config.ts`), and narrow desktop packaging to
+  `linux/amd64`, `windows/amd64`, and `darwin/arm64` (full signed update
+  archives and `update-<os>-<arch>.json` manifests for those targets are still
+  attached; stable releases keep the full 6-platform desktop matrix).
 
 Pushing a tag does not trigger a release.
 
