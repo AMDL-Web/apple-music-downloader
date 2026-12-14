@@ -46,7 +46,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 	// Match hero()'s vertical padding (18 top, 24 bottom) so transitioning
 	// between downloading now and latest download shifts nothing below (0px).
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.End)).Children(func() {
-		a.heroCover(curJob, func() ui.Element {
+		a.heroCover(curJob, compact, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revQueue.Get()
@@ -339,7 +339,9 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
-		a.flySourceCoverFn(frame, "wall:"+jobID, radiusControl, nil, nil, lift.Peek)
+		a.flySourceCoverFn(frame, "wall:"+jobID, radiusControl, nil, nil, lift.Peek, func() bool {
+			return (hover.Peek() || (a.fly.moving && a.fly.from == "wall:"+jobID)) && a.motionActive(coverMemo.Peek().motionURL)
+		})
 		cover := func() {
 			widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.fly.Get()
