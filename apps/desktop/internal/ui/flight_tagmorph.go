@@ -163,34 +163,44 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 	matchTagSeps(a, b)
 
 	// Shape each endpoint once with st on ShapeRichText's base style (and an
-	// unstyled span) so MyGo keeps KeepSpaces=true AND propagates OpenType
-	// FontFeatures ("tnum") into text.Params.Style; ui.Span.Style drops
-	// FontFeatures, which caused proportional system fonts (SF Pro on macOS,
-	// Adwaita Sans on Linux) to measure narrow '1's while rendering wide
-	// tabular '1's. Reading piece offsets from CaretAt on the full shaped
-	// string also eliminates prefix-shaping kerning drift and trailing-space
-	// workarounds.
-	shape := func(s string) (float32, func(int) float32) {
+	// unstyled span) via the current window context when available so MyGo
+	// keeps KeepSpaces=true, propagates OpenType FontFeatures ("tnum"), and
+	// matches the window's locale/theme font fallback (e.g. "·" in zh-Hans).
+	c := ui.Current()
+	shapeRich := ui.ShapeRichText
+	if c != nil {
+		shapeRich = c.ShapeRichText
+	}
+	shape := func(s string) (float32, float32, func(int) float32) {
 		if s == "" {
-			return 0, func(int) float32 { return 0 }
+			return 0, 0, func(int) float32 { return 0 }
 		}
-		l := ui.ShapeRichText([]ui.Span{{Text: s}}, st, 0)
-		return l.Width, func(idx int) float32 {
+		l := shapeRich([]ui.Span{{Text: s}}, st, 0)
+		var baseOff float32
+		if len(l.Lines) > 0 {
+			baseOff = l.Lines[0].Baseline - l.Height/2
+		}
+		return l.Width, baseOff, func(idx int) float32 {
 			x, _, _ := l.CaretAt(ui.TextCaretPosition{Index: idx, Affinity: ui.TextDownstream})
 			return x
 		}
 	}
-	measurePiece := func(s string) float32 {
+	measurePiece := func(s string) (float32, float32) {
 		if s == "" {
-			return 0
+			return 0, 0
 		}
-		return ui.ShapeRichText([]ui.Span{{Text: s}}, st, 0).Width
+		l := shapeRich([]ui.Span{{Text: s}}, st, 0)
+		var baseOff float32
+		if len(l.Lines) > 0 {
+			baseOff = l.Lines[0].Baseline - l.Height/2
+		}
+		return l.Width, baseOff
 	}
 
 	fromRunes := []rune(from)
 	toRunes := []rune(to)
-	fromW, fromCaret := shape(from)
-	toW, toCaret := shape(to)
+	fromW, fromBaseOff, fromCaret := shape(from)
+	toW, toBaseOff, toCaret := shape(to)
 	widening := toW > fromW+0.5
 	narrowing := fromW > toW+0.5
 	if expandFn == nil {
@@ -219,16 +229,34 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 		}
 	}
 
-	mountPiece := func(key, text string, leftFn func() float32, opFn func() float32) {
+	cleanDelta := func(v float32) float32 {
+		if v > -1e-3 && v < 1e-3 {
+			return 0
+		}
+		return v
+	}
+
+	mountPiece := func(key, text string, anchorXFn, leftFn, anchorBaseFn, targetBaseFn, opFn func() float32) {
 		if text == "" {
 			return
 		}
-		pw := measurePiece(text) + 2
+		pw, pBaseOff := measurePiece(text)
+		topOff := func() float32 {
+			return cleanDelta(anchorBaseFn() - pBaseOff)
+		}
 		ui.Row().Key(key).Style(
-			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0),
-			style.Width(pw), style.Align(style.Center),
+			style.Position(style.Absolute),
+			style.Left(func() style.Length { return style.Offset(anchorXFn()) }),
+			style.Top(func() style.Length { return style.Offset(topOff()) }),
+			style.Bottom(func() style.Length { return style.Offset(-topOff()) }),
+			style.Width(pw+2), style.Align(style.Center),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{X: leftFn()}
+				dx := cleanDelta(leftFn() - anchorXFn())
+				dy := cleanDelta(targetBaseFn() - anchorBaseFn())
+				if dx == 0 && dy == 0 {
+					return style.Transform{}
+				}
+				return style.Transform{X: dx, Y: dy}
 			}),
 			ui.LiveOpacity(opFn),
 		).Children(func() {
@@ -236,11 +264,12 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 		})
 	}
 
-	mountClippedGap := func(key, text string, nowFn, nextFn, relXFn, opFn func() float32) {
+	mountClippedGap := func(key, text string, nowFn, nextFn, relXFn func() float32, targetBase float32, opFn func() float32) {
 		if text == "" {
 			return
 		}
-		pw := measurePiece(text) + 2
+		pw, pBaseOff := measurePiece(text)
+		topOff := cleanDelta(targetBase - pBaseOff)
 		ui.Box().Key(key).Style(
 			style.Position(style.Absolute), style.Top(0), style.Bottom(0),
 			style.Left(func() style.Length { return style.Offset(nowFn()) }),
@@ -248,10 +277,15 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 			style.Overflow(style.Clip),
 		).Children(func() {
 			ui.Row().Style(
-				style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0),
-				style.Width(pw), style.Align(style.Center),
+				style.Position(style.Absolute), style.Left(0),
+				style.Top(topOff), style.Bottom(-topOff),
+				style.Width(pw+2), style.Align(style.Center),
 				ui.LivePose(func() style.Transform {
-					return style.Transform{X: relXFn()}
+					dx := cleanDelta(relXFn())
+					if dx == 0 {
+						return style.Transform{}
+					}
+					return style.Transform{X: dx}
 				}),
 				ui.LiveOpacity(opFn),
 			).Children(func() {
@@ -304,11 +338,29 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 		return in
 	}
 
+	fromBaseFn := func() float32 { return fromBaseOff }
+	toBaseFn := func() float32 { return toBaseOff }
+	anchorBaseFn := func() float32 {
+		if expandFn() >= 1 {
+			return toBaseOff
+		}
+		return fromBaseOff
+	}
+	lerpBaseFn := func() float32 { return lerp(fromBaseOff, toBaseOff, expandFn()) }
+
 	// Mount shared anchor words first.
 	for _, anc := range anchors {
 		x0, x1 := xa[anc.aIdx], xb[anc.bIdx]
+		anchorXFn := func() float32 {
+			if expandFn() >= 1 {
+				return x1
+			}
+			return x0
+		}
 		mountPiece("w"+strconv.Itoa(anc.aIdx), a[anc.aIdx].text,
+			anchorXFn,
 			func() float32 { return lerp(x0, x1, expandFn()) },
+			anchorBaseFn, lerpBaseFn,
 			func() float32 { return 1 },
 		)
 	}
@@ -360,29 +412,41 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 					return l + (rr-l)*lerp(g0, g1, smoothstep(0.3, 0.6, e))
 				}
 				wA, wB := runA.width, runB.width
-				mountPiece("sa"+keySuffix, runA.text, func() float32 { return centerFn() - wA/2 }, outOpFn)
-				mountPiece("sb"+keySuffix, runB.text, func() float32 { return centerFn() - wB/2 }, inOpFn)
+				xA, xB := runA.leftX, runB.leftX
+				mountPiece("sa"+keySuffix, runA.text,
+					func() float32 { return xA },
+					func() float32 { return centerFn() - wA/2 },
+					fromBaseFn, fromBaseFn, outOpFn)
+				mountPiece("sb"+keySuffix, runB.text,
+					func() float32 { return xB },
+					func() float32 { return centerFn() - wB/2 },
+					toBaseFn, toBaseFn, inOpFn)
 				continue
 			}
 
-			mountGapSide := func(key string, run tagRun, f0, t0 float32, opFn func() float32) {
+			mountGapSide := func(key string, run tagRun, f0, t0 float32, targetBase float32, opFn func() float32) {
 				if run.singleSep {
 					g := gapFrac(run, f0, t0)
 					rw := run.width
-					mountPiece(key, run.text, func() float32 {
-						l, rr := nowFn(), nextFn()
-						return l + (rr-l)*g - rw/2
-					}, opFn)
+					rx := run.leftX
+					baseFn := func() float32 { return targetBase }
+					mountPiece(key, run.text,
+						func() float32 { return rx },
+						func() float32 {
+							l, rr := nowFn(), nextFn()
+							return l + (rr-l)*g - rw/2
+						},
+						baseFn, baseFn, opFn)
 					return
 				}
 				relX := run.leftX - f0
-				mountClippedGap(key, run.text, nowFn, nextFn, func() float32 { return relX }, opFn)
+				mountClippedGap(key, run.text, nowFn, nextFn, func() float32 { return relX }, targetBase, opFn)
 			}
 			if okA {
-				mountGapSide("ga"+keySuffix, runA, l0, r0, outOpFn)
+				mountGapSide("ga"+keySuffix, runA, l0, r0, fromBaseOff, outOpFn)
 			}
 			if okB {
-				mountGapSide("gb"+keySuffix, runB, l1, r1, inOpFn)
+				mountGapSide("gb"+keySuffix, runB, l1, r1, toBaseOff, inOpFn)
 			}
 
 		case hasBefore:
@@ -390,11 +454,19 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 			x0, x1 := xa[ba], xb[bb]
 			if okA {
 				off := runA.leftX - x0
-				mountPiece("ta"+keySuffix, runA.text, func() float32 { return lerp(x0, x1, expandFn()) + off }, outOpFn)
+				ax := runA.leftX
+				mountPiece("ta"+keySuffix, runA.text,
+					func() float32 { return ax },
+					func() float32 { return lerp(x0, x1, expandFn()) + off },
+					fromBaseFn, fromBaseFn, outOpFn)
 			}
 			if okB {
 				off := runB.leftX - x1
-				mountPiece("tb"+keySuffix, runB.text, func() float32 { return lerp(x0, x1, expandFn()) + off }, inOpFn)
+				bx := runB.leftX
+				mountPiece("tb"+keySuffix, runB.text,
+					func() float32 { return bx },
+					func() float32 { return lerp(x0, x1, expandFn()) + off },
+					toBaseFn, toBaseFn, inOpFn)
 			}
 
 		case hasAfter:
@@ -402,21 +474,35 @@ func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32
 			x0, x1 := xa[aa], xb[ab]
 			if okA {
 				off := x0 - runA.leftX
-				mountPiece("ha"+keySuffix, runA.text, func() float32 { return lerp(x0, x1, expandFn()) - off }, outOpFn)
+				ax := runA.leftX
+				mountPiece("ha"+keySuffix, runA.text,
+					func() float32 { return ax },
+					func() float32 { return lerp(x0, x1, expandFn()) - off },
+					fromBaseFn, fromBaseFn, outOpFn)
 			}
 			if okB {
 				off := x1 - runB.leftX
-				mountPiece("hb"+keySuffix, runB.text, func() float32 { return lerp(x0, x1, expandFn()) - off }, inOpFn)
+				bx := runB.leftX
+				mountPiece("hb"+keySuffix, runB.text,
+					func() float32 { return bx },
+					func() float32 { return lerp(x0, x1, expandFn()) - off },
+					toBaseFn, toBaseFn, inOpFn)
 			}
 
 		default:
 			if okA {
 				x := runA.leftX
-				mountPiece("ua"+keySuffix, runA.text, func() float32 { return x }, outOpFn)
+				mountPiece("ua"+keySuffix, runA.text,
+					func() float32 { return x },
+					func() float32 { return x },
+					fromBaseFn, fromBaseFn, outOpFn)
 			}
 			if okB {
 				x := runB.leftX
-				mountPiece("ub"+keySuffix, runB.text, func() float32 { return x }, inOpFn)
+				mountPiece("ub"+keySuffix, runB.text,
+					func() float32 { return x },
+					func() float32 { return x },
+					toBaseFn, toBaseFn, inOpFn)
 			}
 		}
 	}

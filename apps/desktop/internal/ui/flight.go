@@ -1145,10 +1145,7 @@ func (a *App) flyPage(el ui.Element, part flightPart, text string, size float32)
 		case crosses:
 			op = unit((f.q - f.partsFrom()) / 0.45)
 		}
-		if op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(op)
 	})
 	return rest
 }
@@ -1184,11 +1181,7 @@ func (a *App) flyCoverSlot(el ui.Element) {
 			return 0
 		}
 		from := f.partsFrom()
-		op := unit((f.q - from) / (1 - from))
-		if op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(unit((f.q - from) / (1 - from)))
 	})
 }
 

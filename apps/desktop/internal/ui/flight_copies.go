@@ -347,7 +347,14 @@ func (a *App) flightCopies() {
 						return textCopyKey{}
 					}
 					if w := f.words[part]; w != nil {
-						return textCopyKey{mode: 1, from: f.from, text: f.src[part].text, words: len(w.src)}
+						return textCopyKey{
+							mode:    1,
+							from:    f.from,
+							text:    f.src[part].text,
+							words:   len(w.src),
+							srcSize: f.src[part].size,
+							dstSize: f.texts[part].size,
+						}
 					}
 					if f.paired[part] != morphs || f.src[part].build == nil {
 						return textCopyKey{}
@@ -363,10 +370,14 @@ func (a *App) flightCopies() {
 					case 1:
 						w0 := f.words[part]
 						src0 := f.src[part]
+						dst0 := f.texts[part]
 						if w0 == nil {
 							return
 						}
-						drawWords(part, w0, src0, func() bool { return a.isDark(c) }, func() (*wordFlight, flightSrc, flightText, ui.Rect, float32) {
+						drawWords(part, w0, src0, dst0, func() bool { return a.isDark(c) }, func() bool {
+							_ = a.sig.fly.Get()
+							return f.own[part]
+						}, func() (*wordFlight, flightSrc, flightText, ui.Rect, float32) {
 							_ = a.sig.fly.Get()
 							return f.words[part], f.src[part], f.texts[part], origin(), f.travel()
 						})

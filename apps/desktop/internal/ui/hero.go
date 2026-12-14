@@ -294,11 +294,7 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 								return 0
 							}
 							from := a.fly.partsFrom()
-							op := unit((a.fly.q - from) / (1 - from))
-							if op > 0 && op < 1 {
-								return float64(flightBlur * (1 - op))
-							}
-							return 0
+							return flightBlurRadius(unit((a.fly.q - from) / (1 - from)))
 						})
 						rest.Children(func() {
 							ui.For(func() []string {

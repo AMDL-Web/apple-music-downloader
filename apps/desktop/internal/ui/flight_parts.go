@@ -71,6 +71,20 @@ func (a *App) flyPanel(el ui.Element) {
 // it once the panel is half in, as the screen under it starts to thin out.
 func (f *flight) groundShown() float32 { return unit(2 * f.cross()) }
 
+// flightBlurRadius returns the blur radius for a fading flight element at
+// opacity op, collapsing sub-0.05 DIP tails to 0 so landing frames avoid an
+// unnecessary offscreen blur pass before settlement.
+func flightBlurRadius(op float32) float64 {
+	if op <= 0 || op >= 1 {
+		return 0
+	}
+	r := flightBlur * (1 - op)
+	if r < 0.05 {
+		return 0
+	}
+	return float64(r)
+}
+
 // flyRows shows el, the rows in the album page's lower panel, as this frame
 // of a flight has it: fading in over the panel's ground once that is whole
 // (groundShown), so no row is drawn over the screen under the page.
@@ -89,10 +103,7 @@ func (a *App) flyRows(el ui.Element) {
 	})).Blur(func() float64 {
 		_ = a.sig.fly.Get()
 		if f.moving && !f.growing() && !f.still && !f.grow {
-			op := unit(2*f.cross() - 1)
-			if op > 0 && op < 1 {
-				return float64(flightBlur * (1 - op))
-			}
+			return flightBlurRadius(unit(2*f.cross() - 1))
 		}
 		return 0
 	})
@@ -134,10 +145,7 @@ func (a *App) flyBand(el ui.Element) {
 		_ = a.sig.fly.Get()
 		if f.moving && !f.growing() && !f.still && !f.grow {
 			from := f.partsFrom()
-			op := unit((f.q - from) / (1 - from))
-			if op > 0 && op < 1 {
-				return float64(flightBlur * (1 - op))
-			}
+			return flightBlurRadius(unit((f.q - from) / (1 - from)))
 		}
 		return 0
 	})
@@ -162,10 +170,7 @@ func (a *App) flyFade(el ui.Element) {
 		_ = a.sig.fly.Get()
 		if f.moving && !f.growing() && !f.still && !f.grow {
 			from := f.partsFrom()
-			op := unit((f.q - from) / (1 - from))
-			if op > 0 && op < 1 {
-				return float64(flightBlur * (1 - op))
-			}
+			return flightBlurRadius(unit((f.q - from) / (1 - from)))
 		}
 		return 0
 	})
@@ -199,10 +204,7 @@ func (a *App) flyFadeClear(el ui.Element) {
 			if !f.out {
 				from = max(from, inCross)
 			}
-			op := unit((f.q - from) / (1 - from))
-			if op > 0 && op < 1 {
-				return float64(flightBlur * (1 - op))
-			}
+			return flightBlurRadius(unit((f.q - from) / (1 - from)))
 		}
 		return 0
 	})

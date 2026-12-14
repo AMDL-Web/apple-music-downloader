@@ -628,10 +628,7 @@ func (a *App) styleArtistResults(el ui.Element) {
 		if !f.ready && a.Store.Search.Artist.ID == "" {
 			return 0
 		}
-		if op := f.resultsOpacity(); op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(f.resultsOpacity())
 	})
 }
 
@@ -674,10 +671,7 @@ func (a *App) styleArtistView(el ui.Element) {
 		if !f.ready && a.Store.Search.Artist.ID != "" {
 			return 0
 		}
-		if op := f.artistOpacity(); op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(f.artistOpacity())
 	})
 }
 

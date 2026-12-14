@@ -50,7 +50,7 @@ func (a *App) screens(page func() float32) {
 				_ = a.sig.fly.Get()
 				if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
 					if op := f.underShown(); op > 0 && op < 1 {
-						return float64(flightBlur * (1 - op))
+						return flightBlurRadius(op)
 					}
 				}
 				return 0

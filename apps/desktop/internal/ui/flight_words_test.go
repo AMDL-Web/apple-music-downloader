@@ -1,0 +1,227 @@
+package ui
+
+import (
+	"image"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+func seedCosmicPrincessJob(a *App) string {
+	now := time.Now()
+	started := now.Add(-11 * time.Second)
+	const jobID = "j-kaguya"
+	items := make([]domain.JobItem, 10)
+	for i := range items {
+		items[i] = domain.JobItem{
+			ID: "it-" + string(rune('a'+i)), JobID: jobID, Index: i + 1,
+			Title: "Track", AdamID: "t-" + string(rune('a'+i)),
+			Status: domain.ItemCompleted, DurationMS: 220_000,
+			Codec: "alac", BitDepth: 24, SampleRate: 48000, FileSize: 58_350_000,
+		}
+	}
+	job := domain.Job{
+		ID: jobID, Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/cn/album/cosmic-princess-kaguya/1800000001",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1800000001",
+		Title: "Cosmic Princess Kaguya!", ArtistName: "Cosmic Princess Kaguya!",
+		Storefront: "cn", TotalItems: 10, CompletedItems: 10,
+		StartedAt: &started, FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{job},
+	})
+	a.Store.Job(jobID).Items = items
+	return jobID
+}
+
+func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
+	t.Helper()
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+	jobID := seedCosmicPrincessJob(a)
+	a.Sync()
+
+	const scale = 2
+	// Width 1106 (matching a 2212px @2x macOS window) keeps Queue Hero title on
+	// 2 lines ("Cosmic Princess" / "Kaguya!") and Detail Page title on 1 line.
+	tt := ui.NewTester(a.View, 1106, 800)
+	tt.SetScale(scale)
+	tt.SetDark(true)
+	if locale != "" {
+		tt.SetLocale(locale)
+	}
+	for range 6 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	heroTitleBox, ok := tt.Find("Cosmic Princess\nKaguya!")
+	if !ok {
+		t.Fatalf("expected 2-line queue hero title, texts=%q", tt.Texts())
+	}
+
+	pxBox := func(r ui.Rect) (x0, x1, y0, y1 int) {
+		return int(math.Floor(float64(r.X)*scale)) - 2,
+			int(math.Ceil(float64(r.X+r.W)*scale)) + 2,
+			int(math.Floor(float64(r.Y)*scale)) - 2,
+			int(math.Ceil(float64(r.Y+r.H)*scale)) + 2
+	}
+
+	// 1. Open Detail from Queue Hero: frame-0 at travel==0 must match the
+	// settled Queue Hero title with zero launch pop.
+	settledBeforeOpen := cloneRGBAForTest(tt.Image())
+	hx0, hx1, hy0, hy1 := pxBox(heroTitleBox)
+	a.openingFrom(heroFrom(a.Store.Job(jobID)))
+	a.OpenJob(jobID)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1800000001", Title: "Cosmic Princess Kaguya!", ArtistName: "Cosmic Princess Kaguya!",
+		Storefront: "cn", TrackCount: 10, DiscCount: 1,
+	}
+	a.Sync()
+	tt.Frame()
+	if a.fly.moving && a.fly.travel() <= 0 {
+		openStartImg := cloneRGBAForTest(tt.Image())
+		if mad, maxD := regionMAD(settledBeforeOpen, openStartImg, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
+			t.Errorf("Open frame-0 title popped immediately on Open click: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+
+	sawWordsOpen := false
+	sawOwnOpen := false
+	var openTailFrames []*image.RGBA
+	var dstTitleBox, dstTagBox ui.Rect
+	for range 80 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving {
+			if a.fly.words[partTitle] != nil {
+				sawWordsOpen = true
+			}
+			if a.fly.own[partTitle] {
+				sawOwnOpen = true
+			}
+			if a.fly.travel() >= 1 && a.fly.texts[partTitle].box.W > 0 {
+				openTailFrames = append(openTailFrames, cloneRGBAForTest(tt.Image()))
+				dstTitleBox = a.fly.texts[partTitle].box
+				dstTagBox = a.fly.tag.box
+			}
+		} else if a.fly.q == 1 {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	if !sawWordsOpen {
+		t.Fatal("expected wordMorph to activate for 2-line hero -> 1-line detail title")
+	}
+	if !sawOwnOpen {
+		t.Errorf("expected wordMorph title to hand off to native destination-size chunks mid-flight during Open")
+	}
+	if len(openTailFrames) == 0 {
+		t.Fatal("expected at least one tail frame at travel==1 before Open settled")
+	}
+	settledOpen := cloneRGBAForTest(tt.Image())
+
+	// Every frame once travel()==1 must remain pixel-stable (no rasterScale
+	// bucket/settle shake) and match the settled native Detail Page title.
+	tx0, tx1, ty0, ty1 := pxBox(dstTitleBox)
+	for i := 1; i < len(openTailFrames); i++ {
+		mad, maxD := regionMAD(openTailFrames[i-1], openTailFrames[i], tx0, tx1, ty0, ty1)
+		if mad > 0.5 || maxD > 12 {
+			t.Errorf("Open tail frame %d->%d title jittered while stationary at travel==1: MAD=%.3f max=%d", i-1, i, mad, maxD)
+		}
+	}
+	lastOpenMoving := openTailFrames[len(openTailFrames)-1]
+	if mad, maxD := regionMAD(lastOpenMoving, settledOpen, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
+		t.Errorf("Open settle title popped on unmount: MAD=%.3f max=%d", mad, maxD)
+	}
+	if dstTagBox.W > 0 {
+		gx0, gx1, gy0, gy1 := pxBox(dstTagBox)
+		if mad, maxD := regionMAD(lastOpenMoving, settledOpen, gx0, gx1, gy0, gy1); mad > 1.0 || maxD > 18 {
+			t.Errorf("Open settle quality tag popped on unmount: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+
+	// 2. Close Back to Queue Hero: first moving frame (at travel==1) must match
+	// settled Detail Page with zero click-frame pop.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+	if a.fly.moving && a.fly.travel() >= 1 {
+		closeStartImg := cloneRGBAForTest(tt.Image())
+		if mad, maxD := regionMAD(settledOpen, closeStartImg, tx0, tx1, ty0, ty1); mad > 0.5 || maxD > 12 {
+			t.Errorf("Close frame-0 title popped immediately on Back click: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+
+	sawSrcClose := false
+	var closeTailFrames []*image.RGBA
+	var srcTagBox ui.Rect
+	for range 80 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving {
+			if a.fly.words[partTitle] != nil && !a.fly.own[partTitle] {
+				sawSrcClose = true
+			}
+			if a.fly.travel() <= 0 && a.fly.q < 0.20 {
+				closeTailFrames = append(closeTailFrames, cloneRGBAForTest(tt.Image()))
+				srcTagBox = a.fly.src[partTag].box
+			}
+		} else if a.fly.q == 0 {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 0 {
+		t.Fatalf("close did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	if !sawSrcClose || len(closeTailFrames) == 0 {
+		t.Fatalf("expected wordMorph title to hand back to source-size chunks before Close settled (src=%v tail=%d)", sawSrcClose, len(closeTailFrames))
+	}
+	for i := 1; i < len(closeTailFrames); i++ {
+		mad, maxD := regionMAD(closeTailFrames[i-1], closeTailFrames[i], hx0, hx1, hy0, hy1)
+		if mad > 0.5 || maxD > 12 {
+			t.Errorf("Close tail frame %d->%d title jittered while stationary at travel==0: MAD=%.3f max=%d", i-1, i, mad, maxD)
+		}
+	}
+	settledClose := cloneRGBAForTest(tt.Image())
+	lastCloseMoving := closeTailFrames[len(closeTailFrames)-1]
+	if mad, maxD := regionMAD(lastCloseMoving, settledClose, hx0, hx1, hy0, hy1); mad > 0.5 || maxD > 12 {
+		t.Errorf("Close settle title popped on unmount: MAD=%.3f max=%d", mad, maxD)
+	}
+	if srcTagBox.W > 0 {
+		gx0, gx1, gy0, gy1 := pxBox(srcTagBox)
+		if mad, maxD := regionMAD(lastCloseMoving, settledClose, gx0, gx1, gy0, gy1); mad > 1.0 || maxD > 18 {
+			t.Errorf("Close settle quality tag popped on unmount: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+}
+
+// TestWordMorphTitleZeroPopOnOpenAndClose verifies that a title reflowing
+// between 2 lines on the queue hero and 1 line on the detail page hands off
+// cleanly mid-flight between native source-size and destination-size chunks so
+// neither Open settlement, Close frame 0, nor Close settlement jitters or pops.
+func TestWordMorphTitleZeroPopOnOpenAndClose(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	runWordMorphTitleZeroPopCheck(t, "")
+}
+
+// TestWordMorphTitleAndQualityTagZeroPopCJK reproduces the zh-Hans Retina
+// macOS report ("Cosmic Princess Kaguya!" + "ALAC 24/48" <-> "ALAC 24-bit · 48 kHz").
+func TestWordMorphTitleAndQualityTagZeroPopCJK(t *testing.T) {
+	setTestLocale(t, "zh-Hans")
+	ui.TakeTurn(t)
+	runWordMorphTitleZeroPopCheck(t, "zh-Hans")
+}
