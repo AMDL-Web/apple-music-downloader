@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -571,5 +572,103 @@ func TestAutoRestartReconcilesOutOfOrderRestartRequiredSave(t *testing.T) {
 	mu.Unlock()
 	if gotRestarts != 1 {
 		t.Fatalf("restarts = %d, want 1", gotRestarts)
+	}
+}
+
+func TestSetConfigSerializesAndCoalescesSameKeyWrites(t *testing.T) {
+	t.Parallel()
+	var (
+		mu             sync.Mutex
+		inFlight       int
+		maxConcurrent  int
+		sentTags       [][]string
+		serverTags     []string
+		firstEntered   = make(chan struct{})
+		releaseFirst   = make(chan struct{})
+		firstEnteredOK bool
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			var body struct {
+				Download struct {
+					DisabledTags []string `json:"disabled_tags"`
+				} `json:"download"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			inFlight++
+			if inFlight > maxConcurrent {
+				maxConcurrent = inFlight
+			}
+			first := !firstEnteredOK
+			if first {
+				firstEnteredOK = true
+			}
+			mu.Unlock()
+			if first {
+				close(firstEntered)
+				<-releaseFirst
+			}
+			mu.Lock()
+			inFlight--
+			serverTags = append([]string(nil), body.Download.DisabledTags...)
+			sentTags = append(sentTags, append([]string(nil), serverTags...))
+			snap := append([]string(nil), serverTags...)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"config":    map[string]any{"download": map[string]any{"disabled_tags": snap}},
+				"persisted": true,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			mu.Lock()
+			snap := append([]string(nil), serverTags...)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"config":    map[string]any{"download": map[string]any{"disabled_tags": snap}},
+				"persisted": true,
+			})
+		default:
+			testkit.Reply(w, http.StatusOK, map[string]any{})
+		}
+	})
+	s, settle := live(t, mux)
+	const key = "download.disabled_tags"
+	s.SetConfig(key, []string{"TITLESORT"})
+	<-firstEntered
+
+	// Rapid toggles while the first PUT is still in flight must update the
+	// optimistic value immediately, never fire concurrent PUTs for the same key,
+	// and coalesce into one follow-up PUT with the latest value.
+	s.SetConfig(key, []string{"TITLESORT", "ARTISTSORT"})
+	s.SetConfig(key, []string{"TITLESORT", "ARTISTSORT", "ALBUMARTISTSORT"})
+	if got := s.Config.Value(key); !reflect.DeepEqual(got, []string{"TITLESORT", "ARTISTSORT", "ALBUMARTISTSORT"}) {
+		t.Fatalf("optimistic value while queued = %v, want 3 tags", got)
+	}
+
+	close(releaseFirst)
+	settle(func() bool { return !s.Config.Saving[key] })
+
+	mu.Lock()
+	gotMax := maxConcurrent
+	gotSent := sentTags
+	gotServer := serverTags
+	mu.Unlock()
+	if gotMax != 1 {
+		t.Fatalf("max concurrent same-key PUTs = %d, want 1", gotMax)
+	}
+	wantSent := [][]string{
+		{"TITLESORT"},
+		{"TITLESORT", "ARTISTSORT", "ALBUMARTISTSORT"},
+	}
+	if !reflect.DeepEqual(gotSent, wantSent) {
+		t.Fatalf("PUT sequence = %v, want %v", gotSent, wantSent)
+	}
+	wantFinal := []string{"TITLESORT", "ARTISTSORT", "ALBUMARTISTSORT"}
+	if !reflect.DeepEqual(gotServer, wantFinal) {
+		t.Fatalf("server disabled_tags = %v, want %v", gotServer, wantFinal)
+	}
+	if got := s.Config.Value(key); !reflect.DeepEqual(got, []any{"TITLESORT", "ARTISTSORT", "ALBUMARTISTSORT"}) {
+		t.Fatalf("client final disabled_tags = %v, want %v", got, wantFinal)
 	}
 }

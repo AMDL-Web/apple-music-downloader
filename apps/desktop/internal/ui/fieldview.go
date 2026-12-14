@@ -1012,9 +1012,7 @@ func (a *App) tagField(f *configField, off func() bool) {
 			for _, opt := range f.options {
 				key := valueText(opt.value)
 				on := func() bool { return !slices.Contains(strs(a.configVal(f.key)), key) }
-				b := ui.ButtonBase().Key(key).Label(key).Checked(on).Disabled(func() bool {
-					return off() || a.Store.Config.Saving[f.key]
-				}).Style(style.Height(27), style.Justify(style.Start), style.Align(style.Center), style.Gap(7), style.Cursor(style.CursorPointer))
+				b := ui.ButtonBase().Key(key).Label(key).Checked(on).Disabled(off).Style(style.Height(27), style.Justify(style.Start), style.Align(style.Center), style.Gap(7), style.Cursor(style.CursorPointer))
 				b.OnClick(func() {
 					items := strs(a.Store.Config.Value(f.key))
 					a.Store.SetConfig(f.key, f.withOption(items, key, !slices.Contains(items, key)))
