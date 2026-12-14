@@ -183,6 +183,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 			coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
 		}()
 	}
+	stopPrefetch := func() {}
 	if plan.Scope == jobs.ScopeLyrics {
 		var needMeta []applemusic.Song
 		for _, run := range runs {
@@ -197,7 +198,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		if len(needMeta) > 1 && len(runs) > 0 {
 			metaSpan := logging.BeginPerfSpan(ctx, d.logger, "prefetch_metadata", "tracks", len(needMeta))
-			runs[0].metadata.prefetchSongs(ctx, needMeta, parsed.Type)
+			stopPrefetch = runs[0].metadata.startPrefetchPipeline(ctx, needMeta, parsed.Type, parsed.Type == applemusic.TypePlaylist, d.trackLookaheadLimit())
 			metaSpan.End()
 		}
 	} else if len(runs) > 1 {
@@ -211,12 +212,10 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 			}
 		}
 		metaSpan := logging.BeginPerfSpan(ctx, d.logger, "prefetch_metadata", "tracks", len(needed))
-		prefetched := metadata.prefetchSongs(ctx, needed, parsed.Type)
-		if parsed.Type == applemusic.TypePlaylist && len(prefetched) > 1 {
-			metadata.prefetchAlbums(ctx, prefetched)
-		}
+		stopPrefetch = metadata.startPrefetchPipeline(ctx, needed, parsed.Type, parsed.Type == applemusic.TypePlaylist, d.trackLookaheadLimit())
 		metaSpan.End()
 	}
+	defer stopPrefetch()
 	if plan.Scope == jobs.ScopeAudio && parsed.Type == applemusic.TypeAlbum && d.cfg.Download.ReplayGain == config.ReplayGainAlbum {
 		d.albumRG = newAlbumReplayGainCollector()
 	}
@@ -229,6 +228,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		return err
 	})
+	stopPrefetch()
 	if runErr == nil && ctx.Err() == nil && d.albumRG != nil {
 		d.finalizeAlbumReplayGain(ctx, job, resolved, record)
 	}

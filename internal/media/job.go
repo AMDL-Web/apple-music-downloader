@@ -473,6 +473,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
+	stopPrefetch := func() {}
 	if parsed.Type != applemusic.TypeSong && len(tracks) > 1 {
 		backend := d.backend()
 		needed := make([]applemusic.Song, 0, len(tracks))
@@ -487,11 +488,15 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 			}
 			needed = append(needed, tracks[i])
 		}
-		prefetched := metadata.prefetchSongs(ctx, needed, parsed.Type)
-		if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(prefetched) > 1 {
-			metadata.prefetchAlbums(ctx, prefetched)
-		}
+		stopPrefetch = metadata.startPrefetchPipeline(
+			ctx,
+			needed,
+			parsed.Type,
+			parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation,
+			d.trackLookaheadLimit(),
+		)
 	}
+	defer stopPrefetch()
 
 	if parsed.Type == applemusic.TypeAlbum && d.cfg.Download.ReplayGain == config.ReplayGainAlbum {
 		d.albumRG = newAlbumReplayGainCollector()
@@ -500,6 +505,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	runErr := runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		return d.runLogged(trackCtx, d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter))
 	})
+	stopPrefetch()
 	if runErr == nil && ctx.Err() == nil && d.albumRG != nil {
 		d.finalizeOneOffAlbumReplayGain(ctx)
 	}

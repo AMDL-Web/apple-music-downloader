@@ -1,0 +1,767 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/db"
+	"amdl/internal/domain"
+	"amdl/internal/jobs"
+)
+
+// pipelineFakeCatalog is a concurrency-safe batch catalog double that lets
+// tests gate individual SongsBatch/AlbumsBatch waves and assert zero per-track
+// SongMetadata / single-Album fallbacks.
+type pipelineFakeCatalog struct {
+	fakeDownloaderCatalog
+
+	mu              sync.Mutex
+	songBatchWaves  [][]string
+	albumBatchWaves [][]string
+	omitSongs       map[string]bool
+	songsBatchHook  func(ctx context.Context, waveIndex int, ids []string) error
+	albumsBatchHook func(ctx context.Context, callIndex int, ids []string) error
+}
+
+func (c *pipelineFakeCatalog) SongsBatch(ctx context.Context, _ string, ids []string) (map[string]applemusic.Song, error) {
+	c.mu.Lock()
+	waveIndex := len(c.songBatchWaves)
+	c.songBatchWaves = append(c.songBatchWaves, slices.Clone(ids))
+	hook := c.songsBatchHook
+	c.mu.Unlock()
+
+	if hook != nil {
+		if err := hook(ctx, waveIndex, ids); err != nil {
+			return nil, err
+		}
+	}
+	out := make(map[string]applemusic.Song, len(ids))
+	for _, id := range ids {
+		if c.omitSongs[id] {
+			continue
+		}
+		if s, ok := c.songs[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+
+func (c *pipelineFakeCatalog) AlbumsBatch(ctx context.Context, _ string, ids []string) (map[string]applemusic.Collection, error) {
+	c.mu.Lock()
+	callIndex := len(c.albumBatchWaves)
+	c.albumBatchWaves = append(c.albumBatchWaves, slices.Clone(ids))
+	hook := c.albumsBatchHook
+	c.mu.Unlock()
+
+	if hook != nil {
+		if err := hook(ctx, callIndex, ids); err != nil {
+			return nil, err
+		}
+	}
+	out := make(map[string]applemusic.Collection, len(ids))
+	for _, id := range ids {
+		if a, ok := c.albums[id]; ok {
+			out[id] = a
+		}
+	}
+	return out, nil
+}
+
+func (c *pipelineFakeCatalog) songWavesSnapshot() [][]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([][]string, len(c.songBatchWaves))
+	for i, w := range c.songBatchWaves {
+		out[i] = slices.Clone(w)
+	}
+	return out
+}
+
+func (c *pipelineFakeCatalog) albumWavesSnapshot() [][]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([][]string, len(c.albumBatchWaves))
+	for i, w := range c.albumBatchWaves {
+		out[i] = slices.Clone(w)
+	}
+	return out
+}
+
+// buildLargePlaylistFixture builds a multi-album playlist with trackCount
+// unresolved stub tracks (matching Apple's playlist payload without
+// extendedAssetUrls) plus full catalog Song and Album maps.
+func buildLargePlaylistFixture(trackCount, tracksPerAlbum int) (applemusic.Collection, map[string]applemusic.Song, map[string]applemusic.Collection) {
+	stubs := make([]applemusic.Song, trackCount)
+	songs := make(map[string]applemusic.Song, trackCount)
+	albums := make(map[string]applemusic.Collection)
+	for i := range trackCount {
+		songID := fmt.Sprintf("song-%03d", i)
+		albumIdx := i / tracksPerAlbum
+		albumID := fmt.Sprintf("album-%02d", albumIdx)
+		trackNum := (i % tracksPerAlbum) + 1
+		stubs[i] = applemusic.Song{
+			ID:               songID,
+			Name:             fmt.Sprintf("Track %03d", i),
+			ArtistName:       fmt.Sprintf("Artist %02d", albumIdx),
+			AlbumName:        fmt.Sprintf("Album %02d", albumIdx),
+			TrackNumber:      trackNum,
+			DiscNumber:       1,
+			DurationInMillis: 1000,
+		}
+		full := stubs[i]
+		full.AlbumID = albumID
+		full.EnhancedHLS = "https://example.test/1.m3u8"
+		full.ExtendedAssetURLsResolved = true
+		songs[songID] = full
+
+		alb := albums[albumID]
+		if alb.ID == "" {
+			alb = applemusic.Collection{
+				ID:       albumID,
+				Name:     fmt.Sprintf("Album %02d", albumIdx),
+				Artist:   fmt.Sprintf("Album Artist %02d", albumIdx),
+				ArtistID: fmt.Sprintf("artist-%02d", albumIdx),
+			}
+		}
+		alb.Tracks = append(alb.Tracks, applemusic.Song{
+			ID:          songID,
+			Name:        full.Name,
+			TrackNumber: trackNum,
+			TrackCount:  tracksPerAlbum,
+			DiscNumber:  1,
+			DiscCount:   1,
+		})
+		albums[albumID] = alb
+	}
+	playlist := applemusic.Collection{
+		ID:     "pl.large-160",
+		Name:   "Large Playlist 160",
+		Tracks: stubs,
+	}
+	return playlist, songs, albums
+}
+
+// pipelineRecordReporter is a minimal in-memory jobs.RecordReporter backed by
+// recordingReporter so processRecordRun can be exercised deterministically
+// without touching internal/db or internal/jobs.
+type pipelineRecordReporter struct {
+	*recordingReporter
+	scope     jobs.RunScope
+	fixedDir  string
+	mu        sync.Mutex
+	planItems []domain.JobItem
+	doneSlots int
+}
+
+func (r *pipelineRecordReporter) ApplyAlbumRead(context.Context, db.AlbumRead) error { return nil }
+func (r *pipelineRecordReporter) ApplyPlaylistRead(context.Context, db.PlaylistRead) error {
+	return nil
+}
+func (r *pipelineRecordReporter) SetCatalogState(context.Context, domain.ResourceKind, string, domain.CatalogState) error {
+	return nil
+}
+func (r *pipelineRecordReporter) RecordPin(context.Context, domain.ResourceKind, string) (string, error) {
+	return "us", nil
+}
+func (r *pipelineRecordReporter) SetRecordPin(context.Context, domain.ResourceKind, string, string) error {
+	return nil
+}
+func (r *pipelineRecordReporter) SetCoverStates(context.Context, domain.ResourceKind, string, domain.CoverState, domain.CoverState) error {
+	return nil
+}
+func (r *pipelineRecordReporter) SetRecordMotionArtwork(context.Context, string, domain.MotionArtwork) error {
+	return nil
+}
+func (r *pipelineRecordReporter) ClaimSlot(context.Context, string, domain.FileKey, string) error {
+	return nil
+}
+func (r *pipelineRecordReporter) SlotDone(context.Context, string, domain.FileKey, db.FileOutcome) error {
+	r.mu.Lock()
+	r.doneSlots++
+	r.mu.Unlock()
+	return nil
+}
+func (r *pipelineRecordReporter) SlotFailed(context.Context, string, domain.FileKey, error) (domain.AudioState, error) {
+	return domain.AudioFailed, nil
+}
+func (r *pipelineRecordReporter) SlotUnavailable(context.Context, string, domain.FileKey) error {
+	return nil
+}
+func (r *pipelineRecordReporter) SlotLyrics(context.Context, string, domain.FileKey, domain.LyricsStatus) error {
+	return nil
+}
+
+func (r *pipelineRecordReporter) PlanRun(_ context.Context, job domain.Job) (jobs.Plan, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	slots := make([]jobs.PlannedSlot, len(r.planItems))
+	for i, item := range r.planItems {
+		slot := jobs.PlannedSlot{
+			ItemID:   item.ID,
+			SongID:   item.AdamID,
+			Slot:     domain.SlotMain,
+			Position: i + 1,
+		}
+		if r.scope == jobs.ScopeLyrics {
+			slot.FixedPath = filepath.Join(r.fixedDir, item.AdamID+".m4a")
+		}
+		slots[i] = slot
+	}
+	return jobs.Plan{Scope: r.scope, Slots: slots}, nil
+}
+
+func newPipelineRecordReporter(jobID string, tracks []applemusic.Song, scope jobs.RunScope, fixedDir string) *pipelineRecordReporter {
+	items := make([]domain.JobItem, len(tracks))
+	for i, tr := range tracks {
+		items[i] = domain.JobItem{
+			ID:     fmt.Sprintf("item-%03d", i),
+			JobID:  jobID,
+			AdamID: tr.ID,
+			Status: domain.ItemQueued,
+		}
+	}
+	rec := &recordingReporter{existing: items}
+	return &pipelineRecordReporter{
+		recordingReporter: rec,
+		scope:             scope,
+		fixedDir:          fixedDir,
+		planItems:         items,
+	}
+}
+
+func newPipelineDownloader(t *testing.T, cat Catalog, maxParallel int) *Downloader {
+	t.Helper()
+	cfg := simulateConfig(t)
+	cfg.Download.MaxParallelDownloads = maxParallel
+	cfg.Download.EmbedCover = false
+	cfg.Download.EmbedLyrics = false
+	cfg.Download.QualityPriority = []string{"alac", "aac"}
+	httpClient := &http.Client{Transport: batchHLSStubTransport{}}
+	return newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: cat, http: httpClient}, maxParallel))
+}
+
+func countCompletedInRange(items []domain.JobItem, start, end int) int {
+	want := make(map[string]struct{}, end-start)
+	for i := start; i < end; i++ {
+		want[fmt.Sprintf("song-%03d", i)] = struct{}{}
+	}
+	n := 0
+	for _, item := range items {
+		if _, ok := want[item.AdamID]; ok && item.Status == domain.ItemCompleted {
+			n++
+		}
+	}
+	return n
+}
+
+// waitForReporter mirrors recordingReporter.waitFor with a generous virtual
+// timeout because 64 simulated tracks with per-track synthetic pauses take >10s
+// of synctest virtual time at low parallelism (while taking <100ms real time).
+func waitForReporter(t *testing.T, r *recordingReporter, what string, cond func(*recordingReporter) bool) {
+	t.Helper()
+	timeout := time.NewTimer(2 * time.Minute)
+	defer timeout.Stop()
+	for {
+		if cond(r) {
+			return
+		}
+		r.mu.Lock()
+		if r.wake == nil {
+			r.wake = make(chan struct{})
+		}
+		wake := r.wake
+		r.mu.Unlock()
+		if cond(r) {
+			return
+		}
+		select {
+		case <-wake:
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for %s; completed=%d", what, countCompletedInRange(r.snapshot(), 0, 160))
+		}
+	}
+}
+
+func TestPlaylistMetadataPipelineWave0Gated(t *testing.T) {
+	t.Parallel()
+	const (
+		totalTracks    = 160 // 3 waves: 64 + 64 + 32
+		tracksPerAlbum = 8   // 20 albums across the 3 waves
+	)
+
+	for _, entry := range []string{"process_job", "record_run"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				playlist, songs, albums := buildLargePlaylistFixture(totalTracks, tracksPerAlbum)
+				calls := &callLog{}
+				wave1Entered := make(chan struct{}, 1)
+				releaseWave1 := make(chan struct{})
+				var releaseOnce sync.Once
+				unblockWave1 := func() { releaseOnce.Do(func() { close(releaseWave1) }) }
+				defer unblockWave1()
+
+				cat := &pipelineFakeCatalog{
+					fakeDownloaderCatalog: fakeDownloaderCatalog{
+						calls:    calls,
+						playlist: playlist,
+						songs:    songs,
+						albums:   albums,
+						songErr:  errors.New("SongMetadata must not be called when wave pipeline succeeds"),
+						albumErr: errors.New("Album must not be called when AlbumsBatch succeeds"),
+					},
+					songsBatchHook: func(ctx context.Context, waveIndex int, _ []string) error {
+						if waveIndex == 1 {
+							select {
+							case wave1Entered <- struct{}{}:
+							default:
+							}
+							select {
+							case <-releaseWave1:
+								return nil
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						}
+						return nil
+					},
+				}
+
+				downloader := newPipelineDownloader(t, cat, 2)
+				var (
+					rec    *recordingReporter
+					jobErr = make(chan error, 1)
+				)
+				if entry == "process_job" {
+					rec = &recordingReporter{}
+					job := domain.Job{
+						ID:           "job-pl-160",
+						Input:        "https://music.apple.com/us/playlist/large/pl.large-160",
+						CanonicalKey: "playlist:us:pl.large-160",
+					}
+					go func() {
+						jobErr <- downloader.ProcessJob(context.Background(), job, rec)
+					}()
+				} else {
+					rep := newPipelineRecordReporter("run-pl-160", playlist.Tracks, jobs.ScopeAudio, "")
+					rec = rep.recordingReporter
+					job := domain.Job{
+						ID:           "run-pl-160",
+						Input:        "https://music.apple.com/us/playlist/large/pl.large-160",
+						ResourceKind: domain.ResourcePlaylist,
+						ResourceID:   playlist.ID,
+						Storefront:   "us",
+					}
+					go func() {
+						jobErr <- downloader.ProcessJob(context.Background(), job, rep)
+					}()
+				}
+
+				// Wave 1 must start in the background right after Wave 0 finishes.
+				<-wave1Entered
+
+				// Prove Wave 0 tracks (0..63) start AND finish downloading
+				// while Wave 1's SongsBatch is still blocked at the barrier.
+				waitForReporter(t, rec, "all 64 Wave 0 tracks completed before Wave 1 unblocks", func(r *recordingReporter) bool {
+					return countCompletedInRange(r.snapshot(), 0, metadataPrefetchWaveSize) == metadataPrefetchWaveSize
+				})
+
+				// While Wave 1 is still blocked (and fast workers have already
+				// reached Wave 1 tracks), zero per-track SongMetadata or single
+				// Album fallbacks may have fired, and Wave 2 must not have started.
+				metaCalls, albumCalls := idCounts(calls)
+				if len(metaCalls) != 0 || len(albumCalls) != 0 {
+					t.Fatalf("worker raced ahead of Wave 1 barrier: SongMetadata=%v Album=%v", metaCalls, albumCalls)
+				}
+				if waves := cat.songWavesSnapshot(); len(waves) != 2 {
+					t.Fatalf("song waves before Wave 1 release = %d, want 2 (Wave 0 done, Wave 1 blocked)", len(waves))
+				}
+
+				// Unblock Wave 1 and wait for the full 160-track playlist to finish.
+				unblockWave1()
+				if err := <-jobErr; err != nil {
+					t.Fatalf("%s failed: %v", entry, err)
+				}
+
+				snap := rec.snapshot()
+				if done := countCompletedInRange(snap, 0, totalTracks); done != totalTracks {
+					t.Fatalf("completed tracks = %d, want %d", done, totalTracks)
+				}
+				songWaves := cat.songWavesSnapshot()
+				gotSizes := make([]int, len(songWaves))
+				for i, w := range songWaves {
+					gotSizes[i] = len(w)
+				}
+				if !slices.Equal(gotSizes, []int{64, 64, 32}) {
+					t.Fatalf("SongsBatch wave sizes = %v, want [64 64 32]", gotSizes)
+				}
+				if albumWaves := cat.albumWavesSnapshot(); len(albumWaves) != 3 {
+					t.Fatalf("AlbumsBatch wave count = %d, want 3 (one per wave)", len(albumWaves))
+				}
+				metaCalls, albumCalls = idCounts(calls)
+				if len(metaCalls) != 0 || len(albumCalls) != 0 {
+					t.Fatalf("unexpected fallback calls: SongMetadata=%v Album=%v, want 0/0", metaCalls, albumCalls)
+				}
+			})
+		})
+	}
+}
+
+func TestPlaylistMetadataPipelineCancelDuringWave0NeverIssuesWave2(t *testing.T) {
+	t.Parallel()
+	const (
+		totalTracks    = 160 // 3 waves: 64 + 64 + 32
+		tracksPerAlbum = 8
+	)
+
+	t.Run("cancel_during_wave0_downloads_holds_wave2", func(t *testing.T) {
+		t.Parallel()
+		for _, entry := range []string{"process_job", "record_run"} {
+			t.Run(entry, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					playlist, songs, albums := buildLargePlaylistFixture(totalTracks, tracksPerAlbum)
+					calls := &callLog{}
+					cat := &pipelineFakeCatalog{
+						fakeDownloaderCatalog: fakeDownloaderCatalog{
+							calls:    calls,
+							playlist: playlist,
+							songs:    songs,
+							albums:   albums,
+						},
+					}
+					// MaxParallelDownloads=1 -> trackLookaheadLimit=8 -> lookahead window=128
+					// (windowAhead=64). Even when Wave 1 returns immediately, Wave 2 must
+					// stay gated until worker cursor reaches Wave 1 (>= 64).
+					downloader := newPipelineDownloader(t, cat, 1)
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+
+					var (
+						rec    *recordingReporter
+						jobErr = make(chan error, 1)
+					)
+					if entry == "process_job" {
+						rec = &recordingReporter{}
+						job := domain.Job{
+							ID:           "job-cancel-w0",
+							Input:        "https://music.apple.com/us/playlist/large/pl.large-160",
+							CanonicalKey: "playlist:us:pl.large-160",
+						}
+						go func() {
+							jobErr <- downloader.ProcessJob(ctx, job, rec)
+						}()
+					} else {
+						rep := newPipelineRecordReporter("run-cancel-w0", playlist.Tracks, jobs.ScopeAudio, "")
+						rec = rep.recordingReporter
+						job := domain.Job{
+							ID:           "run-cancel-w0",
+							Input:        "https://music.apple.com/us/playlist/large/pl.large-160",
+							ResourceKind: domain.ResourcePlaylist,
+							ResourceID:   playlist.ID,
+							Storefront:   "us",
+						}
+						go func() {
+							jobErr <- downloader.ProcessJob(ctx, job, rep)
+						}()
+					}
+
+					// Wait until at least one Wave 0 track finishes, then cancel during Wave 0.
+					rec.waitFor(t, "first Wave 0 track completed", func(r *recordingReporter) bool {
+						return countCompletedInRange(r.snapshot(), 0, metadataPrefetchWaveSize) >= 1
+					})
+					cancel()
+
+					<-jobErr
+
+					// Wave 2 (indices 128..159) must never have been issued.
+					waves := cat.songWavesSnapshot()
+					if len(waves) > 2 {
+						t.Fatalf("SongsBatch issued %d waves after cancel during Wave 0, want <= 2 (Wave 2 must never fire)", len(waves))
+					}
+					for wIdx, w := range waves {
+						for _, id := range w {
+							if id >= "song-128" {
+								t.Fatalf("wave %d unexpectedly requested Wave 2 song %s", wIdx, id)
+							}
+						}
+					}
+					metaCalls, _ := idCounts(calls)
+					if len(metaCalls) != 0 {
+						t.Fatalf("unexpected SongMetadata fallback calls on cancel: %v", metaCalls)
+					}
+					// synctest.Test also enforces that the background prefetch goroutine
+					// exited cleanly before ProcessJob returned (any leak panics the bubble).
+				})
+			})
+		}
+	})
+
+	t.Run("cancel_during_wave0_batch_starts_no_background_waves", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			playlist, songs, albums := buildLargePlaylistFixture(totalTracks, tracksPerAlbum)
+			calls := &callLog{}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			cat := &pipelineFakeCatalog{
+				fakeDownloaderCatalog: fakeDownloaderCatalog{
+					calls:    calls,
+					playlist: playlist,
+					songs:    songs,
+					albums:   albums,
+				},
+				songsBatchHook: func(batchCtx context.Context, waveIndex int, _ []string) error {
+					if waveIndex == 0 {
+						cancel()
+						return batchCtx.Err()
+					}
+					return nil
+				},
+			}
+			downloader := newPipelineDownloader(t, cat, 2)
+			rec := &recordingReporter{}
+			job := domain.Job{
+				ID:           "job-cancel-w0-batch",
+				Input:        "https://music.apple.com/us/playlist/large/pl.large-160",
+				CanonicalKey: "playlist:us:pl.large-160",
+			}
+			_ = downloader.ProcessJob(ctx, job, rec)
+
+			if waves := cat.songWavesSnapshot(); len(waves) != 1 {
+				t.Fatalf("SongsBatch waves = %d, want 1 (Wave 1 & Wave 2 must never fire after Wave 0 cancel)", len(waves))
+			}
+			metaCalls, _ := idCounts(calls)
+			if len(metaCalls) != 0 {
+				t.Fatalf("unexpected SongMetadata calls after Wave 0 cancel: %v", metaCalls)
+			}
+		})
+	})
+}
+
+func TestTrackMetadataResolverPipelineSmallCollectionNoBackgroundGoroutine(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		playlist, songs, albums := buildLargePlaylistFixture(metadataPrefetchWaveSize, 8)
+		calls := &callLog{}
+		cat := &pipelineFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{
+				calls:  calls,
+				songs:  songs,
+				albums: albums,
+			},
+		}
+		d := newTestDownloader(&Downloader{cfg: simulateConfig(t), catalog: cat})
+		res := newTrackMetadataResolver(d, "us")
+		stop := res.startPrefetchPipeline(context.Background(), playlist.Tracks, applemusic.TypePlaylist, true, 8)
+		defer stop()
+
+		// <= 64 tracks must complete synchronously in Wave 0 with no waveWait entries.
+		res.mu.Lock()
+		waitCount := len(res.waveWait)
+		res.mu.Unlock()
+		if waitCount != 0 {
+			t.Fatalf("waveWait entries = %d, want 0 for single-wave collection", waitCount)
+		}
+		for _, tr := range playlist.Tracks {
+			got, err := res.song(context.Background(), tr, applemusic.TypePlaylist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.AlbumArtist == "" || got.TrackCount == 0 {
+				t.Fatalf("song %s not enriched from Wave 0: %+v", tr.ID, got)
+			}
+		}
+		if waves := cat.songWavesSnapshot(); len(waves) != 1 || len(waves[0]) != metadataPrefetchWaveSize {
+			t.Fatalf("song waves = %v, want single wave of %d", waves, metadataPrefetchWaveSize)
+		}
+		metaCalls, albumCalls := idCounts(calls)
+		if len(metaCalls) != 0 || len(albumCalls) != 0 {
+			t.Fatalf("unexpected fallback calls: SongMetadata=%v Album=%v", metaCalls, albumCalls)
+		}
+	})
+}
+
+func TestTrackMetadataResolverPipelineWaitsForWaveAlbumsAndFallsBackOnOmittedSong(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		playlist, songs, albums := buildLargePlaylistFixture(80, 8) // Wave 0: 64, Wave 1: 16
+		calls := &callLog{}
+		wave1AlbumEntered := make(chan struct{}, 1)
+		releaseWave1Album := make(chan struct{})
+
+		cat := &pipelineFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{
+				calls:  calls,
+				songs:  songs,
+				albums: albums,
+			},
+			omitSongs: map[string]bool{"song-065": true},
+			albumsBatchHook: func(ctx context.Context, callIndex int, _ []string) error {
+				if callIndex == 1 {
+					select {
+					case wave1AlbumEntered <- struct{}{}:
+					default:
+					}
+					select {
+					case <-releaseWave1Album:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			},
+		}
+		warmer := &recordingPeerWarmer{}
+		cfg := simulateConfig(t)
+		cfg.Simulate.Enabled = false // exercise concurrent noteTargetCatalogTracks under -race
+		d := newTestDownloader(&Downloader{cfg: cfg, catalog: cat, wrapper: warmer})
+		res := newTrackMetadataResolver(d, "us")
+		stop := res.startPrefetchPipeline(context.Background(), playlist.Tracks, applemusic.TypePlaylist, true, 8)
+		defer stop()
+
+		// Wait until Wave 1 has populated r.songs and is inside AlbumsBatch.
+		<-wave1AlbumEntered
+
+		// Start workers for song-064 (in Wave 1) and song-065 (omitted from Wave 1 batch).
+		got64 := make(chan applemusic.Song, 1)
+		got65 := make(chan applemusic.Song, 1)
+		errCh := make(chan error, 2)
+		go func() {
+			s, err := res.song(context.Background(), playlist.Tracks[64], applemusic.TypePlaylist)
+			got64 <- s
+			errCh <- err
+		}()
+		go func() {
+			s, err := res.song(context.Background(), playlist.Tracks[65], applemusic.TypePlaylist)
+			got65 <- s
+			errCh <- err
+		}()
+		synctest.Wait()
+
+		// Neither worker may bypass the wave barrier while Wave 1's AlbumsBatch is in flight.
+		metaCalls, albumCalls := idCounts(calls)
+		if len(metaCalls) != 0 || len(albumCalls) != 0 {
+			t.Fatalf("worker bypassed Wave 1 album barrier: SongMetadata=%v Album=%v", metaCalls, albumCalls)
+		}
+
+		close(releaseWave1Album)
+		for range 2 {
+			if err := <-errCh; err != nil {
+				t.Fatal(err)
+			}
+		}
+		s64, s65 := <-got64, <-got65
+		if s64.AlbumArtist == "" || s65.AlbumArtist == "" {
+			t.Fatalf("Wave 1 tracks missing album enrichment: s64=%+v s65=%+v", s64, s65)
+		}
+		metaCalls, albumCalls = idCounts(calls)
+		if len(metaCalls) != 1 || metaCalls["song-065"] != 1 {
+			t.Fatalf("SongMetadata calls = %v, want only omitted song-065", metaCalls)
+		}
+		if len(albumCalls) != 0 {
+			t.Fatalf("single Album calls = %v, want 0 (served via Wave 1 AlbumsBatch)", albumCalls)
+		}
+		stop()
+
+		warmer.mu.Lock()
+		notedCount := len(warmer.notedSongs)
+		warmer.mu.Unlock()
+		if notedCount != 80 {
+			t.Fatalf("NoteTargetCatalog recorded %d songs, want 80", notedCount)
+		}
+	})
+}
+
+func TestRecordRunScopeLyricsPipelinesMetadata(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const totalTracks = 80 // Wave 0: 64, Wave 1: 16
+		playlist, songs, albums := buildLargePlaylistFixture(totalTracks, 8)
+		for i := range playlist.Tracks {
+			playlist.Tracks[i].HasLyrics = false
+		}
+		for id, s := range songs {
+			s.HasLyrics = true
+			songs[id] = s
+		}
+		fixedDir := t.TempDir()
+		calls := &callLog{}
+		wave1Entered := make(chan struct{}, 1)
+		releaseWave1 := make(chan struct{})
+		var releaseOnce sync.Once
+		unblockWave1 := func() { releaseOnce.Do(func() { close(releaseWave1) }) }
+		defer unblockWave1()
+
+		cat := &pipelineFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{
+				calls:    calls,
+				playlist: playlist,
+				songs:    songs,
+				albums:   albums,
+				songErr:  errors.New("SongMetadata must not be called in ScopeLyrics pipeline"),
+			},
+			songsBatchHook: func(ctx context.Context, waveIndex int, _ []string) error {
+				if waveIndex == 1 {
+					select {
+					case wave1Entered <- struct{}{}:
+					default:
+					}
+					select {
+					case <-releaseWave1:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			},
+		}
+
+		cfg := simulateConfig(t)
+		cfg.Download.MaxParallelDownloads = 2
+		cfg.Download.EmbedLyrics = true
+		cfg.Download.LyricsFiles = []string{"lrc"}
+		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: cat}, 2))
+		rep := newPipelineRecordReporter("run-lyrics-80", playlist.Tracks, jobs.ScopeLyrics, fixedDir)
+		job := domain.Job{
+			ID:           "run-lyrics-80",
+			Input:        "https://music.apple.com/us/playlist/large/pl.large-160",
+			ResourceKind: domain.ResourcePlaylist,
+			ResourceID:   playlist.ID,
+			Storefront:   "us",
+		}
+		jobErr := make(chan error, 1)
+		go func() {
+			jobErr <- downloader.ProcessJob(context.Background(), job, rep)
+		}()
+
+		<-wave1Entered
+		rep.waitFor(t, "Wave 0 lyrics completed before Wave 1 unblocks", func(r *recordingReporter) bool {
+			return countCompletedInRange(r.snapshot(), 0, metadataPrefetchWaveSize) == metadataPrefetchWaveSize
+		})
+		unblockWave1()
+		if err := <-jobErr; err != nil {
+			t.Fatalf("ScopeLyrics run failed: %v", err)
+		}
+		if waves := cat.songWavesSnapshot(); len(waves) != 2 || len(waves[0]) != 64 || len(waves[1]) != 16 {
+			t.Fatalf("ScopeLyrics song waves = %v, want [64, 16]", waves)
+		}
+		metaCalls, albumCalls := idCounts(calls)
+		if len(metaCalls) != 0 || len(albumCalls) != 0 {
+			t.Fatalf("unexpected fallback calls in ScopeLyrics: SongMetadata=%v Album=%v", metaCalls, albumCalls)
+		}
+	})
+}
