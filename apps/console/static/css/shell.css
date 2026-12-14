@@ -241,6 +241,13 @@
   border-radius: var(--r-card);
 }
 
+.wasm-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1_5);
+  flex-shrink: 0;
+}
+
 .main {
   display: flex;
   flex-direction: column;

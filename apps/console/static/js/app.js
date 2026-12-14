@@ -20,6 +20,7 @@ import { loadSprite, spriteLoaded } from './ui/icons.js';
 import { useHashRouter } from './ui/router.js';
 import { useFeed } from './ui/feed.js';
 import { useStatus, statusEpoch } from './ui/system-status.js';
+import { useWasmConsole } from './ui/wasm-console.js';
 import { OverviewPage } from './views/overview.js';
 import { QueuePage } from './views/queue.js';
 import { LibraryPage } from './views/library.js';
@@ -113,6 +114,7 @@ function pageFor(r) {
 export function App() {
   const { route, navigate, resumeLeave, setLeaveGuard } = useHashRouter();
   const [theme, setThemeState] = useState(loadTheme);
+  const wasm = useWasmConsole();
   const [overlay, setOverlay] = useState(null);
   const opener = useRef(null);
   const mainRef = useRef(null);
@@ -382,8 +384,9 @@ export function App() {
       setLeaveGuard,
       resumeLeave,
       retryFeed,
+      wasm,
     }),
-    [navigate, toast, watchJobs, unwatchJobs, announce, subscribeFeed, counts, conn, epoch, recordsStamp, recordsChanged, simulate, defaultStorefront, setLeaveGuard, resumeLeave, retryFeed],
+    [navigate, toast, watchJobs, unwatchJobs, announce, subscribeFeed, counts, conn, epoch, recordsStamp, recordsChanged, simulate, defaultStorefront, setLeaveGuard, resumeLeave, retryFeed, wasm],
   );
 
   // One page with its head: the shown one, or the pending one, unseen and
@@ -397,7 +400,7 @@ export function App() {
         ${r.page === 'settings' ? html`<div class="page-actions"><${KeysToggle} /></div>` : null}
         ${r.page === 'logs' ? html`<div class="page-actions"><a class="btn btn-ghost btn-icon" href=${settingsHash('logging')} aria-label="Log settings" title="Log settings"><${Icon} name="settings" /></a></div>` : null}
       </div>
-      <${Banners} conn=${conn} onRetry=${retryFeed} />
+      <${Banners} conn=${conn} onRetry=${retryFeed} wasm=${wasm} />
       ${pageFor(r)}
     </div>`;
   };
