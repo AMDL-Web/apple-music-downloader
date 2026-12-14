@@ -101,6 +101,50 @@ type StorageProbeResult struct {
 	Temp             StorageDirProbe `json:"temp"`
 }
 
+// MediaCDNPreset is a recommended multi-IP pool ready for download.media_cdn_ip.
+type MediaCDNPreset struct {
+	ID          string   `json:"id"`
+	IPs         []string `json:"ips"`
+	Value       string   `json:"value"`
+	Recommended bool     `json:"recommended,omitempty"`
+	PeakMBps    float64  `json:"peak_mbps,omitempty"`
+	AvgMBps     float64  `json:"avg_mbps,omitempty"`
+	BestMS      int64    `json:"best_ms,omitempty"`
+}
+
+// MediaCDNNodeResult is the measured result for one Apple media CDN edge IP.
+type MediaCDNNodeResult struct {
+	IP          string  `json:"ip"`
+	Class       string  `json:"class"`
+	Provider    string  `json:"provider,omitempty"`
+	PoP         string  `json:"pop,omitempty"`
+	Region      string  `json:"region,omitempty"`
+	LatencyMS   int64   `json:"latency_ms"`
+	SpeedMBps   float64 `json:"speed_mbps,omitempty"`
+	BytesTested int64   `json:"bytes_tested,omitempty"`
+	Configured  bool    `json:"configured,omitempty"`
+}
+
+// MediaCDNOptimizeSnapshot is the response of GET/POST
+// /api/v1/config/media-cdn/optimize and POST
+// /api/v1/config/media-cdn/optimize/cancel.
+type MediaCDNOptimizeSnapshot struct {
+	State            string               `json:"state"`
+	Phase            string               `json:"phase,omitempty"`
+	Done             int                  `json:"done,omitempty"`
+	Total            int                  `json:"total,omitempty"`
+	CurrentIP        string               `json:"current_ip,omitempty"`
+	Discovered       int                  `json:"discovered,omitempty"`
+	Reachable        int                  `json:"reachable,omitempty"`
+	Benchmarked      int                  `json:"benchmarked,omitempty"`
+	ThroughputTested bool                 `json:"throughput_tested,omitempty"`
+	MeasuredAt       *time.Time           `json:"measured_at,omitempty"`
+	Note             string               `json:"note,omitempty"`
+	Error            string               `json:"error,omitempty"`
+	Presets          []MediaCDNPreset     `json:"presets"`
+	Nodes            []MediaCDNNodeResult `json:"nodes"`
+}
+
 // RemoteWrapperStatus describes the optional remote wrapper connection
 // (SyngUp/wrapper lite, multi-region wrapper-manager relay, or native-lite).
 type RemoteWrapperStatus struct {

@@ -365,30 +365,40 @@ func probeSingleMediaCDNTarget(ctx context.Context, serverName, port, ip string,
 // extractMediaEdgePoP pulls a short PoP identifier from Apple / 3rd-party CDN
 // Via headers (e.g. "hkhkg1-edge-fx-014.ts.apple.com" -> "hkhkg1",
 // "hkbn-hkhkg1a-fe-002.ec.edge.apple" -> "hkbn-hkhkg1a",
-// "ens-cache14.cn7444[,403666]" -> "cn7444").
+// "ens-cache14.cn7444[,403666]" -> "cn7444"). When a Via header contains
+// multiple hops (upstream origin relay followed by the client-facing edge),
+// direct edge PoP tags take precedence over upstream "-3p-pfe" relays and the
+// last (closest-to-client) edge tag wins.
 func extractMediaEdgePoP(via string) string {
+	var edgePoP, relayPoP string
 	for tok := range strings.FieldsSeq(via) {
-		lower := strings.ToLower(tok)
+		lower := strings.ToLower(strings.Trim(tok, ",;"))
 		if idx := strings.Index(lower, "-edge-"); idx > 0 {
-			return lower[:idx]
-		}
-		if idx := strings.Index(lower, "-3p-pfe"); idx > 0 {
-			return lower[:idx+len("-3p-pfe")]
+			edgePoP = lower[:idx]
+			continue
 		}
 		if idx := strings.Index(lower, "-fe-"); idx > 0 && strings.Contains(lower, ".edge.apple") {
-			return lower[:idx]
+			edgePoP = lower[:idx]
+			continue
 		}
 		if strings.Contains(lower, ".cn") {
 			if _, after, ok := strings.Cut(lower, "."); ok {
 				code, _, _ := strings.Cut(after, "[")
 				code, _, _ = strings.Cut(code, ",")
 				if strings.HasPrefix(code, "cn") && len(code) > 2 {
-					return code
+					edgePoP = code
+					continue
 				}
 			}
 		}
+		if idx := strings.Index(lower, "-3p-pfe"); idx > 0 {
+			relayPoP = lower[:idx+len("-3p-pfe")]
+		}
 	}
-	return ""
+	if edgePoP != "" {
+		return edgePoP
+	}
+	return relayPoP
 }
 
 func redactProxyErrMessage(msg string, proxyURL *url.URL) string {

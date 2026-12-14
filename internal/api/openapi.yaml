@@ -666,6 +666,64 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/config/media-cdn/optimize:
+    get:
+      tags: [System]
+      summary: Read the current or latest Apple media CDN edge optimization snapshot
+      description: >-
+        Returns the state, live progress, benchmarked edge nodes, and synthesized
+        recommended IP pool presets for download.media_cdn_ip.
+      operationId: getMediaCDNOptimize
+      responses:
+        '200':
+          description: Current or latest optimization snapshot (state is idle before the first run).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaCDNOptimizeResponse'
+    post:
+      tags: [System]
+      summary: Discover and benchmark Apple media CDN edge IPs
+      description: >-
+        Discovers candidate edge IPs for aod.itunes.apple.com via system DNS and
+        multi-resolver DoH/ECS, runs concurrent TLS + HTTP/1.1 HEAD triage, and
+        benchmarks top balanced finalists sequentially with real Range media
+        transfers to synthesize recommended download.media_cdn_ip pools.
+      operationId: startMediaCDNOptimize
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                current_value:
+                  type: string
+                  description: Optional unsaved comma-separated media_cdn_ip draft to include in the benchmark.
+      responses:
+        '202':
+          description: Optimization started (or already running); poll GET /api/v1/config/media-cdn/optimize for live progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaCDNOptimizeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+  /api/v1/config/media-cdn/optimize/cancel:
+    post:
+      tags: [System]
+      summary: Cancel an active Apple media CDN edge optimization run
+      operationId: cancelMediaCDNOptimize
+      responses:
+        '200':
+          description: Updated optimization snapshot after cancellation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaCDNOptimizeResponse'
   /api/v1/hooks:
     get:
       tags: [System]
@@ -5591,6 +5649,100 @@ components:
         error:
           type: string
           description: Failure reason when succeeded is false.
+    MediaCDNPreset:
+      type: object
+      additionalProperties: false
+      required: [id, ips, value]
+      properties:
+        id:
+          type: string
+          enum: [balanced, fast, stable]
+        ips:
+          type: array
+          items:
+            type: string
+        value:
+          type: string
+        recommended:
+          type: boolean
+        peak_mbps:
+          type: number
+        avg_mbps:
+          type: number
+        best_ms:
+          type: integer
+          minimum: 0
+    MediaCDNNodeResult:
+      type: object
+      additionalProperties: false
+      required: [ip, class, latency_ms]
+      properties:
+        ip:
+          type: string
+        class:
+          type: string
+          enum: [domestic_cdn, apple_edge]
+        provider:
+          type: string
+        pop:
+          type: string
+        region:
+          type: string
+        latency_ms:
+          type: integer
+          minimum: 0
+        speed_mbps:
+          type: number
+        bytes_tested:
+          type: integer
+          minimum: 0
+        configured:
+          type: boolean
+    MediaCDNOptimizeResponse:
+      type: object
+      additionalProperties: false
+      required: [state, presets, nodes]
+      properties:
+        state:
+          type: string
+          enum: [idle, running, completed, cancelled, failed]
+        phase:
+          type: string
+          enum: [discovering, probing, benchmarking, done]
+        done:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+        current_ip:
+          type: string
+        discovered:
+          type: integer
+          minimum: 0
+        reachable:
+          type: integer
+          minimum: 0
+        benchmarked:
+          type: integer
+          minimum: 0
+        throughput_tested:
+          type: boolean
+        measured_at:
+          type: string
+          format: date-time
+        note:
+          type: string
+        error:
+          type: string
+        presets:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaCDNPreset'
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaCDNNodeResult'
     ConfigResponse:
       type: object
       required: [config, persisted, pending_restart]

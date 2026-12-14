@@ -1,0 +1,1308 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	amhls "github.com/SyngUp/amcore-hiro-go/hls"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/config"
+)
+
+const (
+	mediaCDNOptimizeStateIdle      = "idle"
+	mediaCDNOptimizeStateRunning   = "running"
+	mediaCDNOptimizeStateCompleted = "completed"
+	mediaCDNOptimizeStateCancelled = "cancelled"
+	mediaCDNOptimizeStateFailed    = "failed"
+
+	mediaCDNOptimizePhaseDiscovering  = "discovering"
+	mediaCDNOptimizePhaseProbing      = "probing"
+	mediaCDNOptimizePhaseBenchmarking = "benchmarking"
+	mediaCDNOptimizePhaseDone         = "done"
+
+	mediaCDNClassDomestic = "domestic_cdn"
+	mediaCDNClassApple    = "apple_edge"
+
+	mediaCDNPresetBalanced = "balanced"
+	mediaCDNPresetFast     = "fast"
+	mediaCDNPresetStable   = "stable"
+
+	mediaCDNOptimizeTotalTimeout  = 40 * time.Second
+	mediaCDNDiscoveryTimeout      = 3500 * time.Millisecond
+	mediaCDNDoHQueryTimeout       = 2200 * time.Millisecond
+	mediaCDNTriageTimeout         = 1800 * time.Millisecond
+	mediaCDNTriageConcurrency     = 16
+	mediaCDNMaxCandidatesPerSlash = 2
+	mediaCDNMaxDiscoveryCount     = 48
+	mediaCDNBenchmarkFinalists    = 12
+	mediaCDNBenchmarkPerClass     = 6
+	mediaCDNBenchmarkRangeBytes   = 6 << 20 // 6 MiB Range request per finalist
+	mediaCDNBenchmarkTransferCap  = 1200 * time.Millisecond
+	mediaCDNBenchmarkDialTimeout  = 1500 * time.Millisecond
+	mediaCDNBenchmarkTotalCap     = 2400 * time.Millisecond
+	mediaCDNFinalistMaxTriageMS   = 500
+	mediaCDNProbeAssetCacheTTL    = 30 * time.Minute
+	mediaCDNMinMeasuredBytes      = 64 << 10 // 64 KiB minimum valid media payload
+)
+
+type mediaCDNOptimizeRequest struct {
+	CurrentValue string `json:"current_value,omitempty"`
+}
+
+// MediaCDNOptimizeSnapshot is the response of GET/POST
+// /api/v1/config/media-cdn/optimize and POST
+// /api/v1/config/media-cdn/optimize/cancel.
+type MediaCDNOptimizeSnapshot struct {
+	State            string               `json:"state"`
+	Phase            string               `json:"phase,omitempty"`
+	Done             int                  `json:"done,omitempty"`
+	Total            int                  `json:"total,omitempty"`
+	CurrentIP        string               `json:"current_ip,omitempty"`
+	Discovered       int                  `json:"discovered,omitempty"`
+	Reachable        int                  `json:"reachable,omitempty"`
+	Benchmarked      int                  `json:"benchmarked,omitempty"`
+	ThroughputTested bool                 `json:"throughput_tested"`
+	MeasuredAt       *time.Time           `json:"measured_at,omitempty"`
+	Note             string               `json:"note,omitempty"`
+	Error            string               `json:"error,omitempty"`
+	Presets          []MediaCDNPreset     `json:"presets"`
+	Nodes            []MediaCDNNodeResult `json:"nodes"`
+}
+
+// MediaCDNPreset is a recommended multi-IP pool ready for download.media_cdn_ip.
+type MediaCDNPreset struct {
+	ID          string   `json:"id"`
+	IPs         []string `json:"ips"`
+	Value       string   `json:"value"`
+	Recommended bool     `json:"recommended,omitempty"`
+	PeakMBps    float64  `json:"peak_mbps,omitempty"`
+	AvgMBps     float64  `json:"avg_mbps,omitempty"`
+	BestMS      int64    `json:"best_ms,omitempty"`
+}
+
+// MediaCDNNodeResult is the measured probe/throughput outcome for one edge IP.
+type MediaCDNNodeResult struct {
+	IP          string  `json:"ip"`
+	Class       string  `json:"class"`
+	Provider    string  `json:"provider,omitempty"`
+	PoP         string  `json:"pop,omitempty"`
+	Region      string  `json:"region,omitempty"`
+	LatencyMS   int64   `json:"latency_ms"`
+	SpeedMBps   float64 `json:"speed_mbps,omitempty"`
+	BytesTested int64   `json:"bytes_tested,omitempty"`
+	Configured  bool    `json:"configured,omitempty"`
+}
+
+type mediaCDNCandidate struct {
+	Addr       netip.Addr
+	CNAME      string
+	Region     string
+	Configured bool
+}
+
+type mediaCDNProbeAsset struct {
+	URL       string
+	Host      string
+	FetchedAt time.Time
+}
+
+type mediaCDNTriageOutcome struct {
+	OK        bool
+	LatencyMS int64
+	Via       string
+	Server    string
+	XCache    string
+}
+
+type mediaCDNBenchOutcome struct {
+	OK          bool
+	LatencyMS   int64
+	SpeedMBps   float64
+	BytesTested int64
+	Via         string
+	Server      string
+	XCache      string
+}
+
+type mediaCDNOptimizer struct {
+	mu       sync.Mutex
+	snap     MediaCDNOptimizeSnapshot
+	runID    uint64
+	cancel   context.CancelFunc
+	assetMu  sync.Mutex
+	asset    *mediaCDNProbeAsset
+	discover func(ctx context.Context, currentValue string) []mediaCDNCandidate
+	triage   func(ctx context.Context, cand mediaCDNCandidate) mediaCDNTriageOutcome
+	resolve  func(ctx context.Context) (mediaCDNProbeAsset, error)
+	bench    func(ctx context.Context, cand mediaCDNCandidate, asset mediaCDNProbeAsset) mediaCDNBenchOutcome
+}
+
+func newMediaCDNOptimizer() *mediaCDNOptimizer {
+	return &mediaCDNOptimizer{
+		snap: MediaCDNOptimizeSnapshot{
+			State:   mediaCDNOptimizeStateIdle,
+			Presets: []MediaCDNPreset{},
+			Nodes:   []MediaCDNNodeResult{},
+		},
+	}
+}
+
+func cloneMediaCDNOptimizeSnapshot(s MediaCDNOptimizeSnapshot) MediaCDNOptimizeSnapshot {
+	cp := s
+	if s.MeasuredAt != nil {
+		t := *s.MeasuredAt
+		cp.MeasuredAt = &t
+	}
+	cp.Presets = make([]MediaCDNPreset, len(s.Presets))
+	for i, p := range s.Presets {
+		p.IPs = slices.Clone(p.IPs)
+		cp.Presets[i] = p
+	}
+	cp.Nodes = slices.Clone(s.Nodes)
+	if cp.Nodes == nil {
+		cp.Nodes = []MediaCDNNodeResult{}
+	}
+	return cp
+}
+
+func (o *mediaCDNOptimizer) snapshot() MediaCDNOptimizeSnapshot {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return cloneMediaCDNOptimizeSnapshot(o.snap)
+}
+
+func (o *mediaCDNOptimizer) cancelRun() MediaCDNOptimizeSnapshot {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.snap.State == mediaCDNOptimizeStateRunning {
+		if o.cancel != nil {
+			o.cancel()
+			o.cancel = nil
+		}
+		o.snap.State = mediaCDNOptimizeStateCancelled
+		o.snap.CurrentIP = ""
+	}
+	return cloneMediaCDNOptimizeSnapshot(o.snap)
+}
+
+func (s *Server) getMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mediaCDNOpt.snapshot())
+}
+
+func (s *Server) cancelMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mediaCDNOpt.cancelRun())
+}
+
+func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
+	var req mediaCDNOptimizeRequest
+	if !decodeOptionalJSONBody(w, r, &req) {
+		return
+	}
+	currentVal := strings.TrimSpace(req.CurrentValue)
+	if currentVal == "" {
+		currentVal = strings.TrimSpace(s.currentConfig().Download.MediaCDNIP)
+	}
+
+	opt := s.mediaCDNOpt
+	opt.mu.Lock()
+	if opt.snap.State == mediaCDNOptimizeStateRunning {
+		snap := cloneMediaCDNOptimizeSnapshot(opt.snap)
+		opt.mu.Unlock()
+		writeJSON(w, http.StatusAccepted, snap)
+		return
+	}
+	opt.runID++
+	runID := opt.runID
+	parentCtx := s.streams
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, mediaCDNOptimizeTotalTimeout)
+	opt.cancel = cancel
+	opt.snap = MediaCDNOptimizeSnapshot{
+		State:   mediaCDNOptimizeStateRunning,
+		Phase:   mediaCDNOptimizePhaseDiscovering,
+		Presets: []MediaCDNPreset{},
+		Nodes:   []MediaCDNNodeResult{},
+	}
+	snap := cloneMediaCDNOptimizeSnapshot(opt.snap)
+	opt.mu.Unlock()
+
+	go s.runMediaCDNOptimize(ctx, cancel, runID, currentVal)
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
+func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelFunc, runID uint64, currentVal string) {
+	defer cancel()
+	opt := s.mediaCDNOpt
+	update := func(fn func(*MediaCDNOptimizeSnapshot)) bool {
+		opt.mu.Lock()
+		defer opt.mu.Unlock()
+		if opt.runID != runID || opt.snap.State != mediaCDNOptimizeStateRunning {
+			return false
+		}
+		fn(&opt.snap)
+		return true
+	}
+	finishErr := func(msg string) {
+		opt.mu.Lock()
+		defer opt.mu.Unlock()
+		if opt.runID != runID || opt.snap.State != mediaCDNOptimizeStateRunning {
+			return
+		}
+		opt.cancel = nil
+		if ctx.Err() != nil {
+			opt.snap.State = mediaCDNOptimizeStateCancelled
+			opt.snap.CurrentIP = ""
+			return
+		}
+		opt.snap.State = mediaCDNOptimizeStateFailed
+		opt.snap.CurrentIP = ""
+		opt.snap.Error = msg
+	}
+
+	discoverFn := opt.discover
+	if discoverFn == nil {
+		discoverFn = discoverMediaCDNCandidates
+	}
+	triageFn := opt.triage
+	if triageFn == nil {
+		triageFn = defaultTriageMediaCDNNode
+	}
+	resolveFn := opt.resolve
+	if resolveFn == nil {
+		resolveFn = s.resolveMediaCDNProbeAsset
+	}
+	benchFn := opt.bench
+	if benchFn == nil {
+		benchFn = defaultBenchmarkMediaCDNNode
+	}
+
+	// Stage 1a: Discover candidates in parallel while resolving the probe asset
+	// URL concurrently so catalog/m3u8 lookup adds zero extra wait time.
+	var asset mediaCDNProbeAsset
+	var assetErr error
+	assetDone := make(chan struct{})
+	go func() {
+		defer close(assetDone)
+		aCtx, aCancel := context.WithTimeout(ctx, 8*time.Second)
+		defer aCancel()
+		asset, assetErr = resolveFn(aCtx)
+	}()
+
+	dCtx, dCancel := context.WithTimeout(ctx, mediaCDNDiscoveryTimeout)
+	candidates := discoverFn(dCtx, currentVal)
+	dCancel()
+	if ctx.Err() != nil {
+		finishErr("")
+		return
+	}
+	if len(candidates) == 0 {
+		finishErr("no reachable DNS candidates found for " + mediaCDNProbeHost)
+		return
+	}
+	if !update(func(sn *MediaCDNOptimizeSnapshot) {
+		sn.Phase = mediaCDNOptimizePhaseProbing
+		sn.Discovered = len(candidates)
+		sn.Done = 0
+		sn.Total = len(candidates)
+	}) {
+		return
+	}
+
+	// Stage 1b: Concurrent TLS + HTTP/1.1 HEAD reachability & latency triage.
+	results := make([]triagedMediaCDN, len(candidates))
+	valid := make([]bool, len(candidates))
+	sem := make(chan struct{}, mediaCDNTriageConcurrency)
+	var wg sync.WaitGroup
+	var doneCount, reachCount int
+	var countMu sync.Mutex
+
+	for i, cand := range candidates {
+		wg.Add(1)
+		go func(idx int, c mediaCDNCandidate) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			tCtx, tCancel := context.WithTimeout(ctx, mediaCDNTriageTimeout)
+			out := triageFn(tCtx, c)
+			tCancel()
+
+			if out.OK {
+				class, provider := classifyMediaEdge(c.Addr, c.CNAME, c.Region, out.Via, out.Server, out.XCache)
+				results[idx] = triagedMediaCDN{
+					cand: c,
+					node: MediaCDNNodeResult{
+						IP:         c.Addr.String(),
+						Class:      class,
+						Provider:   provider,
+						PoP:        extractMediaEdgePoP(out.Via),
+						Region:     c.Region,
+						LatencyMS:  max(int64(1), out.LatencyMS),
+						Configured: c.Configured,
+					},
+				}
+				valid[idx] = true
+			}
+
+			countMu.Lock()
+			doneCount++
+			if out.OK {
+				reachCount++
+			}
+			d, r := doneCount, reachCount
+			countMu.Unlock()
+			update(func(sn *MediaCDNOptimizeSnapshot) {
+				sn.Done = d
+				sn.Reachable = r
+			})
+		}(i, cand)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		finishErr("")
+		return
+	}
+
+	var reachable []triagedMediaCDN
+	for i, ok := range valid {
+		if ok {
+			reachable = append(reachable, results[i])
+		}
+	}
+	if len(reachable) == 0 {
+		finishErr("none of the discovered CDN edges passed TLS/HTTP verification")
+		return
+	}
+
+	// Wait for the concurrent probe asset lookup to complete.
+	select {
+	case <-assetDone:
+	case <-ctx.Done():
+		finishErr("")
+		return
+	}
+
+	// Stage 2: Select balanced finalists and run sequential real-media Range
+	// throughput tests so each edge gets the full WAN link without contention.
+	finalists := selectMediaCDNFinalists(reachable)
+	measured := make([]MediaCDNNodeResult, 0, len(finalists))
+	throughputTested := false
+	note := ""
+
+	if assetErr != nil || asset.URL == "" {
+		// Graceful fallback: rank finalists by verified HTTP HEAD RTT when
+		// catalog/manifest resolution is unavailable (e.g. offline/blocked AMP API).
+		for _, f := range finalists {
+			measured = append(measured, f.node)
+		}
+		sortMediaCDNNodes(measured, false)
+		note = "rtt_only"
+	} else {
+		if !update(func(sn *MediaCDNOptimizeSnapshot) {
+			sn.Phase = mediaCDNOptimizePhaseBenchmarking
+			sn.Done = 0
+			sn.Total = len(finalists)
+			sn.Nodes = []MediaCDNNodeResult{}
+		}) {
+			return
+		}
+		for i, f := range finalists {
+			if ctx.Err() != nil {
+				finishErr("")
+				return
+			}
+			if !update(func(sn *MediaCDNOptimizeSnapshot) {
+				sn.CurrentIP = f.node.IP
+				sn.Done = i
+				sn.Total = len(finalists)
+			}) {
+				return
+			}
+
+			bCtx, bCancel := context.WithTimeout(ctx, mediaCDNBenchmarkTotalCap)
+			out := benchFn(bCtx, f.cand, asset)
+			bCancel()
+
+			if ctx.Err() != nil {
+				finishErr("")
+				return
+			}
+
+			node := f.node
+			if out.OK && out.SpeedMBps > 0 {
+				throughputTested = true
+				node.SpeedMBps = round1(out.SpeedMBps)
+				node.BytesTested = out.BytesTested
+				if out.LatencyMS > 0 {
+					node.LatencyMS = out.LatencyMS
+				}
+				if pop := extractMediaEdgePoP(out.Via); pop != "" && (node.PoP == "" || !strings.HasSuffix(pop, "-3p-pfe")) {
+					node.PoP = pop
+				}
+				if out.Via != "" || out.Server != "" || out.XCache != "" {
+					class, provider := classifyMediaEdge(f.cand.Addr, f.cand.CNAME, f.cand.Region, out.Via, out.Server, out.XCache)
+					if node.Provider == "" || node.Provider == "cdn" || class == node.Class {
+						node.Class = class
+						node.Provider = provider
+					}
+				}
+				measured = append(measured, node)
+			} else {
+				// Keep reachable node with 0 speed so it ranks below verified
+				// throughput nodes, unless every node fails Range fetch.
+				measured = append(measured, node)
+			}
+
+			liveNodes := slices.Clone(measured)
+			sortMediaCDNNodes(liveNodes, throughputTested)
+			update(func(sn *MediaCDNOptimizeSnapshot) {
+				sn.Done = i + 1
+				sn.Benchmarked = len(liveNodes)
+				sn.ThroughputTested = throughputTested
+				sn.Nodes = liveNodes
+			})
+		}
+		if !throughputTested {
+			note = "rtt_only"
+		}
+		sortMediaCDNNodes(measured, throughputTested)
+	}
+
+	presets := synthesizeMediaCDNPresets(measured, throughputTested)
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now().UTC()
+	}
+
+	opt.mu.Lock()
+	defer opt.mu.Unlock()
+	if opt.runID != runID || opt.snap.State != mediaCDNOptimizeStateRunning {
+		return
+	}
+	opt.cancel = nil
+	opt.snap = MediaCDNOptimizeSnapshot{
+		State:            mediaCDNOptimizeStateCompleted,
+		Phase:            mediaCDNOptimizePhaseDone,
+		Done:             len(measured),
+		Total:            len(measured),
+		Discovered:       len(candidates),
+		Reachable:        len(reachable),
+		Benchmarked:      len(measured),
+		ThroughputTested: throughputTested,
+		MeasuredAt:       &now,
+		Note:             note,
+		Presets:          presets,
+		Nodes:            measured,
+	}
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func subnet24Key(addr netip.Addr) string {
+	if addr.Is4() {
+		b := addr.As4()
+		return fmt.Sprintf("%d.%d.%d", b[0], b[1], b[2])
+	}
+	if p, err := addr.Prefix(48); err == nil {
+		return p.Masked().String()
+	}
+	return addr.String()
+}
+
+type dohQuerySpec struct {
+	resolver string
+	ecs      string
+	region   string
+}
+
+var mediaCDNDoHQueries = []dohQuerySpec{
+	// User's own egress view across CN + global DoH resolvers (no ECS).
+	{resolver: "https://223.5.5.5/resolve", region: "local"},
+	{resolver: "https://doh.pub/resolve", region: "local"},
+	{resolver: "https://dns.google/resolve", region: "local"},
+	// Major CN ISP hubs (AliDNS & DNSPod work direct in mainland China).
+	{resolver: "https://223.5.5.5/resolve", ecs: "221.231.0.0/16", region: "CN"},
+	{resolver: "https://doh.pub/resolve", ecs: "221.231.0.0/16", region: "CN"},
+	{resolver: "https://223.5.5.5/resolve", ecs: "114.80.0.0/16", region: "CN"},
+	{resolver: "https://223.5.5.5/resolve", ecs: "113.108.0.0/16", region: "CN"},
+	{resolver: "https://doh.pub/resolve", ecs: "36.156.0.0/16", region: "CN"},
+	{resolver: "https://223.5.5.5/resolve", ecs: "36.156.0.0/16", region: "CN"},
+	{resolver: "https://223.5.5.5/resolve", ecs: "221.179.0.0/16", region: "CN"},
+	{resolver: "https://doh.pub/resolve", ecs: "202.106.0.0/16", region: "CN"},
+	// APAC & Global Apple AS714 / ISP Embedded Cache / Akamai PoPs.
+	{resolver: "https://223.5.5.5/resolve", ecs: "203.185.0.0/16", region: "HK"},
+	{resolver: "https://doh.pub/resolve", ecs: "203.185.0.0/16", region: "HK"},
+	{resolver: "https://dns.google/resolve", ecs: "203.198.0.0/16", region: "HK"},
+	{resolver: "https://dns.google/resolve", ecs: "223.118.0.0/16", region: "HK"},
+	{resolver: "https://223.5.5.5/resolve", ecs: "202.232.0.0/16", region: "JP"},
+	{resolver: "https://doh.pub/resolve", ecs: "202.232.0.0/16", region: "JP"},
+	{resolver: "https://doh.pub/resolve", ecs: "203.117.0.0/16", region: "SG"},
+	{resolver: "https://dns.google/resolve", ecs: "203.117.0.0/16", region: "SG"},
+	{resolver: "https://dns.google/resolve", ecs: "168.95.0.0/16", region: "TW"},
+	{resolver: "https://dns.google/resolve", ecs: "168.126.0.0/16", region: "KR"},
+	{resolver: "https://dns.google/resolve", ecs: "17.253.0.0/16", region: "US"},
+	{resolver: "https://dns.google/resolve", ecs: "80.156.0.0/16", region: "EU"},
+}
+
+func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []mediaCDNCandidate {
+	var mu sync.Mutex
+	seen := map[netip.Addr]int{}
+	slashCount := map[string]int{}
+	var out []mediaCDNCandidate
+
+	add := func(addr netip.Addr, cname, region string, configured bool) {
+		addr = addr.Unmap()
+		if !addr.IsValid() {
+			return
+		}
+		if !configured && (!addr.IsGlobalUnicast() || addr.IsPrivate()) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if idx, exists := seen[addr]; exists {
+			if configured {
+				out[idx].Configured = true
+			}
+			if out[idx].CNAME == "" && cname != "" {
+				out[idx].CNAME = cname
+			}
+			if (out[idx].Region == "" || out[idx].Region == "local") && region != "" && region != "local" {
+				out[idx].Region = region
+			}
+			return
+		}
+		sub := subnet24Key(addr)
+		if !configured && (len(out) >= mediaCDNMaxDiscoveryCount || slashCount[sub] >= mediaCDNMaxCandidatesPerSlash) {
+			return
+		}
+		seen[addr] = len(out)
+		slashCount[sub]++
+		out = append(out, mediaCDNCandidate{
+			Addr:       addr,
+			CNAME:      cname,
+			Region:     region,
+			Configured: configured,
+		})
+	}
+
+	// 1. Seed with currently configured / drafted IPs so they are benchmarked
+	// directly alongside newly discovered edges.
+	if existing, err := config.ParseMediaCDNIPs(currentValue); err == nil {
+		for _, addr := range existing {
+			add(addr, "", "local", true)
+		}
+	}
+
+	// 2. Local system DNS + concurrent DoH/ECS queries.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		lCtx, cancel := context.WithTimeout(ctx, mediaCDNDoHQueryTimeout)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupNetIP(lCtx, "ip4", mediaCDNProbeHost)
+		if err != nil {
+			return
+		}
+		for _, a := range addrs {
+			add(a, "", "local", false)
+		}
+	}()
+
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = false
+	tr.MaxIdleConnsPerHost = 4
+	httpClient := &http.Client{Transport: tr, Timeout: mediaCDNDoHQueryTimeout}
+	defer tr.CloseIdleConnections()
+
+	sem := make(chan struct{}, 8)
+	for _, q := range mediaCDNDoHQueries {
+		wg.Add(1)
+		go func(spec dohQuerySpec) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			qCtx, cancel := context.WithTimeout(ctx, mediaCDNDoHQueryTimeout)
+			defer cancel()
+			addrs, cname := queryDoHJSON(qCtx, httpClient, spec.resolver, mediaCDNProbeHost, spec.ecs)
+			for _, a := range addrs {
+				add(a, cname, spec.region, false)
+			}
+		}(q)
+	}
+	wg.Wait()
+	return out
+}
+
+func queryDoHJSON(ctx context.Context, client *http.Client, baseURL, name, ecs string) ([]netip.Addr, string) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, ""
+	}
+	q := u.Query()
+	q.Set("name", name)
+	q.Set("type", "A")
+	if ecs != "" {
+		q.Set("edns_client_subnet", ecs)
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, ""
+	}
+	req.Header.Set("Accept", "application/dns-json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ""
+	}
+	var payload struct {
+		Answer []struct {
+			Type int    `json:"type"`
+			Data string `json:"data"`
+		} `json:"Answer"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload); err != nil {
+		return nil, ""
+	}
+	var addrs []netip.Addr
+	var lastCNAME string
+	for _, ans := range payload.Answer {
+		switch ans.Type {
+		case 5:
+			lastCNAME = strings.ToLower(strings.TrimSpace(ans.Data))
+		case 1:
+			if a, err := netip.ParseAddr(strings.TrimSpace(ans.Data)); err == nil {
+				addrs = append(addrs, a)
+			}
+		}
+	}
+	return addrs, lastCNAME
+}
+
+func classifyMediaEdge(addr netip.Addr, cname, region, via, server, xcache string) (class, provider string) {
+	cn := strings.ToLower(cname)
+	v := strings.ToLower(via)
+	sv := strings.ToLower(server)
+	xc := strings.ToLower(xcache)
+
+	// Apple-owned 17.0.0.0/8 (AS714) or *.ts.apple.com direct edge (excluding
+	// third-party origin relay tags like jptyo12-3p-pfe).
+	isAppleNet := addr.Is4() && addr.As4()[0] == 17
+	if isAppleNet {
+		return mediaCDNClassApple, "apple"
+	}
+	if strings.Contains(v, ".ec.edge.apple") {
+		return mediaCDNClassApple, "isp_cache"
+	}
+	if strings.Contains(cn, "akamai") || strings.Contains(cn, "edgesuite") || strings.Contains(sv, "akamai") {
+		return mediaCDNClassApple, "akamai"
+	}
+	if strings.Contains(v, ".ts.apple.com") && !strings.Contains(v, "-3p-pfe") {
+		return mediaCDNClassApple, "apple"
+	}
+
+	// Mainland China third-party CDNs (Alibaba / Kingsoft & fused sub-CDNs).
+	if strings.Contains(cn, "alikunlun") || strings.Contains(cn, "tushuokeji") || strings.Contains(cn, "so666gslb") ||
+		strings.Contains(sv, "tengine") || strings.Contains(v, "ens-cache") {
+		return mediaCDNClassDomestic, "alibaba"
+	}
+	if strings.Contains(cn, "ks-cdn") || strings.Contains(cn, "ksyuncdn") || strings.Contains(cn, "cloudcsp") ||
+		strings.Contains(cn, "yebinnet") || strings.Contains(cn, "fclouddns") || strings.Contains(cn, "51yidun") ||
+		strings.Contains(xc, "ks-cloud") || strings.Contains(v, "-3p-pfe") {
+		return mediaCDNClassDomestic, "kingsoft"
+	}
+	if strings.EqualFold(region, "CN") {
+		return mediaCDNClassDomestic, "cdn"
+	}
+	return mediaCDNClassApple, "cdn"
+}
+
+func defaultTriageMediaCDNNode(ctx context.Context, cand mediaCDNCandidate) mediaCDNTriageOutcome {
+	dialer := &net.Dialer{Timeout: mediaCDNTriageTimeout}
+	cfg := &tls.Config{
+		ServerName: mediaCDNProbeHost,
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"http/1.1"},
+	}
+
+	start := time.Now()
+	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(cand.Addr.String(), mediaCDNProbeDefaultPort))
+	if err != nil {
+		return mediaCDNTriageOutcome{}
+	}
+	defer rawConn.Close()
+
+	tlsConn := tls.Client(rawConn, cfg)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return mediaCDNTriageOutcome{}
+	}
+
+	deadline := time.Now().Add(mediaCDNTriageTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = tlsConn.SetDeadline(deadline)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = tlsConn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+mediaCDNProbeHost+"/", nil)
+	if err != nil {
+		return mediaCDNTriageOutcome{}
+	}
+	req.Host = mediaCDNProbeHost
+	req.Close = true
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+
+	if err := req.Write(tlsConn); err != nil {
+		return mediaCDNTriageOutcome{}
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), req)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return mediaCDNTriageOutcome{}
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return mediaCDNTriageOutcome{}
+	}
+	return mediaCDNTriageOutcome{
+		OK:        true,
+		LatencyMS: latency,
+		Via:       resp.Header.Get("Via"),
+		Server:    resp.Header.Get("Server"),
+		XCache:    resp.Header.Get("X-Cache"),
+	}
+}
+
+// mediaCDNProbeCatalogSeeds lists popular evergreen lossless songs across
+// storefronts used to locate a large publicly-served aod.itunes.apple.com fMP4
+// stream for real Range throughput benchmarking (no user login required).
+var mediaCDNProbeCatalogSeeds = []struct {
+	storefront string
+	songID     string
+}{
+	{"jp", "1679278167"}, // YOASOBI - Idol (Hi-Res ALAC)
+	{"us", "1440857781"}, // Daft Punk - Get Lucky (Hi-Res ALAC)
+	{"cn", "1440857781"},
+}
+
+func (s *Server) resolveMediaCDNProbeAsset(ctx context.Context) (mediaCDNProbeAsset, error) {
+	opt := s.mediaCDNOpt
+	opt.assetMu.Lock()
+	if opt.asset != nil && time.Since(opt.asset.FetchedAt) < mediaCDNProbeAssetCacheTTL {
+		cp := *opt.asset
+		opt.assetMu.Unlock()
+		return cp, nil
+	}
+	opt.assetMu.Unlock()
+
+	if s.catalog == nil {
+		return mediaCDNProbeAsset{}, errors.New("catalog service unavailable")
+	}
+
+	var masterURL string
+	for _, seed := range mediaCDNProbeCatalogSeeds {
+		song, err := s.catalog.SongMetadata(ctx, seed.storefront, seed.songID)
+		if err == nil && strings.TrimSpace(song.EnhancedHLS) != "" {
+			masterURL = strings.TrimSpace(song.EnhancedHLS)
+			break
+		}
+	}
+	if masterURL == "" {
+		sf := strings.TrimSpace(s.currentConfig().Catalog.DefaultStorefront)
+		if sf == "" {
+			sf = "us"
+		}
+		res, err := s.catalog.Search(ctx, sf, "Taylor Swift", []applemusic.SearchType{applemusic.SearchSongs}, 5, 0, "")
+		if err == nil {
+			for _, song := range res.Songs {
+				if strings.TrimSpace(song.EnhancedHLS) != "" {
+					masterURL = strings.TrimSpace(song.EnhancedHLS)
+					break
+				}
+			}
+		}
+	}
+	if masterURL == "" {
+		return mediaCDNProbeAsset{}, errors.New("no enhanced HLS probe stream available")
+	}
+
+	httpClient := &http.Client{Timeout: 6 * time.Second}
+	fetchText := func(u string) (string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("playlist returned %s", resp.Status)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	}
+
+	masterBody, err := fetchText(masterURL)
+	if err != nil {
+		return mediaCDNProbeAsset{}, err
+	}
+	variants := amhls.ParseAudioMaster(masterBody, masterURL)
+	if len(variants) == 0 {
+		return mediaCDNProbeAsset{}, errors.New("empty HLS master playlist")
+	}
+	chosen, err := amhls.SelectAudioVariant(variants, amhls.CodecALAC, amhls.SelectOptions{
+		MaxSampleRate: 192000,
+		MaxBitDepth:   24,
+	})
+	if err != nil || chosen.URI == "" {
+		chosen = variants[0]
+		for _, v := range variants {
+			if v.Bandwidth > chosen.Bandwidth && v.URI != "" {
+				chosen = v
+			}
+		}
+	}
+	if chosen.URI == "" {
+		return mediaCDNProbeAsset{}, errors.New("no playable variant URI in HLS master")
+	}
+
+	mediaBody, err := fetchText(chosen.URI)
+	if err != nil {
+		return mediaCDNProbeAsset{}, err
+	}
+	mediaPL, err := amhls.ParseMediaPlaylist(mediaBody, chosen.URI)
+	if err != nil {
+		return mediaCDNProbeAsset{}, err
+	}
+	mediaURI := strings.TrimSpace(mediaPL.MediaURI)
+	if mediaURI == "" && len(mediaPL.Segments) > 0 {
+		mediaURI = strings.TrimSpace(mediaPL.Segments[0].URI)
+	}
+	if mediaURI == "" {
+		return mediaCDNProbeAsset{}, errors.New("no media asset URI in HLS playlist")
+	}
+	parsed, err := url.Parse(mediaURI)
+	if err != nil || parsed.Hostname() == "" {
+		return mediaCDNProbeAsset{}, errors.New("invalid probe asset URL")
+	}
+
+	asset := mediaCDNProbeAsset{
+		URL:       mediaURI,
+		Host:      parsed.Hostname(),
+		FetchedAt: time.Now(),
+	}
+	opt.assetMu.Lock()
+	opt.asset = &asset
+	opt.assetMu.Unlock()
+	return asset, nil
+}
+
+func defaultBenchmarkMediaCDNNode(ctx context.Context, cand mediaCDNCandidate, asset mediaCDNProbeAsset) mediaCDNBenchOutcome {
+	parsed, err := url.Parse(asset.URL)
+	if err != nil || parsed.Hostname() == "" {
+		return mediaCDNBenchOutcome{}
+	}
+	host := parsed.Hostname()
+	port := parsed.Port()
+	if port == "" {
+		port = mediaCDNProbeDefaultPort
+	}
+	dialer := &net.Dialer{Timeout: mediaCDNBenchmarkDialTimeout}
+	tr := &http.Transport{
+		DisableKeepAlives:     true,
+		TLSHandshakeTimeout:   mediaCDNBenchmarkDialTimeout,
+		ResponseHeaderTimeout: mediaCDNBenchmarkDialTimeout,
+		ForceAttemptHTTP2:     false,
+		TLSClientConfig: &tls.Config{
+			ServerName: host,
+			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
+		},
+		DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(dctx, "tcp", net.JoinHostPort(cand.Addr.String(), port))
+		},
+	}
+	defer tr.CloseIdleConnections()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
+	if err != nil {
+		return mediaCDNBenchOutcome{}
+	}
+	req.Host = host
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", mediaCDNBenchmarkRangeBytes-1))
+
+	reqStart := time.Now()
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		return mediaCDNBenchOutcome{}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return mediaCDNBenchOutcome{}
+	}
+
+	ttfbMS := time.Since(reqStart).Milliseconds()
+	bodyStart := time.Now()
+	deadlineTimer := time.AfterFunc(mediaCDNBenchmarkTransferCap, func() {
+		_ = resp.Body.Close()
+	})
+	defer deadlineTimer.Stop()
+
+	var totalBytes int64
+	buf := make([]byte, 64<<10)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			totalBytes += int64(n)
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	elapsed := time.Since(bodyStart)
+	if totalBytes < mediaCDNMinMeasuredBytes {
+		return mediaCDNBenchOutcome{}
+	}
+	if elapsed < 5*time.Millisecond {
+		elapsed = 5 * time.Millisecond
+	}
+	mbps := (float64(totalBytes) / (1024 * 1024)) / elapsed.Seconds()
+	return mediaCDNBenchOutcome{
+		OK:          true,
+		LatencyMS:   max(int64(1), ttfbMS),
+		SpeedMBps:   mbps,
+		BytesTested: totalBytes,
+		Via:         resp.Header.Get("Via"),
+		Server:      resp.Header.Get("Server"),
+		XCache:      resp.Header.Get("X-Cache"),
+	}
+}
+
+type triagedMediaCDN struct {
+	cand mediaCDNCandidate
+	node MediaCDNNodeResult
+}
+
+func pickFinalistsFromClass[T any](items []T, addrOf func(T) netip.Addr, limit int, picked map[netip.Addr]bool) []T {
+	var out []T
+	usedSub := map[string]bool{}
+	// Pass 1: distinct /24 subnets first for maximum provider/PoP diversity.
+	for _, it := range items {
+		if len(out) >= limit {
+			return out
+		}
+		a := addrOf(it)
+		if picked[a] {
+			continue
+		}
+		sub := subnet24Key(a)
+		if usedSub[sub] {
+			continue
+		}
+		usedSub[sub] = true
+		picked[a] = true
+		out = append(out, it)
+	}
+	// Pass 2: allow second sibling IP in top /24 subnets (sibling rate limits
+	// on the same PoP can differ by >50%).
+	for _, it := range items {
+		if len(out) >= limit {
+			return out
+		}
+		a := addrOf(it)
+		if picked[a] {
+			continue
+		}
+		picked[a] = true
+		out = append(out, it)
+	}
+	return out
+}
+
+func selectMediaCDNFinalists(reachable []triagedMediaCDN) []triagedMediaCDN {
+	sorted := slices.Clone(reachable)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].node.LatencyMS != sorted[j].node.LatencyMS {
+			return sorted[i].node.LatencyMS < sorted[j].node.LatencyMS
+		}
+		return sorted[i].node.IP < sorted[j].node.IP
+	})
+
+	picked := map[netip.Addr]bool{}
+	var out []triagedMediaCDN
+
+	// Always benchmark up to 3 currently configured IPs so the user can compare
+	// their existing configuration against newly discovered nodes.
+	cfgCount := 0
+	for _, r := range sorted {
+		if r.cand.Configured && cfgCount < 3 && !picked[r.cand.Addr] {
+			picked[r.cand.Addr] = true
+			out = append(out, r)
+			cfgCount++
+		}
+	}
+
+	var domestic, apple []triagedMediaCDN
+	for _, r := range sorted {
+		// Skip very high-latency (>500ms) distant edges from throughput testing
+		// unless a class has fewer than 3 closer candidates.
+		if r.node.Class == mediaCDNClassDomestic {
+			if r.node.LatencyMS <= mediaCDNFinalistMaxTriageMS || len(domestic) < 3 {
+				domestic = append(domestic, r)
+			}
+		} else {
+			if r.node.LatencyMS <= mediaCDNFinalistMaxTriageMS || len(apple) < 3 {
+				apple = append(apple, r)
+			}
+		}
+	}
+
+	addrOf := func(e triagedMediaCDN) netip.Addr { return e.cand.Addr }
+	out = append(out, pickFinalistsFromClass(domestic, addrOf, mediaCDNBenchmarkPerClass, picked)...)
+	out = append(out, pickFinalistsFromClass(apple, addrOf, mediaCDNBenchmarkPerClass, picked)...)
+
+	// Backfill remaining slots up to mediaCDNBenchmarkFinalists if one class had
+	// fewer reachable edges (e.g. non-China networks where all edges are Apple).
+	if len(out) < mediaCDNBenchmarkFinalists {
+		out = append(out, pickFinalistsFromClass(sorted, addrOf, mediaCDNBenchmarkFinalists-len(out), picked)...)
+	}
+	if len(out) > mediaCDNBenchmarkFinalists {
+		out = out[:mediaCDNBenchmarkFinalists]
+	}
+	return out
+}
+
+func sortMediaCDNNodes(nodes []MediaCDNNodeResult, bySpeed bool) {
+	sort.Slice(nodes, func(i, j int) bool {
+		if bySpeed {
+			if nodes[i].SpeedMBps != nodes[j].SpeedMBps {
+				return nodes[i].SpeedMBps > nodes[j].SpeedMBps
+			}
+		}
+		if nodes[i].LatencyMS != nodes[j].LatencyMS {
+			return nodes[i].LatencyMS < nodes[j].LatencyMS
+		}
+		return nodes[i].IP < nodes[j].IP
+	})
+}
+
+func pickDiverseNodes(pool []MediaCDNNodeResult, maxN int, preferProviderDiversity bool) []MediaCDNNodeResult {
+	if len(pool) == 0 || maxN <= 0 {
+		return nil
+	}
+	var out []MediaCDNNodeResult
+	usedIP := map[string]bool{}
+	usedSub := map[string]bool{}
+	usedProv := map[string]bool{}
+
+	take := func(n MediaCDNNodeResult) {
+		out = append(out, n)
+		usedIP[n.IP] = true
+		if a, err := netip.ParseAddr(n.IP); err == nil {
+			usedSub[subnet24Key(a)] = true
+		}
+		if n.Provider != "" {
+			usedProv[n.Provider] = true
+		}
+	}
+
+	// First pick is always the top-ranked node.
+	take(pool[0])
+
+	// Subsequent picks prefer distinct /24 subnets; when preferProviderDiversity
+	// is set, prefer a second CDN provider (e.g. Alibaba + Kingsoft) if its
+	// speed is within 70% of the next same-provider candidate.
+	for len(out) < maxN {
+		var bestSame, bestDiff *MediaCDNNodeResult
+		for i := range pool {
+			n := &pool[i]
+			if usedIP[n.IP] {
+				continue
+			}
+			sub := n.IP
+			if a, err := netip.ParseAddr(n.IP); err == nil {
+				sub = subnet24Key(a)
+			}
+			if usedSub[sub] {
+				continue
+			}
+			if bestSame == nil {
+				bestSame = n
+			}
+			if preferProviderDiversity && n.Provider != "" && !usedProv[n.Provider] && bestDiff == nil {
+				bestDiff = n
+			}
+		}
+		if bestDiff != nil && bestSame != nil {
+			if bestSame.SpeedMBps == 0 || bestDiff.SpeedMBps >= bestSame.SpeedMBps*0.70 {
+				take(*bestDiff)
+				continue
+			}
+		}
+		if bestSame != nil {
+			take(*bestSame)
+			continue
+		}
+		// Fallback: allow another IP even in a seen /24 if pool is tiny.
+		added := false
+		for i := range pool {
+			if !usedIP[pool[i].IP] {
+				take(pool[i])
+				added = true
+				break
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return out
+}
+
+func buildMediaCDNPreset(id string, nodes []MediaCDNNodeResult, recommended bool) MediaCDNPreset {
+	ips := make([]string, 0, len(nodes))
+	var peak, sum float64
+	var speedCount int
+	bestMS := int64(0)
+	for _, n := range nodes {
+		ips = append(ips, n.IP)
+		if n.SpeedMBps > peak {
+			peak = n.SpeedMBps
+		}
+		if n.SpeedMBps > 0 {
+			sum += n.SpeedMBps
+			speedCount++
+		}
+		if n.LatencyMS > 0 && (bestMS == 0 || n.LatencyMS < bestMS) {
+			bestMS = n.LatencyMS
+		}
+	}
+	avg := 0.0
+	if speedCount > 0 {
+		avg = round1(sum / float64(speedCount))
+	}
+	return MediaCDNPreset{
+		ID:          id,
+		IPs:         ips,
+		Value:       strings.Join(ips, ", "),
+		Recommended: recommended,
+		PeakMBps:    round1(peak),
+		AvgMBps:     avg,
+		BestMS:      bestMS,
+	}
+}
+
+func synthesizeMediaCDNPresets(nodes []MediaCDNNodeResult, throughputTested bool) []MediaCDNPreset {
+	if len(nodes) == 0 {
+		return []MediaCDNPreset{}
+	}
+	usable := nodes
+	if throughputTested {
+		var fast []MediaCDNNodeResult
+		for _, n := range nodes {
+			if n.SpeedMBps > 0 {
+				fast = append(fast, n)
+			}
+		}
+		if len(fast) > 0 {
+			usable = fast
+		}
+	}
+
+	var domestic, apple []MediaCDNNodeResult
+	for _, n := range usable {
+		if n.Class == mediaCDNClassDomestic {
+			domestic = append(domestic, n)
+		} else {
+			apple = append(apple, n)
+		}
+	}
+
+	var presets []MediaCDNPreset
+	seenValues := map[string]bool{}
+	addPreset := func(p MediaCDNPreset) {
+		if len(p.IPs) == 0 || seenValues[p.Value] {
+			return
+		}
+		seenValues[p.Value] = true
+		presets = append(presets, p)
+	}
+
+	// 1. Balanced (Recommended): mixes up to 2 fast diverse domestic edges with
+	// 1 fast Apple-native edge when both classes exist and domestic edges are
+	// competitive — maximizing hot-track bandwidth while preserving Apple AS714
+	// tail-hedge failover for cold/uncached tracks.
+	var balancedNodes []MediaCDNNodeResult
+	domesticCompetitive := len(domestic) > 0 && len(apple) > 0 && ((!throughputTested && domestic[0].LatencyMS <= apple[0].LatencyMS*2) ||
+		(throughputTested && (domestic[0].SpeedMBps >= 10 || domestic[0].SpeedMBps >= apple[0].SpeedMBps*0.7)))
+	if domesticCompetitive {
+		domPicks := pickDiverseNodes(domestic, 2, true)
+		appPicks := pickDiverseNodes(apple, 1, false)
+		balancedNodes = append(balancedNodes, domPicks...)
+		balancedNodes = append(balancedNodes, appPicks...)
+	} else {
+		balancedNodes = pickDiverseNodes(usable, 3, true)
+	}
+	addPreset(buildMediaCDNPreset(mediaCDNPresetBalanced, balancedNodes, true))
+
+	// 2. Peak Speed: top 3 fastest distinct-/24 edges overall.
+	fastNodes := pickDiverseNodes(usable, 3, true)
+	addPreset(buildMediaCDNPreset(mediaCDNPresetFast, fastNodes, false))
+
+	// 3. Origin-Stable: top 3 fastest Apple-native / ISP Embedded Cache / Akamai
+	// edges for cold/rare tracks where domestic third-party CDNs stall on cross-
+	// border origin fills.
+	if len(apple) > 0 {
+		stableNodes := pickDiverseNodes(apple, 3, false)
+		addPreset(buildMediaCDNPreset(mediaCDNPresetStable, stableNodes, false))
+	}
+
+	return presets
+}
