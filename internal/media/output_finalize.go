@@ -31,15 +31,56 @@ import (
 func (r *trackRun) handleExistingOutput(ctx context.Context, outPath string) (bool, error) {
 	r.item.OutputPath = domain.AbsolutePath(outPath)
 	size, exists := r.media.statOutput(outPath)
-	if !exists {
+	reclaim := r.slot != nil && r.slot.PreviousPath != "" && r.slot.PreviousPath == r.item.OutputPath
+	replace := r.target.replace || r.d.cfg.Download.OverwriteExisting
+	if reclaim || (exists && replace) {
+		r.media.discardOutput(outPath)
+	}
+	if !exists || replace {
 		return false, nil
 	}
-	if r.target.replace || r.d.cfg.Download.OverwriteExisting {
-		r.media.discardOutput(outPath)
-		return false, nil
+	if reclaim {
+		if err := r.reconcileSidecars(ctx, outPath); err != nil {
+			return false, fmt.Errorf("restore lyrics sidecars: %w", err)
+		}
 	}
 	r.adoptExisting(ctx, outPath, size)
 	return true, nil
+}
+
+// A crash can leave any subset of the sidecars installed. A .part may
+// itself be truncated, so fetch once for missing formats only. Never
+// rewrite embedded tags or replace a sidecar the user may have edited.
+func (r *trackRun) reconcileSidecars(ctx context.Context, path string) error {
+	r.item.HasLyrics = r.song.HasLyrics
+	r.item.LyricsStatus = r.slot.PreviousLyrics
+	if !r.song.HasLyrics {
+		return nil
+	}
+	cfg := r.d.cfg
+	var missing []string
+	for _, format := range cfg.Download.LyricsFiles {
+		if _, exists := r.media.statOutput(lyricsSidecarPath(path, format)); !exists {
+			missing = append(missing, format)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	result := fetchLyricsAsync(ctx, r.media, cfg, r.song, r.maxAttempts())
+	r.item.LyricsStatus = result.status
+	if result.err != nil {
+		return result.err
+	}
+	if !result.lyrics.valid {
+		return fmt.Errorf("empty lyrics document")
+	}
+	var sidecars stagedSidecars
+	defer sidecars.discard()
+	if err := sidecars.stageLyrics(r.media, path, missing, result.lyrics); err != nil {
+		return err
+	}
+	return sidecars.install()
 }
 
 // adoptExisting finishes the item as skipped_existing: the track is already
@@ -241,12 +282,8 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	// sidecars of a file it was going to replace.
 	var sidecars stagedSidecars
 	defer sidecars.discard()
-	for _, format := range d.cfg.Download.LyricsFiles {
-		if text := lyrics.sidecar(format); text != "" {
-			if err := sidecars.stage(backend, lyricsSidecarPath(out.outPath, format), []byte(text)); err != nil {
-				return fmt.Errorf("write lyrics file: %w", err)
-			}
-		}
+	if err := sidecars.stageLyrics(backend, out.outPath, d.cfg.Download.LyricsFiles, lyrics); err != nil {
+		return fmt.Errorf("write lyrics file: %w", err)
 	}
 	embedded := ""
 	if d.cfg.Download.EmbedLyrics {
@@ -518,6 +555,17 @@ func stageFileAtomic(path string, data []byte) (install func() error, discard fu
 type stagedSidecars struct {
 	installs []func() error
 	discards []func()
+}
+
+func (s *stagedSidecars) stageLyrics(backend mediaBackend, path string, formats []string, lyrics trackLyrics) error {
+	for _, format := range formats {
+		if text := lyrics.sidecar(format); text != "" {
+			if err := s.stage(backend, lyricsSidecarPath(path, format), []byte(text)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // stage writes data to a temp file beside path through backend.stageFile.

@@ -54,6 +54,11 @@ type PlannedSlot struct {
 	// change since does not move the file. A slot that never completed has
 	// none: a path it only claimed may name a codec that did not land.
 	FixedPath string `json:"fixed_path,omitempty"`
+	// A previous claim on an unfinished slot can have left a complete
+	// file before SlotDone. Keep the path and the item's pre-reset lyrics
+	// outcome for reconciliation only. Neither dictates a new output path.
+	PreviousPath   string              `json:"-"`
+	PreviousLyrics domain.LyricsStatus `json:"-"`
 	// MainPath is, for an extra slot, the absolute path of the track's main
 	// file; the extra file is named after it with a quality suffix.
 	MainPath string `json:"main_path,omitempty"`
@@ -227,12 +232,17 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 		}
 		if completed {
 			planned.FixedPath = domain.ResolveStoredPath(downloadsDir, f.Path)
+		} else {
+			planned.PreviousPath = domain.ResolveStoredPath(downloadsDir, f.Path)
 		}
 		if f.Slot != domain.SlotMain {
 			planned.QualityPriority = []string{f.Slot}
 		}
 		if item, ok := existing[f.SongID+"\x00"+f.Slot]; ok {
 			planned.ItemID = item.ID
+			if item.OutputPath == planned.PreviousPath {
+				planned.PreviousLyrics = item.LyricsStatus
+			}
 			reused[item.ID] = true
 		} else {
 			item := domain.JobItem{
