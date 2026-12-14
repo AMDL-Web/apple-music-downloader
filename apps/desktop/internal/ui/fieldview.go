@@ -827,11 +827,13 @@ func (a *App) pathField(f *configField, off func() bool) {
 			a.templateVariables(f, in, off)
 		}
 		type pathBtnsKey struct {
-			isOff     bool
-			testing   bool
-			showApply bool
-			showRev   bool
-			choose    bool
+			isOff      bool
+			testing    bool
+			cdnOptOpen bool
+			cdnOptRun  bool
+			showApply  bool
+			showRev    bool
+			choose     bool
 		}
 		ui.DynamicOn(func() pathBtnsKey {
 			_ = a.sig.revConfig.Get()
@@ -840,13 +842,40 @@ func (a *App) pathField(f *configField, off func() bool) {
 			draft, edited := e.text[f.key]
 			_, refused := cf.Refused[f.key]
 			return pathBtnsKey{
-				isOff:     off(),
-				testing:   f.probeTarget != "" && cf.Probes[f.key].Testing,
-				showApply: f.confirm && edited && draft != saved,
-				showRev:   refused && !edited,
-				choose:    f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
+				isOff:      off(),
+				testing:    f.probeTarget != "" && cf.Probes[f.key].Testing,
+				cdnOptOpen: f.key == mediaCDNConfigKey && a.set.cdnOptOpen,
+				cdnOptRun:  f.key == mediaCDNConfigKey && cf.MediaCDNOptimize.Running(),
+				showApply:  f.confirm && edited && draft != saved,
+				showRev:    refused && !edited,
+				choose:     f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
 			}
 		}, func(bk pathBtnsKey) {
+			if f.key == mediaCDNConfigKey {
+				verb := locales.CdnOptTrigger()
+				if bk.cdnOptOpen {
+					if bk.cdnOptRun {
+						verb = locales.ActionCancel()
+					} else {
+						verb = locales.CdnOptClose()
+					}
+				}
+				buttonRooms(buttonPlain, verb, nil, bk.isOff, locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()).Style(style.Height(32)).OnClick(func() {
+					if a.set.cdnOptOpen {
+						if cf.MediaCDNOptimize.Running() {
+							a.Store.CancelMediaCDNOptimize()
+						}
+						a.set.cdnOptOpen = false
+						a.Sync()
+						return
+					}
+					a.set.cdnOptOpen = true
+					if !cf.MediaCDNOptimize.Running() && cf.MediaCDNOptimize.Snapshot.State != "completed" {
+						a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
+					}
+					a.Sync()
+				})
+			}
 			if f.probeTarget != "" {
 				verb := locales.ActionTest()
 				room := locales.ActionTesting()
@@ -915,6 +944,9 @@ func (a *App) pathField(f *configField, off func() bool) {
 	})
 	if f.key == "download.temp_dir" {
 		a.storageAdviceCard()
+	}
+	if f.key == mediaCDNConfigKey {
+		a.mediaCDNOptimizerDrawer(off)
 	}
 }
 

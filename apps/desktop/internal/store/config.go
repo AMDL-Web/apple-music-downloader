@@ -37,6 +37,9 @@ type Config struct {
 	// Probes holds the latest connectivity test state for network fields
 	// (download.media_cdn_ip, catalog.proxy).
 	Probes map[string]NetworkProbe
+	// MediaCDNOptimize tracks the live Apple media CDN edge discovery and
+	// throughput benchmark state for download.media_cdn_ip.
+	MediaCDNOptimize MediaCDNOptimizeState
 	// Reloading is set while the backend reads its config.yaml again, from
 	// ReloadSince; ReloadErr says why that file could not be used, and stays
 	// until the next reload answers.
@@ -128,6 +131,161 @@ type NetworkProbe struct {
 	Err       string
 	Value     string
 	seq       uint64
+}
+
+const mediaCDNOptimizePollInterval = 250 * time.Millisecond
+
+// MediaCDNOptimizeState tracks GET/POST /api/v1/config/media-cdn/optimize.
+type MediaCDNOptimizeState struct {
+	Snapshot client.MediaCDNOptimizeSnapshot
+	Loaded   bool
+	Loading  bool
+	Starting bool
+	Err      string
+
+	polling bool
+	gen     uint64
+}
+
+// Running reports whether a media CDN optimization run is currently active.
+func (m *MediaCDNOptimizeState) Running() bool {
+	return m.Starting || m.Snapshot.State == "running"
+}
+
+// LoadMediaCDNOptimize reads GET /api/v1/config/media-cdn/optimize once.
+func (s *Store) LoadMediaCDNOptimize() {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil || m.Loading {
+		return
+	}
+	m.Loading = true
+	m.gen++
+	gen := m.gen
+	c, ctx := s.client, s.ctx
+	go func() {
+		snap, err := c.GetMediaCDNOptimize(ctx)
+		s.postIf(ctx, func() {
+			m.Loading = false
+			if m.gen != gen {
+				return
+			}
+			if err != nil {
+				m.Err = Reason(err)
+			} else {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+				if snap.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+			}
+			s.markDirty(DirtyConfig)
+		})
+	}()
+}
+
+// StartMediaCDNOptimize kicks off POST /api/v1/config/media-cdn/optimize and
+// polls until it finishes or is cancelled.
+func (s *Store) StartMediaCDNOptimize(currentValue string) {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil || m.Running() {
+		return
+	}
+	m.Starting = true
+	m.Err = ""
+	m.gen++
+	gen := m.gen
+	s.markDirty(DirtyConfig)
+	c, ctx := s.client, s.ctx
+	go func() {
+		snap, err := c.StartMediaCDNOptimize(ctx, currentValue)
+		s.postIf(ctx, func() {
+			m.Starting = false
+			if m.gen != gen {
+				return
+			}
+			if err != nil {
+				m.Err = Reason(err)
+			} else {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+				if snap.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+			}
+			s.markDirty(DirtyConfig)
+		})
+	}()
+}
+
+// CancelMediaCDNOptimize calls POST /api/v1/config/media-cdn/optimize/cancel.
+func (s *Store) CancelMediaCDNOptimize() {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil {
+		return
+	}
+	m.Starting = false
+	m.polling = false
+	m.gen++
+	gen := m.gen
+	c, ctx := s.client, s.ctx
+	go func() {
+		snap, err := c.CancelMediaCDNOptimize(ctx)
+		s.postIf(ctx, func() {
+			if m.gen != gen {
+				return
+			}
+			if err != nil {
+				m.Err = Reason(err)
+			} else {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+			}
+			s.markDirty(DirtyConfig)
+		})
+	}()
+}
+
+func (s *Store) scheduleMediaCDNOptimizePoll(ctx context.Context) {
+	m := &s.Config.MediaCDNOptimize
+	if m.polling || ctx == nil || s.client == nil {
+		return
+	}
+	m.polling = true
+	m.gen++
+	gen := m.gen
+	c := s.client
+	s.after(mediaCDNOptimizePollInterval, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		snap, err := c.GetMediaCDNOptimize(ctx)
+		s.postIf(ctx, func() {
+			m.polling = false
+			if m.gen != gen {
+				if m.Snapshot.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+				return
+			}
+			if err == nil {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+				s.markDirty(DirtyConfig)
+				if snap.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+				return
+			}
+			// Transient poll failure: retry once if still marked running.
+			if m.Snapshot.State == "running" {
+				s.scheduleMediaCDNOptimizePoll(ctx)
+			}
+		})
+	})
 }
 
 // ClearProbe drops any previous connectivity check result for key.
