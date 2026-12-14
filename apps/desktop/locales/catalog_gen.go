@@ -8173,37 +8173,49 @@ func (msgs Messages) CdnOptPhaseProbing() string {
 	return Catalog.Format(msgs.locale, "cdnOptPhaseProbing", nil)
 }
 
-// CdnOptPhaseBenchmarking says "Benchmarking · {ip}"
+// CdnOptPhaseBenchmarking says "Benchmarking hot cache · {ip}"
 // in the language the app shows.
 func CdnOptPhaseBenchmarking(ip string) string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseBenchmarking(ip) })
 }
 
-// CdnOptPhaseBenchmarking says "Benchmarking · {ip}"
+// CdnOptPhaseBenchmarking says "Benchmarking hot cache · {ip}"
 // in the language of msgs.
 func (msgs Messages) CdnOptPhaseBenchmarking(ip string) string {
 	return Catalog.Format(msgs.locale, "cdnOptPhaseBenchmarking", map[string]any{"ip": ip})
 }
 
-// CdnOptSummary says "Benchmarked {benchmarked} edges from {discovered} discovered"
+// CdnOptPhaseBenchmarkingCold says "Benchmarking cold origin · {ip}"
+// in the language the app shows.
+func CdnOptPhaseBenchmarkingCold(ip string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseBenchmarkingCold(ip) })
+}
+
+// CdnOptPhaseBenchmarkingCold says "Benchmarking cold origin · {ip}"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseBenchmarkingCold(ip string) string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseBenchmarkingCold", map[string]any{"ip": ip})
+}
+
+// CdnOptSummary says "Benchmarked {benchmarked} of {discovered} edges"
 // in the language the app shows.
 func CdnOptSummary(benchmarked int, discovered int) string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptSummary(benchmarked, discovered) })
 }
 
-// CdnOptSummary says "Benchmarked {benchmarked} edges from {discovered} discovered"
+// CdnOptSummary says "Benchmarked {benchmarked} of {discovered} edges"
 // in the language of msgs.
 func (msgs Messages) CdnOptSummary(benchmarked int, discovered int) string {
 	return Catalog.Format(msgs.locale, "cdnOptSummary", map[string]any{"benchmarked": benchmarked, "discovered": discovered})
 }
 
-// CdnOptSummaryRTTOnly says "Ranked {benchmarked} edges by HTTP RTT (throughput probe unavailable)"
+// CdnOptSummaryRTTOnly says "Ranked {benchmarked} edges by HTTP RTT"
 // in the language the app shows.
 func CdnOptSummaryRTTOnly(benchmarked int) string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptSummaryRTTOnly(benchmarked) })
 }
 
-// CdnOptSummaryRTTOnly says "Ranked {benchmarked} edges by HTTP RTT (throughput probe unavailable)"
+// CdnOptSummaryRTTOnly says "Ranked {benchmarked} edges by HTTP RTT"
 // in the language of msgs.
 func (msgs Messages) CdnOptSummaryRTTOnly(benchmarked int) string {
 	return Catalog.Format(msgs.locale, "cdnOptSummaryRTTOnly", map[string]any{"benchmarked": benchmarked})
@@ -8245,25 +8257,25 @@ func (msgs Messages) CdnOptRecommendedTag() string {
 	return Catalog.Format(msgs.locale, "cdnOptRecommendedTag", nil)
 }
 
-// CdnOptPresetBalancedTitle says "Balanced (Hot + Cold)"
+// CdnOptPresetBalancedTitle says "Balanced"
 // in the language the app shows.
 func CdnOptPresetBalancedTitle() string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptPresetBalancedTitle() })
 }
 
-// CdnOptPresetBalancedTitle says "Balanced (Hot + Cold)"
+// CdnOptPresetBalancedTitle says "Balanced"
 // in the language of msgs.
 func (msgs Messages) CdnOptPresetBalancedTitle() string {
 	return Catalog.Format(msgs.locale, "cdnOptPresetBalancedTitle", nil)
 }
 
-// CdnOptPresetBalancedDesc says "Direct fast edges for popular tracks with Apple failover for cold catalog."
+// CdnOptPresetBalancedDesc says "Fast hot + Apple cold fallback"
 // in the language the app shows.
 func CdnOptPresetBalancedDesc() string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptPresetBalancedDesc() })
 }
 
-// CdnOptPresetBalancedDesc says "Direct fast edges for popular tracks with Apple failover for cold catalog."
+// CdnOptPresetBalancedDesc says "Fast hot + Apple cold fallback"
 // in the language of msgs.
 func (msgs Messages) CdnOptPresetBalancedDesc() string {
 	return Catalog.Format(msgs.locale, "cdnOptPresetBalancedDesc", nil)
@@ -8281,13 +8293,13 @@ func (msgs Messages) CdnOptPresetFastTitle() string {
 	return Catalog.Format(msgs.locale, "cdnOptPresetFastTitle", nil)
 }
 
-// CdnOptPresetFastDesc says "Top throughput edges across subnets for bulk popular Hi-Res albums."
+// CdnOptPresetFastDesc says "Highest peak throughput"
 // in the language the app shows.
 func CdnOptPresetFastDesc() string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptPresetFastDesc() })
 }
 
-// CdnOptPresetFastDesc says "Top throughput edges across subnets for bulk popular Hi-Res albums."
+// CdnOptPresetFastDesc says "Highest peak throughput"
 // in the language of msgs.
 func (msgs Messages) CdnOptPresetFastDesc() string {
 	return Catalog.Format(msgs.locale, "cdnOptPresetFastDesc", nil)
@@ -8305,40 +8317,124 @@ func (msgs Messages) CdnOptPresetStableTitle() string {
 	return Catalog.Format(msgs.locale, "cdnOptPresetStableTitle", nil)
 }
 
-// CdnOptPresetStableDesc says "Apple-native and embedded edges with steady cold-cache origin fill."
+// CdnOptPresetStableDesc says "Steady cold-cache origin fill"
 // in the language the app shows.
 func CdnOptPresetStableDesc() string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptPresetStableDesc() })
 }
 
-// CdnOptPresetStableDesc says "Apple-native and embedded edges with steady cold-cache origin fill."
+// CdnOptPresetStableDesc says "Steady cold-cache origin fill"
 // in the language of msgs.
 func (msgs Messages) CdnOptPresetStableDesc() string {
 	return Catalog.Format(msgs.locale, "cdnOptPresetStableDesc", nil)
 }
 
-// CdnOptPresetMetrics says "Peak {peak} MB/s · {ms} ms"
+// CdnOptMetricHot says "Hot"
 // in the language the app shows.
-func CdnOptPresetMetrics(peak string, ms int) string {
-	return i18n.Say(func(l string) string { return In(l).CdnOptPresetMetrics(peak, ms) })
+func CdnOptMetricHot() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptMetricHot() })
 }
 
-// CdnOptPresetMetrics says "Peak {peak} MB/s · {ms} ms"
+// CdnOptMetricHot says "Hot"
 // in the language of msgs.
-func (msgs Messages) CdnOptPresetMetrics(peak string, ms int) string {
-	return Catalog.Format(msgs.locale, "cdnOptPresetMetrics", map[string]any{"peak": peak, "ms": ms})
+func (msgs Messages) CdnOptMetricHot() string {
+	return Catalog.Format(msgs.locale, "cdnOptMetricHot", nil)
 }
 
-// CdnOptNodesTitle says "Measured edges ({count}) · click to toggle"
+// CdnOptMetricCold says "Cold"
 // in the language the app shows.
-func CdnOptNodesTitle(count int) string {
-	return i18n.Say(func(l string) string { return In(l).CdnOptNodesTitle(count) })
+func CdnOptMetricCold() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptMetricCold() })
 }
 
-// CdnOptNodesTitle says "Measured edges ({count}) · click to toggle"
+// CdnOptMetricCold says "Cold"
 // in the language of msgs.
-func (msgs Messages) CdnOptNodesTitle(count int) string {
-	return Catalog.Format(msgs.locale, "cdnOptNodesTitle", map[string]any{"count": count})
+func (msgs Messages) CdnOptMetricCold() string {
+	return Catalog.Format(msgs.locale, "cdnOptMetricCold", nil)
+}
+
+// CdnOptNodesToggle says "Measured edges ({count})"
+// in the language the app shows.
+func CdnOptNodesToggle(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptNodesToggle(count) })
+}
+
+// CdnOptNodesToggle says "Measured edges ({count})"
+// in the language of msgs.
+func (msgs Messages) CdnOptNodesToggle(count int) string {
+	return Catalog.Format(msgs.locale, "cdnOptNodesToggle", map[string]any{"count": count})
+}
+
+// CdnOptNodesHint says "Click rows to customize pool"
+// in the language the app shows.
+func CdnOptNodesHint() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptNodesHint() })
+}
+
+// CdnOptNodesHint says "Click rows to customize pool"
+// in the language of msgs.
+func (msgs Messages) CdnOptNodesHint() string {
+	return Catalog.Format(msgs.locale, "cdnOptNodesHint", nil)
+}
+
+// CdnOptColIP says "Edge IP"
+// in the language the app shows.
+func CdnOptColIP() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColIP() })
+}
+
+// CdnOptColIP says "Edge IP"
+// in the language of msgs.
+func (msgs Messages) CdnOptColIP() string {
+	return Catalog.Format(msgs.locale, "cdnOptColIP", nil)
+}
+
+// CdnOptColRoute says "Route / PoP"
+// in the language the app shows.
+func CdnOptColRoute() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColRoute() })
+}
+
+// CdnOptColRoute says "Route / PoP"
+// in the language of msgs.
+func (msgs Messages) CdnOptColRoute() string {
+	return Catalog.Format(msgs.locale, "cdnOptColRoute", nil)
+}
+
+// CdnOptColRTT says "RTT"
+// in the language the app shows.
+func CdnOptColRTT() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColRTT() })
+}
+
+// CdnOptColRTT says "RTT"
+// in the language of msgs.
+func (msgs Messages) CdnOptColRTT() string {
+	return Catalog.Format(msgs.locale, "cdnOptColRTT", nil)
+}
+
+// CdnOptColHot says "Hot cache"
+// in the language the app shows.
+func CdnOptColHot() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColHot() })
+}
+
+// CdnOptColHot says "Hot cache"
+// in the language of msgs.
+func (msgs Messages) CdnOptColHot() string {
+	return Catalog.Format(msgs.locale, "cdnOptColHot", nil)
+}
+
+// CdnOptColCold says "Cold origin"
+// in the language the app shows.
+func CdnOptColCold() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColCold() })
+}
+
+// CdnOptColCold says "Cold origin"
+// in the language of msgs.
+func (msgs Messages) CdnOptColCold() string {
+	return Catalog.Format(msgs.locale, "cdnOptColCold", nil)
 }
 
 // CdnOptClassApple says "Apple"

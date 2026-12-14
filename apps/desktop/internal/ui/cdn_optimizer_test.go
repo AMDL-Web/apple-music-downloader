@@ -38,6 +38,7 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 	a, _ := newTestApp(mode.Settings{})
 	a.ensureSignals()
 	a.set.cdnOptOpen = true
+	a.set.cdnOptNodesOpen = true
 	a.Store.Config.Values = map[string]any{
 		"download": map[string]any{
 			"media_cdn_ip": "221.231.47.26, 17.253.85.137",
@@ -53,6 +54,7 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 		Reachable:        24,
 		Benchmarked:      3,
 		ThroughputTested: true,
+		ColdTested:       true,
 		Presets: []client.MediaCDNPreset{
 			{
 				ID:          "balanced",
@@ -60,6 +62,7 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 				Value:       "221.231.47.26, 17.253.85.137",
 				Recommended: true,
 				PeakMBps:    56.7,
+				ColdMBps:    22.4,
 				BestMS:      18,
 			},
 			{
@@ -67,21 +70,22 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 				IPs:      []string{"17.253.85.137", "17.253.71.143"},
 				Value:    "17.253.85.137, 17.253.71.143",
 				PeakMBps: 34.7,
+				ColdMBps: 22.4,
 				BestMS:   44,
 			},
 		},
 		Nodes: []client.MediaCDNNodeResult{
-			{IP: "221.231.47.26", Class: "domestic_cdn", Provider: "alibaba", PoP: "cn7444", LatencyMS: 18, SpeedMBps: 56.7},
-			{IP: "17.253.85.137", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", LatencyMS: 44, SpeedMBps: 34.7},
-			{IP: "17.253.71.143", Class: "apple_edge", Provider: "apple", PoP: "jptyo7", LatencyMS: 68, SpeedMBps: 27.5},
+			{IP: "221.231.47.26", Class: "domestic_cdn", Provider: "alibaba", PoP: "cn7444", LatencyMS: 18, SpeedMBps: 56.7, HotCache: "hit", ColdMBps: 7.4},
+			{IP: "17.253.85.137", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", LatencyMS: 44, SpeedMBps: 34.7, HotCache: "hit", ColdMBps: 22.4},
+			{IP: "17.253.71.143", Class: "apple_edge", Provider: "apple", PoP: "jptyo7", LatencyMS: 68, SpeedMBps: 27.5, HotCache: "hit", ColdMBps: 18.2},
 		},
 	}
 
 	tt := stillTester(func() {
-		ui.Column().Style(style.Width(760)).Children(func() {
+		ui.Column().Style(style.Width(820)).Children(func() {
 			a.mediaCDNOptimizerDrawer(func() bool { return false })
 		})
-	}, 820, 560)
+	}, 860, 560)
 	defer tt.Close()
 	tt.Frame()
 
@@ -92,6 +96,8 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 		locales.CdnOptApply(),
 		"221.231.47.26",
 		"56.7 MB/s",
+		"22.4 MB/s",
+		"HIT",
 		"17.253.85.137",
 	} {
 		if _, ok := tt.Find(want); !ok {

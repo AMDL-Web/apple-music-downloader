@@ -1847,7 +1847,7 @@
   "cdnOptUseSystemDNS": "Use system DNS",
   "cdnOptPhaseDiscovering": "Discovering edge nodes…",
   "cdnOptPhaseProbing": "Probing edge latency…",
-  "cdnOptPhaseBenchmarking": "Benchmarking · {ip}",
+  "cdnOptPhaseBenchmarking": "Benchmarking hot cache · {ip}",
   "@cdnOptPhaseBenchmarking": {
     "placeholders": {
       "ip": {
@@ -1855,7 +1855,15 @@
       }
     }
   },
-  "cdnOptSummary": "Benchmarked {benchmarked} edges from {discovered} discovered",
+  "cdnOptPhaseBenchmarkingCold": "Benchmarking cold origin · {ip}",
+  "@cdnOptPhaseBenchmarkingCold": {
+    "placeholders": {
+      "ip": {
+        "type": "String"
+      }
+    }
+  },
+  "cdnOptSummary": "Benchmarked {benchmarked} of {discovered} edges",
   "@cdnOptSummary": {
     "placeholders": {
       "benchmarked": {
@@ -1866,7 +1874,7 @@
       }
     }
   },
-  "cdnOptSummaryRTTOnly": "Ranked {benchmarked} edges by HTTP RTT (throughput probe unavailable)",
+  "cdnOptSummaryRTTOnly": "Ranked {benchmarked} edges by HTTP RTT",
   "@cdnOptSummaryRTTOnly": {
     "placeholders": {
       "benchmarked": {
@@ -1877,31 +1885,28 @@
   "cdnOptCancelled": "Edge benchmark cancelled.",
   "cdnOptPresetsTitle": "Recommended pools",
   "cdnOptRecommendedTag": "Recommended",
-  "cdnOptPresetBalancedTitle": "Balanced (Hot + Cold)",
-  "cdnOptPresetBalancedDesc": "Direct fast edges for popular tracks with Apple failover for cold catalog.",
+  "cdnOptPresetBalancedTitle": "Balanced",
+  "cdnOptPresetBalancedDesc": "Fast hot + Apple cold fallback",
   "cdnOptPresetFastTitle": "Peak speed",
-  "cdnOptPresetFastDesc": "Top throughput edges across subnets for bulk popular Hi-Res albums.",
+  "cdnOptPresetFastDesc": "Highest peak throughput",
   "cdnOptPresetStableTitle": "Origin-stable",
-  "cdnOptPresetStableDesc": "Apple-native and embedded edges with steady cold-cache origin fill.",
-  "cdnOptPresetMetrics": "Peak {peak} MB/s · {ms} ms",
-  "@cdnOptPresetMetrics": {
-    "placeholders": {
-      "peak": {
-        "type": "String"
-      },
-      "ms": {
-        "type": "int"
-      }
-    }
-  },
-  "cdnOptNodesTitle": "Measured edges ({count}) · click to toggle",
-  "@cdnOptNodesTitle": {
+  "cdnOptPresetStableDesc": "Steady cold-cache origin fill",
+  "cdnOptMetricHot": "Hot",
+  "cdnOptMetricCold": "Cold",
+  "cdnOptNodesToggle": "Measured edges ({count})",
+  "@cdnOptNodesToggle": {
     "placeholders": {
       "count": {
         "type": "int"
       }
     }
   },
+  "cdnOptNodesHint": "Click rows to customize pool",
+  "cdnOptColIP": "Edge IP",
+  "cdnOptColRoute": "Route / PoP",
+  "cdnOptColRTT": "RTT",
+  "cdnOptColHot": "Hot cache",
+  "cdnOptColCold": "Cold origin",
   "cdnOptClassApple": "Apple",
   "cdnOptClassISPCache": "Apple Cache",
   "cdnOptClassAkamai": "Akamai",

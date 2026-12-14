@@ -72,8 +72,9 @@ type settingsForm struct {
 	// current Settings session until the user changes a related setting.
 	flacPNGWarnDismissed bool
 	// cdnOptOpen expands the inline Apple media CDN edge optimizer drawer
-	// beneath download.media_cdn_ip.
-	cdnOptOpen bool
+	// beneath download.media_cdn_ip; cdnOptNodesOpen expands the raw node table.
+	cdnOptOpen      bool
+	cdnOptNodesOpen bool
 	// Diagnostic bundle export state in Settings -> Logs.
 	exporting        bool
 	exportSince      time.Time

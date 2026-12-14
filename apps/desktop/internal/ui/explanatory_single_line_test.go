@@ -447,16 +447,20 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			} {
 				assertOneLineInBox(name, txt, 738, 12, 1.45)
 			}
-			// Media CDN optimizer drawer preset descriptions (640px left column, fs 11.5).
+			// Media CDN optimizer drawer preset descriptions (inside 230px side-by-side cards, fs 11.5).
 			for name, txt := range map[string]string{
 				"cdn-opt-balanced": locales.CdnOptPresetBalancedDesc(),
 				"cdn-opt-fast":     locales.CdnOptPresetFastDesc(),
 				"cdn-opt-stable":   locales.CdnOptPresetStableDesc(),
+			} {
+				assertOneLineInBox(name, txt, 230, 11.5, 1.4)
+			}
+			for name, txt := range map[string]string{
 				"cdn-opt-summary":  locales.CdnOptSummary(12, 36),
 				"cdn-opt-rtt-only": locales.CdnOptSummaryRTTOnly(12),
 				"cdn-opt-cancel":   locales.CdnOptCancelled(),
 			} {
-				assertOneLineInBox(name, txt, 640, 11.5, 1.4)
+				assertOneLineInBox(name, txt, 520, 12.5, 1.4)
 			}
 
 			// --- 6. Confirmation Dialogs, Device Sheet, Library & Artist Dialogs ---
