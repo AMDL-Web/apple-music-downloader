@@ -673,6 +673,7 @@ func TestMyGoMigrationAlbumDetailTrackRefreshAndSharedScroll(t *testing.T) {
 	}
 	j.Items[0].Status = domain.ItemFailed
 	j.Items[0].StatusMessage = "network timeout"
+	a.Store.InvalidateJobs()
 	a.Sync()
 	tt.Frame()
 	if !tt.HasText(locales.QueueStatusFailed()) {

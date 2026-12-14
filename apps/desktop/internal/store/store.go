@@ -287,6 +287,9 @@ func (s *Store) bumpJobs() {
 // read. Store mutators advance it automatically; tests that mutate s.Jobs or
 // a Job field in place call InvalidateJobs afterward.
 func (s *Store) InvalidateJobs() {
+	for _, j := range s.Jobs {
+		j.invalidateHot()
+	}
 	s.bumpJobs()
 }
 
@@ -485,9 +488,7 @@ func (s *Store) follow(j *Job, history bool) {
 	go func() {
 		batcher := newSSEBatcher[decodedJobEvent](sseCoalesceInterval, func(batch []decodedJobEvent) {
 			s.postIf(ctx, func() {
-				for _, de := range batch {
-					s.applyDecodedEvent(id, de)
-				}
+				s.applyDecodedEvents(id, batch)
 			})
 		})
 		err := c.FollowJob(ctx, id, client.JobHandlers{
