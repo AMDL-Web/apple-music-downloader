@@ -69,15 +69,10 @@ func (s *Store) UpdateItem(ctx context.Context, item domain.JobItem) error {
 }
 
 // UpdateItemAndAddEvent persists an item update and its corresponding event in
-// one SQLite transaction, halving WAL commit overhead during track progress and
-// terminal writes.
+// one SQLite transaction, opportunistically coalescing concurrent callers into
+// a shared transaction while the writer is busy with zero idle batching delay.
 func (s *Store) UpdateItemAndAddEvent(ctx context.Context, item domain.JobItem, event domain.Event) (domain.Event, error) {
-	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Event, error) {
-		if _, err := tx.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
-			return domain.Event{}, err
-		}
-		return addEvent(ctx, tx, event)
-	})
+	return s.updateItemAndAddEventGrouped(ctx, item, event)
 }
 
 // CancelUnfinishedItemsWithEvents cancels every unfinished item of jobID in a

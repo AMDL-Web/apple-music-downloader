@@ -40,6 +40,7 @@ func isUniqueConstraintErr(err error) bool {
 type Store struct {
 	db           *sql.DB // sole writer, including all read-modify-write transactions
 	readDB       *sql.DB // query-only WAL connections, or db for private databases
+	itemProgress itemProgressGroup
 	downloadsDir atomic.Pointer[string]
 	// downloadsDirFn, when set, is the live downloads dir (FollowDownloadsDir).
 	downloadsDirFn func() string
