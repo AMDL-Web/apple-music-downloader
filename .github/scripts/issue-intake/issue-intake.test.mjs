@@ -3898,7 +3898,11 @@ test('release baseline: separates formal Latest release from prerelease RCs, sup
     git('config', 'tag.gpgSign', 'false');
 
     fs.writeFileSync(path.join(tmpRepo, 'validate.go'), 'package config\n// stable v2.5.2 behavior\nconst Pattern = "WxH"\n');
-    git('add', 'validate.go');
+    const bigLines = Array.from({ length: 180 }, (_, i) => `L${String(i + 1).padStart(3, '0')}: ${'a'.repeat(110)}`);
+    bigLines.push(`L181: ${'b'.repeat(13000)}`);
+    bigLines.push('L182: tail-marker');
+    fs.writeFileSync(path.join(tmpRepo, 'big.txt'), bigLines.join('\n'));
+    git('add', 'validate.go', 'big.txt');
     git('commit', '-qm', 'initial v2.5.2');
     git('tag', 'v2.5.1');
     git('tag', 'v2.5.2-rc.1');
@@ -3976,6 +3980,68 @@ test('release baseline: separates formal Latest release from prerelease RCs, sup
     assert.match(diffLatest.text, /Comparison: v2\.5\.2\.\.HEAD/);
     assert.match(diffLatest.text, /post-rc main commit/);
     assert.match(diffLatest.text, /\+const Pattern = "WxH-main"/);
+
+    // Budget-aware pagination never skips lines and handles single lines exceeding budget
+    const page1 = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'latest',
+      mode: 'read_file',
+      filePath: 'big.txt',
+      startLine: 1,
+      maxLines: 200,
+    });
+    assert.equal(page1.ok, true);
+    assert.equal(page1.truncatedByBudget, true);
+    assert.ok(page1.endLine < 180, `expected page1 to cap before line 180, got ${page1.endLine}`);
+    assert.equal(page1.nextStartLine, page1.endLine + 1);
+    assert.ok(page1.text.length <= 12000);
+    assert.match(page1.text, new RegExp(`lines 1-${page1.endLine} of 182; page capped by char budget; next startLine=${page1.nextStartLine}`));
+    assert.match(page1.text, new RegExp(`^${page1.endLine}: L${String(page1.endLine).padStart(3, '0')}:`, 'm'));
+
+    const page2 = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'latest',
+      mode: 'read_file',
+      filePath: 'big.txt',
+      startLine: page1.nextStartLine,
+      maxLines: 200,
+    });
+    assert.equal(page2.ok, true);
+    assert.match(page2.text, new RegExp(`^${page1.nextStartLine}: L${String(page1.nextStartLine).padStart(3, '0')}:`, 'm'));
+    assert.equal(page2.endLine, 180);
+    assert.equal(page2.nextStartLine, 181);
+
+    // Oversized single line 181 is truncated explicitly and advances to line 182
+    const page3 = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'latest',
+      mode: 'read_file',
+      filePath: 'big.txt',
+      startLine: 181,
+      maxLines: 200,
+    });
+    assert.equal(page3.ok, true);
+    assert.equal(page3.endLine, 181);
+    assert.equal(page3.nextStartLine, 182);
+    assert.ok(page3.text.length <= 12000);
+    assert.match(page3.text, /line 181 truncated to char budget; next startLine=182/);
+
+    const page4 = runInspectReleaseRef({
+      amdlRoot: tmpRepo,
+      baseline: b1,
+      tag: 'latest',
+      mode: 'read_file',
+      filePath: 'big.txt',
+      startLine: 182,
+      maxLines: 200,
+    });
+    assert.equal(page4.ok, true);
+    assert.equal(page4.endLine, 182);
+    assert.equal(page4.nextStartLine, null);
+    assert.match(page4.text, /182: L182: tail-marker/);
 
     // Reject disallowed tags and sensitive/traversal paths
     assert.equal(runInspectReleaseRef({ amdlRoot: tmpRepo, baseline: b1, tag: 'v2.5.1', mode: 'diff' }).ok, false);

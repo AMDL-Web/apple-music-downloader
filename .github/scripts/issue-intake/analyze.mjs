@@ -432,16 +432,60 @@ export function runInspectReleaseRef({
       return { ok: false, error: `File ${relPath} does not exist at tag ${resolvedTag}.` };
     }
     const allLines = shown.stdout.split('\n');
+    const totalLines = allLines.length;
     const start = Math.max(1, Math.floor(Number(startLine) || 1));
     const count = Math.min(400, Math.max(1, Math.floor(Number(maxLines) || 200)));
+    if (start > totalLines) {
+      return {
+        ok: true,
+        tag: resolvedTag,
+        relPath,
+        startLine: start,
+        endLine: totalLines,
+        nextStartLine: null,
+        truncatedByBudget: false,
+        text: `File ${relPath} at ${resolvedTag} has ${totalLines} lines (requested startLine=${start} is past EOF).`,
+      };
+    }
+    const pageCharBudget = 12000;
+    const headerReserve = 240;
+    const bodyBudget = Math.max(256, pageCharBudget - headerReserve);
     const slice = allLines.slice(start - 1, start - 1 + count);
-    const body = slice.map((line, idx) => `${start + idx}: ${line}`).join('\n');
-    const header = `File ${relPath} at ${resolvedTag} (lines ${start}-${Math.min(allLines.length, start + slice.length - 1)} of ${allLines.length}):`;
+    const outLines = [];
+    let usedChars = 0;
+    let truncatedByBudget = false;
+    let singleLineTruncated = false;
+    for (let idx = 0; idx < slice.length; idx += 1) {
+      const formatted = `${start + idx}: ${slice[idx]}`;
+      const addedLen = (outLines.length > 0 ? 1 : 0) + formatted.length;
+      if (usedChars + addedLen > bodyBudget) {
+        if (outLines.length === 0) {
+          outLines.push(cut(formatted, bodyBudget));
+          singleLineTruncated = true;
+        }
+        truncatedByBudget = true;
+        break;
+      }
+      outLines.push(formatted);
+      usedChars += addedLen;
+    }
+    const endLine = start + outLines.length - 1;
+    const nextStartLine = endLine < totalLines ? endLine + 1 : null;
+    const notes = [];
+    if (singleLineTruncated) notes.push(`line ${start} truncated to char budget`);
+    else if (truncatedByBudget) notes.push('page capped by char budget');
+    if (nextStartLine !== null) notes.push(`next startLine=${nextStartLine}`);
+    const noteSuffix = notes.length > 0 ? `; ${notes.join('; ')}` : '';
+    const header = `File ${relPath} at ${resolvedTag} (lines ${start}-${endLine} of ${totalLines}${noteSuffix}):`;
     return {
       ok: true,
       tag: resolvedTag,
       relPath,
-      text: cut(`${header}\n${body}`, 12000),
+      startLine: start,
+      endLine,
+      nextStartLine,
+      truncatedByBudget,
+      text: `${header}\n${outLines.join('\n')}`,
     };
   }
 
