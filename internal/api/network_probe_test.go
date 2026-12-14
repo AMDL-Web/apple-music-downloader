@@ -278,4 +278,34 @@ func TestNetworkProbeRemoteWrapperPrefersNewEmbeddedTokenOverSavedToken(t *testi
 	if probed.Address != "https://new.wrapper.example.com" || probed.Token != "typed-override-token" {
 		t.Fatalf("probed explicit = (%q, %q), want (https://new.wrapper.example.com, typed-override-token)", probed.Address, probed.Token)
 	}
+
+	// When wrapper.token is locked by an override, probing an embedded-userinfo URL keeps the locked token.
+	deps := fillDeps(t, Deps{})
+	envEntries, _, err := config.LoadEnv([]string{"AMDL_WRAPPER_TOKEN=locked-env-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := config.ApplyOverrideEntries(config.Default(), envEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.Config = config.NewLayeredStore(live, config.LayeredStoreOptions{
+		Backend:      deps.Store,
+		DBBaseline:   config.Default(),
+		EnvOverrides: envEntries,
+	})
+	lockedSrv := newServer(t, deps)
+	var lockedProbed config.WrapperConfig
+	lockedSrv.probeRemoteWrapper = func(_ context.Context, w config.WrapperConfig) NetworkTestResult {
+		lockedProbed = w
+		return NetworkTestResult{Succeeded: true, LatencyMS: 9}
+	}
+	rec3 := requestJSON(t, lockedSrv.Routes(), http.MethodPost, "/api/v1/config/test-network",
+		`{"target":"remote_wrapper","value":"https://embedded-ignored@new.wrapper.example.com","token":"locked-env-token"}`)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("probe locked status = %d %s", rec3.Code, rec3.Body.String())
+	}
+	if lockedProbed.Address != "https://new.wrapper.example.com" || lockedProbed.Token != "locked-env-token" {
+		t.Fatalf("probed locked = (%q, %q), want (https://new.wrapper.example.com, locked-env-token)", lockedProbed.Address, lockedProbed.Token)
+	}
 }

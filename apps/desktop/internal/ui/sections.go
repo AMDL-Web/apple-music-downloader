@@ -193,6 +193,7 @@ func (a *App) remoteWrapperStatusRow() {
 		degraded    int
 		compactKey  bool
 		errText     string
+		toggleErr   string
 	}
 	readStatus := func() rwStatusKey {
 		_ = a.sig.revServer.Get()
@@ -226,6 +227,7 @@ func (a *App) remoteWrapperStatusRow() {
 			degraded:    r.Degraded,
 			compactKey:  r.CompactKey,
 			errText:     r.Error,
+			toggleErr:   a.Store.Config.Failed["wrapper.enabled"],
 		}
 	}
 	isOpen := func() bool { return readStatus().show }
@@ -263,6 +265,10 @@ func (a *App) remoteWrapperStatusRow() {
 		enabledLockedFn := func() bool {
 			_ = a.sig.revConfig.Get()
 			return cf.LockedBy("wrapper.enabled") != ""
+		}
+		hasEnabledFn := func() bool {
+			_, ok := a.configVal("wrapper.enabled").(bool)
+			return ok
 		}
 		var innerSize ui.Reader[ui.Size]
 		var measuredH float32
@@ -350,6 +356,8 @@ func (a *App) remoteWrapperStatusRow() {
 								}
 							})
 							switch {
+							case rk.toggleErr != "":
+								ui.Text(rk.toggleErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
 							case !rk.active:
 								ui.Text(locales.RemoteWrapperPausedDetail()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
 							case !rk.ready && rk.errText != "":
@@ -375,20 +383,22 @@ func (a *App) remoteWrapperStatusRow() {
 							a.Store.ClearRemoteWrapper()
 							a.Sync()
 						})
-						sw := toggle("wrapper.enabled", enabledSig, locales.FieldWrapperEnabledLabel()).Disabled(enabledLockedFn).OnChange(func() {
-							if enabledLockedFn() {
-								enabledSig.Set(a.remoteWrapperEnabled())
-								return
-							}
-							a.Store.SetConfig("wrapper.enabled", enabledSig.Peek())
-							a.Sync()
-						})
-						sw.Tooltip(func() string {
-							_ = a.sig.revConfig.Get()
-							if src := cf.LockedBy("wrapper.enabled"); src != "" {
-								return lockTooltip(src)
-							}
-							return ""
+						ui.Show(hasEnabledFn, func() {
+							sw := toggle("wrapper.enabled", enabledSig, locales.FieldWrapperEnabledLabel()).Disabled(enabledLockedFn).OnChange(func() {
+								if enabledLockedFn() {
+									enabledSig.Set(a.remoteWrapperEnabled())
+									return
+								}
+								a.Store.SetConfig("wrapper.enabled", enabledSig.Peek())
+								a.Sync()
+							})
+							sw.Tooltip(func() string {
+								_ = a.sig.revConfig.Get()
+								if src := cf.LockedBy("wrapper.enabled"); src != "" {
+									return lockTooltip(src)
+								}
+								return ""
+							})
 						})
 					})
 				})

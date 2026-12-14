@@ -179,6 +179,15 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			return config.Config{}, err
 		}
+		var rawWrapper struct {
+			Wrapper *struct {
+				Token *string `json:"token"`
+			} `json:"wrapper"`
+		}
+		_ = json.Unmarshal(body, &rawWrapper)
+		explicitToken := rawWrapper.Wrapper != nil && rawWrapper.Wrapper.Token != nil &&
+			*rawWrapper.Wrapper.Token != secretMask && strings.TrimSpace(*rawWrapper.Wrapper.Token) != ""
+
 		// Preserve saved wrapper credentials when the client sends back the
 		// masked token ("...") or redacted address. Only extract embedded URL
 		// userinfo and normalize unlocked wrapper fields that were edited:
@@ -196,7 +205,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		tokLocked := lockedMap["wrapper.token"] != ""
 		addrChanged := merged.Wrapper.Address != current.Wrapper.Address
 		tokChanged := merged.Wrapper.Token != current.Wrapper.Token
-		if !addrLocked && !tokLocked && addrChanged && merged.Wrapper.Address != "" && (!tokChanged || strings.TrimSpace(merged.Wrapper.Token) == "") {
+		if !addrLocked && !tokLocked && addrChanged && merged.Wrapper.Address != "" && !explicitToken {
 			probe := config.NormalizeWrapperConfig(config.WrapperConfig{Address: merged.Wrapper.Address})
 			if probe.Token != "" {
 				merged.Wrapper.Token = probe.Token

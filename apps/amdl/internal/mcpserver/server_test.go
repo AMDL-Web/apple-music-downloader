@@ -457,6 +457,33 @@ func TestGetConfigOfAnUnknownKeyIsConfigKeyNotFound(t *testing.T) {
 	}
 }
 
+func TestMCPConfigRedactsWrapperToken(t *testing.T) {
+	t.Parallel()
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"config":{"wrapper":{"enabled":true,"address":"https://wrapper.example.com","token":"secret-bearer"}},"persisted":true}`)
+	}))
+	all, isErr := s.call(t, "get_config", map[string]any{})
+	if isErr {
+		t.Fatalf("get_config all failed: %v", all)
+	}
+	if cfg, _ := all["config"].(map[string]any); cfg != nil {
+		if wv, _ := cfg["wrapper"].(map[string]any); wv["token"] != "..." {
+			t.Fatalf("get_config all wrapper.token = %v, want \"...\"", wv["token"])
+		}
+	}
+	one, isErr := s.call(t, "get_config", map[string]any{"keys": []string{"wrapper.token"}})
+	if isErr || one["wrapper.token"] != "..." {
+		t.Fatalf("get_config wrapper.token = %v, want \"...\"", one)
+	}
+	setOut, isErr := s.call(t, "set_config", map[string]any{"changes": map[string]any{"wrapper.token": "secret-bearer"}})
+	if isErr {
+		t.Fatalf("set_config failed: %v", setOut)
+	}
+	if cfg, _ := setOut["config"].(map[string]any); cfg["wrapper.token"] != "..." {
+		t.Fatalf("set_config wrapper.token = %v, want \"...\"", cfg["wrapper.token"])
+	}
+}
+
 func TestSetConfigEchoesOnlyTheKeysSet(t *testing.T) {
 	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

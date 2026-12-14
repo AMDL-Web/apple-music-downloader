@@ -1051,24 +1051,34 @@ func (h handlers) getStatus(ctx context.Context, _ *mcp.CallToolRequest, _ map[s
 	return out, nil
 }
 
+func redactMCPConfig(cfg map[string]any) {
+	wrapper, ok := cfg["wrapper"].(map[string]any)
+	if !ok {
+		return
+	}
+	if tok, ok := wrapper["token"].(string); ok && tok != "" {
+		wrapper["token"] = "..."
+	}
+}
+
 func (h handlers) getConfig(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (any, error) {
 	raw, err := h.c.Call(ctx, http.MethodGet, "/api/v1/config", nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	keys := stringsArg(args, "keys")
-	if len(keys) == 0 {
-		return raw, nil
-	}
-	var resp struct {
-		Config map[string]any `json:"config"`
-	}
+	var resp map[string]any
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
+	cfg, _ := resp["config"].(map[string]any)
+	redactMCPConfig(cfg)
+	keys := stringsArg(args, "keys")
+	if len(keys) == 0 {
+		return resp, nil
+	}
 	out := map[string]any{}
 	for _, k := range keys {
-		v, ok := dig(resp.Config, k)
+		v, ok := dig(cfg, k)
 		if !ok {
 			return nil, &client.APIError{Status: http.StatusNotFound, Code: "config_key_not_found", Message: k + " is not a runtime config key"}
 		}
@@ -1124,6 +1134,7 @@ func (h handlers) setConfig(ctx context.Context, _ *mcp.CallToolRequest, args ma
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
+	redactMCPConfig(resp.Config)
 	set := map[string]any{}
 	for key := range changes {
 		if v, ok := dig(resp.Config, key); ok {

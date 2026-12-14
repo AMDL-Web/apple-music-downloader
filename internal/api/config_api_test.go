@@ -691,7 +691,8 @@ func TestUpdateConfigWrapperTokenPlaintextEmbeddedReplaceAndToggle(t *testing.T)
 		t.Fatalf("replacement wrapper = %+v, want address=https://wrapper2.example.com token=%q", v2.Config.Wrapper, tok2)
 	}
 
-	// 3. Passing an explicit new token alongside a URL with userinfo keeps the explicit token.
+	// 3. Passing an explicit token alongside a URL with userinfo keeps the explicit token
+	// (both when the explicit token is new and when it repeats the already-saved token).
 	put3 := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
 		`{"wrapper":{"address":"https://ignored@wrapper3.example.com","token":"explicit-token"}}`)
 	if put3.Code != http.StatusOK {
@@ -700,20 +701,28 @@ func TestUpdateConfigWrapperTokenPlaintextEmbeddedReplaceAndToggle(t *testing.T)
 	if v3 := decodeWrapper(put3.Body.Bytes()); v3.Config.Wrapper.Address != "https://wrapper3.example.com" || v3.Config.Wrapper.Token != "explicit-token" {
 		t.Fatalf("explicit token wrapper = %+v", v3.Config.Wrapper)
 	}
+	put3Repeat := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"wrapper":{"address":"https://stale-url-key@wrapper4.example.com","token":"explicit-token"}}`)
+	if put3Repeat.Code != http.StatusOK {
+		t.Fatalf("PUT repeated explicit token = %d %s", put3Repeat.Code, put3Repeat.Body.String())
+	}
+	if v3r := decodeWrapper(put3Repeat.Body.Bytes()); v3r.Config.Wrapper.Address != "https://wrapper4.example.com" || v3r.Config.Wrapper.Token != "explicit-token" {
+		t.Fatalf("repeated explicit token wrapper = %+v", v3r.Config.Wrapper)
+	}
 
 	// 4. Pausing via wrapper.enabled=false preserves address and token; re-enabling restores active state.
 	pause := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":false}}`)
 	if pause.Code != http.StatusOK {
 		t.Fatalf("PUT wrapper.enabled=false = %d %s", pause.Code, pause.Body.String())
 	}
-	if vp := decodeWrapper(pause.Body.Bytes()); vp.Config.Wrapper.Enabled || vp.Config.Wrapper.Address != "https://wrapper3.example.com" || vp.Config.Wrapper.Token != "explicit-token" {
+	if vp := decodeWrapper(pause.Body.Bytes()); vp.Config.Wrapper.Enabled || vp.Config.Wrapper.Address != "https://wrapper4.example.com" || vp.Config.Wrapper.Token != "explicit-token" {
 		t.Fatalf("paused wrapper = %+v, want enabled=false with preserved credentials", vp.Config.Wrapper)
 	}
 	resume := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":true}}`)
 	if resume.Code != http.StatusOK {
 		t.Fatalf("PUT wrapper.enabled=true = %d %s", resume.Code, resume.Body.String())
 	}
-	if vr := decodeWrapper(resume.Body.Bytes()); !vr.Config.Wrapper.Enabled || vr.Config.Wrapper.Address != "https://wrapper3.example.com" || vr.Config.Wrapper.Token != "explicit-token" {
+	if vr := decodeWrapper(resume.Body.Bytes()); !vr.Config.Wrapper.Enabled || vr.Config.Wrapper.Address != "https://wrapper4.example.com" || vr.Config.Wrapper.Token != "explicit-token" {
 		t.Fatalf("resumed wrapper = %+v, want enabled=true with preserved credentials", vr.Config.Wrapper)
 	}
 }
