@@ -24,12 +24,25 @@ import (
 	"amdl/internal/events"
 	"amdl/internal/hooks"
 	"amdl/internal/jobs"
+	"amdl/internal/wrapper"
 
 	flacpcm "github.com/tphakala/go-flac/pcm"
 )
 
 const faultLyrics = `<tt><body><div><p begin="00:01.000">line</p></div></body></tt>`
 const faultExit = 73
+
+func faultWrapper(point string) fakeDownloaderWrapper {
+	w := fakeDownloaderWrapper{status: readyWrapper, lyrics: faultLyrics}
+	switch point {
+	case "not-found":
+		w.lyrics = ""
+		w.lyricsErr = &wrapper.ReplyError{Code: http.StatusNotFound, Body: "lyrics not found"}
+	case "empty":
+		w.lyrics = ""
+	}
+	return w
+}
 
 // Exit without unwinding finalizeTrackOutput's deferred sidecar cleanup.
 type interruptedCommit struct {
@@ -85,7 +98,7 @@ func TestOutputCrashProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := newTestDownloader(&Downloader{cfg: cfg})
+	d := newTestDownloader(&Downloader{cfg: cfg, wrapper: faultWrapper(point)})
 	m := jobs.NewManager(store, events.NewHub(), d, 1, discardLogger())
 	m.SetConfig(func() config.Config { return cfg })
 	plan, err := m.PlanRun(ctx, job)
@@ -109,14 +122,17 @@ func TestOutputCrashProcess(t *testing.T) {
 	if err := os.WriteFile(src, audio.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lyrics, err := renderLyrics(faultLyrics, cfg.Download, cfg.Catalog.Language)
-	if err != nil {
-		t.Fatal(err)
+	song := applemusic.Song{ID: r.item.AdamID, HasLyrics: true}
+	result := fetchLyricsAsync(ctx, r.media, cfg, song, 1)
+	r.item.HasLyrics, r.item.LyricsStatus = song.HasLyrics, result.status
+	if point == "not-found" || point == "empty" {
+		if result.status != domain.LyricsFailed {
+			t.Fatalf("initial lyrics = %s, want failed", result.status)
+		}
+		point = "rename"
 	}
-	r.item.HasLyrics = true
-	r.item.LyricsStatus = domain.LyricsFetched
 	err = d.finalizeTrackOutput(ctx, interruptedCommit{realMedia{d: d}, point}, trackOutput{
-		job: job, item: &r.item, reporter: m, codec: "alac", lyrics: lyrics,
+		job: job, item: &r.item, reporter: m, codec: "alac", lyrics: result.lyrics,
 		staged: stagedFile{path: src, codec: "flac"}, outPath: dst, labels: enhancedOutputLabels,
 	}, r.stageSetter(ctx))
 	if err != nil {
@@ -157,7 +173,7 @@ func faultConfig(dir, temp string) config.Config {
 
 func TestOutputReconciliation(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"copy", "rename", "sidecar", "installed", "slot", "terminal"} {
+	for _, point := range []string{"copy", "rename", "not-found", "empty", "sidecar", "installed", "slot", "terminal"} {
 		t.Run(point, func(t *testing.T) {
 			t.Parallel()
 			testOutputReconciliation(t, point)
@@ -193,6 +209,18 @@ audio.m3u8
 	}, hits)
 	song := applemusic.Song{ID: "11", Name: "Song", AlbumID: "1", HasLyrics: true, TrackNumber: 1, EnhancedHLS: server.URL + "/master.m3u8"}
 	album := applemusic.Collection{ID: "1", Type: applemusic.TypeAlbum, Name: "Album", TrackCount: 1, Tracks: []applemusic.Song{song}}
+	if point == "rename" {
+		// Early adoption only has the album entry. Even an album with
+		// resolved asset URLs can omit lyrics advertised by SongMetadata.
+		album.Tracks[0].HasLyrics = false
+		album.Tracks[0].ExtendedAssetURLsResolved = true
+	}
+	wantStatus := domain.LyricsFetched
+	wantPaths := []string{dst, lrc, ttml}
+	if point == "not-found" || point == "empty" {
+		wantStatus = domain.LyricsFailed
+		wantPaths = []string{dst}
+	}
 	opts := db.Options{DownloadsDir: cfg.Download.DownloadsDir}
 	store, path := dbtest.OpenPath(t, opts)
 	now := time.Now().UTC()
@@ -235,23 +263,25 @@ audio.m3u8
 			t.Errorf("hook before completion: %+v %v", j, err)
 		}
 		f, err := store.GetFile(ctx, key)
-		if err != nil || f.AudioState != domain.AudioDone || f.LyricsState != domain.LyricsFetched {
+		if err != nil || f.AudioState != domain.AudioDone || f.LyricsState != wantStatus {
 			t.Errorf("hook before slot committed: %+v %v", f, err)
 		}
-		for _, p := range []string{dst, lrc, ttml} {
+		for _, p := range wantPaths {
 			if outputFileSize(p) == 0 {
 				t.Errorf("hook with missing %s", p)
 			}
 		}
 	}))
 	defer hook.Close()
-	wrapperCalls := &callLog{}
+	wrapperCalls, catalogCalls := &callLog{}, &callLog{}
+	w := faultWrapper(point)
+	w.m3u8, w.calls = song.EnhancedHLS, wrapperCalls
 	run := func(wantRuns int, status domain.JobStatus) {
 		t.Helper()
 		d := newTestDownloader(&Downloader{
 			cfg: cfg, http: server.Client(),
-			catalog: fakeDownloaderCatalog{album: album, song: song},
-			wrapper: fakeDownloaderWrapper{status: readyWrapper, lyrics: faultLyrics, m3u8: song.EnhancedHLS, calls: wrapperCalls},
+			catalog: fakeDownloaderCatalog{album: album, song: song, calls: catalogCalls},
+			wrapper: w,
 		})
 		recoverOutput(t, ctx, store, d, job.ID, hook.URL, wantRuns, status)
 	}
@@ -320,19 +350,27 @@ audio.m3u8
 			t.Fatalf("decode: %d bytes %v", len(pcm), err)
 		}
 		file, err = store.GetFile(ctx, key)
-		if err != nil || file.AudioState != domain.AudioDone || file.LyricsState != domain.LyricsFetched || file.FileSize != int64(len(audio)) || file.LastRunID != job.ID || file.Failures != 0 {
+		if err != nil || file.AudioState != domain.AudioDone || file.LyricsState != wantStatus || file.FileSize != int64(len(audio)) || file.LastRunID != job.ID || file.Failures != 0 {
 			t.Errorf("pass %d: file %+v %v", pass, file, err)
 		}
 		items, err := store.ListItems(ctx, job.ID)
-		if err != nil || len(items) != 1 || !items[0].Finished() || !items[0].HasLyrics || items[0].LyricsStatus != domain.LyricsFetched || items[0].OutputPath != dst {
+		if err != nil || len(items) != 1 || !items[0].Finished() || !items[0].HasLyrics || items[0].LyricsStatus != wantStatus || items[0].OutputPath != dst {
 			t.Errorf("pass %d: items %+v %v", pass, items, err)
 		}
-		if got, err := os.ReadFile(ttml); err != nil || string(got) != faultLyrics {
-			t.Errorf("ttml: %q %v", got, err)
-		}
-		got, err := os.ReadFile(lrc)
-		if err != nil || (point == "sidecar" && string(got) != "user lyrics") || (point != "sidecar" && !bytes.Contains(got, []byte("line"))) {
-			t.Errorf("lrc: %q %v", got, err)
+		if wantStatus == domain.LyricsFailed {
+			for _, path := range []string{lrc, ttml} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unexpected sidecar %s: %v", path, err)
+				}
+			}
+		} else {
+			if got, err := os.ReadFile(ttml); err != nil || string(got) != faultLyrics {
+				t.Errorf("ttml: %q %v", got, err)
+			}
+			got, err := os.ReadFile(lrc)
+			if err != nil || (point == "sidecar" && string(got) != "user lyrics") || (point != "sidecar" && !bytes.Contains(got, []byte("line"))) {
+				t.Errorf("lrc: %q %v", got, err)
+			}
 		}
 		parts, err := filepath.Glob(filepath.Join(filepath.Dir(dst), "*.part"))
 		if err != nil || len(parts) > 0 {
@@ -346,6 +384,13 @@ audio.m3u8
 	case "sidecar":
 		wantDownloads, wantLyrics = 1, 2
 	case "rename":
+		if got := catalogCalls.with("song "); len(got) != 1 {
+			t.Errorf("metadata requests = %v, want a single lyrics check", got)
+		}
+		wantLyrics = 1
+	case "not-found":
+		wantLyrics = 2 // word-timed request and its plain fallback
+	case "empty":
 		wantLyrics = 1
 	}
 	if wrapperCalls.count("wrapper lyrics") != wantLyrics {
@@ -422,5 +467,83 @@ func recoverOutput(t *testing.T, ctx context.Context, store *db.Store, d *Downlo
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+}
+
+func TestSidecarChecksAvoidUnneededRequests(t *testing.T) {
+	t.Parallel()
+	for _, point := range []string{"first adoption", "disabled", "already installed"} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			cfg := faultConfig(t.TempDir(), t.TempDir())
+			path := filepath.Join(cfg.Download.DownloadsDir, "track.flac")
+			if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			slot := &jobs.PlannedSlot{PreviousPath: path}
+			switch point {
+			case "first adoption":
+				slot.PreviousPath = ""
+			case "disabled":
+				cfg.Download.LyricsFiles = nil
+			case "already installed":
+				for _, format := range cfg.Download.LyricsFiles {
+					if err := os.WriteFile(lyricsSidecarPath(path, format), []byte("existing"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			calls := &callLog{}
+			d := newTestDownloader(&Downloader{cfg: cfg, catalog: fakeDownloaderCatalog{calls: calls}, wrapper: fakeDownloaderWrapper{calls: calls}})
+			r := newOutputRun(d, &recordingReporter{}, false)
+			r.slot, r.metadata = slot, newTrackMetadataResolver(d, "cn")
+			r.song = applemusic.Song{ID: "11"}
+			if skipped, err := r.handleExistingOutput(t.Context(), path); err != nil || !skipped || len(calls.list()) != 0 {
+				t.Fatalf("skipped = %v, err = %v, requests = %v", skipped, err, calls.list())
+			}
+		})
+	}
+}
+
+func TestReconcileSidecarsKeepsRepairErrors(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New("temporarily unavailable")
+	for _, point := range []string{"metadata", "fetch", "cancel", "install"} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cfg := faultConfig(t.TempDir(), t.TempDir())
+			path := filepath.Join(cfg.Download.DownloadsDir, "track.flac")
+			w := faultWrapper(point)
+			want := unavailable
+			switch point {
+			case "fetch":
+				w.lyricsErr = unavailable
+			case "cancel":
+				want = context.Canceled
+				w.lyricsHook = func(context.Context, wrapper.LyricsRequestOptions) (string, error) {
+					cancel()
+					return "", nil
+				}
+			case "install":
+				if err := os.Mkdir(lyricsSidecarPath(path, "lrc"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := newTestDownloader(&Downloader{cfg: cfg, catalog: fakeDownloaderCatalog{songErr: unavailable}, wrapper: w})
+			r := newOutputRun(d, &recordingReporter{}, false)
+			r.metadata = newTrackMetadataResolver(d, "cn")
+			r.slot = &jobs.PlannedSlot{PreviousPath: path}
+			r.song = applemusic.Song{ID: "11", HasLyrics: point != "metadata"}
+			err := r.reconcileSidecars(ctx, path)
+			if point == "install" {
+				if !errors.As(err, new(*os.LinkError)) {
+					t.Fatalf("expected rename error, got %v", err)
+				}
+			} else if !errors.Is(err, want) {
+				t.Fatalf("repair error = %v, want %v", err, want)
+			}
+		})
 	}
 }

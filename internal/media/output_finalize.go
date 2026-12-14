@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -54,9 +55,6 @@ func (r *trackRun) handleExistingOutput(ctx context.Context, outPath string) (bo
 func (r *trackRun) reconcileSidecars(ctx context.Context, path string) error {
 	r.item.HasLyrics = r.song.HasLyrics
 	r.item.LyricsStatus = r.slot.PreviousLyrics
-	if !r.song.HasLyrics {
-		return nil
-	}
 	cfg := r.d.cfg
 	var missing []string
 	for _, format := range cfg.Download.LyricsFiles {
@@ -67,13 +65,30 @@ func (r *trackRun) reconcileSidecars(ctx context.Context, path string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	result := fetchLyricsAsync(ctx, r.media, cfg, r.song, r.maxAttempts())
+	// Early adoption can have only the album entry. As in refreshLyrics,
+	// resolved asset URLs do not establish that the song has no lyrics.
+	song := r.song
+	if !song.HasLyrics && r.metadata != nil {
+		song.ExtendedAssetURLsResolved = false
+		resolved, err := r.metadata.song(ctx, song, r.target.collectionType)
+		if err != nil {
+			return err
+		}
+		song = resolved
+		r.item.HasLyrics = song.HasLyrics
+	}
+	result := fetchLyricsAsync(ctx, r.media, cfg, song, r.maxAttempts())
 	r.item.LyricsStatus = result.status
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A definitive miss or empty document leaves no sidecar to install.
+	// Keep the fetch outcome without giving up on the committed audio.
+	if errors.As(result.err, new(lyricsNotFoundError)) || (result.err == nil && !result.lyrics.valid) {
+		return nil
+	}
 	if result.err != nil {
 		return result.err
-	}
-	if !result.lyrics.valid {
-		return fmt.Errorf("empty lyrics document")
 	}
 	var sidecars stagedSidecars
 	defer sidecars.discard()
