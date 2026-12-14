@@ -49,13 +49,13 @@ func writeFakeBundle(t *testing.T, dir, version string, rawWASM []byte) Manifest
 		IconFile:      "icon.444444444444.png",
 	}
 	files := map[string][]byte{
-		"index.html":    []byte("<!doctype html><title>AMDL</title>"),
-		m.WASMGzipFile:  gzBuf.Bytes(),
-		m.LoaderFile:    []byte("// wasm_exec"),
-		m.BootJSFile:    []byte("// boot"),
-		m.BootCSSFile:   []byte("body{margin:0}"),
-		m.IconFile:      []byte{0x89, 'P', 'N', 'G'},
-		ManifestName:    mustMarshalJSON(t, m),
+		"index.html":   []byte("<!doctype html><title>AMDL</title>"),
+		m.WASMGzipFile: gzBuf.Bytes(),
+		m.LoaderFile:   []byte("// wasm_exec"),
+		m.BootJSFile:   []byte("// boot"),
+		m.BootCSSFile:  []byte("body{margin:0}"),
+		m.IconFile:     []byte{0x89, 'P', 'N', 'G'},
+		ManifestName:   mustMarshalJSON(t, m),
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {

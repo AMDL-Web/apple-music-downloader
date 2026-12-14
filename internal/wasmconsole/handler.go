@@ -97,9 +97,9 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	allowed := map[string]bool{
-		"index.html":        true,
-		manifest.LoaderFile: true,
-		manifest.BootJSFile: true,
+		"index.html":         true,
+		manifest.LoaderFile:  true,
+		manifest.BootJSFile:  true,
 		manifest.BootCSSFile: true,
 	}
 	if manifest.IconFile != "" {

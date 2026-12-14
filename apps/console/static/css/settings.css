@@ -2046,8 +2046,14 @@
   margin-top: var(--s-4);
 }
 
+.settings-board > .wasm-card {
+  margin-top: 0;
+  margin-bottom: var(--s-4);
+}
+
 .wasm-card-body {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-4);

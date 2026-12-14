@@ -467,7 +467,9 @@ func (a *App) aboutSettings() {
 		ui.Text(locales.AboutDesc()).Style(style.TextColor(adaptiveInk.Muted))
 		ui.Text(locales.AboutLicenses()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 		ui.Text(locales.AboutFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
-		metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Faint))
+		if a.Dirs.Data != "" {
+			metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Faint))
+		}
 		ui.Text(func() string {
 			_ = a.sig.revSettingsForm.Get()
 			_ = a.sig.appRuntime.Get()
