@@ -17,16 +17,14 @@ import (
 // ContentSecurityPolicy is sent with every /wasm/ response.
 //
 // Differences from the classic console CSP (apps/console):
-//   - script-src includes 'wasm-unsafe-eval' for WebAssembly.instantiateStreaming,
-//     plus 'unsafe-eval' because mygo's internal/web currently uses
-//     js.Global().Get("Function").New("") for clipboard/fullscreen Promise
-//     catch handlers (tighten once LYJW131/mygo replaces new Function("")).
+//   - script-src includes 'wasm-unsafe-eval' for WebAssembly.instantiateStreaming
+//     (no 'unsafe-eval' needed since LYJW131/mygo replaces new Function("")).
 //   - style-src includes 'unsafe-inline' because mygo/internal/web injects its
 //     host stylesheet and inline window styles at runtime.
 //   - connect-src allows https: because artwork.Cache and motion.Cache fetch
 //     Apple Music covers and HLS playlists/MP4s via browser fetch().
 //   - media-src allows https: and blob: for animated motion covers.
-const ContentSecurityPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; " +
+const ContentSecurityPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; " +
 	"media-src 'self' https: blob:; connect-src 'self' https:; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

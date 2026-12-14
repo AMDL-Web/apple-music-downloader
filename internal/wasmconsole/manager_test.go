@@ -128,7 +128,7 @@ func TestHandlerServesGzipAndFallbackAndCSP(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /wasm/ = %d, want 200", rec.Code)
 	}
-	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "'wasm-unsafe-eval'") || !strings.Contains(got, "media-src 'self' https: blob:") {
+	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "'wasm-unsafe-eval'") || strings.Contains(got, "'unsafe-eval'") || !strings.Contains(got, "media-src 'self' https: blob:") {
 		t.Fatalf("unexpected CSP: %q", got)
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
