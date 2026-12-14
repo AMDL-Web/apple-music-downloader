@@ -180,8 +180,8 @@ func acquirePermitSpan(ctx context.Context, logger *slog.Logger, sem *limits.Sem
 // downloadSelectedEnhancedMedia is the enhanced codec's fetch phase: it waits
 // for the in-flight and download permits and transfers the still-encrypted
 // media, fetching the stream's keys in the background through keys once it
-// holds the in-flight permit. The in-flight permit is returned held, in
-// selected.releaseInFlight, until decryption has consumed the bytes.
+// holds the in-flight permit. The caller must release the result after
+// the codec attempt finishes, including commit and retries.
 func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
 	return d.downloadSelectedEnhancedMediaWithBackend(ctx, d.backend(), selected, codec, owner, outPath, keys, set)
 }
@@ -216,22 +216,31 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 		set(domain.ItemDownloading, fmt.Sprintf("%s download %.0f%%", codecName, p*100), downloadProgress(done, p))
 	}
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
-	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
-	if err != nil {
-		return selectedDownloadMedia{}, err
-	}
-	keys.startWithBackend(controlPlaneContext(ctx), backend, d, selected.songID, selected.info.Keys)
-	releaseDownload, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
-	if err != nil {
-		releaseInFlight()
-		return selectedDownloadMedia{}, err
+	pressure := d.diskController()
+	var releaseInFlight, releaseDownload func()
+	var err error
+	for first := true; ; first = false {
+		releaseInFlight, err = acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
+		if err != nil {
+			return selectedDownloadMedia{}, err
+		}
+		if first {
+			keys.startWithBackend(controlPlaneContext(ctx), backend, d, selected.songID, selected.info.Keys)
+		}
+		releaseDownload, err = acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
+		if err != nil {
+			pressure.failed(nil, releaseInFlight)
+			return selectedDownloadMedia{}, err
+		}
+		if !pressure.yieldQueued(releaseDownload, releaseInFlight) {
+			break
+		}
 	}
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
 	cdnWatch = d.startCDNWatchdog(ctx, codecName)
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)
 	media, err := func() (encryptedMedia, error) {
 		defer cdnWatch.stop()
-		defer releaseDownload()
 		return backend.fetch(ctx, fetchRequest{
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
 			estimatedBytes: selected.estimatedBytes,
@@ -241,8 +250,14 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	}()
 	if err != nil {
 		dlSpan.End("err", err.Error())
-		releaseInFlight()
+		pressure.failed(releaseDownload, releaseInFlight)
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
+	}
+	if pressure != nil {
+		media.remuxed, releaseInFlight = pressure.downloaded(max(media.size, media.transferredBytes), releaseDownload, releaseInFlight)
+	} else {
+		media.remuxed = releaseInFlight
+		releaseDownload()
 	}
 	if media.transferredBytes > 0 {
 		dlSpan.End("bytes", media.transferredBytes)
@@ -396,7 +411,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 				defer cleanupStaged()
 				set(domain.ItemRemuxing, "remuxing", decryptFrac(1))
 				set(domain.ItemRemuxing, "remuxed", markRemuxed)
-				selected.release()
+				if selected.remuxed != nil {
+					selected.remuxed()
+				}
 				return d.finalizeTrackOutput(ctx, backend, trackOutput{
 					job: job, item: item, reporter: reporter, song: song, codec: codec,
 					quality:     qualityLabel(selected.info),
@@ -506,7 +523,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		return err
 	}
 	set(domain.ItemRemuxing, "remuxed", markRemuxed)
-	selected.release()
+	if selected.remuxed != nil {
+		selected.remuxed()
+	}
 
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: codec,

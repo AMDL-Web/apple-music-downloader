@@ -165,7 +165,7 @@ type encryptedMedia struct {
 	// so a whole Hi-Res track is never pinned in memory across the decrypt
 	// phase, and a decrypt retry re-reads them without re-fetching.
 	rawPath string
-	// size is the byte count of a simulated transfer, which has no bytes.
+	// size includes the resumed checkpoint prefix or the simulated payload.
 	size int64
 	// transferredBytes is the number of bytes actually transferred over the
 	// network during this fetch attempt (excluding previously resumed bytes).
@@ -175,8 +175,9 @@ type encryptedMedia struct {
 	// on its first attempt; retries fall back cleanly to rawPath.
 	live *liveDecryptSession
 	// releaseInFlight owns the global media-backpressure permit acquired just
-	// before the transfer. It stays held while the media waits for decryption
-	// and is idempotent so cleanup paths can safely converge.
+	// before the transfer. remuxed can return the permit early on a fast
+	// sink. releaseInFlight always closes the post-download accounting.
+	remuxed         func()
 	releaseInFlight func()
 }
 
@@ -350,8 +351,8 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 			}
 		}
 	}
-	path, live, transferred, err := downloadToCheckpointWithStats(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
-	return encryptedMedia{codec: req.codec, rawPath: path, live: live, transferredBytes: transferred}, err
+	path, live, res, err := downloadToCheckpointWithStats(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
+	return encryptedMedia{codec: req.codec, rawPath: path, live: live, size: res.Total, transferredBytes: res.Written}, err
 }
 
 func (m realMedia) discardCheckpoint(owner, outPath string) {
@@ -722,10 +723,11 @@ func (m realMedia) patchReplayGainFast(ctx context.Context, path string, rg repl
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
 	var commitLimit *limits.Semaphore
+	var pressure *diskPressure
 	if m.d != nil {
-		commitLimit = m.d.commitLimit
+		commitLimit, pressure = m.d.commitLimit, m.d.disk
 	}
-	size, err := finalizeToOutputWithSize(staged.path, outPath, commitLimit)
+	size, err := commitToOutput(staged.path, outPath, commitLimit, os.Rename, pressure)
 	if err != nil {
 		return 0, err
 	}

@@ -662,15 +662,27 @@ func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, 
 }
 
 func finalizeToOutputWithRenameSize(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) (int64, error) {
+	return commitToOutput(src, dst, commitLimit, rename, nil)
+}
+
+func commitToOutput(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error, pressure *diskPressure) (int64, error) {
+	start := time.Now()
+	var wait time.Duration
+	if pressure != nil {
+		defer func() { pressure.commit(wait, time.Since(start)-wait) }()
+	}
 	if err := rename(src, dst); err != nil {
 		if !isCrossDeviceRenameError(err) {
 			return -1, err
 		}
 		if commitLimit != nil {
+			queued := time.Now()
 			release, acqErr := commitLimit.Acquire(context.Background())
-			if acqErr == nil {
-				defer release()
+			if acqErr != nil {
+				return -1, acqErr
 			}
+			wait = time.Since(queued)
+			defer release()
 		}
 		written, chmodDone, err := copyIntoPlaceWithSize(src, dst)
 		if err != nil {
