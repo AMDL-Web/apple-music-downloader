@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -22,7 +23,8 @@ import (
 const (
 	mediaCDNPoolRounds       = 3
 	mediaCDNPoolTrialTimeout = 3 * time.Second
-	mediaCDNPoolMaxSample    = 16 << 20
+	mediaCDNPoolMinSample    = 1 << 20
+	mediaCDNPoolMaxSample    = 12 << 20
 )
 
 type mediaCDNPoolBenchmark func(context.Context, mediaCDNProbeAsset, []netip.Addr, int64) float64
@@ -30,7 +32,7 @@ type mediaCDNPoolBenchmark func(context.Context, mediaCDNProbeAsset, []netip.Add
 // Use the same media object within each round, a common byte target and
 // fresh connections for every route. Rotate the starting route each round
 // to avoid giving one route every first fetch. Only one trial runs at once.
-func compareMediaCDNPools(ctx context.Context, trials [mediaCDNPoolRounds]mediaCDNProbeAsset, current string, proposals []MediaCDNPreset, bench mediaCDNPoolBenchmark, progress func(int, int)) []MediaCDNPreset {
+func compareMediaCDNPools(ctx context.Context, asset mediaCDNProbeAsset, current string, proposals []MediaCDNPreset, bench mediaCDNPoolBenchmark, progress func(int, int)) []MediaCDNPreset {
 	if bench == nil {
 		bench = benchmarkMediaCDNPool
 	}
@@ -58,18 +60,25 @@ func compareMediaCDNPools(ctx context.Context, trials [mediaCDNPoolRounds]mediaC
 	}
 
 	// Scale down for slower links, without changing the target mid-comparison.
-	target := int64(mediaCDNPoolMaxSample)
-	for target > 1<<20 && float64(target)/(1<<20) > 2*peak {
-		target /= 2
+	target := int64(mediaCDNPoolMinSample)
+	for target < mediaCDNPoolMaxSample {
+		next := min(2*target, mediaCDNPoolMaxSample)
+		if float64(next)/(1<<20) > 2*peak {
+			break
+		}
+		target = next
 	}
 	total := len(pools) * mediaCDNPoolRounds
 	progress(0, total)
-	for round, asset := range trials {
+	// Round the stride to the nearest third. For two routes this gives
+	// AB, BA, AB instead of making A start both of the first two rounds.
+	stride := (len(pools) + mediaCDNPoolRounds/2) / mediaCDNPoolRounds
+	for round := range mediaCDNPoolRounds {
 		for step := range pools {
 			if ctx.Err() != nil {
 				return nil
 			}
-			i := (step + round*len(pools)/mediaCDNPoolRounds) % len(pools)
+			i := (step + round*stride) % len(pools)
 			p := &pools[i]
 			addrs, err := config.ParseMediaCDNIPs(p.Value)
 			if err != nil {
@@ -77,35 +86,52 @@ func compareMediaCDNPools(ctx context.Context, trials [mediaCDNPoolRounds]mediaC
 			}
 			trial, cancel := context.WithTimeout(ctx, mediaCDNPoolTrialTimeout)
 			speed := bench(trial, asset, addrs, target)
+			timedOut := trial.Err() == context.DeadlineExceeded
 			cancel()
+			if ctx.Err() != nil {
+				return nil
+			}
 			p.Samples = append(p.Samples, speed)
+			p.Timeouts = append(p.Timeouts, timedOut)
 			progress(round*len(pools)+step+1, total)
 		}
 	}
 	return rankMediaCDNPools(pools, original)
 }
 
+// transferCost estimates seconds to transfer one MiB in each round. A
+// failed transfer is never cheaper than a completed or measured partial one.
+func (p MediaCDNPreset) transferCost() float64 {
+	var seconds float64
+	for _, speed := range p.Samples {
+		if speed <= 0 {
+			return math.Inf(1)
+		}
+		seconds += 1 / speed
+	}
+	return seconds
+}
+
 // A challenger must win on the median and in at least two of the three
 // paired rounds. Prefer not changing a working configuration for noise.
 func beatsMediaCDNPool(challenger, baseline MediaCDNPreset) bool {
-	if slices.Contains(challenger.Samples, 0) || challenger.PoolMBps*10 < baseline.PoolMBps*11 {
+	if challenger.PoolMBps*10 < baseline.PoolMBps*11 || challenger.transferCost() >= baseline.transferCost() {
 		return false
 	}
-	// Also compare the time to transfer equal amounts of data. A long
-	// stall can outweigh two wins even when the median looks excellent.
 	wins := 0
-	var challengerTime, baselineTime float64
 	for i, speed := range challenger.Samples {
 		base := baseline.Samples[i]
-		if speed*10 >= base*11 {
+		// A partial sample can beat another partial or a failure, but
+		// cannot claim a paired win over a completed transfer.
+		if speed*10 >= base*11 && (!challenger.timedOut(i) || baseline.timedOut(i) || base == 0) {
 			wins++
 		}
-		challengerTime += 1 / speed
-		if base > 0 {
-			baselineTime += 1 / base
-		}
 	}
-	return wins >= 2 && (slices.Contains(baseline.Samples, 0) || challengerTime < baselineTime)
+	return wins >= 2
+}
+
+func (p MediaCDNPreset) timedOut(i int) bool {
+	return i < len(p.Timeouts) && p.Timeouts[i]
 }
 
 func rankMediaCDNPools(pools []MediaCDNPreset, original int) []MediaCDNPreset {
@@ -123,7 +149,9 @@ func rankMediaCDNPools(pools []MediaCDNPreset, original int) []MediaCDNPreset {
 	}
 	for i := original + 1; i < len(pools); i++ {
 		p := pools[i]
-		if p.PoolMBps <= pools[winner].PoolMBps {
+		// Once the controls are beaten, prefer the lowest total time
+		// over a marginally higher median with a long stall.
+		if p.transferCost() >= pools[winner].transferCost() {
 			continue
 		}
 		if beatsMediaCDNPool(p, pools[original]) && beatsMediaCDNPool(p, pools[0]) {
@@ -131,16 +159,15 @@ func rankMediaCDNPools(pools []MediaCDNPreset, original int) []MediaCDNPreset {
 		}
 	}
 
-	// Keep the comparison visible even if a baseline ranks outside the
-	// fastest three. The settings drawer has room for three cards.
+	// Keep both controls among the first three, then offer the remaining
+	// measured routes in descending speed order as manual alternatives.
 	var result []MediaCDNPreset
 	add := func(p MediaCDNPreset) {
-		// A control that timed out is evidence too. Keep its individual
-		// attempts visible instead of filling the slot with another route.
+		// Keep the controls visible even when their samples are inconclusive.
 		if p.PoolMBps <= 0 && p.ID != mediaCDNPresetDNS && p.ID != mediaCDNPresetCurrent {
 			return
 		}
-		if len(result) == 3 || slices.ContainsFunc(result, func(r MediaCDNPreset) bool { return p.ID == r.ID }) {
+		if slices.ContainsFunc(result, func(r MediaCDNPreset) bool { return p.ID == r.ID }) {
 			return
 		}
 		p.PoolMBps = round1(p.PoolMBps)
@@ -197,29 +224,44 @@ func sampleMediaCDNPool(ctx context.Context, client *http.Client, uri string, ta
 	}()
 	dl := cdnhttp.NewSegmentedDownloader(cdnhttp.SegmentedOptions{
 		Client: client, ChunkBytes: target / cdnhttp.DefaultPerTrackSegments,
-		MinBytes: target, SyncEvery: -1,
+		SyncEvery: -1,
 	})
 	trial, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
+	// OnProgress is serialized by the downloader and includes out-of-order
+	// bytes that have not reached the checkpoint yet.
+	var received int64
 	start := time.Now()
 	res, err := dl.DownloadToFile(trial, uri, filepath.Join(dir, "probe"), cdnhttp.DownloadOptions{
 		OnProgress: func(done, total int64) {
-			if total <= 0 {
-				stop(errors.New("missing media length"))
-			} else if done >= target && total > target {
+			if total < cdnhttp.DefaultMinSegmentedBytes {
+				stop(errors.New("probe media too small for segmented downloads"))
+				return
+			}
+			received = done
+			if done >= target && total > target {
 				stop(errPoolSampleComplete)
 			}
 		},
 	})
 	elapsed := time.Since(start)
-	if ctx.Err() != nil || elapsed <= 0 {
+	if elapsed <= 0 {
 		return 0
 	}
-	if context.Cause(trial) != errPoolSampleComplete {
-		if err != nil || res.Written < 1<<20 || res.Written != res.Total {
+	switch context.Cause(trial) {
+	case errPoolSampleComplete:
+		// Cap concurrent reads at the common target for all routes.
+	case context.DeadlineExceeded:
+		// A slow but working route can still provide a useful throughput
+		// measurement. Include setup and all stalled time in its cost.
+		if received < mediaCDNPoolMinSample {
 			return 0
 		}
-		target = res.Written
+		target = min(received, target)
+	default:
+		if ctx.Err() != nil || err != nil || !res.Segmented || res.Written != res.Total || res.Total < target {
+			return 0
+		}
 	}
 	return float64(target) / (1 << 20) / elapsed.Seconds()
 }

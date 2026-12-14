@@ -690,8 +690,9 @@ paths:
         multi-resolver DoH/ECS, runs concurrent TLS + HTTP/1.1 HEAD triage, and
         benchmarks top balanced finalists sequentially with real Range media
         transfers, then compares system DNS, the original setting and proposed
-        pools with three interleaved segmented downloads per route. Only a
-        measured improvement of at least 10% justifies switching a working route.
+        pools with three interleaved segmented trials on the same chart track.
+        Switching requires at least a 10% gain in the median and in two paired
+        trials, plus less time to transfer equal amounts of data.
       operationId: startMediaCDNOptimize
       requestBody:
         required: false
@@ -5679,12 +5680,19 @@ components:
           description: Median transfer speed for this route in MiB/s, including connection setup.
         samples_mbps:
           type: array
-          description: Chronological route trials in MiB/s. Zero denotes a failed trial.
+          description: Chronological rates in MiB/s including usable partial trials. Zero denotes an insufficient or failed sample.
           minItems: 3
           maxItems: 3
           items:
             type: number
             minimum: 0
+        sample_timeouts:
+          type: array
+          description: Whether each trial reached three seconds. At least 1 MiB must arrive for a timeout to count as a measured rate.
+          minItems: 3
+          maxItems: 3
+          items:
+            type: boolean
         peak_mbps:
           type: number
           description: Fastest individual edge in the proposal, in MiB/s.
@@ -5776,6 +5784,12 @@ components:
           type: string
         presets:
           type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/MediaCDNPreset'
+        alternatives:
+          type: array
+          description: Remaining measured routes for manual selection, ordered by median speed.
           items:
             $ref: '#/components/schemas/MediaCDNPreset'
         nodes:

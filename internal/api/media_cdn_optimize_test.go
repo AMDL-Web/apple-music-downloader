@@ -410,3 +410,51 @@ func TestMediaCDNProposalsKeepPairDespiteOutlier(t *testing.T) {
 		t.Fatalf("single outlier prevented testing a competitive pair: %+v", got)
 	}
 }
+
+func TestMediaCDNFinalistsCoverLocalProviders(t *testing.T) {
+	t.Parallel()
+	var edges []triagedMediaCDN
+	for i := range byte(13) {
+		a := netip.AddrFrom4([4]byte{10, 1, i, 1})
+		provider := "kingsoft"
+		if i >= 10 {
+			provider = "alibaba"
+		}
+		edges = append(edges, triagedMediaCDN{
+			cand: mediaCDNCandidate{Addr: a, Region: "local", Local: true},
+			node: MediaCDNNodeResult{IP: a.String(), Class: mediaCDNClassDomestic, Provider: provider, LatencyMS: 30 + int64(i)},
+		})
+	}
+	// A full Apple quota should not squeeze out all edges returned by a
+	// second provider on the local connection.
+	for i := range byte(6) {
+		a := netip.AddrFrom4([4]byte{17, 1, i, 1})
+		edges = append(edges, triagedMediaCDN{
+			cand: mediaCDNCandidate{Addr: a},
+			node: MediaCDNNodeResult{IP: a.String(), Class: mediaCDNClassApple, Provider: "apple", LatencyMS: 60 + int64(i)},
+		})
+	}
+	got := selectMediaCDNFinalists(edges)
+	if len(got) != 12 || !slices.ContainsFunc(got, func(e triagedMediaCDN) bool { return e.cand.Addr == edges[10].cand.Addr }) {
+		t.Fatal("a local provider was crowded out by the lowest-RTT provider")
+	}
+}
+
+func TestMediaCDNDiscoverySharesBudgetAcrossResolvers(t *testing.T) {
+	t.Parallel()
+	var broad []netip.Addr
+	for i := range byte(60) {
+		broad = append(broad, netip.AddrFrom4([4]byte{17, 1, i, 1}))
+	}
+	local := netip.MustParseAddr("192.0.2.3")
+	other := netip.MustParseAddr("198.51.100.2")
+	got := mergeMediaCDNCandidates("192.0.2.1", []mediaCDNDNSAnswer{
+		{region: "CN", addrs: broad},
+		{region: "JP", addrs: []netip.Addr{other, local}, cname: "example.apple.com"},
+		{region: "local", addrs: []netip.Addr{local, netip.MustParseAddr("192.0.2.4")}},
+	})
+	if len(got) != 48 || !got[0].Configured || got[1].Addr != local || !got[1].Local || got[1].CNAME == "" ||
+		!slices.ContainsFunc(got, func(e mediaCDNCandidate) bool { return e.Addr == other }) {
+		t.Fatal("lost configured, local or regional answers under saturation")
+	}
+}

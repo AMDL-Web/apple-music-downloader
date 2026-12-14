@@ -8473,6 +8473,42 @@ func (msgs Messages) CdnOptMetricCold() string {
 	return Catalog.Format(msgs.locale, "cdnOptMetricCold", nil)
 }
 
+// CdnOptTimeoutMark says "* Timeout"
+// in the language the app shows.
+func CdnOptTimeoutMark() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTimeoutMark() })
+}
+
+// CdnOptTimeoutMark says "* Timeout"
+// in the language of msgs.
+func (msgs Messages) CdnOptTimeoutMark() string {
+	return Catalog.Format(msgs.locale, "cdnOptTimeoutMark", nil)
+}
+
+// CdnOptTimeoutDetail says "Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —."
+// in the language the app shows.
+func CdnOptTimeoutDetail() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTimeoutDetail() })
+}
+
+// CdnOptTimeoutDetail says "Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —."
+// in the language of msgs.
+func (msgs Messages) CdnOptTimeoutDetail() string {
+	return Catalog.Format(msgs.locale, "cdnOptTimeoutDetail", nil)
+}
+
+// CdnOptAlternativesToggle says "Other routes ({count})"
+// in the language the app shows.
+func CdnOptAlternativesToggle(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptAlternativesToggle(count) })
+}
+
+// CdnOptAlternativesToggle says "Other routes ({count})"
+// in the language of msgs.
+func (msgs Messages) CdnOptAlternativesToggle(count int) string {
+	return Catalog.Format(msgs.locale, "cdnOptAlternativesToggle", map[string]any{"count": count})
+}
+
 // CdnOptNodesToggle says "Measured edges ({count})"
 // in the language the app shows.
 func CdnOptNodesToggle(count int) string {

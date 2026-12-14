@@ -866,6 +866,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 							a.Store.CancelMediaCDNOptimize()
 						}
 						a.set.cdnOptOpen = false
+						a.set.cdnOptAlternativesOpen = false
 						a.Sync()
 						return
 					}

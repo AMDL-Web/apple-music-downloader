@@ -73,8 +73,9 @@ type settingsForm struct {
 	flacPNGWarnDismissed bool
 	// cdnOptOpen expands the inline Apple media CDN edge optimizer drawer
 	// beneath download.media_cdn_ip; cdnOptNodesOpen expands the raw node table.
-	cdnOptOpen      bool
-	cdnOptNodesOpen bool
+	cdnOptOpen             bool
+	cdnOptNodesOpen        bool
+	cdnOptAlternativesOpen bool
 	// Diagnostic bundle export state in Settings -> Logs.
 	exporting        bool
 	exportSince      time.Time

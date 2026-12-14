@@ -79,6 +79,9 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 				BestMS:   44,
 			},
 		},
+		Alternatives: []client.MediaCDNPreset{
+			{ID: "single", Value: "192.0.2.4", IPs: []string{"192.0.2.4"}, PoolMBps: 4.5, Samples: []float64{2.2, 4.5, 4.7}, Timeouts: []bool{true, false, false}},
+		},
 		Nodes: []client.MediaCDNNodeResult{
 			{IP: "221.231.47.26", Class: "domestic_cdn", Provider: "alibaba", PoP: "cn7444", LatencyMS: 18, SpeedMBps: 56.7, HotCache: "hit", ColdMBps: 7.4, ColdCache: "hit"},
 			{IP: "17.253.85.137", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", LatencyMS: 44, SpeedMBps: 34.7, HotCache: "hit", ColdMBps: 22.4, ColdCache: "miss"},
@@ -113,6 +116,23 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("completed drawer missing expected text %q; got %v", want, tt.Texts())
 		}
+	}
+	if tt.HasExactText("192.0.2.4") {
+		t.Fatal("alternatives expanded by default")
+	}
+	if err := tt.Click(locales.CdnOptAlternativesToggle(1)); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasExactText("192.0.2.4") || !tt.HasExactText("2.2* / 4.5 / 4.7") || tt.HasExactText("56.7 MiB/s") {
+		t.Fatalf("alternative or timeout missing, or node table still open: %v", tt.Texts())
+	}
+	if err := tt.Click(locales.CdnOptNodesToggle(3)); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasExactText("192.0.2.4") || !tt.HasExactText("56.7 MiB/s") {
+		t.Fatal("detail tabs did not switch back")
 	}
 }
 

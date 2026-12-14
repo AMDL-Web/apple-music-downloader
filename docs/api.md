@@ -1026,10 +1026,14 @@ DNS even when IPs are saved. Invalid drafts return `422 invalid_config`. Poll
 settings.
 
 During `comparing_pools`, `done` and `total` count individual trials across all
-routes. Completed `presets` show up to three routes. Each measured route reports
-three chronological `samples_mbps` and their median `pool_mbps` in MiB/s including
-connection setup. A failed trial counts as zero. Controls with fewer than two
-successes keep their samples and omit the median. The `dns` route has an empty
+routes. Completed `presets` show up to three routes, keeping the original input
+and DNS visible. Optional `alternatives` lists other measured routes by descending
+median speed. Each measured route reports three chronological `samples_mbps`,
+their median `pool_mbps` in MiB/s (including connection setup), and matching
+`sample_timeouts` flags. A timed-out sample with at least 1 MiB received
+retains its measured rate. Smaller partial samples and errors count as zero.
+Controls with fewer than two usable trials keep their samples and omit the
+median. The `dns` route has an empty
 `value` and `ips` array. Apply a route by sending its `value` as
 `download.media_cdn_ip` to the regular config PUT. The note `keep` means the
 original route won. The notes `rtt_only` and `inconclusive` mean no switch could be

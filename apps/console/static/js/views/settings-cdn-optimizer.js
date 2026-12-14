@@ -84,16 +84,47 @@ function coldRole(speed) {
   return 'warning';
 }
 
+export function formatCDNTrials(p) {
+  return p.samples_mbps.map((v, i) => (v > 0 ? v.toFixed(1) : '—') + (p.sample_timeouts?.[i] ? '*' : '')).join(' / ');
+}
+
+function TrialSummary({ preset }) {
+  const timeout = preset.sample_timeouts?.some(Boolean);
+  const detail = timeout ? 'Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —.' : undefined;
+  return html`<p class="cdn-opt-preset-desc" title=${detail}>
+    ${timeout ? '* Timeout' : '3 trials'} <span class="mono">${formatCDNTrials(preset)}</span>
+  </p>`;
+}
+
 export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, onApply, onRetest }) {
-  const [nodesOpen, setNodesOpen] = useState(false);
+  const [expanded, setExpanded] = useState(null);
   const running = Boolean(snap && snap.state === 'running');
   const errMsg = error || (snap && snap.error) || '';
   const presets = (snap && Array.isArray(snap.presets) && snap.presets) || [];
+  const alternatives = snap?.alternatives || [];
   const nodes = (snap && Array.isArray(snap.nodes) && snap.nodes) || [];
   const activeIPs = parseCDNIPList(currentValue);
   const maxSpeed = nodes.reduce((m, n) => Math.max(m, n.speed_mbps || 0), 0);
   const showCold = Boolean((snap && (snap.cold_tested || snap.cold_track)) || (snap && snap.phase === 'benchmarking_cold'));
-  const showTable = running || nodesOpen;
+  const showTable = running || expanded === 'nodes';
+  const showAlternatives = !running && expanded === 'alternatives' && alternatives.length > 0;
+  function retest() {
+    setExpanded(null);
+    onRetest();
+  }
+
+  function applyButton(p, applied) {
+    return html`<${Button}
+      variant=${p.recommended && !applied ? 'primary' : 'secondary'}
+      size="sm"
+      className="cdn-opt-apply-btn"
+      room=${applied ? 'Apply' : 'Applied'}
+      disabled=${disabled || applied}
+      onClick=${() => onApply(p.value)}
+    >
+      ${applied ? 'Applied' : 'Apply'}
+    </${Button}>`;
+  }
 
   let statusText = 'Discovering edge nodes…';
   let statusRole = 'muted';
@@ -140,7 +171,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
             ${currentValue && !disabled && !presets.some((p) => p.id === 'dns')
               ? html`<${Button} variant="ghost" size="sm" onClick=${() => onApply('')}>Use system DNS</${Button}>`
               : null}
-            <${Button} variant="secondary" size="sm" disabled=${disabled} onClick=${onRetest}>Re-test</${Button}>
+            <${Button} variant="secondary" size="sm" disabled=${disabled} onClick=${retest}>Re-test</${Button}>
           </div>`}
     </div>
     ${running
@@ -158,16 +189,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
               <div class="cdn-opt-preset-top">
                 <span class="cdn-opt-preset-title">${title}</span>
                 ${p.recommended ? html`<span class="cdn-opt-rec">Top pick</span>` : null}
-                <${Button}
-                  variant=${p.recommended && !applied ? 'primary' : 'secondary'}
-                  size="sm"
-                  className="cdn-opt-apply-btn"
-                  room=${applied ? 'Apply' : 'Applied'}
-                  disabled=${disabled || applied}
-                  onClick=${() => onApply(p.value)}
-                >
-                  ${applied ? 'Applied' : 'Apply'}
-                </${Button}>
+                ${applyButton(p, applied)}
               </div>
               ${p.samples_mbps?.length > 0
                 ? html`<div class="cdn-opt-hero-metrics">
@@ -177,9 +199,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                       </span>
                       <span class="cdn-opt-metric-k">${p.pool_mbps > 0 ? 'Median speed' : 'Too few samples'}</span>
                     </div>
-                    <p class="cdn-opt-preset-desc">3 trials <span class="mono">${p.samples_mbps
-                      .map((v) => (v > 0 ? v.toFixed(1) : '—'))
-                      .join(' / ')}</span></p>`
+                    <${TrialSummary} preset=${p} />`
                 : html`<div class="cdn-opt-hero-metrics mono">${p.best_ms} ms</div>
                     <p class="cdn-opt-preset-desc">Download speed unverified</p>`}
               <code class="cdn-opt-preset-ips mono" title=${route}>${route}</code>
@@ -190,16 +210,40 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
     ${nodes.length > 0
       ? html`<div class="cdn-opt-nodes-wrap">
           ${!running
-            ? html`<button
-                type="button"
-                class="cdn-opt-nodes-toggle"
-                aria-expanded=${String(showTable)}
-                onClick=${() => setNodesOpen(!nodesOpen)}
-              >
-                <${Icon} name=${showTable ? 'chevron-up' : 'chevron-down'} size="sm" />
-                <span>Measured edges (${nodes.length})</span>
+            ? html`<div class="cdn-opt-toggles">
+                ${alternatives.length
+                  ? html`<button
+                      type="button"
+                      class="cdn-opt-alternatives-toggle"
+                      aria-expanded=${String(showAlternatives)}
+                      onClick=${() => setExpanded(showAlternatives ? null : 'alternatives')}
+                    >
+                      <${Icon} name=${showAlternatives ? 'chevron-up' : 'chevron-down'} size="sm" />
+                      <span>Other routes (${alternatives.length})</span>
+                    </button>`
+                  : null}
+                <button
+                  type="button"
+                  class="cdn-opt-nodes-toggle"
+                  aria-expanded=${String(showTable)}
+                  onClick=${() => setExpanded(showTable ? null : 'nodes')}
+                >
+                  <${Icon} name=${showTable ? 'chevron-up' : 'chevron-down'} size="sm" />
+                  <span>Measured edges (${nodes.length})</span>
+                </button>
                 ${showTable ? html`<span class="cdn-opt-nodes-hint">Click rows to customize pool</span>` : null}
-              </button>`
+              </div>`
+            : null}
+          ${showAlternatives
+            ? html`<div class="cdn-opt-alternatives">
+                ${alternatives.map((p) => html`<div key=${p.id} class="cdn-opt-alternative">
+                  <span class="cdn-opt-preset-title">${PRESET_TITLES[p.id] || PRESET_TITLES.balanced}</span>
+                  <code class="mono" title=${p.value}>${p.value}</code>
+                  <${TrialSummary} preset=${p} />
+                  <span class="cdn-opt-speed mono" data-role=${speedRole(p.pool_mbps)}>${p.pool_mbps.toFixed(1)} MiB/s</span>
+                  ${applyButton(p, sameIPSet(currentValue, p.value))}
+                </div>`)}
+              </div>`
             : null}
           ${showTable
             ? html`<div class="cdn-opt-nodes-panel">

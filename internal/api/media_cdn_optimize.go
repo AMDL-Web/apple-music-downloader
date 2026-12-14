@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 
 	"amdl/internal/applemusic"
@@ -99,6 +100,7 @@ type MediaCDNOptimizeSnapshot struct {
 	Note             string               `json:"note,omitempty"`
 	Error            string               `json:"error,omitempty"`
 	Presets          []MediaCDNPreset     `json:"presets"`
+	Alternatives     []MediaCDNPreset     `json:"alternatives,omitempty"`
 	Nodes            []MediaCDNNodeResult `json:"nodes"`
 }
 
@@ -110,6 +112,7 @@ type MediaCDNPreset struct {
 	Recommended bool      `json:"recommended,omitempty"`
 	PoolMBps    float64   `json:"pool_mbps,omitempty"`
 	Samples     []float64 `json:"samples_mbps,omitempty"`
+	Timeouts    []bool    `json:"sample_timeouts,omitempty"`
 	PeakMBps    float64   `json:"peak_mbps,omitempty"`
 	AvgMBps     float64   `json:"avg_mbps,omitempty"`
 	ColdMBps    float64   `json:"cold_mbps,omitempty"`
@@ -136,6 +139,7 @@ type mediaCDNCandidate struct {
 	Addr       netip.Addr
 	CNAME      string
 	Region     string
+	Local      bool // observed on system DNS or via DoH without an ECS override
 	Configured bool
 }
 
@@ -210,17 +214,24 @@ func cloneMediaCDNOptimizeSnapshot(s MediaCDNOptimizeSnapshot) MediaCDNOptimizeS
 		t := *s.MeasuredAt
 		cp.MeasuredAt = &t
 	}
-	cp.Presets = make([]MediaCDNPreset, len(s.Presets))
-	for i, p := range s.Presets {
-		p.IPs = slices.Clone(p.IPs)
-		p.Samples = slices.Clone(p.Samples)
-		cp.Presets[i] = p
-	}
+	cp.Presets = cloneMediaCDNPresets(s.Presets)
+	cp.Alternatives = cloneMediaCDNPresets(s.Alternatives)
 	cp.Nodes = slices.Clone(s.Nodes)
 	if cp.Nodes == nil {
 		cp.Nodes = []MediaCDNNodeResult{}
 	}
 	return cp
+}
+
+func cloneMediaCDNPresets(presets []MediaCDNPreset) []MediaCDNPreset {
+	out := make([]MediaCDNPreset, len(presets))
+	for i, p := range presets {
+		p.IPs = slices.Clone(p.IPs)
+		p.Samples = slices.Clone(p.Samples)
+		p.Timeouts = slices.Clone(p.Timeouts)
+		out[i] = p
+	}
+	return out
 }
 
 func (o *mediaCDNOptimizer) snapshot() MediaCDNOptimizeSnapshot {
@@ -479,7 +490,6 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 	throughputTested := false
 	coldTested := false
 	var coldLabel string
-	trials := [mediaCDNPoolRounds]mediaCDNProbeAsset{hotAsset, hotAsset, hotAsset}
 	note := ""
 
 	if hotAssetErr != nil || hotAsset.URL == "" {
@@ -603,11 +613,6 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 							return
 						}
 						if out.OK && out.SpeedMBps > 0 {
-							// A usable second track exercises a different cache key
-							// in round two, even when the edge already had it cached.
-							if coldAsset.Host == hotAsset.Host {
-								trials[1] = coldAsset
-							}
 							idx := idxByIP[ip]
 							measured[idx].ColdCache = out.CacheStatus
 							// An obscure track may already be warm. Only an explicit
@@ -632,7 +637,9 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 
 	presets := synthesizeMediaCDNPresets(measured, throughputTested, coldTested)
 	if throughputTested {
-		presets = compareMediaCDNPools(ctx, trials, currentVal, presets, opt.benchPool, func(done, total int) {
+		// Reserve the second track for the per-edge MISS measurements. With
+		// overlapping pools, testing it again rewards whichever pool runs last.
+		presets = compareMediaCDNPools(ctx, hotAsset, currentVal, presets, opt.benchPool, func(done, total int) {
 			update(func(sn *MediaCDNOptimizeSnapshot) {
 				sn.Phase = mediaCDNOptimizePhasePools
 				sn.CurrentIP = ""
@@ -674,7 +681,8 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 		ColdTrack:        coldLabel,
 		MeasuredAt:       &now,
 		Note:             note,
-		Presets:          presets,
+		Presets:          presets[:min(3, len(presets))],
+		Alternatives:     presets[min(3, len(presets)):],
 		Nodes:            measured,
 	}
 }
@@ -729,8 +737,14 @@ var mediaCDNDoHQueries = []dohQuerySpec{
 	{resolver: "https://dns.google/resolve", ecs: "80.156.0.0/16", region: "EU"},
 }
 
-func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []mediaCDNCandidate {
-	var mu sync.Mutex
+type mediaCDNDNSAnswer struct {
+	addrs         []netip.Addr
+	cname, region string
+}
+
+// Merge in a stable order after the concurrent queries. A quick regional
+// response must not consume the local resolver's slots in the 48-edge budget.
+func mergeMediaCDNCandidates(currentValue string, answers []mediaCDNDNSAnswer) []mediaCDNCandidate {
 	seen := map[netip.Addr]int{}
 	slashCount := map[string]int{}
 	var out []mediaCDNCandidate
@@ -743,12 +757,9 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 		if !configured && (!addr.IsGlobalUnicast() || addr.IsPrivate()) {
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
+		local := region == "local" && !configured
 		if idx, exists := seen[addr]; exists {
-			if configured {
-				out[idx].Configured = true
-			}
+			out[idx].Local = out[idx].Local || local
 			if out[idx].CNAME == "" && cname != "" {
 				out[idx].CNAME = cname
 			}
@@ -767,6 +778,7 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 			Addr:       addr,
 			CNAME:      cname,
 			Region:     region,
+			Local:      local,
 			Configured: configured,
 		})
 	}
@@ -777,6 +789,30 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 		}
 	}
 
+	maxAnswers := 0
+	for _, ans := range answers {
+		if ans.region == "local" {
+			for _, a := range ans.addrs {
+				add(a, ans.cname, ans.region, false)
+			}
+		} else {
+			maxAnswers = max(maxAnswers, len(ans.addrs))
+		}
+	}
+	// Take one address per ECS view at a time to keep broad responses
+	// from filling the remaining slots before other regions get a turn.
+	for i := range maxAnswers {
+		for _, ans := range answers {
+			if ans.region != "local" && i < len(ans.addrs) {
+				add(ans.addrs[i], ans.cname, ans.region, false)
+			}
+		}
+	}
+	return out
+}
+
+func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []mediaCDNCandidate {
+	answers := make([]mediaCDNDNSAnswer, 1+len(mediaCDNDoHQueries))
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -787,9 +823,7 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 		if err != nil {
 			return
 		}
-		for _, a := range addrs {
-			add(a, "", "local", false)
-		}
+		answers[0] = mediaCDNDNSAnswer{addrs: addrs, region: "local"}
 	}()
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -799,7 +833,7 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 	defer tr.CloseIdleConnections()
 
 	sem := make(chan struct{}, 8)
-	for _, q := range mediaCDNDoHQueries {
+	for i, q := range mediaCDNDoHQueries {
 		wg.Add(1)
 		go func(spec dohQuerySpec) {
 			defer wg.Done()
@@ -813,13 +847,11 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 			qCtx, cancel := context.WithTimeout(ctx, mediaCDNDoHQueryTimeout)
 			defer cancel()
 			addrs, cname := queryDoHJSON(qCtx, httpClient, spec.resolver, mediaCDNProbeHost, spec.ecs)
-			for _, a := range addrs {
-				add(a, cname, spec.region, false)
-			}
+			answers[i+1] = mediaCDNDNSAnswer{addrs: addrs, cname: cname, region: spec.region}
 		}(q)
 	}
 	wg.Wait()
-	return out
+	return mergeMediaCDNCandidates(currentValue, answers)
 }
 
 func queryDoHJSON(ctx context.Context, client *http.Client, baseURL, name, ecs string) ([]netip.Addr, string) {
@@ -996,7 +1028,7 @@ func defaultTriageMediaCDNNode(ctx context.Context, cand mediaCDNCandidate) medi
 // resolveHLSMediaURI fetches masterURL, picks a lossless ALAC rendition
 // (preferring standard 44.1/48 kHz when preferStandardLossless is true for
 // maximum CDN cache hit rate), and extracts its fMP4 media URL.
-func resolveHLSMediaURI(ctx context.Context, masterURL string, preferStandardLossless bool) (mediaURI, host string, err error) {
+func resolveHLSMediaURI(ctx context.Context, masterURL string, preferStandardLossless bool, minSize int64) (mediaURI, host string, err error) {
 	httpClient := &http.Client{Timeout: 6 * time.Second}
 	fetchText := func(u string) (string, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -1071,7 +1103,25 @@ func resolveHLSMediaURI(ctx context.Context, masterURL string, preferStandardLos
 	if err != nil || parsed.Hostname() == "" {
 		return "", "", errors.New("invalid probe asset URL")
 	}
+	if minSize > 0 && shortMediaCDNObject(mediaPL, mediaURI, minSize) {
+		return "", "", errors.New("chart track too small for segmented downloads")
+	}
 	return mediaURI, parsed.Hostname(), nil
+}
+
+// Use the byte ranges resolved by the HLS parser without fetching the media
+// over DNS ahead of the race. Unknown sizes are checked during the transfer.
+func shortMediaCDNObject(pl amhls.MediaPlaylist, uri string, minSize int64) bool {
+	if !pl.EndList || len(pl.Segments) == 0 {
+		return false
+	}
+	for _, seg := range pl.Segments {
+		r := seg.ByteRange
+		if seg.URI != uri || r == nil || r.Offset+r.Length >= minSize {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, preferCN bool) (mediaCDNProbeAsset, error) {
@@ -1109,75 +1159,59 @@ func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, preferCN bool
 	}
 
 	chartCat, hasCharts := s.catalog.(mediaCDNChartCatalog)
-	var pickedSong applemusic.Song
+	var candidates []applemusic.Song
 	var pickedSF string
-
+	collect := func(songs []applemusic.Song, sf string) {
+		// Preserve chart order within each group. Duration is only a hint,
+		// since quiet or short tracks can compress below the segment threshold.
+		for _, long := range []bool{true, false} {
+			for _, song := range songs {
+				if strings.TrimSpace(song.EnhancedHLS) != "" && (song.DurationInMillis >= 120_000) == long {
+					candidates = append(candidates, song)
+					pickedSF = sf
+				}
+			}
+		}
+	}
 	if hasCharts {
 		for _, sf := range storefronts {
-			songs, err := chartCat.ChartSongs(ctx, sf, 12)
-			if err != nil {
-				continue
+			if songs, err := chartCat.ChartSongs(ctx, sf, 12); err == nil {
+				collect(songs, sf)
 			}
-			// Prefer a full-length (>= 2 min) chart topper with enhancedHls so
-			// standard 44.1/48kHz ALAC comfortably exceeds 6 MiB.
-			for _, song := range songs {
-				if strings.TrimSpace(song.EnhancedHLS) != "" && song.DurationInMillis >= 120_000 {
-					pickedSong, pickedSF = song, sf
-					break
-				}
-			}
-			if pickedSong.EnhancedHLS == "" {
-				for _, song := range songs {
-					if strings.TrimSpace(song.EnhancedHLS) != "" {
-						pickedSong, pickedSF = song, sf
-						break
-					}
-				}
-			}
-			if pickedSong.EnhancedHLS != "" {
+			if len(candidates) > 0 {
 				break
 			}
 		}
 	}
-	if pickedSong.EnhancedHLS == "" {
-		// Fallback for catalog implementations without ChartSongs: search a
-		// broad top-hits term in the preferred storefront.
+	if len(candidates) == 0 {
 		sf := storefronts[0]
 		if res, err := s.catalog.Search(ctx, sf, "top hits", []applemusic.SearchType{applemusic.SearchSongs}, 10, 0, ""); err == nil {
-			for _, song := range res.Songs {
-				if strings.TrimSpace(song.EnhancedHLS) != "" {
-					pickedSong, pickedSF = song, sf
-					break
-				}
-			}
+			collect(res.Songs, sf)
 		}
 	}
-	if pickedSong.EnhancedHLS == "" {
-		return mediaCDNProbeAsset{}, errors.New("no enhanced HLS chart track available")
+	// Bound retries within the existing asset resolution deadline.
+	for _, song := range candidates[:min(len(candidates), 3)] {
+		if err := ctx.Err(); err != nil {
+			return mediaCDNProbeAsset{}, err
+		}
+		uri, host, err := resolveHLSMediaURI(ctx, strings.TrimSpace(song.EnhancedHLS), true, cdnhttp.DefaultMinSegmentedBytes)
+		if err != nil || !slices.Contains(cdnhttp.DefaultMediaCDNHosts(), host) {
+			continue
+		}
+		label := strings.ToUpper(pickedSF)
+		if name := strings.TrimSpace(song.Name); name != "" {
+			label = name + " · " + label
+		}
+		asset := mediaCDNProbeAsset{
+			URL: uri, Host: host, Label: label, Storefront: pickedSF,
+			RangeLen: mediaCDNBenchmarkRangeBytes, FetchedAt: time.Now(),
+		}
+		opt.assetMu.Lock()
+		opt.hotAssets[pickedSF] = asset
+		opt.assetMu.Unlock()
+		return asset, nil
 	}
-
-	mediaURI, host, err := resolveHLSMediaURI(ctx, strings.TrimSpace(pickedSong.EnhancedHLS), true)
-	if err != nil {
-		return mediaCDNProbeAsset{}, err
-	}
-
-	label := strings.ToUpper(pickedSF)
-	if name := strings.TrimSpace(pickedSong.Name); name != "" {
-		label = fmt.Sprintf("%s · %s", name, strings.ToUpper(pickedSF))
-	}
-	asset := mediaCDNProbeAsset{
-		URL:        mediaURI,
-		Host:       host,
-		Label:      label,
-		Storefront: pickedSF,
-		RangeStart: 0,
-		RangeLen:   mediaCDNBenchmarkRangeBytes,
-		FetchedAt:  time.Now(),
-	}
-	opt.assetMu.Lock()
-	opt.hotAssets[pickedSF] = asset
-	opt.assetMu.Unlock()
-	return asset, nil
+	return mediaCDNProbeAsset{}, errors.New("no suitable enhanced HLS chart track available")
 }
 
 // Rotate the second sample to reduce repeated hits. The response cache
@@ -1247,7 +1281,7 @@ func (s *Server) resolveMediaCDNColdProbeAsset(ctx context.Context, seq uint64) 
 		return mediaCDNProbeAsset{}, errors.New("no cold catalog probe track available")
 	}
 
-	mediaURI, host, err := resolveHLSMediaURI(ctx, strings.TrimSpace(pickedSong.EnhancedHLS), false)
+	mediaURI, host, err := resolveHLSMediaURI(ctx, strings.TrimSpace(pickedSong.EnhancedHLS), false, 0)
 	if err != nil {
 		return mediaCDNProbeAsset{}, err
 	}
@@ -1347,9 +1381,30 @@ func defaultBenchmarkMediaCDNNode(ctx context.Context, cand mediaCDNCandidate, a
 	}
 }
 
-func pickFinalistsFromClass[T any](items []T, addrOf func(T) netip.Addr, limit int, picked map[netip.Addr]bool) []T {
-	var out []T
+func pickFinalistsFromClass(items []triagedMediaCDN, limit int, picked map[netip.Addr]bool) []triagedMediaCDN {
+	var out []triagedMediaCDN
 	usedSub := map[string]bool{}
+	// A cluster of low-RTT siblings can otherwise exclude every local
+	// edge from another provider before any media has been transferred.
+	providers := map[string]bool{}
+	for _, it := range items {
+		if picked[it.cand.Addr] {
+			providers[it.node.Provider] = true
+		}
+	}
+	for _, it := range items {
+		if len(out) >= limit {
+			return out
+		}
+		a, provider := it.cand.Addr, it.node.Provider
+		if !it.cand.Local || provider == "" || provider == "cdn" || providers[provider] || it.node.LatencyMS > mediaCDNFinalistMaxTriageMS {
+			continue
+		}
+		providers[provider] = true
+		usedSub[subnet24Key(a)] = true
+		picked[a] = true
+		out = append(out, it)
+	}
 	// Reserve one sibling of a low-latency edge even if there are
 	// enough distinct subnets to fill the entire shortlist.
 	var sibling bool
@@ -1357,7 +1412,7 @@ func pickFinalistsFromClass[T any](items []T, addrOf func(T) netip.Addr, limit i
 		if len(out) >= limit {
 			return out
 		}
-		a := addrOf(it)
+		a := it.cand.Addr
 		if picked[a] {
 			continue
 		}
@@ -1376,7 +1431,7 @@ func pickFinalistsFromClass[T any](items []T, addrOf func(T) netip.Addr, limit i
 		if len(out) >= limit {
 			return out
 		}
-		a := addrOf(it)
+		a := it.cand.Addr
 		if picked[a] {
 			continue
 		}
@@ -1424,12 +1479,11 @@ func selectMediaCDNFinalists(reachable []triagedMediaCDN) []triagedMediaCDN {
 		}
 	}
 
-	addrOf := func(e triagedMediaCDN) netip.Addr { return e.cand.Addr }
-	out = append(out, pickFinalistsFromClass(domestic, addrOf, domesticSlots, picked)...)
-	out = append(out, pickFinalistsFromClass(apple, addrOf, appleSlots, picked)...)
+	out = append(out, pickFinalistsFromClass(domestic, domesticSlots, picked)...)
+	out = append(out, pickFinalistsFromClass(apple, appleSlots, picked)...)
 
 	if len(out) < mediaCDNBenchmarkFinalists {
-		out = append(out, pickFinalistsFromClass(sorted, addrOf, mediaCDNBenchmarkFinalists-len(out), picked)...)
+		out = append(out, pickFinalistsFromClass(sorted, mediaCDNBenchmarkFinalists-len(out), picked)...)
 	}
 	return out
 }

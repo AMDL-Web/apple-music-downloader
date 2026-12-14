@@ -109,6 +109,7 @@ type MediaCDNPreset struct {
 	Recommended bool      `json:"recommended,omitempty"`
 	PoolMBps    float64   `json:"pool_mbps,omitempty"`
 	Samples     []float64 `json:"samples_mbps,omitempty"`
+	Timeouts    []bool    `json:"sample_timeouts,omitempty"`
 	PeakMBps    float64   `json:"peak_mbps,omitempty"`
 	AvgMBps     float64   `json:"avg_mbps,omitempty"`
 	ColdMBps    float64   `json:"cold_mbps,omitempty"`
@@ -151,6 +152,7 @@ type MediaCDNOptimizeSnapshot struct {
 	Note             string               `json:"note,omitempty"`
 	Error            string               `json:"error,omitempty"`
 	Presets          []MediaCDNPreset     `json:"presets"`
+	Alternatives     []MediaCDNPreset     `json:"alternatives,omitempty"`
 	Nodes            []MediaCDNNodeResult `json:"nodes"`
 }
 

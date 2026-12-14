@@ -1903,6 +1903,16 @@
   "cdnOptPresetStableTitle": "Cold picks",
   "cdnOptMetricHot": "Chart",
   "cdnOptMetricCold": "Second track",
+  "cdnOptTimeoutMark": "* Timeout",
+  "cdnOptTimeoutDetail": "Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —.",
+  "cdnOptAlternativesToggle": "Other routes ({count})",
+  "@cdnOptAlternativesToggle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "cdnOptNodesToggle": "Measured edges ({count})",
   "@cdnOptNodesToggle": {
     "placeholders": {

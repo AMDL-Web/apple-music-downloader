@@ -132,15 +132,33 @@ func mediaCDNPresetTitle(id string) string {
 	}
 }
 
-func mediaCDNTrials(samples []float64) string {
-	values := make([]string, len(samples))
-	for i, v := range samples {
+func mediaCDNTrials(p client.MediaCDNPreset) string {
+	values := make([]string, len(p.Samples))
+	for i, v := range p.Samples {
 		values[i] = "—"
 		if v > 0 {
 			values[i] = fmt.Sprintf("%.1f", v)
 		}
+		if i < len(p.Timeouts) && p.Timeouts[i] {
+			values[i] += "*"
+		}
 	}
-	return strings.Join(values, "  /  ")
+	return strings.Join(values, " / ")
+}
+
+func mediaCDNTrialSummary(p client.MediaCDNPreset) {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		label := locales.CdnOptRounds()
+		timeout := slices.Contains(p.Timeouts, true)
+		if timeout {
+			label = locales.CdnOptTimeoutMark()
+		}
+		text := ui.Text(label).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+		if timeout {
+			text.Tooltip(locales.CdnOptTimeoutDetail())
+		}
+		mono(mediaCDNTrials(p), 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+	})
 }
 
 func mediaCDNProgressRatio(snap client.MediaCDNOptimizeSnapshot) float32 {
@@ -381,7 +399,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 					})
 
 					// Tier 2: Horizontal recommended pool cards.
-					a.mediaCDNOptimizerPresets(off)
+					a.mediaCDNOptimizerPresets(off, false)
 
 					// Tier 3: Collapsible measured edges table.
 					a.mediaCDNOptimizerNodes(off)
@@ -498,6 +516,7 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 					})
 				}
 				buttonOff(buttonPlain, locales.CdnOptRetest(), nil, hk.isOff).Style(style.Height(28)).OnClick(func() {
+					a.set.cdnOptAlternativesOpen = false
 					a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
 					a.Sync()
 				})
@@ -506,15 +525,37 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 	})
 }
 
-func (a *App) mediaCDNOptimizerPresets(off func() bool) {
+func (a *App) mediaCDNApplyButton(preset client.MediaCDNPreset, applied, isOff bool) {
+	btnKind := buttonPlain
+	if preset.Recommended && !applied {
+		btnKind = buttonPrimary
+	}
+	verb := locales.CdnOptApply()
+	if applied {
+		verb = locales.CdnOptApplied()
+	}
+	buttonRooms(btnKind, verb, nil, isOff || applied, locales.CdnOptApply(), locales.CdnOptApplied()).Style(style.Height(26)).OnClick(func() {
+		if !applied && !isOff {
+			a.applyMediaCDNValue(preset.Value)
+		}
+	})
+}
+
+func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
+	presets := func() []client.MediaCDNPreset {
+		snap := &a.Store.Config.MediaCDNOptimize.Snapshot
+		if alternatives {
+			return snap.Alternatives
+		}
+		return snap.Presets
+	}
 	showPresets := func() bool {
 		_ = a.sig.revConfig.Get()
-		m := &a.Store.Config.MediaCDNOptimize
-		return !m.Running() && len(m.Snapshot.Presets) > 0
+		_ = a.sig.revSettingsForm.Get()
+		return !a.Store.Config.MediaCDNOptimize.Running() && len(presets()) > 0 && (!alternatives || a.set.cdnOptAlternativesOpen)
 	}
 	ui.Show(showPresets, func() {
 		type presetsKey struct {
-			count  int
 			sig    string
 			curVal string
 			isOff  bool
@@ -523,20 +564,31 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 			ui.DynamicOn(func() presetsKey {
 				_ = a.sig.revConfig.Get()
 				_ = a.sig.revSettingsForm.Get()
-				ps := a.Store.Config.MediaCDNOptimize.Snapshot.Presets
+				ps := presets()
 				var b strings.Builder
 				for _, p := range ps {
-					fmt.Fprintf(&b, "%s=%s/%g/%v/%t;", p.ID, p.Value, p.PoolMBps, p.Samples, p.Recommended)
+					fmt.Fprintf(&b, "%s=%s/%g/%v/%v/%t;", p.ID, p.Value, p.PoolMBps, p.Samples, p.Timeouts, p.Recommended)
 				}
 				return presetsKey{
-					count:  len(ps),
 					sig:    b.String(),
 					curVal: a.currentMediaCDNValue(),
 					isOff:  off(),
 				}
 			}, func(pk presetsKey) {
-				ps := a.Store.Config.MediaCDNOptimize.Snapshot.Presets
+				ps := presets()
 				if len(ps) == 0 {
+					return
+				}
+				if alternatives {
+					for _, p := range ps {
+						ui.Row().Key(p.ID).Style(style.Height(36), style.Align(style.Center), style.Gap(12)).Children(func() {
+							ui.Text(mediaCDNPresetTitle(p.ID)).Style(style.Width(96), style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true))
+							mono(p.Value, 11).Style(style.Grow(1), style.MinWidth(0), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(p.Value)
+							mediaCDNTrialSummary(p)
+							mono(fmt.Sprintf("%.1f MiB/s", p.PoolMBps), 12).Style(style.Width(92), style.FontWeight(600), style.TextColor(mediaCDNSpeedInk(p.PoolMBps)), style.SingleLine(true))
+							a.mediaCDNApplyButton(p, mediaCDNValuesEqual(pk.curVal, p.Value), pk.isOff)
+						})
+					}
 					return
 				}
 				cols := min(3, max(1, len(ps)))
@@ -574,19 +626,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 										ui.Text(locales.CdnOptRecommendedTag()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
 									}
 								})
-								btnKind := buttonPlain
-								if preset.Recommended && !applied {
-									btnKind = buttonPrimary
-								}
-								verb := locales.CdnOptApply()
-								if applied {
-									verb = locales.CdnOptApplied()
-								}
-								buttonRooms(btnKind, verb, nil, pk.isOff || applied, locales.CdnOptApply(), locales.CdnOptApplied()).Style(style.Height(26)).OnClick(func() {
-									if !applied && !pk.isOff {
-										a.applyMediaCDNValue(preset.Value)
-									}
-								})
+								a.mediaCDNApplyButton(preset, applied, pk.isOff)
 							})
 
 							if len(preset.Samples) > 0 {
@@ -600,10 +640,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 									ui.Box().Style(style.Grow(1))
 									ui.Text(label).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
 								})
-								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-									ui.Text(locales.CdnOptRounds()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted))
-									mono(mediaCDNTrials(preset.Samples), 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-								})
+								mediaCDNTrialSummary(preset)
 							} else if preset.BestMS > 0 {
 								mono(strconv.FormatInt(preset.BestMS, 10)+" ms", 15).Style(style.TextColor(adaptiveInk.Fg))
 								ui.Text(locales.CdnOptPresetLatencyDesc()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
@@ -615,6 +652,15 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 				})
 			})
 		})
+	})
+}
+
+func mediaCDNToggle(key, title string, open bool, onClick func()) {
+	ui.ButtonBase().Key(key).Label(title).Style(
+		style.Height(26), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
+	).OnClick(onClick).Children(func() {
+		ui.Icon(pick(open, icChevronUp, icChevron)).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+		ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
 	})
 }
 
@@ -642,38 +688,36 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			ui.Show(showToggle, func() {
 				type toggleKey struct {
-					count int
-					open  bool
+					count, otherCount int
+					open, otherOpen   bool
 				}
 				ui.DynamicOn(func() toggleKey {
 					_ = a.sig.revConfig.Get()
 					_ = a.sig.revSettingsForm.Get()
-					return toggleKey{
-						count: len(a.Store.Config.MediaCDNOptimize.Snapshot.Nodes),
-						open:  a.set.cdnOptNodesOpen,
-					}
+					snap := &a.Store.Config.MediaCDNOptimize.Snapshot
+					return toggleKey{count: len(snap.Nodes), otherCount: len(snap.Alternatives), open: a.set.cdnOptNodesOpen, otherOpen: a.set.cdnOptAlternativesOpen}
 				}, func(tk toggleKey) {
-					toggle := ui.ButtonBase().Key("cdn-nodes-toggle").Label(locales.CdnOptNodesToggle(tk.count)).Style(
-						style.Width(style.Fill),
-						style.Height(26),
-						style.Gap(6),
-						style.Align(style.Center),
-						style.Cursor(style.CursorPointer),
-					).OnClick(func() {
-						a.set.cdnOptNodesOpen = !a.set.cdnOptNodesOpen
-						a.Sync()
-					})
-					toggle.Children(func() {
-						ui.Icon(pick(tk.open, icChevronUp, icChevron)).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-						ui.Text(locales.CdnOptNodesToggle(tk.count)).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-						ui.Box().Style(style.Grow(1))
+					ui.Row().Style(style.Height(26), style.Align(style.Center), style.Gap(18)).Children(func() {
+						if tk.otherCount > 0 {
+							mediaCDNToggle("cdn-alternatives-toggle", locales.CdnOptAlternativesToggle(tk.otherCount), tk.otherOpen, func() {
+								a.set.cdnOptAlternativesOpen = !a.set.cdnOptAlternativesOpen
+								a.set.cdnOptNodesOpen = false
+								a.Sync()
+							})
+						}
+						mediaCDNToggle("cdn-nodes-toggle", locales.CdnOptNodesToggle(tk.count), tk.open, func() {
+							a.set.cdnOptNodesOpen = !a.set.cdnOptNodesOpen
+							a.set.cdnOptAlternativesOpen = false
+							a.Sync()
+						})
 						if tk.open {
-							ui.Text(locales.CdnOptNodesHint()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+							ui.Box().Style(style.Grow(1))
+							ui.Text(locales.CdnOptNodesHint()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint), style.SingleLine(true))
 						}
 					})
 				})
 			})
-
+			a.mediaCDNOptimizerPresets(off, true)
 			ui.Show(showTable, func() {
 				type nodesKey struct {
 					count    int
