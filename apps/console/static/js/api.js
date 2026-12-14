@@ -113,6 +113,15 @@ export const testNetworkConfig = (target, value, token) => {
   if (token) body.token = token;
   return request('POST', '/api/v1/config/test-network', undefined, { body, timeoutMs: LOOKUP_TIMEOUT_MS });
 };
+/** Reads the current or latest Apple media CDN edge optimization snapshot. */
+export const getMediaCDNOptimize = () => request('GET', '/api/v1/config/media-cdn/optimize');
+/** Starts live Apple media CDN edge discovery and throughput benchmarking (202). */
+export const startMediaCDNOptimize = (currentValue = '') =>
+  request('POST', '/api/v1/config/media-cdn/optimize', undefined, {
+    body: currentValue ? { current_value: currentValue } : {},
+  });
+/** Cancels an active Apple media CDN edge optimization run. */
+export const cancelMediaCDNOptimize = () => request('POST', '/api/v1/config/media-cdn/optimize/cancel');
 /** Stops the server and starts it again in place (202); it does not answer until it is back up. */
 export const restartSystem = () => request('POST', '/api/v1/system/restart');
 /** Runs or returns a cached bounded R/W throughput probe for downloads_dir and temp_dir. */

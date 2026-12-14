@@ -2,8 +2,9 @@
 // control by type, and its error and warning lines) and the controls themselves. The
 // field list in lib/settings.js decides which control a key gets.
 
-import { html, useState, useReducer, useRef, useLayoutEffect } from '../ui/preact.js';
-import { testNetworkConfig } from '../api.js';
+import { html, useState, useReducer, useRef, useLayoutEffect, useEffect } from '../ui/preact.js';
+import { testNetworkConfig, getMediaCDNOptimize, startMediaCDNOptimize, cancelMediaCDNOptimize } from '../api.js';
+import { MediaCDNOptimizerDrawer } from './settings-cdn-optimizer.js';
 import { parseNumberInput, sameValue, createCustomSelectState, reduceCustomSelect, viewCustomSelect } from '../lib/settings-draft.js';
 import { valueLabel } from '../lib/settings.js';
 import { Button, Icon } from '../ui/components.js';
@@ -41,6 +42,59 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   const cur = value === undefined ? '' : String(value);
   const [probe, setProbe] = useState(null);
   const probeReq = useRef(0);
+  const isMediaCDN = field.key === 'download.media_cdn_ip';
+  const [cdnOptOpen, setCdnOptOpen] = useState(false);
+  const [cdnOptSnap, setCdnOptSnap] = useState(null);
+  const [cdnOptErr, setCdnOptErr] = useState('');
+  const cdnOptRunning = Boolean(cdnOptSnap && cdnOptSnap.state === 'running');
+  useEffect(() => {
+    if (!isMediaCDN || !cdnOptRunning) return undefined;
+    let alive = true;
+    const timer = setInterval(async () => {
+      try {
+        const next = await getMediaCDNOptimize();
+        if (alive) {
+          setCdnOptSnap(next);
+          setCdnOptErr('');
+        }
+      } catch {
+        // Keep polling transiently while active.
+      }
+    }, 250);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [isMediaCDN, cdnOptRunning]);
+  const startCDNOptimize = async () => {
+    setCdnOptErr('');
+    setCdnOptSnap({ state: 'running', phase: 'discovering', presets: [], nodes: [] });
+    try {
+      const next = await startMediaCDNOptimize(cur);
+      setCdnOptSnap(next);
+    } catch (e) {
+      setCdnOptSnap(null);
+      setCdnOptErr((e && e.message) || 'Failed to start edge benchmark.');
+    }
+  };
+  const toggleCDNOptimize = async () => {
+    if (cdnOptOpen) {
+      if (cdnOptRunning) {
+        try {
+          const next = await cancelMediaCDNOptimize();
+          setCdnOptSnap(next);
+        } catch {
+          // Ignore cancel error on close.
+        }
+      }
+      setCdnOptOpen(false);
+      return;
+    }
+    setCdnOptOpen(true);
+    if (!cdnOptSnap || cdnOptSnap.state !== 'completed') {
+      await startCDNOptimize();
+    }
+  };
   const runProbe = async () => {
     const seq = ++probeReq.current;
     setProbe({ testing: true, value: cur });
@@ -63,7 +117,19 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   const picked = field.type === 'select' ? field.options.find((o) => o.value === value) : null;
   const hint = picked && picked.hint ? picked.hint : '';
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
-  const ctl = { field, id, value, changed, losslessFormat, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
+  const ctl = {
+    field,
+    id,
+    value,
+    changed,
+    losslessFormat,
+    invalid: Boolean(error),
+    described,
+    onChange: handleChange,
+    probing: Boolean(activeProbe && activeProbe.testing),
+    onProbe: field.probeTarget ? runProbe : null,
+    cdnOpt: isMediaCDN ? { open: cdnOptOpen, running: cdnOptRunning, onToggle: toggleCDNOptimize } : null,
+  };
   const grouped = GROUPED.has(field.type);
   const [expanded, setExpanded] = useState(false);
   const tagList = field.key === 'download.disabled_tags';
@@ -132,6 +198,16 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
       ${showKeys ? html`<code class="field-key">${field.key}</code>` : null}
     </div>
     ${tagList && !expanded ? null : disabled ? html`<fieldset class="field-control" disabled>${control(ctl)}</fieldset>` : html`<div class="field-control">${control(ctl)}</div>`}
+    ${isMediaCDN && cdnOptOpen
+      ? html`<${MediaCDNOptimizerDrawer}
+          snap=${cdnOptSnap}
+          error=${cdnOptErr}
+          currentValue=${cur}
+          disabled=${Boolean(disabled || lock)}
+          onApply=${(val) => handleChange(val)}
+          onRetest=${startCDNOptimize}
+        />`
+      : null}
     ${error ? html`<p class="field-error" id=${`${id}-error`} data-role="danger"><${Icon} name="circle-x" size="sm" /><span>${error}</span></p>` : null}
     ${warning && !error
       ? html`<div class="field-warning" id=${`${id}-warn`} data-role="warning" data-has-action=${warningAction || onDismissWarning ? '' : undefined}>
@@ -266,7 +342,7 @@ function NumberControl({ field, id, value, invalid, described, onChange }) {
   </span>`;
 }
 
-function TextControl({ field, id, value, invalid, described, onChange, probing, onProbe }) {
+function TextControl({ field, id, value, invalid, described, onChange, probing, onProbe, cdnOpt }) {
   const mono = field.type === 'path' || field.type === 'template' || field.type === 'text';
   const cur = value === undefined ? '' : String(value);
   const input = html`<input
@@ -282,12 +358,20 @@ function TextControl({ field, id, value, invalid, described, onChange, probing, 
     aria-describedby=${described}
     onInput=${(e) => onChange(e.currentTarget.value)}
   />`;
-  if (!onProbe) return input;
+  if (!onProbe && !cdnOpt) return input;
+  const cdnLabel = cdnOpt ? (cdnOpt.open ? (cdnOpt.running ? 'Cancel' : 'Close') : 'Auto-pick') : '';
   return html`<div class="probe-row">
     ${input}
-    <${Button} variant="ghost" size="sm" className="probe-btn" room=${probing ? 'Test' : 'Testing…'} disabled=${probing} onClick=${onProbe}>
-      ${probing ? 'Testing…' : 'Test'}
-    </${Button}>
+    ${cdnOpt
+      ? html`<${Button} variant="secondary" size="sm" className="probe-btn" room="Auto-pick" onClick=${cdnOpt.onToggle}>
+          ${cdnLabel}
+        </${Button}>`
+      : null}
+    ${onProbe
+      ? html`<${Button} variant="ghost" size="sm" className="probe-btn" room=${probing ? 'Test' : 'Testing…'} disabled=${probing} onClick=${onProbe}>
+          ${probing ? 'Testing…' : 'Test'}
+        </${Button}>`
+      : null}
   </div>`;
 }
 
