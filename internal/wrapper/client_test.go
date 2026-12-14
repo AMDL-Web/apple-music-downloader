@@ -688,3 +688,14 @@ func TestMigrateLegacyHiroAccountsPreservesIDsAndSkipsUnreadableTarget(t *testin
 		}
 	}
 }
+
+func TestTrackFailuresDoNotDegradeAccount(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	for _, err := range []error{amcore.ErrRegionalUnavailable, &ampapi.RequestError{StatusCode: http.StatusNotFound}} {
+		c.observeError(t.Context(), "jp", err)
+		if isAccountFailoverError(mapError(err)) || c.health.State("jp").Degraded(c.now()) {
+			t.Fatalf("track error %v triggered account failover or degradation", err)
+		}
+	}
+}

@@ -1,8 +1,11 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
@@ -31,31 +34,24 @@ func (c *routeEventCapture) Event(_ context.Context, ev domain.Event) error {
 func TestJobRouteTrackerEmitsSameRegionCrossRegionAndSummaryWithoutSpam(t *testing.T) {
 	t.Parallel()
 	cap := &routeEventCapture{}
-	d := &Downloader{}
-	_, flush := d.attachRouteTracker(context.Background(), "job-1", cap)
-
-	tr := &jobRouteTracker{
-		jobID:              "job-1",
-		reporter:           cap,
-		eventCtx:           context.Background(),
-		sameRegionAccounts: make(map[string]struct{}),
-		peerCounts:         make(map[string]int),
-	}
+	d := &Downloader{logger: discardLogger()}
+	ctx, flush := d.attachRouteTracker(t.Context(), "job-1", cap)
+	wrapper.NotifyPlaybackCacheHit(ctx, amcore.PlaybackCacheEvent{Op: "key", Tier: "disk", AdamID: "sensitive", Bound: true})
+	wrapper.NotifyCrossRegionRefusal(ctx, amcore.CrossRegionRefusalEvent{AccountName: "sensitive"})
 	// Single-account traffic -> 0 events.
-	tr.observe(amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "jp1", AccountRegion: "jp", PoolSize: 2, PrimaryCount: 2})
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "jp1", AccountRegion: "jp", PoolSize: 2, PrimaryCount: 2})
 	if len(cap.events) != 0 {
 		t.Fatalf("single account should emit 0 events, got %d", len(cap.events))
 	}
 	// 2nd same-region account -> emits 1 same_region activation event (never repeated).
-	tr.observe(amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "jp2", AccountRegion: "jp", PoolSize: 2, PrimaryCount: 2})
-	tr.observe(amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "jp1", AccountRegion: "jp", PoolSize: 2, PrimaryCount: 2})
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "jp2", AccountRegion: "jp", PoolSize: 2, PrimaryCount: 2})
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "jp1", AccountRegion: "jp", PoolSize: 2, PrimaryCount: 2})
 	// Cross-region balance -> emits 1 cross_region activation event (never repeated).
-	tr.observe(amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "cn1", AccountRegion: "cn", PoolSize: 3, PrimaryCount: 2, CrossRegion: true})
-	tr.observe(amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "cn1", AccountRegion: "cn", PoolSize: 3, PrimaryCount: 2, CrossRegion: true})
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "cn1", AccountRegion: "cn", PoolSize: 3, PrimaryCount: 2, CrossRegion: true})
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{Op: "key", TargetRegion: "jp", AccountID: "cn1", AccountRegion: "cn", PoolSize: 3, PrimaryCount: 2, CrossRegion: true})
 
-	tr.flushSummary()
-	tr.flushSummary() // idempotent
 	flush()
+	flush() // idempotent
 
 	if len(cap.events) != 3 {
 		t.Fatalf("events = %d, want 3 (same_region + cross_region + summary): %+v", len(cap.events), cap.events)
@@ -69,12 +65,65 @@ func TestJobRouteTrackerEmitsSameRegionCrossRegionAndSummaryWithoutSpam(t *testi
 	if cap.events[2].Type != domain.EventLoadBalanced || cap.events[2].Phase != "summary" {
 		t.Fatalf("event[2] = %+v", cap.events[2])
 	}
-	var sum map[string]any
+	var sum struct {
+		Primary  int               `json:"primary_requests"`
+		Cross    int               `json:"cross_region_requests"`
+		Refusals int               `json:"cross_region_refusals"`
+		Hits     playbackCacheHits `json:"cache_hits"`
+	}
 	if err := json.Unmarshal(cap.events[2].Payload, &sum); err != nil {
 		t.Fatal(err)
 	}
-	if sum["primary_requests"] != float64(3) || sum["cross_region_requests"] != float64(2) {
+	if sum.Primary != 3 || sum.Cross != 2 || sum.Refusals != 1 || sum.Hits.Key.Disk != 1 ||
+		bytes.Contains(cap.events[2].Payload, []byte("sensitive")) {
 		t.Fatalf("summary payload = %+v", sum)
+	}
+}
+
+func TestSingleAccountPlaybackSummaryIsLogOnly(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	d := &Downloader{logger: slog.New(slog.NewJSONHandler(&buf, nil))}
+	cap := &routeEventCapture{}
+	ctx, flush := d.attachRouteTracker(t.Context(), "job-2", cap)
+	var observed int
+	ctx = wrapper.WithCrossRegionRefusalObserver(ctx, func(amcore.CrossRegionRefusalEvent) { observed++ })
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{AccountID: "sensitive-dsid", AccountName: "sensitive-login", PrimaryCount: 1})
+	wrapper.NotifyCrossRegionRefusal(ctx, amcore.CrossRegionRefusalEvent{AdamID: "sensitive-id"})
+	var wg sync.WaitGroup
+	for _, ev := range []amcore.PlaybackCacheEvent{
+		{Op: "key", Tier: "memory", AdamID: "sensitive-cookie"},
+		{Op: "key", Tier: "memory", Bound: true},
+		{Op: "key", Tier: "disk"},
+		{Op: "m3u8", Tier: "disk"},
+		{Op: "webplayback", Tier: "memory"},
+		{Op: "sensitive-token", Tier: "memory"},
+		{Op: "key", Tier: "https://sensitive-url"},
+	} {
+		wg.Go(func() { wrapper.NotifyPlaybackCacheHit(ctx, ev) })
+	}
+	wg.Wait()
+	flush()
+	wrapper.NotifyPlaybackRoute(ctx, amcore.PlaybackRouteEvent{CrossRegion: true})
+	flush()
+	if observed != 1 || len(cap.events) != 0 || strings.Contains(buf.String(), "sensitive") {
+		t.Fatalf("observer calls = %d, events = %v, log = %s", observed, cap.events, buf.String())
+	}
+	var summary struct {
+		Job      string                    `json:"job_id"`
+		Primary  int                       `json:"primary_requests"`
+		Cross    int                       `json:"cross_region_requests"`
+		Refusals int                       `json:"cross_region_refusals"`
+		Hits     map[string]map[string]int `json:"cache_hits"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &summary); err != nil {
+		t.Fatalf("expected one summary: %v, log = %s", err, buf.String())
+	}
+	hits := summary.Hits
+	if summary.Job != "job-2" || summary.Primary != 1 || summary.Cross != 0 || summary.Refusals != 1 ||
+		len(hits) != 3 || hits["key"]["memory"] != 2 || hits["key"]["disk"] != 1 ||
+		hits["m3u8"]["disk"] != 1 || hits["webplayback"]["memory"] != 1 {
+		t.Fatalf("summary = %s", buf.String())
 	}
 }
 

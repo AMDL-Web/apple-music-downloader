@@ -122,6 +122,10 @@ type trackRun struct {
 	lastStatus   domain.ItemStatus
 	lastProgress domain.ItemProgress
 
+	// Each codec gets one initial fetch. Only additional fetches count
+	// against this track's shared retry budget.
+	fetchRetriesUsed int
+
 	output outputLease
 	// slot and record are set for a slot of a record run (processRecordRun):
 	// the run claims the slot's path before it downloads and reports the

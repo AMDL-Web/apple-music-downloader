@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,7 +155,7 @@ func (c *CatalogClient) Song(ctx context.Context, storefront, id string) (Song, 
 // SongMetadata reads the song resource without following its album
 // relationship, served through the process-wide catalog metadata cache.
 func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string) (Song, error) {
-	key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: id}
+	key := c.catalogKey("song", storefront, id)
 	val, err := c.cache.Do(ctx, key, songCacheTTL, songCacheBytes, func(fetchCtx context.Context) (any, error) {
 		song, err := c.api.SongMetadata(fetchCtx, storefront, id)
 		if err != nil {
@@ -173,47 +174,43 @@ func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string)
 // and populating the cache for every returned song. Missing IDs are omitted
 // from the returned map so callers can fall back per song when needed.
 func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids []string) (map[string]Song, error) {
-	unique := dedupeNonEmpty(ids)
-	out := make(map[string]Song, len(unique))
-	if len(unique) == 0 {
-		return out, nil
-	}
-	missing := make([]string, 0, len(unique))
-	for _, id := range unique {
-		key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: id}
-		if cached, ok := c.cache.Get(key); ok {
-			out[id] = cloneSong(cached.(Song))
-			continue
-		}
-		missing = append(missing, id)
-	}
-	for start := 0; start < len(missing); start += maxCatalogSongBatchSize {
-		chunk := missing[start:min(start+maxCatalogSongBatchSize, len(missing))]
-		songs, err := c.api.SongsBatch(ctx, storefront, chunk)
-		if err != nil {
+	keys := c.batchKeys("song", storefront, ids)
+	var chunkErr error
+	values, err := c.cache.DoBatch(ctx, keys, songCacheTTL, songCacheBytes, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
+		fetched := make(map[catalogCacheKey]any, len(missing))
+		for chunk := range slices.Chunk(catalogIDs(missing), maxCatalogSongBatchSize) {
+			songs, err := c.api.SongsBatch(fetchCtx, storefront, chunk)
 			if IsNotFound(err) {
-				// None of the IDs in this chunk exist in this storefront; leave
-				// them omitted so per-track callers surface the exact 404.
+				// Leave this chunk absent so single lookups surface the precise 404.
 				continue
 			}
-			return out, cleanAMPAPIError(err)
-		}
-		for _, s := range songs {
-			if s.ID == "" {
-				continue
+			if err != nil {
+				chunkErr = cleanAMPAPIError(err)
+				return fetched, chunkErr
 			}
-			key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: s.ID}
-			c.cache.Put(key, s, songCacheBytes(s), songCacheTTL)
-			out[s.ID] = cloneSong(s)
+			for _, song := range songs {
+				fetched[c.catalogKey("song", storefront, song.ID)] = song
+			}
 		}
+		return fetched, nil
+	})
+	// A joined SongMetadata may have returned 404 before our own chunk
+	// error in input order. Omit that song without hiding the chunk error.
+	// Only a canceled DoBatch can return before fetch finishes.
+	if IsNotFound(err) {
+		err = chunkErr
 	}
-	return out, nil
+	out := make(map[string]Song, len(values))
+	for key, value := range values {
+		out[key.id] = cloneSong(value.(Song))
+	}
+	return out, err
 }
 
 // Album reads a catalog album with every page of its tracks, each carrying the
 // album-level fields (album artist, release, label, disc and track totals).
 func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Collection, error) {
-	key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: id}
+	key := c.catalogKey("album", storefront, id)
 	val, err := c.cache.Do(ctx, key, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context) (any, error) {
 		col, err := c.api.Album(fetchCtx, storefront, id)
 		if err != nil {
@@ -231,50 +228,42 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 // request), paging any album whose track relationship continues across pages
 // and populating the process-wide catalog cache.
 func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids []string) (map[string]Collection, error) {
-	unique := dedupeNonEmpty(ids)
-	out := make(map[string]Collection, len(unique))
-	if len(unique) == 0 {
-		return out, nil
-	}
-	missing := make([]string, 0, len(unique))
-	for _, id := range unique {
-		key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: id}
-		if cached, ok := c.cache.Get(key); ok {
-			out[id] = cloneCollection(cached.(Collection))
-			continue
+	keys := c.batchKeys("album", storefront, ids)
+	values, err := c.cache.DoBatch(ctx, keys, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
+		albums, err := c.api.AlbumsBatch(fetchCtx, storefront, catalogIDs(missing))
+		fetched := make(map[catalogCacheKey]any, len(albums))
+		for id, album := range albums {
+			fetched[c.catalogKey("album", storefront, id)] = album
 		}
-		missing = append(missing, id)
+		return fetched, cleanAMPAPIError(err)
+	})
+	out := make(map[string]Collection, len(values))
+	for key, value := range values {
+		out[key.id] = cloneCollection(value.(Collection))
 	}
-	if len(missing) == 0 {
-		return out, nil
-	}
-	fetched, err := c.api.AlbumsBatch(ctx, storefront, missing)
-	for id, col := range fetched {
-		key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: id}
-		c.cache.Put(key, col, collectionCacheBytes(col), albumCacheTTL)
-		out[id] = cloneCollection(col)
-	}
-	if err != nil {
-		return out, cleanAMPAPIError(err)
-	}
-	return out, nil
+	return out, err
 }
 
-func dedupeNonEmpty(ids []string) []string {
-	seen := make(map[string]struct{}, len(ids))
-	out := make([]string, 0, len(ids))
+func (c *CatalogClient) catalogKey(kind, storefront, id string) catalogCacheKey {
+	return catalogCacheKey{kind: kind, storefront: storefront, language: c.cfg.Language, id: id}
+}
+
+func (c *CatalogClient) batchKeys(kind, storefront string, ids []string) []catalogCacheKey {
+	keys := make([]catalogCacheKey, 0, len(ids))
 	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
+		if id = strings.TrimSpace(id); id != "" {
+			keys = append(keys, c.catalogKey(kind, storefront, id))
 		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
 	}
-	return out
+	return keys // DoBatch deduplicates in first-seen order.
+}
+
+func catalogIDs(keys []catalogCacheKey) []string {
+	ids := make([]string, len(keys))
+	for i, key := range keys {
+		ids[i] = key.id
+	}
+	return ids
 }
 
 // Playlist fetches a catalog playlist and all pages of its tracks, with

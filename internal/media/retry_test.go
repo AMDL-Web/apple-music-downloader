@@ -3,9 +3,15 @@ package media
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"amdl/internal/applemusic"
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 func TestRetryValueRetriesThenSucceeds(t *testing.T) {
@@ -96,5 +102,58 @@ func TestRetryBackoffAddsBoundedJitter(t *testing.T) {
 		if got < base || got > base+base/2 {
 			t.Fatalf("attempt %d backoff=%s, want [%s,%s]", attempt+1, got, base, base+base/2)
 		}
+	}
+}
+
+type retryProbeBackend struct {
+	mediaBackend
+	firstErr error
+	calls    []string
+}
+
+func (b *retryProbeBackend) fetch(ctx context.Context, req fetchRequest, _ transferProgress) (encryptedMedia, error) {
+	label := req.codec
+	if limit, ok := schedule.MaxRetriesFromContext(ctx); ok && limit == 0 {
+		label += "/no-retry"
+	}
+	b.calls = append(b.calls, label)
+	if req.codec == "aac" {
+		return encryptedMedia{}, b.firstErr
+	}
+	return encryptedMedia{}, context.DeadlineExceeded
+}
+
+func TestTrackFetchRetryBudget(t *testing.T) {
+	t.Parallel()
+	fullFallback := []string{"aac", "he", "he", "he/no-retry"}
+	fastFallback := []string{"aac", "aac", "aac/no-retry", "he/no-retry"}
+	for _, tc := range []struct {
+		name     string
+		firstErr error
+		want     []string
+	}{
+		{"missing codec", codecNotFoundError{Codec: "aac"}, fullFallback},
+		{"missing song", &ampapi.RequestError{StatusCode: 404}, fullFallback},
+		{"regional refusal", amcore.ErrRegionalUnavailable, fullFallback},
+		{"service unavailable", &ampapi.RequestError{StatusCode: 503}, fastFallback},
+		{"timeout", context.DeadlineExceeded, fastFallback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cfg := simulateConfig(t)
+				cfg.Download.MaxAttempts = 3
+				cfg.Download.EmbedCover = false
+				d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+				run := newOutputRun(d, newStoreReporter(), false)
+				run.song = applemusic.Song{ID: "s1", Name: "Song"}
+				backend := &retryProbeBackend{mediaBackend: run.media, firstErr: tc.firstErr}
+				run.media = backend
+				err := run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context()))
+				if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(backend.calls, tc.want) {
+					t.Fatalf("fetches = %v, err = %v, want %v and timeout", backend.calls, err, tc.want)
+				}
+			})
+		})
 	}
 }

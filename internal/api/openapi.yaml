@@ -4889,8 +4889,9 @@ components:
               type: integer
               maximum: 10
               description: >-
-                Tries of each operation inside one run. Positive values 1-10 are
-                allowed; values <=0 are treated as 1.
+                Attempts per operation inside one run. Each codec gets one initial
+                fetch and shares the remaining fetch retries with the other codecs
+                for that track. Values 1-10 are allowed. Values <=0 count as 1.
             give_up_after_runs:
               type: integer
               minimum: 0
@@ -7613,6 +7614,9 @@ components:
             integrity_overruled, which carries only quick_error. operation_*
             without an item_id: operation, codec, attempt, max_attempts and the
             retry fields. hook_*: hook plus attempt and duration_ms, or attempts.
+            load_balanced summaries include primary_requests, cross_region_requests,
+            cross_region_refusals and cache_hits with memory and disk counts for
+            m3u8, webplayback and key.
             Any other event with a message: {message}. job_deleted and
             motion_artwork_resolved have none.
         created_at:

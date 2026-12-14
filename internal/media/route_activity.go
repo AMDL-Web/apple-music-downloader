@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -11,10 +12,23 @@ import (
 
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 )
+
+type cacheTierHits struct {
+	Memory int `json:"memory"`
+	Disk   int `json:"disk"`
+}
+
+// Fixed fields keep SDK identifiers and unrecognized labels out of logs and SSE.
+type playbackCacheHits struct {
+	M3U8        cacheTierHits `json:"m3u8"`
+	WebPlayback cacheTierHits `json:"webplayback"`
+	Key         cacheTierHits `json:"key"`
+}
 
 // jobRouteTracker aggregates same-region and cross-region load balancing
 // telemetry for one download job and emits concise, low-noise
@@ -23,12 +37,15 @@ type jobRouteTracker struct {
 	jobID    string
 	reporter jobs.Reporter
 	eventCtx context.Context
+	logger   *slog.Logger
 
 	mu                 sync.Mutex
 	targetRegion       string
 	sameRegionAccounts map[string]struct{}
 	primaryRequests    int
 	crossRequests      int
+	crossRefusals      int
+	cacheHits          playbackCacheHits
 	peerCounts         map[string]int
 	announcedSame      bool
 	announcedCross     bool
@@ -43,11 +60,40 @@ func (d *Downloader) attachRouteTracker(ctx context.Context, jobID string, repor
 		jobID:              jobID,
 		reporter:           reporter,
 		eventCtx:           ctx,
+		logger:             logging.FromContext(ctx, d.logger),
 		sameRegionAccounts: make(map[string]struct{}),
 		peerCounts:         make(map[string]int),
 	}
 	wrapped := wrapper.WithPlaybackRouteObserver(ctx, t.observe)
+	wrapped = wrapper.WithPlaybackCacheObserver(wrapped, t.observeCacheHit)
+	wrapped = wrapper.WithCrossRegionRefusalObserver(wrapped, func(amcore.CrossRegionRefusalEvent) {
+		t.mu.Lock()
+		t.crossRefusals++
+		t.mu.Unlock()
+	})
 	return wrapped, t.flushSummary
+}
+
+func (t *jobRouteTracker) observeCacheHit(ev amcore.PlaybackCacheEvent) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var hits *cacheTierHits
+	switch ev.Op {
+	case "m3u8":
+		hits = &t.cacheHits.M3U8
+	case "webplayback":
+		hits = &t.cacheHits.WebPlayback
+	case "key":
+		hits = &t.cacheHits.Key
+	default:
+		return
+	}
+	switch ev.Tier {
+	case "memory":
+		hits.Memory++
+	case "disk":
+		hits.Disk++
+	}
 }
 
 func (t *jobRouteTracker) observe(ev amcore.PlaybackRouteEvent) {
@@ -62,6 +108,10 @@ func (t *jobRouteTracker) observe(ev amcore.PlaybackRouteEvent) {
 		targetReg  string
 	)
 	t.mu.Lock()
+	if t.summaryFlushed {
+		t.mu.Unlock()
+		return
+	}
 	if t.targetRegion == "" && ev.TargetRegion != "" {
 		t.targetRegion = strings.ToUpper(strings.TrimSpace(ev.TargetRegion))
 	}
@@ -121,12 +171,17 @@ func (t *jobRouteTracker) flushSummary() {
 	sameAccounts := len(t.sameRegionAccounts)
 	primary := t.primaryRequests
 	cross := t.crossRequests
+	refusals, hits := t.crossRefusals, t.cacheHits
 	targetReg := t.targetRegion
 	peerCounts := make(map[string]int, len(t.peerCounts))
 	for k, v := range t.peerCounts {
 		peerCounts[k] = v
 	}
 	t.mu.Unlock()
+
+	t.logger.Info("job playback route and cache summary",
+		"job_id", t.jobID, "primary_requests", primary, "cross_region_requests", cross,
+		"cross_region_refusals", refusals, "cache_hits", hits)
 
 	if sameAccounts < 2 && cross == 0 {
 		return
@@ -147,6 +202,8 @@ func (t *jobRouteTracker) flushSummary() {
 		"same_region_accounts":  sameAccounts,
 		"primary_requests":      primary,
 		"cross_region_requests": cross,
+		"cross_region_refusals": refusals,
+		"cache_hits":            hits,
 		"peer_counts":           peerCounts,
 	})
 }
