@@ -8161,28 +8161,28 @@ func (msgs Messages) CdnOptPhaseDiscovering() string {
 	return Catalog.Format(msgs.locale, "cdnOptPhaseDiscovering", nil)
 }
 
-// CdnOptPhaseProbing says "Probing latency ({done}/{total})…"
+// CdnOptPhaseProbing says "Probing edge latency…"
 // in the language the app shows.
-func CdnOptPhaseProbing(done int, total int) string {
-	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseProbing(done, total) })
+func CdnOptPhaseProbing() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseProbing() })
 }
 
-// CdnOptPhaseProbing says "Probing latency ({done}/{total})…"
+// CdnOptPhaseProbing says "Probing edge latency…"
 // in the language of msgs.
-func (msgs Messages) CdnOptPhaseProbing(done int, total int) string {
-	return Catalog.Format(msgs.locale, "cdnOptPhaseProbing", map[string]any{"done": done, "total": total})
+func (msgs Messages) CdnOptPhaseProbing() string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseProbing", nil)
 }
 
-// CdnOptPhaseBenchmarking says "Benchmarking ({done}/{total}) · {ip}"
+// CdnOptPhaseBenchmarking says "Benchmarking · {ip}"
 // in the language the app shows.
-func CdnOptPhaseBenchmarking(done int, total int, ip string) string {
-	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseBenchmarking(done, total, ip) })
+func CdnOptPhaseBenchmarking(ip string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseBenchmarking(ip) })
 }
 
-// CdnOptPhaseBenchmarking says "Benchmarking ({done}/{total}) · {ip}"
+// CdnOptPhaseBenchmarking says "Benchmarking · {ip}"
 // in the language of msgs.
-func (msgs Messages) CdnOptPhaseBenchmarking(done int, total int, ip string) string {
-	return Catalog.Format(msgs.locale, "cdnOptPhaseBenchmarking", map[string]any{"done": done, "total": total, "ip": ip})
+func (msgs Messages) CdnOptPhaseBenchmarking(ip string) string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseBenchmarking", map[string]any{"ip": ip})
 }
 
 // CdnOptSummary says "Benchmarked {benchmarked} edges from {discovered} discovered"

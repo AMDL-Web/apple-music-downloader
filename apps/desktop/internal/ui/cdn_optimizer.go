@@ -85,7 +85,7 @@ func mediaCDNProviderLabel(n client.MediaCDNNodeResult) string {
 	}
 	var parts []string
 	parts = append(parts, base)
-	if n.PoP != "" {
+	if n.PoP != "" && !strings.HasSuffix(n.PoP, "-3p-pfe") {
 		parts = append(parts, n.PoP)
 	} else if n.Region != "" && n.Region != "local" {
 		parts = append(parts, n.Region)
@@ -125,7 +125,7 @@ func mediaCDNProgressRatio(snap client.MediaCDNOptimizeSnapshot) float32 {
 
 func mediaCDNSpeedInk(speed float64) style.Color {
 	switch {
-	case speed >= 25:
+	case speed >= 20:
 		return adaptiveInk.OK
 	case speed >= 10:
 		return adaptiveInk.Fg
@@ -206,12 +206,12 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 					case dk.running:
 						switch dk.phase {
 						case "probing":
-							statusText = locales.CdnOptPhaseProbing(dk.done, dk.total)
+							statusText = locales.CdnOptPhaseProbing()
 						case "benchmarking":
 							if dk.currentIP != "" {
-								statusText = locales.CdnOptPhaseBenchmarking(dk.done, dk.total, dk.currentIP)
+								statusText = locales.CdnOptPhaseBenchmarking(dk.currentIP)
 							} else {
-								statusText = locales.CdnOptPhaseProbing(dk.done, dk.total)
+								statusText = locales.CdnOptPhaseProbing()
 							}
 						default:
 							statusText = locales.CdnOptPhaseDiscovering()

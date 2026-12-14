@@ -1846,26 +1846,10 @@
   "cdnOptApplied": "Applied",
   "cdnOptUseSystemDNS": "Use system DNS",
   "cdnOptPhaseDiscovering": "Discovering edge nodes…",
-  "cdnOptPhaseProbing": "Probing latency ({done}/{total})…",
-  "@cdnOptPhaseProbing": {
-    "placeholders": {
-      "done": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      }
-    }
-  },
-  "cdnOptPhaseBenchmarking": "Benchmarking ({done}/{total}) · {ip}",
+  "cdnOptPhaseProbing": "Probing edge latency…",
+  "cdnOptPhaseBenchmarking": "Benchmarking · {ip}",
   "@cdnOptPhaseBenchmarking": {
     "placeholders": {
-      "done": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      },
       "ip": {
         "type": "String"
       }

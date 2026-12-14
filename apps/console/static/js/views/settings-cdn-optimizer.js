@@ -51,7 +51,7 @@ function sameIPList(a, b) {
 
 function providerLabel(node) {
   const base = PROVIDER_LABELS[node.provider] || (node.class === 'domestic_cdn' ? 'Local CDN' : 'Global Edge');
-  if (node.pop) return `${base} · ${node.pop}`;
+  if (node.pop && !node.pop.endsWith('-3p-pfe')) return `${base} · ${node.pop}`;
   if (node.region && node.region !== 'local') return `${base} · ${node.region}`;
   return base;
 }
@@ -71,7 +71,7 @@ function progressPct(snap) {
 }
 
 function speedRole(speed) {
-  if (speed >= 25) return 'success';
+  if (speed >= 20) return 'success';
   if (speed >= 10) return 'normal';
   return 'warning';
 }
@@ -88,11 +88,9 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
   let statusRole = 'muted';
   if (running) {
     if (snap.phase === 'probing') {
-      statusText = `Probing latency (${snap.done || 0}/${snap.total || 0})…`;
+      statusText = 'Probing edge latency…';
     } else if (snap.phase === 'benchmarking') {
-      statusText = snap.current_ip
-        ? `Benchmarking (${snap.done || 0}/${snap.total || 0}) · ${snap.current_ip}`
-        : `Benchmarking (${snap.done || 0}/${snap.total || 0})…`;
+      statusText = snap.current_ip ? `Benchmarking · ${snap.current_ip}` : 'Probing edge latency…';
     }
   } else if (errMsg) {
     statusText = errMsg;
