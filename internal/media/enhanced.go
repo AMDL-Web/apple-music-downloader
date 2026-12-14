@@ -217,24 +217,15 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	}
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
 	pressure := d.diskController()
-	var releaseInFlight, releaseDownload func()
-	var err error
-	for first := true; ; first = false {
-		releaseInFlight, err = acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
-		if err != nil {
-			return selectedDownloadMedia{}, err
-		}
-		if first {
-			keys.startWithBackend(controlPlaneContext(ctx), backend, d, selected.songID, selected.info.Keys)
-		}
-		releaseDownload, err = acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
-		if err != nil {
-			pressure.failed(nil, releaseInFlight)
-			return selectedDownloadMedia{}, err
-		}
-		if !pressure.yieldQueued(releaseDownload, releaseInFlight) {
-			break
-		}
+	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
+	if err != nil {
+		return selectedDownloadMedia{}, err
+	}
+	keys.startWithBackend(controlPlaneContext(ctx), backend, d, selected.songID, selected.info.Keys)
+	releaseDownload, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
+	if err != nil {
+		pressure.returnPermits(nil, releaseInFlight)
+		return selectedDownloadMedia{}, err
 	}
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
 	cdnWatch = d.startCDNWatchdog(ctx, codecName)
@@ -250,7 +241,7 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	}()
 	if err != nil {
 		dlSpan.End("err", err.Error())
-		pressure.failed(releaseDownload, releaseInFlight)
+		pressure.returnPermits(releaseDownload, releaseInFlight)
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
 	}
 	if pressure != nil {

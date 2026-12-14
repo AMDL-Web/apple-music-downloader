@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"amdl/internal/config"
 	"amdl/internal/limits"
 )
 
@@ -38,7 +40,8 @@ func TestPressureDownloadPriorityAndDrain(t *testing.T) {
 		if s := p.snapshot(); s.Downloads != 2 || s.Post != 4 || s.CheckpointBytes != 1<<30 {
 			t.Fatalf("pressure=%+v", s)
 		}
-		a, b := takePermit(t, dl), takePermit(t, dl)
+		// Four pending outputs leave one of the five slots for transfers.
+		a := takePermit(t, dl)
 		type permit struct {
 			id      int
 			release func()
@@ -71,7 +74,7 @@ func TestPressureDownloadPriorityAndDrain(t *testing.T) {
 			t.Fatal("expansion did not release one waiter")
 		}
 		var wg sync.WaitGroup
-		for _, release := range append(finish, b, high.release, low.release) {
+		for _, release := range append(finish, high.release, low.release) {
 			wg.Go(release)
 			wg.Go(release)
 		}
@@ -125,6 +128,16 @@ func TestPressureCommitWaitAndFloor(t *testing.T) {
 			}
 			if s := p.snapshot(); s.Downloads != min(2, limit) {
 				t.Fatalf("limit %d: %+v", limit, s)
+			}
+			if limit == 1 {
+				// Four pending outputs fill this entire window. Completing
+				// one must restore the sole transfer slot even under pressure.
+				if release, ok := dl.TryAcquire(); ok {
+					release()
+					t.Fatal("full window admitted another transfer")
+				}
+				complete[0]()
+				takePermit(t, dl)()
 			}
 			for _, end := range complete {
 				end()
@@ -269,7 +282,8 @@ func TestPressureRechecksQueuedTransfer(t *testing.T) {
 			finish = append(finish, f)
 		}
 		synctest.Wait()
-		if d.downloadLimit.Load() != 8 {
+		// At Post=23 even the last download slot is parked, plus one waiter.
+		if d.downloadLimit.Load() != d.downloadLimit.Limit()+1 {
 			t.Errorf("unexpected transfer during burst: %d download permits held", d.downloadLimit.Load())
 		}
 		cancel()
@@ -283,4 +297,110 @@ func TestPressureRechecksQueuedTransfer(t *testing.T) {
 			t.Fatal("permit leaked")
 		}
 	})
+}
+
+func TestPressurePreservesPriorityAcrossShrink(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	job := limits.WithPriority(ctx, 1)
+	for _, tc := range []struct {
+		name      string
+		low, high context.Context
+	}{
+		{"priority", limits.WithPriority(ctx, limits.BackgroundPriority), ctx},
+		{"subpriority", limits.WithSubpriority(job, 11), limits.WithSubpriority(job, 10)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dl, flight := limits.NewSemaphore(4), limits.NewSemaphore(6)
+				d := newTestDownloader(&Downloader{cfg: simulateConfig(t), downloadLimit: dl, inFlightLimit: flight})
+				d.disk = newDiskPressure(dl, flight)
+				var downloads, flights, finish []func()
+				for range 4 {
+					downloads = append(downloads, takePermit(t, dl))
+					flights = append(flights, takePermit(t, flight))
+				}
+				started := make(chan string, 2)
+				backend := &fallbackTestBackend{onFetch: func(req fetchRequest) (encryptedMedia, error) {
+					started <- req.songID
+					return encryptedMedia{size: 1}, nil
+				}}
+				run := func(ctx context.Context, id string) {
+					m, err := d.downloadSelectedEnhancedMediaWithBackend(ctx, backend, selectedDownloadMedia{songID: id}, "alac", "job", id, &keyPrefetch{}, noStage)
+					if err != nil {
+						t.Error(err)
+					}
+					m.release()
+				}
+				go run(tc.low, "low")
+				synctest.Wait()
+				go run(tc.high, "high")
+				synctest.Wait()
+				if dl.Load() != 6 || flight.Load() != 6 {
+					t.Fatal("both tracks must hold flight permits and queue for download")
+				}
+				// The first two returns shrink downloads to two. All six
+				// flight slots are still held against the new window of five.
+				// The third return admits exactly one queued transfer.
+				for i := range 3 {
+					_, done := d.disk.downloaded(512<<20, downloads[i], flights[i])
+					finish = append(finish, done)
+				}
+				synctest.Wait()
+				if len(started) != 2 {
+					t.Errorf("started %d transfers, want 2", len(started))
+				} else if a, b := <-started, <-started; a != "high" || b != "low" {
+					t.Errorf("transfer order = %s, %s, want high, low", a, b)
+				}
+				d.disk.returnPermits(downloads[3], flights[3])
+				for _, done := range finish {
+					done()
+				}
+				synctest.Wait()
+				if dl.Load() != 0 || flight.Load() != 0 || d.disk.snapshot().Post != 0 {
+					t.Fatal("leaked permits after shrink")
+				}
+			})
+		})
+	}
+}
+
+// A motion cover shares a download permit but has no flight permit. A
+// concurrent audio burst can close the window while the cover is in use.
+func TestPressureParksReturningMotionCover(t *testing.T) {
+	t.Parallel()
+	const name = "sq_hevc_2160_hi.mp4"
+	srv := newMotionTestServer(t, map[string][]byte{name: make([]byte, 128)}, false)
+	cfg := config.Default()
+	cfg.Download.MaxParallelDownloads = 4
+	cfg.Download.TempDir = t.TempDir()
+	d := newTestDownloader(&Downloader{cfg: cfg})
+	var finish []func()
+	for range 4 {
+		remuxed, done := d.disk.downloaded(1, takePermit(t, d.downloadLimit), takePermit(t, d.inFlightLimit))
+		remuxed()
+		finish = append(finish, done)
+	}
+	var once sync.Once
+	d.http = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if filepath.Base(req.URL.Path) == name {
+			once.Do(func() {
+				_, done := d.disk.downloaded(512<<20, takePermit(t, d.downloadLimit), takePermit(t, d.inFlightLimit))
+				finish = append(finish, done)
+			})
+		}
+		return srv.Client().Transport.RoundTrip(req)
+	})}
+	if err := d.downloadMotionCoverFile(t.Context(), srv.URL+"/sq/master.m3u8", filepath.Join(t.TempDir(), "cover.mp4"), "hevc"); err != nil {
+		t.Fatal(err)
+	}
+	if d.downloadLimit.Load() != 4 {
+		t.Error("motion cover reopened download slot while post-download backlog filled window")
+	}
+	for _, done := range finish {
+		done()
+	}
+	if d.downloadLimit.Load() != 0 || d.inFlightLimit.Load() != 0 {
+		t.Fatal("leaked permits")
+	}
 }

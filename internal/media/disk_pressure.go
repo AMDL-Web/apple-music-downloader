@@ -2,7 +2,6 @@ package media
 
 import (
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"amdl/internal/limits"
@@ -16,7 +15,6 @@ type diskPressure struct {
 	downloads, flight parkedPermits
 	diskStats
 	highSince, lastCut time.Time
-	reclaim            atomic.Bool
 }
 
 // CheckpointBytes counts the completed encrypted inputs still in use,
@@ -119,30 +117,17 @@ func (p *diskPressure) update(now time.Time) {
 // On a slow sink, even two downloads can outrun it indefinitely. Bound
 // the whole pipeline as well, leaving room for all three parallel copies.
 func (p *diskPressure) balance(download, flight func()) {
-	window := p.flight.sem.Limit()
+	downloadTarget, window := p.Downloads, p.flight.sem.Limit()
 	if p.Pressured {
 		window = min(window, p.Downloads+maxParallelCrossFSCommits)
+		// Prefetch waiters already hold flight permits. Keep them in the
+		// download priority queue and count pending outputs (even those
+		// that returned flight early) against the window. A zero target
+		// always has post-download work whose completion reopens slots.
+		downloadTarget = min(downloadTarget, max(0, window-p.Post))
 	}
-	p.downloads.resize(p.Downloads, download)
+	p.downloads.resize(downloadTarget, download)
 	p.flight.resize(window, flight)
-	p.reclaim.Store(len(p.flight.parked) < p.flight.sem.Limit()-window)
-}
-
-// In-flight slots are acquired before the download queue. If shrinking
-// the pipeline could not park enough slots, reclaim them from these
-// waiters before they start any I/O. Each retry parks one more permit
-// and re-enters the original priority queue holding neither resource.
-func (p *diskPressure) yieldQueued(download, flight func()) bool {
-	if p == nil || !p.reclaim.Load() {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.reclaim.Load() {
-		return false
-	}
-	p.balance(download, flight)
-	return true
 }
 
 func (p *diskPressure) downloaded(size int64, download, flight func()) (remuxed, finished func()) {
@@ -183,12 +168,14 @@ func (d *Downloader) diskController() *diskPressure {
 	return nil
 }
 
-func (p *diskPressure) failed(download, flight func()) {
+func (p *diskPressure) returnPermits(download, flight func()) {
 	if p == nil {
 		if download != nil {
 			download()
 		}
-		flight()
+		if flight != nil {
+			flight()
+		}
 		return
 	}
 	p.mu.Lock()

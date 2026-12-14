@@ -77,9 +77,6 @@ func simulateDisk(t *testing.T, adaptive, crossVolume, burst bool) (result diskR
 				}
 				if w.flight != nil && w.download == nil {
 					w.download, _ = dl.TryAcquire()
-					if adaptive && w.download != nil && p.yieldQueued(w.download, w.flight) {
-						w.download, w.flight = nil, nil
-					}
 				}
 				if w.download != nil {
 					active++
