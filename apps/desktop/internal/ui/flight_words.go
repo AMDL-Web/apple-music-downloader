@@ -33,6 +33,7 @@ type wordFlight struct{ src, dst []wordAt }
 
 type wordKey struct {
 	part flightPart
+	dst  bool
 	i    int
 }
 
@@ -190,65 +191,120 @@ func wordMorphWith(c *ui.Context, src flightSrc, span ui.Span, dst ui.Rect) (*wo
 	return &wordFlight{src: mSrc, dst: mDst}, true
 }
 
-// drawWords mounts the retained chunk elements of a title morphing across line
-// breaks once and animates each chunk smoothly via GPU LivePose and TextColor
-// without rebuilding or re-shaping text on every flight frame.
-func drawWords(part flightPart, initW *wordFlight, initSrc flightSrc, darkFn func() bool, stateFn func() (*wordFlight, flightSrc, flightText, ui.Rect, float32)) {
+// drawWords mounts two retained sets of chunk elements for a title morphing
+// across line breaks—one shaped natively at initSrc.size (anchored at the
+// source box) and one shaped natively at initDst.size (anchored at the
+// destination box)—and swaps between them mid-flight via ownFn. Each layer
+// animates via textFlightPose so both t=0 and t=1 collapse to an exact identity
+// transform at native font size, eliminating MyGo rasterScale settle shakes,
+// CoreText optical-size pops, and fractional-baseline jumps on handoff.
+func drawWords(
+	part flightPart,
+	initW *wordFlight,
+	initSrc flightSrc,
+	initDst flightText,
+	darkFn func() bool,
+	ownFn func() bool,
+	stateFn func() (*wordFlight, flightSrc, flightText, ui.Rect, float32),
+) {
 	c := ui.Current()
-	st := displayStyleFor(initSrc.text, initSrc.size)
-	singleSt := style.Of(st, style.SingleLine(true))
 	shape := ui.ShapeText
 	if c != nil {
 		shape = c.ShapeText
 	}
-	for i := range initW.src {
-		idx := i
-		word := initW.src[i].text
-		var chunkBase float32
-		if lay := shape(word, singleSt, 0); lay != nil && len(lay.Lines) > 0 {
-			chunkBase = lay.Lines[0].Baseline
-		}
-		ui.Text(word).Key(wordKey{part: part, i: idx}).Style(
-			st,
-			style.SingleLine(true),
-			style.Position(style.Absolute),
-			style.Left(0),
-			style.Top(0),
-			style.TextColor(func() style.Color {
-				_, src, dst, _, t := stateFn()
-				return mixResolved(src.color, dst.color, t, darkFn())
-			}),
-			ui.LivePose(func() style.Transform {
-				w, src, dst, o, t := stateFn()
-				if w == nil || idx >= len(w.src) || idx >= len(w.dst) {
-					return style.Transform{}
-				}
-				s, d := w.src[idx], w.dst[idx]
-				dstScale := float32(1)
-				if initSrc.size > 0 && dst.size > 0 {
-					dstScale = dst.size / initSrc.size
-				}
-				sx, sy := src.box.X+s.x, src.box.Y+s.baseline-chunkBase
-				dx, dy := dst.box.X+d.x, dst.box.Y+d.baseline-chunkBase*dstScale
-				sc := float32(1)
-				if initSrc.size > 0 {
-					sc = lerp(src.size, dst.size, t) / initSrc.size
-				}
-				px := lerp(sx, dx, t) - o.X
-				py := lerp(sy, dy, t) - o.Y
-				if sc == 1 {
-					return style.Transform{X: px, Y: py}
-				}
-				return style.Transform{
-					X:       px,
-					Y:       py,
-					Scale:   sc,
-					OriginX: style.Frac(0),
-					OriginY: style.Frac(0),
-				}
-			}),
-		)
+	dstSize := initDst.size
+	if dstSize <= 0 {
+		dstSize = initSrc.size
 	}
+	mountLayer := func(useDst bool) {
+		baseSize := initSrc.size
+		if useDst {
+			baseSize = dstSize
+		}
+		st := displayStyleFor(initSrc.text, baseSize)
+		singleSt := style.Of(st, style.SingleLine(true))
+		for i := range initW.src {
+			idx := i
+			word := initW.src[i].text
+			var chunkBase, chunkW float32
+			if lay := shape(word, singleSt, 0); lay != nil && len(lay.Lines) > 0 {
+				chunkBase = lay.Lines[0].Baseline
+				chunkW = lay.Width
+			}
+			span := max(chunkW, baseSize)
+			ui.Text(word).Key(wordKey{part: part, dst: useDst, i: idx}).Style(
+				st,
+				style.SingleLine(true),
+				style.Position(style.Absolute),
+				style.Invisible(func() bool {
+					return ownFn() != useDst
+				}),
+				style.Left(func() style.Length {
+					w, src, dst, o, _ := stateFn()
+					if w == nil || idx >= len(w.src) || idx >= len(w.dst) {
+						return style.Offset(0)
+					}
+					if useDst {
+						return style.Offset(dst.box.X + w.dst[idx].x - o.X)
+					}
+					return style.Offset(src.box.X + w.src[idx].x - o.X)
+				}),
+				style.Top(func() style.Length {
+					w, src, dst, o, _ := stateFn()
+					if w == nil || idx >= len(w.src) || idx >= len(w.dst) {
+						return style.Offset(0)
+					}
+					if useDst {
+						return style.Offset(dst.box.Y + w.dst[idx].baseline - chunkBase - o.Y)
+					}
+					return style.Offset(src.box.Y + w.src[idx].baseline - chunkBase - o.Y)
+				}),
+				style.TextColor(func() style.Color {
+					_, src, dst, _, t := stateFn()
+					return mixResolved(src.color, dst.color, t, darkFn())
+				}),
+				ui.LivePose(func() style.Transform {
+					w, src, dst, _, t := stateFn()
+					if w == nil || idx >= len(w.src) || idx >= len(w.dst) {
+						return style.Transform{}
+					}
+					s, d := w.src[idx], w.dst[idx]
+					if useDst {
+						if t >= 1 {
+							return style.Transform{}
+						}
+						srcScale := float32(1)
+						if baseSize > 0 && src.size > 0 {
+							srcScale = src.size / baseSize
+						}
+						sx, sy := src.box.X+s.x, src.box.Y+s.baseline-chunkBase*srcScale
+						dx, dy := dst.box.X+d.x, dst.box.Y+d.baseline-chunkBase
+						sc := float32(1)
+						if baseSize > 0 {
+							sc = lerp(src.size, dst.size, t) / baseSize
+						}
+						return textFlightPose((1-t)*(sx-dx), (1-t)*(sy-dy), sc, span)
+					}
+					if t <= 0 {
+						return style.Transform{}
+					}
+					dstScale := float32(1)
+					if baseSize > 0 && dst.size > 0 {
+						dstScale = dst.size / baseSize
+					}
+					sx, sy := src.box.X+s.x, src.box.Y+s.baseline-chunkBase
+					dx, dy := dst.box.X+d.x, dst.box.Y+d.baseline-chunkBase*dstScale
+					sc := float32(1)
+					if baseSize > 0 {
+						sc = lerp(src.size, dst.size, t) / baseSize
+					}
+					return textFlightPose(t*(dx-sx), t*(dy-sy), sc, span)
+				}),
+			)
+		}
+	}
+	mountLayer(false)
+	mountLayer(true)
 }
 
 // lines is how many lines words take.

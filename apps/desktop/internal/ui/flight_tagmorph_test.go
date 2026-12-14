@@ -100,7 +100,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 		return cloneRGBAForTest(tt.Image()), pillEl.Bounds().W
 	}
 
-	renderMorph := func(tVal float32, boxW float32) *image.RGBA {
+	renderMorph := func(from, to string, tVal float32, boxW float32) *image.RGBA {
 		tt := stillTester(func() {
 			ui.Box().Style(style.Width(200), style.Height(40), style.Background(style.Hex("#ffffff"))).Children(func() {
 				ui.Row().Style(
@@ -114,7 +114,7 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 						style.Position(style.Absolute), style.Left(6), style.Right(4), style.Top(0), style.Bottom(0),
 						style.Overflow(style.Clip),
 					).Children(func() {
-						tagMorphStyled(fromText, toText, st,
+						tagMorphStyled(from, to, st,
 							func() float32 { return tVal },
 							func() float32 { return tVal },
 							func() style.Color { return ink },
@@ -130,15 +130,18 @@ func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
+		from  string
+		to    string
 		label string
 		tVal  float32
 	}{
-		{name: "from_endpoint_t0", label: fromText, tVal: 0},
-		{name: "to_endpoint_t1", label: toText, tVal: 1},
+		{name: "from_endpoint_t0", from: fromText, to: toText, label: fromText, tVal: 0},
+		{name: "to_endpoint_t1", from: fromText, to: toText, label: toText, tVal: 1},
+		{name: "mixed_cjk_baseline_t1", from: "ALAC 24/48", to: "ALAC 24位 · 48 kHz", label: "ALAC 24位 · 48 kHz", tVal: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want, boxW := renderSingle(tc.label)
-			got := renderMorph(tc.tVal, boxW)
+			got := renderMorph(tc.from, tc.to, tc.tVal, boxW)
 			mad, maxD := regionMAD(want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
 			if mad > 0.5 || maxD > 12 {
 				t.Fatalf("%s (%q) diverged from real single-string tag: MAD=%.3f max=%d", tc.name, tc.label, mad, maxD)

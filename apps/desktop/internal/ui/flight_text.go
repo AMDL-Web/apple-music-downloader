@@ -174,7 +174,13 @@ func (a *App) updateTextOwnLines() {
 	t := f.travel()
 	in := a.Screen == ScreenAlbum
 	for _, d := range f.dests {
-		if d.kind != destText || f.paired[d.part] != morphs || f.words[d.part] != nil {
+		if d.kind != destText || f.paired[d.part] != morphs {
+			continue
+		}
+		if f.words[d.part] != nil {
+			if in && t >= 0.5 || !in && t <= 0.5 {
+				f.own[d.part] = in
+			}
 			continue
 		}
 		src := f.src[d.part]
@@ -249,10 +255,7 @@ func (a *App) flyLabel(el ui.Element, text string, colorFn func() style.Color) {
 		}
 		from := f.partsFrom()
 		op := unit((f.q - from) / (1 - from))
-		if op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(op)
 	})
 }
 
@@ -316,10 +319,7 @@ func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), f
 		}
 		from := f.partsFrom()
 		op := unit((f.q - from) / (1 - from))
-		if op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(op)
 	})
 }
 
@@ -493,9 +493,6 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func
 		case crosses:
 			op = unit((f.q - f.partsFrom()) / 0.45)
 		}
-		if op > 0 && op < 1 {
-			return float64(flightBlur * (1 - op))
-		}
-		return 0
+		return flightBlurRadius(op)
 	})
 }
