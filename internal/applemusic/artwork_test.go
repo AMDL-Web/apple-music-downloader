@@ -71,6 +71,8 @@ func TestCoverSizeFallbacksNeverUpgradeAbovePreferred(t *testing.T) {
 		{"600x600", []string{"600x600", "300x300"}},
 		{"600x200", []string{"600x200"}},
 		{"200x200", []string{"200x200"}},
+		{"1400", []string{"1400x1400", "600x600", "300x300"}},
+		{"1000 × 1000", []string{"1000x1000", "600x600", "300x300"}},
 		{"", []string{"5000x5000", "3000x3000", "1400x1400", "600x600", "300x300"}},
 	}
 	for _, tc := range cases {

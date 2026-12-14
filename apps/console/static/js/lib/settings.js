@@ -13,6 +13,36 @@
 const RESTART = 'Applies after a restart.';
 
 /**
+ * Normalizes a cover size input (single positive pixel integer such as "5000",
+ * or "{width}x{height}" using x, X, ×, or * with optional spaces) into the
+ * canonical lowercase "{width}x{height}" form, or "" when invalid.
+ */
+export function normalizeCoverSize(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim();
+  if (!s) return '';
+  if (/^[1-9][0-9]*$/.test(s)) return `${s}x${s}`;
+  const m = /^([1-9][0-9]*)\s*[xX×*]\s*([1-9][0-9]*)$/.exec(s);
+  return m ? `${m[1]}x${m[2]}` : '';
+}
+
+/** Formats a canonical square "NxN" cover size as "N" for single-number custom editing. */
+export function formatCoverSizeCustom(raw) {
+  if (typeof raw !== 'string') return raw === undefined || raw === null ? '' : String(raw);
+  const m = /^([1-9][0-9]*)x([1-9][0-9]*)$/.exec(raw);
+  return m && m[1] === m[2] ? m[1] : raw;
+}
+
+/** Formats a saved cover size for summaries: "5000 px" for square, "1200 × 800 px" for rectangular. */
+export function formatCoverSizeLabel(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  const norm = normalizeCoverSize(raw) || raw;
+  const m = /^([1-9][0-9]*)x([1-9][0-9]*)$/.exec(norm);
+  if (!m) return raw;
+  return m[1] === m[2] ? `${m[1]} px` : `${m[1]} × ${m[2]} px`;
+}
+
+/**
  * One field per editable key. type: switch | select | number | text | path |
  * template | token | list (ordered, from options) | set (unordered, from
  * options). A `custom` select also takes any other value through a text box. `help`, when there is one, is one short line with what the label and
@@ -273,17 +303,19 @@ export const FIELDS = [
     defaultValue: '5000x5000',
     // The sizes config.example.yaml documents; Custom… takes any other.
     options: [
-      { value: '5000x5000', label: '5000 × 5000 px' },
-      { value: '3000x3000', label: '3000 × 3000 px' },
-      { value: '1400x1400', label: '1400 × 1400 px' },
-      { value: '600x600', label: '600 × 600 px' },
-      { value: '300x300', label: '300 × 300 px' },
+      { value: '5000x5000', label: '5000 px' },
+      { value: '3000x3000', label: '3000 px' },
+      { value: '1400x1400', label: '1400 px' },
+      { value: '600x600', label: '600 px' },
+      { value: '300x300', label: '300 px' },
     ],
     custom: true,
-    customPlaceholder: 'Width x height, as 2000x2000',
-    // The backend's rule (internal/config Validate).
-    pattern: '^[1-9][0-9]*x[1-9][0-9]*$',
-    patternHint: 'Write it as width x height in whole pixels above 0, for example 3000x3000.',
+    customPlaceholder: 'Pixels, e.g. 2000 or 1200x800',
+    // The backend's rule (internal/config Validate / NormalizeCoverSize).
+    pattern: '^\\s*[1-9][0-9]*(\\s*[xX×*]\\s*[1-9][0-9]*)?\\s*$',
+    patternHint: 'Enter pixels above 0, for example 3000 or 1200x800.',
+    normalize: normalizeCoverSize,
+    formatCustom: formatCoverSizeCustom,
   },
   {
     key: 'download.cover_format',
@@ -308,16 +340,18 @@ export const FIELDS = [
     defaultValue: '',
     options: [
       { value: '', label: 'Use default' },
-      { value: '5000x5000', label: '5000 × 5000 px' },
-      { value: '3000x3000', label: '3000 × 3000 px' },
-      { value: '1400x1400', label: '1400 × 1400 px' },
-      { value: '600x600', label: '600 × 600 px' },
-      { value: '300x300', label: '300 × 300 px' },
+      { value: '5000x5000', label: '5000 px' },
+      { value: '3000x3000', label: '3000 px' },
+      { value: '1400x1400', label: '1400 px' },
+      { value: '600x600', label: '600 px' },
+      { value: '300x300', label: '300 px' },
     ],
     custom: true,
-    customPlaceholder: 'Width x height, as 1400x1400',
-    pattern: '^[1-9][0-9]*x[1-9][0-9]*$',
-    patternHint: 'Write it as width x height in whole pixels above 0, for example 1400x1400.',
+    customPlaceholder: 'Pixels, e.g. 1400 or 1200x800',
+    pattern: '^\\s*[1-9][0-9]*(\\s*[xX×*]\\s*[1-9][0-9]*)?\\s*$',
+    patternHint: 'Enter pixels above 0, for example 1400 or 1200x800.',
+    normalize: normalizeCoverSize,
+    formatCustom: formatCoverSizeCustom,
   },
   {
     key: 'download.embed_cover_format',

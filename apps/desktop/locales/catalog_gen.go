@@ -7357,13 +7357,13 @@ func (msgs Messages) FieldCoverSizeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeLabel", nil)
 }
 
-// FieldCoverSizeHint says "Width x height in whole pixels, as 2000x2000"
+// FieldCoverSizeHint says "Pixels, e.g. 2000 or 1200x800"
 // in the language the app shows.
 func FieldCoverSizeHint() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCoverSizeHint() })
 }
 
-// FieldCoverSizeHint says "Width x height in whole pixels, as 2000x2000"
+// FieldCoverSizeHint says "Pixels, e.g. 2000 or 1200x800"
 // in the language of msgs.
 func (msgs Messages) FieldCoverSizeHint() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeHint", nil)

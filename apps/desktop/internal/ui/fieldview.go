@@ -770,6 +770,9 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 				if curSig.Peek() == customLabel && e.custom[f.key] && slices.ContainsFunc(f.options, func(o option) bool { return valueText(o.value) == saved }) {
 					return ""
 				}
+				if f.formatCustom != nil {
+					return f.formatCustom(saved)
+				}
 				return saved
 			}
 			customWidth := float32(220)
@@ -779,7 +782,14 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 				customWidth = 0
 			}
 			in := a.textField(f, savedFn, customWidth, off, func(s string) {
-				if f.pattern != nil && !f.pattern.MatchString(s) {
+				val := s
+				valid := true
+				if f.normalize != nil {
+					val, valid = f.normalize(s)
+				} else if f.pattern != nil {
+					valid = f.pattern.MatchString(s)
+				}
+				if !valid {
 					if locales.IsCJK(locales.Current()) {
 						e.errs[f.key] = hint + "。"
 					} else {
@@ -788,7 +798,7 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 					return
 				}
 				delete(e.custom, f.key)
-				a.Store.SetConfig(f.key, s)
+				a.Store.SetConfig(f.key, val)
 			})
 			in.Placeholder(hint)
 		})

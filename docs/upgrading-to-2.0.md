@@ -231,10 +231,11 @@ needs the API changes below before it works against 2.0.
 - A hand edit to `config.yaml` is no longer applied by `GET /config`; send
   `POST /config/reload`. `PUT /config` re-reads the file first, so it keeps hand edits.
 - An invalid webhook URL in `hooks.yaml` fails startup instead of failing every run.
-- `download.cover_size` must be `{width}x{height}` in pixels. 1.x accepted any string,
+- `download.cover_size` must be a positive pixel size: either a single integer
+  (such as `5000`, normalized to `5000x5000`) or `{width}x{height}`. 1.x accepted any string,
   empty included, and silently fell back to the standard sizes when Apple could not
   serve it; 2.0 fails startup and `PUT /config` (`422 invalid_config`). Set it in
-  `config.yaml` to a size such as `5000x5000`.
+  `config.yaml` to a size such as `5000` or `5000x5000`.
 - `download.song_path_format`, `download.album_path_format` and
   `download.artist_path_format` became one key, `download.library_path_format` (default
   `library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}`), which places songs,

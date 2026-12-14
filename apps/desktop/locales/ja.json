@@ -611,7 +611,7 @@
   "fieldArtistSepLabel": "複数アーティストの区切り文字",
   "fieldArtistSepHelp": "例: \"; \"。空欄時は Apple の表記を維持。",
   "fieldCoverSizeLabel": "カバー画像サイズ",
-  "fieldCoverSizeHint": "幅×高さの整数ピクセル（例：2000x2000）",
+  "fieldCoverSizeHint": "ピクセル値（例：2000 または 1200x800）",
   "fieldCoverFormatLabel": "カバー画像形式",
   "fieldEmbedCoverLabel": "埋め込み画像",
   "fieldEmbedCoverSizeLabel": "埋め込みカバーサイズ",

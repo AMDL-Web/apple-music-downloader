@@ -4993,23 +4993,26 @@ components:
             temp_dir: {type: string}
             cover_size:
               type: string
-              pattern: '^[1-9][0-9]*x[1-9][0-9]*$'
+              pattern: '^\s*[1-9][0-9]*(\s*[xX×*]\s*[1-9][0-9]*)?\s*$'
               description: >-
-                "{width}x{height}" in pixels, e.g. 5000x5000, 3000x3000, 1400x1400,
-                600x600; any other value is rejected with 422 invalid_config. If Apple
-                cannot serve that size, the standard sizes 5000x5000, 3000x3000,
-                1400x1400, 600x600 and 300x300 are tried in turn.
+                Cover artwork size in pixels: either a single positive integer
+                (e.g. 5000, normalized to 5000x5000) or "{width}x{height}" (also
+                accepting X, ×, or * with optional spaces). Normalized to lowercase
+                "{width}x{height}" on save; any other value is rejected with 422
+                invalid_config. If Apple cannot serve that size, the standard sizes
+                5000x5000, 3000x3000, 1400x1400, 600x600 and 300x300 are tried in turn.
             cover_format:
               type: string
               enum: [jpg, jpeg, png]
             embed_cover: {type: boolean}
             embed_cover_size:
               type: string
-              pattern: '^([1-9][0-9]*x[1-9][0-9]*)?$'
+              pattern: '^(\s*[1-9][0-9]*(\s*[xX×*]\s*[1-9][0-9]*)?\s*)?$'
               description: >-
-                Optional "{width}x{height}" pixel resolution override for embedded track artwork,
-                e.g. 1400x1400 or 600x600. Empty inherits cover_size; standalone saved covers always
-                use cover_size.
+                Optional pixel resolution override for embedded track artwork: a single
+                positive integer (e.g. 1400) or "{width}x{height}" (normalized to
+                lowercase "{width}x{height}" on save). Empty inherits cover_size;
+                standalone saved covers always use cover_size.
             embed_cover_format:
               type: string
               enum: ["", jpg, jpeg, png]

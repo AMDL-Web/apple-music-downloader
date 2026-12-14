@@ -1295,3 +1295,73 @@ func TestSettingsLogExportCopyPath(t *testing.T) {
 		t.Fatalf("revealed = %q, want %q", act.revealed, secondPath)
 	}
 }
+
+func TestSettingsCoverSizePresetsAndSingleNumberCustom(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, until := demoApp(t)
+	a.GoSettings("lyrics_artwork")
+	tt := stillTester(a.View, 1280, 1450)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool { return a.Store.Config.Values != nil })
+	for range 6 {
+		tt.Frame()
+	}
+
+	// Preset label uses unified "5000 px" format (no "×" separator).
+	texts := tt.Texts()
+	if !slices.Contains(texts, "5000 px") || slices.Contains(texts, "5000 × 5000 px") {
+		t.Fatalf("expected unified preset label 5000 px without × in %q", texts)
+	}
+
+	// Select Custom… for Cover size, type single-number "2000", and submit:
+	// stores canonical "2000x2000" and formats square display as "2000".
+	if err := tt.Click("5000 px"); err != nil {
+		t.Fatalf("open cover_size select: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.FieldCustom()); err != nil {
+		t.Fatalf("choose Custom: %v", err)
+	}
+	tt.Frame()
+	clickFieldOf(t, tt, locales.FieldCustom())
+	tt.Type("2000")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download.cover_size")) == "2000x2000"
+	})
+	tt.Frame()
+	if got := formatCustomCoverSize("2000x2000"); got != "2000" {
+		t.Fatalf("formatCustomCoverSize(2000x2000) = %q, want 2000", got)
+	}
+	if got := formatCustomCoverSize("1200x800"); got != "1200x800" {
+		t.Fatalf("formatCustomCoverSize(1200x800) = %q, want 1200x800", got)
+	}
+
+	// Submitting invalid "0" sets an inline error without overwriting "2000x2000".
+	a.set.edit.text["download.cover_size"] = "0"
+	clickFieldOf(t, tt, locales.FieldCustom())
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.set.edit.errs["download.cover_size"] == "" {
+		t.Fatalf("expected validation error for cover_size=0")
+	}
+	if got := valueText(a.Store.Config.Value("download.cover_size")); got != "2000x2000" {
+		t.Fatalf("invalid input overwrote cover_size to %q", got)
+	}
+
+	// Submitting "1400 × 1400" normalizes to "1400x1400" and aligns to preset "1400 px".
+	a.set.edit.text["download.cover_size"] = "1400 × 1400"
+	clickFieldOf(t, tt, locales.FieldCustom())
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	until(func() bool {
+		return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download.cover_size")) == "1400x1400"
+	})
+	tt.Frame()
+	if !slices.Contains(tt.Texts(), "1400 px") {
+		t.Fatalf("expected 1400 × 1400 to align to preset 1400 px in %q", tt.Texts())
+	}
+}

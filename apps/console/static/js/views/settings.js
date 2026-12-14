@@ -14,7 +14,7 @@ import { html, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallbac
 import { useMedia, useNow } from '../ui/hooks.js';
 import { getConfig, putConfig } from '../api.js';
 import { useStatus, useStatusPoll, primeStatus, invalidateStatus, refreshStatus } from '../ui/system-status.js';
-import { FIELD_KEYS, fieldByKey } from '../lib/settings.js';
+import { FIELD_KEYS, fieldByKey, formatCoverSizeLabel } from '../lib/settings.js';
 import { SETTINGS_SECTIONS, BOARD_SECTIONS, sectionById, groupById } from '../lib/settings-sections.js';
 import { domainView } from '../lib/domains.js';
 import { refreshKeys } from '../lib/facts.js';
@@ -22,6 +22,7 @@ import {
   flattenConfig,
   changedKeys,
   pruneCleanDraft,
+  setDraftValue,
   buildPatch,
   fieldErrors,
   validateDraft,
@@ -57,12 +58,12 @@ const REFRESH = {
   migrations: { label: 'Refresh migration tools', keys: ['upgrades'] },
 };
 
-/** Lyrics & artwork's line on the phone list: "5000 × 5000 JPG · LRC", from the saved values. */
+/** Lyrics & artwork's line on the phone list: "5000 px JPG · LRC", from the saved values. */
 function artworkSummary(base) {
   const size = base['download.cover_size'];
   const fmt = base['download.cover_format'];
   const files = Array.isArray(base['download.lyrics_files']) ? base['download.lyrics_files'] : [];
-  const cover = [typeof size === 'string' ? size.replace(/x/, ' × ') : '', typeof fmt === 'string' ? fmt.toUpperCase() : ''].filter(Boolean).join(' ');
+  const cover = [formatCoverSizeLabel(size), typeof fmt === 'string' ? fmt.toUpperCase() : ''].filter(Boolean).join(' ');
   return [cover, files.map((f) => String(f).toUpperCase()).join(' + ')].filter(Boolean).join(' · ');
 }
 
@@ -178,6 +179,7 @@ export function SettingsPage({ route }) {
   // edits: Discard is the way to see the server's values again.
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const savingRef = useRef(false);
   const baseRef = useRef(cfg.base);
   baseRef.current = cfg.base;
   useEffect(() => {
@@ -191,7 +193,7 @@ export function SettingsPage({ route }) {
   // (delivered via SSE state_invalidated -> status store config refresh).
   const configEntry = st.config;
   useEffect(() => {
-    if (!configEntry || !configEntry.data || configEntry.data === lastAppliedConfig.current || dirtyRef.current) return;
+    if (!configEntry || !configEntry.data || configEntry.data === lastAppliedConfig.current || dirtyRef.current || savingRef.current) return;
     configRead.current++;
     setDraft((d) => pruneCleanDraft(baseRef.current, d));
     applyConfigState(configEntry.data);
@@ -215,7 +217,7 @@ export function SettingsPage({ route }) {
   }, [dirtyKeys.length]);
 
   const setValue = useCallback((key, value) => {
-    setDraft((d) => pruneCleanDraft(baseRef.current, { ...d, [key]: value }));
+    setDraft((d) => setDraftValue(baseRef.current, d, key, value, { saving: savingRef.current }));
     if (key === 'download.lossless_format' || key === 'download.cover_format' || key === 'download.embed_cover' || key === 'download.embed_cover_format') {
       setFlacPngDismissed(false);
     }
@@ -266,6 +268,7 @@ export function SettingsPage({ route }) {
     // Fields stay editable while the request runs; an edit made meanwhile
     // stays in the draft.
     const sent = draft;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -283,6 +286,7 @@ export function SettingsPage({ route }) {
       setFailSeq((n) => n + 1);
       return false;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

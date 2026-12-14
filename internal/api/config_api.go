@@ -205,6 +205,18 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		if current.Catalog.Proxy != "" && merged.Catalog.Proxy == config.RedactProxyURL(current.Catalog.Proxy) {
 			merged.Catalog.Proxy = current.Catalog.Proxy
 		}
+		// Normalize shorthand/flexible cover size inputs (e.g. "2000",
+		// "2000 × 2000") into canonical lowercase "{width}x{height}" before
+		// lock checks and validation so equivalent shorthand never triggers
+		// spurious lock errors and stored values stay canonical.
+		if norm, ok := config.NormalizeCoverSize(merged.Download.CoverSize); ok {
+			merged.Download.CoverSize = norm
+		}
+		if merged.Download.EmbedCoverSize != "" {
+			if norm, ok := config.NormalizeCoverSize(merged.Download.EmbedCoverSize); ok {
+				merged.Download.EmbedCoverSize = norm
+			}
+		}
 		if locked := config.RuntimeLockedChanges(current, merged); len(locked) > 0 {
 			err := errors.New("fields can only be changed via startup flags, environment variables, or config.yaml and require a restart: " + strings.Join(locked, ", "))
 			reject = func(w http.ResponseWriter) {

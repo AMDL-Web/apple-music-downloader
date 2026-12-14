@@ -586,3 +586,43 @@ func TestLayeredConfigUnnormalizedLockedWrapperAllowsUnrelatedPUT(t *testing.T) 
 		})
 	}
 }
+
+func TestUpdateConfigNormalizesCoverSizeShorthand(t *testing.T) {
+	t.Parallel()
+	store := config.NewStore(config.Default())
+	routes := newServer(t, Deps{Config: store}).Routes()
+
+	put := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"download":{"cover_size":"2000","embed_cover_size":"1400 × 1400"}}`)
+	if put.Code != http.StatusOK {
+		t.Fatalf("PUT shorthand cover_size = %d %s", put.Code, put.Body.String())
+	}
+	got := store.Get().Download
+	if got.CoverSize != "2000x2000" || got.EmbedCoverSize != "1400x1400" {
+		t.Fatalf("stored cover sizes = (%q, %q), want (2000x2000, 1400x1400)", got.CoverSize, got.EmbedCoverSize)
+	}
+	if !strings.Contains(put.Body.String(), `"cover_size":"2000x2000"`) || !strings.Contains(put.Body.String(), `"embed_cover_size":"1400x1400"`) {
+		t.Fatalf("response did not return canonical WxH: %s", put.Body.String())
+	}
+
+	// Clearing embed_cover_size and setting rectangular cover_size with spaces both normalize cleanly.
+	put2 := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"download":{"cover_size":"1200 X 800","embed_cover_size":""}}`)
+	if put2.Code != http.StatusOK {
+		t.Fatalf("PUT rectangular cover_size = %d %s", put2.Code, put2.Body.String())
+	}
+	if got := store.Get().Download; got.CoverSize != "1200x800" || got.EmbedCoverSize != "" {
+		t.Fatalf("stored after second PUT = (%q, %q), want (1200x800, \"\")", got.CoverSize, got.EmbedCoverSize)
+	}
+
+	// Full-width (U+3000) and non-breaking (U+00A0) spaces around the separator match OpenAPI/JS \s.
+	put3 := requestJSON(t, routes, http.MethodPut, "/api/v1/config", "{\"download\":{\"cover_size\":\"2000\u3000×\u30001400\",\"embed_cover_size\":\"1400\u00a0×\u00a01400\"}}")
+	if put3.Code != http.StatusOK {
+		t.Fatalf("PUT unicode-space cover_size = %d %s", put3.Code, put3.Body.String())
+	}
+	if got := store.Get().Download; got.CoverSize != "2000x1400" || got.EmbedCoverSize != "1400x1400" {
+		t.Fatalf("stored after unicode-space PUT = (%q, %q), want (2000x1400, 1400x1400)", got.CoverSize, got.EmbedCoverSize)
+	}
+
+	// Invalid shorthand still fails with 422 invalid_config.
+	bad := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"download":{"cover_size":"0"}}`)
+	assertErrorCode(t, bad, http.StatusUnprocessableEntity, CodeInvalidConfig)
+}

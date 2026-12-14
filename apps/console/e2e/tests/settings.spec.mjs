@@ -222,3 +222,179 @@ test('token detail follows only the selected cold account and clears its error o
   await expect(form.getByRole('button', { name: 'Remove given token' })).toBeVisible();
   expect(asked).toEqual(['first', 'third']);
 });
+
+test('custom cover size keeps focus across keystrokes matching saved presets and collapses after save', async ({ page }) => {
+  await open(page, '#/settings?section=lyrics_artwork');
+  const size = page.getByRole('combobox', { name: 'Cover size', exact: true });
+  const custom = page.getByRole('textbox', { name: 'Cover size, custom value' });
+  const unsaved = page.getByRole('region', { name: 'Unsaved changes' });
+
+  // Saved 5000x5000 -> Custom -> typing "5000x4200" key-by-key must not lose focus at "5000".
+  await size.selectOption('__custom__');
+  await expect(custom).toHaveValue('5000');
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('5000x4200');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('5000x4200');
+
+  // Switch to 300 px and save, then Custom -> type "3001" key-by-key across "300".
+  await size.selectOption('300x300');
+  await expect(custom).toBeHidden();
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await expect(unsaved).toBeHidden();
+
+  await size.selectOption('__custom__');
+  await expect(custom).toHaveValue('300');
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('3001');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('3001');
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await expect(unsaved).toBeHidden();
+
+  await page.reload();
+  await expect(custom).toHaveValue('3001');
+
+  // Saving a preset shorthand ("3000") collapses back to the preset dropdown.
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('3000');
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await expect(unsaved).toBeHidden();
+  await expect(custom).toBeHidden();
+  await expect(size).toHaveValue('3000x3000');
+});
+
+test('editing custom cover size back to the stale base while PUT is in flight keeps focus and draft', async ({ page }) => {
+  await open(page, '#/settings?section=lyrics_artwork');
+  const size = page.getByRole('combobox', { name: 'Cover size', exact: true });
+  const custom = page.getByRole('textbox', { name: 'Cover size, custom value' });
+  const unsaved = page.getByRole('region', { name: 'Unsaved changes' });
+
+  await size.selectOption('__custom__');
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('3000x3000');
+
+  let intercepted = false;
+  let releasePut;
+  let markPutSeen;
+  const putSeen = new Promise((res) => {
+    markPutSeen = res;
+  });
+  await page.route('**/api/v1/config', async (route) => {
+    if (intercepted || route.request().method() !== 'PUT') return route.continue();
+    intercepted = true;
+    markPutSeen();
+    await new Promise((done) => {
+      releasePut = done;
+    });
+    await route.continue();
+  });
+
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await putSeen;
+
+  // While saving 3000x3000 (stale base still 5000x5000), type "5000" before releasing PUT.
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('5000');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('5000');
+
+  releasePut();
+  await expect(page.getByRole('status').filter({ hasText: 'Saved 1 setting' })).toBeVisible();
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('5000');
+
+  await custom.pressSequentially('x4200');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('5000x4200');
+});
+
+test('continuing to type across a resolving PUT for the same prefix keeps focus and trailing digits', async ({ page }) => {
+  await open(page, '#/settings?section=lyrics_artwork');
+  const size = page.getByRole('combobox', { name: 'Cover size', exact: true });
+  const custom = page.getByRole('textbox', { name: 'Cover size, custom value' });
+  const unsaved = page.getByRole('region', { name: 'Unsaved changes' });
+
+  await size.selectOption('__custom__');
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('300');
+
+  let intercepted = false;
+  let releasePut;
+  let markPutSeen;
+  const putSeen = new Promise((res) => {
+    markPutSeen = res;
+  });
+  await page.route('**/api/v1/config', async (route) => {
+    if (intercepted || route.request().method() !== 'PUT') return route.continue();
+    intercepted = true;
+    markPutSeen();
+    await new Promise((done) => {
+      releasePut = done;
+    });
+    await route.continue();
+  });
+
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await putSeen;
+
+  // Refocus and re-type "300" before releasing PUT, then type trailing "1" after save settles.
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('300');
+  await expect(custom).toBeFocused();
+
+  releasePut();
+  await expect(page.getByRole('status').filter({ hasText: 'Saved 1 setting' })).toBeVisible();
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('300');
+
+  await custom.pressSequentially('1');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveValue('3001');
+  await unsaved.getByRole('button', { name: 'Save' }).click();
+  await expect(unsaved).toBeHidden();
+  await page.reload();
+  await expect(custom).toHaveValue('3001');
+});
+
+test('external config update while custom cover size is focused syncs on blur', async ({ page }) => {
+  await open(page, '#/settings?section=lyrics_artwork');
+  const size = page.getByRole('combobox', { name: 'Cover size', exact: true });
+  const format = page.getByRole('combobox', { name: 'Cover format', exact: true });
+  const custom = page.getByRole('textbox', { name: 'Cover size, custom value' });
+
+  await size.selectOption('__custom__');
+  await custom.click();
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('501');
+  await custom.press('ControlOrMeta+a');
+  await custom.press('Backspace');
+  await custom.pressSequentially('5000');
+  await expect(custom).toBeFocused();
+
+  // Another client in the same test world updates cover_size and cover_format via API (delivered over SSE).
+  const res = await page.request.put('/api/v1/config', { data: { download: { cover_size: '1400x1400', cover_format: 'png' } } });
+  expect(res.ok()).toBe(true);
+  await expect(format).toHaveValue('png');
+  await expect(custom).toBeFocused();
+
+  // Blurring applies the deferred external update cleanly.
+  await custom.press('Tab');
+  await expect(custom).toBeHidden();
+  await expect(size).toHaveValue('1400x1400');
+});
