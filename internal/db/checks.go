@@ -126,6 +126,20 @@ func (s *Store) DoneFiles(ctx context.Context, kind domain.ResourceKind, id stri
 	return out, rows.Err()
 }
 
+// HasResumableSlots reports whether the record still has at least one
+// wanted (album) or listed (playlist), available audio slot in pending,
+// running, or failed state — matching the predicate used by ResumeOwners and
+// DueSlots (without the backoff timestamp filter).
+func (s *Store) HasResumableSlots(ctx context.Context, kind domain.ResourceKind, id string) (bool, error) {
+	join, err := slotJoin(kind)
+	if err != nil {
+		return false, err
+	}
+	var exists int
+	err = s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+join+` AND f.audio_state IN ('pending', 'running', 'failed'))`, id).Scan(&exists)
+	return exists == 1, err
+}
+
 // ResumeOwners lists who may still own resume checkpoints: records with at
 // least one wanted/listed available audio slot in pending, running or failed
 // state (as "<kind>:<id>"), and each queued or running run without a record

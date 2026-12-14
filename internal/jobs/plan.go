@@ -459,16 +459,22 @@ func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped b
 		return settled{}
 	}
 	var out settled
-	hasResumable := false
+	maybeResumable := false
 	for _, f := range files {
 		if f.LastRunID == job.ID && (f.AudioState == domain.AudioFailed || f.AudioState == domain.AudioGivenUp) {
 			out.failures++
 		}
 		if f.AudioState == domain.AudioPending || f.AudioState == domain.AudioRunning || f.AudioState == domain.AudioFailed {
-			hasResumable = true
+			maybeResumable = true
 		}
 	}
-	out.cleanResume = !hasResumable
+	if !maybeResumable {
+		out.cleanResume = true
+	} else if hasActive, err := m.store.HasResumableSlots(ctx, job.ResourceKind, job.ResourceID); err != nil {
+		logger.Error("check active resumable slots", "error", err)
+	} else {
+		out.cleanResume = !hasActive
+	}
 	return out
 }
 

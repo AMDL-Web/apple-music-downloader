@@ -1228,3 +1228,54 @@ func TestManagerCleansRecordArtifactsOnlyWhenNoResumableSlotsRemain(t *testing.T
 		t.Fatalf("cleaned after completion = %+v, want %+v", got, want)
 	}
 }
+
+// When a previously failed track is removed/unlisted from the record before
+// the retry runs, the retry finishes with zero active resumable slots and
+// cleans up the record's resume folder instead of letting the stale file row
+// block cleanup.
+func TestManagerCleansRecordArtifactsWhenFailedTrackIsUnlisted(t *testing.T) {
+	t.Parallel()
+	p := &recordProcessor{
+		dir:    t.TempDir(),
+		tracks: []string{"1", "2"},
+		outcome: func(s PlannedSlot) error {
+			if s.SongID == "2" {
+				return errors.New("transient cdn error")
+			}
+			return nil
+		},
+	}
+	cfg := config.Default()
+	cfg.Download.GiveUpAfterRuns = 3
+	m, store := newRecordManager(t, p, cfg)
+	ctx := context.Background()
+	startManager(t, m)
+
+	first := m.SubmitBatch(ctx, []string{"album|us|200"}, nil).Results[0]
+	if first.Job == nil {
+		t.Fatalf("submit = %+v, want a run", first)
+	}
+	if done := waitTerminal(t, m, first.Job.ID); done.Status != domain.JobFailed {
+		t.Fatalf("run 1 status = %s, want failed", done.Status)
+	}
+	if got := p.cleanedRecords(); len(got) != 0 {
+		t.Fatalf("cleaned after partial failure = %+v, want none", got)
+	}
+
+	// Track 2 is no longer listed on the next catalog read.
+	p.tracks = []string{"1"}
+	retry, err := m.DownloadRecord(ctx, RecordDownload{Kind: domain.ResourceAlbum, ID: "200", Now: true})
+	if err != nil || retry.Job == nil {
+		t.Fatalf("DownloadRecord = %+v, %v", retry, err)
+	}
+	if done := waitTerminal(t, m, retry.Job.ID); done.Status != domain.JobCompleted {
+		t.Fatalf("run 2 status = %s, want completed", done.Status)
+	}
+	if a, err := store.GetAlbum(ctx, "200"); err != nil || a.State != domain.RecordComplete {
+		t.Fatalf("album = %+v (%v), want complete", a, err)
+	}
+	want := []domain.ResourceRef{{Kind: domain.ResourceAlbum, ID: "200"}}
+	if got := p.cleanedRecords(); !slices.Equal(got, want) {
+		t.Fatalf("cleaned after failed track unlisted = %+v, want %+v", got, want)
+	}
+}

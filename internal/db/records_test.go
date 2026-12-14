@@ -619,4 +619,20 @@ func TestResumeOwnersExcludesCompletedAndInactiveRecords(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("ResumeOwners = %v, want %v", got, want)
 	}
+
+	// Removing the failed track from pl.1 drops it from both HasResumableSlots and ResumeOwners.
+	if has, err := store.HasResumableSlots(ctx, domain.ResourcePlaylist, "pl.1"); err != nil || !has {
+		t.Fatalf("HasResumableSlots(pl.1 before removal) = %v, %v; want true", has, err)
+	}
+	must(t, store.ApplyPlaylistRead(ctx, PlaylistRead{
+		Playlist:   domain.Playlist{ID: "pl.1", Name: "Failed Playlist"},
+		Tracks:     nil,
+		Storefront: "us", Now: now.Add(time.Minute),
+	}))
+	if has, err := store.HasResumableSlots(ctx, domain.ResourcePlaylist, "pl.1"); err != nil || has {
+		t.Fatalf("HasResumableSlots(pl.1 after removal) = %v, %v; want false", has, err)
+	}
+	if has, err := store.HasResumableSlots(ctx, domain.ResourceAlbum, "4"); err != nil || has {
+		t.Fatalf("HasResumableSlots(album 4 unlisted failed) = %v, %v; want false", has, err)
+	}
 }
