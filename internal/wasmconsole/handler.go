@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -96,41 +95,48 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed := map[string]bool{
-		"index.html":         true,
-		manifest.LoaderFile:  true,
-		manifest.BootJSFile:  true,
-		manifest.BootCSSFile: true,
+	allowed := map[string]string{
+		"index.html":         "index.html",
+		manifest.LoaderFile:  manifest.LoaderFile,
+		manifest.BootJSFile:  manifest.BootJSFile,
+		manifest.BootCSSFile: manifest.BootCSSFile,
 	}
 	if manifest.IconFile != "" {
-		allowed[manifest.IconFile] = true
+		allowed[manifest.IconFile] = manifest.IconFile
 	}
-	if !allowed[name] {
+	trustedName, ok := allowed[name]
+	if !ok {
 		h.Set("Cache-Control", "no-store")
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 
-	fullPath := filepath.Join(dir, name)
-	body, err := os.ReadFile(fullPath)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		h.Set("Cache-Control", "no-store")
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	ctype := contentTypes[path.Ext(name)]
+	defer root.Close()
+	body, err := root.ReadFile(trustedName)
+	if err != nil {
+		h.Set("Cache-Control", "no-store")
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	ctype := contentTypes[path.Ext(trustedName)]
 	if ctype == "" {
 		ctype = "application/octet-stream"
 	}
 	h.Set("Content-Type", ctype)
-	if name == "index.html" {
+	if trustedName == "index.html" {
 		h.Set("Cache-Control", "no-cache")
 	} else {
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	sum := sha256.Sum256(body)
 	h.Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
-	http.ServeContent(w, r, name, time.Time{}, strings.NewReader(string(body)))
+	http.ServeContent(w, r, trustedName, time.Time{}, strings.NewReader(string(body)))
 }
 
 func (m *Manager) serveWASM(w http.ResponseWriter, r *http.Request, dir string, manifest Manifest) {
@@ -147,9 +153,17 @@ func (m *Manager) serveWASM(w http.ResponseWriter, r *http.Request, dir string, 
 		etagBase = manifest.WASMFile
 	}
 
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		h.Set("Cache-Control", "no-store")
+		http.Error(w, "wasm binary unavailable", http.StatusNotFound)
+		return
+	}
+	defer root.Close()
+
 	// Prefer Brotli if a pre-compressed .br file is present and accepted.
 	if manifest.WASMBrotli != "" && r.Header.Get("Range") == "" && acceptsEncoding(r.Header.Values("Accept-Encoding"), "br") {
-		if f, err := os.Open(filepath.Join(dir, manifest.WASMBrotli)); err == nil {
+		if f, err := root.Open(manifest.WASMBrotli); err == nil {
 			defer f.Close()
 			h.Set("Content-Encoding", "br")
 			h.Set("ETag", `"`+etagBase+`-br"`)
@@ -158,8 +172,7 @@ func (m *Manager) serveWASM(w http.ResponseWriter, r *http.Request, dir string, 
 		}
 	}
 
-	gzPath := filepath.Join(dir, manifest.WASMGzipFile)
-	f, err := os.Open(gzPath)
+	f, err := root.Open(manifest.WASMGzipFile)
 	if err != nil {
 		h.Set("Cache-Control", "no-store")
 		http.Error(w, "wasm binary unavailable", http.StatusNotFound)

@@ -48,13 +48,16 @@ func (s *Server) installWASMConsole(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) redirectToConsole(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Cookie")
 	w.Header().Set("Cache-Control", "no-store")
+	target := "console/"
 	if s.wasmConsole != nil && s.wasmConsole.Ready() {
 		if c, err := r.Cookie(wasmconsole.PreferenceCookie); err == nil && c.Value == "wasm" {
-			http.Redirect(w, r, "/wasm/", http.StatusFound)
-			return
+			target = "wasm/"
 		}
 	}
-	http.Redirect(w, r, "/console/", http.StatusFound)
+	// Use a relative Location so reverse proxies serving AMDL under a subpath
+	// (e.g. https://nas.example/amdl/ -> /) keep the deployment prefix.
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusFound)
 }
 
 func redirectWASMRoot(w http.ResponseWriter, _ *http.Request) {

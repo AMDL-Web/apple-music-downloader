@@ -35,6 +35,8 @@ func TestLoadEnvParsesTypedOverrides(t *testing.T) {
 		"AMDL_CONFIG=/etc/amdl/config.yaml",
 		"AMDL_HOOKS_CONFIG=/etc/amdl/hooks.yaml",
 		"AMDL_URL=http://nas:18080",
+		"AMDL_WASM_DIR=/opt/amdl/wasm",
+		"AMDL_WASM_BASE_URL=https://mirror.example/releases",
 		"HOME=/root",
 	}
 	entries, overrides, err := LoadEnv(environ)
@@ -95,6 +97,8 @@ func TestUnreadEnvNamesOnlyUnknownAMDLVariables(t *testing.T) {
 		"AMDL_CONFIG=/etc/amdl/config.yaml",
 		"AMDL_HOOKS_CONFIG=/etc/amdl/hooks.yaml",
 		"AMDL_URL=http://nas:18080",
+		"AMDL_WASM_DIR=/opt/amdl/wasm",
+		"AMDL_WASM_BASE_URL=https://mirror.example/releases",
 		"HOME=/root",
 	}
 	want := []string{"AMDL_LISTEN", "AMDL_RUNTIME_CONFIG"}

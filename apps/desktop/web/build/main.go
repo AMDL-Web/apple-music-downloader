@@ -15,6 +15,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -56,6 +57,10 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		return err
 	}
 	root = filepath.Dir(root)
+
+	if err := verifyOwnedOutputDir(outDir); err != nil {
+		return err
+	}
 
 	tmpDir, err := os.MkdirTemp("", "amdl-wasm-build-")
 	if err != nil {
@@ -204,16 +209,8 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		files[brFile] = brBytes
 	}
 
-	if err := os.RemoveAll(outDir); err != nil {
+	if err := publishBundleDir(outDir, files); err != nil {
 		return err
-	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return err
-	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(outDir, name), body, 0o644); err != nil {
-			return err
-		}
 	}
 	if _, err := wasmconsole.LoadManifest(outDir); err != nil {
 		return fmt.Errorf("verify built manifest: %w", err)
@@ -233,6 +230,112 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 func hashedName(prefix, ext string, body []byte) string {
 	sum := sha256.Sum256(body)
 	return prefix + "." + hex.EncodeToString(sum[:6]) + ext
+}
+
+// verifyOwnedOutputDir refuses to overwrite or delete outDir when it already
+// exists with files that do not belong to a previously built WASM console
+// bundle, or when outDir points to the filesystem root or current working
+// directory.
+func verifyOwnedOutputDir(outDir string) error {
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		return fmt.Errorf("resolve output dir: %w", err)
+	}
+	if absOut == filepath.Dir(absOut) {
+		return fmt.Errorf("refusing to write bundle to filesystem root %q", outDir)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if absWD, err := filepath.Abs(wd); err == nil && absOut == absWD {
+			return fmt.Errorf("refusing to overwrite working directory %q with bundle output", outDir)
+		}
+	}
+	info, err := os.Lstat(absOut)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect output dir %q: %w", outDir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("output path %q exists and is not a directory", outDir)
+	}
+	entries, err := os.ReadDir(absOut)
+	if err != nil {
+		return fmt.Errorf("read output dir %q: %w", outDir, err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	manifest, err := wasmconsole.LoadManifest(absOut)
+	if err != nil {
+		return fmt.Errorf("refusing to overwrite non-empty directory %q without a valid %s", outDir, wasmconsole.ManifestName)
+	}
+	known := map[string]bool{
+		"index.html":             true,
+		wasmconsole.ManifestName: true,
+		manifest.WASMFile:        true,
+		manifest.WASMGzipFile:    true,
+		manifest.LoaderFile:      true,
+		manifest.BootJSFile:      true,
+		manifest.BootCSSFile:     true,
+	}
+	if manifest.WASMBrotli != "" {
+		known[manifest.WASMBrotli] = true
+	}
+	if manifest.IconFile != "" {
+		known[manifest.IconFile] = true
+	}
+	for _, e := range entries {
+		if e.IsDir() || !known[e.Name()] {
+			return fmt.Errorf("refusing to overwrite directory %q containing unrelated entry %q", outDir, e.Name())
+		}
+	}
+	return nil
+}
+
+func publishBundleDir(outDir string, files map[string][]byte) error {
+	if err := verifyOwnedOutputDir(outDir); err != nil {
+		return err
+	}
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		return err
+	}
+	parent := filepath.Dir(absOut)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(parent, ".wasm-build-stage-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stageDir)
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(stageDir, name), body, 0o644); err != nil {
+			return err
+		}
+	}
+	if _, err := wasmconsole.LoadManifest(stageDir); err != nil {
+		return fmt.Errorf("verify staged manifest: %w", err)
+	}
+	backupDir := filepath.Join(parent, ".wasm-build-prev-"+filepath.Base(stageDir))
+	hadPrev := false
+	if _, err := os.Lstat(absOut); err == nil {
+		if err := os.Rename(absOut, backupDir); err != nil {
+			return fmt.Errorf("move previous bundle dir aside: %w", err)
+		}
+		hadPrev = true
+	}
+	if err := os.Rename(stageDir, absOut); err != nil {
+		if hadPrev {
+			_ = os.Rename(backupDir, absOut)
+		}
+		return fmt.Errorf("publish bundle dir: %w", err)
+	}
+	if hadPrev {
+		_ = os.RemoveAll(backupDir)
+	}
+	return nil
 }
 
 func writeTarGz(archivePath string, files map[string][]byte) error {

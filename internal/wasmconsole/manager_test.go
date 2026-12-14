@@ -277,3 +277,81 @@ func TestIsReleaseVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallPreservesUnrecognizedCurrentDir(t *testing.T) {
+	t.Parallel()
+	managed := t.TempDir()
+	curDir := filepath.Join(managed, "current")
+	if err := os.MkdirAll(curDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(curDir, "important.txt")
+	if err := os.WriteFile(foreign, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(Options{
+		Version:    "v2.6.0",
+		ManagedDir: managed,
+		BaseURL:    "http://127.0.0.1:1",
+	})
+	defer mgr.Close()
+
+	if err := mgr.install(context.Background()); err == nil || !strings.Contains(err.Error(), "unrecognized") {
+		t.Fatalf("install over unrecognized dir error = %v, want unrecognized error", err)
+	}
+	got, err := os.ReadFile(foreign)
+	if err != nil || string(got) != "keep me" {
+		t.Fatalf("foreign file damaged: data=%q err=%v", got, err)
+	}
+}
+
+func TestValidateBaseURLRejectsNonLoopbackHTTP(t *testing.T) {
+	t.Parallel()
+	for _, okURL := range []string{
+		DefaultBaseURL,
+		"https://mirror.example.com/releases",
+		"http://127.0.0.1:8080",
+		"http://localhost:8080/dl",
+		"http://[::1]:8080",
+	} {
+		if err := validateBaseURL(okURL); err != nil {
+			t.Errorf("validateBaseURL(%q) unexpected error: %v", okURL, err)
+		}
+	}
+	for _, badURL := range []string{
+		"http://mirror.example.com/releases",
+		"http://192.168.1.10:8080",
+		"ftp://mirror.example.com/releases",
+	} {
+		if err := validateBaseURL(badURL); err == nil {
+			t.Errorf("validateBaseURL(%q) = nil, want error", badURL)
+		}
+	}
+}
+
+func TestExtractTarGzRejectsZipSlip(t *testing.T) {
+	t.Parallel()
+	for _, badEntry := range []string{"../evil.js", "/etc/passwd", `sub\evil.js`, "a/b/c.js"} {
+		archivePath := filepath.Join(t.TempDir(), "bad.tar.gz")
+		f, err := os.Create(archivePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := gzip.NewWriter(f)
+		tw := tar.NewWriter(zw)
+		if err := tw.WriteHeader(&tar.Header{Name: badEntry, Mode: 0o644, Size: 4}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("evil")); err != nil {
+			t.Fatal(err)
+		}
+		_ = tw.Close()
+		_ = zw.Close()
+		_ = f.Close()
+
+		if err := extractTarGz(archivePath, t.TempDir()); err == nil {
+			t.Errorf("extractTarGz(%q) = nil, want error", badEntry)
+		}
+	}
+}

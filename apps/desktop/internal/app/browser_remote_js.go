@@ -4,7 +4,6 @@ package app
 
 import (
 	"os"
-	"strings"
 	"syscall/js"
 )
 
@@ -15,27 +14,21 @@ const (
 	classicConsoleRelTo = "../console/"
 )
 
-// browserRemoteURL reads ?remote= from window.location.search in WASM builds,
-// resolving same-origin shorthands against window.location.origin. When hosted
-// under /wasm/ (AMDL_WASM_CONSOLE=1), it defaults to the parent server root
-// above /wasm/ so reverse-proxy subpaths work without query parameters.
+// browserRemoteURL computes the backend URL for js/wasm builds. When hosted
+// under /wasm/ (AMDL_WASM_CONSOLE=1), it always locks to the same-origin
+// parent above /wasm/ (ignoring ?remote= overrides). In standalone dev/preview
+// builds, it honors ?remote= from window.location.search.
 func browserRemoteURL() string {
 	loc := js.Global().Get("location")
 	if loc.IsUndefined() || loc.IsNull() {
 		return ""
 	}
-	search := loc.Get("search").String()
-	origin := loc.Get("origin").String()
-	if remote := resolveBrowserRemote(search, origin); remote != "" {
-		return remote
-	}
-	if os.Getenv("AMDL_WASM_CONSOLE") == "1" {
-		if base := resolveBrowserConsoleBase(loc.Get("href").String()); base != "" {
-			return base
-		}
-		return strings.TrimRight(origin, "/")
-	}
-	return ""
+	return resolveBrowserTarget(
+		loc.Get("href").String(),
+		loc.Get("search").String(),
+		loc.Get("origin").String(),
+		os.Getenv("AMDL_WASM_CONSOLE") == "1",
+	)
 }
 
 func loadBrowserTheme() string {

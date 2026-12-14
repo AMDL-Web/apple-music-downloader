@@ -54,6 +54,30 @@ func TestResolveBrowserConsoleBase(t *testing.T) {
 	}
 }
 
+func TestResolveBrowserTargetIgnoresQueryInHostedConsole(t *testing.T) {
+	t.Parallel()
+	// Hosted /wasm/ MUST ignore ?remote= so crafted links cannot divert credentials.
+	got := resolveBrowserTarget(
+		"https://nas.example/amdl/wasm/?remote=https://evil.example",
+		"?remote=https://evil.example",
+		"https://nas.example",
+		true,
+	)
+	if got != "https://nas.example/amdl" {
+		t.Fatalf("hosted resolveBrowserTarget = %q, want https://nas.example/amdl", got)
+	}
+	// Non-hosted dev preview still honors ?remote=.
+	gotDev := resolveBrowserTarget(
+		"http://localhost:18429/?remote=http://127.0.0.1:18570",
+		"?remote=http://127.0.0.1:18570",
+		"http://localhost:18429",
+		false,
+	)
+	if gotDev != "http://127.0.0.1:18570" {
+		t.Fatalf("dev resolveBrowserTarget = %q, want http://127.0.0.1:18570", gotDev)
+	}
+}
+
 func TestResolveBrowserOptions(t *testing.T) {
 	t.Parallel()
 

@@ -12,8 +12,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +31,7 @@ const (
 	maxFileBytes     = 64 << 20 // single extracted file ceiling
 	maxTotalBytes    = 80 << 20 // total extracted directory ceiling
 	checksumMaxBytes = 256 << 10
+	managedMarker    = ".amdl-wasm-managed"
 )
 
 // State describes the availability of the Beta WASM console on this server.
@@ -380,10 +383,55 @@ func (m *Manager) client() *http.Client {
 	return &http.Client{
 		Transport: tr,
 		Timeout:   10 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if err := validateDownloadURL(req.URL); err != nil {
+				return err
+			}
+			return nil
+		},
 	}
 }
 
+func validateBaseURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid wasm mirror base URL %q: %w", raw, err)
+	}
+	return validateDownloadURL(u)
+}
+
+func validateDownloadURL(u *url.URL) error {
+	if u == nil || u.Host == "" {
+		return fmt.Errorf("wasm download URL missing host")
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(u.Scheme, "http") && isLoopbackHost(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("wasm download URL must use https (got %s://%s)", u.Scheme, u.Host)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
+}
+
 func (m *Manager) install(ctx context.Context) error {
+	if err := validateBaseURL(m.baseURL); err != nil {
+		return err
+	}
+	curDir := filepath.Join(m.managedDir, "current")
+	if err := verifyOwnedCurrentDir(curDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(m.managedDir, 0o755); err != nil {
 		return fmt.Errorf("create wasm directory: %w", err)
 	}
@@ -489,9 +537,14 @@ func (m *Manager) install(ctx context.Context) error {
 	if m.version != "" && m.version != "dev" && manifest.Version != m.version {
 		return fmt.Errorf("bundle version %q does not match backend version %q", manifest.Version, m.version)
 	}
+	if err := os.WriteFile(filepath.Join(stageDir, managedMarker), []byte("amdl-wasm-console\n"), 0o644); err != nil {
+		return fmt.Errorf("write ownership marker: %w", err)
+	}
 
-	// 4. Atomically replace managedDir/current.
-	curDir := filepath.Join(m.managedDir, "current")
+	// 4. Re-verify ownership and atomically replace managedDir/current.
+	if err := verifyOwnedCurrentDir(curDir); err != nil {
+		return err
+	}
 	prevDir := filepath.Join(m.managedDir, ".prev-"+fmt.Sprintf("%d", time.Now().UnixNano()))
 	hadPrev := false
 	if _, err := os.Stat(curDir); err == nil {
@@ -508,6 +561,58 @@ func (m *Manager) install(ctx context.Context) error {
 	}
 	if hadPrev {
 		_ = os.RemoveAll(prevDir)
+	}
+	return nil
+}
+
+// verifyOwnedCurrentDir refuses to replace or delete curDir if it already
+// exists with non-empty contents that do not belong to an AMDL-managed WASM
+// bundle.
+func verifyOwnedCurrentDir(curDir string) error {
+	info, err := os.Lstat(curDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", curDir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to replace existing non-directory at %s", curDir)
+	}
+	entries, err := os.ReadDir(curDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", curDir, err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(curDir, managedMarker)); err == nil {
+		return nil
+	}
+	manifest, err := LoadManifest(curDir)
+	if err != nil {
+		return fmt.Errorf("refusing to replace unrecognized directory %s (missing AMDL wasm manifest)", curDir)
+	}
+	known := map[string]bool{
+		"index.html":          true,
+		ManifestName:          true,
+		managedMarker:         true,
+		manifest.WASMFile:     true,
+		manifest.WASMGzipFile: true,
+		manifest.LoaderFile:   true,
+		manifest.BootJSFile:   true,
+		manifest.BootCSSFile:  true,
+	}
+	if manifest.WASMBrotli != "" {
+		known[manifest.WASMBrotli] = true
+	}
+	if manifest.IconFile != "" {
+		known[manifest.IconFile] = true
+	}
+	for _, e := range entries {
+		if e.IsDir() || !known[e.Name()] {
+			return fmt.Errorf("refusing to replace directory %s containing unrecognized entry %q", curDir, e.Name())
+		}
 	}
 	return nil
 }
@@ -560,6 +665,13 @@ func extractTarGz(archivePath, dstDir string) error {
 		return err
 	}
 	defer zr.Close()
+	root, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dstClean := filepath.Clean(dstDir) + string(os.PathSeparator)
+
 	tr := tar.NewReader(zr)
 	var total int64
 	for {
@@ -576,14 +688,21 @@ func extractTarGz(archivePath, dstDir string) error {
 		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("unsupported tar entry type %q for %s", hdr.Typeflag, hdr.Name)
 		}
-		base := filepath.Base(filepath.Clean(hdr.Name))
-		if !isSafeAssetName(base) {
+		if strings.Contains(hdr.Name, `\`) {
 			return fmt.Errorf("unsafe archive path %q", hdr.Name)
 		}
 		// Only accept flat files or a single leading folder (e.g. amdl-wasm_vX.Y.Z/<file>).
-		clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(hdr.Name)), "./")
-		if strings.Count(clean, "/") > 1 || strings.HasPrefix(clean, "../") {
+		clean := strings.TrimPrefix(path.Clean(hdr.Name), "./")
+		if path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Count(clean, "/") > 1 {
 			return fmt.Errorf("unexpected nested archive path %q", hdr.Name)
+		}
+		base := path.Base(clean)
+		if !isSafeAssetName(base) {
+			return fmt.Errorf("unsafe archive path %q", hdr.Name)
+		}
+		destPath := filepath.Clean(filepath.Join(dstDir, base))
+		if !strings.HasPrefix(destPath, dstClean) {
+			return fmt.Errorf("archive path escapes destination: %q", hdr.Name)
 		}
 		if hdr.Size < 0 || hdr.Size > maxFileBytes {
 			return fmt.Errorf("file %s exceeds size limit", base)
@@ -592,7 +711,7 @@ func extractTarGz(archivePath, dstDir string) error {
 		if total > maxTotalBytes {
 			return fmt.Errorf("extracted bundle exceeds size limit")
 		}
-		out, err := os.OpenFile(filepath.Join(dstDir, base), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		out, err := root.OpenFile(base, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			return err
 		}

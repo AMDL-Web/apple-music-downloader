@@ -90,10 +90,12 @@ if [ "$(id -u)" = "0" ]; then
         *) own_path "$DB_DIR" ;;
     esac
     own_path "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm" "$DB_PATH-journal"
-    # Native Apple Music account state, FairPlay key cache, and usertoken copy.
+    # Native Apple Music account state, FairPlay key cache, usertoken copy, and
+    # on-demand Beta WASM console bundle.
     own_tree "$DB_DIR/accounts"
     own_tree "$DB_DIR/keys"
     own_tree "$DB_DIR/usertoken"
+    own_tree "$DB_DIR/wasm"
     own_tree /app/data/tmp
 
     if [ -d "$DOWNLOADS_DIR" ] && ! su-exec "$PUID:$PGID" test -w "$DOWNLOADS_DIR"; then

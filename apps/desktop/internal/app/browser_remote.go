@@ -53,6 +53,21 @@ func resolveBrowserOptions(opts Options, goos string, readRemote func() string) 
 	return opts
 }
 
+// resolveBrowserTarget computes the backend base URL for a js/wasm page.
+// When isConsole is true (hosted under /wasm/ with AMDL_WASM_CONSOLE=1), it
+// locks strictly to the same-origin parent above /wasm/ and ignores any
+// ?remote= query parameter so crafted links cannot divert credentials to a
+// third-party host.
+func resolveBrowserTarget(pageHref, rawQuery, pageOrigin string, isConsole bool) string {
+	if isConsole {
+		if base := resolveBrowserConsoleBase(pageHref); base != "" {
+			return base
+		}
+		return strings.TrimRight(strings.TrimSpace(pageOrigin), "/")
+	}
+	return resolveBrowserRemote(rawQuery, pageOrigin)
+}
+
 // resolveBrowserConsoleBase derives the backend API root from a /wasm/ page
 // URL (resolving "../" so reverse-proxy subpaths like https://host/amdl/wasm/
 // map cleanly to https://host/amdl).

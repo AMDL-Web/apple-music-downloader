@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"amdl/internal/wasmconsole"
@@ -50,31 +51,37 @@ func TestWASMConsoleRoutesAndPreferenceRedirect(t *testing.T) {
 	})
 	routes := newServer(t, Deps{Console: consoleStub, WASMConsole: wasmStub}).Routes()
 
-	// 1. Cookie requests wasm, but bundle is not ready -> safely falls back to /console/.
+	// 1. Cookie requests wasm, but bundle is not ready -> safely falls back to relative console/.
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: wasmconsole.PreferenceCookie, Value: "wasm"})
 	rec := httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/console/" {
-		t.Fatalf("GET / (unready wasm cookie) = %d loc=%q, want 302 /console/", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "console/" {
+		t.Fatalf("GET / (unready wasm cookie) = %d loc=%q, want 302 console/", rec.Code, rec.Header().Get("Location"))
 	}
 
-	// 2. Once ready, cookie=wasm redirects / to /wasm/; cookie=console redirects to /console/.
+	// 2. Once ready, cookie=wasm redirects / to relative wasm/ (preserving proxy prefix);
+	// cookie=console redirects to relative console/.
 	wasmStub.ready = true
 	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: wasmconsole.PreferenceCookie, Value: "wasm"})
 	rec = httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/wasm/" {
-		t.Fatalf("GET / (ready wasm cookie) = %d loc=%q, want 302 /wasm/", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "wasm/" {
+		t.Fatalf("GET / (ready wasm cookie) = %d loc=%q, want 302 wasm/", rec.Code, rec.Header().Get("Location"))
+	}
+	proxyBase, _ := url.Parse("https://nas.example/amdl/")
+	locRef, _ := url.Parse(rec.Header().Get("Location"))
+	if got := proxyBase.ResolveReference(locRef).String(); got != "https://nas.example/amdl/wasm/" {
+		t.Fatalf("proxied redirect resolved to %q, want https://nas.example/amdl/wasm/", got)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: wasmconsole.PreferenceCookie, Value: "console"})
 	rec = httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/console/" {
-		t.Fatalf("GET / (console cookie) = %d loc=%q, want 302 /console/", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "console/" {
+		t.Fatalf("GET / (console cookie) = %d loc=%q, want 302 console/", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// 3. /wasm redirects to wasm/, /wasm/ serves the handler.
