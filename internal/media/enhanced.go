@@ -182,6 +182,10 @@ func acquirePermitSpan(ctx context.Context, logger *slog.Logger, sem *limits.Sem
 // holds the in-flight permit. The in-flight permit is returned held, in
 // selected.releaseInFlight, until decryption has consumed the bytes.
 func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
+	return d.downloadSelectedEnhancedMediaWithBackend(ctx, d.backend(), selected, codec, owner, outPath, keys, set)
+}
+
+func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Context, backend mediaBackend, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
 	codecName := strings.ToUpper(codec)
 	var cdnWatch *cdnActivityWatchdog
 	onProgress := func(done, total int64) {
@@ -209,7 +213,7 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 	media, err := func() (encryptedMedia, error) {
 		defer cdnWatch.stop()
 		defer releaseDownload()
-		return d.backend().fetch(ctx, fetchRequest{
+		return backend.fetch(ctx, fetchRequest{
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
 			estimatedBytes: selected.estimatedBytes,
 			songID:         selected.songID, keys: selected.info.Keys, keyWait: keys,

@@ -260,6 +260,13 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 			runErr = err
 		}
 		rest = m.settleRecordRun(context.Background(), job, stopped, runErr)
+		// Run cleanup before finalizeLogged marks the run terminal, while
+		// ActiveRunID still blocks any concurrent run of the same record.
+		if rest.cleanResume {
+			if cleaner, ok := m.processor.(RecordCleaner); ok {
+				cleaner.CleanupRecordArtifacts(job.ResourceKind, job.ResourceID)
+			}
+		}
 	}
 	settledFailures := rest.failures
 	// The reload carries the item counters the terminal decision and the

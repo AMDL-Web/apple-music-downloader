@@ -12,8 +12,8 @@ import (
 )
 
 // RecordCleaner is an optional processor capability: it removes the resume
-// checkpoints a record's runs leave for its next run, when the record is
-// deleted.
+// checkpoints a record's runs leave for its next run, once the record has no
+// remaining resumable slots or is deleted.
 type RecordCleaner interface {
 	CleanupRecordArtifacts(kind domain.ResourceKind, id string)
 }

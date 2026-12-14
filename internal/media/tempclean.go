@@ -60,10 +60,11 @@ func hasTempArtifactPrefix(name string) bool {
 	return false
 }
 
-// CleanupStaleResume removes the resume checkpoint folders under dir whose
-// owner is not in owners: a record deleted, or a one-off run gone, while the
-// server was down. Owners are what resumeOwner returns (the record's
-// "<kind>:<id>", or a station run's id). Removal errors are logged.
+// CleanupStaleResume removes resume checkpoint folders under dir whose owner
+// is not in owners (completed records, deleted records, or finished one-off
+// runs) as well as empty folders of live owners that hold no checkpoints.
+// Owners are what resumeOwner returns (the record's "<kind>:<id>", or a
+// one-off run's id). Removal errors are logged.
 func CleanupStaleResume(dir string, owners []string, logger *slog.Logger) {
 	if dir == "" {
 		return
@@ -78,10 +79,18 @@ func CleanupStaleResume(dir string, owners []string, logger *slog.Logger) {
 	}
 	removed := 0
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), resumeOwnerPrefix) || live[entry.Name()] {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), resumeOwnerPrefix) {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
+		if live[entry.Name()] {
+			// A live owner's empty folder has no checkpoint files to resume;
+			// os.Remove only succeeds when the directory is empty.
+			if err := os.Remove(path); err == nil {
+				removed++
+			}
+			continue
+		}
 		if err := os.RemoveAll(path); err != nil {
 			if logger != nil {
 				logger.Warn("remove stale resume checkpoints", "path", path, "error", err)

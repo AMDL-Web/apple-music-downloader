@@ -37,8 +37,21 @@ type recordProcessor struct {
 	hold    chan struct{}
 	started chan domain.Job
 
-	mu    sync.Mutex
-	plans []Plan
+	mu      sync.Mutex
+	plans   []Plan
+	cleaned []domain.ResourceRef
+}
+
+func (p *recordProcessor) CleanupRecordArtifacts(kind domain.ResourceKind, id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cleaned = append(p.cleaned, domain.ResourceRef{Kind: kind, ID: id})
+}
+
+func (p *recordProcessor) cleanedRecords() []domain.ResourceRef {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]domain.ResourceRef(nil), p.cleaned...)
 }
 
 var errUnavailableCodec = errors.New("codec not offered")
@@ -1143,5 +1156,75 @@ func TestSongLinkOfAHeldSongAnswersAtOnce(t *testing.T) {
 	waitTerminal(t, m, other.Job.ID)
 	if f := fileState(t, store, "100", "2", domain.SlotMain); f.AudioState != domain.AudioDone {
 		t.Fatalf("song 2 = %s, want done", f.AudioState)
+	}
+}
+
+// Completed record runs clean up the record's resume artifacts once no
+// resumable (pending, running, or failed) audio slots remain, while partial
+// failures, pauses, and covers/lyrics runs with a failed track in backoff keep
+// the record's checkpoints intact.
+func TestManagerCleansRecordArtifactsOnlyWhenNoResumableSlotsRemain(t *testing.T) {
+	t.Parallel()
+	var failTrack2 sync.Mutex
+	shouldFail := true
+	p := &recordProcessor{
+		dir:    t.TempDir(),
+		tracks: []string{"1", "2"},
+		outcome: func(s PlannedSlot) error {
+			failTrack2.Lock()
+			defer failTrack2.Unlock()
+			if s.SongID == "2" && shouldFail {
+				return errors.New("transient cdn error")
+			}
+			return nil
+		},
+	}
+	cfg := config.Default()
+	cfg.Download.GiveUpAfterRuns = 3
+	m, store := newRecordManager(t, p, cfg)
+	ctx := context.Background()
+	startManager(t, m)
+
+	// Run 1: track 1 completes, track 2 fails (stays failed in backoff) -> must NOT clean.
+	first := m.SubmitBatch(ctx, []string{"album|us|100"}, nil).Results[0]
+	if first.Job == nil {
+		t.Fatalf("submit = %+v, want a run", first)
+	}
+	if done := waitTerminal(t, m, first.Job.ID); done.Status != domain.JobFailed {
+		t.Fatalf("run 1 status = %s, want failed", done.Status)
+	}
+	if got := p.cleanedRecords(); len(got) != 0 {
+		t.Fatalf("cleaned after partial failure = %+v, want none", got)
+	}
+
+	// Covers reset while track 2 is still failed in backoff -> must NOT clean.
+	covRes, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceAlbum, ID: "100", What: ResetCovers})
+	if err != nil || covRes.Run == nil {
+		t.Fatalf("Reset(covers) = %+v, %v", covRes, err)
+	}
+	if done := waitTerminal(t, m, covRes.Run.ID); done.Status != domain.JobCompleted {
+		t.Fatalf("covers run status = %s, want completed", done.Status)
+	}
+	if got := p.cleanedRecords(); len(got) != 0 {
+		t.Fatalf("cleaned after covers run with failed slot in backoff = %+v, want none", got)
+	}
+
+	// Run 2: track 2 now succeeds -> zero resumable slots remain -> MUST clean.
+	failTrack2.Lock()
+	shouldFail = false
+	failTrack2.Unlock()
+	retry, err := m.DownloadRecord(ctx, RecordDownload{Kind: domain.ResourceAlbum, ID: "100", Now: true})
+	if err != nil || retry.Job == nil {
+		t.Fatalf("DownloadRecord = %+v, %v", retry, err)
+	}
+	if done := waitTerminal(t, m, retry.Job.ID); done.Status != domain.JobCompleted {
+		t.Fatalf("run 2 status = %s, want completed", done.Status)
+	}
+	if a, err := store.GetAlbum(ctx, "100"); err != nil || a.State != domain.RecordComplete {
+		t.Fatalf("album = %+v (%v), want complete", a, err)
+	}
+	want := []domain.ResourceRef{{Kind: domain.ResourceAlbum, ID: "100"}}
+	if got := p.cleanedRecords(); !slices.Equal(got, want) {
+		t.Fatalf("cleaned after completion = %+v, want %+v", got, want)
 	}
 }

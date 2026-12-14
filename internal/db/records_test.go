@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -524,5 +525,98 @@ func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *test
 	must(t, err)
 	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeAll {
 		t.Fatalf("after override change, pending = %+v, want all", rows)
+	}
+}
+
+func TestResumeOwnersExcludesCompletedAndInactiveRecords(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	// Album 1: completed (all done) -> excluded.
+	_, err := store.AddAlbum(ctx, AlbumAdd{ID: "1", WantedAll: true, Source: domain.SourceManual, Now: now})
+	must(t, err)
+	must(t, store.ApplyAlbumRead(ctx, AlbumRead{
+		Album: domain.Album{ID: "1", Name: "Done Album", ReleaseTrackCount: 1},
+		Tracks: []domain.Track{
+			{AlbumID: "1", SongID: "s1", TrackNumber: 1, SongNumber: 1, Name: "T1"},
+		},
+		Storefront: "us", Now: now,
+	}))
+	must(t, store.MarkFileDone(ctx, mainSlot(domain.ResourceAlbum, "1", "s1"), FileOutcome{Codec: "alac", Path: "/music/1.m4a", Now: now}))
+
+	// Album 2: pending slot -> included.
+	_, err = store.AddAlbum(ctx, AlbumAdd{ID: "2", WantedAll: true, Source: domain.SourceManual, Now: now})
+	must(t, err)
+	must(t, store.ApplyAlbumRead(ctx, AlbumRead{
+		Album: domain.Album{ID: "2", Name: "Pending Album", ReleaseTrackCount: 1},
+		Tracks: []domain.Track{
+			{AlbumID: "2", SongID: "s2", TrackNumber: 1, SongNumber: 1, Name: "T2"},
+		},
+		Storefront: "us", Now: now,
+	}))
+
+	// Album 3: running slot -> included.
+	_, err = store.AddAlbum(ctx, AlbumAdd{ID: "3", WantedAll: true, Source: domain.SourceManual, Now: now})
+	must(t, err)
+	must(t, store.ApplyAlbumRead(ctx, AlbumRead{
+		Album: domain.Album{ID: "3", Name: "Running Album", ReleaseTrackCount: 1},
+		Tracks: []domain.Track{
+			{AlbumID: "3", SongID: "s3", TrackNumber: 1, SongNumber: 1, Name: "T3"},
+		},
+		Storefront: "us", Now: now,
+	}))
+	must(t, store.ClaimPath(ctx, mainSlot(domain.ResourceAlbum, "3", "s3"), "/music/3.m4a", "run-3", now))
+
+	// Album 4: failed slot whose track later became unavailable -> excluded.
+	_, err = store.AddAlbum(ctx, AlbumAdd{ID: "4", WantedAll: true, Source: domain.SourceManual, Now: now})
+	must(t, err)
+	must(t, store.ApplyAlbumRead(ctx, AlbumRead{
+		Album: domain.Album{ID: "4", Name: "Gone Track Album", ReleaseTrackCount: 1},
+		Tracks: []domain.Track{
+			{AlbumID: "4", SongID: "s4", TrackNumber: 1, SongNumber: 1, Name: "T4"},
+		},
+		Storefront: "us", Now: now,
+	}))
+	_, err = store.MarkFileFailed(ctx, mainSlot(domain.ResourceAlbum, "4", "s4"), FileFailure{Error: "boom", RunID: "r4", Now: now, GiveUpAfter: 3})
+	must(t, err)
+	must(t, store.ApplyAlbumRead(ctx, AlbumRead{
+		Album:      domain.Album{ID: "4", Name: "Gone Track Album", ReleaseTrackCount: 1},
+		Tracks:     nil,
+		Storefront: "us", Now: now.Add(time.Minute),
+	}))
+
+	// Playlist pl.1: active failed slot -> included.
+	_, err = store.AddPlaylist(ctx, PlaylistAdd{ID: "pl.1", Source: domain.SourceManual, Now: now})
+	must(t, err)
+	must(t, store.ApplyPlaylistRead(ctx, PlaylistRead{
+		Playlist:   domain.Playlist{ID: "pl.1", Name: "Failed Playlist"},
+		Tracks:     []domain.PlaylistTrack{{PlaylistID: "pl.1", SongID: "p1", Position: 1, Name: "P1"}},
+		Storefront: "us", Now: now,
+	}))
+	_, err = store.MarkFileFailed(ctx, mainSlot(domain.ResourcePlaylist, "pl.1", "p1"), FileFailure{Error: "boom", RunID: "rp1", Now: now, GiveUpAfter: 3})
+	must(t, err)
+
+	// Playlist pl.2: completed -> excluded.
+	_, err = store.AddPlaylist(ctx, PlaylistAdd{ID: "pl.2", Source: domain.SourceManual, Now: now})
+	must(t, err)
+	must(t, store.ApplyPlaylistRead(ctx, PlaylistRead{
+		Playlist:   domain.Playlist{ID: "pl.2", Name: "Done Playlist"},
+		Tracks:     []domain.PlaylistTrack{{PlaylistID: "pl.2", SongID: "p2", Position: 1, Name: "P2"}},
+		Storefront: "us", Now: now,
+	}))
+	must(t, store.MarkFileDone(ctx, mainSlot(domain.ResourcePlaylist, "pl.2", "p2"), FileOutcome{Codec: "alac", Path: "/music/p2.m4a", Now: now}))
+
+	// One-off runs: queued stays, completed excluded.
+	must(t, store.CreateJob(ctx, domain.Job{ID: "job-live", Input: "station", Type: "station", Storefront: "us", Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now}))
+	must(t, store.CreateJob(ctx, domain.Job{ID: "job-done", Input: "station", Type: "station", Storefront: "us", Status: domain.JobCompleted, CreatedAt: now, UpdatedAt: now}))
+
+	got, err := store.ResumeOwners(ctx)
+	must(t, err)
+	slices.Sort(got)
+	want := []string{"album:2", "album:3", "job-live", "playlist:pl.1"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ResumeOwners = %v, want %v", got, want)
 	}
 }

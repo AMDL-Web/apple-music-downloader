@@ -138,6 +138,38 @@ func TestDeleteRecordDropsRunsAndCheckpoints(t *testing.T) {
 	})
 }
 
+// Completing a record run removes its resume-job-* checkpoint folder under
+// TempDir (including any leftover checkpoint files from an earlier attempt).
+func TestCompletedRecordRunCleansResumeDir(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T) {
+		cfg := testConfig(t)
+		catalog := newCatalog()
+		catalog.addAlbum("200", "Clean Finish", "Artist", 2, 2, 1000, "")
+		h := newHarness(t, cfg, nil, catalog, nil)
+		h.start()
+
+		// Seed a leftover checkpoint inside the record's resume-job-* folder
+		// before the run completes (standing in for an empty folder left by
+		// cleanupResumableDownload or an earlier fallback attempt).
+		owner := recordCheckpointDir(cfg, domain.ResourceAlbum, "200")
+		if err := os.MkdirAll(owner, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(owner, "resume-leftover.mp4"), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		h.submit("https://music.apple.com/cn/album/clean-finish/200")
+		h.waitFor("the album downloaded", h.albumComplete("200"))
+		h.waitFor("the run ended", h.idle())
+
+		if _, err := os.Stat(owner); !os.IsNotExist(err) {
+			t.Fatalf("completed record kept its resume-job-* folder: %v", err)
+		}
+	})
+}
+
 // recordCheckpointDir is where media keeps a record's resume checkpoints: a
 // folder in the temp dir named for the record's owner key, which a restart
 // finds them by (media.CleanupStaleResume keeps the live owners').

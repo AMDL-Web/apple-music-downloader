@@ -378,6 +378,10 @@ type settled struct {
 	// unplanned is set when the run ended, not stopped, without planning its
 	// slots: it fails, and the record's backoff holds it back.
 	unplanned bool
+	// cleanResume is set when the record has no remaining resumable audio slots
+	// (pending, running, or failed), so its resume checkpoint folder can be
+	// removed before the run becomes terminal.
+	cleanResume bool
 }
 
 // settleRecordRun brings a finished record run's slots to rest, so the picker
@@ -452,13 +456,19 @@ func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped b
 	files, err := m.store.ListFiles(ctx, job.ResourceKind, job.ResourceID)
 	if err != nil {
 		logger.Error("count the run's failed slots", "error", err)
+		return settled{}
 	}
 	var out settled
+	hasResumable := false
 	for _, f := range files {
 		if f.LastRunID == job.ID && (f.AudioState == domain.AudioFailed || f.AudioState == domain.AudioGivenUp) {
 			out.failures++
 		}
+		if f.AudioState == domain.AudioPending || f.AudioState == domain.AudioRunning || f.AudioState == domain.AudioFailed {
+			hasResumable = true
+		}
 	}
+	out.cleanResume = !hasResumable
 	return out
 }
 

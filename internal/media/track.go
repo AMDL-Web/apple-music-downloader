@@ -567,11 +567,20 @@ func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config,
 // the retryable error so record slots retry instead of giving up immediately.
 func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishStage) error {
 	var lastErr, retryableErr error
+	var failedCheckpoints []string
 	notOffered := true
 	for i := range codecs {
-		done, err := r.runCodec(ctx, codecs, i, lastErr, set)
+		done, failedCP, err := r.runCodec(ctx, codecs, i, lastErr, set)
 		if done {
+			if err == nil {
+				for _, key := range failedCheckpoints {
+					r.media.discardCheckpoint(r.owner, key)
+				}
+			}
 			return err
+		}
+		if failedCP != "" {
+			failedCheckpoints = append(failedCheckpoints, failedCP)
 		}
 		if ctx.Err() != nil || errors.Is(err, db.ErrPathTaken) || isAccountFatalError(err) {
 			return err
