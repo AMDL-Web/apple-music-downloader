@@ -13,7 +13,10 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 
 	"amdl/internal/config"
+	"amdl/internal/logging"
 )
+
+const slowCoverFetchThreshold = 1500 * time.Millisecond
 
 // DefaultCoverTotalBudget is the default wall-clock budget for fetching a
 // track's cover across edge hedging, fresh-edge retries, and alternate URLs.
@@ -54,10 +57,13 @@ func WrapCoverTimeout(size string, cause error) error {
 }
 
 type coverFetchPolicy struct {
-	TotalBudget    time.Duration
-	AttemptTimeout time.Duration
-	StallTimeout   time.Duration
-	HedgeDelay     time.Duration
+	TotalBudget       time.Duration
+	AttemptTimeout    time.Duration
+	StallTimeout      time.Duration
+	HedgeDelay        time.Duration
+	ConnectHedgeDelay time.Duration
+	HeaderHedgeDelay  time.Duration
+	BodyHedgeDelay    time.Duration
 }
 
 // FetchCover downloads the first artwork in artworkURLs that answers,
@@ -120,7 +126,22 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 			RetryDelay:     c.retryDelay,
 			HTTPClient:     customClient,
 		}
-		data, _, err := cdnhttp.FetchCover(ctx, edge, candidates, opts)
+		maxHedges := c.coverMaxHedges
+		if maxHedges <= 0 {
+			maxHedges = defaultCoverMaxHedges
+		}
+		policy := cdnhttp.CoverPolicy{
+			StagedHedging:     edge != nil && c.coverPolicy.HedgeDelay == 0,
+			ConnectHedgeDelay: c.coverPolicy.ConnectHedgeDelay,
+			HeaderHedgeDelay:  c.coverPolicy.HeaderHedgeDelay,
+			BodyHedgeDelay:    c.coverPolicy.BodyHedgeDelay,
+			MaxHedges:         maxHedges,
+			HedgeBudget:       c.coverHedgeBudget,
+			OnFetchStats: func(s cdnhttp.CoverFetchStats) {
+				c.logSlowCoverFetch(ctx, s)
+			},
+		}
+		data, _, err := cdnhttp.FetchCoverWithPolicy(ctx, edge, candidates, opts, policy)
 		if err == nil && len(data) > 0 {
 			return data, nil
 		}
@@ -197,6 +218,26 @@ func parseCoverDims(size string) (int, int, bool) {
 		return 0, 0, false
 	}
 	return w, h, true
+}
+
+func (c *CatalogClient) logSlowCoverFetch(ctx context.Context, s cdnhttp.CoverFetchStats) {
+	if s.Hedges == 0 && s.Retries == 0 && !s.TimedOut && s.Total <= slowCoverFetchThreshold {
+		return
+	}
+	logging.FromContext(ctx, c.logger).Debug("cover fetch diagnostic",
+		"host", s.Host,
+		"size", s.Size,
+		"winner_ip", s.WinnerIP,
+		"primary_ip", s.PrimaryIP,
+		"hedge_ips", s.HedgeIPs,
+		"soft_demoted_ips", s.SoftDemotedIPs,
+		"attempts", s.Attempts,
+		"hedges", s.Hedges,
+		"retries", s.Retries,
+		"ttfb_ms", s.TTFB.Milliseconds(),
+		"total_ms", s.Total.Milliseconds(),
+		"bytes", s.Bytes,
+		"timed_out", s.TimedOut)
 }
 
 func formatArtworkURL(artworkURL, format, size string) string {
