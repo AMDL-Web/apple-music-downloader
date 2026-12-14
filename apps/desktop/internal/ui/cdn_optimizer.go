@@ -2,9 +2,11 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,6 +17,12 @@ import (
 )
 
 const mediaCDNConfigKey = "download.media_cdn_ip"
+
+var (
+	cdnHeightSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond}}
+	cdnFadeAnim     = ui.Animation{Duration: 220 * time.Millisecond, Ease: revealEase}
+	cdnBarSpring    = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
+)
 
 func (a *App) currentMediaCDNValue() string {
 	if draft, edited := a.set.edit.text[mediaCDNConfigKey]; edited {
@@ -157,274 +165,523 @@ func mediaCDNColdInk(speed float64) style.Color {
 	}
 }
 
+func mediaCDNProbeTooltip(hotTrack, coldTrack string) string {
+	var parts []string
+	if hotTrack != "" {
+		parts = append(parts, locales.CdnOptMetricHot()+": "+hotTrack)
+	}
+	if coldTrack != "" {
+		parts = append(parts, locales.CdnOptMetricCold()+": "+coldTrack)
+	}
+	return strings.Join(parts, "  ·  ")
+}
+
 // mediaCDNOptimizerDrawer renders the flush in-place edge discovery, live
 // hot+cold benchmark, horizontal recommended pool cards, and collapsible
 // measured-edge table directly beneath the download.media_cdn_ip field.
+//
+// Height changes (open/close, live node arrival, running->completed transition,
+// and node-table disclosure) are driven continuously by a critically damped
+// height spring, and the progress bar glides via an independent velocity-
+// preserving spring rather than tearing down on every poll snapshot.
 func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
-	openFn := func() bool {
+	c := ui.Current()
+	motionOn := func() bool {
+		return a.PageMotion && !c.Preferences().ReduceMotion
+	}
+	isOpen := func() bool {
 		_ = a.sig.revSettingsForm.Get()
 		return a.set.cdnOptOpen
 	}
-	ui.Show(openFn, func() {
-		type drawerKey struct {
-			running          bool
-			state            string
-			phase            string
-			done             int
-			total            int
-			currentIP        string
-			discovered       int
-			benchmarked      int
-			throughputTested bool
-			coldTested       bool
-			hotTrack         string
-			coldTrack        string
-			note             string
-			errMsg           string
-			presetCount      int
-			nodeCount        int
-			nodesOpen        bool
-			curVal           string
-			isOff            bool
+	isRunning := func() bool {
+		_ = a.sig.revConfig.Get()
+		return a.Store.Config.MediaCDNOptimize.Running()
+	}
+
+	initOpen := float32(0)
+	if ui.Untrack(isOpen) {
+		initOpen = 1
+	}
+	openProg := ui.NewAnimated(initOpen, cdnFadeAnim)
+	heightAnim := ui.NewAnimated(0, cdnHeightSpring)
+	barProg := ui.NewAnimated(0, cdnBarSpring)
+
+	// Track whether heightAnim has snapped to its initial open layout height
+	// when the drawer starts already open (e.g. headless screenshot / revisit).
+	startedOpen := ui.Untrack(isOpen)
+	var wasRunning bool
+	var lastBarTarget float32 = -1
+
+	ui.Effect(func() {
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revTune.Get()
+		running := a.Store.Config.MediaCDNOptimize.Running()
+		snap := a.Store.Config.MediaCDNOptimize.Snapshot
+		if running {
+			target := mediaCDNProgressRatio(snap)
+			if !wasRunning {
+				// Fresh run starts cleanly from near-zero without sweeping backward.
+				barProg.Jump(0.04)
+				lastBarTarget = 0.04
+			}
+			if target != lastBarTarget {
+				lastBarTarget = target
+				if motionOn() {
+					barProg.Animate(target, a.tune.slowed(cdnBarSpring))
+				} else {
+					barProg.Jump(target)
+				}
+			}
+		} else if wasRunning {
+			// Finish smoothly toward 100% as the bar exits.
+			if motionOn() {
+				barProg.Animate(1, a.tune.slowed(cdnBarSpring))
+			} else {
+				barProg.Jump(1)
+			}
+			lastBarTarget = 1
 		}
-		// Flush inside the Settings card: hairline divider on top, zero nested
-		// bordered outer box so inner cards share concentric radiusControl (8px).
-		ui.Column().Key("media-cdn-optimizer").Style(
-			style.Padding(4, 0, 2, 0),
-			style.Gap(12),
-			a.revealMotion(),
-		).Children(func() {
-			ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line))
-			ui.DynamicOn(func() drawerKey {
+		wasRunning = running
+	})
+
+	ui.Watch(isOpen, func(open, _ bool) {
+		if open {
+			startedOpen = false
+			if motionOn() {
+				openProg.Animate(1, a.tune.slowed(cdnFadeAnim))
+			} else {
+				openProg.Jump(1)
+			}
+		} else {
+			if motionOn() {
+				openProg.Animate(0, a.tune.slowed(cdnFadeAnim))
+				heightAnim.Animate(0, a.tune.slowed(cdnHeightSpring))
+			} else {
+				openProg.Jump(0)
+				heightAnim.Jump(0)
+			}
+		}
+	})
+
+	ui.Show(func() bool {
+		return isOpen() || heightAnim.Get() > 0.5 || openProg.Get() > 0.005
+	}, func() {
+		var innerSize ui.Reader[ui.Size]
+
+		clip := ui.Column().Key("media-cdn-optimizer").Style(
+			style.Overflow(style.Clip),
+			style.Width(style.Fill),
+			style.Height(func() style.Length {
+				open := isOpen()
+				if !motionOn() {
+					if open {
+						return style.Auto
+					}
+					return style.Px(0)
+				}
+				h := heightAnim.Get()
+				if h < 0 {
+					h = 0
+				}
+				return style.Px(h)
+			}),
+		)
+		clip.Children(func() {
+			inner := ui.Column().Style(
+				style.Width(style.Fill),
+				style.NoShrink(true),
+				style.Padding(4, 0, 2, 0),
+				style.Gap(12),
+			)
+			innerSize = inner.Size()
+
+			// Continuously spring clip height to match any natural inner content
+			// height change (open, live node arrival, running->completed, table toggle).
+			ui.Effect(func() {
+				_ = a.sig.revTune.Get()
+				open := isOpen()
+				h := innerSize.Get().Height
+				if !open || h <= 0 {
+					return
+				}
+				if !motionOn() || (startedOpen && heightAnim.Peek() == 0) {
+					startedOpen = false
+					heightAnim.Jump(h)
+					return
+				}
+				if math.Abs(float64(heightAnim.Target()-h)) > 0.5 || math.Abs(float64(heightAnim.Peek()-h)) > 0.5 {
+					heightAnim.Animate(h, a.tune.slowed(cdnHeightSpring))
+				}
+			})
+
+			inner.Children(func() {
+				// Top hairline fades in sync with openProg so nothing lingers on close.
+				ui.Box().Style(
+					style.Height(1),
+					style.Background(adaptiveInk.Line),
+					ui.LiveOpacity(func() float32 {
+						if !motionOn() {
+							return 1
+						}
+						return smoothstep(0.10, 0.55, openProg.Get())
+					}),
+				)
+
+				ui.Column().Style(
+					style.Width(style.Fill),
+					style.Gap(12),
+					ui.LiveOpacity(func() float32 {
+						if !motionOn() {
+							return 1
+						}
+						return smoothstep(0.12, 0.78, openProg.Get())
+					}),
+				).Children(func() {
+					// Tier 1: Status & actions toolbar (reactive text, zero full-subtree rebuild).
+					a.mediaCDNOptimizerHeader(off)
+
+					// Continuously mounted progress bar while running: fill glides via barProg.
+					ui.Show(isRunning, func() {
+						ui.Box().Key("cdn-opt-progress").Style(
+							style.Width(style.Fill),
+							style.Height(3),
+							style.Radius(radiusFull),
+							style.Background(adaptiveInk.Track),
+							style.Overflow(style.Clip),
+							a.revealMotion(),
+						).Children(func() {
+							ui.Box().Style(
+								style.Width(func() style.Length {
+									p := max(float32(0), min(float32(1), barProg.Get()))
+									return style.Percent(p * 100)
+								}),
+								style.Height(3),
+								style.Radius(radiusFull),
+								style.Background(adaptiveInk.Accent),
+							)
+						})
+					})
+
+					// Tier 2: Horizontal recommended pool cards.
+					a.mediaCDNOptimizerPresets(off)
+
+					// Tier 3: Collapsible measured edges table.
+					a.mediaCDNOptimizerNodes(off)
+				})
+			})
+		})
+	})
+}
+
+func (a *App) mediaCDNOptimizerHeader(off func() bool) {
+	statusText := func() string {
+		_ = a.sig.revConfig.Get()
+		m := &a.Store.Config.MediaCDNOptimize
+		snap := m.Snapshot
+		errMsg := m.Err
+		if errMsg == "" {
+			errMsg = snap.Error
+		}
+		switch {
+		case m.Running():
+			switch snap.Phase {
+			case "probing":
+				return locales.CdnOptPhaseProbing()
+			case "benchmarking":
+				if snap.CurrentIP != "" {
+					return locales.CdnOptPhaseBenchmarking(snap.CurrentIP)
+				}
+				return locales.CdnOptPhaseProbing()
+			case "benchmarking_cold":
+				if snap.CurrentIP != "" {
+					return locales.CdnOptPhaseBenchmarkingCold(snap.CurrentIP)
+				}
+				return locales.CdnOptPhaseProbing()
+			default:
+				return locales.CdnOptPhaseDiscovering()
+			}
+		case errMsg != "":
+			return errMsg
+		case snap.State == "cancelled":
+			return locales.CdnOptCancelled()
+		case snap.State == "completed":
+			if snap.ThroughputTested {
+				return locales.CdnOptSummary(snap.Benchmarked, snap.Discovered)
+			}
+			return locales.CdnOptSummaryRTTOnly(snap.Benchmarked)
+		default:
+			return locales.CdnOptPhaseDiscovering()
+		}
+	}
+
+	type headerKey struct {
+		running   bool
+		completed bool
+		hasErr    bool
+		done      int
+		total     int
+		hasVal    bool
+		isOff     bool
+		tip       string
+	}
+	ui.Row().Style(style.Height(28), style.Gap(10), style.Align(style.Center)).Children(func() {
+		ui.DynamicOn(func() headerKey {
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.revSettingsForm.Get()
+			m := &a.Store.Config.MediaCDNOptimize
+			snap := m.Snapshot
+			return headerKey{
+				running:   m.Running(),
+				completed: snap.State == "completed",
+				hasErr:    m.Err != "" || snap.Error != "",
+				done:      snap.Done,
+				total:     snap.Total,
+				hasVal:    a.currentMediaCDNValue() != "",
+				isOff:     off(),
+				tip:       mediaCDNProbeTooltip(snap.HotTrack, snap.ColdTrack),
+			}
+		}, func(hk headerKey) {
+			col := adaptiveInk.Muted
+			wt := 500
+			if !hk.running && hk.hasErr {
+				col = adaptiveInk.Bad
+			} else if !hk.running && hk.completed {
+				col = adaptiveInk.Fg
+				wt = 600
+			}
+			el := ui.Text(statusText).Style(
+				style.FontSize(12.5),
+				style.FontWeight(wt),
+				style.TextColor(col),
+				style.SingleLine(true),
+				style.Ellipsis("…"),
+				style.Grow(1),
+				style.MinWidth(0),
+			)
+			if hk.tip != "" {
+				el.Tooltip(hk.tip)
+			}
+			if hk.running {
+				if hk.total > 0 {
+					mono(fmt.Sprintf("%d / %d", hk.done, hk.total), 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+				}
+			} else {
+				if hk.hasVal && !hk.isOff {
+					button(buttonGhost, locales.CdnOptUseSystemDNS(), nil).Style(style.Height(28)).OnClick(func() {
+						a.applyMediaCDNValue("")
+					})
+				}
+				buttonOff(buttonPlain, locales.CdnOptRetest(), nil, hk.isOff).Style(style.Height(28)).OnClick(func() {
+					a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
+					a.Sync()
+				})
+			}
+		})
+	})
+}
+
+func (a *App) mediaCDNOptimizerPresets(off func() bool) {
+	showPresets := func() bool {
+		_ = a.sig.revConfig.Get()
+		m := &a.Store.Config.MediaCDNOptimize
+		return !m.Running() && len(m.Snapshot.Presets) > 0
+	}
+	ui.Show(showPresets, func() {
+		type presetsKey struct {
+			count  int
+			sig    string
+			curVal string
+			isOff  bool
+		}
+		ui.Column().Style(style.Width(style.Fill), a.fadePresence()).Children(func() {
+			ui.DynamicOn(func() presetsKey {
 				_ = a.sig.revConfig.Get()
 				_ = a.sig.revSettingsForm.Get()
-				m := &a.Store.Config.MediaCDNOptimize
-				snap := m.Snapshot
-				errMsg := m.Err
-				if errMsg == "" {
-					errMsg = snap.Error
+				ps := a.Store.Config.MediaCDNOptimize.Snapshot.Presets
+				var b strings.Builder
+				for _, p := range ps {
+					b.WriteString(p.ID)
+					b.WriteByte('=')
+					b.WriteString(p.Value)
+					b.WriteByte(';')
 				}
-				return drawerKey{
-					running:          m.Running(),
-					state:            snap.State,
-					phase:            snap.Phase,
-					done:             snap.Done,
-					total:            snap.Total,
-					currentIP:        snap.CurrentIP,
-					discovered:       snap.Discovered,
-					benchmarked:      snap.Benchmarked,
-					throughputTested: snap.ThroughputTested,
-					coldTested:       snap.ColdTested,
-					hotTrack:         snap.HotTrack,
-					coldTrack:        snap.ColdTrack,
-					note:             snap.Note,
-					errMsg:           errMsg,
-					presetCount:      len(snap.Presets),
-					nodeCount:        len(snap.Nodes),
-					nodesOpen:        a.set.cdnOptNodesOpen,
-					curVal:           a.currentMediaCDNValue(),
-					isOff:            off(),
+				return presetsKey{
+					count:  len(ps),
+					sig:    b.String(),
+					curVal: a.currentMediaCDNValue(),
+					isOff:  off(),
 				}
-			}, func(dk drawerKey) {
-				snap := a.Store.Config.MediaCDNOptimize.Snapshot
-
-				// Tier 1: Status & actions toolbar (fixed 28px height).
-				ui.Row().Style(style.Height(28), style.Gap(10), style.Align(style.Center)).Children(func() {
-					statusText := ""
-					statusColor := adaptiveInk.Muted
-					statusWeight := 500
-					switch {
-					case dk.running:
-						switch dk.phase {
-						case "probing":
-							statusText = locales.CdnOptPhaseProbing()
-						case "benchmarking":
-							if dk.currentIP != "" {
-								statusText = locales.CdnOptPhaseBenchmarking(dk.currentIP)
-							} else {
-								statusText = locales.CdnOptPhaseProbing()
-							}
-						case "benchmarking_cold":
-							if dk.currentIP != "" {
-								statusText = locales.CdnOptPhaseBenchmarkingCold(dk.currentIP)
-							} else {
-								statusText = locales.CdnOptPhaseProbing()
-							}
-						default:
-							statusText = locales.CdnOptPhaseDiscovering()
+			}, func(pk presetsKey) {
+				ps := a.Store.Config.MediaCDNOptimize.Snapshot.Presets
+				if len(ps) == 0 {
+					return
+				}
+				cols := min(3, max(1, len(ps)))
+				ui.Box().Style(
+					style.Columns(style.Repeat(cols, style.Fr(1))),
+					style.Gap(10),
+				).Children(func() {
+					for _, p := range ps {
+						preset := p
+						title, desc := mediaCDNPresetCopy(preset.ID)
+						applied := mediaCDNValuesEqual(pk.curVal, preset.Value)
+						cardBg := adaptiveInk.Raise2
+						cardBorder := adaptiveInk.Line
+						if applied {
+							cardBg = adaptiveInk.Accent.Alpha(0.08)
+							cardBorder = adaptiveInk.Accent.Alpha(0.45)
 						}
-					case dk.errMsg != "":
-						statusText = dk.errMsg
-						statusColor = adaptiveInk.Bad
-					case dk.state == "cancelled":
-						statusText = locales.CdnOptCancelled()
-					case dk.state == "completed":
-						statusColor = adaptiveInk.Fg
-						statusWeight = 600
-						if dk.throughputTested {
-							statusText = locales.CdnOptSummary(dk.benchmarked, dk.discovered)
-						} else {
-							statusText = locales.CdnOptSummaryRTTOnly(dk.benchmarked)
-						}
-					default:
-						statusText = locales.CdnOptPhaseDiscovering()
-					}
-
-					statusEl := ui.Text(statusText).Style(
-						style.FontSize(12.5),
-						style.FontWeight(statusWeight),
-						style.TextColor(statusColor),
-						style.SingleLine(true),
-						style.Ellipsis("…"),
-						style.Grow(1),
-						style.MinWidth(0),
-					)
-					if tip := mediaCDNProbeTooltip(dk.hotTrack, dk.coldTrack); tip != "" {
-						statusEl.Tooltip(tip)
-					}
-
-					if dk.running {
-						if dk.total > 0 {
-							mono(fmt.Sprintf("%d / %d", dk.done, dk.total), 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-						}
-					} else {
-						if dk.curVal != "" && !dk.isOff {
-							button(buttonGhost, locales.CdnOptUseSystemDNS(), nil).Style(style.Height(28)).OnClick(func() {
-								a.applyMediaCDNValue("")
+						ui.Column().Key(preset.ID).Style(
+							style.Padding(12, 14),
+							style.Gap(8),
+							style.Radius(radiusControl),
+							style.Background(cardBg),
+							style.BorderWidth(1),
+							style.BorderColor(cardBorder),
+							style.MinWidth(0),
+						).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+									ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
+									if preset.Recommended {
+										ui.Text(locales.CdnOptRecommendedTag()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+									}
+								})
+								btnKind := buttonPlain
+								if preset.Recommended && !applied {
+									btnKind = buttonPrimary
+								}
+								verb := locales.CdnOptApply()
+								if applied {
+									verb = locales.CdnOptApplied()
+								}
+								buttonRooms(btnKind, verb, nil, pk.isOff || applied, locales.CdnOptApply(), locales.CdnOptApplied()).Style(style.Height(26)).OnClick(func() {
+									if !applied && !pk.isOff {
+										a.applyMediaCDNValue(preset.Value)
+									}
+								})
 							})
-						}
-						buttonOff(buttonPlain, locales.CdnOptRetest(), nil, dk.isOff).Style(style.Height(28)).OnClick(func() {
-							a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
-							a.Sync()
+
+							ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+								if preset.PeakMBps > 0 {
+									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+										ui.Text(locales.CdnOptMetricHot()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
+										mono(fmt.Sprintf("%.1f", preset.PeakMBps), 15).Style(style.FontWeight(650), style.TextColor(mediaCDNSpeedInk(preset.PeakMBps)))
+										mono("MB/s", 10.5).Style(style.TextColor(adaptiveInk.Faint))
+									})
+								}
+								if preset.ColdMBps > 0 {
+									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+										ui.Text(locales.CdnOptMetricCold()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
+										mono(fmt.Sprintf("%.1f", preset.ColdMBps), 13.5).Style(style.FontWeight(600), style.TextColor(mediaCDNColdInk(preset.ColdMBps)))
+										mono("MB/s", 10.5).Style(style.TextColor(adaptiveInk.Faint))
+									})
+								}
+								ui.Box().Style(style.Grow(1))
+								if preset.BestMS > 0 {
+									mono(strconv.FormatInt(preset.BestMS, 10)+" ms", 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+								}
+							})
+
+							ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line))
+							mono(preset.Value, 11).Style(style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…")).Tooltip(preset.Value)
 						})
 					}
 				})
+			})
+		})
+	})
+}
 
-				// Hairline progress track while active.
-				if dk.running {
-					pct := mediaCDNProgressRatio(snap) * 100
-					ui.Box().Style(style.Width(style.Fill), style.Height(3), style.Radius(radiusFull), style.Background(adaptiveInk.Track)).Children(func() {
-						ui.Box().Style(style.Width(style.Percent(pct)), style.Height(3), style.Radius(radiusFull), style.Background(adaptiveInk.Accent))
-					})
+func (a *App) mediaCDNOptimizerNodes(off func() bool) {
+	hasNodes := func() bool {
+		_ = a.sig.revConfig.Get()
+		return len(a.Store.Config.MediaCDNOptimize.Snapshot.Nodes) > 0
+	}
+	showToggle := func() bool {
+		_ = a.sig.revConfig.Get()
+		m := &a.Store.Config.MediaCDNOptimize
+		return !m.Running() && len(m.Snapshot.Nodes) > 0
+	}
+	showTable := func() bool {
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revSettingsForm.Get()
+		m := &a.Store.Config.MediaCDNOptimize
+		if len(m.Snapshot.Nodes) == 0 {
+			return false
+		}
+		return m.Running() || a.set.cdnOptNodesOpen
+	}
+
+	ui.Show(hasNodes, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Show(showToggle, func() {
+				type toggleKey struct {
+					count int
+					open  bool
 				}
-
-				// Tier 2: Recommended pool cards side-by-side (concentric radiusControl = 8px).
-				if !dk.running && len(snap.Presets) > 0 {
-					cols := min(3, max(1, len(snap.Presets)))
-					ui.Box().Style(
-						style.Columns(style.Repeat(cols, style.Fr(1))),
-						style.Gap(10),
-					).Children(func() {
-						for _, p := range snap.Presets {
-							preset := p
-							title, desc := mediaCDNPresetCopy(preset.ID)
-							applied := mediaCDNValuesEqual(dk.curVal, preset.Value)
-							cardBg := adaptiveInk.Raise2
-							cardBorder := adaptiveInk.Line
-							if applied {
-								cardBg = adaptiveInk.Accent.Alpha(0.08)
-								cardBorder = adaptiveInk.Accent.Alpha(0.45)
-							}
-							ui.Column().Key(preset.ID).Style(
-								style.Padding(12, 14),
-								style.Gap(8),
-								style.Radius(radiusControl),
-								style.Background(cardBg),
-								style.BorderWidth(1),
-								style.BorderColor(cardBorder),
-								style.MinWidth(0),
-							).Children(func() {
-								// Card row 1: Title + Recommended tag + Apply/Applied CTA.
-								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-									ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-										ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
-										if preset.Recommended {
-											ui.Text(locales.CdnOptRecommendedTag()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
-										}
-									})
-									btnKind := buttonPlain
-									if preset.Recommended && !applied {
-										btnKind = buttonPrimary
-									}
-									verb := locales.CdnOptApply()
-									if applied {
-										verb = locales.CdnOptApplied()
-									}
-									buttonRooms(btnKind, verb, nil, dk.isOff || applied, locales.CdnOptApply(), locales.CdnOptApplied()).Style(style.Height(26)).OnClick(func() {
-										if !applied && !dk.isOff {
-											a.applyMediaCDNValue(preset.Value)
-										}
-									})
-								})
-
-								// Card row 2: Hero metrics (Hot / Cold / RTT).
-								ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-									if preset.PeakMBps > 0 {
-										ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-											ui.Text(locales.CdnOptMetricHot()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
-											mono(fmt.Sprintf("%.1f", preset.PeakMBps), 15).Style(style.FontWeight(650), style.TextColor(mediaCDNSpeedInk(preset.PeakMBps)))
-											mono("MB/s", 10.5).Style(style.TextColor(adaptiveInk.Faint))
-										})
-									}
-									if preset.ColdMBps > 0 {
-										ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-											ui.Text(locales.CdnOptMetricCold()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
-											mono(fmt.Sprintf("%.1f", preset.ColdMBps), 13.5).Style(style.FontWeight(600), style.TextColor(mediaCDNColdInk(preset.ColdMBps)))
-											mono("MB/s", 10.5).Style(style.TextColor(adaptiveInk.Faint))
-										})
-									}
-									ui.Box().Style(style.Grow(1))
-									if preset.BestMS > 0 {
-										mono(strconv.FormatInt(preset.BestMS, 10)+" ms", 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-									}
-								})
-
-								// Card row 3: Ultra-concise 1-line rationale.
-								ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-
-								// Card row 4: Hairline + monospace IP list.
-								ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line))
-								mono(preset.Value, 11).Style(style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…")).Tooltip(preset.Value)
-							})
+				ui.DynamicOn(func() toggleKey {
+					_ = a.sig.revConfig.Get()
+					_ = a.sig.revSettingsForm.Get()
+					return toggleKey{
+						count: len(a.Store.Config.MediaCDNOptimize.Snapshot.Nodes),
+						open:  a.set.cdnOptNodesOpen,
+					}
+				}, func(tk toggleKey) {
+					toggle := ui.ButtonBase().Key("cdn-nodes-toggle").Label(locales.CdnOptNodesToggle(tk.count)).Style(
+						style.Width(style.Fill),
+						style.Height(26),
+						style.Gap(6),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+					).OnClick(func() {
+						a.set.cdnOptNodesOpen = !a.set.cdnOptNodesOpen
+						a.Sync()
+					})
+					toggle.Children(func() {
+						ui.Icon(pick(tk.open, icChevronUp, icChevron)).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+						ui.Text(locales.CdnOptNodesToggle(tk.count)).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+						ui.Box().Style(style.Grow(1))
+						if tk.open {
+							ui.Text(locales.CdnOptNodesHint()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 						}
 					})
+				})
+			})
+
+			ui.Show(showTable, func() {
+				type nodesKey struct {
+					count    int
+					done     int
+					showCold bool
+					curVal   string
+					isOff    bool
 				}
-
-				// Tier 3: Measured individual edges — auto-expanded while running,
-				// cleanly collapsible disclosure once completed.
-				if len(snap.Nodes) > 0 {
-					showTable := dk.running || dk.nodesOpen
-					if !dk.running {
-						toggle := ui.ButtonBase().Key("cdn-nodes-toggle").Label(locales.CdnOptNodesToggle(len(snap.Nodes))).Style(
-							style.Width(style.Fill),
-							style.Height(26),
-							style.Gap(6),
-							style.Align(style.Center),
-							style.Cursor(style.CursorPointer),
-						).OnClick(func() {
-							a.set.cdnOptNodesOpen = !a.set.cdnOptNodesOpen
-							a.Sync()
-						})
-						toggle.Children(func() {
-							ui.Icon(pick(showTable, icChevronUp, icChevron)).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-							ui.Text(locales.CdnOptNodesToggle(len(snap.Nodes))).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-							ui.Box().Style(style.Grow(1))
-							if showTable {
-								ui.Text(locales.CdnOptNodesHint()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-							}
-						})
-					}
-
-					if showTable {
-						activeIPs := parseMediaCDNIPList(dk.curVal)
+				ui.Column().Style(style.Width(style.Fill), a.fadePresence()).Children(func() {
+					ui.DynamicOn(func() nodesKey {
+						_ = a.sig.revConfig.Get()
+						_ = a.sig.revSettingsForm.Get()
+						snap := a.Store.Config.MediaCDNOptimize.Snapshot
+						return nodesKey{
+							count:    len(snap.Nodes),
+							done:     snap.Done,
+							showCold: snap.ColdTested || snap.Phase == "benchmarking_cold",
+							curVal:   a.currentMediaCDNValue(),
+							isOff:    off(),
+						}
+					}, func(nk nodesKey) {
+						nodes := a.Store.Config.MediaCDNOptimize.Snapshot.Nodes
+						if len(nodes) == 0 {
+							return
+						}
+						activeIPs := parseMediaCDNIPList(nk.curVal)
 						maxSpeed := 0.0
-						for _, n := range snap.Nodes {
+						for _, n := range nodes {
 							if n.SpeedMBps > maxSpeed {
 								maxSpeed = n.SpeedMBps
 							}
 						}
-						// Concentric radiusControl (8px) container with 4px inner padding so
-						// row highlights use concentric radiusInner (4px = 8 - 4).
 						ui.Column().Style(
 							style.Padding(4),
 							style.Gap(2),
@@ -433,24 +690,23 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 							style.BorderWidth(1),
 							style.BorderColor(adaptiveInk.Line),
 						).Children(func() {
-							// Explicit column headers so RTT, Hot cache, and Cold origin read clearly.
 							ui.Row().Style(style.Height(22), style.Padding(0, 6), style.Gap(10), style.Align(style.Center)).Children(func() {
 								ui.Box().Style(style.Width(14), style.NoShrink(true))
 								ui.Text(locales.CdnOptColIP()).Style(style.Width(122), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 								ui.Text(locales.CdnOptColRoute()).Style(style.Grow(1), style.MinWidth(0), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint))
 								ui.Text(locales.CdnOptColRTT()).Style(style.Width(48), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 								ui.Text(locales.CdnOptColHot()).Style(style.Width(104), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-								if dk.coldTested || dk.phase == "benchmarking_cold" {
+								if nk.showCold {
 									ui.Text(locales.CdnOptColCold()).Style(style.Width(72), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 								}
 								ui.Box().Style(style.Width(48), style.NoShrink(true))
 							})
 							ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line), style.Margin(0, 4, 2, 4))
 
-							for _, node := range snap.Nodes {
+							for _, node := range nodes {
 								n := node
 								selected := slices.Contains(activeIPs, n.IP)
-								row := ui.ButtonBase().Key(n.IP).Label(n.IP).Disabled(dk.isOff).Style(
+								row := ui.ButtonBase().Key(n.IP).Label(n.IP).Disabled(nk.isOff).Style(
 									style.Width(style.Fill),
 									style.Height(28),
 									style.Padding(0, 6),
@@ -464,7 +720,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 									row.Style(style.Background(adaptiveInk.AccentSoft))
 								}
 								row.OnClick(func() {
-									if !dk.isOff {
+									if !nk.isOff {
 										a.applyMediaCDNValue(toggleMediaCDNIP(a.currentMediaCDNValue(), n.IP))
 									}
 								})
@@ -489,7 +745,6 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 										style.TextColor(adaptiveInk.Muted),
 										style.NoShrink(true),
 									)
-									// Hot cache column: throughput + compact HIT/MISS label.
 									ui.Row().Style(style.Width(104), style.Gap(5), style.Justify(style.End), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 										if n.HotCache != "" {
 											cColor := adaptiveInk.Faint
@@ -508,8 +763,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 											mono("—", 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 										}
 									})
-									// Cold origin column (shown when cold benchmarking ran/is running).
-									if dk.coldTested || dk.phase == "benchmarking_cold" {
+									if nk.showCold {
 										if n.ColdMBps > 0 {
 											mono(fmt.Sprintf("%.1f MB/s", n.ColdMBps), 11.5).Style(
 												style.Width(72),
@@ -527,7 +781,6 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 											)
 										}
 									}
-									// Proportional speed bar.
 									if n.SpeedMBps > 0 {
 										spColor := mediaCDNSpeedInk(n.SpeedMBps)
 										fillPct := float32(0)
@@ -543,20 +796,9 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 								})
 							}
 						})
-					}
-				}
+					})
+				})
 			})
 		})
 	})
-}
-
-func mediaCDNProbeTooltip(hotTrack, coldTrack string) string {
-	var parts []string
-	if hotTrack != "" {
-		parts = append(parts, locales.CdnOptMetricHot()+": "+hotTrack)
-	}
-	if coldTrack != "" {
-		parts = append(parts, locales.CdnOptMetricCold()+": "+coldTrack)
-	}
-	return strings.Join(parts, "  ·  ")
 }
