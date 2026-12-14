@@ -8,7 +8,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
+
+func TestMaxParallelWrapperRequestsMatchesAmcore(t *testing.T) {
+	t.Parallel()
+	if MaxParallelWrapperRequests != amcore.DefaultStoreMaxParallel {
+		t.Fatalf("MaxParallelWrapperRequests = %d, want amcore.DefaultStoreMaxParallel (%d)", MaxParallelWrapperRequests, amcore.DefaultStoreMaxParallel)
+	}
+}
 
 // Legacy config files may still carry tools.ffmpeg (or an empty tools section)
 // and download.integrity_mode (full or quick); Load drops them silently so

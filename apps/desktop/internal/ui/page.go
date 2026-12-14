@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -15,7 +16,6 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
-	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -1164,7 +1164,7 @@ func (a *App) pageArtist(p *store.AlbumPage, j *store.Job, name string) (client.
 			return client.SearchHit{}, "", false
 		}
 		if p.Status == store.SearchReady {
-			id = cmp.Or(p.Album.ArtistID, applemusic.ArtistIDFromURL(p.Album.ArtistURL))
+			id = cmp.Or(p.Album.ArtistID, ampapi.ArtistIDFromURL(p.Album.ArtistURL))
 			artistURL = p.Album.ArtistURL
 			sf = p.Album.Storefront
 		}
@@ -1172,9 +1172,9 @@ func (a *App) pageArtist(p *store.AlbumPage, j *store.Job, name string) (client.
 		sf = cmp.Or(sf, p.Storefront)
 	}
 	if j != nil && j.Type != "playlist" && j.Type != "station" {
-		id = cmp.Or(id, applemusic.ArtistIDFromURL(j.ArtistURL))
+		id = cmp.Or(id, ampapi.ArtistIDFromURL(j.ArtistURL))
 		if id == "" && j.Type == "artist" {
-			id = applemusic.ArtistIDFromURL(j.Input)
+			id = ampapi.ArtistIDFromURL(j.Input)
 		}
 		artistURL = cmp.Or(artistURL, j.ArtistURL)
 		sf = cmp.Or(sf, j.Storefront)

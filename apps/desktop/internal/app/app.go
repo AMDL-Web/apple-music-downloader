@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
@@ -30,7 +29,6 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
-	"amdl/internal/demo"
 	"amdl/internal/logging"
 )
 
@@ -99,7 +97,7 @@ type App struct {
 	// standaloneBackend is the backend standalone mode runs or uses.
 	standaloneBackend
 	// demo is the backend the demo runs on, or nil.
-	demo       *demo.Backend
+	demo       *demoBackend
 	demoCancel context.CancelFunc
 	starting   bool
 	startErr   string
@@ -440,12 +438,14 @@ func (a *App) ready() {
 func (a *App) load() error {
 	if a.opts.Demo {
 		ctx, cancel := context.WithCancel(context.Background())
-		a.demoCancel = cancel
-		a.demo = demo.New(time.Now)
-		a.demo.Start(ctx)
-		a.settings = mode.DefaultSettings()
-		a.settings.Mode, a.settings.RemoteURL = mode.Remote, demo.Address
-		return nil
+		if d, addr := startDemoBackend(ctx); d != nil {
+			a.demoCancel = cancel
+			a.demo = d
+			a.settings = mode.DefaultSettings()
+			a.settings.Mode, a.settings.RemoteURL = mode.Remote, addr
+			return nil
+		}
+		cancel()
 	}
 	if runtime.GOOS == "js" {
 		a.loadBrowserRemote()
