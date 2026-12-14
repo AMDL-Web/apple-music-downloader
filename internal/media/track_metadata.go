@@ -2,6 +2,8 @@ package media
 
 import (
 	"context"
+	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -19,6 +21,23 @@ type albumMetadataResult struct {
 	done  chan struct{}
 	album applemusic.Collection
 	err   error
+	// retryOnMiss marks a batch-prefetch placeholder that ended without an
+	// album (omitted by AlbumsBatch, batch error/cancel, or panic) so
+	// concurrent r.album waiters fall back to a fresh single-album read
+	// instead of accepting an empty Collection with err == nil.
+	retryOnMiss bool
+}
+
+type prefetchPanic struct {
+	value any
+	stack []byte
+}
+
+func (p *prefetchPanic) Error() string {
+	if len(p.stack) == 0 {
+		return fmt.Sprintf("metadata prefetch panic: %v", p.value)
+	}
+	return fmt.Sprintf("metadata prefetch panic: %v\n%s", p.value, p.stack)
 }
 
 type songBatchCatalog interface {
@@ -45,6 +64,7 @@ type trackMetadataResolver struct {
 	wavePos  map[string]int
 	cursor   int
 	wakeCh   chan struct{}
+	bgPanic  *prefetchPanic
 }
 
 func newTrackMetadataResolver(d *Downloader, storefront string) *trackMetadataResolver {
@@ -142,8 +162,8 @@ func (r *trackMetadataResolver) prefetchSongIDs(ctx context.Context, bc songBatc
 
 func (r *trackMetadataResolver) prefetchWave(ctx context.Context, bc songBatchCatalog, ids []string, includeAlbums bool) {
 	fetched := r.prefetchSongIDs(ctx, bc, ids)
-	if includeAlbums && len(fetched) > 1 && ctx.Err() == nil {
-		r.prefetchAlbums(ctx, fetched)
+	if includeAlbums && len(fetched) > 0 && ctx.Err() == nil {
+		r.prefetchAlbumsBatch(ctx, fetched, true)
 	}
 }
 
@@ -239,6 +259,13 @@ func (r *trackMetadataResolver) startPrefetchPipeline(ctx context.Context, track
 		defer wg.Done()
 		closedFrom := 1
 		defer func() {
+			if p := recover(); p != nil {
+				r.mu.Lock()
+				if r.bgPanic == nil {
+					r.bgPanic = &prefetchPanic{value: p, stack: debug.Stack()}
+				}
+				r.mu.Unlock()
+			}
 			for w := closedFrom; w < len(doneChs); w++ {
 				close(doneChs[w])
 			}
@@ -272,6 +299,12 @@ func (r *trackMetadataResolver) startPrefetchPipeline(ctx context.Context, track
 		stopOnce.Do(func() {
 			cancel()
 			wg.Wait()
+			r.mu.Lock()
+			bgPanic := r.bgPanic
+			r.mu.Unlock()
+			if bgPanic != nil {
+				panic(bgPanic)
+			}
 		})
 	}
 }
@@ -299,7 +332,15 @@ func (r *trackMetadataResolver) prefetchSongs(ctx context.Context, tracks []appl
 // prefetchAlbums batch-fetches albums in chunks of 12 (for playlists/stations
 // whose tracks need album enrichment) when the catalog supports AlbumsBatch.
 func (r *trackMetadataResolver) prefetchAlbums(ctx context.Context, songs []applemusic.Song) {
-	if len(songs) <= 1 || ctx.Err() != nil || r.downloader == nil || r.downloader.catalog == nil {
+	r.prefetchAlbumsBatch(ctx, songs, false)
+}
+
+func (r *trackMetadataResolver) prefetchAlbumsBatch(ctx context.Context, songs []applemusic.Song, allowSingle bool) {
+	minCount := 2
+	if allowSingle {
+		minCount = 1
+	}
+	if len(songs) < minCount || ctx.Err() != nil || r.downloader == nil || r.downloader.catalog == nil {
 		return
 	}
 	bc, ok := r.downloader.catalog.(albumBatchCatalog)
@@ -322,23 +363,52 @@ func (r *trackMetadataResolver) prefetchAlbums(ctx context.Context, songs []appl
 		seen[s.AlbumID] = struct{}{}
 		ids = append(ids, s.AlbumID)
 	}
+	if len(ids) < minCount {
+		r.mu.Unlock()
+		return
+	}
+	pending := make(map[string]*albumMetadataResult, len(ids))
+	for _, id := range ids {
+		p := &albumMetadataResult{done: make(chan struct{})}
+		r.albums[id] = p
+		pending[id] = p
+	}
 	r.mu.Unlock()
-	if len(ids) <= 1 {
-		return
-	}
-	fetched, err := bc.AlbumsBatch(ctx, r.storefront, ids)
-	if len(fetched) == 0 || (err != nil && ctx.Err() != nil) {
-		return
-	}
-	r.mu.Lock()
-	for id, alb := range fetched {
-		if _, exists := r.albums[id]; exists {
-			continue
+
+	settled := false
+	defer func() {
+		if settled {
+			return
 		}
-		done := make(chan struct{})
-		close(done)
-		r.albums[id] = &albumMetadataResult{done: done, album: alb}
+		r.mu.Lock()
+		for id, p := range pending {
+			if r.albums[id] == p {
+				delete(r.albums, id)
+			}
+			p.retryOnMiss = true
+			close(p.done)
+		}
+		r.mu.Unlock()
+	}()
+
+	fetched, err := bc.AlbumsBatch(ctx, r.storefront, ids)
+	usable := err == nil || ctx.Err() == nil
+	r.mu.Lock()
+	for id, p := range pending {
+		if usable {
+			if alb, found := fetched[id]; found {
+				p.album = alb
+				close(p.done)
+				continue
+			}
+		}
+		if r.albums[id] == p {
+			delete(r.albums, id)
+		}
+		p.retryOnMiss = true
+		close(p.done)
 	}
+	settled = true
 	r.mu.Unlock()
 }
 
@@ -352,6 +422,11 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 	}
 
 	r.mu.Lock()
+	if r.bgPanic != nil {
+		p := r.bgPanic
+		r.mu.Unlock()
+		panic(p)
+	}
 	if pos, ok := r.wavePos[initial.ID]; ok {
 		r.advanceCursorLocked(pos)
 	}
@@ -367,15 +442,25 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 	if waitCh != nil {
 		select {
 		case <-ctx.Done():
+			r.mu.Lock()
+			bgPanic := r.bgPanic
+			r.mu.Unlock()
+			if bgPanic != nil {
+				panic(bgPanic)
+			}
 			return applemusic.Song{}, ctx.Err()
 		case <-waitCh:
+		}
+		r.mu.Lock()
+		bgPanic := r.bgPanic
+		song, prefetched = r.songs[initial.ID]
+		r.mu.Unlock()
+		if bgPanic != nil {
+			panic(bgPanic)
 		}
 		if err := ctx.Err(); err != nil {
 			return applemusic.Song{}, err
 		}
-		r.mu.Lock()
-		song, prefetched = r.songs[initial.ID]
-		r.mu.Unlock()
 	}
 	if !prefetched {
 		// CatalogClient owns the process-wide Apple request gate; do not layer a
@@ -414,30 +499,53 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 }
 
 func (r *trackMetadataResolver) album(ctx context.Context, albumID string) (applemusic.Collection, error) {
-	r.mu.Lock()
-	if pending, ok := r.albums[albumID]; ok {
-		r.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return applemusic.Collection{}, ctx.Err()
-		case <-pending.done:
-			return pending.album, pending.err
+	for {
+		r.mu.Lock()
+		if pending, ok := r.albums[albumID]; ok {
+			r.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return applemusic.Collection{}, ctx.Err()
+			case <-pending.done:
+				if pending.retryOnMiss {
+					if err := ctx.Err(); err != nil {
+						return applemusic.Collection{}, err
+					}
+					continue
+				}
+				return pending.album, pending.err
+			}
 		}
-	}
-	pending := &albumMetadataResult{done: make(chan struct{})}
-	r.albums[albumID] = pending
-	r.mu.Unlock()
+		pending := &albumMetadataResult{done: make(chan struct{})}
+		r.albums[albumID] = pending
+		r.mu.Unlock()
 
-	pending.album, pending.err = r.downloader.catalog.Album(ctx, r.storefront, albumID)
-	r.mu.Lock()
-	if pending.err != nil && r.albums[albumID] == pending {
-		// Do not retain transient failures for the whole job. Concurrent callers
-		// still share this result, while a later track may try the album again.
-		delete(r.albums, albumID)
+		settled := false
+		defer func() {
+			if settled {
+				return
+			}
+			r.mu.Lock()
+			if r.albums[albumID] == pending {
+				delete(r.albums, albumID)
+			}
+			pending.retryOnMiss = true
+			close(pending.done)
+			r.mu.Unlock()
+		}()
+
+		pending.album, pending.err = r.downloader.catalog.Album(ctx, r.storefront, albumID)
+		r.mu.Lock()
+		if pending.err != nil && r.albums[albumID] == pending {
+			// Do not retain transient failures for the whole job. Concurrent callers
+			// still share this result, while a later track may try the album again.
+			delete(r.albums, albumID)
+		}
+		settled = true
+		close(pending.done)
+		r.mu.Unlock()
+		return pending.album, pending.err
 	}
-	close(pending.done)
-	r.mu.Unlock()
-	return pending.album, pending.err
 }
 
 func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
