@@ -141,3 +141,36 @@ func TestLoadBrowserRemoteSkipsDiskAndWelcome(t *testing.T) {
 		t.Fatalf("expected release welcome guide to stay suppressed in browser remote mode")
 	}
 }
+
+func TestShouldShowWASMWelcome(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		browserConsole bool
+		demo           bool
+		shots          string
+		seenVersion    string
+		currentVersion string
+		want           bool
+	}{
+		{name: "first visit in browser", browserConsole: true, currentVersion: "v2.6.0-beta.1", want: true},
+		{name: "already seen for same version in this browser", browserConsole: true, seenVersion: "v2.6.0-beta.1", currentVersion: "v2.6.0-beta.1", want: false},
+		{name: "trimmed version match", browserConsole: true, seenVersion: " v2.6.0-beta.1 ", currentVersion: "v2.6.0-beta.1", want: false},
+		{name: "reappears after AMDL upgrade", browserConsole: true, seenVersion: "v2.6.0-beta.1", currentVersion: "v2.6.0", want: true},
+		{name: "non-console desktop or remote preview stays off", browserConsole: false, currentVersion: "v2.6.0", want: false},
+		{name: "demo mode stays off", browserConsole: true, demo: true, currentVersion: "v2.6.0", want: false},
+		{name: "headless shots stay off", browserConsole: true, shots: "/tmp/out", currentVersion: "v2.6.0", want: false},
+		{name: "empty current version still shows once", browserConsole: true, seenVersion: "v2.6.0", currentVersion: "", want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := shouldShowWASMWelcome(tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion); got != tc.want {
+				t.Fatalf("shouldShowWASMWelcome(%v, %v, %q, %q, %q) = %v, want %v",
+					tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion, got, tc.want)
+			}
+		})
+	}
+}

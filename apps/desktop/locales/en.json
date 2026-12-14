@@ -3418,5 +3418,15 @@
   "sidebarClassicConsole": "Classic web console",
   "settingsWebConsoleTitle": "Web console",
   "settingsWebConsoleBetaHelp": "Running the Beta WebAssembly console in this browser.",
-  "actionSwitchClassicConsole": "Switch to classic"
+  "actionSwitchClassicConsole": "Switch to classic",
+  "wasmWelcomeEyebrow": "Beta Preview",
+  "wasmWelcomeTitle": "Welcome to the WebAssembly Console",
+  "wasmWelcomeFactMotionTitle": "Refined motion & fluid transitions",
+  "wasmWelcomeFactMotionBody": "Cover flight transitions, smooth tab motion, and flicker-free themes.",
+  "wasmWelcomeFactDesktopTitle": "Cross-compiled from desktop with MyGo",
+  "wasmWelcomeFactDesktopBody": "Same single-source UI as the native desktop app, in four languages.",
+  "wasmWelcomeFactSizeTitle": "Higher browser resource usage",
+  "wasmWelcomeFactSizeBody": "Uses more memory and GPU than classic; best on desktop browsers.",
+  "wasmWelcomeFactSwitchTitle": "Switch back to classic anytime",
+  "wasmWelcomeFactSwitchBody": "Queues and settings stay synced; toggle from sidebar or Settings."
 }

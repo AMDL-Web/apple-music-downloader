@@ -225,6 +225,7 @@ func (a *App) initView() error {
 	}
 	if a.opts.BrowserConsole {
 		a.view.SwitchToClassicConsole = switchToClassicConsole
+		a.view.MarkWASMWelcomeSeen = saveBrowserWASMWelcomeVersion
 	}
 	motionDir := ""
 	if dirs.Cache != "" {
@@ -306,6 +307,14 @@ func (a *App) applyInitialScreen() {
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)
 	case a.opts.Shots == "":
+		if a.opts.BrowserConsole {
+			if shouldShowWASMWelcome(a.opts.BrowserConsole, a.demo != nil, a.opts.Shots, loadBrowserWASMWelcomeVersion(), a.currentReleaseVersion()) {
+				a.view.OpenWASMConsoleWelcome(true)
+			} else {
+				a.view.FocusField()
+			}
+			break
+		}
 		var legacy *mode.LegacyWrapper
 		if a.settings.Mode == mode.Standalone && !a.settings.V24UpgradeDismissed && a.dirs.Data != "" {
 			var err error

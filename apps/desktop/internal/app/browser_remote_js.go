@@ -4,14 +4,16 @@ package app
 
 import (
 	"os"
+	"strings"
 	"syscall/js"
 )
 
 const (
-	browserThemeKey     = "amdl:wasm:theme"
-	consolePrefCookie   = "amdl_console"
-	consolePrefMaxAge   = "31536000"
-	classicConsoleRelTo = "../console/"
+	browserThemeKey      = "amdl:wasm:theme"
+	browserWelcomeVerKey = "amdl:wasm:welcomeSeenVersion"
+	consolePrefCookie    = "amdl_console"
+	consolePrefMaxAge    = "31536000"
+	classicConsoleRelTo  = "../console/"
 )
 
 // browserRemoteURL computes the backend URL for js/wasm builds. When hosted
@@ -61,6 +63,32 @@ func saveBrowserTheme(theme string) {
 	default:
 		storage.Call("removeItem", browserThemeKey)
 	}
+}
+
+func loadBrowserWASMWelcomeVersion() string {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return ""
+	}
+	v := storage.Call("getItem", browserWelcomeVerKey)
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	return strings.TrimSpace(v.String())
+}
+
+func saveBrowserWASMWelcomeVersion(version string) {
+	defer func() { _ = recover() }()
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return
+	}
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	storage.Call("setItem", browserWelcomeVerKey, v)
 }
 
 func switchToClassicConsole() {

@@ -329,6 +329,17 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(tt, "legacy-step2-sub", locales.SetupUpgradeStepConfirmSub(), 13.5, 1.55)
 			assertOneLine(tt, "legacy-step2-dir", locales.SetupUpgradeWrapperDirSub(), 13, 1.55)
 
+			// 1e. First-visit Beta WASM console welcome screen.
+			a.BrowserConsole = true
+			a.SwitchToClassicConsole = func() {}
+			a.OpenWASMConsoleWelcome(true)
+			tt.Frame()
+			for _, f := range wasmWelcomeHighlightFacts() {
+				assertOneLine(tt, "wasm-welcome-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+			a.BrowserConsole = false
+			a.SwitchToClassicConsole = nil
+
 			// --- 2. Settings screens (Migrations + all configField helps) ---
 			sa, _ := newTestApp(remoteSettings())
 			sa.Store.Server.Read = time.Now()

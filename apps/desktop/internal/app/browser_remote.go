@@ -23,6 +23,25 @@ func (a *App) loadBrowserRemote() {
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
 }
 
+// isWASMWelcomeSeen mirrors apps/console's version-locked banner dismissal:
+// localStorage binds to the current browser, and matching the exact version
+// string ensures upgrading AMDL shows the welcome screen again.
+func isWASMWelcomeSeen(seenVersion, currentVersion string) bool {
+	seen := strings.TrimSpace(seenVersion)
+	current := strings.TrimSpace(currentVersion)
+	return seen != "" && current != "" && seen == current
+}
+
+// shouldShowWASMWelcome reports whether a BrowserConsole session should open
+// on the one-time Beta WebAssembly console welcome screen for this browser and
+// AMDL version.
+func shouldShowWASMWelcome(browserConsole, demo bool, shots, seenVersion, currentVersion string) bool {
+	if !browserConsole || demo || shots != "" {
+		return false
+	}
+	return !isWASMWelcomeSeen(seenVersion, currentVersion)
+}
+
 // ResolveBrowserOptions applies browser-specific defaults to opts. In a
 // js/wasm build:
 //   - ?remote= in window.location.search points the app at a real backend

@@ -80,6 +80,21 @@ func (a *App) markReleaseWelcomeSeen() {
 	a.Act.ApplySettings(next)
 }
 
+// markWASMWelcomeSeen records the current AMDL version in this browser's
+// localStorage once the user enters AMDL from the WASM welcome screen.
+func (a *App) markWASMWelcomeSeen() {
+	if a.Demo || a.MarkWASMWelcomeSeen == nil {
+		return
+	}
+	a.MarkWASMWelcomeSeen(a.currentReleaseVersion())
+}
+
+// OpenWASMConsoleWelcome opens ScreenSetup on the one-time Beta WebAssembly
+// console welcome screen for the current browser and AMDL version.
+func (a *App) OpenWASMConsoleWelcome(first bool) {
+	a.openUpgradeStages(nil, []upgradePipelineStage{upgradeStageWASMWelcome}, first)
+}
+
 // OpenUpgradeToolGuide opens ScreenSetup on a specific backend migration tool
 // (e.g. client.UpgradeToolFaststartM4A or client.UpgradeToolALACToFLAC).
 func (a *App) OpenUpgradeToolGuide(toolID string, first bool) {
@@ -222,6 +237,8 @@ func (a *App) setupUpgradePipeline() {
 		switch stage {
 		case upgradeStageWelcome:
 			a.setupWelcomePipelineStage()
+		case upgradeStageWASMWelcome:
+			a.setupWASMWelcomePipelineStage()
 		case upgradeStageLegacy:
 			a.setupLegacyPipelineStage()
 		case upgradeStageFaststart:
@@ -274,6 +291,31 @@ func (a *App) setupWelcomePipelineStage() {
 			locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
 		)
 	})
+}
+
+func (a *App) setupWASMWelcomePipelineStage() {
+	ui.Column().Key("wasm-welcome-stage").Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+		upgradePipelineHeader(true, locales.WasmWelcomeEyebrow(), locales.WasmWelcomeTitle(), "")
+		upgradeAiryFactListCompact(wasmWelcomeHighlightFacts(), 16, 2)
+	})
+
+	skipLabel := ""
+	var onSkip func()
+	if a.SwitchToClassicConsole != nil {
+		skipLabel = locales.ActionSwitchClassicConsole()
+		onSkip = func() {
+			a.SwitchToClassicConsole()
+		}
+	}
+	a.upgradePipelineFooter(
+		false, false, nil,
+		skipLabel, false, onSkip,
+		locales.UpgradeEnterAMDLAction(), false, func() {
+			a.markWASMWelcomeSeen()
+			a.advanceUpgradeStage()
+		},
+		locales.UpgradeEnterAMDLAction(),
+	)
 }
 
 func (a *App) setupLegacyPipelineStage() {

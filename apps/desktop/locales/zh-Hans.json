@@ -1095,5 +1095,15 @@
   "sidebarClassicConsole": "传统网页控制台",
   "settingsWebConsoleTitle": "网页控制台",
   "settingsWebConsoleBetaHelp": "当前在浏览器中运行 Beta 版 WebAssembly 控制台。",
-  "actionSwitchClassicConsole": "切回传统控制台"
+  "actionSwitchClassicConsole": "切回传统控制台",
+  "wasmWelcomeEyebrow": "Beta 公测版",
+  "wasmWelcomeTitle": "欢迎使用 WebAssembly 控制台",
+  "wasmWelcomeFactMotionTitle": "更精细的动画与连贯转场",
+  "wasmWelcomeFactMotionBody": "专辑封面飞入转场、分类平滑滑动与明暗主题瞬切，操作更跟手。",
+  "wasmWelcomeFactDesktopTitle": "基于 MyGo 跨端编译，桌面端同源",
+  "wasmWelcomeFactDesktopBody": "复用原生桌面客户端同一套界面代码，完整保留沉浸式详情页与四语支持。",
+  "wasmWelcomeFactSizeTitle": "更高的浏览器资源占用",
+  "wasmWelcomeFactSizeBody": "内存与图形渲染开销高于传统版，建议在现代桌面浏览器中使用。",
+  "wasmWelcomeFactSwitchTitle": "随时切回传统网页控制台",
+  "wasmWelcomeFactSwitchBody": "队列与设置实时同步，需要轻量界面时可在侧栏左下角或设置中切换。"
 }

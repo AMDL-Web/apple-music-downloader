@@ -134,6 +134,9 @@ type App struct {
 	// SwitchToClassicConsole switches a BrowserConsole session back to
 	// ../console/ and updates the server preference cookie.
 	SwitchToClassicConsole func()
+	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
+	// localStorage once the user dismisses the first-time WASM console welcome.
+	MarkWASMWelcomeSeen func(version string)
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
