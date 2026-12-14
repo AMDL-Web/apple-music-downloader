@@ -75,6 +75,16 @@ type Config struct {
 	// backend answers, and sent when each left.
 	pending map[string]any
 	sent    map[string]time.Time
+	// inFlight tracks keys with an active SetConfig PUT; queued coalesces
+	// newer SetConfig edits for the same key so rapid toggles never race
+	// out of order on the backend.
+	inFlight map[string]bool
+	queued   map[string]queuedConfigSave
+}
+
+type queuedConfigSave struct {
+	value any
+	seq   uint64
 }
 
 // Stale reports whether the configuration was invalidated by a restart, an SSE
@@ -259,7 +269,16 @@ func (s *Store) saveRemoteWrapper(patch map[string]any, done func(string)) {
 		return
 	}
 	seq := cf.beginSave(key, s.now())
+	delete(cf.queued, key)
+	delete(cf.pending, key)
 	cf.ForgetRefusal("wrapper.token")
+	if _, hasToken := patch["token"]; hasToken {
+		delete(cf.queued, "wrapper.token")
+		delete(cf.pending, "wrapper.token")
+		delete(cf.saves, "wrapper.token")
+		delete(cf.Saving, "wrapper.token")
+		delete(cf.sent, "wrapper.token")
+	}
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
@@ -403,7 +422,9 @@ func (s *Store) WatchConfig() {
 }
 
 // SetConfig sends key's new value, alone: PUT /api/v1/config merges it into
-// the rest. The backend answers with the whole configuration, which replaces
+// the rest. Rapid writes to the same key coalesce behind the active PUT so
+// they always reach the backend in order without disabling controls while
+// saving. The backend answers with the whole configuration, which replaces
 // Values; when it refuses, Values keep the old value and Failed says why.
 func (s *Store) SetConfig(key string, v any) {
 	cf := &s.Config
@@ -414,6 +435,22 @@ func (s *Store) SetConfig(key string, v any) {
 	seq := cf.beginSave(key, s.now())
 	cf.pending[key] = v
 	s.markDirty(DirtyConfig)
+	if cf.inFlight[key] {
+		if cf.queued == nil {
+			cf.queued = make(map[string]queuedConfigSave)
+		}
+		cf.queued[key] = queuedConfigSave{value: v, seq: seq}
+		return
+	}
+	if cf.inFlight == nil {
+		cf.inFlight = make(map[string]bool)
+	}
+	cf.inFlight[key] = true
+	s.sendConfig(key, section, leaf, v, seq)
+}
+
+func (s *Store) sendConfig(key, section, leaf string, v any, seq uint64) {
+	cf := &s.Config
 	c, ctx := s.client, s.ctx
 	go func() {
 		var ans configAnswer
@@ -422,6 +459,20 @@ func (s *Store) SetConfig(key string, v any) {
 			err = json.Unmarshal(raw, &ans)
 		}
 		s.postIf(ctx, func() {
+			if q, ok := cf.queued[key]; ok {
+				delete(cf.queued, key)
+				if cf.saves[key] == q.seq {
+					if err == nil {
+						cf.acceptWrite(seq, ans)
+						s.markDirty(DirtyConfig)
+					}
+					if s.client != nil {
+						s.sendConfig(key, section, leaf, q.value, q.seq)
+						return
+					}
+				}
+			}
+			delete(cf.inFlight, key)
 			if !cf.finishSave(key, seq) {
 				return
 			}

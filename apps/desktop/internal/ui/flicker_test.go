@@ -13,6 +13,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -290,6 +291,107 @@ func TestASearchWaitsInPlaceUntilItIsSlow(t *testing.T) {
 		tt.Frame()
 		if d := snapFrame(tt).differs(mid); d != "" {
 			t.Errorf("after the answer the results are not as they were: %s", d)
+		}
+	})
+}
+
+// Toggling a tag checkbox or lyrics file switch must not dim sibling controls
+// into a disabled state for one frame while PUT /api/v1/config is in flight.
+func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("embedded tags", func(t *testing.T) {
+		a, until := demoApp(t)
+		a.GoSettings("files")
+		tt := stillTester(a.View, 1280, 1750)
+		defer tt.Close()
+		tt.Frame()
+		until(func() bool { return a.Store.Config.Values != nil })
+		for range 6 {
+			tt.Frame()
+		}
+		if err := tt.Click(locales.FieldTagsLabel()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+
+		const key = "download.disabled_tags"
+		for _, want := range []string{"[ALBUMARTISTSORT]", "[]"} {
+			noFlash(t, tt, "ALBUMARTISTSORT", func() {
+				until(func() bool { return !a.Store.Config.Saving[key] })
+			})
+			if got := valueText(a.Store.Config.Value(key)); got != want {
+				t.Fatalf("after toggling ALBUMARTISTSORT: got %s, want %s", got, want)
+			}
+		}
+	})
+
+	t.Run("lyrics file switches", func(t *testing.T) {
+		a, until := demoApp(t)
+		a.GoSettings("lyrics_artwork")
+		tt := stillTester(a.View, 1280, 1450)
+		defer tt.Close()
+		tt.Frame()
+		until(func() bool { return a.Store.Config.Values != nil })
+		for range 6 {
+			tt.Frame()
+		}
+
+		lrcRect, ok := tt.Find(locales.FieldLyricsLRC())
+		if !ok {
+			t.Fatal("cannot find LRC file switch")
+		}
+		cropHash := func() [sha256.Size]byte {
+			img := tt.Image()
+			x0, y0 := max(0, int(lrcRect.X)), max(0, int(lrcRect.Y))
+			x1, y1 := min(img.Bounds().Dx(), int(lrcRect.X+lrcRect.W+1)), min(img.Bounds().Dy(), int(lrcRect.Y+lrcRect.H+1))
+			h := sha256.New()
+			for y := y0; y < y1; y++ {
+				off := img.PixOffset(x0, y)
+				h.Write(img.Pix[off : off+(x1-x0)*4])
+			}
+			var sum [sha256.Size]byte
+			copy(sum[:], h.Sum(nil))
+			return sum
+		}
+
+		const key = "download.lyrics_files"
+		for _, want := range []string{"[ttml]", "[]"} {
+			tt.Frame()
+			before := cropHash()
+			if err := tt.Click(locales.FieldLyricsTTML()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			mid := cropHash()
+			if mid != before {
+				t.Fatalf("LRC switch dimmed/flashed while saving %s (want=%s)", key, want)
+			}
+			until(func() bool { return !a.Store.Config.Saving[key] })
+			tt.Frame()
+			if got := valueText(a.Store.Config.Value(key)); got != want {
+				t.Fatalf("after toggling TTML file: got %s, want %s", got, want)
+			}
+		}
+
+		// Rapidly toggling both switches sharing download.lyrics_files while the
+		// first PUT is in flight must not block the second click.
+		if err := tt.Click(locales.FieldLyricsTTML()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !a.Store.Config.Saving[key] {
+			t.Fatal("expected first save to still be in flight")
+		}
+		if err := tt.Click(locales.FieldLyricsLRC()); err != nil {
+			t.Fatalf("LRC switch was disabled while saving: %v", err)
+		}
+		tt.Frame()
+		until(func() bool { return !a.Store.Config.Saving[key] })
+		if got := valueText(a.Store.Config.Value(key)); got != "[lrc ttml]" {
+			t.Fatalf("after rapid TTML+LRC toggle: got %s, want [lrc ttml]", got)
 		}
 	})
 }

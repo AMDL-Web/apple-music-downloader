@@ -73,11 +73,11 @@ func TestConfigWritesKeepTheNewestSnapshotAndPendingEdit(t *testing.T) {
 	s.SetConfig(key, 11) // refused
 	refused := next()
 	s.SetConfig(key, 4)
-	older := next()
 	refused()
 	if !s.Config.Saving[key] || s.Config.Failed[key] != "" || s.Config.Value(key) != 4 {
 		t.Errorf("old refusal displaced a pending edit: %+v", s.Config)
 	}
+	older := next()
 	s.SetConfig("download.max_running_jobs", 2)
 	next()()
 	older()
