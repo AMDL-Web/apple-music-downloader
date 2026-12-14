@@ -163,3 +163,28 @@ func TestSegmentConfigNilDisablesSegmentationAndZeroStallDisablesTimer(t *testin
 		t.Fatalf("defaultSegmentConfig options mismatch: %+v", opts2)
 	}
 }
+
+func TestNewSegmentPoolForConstrainedMemory(t *testing.T) {
+	t.Parallel()
+	unconstrained := newSegmentPoolFor(8, false)
+	if got := unconstrained.memBudget.Available(); got != defaultGlobalSegmentBudget {
+		t.Fatalf("unconstrained memBudget = %d, want %d", got, defaultGlobalSegmentBudget)
+	}
+	if got := unconstrained.extraConns.Limit(); got != defaultMaxGlobalExtraConns {
+		t.Fatalf("unconstrained extraConns limit = %d, want %d", got, defaultMaxGlobalExtraConns)
+	}
+	if got := unconstrained.hedgeConns.Limit(); got != defaultMaxGlobalHedges {
+		t.Fatalf("unconstrained hedgeConns limit = %d, want %d", got, defaultMaxGlobalHedges)
+	}
+
+	constrained := newSegmentPoolFor(8, true)
+	if got := constrained.memBudget.Available(); got != constrainedGlobalSegmentBudget {
+		t.Fatalf("constrained memBudget = %d, want %d", got, constrainedGlobalSegmentBudget)
+	}
+	if got := constrained.extraConns.Limit(); got != constrainedMaxGlobalExtraConns {
+		t.Fatalf("constrained extraConns limit = %d, want %d", got, constrainedMaxGlobalExtraConns)
+	}
+	if got := constrained.hedgeConns.Limit(); got != constrainedMaxGlobalHedges {
+		t.Fatalf("constrained hedgeConns limit = %d, want %d", got, constrainedMaxGlobalHedges)
+	}
+}

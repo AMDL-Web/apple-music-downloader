@@ -35,13 +35,15 @@ const (
 // and library pagination to amcore-hiro-go/ampapi and ampapi/library while
 // maintaining amdl's process-wide bounded catalog metadata cache.
 type CatalogClient struct {
-	cfg         config.CatalogConfig
-	http        *http.Client
-	api         *ampapi.Client
-	artworkEdge *cdnhttp.EdgeTransport
-	coverPolicy coverFetchPolicy
-	logger      *slog.Logger
-	gate        *limits.RequestGate
+	cfg              config.CatalogConfig
+	http             *http.Client
+	api              *ampapi.Client
+	artworkEdge      *cdnhttp.EdgeTransport
+	coverHedgeBudget *cdnhttp.CoverHedgeBudget
+	coverMaxHedges   int
+	coverPolicy      coverFetchPolicy
+	logger           *slog.Logger
+	gate             *limits.RequestGate
 	// retryDelay is replaceable by same-package tests so 429 behavior can be
 	// verified without sleeping through the production fallback delay.
 	retryDelay func(http.Header) time.Duration
@@ -71,14 +73,17 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 	if gate == nil {
 		gate = limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst)
 	}
+	maxHedges, hedgeBudget := coverHedgeSettings(limits.ConstrainedMemory())
 	c := &CatalogClient{
-		cfg:         cfg,
-		http:        newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
-		artworkEdge: newArtworkEdgeTransport(cfg.MaxParallelRequests, options.proxyURL),
-		logger:      logger,
-		gate:        gate,
-		retryDelay:  defaultRetryDelay,
-		cache:       newCatalogCache(),
+		cfg:              cfg,
+		http:             newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
+		artworkEdge:      newArtworkEdgeTransport(cfg.MaxParallelRequests, options.proxyURL),
+		coverHedgeBudget: hedgeBudget,
+		coverMaxHedges:   maxHedges,
+		logger:           logger,
+		gate:             gate,
+		retryDelay:       defaultRetryDelay,
+		cache:            newCatalogCache(),
 	}
 	c.api = ampapi.NewClient(ampapi.Config{
 		HTTPClient: &http.Client{

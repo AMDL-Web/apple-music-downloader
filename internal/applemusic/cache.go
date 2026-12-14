@@ -3,14 +3,13 @@ package applemusic
 import (
 	"time"
 
-	"amdl/internal/sysproc"
+	"amdl/internal/limits"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 const (
 	defaultCatalogCacheBytes     int64 = 16 << 20
 	constrainedCatalogCacheBytes int64 = 8 << 20
-	constrainedCgroupThreshold   int64 = 768 << 20
 
 	searchCacheTTL        = 60 * time.Second
 	songCacheTTL          = 2 * time.Minute
@@ -21,7 +20,7 @@ const (
 )
 
 func catalogCacheLimitBytes() int64 {
-	if limit, ok := sysproc.CgroupMemoryLimit(); ok && limit <= constrainedCgroupThreshold {
+	if limits.ConstrainedMemory() {
 		return constrainedCatalogCacheBytes
 	}
 	return defaultCatalogCacheBytes
