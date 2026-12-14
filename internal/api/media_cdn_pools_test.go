@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,24 +111,29 @@ func TestMediaCDNPoolSample(t *testing.T) {
 	// The real downloader must see a range-capable object, stop at the
 	// aggregate target, and never treat a truncated response as successful.
 	payload := make([]byte, 8<<20)
-	var segments atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/short" {
 			w.Header().Set("Content-Length", "8388608")
 			_, _ = w.Write(payload[:1<<16])
 			return
 		}
-		if r.Header.Get("Range") != "" {
-			segments.Add(1)
-		}
 		w.Header().Set("ETag", `"sample"`)
+		if r.Header.Get("Range") == "" {
+			// Hold the primary body open. Only out-of-order Range streams
+			// can reach the sample target and cancel this request.
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
 		http.ServeContent(w, r, "song.mp4", time.Time{}, bytes.NewReader(payload))
 	}))
 	defer ts.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if speed := sampleMediaCDNPool(ctx, ts.Client(), ts.URL, 2<<20); speed <= 0 || segments.Load() == 0 {
-		t.Fatalf("speed %v, segments %d", speed, segments.Load())
+	if speed := sampleMediaCDNPool(ctx, ts.Client(), ts.URL, 2<<20); speed <= 0 {
+		t.Fatal("aggregate Range progress did not finish the sample")
 	}
 	if speed := sampleMediaCDNPool(ctx, ts.Client(), ts.URL+"/short", 2<<20); speed != 0 {
 		t.Fatalf("truncated response counted at %f", speed)
