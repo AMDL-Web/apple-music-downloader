@@ -43,16 +43,25 @@ type Job struct {
 	linkOK                   bool
 	// album is the album bar recompute made of Status and Items, when
 	// albumOK: the views ask for it of every job on every frame.
-	album   progress.Album
-	albumOK bool
-	// Cached O(1) item aggregates refreshed by recompute(now).
-	cachedBytes       int64
-	cachedTransferred int64
-	cachedPhase       Phase
-	cachedPhaseStatus domain.JobStatus
-	cachedItemsLen    int
-	cachedActiveDown  int
-	cachedActiveDec   int
+	album        progress.Album
+	albumOK      bool
+	cachedStatus domain.JobStatus
+
+	// Pointer-free DOD hot projection of Items and O(1) incremental running
+	// aggregates. Guarded by hotValid + hotItemsPtr + len(hot)==len(Items) so
+	// bare struct literals or direct test mutations to j.Items fall back cleanly.
+	hot         []itemHot
+	itemIdx     map[string]int
+	hotAgg      hotAgg
+	finScratch  []hotFinishKey
+	hotItemsPtr *domain.JobItem
+	hotValid    bool
+	runsDirty   bool
+	indexDirty  bool
+	// termCounts holds the backend's authoritative [completed, skipped, failed,
+	// cancelled] item counters from the latest terminal job snapshot so early
+	// follower teardown can restore them if mid-run items never finished draining.
+	termCounts [4]int
 }
 
 // link is parseLink of the job's Input, parsed once: the views ask for it
@@ -165,7 +174,7 @@ func (j *Job) Done() int {
 // Album is the job's album bar, from the tracks the app has followed: as
 // the store last read them (recompute), or else made now.
 func (j *Job) Album() progress.Album {
-	if j.albumOK && j.cachedItemsLen == len(j.Items) {
+	if j.hotOK() && j.albumOK && j.cachedStatus == j.Status {
 		return j.album
 	}
 	return progress.AlbumProgress(j.Status, j.Items)
@@ -176,6 +185,9 @@ func (j *Job) Album() progress.Album {
 // j.TotalItems and the backend's Job.Progress so partial item lists never
 // inflate the percentage by dividing by len(j.Items).
 func (j *Job) overallProgress() float64 {
+	if j.hotOK() {
+		return j.overallProgressFromHot()
+	}
 	if j.hasAllItems() {
 		return progress.Overall(j.Status, j.Items)
 	}
@@ -207,6 +219,9 @@ func (j *Job) overallProgress() float64 {
 // Overall returns the job's overall progress in [0, 1] matching Percent().
 func (j *Job) Overall() float64 {
 	if j.hasAllItems() {
+		if j.hotOK() {
+			return j.overallFromHot()
+		}
 		return progress.Overall(j.Status, j.Items)
 	}
 	if j.Progress > 0 {
@@ -228,8 +243,8 @@ func (j *Job) Percent() int {
 
 // Bytes sums the file sizes of the tracks written so far in this run.
 func (j *Job) Bytes() int64 {
-	if j.albumOK && j.cachedItemsLen == len(j.Items) {
-		return j.cachedBytes
+	if j.hotOK() {
+		return j.hotAgg.completedBytes
 	}
 	var n int64
 	for _, it := range j.Items {
@@ -242,16 +257,16 @@ func (j *Job) Bytes() int64 {
 
 // Transferred is the bytes the run has moved so far (progress.Transferred).
 func (j *Job) Transferred() int64 {
-	if j.albumOK && j.cachedItemsLen == len(j.Items) {
-		return j.cachedTransferred
+	if j.hotOK() {
+		return j.hotAgg.transferred
 	}
 	return progress.Transferred(j.Items)
 }
 
 // ActiveCounts returns the number of items currently downloading and decrypting.
 func (j *Job) ActiveCounts() (downloading, decrypting int) {
-	if j.albumOK && j.cachedItemsLen == len(j.Items) {
-		return j.cachedActiveDown, j.cachedActiveDec
+	if j.hotOK() {
+		return j.hotAgg.statusCounts[hotStatusDownloading], j.hotAgg.statusCounts[hotStatusDecrypting]
 	}
 	for _, it := range j.Items {
 		switch it.Status {
@@ -266,7 +281,19 @@ func (j *Job) ActiveCounts() (downloading, decrypting int) {
 
 // AvgSpeed is the bytes moved per second of the run, until now or until it
 // finished (progress.AvgSpeed). 0 when unknown.
-func (j *Job) AvgSpeed(now time.Time) float64 { return progress.AvgSpeed(j.Job, j.Items, now) }
+func (j *Job) AvgSpeed(now time.Time) float64 {
+	if j.StartedAt == nil {
+		return 0
+	}
+	if j.FinishedAt != nil {
+		now = *j.FinishedAt
+	}
+	elapsed := now.Sub(*j.StartedAt).Seconds()
+	if elapsed < 1 {
+		return 0
+	}
+	return float64(j.Transferred()) / elapsed
+}
 
 // ShownSpeed is AvgSpeed as the views show it: a running job's figure is
 // taken again at most every speedHold, so it does not change with every
@@ -296,8 +323,8 @@ const (
 // Phase reads the job's status and, while it runs, what most of its active
 // tracks do.
 func (j *Job) Phase() Phase {
-	if j.albumOK && j.cachedPhaseStatus == j.Status && j.cachedItemsLen == len(j.Items) {
-		return j.cachedPhase
+	if j.hotOK() {
+		return j.phaseFromHot()
 	}
 	return j.computePhase()
 }
@@ -347,58 +374,8 @@ func (j *Job) RemainingAt(now time.Time) time.Duration {
 
 // recompute refreshes the track counters and the derived progress fields.
 func (j *Job) recompute(now time.Time) {
-	j.recount()
-	j.album, j.albumOK = progress.AlbumProgress(j.Status, j.Items), true
-	j.Stages = progress.JobStages(j.Job, j.Items)
-	j.Progress = j.overallProgress()
-	var bytes int64
-	var activeDown, activeDec int
-	for _, it := range j.Items {
-		switch it.Status {
-		case domain.ItemCompleted:
-			bytes += it.FileSize
-		case domain.ItemDownloading:
-			activeDown++
-		case domain.ItemDecrypting:
-			activeDec++
-		}
-	}
-	j.cachedBytes = bytes
-	j.cachedTransferred = progress.Transferred(j.Items)
-	j.cachedPhase = j.computePhase()
-	j.cachedPhaseStatus = j.Status
-	j.cachedItemsLen = len(j.Items)
-	j.cachedActiveDown = activeDown
-	j.cachedActiveDec = activeDec
-	if j.Status == domain.JobRunning {
-		j.rate.AddWork(now, progress.JobWork(j.Job, j.Items))
-		j.Remaining = j.rate.RemainingAt(now)
-	} else {
-		j.rate, j.Remaining = progress.Rate{}, 0
-	}
-}
-
-// recount fills the job's track counters from its tracks, as the backend
-// does on every read: an item event carries the track, not the job, so the
-// counters would otherwise keep the last job payload's values while the
-// tracks move on. A partial track list leaves them alone.
-func (j *Job) recount() {
-	if len(j.Items) == 0 || len(j.Items) < j.TotalItems {
-		return
-	}
-	j.CompletedItems, j.SkippedItems, j.FailedItems, j.CancelledItems = 0, 0, 0, 0
-	for _, it := range j.Items {
-		switch it.Status {
-		case domain.ItemCompleted:
-			j.CompletedItems++
-		case domain.ItemSkipped, domain.ItemUnavailable:
-			j.SkippedItems++
-		case domain.ItemFailed:
-			j.FailedItems++
-		case domain.ItemCancelled:
-			j.CancelledItems++
-		}
-	}
+	j.ensureHotSynced()
+	j.finishRecompute(now)
 }
 
 // ApplySnapshot replaces the job list with l, as the feed's first message
@@ -424,6 +401,8 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		j.Job = dj
 		j.seq = s.nextSeq
 		s.nextSeq++
+		j.saveTerminalCounts(dj)
+		s.pruneStaleTerminalItems(j, dj)
 		j.recompute(s.now())
 		keep[j.ID] = j
 		s.Jobs = append(s.Jobs, j)
@@ -521,6 +500,8 @@ func (s *Store) upsert(dj domain.Job) *Job {
 	} else {
 		j.Job = dj
 	}
+	j.saveTerminalCounts(dj)
+	s.pruneStaleTerminalItems(j, dj)
 	j.recompute(s.now())
 	s.markJobDirty(j.ID)
 	s.markDirty(DirtyJobStatus)
@@ -533,6 +514,67 @@ func (s *Store) upsert(dj domain.Job) *Job {
 	}
 	s.Queue.runFeed(s, j, false)
 	return j
+}
+
+func (j *Job) saveTerminalCounts(dj domain.Job) {
+	if dj.Status.IsTerminal() {
+		j.termCounts = [4]int{dj.CompletedItems, dj.SkippedItems, dj.FailedItems, dj.CancelledItems}
+	} else {
+		j.termCounts = [4]int{}
+	}
+}
+
+// pruneStaleTerminalItems drops a mid-run track snapshot when the overview feed
+// or a reconnect snapshot already reports the job as terminal while its
+// follower will not stay alive to deliver the remaining item events. Without
+// this, recompute() would overwrite the backend's authoritative CompletedItems
+// with the stale in-flight item counts, and WantTracks would skip refetching
+// because len(j.Items) > 0.
+func (s *Store) pruneStaleTerminalItems(j *Job, dj domain.Job) bool {
+	if !dj.Status.IsTerminal() || len(j.Items) == 0 {
+		return false
+	}
+	if j.ID == s.DetailID && s.followers[j.ID] != nil {
+		return false
+	}
+	j.ensureHotSynced()
+	sc := &j.hotAgg.statusCounts
+	stale := j.hotAgg.litCount() < len(j.hot) ||
+		dj.CompletedItems > sc[hotStatusCompleted] ||
+		dj.SkippedItems > sc[hotStatusSkipped]+sc[hotStatusUnavailable] ||
+		dj.FailedItems > sc[hotStatusFailed] ||
+		dj.CancelledItems > sc[hotStatusCancelled]
+	if !stale {
+		return false
+	}
+	j.Items = nil
+	j.hot = nil
+	j.itemIdx = nil
+	j.finScratch = nil
+	j.hotAgg = hotAgg{}
+	j.hotItemsPtr = nil
+	j.hotValid = false
+	j.albumOK = false
+	delete(s.tracksRead, j.ID)
+	return true
+}
+
+func (s *Store) reconcileTerminalAfterUnfollow(j *Job) {
+	if j == nil || !j.Status.IsTerminal() || len(j.Items) == 0 {
+		return
+	}
+	dj := j.Job
+	dj.CompletedItems = max(dj.CompletedItems, j.termCounts[0])
+	dj.SkippedItems = max(dj.SkippedItems, j.termCounts[1])
+	dj.FailedItems = max(dj.FailedItems, j.termCounts[2])
+	dj.CancelledItems = max(dj.CancelledItems, j.termCounts[3])
+	if s.pruneStaleTerminalItems(j, dj) {
+		j.Job = dj
+		j.recompute(s.now())
+		s.markJobDirty(j.ID)
+		s.markDirty(DirtyJobStatus)
+		s.bumpJobs()
+	}
 }
 
 // noteStatus tells the notifier about a run that just finished, once.
@@ -611,7 +653,8 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
 	j.Hooks = d.Hooks
 	j.snapshotCursor = d.EventCursor
-	j.recompute(s.now())
+	j.rebuildHot()
+	j.finishRecompute(s.now())
 	s.markJobDirty(j.ID)
 	s.markDirty(DirtyJobStatus)
 	for _, it := range j.Items {
@@ -672,39 +715,73 @@ func (s *Store) applyEvent(id string, e domain.Event) {
 }
 
 func (s *Store) applyDecodedEvent(id string, de decodedJobEvent) {
-	e := de.ev
+	one := [1]decodedJobEvent{de}
+	s.applyDecodedEvents(id, one[:])
+}
+
+func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	j := s.byID[id]
-	if j == nil {
+	if j == nil || len(batch) == 0 {
 		return
 	}
-	if text, kind, ok := describe(j, e); ok {
-		if j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID}) {
-			s.markDirty(DirtyActivity)
+	var now time.Time
+	itemsMutated := false
+	metaChanged := false
+	for _, de := range batch {
+		e := de.ev
+		if text, kind, ok := describe(j, e); ok {
+			if j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID}) {
+				s.markDirty(DirtyActivity)
+			}
+		}
+		if e.ID <= j.snapshotCursor || len(e.Payload) == 0 {
+			continue // history older than the snapshot the store holds
+		}
+		if e.ItemID != "" {
+			if de.item == nil {
+				continue
+			}
+			added, meta := j.applyItemHot(*de.item)
+			if j.Status == domain.JobRunning {
+				if now.IsZero() {
+					now = s.now()
+				}
+				j.rate.AddWork(now, j.workFromHot())
+			}
+			s.markItemDirty(id, de.item.ID)
+			itemsMutated = true
+			if added || meta {
+				metaChanged = true
+			}
+			continue
+		}
+		if de.job != nil {
+			if now.IsZero() {
+				now = s.now()
+			}
+			j.Job = *de.job
+			j.recompute(now)
+			s.markJobDirty(id)
+			s.markDirty(DirtyJobStatus)
+			s.bumpJobs()
+			s.noteStatus(j)
+			itemsMutated = false
+			metaChanged = false
 		}
 	}
-	if e.ID <= j.snapshotCursor || len(e.Payload) == 0 {
-		return // history older than the snapshot the store holds
-	}
-	if e.ItemID != "" {
-		if de.item == nil {
-			return
+	if itemsMutated {
+		if now.IsZero() {
+			now = s.now()
 		}
-		added, metaChanged := j.setItem(*de.item)
-		j.recompute(s.now())
-		s.markItemDirty(id, de.item.ID)
-		if added || metaChanged {
+		j.finishRecomputeBatch(now)
+		if metaChanged {
 			s.markDirty(DirtyJobStatus)
 		}
-		s.bumpJobs()
-		return
-	}
-	if de.job != nil {
-		j.Job = *de.job
-		j.recompute(s.now())
-		s.markJobDirty(id)
-		s.markDirty(DirtyJobStatus)
-		s.bumpJobs()
-		s.noteStatus(j)
+		if j.Status == domain.JobRunning {
+			s.bumpJobProgress()
+		} else {
+			s.bumpJobs()
+		}
 	}
 }
 
@@ -736,19 +813,6 @@ func itemMetaChanged(prev, next domain.JobItem) bool {
 		return true
 	}
 	return false
-}
-
-func (j *Job) setItem(it domain.JobItem) (added, metaChanged bool) {
-	for i := range j.Items {
-		if j.Items[i].ID == it.ID {
-			metaChanged = itemMetaChanged(j.Items[i], it)
-			j.Items[i] = it
-			return false, metaChanged
-		}
-	}
-	j.Items = append(j.Items, it)
-	sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
-	return true, true
 }
 
 // Tab is a filter of the queue.
@@ -845,26 +909,51 @@ type Summary struct {
 	Now *Job
 }
 
-// Summary sums up the jobs the store knows.
+// Summary sums up the jobs the store knows. It uses a two-level cache:
+// the cold structural base (queued/today counts and running job pointers)
+// rebuilds only on jobsVer or midnight changes, while running track progress
+// ticks (progressVer) recompute in O(Running) with zero allocations.
 func (s *Store) Summary() Summary {
 	now := s.now()
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	if s.summaryValid && s.summaryVer == s.jobsVer && s.summaryMidnight.Equal(midnight) {
+	if s.summaryValid && s.summaryVer == s.jobsVer && s.summaryProgressVer == s.progressVer && s.summaryMidnight.Equal(midnight) {
 		return s.summaryCache
 	}
-	var sum Summary
+	if !s.summaryBaseValid || s.summaryBaseVer != s.jobsVer || !s.summaryBaseMidnight.Equal(midnight) {
+		s.rebuildSummaryBase(midnight)
+	}
+	sum := s.summaryBase
 	weighted := 0.0
+	for _, j := range s.summaryRunning {
+		sum.TracksDone += j.Done()
+		sum.TracksTotal += j.TotalItems
+		weighted += j.Progress * float64(max(j.TotalItems, 1))
+	}
+	if sum.TracksTotal > 0 {
+		sum.Progress = weighted / float64(sum.TracksTotal)
+	}
+	sum.Now = s.Now()
+	s.summaryVer = s.jobsVer
+	s.summaryProgressVer = s.progressVer
+	s.summaryMidnight = midnight
+	s.summaryValid = true
+	s.summaryCache = sum
+	return sum
+}
+
+func (s *Store) rebuildSummaryBase(midnight time.Time) {
+	var base Summary
+	clear(s.summaryRunning)
+	s.summaryRunning = s.summaryRunning[:0]
 	var today []*Job
-	var todayIdx map[string]int
+	var todayIdx map[targetKey]int
 	for _, j := range s.Jobs {
 		switch j.Status {
 		case domain.JobRunning:
-			sum.Running++
-			sum.TracksDone += j.Done()
-			sum.TracksTotal += j.TotalItems
-			weighted += j.Progress * float64(max(j.TotalItems, 1))
+			base.Running++
+			s.summaryRunning = append(s.summaryRunning, j)
 		case domain.JobQueued:
-			sum.Queued++
+			base.Queued++
 		case domain.JobFailed, domain.JobCompleted:
 			if j.FinishedAt == nil || j.FinishedAt.Before(midnight) {
 				continue
@@ -872,12 +961,12 @@ func (s *Store) Summary() Summary {
 			at := -1
 			if len(today) >= 8 {
 				if todayIdx == nil {
-					todayIdx = make(map[string]int, len(today)+8)
+					todayIdx = make(map[targetKey]int, len(today)+8)
 					for i, k := range today {
-						todayIdx[k.Target()] = i
+						todayIdx[k.targetKey()] = i
 					}
 				}
-				if i, ok := todayIdx[j.Target()]; ok {
+				if i, ok := todayIdx[j.targetKey()]; ok {
 					at = i
 				}
 			} else {
@@ -891,7 +980,7 @@ func (s *Store) Summary() Summary {
 			switch {
 			case at < 0:
 				if todayIdx != nil {
-					todayIdx[j.Target()] = len(today)
+					todayIdx[j.targetKey()] = len(today)
 				}
 				today = append(today, j)
 			case j.FinishedAt.After(*today[at].FinishedAt):
@@ -901,18 +990,16 @@ func (s *Store) Summary() Summary {
 	}
 	for _, j := range today {
 		if j.Status == domain.JobFailed {
-			sum.FailedToday++
+			base.FailedToday++
 		} else {
-			sum.CompletedToday++
-			sum.TracksToday += j.CompletedItems
+			base.CompletedToday++
+			base.TracksToday += j.CompletedItems
 		}
 	}
-	if sum.TracksTotal > 0 {
-		sum.Progress = weighted / float64(sum.TracksTotal)
-	}
-	sum.Now = s.Now()
-	s.summaryVer, s.summaryMidnight, s.summaryValid, s.summaryCache = s.jobsVer, midnight, true, sum
-	return sum
+	s.summaryBaseVer = s.jobsVer
+	s.summaryBaseMidnight = midnight
+	s.summaryBaseValid = true
+	s.summaryBase = base
 }
 
 // Select makes id the only selected job; with extend it toggles id instead.

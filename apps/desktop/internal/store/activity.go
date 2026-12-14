@@ -39,6 +39,9 @@ type eventItem struct {
 // describe turns an event into an activity line; ok is false for events the
 // log leaves out, such as progress ticks.
 func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) {
+	if e.Type == domain.EventItemProgress {
+		return "", 0, false
+	}
 	var it eventItem
 	if len(e.Payload) > 0 && (e.ItemID != "" || e.Type == domain.EventOperationRetry || e.Type == domain.EventOperationExhausted) {
 		_ = json.Unmarshal(e.Payload, &it) // a payload without these fields names no track

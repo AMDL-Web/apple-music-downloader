@@ -212,23 +212,33 @@ type Store struct {
 	tracksSem  chan struct{}
 
 	// Monotonic versions and derived per-frame caches (UI-thread only).
-	jobsVer         uint64
-	queueVer        uint64
-	finishedVer     uint64
-	finishedValid   bool
-	finishedCache   []*Job
-	queuedVer       uint64
-	queuedValid     bool
-	queuedCache     []*Job
-	nowVer          uint64
-	nowValid        bool
-	nowCache        *Job
-	batch           downloadBatch
-	summaryVer      uint64
-	summaryMidnight time.Time
-	summaryValid    bool
-	summaryCache    Summary
-	queueRowsCache  [TabFailed + 1]queueRowsCacheEntry
+	// jobsVer advances on structural job/queue/record changes; progressVer
+	// advances on running-job track progress ticks without invalidating
+	// structural caches (Finished, Queued, Now, QueueRows, Summary cold base).
+	jobsVer             uint64
+	progressVer         uint64
+	queueVer            uint64
+	finishedVer         uint64
+	finishedValid       bool
+	finishedCache       []*Job
+	queuedVer           uint64
+	queuedValid         bool
+	queuedCache         []*Job
+	nowVer              uint64
+	nowValid            bool
+	nowCache            *Job
+	batch               downloadBatch
+	summaryBaseVer      uint64
+	summaryBaseMidnight time.Time
+	summaryBaseValid    bool
+	summaryBase         Summary
+	summaryRunning      []*Job
+	summaryVer          uint64
+	summaryProgressVer  uint64
+	summaryMidnight     time.Time
+	summaryValid        bool
+	summaryCache        Summary
+	queueRowsCache      [TabFailed + 1]queueRowsCacheEntry
 
 	dirty        DirtyDelta
 	postObserver func(func())
@@ -256,12 +266,17 @@ func (s *Store) reset() {
 	s.followers, s.histories, s.notified, s.tracksRead = map[string]context.CancelFunc{}, map[string]bool{}, map[string]domain.JobStatus{}, map[string]bool{}
 	s.tracksSem = make(chan struct{}, tracksConcurrency)
 	s.jobsVer++
+	s.progressVer++
 	s.queueVer++
 	s.finishedValid, s.finishedCache = false, nil
 	s.queuedValid, s.queuedCache = false, nil
 	s.nowValid, s.nowCache = false, nil
 	s.batch = downloadBatch{}
+	s.summaryBaseValid, s.summaryBase, s.summaryBaseMidnight = false, Summary{}, time.Time{}
+	clear(s.summaryRunning)
+	s.summaryRunning = nil
 	s.summaryValid, s.summaryCache, s.summaryMidnight = false, Summary{}, time.Time{}
+	s.summaryProgressVer = 0
 	s.queueRowsCache = [TabFailed + 1]queueRowsCacheEntry{}
 	s.Omni.reset()
 	s.Search.reset()
@@ -282,11 +297,19 @@ func (s *Store) bumpJobs() {
 	s.markDirty(DirtyJobs | DirtySummary)
 }
 
+func (s *Store) bumpJobProgress() {
+	s.progressVer++
+	s.markDirty(DirtyJobs | DirtySummary)
+}
+
 // InvalidateJobs advances the monotonic jobs version so derived per-frame
 // caches (Finished, Queued, QueueRows, Now, Summary) recompute on the next
 // read. Store mutators advance it automatically; tests that mutate s.Jobs or
 // a Job field in place call InvalidateJobs afterward.
 func (s *Store) InvalidateJobs() {
+	for _, j := range s.Jobs {
+		j.invalidateHot()
+	}
 	s.bumpJobs()
 }
 
@@ -485,9 +508,7 @@ func (s *Store) follow(j *Job, history bool) {
 	go func() {
 		batcher := newSSEBatcher[decodedJobEvent](sseCoalesceInterval, func(batch []decodedJobEvent) {
 			s.postIf(ctx, func() {
-				for _, de := range batch {
-					s.applyDecodedEvent(id, de)
-				}
+				s.applyDecodedEvents(id, batch)
 			})
 		})
 		err := c.FollowJob(ctx, id, client.JobHandlers{
@@ -509,8 +530,10 @@ func (s *Store) follow(j *Job, history bool) {
 				s.remove(id)
 				return
 			}
+			j := s.byID[id]
+			s.reconcileTerminalAfterUnfollow(j)
 			// The job may have been retried while its old run wound down.
-			if j := s.byID[id]; j != nil && j.Status == domain.JobRunning {
+			if j != nil && j.Status == domain.JobRunning {
 				s.follow(j, false)
 			}
 		})
@@ -526,6 +549,7 @@ func (s *Store) unfollowUnlessNeeded(id string) {
 		cancel()
 		delete(s.followers, id)
 		delete(s.histories, id)
+		s.reconcileTerminalAfterUnfollow(j)
 	}
 }
 

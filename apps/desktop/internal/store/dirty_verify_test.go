@@ -185,6 +185,7 @@ func assertDerivedCachesFresh(t *testing.T, label string, s *Store) {
 	s.finishedValid = false
 	s.queuedValid = false
 	s.nowValid = false
+	s.summaryBaseValid = false
 	s.summaryValid = false
 	for i := range s.queueRowsCache {
 		s.queueRowsCache[i].valid = false
