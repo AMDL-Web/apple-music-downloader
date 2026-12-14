@@ -838,6 +838,7 @@ func TestMotionRejectsDamagedAndLinkedReferences(t *testing.T) {
 
 func TestDisklessOpensSingleMP4URLAndMultiPieceData(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	h := newHLS(t, fakeMedia)
 
 	// 1. Single-file fragmented MP4 (standard Apple Music motion cover):
