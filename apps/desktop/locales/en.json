@@ -1847,7 +1847,7 @@
   "cdnOptUseSystemDNS": "Use system DNS",
   "cdnOptPhaseDiscovering": "Discovering edge nodes…",
   "cdnOptPhaseProbing": "Probing edge latency…",
-  "cdnOptPhaseBenchmarking": "Benchmarking hot cache · {ip}",
+  "cdnOptPhaseBenchmarking": "Testing chart track · {ip}",
   "@cdnOptPhaseBenchmarking": {
     "placeholders": {
       "ip": {
@@ -1855,7 +1855,7 @@
       }
     }
   },
-  "cdnOptPhaseBenchmarkingCold": "Benchmarking cold origin · {ip}",
+  "cdnOptPhaseBenchmarkingCold": "Checking cache misses · {ip}",
   "@cdnOptPhaseBenchmarkingCold": {
     "placeholders": {
       "ip": {
@@ -1882,17 +1882,27 @@
       }
     }
   },
+  "cdnOptPhasePools": "Comparing routes with segmented downloads…",
+  "cdnOptInconclusive": "Not enough samples to recommend a route",
+  "cdnOptKeep": "No consistent 10% gain over the original route",
+  "cdnOptPresetDNSTitle": "System DNS",
+  "cdnOptPresetDNSDesc": "Leave blank for automatic DNS",
+  "cdnOptPresetCurrentTitle": "Original",
+  "cdnOptPresetSingleTitle": "Single edge",
+  "cdnOptPresetSubnetTitle": "Same subnet",
+  "cdnOptPresetLatencyTitle": "Low latency",
+  "cdnOptPresetLatencyDesc": "Download speed unverified",
+  "cdnOptFewSamples": "Too few samples",
+  "cdnOptMedian": "Median speed",
+  "cdnOptRounds": "3 trials",
   "cdnOptCancelled": "Edge benchmark cancelled.",
   "cdnOptPresetsTitle": "Recommended pools",
-  "cdnOptRecommendedTag": "Recommended",
-  "cdnOptPresetBalancedTitle": "Balanced",
-  "cdnOptPresetBalancedDesc": "Fast hot + Apple cold fallback",
-  "cdnOptPresetFastTitle": "Peak speed",
-  "cdnOptPresetFastDesc": "Highest peak throughput",
-  "cdnOptPresetStableTitle": "Origin-stable",
-  "cdnOptPresetStableDesc": "Steady cold-cache origin fill",
-  "cdnOptMetricHot": "Hot",
-  "cdnOptMetricCold": "Cold",
+  "cdnOptRecommendedTag": "Top pick",
+  "cdnOptPresetBalancedTitle": "Mixed",
+  "cdnOptPresetFastTitle": "Chart picks",
+  "cdnOptPresetStableTitle": "Cold picks",
+  "cdnOptMetricHot": "Chart",
+  "cdnOptMetricCold": "Second track",
   "cdnOptNodesToggle": "Measured edges ({count})",
   "@cdnOptNodesToggle": {
     "placeholders": {
@@ -1905,8 +1915,8 @@
   "cdnOptColIP": "Edge IP",
   "cdnOptColRoute": "Route / PoP",
   "cdnOptColRTT": "RTT",
-  "cdnOptColHot": "Hot cache",
-  "cdnOptColCold": "Cold origin",
+  "cdnOptColHot": "Chart track",
+  "cdnOptColCold": "2nd track",
   "cdnOptClassApple": "Apple",
   "cdnOptClassISPCache": "Apple Cache",
   "cdnOptClassAkamai": "Akamai",

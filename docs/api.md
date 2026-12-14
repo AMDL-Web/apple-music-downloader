@@ -1016,6 +1016,26 @@ without saving it, answering `200` with
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 
+`POST /api/v1/config/media-cdn/optimize` starts a live download benchmark and
+returns `202` with the current snapshot. A second POST during a run joins that run.
+Omit `current_value` to benchmark the active configuration, or pass a draft such as
+`{"current_value":"192.0.2.1, 192.0.2.2"}`. An explicit empty string selects system
+DNS even when IPs are saved. Invalid drafts return `422 invalid_config`. Poll
+`GET /api/v1/config/media-cdn/optimize` for progress, or use
+`POST /api/v1/config/media-cdn/optimize/cancel` to stop. None of these calls save
+settings.
+
+During `comparing_pools`, `done` and `total` count individual trials across all
+routes. Completed `presets` show up to three routes. Each measured route reports
+three chronological `samples_mbps` and their median `pool_mbps` in MiB/s including
+connection setup. A failed trial counts as zero. Controls with fewer than two
+successes keep their samples and omit the median. The `dns` route has an empty
+`value` and `ips` array. Apply a route by sending its `value` as
+`download.media_cdn_ip` to the regular config PUT. The note `keep` means the
+original route won. The notes `rtt_only` and `inconclusive` mean no switch could be
+recommended. See [configuration.md](configuration.md#media-cdn-auto-pick) for
+the comparison rules and traffic budget.
+
 `GET /api/v1/config` returns every key except the startup-only `server.listen` and
 `database.path`, and has no side effects: runtime keys as they run,
 restart keys as saved, `locked_keys` (a map from dotted key to override source: `"file"`, `"env"`, or `"cli"`),

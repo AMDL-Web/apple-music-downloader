@@ -317,12 +317,7 @@ func (c *Client) GetMediaCDNOptimize(ctx context.Context) (MediaCDNOptimizeSnaps
 // StartMediaCDNOptimize starts POST /api/v1/config/media-cdn/optimize.
 func (c *Client) StartMediaCDNOptimize(ctx context.Context, currentValue string) (MediaCDNOptimizeSnapshot, error) {
 	var snap MediaCDNOptimizeSnapshot
-	var body any
-	if strings.TrimSpace(currentValue) != "" {
-		body = map[string]string{"current_value": currentValue}
-	} else {
-		body = map[string]any{}
-	}
+	body := map[string]string{"current_value": currentValue}
 	err := c.do(ctx, http.MethodPost, "/api/v1/config/media-cdn/optimize", nil, body, &snap)
 	return snap, err
 }

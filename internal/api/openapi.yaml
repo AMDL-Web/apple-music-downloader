@@ -672,7 +672,8 @@ paths:
       summary: Read the current or latest Apple media CDN edge optimization snapshot
       description: >-
         Returns the state, live progress, benchmarked edge nodes, and synthesized
-        recommended IP pool presets for download.media_cdn_ip.
+        routes for download.media_cdn_ip. The dns route uses an empty value.
+        A recommendation requires measured pool performance. No settings are saved.
       operationId: getMediaCDNOptimize
       responses:
         '200':
@@ -688,7 +689,9 @@ paths:
         Discovers candidate edge IPs for aod.itunes.apple.com via system DNS and
         multi-resolver DoH/ECS, runs concurrent TLS + HTTP/1.1 HEAD triage, and
         benchmarks top balanced finalists sequentially with real Range media
-        transfers to synthesize recommended download.media_cdn_ip pools.
+        transfers, then compares system DNS, the original setting and proposed
+        pools with three interleaved segmented downloads per route. Only a
+        measured improvement of at least 10% justifies switching a working route.
       operationId: startMediaCDNOptimize
       requestBody:
         required: false
@@ -700,7 +703,7 @@ paths:
               properties:
                 current_value:
                   type: string
-                  description: Optional unsaved comma-separated media_cdn_ip draft to include in the benchmark.
+                  description: Optional comma-separated media_cdn_ip draft. Omit to use the saved value. An explicit empty string selects system DNS.
       responses:
         '202':
           description: Optimization started (or already running); poll GET /api/v1/config/media-cdn/optimize for live progress.
@@ -712,6 +715,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          description: Invalid current_value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/config/media-cdn/optimize/cancel:
     post:
       tags: [System]
@@ -5656,7 +5665,7 @@ components:
       properties:
         id:
           type: string
-          enum: [balanced, fast, stable]
+          enum: [dns, current, fast, balanced, stable, single, subnet, latency]
         ips:
           type: array
           items:
@@ -5665,8 +5674,20 @@ components:
           type: string
         recommended:
           type: boolean
+        pool_mbps:
+          type: number
+          description: Median transfer speed for this route in MiB/s, including connection setup.
+        samples_mbps:
+          type: array
+          description: Chronological route trials in MiB/s. Zero denotes a failed trial.
+          minItems: 3
+          maxItems: 3
+          items:
+            type: number
+            minimum: 0
         peak_mbps:
           type: number
+          description: Fastest individual edge in the proposal, in MiB/s.
         avg_mbps:
           type: number
         cold_mbps:
@@ -5700,6 +5721,7 @@ components:
           enum: [hit, miss]
         cold_mbps:
           type: number
+          description: Throughput in MiB/s for the second sample, only if the CDN reported a cache miss.
         cold_cache:
           type: string
           enum: [hit, miss]
@@ -5718,7 +5740,7 @@ components:
           enum: [idle, running, completed, cancelled, failed]
         phase:
           type: string
-          enum: [discovering, probing, benchmarking, benchmarking_cold, done]
+          enum: [discovering, probing, benchmarking, benchmarking_cold, comparing_pools, done]
         done:
           type: integer
           minimum: 0
@@ -5740,6 +5762,7 @@ components:
           type: boolean
         cold_tested:
           type: boolean
+          description: At least one successful second sample reported a cache miss.
         hot_track:
           type: string
         cold_track:

@@ -1,10 +1,15 @@
 import { html, useState } from '../ui/preact.js';
 import { Button, Icon } from '../ui/components.js';
 
-const PRESET_COPY = {
-  balanced: { title: 'Balanced', desc: 'Fast hot + Apple cold fallback' },
-  fast: { title: 'Peak speed', desc: 'Highest peak throughput' },
-  stable: { title: 'Origin-stable', desc: 'Steady cold-cache origin fill' },
+const PRESET_TITLES = {
+  dns: 'System DNS',
+  current: 'Original',
+  single: 'Single edge',
+  subnet: 'Same subnet',
+  latency: 'Low latency',
+  balanced: 'Mixed',
+  fast: 'Chart picks',
+  stable: 'Cold picks',
 };
 
 const PROVIDER_LABELS = {
@@ -34,7 +39,8 @@ export function toggleCDNIP(currentRaw, ip) {
   return list.join(', ');
 }
 
-function sameIPSet(a, b) {
+export function sameIPSet(a, b) {
+  if (!a.trim() || !b.trim()) return a.trim() === b.trim();
   const la = parseCDNIPList(a).sort();
   const lb = parseCDNIPList(b).sort();
   return la.length > 0 && la.length === lb.length && la.every((v, i) => v === lb[i]);
@@ -47,15 +53,18 @@ function providerLabel(node) {
   return base;
 }
 
-function progressPct(snap) {
+export function progressPct(snap) {
   if (!snap) return 10;
+  const fraction = snap.total > 0 ? Math.min(1, (snap.done || 0) / snap.total) : 0;
   switch (snap.phase) {
     case 'probing':
-      return snap.total > 0 ? 10 + Math.min(1, snap.done / snap.total) * 20 : 20;
+      return 10 + fraction * 15;
     case 'benchmarking':
-      return snap.total > 0 ? 30 + Math.min(1, snap.done / snap.total) * 42 : 50;
+      return 25 + fraction * 30;
     case 'benchmarking_cold':
-      return snap.total > 0 ? 72 + Math.min(1, snap.done / snap.total) * 26 : 85;
+      return 55 + fraction * 15;
+    case 'comparing_pools':
+      return 70 + fraction * 29;
     case 'done':
       return 100;
     default:
@@ -83,7 +92,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
   const nodes = (snap && Array.isArray(snap.nodes) && snap.nodes) || [];
   const activeIPs = parseCDNIPList(currentValue);
   const maxSpeed = nodes.reduce((m, n) => Math.max(m, n.speed_mbps || 0), 0);
-  const showCold = Boolean((snap && snap.cold_tested) || (snap && snap.phase === 'benchmarking_cold'));
+  const showCold = Boolean((snap && (snap.cold_tested || snap.cold_track)) || (snap && snap.phase === 'benchmarking_cold'));
   const showTable = running || nodesOpen;
 
   let statusText = 'Discovering edge nodes…';
@@ -92,9 +101,11 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
     if (snap.phase === 'probing') {
       statusText = 'Probing edge latency…';
     } else if (snap.phase === 'benchmarking') {
-      statusText = snap.current_ip ? `Benchmarking hot cache · ${snap.current_ip}` : 'Probing edge latency…';
+      statusText = snap.current_ip ? `Testing chart track · ${snap.current_ip}` : 'Probing edge latency…';
     } else if (snap.phase === 'benchmarking_cold') {
-      statusText = snap.current_ip ? `Benchmarking cold origin · ${snap.current_ip}` : 'Benchmarking cold origin…';
+      statusText = snap.current_ip ? `Checking cache misses · ${snap.current_ip}` : 'Checking cache misses…';
+    } else if (snap.phase === 'comparing_pools') {
+      statusText = 'Comparing routes with segmented downloads…';
     }
   } else if (errMsg) {
     statusText = errMsg;
@@ -103,12 +114,18 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
     statusText = 'Edge benchmark cancelled.';
   } else if (snap && snap.state === 'completed') {
     statusRole = 'strong';
-    statusText = snap.throughput_tested
-      ? `Benchmarked ${snap.benchmarked || nodes.length} of ${snap.discovered || 0} edges`
-      : `Ranked ${snap.benchmarked || nodes.length} edges by HTTP RTT`;
+    if (snap.note === 'inconclusive') {
+      statusText = 'Not enough samples to recommend a route';
+    } else if (snap.note === 'keep') {
+      statusText = 'No consistent 10% gain over the original route';
+    } else {
+      statusText = snap.throughput_tested
+        ? `Benchmarked ${snap.benchmarked || nodes.length} of ${snap.discovered || 0} edges`
+        : `Ranked ${snap.benchmarked || nodes.length} edges by HTTP RTT`;
+    }
   }
 
-  const trackTip = [snap && snap.hot_track ? `Hot: ${snap.hot_track}` : '', snap && snap.cold_track ? `Cold: ${snap.cold_track}` : '']
+  const trackTip = [snap && snap.hot_track ? `Chart: ${snap.hot_track}` : '', snap && snap.cold_track ? `Second track: ${snap.cold_track}` : '']
     .filter(Boolean)
     .join(' · ');
 
@@ -120,7 +137,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
           ? html`<span class="cdn-opt-frac mono">${snap.done || 0} / ${snap.total}</span>`
           : null
         : html`<div class="cdn-opt-header-actions">
-            ${currentValue && !disabled
+            ${currentValue && !disabled && !presets.some((p) => p.id === 'dns')
               ? html`<${Button} variant="ghost" size="sm" onClick=${() => onApply('')}>Use system DNS</${Button}>`
               : null}
             <${Button} variant="secondary" size="sm" disabled=${disabled} onClick=${onRetest}>Re-test</${Button}>
@@ -132,14 +149,15 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
         </div>`
       : null}
     ${!running && presets.length > 0
-      ? html`<div class="cdn-opt-presets" style=${`--preset-cols:${Math.min(3, Math.max(1, presets.length))}`}>
+      ? html`<div class="cdn-opt-presets">
           ${presets.map((p) => {
-            const copy = PRESET_COPY[p.id] || PRESET_COPY.balanced;
+            const title = PRESET_TITLES[p.id] || PRESET_TITLES.balanced;
+            const route = p.id === 'dns' ? 'Leave blank for automatic DNS' : p.value;
             const applied = sameIPSet(currentValue, p.value);
             return html`<div key=${p.id} class="cdn-opt-preset-card" data-applied=${applied ? '' : undefined}>
               <div class="cdn-opt-preset-top">
-                <span class="cdn-opt-preset-title">${copy.title}</span>
-                ${p.recommended ? html`<span class="cdn-opt-rec">Recommended</span>` : null}
+                <span class="cdn-opt-preset-title">${title}</span>
+                ${p.recommended ? html`<span class="cdn-opt-rec">Top pick</span>` : null}
                 <${Button}
                   variant=${p.recommended && !applied ? 'primary' : 'secondary'}
                   size="sm"
@@ -151,25 +169,20 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                   ${applied ? 'Applied' : 'Apply'}
                 </${Button}>
               </div>
-              <div class="cdn-opt-hero-metrics">
-                ${p.peak_mbps > 0
-                  ? html`<span class="cdn-opt-metric">
-                      <span class="cdn-opt-metric-k">Hot</span>
-                      <span class="cdn-opt-metric-v mono" data-role=${speedRole(p.peak_mbps)}>${p.peak_mbps.toFixed(1)}</span>
-                      <span class="cdn-opt-metric-u mono">MB/s</span>
-                    </span>`
-                  : null}
-                ${p.cold_mbps > 0
-                  ? html`<span class="cdn-opt-metric">
-                      <span class="cdn-opt-metric-k">Cold</span>
-                      <span class="cdn-opt-metric-v cold mono" data-role=${coldRole(p.cold_mbps)}>${p.cold_mbps.toFixed(1)}</span>
-                      <span class="cdn-opt-metric-u mono">MB/s</span>
-                    </span>`
-                  : null}
-                ${p.best_ms > 0 ? html`<span class="cdn-opt-metric-rtt mono">${p.best_ms} ms</span>` : null}
-              </div>
-              <p class="cdn-opt-preset-desc">${copy.desc}</p>
-              <code class="cdn-opt-preset-ips mono" title=${p.value}>${p.value}</code>
+              ${p.samples_mbps?.length > 0
+                ? html`<div class="cdn-opt-hero-metrics">
+                      <span class="cdn-opt-metric">
+                        <span class="cdn-opt-metric-v mono" data-role=${speedRole(p.pool_mbps)}>${p.pool_mbps > 0 ? p.pool_mbps.toFixed(1) : '—'}</span>
+                        <span class="cdn-opt-metric-u mono">MiB/s</span>
+                      </span>
+                      <span class="cdn-opt-metric-k">${p.pool_mbps > 0 ? 'Median speed' : 'Too few samples'}</span>
+                    </div>
+                    <p class="cdn-opt-preset-desc">3 trials <span class="mono">${p.samples_mbps
+                      .map((v) => (v > 0 ? v.toFixed(1) : '—'))
+                      .join(' / ')}</span></p>`
+                : html`<div class="cdn-opt-hero-metrics mono">${p.best_ms} ms</div>
+                    <p class="cdn-opt-preset-desc">Download speed unverified</p>`}
+              <code class="cdn-opt-preset-ips mono" title=${route}>${route}</code>
             </div>`;
           })}
         </div>`
@@ -195,13 +208,14 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                   <span class="cdn-opt-node-ip">Edge IP</span>
                   <span class="cdn-opt-node-meta">Route / PoP</span>
                   <span class="cdn-opt-node-rtt">RTT</span>
-                  <span class="cdn-opt-node-hot">Hot cache</span>
-                  ${showCold ? html`<span class="cdn-opt-node-cold">Cold origin</span>` : null}
+                  <span class="cdn-opt-node-hot">Chart track</span>
+                  ${showCold ? html`<span class="cdn-opt-node-cold">2nd track</span>` : null}
                   <span class="cdn-opt-node-bar-col"></span>
                 </div>
                 <div class="cdn-opt-nodes">
                   ${nodes.map((n) => {
                     const selected = activeIPs.includes(n.ip);
+                    const missSpeed = n.cold_cache === 'miss' ? n.cold_mbps : 0;
                     const pct = maxSpeed > 0 && n.speed_mbps > 0 ? Math.max(8, Math.min(100, (n.speed_mbps / maxSpeed) * 100)) : 0;
                     return html`<button
                       key=${n.ip}
@@ -220,12 +234,12 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                           ? html`<span class="cdn-opt-cache-tag" data-cache=${n.hot_cache}>${n.hot_cache.toUpperCase()}</span>`
                           : null}
                         <span class="cdn-opt-speed" data-role=${n.speed_mbps > 0 ? speedRole(n.speed_mbps) : 'muted'}>
-                          ${n.speed_mbps > 0 ? `${n.speed_mbps.toFixed(1)} MB/s` : '—'}
+                          ${n.speed_mbps > 0 ? `${n.speed_mbps.toFixed(1)} MiB/s` : '—'}
                         </span>
                       </span>
                       ${showCold
-                        ? html`<span class="cdn-opt-node-cold mono" data-role=${n.cold_mbps > 0 ? coldRole(n.cold_mbps) : 'muted'}>
-                            ${n.cold_mbps > 0 ? `${n.cold_mbps.toFixed(1)} MB/s` : '—'}
+                        ? html`<span class="cdn-opt-node-cold mono" data-role=${missSpeed > 0 ? coldRole(missSpeed) : 'muted'}>
+                            ${missSpeed > 0 ? `${missSpeed.toFixed(1)} MiB/s` : n.cold_cache === 'hit' ? 'HIT' : '—'}
                           </span>`
                         : null}
                       <span class="cdn-opt-node-bar-col" aria-hidden="true">

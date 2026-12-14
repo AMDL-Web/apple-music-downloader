@@ -186,6 +186,28 @@ that probes the candidate value (HTTP/1.1 `HEAD` + TLS SNI for every configured 
 the change. If the URL carries a password, `GET /api/v1/config` redacts the password to `...`,
 and a `PUT` sending that redacted URL back keeps the saved credentials.
 
+### Media CDN auto-pick
+
+**Auto-pick** tests real audio transfers from the backend's network. It checks
+up to 12 edges with a chart track and up to six with a second track. Only an
+explicit cache miss contributes to the second speed column. A miss describes
+the reporting cache and does not prove that the request reached the origin.
+
+The optimizer compares system DNS, the original input and the candidate routes
+using three interleaved rounds of segmented downloads. All routes use the same
+track in each round. The middle round uses the second track when available on
+the same host. Switching requires three successful trials, at least a 10% gain
+in median speed and in two paired rounds, and less time per equal amount of
+data across the three rounds. A fixed route must beat both the original and
+DNS. The first card shows the recommendation when the evidence is sufficient.
+Testing leaves settings unchanged. Applying **System DNS** clears the IP field.
+
+Each trial targets 1–16 MiB depending on the measured link speed. With seven
+routes the nominal maximum is 432 MiB including the initial edge samples.
+Retries, in-flight data and protocol overhead can add traffic. Temporary
+download checkpoints are removed after each trial. Results reflect the current
+network and cache state. Retest when either changes.
+
 ## Simulate mode
 
 `simulate.enabled` runs the pipeline without downloading or decrypting anything: no

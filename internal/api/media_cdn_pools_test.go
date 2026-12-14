@@ -1,0 +1,182 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"amdl/internal/config"
+)
+
+func TestMediaCDNPoolSelection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		dns, current, challenger []float64
+		want                     string
+	}{
+		{"retain original within margin", []float64{50, 52, 54}, []float64{49, 49, 49}, []float64{51, 52, 53}, "current"},
+		{"long stall outweighs two wins", []float64{40, 40, 40}, nil, []float64{52, 4, 52}, "dns"},
+		{"one spike", []float64{30, 31, 32}, []float64{40, 41, 42}, []float64{85, 40, 39}, "current"},
+		{"median inflated by a single paired win", []float64{20, 40, 60}, nil, []float64{21, 56, 61}, "dns"},
+		{"prefer DNS to a marginally faster pin", []float64{50, 50, 50}, []float64{31, 32, 33}, []float64{53, 54, 53}, "dns"},
+		{"exact sustained ten percent", []float64{39, 40, 40}, []float64{40, 40, 40}, []float64{44, 44, 43}, "fast"},
+		{"failed challenger sample", []float64{30, 31, 32}, nil, []float64{50, 0, 55}, "dns"},
+		{"failed DNS challenger sample", []float64{50, 0, 55}, []float64{30, 31, 32}, []float64{25, 26, 27}, "current"},
+		{"recover when original fails", []float64{30, 31, 32}, []float64{0, 0, 0}, []float64{23, 22, 25}, "dns"},
+		{"no evidence", []float64{0, 0, 0}, nil, []float64{0, 20, 0}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pools := []MediaCDNPreset{{ID: "dns", Samples: tc.dns}}
+			original := 0
+			if tc.current != nil {
+				pools = append(pools, MediaCDNPreset{ID: "current", Samples: tc.current})
+				original = 1
+			}
+			pools = append(pools, MediaCDNPreset{ID: "fast", Samples: tc.challenger})
+			got := rankMediaCDNPools(pools, original)
+			var rec string
+			for i, p := range got {
+				if p.Recommended {
+					if i != 0 {
+						t.Fatalf("extra recommendation: %+v", got)
+					}
+					rec = p.ID
+				}
+			}
+			if rec != tc.want {
+				t.Fatalf("got %q, want %q: %+v", rec, tc.want, got)
+			}
+		})
+	}
+}
+
+func TestMediaCDNPoolComparisonOrderAndBounds(t *testing.T) {
+	t.Parallel()
+	var order []string
+	var progress []int
+	proposals := []MediaCDNPreset{
+		{ID: "subnet", IPs: []string{"192.0.2.2", "192.0.2.1"}, Value: "192.0.2.2,192.0.2.1", PeakMBps: 3.2},
+		{ID: "fast", IPs: []string{"192.0.2.3"}, Value: "192.0.2.3", PeakMBps: 2},
+	}
+	trials := [mediaCDNPoolRounds]mediaCDNProbeAsset{{Label: "A"}, {Label: "B"}, {Label: "A"}}
+	got := compareMediaCDNPools(t.Context(), trials, "192.0.2.1,192.0.2.2", proposals,
+		func(ctx context.Context, asset mediaCDNProbeAsset, ips []netip.Addr, target int64) float64 {
+			if asset.Label != trials[len(order)/3].Label {
+				t.Fatalf("different tracks in one round: %q", asset.Label)
+			}
+			if _, ok := ctx.Deadline(); !ok || target != 4<<20 {
+				t.Fatalf("unbounded trial or unequal samples: %d", target)
+			}
+			order = append(order, fmt.Sprint(ips))
+			return []float64{1, 3, 2}[len(ips)]
+		}, func(done, total int) {
+			if total != 9 {
+				t.Fatalf("duplicate route benchmarked: %d trials", total)
+			}
+			progress = append(progress, done)
+		})
+	if len(got) != 3 || got[0].ID != "fast" || got[0].PoolMBps != 3 || got[1].ID != "current" || got[2].ID != "dns" {
+		t.Fatalf("unexpected results: %+v", got)
+	}
+	if !slices.Equal(progress, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+		t.Fatalf("progress regressed: %v", progress)
+	}
+	if order[0] == order[3] || order[0] == order[6] || order[3] == order[6] {
+		t.Fatalf("unchanged starting order: %v", order)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	got = compareMediaCDNPools(ctx, trials, "", proposals, func(context.Context, mediaCDNProbeAsset, []netip.Addr, int64) float64 {
+		calls++
+		cancel()
+		return 100
+	}, func(int, int) {})
+	if calls != 1 || len(got) > 0 {
+		t.Fatalf("cancelled run proceeded: %d, %+v", calls, got)
+	}
+}
+
+func TestMediaCDNPoolSample(t *testing.T) {
+	t.Parallel()
+	// The real downloader must see a range-capable object, stop at the
+	// aggregate target, and never treat a truncated response as successful.
+	payload := make([]byte, 8<<20)
+	var segments atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/short" {
+			w.Header().Set("Content-Length", "8388608")
+			_, _ = w.Write(payload[:1<<16])
+			return
+		}
+		if r.Header.Get("Range") != "" {
+			segments.Add(1)
+		}
+		w.Header().Set("ETag", `"sample"`)
+		http.ServeContent(w, r, "song.mp4", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if speed := sampleMediaCDNPool(ctx, ts.Client(), ts.URL, 2<<20); speed <= 0 || segments.Load() == 0 {
+		t.Fatalf("speed %v, segments %d", speed, segments.Load())
+	}
+	if speed := sampleMediaCDNPool(ctx, ts.Client(), ts.URL+"/short", 2<<20); speed != 0 {
+		t.Fatalf("truncated response counted at %f", speed)
+	}
+	cancel()
+	if speed := sampleMediaCDNPool(ctx, ts.Client(), ts.URL, 2<<20); speed != 0 {
+		t.Fatalf("cancelled response counted at %f", speed)
+	}
+}
+
+func TestMediaCDNOptimizeExplicitDNS(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MediaCDNIP = "192.0.2.1"
+	s := newServer(t, Deps{Config: config.NewStore(cfg)})
+	input := make(chan string, 1)
+	s.mediaCDNOpt.discover = func(_ context.Context, current string) []mediaCDNCandidate {
+		input <- current
+		return nil
+	}
+	path := "/api/v1/config/media-cdn/optimize"
+	if rec := requestJSON(t, s.Routes(), http.MethodPost, path, `{"current_value":"oops"}`); rec.Code != 422 {
+		t.Fatal(rec.Code)
+	}
+	if rec := requestJSON(t, s.Routes(), http.MethodPost, path, `{"current_value":""}`); rec.Code != 202 {
+		t.Fatal(rec.Code)
+	}
+	select {
+	case val := <-input:
+		if val != "" || s.currentConfig().Download.MediaCDNIP != cfg.Download.MediaCDNIP {
+			t.Fatal("explicit DNS replaced by saved value or persisted")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("optimizer not started")
+	}
+}
+
+func TestMediaCDNFailedControlStaysVisible(t *testing.T) {
+	t.Parallel()
+	got := rankMediaCDNPools([]MediaCDNPreset{
+		{ID: "dns", Samples: []float64{0, 18, 0}},
+		{ID: "current", Samples: []float64{31, 32, 31}},
+		{ID: "balanced", Samples: []float64{35, 30, 36}},
+		{ID: "fast", Samples: []float64{33, 30, 46}},
+	}, 1)
+	if len(got) != 3 || got[0].ID != "balanced" || !got[0].Recommended || got[1].ID != "current" ||
+		got[2].ID != "dns" || got[2].Recommended || !slices.Equal(got[2].Samples, []float64{0, 18, 0}) {
+		t.Fatalf("failed control was omitted or recommended: %+v", got)
+	}
+}

@@ -66,6 +66,9 @@ func toggleMediaCDNIP(currentRaw, ip string) string {
 }
 
 func mediaCDNValuesEqual(aVal, bVal string) bool {
+	if strings.TrimSpace(aVal) == "" || strings.TrimSpace(bVal) == "" {
+		return strings.TrimSpace(aVal) == strings.TrimSpace(bVal)
+	}
 	al := parseMediaCDNIPList(aVal)
 	bl := parseMediaCDNIPList(bVal)
 	if len(al) == 0 || len(al) != len(bl) {
@@ -108,38 +111,53 @@ func mediaCDNProviderLabel(n client.MediaCDNNodeResult) string {
 	return strings.Join(parts, " · ")
 }
 
-func mediaCDNPresetCopy(id string) (title, desc string) {
+func mediaCDNPresetTitle(id string) string {
 	switch id {
+	case "dns":
+		return locales.CdnOptPresetDNSTitle()
+	case "current":
+		return locales.CdnOptPresetCurrentTitle()
+	case "single":
+		return locales.CdnOptPresetSingleTitle()
+	case "subnet":
+		return locales.CdnOptPresetSubnetTitle()
+	case "latency":
+		return locales.CdnOptPresetLatencyTitle()
 	case "fast":
-		return locales.CdnOptPresetFastTitle(), locales.CdnOptPresetFastDesc()
+		return locales.CdnOptPresetFastTitle()
 	case "stable":
-		return locales.CdnOptPresetStableTitle(), locales.CdnOptPresetStableDesc()
+		return locales.CdnOptPresetStableTitle()
 	default:
-		return locales.CdnOptPresetBalancedTitle(), locales.CdnOptPresetBalancedDesc()
+		return locales.CdnOptPresetBalancedTitle()
 	}
 }
 
+func mediaCDNTrials(samples []float64) string {
+	values := make([]string, len(samples))
+	for i, v := range samples {
+		values[i] = "—"
+		if v > 0 {
+			values[i] = fmt.Sprintf("%.1f", v)
+		}
+	}
+	return strings.Join(values, "  /  ")
+}
+
 func mediaCDNProgressRatio(snap client.MediaCDNOptimizeSnapshot) float32 {
+	fraction := min(1, float32(snap.Done)/float32(max(1, snap.Total)))
 	switch snap.Phase {
-	case "discovering", "":
-		return 0.10
 	case "probing":
-		if snap.Total <= 0 {
-			return 0.20
-		}
-		return 0.10 + 0.20*min(1, float32(snap.Done)/float32(snap.Total))
+		return 0.10 + 0.15*fraction
 	case "benchmarking":
-		if snap.Total <= 0 {
-			return 0.50
-		}
-		return 0.30 + 0.42*min(1, float32(snap.Done)/float32(snap.Total))
+		return 0.25 + 0.30*fraction
 	case "benchmarking_cold":
-		if snap.Total <= 0 {
-			return 0.85
-		}
-		return 0.72 + 0.26*min(1, float32(snap.Done)/float32(snap.Total))
-	default:
+		return 0.55 + 0.15*fraction
+	case "comparing_pools":
+		return 0.70 + 0.29*fraction
+	case "done":
 		return 1
+	default:
+		return 0.10
 	}
 }
 
@@ -392,6 +410,8 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 					return locales.CdnOptPhaseBenchmarking(snap.CurrentIP)
 				}
 				return locales.CdnOptPhaseProbing()
+			case "comparing_pools":
+				return locales.CdnOptPhasePools()
 			case "benchmarking_cold":
 				if snap.CurrentIP != "" {
 					return locales.CdnOptPhaseBenchmarkingCold(snap.CurrentIP)
@@ -405,6 +425,12 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 		case snap.State == "cancelled":
 			return locales.CdnOptCancelled()
 		case snap.State == "completed":
+			if snap.Note == "inconclusive" {
+				return locales.CdnOptInconclusive()
+			}
+			if snap.Note == "keep" {
+				return locales.CdnOptKeep()
+			}
 			if snap.ThroughputTested {
 				return locales.CdnOptSummary(snap.Benchmarked, snap.Discovered)
 			}
@@ -436,7 +462,7 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 				hasErr:    m.Err != "" || snap.Error != "",
 				done:      snap.Done,
 				total:     snap.Total,
-				hasVal:    a.currentMediaCDNValue() != "",
+				hasVal:    a.currentMediaCDNValue() != "" && !slices.ContainsFunc(snap.Presets, func(p client.MediaCDNPreset) bool { return p.ID == "dns" }),
 				isOff:     off(),
 				tip:       mediaCDNProbeTooltip(snap.HotTrack, snap.ColdTrack),
 			}
@@ -500,10 +526,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 				ps := a.Store.Config.MediaCDNOptimize.Snapshot.Presets
 				var b strings.Builder
 				for _, p := range ps {
-					b.WriteString(p.ID)
-					b.WriteByte('=')
-					b.WriteString(p.Value)
-					b.WriteByte(';')
+					fmt.Fprintf(&b, "%s=%s/%g/%v/%t;", p.ID, p.Value, p.PoolMBps, p.Samples, p.Recommended)
 				}
 				return presetsKey{
 					count:  len(ps),
@@ -523,8 +546,12 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 				).Children(func() {
 					for _, p := range ps {
 						preset := p
-						title, desc := mediaCDNPresetCopy(preset.ID)
+						title := mediaCDNPresetTitle(preset.ID)
 						applied := mediaCDNValuesEqual(pk.curVal, preset.Value)
+						route := preset.Value
+						if preset.ID == "dns" {
+							route = locales.CdnOptPresetDNSDesc()
+						}
 						cardBg := adaptiveInk.Raise2
 						cardBorder := adaptiveInk.Line
 						if applied {
@@ -562,30 +589,27 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool) {
 								})
 							})
 
-							ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-								if preset.PeakMBps > 0 {
-									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-										ui.Text(locales.CdnOptMetricHot()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
-										mono(fmt.Sprintf("%.1f", preset.PeakMBps), 15).Style(style.FontWeight(650), style.TextColor(mediaCDNSpeedInk(preset.PeakMBps)))
-										mono("MB/s", 10.5).Style(style.TextColor(adaptiveInk.Faint))
-									})
+							if len(preset.Samples) > 0 {
+								rate, label := "—", locales.CdnOptFewSamples()
+								if preset.PoolMBps > 0 {
+									rate, label = fmt.Sprintf("%.1f", preset.PoolMBps), locales.CdnOptMedian()
 								}
-								if preset.ColdMBps > 0 {
-									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-										ui.Text(locales.CdnOptMetricCold()).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
-										mono(fmt.Sprintf("%.1f", preset.ColdMBps), 13.5).Style(style.FontWeight(600), style.TextColor(mediaCDNColdInk(preset.ColdMBps)))
-										mono("MB/s", 10.5).Style(style.TextColor(adaptiveInk.Faint))
-									})
-								}
-								ui.Box().Style(style.Grow(1))
-								if preset.BestMS > 0 {
-									mono(strconv.FormatInt(preset.BestMS, 10)+" ms", 11.5).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-								}
-							})
-
-							ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+									mono(rate, 16).Style(style.FontWeight(650), style.TextColor(mediaCDNSpeedInk(preset.PoolMBps)))
+									mono("MiB/s", 11).Style(style.TextColor(adaptiveInk.Muted))
+									ui.Box().Style(style.Grow(1))
+									ui.Text(label).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
+								})
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text(locales.CdnOptRounds()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted))
+									mono(mediaCDNTrials(preset.Samples), 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+								})
+							} else if preset.BestMS > 0 {
+								mono(strconv.FormatInt(preset.BestMS, 10)+" ms", 15).Style(style.TextColor(adaptiveInk.Fg))
+								ui.Text(locales.CdnOptPresetLatencyDesc()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+							}
 							ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line))
-							mono(preset.Value, 11).Style(style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…")).Tooltip(preset.Value)
+							mono(route, 11).Style(style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…")).Tooltip(route)
 						})
 					}
 				})
@@ -663,10 +687,14 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 						_ = a.sig.revConfig.Get()
 						_ = a.sig.revSettingsForm.Get()
 						snap := a.Store.Config.MediaCDNOptimize.Snapshot
+						done := snap.Done
+						if snap.Phase == "comparing_pools" {
+							done = 0 // The per-edge measurements no longer change.
+						}
 						return nodesKey{
 							count:    len(snap.Nodes),
-							done:     snap.Done,
-							showCold: snap.ColdTested || snap.Phase == "benchmarking_cold",
+							done:     done,
+							showCold: snap.ColdTested || snap.ColdTrack != "" || snap.Phase == "benchmarking_cold",
 							curVal:   a.currentMediaCDNValue(),
 							isOff:    off(),
 						}
@@ -695,9 +723,9 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 								ui.Text(locales.CdnOptColIP()).Style(style.Width(122), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 								ui.Text(locales.CdnOptColRoute()).Style(style.Grow(1), style.MinWidth(0), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint))
 								ui.Text(locales.CdnOptColRTT()).Style(style.Width(48), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-								ui.Text(locales.CdnOptColHot()).Style(style.Width(104), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+								ui.Text(locales.CdnOptColHot()).Style(style.Width(116), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 								if nk.showCold {
-									ui.Text(locales.CdnOptColCold()).Style(style.Width(72), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+									ui.Text(locales.CdnOptColCold()).Style(style.Width(80), style.TextAlign(style.End), style.FontSize(10.5), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 								}
 								ui.Box().Style(style.Width(48), style.NoShrink(true))
 							})
@@ -745,7 +773,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 										style.TextColor(adaptiveInk.Muted),
 										style.NoShrink(true),
 									)
-									ui.Row().Style(style.Width(104), style.Gap(5), style.Justify(style.End), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+									ui.Row().Style(style.Width(116), style.Gap(5), style.Justify(style.End), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 										if n.HotCache != "" {
 											cColor := adaptiveInk.Faint
 											if n.HotCache == "miss" {
@@ -754,7 +782,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 											mono(strings.ToUpper(n.HotCache), 9.5).Style(style.FontWeight(600), style.TextColor(cColor), style.NoShrink(true))
 										}
 										if n.SpeedMBps > 0 {
-											mono(fmt.Sprintf("%.1f MB/s", n.SpeedMBps), 11.5).Style(
+											mono(fmt.Sprintf("%.1f MiB/s", n.SpeedMBps), 11.5).Style(
 												style.FontWeight(600),
 												style.TextColor(mediaCDNSpeedInk(n.SpeedMBps)),
 												style.NoShrink(true),
@@ -764,17 +792,21 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 										}
 									})
 									if nk.showCold {
-										if n.ColdMBps > 0 {
-											mono(fmt.Sprintf("%.1f MB/s", n.ColdMBps), 11.5).Style(
-												style.Width(72),
+										if n.ColdCache == "miss" && n.ColdMBps > 0 {
+											mono(fmt.Sprintf("%.1f MiB/s", n.ColdMBps), 11.5).Style(
+												style.Width(80),
 												style.TextAlign(style.End),
 												style.FontWeight(600),
 												style.TextColor(mediaCDNColdInk(n.ColdMBps)),
 												style.NoShrink(true),
 											)
 										} else {
-											mono("—", 11.5).Style(
-												style.Width(72),
+											label := "—"
+											if n.ColdCache == "hit" {
+												label = "HIT"
+											}
+											mono(label, 11.5).Style(
+												style.Width(80),
 												style.TextAlign(style.End),
 												style.TextColor(adaptiveInk.Faint),
 												style.NoShrink(true),

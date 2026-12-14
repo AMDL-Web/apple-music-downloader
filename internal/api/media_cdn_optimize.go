@@ -37,16 +37,21 @@ const (
 	mediaCDNOptimizePhaseProbing          = "probing"
 	mediaCDNOptimizePhaseBenchmarking     = "benchmarking"
 	mediaCDNOptimizePhaseBenchmarkingCold = "benchmarking_cold"
+	mediaCDNOptimizePhasePools            = "comparing_pools"
 	mediaCDNOptimizePhaseDone             = "done"
 
 	mediaCDNClassDomestic = "domestic_cdn"
 	mediaCDNClassApple    = "apple_edge"
 
+	mediaCDNPresetDNS      = "dns"
+	mediaCDNPresetCurrent  = "current"
+	mediaCDNPresetSubnet   = "subnet"
+	mediaCDNPresetSingle   = "single"
 	mediaCDNPresetBalanced = "balanced"
 	mediaCDNPresetFast     = "fast"
 	mediaCDNPresetStable   = "stable"
 
-	mediaCDNOptimizeTotalTimeout  = 50 * time.Second
+	mediaCDNOptimizeTotalTimeout  = 2 * time.Minute
 	mediaCDNDiscoveryTimeout      = 3500 * time.Millisecond
 	mediaCDNDoHQueryTimeout       = 2200 * time.Millisecond
 	mediaCDNTriageTimeout         = 1800 * time.Millisecond
@@ -71,7 +76,7 @@ const (
 )
 
 type mediaCDNOptimizeRequest struct {
-	CurrentValue string `json:"current_value,omitempty"`
+	CurrentValue *string `json:"current_value,omitempty"`
 }
 
 // MediaCDNOptimizeSnapshot is the response of GET/POST
@@ -97,16 +102,18 @@ type MediaCDNOptimizeSnapshot struct {
 	Nodes            []MediaCDNNodeResult `json:"nodes"`
 }
 
-// MediaCDNPreset is a recommended multi-IP pool ready for download.media_cdn_ip.
+// MediaCDNPreset is a tested route. The dns preset clears download.media_cdn_ip.
 type MediaCDNPreset struct {
-	ID          string   `json:"id"`
-	IPs         []string `json:"ips"`
-	Value       string   `json:"value"`
-	Recommended bool     `json:"recommended,omitempty"`
-	PeakMBps    float64  `json:"peak_mbps,omitempty"`
-	AvgMBps     float64  `json:"avg_mbps,omitempty"`
-	ColdMBps    float64  `json:"cold_mbps,omitempty"`
-	BestMS      int64    `json:"best_ms,omitempty"`
+	ID          string    `json:"id"`
+	IPs         []string  `json:"ips"`
+	Value       string    `json:"value"`
+	Recommended bool      `json:"recommended,omitempty"`
+	PoolMBps    float64   `json:"pool_mbps,omitempty"`
+	Samples     []float64 `json:"samples_mbps,omitempty"`
+	PeakMBps    float64   `json:"peak_mbps,omitempty"`
+	AvgMBps     float64   `json:"avg_mbps,omitempty"`
+	ColdMBps    float64   `json:"cold_mbps,omitempty"`
+	BestMS      int64     `json:"best_ms,omitempty"`
 }
 
 // MediaCDNNodeResult is the measured probe/throughput outcome for one edge IP.
@@ -182,6 +189,7 @@ type mediaCDNOptimizer struct {
 	triage      func(ctx context.Context, cand mediaCDNCandidate) mediaCDNTriageOutcome
 	resolveHot  func(ctx context.Context, preferCN bool) (mediaCDNProbeAsset, error)
 	resolveCold func(ctx context.Context, seq uint64) (mediaCDNProbeAsset, error)
+	benchPool   mediaCDNPoolBenchmark
 	bench       func(ctx context.Context, cand mediaCDNCandidate, asset mediaCDNProbeAsset, transferCap time.Duration) mediaCDNBenchOutcome
 }
 
@@ -205,6 +213,7 @@ func cloneMediaCDNOptimizeSnapshot(s MediaCDNOptimizeSnapshot) MediaCDNOptimizeS
 	cp.Presets = make([]MediaCDNPreset, len(s.Presets))
 	for i, p := range s.Presets {
 		p.IPs = slices.Clone(p.IPs)
+		p.Samples = slices.Clone(p.Samples)
 		cp.Presets[i] = p
 	}
 	cp.Nodes = slices.Clone(s.Nodes)
@@ -247,9 +256,13 @@ func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptionalJSONBody(w, r, &req) {
 		return
 	}
-	currentVal := strings.TrimSpace(req.CurrentValue)
-	if currentVal == "" {
-		currentVal = strings.TrimSpace(s.currentConfig().Download.MediaCDNIP)
+	currentVal := s.currentConfig().Download.MediaCDNIP
+	if req.CurrentValue != nil {
+		currentVal = strings.TrimSpace(*req.CurrentValue)
+	}
+	if err := config.ValidateMediaCDNIP(currentVal); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+		return
 	}
 
 	opt := s.mediaCDNOpt
@@ -302,7 +315,9 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 			return
 		}
 		opt.cancel = nil
-		if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			msg = "CDN benchmark timed out"
+		} else if ctx.Err() != nil {
 			opt.snap.State = mediaCDNOptimizeStateCancelled
 			opt.snap.CurrentIP = ""
 			return
@@ -389,8 +404,6 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 	valid := make([]bool, len(candidates))
 	sem := make(chan struct{}, mediaCDNTriageConcurrency)
 	var wg sync.WaitGroup
-	var doneCount, reachCount int
-	var countMu sync.Mutex
 
 	for i, cand := range candidates {
 		wg.Add(1)
@@ -424,16 +437,11 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 				valid[idx] = true
 			}
 
-			countMu.Lock()
-			doneCount++
-			if out.OK {
-				reachCount++
-			}
-			d, r := doneCount, reachCount
-			countMu.Unlock()
 			update(func(sn *MediaCDNOptimizeSnapshot) {
-				sn.Done = d
-				sn.Reachable = r
+				sn.Done++
+				if out.OK {
+					sn.Reachable++
+				}
 			})
 		}(i, cand)
 	}
@@ -470,6 +478,8 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 	}
 	throughputTested := false
 	coldTested := false
+	var coldLabel string
+	trials := [mediaCDNPoolRounds]mediaCDNProbeAsset{hotAsset, hotAsset, hotAsset}
 	note := ""
 
 	if hotAssetErr != nil || hotAsset.URL == "" {
@@ -557,6 +567,7 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 				return
 			}
 			if coldAssetErr == nil && coldAsset.URL != "" {
+				coldLabel = coldAsset.Label
 				coldTargets := selectMediaCDNColdTargets(measured)
 				if len(coldTargets) > 0 {
 					if !update(func(sn *MediaCDNOptimizeSnapshot) {
@@ -592,10 +603,18 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 							return
 						}
 						if out.OK && out.SpeedMBps > 0 {
-							coldTested = true
-							if idx, ok := idxByIP[ip]; ok {
+							// A usable second track exercises a different cache key
+							// in round two, even when the edge already had it cached.
+							if coldAsset.Host == hotAsset.Host {
+								trials[1] = coldAsset
+							}
+							idx := idxByIP[ip]
+							measured[idx].ColdCache = out.CacheStatus
+							// An obscure track may already be warm. Only an explicit
+							// MISS is evidence about an uncached transfer.
+							if out.CacheStatus == "miss" {
 								measured[idx].ColdMBps = round1(out.SpeedMBps)
-								measured[idx].ColdCache = out.CacheStatus
+								coldTested = true
 							}
 						}
 						liveNodes := slices.Clone(measured)
@@ -612,6 +631,24 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 	}
 
 	presets := synthesizeMediaCDNPresets(measured, throughputTested, coldTested)
+	if throughputTested {
+		presets = compareMediaCDNPools(ctx, trials, currentVal, presets, opt.benchPool, func(done, total int) {
+			update(func(sn *MediaCDNOptimizeSnapshot) {
+				sn.Phase = mediaCDNOptimizePhasePools
+				sn.CurrentIP = ""
+				sn.Done, sn.Total = done, total
+			})
+		})
+		if ctx.Err() != nil {
+			finishErr("")
+			return
+		}
+		if len(presets) == 0 || !presets[0].Recommended {
+			note = "inconclusive"
+		} else if presets[0].ID == mediaCDNPresetCurrent || (currentVal == "" && presets[0].ID == mediaCDNPresetDNS) {
+			note = "keep"
+		}
+	}
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
@@ -634,7 +671,7 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 		ThroughputTested: throughputTested,
 		ColdTested:       coldTested,
 		HotTrack:         hotAsset.Label,
-		ColdTrack:        coldAsset.Label,
+		ColdTrack:        coldLabel,
 		MeasuredAt:       &now,
 		Note:             note,
 		Presets:          presets,
@@ -873,24 +910,23 @@ func classifyMediaEdge(addr netip.Addr, cname, region, via, server, xcache strin
 // parseMediaCacheStatus interprets CDN cache headers (X-Cache / Age) from
 // Apple, Alibaba, Kingsoft, and Akamai edge responses.
 func parseMediaCacheStatus(xcache, age string) string {
-	xc := strings.ToLower(strings.TrimSpace(xcache))
-	if xc != "" {
-		// Check explicit HIT/MISS tokens (e.g. "HIT TCP_MEM_HIT", "MISS KS-CLOUD").
-		hasHit := strings.Contains(xc, "hit")
-		hasMiss := strings.Contains(xc, "miss")
-		if hasHit && !hasMiss {
-			return "hit"
+	// Read status tokens, including TCP_MEM_HIT and TCP_MISS. Hostnames
+	// after "from" and unrelated words must not create a cache observation.
+	var status string
+	for hop := range strings.SplitSeq(strings.ToLower(xcache), ",") {
+		fields := strings.Fields(hop)
+		if len(fields) == 0 {
+			continue
 		}
-		if hasMiss && !hasHit {
-			return "miss"
-		}
-		// Multi-hop X-Cache: prefer the last (closest-to-client) hop.
-		if last := strings.LastIndex(xc, "hit"); last >= 0 {
-			if lastMiss := strings.LastIndex(xc, "miss"); lastMiss > last {
-				return "miss"
+		for token := range strings.SplitSeq(fields[0], "_") {
+			switch token {
+			case "hit", "miss":
+				status = token
 			}
-			return "hit"
 		}
+	}
+	if status != "" {
+		return status // Last reported hop, closest to the client.
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(age)); err == nil && n > 0 {
 		return "hit"
@@ -1144,9 +1180,8 @@ func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, preferCN bool
 	return asset, nil
 }
 
-// mediaCDNColdSearchQueries rotates across niche avant-garde / contemporary
-// classical catalog queries with deep offsets so each cold-origin probe hits a
-// genuine uncached long lossless track rather than a pre-warmed cache entry.
+// Rotate the second sample to reduce repeated hits. The response cache
+// status, not the choice of track, determines whether it counts as a miss.
 var mediaCDNColdSearchQueries = []string{
 	"Brian Ferneyhough",
 	"Iannis Xenakis",
@@ -1269,13 +1304,13 @@ func defaultBenchmarkMediaCDNNode(ctx context.Context, cand mediaCDNCandidate, a
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rangeStart, rangeStart+rangeLen-1))
 
 	reqStart := time.Now()
-	resp, err := (&http.Client{Transport: tr}).Do(req)
+	resp, err := (&http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
 		return mediaCDNBenchOutcome{}
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+	if resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", rangeStart)) {
 		return mediaCDNBenchOutcome{}
 	}
 
@@ -1289,19 +1324,10 @@ func defaultBenchmarkMediaCDNNode(ctx context.Context, cand mediaCDNCandidate, a
 	})
 	defer deadlineTimer.Stop()
 
-	var totalBytes int64
-	buf := make([]byte, 64<<10)
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			totalBytes += int64(n)
-		}
-		if rerr != nil {
-			break
-		}
-	}
+	totalBytes, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, rangeLen))
 	elapsed := time.Since(bodyStart)
-	if totalBytes < mediaCDNMinMeasuredBytes {
+	// A partial transfer is expected only when our own sample timer fires.
+	if ctx.Err() != nil || totalBytes < mediaCDNMinMeasuredBytes || (readErr != nil && elapsed < transferCap) {
 		return mediaCDNBenchOutcome{}
 	}
 	if elapsed < 5*time.Millisecond {
@@ -1324,6 +1350,9 @@ func defaultBenchmarkMediaCDNNode(ctx context.Context, cand mediaCDNCandidate, a
 func pickFinalistsFromClass[T any](items []T, addrOf func(T) netip.Addr, limit int, picked map[netip.Addr]bool) []T {
 	var out []T
 	usedSub := map[string]bool{}
+	// Reserve one sibling of a low-latency edge even if there are
+	// enough distinct subnets to fill the entire shortlist.
+	var sibling bool
 	for _, it := range items {
 		if len(out) >= limit {
 			return out
@@ -1334,7 +1363,10 @@ func pickFinalistsFromClass[T any](items []T, addrOf func(T) netip.Addr, limit i
 		}
 		sub := subnet24Key(a)
 		if usedSub[sub] {
-			continue
+			if sibling || limit < 3 {
+				continue
+			}
+			sibling = true
 		}
 		usedSub[sub] = true
 		picked[a] = true
@@ -1366,12 +1398,16 @@ func selectMediaCDNFinalists(reachable []triagedMediaCDN) []triagedMediaCDN {
 	picked := map[netip.Addr]bool{}
 	var out []triagedMediaCDN
 
-	cfgCount := 0
+	domesticSlots, appleSlots := mediaCDNBenchmarkPerClass, mediaCDNBenchmarkPerClass
 	for _, r := range sorted {
-		if r.cand.Configured && cfgCount < 3 && !picked[r.cand.Addr] {
+		if r.cand.Configured && len(out) < 3 && !picked[r.cand.Addr] {
 			picked[r.cand.Addr] = true
 			out = append(out, r)
-			cfgCount++
+			if r.node.Class == mediaCDNClassDomestic {
+				domesticSlots--
+			} else {
+				appleSlots--
+			}
 		}
 	}
 
@@ -1389,21 +1425,17 @@ func selectMediaCDNFinalists(reachable []triagedMediaCDN) []triagedMediaCDN {
 	}
 
 	addrOf := func(e triagedMediaCDN) netip.Addr { return e.cand.Addr }
-	out = append(out, pickFinalistsFromClass(domestic, addrOf, mediaCDNBenchmarkPerClass, picked)...)
-	out = append(out, pickFinalistsFromClass(apple, addrOf, mediaCDNBenchmarkPerClass, picked)...)
+	out = append(out, pickFinalistsFromClass(domestic, addrOf, domesticSlots, picked)...)
+	out = append(out, pickFinalistsFromClass(apple, addrOf, appleSlots, picked)...)
 
 	if len(out) < mediaCDNBenchmarkFinalists {
 		out = append(out, pickFinalistsFromClass(sorted, addrOf, mediaCDNBenchmarkFinalists-len(out), picked)...)
-	}
-	if len(out) > mediaCDNBenchmarkFinalists {
-		out = out[:mediaCDNBenchmarkFinalists]
 	}
 	return out
 }
 
 // selectMediaCDNColdTargets picks up to 6 diverse finalists (up to 3 domestic
-// + 3 Apple edges) for cold origin-fill benchmarking so both classes get real
-// uncached origin throughput measurements without ballooning total runtime.
+// + 3 Apple edges) for a second sample that may yield cache misses.
 func selectMediaCDNColdTargets(measured []MediaCDNNodeResult) []string {
 	var domestic, apple []MediaCDNNodeResult
 	for _, n := range measured {
@@ -1423,7 +1455,7 @@ func selectMediaCDNColdTargets(measured []MediaCDNNodeResult) []string {
 	seen := map[string]bool{}
 	add := func(list []MediaCDNNodeResult) {
 		for _, n := range list {
-			if !seen[n.IP] && len(ips) < mediaCDNColdFinalists {
+			if n.SpeedMBps > 0 && !seen[n.IP] && len(ips) < mediaCDNColdFinalists {
 				seen[n.IP] = true
 				ips = append(ips, n.IP)
 			}
@@ -1545,7 +1577,7 @@ func canonicalIPSetKey(ips []string) string {
 	return strings.Join(cp, ",")
 }
 
-func buildMediaCDNPreset(id string, nodes []MediaCDNNodeResult, recommended bool) MediaCDNPreset {
+func buildMediaCDNPreset(id string, nodes []MediaCDNNodeResult) MediaCDNPreset {
 	ips := make([]string, 0, len(nodes))
 	var peak, sum, bestCold float64
 	var speedCount int
@@ -1559,7 +1591,7 @@ func buildMediaCDNPreset(id string, nodes []MediaCDNNodeResult, recommended bool
 			sum += n.SpeedMBps
 			speedCount++
 		}
-		if n.ColdMBps > bestCold {
+		if n.ColdCache == "miss" && n.ColdMBps > bestCold {
 			bestCold = n.ColdMBps
 		}
 		if n.LatencyMS > 0 && (bestMS == 0 || n.LatencyMS < bestMS) {
@@ -1571,90 +1603,97 @@ func buildMediaCDNPreset(id string, nodes []MediaCDNNodeResult, recommended bool
 		avg = round1(sum / float64(speedCount))
 	}
 	return MediaCDNPreset{
-		ID:          id,
-		IPs:         ips,
-		Value:       strings.Join(ips, ", "),
-		Recommended: recommended,
-		PeakMBps:    round1(peak),
-		AvgMBps:     avg,
-		ColdMBps:    round1(bestCold),
-		BestMS:      bestMS,
+		ID:       id,
+		IPs:      ips,
+		Value:    strings.Join(ips, ", "),
+		PeakMBps: round1(peak),
+		AvgMBps:  avg,
+		ColdMBps: round1(bestCold),
+		BestMS:   bestMS,
 	}
 }
 
+// synthesizeMediaCDNPresets proposes contenders only. Single-edge rates cannot
+// predict a pool's throughput, and every pinned IP participates in rotation.
 func synthesizeMediaCDNPresets(nodes []MediaCDNNodeResult, throughputTested, coldTested bool) []MediaCDNPreset {
 	if len(nodes) == 0 {
-		return []MediaCDNPreset{}
+		return nil
 	}
-	usable := nodes
-	if throughputTested {
-		var fast []MediaCDNNodeResult
+	if !throughputTested {
+		return []MediaCDNPreset{buildMediaCDNPreset("latency", pickDiverseNodes(nodes, 3, false))}
+	}
+
+	// Keep the spread pool competitive even if one class is much slower.
+	// Sort before filtering so this also works with unsorted discovery results.
+	hot := slices.Clone(nodes)
+	sortMediaCDNNodes(hot, true)
+	peak := hot[0].SpeedMBps
+	if peak <= 0 {
+		return nil
+	}
+	var pools []MediaCDNPreset
+	seen := make(map[string]bool)
+	add := func(id string, members []MediaCDNNodeResult) {
+		p := buildMediaCDNPreset(id, members)
+		key := canonicalIPSetKey(p.IPs)
+		if len(p.IPs) > 0 && !seen[key] {
+			seen[key] = true
+			pools = append(pools, p)
+		}
+	}
+
+	cut := len(hot)
+	for i, n := range hot {
+		if n.SpeedMBps < peak*0.7 {
+			cut = i
+			break
+		}
+	}
+	fast := pickDiverseNodes(hot[:cut], 3, true)
+	add(mediaCDNPresetFast, fast)
+	add(mediaCDNPresetSingle, hot[:1])
+
+	// Adjacent addresses can have independent per-IP limits. Give the
+	// strongest pair a chance even if a single outlier ruled out both
+	// members for the spread pool. Avoid pairs with a slow second edge.
+	first := make(map[string]MediaCDNNodeResult)
+	for _, n := range hot {
+		if n.SpeedMBps <= 0 {
+			break
+		}
+		addr, err := netip.ParseAddr(n.IP)
+		if err != nil {
+			continue
+		}
+		sub := subnet24Key(addr)
+		if peer, ok := first[sub]; ok {
+			if n.SpeedMBps >= peer.SpeedMBps*0.7 {
+				add(mediaCDNPresetSubnet, []MediaCDNNodeResult{peer, n})
+				break
+			}
+			continue
+		}
+		first[sub] = n
+	}
+
+	if coldTested {
+		var misses []MediaCDNNodeResult
 		for _, n := range nodes {
-			if n.SpeedMBps > 0 {
-				fast = append(fast, n)
+			if n.ColdCache == "miss" && n.ColdMBps > 0 && n.SpeedMBps > 0 {
+				misses = append(misses, n)
 			}
 		}
-		if len(fast) > 0 {
-			usable = fast
+		if len(misses) > 0 {
+			misses = sortMediaCDNNodesByCold(misses)
+			// Only add a mixed pool if its extra member brings new evidence.
+			mix := slices.Clone(fast[:min(2, len(fast))])
+			if !slices.ContainsFunc(mix, func(n MediaCDNNodeResult) bool { return n.IP == misses[0].IP }) {
+				add(mediaCDNPresetBalanced, append(mix, misses[0]))
+			}
+			best := misses[0].ColdMBps
+			misses = slices.DeleteFunc(misses, func(n MediaCDNNodeResult) bool { return n.ColdMBps < best*0.7 })
+			add(mediaCDNPresetStable, pickDiverseNodes(misses, 3, false))
 		}
 	}
-
-	var domestic, apple []MediaCDNNodeResult
-	for _, n := range usable {
-		if n.Class == mediaCDNClassDomestic {
-			domestic = append(domestic, n)
-		} else {
-			apple = append(apple, n)
-		}
-	}
-
-	// When cold origin throughput was measured, rank Apple edges by cold speed
-	// for failover and Origin-Stable selection.
-	appleForCold := apple
-	if coldTested && len(apple) > 0 {
-		appleForCold = sortMediaCDNNodesByCold(apple)
-	}
-
-	var presets []MediaCDNPreset
-	seenSets := map[string]bool{}
-	addPreset := func(p MediaCDNPreset) {
-		if len(p.IPs) == 0 {
-			return
-		}
-		key := canonicalIPSetKey(p.IPs)
-		if seenSets[key] {
-			return
-		}
-		seenSets[key] = true
-		presets = append(presets, p)
-	}
-
-	// 1. Balanced (Recommended): up to 2 diverse fast domestic edges + 1
-	// fastest-cold Apple edge for tail-hedge cold-track failover.
-	var balancedNodes []MediaCDNNodeResult
-	domesticCompetitive := len(domestic) > 0 && len(apple) > 0 && ((!throughputTested && domestic[0].LatencyMS <= apple[0].LatencyMS*2) ||
-		(throughputTested && (domestic[0].SpeedMBps >= 10 || domestic[0].SpeedMBps >= apple[0].SpeedMBps*0.7)))
-	if domesticCompetitive {
-		domPicks := pickDiverseNodes(domestic, 2, true)
-		appPicks := pickDiverseNodes(appleForCold, 1, false)
-		balancedNodes = append(balancedNodes, domPicks...)
-		balancedNodes = append(balancedNodes, appPicks...)
-	} else {
-		balancedNodes = pickDiverseNodes(usable, 3, true)
-	}
-	addPreset(buildMediaCDNPreset(mediaCDNPresetBalanced, balancedNodes, true))
-
-	// 2. Peak Speed: top 3 fastest distinct-/24 edges by hot throughput (only
-	// emitted when its IP set genuinely differs from balanced).
-	fastNodes := pickDiverseNodes(usable, 3, true)
-	addPreset(buildMediaCDNPreset(mediaCDNPresetFast, fastNodes, false))
-
-	// 3. Origin-Stable: top 3 fastest cold-origin Apple edges (only emitted
-	// when its IP set genuinely differs from balanced and fast).
-	if len(appleForCold) > 0 {
-		stableNodes := pickDiverseNodes(appleForCold, 3, false)
-		addPreset(buildMediaCDNPreset(mediaCDNPresetStable, stableNodes, false))
-	}
-
-	return presets
+	return pools
 }

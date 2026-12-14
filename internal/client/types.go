@@ -101,16 +101,18 @@ type StorageProbeResult struct {
 	Temp             StorageDirProbe `json:"temp"`
 }
 
-// MediaCDNPreset is a recommended multi-IP pool ready for download.media_cdn_ip.
+// MediaCDNPreset is a tested route. The dns preset clears download.media_cdn_ip.
 type MediaCDNPreset struct {
-	ID          string   `json:"id"`
-	IPs         []string `json:"ips"`
-	Value       string   `json:"value"`
-	Recommended bool     `json:"recommended,omitempty"`
-	PeakMBps    float64  `json:"peak_mbps,omitempty"`
-	AvgMBps     float64  `json:"avg_mbps,omitempty"`
-	ColdMBps    float64  `json:"cold_mbps,omitempty"`
-	BestMS      int64    `json:"best_ms,omitempty"`
+	ID          string    `json:"id"`
+	IPs         []string  `json:"ips"`
+	Value       string    `json:"value"`
+	Recommended bool      `json:"recommended,omitempty"`
+	PoolMBps    float64   `json:"pool_mbps,omitempty"`
+	Samples     []float64 `json:"samples_mbps,omitempty"`
+	PeakMBps    float64   `json:"peak_mbps,omitempty"`
+	AvgMBps     float64   `json:"avg_mbps,omitempty"`
+	ColdMBps    float64   `json:"cold_mbps,omitempty"`
+	BestMS      int64     `json:"best_ms,omitempty"`
 }
 
 // MediaCDNNodeResult is the measured result for one Apple media CDN edge IP.

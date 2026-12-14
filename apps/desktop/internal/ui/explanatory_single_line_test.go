@@ -449,16 +449,18 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			}
 			// Media CDN optimizer drawer preset descriptions (inside 230px side-by-side cards, fs 11.5).
 			for name, txt := range map[string]string{
-				"cdn-opt-balanced": locales.CdnOptPresetBalancedDesc(),
-				"cdn-opt-fast":     locales.CdnOptPresetFastDesc(),
-				"cdn-opt-stable":   locales.CdnOptPresetStableDesc(),
+				"cdn-opt-dns":     locales.CdnOptPresetDNSDesc(),
+				"cdn-opt-latency": locales.CdnOptPresetLatencyDesc(),
 			} {
 				assertOneLineInBox(name, txt, 230, 11.5, 1.4)
 			}
 			for name, txt := range map[string]string{
-				"cdn-opt-summary":  locales.CdnOptSummary(12, 36),
-				"cdn-opt-rtt-only": locales.CdnOptSummaryRTTOnly(12),
-				"cdn-opt-cancel":   locales.CdnOptCancelled(),
+				"cdn-opt-compare":      locales.CdnOptPhasePools(),
+				"cdn-opt-keep":         locales.CdnOptKeep(),
+				"cdn-opt-inconclusive": locales.CdnOptInconclusive(),
+				"cdn-opt-summary":      locales.CdnOptSummary(12, 36),
+				"cdn-opt-rtt-only":     locales.CdnOptSummaryRTTOnly(12),
+				"cdn-opt-cancel":       locales.CdnOptCancelled(),
 			} {
 				assertOneLineInBox(name, txt, 520, 12.5, 1.4)
 			}

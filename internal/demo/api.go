@@ -308,6 +308,8 @@ func (b *Backend) demoMediaCDNOptimizeSnapshot() client.MediaCDNOptimizeSnapshot
 				IPs:         []string{"17.253.85.134", "17.253.87.202"},
 				Value:       "17.253.85.134, 17.253.87.202",
 				Recommended: true,
+				PoolMBps:    53.1,
+				Samples:     []float64{53.1, 55.4, 51.8},
 				PeakMBps:    48.6,
 				AvgMBps:     41.2,
 				ColdMBps:    26.4,

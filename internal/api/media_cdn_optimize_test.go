@@ -100,6 +100,12 @@ func TestExtractMediaEdgePoPMultiHop(t *testing.T) {
 
 func TestParseMediaCacheStatus(t *testing.T) {
 	t.Parallel()
+	if got := parseMediaCacheStatus("dismissed", ""); got != "" {
+		t.Fatalf("partial token misread as cache miss: %q", got)
+	}
+	if got := parseMediaCacheStatus("TCP_MISS from white.example", ""); got != "miss" {
+		t.Fatalf("host name overrode the cache outcome: %q", got)
+	}
 	if got := parseMediaCacheStatus("HIT TCP_MEM_HIT dirn:3:12", ""); got != "hit" {
 		t.Fatalf("HIT = %q, want hit", got)
 	}
@@ -120,68 +126,41 @@ func TestParseMediaCacheStatus(t *testing.T) {
 func TestSynthesizeMediaCDNPresets(t *testing.T) {
 	t.Parallel()
 
-	t.Run("dual class produces balanced, fast, and stable pools using real cold speed", func(t *testing.T) {
-		t.Parallel()
-		nodes := []MediaCDNNodeResult{
-			{IP: "36.156.19.195", Class: mediaCDNClassDomestic, Provider: "kingsoft", LatencyMS: 22, SpeedMBps: 74.5, ColdMBps: 6.2},
-			{IP: "36.156.19.194", Class: mediaCDNClassDomestic, Provider: "kingsoft", LatencyMS: 24, SpeedMBps: 68.0, ColdMBps: 6.0},
-			{IP: "221.231.47.26", Class: mediaCDNClassDomestic, Provider: "alibaba", PoP: "cn7444", LatencyMS: 18, SpeedMBps: 56.7, ColdMBps: 7.4},
-			{IP: "58.216.60.3", Class: mediaCDNClassDomestic, Provider: "kingsoft", LatencyMS: 28, SpeedMBps: 52.1, ColdMBps: 5.8},
-			{IP: "17.253.85.137", Class: mediaCDNClassApple, Provider: "apple", PoP: "hkhkg1", LatencyMS: 44, SpeedMBps: 34.7, ColdMBps: 21.0},
-			{IP: "203.117.83.48", Class: mediaCDNClassApple, Provider: "isp_cache", PoP: "starhub", LatencyMS: 68, SpeedMBps: 31.2, ColdMBps: 26.8},
-			{IP: "17.253.71.143", Class: mediaCDNClassApple, Provider: "apple", PoP: "jptyo7", LatencyMS: 72, SpeedMBps: 27.5, ColdMBps: 18.5},
-			{IP: "121.17.122.56", Class: mediaCDNClassDomestic, Provider: "alibaba", PoP: "cn1234", LatencyMS: 20, SpeedMBps: 3.4, ColdMBps: 2.0},
+	nodes := []MediaCDNNodeResult{
+		{IP: "36.156.19.195", Class: mediaCDNClassDomestic, Provider: "kingsoft", SpeedMBps: 74.5, ColdMBps: 6.2, ColdCache: "miss"},
+		{IP: "36.156.19.194", Class: mediaCDNClassDomestic, Provider: "kingsoft", SpeedMBps: 68},
+		{IP: "221.231.47.26", Class: mediaCDNClassDomestic, Provider: "alibaba", SpeedMBps: 56.7, ColdMBps: 7.4, ColdCache: "miss"},
+		{IP: "58.216.60.3", Class: mediaCDNClassDomestic, Provider: "kingsoft", SpeedMBps: 53},
+		{IP: "17.253.85.137", Class: mediaCDNClassApple, Provider: "apple", SpeedMBps: 34.7, ColdMBps: 21, ColdCache: "miss"},
+		{IP: "203.117.83.48", Class: mediaCDNClassApple, Provider: "isp_cache", SpeedMBps: 31.2, ColdMBps: 26.8, ColdCache: "miss"},
+	}
+	want := map[string][]string{
+		"single":   {"36.156.19.195"},
+		"fast":     {"36.156.19.195", "221.231.47.26", "58.216.60.3"},
+		"balanced": {"36.156.19.195", "221.231.47.26", "203.117.83.48"},
+		"stable":   {"203.117.83.48", "17.253.85.137"},
+		"subnet":   {"36.156.19.195", "36.156.19.194"},
+	}
+	for _, p := range synthesizeMediaCDNPresets(nodes, true, true) {
+		if !slices.Equal(p.IPs, want[p.ID]) {
+			t.Errorf("%s = %v, want %v", p.ID, p.IPs, want[p.ID])
 		}
-		sortMediaCDNNodes(nodes, true)
-		presets := synthesizeMediaCDNPresets(nodes, true, true)
-		if len(presets) != 3 {
-			t.Fatalf("len(presets) = %d (%+v), want 3", len(presets), presets)
-		}
-		// Balanced picks top 2 diverse domestic + fastest-COLD Apple edge (203.117.83.48 @ 26.8 MB/s cold).
-		wantBalanced := []string{"36.156.19.195", "221.231.47.26", "203.117.83.48"}
-		if !slices.Equal(presets[0].IPs, wantBalanced) || presets[0].ColdMBps != 26.8 {
-			t.Fatalf("balanced = %+v, want IPs %v cold 26.8", presets[0], wantBalanced)
-		}
-		wantFast := []string{"36.156.19.195", "221.231.47.26", "58.216.60.3"}
-		if presets[1].ID != mediaCDNPresetFast || !slices.Equal(presets[1].IPs, wantFast) {
-			t.Fatalf("fast = %+v, want %v", presets[1], wantFast)
-		}
-		wantStable := []string{"203.117.83.48", "17.253.85.137", "17.253.71.143"}
-		if presets[2].ID != mediaCDNPresetStable || !slices.Equal(presets[2].IPs, wantStable) {
-			t.Fatalf("stable = %+v, want %v", presets[2], wantStable)
-		}
-	})
+		delete(want, p.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing proposals %v", want)
+	}
 
-	t.Run("deduplicates presets with identical IP sets in different order", func(t *testing.T) {
-		t.Parallel()
-		// Reproduces [202.102.11.139, 223.113.135.66, 17.253.87.198] vs
-		// [202.102.11.139, 17.253.87.198, 223.113.135.66]: must collapse!
-		nodes := []MediaCDNNodeResult{
-			{IP: "202.102.11.139", Class: mediaCDNClassDomestic, Provider: "alibaba", LatencyMS: 52, SpeedMBps: 23.3},
-			{IP: "17.253.87.198", Class: mediaCDNClassApple, Provider: "apple", LatencyMS: 122, SpeedMBps: 15.5},
-			{IP: "223.113.135.66", Class: mediaCDNClassDomestic, Provider: "kingsoft", LatencyMS: 165, SpeedMBps: 14.3},
-			{IP: "17.253.85.142", Class: mediaCDNClassApple, Provider: "apple", LatencyMS: 124, SpeedMBps: 14.0},
-		}
-		presets := synthesizeMediaCDNPresets(nodes, true, false)
-		for _, p := range presets {
-			if p.ID == mediaCDNPresetFast {
-				t.Fatalf("duplicate IP-set preset fast was not deduplicated: %+v", presets)
-			}
-		}
-	})
-
-	t.Run("apple-only environment deduplicates identical presets", func(t *testing.T) {
-		t.Parallel()
-		nodes := []MediaCDNNodeResult{
-			{IP: "17.253.71.143", Class: mediaCDNClassApple, Provider: "apple", PoP: "jptyo7", LatencyMS: 12, SpeedMBps: 88.0},
-			{IP: "17.253.69.197", Class: mediaCDNClassApple, Provider: "apple", PoP: "jptyo5", LatencyMS: 14, SpeedMBps: 76.0},
-			{IP: "17.253.75.139", Class: mediaCDNClassApple, Provider: "apple", PoP: "jposa3", LatencyMS: 21, SpeedMBps: 65.0},
-		}
-		presets := synthesizeMediaCDNPresets(nodes, true, false)
-		if len(presets) != 1 || presets[0].ID != mediaCDNPresetBalanced || !presets[0].Recommended {
-			t.Fatalf("apple-only presets = %+v, want 1 deduplicated balanced preset", presets)
-		}
-	})
+	// The three edges qualify in both directions, with the cold ranking
+	// reversing their order. They should only be benchmarked once.
+	nodes = []MediaCDNNodeResult{
+		{IP: "202.102.11.139", Class: mediaCDNClassDomestic, SpeedMBps: 20, ColdMBps: 17, ColdCache: "miss"},
+		{IP: "17.253.87.198", Class: mediaCDNClassApple, SpeedMBps: 19, ColdMBps: 18, ColdCache: "miss"},
+		{IP: "223.113.135.66", Class: mediaCDNClassDomestic, SpeedMBps: 18, ColdMBps: 19, ColdCache: "miss"},
+	}
+	if got := synthesizeMediaCDNPresets(nodes, true, true); len(got) != 2 || len(got[0].IPs) != 3 || len(got[1].IPs) != 1 {
+		t.Fatalf("equivalent pools were not merged: %+v", got)
+	}
 }
 
 func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
@@ -235,7 +214,7 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		switch c.Addr.String() {
 		case "221.231.47.26":
 			if isCold {
-				return mediaCDNBenchOutcome{OK: true, LatencyMS: 120, SpeedMBps: 7.4, CacheStatus: "miss", BytesTested: 4 << 20}
+				return mediaCDNBenchOutcome{OK: true, LatencyMS: 120, SpeedMBps: 7.4, CacheStatus: "hit", BytesTested: 4 << 20}
 			}
 			return mediaCDNBenchOutcome{OK: true, LatencyMS: 20, SpeedMBps: 58.2, CacheStatus: "hit", BytesTested: 6 << 20}
 		case "36.156.19.195":
@@ -253,6 +232,13 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		default:
 			return mediaCDNBenchOutcome{}
 		}
+	}
+
+	srv.mediaCDNOpt.benchPool = func(_ context.Context, _ mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 {
+		if len(ips) == 0 {
+			return 51.24
+		}
+		return 35
 	}
 
 	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{"current_value":"221.231.47.26"}`)
@@ -281,8 +267,14 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 	if snap.Nodes[0].IP != "36.156.19.195" || snap.Nodes[0].HotCache != "hit" || snap.Nodes[3].IP != "121.17.122.56" {
 		t.Fatalf("node ranking = %+v", snap.Nodes)
 	}
-	if snap.Presets[0].ColdMBps != 24.8 {
-		t.Fatalf("balanced preset cold_mbps = %v, want 24.8", snap.Presets[0].ColdMBps)
+	if len(snap.Presets) != 3 || snap.Presets[0].ID != "dns" || snap.Presets[0].Value != "" || !snap.Presets[0].Recommended || snap.Presets[0].PoolMBps != 51.2 {
+		t.Fatalf("faster DNS should beat both the original and proposed pools: %+v", snap.Presets)
+	}
+	if snap.Nodes[2].ColdMBps != 24.8 || snap.Nodes[2].ColdCache != "miss" {
+		t.Fatalf("cold sample missing: %+v", snap.Nodes[2])
+	}
+	if snap.Nodes[1].ColdCache != "hit" || snap.Nodes[1].ColdMBps != 0 {
+		t.Fatalf("already cached sample counted as a cache miss: %+v", snap.Nodes[1])
 	}
 
 	// Verify RTT-only graceful fallback when probe asset lookup fails.
@@ -303,7 +295,7 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if snap.ThroughputTested || snap.Note != "rtt_only" || len(snap.Presets) == 0 {
+	if snap.ThroughputTested || snap.Note != "rtt_only" || len(snap.Presets) == 0 || snap.Presets[0].Recommended {
 		t.Fatalf("rtt fallback snap = %+v, want throughput_tested=false note=rtt_only with presets", snap)
 	}
 
@@ -327,5 +319,94 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &snap)
 	if snap.State != mediaCDNOptimizeStateCancelled {
 		t.Fatalf("after cancel state = %q, want cancelled", snap.State)
+	}
+}
+
+func TestMediaCDNProposalsRequirePoolEvidence(t *testing.T) {
+	t.Parallel()
+	nodes := []MediaCDNNodeResult{
+		{IP: "202.102.11.134", Class: mediaCDNClassDomestic, SpeedMBps: 16.5, ColdMBps: 16.8, ColdCache: "miss"},
+		{IP: "17.253.85.132", Class: mediaCDNClassApple, SpeedMBps: 15.8, ColdMBps: 12.5, ColdCache: "miss"},
+		{IP: "17.253.87.198", Class: mediaCDNClassApple, SpeedMBps: 14.3, ColdMBps: 37, ColdCache: "hit"},
+		{IP: "17.253.117.132", Class: mediaCDNClassApple, SpeedMBps: 11, ColdMBps: 40},
+	}
+	for _, p := range synthesizeMediaCDNPresets(nodes, true, true) {
+		if p.Recommended {
+			t.Errorf("recommended %q before testing the pool against DNS", p.ID)
+		}
+		if p.ColdMBps > 16.8 || p.ID == "stable" && (slices.Contains(p.IPs, nodes[2].IP) || slices.Contains(p.IPs, nodes[3].IP)) {
+			t.Errorf("cache hit or unknown cache state counted as a miss: %+v", p)
+		}
+	}
+}
+
+func TestMediaCDNProposalsAvoidSlowForcedMix(t *testing.T) {
+	t.Parallel()
+	nodes := []MediaCDNNodeResult{
+		{IP: "17.253.85.132", Class: mediaCDNClassApple, SpeedMBps: 60},
+		{IP: "17.253.85.134", Class: mediaCDNClassApple, SpeedMBps: 58},
+		{IP: "17.253.87.198", Class: mediaCDNClassApple, SpeedMBps: 56},
+		{IP: "202.102.11.134", Class: mediaCDNClassDomestic, SpeedMBps: 11},
+	}
+	pair := false
+	for _, p := range synthesizeMediaCDNPresets(nodes, true, false) {
+		if slices.Contains(p.IPs, nodes[3].IP) {
+			t.Errorf("forced slow edge into candidate: %+v", p)
+		}
+		if len(p.IPs) == 2 && slices.Contains(p.IPs, nodes[0].IP) && slices.Contains(p.IPs, nodes[1].IP) {
+			pair = true
+		}
+	}
+	if !pair {
+		t.Error("no candidate for the two fast siblings on the same subnet")
+	}
+}
+
+func TestMediaCDNFinalistBudget(t *testing.T) {
+	t.Parallel()
+	var edges []triagedMediaCDN
+	for _, class := range []string{mediaCDNClassDomestic, mediaCDNClassApple} {
+		var zone byte = 1
+		if class == mediaCDNClassApple {
+			zone = 2
+		}
+		for i := range byte(9) {
+			a := netip.AddrFrom4([4]byte{10, zone, max(i, 1), i + 1})
+			edges = append(edges, triagedMediaCDN{
+				cand: mediaCDNCandidate{Addr: a, Configured: zone == 1 && i >= 6},
+				node: MediaCDNNodeResult{IP: a.String(), Class: class, LatencyMS: int64(i) + 1},
+			})
+		}
+	}
+	got := selectMediaCDNFinalists(edges)
+	var configured, domestic, siblings int
+	for _, edge := range got {
+		if edge.cand.Configured {
+			configured++
+		}
+		if edge.node.Class == mediaCDNClassDomestic {
+			domestic++
+		}
+		if edge.cand.Addr.As4()[2] == 1 {
+			siblings++
+		}
+	}
+	if len(got) != 12 || configured != 3 || domestic != 6 || siblings != 4 {
+		t.Fatalf("finalists %d, configured %d, domestic %d, siblings %d", len(got), configured, domestic, siblings)
+	}
+}
+
+func TestMediaCDNProposalsKeepPairDespiteOutlier(t *testing.T) {
+	t.Parallel()
+	nodes := []MediaCDNNodeResult{
+		{IP: "192.0.2.1", SpeedMBps: 60},
+		{IP: "198.51.100.1", SpeedMBps: 32},
+		{IP: "198.51.100.2", SpeedMBps: 31},
+	}
+	got := synthesizeMediaCDNPresets(nodes, true, false)
+	if !slices.ContainsFunc(got, func(p MediaCDNPreset) bool {
+		return slices.Equal(p.IPs, []string{"198.51.100.1", "198.51.100.2"})
+	}) {
+		t.Fatalf("single outlier prevented testing a competitive pair: %+v", got)
 	}
 }

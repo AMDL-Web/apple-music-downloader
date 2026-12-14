@@ -57,27 +57,31 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 		ThroughputTested: true,
 		ColdTested:       true,
 		Presets: []client.MediaCDNPreset{
+			{ID: "dns", Recommended: true, PoolMBps: 51.2, Samples: []float64{50.4, 51.2, 56.8}},
 			{
-				ID:          "balanced",
-				IPs:         []string{"221.231.47.26", "17.253.85.137"},
-				Value:       "221.231.47.26, 17.253.85.137",
-				Recommended: true,
-				PeakMBps:    56.7,
-				ColdMBps:    22.4,
-				BestMS:      18,
+				ID:       "balanced",
+				IPs:      []string{"221.231.47.26", "17.253.85.137"},
+				Value:    "221.231.47.26, 17.253.85.137",
+				PoolMBps: 43.1,
+				Samples:  []float64{37.5, 43.3, 43.1},
+				PeakMBps: 56.7,
+				ColdMBps: 22.4,
+				BestMS:   18,
 			},
 			{
 				ID:       "stable",
 				IPs:      []string{"17.253.85.137", "17.253.71.143"},
 				Value:    "17.253.85.137, 17.253.71.143",
+				PoolMBps: 27.4,
+				Samples:  []float64{27.4, 34.3, 24.1},
 				PeakMBps: 34.7,
 				ColdMBps: 22.4,
 				BestMS:   44,
 			},
 		},
 		Nodes: []client.MediaCDNNodeResult{
-			{IP: "221.231.47.26", Class: "domestic_cdn", Provider: "alibaba", PoP: "cn7444", LatencyMS: 18, SpeedMBps: 56.7, HotCache: "hit", ColdMBps: 7.4},
-			{IP: "17.253.85.137", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", LatencyMS: 44, SpeedMBps: 34.7, HotCache: "hit", ColdMBps: 22.4},
+			{IP: "221.231.47.26", Class: "domestic_cdn", Provider: "alibaba", PoP: "cn7444", LatencyMS: 18, SpeedMBps: 56.7, HotCache: "hit", ColdMBps: 7.4, ColdCache: "hit"},
+			{IP: "17.253.85.137", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", LatencyMS: 44, SpeedMBps: 34.7, HotCache: "hit", ColdMBps: 22.4, ColdCache: "miss"},
 			{IP: "17.253.71.143", Class: "apple_edge", Provider: "apple", PoP: "jptyo7", LatencyMS: 68, SpeedMBps: 27.5, HotCache: "hit", ColdMBps: 18.2},
 		},
 	}
@@ -90,14 +94,19 @@ func TestMediaCDNOptimizerDrawerRenderStates(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
+	if tt.HasExactText("7.4 MiB/s") || tt.HasExactText("56.7") {
+		t.Fatal("cache hit presented as a miss or node speed shown as the pool speed")
+	}
 	for _, want := range []string{
 		locales.CdnOptPresetBalancedTitle(),
 		locales.CdnOptPresetStableTitle(),
 		locales.CdnOptApplied(),
 		locales.CdnOptApply(),
 		"221.231.47.26",
-		"56.7 MB/s",
-		"22.4 MB/s",
+		"51.2",
+		"43.1",
+		"56.7 MiB/s",
+		"22.4 MiB/s",
 		"HIT",
 		"17.253.85.137",
 	} {
@@ -186,5 +195,25 @@ func TestMediaCDNOptimizerSmoothHeightAndProgressMotion(t *testing.T) {
 	}
 	if midGrow <= settledOpen+1 || midGrow >= settledGrow-5 {
 		t.Fatalf("expected smooth height growth on live nodes: before=%.1f mid=%.1f settled=%.1f", settledOpen, midGrow, settledGrow)
+	}
+}
+
+func TestMediaCDNExplicitDNSAndPoolProgress(t *testing.T) {
+	t.Parallel()
+	if !mediaCDNValuesEqual("", "") || mediaCDNValuesEqual("invalid", "") || mediaCDNValuesEqual("192.0.2.1", "") {
+		t.Fatal("DNS card must be applied only when no addresses are pinned")
+	}
+	if !mediaCDNValuesEqual("192.0.2.1, 192.0.2.2", "192.0.2.2,192.0.2.1") {
+		t.Fatal("equivalent pools must have the same applied state")
+	}
+	last := float32(0)
+	for _, phase := range []string{"probing", "benchmarking", "benchmarking_cold", "comparing_pools"} {
+		for i := 0; i <= 6; i++ {
+			progress := mediaCDNProgressRatio(client.MediaCDNOptimizeSnapshot{Phase: phase, Done: i, Total: 6})
+			if progress < last-0.0001 || progress >= 1 || (i > 0 && progress <= last) {
+				t.Fatalf("phase %q sample %d: %v -> %v", phase, i, last, progress)
+			}
+			last = progress
+		}
 	}
 }

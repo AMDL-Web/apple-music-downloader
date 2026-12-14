@@ -118,7 +118,7 @@ export const getMediaCDNOptimize = () => request('GET', '/api/v1/config/media-cd
 /** Starts live Apple media CDN edge discovery and throughput benchmarking (202). */
 export const startMediaCDNOptimize = (currentValue = '') =>
   request('POST', '/api/v1/config/media-cdn/optimize', undefined, {
-    body: currentValue ? { current_value: currentValue } : {},
+    body: { current_value: currentValue },
   });
 /** Cancels an active Apple media CDN edge optimization run. */
 export const cancelMediaCDNOptimize = () => request('POST', '/api/v1/config/media-cdn/optimize/cancel');
