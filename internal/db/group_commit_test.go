@@ -867,3 +867,288 @@ func TestUpdateItemAndAddEventCloseSafety(t *testing.T) {
 		t.Fatalf("after Close storm: active=%v queued=%d, want false/0", active, queued)
 	}
 }
+
+func waitForQueued(t *testing.T, s *Store, wantQueued int, wantActive bool) {
+	t.Helper()
+	waitForCondition(t, 2*time.Second, fmt.Sprintf("queued=%d active=%v", wantQueued, wantActive), func() bool {
+		s.itemProgress.mu.Lock()
+		defer s.itemProgress.mu.Unlock()
+		return s.itemProgress.queued == wantQueued && s.itemProgress.active == wantActive
+	})
+}
+
+func TestUpdateItemAndAddEventReplayPanicPreservesCommittedFollower(t *testing.T) {
+	t.Parallel()
+	s, job, items := seedGroupCommitFixture(t, 4)
+	ctx := t.Context()
+
+	// Trigger causes the multi-item batch to fail on "poison", forcing per-item replay.
+	_, err := s.db.ExecContext(ctx, `
+		CREATE TRIGGER fail_poison_event BEFORE INSERT ON run_events
+		WHEN NEW.message = 'poison'
+		BEGIN
+			SELECT RAISE(ABORT, 'poison event');
+		END;
+	`)
+	must(t, err)
+
+	// Inject a panic on replay index 2 AFTER index 0 and follower index 1 have already committed!
+	s.itemProgress.beforeSingleReplay = func(idx int) {
+		if idx == 2 {
+			panic("injected replay panic")
+		}
+	}
+
+	holdTx, err := s.db.BeginTx(ctx, nil)
+	must(t, err)
+
+	l0Done := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(ctx, items[0], domain.Event{
+			JobID: job.ID, ItemID: items[0].ID, Type: domain.EventItemProgress, Message: "l0",
+		})
+		l0Done <- err
+	}()
+	waitForQueued(t, s, 0, true)
+
+	// Promoted leader (batch[0]): panics during replay idx 2 in its own goroutine.
+	leaderPanicked := make(chan any, 1)
+	go func() {
+		defer func() {
+			leaderPanicked <- recover()
+		}()
+		_, _ = s.UpdateItemAndAddEvent(ctx, items[1], domain.Event{
+			JobID: job.ID, ItemID: items[1].ID, Type: domain.EventItemProgress, Message: "ok-leader",
+		})
+	}()
+	waitForQueued(t, s, 1, true)
+
+	// Follower 1 (batch[1]): valid write that commits during replay idx 1 BEFORE panic at idx 2.
+	type res struct {
+		ev  domain.Event
+		err error
+	}
+	f1Res := make(chan res, 1)
+	go func() {
+		ev, err := s.UpdateItemAndAddEvent(ctx, items[2], domain.Event{
+			JobID: job.ID, ItemID: items[2].ID, Type: domain.EventItemProgress, Message: "ok-follower-1",
+		})
+		f1Res <- res{ev: ev, err: err}
+	}()
+	waitForQueued(t, s, 2, true)
+
+	// Follower 2 (batch[2]): triggers batch rollback ("poison") AND panics at replay idx 2.
+	f2Res := make(chan res, 1)
+	go func() {
+		ev, err := s.UpdateItemAndAddEvent(ctx, items[3], domain.Event{
+			JobID: job.ID, ItemID: items[3].ID, Type: domain.EventItemProgress, Message: "poison",
+		})
+		f2Res <- res{ev: ev, err: err}
+	}()
+	waitForQueued(t, s, 3, true)
+
+	must(t, holdTx.Rollback())
+	must(t, <-l0Done)
+
+	if p := <-leaderPanicked; p == nil {
+		t.Fatal("expected promoted leader goroutine to panic at replay idx 2")
+	}
+	r1 := <-f1Res
+	if r1.err != nil || r1.ev.ID <= 0 {
+		t.Fatalf("already-committed follower 1 got (%+v, %v), want valid ID and nil err", r1.ev, r1.err)
+	}
+	r2 := <-f2Res
+	if r2.err == nil {
+		t.Fatalf("aborted follower 2 got nil error, want abort error")
+	}
+
+	// Verify write lane recovered cleanly and remains usable after panic.
+	s.itemProgress.beforeSingleReplay = nil
+	_, err = s.UpdateItemAndAddEvent(ctx, items[0], domain.Event{
+		JobID: job.ID, ItemID: items[0].ID, Type: domain.EventItemProgress, Message: "post-panic-ok",
+	})
+	must(t, err)
+}
+
+func TestUpdateItemAndAddEventDeadlineIsolationWhenWriterBlocked(t *testing.T) {
+	t.Parallel()
+	s, job, items := seedGroupCommitFixture(t, 4)
+	ctx := t.Context()
+
+	// Hold the single s.db writer connection in an explicit transaction so
+	// subsequent transactions block waiting for the connection pool.
+	holdTx, err := s.db.BeginTx(ctx, nil)
+	must(t, err)
+	released := false
+	defer func() {
+		if !released {
+			_ = holdTx.Rollback()
+		}
+	}()
+
+	// Leader 0 enters uncontended fast path and blocks on s.db.
+	leaderErrCh := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(ctx, items[0], domain.Event{
+			JobID: job.ID, ItemID: items[0].ID, Type: domain.EventItemProgress, Message: "leader-0",
+		})
+		leaderErrCh <- err
+	}()
+	waitForQueued(t, s, 0, true)
+
+	// Enqueue an un-deadlined follower (item 1) and a tight-deadline follower (item 2).
+	f1ErrCh := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(ctx, items[1], domain.Event{
+			JobID: job.ID, ItemID: items[1].ID, Type: domain.EventItemProgress, Message: "follower-1",
+		})
+		f1ErrCh <- err
+	}()
+	waitForQueued(t, s, 1, true)
+
+	shortCtx, cancelShort := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancelShort()
+	f2ErrCh := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(shortCtx, items[2], domain.Event{
+			JobID: job.ID, ItemID: items[2].ID, Type: domain.EventItemProgress, Message: "deadline-2",
+		})
+		f2ErrCh <- err
+	}()
+
+	// Item 2 must time out promptly at its 40ms deadline while holdTx is still held.
+	select {
+	case err := <-f2ErrCh:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("deadline follower err = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadline follower hung past its context deadline")
+	}
+
+	// Now also test a deadline-bearing promoted leader timing out on BeginTx when s.db is held.
+	// Release holdTx so leader-0 and follower-1 drain, then re-acquire holdTx.
+	must(t, holdTx.Rollback())
+	released = true
+	must(t, <-leaderErrCh)
+	must(t, <-f1ErrCh)
+
+	holdTx2, err := s.db.BeginTx(ctx, nil)
+	must(t, err)
+	released2 := false
+	defer func() {
+		if !released2 {
+			_ = holdTx2.Rollback()
+		}
+	}()
+
+	// Leader occupies write lane with short timeout so follower behind it gets promoted while holdTx2 is still held.
+	l2Ctx, cancelL2 := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer cancelL2()
+	l2Done := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(l2Ctx, items[0], domain.Event{
+			JobID: job.ID, ItemID: items[0].ID, Type: domain.EventItemProgress, Message: "l2",
+		})
+		l2Done <- err
+	}()
+	waitForQueued(t, s, 0, true)
+
+	// Queue an un-deadlined waiter followed by a 50ms deadline waiter; cancel the
+	// un-deadlined waiter right after l2 finishes or let the 50ms waiter be next.
+	pCtx, cancelP := context.WithTimeout(ctx, 45*time.Millisecond)
+	defer cancelP()
+	pDone := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(pCtx, items[3], domain.Event{
+			JobID: job.ID, ItemID: items[3].ID, Type: domain.EventItemProgress, Message: "promoted-deadline",
+		})
+		pDone <- err
+	}()
+
+	if err := <-l2Done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("l2 err = %v, want DeadlineExceeded", err)
+	}
+	select {
+	case err := <-pDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("promoted deadline err = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("promoted deadline waiter hung past its context deadline")
+	}
+
+	must(t, holdTx2.Rollback())
+	released2 = true
+}
+
+func TestUpdateItemAndAddEventAllBatchCallersCancelUnblocksWriter(t *testing.T) {
+	t.Parallel()
+	s, job, items := seedGroupCommitFixture(t, 4)
+	ctx := t.Context()
+
+	holdTx, err := s.db.BeginTx(ctx, nil)
+	must(t, err)
+	released := false
+	defer func() {
+		if !released {
+			_ = holdTx.Rollback()
+		}
+	}()
+
+	lCtx, cancelL := context.WithCancel(ctx)
+	lDone := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(lCtx, items[0], domain.Event{
+			JobID: job.ID, ItemID: items[0].ID, Type: domain.EventItemProgress, Message: "l0",
+		})
+		lDone <- err
+	}()
+	waitForQueued(t, s, 0, true)
+
+	c1, cancel1 := context.WithCancel(ctx)
+	c2, cancel2 := context.WithCancel(ctx)
+	d1, d2 := make(chan error, 1), make(chan error, 1)
+	batchStarted := make(chan int, 1)
+	s.itemProgress.beforeBatchTx = func(n int) {
+		batchStarted <- n
+	}
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(c1, items[1], domain.Event{
+			JobID: job.ID, ItemID: items[1].ID, Type: domain.EventItemProgress, Message: "b1",
+		})
+		d1 <- err
+	}()
+	waitForQueued(t, s, 1, true)
+	go func() {
+		_, err := s.UpdateItemAndAddEvent(c2, items[2], domain.Event{
+			JobID: job.ID, ItemID: items[2].ID, Type: domain.EventItemProgress, Message: "b2",
+		})
+		d2 <- err
+	}()
+	waitForQueued(t, s, 2, true)
+
+	// Cancel leader l0 so b1 is promoted and claims [b1, b2] while holdTx still blocks s.db!
+	cancelL()
+	<-lDone
+	if got := <-batchStarted; got != 2 {
+		t.Fatalf("batch len = %d, want 2", got)
+	}
+
+	// Cancel both b1 and b2 while their shared batch transaction is blocked on BeginTx.
+	cancel1()
+	cancel2()
+	for i, ch := range []chan error{d1, d2} {
+		select {
+		case err := <-ch:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("caller %d err = %v, want Canceled", i+1, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("caller %d hung after all batch contexts canceled", i+1)
+		}
+	}
+
+	must(t, holdTx.Rollback())
+	released = true
+}

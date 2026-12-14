@@ -45,8 +45,38 @@ type itemProgressReq struct {
 	done chan struct{}
 
 	// Result fields written before closing done and read only after <-done.
-	stored domain.Event
-	err    error
+	stored   domain.Event
+	err      error
+	resolved bool
+}
+
+func canCoalesceContext(a, b context.Context) bool {
+	da, oka := a.Deadline()
+	db, okb := b.Deadline()
+	return oka == okb && (!oka || da.Equal(db))
+}
+
+func newSharedBatchContext(batch []*itemProgressReq) (context.Context, func()) {
+	batchCtx, cancel := context.WithCancelCause(context.WithoutCancel(batch[0].ctx))
+	var remaining atomic.Int32
+	remaining.Store(int32(len(batch)))
+	stops := make([]func() bool, 0, len(batch))
+	for _, req := range batch {
+		r := req
+		stop := context.AfterFunc(r.ctx, func() {
+			if remaining.Add(-1) == 0 {
+				cancel(context.Cause(r.ctx))
+			}
+		})
+		stops = append(stops, stop)
+	}
+	cleanup := func() {
+		for _, stop := range stops {
+			stop()
+		}
+		cancel(nil)
+	}
+	return batchCtx, cleanup
 }
 
 // itemProgressGroup implements zero-goroutine, zero-idle-delay opportunistic
@@ -70,6 +100,10 @@ type itemProgressGroup struct {
 	// beforeBatchTx is an optional test-only hook invoked right before a
 	// multi-item batch opens its SQLite transaction.
 	beforeBatchTx func(batchLen int)
+
+	// beforeSingleReplay is an optional test-only hook invoked right before an
+	// individual fallback transaction during batch rollback recovery.
+	beforeSingleReplay func(index int)
 }
 
 func (g *itemProgressGroup) pushLocked(req *itemProgressReq) {
@@ -206,13 +240,20 @@ func (s *Store) runPromotedItemProgress(req *itemProgressReq) (domain.Event, err
 	batch := make([]*itemProgressReq, 1, maxGroupCommitBatch)
 	batch[0] = req
 	for len(batch) < maxGroupCommitBatch && g.head != nil {
-		w := g.popHeadLocked()
-		if err := w.ctx.Err(); err != nil {
+		if err := g.head.ctx.Err(); err != nil {
+			w := g.popHeadLocked()
 			w.state = itemProgressDone
 			w.err = err
 			close(w.done)
 			continue
 		}
+		// Keep requests with distinct deadlines (such as bounded 5s terminal-state
+		// retries) in their own FIFO turn so a shared batch never stretches a
+		// caller past its explicit context deadline while waiting on s.db.
+		if !canCoalesceContext(req.ctx, g.head.ctx) {
+			break
+		}
+		w := g.popHeadLocked()
 		w.state = itemProgressClaimed
 		batch = append(batch, w)
 	}
@@ -250,14 +291,21 @@ func (s *Store) cancelOrWaitItemProgress(req *itemProgressReq) (domain.Event, er
 }
 
 func (s *Store) executeItemProgressBatch(batch []*itemProgressReq) (domain.Event, error) {
-	delivered := false
 	released := false
+	finishFollower := func(req *itemProgressReq, stored domain.Event, err error) {
+		if req.resolved {
+			return
+		}
+		req.stored = stored
+		req.err = err
+		req.resolved = true
+		close(req.done)
+	}
 	defer func() {
-		if !delivered {
-			abortErr := errors.New("db: item progress group commit aborted")
-			for _, req := range batch[1:] {
-				req.err = abortErr
-				close(req.done)
+		abortErr := errors.New("db: item progress group commit aborted")
+		for _, req := range batch[1:] {
+			if !req.resolved {
+				finishFollower(req, domain.Event{}, abortErr)
 			}
 		}
 		if !released {
@@ -267,7 +315,7 @@ func (s *Store) executeItemProgressBatch(batch []*itemProgressReq) (domain.Event
 
 	if len(batch) == 1 {
 		stored, err := s.updateItemAndAddEventSingle(batch[0].ctx, batch[0].item, batch[0].event)
-		delivered = true
+		batch[0].resolved = true
 		s.itemProgress.releaseOrHandoff()
 		released = true
 		return stored, err
@@ -277,29 +325,41 @@ func (s *Store) executeItemProgressBatch(batch []*itemProgressReq) (domain.Event
 		fn(len(batch))
 	}
 
-	batchCtx := context.WithoutCancel(batch[0].ctx)
+	batchCtx, cleanupBatchCtx := newSharedBatchContext(batch)
 	stored, err := s.commitItemProgressBatch(batchCtx, batch)
+	cleanupBatchCtx()
 	if err == nil {
-		for i, req := range batch {
-			req.stored = stored[i]
+		batch[0].stored = stored[0]
+		batch[0].resolved = true
+		for i := 1; i < len(batch); i++ {
+			finishFollower(batch[i], stored[i], nil)
 		}
 	} else {
 		// The batch transaction rolled back cleanly. Replay each request with
-		// its own context so a single bad write or cancellation cannot fail
-		// healthy siblings, and every caller receives its real error.
-		for _, req := range batch {
-			if ctxErr := req.ctx.Err(); ctxErr != nil {
-				req.err = ctxErr
-				continue
+		// its own context and publish each follower's outcome immediately so a
+		// panic or error on a later request never clobbers an already-committed
+		// sibling.
+		for i, req := range batch {
+			var itemStored domain.Event
+			var itemErr error
+			if fn := s.itemProgress.beforeSingleReplay; fn != nil {
+				fn(i)
 			}
-			req.stored, req.err = s.updateItemAndAddEventSingle(req.ctx, req.item, req.event)
+			if ctxErr := req.ctx.Err(); ctxErr != nil {
+				itemErr = ctxErr
+			} else {
+				itemStored, itemErr = s.updateItemAndAddEventSingle(req.ctx, req.item, req.event)
+			}
+			if i == 0 {
+				req.stored = itemStored
+				req.err = itemErr
+				req.resolved = true
+			} else {
+				finishFollower(req, itemStored, itemErr)
+			}
 		}
 	}
 
-	for _, req := range batch[1:] {
-		close(req.done)
-	}
-	delivered = true
 	s.itemProgress.releaseOrHandoff()
 	released = true
 	return batch[0].stored, batch[0].err
