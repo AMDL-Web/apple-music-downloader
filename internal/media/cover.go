@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -162,6 +163,9 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey, cacheable 
 			}
 			data, err := pending.data, pending.err
 			c.mu.Unlock()
+			if err == nil {
+				markCoverCacheHit(ctx)
+			}
 			return data, err
 		}
 		if cacheable {
@@ -186,6 +190,26 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey, cacheable 
 }
 
 type coverCacheObserverKey struct{}
+
+type coverCacheHitKey struct{}
+
+// withCoverCacheHitTracker attaches a boolean flag that coverCache sets to true
+// when fetchOne returns directly from a completed LRU entry.
+func withCoverCacheHitTracker(ctx context.Context, hit *atomic.Bool) context.Context {
+	if hit == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, coverCacheHitKey{}, hit)
+}
+
+func markCoverCacheHit(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if hit, ok := ctx.Value(coverCacheHitKey{}).(*atomic.Bool); ok && hit != nil {
+		hit.Store(true)
+	}
+}
 
 // withCoverCacheObserver attaches a per-waiter CoverEvent callback that
 // receives live slow-edge hedge/retry/timeout notifications even when the

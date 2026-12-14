@@ -55,6 +55,10 @@ type TrackTiming struct {
 	SelectMS      int64     `json:"select_ms"`
 	EnrichMS      int64     `json:"enrich_ms"`
 	EnrichWaitMS  int64     `json:"enrich_wait_ms"`
+	CoverMS       int64     `json:"cover_ms,omitempty"`
+	LyricsMS      int64     `json:"lyrics_ms,omitempty"`
+	CoverBytes    int64     `json:"cover_bytes,omitempty"`
+	CoverCacheHit bool      `json:"cover_cache_hit,omitempty"`
 	KeyWaitMS     int64     `json:"key_wait_ms"`
 	DownloadMS    int64     `json:"download_ms"`
 	DecryptMS     int64     `json:"decrypt_ms"`
@@ -207,6 +211,10 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			SelectMS:      attrInt64(e.Attributes, "select_ms"),
 			EnrichMS:      attrInt64(e.Attributes, "enrich_ms"),
 			EnrichWaitMS:  attrInt64(e.Attributes, "enrich_wait_ms"),
+			CoverMS:       attrInt64(e.Attributes, "cover_ms"),
+			LyricsMS:      attrInt64(e.Attributes, "lyrics_ms"),
+			CoverBytes:    attrInt64(e.Attributes, "cover_bytes"),
+			CoverCacheHit: attrBool(e.Attributes, "cover_cache_hit"),
 			KeyWaitMS:     attrInt64(e.Attributes, "key_wait_ms"),
 			DownloadMS:    attrInt64(e.Attributes, "download_ms"),
 			DecryptMS:     attrInt64(e.Attributes, "decrypt_ms"),
@@ -371,6 +379,22 @@ func attrInt64(m map[string]any, key string) int64 {
 		}
 	}
 	return 0
+}
+
+func attrBool(m map[string]any, key string) bool {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(x))
+		return err == nil && b
+	default:
+		return false
+	}
 }
 
 func attrFloat64(m map[string]any, key string) float64 {

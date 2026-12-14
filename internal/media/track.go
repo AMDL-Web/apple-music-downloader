@@ -156,18 +156,22 @@ type trackRun struct {
 // trackTimings records per-stage wall durations for debug performance
 // telemetry emitted when a track finishes.
 type trackTimings struct {
-	startedAt    time.Time
-	resolve      time.Duration
-	selectStream time.Duration
-	enrich       time.Duration
-	enrichWait   time.Duration
-	keyWait      time.Duration
-	download     time.Duration
-	decrypt      time.Duration
-	decryptWork  time.Duration
-	verify       time.Duration
-	tag          time.Duration
-	commit       time.Duration
+	startedAt     time.Time
+	resolve       time.Duration
+	selectStream  time.Duration
+	enrich        time.Duration
+	enrichWait    time.Duration
+	cover         time.Duration
+	lyrics        time.Duration
+	coverBytes    int
+	coverCacheHit bool
+	keyWait       time.Duration
+	download      time.Duration
+	decrypt       time.Duration
+	decryptWork   time.Duration
+	verify        time.Duration
+	tag           time.Duration
+	commit        time.Duration
 }
 
 func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial applemusic.Song, target trackTarget, metadata *trackMetadataResolver, reporter jobs.Reporter) *trackRun {
@@ -483,6 +487,8 @@ type coverResult struct {
 	data     []byte
 	attempts int
 	failures []retryFailure
+	elapsed  time.Duration
+	cacheHit bool
 	err      error
 }
 
@@ -491,8 +497,11 @@ type lyricsResult struct {
 	status   domain.LyricsStatus
 	attempts int
 	failures []retryFailure
+	elapsed  time.Duration
 	err      error
 }
+
+const slowLyricsFetchThreshold = 3 * time.Second
 
 // trackEnrichment owns the asynchronous embedded cover and lyrics fetches for
 // one trackRun. It starts right after claimOutput confirms the track is not
@@ -547,7 +556,8 @@ func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config,
 		return coverResult{}
 	}
 	urls := trackCoverURLs(song, collectionType)
-	obsCtx := withCoverCacheObserver(applemusic.WithCoverProgressHook(ctx, onEvent), onEvent)
+	var cacheHit atomic.Bool
+	obsCtx := withCoverCacheHitTracker(withCoverCacheObserver(applemusic.WithCoverProgressHook(ctx, onEvent), onEvent), &cacheHit)
 	var failures []retryFailure
 	embedFormat, embedSize := cfg.Download.EffectiveEmbedCoverFormat(), cfg.Download.EffectiveEmbedCoverSize()
 	cover, attempts, err := retryValue(obsCtx, maxAttempts, retryBackoff, func(_ int) ([]byte, error) {
@@ -558,7 +568,7 @@ func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config,
 	if err != nil {
 		return coverResult{attempts: attempts, failures: failures, err: err}
 	}
-	return coverResult{data: cover, attempts: attempts, failures: failures}
+	return coverResult{data: cover, attempts: attempts, failures: failures, cacheHit: cacheHit.Load()}
 }
 
 // runCodecs tries each configured codec until one completes or the item is
@@ -665,6 +675,7 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 		defer close(e.done)
 		start := time.Now()
 		runCover := func() {
+			coverStart := time.Now()
 			span := logging.BeginPerfSpan(enrichCtx, log, "enrich_cover")
 			defer func() {
 				if p := recover(); p != nil {
@@ -673,6 +684,7 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 						"panic", p, "stack", string(debug.Stack()))
 					e.cover.err = fmt.Errorf("cover enrich panicked: %v", p)
 				}
+				e.cover.elapsed = time.Since(coverStart)
 				if e.cover.err != nil {
 					span.End("err", e.cover.err.Error())
 				} else {
@@ -683,6 +695,7 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 			e.cover = fetchCoverAsync(enrichCtx, media, cfg, song, collectionType, maxAttempts, e.recordCoverEvent)
 		}
 		runLyrics := func() {
+			lyricsStart := time.Now()
 			span := logging.BeginPerfSpan(enrichCtx, log, "enrich_lyrics")
 			defer func() {
 				if p := recover(); p != nil {
@@ -691,6 +704,8 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 						"panic", p, "stack", string(debug.Stack()))
 					e.lyrics = lyricsResult{status: domain.LyricsFailed, err: fmt.Errorf("lyrics enrich panicked: %v", p)}
 				}
+				e.lyrics.elapsed = time.Since(lyricsStart)
+				logSlowOrFailedLyrics(log, jobID, itemID, adamID, song.PlainLyricsOnly, e.lyrics.elapsed, e.lyrics.attempts, e.lyrics.status, e.lyrics.err)
 				if e.lyrics.err != nil {
 					span.End("err", e.lyrics.err.Error())
 				} else {
@@ -823,6 +838,10 @@ func (r *trackRun) applyEnrich(ctx context.Context, e *trackEnrichment) {
 		item.LyricsStatus = e.lyrics.status
 	}
 	r.timings.enrich += e.elapsed
+	r.timings.cover += e.cover.elapsed
+	r.timings.lyrics += e.lyrics.elapsed
+	r.timings.coverBytes = len(e.cover.data)
+	r.timings.coverCacheHit = e.cover.cacheHit
 	r.enriched = true
 
 	for _, failure := range e.cover.failures {
