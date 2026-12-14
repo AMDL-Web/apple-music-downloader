@@ -300,6 +300,7 @@ func (b *Backend) demoMediaCDNOptimizeSnapshot() client.MediaCDNOptimizeSnapshot
 		Reachable:        9,
 		Benchmarked:      3,
 		ThroughputTested: true,
+		ColdTested:       true,
 		MeasuredAt:       &now,
 		Presets: []client.MediaCDNPreset{
 			{
@@ -309,13 +310,14 @@ func (b *Backend) demoMediaCDNOptimizeSnapshot() client.MediaCDNOptimizeSnapshot
 				Recommended: true,
 				PeakMBps:    48.6,
 				AvgMBps:     41.2,
+				ColdMBps:    26.4,
 				BestMS:      34,
 			},
 		},
 		Nodes: []client.MediaCDNNodeResult{
-			{IP: "17.253.85.134", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", Region: "HK", LatencyMS: 34, SpeedMBps: 48.6, BytesTested: 6 << 20},
-			{IP: "17.253.87.202", Class: "apple_edge", Provider: "apple", PoP: "hkhkg3", Region: "HK", LatencyMS: 41, SpeedMBps: 33.8, BytesTested: 6 << 20},
-			{IP: "17.253.71.143", Class: "apple_edge", Provider: "apple", PoP: "jptyo7", Region: "JP", LatencyMS: 68, SpeedMBps: 29.4, BytesTested: 6 << 20},
+			{IP: "17.253.85.134", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", Region: "HK", LatencyMS: 34, SpeedMBps: 48.6, HotCache: "hit", ColdMBps: 26.4, ColdCache: "miss", BytesTested: 6 << 20},
+			{IP: "17.253.87.202", Class: "apple_edge", Provider: "apple", PoP: "hkhkg3", Region: "HK", LatencyMS: 41, SpeedMBps: 33.8, HotCache: "hit", ColdMBps: 21.8, ColdCache: "miss", BytesTested: 6 << 20},
+			{IP: "17.253.71.143", Class: "apple_edge", Provider: "apple", PoP: "jptyo7", Region: "JP", LatencyMS: 68, SpeedMBps: 29.4, HotCache: "hit", ColdMBps: 19.2, ColdCache: "miss", BytesTested: 6 << 20},
 		},
 	}
 }

@@ -5669,6 +5669,8 @@ components:
           type: number
         avg_mbps:
           type: number
+        cold_mbps:
+          type: number
         best_ms:
           type: integer
           minimum: 0
@@ -5693,6 +5695,14 @@ components:
           minimum: 0
         speed_mbps:
           type: number
+        hot_cache:
+          type: string
+          enum: [hit, miss]
+        cold_mbps:
+          type: number
+        cold_cache:
+          type: string
+          enum: [hit, miss]
         bytes_tested:
           type: integer
           minimum: 0
@@ -5708,7 +5718,7 @@ components:
           enum: [idle, running, completed, cancelled, failed]
         phase:
           type: string
-          enum: [discovering, probing, benchmarking, done]
+          enum: [discovering, probing, benchmarking, benchmarking_cold, done]
         done:
           type: integer
           minimum: 0
@@ -5728,6 +5738,12 @@ components:
           minimum: 0
         throughput_tested:
           type: boolean
+        cold_tested:
+          type: boolean
+        hot_track:
+          type: string
+        cold_track:
+          type: string
         measured_at:
           type: string
           format: date-time

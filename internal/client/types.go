@@ -109,6 +109,7 @@ type MediaCDNPreset struct {
 	Recommended bool     `json:"recommended,omitempty"`
 	PeakMBps    float64  `json:"peak_mbps,omitempty"`
 	AvgMBps     float64  `json:"avg_mbps,omitempty"`
+	ColdMBps    float64  `json:"cold_mbps,omitempty"`
 	BestMS      int64    `json:"best_ms,omitempty"`
 }
 
@@ -121,6 +122,9 @@ type MediaCDNNodeResult struct {
 	Region      string  `json:"region,omitempty"`
 	LatencyMS   int64   `json:"latency_ms"`
 	SpeedMBps   float64 `json:"speed_mbps,omitempty"`
+	HotCache    string  `json:"hot_cache,omitempty"`
+	ColdMBps    float64 `json:"cold_mbps,omitempty"`
+	ColdCache   string  `json:"cold_cache,omitempty"`
 	BytesTested int64   `json:"bytes_tested,omitempty"`
 	Configured  bool    `json:"configured,omitempty"`
 }
@@ -137,7 +141,10 @@ type MediaCDNOptimizeSnapshot struct {
 	Discovered       int                  `json:"discovered,omitempty"`
 	Reachable        int                  `json:"reachable,omitempty"`
 	Benchmarked      int                  `json:"benchmarked,omitempty"`
-	ThroughputTested bool                 `json:"throughput_tested,omitempty"`
+	ThroughputTested bool                 `json:"throughput_tested"`
+	ColdTested       bool                 `json:"cold_tested"`
+	HotTrack         string               `json:"hot_track,omitempty"`
+	ColdTrack        string               `json:"cold_track,omitempty"`
 	MeasuredAt       *time.Time           `json:"measured_at,omitempty"`
 	Note             string               `json:"note,omitempty"`
 	Error            string               `json:"error,omitempty"`
