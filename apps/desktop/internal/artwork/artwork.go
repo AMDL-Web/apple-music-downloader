@@ -40,6 +40,7 @@ import (
 // uploaded, up to 4000 pixels, where no view shows more than 1200.
 const (
 	keepBytes     = 384 << 20
+	keepBytesJS   = 64 << 20
 	shownLately   = 5 * time.Second
 	lastFrame     = 250 * time.Millisecond
 	failedRelease = 2 * time.Minute
@@ -214,11 +215,15 @@ func New(post func(func())) *Cache {
 // backend.
 func NewWith(post func(func()), rt http.RoundTripper) *Cache {
 	// No client timeout: download bounds each request (stallAfter).
+	limit := keepBytes
+	if runtime.GOOS == "js" {
+		limit = keepBytesJS
+	}
 	return &Cache{
 		post:    post,
 		http:    &http.Client{Transport: rt},
 		entries: map[coverKey]*entry{},
-		keep:    keepBytes,
+		keep:    limit,
 		now:     time.Now,
 		after:   defaultAfter,
 	}

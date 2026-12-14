@@ -142,6 +142,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/wasm:
+    get:
+      tags: [System]
+      summary: Read Beta WASM console availability and install progress
+      operationId: getWASMConsoleStatus
+      responses:
+        '200':
+          description: Current Beta WASM console status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WASMConsoleStatus'
+  /api/v1/system/wasm/install:
+    post:
+      tags: [System]
+      summary: Download and install the Beta WASM console bundle for this release
+      operationId: installWASMConsole
+      responses:
+        '200':
+          description: WASM console bundle is already installed and ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WASMConsoleStatus'
+        '202':
+          description: On-demand download started or already in progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WASMConsoleStatus'
+        '409':
+          description: On-demand installation is not available for this build or configuration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: WASM console support is not enabled on this server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/system/upgrades:
     get:
       tags: [System]
@@ -7976,3 +8018,33 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/UpgradeTool'
+    WASMConsoleStatus:
+      type: object
+      required: [state, version, can_install, source]
+      properties:
+        state:
+          type: string
+          enum: [ready, not_installed, update_available, downloading, unavailable, error]
+        version:
+          type: string
+        installed_version:
+          type: string
+        can_install:
+          type: boolean
+        source:
+          type: string
+          enum: [custom_dir, managed, none]
+        stage:
+          type: string
+        downloaded_bytes:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+        bundle_bytes:
+          type: integer
+          format: int64
+          description: Compressed transfer size in bytes of the installed WASM bundle when ready.
+        error:
+          type: string

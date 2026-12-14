@@ -1091,5 +1091,19 @@
   "upgradeFLACSyncOnlyAction": "{count} 件の DB パスを同期",
   "upgradeFLACSyncedStat": "{count} 件同期済み",
   "upgradeFLACMigratedAndSyncedStat": "{migrated} 曲変換・{synced} 件同期",
-  "upgradeFLACSyncOnlySub": "FLAC 変換済み {count} 件の DB パスを同期可能"
+  "upgradeFLACSyncOnlySub": "FLAC 変換済み {count} 件の DB パスを同期可能",
+  "sidebarClassicConsole": "従来の Web コンソール",
+  "settingsWebConsoleTitle": "Web コンソール",
+  "settingsWebConsoleBetaHelp": "ブラウザで Beta 版 WebAssembly コンソールを実行中です。",
+  "actionSwitchClassicConsole": "従来版に切り替え",
+  "wasmWelcomeEyebrow": "Beta プレビュー",
+  "wasmWelcomeTitle": "WebAssembly コンソールへようこそ",
+  "wasmWelcomeFactMotionTitle": "洗練されたアニメーションと画面遷移",
+  "wasmWelcomeFactMotionBody": "カバーの連続遷移やタブ移動、ちらつきのないテーマ切替まで滑らかに連動。",
+  "wasmWelcomeFactDesktopTitle": "MyGo でデスクトップ版からクロスコンパイル",
+  "wasmWelcomeFactDesktopBody": "ネイティブ版と同一コードの没入型画面を再現し、日英中 4 言語に対応。",
+  "wasmWelcomeFactSizeTitle": "従来版より高めのブラウザ負荷",
+  "wasmWelcomeFactSizeBody": "メモリと描画負荷が従来版より高めのため、デスクトップ環境での利用を推奨。",
+  "wasmWelcomeFactSwitchTitle": "いつでも従来の Web コンソールへ復帰",
+  "wasmWelcomeFactSwitchBody": "キューや設定はそのまま共有され、サイドバー左下や設定から切替可能。"
 }

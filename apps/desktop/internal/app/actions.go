@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -40,6 +41,8 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if err := mode.SaveSettings(a.dirs.Data, s); err != nil {
 			a.log.Error("settings not saved", "error", err)
 		}
+	} else if a.demo == nil && runtime.GOOS == "js" {
+		saveBrowserTheme(s.Theme)
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||

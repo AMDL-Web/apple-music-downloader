@@ -753,6 +753,9 @@ func actionRow(what, verb string, do func()) {
 // logExportRow renders the one-click sanitized diagnostic bundle export card
 // below logging.level in Settings -> Logs.
 func (a *App) logExportRow() {
+	if a.BrowserConsole {
+		return
+	}
 	f := &a.set
 	type exportKey struct {
 		wait      bool

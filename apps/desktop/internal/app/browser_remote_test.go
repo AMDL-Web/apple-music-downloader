@@ -38,6 +38,46 @@ func TestResolveBrowserRemote(t *testing.T) {
 	}
 }
 
+func TestResolveBrowserConsoleBase(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"http://127.0.0.1:18080/wasm/":           "http://127.0.0.1:18080",
+		"http://127.0.0.1:18080/wasm/index.html": "http://127.0.0.1:18080",
+		"https://nas.example/amdl/wasm/":         "https://nas.example/amdl",
+		"https://nas.example/a/b/wasm/?foo=1":    "https://nas.example/a/b",
+		"file:///tmp/index.html":                 "",
+	}
+	for in, want := range cases {
+		if got := resolveBrowserConsoleBase(in); got != want {
+			t.Errorf("resolveBrowserConsoleBase(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveBrowserTargetIgnoresQueryInHostedConsole(t *testing.T) {
+	t.Parallel()
+	// Hosted /wasm/ MUST ignore ?remote= so crafted links cannot divert credentials.
+	got := resolveBrowserTarget(
+		"https://nas.example/amdl/wasm/?remote=https://evil.example",
+		"?remote=https://evil.example",
+		"https://nas.example",
+		true,
+	)
+	if got != "https://nas.example/amdl" {
+		t.Fatalf("hosted resolveBrowserTarget = %q, want https://nas.example/amdl", got)
+	}
+	// Non-hosted dev preview still honors ?remote=.
+	gotDev := resolveBrowserTarget(
+		"http://localhost:18429/?remote=http://127.0.0.1:18570",
+		"?remote=http://127.0.0.1:18570",
+		"http://localhost:18429",
+		false,
+	)
+	if gotDev != "http://127.0.0.1:18570" {
+		t.Fatalf("dev resolveBrowserTarget = %q, want http://127.0.0.1:18570", gotDev)
+	}
+}
+
 func TestResolveBrowserOptions(t *testing.T) {
 	t.Parallel()
 
@@ -99,5 +139,38 @@ func TestLoadBrowserRemoteSkipsDiskAndWelcome(t *testing.T) {
 	}
 	if a.settings.ShouldShowReleaseWelcome("2.5.0") {
 		t.Fatalf("expected release welcome guide to stay suppressed in browser remote mode")
+	}
+}
+
+func TestShouldShowWASMWelcome(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		browserConsole bool
+		demo           bool
+		shots          string
+		seenVersion    string
+		currentVersion string
+		want           bool
+	}{
+		{name: "first visit in browser", browserConsole: true, currentVersion: "v2.6.0-beta.1", want: true},
+		{name: "already seen for same version in this browser", browserConsole: true, seenVersion: "v2.6.0-beta.1", currentVersion: "v2.6.0-beta.1", want: false},
+		{name: "trimmed version match", browserConsole: true, seenVersion: " v2.6.0-beta.1 ", currentVersion: "v2.6.0-beta.1", want: false},
+		{name: "reappears after AMDL upgrade", browserConsole: true, seenVersion: "v2.6.0-beta.1", currentVersion: "v2.6.0", want: true},
+		{name: "non-console desktop or remote preview stays off", browserConsole: false, currentVersion: "v2.6.0", want: false},
+		{name: "demo mode stays off", browserConsole: true, demo: true, currentVersion: "v2.6.0", want: false},
+		{name: "headless shots stay off", browserConsole: true, shots: "/tmp/out", currentVersion: "v2.6.0", want: false},
+		{name: "empty current version still shows once", browserConsole: true, seenVersion: "v2.6.0", currentVersion: "", want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := shouldShowWASMWelcome(tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion); got != tc.want {
+				t.Fatalf("shouldShowWASMWelcome(%v, %v, %q, %q, %q) = %v, want %v",
+					tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion, got, tc.want)
+			}
+		})
 	}
 }

@@ -25,7 +25,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web test test-short cover race lint vuln node-test verify check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console test test-short cover race lint vuln node-test verify check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -218,10 +218,14 @@ dist: ## Cross-compile amdl for every release platform into dist/, one archive e
 		else tar -C dist -czf dist/$$name.tar.gz $$name || exit 1; fi; \
 		rm -rf dist/$$name; \
 	done
+	@echo "dist: amdl-wasm_$(VERSION)"
+	@$(GO) run ./apps/desktop/web/build -out dist/.wasm-stage -archive dist/amdl-wasm_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
+	@rm -rf dist/.wasm-stage
 	@cd dist && { sha256sum *.tar.gz *.zip 2>/dev/null || shasum -a 256 *.tar.gz *.zip; } > SHA256SUMS
 
-# What a release attaches: six archives, SHA256SUMS, amdl.rb and amdl.json.
-DIST_FILES = 9
+# What a release attaches: six CLI archives, the Beta WASM console archive,
+# SHA256SUMS, amdl.rb and amdl.json.
+DIST_FILES = 10
 
 dist-check: ## Build and render the release files as a release does, for a made-up version, and count them
 	@$(MAKE) --no-print-directory dist VERSION=v0.0.0-ci
@@ -240,6 +244,9 @@ desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine
 
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/
 	$(DESKTOP_MYGO) -platform web
+
+wasm-console: ## Build the production Beta WASM console bundle into build/wasm/ (no Node.js required)
+	$(GO) run ./apps/desktop/web/build -out build/wasm -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
 
 # The website as GitHub Pages publishes it (.github/workflows/pages.yml): the
 # pages, and the Open Graph card, which needs Chrome (apps/site/og.mjs).

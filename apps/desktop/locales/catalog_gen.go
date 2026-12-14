@@ -13128,3 +13128,171 @@ func UpgradeFLACSyncOnlySub(count int) string {
 func (msgs Messages) UpgradeFLACSyncOnlySub(count int) string {
 	return Catalog.Format(msgs.locale, "upgradeFLACSyncOnlySub", map[string]any{"count": count})
 }
+
+// SidebarClassicConsole says "Classic web console"
+// in the language the app shows.
+func SidebarClassicConsole() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarClassicConsole() })
+}
+
+// SidebarClassicConsole says "Classic web console"
+// in the language of msgs.
+func (msgs Messages) SidebarClassicConsole() string {
+	return Catalog.Format(msgs.locale, "sidebarClassicConsole", nil)
+}
+
+// SettingsWebConsoleTitle says "Web console"
+// in the language the app shows.
+func SettingsWebConsoleTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsWebConsoleTitle() })
+}
+
+// SettingsWebConsoleTitle says "Web console"
+// in the language of msgs.
+func (msgs Messages) SettingsWebConsoleTitle() string {
+	return Catalog.Format(msgs.locale, "settingsWebConsoleTitle", nil)
+}
+
+// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// in the language the app shows.
+func SettingsWebConsoleBetaHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsWebConsoleBetaHelp() })
+}
+
+// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// in the language of msgs.
+func (msgs Messages) SettingsWebConsoleBetaHelp() string {
+	return Catalog.Format(msgs.locale, "settingsWebConsoleBetaHelp", nil)
+}
+
+// ActionSwitchClassicConsole says "Switch to classic"
+// in the language the app shows.
+func ActionSwitchClassicConsole() string {
+	return i18n.Say(func(l string) string { return In(l).ActionSwitchClassicConsole() })
+}
+
+// ActionSwitchClassicConsole says "Switch to classic"
+// in the language of msgs.
+func (msgs Messages) ActionSwitchClassicConsole() string {
+	return Catalog.Format(msgs.locale, "actionSwitchClassicConsole", nil)
+}
+
+// WasmWelcomeEyebrow says "Beta Preview"
+// in the language the app shows.
+func WasmWelcomeEyebrow() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeEyebrow() })
+}
+
+// WasmWelcomeEyebrow says "Beta Preview"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeEyebrow() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeEyebrow", nil)
+}
+
+// WasmWelcomeTitle says "Welcome to the WebAssembly Console"
+// in the language the app shows.
+func WasmWelcomeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeTitle() })
+}
+
+// WasmWelcomeTitle says "Welcome to the WebAssembly Console"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeTitle", nil)
+}
+
+// WasmWelcomeFactMotionTitle says "Refined motion & fluid transitions"
+// in the language the app shows.
+func WasmWelcomeFactMotionTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactMotionTitle() })
+}
+
+// WasmWelcomeFactMotionTitle says "Refined motion & fluid transitions"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactMotionTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactMotionTitle", nil)
+}
+
+// WasmWelcomeFactMotionBody says "Cover flight transitions, smooth tab motion, and flicker-free themes."
+// in the language the app shows.
+func WasmWelcomeFactMotionBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactMotionBody() })
+}
+
+// WasmWelcomeFactMotionBody says "Cover flight transitions, smooth tab motion, and flicker-free themes."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactMotionBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactMotionBody", nil)
+}
+
+// WasmWelcomeFactDesktopTitle says "Cross-compiled from desktop with MyGo"
+// in the language the app shows.
+func WasmWelcomeFactDesktopTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactDesktopTitle() })
+}
+
+// WasmWelcomeFactDesktopTitle says "Cross-compiled from desktop with MyGo"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactDesktopTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactDesktopTitle", nil)
+}
+
+// WasmWelcomeFactDesktopBody says "Same single-source UI as the native desktop app, in four languages."
+// in the language the app shows.
+func WasmWelcomeFactDesktopBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactDesktopBody() })
+}
+
+// WasmWelcomeFactDesktopBody says "Same single-source UI as the native desktop app, in four languages."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactDesktopBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactDesktopBody", nil)
+}
+
+// WasmWelcomeFactSizeTitle says "Higher browser resource usage"
+// in the language the app shows.
+func WasmWelcomeFactSizeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSizeTitle() })
+}
+
+// WasmWelcomeFactSizeTitle says "Higher browser resource usage"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSizeTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSizeTitle", nil)
+}
+
+// WasmWelcomeFactSizeBody says "Uses more memory and GPU than classic; best on desktop browsers."
+// in the language the app shows.
+func WasmWelcomeFactSizeBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSizeBody() })
+}
+
+// WasmWelcomeFactSizeBody says "Uses more memory and GPU than classic; best on desktop browsers."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSizeBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSizeBody", nil)
+}
+
+// WasmWelcomeFactSwitchTitle says "Switch back to classic anytime"
+// in the language the app shows.
+func WasmWelcomeFactSwitchTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSwitchTitle() })
+}
+
+// WasmWelcomeFactSwitchTitle says "Switch back to classic anytime"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSwitchTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSwitchTitle", nil)
+}
+
+// WasmWelcomeFactSwitchBody says "Queues and settings stay synced; toggle from sidebar or Settings."
+// in the language the app shows.
+func WasmWelcomeFactSwitchBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSwitchBody() })
+}
+
+// WasmWelcomeFactSwitchBody says "Queues and settings stay synced; toggle from sidebar or Settings."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSwitchBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSwitchBody", nil)
+}

@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-
-	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // maxCodecFallbackReasonBytes caps CodecFallback.Reason so a verbose upstream
@@ -33,7 +31,7 @@ type CodecFallback struct {
 // IsCodecDowngrade reports whether falling back from requested to actual is a
 // lossy quality downgrade.
 func IsCodecDowngrade(requested, actual string) bool {
-	return playback.IsCodecDowngrade(requested, actual)
+	return isCodecDowngrade(requested, actual)
 }
 
 // NewCodecFallback constructs a normalized CodecFallback, returning nil when
@@ -134,7 +132,7 @@ func ParseCodecFallback(raw string) *CodecFallback {
 
 // CodecDisplayName formats a canonical codec id for concise English messages.
 func CodecDisplayName(codec string) string {
-	return playback.CodecDisplayName(codec)
+	return codecDisplayName(codec)
 }
 
 // Summary returns a concise, human-readable English description of the codec

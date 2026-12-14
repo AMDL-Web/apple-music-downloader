@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
@@ -30,7 +29,6 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
-	"amdl/internal/demo"
 	"amdl/internal/logging"
 )
 
@@ -68,6 +66,9 @@ type Options struct {
 	Demo bool
 	// Tune opens the motion debugger overlay automatically on launch.
 	Tune bool
+	// BrowserConsole marks a production /wasm/ browser session hosted by amdl
+	// serve (as opposed to the desktop app or standalone browser demo).
+	BrowserConsole bool
 }
 
 // App is the running desktop app. Its fields belong to the UI thread.
@@ -99,7 +100,7 @@ type App struct {
 	// standaloneBackend is the backend standalone mode runs or uses.
 	standaloneBackend
 	// demo is the backend the demo runs on, or nil.
-	demo       *demo.Backend
+	demo       *demoBackend
 	demoCancel context.CancelFunc
 	starting   bool
 	startErr   string
@@ -210,7 +211,22 @@ func (a *App) initView() error {
 		art = artwork.New(a.postNoSync).WithDisk(filepath.Join(dirs.Cache, "artwork"))
 	}
 	// Shots capture each screen as it settles, not on its way in.
-	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
+	a.view = &appui.App{
+		Store:          a.store,
+		Art:            art,
+		Settings:       a.settings,
+		Dirs:           dirs,
+		Act:            a,
+		Theme:          a.opts.Theme,
+		Demo:           a.demo != nil,
+		BrowserConsole: a.opts.BrowserConsole,
+		PageMotion:     a.opts.Shots == "",
+		EdgeFades:      true,
+	}
+	if a.opts.BrowserConsole {
+		a.view.SwitchToClassicConsole = switchToClassicConsole
+		a.view.MarkWASMWelcomeSeen = saveBrowserWASMWelcomeVersion
+	}
 	motionDir := ""
 	if dirs.Cache != "" {
 		motionDir = filepath.Join(dirs.Cache, "motion")
@@ -291,6 +307,14 @@ func (a *App) applyInitialScreen() {
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)
 	case a.opts.Shots == "":
+		if a.opts.BrowserConsole {
+			if shouldShowWASMWelcome(a.opts.BrowserConsole, a.demo != nil, a.opts.Shots, loadBrowserWASMWelcomeVersion(), a.currentReleaseVersion()) {
+				a.view.OpenWASMConsoleWelcome(true)
+			} else {
+				a.view.FocusField()
+			}
+			break
+		}
 		var legacy *mode.LegacyWrapper
 		if a.settings.Mode == mode.Standalone && !a.settings.V24UpgradeDismissed && a.dirs.Data != "" {
 			var err error
@@ -440,12 +464,14 @@ func (a *App) ready() {
 func (a *App) load() error {
 	if a.opts.Demo {
 		ctx, cancel := context.WithCancel(context.Background())
-		a.demoCancel = cancel
-		a.demo = demo.New(time.Now)
-		a.demo.Start(ctx)
-		a.settings = mode.DefaultSettings()
-		a.settings.Mode, a.settings.RemoteURL = mode.Remote, demo.Address
-		return nil
+		if d, addr := startDemoBackend(ctx); d != nil {
+			a.demoCancel = cancel
+			a.demo = d
+			a.settings = mode.DefaultSettings()
+			a.settings.Mode, a.settings.RemoteURL = mode.Remote, addr
+			return nil
+		}
+		cancel()
 	}
 	if runtime.GOOS == "js" {
 		a.loadBrowserRemote()
@@ -471,6 +497,9 @@ func (a *App) load() error {
 func (a *App) newClient(address string) (*client.Client, error) {
 	if a.demo != nil {
 		return client.NewWith(address, a.demo.Transport())
+	}
+	if a.opts.BrowserConsole || runtime.GOOS == "js" {
+		return client.NewAtBase(address)
 	}
 	return client.New(address)
 }

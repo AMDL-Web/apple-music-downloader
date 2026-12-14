@@ -7,6 +7,7 @@ import { buildHash, queueHash } from '../lib/route.js';
 import { connectionView } from '../lib/status.js';
 import { clockTime, count } from '../lib/format.js';
 import { Icon, Button, Notice } from '../ui/components.js';
+import { WasmConsoleBanner } from '../ui/wasm-console.js';
 import { useClock } from '../ui/hooks.js';
 import { THEMES } from '../lib/prefs.js';
 
@@ -136,7 +137,7 @@ export function ThemeControl({ theme, setTheme }) {
   </div>`;
 }
 
-export function Banners({ conn, onRetry }) {
+export function Banners({ conn, onRetry, wasm }) {
   const down = conn.state === 'reconnecting' || conn.state === 'offline';
   const now = useClock(down ? 1000 : 0);
   const downFor = down && conn.downSince ? now - conn.downSince : 0;
@@ -150,5 +151,6 @@ export function Banners({ conn, onRetry }) {
       : downFor >= 10000
         ? html`<${Notice} role="warning" icon="triangle-alert">Live updates interrupted. Reconnecting…</${Notice}>`
         : null}
+    <${WasmConsoleBanner} wasm=${wasm} />
   </div>`;
 }

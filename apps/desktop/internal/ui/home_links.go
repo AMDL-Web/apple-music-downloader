@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"strings"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,7 +12,6 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
-	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -284,7 +284,7 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		}
 		artistID := ""
 		if lk.Type == "album" {
-			artistID = cmp.Or(lk.ArtistID, applemusic.ArtistIDFromURL(lk.ArtistURL))
+			artistID = cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL))
 		}
 		hit := client.SearchHit{
 			Type: lk.Type, ID: lk.ID, Name: lk.Title, ArtistName: firstNonEmptyStr(lk.ArtistName, lk.CuratorName),
@@ -299,7 +299,7 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		if lk.Resource != nil && lk.Resource.Kind == domain.ResourceAlbum && lk.Resource.ID != "" {
 			hit := client.SearchHit{
 				Type: "album", ID: lk.Resource.ID, Name: lk.Title, ArtistName: lk.ArtistName,
-				ArtistID:   cmp.Or(lk.ArtistID, applemusic.ArtistIDFromURL(lk.ArtistURL)),
+				ArtistID:   cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
 				ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
 				ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
 				ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,

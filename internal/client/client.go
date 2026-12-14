@@ -59,6 +59,16 @@ func New(base string) (*Client, error) {
 	return newClient(origin, newTransport(runtime.GOOS)), nil
 }
 
+// NewAtBase returns a client for a backend hosted under an optional path prefix
+// (such as "https://nas.example/amdl" behind a reverse proxy).
+func NewAtBase(base string) (*Client, error) {
+	resolved, err := NormalizeBaseWithPath(base)
+	if err != nil {
+		return nil, err
+	}
+	return newClient(resolved, newTransport(runtime.GOOS)), nil
+}
+
 // newTransport builds the default HTTP transport for goos. Non-browser targets
 // dial loopback and LAN backends directly without consulting system proxies;
 // js/wasm leaves the custom dialers nil so net/http falls back to the browser
@@ -97,24 +107,43 @@ func newClient(origin string, rt http.RoundTripper) *Client {
 // NormalizeBase returns the origin of a backend address typed by a person:
 // a scheme defaults to http, and only scheme and host are kept.
 func NormalizeBase(base string) (string, error) {
+	u, err := parseBaseURL(base)
+	if err != nil {
+		return "", err
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// NormalizeBaseWithPath normalizes a backend base URL while preserving any
+// reverse-proxy path prefix (without trailing slash, query, or fragment).
+func NormalizeBaseWithPath(base string) (string, error) {
+	u, err := parseBaseURL(base)
+	if err != nil {
+		return "", err
+	}
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	return u.Scheme + "://" + u.Host + p, nil
+}
+
+func parseBaseURL(base string) (*url.URL, error) {
 	base = strings.TrimSpace(base)
 	if base == "" {
-		return "", errors.New("no server address")
+		return nil, errors.New("no server address")
 	}
 	if !strings.Contains(base, "://") {
 		base = "http://" + base
 	}
 	u, err := url.Parse(base)
 	if err != nil {
-		return "", fmt.Errorf("server address %q: %w", base, err)
+		return nil, fmt.Errorf("server address %q: %w", base, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("server address %q: scheme must be http or https", base)
+		return nil, fmt.Errorf("server address %q: scheme must be http or https", base)
 	}
 	if u.Host == "" {
-		return "", fmt.Errorf("server address %q has no host", base)
+		return nil, fmt.Errorf("server address %q has no host", base)
 	}
-	return u.Scheme + "://" + u.Host, nil
+	return u, nil
 }
 
 // Base returns the backend's origin.

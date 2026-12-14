@@ -10,8 +10,9 @@
 data/
 # make build output.
 /bin/
-# make cover output.
+# make cover and make wasm-console output.
 /build/cover/
+/build/wasm/
 /dist/
 # make desktop and make desktop-web output.
 /apps/desktop/build/

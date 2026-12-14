@@ -4,8 +4,6 @@ import (
 	"runtime"
 	"slices"
 	"time"
-
-	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // Config is the whole service configuration, one field per top-level section
@@ -321,11 +319,13 @@ const (
 // max_parallel_downloads and catalog.max_parallel_requests they are not keys:
 // one install has no reason to tune them.
 const (
-	// MaxParallelWrapperRequests reflects amcore's per-account StoreGate
-	// concurrency limit for native subPlaybackDispatch (/m3u8) and FairPlay
-	// /music/fps key delivery requests, exposed in GET /api/v1/system/info
-	// under pools.wrapper_requests.
-	MaxParallelWrapperRequests = amcore.DefaultStoreMaxParallel
+	// MaxParallelWrapperRequests mirrors amcore.DefaultStoreMaxParallel (checked
+	// by TestMaxParallelWrapperRequestsMatchesAmcore) for native
+	// subPlaybackDispatch (/m3u8) and FairPlay /music/fps key delivery requests,
+	// exposed in GET /api/v1/system/info under pools.wrapper_requests. Kept as a
+	// literal here so lightweight clients (including js/wasm) that import
+	// internal/config do not pull the full amcore-hiro-go engine.
+	MaxParallelWrapperRequests = 4
 	// CatalogRequestsPerSecond and CatalogRequestBurst are the token bucket
 	// shared by authenticated Catalog API and amp-api requests.
 	CatalogRequestsPerSecond = 10

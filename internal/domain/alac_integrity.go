@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-
-	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // MaxALACDamageFrameIndices caps how many 1-based packet indices are stored in
@@ -122,11 +120,7 @@ func (d *ALACDamage) Timestamps(sampleRate, limit int) []string {
 	if d == nil {
 		return nil
 	}
-	report := ammp4.ALACRepairReport{
-		DamagedFrameIndices: d.FrameIndices,
-		SamplesPerFrame:     d.SamplesPerFrame,
-	}
-	return report.Timestamps(sampleRate, limit)
+	return formatALACDamageTimestamps(d.FrameIndices, d.SamplesPerFrame, sampleRate, limit)
 }
 
 // Summary returns a concise, human-readable English description of the damage

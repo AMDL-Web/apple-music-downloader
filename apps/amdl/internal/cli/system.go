@@ -290,6 +290,7 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	hooks := fs.String("hooks", "", "optional hooks.yaml for read-only exec hooks and legacy migration (default $AMDL_HOOKS_CONFIG, else configs/hooks.yaml)")
 	dbPath := fs.String("db", "", "SQLite database path (overrides database.path from config.yaml and AMDL_DATABASE_PATH)")
 	noConsole := fs.Bool("no-console", false, "serve the API without the web console")
+	wasmDir := fs.String("wasm-dir", "", "optional directory containing a pre-built Beta WASM console bundle (default $AMDL_WASM_DIR)")
 	onLocal := fs.Bool("local", false, "use this machine's local files, the desktop app's, instead of --config and --hooks")
 	background := fs.Bool("background", false, "with --local: log to the log file instead of the terminal, as amdl service runs it")
 	listen := fs.String("listen", "", "HTTP listen address (overrides server.listen; with --local defaults to a free loopback port)")
@@ -312,12 +313,12 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			if *dbPath != "" {
 				return usageErr("--db goes without --local; the local backend uses its data directory's amdl.db")
 			}
-			return serveLocal(e, *background, *listen, !*noConsole)
+			return serveLocal(e, *background, *listen, !*noConsole, *wasmDir)
 		}
 		if *background {
 			return usageErr("--background goes with --local")
 		}
-		opts := serveOptions(e.Getenv, *cfg, *hooks, !*noConsole)
+		opts := serveOptions(e.Getenv, *cfg, *hooks, !*noConsole, *wasmDir)
 		opts.Init = seeds
 		opts.Listen = *listen
 		opts.DatabasePath = *dbPath
@@ -353,12 +354,17 @@ func runRestartingWith(ctx context.Context, opts server.Options, run func(contex
 
 // serveLocal runs the backend on this machine's local files in the
 // foreground: what amdl service registers with the OS.
-func serveLocal(e *env, background bool, listen string, withConsole bool) error {
+func serveLocal(e *env, background bool, listen string, withConsole bool, wasmDir string) error {
 	dirs, err := local.DefaultDirs()
 	if err != nil {
 		return err
 	}
-	b := local.Backend{Dirs: dirs, LogOutput: os.Stdout}
+	b := local.Backend{
+		Dirs:        dirs,
+		LogOutput:   os.Stdout,
+		WASMDir:     or(wasmDir, e.Getenv("AMDL_WASM_DIR")),
+		WASMBaseURL: e.Getenv("AMDL_WASM_BASE_URL"),
+	}
 	if withConsole {
 		b.Console = console.Handler()
 	}
@@ -381,9 +387,13 @@ func serveLocal(e *env, background bool, listen string, withConsole bool) error 
 
 // serveOptions takes the config paths from the flags, else AMDL_CONFIG and
 // AMDL_HOOKS_CONFIG, else configs/ under the working directory.
-func serveOptions(getenv func(string) string, cfg, hooks string, withConsole bool) server.Options {
-	opts := server.Options{ConfigPath: or(cfg, or(getenv("AMDL_CONFIG"), "configs/config.yaml")),
-		HooksPath: or(hooks, or(getenv("AMDL_HOOKS_CONFIG"), "configs/hooks.yaml"))}
+func serveOptions(getenv func(string) string, cfg, hooks string, withConsole bool, wasmDir string) server.Options {
+	opts := server.Options{
+		ConfigPath:  or(cfg, or(getenv("AMDL_CONFIG"), "configs/config.yaml")),
+		HooksPath:   or(hooks, or(getenv("AMDL_HOOKS_CONFIG"), "configs/hooks.yaml")),
+		WASMDir:     or(wasmDir, getenv("AMDL_WASM_DIR")),
+		WASMBaseURL: getenv("AMDL_WASM_BASE_URL"),
+	}
 	if withConsole {
 		opts.Console = console.Handler()
 	}

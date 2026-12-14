@@ -669,3 +669,60 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		}
 	})
 }
+
+func TestSetupWASMConsoleWelcomeFlow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Remote
+	s.RemoteURL = "http://127.0.0.1:18570"
+	a, _ := newTestApp(s)
+	a.AppVersion = "v2.6.0-beta.1"
+	a.BrowserConsole = true
+
+	var switchedClassic bool
+	var seenVersion string
+	a.SwitchToClassicConsole = func() { switchedClassic = true }
+	a.MarkWASMWelcomeSeen = func(v string) { seenVersion = v }
+
+	a.OpenWASMConsoleWelcome(true)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	for _, want := range []string{
+		"Beta Preview",
+		"Welcome to the WebAssembly Console",
+		"Refined motion & fluid transitions",
+		"Cross-compiled from desktop with MyGo",
+		"Higher browser resource usage",
+		"Switch back to classic anytime",
+		"Switch to classic",
+		"Open AMDL",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("WASM welcome missing %q in %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Close") || tt.HasText("Skip guide") {
+		t.Fatalf("first-visit WASM welcome must not show Close or Skip guide: %q", tt.Texts())
+	}
+
+	// Returning to the classic console from the welcome screen must not mark
+	// the WASM welcome as seen.
+	if err := tt.Click("Switch to classic"); err != nil {
+		t.Fatalf("click Switch to classic: %v", err)
+	}
+	if !switchedClassic || seenVersion != "" {
+		t.Fatalf("switchedClassic=%v seenVersion=%q, want true and empty", switchedClassic, seenVersion)
+	}
+
+	// Entering AMDL persists the current version and navigates to ScreenHome.
+	if err := tt.Click("Open AMDL"); err != nil {
+		t.Fatalf("click Open AMDL: %v", err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenHome || seenVersion != "v2.6.0-beta.1" {
+		t.Fatalf("screen=%v seenVersion=%q, want ScreenHome and v2.6.0-beta.1", a.Screen, seenVersion)
+	}
+}

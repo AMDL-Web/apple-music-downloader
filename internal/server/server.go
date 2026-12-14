@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"amdl/internal/api"
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
+	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/events"
@@ -35,6 +37,7 @@ import (
 	"amdl/internal/sysproc"
 	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
+	"amdl/internal/wasmconsole"
 	"amdl/internal/wrapper"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -68,6 +71,13 @@ type Options struct {
 	// Console serves the web console under /console/ (api.Deps.Console); nil
 	// serves the API alone.
 	Console http.Handler
+	// WASMDir optionally points to a pre-built Beta WASM console bundle directory
+	// (--wasm-dir / AMDL_WASM_DIR). When empty, on-demand downloads are stored
+	// in a "wasm" directory next to database.path.
+	WASMDir string
+	// WASMBaseURL optionally overrides the release download base URL for
+	// on-demand Beta WASM console installs (AMDL_WASM_BASE_URL).
+	WASMBaseURL string
 	// LogOutput receives the console log (logging.console); nil is stdout. A
 	// client that embeds the backend and prints its own results there passes
 	// another writer.
@@ -361,14 +371,42 @@ func Run(ctx context.Context, opts Options) (err error) {
 	upgradeManager.SetOnTransition(func() {
 		hub.Invalidate(domain.StateUpgrades)
 	})
+	var wasmMgr *wasmconsole.Manager
+	if opts.Console != nil {
+		managedWASMDir := ""
+		if dbDir := filepath.Dir(cfg.Database.Path); dbDir != "" && dbDir != "." {
+			managedWASMDir = filepath.Join(dbDir, "wasm")
+		} else {
+			managedWASMDir = "wasm"
+		}
+		wasmMgr = wasmconsole.NewManager(wasmconsole.Options{
+			Version:    buildinfo.Get().Version,
+			CustomDir:  opts.WASMDir,
+			ManagedDir: managedWASMDir,
+			BaseURL:    opts.WASMBaseURL,
+			ProxyURL: func() *url.URL {
+				pu, err := config.ParseCatalogProxy(cfgStore.Get().Catalog.Proxy)
+				if err != nil {
+					return nil
+				}
+				return pu
+			},
+			Logger: logSystem.Logger.With("component", "http"),
+		})
+		defer wasmMgr.Close()
+	}
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
 	restart := make(chan struct{}, 1)
+	var wasmSvc api.WASMConsoleService
+	if wasmMgr != nil {
+		wasmSvc = wasmMgr
+	}
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
-		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, Hooks: hooksEditor,
+		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor,
 		Upgrades:          upgradeManager,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {

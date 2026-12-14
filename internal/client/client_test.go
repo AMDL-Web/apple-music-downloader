@@ -211,6 +211,17 @@ func TestNormalizeBase(t *testing.T) {
 			t.Errorf("NormalizeBase(%q) succeeded", in)
 		}
 	}
+	for in, want := range map[string]string{
+		"https://amdl.example/amdl/":    "https://amdl.example/amdl",
+		"https://amdl.example/amdl":     "https://amdl.example/amdl",
+		"http://192.168.1.10:18080/":    "http://192.168.1.10:18080",
+		"https://amdl.example/a/b/?x=1": "https://amdl.example/a/b",
+	} {
+		got, err := NormalizeBaseWithPath(in)
+		if err != nil || got != want {
+			t.Errorf("NormalizeBaseWithPath(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
 }
 
 func TestSubmitReturnsBatchOnRejection(t *testing.T) {

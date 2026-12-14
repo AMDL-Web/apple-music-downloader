@@ -196,6 +196,7 @@ function populateStagedAssets(rootDir, version, plan) {
     `amdl_${version}_darwin_arm64.tar.gz`,
     `amdl_${version}_windows_amd64.zip`,
     `amdl_${version}_windows_arm64.zip`,
+    `amdl-wasm_${version}.tar.gz`,
     'SHA256SUMS',
     'amdl.rb',
     'amdl.json',

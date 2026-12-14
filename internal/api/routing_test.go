@@ -104,8 +104,8 @@ func TestConsoleMount(t *testing.T) {
 	}
 
 	recorder = requestJSON(t, routes, http.MethodGet, "/", "")
-	if recorder.Code != http.StatusFound || recorder.Header().Get("Location") != "/console/" {
-		t.Fatalf("GET / = %d Location %q, want 302 to /console/", recorder.Code, recorder.Header().Get("Location"))
+	if recorder.Code != http.StatusFound || recorder.Header().Get("Location") != "console/" {
+		t.Fatalf("GET / = %d Location %q, want 302 to console/", recorder.Code, recorder.Header().Get("Location"))
 	}
 
 	recorder = requestJSON(t, routes, http.MethodGet, "/api/v1/health", "")

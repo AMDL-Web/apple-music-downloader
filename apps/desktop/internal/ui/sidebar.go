@@ -80,6 +80,7 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 					a.nowSlot()
 					a.upgradeProgressSlot()
 					a.updateSlot()
+					a.classicConsoleSlot()
 					a.serverCard()
 				})
 			})
@@ -372,6 +373,29 @@ func (a *App) updateSlot() {
 				})
 			})
 		})
+	})
+}
+
+// classicConsoleSlot offers a one-click return to the classic web console when
+// running as the production /wasm/ console in a browser.
+func (a *App) classicConsoleSlot() {
+	if !a.BrowserConsole || a.SwitchToClassicConsole == nil {
+		return
+	}
+	btn := ui.ButtonBase().Key("classic-console").
+		Label(locales.SidebarClassicConsole()).
+		Style(
+			style.Padding(7, 10), style.Margin(0, 0, 6, 0), style.Gap(8),
+			style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
+			style.Cursor(style.CursorPointer),
+		)
+	paintSideFill(btn, adaptiveInk.Wash, adaptiveInk.Track)
+	btn.OnClick(func() {
+		a.SwitchToClassicConsole()
+	})
+	btn.Children(func() {
+		ui.Icon(icBack).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
+		ui.Text(locales.SidebarClassicConsole()).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 	})
 }
 

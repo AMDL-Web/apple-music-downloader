@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -73,9 +75,12 @@ func (f *flight) groundShown() float32 { return unit(2 * f.cross()) }
 
 // flightBlurRadius returns the blur radius for a fading flight element at
 // opacity op, collapsing sub-0.05 DIP tails to 0 so landing frames avoid an
-// unnecessary offscreen blur pass before settlement.
+// unnecessary offscreen blur pass before settlement. On js/wasm, dynamic
+// per-frame blur radii trigger WebGL2 offscreen FBO reallocations and
+// synchronous checkFramebufferStatus stalls across the browser GPU IPC
+// boundary, so flights fade via LiveOpacity without per-frame blur.
 func flightBlurRadius(op float32) float64 {
-	if op <= 0 || op >= 1 {
+	if runtime.GOOS == "js" || op <= 0 || op >= 1 {
 		return 0
 	}
 	r := flightBlur * (1 - op)

@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+
 	"amdl/apps/desktop/locales"
-	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -68,13 +69,38 @@ type Link struct {
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
 var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s"'<>]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
 
+// ParsedISRC is one normalized isrc: input ("isrc:USUG11901472" or
+// "isrc:jp:JPP302300157"), parsed via amcore-hiro-go/ampapi without pulling the
+// backend catalog/wrapper packages into desktop and js/wasm builds.
+type ParsedISRC struct {
+	Raw        string
+	Storefront string
+	ISRC       string
+}
+
+// Canonical returns the normalized isrc: string (uppercase 12-character ISRC,
+// lowercase storefront when present, no hyphens).
+func (p ParsedISRC) Canonical() string {
+	if p.Storefront != "" {
+		return "isrc:" + p.Storefront + ":" + p.ISRC
+	}
+	return "isrc:" + p.ISRC
+}
+
+func parseISRC(raw string) (ParsedISRC, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if sf, code, ok := ampapi.ParseISRC(trimmed); ok {
+		return ParsedISRC{Raw: trimmed, Storefront: sf, ISRC: code}, true
+	}
+	return ParsedISRC{}, false
+}
+
 // StandaloneISRC reports whether text is a single standalone isrc: input
 // (surrounding whitespace allowed, nothing else) and returns its parsed value.
 // Standalone ISRCs search the catalog so every matching edition is shown;
 // multiple ISRCs or mixed links stay in batch link mode.
-func StandaloneISRC(text string) (applemusic.ParsedISRC, bool) {
-	parsed, ok, err := applemusic.ParseISRC(strings.TrimSpace(text))
-	return parsed, ok && err == nil
+func StandaloneISRC(text string) (ParsedISRC, bool) {
+	return parseISRC(text)
 }
 
 // FindLinks returns the Apple Music links and isrc: inputs in text, in order,
@@ -84,7 +110,7 @@ func FindLinks(text string) []string {
 	var out []string
 	for _, m := range linkPattern.FindAllString(text, -1) {
 		m = strings.TrimRight(m, ".,;)")
-		if parsed, ok, err := applemusic.ParseISRC(m); ok && err == nil {
+		if parsed, ok := parseISRC(m); ok {
 			m = parsed.Canonical()
 		}
 		if !seen[m] {
