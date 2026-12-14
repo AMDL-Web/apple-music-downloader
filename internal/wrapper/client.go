@@ -431,6 +431,34 @@ func WithPlaybackRouteObserver(ctx context.Context, fn PlaybackRouteObserver) co
 	return context.WithValue(ctx, playbackRouteObserverKey{}, fn)
 }
 
+// NotifyPlaybackRoute forwards a pooled route to the observing job.
+func NotifyPlaybackRoute(ctx context.Context, ev amcore.PlaybackRouteEvent) {
+	if ctx != nil {
+		if obs, ok := ctx.Value(playbackRouteObserverKey{}).(PlaybackRouteObserver); ok {
+			obs(ev)
+		}
+	}
+}
+
+type playbackCacheObserverKey struct{}
+
+// WithPlaybackCacheObserver scopes playback cache hits to the calling job.
+func WithPlaybackCacheObserver(ctx context.Context, fn func(amcore.PlaybackCacheEvent)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, playbackCacheObserverKey{}, fn)
+}
+
+// NotifyPlaybackCacheHit forwards a manifest or key cache hit to the observing job.
+func NotifyPlaybackCacheHit(ctx context.Context, ev amcore.PlaybackCacheEvent) {
+	if ctx != nil {
+		if obs, ok := ctx.Value(playbackCacheObserverKey{}).(func(amcore.PlaybackCacheEvent)); ok {
+			obs(ev)
+		}
+	}
+}
+
 // CrossRegionRefusalObserver receives peer-storefront regional refusal events
 // emitted by the in-process engine under [amcore.CrossRegionEAFP] so batch
 // callers can trigger on-demand peer verification after a failure.
@@ -440,9 +468,17 @@ type crossRegionRefusalObserverKey struct{}
 
 // WithCrossRegionRefusalObserver attaches fn to ctx so *Client forwards
 // matching amcore.CrossRegionRefusalEvent notifications for that job.
+// Preserve earlier observers so peer verification and telemetry can coexist.
 func WithCrossRegionRefusalObserver(ctx context.Context, fn CrossRegionRefusalObserver) context.Context {
 	if fn == nil {
 		return ctx
+	}
+	if prev, ok := ctx.Value(crossRegionRefusalObserverKey{}).(CrossRegionRefusalObserver); ok {
+		next := fn
+		fn = func(ev amcore.CrossRegionRefusalEvent) {
+			prev(ev)
+			next(ev)
+		}
 	}
 	return context.WithValue(ctx, crossRegionRefusalObserverKey{}, fn)
 }
@@ -474,16 +510,9 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 		OnAccountOutcome: func(accountID string, err error) {
 			c.observeError(context.Background(), accountID, err)
 		},
-		OnPlaybackRoute: func(callCtx context.Context, ev amcore.PlaybackRouteEvent) {
-			if callCtx != nil {
-				if obs, ok := callCtx.Value(playbackRouteObserverKey{}).(PlaybackRouteObserver); ok && obs != nil {
-					obs(ev)
-				}
-			}
-		},
-		OnCrossRegionRefusal: func(callCtx context.Context, ev amcore.CrossRegionRefusalEvent) {
-			NotifyCrossRegionRefusal(callCtx, ev)
-		},
+		OnPlaybackRoute:      NotifyPlaybackRoute,
+		OnPlaybackCacheHit:   NotifyPlaybackCacheHit,
+		OnCrossRegionRefusal: NotifyCrossRegionRefusal,
 	})
 	if err != nil {
 		return nil, err

@@ -168,8 +168,9 @@ download:
   # The remaining download keys are runtime-mutable through PUT /api/v1/config
   # and config reload; no restart is required.
   # integer: maximum total attempts (including the first) within one run for metadata, cover,
-  # lyrics, and each codec's download/decrypt phase. Positive values allow 1-10; values <=0 behave as 1;
-  # values above 10 in this file are clamped to 10 (the config API rejects them). Default: 3.
+  # lyrics and each codec's decrypt phase. Each codec gets one fetch plus any remaining
+  # retries from a shared pool of max_attempts - 1 per track. Values <=0 behave as 1.
+  # Values above 10 in this file are clamped to 10 (the config API rejects them). Default: 3.
   max_attempts: 3
   # integer: how many runs may fail a track's quality slot before it is given up. A failed slot is
   # retried by a new run 30 minutes after the failure, then 2 hours after the next, and so on, each

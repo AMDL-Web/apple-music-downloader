@@ -116,10 +116,12 @@ Migrations** or `amdl migrate run alac-to-flac-v1`).
 - `download.codec_alternative` — whether to walk the remaining codecs in
   `download.quality_priority` in order after a codec is unavailable or exhausts retries
   (never appending unlisted codecs). Off means only the first codec is tried.
-- `download.max_attempts` — maximum total attempts (including the first) for metadata,
-  cover, lyrics, and each codec's download and decrypt phase. Positive values allow
-  `1-10`; `<= 0` behaves as 1 (one try, no retry). Every codec in the chain gets its own
-  budget, and its download and decrypt phases count separately.
+- `download.max_attempts` limits attempts for metadata, cover, lyrics and each codec's
+  decrypt phase separately. Values range from 1 to 10, with nonpositive values treated
+  as 1. Each codec gets one initial fetch. All codecs for a track share up to
+  `max_attempts - 1` additional fetches. Once those retries are spent, the last retry
+  and any remaining fallback probes also disable internal Store and CDN retries.
+  With three attempts and two codecs, a persistent outage allows at most four fetches.
 - Retryable errors use exponential backoff with jitter. When Apple's Catalog API returns
   `Retry-After`, the wait is never shorter than that hint, so a batch of requests cannot
   synchronously replay.
