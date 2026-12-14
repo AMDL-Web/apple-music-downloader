@@ -672,3 +672,79 @@ func TestSetConfigSerializesAndCoalescesSameKeyWrites(t *testing.T) {
 		t.Fatalf("client final disabled_tags = %v, want %v", got, wantFinal)
 	}
 }
+
+func TestClearRemoteWrapperDiscardsQueuedTokenSave(t *testing.T) {
+	t.Parallel()
+	var (
+		mu             sync.Mutex
+		addr           = "https://wrapper.example.com"
+		token          = "initial"
+		sentTokens     []string
+		firstEntered   = make(chan struct{})
+		releaseFirst   = make(chan struct{})
+		firstEnteredOK bool
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			var body struct {
+				Wrapper map[string]string `json:"wrapper"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			tok, hasTok := body.Wrapper["token"]
+			_, hasAddr := body.Wrapper["address"]
+			mu.Lock()
+			hold := hasTok && !hasAddr && !firstEnteredOK
+			if hold {
+				firstEnteredOK = true
+			}
+			if a, ok := body.Wrapper["address"]; ok {
+				addr = a
+			}
+			if hasTok {
+				token = tok
+				sentTokens = append(sentTokens, tok)
+			}
+			snap := map[string]any{"wrapper": map[string]any{"address": addr, "token": token}}
+			mu.Unlock()
+			if hold {
+				close(firstEntered)
+				<-releaseFirst
+			}
+			testkit.Reply(w, http.StatusOK, map[string]any{"config": snap, "persisted": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			mu.Lock()
+			snap := map[string]any{"wrapper": map[string]any{"address": addr, "token": token}}
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{"config": snap, "persisted": true})
+		default:
+			testkit.Reply(w, http.StatusOK, map[string]any{})
+		}
+	})
+	s, settle := live(t, mux)
+	s.SetConfig("wrapper.token", "tok-a")
+	<-firstEntered
+	// Queue a second token while tok-a is still in flight, then clear wrapper.
+	s.SetConfig("wrapper.token", "tok-b")
+	s.ClearRemoteWrapper()
+	settle(func() bool { return !s.Config.Saving["wrapper.address"] })
+
+	// Release tok-a; the superseded tok-b must never be flushed afterward.
+	close(releaseFirst)
+	settle(func() bool { return !s.Config.inFlight["wrapper.token"] })
+
+	mu.Lock()
+	gotSent := append([]string(nil), sentTokens...)
+	gotAddr := addr
+	gotToken := token
+	mu.Unlock()
+	if !reflect.DeepEqual(gotSent, []string{"tok-a", ""}) {
+		t.Fatalf("wrapper.token PUTs = %v, want [tok-a \"\"]", gotSent)
+	}
+	if gotAddr != "" || gotToken != "" {
+		t.Fatalf("server wrapper = (%q, %q), want both empty", gotAddr, gotToken)
+	}
+	if got := s.Config.Value("wrapper.token"); got != "" {
+		t.Fatalf("client wrapper.token = %v, want empty", got)
+	}
+}

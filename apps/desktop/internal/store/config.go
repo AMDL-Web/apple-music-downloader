@@ -269,7 +269,16 @@ func (s *Store) saveRemoteWrapper(patch map[string]any, done func(string)) {
 		return
 	}
 	seq := cf.beginSave(key, s.now())
+	delete(cf.queued, key)
+	delete(cf.pending, key)
 	cf.ForgetRefusal("wrapper.token")
+	if _, hasToken := patch["token"]; hasToken {
+		delete(cf.queued, "wrapper.token")
+		delete(cf.pending, "wrapper.token")
+		delete(cf.saves, "wrapper.token")
+		delete(cf.Saving, "wrapper.token")
+		delete(cf.sent, "wrapper.token")
+	}
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
