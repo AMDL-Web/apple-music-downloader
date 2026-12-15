@@ -400,6 +400,16 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 						}
 					}
 					if perr == nil && res.Status == media.ALACToFLACNeedsMigration {
+						if len(cand.files) > 1 {
+							if t.Logger != nil {
+								t.Logger.Warn("skipping ALAC-to-FLAC candidate shared by multiple DB slots",
+									"path", cand.path, "slots", len(cand.files))
+							}
+							mu.Lock()
+							skipped++
+							mu.Unlock()
+							continue
+						}
 						dst := filepath.Clean(media.FLACDestinationPath(cand.path))
 						if dst != cand.path {
 							if _, statErr := os.Lstat(dst); statErr == nil {
