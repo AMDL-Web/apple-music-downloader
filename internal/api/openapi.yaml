@@ -501,7 +501,9 @@ paths:
         defense-in-depth credential redaction and home-directory anonymization.
         With format=zip (the default), returns a troubleshooting archive
         containing summary.txt, logs.jsonl, system.json, redacted config.json,
-        and recent_failures.json.
+        recent_failures.json, recent_routes.json (load-balancing events for
+        recently updated jobs), and runtime_pressure.json when available
+        (disk, bandwidth and catalog pacing counters at export time).
       operationId: exportLogs
       parameters:
         - name: format

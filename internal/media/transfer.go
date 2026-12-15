@@ -215,6 +215,24 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 	path, metadataPath := resumableDownloadPaths(dir, owner, resumeKey)
 	dl := cdnhttp.NewSegmentedDownloader(segments.toSegmentedOptions(client, stall))
 
+	var res cdnhttp.DownloadResult
+	var err error
+	if segments != nil {
+		if gate := segments.pool.controller(); gate != nil {
+			gate.begin()
+			defer func() {
+				retries := res.ChunkRetries
+				stalled := errors.Is(err, errTransferStalled)
+				if ctx.Err() != nil {
+					retries = 0
+					stalled = false
+				}
+				gate.end(retries, stalled)
+			}()
+			onProgress = gate.progress(onProgress)
+		}
+	}
+
 	var currentLive *liveDecryptSession
 	dlOpts := cdnhttp.DownloadOptions{
 		MetaPath:   metadataPath,
@@ -233,7 +251,7 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 		}
 	}
 
-	res, err := dl.DownloadToFile(ctx, uri, path, dlOpts)
+	res, err = dl.DownloadToFile(ctx, uri, path, dlOpts)
 	if err != nil {
 		if currentLive != nil {
 			currentLive.abort()
