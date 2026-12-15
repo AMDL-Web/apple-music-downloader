@@ -67,7 +67,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
-| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`462 KiB` pre-compressed gzip), desktop & mobile responsive | [Deployment](docs/deployment.md) |
+| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 57 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
