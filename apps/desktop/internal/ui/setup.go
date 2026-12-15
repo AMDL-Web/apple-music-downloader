@@ -338,7 +338,7 @@ func (a *App) setupHeroFn(remote bool, copyFn func() (title, subtitle string)) {
 func (a *App) setupAnimatedHeight(key string, body func()) {
 	c := ui.Current()
 	heightAnim := ui.NewAnimated(0, ui.Animation{
-		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
+		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Precision: 0.2},
 	})
 	seeded := ui.NewSignal(false)
 
@@ -350,7 +350,7 @@ func (a *App) setupAnimatedHeight(key string, body func()) {
 			if !seeded.Get() || a.NoMotion || c.Preferences().ReduceMotion || h <= 0 {
 				return style.Auto
 			}
-			return style.Px(h)
+			return style.Px(snapAnimatedHeight(c, h, heightAnim.Target()))
 		}),
 	)
 	clip.Children(func() {

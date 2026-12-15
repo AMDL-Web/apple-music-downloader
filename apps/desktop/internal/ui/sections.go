@@ -182,6 +182,7 @@ func (a *App) remoteWrapperEnabled() bool {
 }
 
 func (a *App) remoteWrapperStatusRow() {
+	c := ui.Current()
 	type rwStatusKey struct {
 		show        bool
 		active      bool
@@ -296,7 +297,11 @@ func (a *App) remoteWrapperStatusRow() {
 				if h <= 0 {
 					h = 68
 				}
-				return style.Px(h * p)
+				target := float32(0)
+				if isOpen() {
+					target = h
+				}
+				return style.Px(snapAnimatedHeight(c, h*p, target))
 			}),
 		)
 		clip.Children(func() {

@@ -90,6 +90,7 @@ func (a *App) pickAccountForDeviceIssue(j *store.Job, acctHint string) (client.A
 // default and Remove. canToggleAdd offers Add account / Cancel sign-in, which
 // smoothly expands or collapses the inline login drawer inside this same card.
 func (a *App) accountList(canToggleAdd func() bool) {
+	c := ui.Current()
 	f := &a.set.login
 	l := &a.Store.Login
 	sv := &a.Store.Server
@@ -248,7 +249,11 @@ func (a *App) accountList(canToggleAdd func() bool) {
 					if h <= 0 {
 						h = 57
 					}
-					return style.Px(h * p)
+					target := float32(0)
+					if open {
+						target = h
+					}
+					return style.Px(snapAnimatedHeight(c, h*p, target))
 				}),
 			)
 			clip.Children(func() {
