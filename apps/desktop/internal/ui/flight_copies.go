@@ -439,12 +439,7 @@ func (a *App) flightCopies() {
 									if t <= 0 {
 										return style.Transform{}
 									}
-									src, dst := f.src[part], f.texts[part]
-									sc := float32(1)
-									if src.size > 0 {
-										sc = lerp(1, dst.size/src.size, t)
-									}
-									return textFlightPose(t*(dst.box.X-src.box.X), t*(dst.box.Y-src.box.Y), sc, max(src.box.W, src.box.H))
+									return morphTextPose(c, f.src[part], f.texts[part], t, false)
 								}),
 							)
 							if part == partArtist {

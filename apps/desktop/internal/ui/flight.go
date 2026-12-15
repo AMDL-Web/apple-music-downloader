@@ -162,6 +162,7 @@ type flightText struct {
 	color      style.Color
 	truncated  bool
 	truncKnown bool
+	fitArtist  bool // same full artist at both ends; both widths measure the name
 }
 
 // flightLabel is where the page's label is laid out, what it says and its
