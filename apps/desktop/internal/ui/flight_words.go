@@ -283,7 +283,7 @@ func drawWords(
 						if baseSize > 0 {
 							sc = lerp(src.size, dst.size, t) / baseSize
 						}
-						return textFlightPose((1-t)*(sx-dx), (1-t)*(sy-dy), sc, span)
+						return textFlightPose(c, (1-t)*(sx-dx), (1-t)*(sy-dy), sc, span)
 					}
 					if t <= 0 {
 						return style.Transform{}
@@ -298,7 +298,7 @@ func drawWords(
 					if baseSize > 0 {
 						sc = lerp(src.size, dst.size, t) / baseSize
 					}
-					return textFlightPose(t*(dx-sx), t*(dy-sy), sc, span)
+					return textFlightPose(c, t*(dx-sx), t*(dy-sy), sc, span)
 				}),
 			)
 		}

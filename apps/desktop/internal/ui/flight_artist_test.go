@@ -292,12 +292,9 @@ func TestArtistFlightWidthGuardsUntruncatedAndInterpolatesTruncated(t *testing.T
 	}, 400, 100).Frame()
 }
 
-// TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist verifies that
-// every frame of opening and closing a queue hero -> album page flight keeps
-// untruncated artists (including ones whose 17pt advance is tighter than linear
-// scaling of 15pt, like "YOASOBI" / "ReoNa" on Linux Pango or "MyGO!!!!!" on
-// macOS SF Pro) wide enough to avoid any transient ellipsis.
-func TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist(t *testing.T) {
+// Short names must follow the interpolated path without a transient ellipsis,
+// even when optical tracking differs at the two native sizes.
+func TestHeroArtistFlightPathAndTruncation(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
@@ -309,6 +306,7 @@ func TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist(t *testing.T)
 		{"yoasobi", "THE BOOK 3", "YOASOBI"},
 		{"reona", "HUMAN", "ReoNa"},
 		{"mygo", "迷跡波", "MyGO!!!!!"},
+		{"suisei", "Still Still Stellar", "Hoshimachi Suisei"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := newTestApp(remoteSettings())
@@ -366,6 +364,38 @@ func TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist(t *testing.T)
 					t.Fatalf("%s step %d: untruncated dest artist %q marked truncated", dir, step, tc.artist)
 				}
 				tval := f.travel()
+				// Check the visible layer throughout deceleration, not just the
+				// last moving frame (which can already be at the endpoint).
+				el := f.artistCopy
+				if f.own[partArtist] {
+					for _, d := range f.dests {
+						if d.kind == destText && d.part == partArtist {
+							el = d.el
+							break
+						}
+					}
+				}
+				if tval > 0 && tval < 1 {
+					if !el.Valid() || el.LayoutBounds().W <= 0 {
+						t.Fatalf("%s step %d: missing visible artist", dir, step)
+					}
+					x, y := el.LocalToWindow(0, 0)
+					dx := x - lerp(src.box.X, dst.box.X, tval)
+					dy := y - lerp(src.box.Y, dst.box.Y, tval)
+					if max(math.Abs(float64(dx)), math.Abs(float64(dy))) > 0.251 {
+						t.Errorf("%s step %d (t=%.4f): artist off path by (%.2f, %.2f) physical pixels at 2x", dir, step, tval, 2*dx, 2*dy)
+					}
+					if tval > 0.15 && tval < 0.85 {
+						w := src.box.W
+						if f.own[partArtist] {
+							w = dst.box.W
+						}
+						right, _ := el.LocalToWindow(w, 0)
+						if delta := right - x - lerp(src.box.W, dst.box.W, tval); math.Abs(float64(delta)) > 0.01 {
+							t.Errorf("%s step %d: artist width drifted %.2f DIP during handoff", dir, step, delta)
+						}
+					}
+				}
 				sc := float32(1)
 				if tval > 0 && src.size > 0 {
 					sc = lerp(1, dst.size/src.size, tval)
@@ -406,8 +436,8 @@ func TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist(t *testing.T)
 
 			tt.Frame()
 			sawOpen, sawOpenCopy := false, false
-			for step := range 25 {
-				tt.Advance(25 * time.Millisecond)
+			for step := range 50 {
+				tt.Frame()
 				m, c := checkFrame("open", step)
 				sawOpen = sawOpen || m
 				sawOpenCopy = sawOpenCopy || c
@@ -422,8 +452,8 @@ func TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist(t *testing.T)
 			a.Back()
 			tt.Frame()
 			sawClose, sawCloseCopy := false, false
-			for step := range 25 {
-				tt.Advance(25 * time.Millisecond)
+			for step := range 50 {
+				tt.Frame()
 				m, c := checkFrame("close", step)
 				sawClose = sawClose || m
 				sawCloseCopy = sawCloseCopy || c
@@ -545,7 +575,7 @@ func TestWordMorphMergesSameLineRunsAndMatchesShapedCaret(t *testing.T) {
 
 // TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose verifies the
 // two fixes eliminating the queue-hero artist landing pop (e.g. "MyGO!!!!!"):
-//  1. Untruncated artists hand off f.own[partArtist] mid-flight via textSwap
+//  1. Untruncated artists hand off f.own[partArtist] at the midpoint
 //     so the final Open settle frame has near-zero pixel delta (no snap from
 //     scaled 15pt copy to native 17pt glyphs), while truncated artists stay on
 //     the resized copy.
@@ -570,13 +600,13 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 		t.Fatal("expected truncated dest artist to require copy")
 	}
 
-	if got := textFlightPose(0.2, -0.3, 1.0018, 65); got != (style.Transform{}) {
+	if got := textFlightPose(nil, 0.2, -0.3, 1.0018, 65); got != (style.Transform{}) {
 		t.Fatalf("sub-half-DIP pose inside unscaled slack should snap to identity, got %+v", got)
 	}
-	if got := textFlightPose(1.6, -1.2, 1.0018, 65); got != (style.Transform{X: 2, Y: -1}) {
+	if got := textFlightPose(nil, 1.6, -1.2, 1.0018, 65); got != (style.Transform{X: 2, Y: -1}) {
 		t.Fatalf("near-1 scale with >0.5 DIP translation should integer-align without Scale, got %+v", got)
 	}
-	if got := textFlightPose(12.5, -8.25, 1.12, 65); got.Scale != 1.12 || got.X != 12.5 || got.Y != -8.25 {
+	if got := textFlightPose(nil, 12.5, -8.25, 1.12, 65); got.Scale != 1.12 || got.X != 12.5 || got.Y != -8.25 {
 		t.Fatalf("mid-flight scale should preserve fractional transform, got %+v", got)
 	}
 
