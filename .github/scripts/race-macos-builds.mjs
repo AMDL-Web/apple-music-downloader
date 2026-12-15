@@ -540,6 +540,21 @@ export async function raceMacOSBuilds({
     if (!anyPollOk) {
       consecutivePollFailures += 1;
       if (consecutivePollFailures >= 12) {
+        if (fallbackOnUnavailable) {
+          for (const c of active) {
+            const cancelled = await cancelRun({ fetchImpl, apiBase, repo, token, runId: c.runId });
+            c.cancelResult = cancelled.status;
+          }
+          const reason = 'exceeded 12 consecutive GitHub API poll failures';
+          log(`::warning::macos-race: ${reason}; falling back directly to macos-latest`);
+          return {
+            fallbackDirect: true,
+            reason,
+            winner: null,
+            loser: null,
+            candidates,
+          };
+        }
         throw new Error('macos-race: exceeded 12 consecutive GitHub API poll failures');
       }
     } else {

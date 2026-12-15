@@ -573,6 +573,39 @@ test('avrea primary lane cancels queued run and falls back to macos-latest past 
   assert.match(result.reason, /avrea=queue_timeout/);
 });
 
+test('avrea primary lane falls back to macos-latest after 12 consecutive status poll failures', async () => {
+  const cancelled = [];
+  let polls = 0;
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      return jsonResponse(200, { workflow_run_id: 1401 });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/1401')) {
+      polls += 1;
+      return jsonResponse(503, { message: 'Service Unavailable' });
+    }
+    if (method === 'POST' && url.endsWith('/actions/runs/1401/cancel')) {
+      cancelled.push(1401);
+      return jsonResponse(202, {});
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(
+    baseOpts(fetchImpl, {
+      runners: ['avrea'],
+      fallbackOnUnavailable: true,
+      queueTimeoutMs: 90_000,
+    }),
+  );
+  assert.equal(polls, 12);
+  assert.equal(result.fallbackDirect, true);
+  assert.deepEqual(cancelled, [1401]);
+  assert.match(result.reason, /12 consecutive GitHub API poll failures/);
+});
+
 test('selectMacOSRunner defaults to Avrea with fallback on official repo and honors kill switch and forks', () => {
   const officialDefault = selectMacOSRunner({
     isOfficialRepo: true,
