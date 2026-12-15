@@ -153,9 +153,11 @@ playlist or download job, select **Play all** to start with the first
 playable track. To start further down the list, hover a track number and
 select **Play**. The controls sit at the bottom of the sidebar, or in
 the title bar when the sidebar is hidden. Drag the volume slider to adjust
-the level as you listen. Select the current song to open **Lyrics** or
-**Play Queue**. Use **Space** or the system media keys to control
-playback and **Esc** to return to browsing.
+the level as you listen. Select the current song to expand the player.
+Select **Lyrics** or **Play Queue** to show a panel, then select it again
+to center the cover and controls. The player uses the song's album artwork,
+including motion artwork when available and enabled. Use **Space** or
+the system media keys to control playback and **Esc** to return to browsing.
 
 For troubleshooting, the desktop diagnostics export includes playback
 state changes, media commands and failure categories in `desktop.log`.
