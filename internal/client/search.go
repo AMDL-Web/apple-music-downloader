@@ -189,6 +189,9 @@ type AlbumTrack struct {
 	TrackNumber        int      `json:"track_number"`
 	Name               string   `json:"name"`
 	ArtistName         string   `json:"artist_name,omitempty"`
+	AlbumName          string   `json:"album_name,omitempty"`
+	ArtworkURL         string   `json:"artwork_url,omitempty"`
+	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`
 	DurationMS         int      `json:"duration_ms,omitempty"`
 	ContentRating      string   `json:"content_rating,omitempty"`
 	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
