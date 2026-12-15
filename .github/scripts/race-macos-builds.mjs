@@ -18,6 +18,7 @@ export const DEFAULT_RUNNERS = ['hosted', 'self-hosted'];
 
 const RETRYABLE_DISPATCH_STATUSES = new Set([429, 502, 503, 504]);
 const TERMINAL_RUN_STATUS = 'completed';
+const PRE_RUN_STATUSES = new Set(['queued', 'waiting', 'pending', 'requested']);
 
 function apiHeaders(token) {
   return {
@@ -267,16 +268,21 @@ function saveState(stateFile, state) {
 }
 
 export function formatSummaryMarkdown({ winner, candidates, fallbackDirect, reason }) {
-  const lines = ['### macOS Desktop Build Race', ''];
+  const lines = ['### macOS Desktop Build Coordinator', ''];
   if (fallbackDirect) {
-    lines.push(`Worker dispatch unavailable (\`${reason}\`); falling back directly to \`macos-latest\`.`, '');
-    return lines.join('\n');
+    lines.push(
+      `Worker lane unavailable (\`${reason}\`); falling back directly to GitHub \`macos-latest\`.`,
+      '',
+    );
   }
   if (winner) {
     lines.push(
       `Winner: **${winner.runner}** ([run #${winner.runId}](${winner.htmlUrl}))`,
       '',
     );
+  }
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    return lines.join('\n');
   }
   lines.push('| Runner | Workflow Run | Status | Outcome |', '| --- | --- | --- | --- |');
   for (const c of candidates) {
@@ -286,7 +292,7 @@ export function formatSummaryMarkdown({ winner, candidates, fallbackDirect, reas
     if (winner && c.runId === winner.runId) {
       outcomeCell = 'winner';
     } else if (c.cancelResult) {
-      outcomeCell = c.cancelResult;
+      outcomeCell = c.conclusion ? `${c.conclusion} (${c.cancelResult})` : c.cancelResult;
     } else if (c.dispatchError) {
       outcomeCell = `dispatch failed (${c.dispatchError})`;
     }
@@ -313,6 +319,8 @@ export async function raceMacOSBuilds({
   raceId,
   arch = '',
   runners = DEFAULT_RUNNERS,
+  fallbackOnUnavailable = false,
+  queueTimeoutMs = 0,
   artifactName = DEFAULT_ARTIFACT_NAME,
   pollIntervalMs = 5000,
   maxWaitMs = 27 * 60 * 1000,
@@ -426,6 +434,18 @@ export async function raceMacOSBuilds({
       const details = candidates
         .map((c) => `${c.runner}=${c.conclusion || c.status}${c.htmlUrl ? ` (${c.htmlUrl})` : ''}`)
         .join(', ');
+      if (fallbackOnUnavailable) {
+        log(
+          `::warning::macos-race: worker lane(s) unavailable (${details}); falling back directly to macos-latest`,
+        );
+        return {
+          fallbackDirect: true,
+          reason: details,
+          winner: null,
+          loser: null,
+          candidates,
+        };
+      }
       const err = new Error(`All macOS race workers failed: ${details}`);
       err.candidates = candidates;
       throw err;
@@ -435,6 +455,17 @@ export async function raceMacOSBuilds({
       for (const c of active) {
         const cancelled = await cancelRun({ fetchImpl, apiBase, repo, token, runId: c.runId });
         c.cancelResult = cancelled.status;
+      }
+      if (fallbackOnUnavailable) {
+        const reason = `timed out after ${Math.round(maxWaitMs / 1000)}s`;
+        log(`::warning::macos-race: ${reason}; falling back directly to macos-latest`);
+        return {
+          fallbackDirect: true,
+          reason,
+          winner: null,
+          loser: null,
+          candidates,
+        };
       }
       const err = new Error(
         `Timed out after ${Math.round(maxWaitMs / 1000)}s waiting for macOS race workers`,
@@ -490,6 +521,19 @@ export async function raceMacOSBuilds({
             `::warning::macos-race: ${c.runner} worker (#${c.runId}) finished with conclusion=${c.conclusion} (${c.htmlUrl})`,
           );
         }
+      } else if (
+        queueTimeoutMs > 0 &&
+        PRE_RUN_STATUSES.has(c.status) &&
+        now() - startedAt >= queueTimeoutMs
+      ) {
+        const cancelled = await cancelRun({ fetchImpl, apiBase, repo, token, runId: c.runId });
+        c.cancelResult = cancelled.status;
+        c.terminal = true;
+        c.failed = true;
+        c.conclusion = 'queue_timeout';
+        log(
+          `::warning::macos-race: ${c.runner} worker (#${c.runId}) stayed ${c.status} past ${Math.round(queueTimeoutMs / 1000)}s; cancelled (${cancelled.status})`,
+        );
       }
     }
 
@@ -572,6 +616,18 @@ export async function raceMacOSBuilds({
       const details = candidates
         .map((c) => `${c.runner}=${c.conclusion || c.status}${c.htmlUrl ? ` (${c.htmlUrl})` : ''}`)
         .join(', ');
+      if (fallbackOnUnavailable) {
+        log(
+          `::warning::macos-race: worker lane(s) unavailable (${details}); falling back directly to macos-latest`,
+        );
+        return {
+          fallbackDirect: true,
+          reason: details,
+          winner: null,
+          loser: null,
+          candidates,
+        };
+      }
       const err = new Error(`All macOS race workers failed: ${details}`);
       err.candidates = candidates;
       throw err;
@@ -691,6 +747,17 @@ async function main() {
     return;
   }
 
+  const rawRunners = (process.env.RUNNERS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const fallbackOnUnavailable = process.env.FALLBACK_ON_UNAVAILABLE === 'true';
+  const defaultQueueTimeoutMs = fallbackOnUnavailable ? 90_000 : 0;
+  const queueTimeoutMs =
+    process.env.QUEUE_TIMEOUT_MS !== undefined && process.env.QUEUE_TIMEOUT_MS !== ''
+      ? Number(process.env.QUEUE_TIMEOUT_MS)
+      : defaultQueueTimeoutMs;
+
   const result = await raceMacOSBuilds({
     apiBase: process.env.GITHUB_API_URL || DEFAULT_API_BASE,
     repo: process.env.GITHUB_REPOSITORY || '',
@@ -703,6 +770,9 @@ async function main() {
     buildDate: process.env.BUILD_DATE || '',
     raceId: process.env.RACE_ID || '',
     arch: process.env.ARCH || '',
+    runners: rawRunners.length > 0 ? rawRunners : DEFAULT_RUNNERS,
+    fallbackOnUnavailable,
+    queueTimeoutMs,
     artifactName: process.env.ARTIFACT_NAME || DEFAULT_ARTIFACT_NAME,
     pollIntervalMs: Number(process.env.POLL_INTERVAL_MS || 5000),
     maxWaitMs: Number(process.env.MAX_WAIT_MS || 27 * 60 * 1000),

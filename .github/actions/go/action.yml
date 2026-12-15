@@ -41,6 +41,12 @@ inputs:
       Optional newline-separated extra directories to cache separately from
       GOCACHE (for example ~/.cache/staticcheck).
     default: ''
+  cache-build:
+    description: >-
+      Whether to restore/save GOCACHE. Set to 'false' for multi-OS cross-build
+      jobs whose GOCACHE balloons past 2 GB and takes longer to restore than to
+      recompile (GOMODCACHE is still cached).
+    default: 'true'
 
 runs:
   using: composite
@@ -109,7 +115,7 @@ runs:
           go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-
 
     - name: Cache Go build
-      if: steps.meta.outputs.should_save == 'true'
+      if: inputs.cache-build == 'true' && steps.meta.outputs.should_save == 'true'
       uses: actions/cache@v6
       with:
         path: ${{ steps.meta.outputs.gocache }}
@@ -120,7 +126,7 @@ runs:
           go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-
 
     - name: Restore Go build
-      if: steps.meta.outputs.should_save != 'true'
+      if: inputs.cache-build == 'true' && steps.meta.outputs.should_save != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.meta.outputs.gocache }}
