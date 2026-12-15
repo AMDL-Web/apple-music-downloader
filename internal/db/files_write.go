@@ -78,27 +78,38 @@ func (s *Store) ClaimPath(ctx context.Context, key domain.FileKey, path, runID s
 		if completedAt != "" && prevPath != "" && prevPath != stored {
 			claimPath = prevPath
 		}
+		// Pending and running contribute identically, the common claim path.
+		counted := prevState != string(domain.AudioPending) && prevState != string(domain.AudioRunning)
+		var change rollupChange
+		if counted {
+			var err error
+			change, err = captureSong(ctx, tx, key)
+			if err != nil {
+				return struct{}{}, err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, audio_state = 'running', last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere,
 			append([]any{claimPath, runID, formatTime(now)}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
-		// Moving a pending or already-running slot to running cannot change any
-		// rollup counter (done/failed/given_up/missing/unavailable), so skip the
-		// track-table scan on the common path.
-		if prevState == string(domain.AudioPending) || prevState == string(domain.AudioRunning) {
-			return struct{}{}, nil
+		if counted {
+			return struct{}{}, change.apply(ctx, tx, now)
 		}
-		return struct{}{}, recomputeRollup(ctx, tx, key.OwnerKind, key.OwnerID, now)
+		return struct{}{}, nil
 	})
 	return err
 }
 
+// Include the partial index predicate explicitly; path = ? alone makes
+// SQLite scan the entire files table for every claim and completion.
+const pathHolderSQL = `SELECT owner_kind, owner_id, song_id, slot FROM files WHERE path <> '' AND path = ?
+		AND NOT (` + fileKeyWhere + `)`
+
 func checkPathFree(ctx context.Context, tx *sql.Tx, key domain.FileKey, stored string) error {
 	var holder domain.FileKey
 	var kind string
-	err := tx.QueryRowContext(ctx, `SELECT owner_kind, owner_id, song_id, slot FROM files WHERE path = ?
-		AND NOT (`+fileKeyWhere+`)`, append([]any{stored}, fileKeyArgs(key)...)...).Scan(&kind, &holder.OwnerID, &holder.SongID, &holder.Slot)
+	err := tx.QueryRowContext(ctx, pathHolderSQL, append([]any{stored}, fileKeyArgs(key)...)...).Scan(&kind, &holder.OwnerID, &holder.SongID, &holder.Slot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -129,7 +140,7 @@ type FileOutcome struct {
 }
 
 // MarkFileDone records a slot's file as done, clears its failures and
-// recomputes the record's rollup, in one transaction.
+// updates the record's rollup, in one transaction.
 func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOutcome) error {
 	stored := s.storedPath(out.Path)
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
@@ -137,6 +148,10 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 			if err := checkPathFree(ctx, tx, key, stored); err != nil {
 				return struct{}{}, err
 			}
+		}
+		change, err := captureSong(ctx, tx, key)
+		if err != nil {
+			return struct{}{}, err
 		}
 		stamp := formatTime(out.Now)
 		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'done', path = CASE WHEN ? <> '' THEN ? ELSE path END,
@@ -148,7 +163,7 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, recomputeRollup(ctx, tx, key.OwnerKind, key.OwnerID, out.Now)
+		return struct{}{}, change.apply(ctx, tx, out.Now)
 	})
 	return err
 }
@@ -184,17 +199,21 @@ func (s *Store) MarkFileFailed(ctx context.Context, key domain.FileKey, f FileFa
 		if f.NonRetryable || (f.GiveUpAfter > 0 && failures >= f.GiveUpAfter) {
 			state, next = domain.AudioGivenUp, nil
 		}
+		change, err := captureSong(ctx, tx, key)
+		if err != nil {
+			return "", err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = ?, failures = ?, next_attempt_at = ?, last_error = ?, last_run_id = ?, updated_at = ?
 			WHERE `+fileKeyWhere,
 			append([]any{string(state), failures, next, f.Error, f.RunID, formatTime(f.Now)}, fileKeyArgs(key)...)...); err != nil {
 			return "", err
 		}
-		return state, recomputeRollup(ctx, tx, key.OwnerKind, key.OwnerID, f.Now)
+		return state, change.apply(ctx, tx, f.Now)
 	})
 }
 
 // FailPendingOrRunningFiles fails every slot in keys that is currently pending
-// or running in a single transaction, recomputing each affected record's rollup
+// or running in a single transaction, updating each affected record's rollup
 // once at the end. Missing slots or slots already in another state are skipped.
 func (s *Store) FailPendingOrRunningFiles(ctx context.Context, keys []domain.FileKey, f FileFailure) (int, error) {
 	if len(keys) == 0 {
@@ -212,6 +231,14 @@ func (s *Store) FailPendingOrRunningFiles(ctx context.Context, keys []domain.Fil
 		}
 		defer upd.Close()
 
+		batch := rollupBatch{}
+		for _, key := range keys {
+			batch.add(key)
+		}
+		changes, err := batch.capture(ctx, tx)
+		if err != nil {
+			return 0, err
+		}
 		stamp := formatTime(f.Now)
 		affected := map[domain.ResourceRef]bool{}
 		count := 0
@@ -244,7 +271,7 @@ func (s *Store) FailPendingOrRunningFiles(ctx context.Context, keys []domain.Fil
 			count++
 		}
 		for ref := range affected {
-			if err := recomputeRollup(ctx, tx, ref.Kind, ref.ID, f.Now); err != nil {
+			if err := changes[ref].apply(ctx, tx, f.Now); err != nil {
 				return 0, err
 			}
 		}
@@ -302,6 +329,14 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 			return nil, err
 		}
 		defer stmt.Close()
+		batch := rollupBatch{}
+		for _, file := range files {
+			batch.add(file.Key)
+		}
+		changes, err := batch.capture(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 		stamp := formatTime(now)
 		seen := map[domain.ResourceRef]bool{}
 		var changed []domain.ResourceRef
@@ -323,7 +358,7 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 			}
 		}
 		for _, ref := range changed {
-			if err := recomputeRollup(ctx, tx, ref.Kind, ref.ID, now); err != nil {
+			if err := changes[ref].apply(ctx, tx, now); err != nil {
 				return nil, err
 			}
 		}
@@ -333,12 +368,16 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 
 func (s *Store) setFileState(ctx context.Context, key domain.FileKey, set string, args []any, now time.Time) error {
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		change, err := captureSong(ctx, tx, key)
+		if err != nil {
+			return struct{}{}, err
+		}
 		all := append(append(args, formatTime(now)), fileKeyArgs(key)...)
 		res, err := tx.ExecContext(ctx, `UPDATE files SET `+set+`, updated_at = ? WHERE `+fileKeyWhere, all...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, recomputeRollup(ctx, tx, key.OwnerKind, key.OwnerID, now)
+		return struct{}{}, change.apply(ctx, tx, now)
 	})
 	return err
 }
@@ -517,6 +556,10 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 				args = append(args, string(state))
 			}
 		}
+		change, err := captureRollup(ctx, tx, r.Kind, r.ID, r.SongIDs)
+		if err != nil {
+			return 0, err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE files SET `+set+` WHERE `+where, args...)
 		if err != nil {
 			return 0, err
@@ -536,50 +579,20 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			}
 			return 0, nil
 		}
-		return n, recomputeRollup(ctx, tx, r.Kind, r.ID, r.Now)
+		return n, change.apply(ctx, tx, r.Now)
 	})
 }
 
 // RecoverRunningFiles sets every running slot back to pending, without
-// counting a failure, and recomputes the affected rollups. Startup runs it
+// counting a failure or changing any rollup flag. Startup runs it
 // before recovering runs: a slot left running would never be picked again.
 func (s *Store) RecoverRunningFiles(ctx context.Context, now time.Time) (int, error) {
-	return withTx(ctx, s.db, func(tx *sql.Tx) (int, error) {
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT owner_kind, owner_id FROM files WHERE audio_state = 'running'`)
-		if err != nil {
-			return 0, err
-		}
-		var owners []RecordRef
-		for rows.Next() {
-			var ref RecordRef
-			var kind string
-			if err := rows.Scan(&kind, &ref.ID); err != nil {
-				rows.Close()
-				return 0, err
-			}
-			ref.Kind = domain.ResourceKind(kind)
-			owners = append(owners, ref)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return 0, err
-		}
-		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'pending', updated_at = ? WHERE audio_state = 'running'`, formatTime(now))
-		if err != nil {
-			return 0, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		for _, owner := range owners {
-			if err := recomputeRollup(ctx, tx, owner.Kind, owner.ID, now); err != nil {
-				return 0, err
-			}
-		}
-		return int(n), nil
-	})
+	res, err := s.db.ExecContext(ctx, `UPDATE files SET audio_state = 'pending', updated_at = ? WHERE audio_state = 'running'`, formatTime(now))
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 // UpdateFileSize updates the recorded byte size of a done file slot after an
@@ -602,6 +615,9 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 		var current bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE `+doneFileWhere+`)`, file.matchArgs()...).Scan(&current); err != nil || !current {
 			return false, err
+		}
+		if stored == "" {
+			return false, fmt.Errorf("migrate file %s/%s: empty path", file.Key.OwnerID, file.Key.SongID)
 		}
 		if err := checkPathFree(ctx, tx, file.Key, stored); err != nil {
 			return false, err
