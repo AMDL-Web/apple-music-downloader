@@ -12,10 +12,84 @@ import (
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
+
+func TestUpgradeSkipsReplacedDoneFile(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"faststart", "convert", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			root, ctx := t.TempDir(), t.Context()
+			store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
+			path := filepath.Join(root, "A.m4a")
+			flac := filepath.Join(root, "A.flac")
+			var tool Tool = &FaststartTool{Store: store}
+			if mode == "faststart" {
+				if err := os.WriteFile(path, makeMinimalTailMP4(make([]byte, 512)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tool = &ALACToFLACTool{Store: store}
+				ffmpeg, err := exec.LookPath("ffmpeg")
+				if err != nil {
+					t.Skip("ffmpeg not found on PATH")
+				}
+				wav := filepath.Join(root, "src.wav")
+				if err := writeTinyWAVForUpgradeTest(wav, 44100, 2, 4096); err != nil {
+					t.Fatal(err)
+				}
+				codec, dst := "alac", path
+				if mode == "sync" {
+					codec, dst = "flac", flac
+				}
+				if out, err := exec.Command(ffmpeg, "-v", "error", "-i", wav, "-c:a", codec, dst).CombinedOutput(); err != nil {
+					t.Fatalf("ffmpeg: %v (%s)", err, out)
+				}
+			}
+			now := time.Unix(1700000000, 0).UTC()
+			key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "r", SongID: "1", Slot: domain.SlotMain}
+			if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "r", SongIDs: []string{"1"}, Source: domain.SourceManual, Now: now}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.MarkFileDone(ctx, key, db.FileOutcome{Path: path, Codec: "alac", Now: now}); err != nil {
+				t.Fatal(err)
+			}
+			// The initial running notification is synchronous, after the scan
+			// and before any migration. Replace the slot at this exact boundary.
+			out := db.FileOutcome{Path: path, Codec: "alac", FileSize: 555, Now: now.Add(time.Second)}
+			if mode != "convert" {
+				out.Path, out.Codec = filepath.Join(root, "B.flac"), "flac"
+			}
+			run, err := tool.Run(ctx, tool.DefaultOptions(), func(progress RunProgress) {
+				if progress.Phase == "running" && progress.Processed == 0 {
+					if err := store.MarkFileDone(ctx, key, out); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			if err != nil || run.Failed != 0 || run.Synced != 0 {
+				t.Fatalf("stale migration: %+v, %v", run, err)
+			}
+			got, err := store.GetFile(ctx, key)
+			if err != nil || got.Path != filepath.Base(out.Path) || got.Codec != out.Codec || got.FileSize != out.FileSize ||
+				got.AudioState != domain.AudioDone || !got.UpdatedAt.Equal(out.Now) {
+				t.Fatalf("replacement overwritten: %+v, %v", got, err)
+			}
+			if mode == "convert" {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("stale conversion removed source: %v", err)
+				}
+				if _, err := os.Stat(flac); !os.IsNotExist(err) || run.Skipped != 1 {
+					t.Fatalf("stale conversion not rolled back: %+v, %v", run, err)
+				}
+			}
+		})
+	}
+}
 
 func writeTinyWAVForUpgradeTest(path string, sampleRate, channels, frames int) error {
 	f, err := os.Create(path)

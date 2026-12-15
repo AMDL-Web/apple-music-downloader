@@ -280,10 +280,9 @@ func TestBatchStoreHelpers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	changed, err := store.MarkFilesMissing(ctx, []domain.FileKey{
-		{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-miss", SongID: "m1", Slot: domain.SlotMain},
-		{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-miss", SongID: "m2", Slot: domain.SlotMain},
-	}, now)
+	snapshots, err := store.DoneFiles(ctx, domain.ResourceAlbum, "alb-miss")
+	must(t, err)
+	changed, err := store.MarkFilesMissing(ctx, snapshots, now)
 	if err != nil || len(changed) != 1 || changed[0].ID != "alb-miss" {
 		t.Fatalf("MarkFilesMissing = %+v, %v", changed, err)
 	}

@@ -49,13 +49,13 @@ func (s *stubFileStore) DoneFiles(context.Context, domain.ResourceKind, string) 
 	return append([]db.DoneFile(nil), s.files...), nil
 }
 
-func (s *stubFileStore) UpdateFileSize(_ context.Context, key domain.FileKey, size int64, _ time.Time) error {
+func (s *stubFileStore) UpdateFileSize(_ context.Context, file db.DoneFile, size int64, _ time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.updated == nil {
 		s.updated = map[domain.FileKey]int64{}
 	}
-	s.updated[key] = size
+	s.updated[file.Key] = size
 	return nil
 }
 

@@ -225,32 +225,8 @@ func (s *Store) ApplyAlbumRead(ctx context.Context, read AlbumRead) error {
 		if err := requireRow(res, err); err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tracks SET availability = 'unavailable' WHERE album_id = ?`, a.ID); err != nil {
+		if err := syncAlbumTracks(ctx, tx, a.ID, read.Tracks); err != nil {
 			return struct{}{}, err
-		}
-		if len(read.Tracks) > 0 {
-			var wantedAll bool
-			if err := tx.QueryRowContext(ctx, `SELECT wanted_all FROM albums WHERE id = ?`, a.ID).Scan(&wantedAll); err != nil {
-				return struct{}{}, err
-			}
-			stmt, err := tx.PrepareContext(ctx, `INSERT INTO tracks(album_id, song_id, disc_number, track_number, song_number, name, artist_name,
-					duration_ms, has_lyrics, isrc, wanted, availability, list_position)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)
-				ON CONFLICT(album_id, song_id) DO UPDATE SET disc_number = excluded.disc_number, track_number = excluded.track_number,
-					song_number = excluded.song_number, name = excluded.name, artist_name = excluded.artist_name,
-					duration_ms = excluded.duration_ms, has_lyrics = excluded.has_lyrics, isrc = excluded.isrc,
-					availability = 'available', list_position = excluded.list_position`)
-			if err != nil {
-				return struct{}{}, err
-			}
-			defer stmt.Close()
-			for i, t := range read.Tracks {
-				if _, err := stmt.ExecContext(ctx,
-					a.ID, t.SongID, t.DiscNumber, t.TrackNumber, t.SongNumber, t.Name, t.ArtistName, t.DurationMS, t.HasLyrics, t.ISRC,
-					wantedAll, i+1); err != nil {
-					return struct{}{}, fmt.Errorf("store track %s of album %s: %w", t.SongID, a.ID, err)
-				}
-			}
 		}
 		if err := ensureMainSlots(ctx, tx, domain.ResourceAlbum, a.ID, stamp); err != nil {
 			return struct{}{}, err
@@ -258,6 +234,81 @@ func (s *Store) ApplyAlbumRead(ctx context.Context, read AlbumRead) error {
 		return struct{}{}, recomputeRollup(ctx, tx, domain.ResourceAlbum, a.ID, read.Now)
 	})
 	return err
+}
+
+// A read only owns the catalog fields and list position. Preserve explicit
+// song selections (including placeholders); only new rows inherit wanted_all.
+func syncAlbumTracks(ctx context.Context, tx *sql.Tx, id string, tracks []domain.Track) error {
+	var wantedAll bool
+	if err := tx.QueryRowContext(ctx, `SELECT wanted_all FROM albums WHERE id = ?`, id).Scan(&wantedAll); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, albumTracksSQL, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	current := make(map[string]domain.Track, len(tracks))
+	for rows.Next() {
+		tr, err := scanAlbumTrack(rows)
+		if err != nil {
+			return err
+		}
+		current[tr.SongID] = tr
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO tracks(album_id, song_id, disc_number, track_number, song_number,
+		name, artist_name, duration_ms, has_lyrics, isrc, list_position, availability, wanted)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	update, err := tx.PrepareContext(ctx, `UPDATE tracks SET disc_number = ?, track_number = ?, song_number = ?,
+		name = ?, artist_name = ?, duration_ms = ?, has_lyrics = ?, isrc = ?, list_position = ?, availability = 'available'
+		WHERE album_id = ? AND song_id = ?`)
+	if err != nil {
+		return err
+	}
+	defer update.Close()
+
+	// As with the old sequential upserts, the last occurrence wins. Compare
+	// only that occurrence so an unchanged duplicate never causes a write.
+	last := make(map[string]int, len(tracks))
+	for i, tr := range tracks {
+		last[tr.SongID] = i
+	}
+	for i, tr := range tracks {
+		if last[tr.SongID] != i {
+			continue
+		}
+		prev, exists := current[tr.SongID]
+		delete(current, tr.SongID)
+		tr.AlbumID, tr.ListPosition, tr.Availability, tr.Wanted = id, i+1, domain.Available, prev.Wanted
+		switch {
+		case !exists:
+			_, err = insert.ExecContext(ctx, id, tr.SongID, tr.DiscNumber, tr.TrackNumber, tr.SongNumber,
+				tr.Name, tr.ArtistName, tr.DurationMS, tr.HasLyrics, tr.ISRC, tr.ListPosition, wantedAll)
+		case tr != prev:
+			_, err = update.ExecContext(ctx, tr.DiscNumber, tr.TrackNumber, tr.SongNumber,
+				tr.Name, tr.ArtistName, tr.DurationMS, tr.HasLyrics, tr.ISRC, tr.ListPosition, id, tr.SongID)
+		}
+		if err != nil {
+			return fmt.Errorf("store track %s of album %s: %w", tr.SongID, id, err)
+		}
+	}
+	// What remains was not listed in this complete read.
+	for song, tr := range current {
+		if tr.Availability != domain.Unavailable {
+			if _, err := tx.ExecContext(ctx, `UPDATE tracks SET availability = 'unavailable' WHERE album_id = ? AND song_id = ?`, id, song); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // PlaylistRead is a track-list read of a playlist made in the account
@@ -290,34 +341,8 @@ func (s *Store) ApplyPlaylistRead(ctx context.Context, read PlaylistRead) error 
 		if err := requireRow(res, err); err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE playlist_tracks SET removed_at = COALESCE(removed_at, ?) WHERE playlist_id = ?`, stamp, p.ID); err != nil {
+		if err := syncPlaylistTracks(ctx, tx, p.ID, read.Tracks, stamp); err != nil {
 			return struct{}{}, err
-		}
-		if len(read.Tracks) > 0 {
-			stmt, err := tx.PrepareContext(ctx, `INSERT INTO playlist_tracks(playlist_id, song_id, position, name, artist_name, album_name,
-					duration_ms, has_lyrics, availability, removed_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-				ON CONFLICT(playlist_id, song_id) DO UPDATE SET position = excluded.position, name = excluded.name,
-					artist_name = excluded.artist_name, album_name = excluded.album_name, duration_ms = excluded.duration_ms,
-					has_lyrics = excluded.has_lyrics, availability = excluded.availability, removed_at = NULL`)
-			if err != nil {
-				return struct{}{}, err
-			}
-			defer stmt.Close()
-			for i, t := range read.Tracks {
-				availability := t.Availability
-				if availability == "" {
-					availability = domain.Available
-				}
-				position := t.Position
-				if position == 0 {
-					position = i + 1
-				}
-				if _, err := stmt.ExecContext(ctx,
-					p.ID, t.SongID, position, t.Name, t.ArtistName, t.AlbumName, t.DurationMS, t.HasLyrics, string(availability)); err != nil {
-					return struct{}{}, fmt.Errorf("store track %s of playlist %s: %w", t.SongID, p.ID, err)
-				}
-			}
 		}
 		if err := ensureMainSlots(ctx, tx, domain.ResourcePlaylist, p.ID, stamp); err != nil {
 			return struct{}{}, err
@@ -325,6 +350,79 @@ func (s *Store) ApplyPlaylistRead(ctx context.Context, read PlaylistRead) error 
 		return struct{}{}, recomputeRollup(ctx, tx, domain.ResourcePlaylist, p.ID, read.Now)
 	})
 	return err
+}
+
+func syncPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, tracks []domain.PlaylistTrack, stamp string) error {
+	rows, err := tx.QueryContext(ctx, playlistTracksSQL, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type storedTrack struct {
+		track   domain.PlaylistTrack
+		removed bool
+	}
+	current := make(map[string]storedTrack, len(tracks))
+	for rows.Next() {
+		tr, removed, err := scanPlaylistTrack(rows)
+		if err != nil {
+			return err
+		}
+		current[tr.SongID] = storedTrack{tr, removed.Valid}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO playlist_tracks(playlist_id, song_id, position, name, artist_name, album_name,
+		duration_ms, has_lyrics, availability) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	update, err := tx.PrepareContext(ctx, `UPDATE playlist_tracks SET position = ?, name = ?, artist_name = ?, album_name = ?,
+		duration_ms = ?, has_lyrics = ?, availability = ?, removed_at = NULL WHERE playlist_id = ? AND song_id = ?`)
+	if err != nil {
+		return err
+	}
+	defer update.Close()
+
+	last := make(map[string]int, len(tracks))
+	for i, tr := range tracks {
+		last[tr.SongID] = i
+	}
+	for i, tr := range tracks {
+		if last[tr.SongID] != i {
+			continue
+		}
+		prev, exists := current[tr.SongID]
+		delete(current, tr.SongID)
+		tr.PlaylistID, tr.RemovedAt = id, nil
+		if tr.Availability == "" {
+			tr.Availability = domain.Available
+		}
+		if tr.Position == 0 {
+			tr.Position = i + 1
+		}
+		switch {
+		case !exists:
+			_, err = insert.ExecContext(ctx, id, tr.SongID, tr.Position, tr.Name, tr.ArtistName, tr.AlbumName,
+				tr.DurationMS, tr.HasLyrics, string(tr.Availability))
+		case prev.removed || tr != prev.track:
+			_, err = update.ExecContext(ctx, tr.Position, tr.Name, tr.ArtistName, tr.AlbumName,
+				tr.DurationMS, tr.HasLyrics, string(tr.Availability), id, tr.SongID)
+		}
+		if err != nil {
+			return fmt.Errorf("store track %s of playlist %s: %w", tr.SongID, id, err)
+		}
+	}
+	for song, prev := range current {
+		if !prev.removed {
+			if _, err := tx.ExecContext(ctx, `UPDATE playlist_tracks SET removed_at = ? WHERE playlist_id = ? AND song_id = ?`, stamp, id, song); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // keepMotion copies prev's animated covers into a.
