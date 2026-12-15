@@ -41,28 +41,36 @@ export function resolveDesktopReleasePlan(version, { fullMatrix = false } = {}) 
 
   const buildMatrix = {
     include: [
-      {
-        name: 'Windows',
+      ...targets.windows.map((arch) => ({
+        name: `Windows (${arch})`,
+        target_os: 'Windows',
+        arch,
         os: 'ubuntu-latest',
-        platforms: targets.windows.map((arch) => `windows/${arch}`).join(','),
+        platforms: `windows/${arch}`,
         files: '*/*-setup-*.exe',
-        count: targets.windows.length,
-      },
-      {
-        name: 'Linux',
+        count: 1,
+        artifact_name: `desktop-Windows-${arch}`,
+        cache_scope: `desktop-Windows-${arch}`,
+      })),
+      ...targets.linux.map((arch) => ({
+        name: `Linux (${arch})`,
+        target_os: 'Linux',
+        arch,
         os: 'ubuntu-latest',
-        platforms: targets.linux.map((arch) => `linux/${arch}`).join(','),
+        platforms: `linux/${arch}`,
         files: '*/*.tar.gz */*.deb',
-        count: targets.linux.length * 2,
-      },
+        count: 2,
+        artifact_name: `desktop-Linux-${arch}`,
+        cache_scope: `desktop-Linux-${arch}`,
+      })),
     ],
   };
 
   const macosArches = [...targets.darwin];
   const artifactDirs = [
     ...targets.darwin.map((arch) => `desktop-macOS-${arch}`),
-    'desktop-Linux',
-    'desktop-Windows',
+    ...targets.linux.map((arch) => `desktop-Linux-${arch}`),
+    ...targets.windows.map((arch) => `desktop-Windows-${arch}`),
   ];
   const updateTargets = [
     ...targets.darwin.map((arch) => `darwin-${arch}`),

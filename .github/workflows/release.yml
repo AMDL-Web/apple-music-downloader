@@ -392,10 +392,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 'api 1/2', shard: 'api:1/2', cache_scope: race-api-1, heavy: true }
-          - { name: 'api 2/2', shard: 'api:2/2', cache_scope: race-api-2, heavy: true }
-          - { name: 'other 1/2', shard: 'other:1/2', cache_scope: race-other-1, heavy: false }
-          - { name: 'other 2/2', shard: 'other:2/2', cache_scope: race-other-2, heavy: false }
+          - { name: 'api 1/2', shard: 'api:1/2', cache_scope: race, heavy: true }
+          - { name: 'api 2/2', shard: 'api:2/2', cache_scope: race, heavy: true }
+          - { name: 'other 1/2', shard: 'other:1/2', cache_scope: race, heavy: false }
+          - { name: 'other 2/2', shard: 'other:2/2', cache_scope: race, heavy: false }
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -788,6 +788,7 @@ jobs:
       latest: ${{ needs.prepare.outputs.prerelease != 'true' }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+      prebuilt_artifact: cli-dist
 
   # Notify issues labeled `intake: merged-pending-release` whose closing PR
   # commit is an ancestor of the newly published stable tag. `publish` mints a

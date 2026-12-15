@@ -32,26 +32,58 @@ test('resolveDesktopReleasePlan keeps full 6-platform matrix for stable releases
   assert.deepEqual(plan.buildMatrix, {
     include: [
       {
-        name: 'Windows',
+        name: 'Windows (amd64)',
+        target_os: 'Windows',
+        arch: 'amd64',
         os: 'ubuntu-latest',
-        platforms: 'windows/amd64,windows/arm64',
+        platforms: 'windows/amd64',
         files: '*/*-setup-*.exe',
-        count: 2,
+        count: 1,
+        artifact_name: 'desktop-Windows-amd64',
+        cache_scope: 'desktop-Windows-amd64',
       },
       {
-        name: 'Linux',
+        name: 'Windows (arm64)',
+        target_os: 'Windows',
+        arch: 'arm64',
         os: 'ubuntu-latest',
-        platforms: 'linux/amd64,linux/arm64',
+        platforms: 'windows/arm64',
+        files: '*/*-setup-*.exe',
+        count: 1,
+        artifact_name: 'desktop-Windows-arm64',
+        cache_scope: 'desktop-Windows-arm64',
+      },
+      {
+        name: 'Linux (amd64)',
+        target_os: 'Linux',
+        arch: 'amd64',
+        os: 'ubuntu-latest',
+        platforms: 'linux/amd64',
         files: '*/*.tar.gz */*.deb',
-        count: 4,
+        count: 2,
+        artifact_name: 'desktop-Linux-amd64',
+        cache_scope: 'desktop-Linux-amd64',
+      },
+      {
+        name: 'Linux (arm64)',
+        target_os: 'Linux',
+        arch: 'arm64',
+        os: 'ubuntu-latest',
+        platforms: 'linux/arm64',
+        files: '*/*.tar.gz */*.deb',
+        count: 2,
+        artifact_name: 'desktop-Linux-arm64',
+        cache_scope: 'desktop-Linux-arm64',
       },
     ],
   });
   assert.deepEqual(plan.artifactDirs, [
     'desktop-macOS-arm64',
     'desktop-macOS-amd64',
-    'desktop-Linux',
-    'desktop-Windows',
+    'desktop-Linux-amd64',
+    'desktop-Linux-arm64',
+    'desktop-Windows-amd64',
+    'desktop-Windows-arm64',
   ]);
   assert.deepEqual(plan.updateTargets, [
     'darwin-arm64',
@@ -77,25 +109,33 @@ test('resolveDesktopReleasePlan narrows RC/prerelease builds to linux/amd64, win
   assert.deepEqual(plan.buildMatrix, {
     include: [
       {
-        name: 'Windows',
+        name: 'Windows (amd64)',
+        target_os: 'Windows',
+        arch: 'amd64',
         os: 'ubuntu-latest',
         platforms: 'windows/amd64',
         files: '*/*-setup-*.exe',
         count: 1,
+        artifact_name: 'desktop-Windows-amd64',
+        cache_scope: 'desktop-Windows-amd64',
       },
       {
-        name: 'Linux',
+        name: 'Linux (amd64)',
+        target_os: 'Linux',
+        arch: 'amd64',
         os: 'ubuntu-latest',
         platforms: 'linux/amd64',
         files: '*/*.tar.gz */*.deb',
         count: 2,
+        artifact_name: 'desktop-Linux-amd64',
+        cache_scope: 'desktop-Linux-amd64',
       },
     ],
   });
   assert.deepEqual(plan.artifactDirs, [
     'desktop-macOS-arm64',
-    'desktop-Linux',
-    'desktop-Windows',
+    'desktop-Linux-amd64',
+    'desktop-Windows-amd64',
   ]);
   assert.deepEqual(plan.updateTargets, [
     'darwin-arm64',
@@ -165,7 +205,7 @@ test('CLI writes single-line GitHub outputs for RC and stable versions', () => {
     assert.equal(kv.full_matrix, 'false');
     assert.deepEqual(JSON.parse(kv.macos_arches), ['arm64']);
     assert.equal(JSON.parse(kv.build_matrix).include.length, 2);
-    assert.equal(kv.artifact_dirs, 'desktop-macOS-arm64 desktop-Linux desktop-Windows');
+    assert.equal(kv.artifact_dirs, 'desktop-macOS-arm64 desktop-Linux-amd64 desktop-Windows-amd64');
     assert.equal(kv.update_targets, 'darwin-arm64 linux-amd64 windows-amd64');
     assert.equal(kv.expected_manifests, '3');
 
@@ -263,10 +303,10 @@ function populateStagedAssets(rootDir, version, plan) {
     );
   }
 
-  const winDir = path.join(rootDir, 'staged', 'desktop-Windows');
-  fs.mkdirSync(path.join(winDir, 'packages'), { recursive: true });
-  fs.mkdirSync(path.join(winDir, 'manifests'), { recursive: true });
   for (const arch of plan.targets.windows) {
+    const winDir = path.join(rootDir, 'staged', `desktop-Windows-${arch}`);
+    fs.mkdirSync(path.join(winDir, 'packages'), { recursive: true });
+    fs.mkdirSync(path.join(winDir, 'manifests'), { recursive: true });
     const exe = `amdl-desktop-setup-${ver}-${arch}.exe`;
     const arc = `amdl-desktop-${ver}-windows-${arch}.tar.gz`;
     fs.writeFileSync(path.join(winDir, 'packages', exe), 'exe');
@@ -277,10 +317,10 @@ function populateStagedAssets(rootDir, version, plan) {
     );
   }
 
-  const linDir = path.join(rootDir, 'staged', 'desktop-Linux');
-  fs.mkdirSync(path.join(linDir, 'packages'), { recursive: true });
-  fs.mkdirSync(path.join(linDir, 'manifests'), { recursive: true });
   for (const arch of plan.targets.linux) {
+    const linDir = path.join(rootDir, 'staged', `desktop-Linux-${arch}`);
+    fs.mkdirSync(path.join(linDir, 'packages'), { recursive: true });
+    fs.mkdirSync(path.join(linDir, 'manifests'), { recursive: true });
     const tgz = `amdl-desktop-${ver}-linux-${arch}.tar.gz`;
     const deb = `amdl-desktop_${debVer}_${arch}.deb`;
     fs.writeFileSync(path.join(linDir, 'packages', tgz), 'tgz');
@@ -362,5 +402,26 @@ test('release.yml publish stage step accepts full 6-platform assets for stable a
     } finally {
       fs.rmSync(okDir, { recursive: true, force: true });
     }
+  }
+});
+
+test('Dockerfile.prebuilt runtime stage stays in sync with deploy/server/Dockerfile', () => {
+  const full = fs.readFileSync(path.join(repoRoot, 'deploy/server/Dockerfile'), 'utf8');
+  const prebuilt = fs.readFileSync(path.join(repoRoot, 'deploy/server/Dockerfile.prebuilt'), 'utf8');
+  const runtimeFrom = full.match(/^FROM\s+alpine:\S+/m);
+  assert.ok(runtimeFrom, 'deploy/server/Dockerfile must have alpine runtime stage');
+  assert.match(prebuilt, new RegExp(`^${runtimeFrom[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+  for (const directive of [
+    'apk add --no-cache ca-certificates tzdata su-exec',
+    'addgroup -g 1000 amdl',
+    'adduser -D -u 1000 -G amdl amdl',
+    'COPY configs/config.example.yaml configs/hooks.example.yaml /opt/amdl/',
+    'COPY deploy/server/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh',
+    'EXPOSE 18080',
+    'http://127.0.0.1:18080/api/v1/health',
+    'ENTRYPOINT ["docker-entrypoint.sh"]',
+  ]) {
+    assert.ok(full.includes(directive), `Dockerfile missing expected runtime directive: ${directive}`);
+    assert.ok(prebuilt.includes(directive), `Dockerfile.prebuilt missing expected runtime directive: ${directive}`);
   }
 });

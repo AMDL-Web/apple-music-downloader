@@ -54,6 +54,11 @@ on:
         required: false
         type: string
         default: ''
+      prebuilt_artifact:
+        description: 'Optional same-run workflow artifact (e.g. cli-dist) holding prebuilt linux/{amd64,arm64} tarballs'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -125,11 +130,65 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}-allinone,value=${{ steps.ref.outputs.tag }},enable=${{ !contains(steps.ref.outputs.tag, '-') }}
             type=raw,value=latest-allinone,enable=${{ (inputs.latest == true || (github.event_name == 'release' && !github.event.release.prerelease)) && !contains(steps.ref.outputs.tag, '-') }}
 
+      - name: Download prebuilt CLI binaries
+        if: inputs.prebuilt_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.prebuilt_artifact }}
+          path: prebuilt-archives
+
+      - name: Verify and extract prebuilt Linux binaries
+        if: inputs.prebuilt_artifact != ''
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -eu
+          for arch in amd64 arm64; do
+            base="amdl_${TAG}_linux_${arch}"
+            archive="${base}.tar.gz"
+            if [ ! -f "prebuilt-archives/${archive}" ]; then
+              echo "::error::missing prebuilt archive ${archive}"
+              exit 1
+            fi
+            (
+              cd prebuilt-archives
+              line=$(grep -E "[[:space:]]+${archive}\$" SHA256SUMS || true)
+              if [ -z "$line" ]; then
+                echo "::error::${archive} missing from SHA256SUMS"
+                exit 1
+              fi
+              printf '%s\n' "$line" | sha256sum -c -
+            )
+            mkdir -p "dist-prebuilt/linux_${arch}"
+            tar -xzf "prebuilt-archives/${archive}" -O "${base}/amdl" > "dist-prebuilt/linux_${arch}/amdl"
+            chmod 755 "dist-prebuilt/linux_${arch}/amdl"
+            test -s "dist-prebuilt/linux_${arch}/amdl"
+          done
+          rm -rf prebuilt-archives
+
       # Multi-arch (linux/amd64 + linux/arm64) pure-Go Alpine image. Because
       # Apple Music provisioning/auth/DRM now runs natively in-process, this
       # single multi-arch image is all-in-one and also receives the legacy
       # -allinone tags so existing NAS deployments upgrade seamlessly.
+      # When release.yml supplies cli-dist, package those already-compiled
+      # static binaries directly via Dockerfile.prebuilt to skip redundant Go
+      # compilation; manual/release-event runs still build from source via
+      # deploy/server/Dockerfile.
+      - name: Build and push (prebuilt binaries)
+        if: inputs.prebuilt_artifact != ''
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/server/Dockerfile.prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=release-runtime-multiarch
+          cache-to: type=gha,scope=release-runtime-multiarch,mode=max,ignore-error=true
+
       - name: Build and push
+        if: inputs.prebuilt_artifact == ''
         uses: docker/build-push-action@v7
         with:
           context: .

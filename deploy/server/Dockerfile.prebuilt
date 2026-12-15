@@ -1,0 +1,34 @@
+# Runtime-only Dockerfile used by release.yml via docker-publish.yml to package
+# the already-compiled CGO_ENABLED=0 linux/{amd64,arm64} binaries from cli-dist
+# without repeating `go mod download` and Go cross-compilation inside BuildKit.
+#
+# Keep every runtime directive in sync with the runtime stage of
+# deploy/server/Dockerfile (enforced by .github/scripts/desktop-release-matrix.test.mjs).
+FROM alpine:3.24
+
+ARG ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
+RUN sed -i "s#https\{0,1\}://dl-cdn\.alpinelinux\.org/alpine#${ALPINE_MIRROR}#" /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata su-exec \
+    && addgroup -g 1000 amdl \
+    && adduser -D -u 1000 -G amdl amdl
+
+WORKDIR /app
+
+COPY configs/config.example.yaml configs/hooks.example.yaml /opt/amdl/
+COPY deploy/server/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+ARG TARGETOS
+ARG TARGETARCH
+COPY dist-prebuilt/${TARGETOS}_${TARGETARCH}/amdl /app/amdl
+
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh /app/amdl \
+    && mkdir -p /app/configs /app/data/db /app/data/tmp /app/data/downloads \
+    && chown -R amdl:amdl /app \
+    && chmod 1777 /app/configs /app/data /app/data/db /app/data/tmp /app/data/downloads
+
+EXPOSE 18080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO /dev/null "http://127.0.0.1:18080/api/v1/health" || exit 1
+
+ENTRYPOINT ["docker-entrypoint.sh"]
