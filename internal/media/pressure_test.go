@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -670,10 +670,26 @@ func TestPressureRangePostSuppressionProbeAndPartialLoanSlowdown(t *testing.T) {
 func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 	t.Parallel()
 	payload := bytes.Repeat([]byte("abcd"), 512<<10) // 2 MiB
+	writeChunk0AndHold := func(w http.ResponseWriter, r *http.Request, hold <-chan struct{}) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload[:512<<10])
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+		}
+	}
+
+	exhaustDone := make(chan struct{})
+	defer close(exhaustDone)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rng := r.Header.Get("Range")
-		if rng == "" || strings.HasPrefix(rng, "bytes=0-") {
-			http.ServeContent(w, r, "track.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+		if r.Header.Get("Range") == "" {
+			writeChunk0AndHold(w, r, exhaustDone)
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -734,9 +750,8 @@ func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 	cancelCtx, cancel := context.WithCancel(t.Context())
 	var retriedOnce sync.Once
 	cancelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rng := r.Header.Get("Range")
-		if rng == "" || strings.HasPrefix(rng, "bytes=0-") {
-			http.ServeContent(w, r, "track.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+		if r.Header.Get("Range") == "" {
+			writeChunk0AndHold(w, r, cancelCtx.Done())
 			return
 		}
 		cancelled := true
