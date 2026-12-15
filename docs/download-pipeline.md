@@ -427,6 +427,11 @@ track list (`internal/media#libraryTrackPath`).
   names for both containers, e.g. `[ARTISTSORT, TITLESORT]`. The default empty
   list writes all available tags. Lyrics, artwork, naming, lyrics refreshes and
   existing files are independent. ALAC-to-FLAC migration preserves existing tags.
+  When `download.check_integrity` detects upstream Apple Music ALAC frame
+  corruption on a track, AMDL embeds a semicolon-delimited diagnostic tag
+  (`----:com.apple.iTunes:AlacBroken` in M4A, `ALACBROKEN` in FLAC, omitted on
+  clean tracks and non-ALAC codecs) using 0-based `#<frame>@<sec>:<verdict>`
+  coordinates; add `ALACBROKEN` to `download.disabled_tags` to opt out.
 - Optional `download.artist_separator` (empty by default) joins structured multi-artist
   lists in `{ArtistName}` and `{AlbumArtist}` output path templates as well as embedded
   M4A `©ART` and `aART` tags (for example `"; "` turns two credited artists into

@@ -187,7 +187,7 @@ func (a *App) backdrop() {
 
 // screenBackdrop is the light of what s shows. The queue's reaches past
 // the discs' blur, as home's does: its bar lets the light fade into the
-// list's ground (groundRise), which a band ending at the album page's
+// list's ground (GroundFeather), which a band ending at the album page's
 // height would cut across.
 func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
 	b := paletteBackdrop(k, a.screenPalette(s), s == ScreenHome)
@@ -967,8 +967,7 @@ func (a *App) queueScreen(_ bool) {
 				style.Left(0), style.Right(0), style.Bottom(0),
 				style.Height(queueGroundFeatherH),
 				style.MaxHeight(style.Percent(100)),
-				ui.GradientFill(groundRise()),
-			).PassThrough(true)
+			).PassThrough(true).Draw(widgets.GroundFeather(adaptiveInk.Ground))
 
 			ui.Show(hasQueueContent, func() {
 				hadShowcase := ui.Untrack(hasShowcase)
@@ -1552,25 +1551,6 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 // toolbar so the backdrop glow dissolves into opaque Ground over 160 DIPs with
 // zero top shelf or bottom seam.
 const queueGroundFeatherH = float32(160)
-
-// smootherstep is Ken Perlin's C2-continuous quintic curve (zero 1st and 2nd
-// derivatives at both endpoints) to prevent Mach-band creases on dark grounds.
-func smootherstep(t float32) float32 {
-	t = max(0, min(t, 1))
-	return t * t * t * (t*(t*6-15) + 10)
-}
-
-// groundRise is a single C2-continuous ramp from clear to opaque Ground where
-// the lit queue header meets the opaque queue stage.
-func groundRise() ui.LinearGradient {
-	const steps = 16
-	stops := make([]ui.GradientStop, 0, steps+1)
-	for i := range steps + 1 {
-		t := float32(i) / steps
-		stops = append(stops, ui.GradientStop{Color: adaptiveInk.Ground.Alpha(smootherstep(t)), At: t})
-	}
-	return ui.LinearGradient{Angle: 180, Stops: stops}
-}
 
 // jobRow is one job of the queue: cover, names, stage bar with counts,
 // status pill, and a menu.

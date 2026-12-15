@@ -24,7 +24,10 @@ func TestEmbeddedTagExclusions(t *testing.T) {
 		AlbumRelease: "2026-01-02", ReleaseDate: "2025-12-01", Copyright: "Rights", RecordLabel: "Label",
 		ISRC: "AA1234567890", UPC: "123456", ContentRating: "clean",
 	}
-	const lyrics = "words"
+	const (
+		lyrics     = "words"
+		alacBroken = "result=damaged; noEnd=1; hidden=0; oversize=0; frames=10; escapes=2; format=16/44100; bad=#0@0.000:noEnd; endTagRepair=on; by=amdl"
+	)
 	path := filepath.Join(t.TempDir(), "sample.m4a")
 	if err := os.WriteFile(path, metadataTestMP4(bytes.Repeat([]byte("audio"), 128), false), 0600); err != nil {
 		t.Fatal(err)
@@ -36,18 +39,18 @@ func TestEmbeddedTagExclusions(t *testing.T) {
 		}
 		return values
 	}
-	want := group(buildFLACTags(cfg.Download, song, lyrics))
+	want := group(buildFLACTagsWithExtras(cfg.Download, song, lyrics, alacBroken))
 	check := func(disabled []string) {
 		t.Helper()
 		cfg.Download.DisabledTags = disabled
-		if err := newMP4Processor(cfg).writeMetadata(t.Context(), path, song, lyrics, nil); err != nil {
+		if err := newMP4Processor(cfg).writeMetadataWithExtras(t.Context(), path, song, lyrics, nil, replayGainTags{}, alacBroken); err != nil {
 			t.Fatal(err)
 		}
 		migrated, _, _, err := readMP4MetadataAsFLAC(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := encodeVorbisCommentPayload(flacVendorString, buildFLACTags(cfg.Download, song, lyrics))
+		raw, err := encodeVorbisCommentPayload(flacVendorString, buildFLACTagsWithExtras(cfg.Download, song, lyrics, alacBroken))
 		if err != nil {
 			t.Fatal(err)
 		}

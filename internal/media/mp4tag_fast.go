@@ -67,6 +67,11 @@ func writeMP4MetadataContext(ctx context.Context, path string, tags ammp4.TrackT
 			tags.CatalogID, atom = 0, "cnID"
 		case "ITUNESADVISORY":
 			tags.Advisory, atom = 0, "rtng"
+		case flacALACBrokenKey:
+			delete(tags.Custom, mp4ALACBrokenKey)
+			delete(tags.Custom, key)
+			opts.ReplaceCustomKeys = append(opts.ReplaceCustomKeys, mp4ALACBrokenKey)
+			continue
 		default:
 			delete(tags.Custom, key)
 			delete(tags.MultiCustom, key)

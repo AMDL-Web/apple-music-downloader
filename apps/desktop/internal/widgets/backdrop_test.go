@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -30,9 +31,9 @@ func TestTheMixedLightKeepsItsHue(t *testing.T) {
 	}
 }
 
-// The light's slow gradients show no steps: across the deep disc's edge
-// and down the light under it, on a dark ground, no level holds for more
-// than a few pixels, as levels quantized without a dither hold for tens.
+// A channel near an exact integer can legitimately stay there for a long
+// run. Check the mean against the unrounded light across the discs' overlap,
+// and reject extra grain that pushes pixels outside the two nearest levels.
 func TestTheLightShowsNoSteps(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -41,27 +42,60 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(b.Ground)).Children(func() { b.Show() })
 	}, 360, 140)
+	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.Frame()
 	img := tt.Image()
-	for _, line := range []struct {
-		name           string
-		x0, y0, dx, dy int
-		n              int
-	}{{"across the deep disc's edge", 10, 40, 1, 0, 240}, {"down the light", 340, 10, 0, 1, 120}} {
-		for ch := range 3 {
-			longest, run, prev := 0, 0, -1
-			for i := range line.n {
-				v := int(img.Pix[img.PixOffset(line.x0+i*line.dx, line.y0+i*line.dy)+ch])
-				if v == prev {
-					run++
-				} else {
-					run = 1
+	light, deep := b.discs()
+	rgb := func(c s.Color) [3]float64 {
+		return [3]float64{float64(c.R), float64(c.G), float64(c.B)}
+	}
+	base, first, second := rgb(b.Ground), rgb(light), rgb(deep)
+	coverage := func(dx, dy, radius float64) float64 {
+		d := math.Hypot(dx, dy) - radius + glowSigmaDIPs*glowSigmaDIPs/(2*radius)
+		return 0.5 * math.Erfc(d/(glowSigmaDIPs*math.Sqrt2))
+	}
+	for x := 10; x < 350; x++ {
+		var sum [3]float64
+		for y := 8; y < 136; y++ {
+			px, py := float64(x)+0.5, float64(y)+0.5
+			a := float64(light.A) / 255 * coverage(px-lightX, py-lightY, lightR)
+			d := float64(deep.A) / 255 * coverage(px-(360-deepRight), py-deepY, deepR)
+			for ch := range sum {
+				want := (base[ch]*(1-a)+first[ch]*a)*(1-d) + second[ch]*d
+				diff := float64(img.Pix[img.PixOffset(x, y)+ch]) - want
+				if math.Abs(diff) > 1.001 {
+					t.Fatalf("channel %d at (%d,%d) off by %.3f levels, want %.3f", ch, x, y, diff, want)
 				}
-				longest, prev = max(longest, run), v
+				sum[ch] += diff
 			}
-			if longest > 4 {
-				t.Errorf("channel %d holds a level for %d pixels %s", ch, longest, line.name)
+		}
+		for ch, total := range sum {
+			if math.Abs(total/128) > 0.1 {
+				t.Fatalf("column %d channel %d mean off by %.3f levels", x, ch, total/128)
+			}
+		}
+	}
+}
+
+// A screen in flight can render into a transparent layer. Its feather must
+// still let the album light behind that layer show through.
+func TestGroundFeatherPreservesLayerAlpha(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(s.Transparent))
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(GroundFeather(s.Hex("#f6f7fa")))
+	}, 64, 101)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.Frame()
+	img := tt.Image()
+	for y, alpha := range map[int]int{0: 0, 50: 128, 100: 255} {
+		for x := range 64 {
+			p := img.RGBAAt(x, y)
+			if math.Abs(float64(p.A)-float64(alpha)) > 1 || max(p.R, p.G, p.B) > p.A {
+				t.Fatalf("pixel (%d,%d) = %v, want premultiplied color and alpha near %d", x, y, p, alpha)
 			}
 		}
 	}

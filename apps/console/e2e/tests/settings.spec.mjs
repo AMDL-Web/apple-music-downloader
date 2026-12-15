@@ -181,7 +181,7 @@ test('embedded tag exclusions persist independently and can be cleared', async (
   await tag('TITLESORT').uncheck();
   await toggle.click();
   await expect(tag('TITLESORT')).toBeHidden();
-  await expect(toggle).toContainText('27 / 29');
+  await expect(toggle).toContainText('28 / 30');
   await save();
   await expect(tag('ARTISTSORT')).not.toBeChecked();
   await expect(tag('TITLESORT')).not.toBeChecked();

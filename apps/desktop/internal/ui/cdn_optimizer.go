@@ -48,9 +48,9 @@ func (a *App) mediaCDNAutoHelp() string {
 }
 
 var (
-	cdnHeightSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond}}
-	cdnFadeAnim     = ui.Animation{Duration: 220 * time.Millisecond, Ease: revealEase}
-	cdnBarSpring    = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
+	cdnHeightAnim = ui.Animation{Duration: revealOutDuration, Ease: revealEase}
+	cdnFadeAnim   = ui.Animation{Duration: revealOutDuration, Ease: revealEase}
+	cdnBarSpring  = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
 )
 
 func (a *App) currentMediaCDNValue() string {
@@ -320,9 +320,10 @@ func (a *App) watchMediaCDNResults(open, off func() bool) {
 // measured-edge table directly beneath the download.media_cdn_ip field.
 //
 // Height changes (open/close, live node arrival, running->completed transition,
-// and node-table disclosure) are driven continuously by a critically damped
-// height spring, and the progress bar glides via an independent velocity-
-// preserving spring rather than tearing down on every poll snapshot.
+// and node-table disclosure) follow a bounded revealEase curve aligned to
+// physical pixels so sibling rows below land directly in lockstep without an
+// exponential spring tail stall, and the progress bar glides via an independent
+// velocity-preserving spring rather than tearing down on every poll snapshot.
 func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 	c := ui.Current()
 	motionOn := func() bool {
@@ -344,7 +345,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 		initOpen = 1
 	}
 	openProg := ui.NewAnimated(initOpen, cdnFadeAnim)
-	heightAnim := ui.NewAnimated(0, cdnHeightSpring)
+	heightAnim := ui.NewAnimated(0, cdnHeightAnim)
 	barProg := ui.NewAnimated(0, cdnBarSpring)
 
 	// Track whether heightAnim has snapped to its initial open layout height
@@ -396,7 +397,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 		} else {
 			if motionOn() {
 				openProg.Animate(0, a.tune.slowed(cdnFadeAnim))
-				heightAnim.Animate(0, a.tune.slowed(cdnHeightSpring))
+				heightAnim.Animate(0, a.tune.slowed(cdnHeightAnim))
 			} else {
 				openProg.Jump(0)
 				heightAnim.Jump(0)
@@ -424,7 +425,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 				if h < 0 {
 					h = 0
 				}
-				return style.Px(h)
+				return style.Px(snapAnimatedHeight(c, h, heightAnim.Target()))
 			}),
 		)
 		clip.Children(func() {
@@ -451,7 +452,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 					return
 				}
 				if math.Abs(float64(heightAnim.Target()-h)) > 0.5 || math.Abs(float64(heightAnim.Peek()-h)) > 0.5 {
-					heightAnim.Animate(h, a.tune.slowed(cdnHeightSpring))
+					heightAnim.Animate(h, a.tune.slowed(cdnHeightAnim))
 				}
 			})
 

@@ -68,14 +68,15 @@ type JobPayload struct {
 
 // ItemPayload is one track as hooks see it. OutputPath is absolute.
 type ItemPayload struct {
-	ID         string `json:"id"`
-	Title      string `json:"title,omitempty"`
-	Artist     string `json:"artist,omitempty"`
-	Album      string `json:"album,omitempty"`
-	Status     string `json:"status"`
-	Codec      string `json:"codec,omitempty"`
-	OutputPath string `json:"output_path,omitempty"`
-	Error      string `json:"error,omitempty"`
+	ID         string             `json:"id"`
+	Title      string             `json:"title,omitempty"`
+	Artist     string             `json:"artist,omitempty"`
+	Album      string             `json:"album,omitempty"`
+	Status     string             `json:"status"`
+	Codec      string             `json:"codec,omitempty"`
+	OutputPath string             `json:"output_path,omitempty"`
+	ALACDamage *domain.ALACDamage `json:"alac_damage,omitempty"`
+	Error      string             `json:"error,omitempty"`
 }
 
 func jobPayload(job domain.Job) JobPayload {
@@ -94,7 +95,8 @@ func itemPayloads(items []domain.JobItem) []ItemPayload {
 	for _, item := range items {
 		out = append(out, ItemPayload{
 			ID: item.ID, Title: item.Title, Artist: item.Artist, Album: item.Album,
-			Status: string(item.Status), Codec: item.Codec, OutputPath: domain.AbsolutePath(item.OutputPath), Error: item.Error,
+			Status: string(item.Status), Codec: item.Codec, OutputPath: domain.AbsolutePath(item.OutputPath),
+			ALACDamage: item.ALACDamage.Clone(), Error: item.Error,
 		})
 	}
 	return out

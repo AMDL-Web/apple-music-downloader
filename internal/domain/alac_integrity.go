@@ -7,10 +7,18 @@ import (
 )
 
 // MaxALACDamageFrameIndices caps how many 1-based packet indices are stored in
-// ALACDamage.FrameIndices so a severely corrupted file cannot bloat SQLite rows
-// or SSE payloads while still capturing all indices of real Apple Music tracks
-// (which typically exhibit 1-10 damaged escape frames).
-const MaxALACDamageFrameIndices = 32
+// ALACDamage.FrameIndices and ALACDamage.DamagedFrames so a severely corrupted
+// file cannot bloat SQLite rows, SSE payloads, or embedded tags while matching
+// the cross-tool 50-frame cap (am-hook / Hiro / AMDL).
+const MaxALACDamageFrameIndices = 50
+
+// ALACDamagedFrame records one damaged or patched ALAC packet in ascending
+// stream order. Index is 1-based (matching ALACDamage.FrameIndices); Verdict
+// uses the cross-tool vocabulary ("noEnd", "hidden", or "oversize").
+type ALACDamagedFrame struct {
+	Index   int    `json:"index"`
+	Verdict string `json:"verdict"`
+}
 
 // ALACDamage records Apple Music server-side ALAC escape-frame tail corruption
 // detected while inspecting or normalizing a downloaded ALAC track.
@@ -39,9 +47,26 @@ type ALACDamage struct {
 	// FrameIndices lists up to MaxALACDamageFrameIndices 1-based packet indices
 	// of affected frames in ascending order.
 	FrameIndices []int `json:"frame_indices,omitempty"`
+	// DamagedFrames lists up to MaxALACDamageFrameIndices affected packets with
+	// their 1-based index and per-frame verdict ("noEnd", "hidden", "oversize").
+	DamagedFrames []ALACDamagedFrame `json:"damaged_frames,omitempty"`
+	// TotalFrames is the total number of ALAC packets inspected in the track.
+	TotalFrames int `json:"total_frames,omitempty"`
+	// EscapeFrames is the total number of uncompressed ALAC escape frames
+	// inspected (both undamaged and damaged).
+	EscapeFrames int `json:"escape_frames,omitempty"`
+	// OversizeFrames is the number of non-escape packets exceeding one raw PCM
+	// frame buffer that required tail normalization.
+	OversizeFrames int `json:"oversize_frames,omitempty"`
 	// SamplesPerFrame is MaxSamplesPerFrame from the ALAC magic cookie
 	// (typically 4096), used together with sample rate to estimate timestamps.
 	SamplesPerFrame uint32 `json:"samples_per_frame,omitempty"`
+	// PackagedAt is the UTC RFC 3339 creation timestamp from the source
+	// moov/mvhd box when present.
+	PackagedAt string `json:"packaged_at,omitempty"`
+	// Packager is the software identifier from the source moov/udta/swre box
+	// when present.
+	Packager string `json:"packager,omitempty"`
 }
 
 // HasDamage reports whether d records any damaged or patched ALAC frames.
@@ -82,6 +107,9 @@ func (d *ALACDamage) Clone() *ALACDamage {
 	cp := *d
 	if len(d.FrameIndices) > 0 {
 		cp.FrameIndices = append([]int(nil), d.FrameIndices...)
+	}
+	if len(d.DamagedFrames) > 0 {
+		cp.DamagedFrames = append([]ALACDamagedFrame(nil), d.DamagedFrames...)
 	}
 	return &cp
 }

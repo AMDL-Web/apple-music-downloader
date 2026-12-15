@@ -553,9 +553,8 @@ func meter(used float64, h float32) {
 	ui.Row().Style(style.Height(h), style.Radius(radiusFull), style.Background(adaptiveInk.Track), style.Overflow(style.Clip)).Children(func() {
 		// Rows do not stretch their children's height: each part sets it.
 		if used > 0 {
-			ui.Box().Style(style.Grow(float32(used)), style.Height(h), style.Radius(radiusFull), ui.GradientFill(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
-				{Color: style.Hex("#8a6a3e"), At: 0}, {Color: style.Hex("#e2c08a"), At: 1},
-			}}))
+			ui.Box().Style(style.Grow(float32(used)), style.Height(h), style.Radius(radiusFull),
+				ui.GradientFill(ui.LinearGradient{From: style.Hex("#8a6a3e"), To: style.Hex("#e2c08a"), Angle: 90}))
 		}
 		if used < 1 {
 			ui.Box().Style(style.Grow(float32(1-used)), style.Height(h))

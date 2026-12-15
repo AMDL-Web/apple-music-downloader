@@ -99,7 +99,7 @@ func (a *App) flightCopies() {
 					return mixResolved(fg, style.Hex("#2a2210"), g, a.isDark(c))
 				}
 				box := ui.Row().Key("tag-copy").Style(
-					style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true),
+					stTagBase,
 					style.Position(style.Absolute),
 					style.Left(func() style.Length {
 						_ = a.sig.fly.Get()
@@ -116,23 +116,7 @@ func (a *App) flightCopies() {
 						return style.Px(lerp(f.src[partTag].box.W, f.tag.box.W, f.tagExpand()))
 					}),
 					style.Overflow(style.Clip),
-					style.Dynamic(func() style.Attr {
-						g, fg := goldAndFg()
-						var attrs []style.Attr
-						if g > 0 {
-							attrs = append(attrs, ui.GradientFill(ui.LinearGradient{
-								Stops: []ui.GradientStop{
-									{Color: style.Hex("#c9b27a").Alpha(g), At: 0},
-									{Color: style.Hex("#e9d7a6").Alpha(g), At: 1},
-								},
-								Angle: 90,
-							}))
-						}
-						if g < 1 {
-							attrs = append(attrs, style.BorderWidth(1), style.BorderColor(fg.Alpha(0.3*(1-g))))
-						}
-						return style.Of(attrs...)
-					}),
+					style.Dynamic(func() style.Attr { return tagSurface(goldAndFg()) }),
 				)
 				box.Children(func() {
 					// Clip inside the pill's horizontal padding (leaving 2 DIP

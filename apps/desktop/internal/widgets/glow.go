@@ -6,12 +6,18 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// glow draws the backdrop: its two discs as a Gaussian blur of Sigma DIPs
-// shows them, over the ground, worked out in floating point for each
-// pixel and quantized once, with a dither of a level or less. MyGo blurs
-// in eight bits a channel at each step and dithers nothing, which shows
-// the backdrop's slow gradients as steps, contour lines on a dark ground,
-// whatever the display's depth.
+// Custom shaders bypass MyGo's gradient paint. Match the fork's half-level
+// dither at the destination pixel, preserving premultiplied RGB and alpha.
+const backdropOutput = `
+func finishBackdrop(c vec4, pixel vec2) vec4 {
+	n := (fract(52.982919 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5) / 255
+	room := min(c.rgb, vec3(c.a) - c.rgb)
+	return vec4(c.rgb + clamp(vec3(n), -room, room), c.a)
+}
+`
+
+// Keep both Gaussian discs in one pass. Drawing two translucent gradients
+// separately would round the first disc before mixing in the second.
 var glow = shader.MustCompile(`package main
 
 var Ground vec4
@@ -38,22 +44,13 @@ func cover(p vec2, disc vec3) float {
 	return 0.5 * e
 }
 
-// noise is interleaved gradient noise, from 0 to 1, still from frame to
-// frame.
-func noise(p vec2) float {
-	return fract(52.982919 * fract(dot(p, vec2(0.06711056, 0.00583715))))
-}
-
 func Fragment(dst vec4, pos vec2) vec4 {
 	c := Ground.rgb
 	c = mix(c, Light.rgb, Light.a*cover(pos, LightDisc))
 	c = mix(c, Deep.rgb, Deep.a*cover(pos, DeepDisc))
-	// A dither of up to a level either way, spread evenly: neighbours
-	// across and down differ the most, so no level holds for long.
-	n := 2*noise(dst.xy) - 1
-	return vec4(c+n/255, 1)
+	return finishBackdrop(vec4(c, 1), dst.xy)
 }
-`)
+` + backdropOutput)
 
 var (
 	glowGround    = glow.Uniform("Ground")
@@ -73,19 +70,46 @@ const (
 	glowSigmaDIPs           = 70
 )
 
-// drawGlow fills r with the backdrop's discs in light and deep over
-// ground, resolving any themed colors against the active painter theme.
-func drawGlow(p *ui.Painter, r ui.Rect, ground, light, deep s.Color) {
-	th := p.Theme()
+// Keep the uniforms on the layer while its palette animates. Values.Color
+// resolves themed colors against the painter's active theme at draw time.
+func (b *backdropPaint) drawGlow() func(*ui.Painter, ui.Rect) {
 	v := glow.NewValues()
-	setColor(v, glowGround, th.Resolve(ground))
-	setColor(v, glowLight, th.Resolve(light))
-	setColor(v, glowDeep, th.Resolve(deep))
-	v.Vec3(glowLightDisc, lightX, lightY, lightR).Vec3(glowDeepDisc, r.W-deepRight, deepY, deepR).Float(glowSigma, glowSigmaDIPs)
-	glow.Draw(p, r, shader.Options{Values: v})
+	v.Vec3(glowLightDisc, lightX, lightY, lightR).Float(glowSigma, glowSigmaDIPs)
+	return func(p *ui.Painter, r ui.Rect) {
+		if b.flat || (b.light.A == 0 && b.deep.A == 0) {
+			return
+		}
+		v.Color(glowGround, b.ground).Color(glowLight, b.light).Color(glowDeep, b.deep)
+		v.Vec3(glowDeepDisc, r.W-deepRight, deepY, deepR)
+		glow.Draw(p, r, shader.Options{Values: v})
+	}
 }
 
-// setColor sets u to c's components, from 0 to 1.
-func setColor(v *shader.Values, u shader.Uniform, c s.Color) {
-	v.Vec4(u, float32(c.R)/255, float32(c.G)/255, float32(c.B)/255, float32(c.A)/255)
+// A translucent gradient over a similar color can lose a level when the
+// GPU rounds the two sides of the blend separately. Mix with the backdrop
+// in float, then quantize. In an isolated transition layer the backdrop
+// can be transparent: leave it for the layer compositor in that case.
+var feather = shader.MustCompile(`package main
+
+var Ground vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	t := clamp(pos.y/rectSize().y, 0, 1)
+	// Smootherstep has zero slope and curvature at both joins.
+	a := t*t*t*(t*(6*t-15)+10)
+	bg := backdropAt(pos)
+	if bg.a < 1 {
+		return finishBackdrop(Ground*a, dst.xy)
+	}
+	return finishBackdrop(mix(bg, Ground, a), dst.xy)
+}
+` + backdropOutput)
+
+// GroundFeather draws a vertical fade into an opaque ground, anchored to
+// the current box even while its height changes.
+func GroundFeather(ground s.Color) func(*ui.Painter, ui.Rect) {
+	v := feather.NewValues().Color(feather.Uniform("Ground"), ground)
+	return func(p *ui.Painter, r ui.Rect) {
+		feather.Draw(p, r, shader.Options{Values: v})
+	}
 }

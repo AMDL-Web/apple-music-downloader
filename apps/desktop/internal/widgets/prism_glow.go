@@ -30,10 +30,6 @@ func softBlob(p vec2, center vec2, radius vec2) float {
 	return exp(-1.65 * r2)
 }
 
-func noise(p vec2) float {
-	return fract(52.982919 * fract(dot(p, vec2(0.06711056, 0.00583715))))
-}
-
 func Fragment(dst vec4, pos vec2) vec4 {
 	// Normalize coordinates to [0, 1] and apply a gentle low-frequency domain
 	// warp so the light pools billow organically instead of reading as circles.
@@ -81,10 +77,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	c = mix(c, C2.rgb, mAmber)
 	c = mix(c, C3.rgb, mMint)
 
-	n := 2*noise(dst.xy) - 1
-	return vec4(c+n/255, 1)
+	return finishBackdrop(vec4(c, 1), dst.xy)
 }
-`)
+` + backdropOutput)
 
 var (
 	prismGround = prismGlow.Uniform("Ground")
@@ -118,6 +113,7 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 	const initialPhase = float32(2.4)
 	phase := initialPhase
 	lastTick := time.Time{}
+	v := prismGlow.NewValues()
 
 	layer := ui.Box().Key("prism-backdrop").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -125,17 +121,13 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		th := p.Theme()
 		aRose, aIndigo, aAmber, aMint := float32(0.18), float32(0.20), float32(0.12), float32(0.15)
-		if !th.Dark {
+		if !p.Theme().Dark {
 			aRose, aIndigo, aAmber, aMint = 0.13, 0.14, 0.11, 0.11
 		}
-		v := prismGlow.NewValues()
-		setColor(v, prismGround, th.Resolve(ground))
-		setColor(v, prismC0, IconRose.Alpha(aRose))
-		setColor(v, prismC1, IconIndigo.Alpha(aIndigo))
-		setColor(v, prismC2, IconAmber.Alpha(aAmber))
-		setColor(v, prismC3, IconMint.Alpha(aMint))
+		v.Color(prismGround, ground)
+		v.Color(prismC0, IconRose.Alpha(aRose)).Color(prismC1, IconIndigo.Alpha(aIndigo))
+		v.Color(prismC2, IconAmber.Alpha(aAmber)).Color(prismC3, IconMint.Alpha(aMint))
 		v.Vec2(prismSize, r.W, r.H).Float(prismTime, phase)
 		prismGlow.Draw(p, r, shader.Options{Values: v})
 	})

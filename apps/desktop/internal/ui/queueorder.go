@@ -228,7 +228,7 @@ func (a *App) upNext(compact func() bool) {
 		})
 
 		box := ui.Box().Key("up-next-rows").Ref(&d.rows).Style(
-			style.Height(func() style.Length { return style.Px(boxH.Get()) }),
+			style.Height(func() style.Length { return style.Px(snapAnimatedHeight(c, boxH.Get(), boxH.Target())) }),
 			style.Overflow(func() style.OverflowMode {
 				_ = a.sig.revQueueDrag.Get()
 				if d.item != "" || d.landed != "" {
