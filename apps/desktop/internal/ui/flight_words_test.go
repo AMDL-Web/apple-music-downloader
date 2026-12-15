@@ -43,6 +43,73 @@ func seedCosmicPrincessJob(a *App) string {
 	return jobID
 }
 
+func TestSingleLineTitleHandoffKeepsAdvance(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Screen = ScreenQueue
+	id := seedCosmicPrincessJob(a)
+	const title = "Still Still Stellar"
+	a.Store.Job(id).Title = title
+	a.Sync()
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(2)
+	tt.Frame()
+	a.openingFrom(heroFrom(a.Store.Job(id)))
+	a.OpenJob(id)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{ID: "1800000001", Title: title, ArtistName: a.Store.Job(id).By(), Storefront: "cn"}
+	a.Sync()
+	for _, opening := range []bool{true, false} {
+		if !opening {
+			a.Back()
+		}
+		tt.Frame()
+		checked := false
+		for range 60 {
+			tt.Frame()
+			f := &a.fly
+			if !f.moving {
+				break
+			}
+			k := f.travel()
+			if k < 0.2 || k > 0.8 || f.paired[partTitle] != morphs {
+				continue
+			}
+			if k != 0.5 && f.own[partTitle] != (k > 0.5) {
+				t.Fatalf("wrong native title layer at t=%.3f (opening=%v)", k, opening)
+			}
+			src, dst := f.src[partTitle], f.texts[partTitle]
+			c := a.uiCtx()
+			advance := func(size float32) float32 {
+				return c.ShapeText(title, displayStyleFor(title, size), 0).Width
+			}
+			w0, w1 := advance(src.size), advance(dst.size)
+			for _, useDst := range []bool{false, true} {
+				pose := morphTextPose(c, src, dst, k, useDst)
+				w := w0
+				if useDst {
+					w = w1
+				}
+				if pose.Scale != 0 {
+					w *= pose.Scale
+				}
+				if pose.ScaleX != 0 {
+					w *= pose.ScaleX
+				}
+				if delta := w - lerp(w0, w1, k); math.Abs(float64(delta)) > 0.01 {
+					t.Fatalf("title advance drifted %.2f DIP at t=%.3f (dst=%v)", delta, k, useDst)
+				}
+			}
+			checked = true
+		}
+		if !checked {
+			t.Fatalf("missing title handoff (opening=%v)", opening)
+		}
+	}
+}
+
 func runWordMorphTitleZeroPopCheck(t *testing.T, locale string) {
 	t.Helper()
 

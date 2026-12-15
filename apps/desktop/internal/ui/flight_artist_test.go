@@ -144,6 +144,15 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 func TestHeroArtistFlightNeverRunsWordMorph(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
+	for _, tc := range []struct{ width, scale float32 }{{1060, 1}, {1280, 2}} {
+		t.Run(fmt.Sprintf("%.0f@%.0fx", tc.width, tc.scale), func(t *testing.T) {
+			checkLongArtistFlight(t, tc.width, tc.scale)
+		})
+	}
+}
+
+func checkLongArtistFlight(t *testing.T, width, scale float32) {
+	t.Helper()
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = "light"
 	a.PageMotion = true
@@ -151,8 +160,8 @@ func TestHeroArtistFlightNeverRunsWordMorph(t *testing.T) {
 	a.Screen = ScreenQueue
 	seedLongArtistJob(a, domain.JobCompleted, true)
 
-	tt := ui.NewTester(a.View, 1280, 800)
-	tt.SetScale(1)
+	tt := ui.NewTester(a.View, width, 800)
+	tt.SetScale(scale)
 	tt.SetDark(false)
 	tt.Frame()
 	tt.Frame()
@@ -167,32 +176,51 @@ func TestHeroArtistFlightNeverRunsWordMorph(t *testing.T) {
 
 	tt.Frame()
 	tt.Frame()
-	sawOpenFlight := false
-	for range 12 {
-		tt.Advance(25 * time.Millisecond)
-		if a.fly.moving && a.fly.paired[partArtist] == morphs {
-			sawOpenFlight = true
-			if a.fly.words[partArtist] != nil {
-				t.Fatalf("open flight activated wordMorph on partArtist at q=%.3f", a.fly.q)
-			}
-			if a.fly.own[partArtist] {
-				t.Fatalf("open flight unexpectedly switched partArtist to own at q=%.3f", a.fly.q)
-			}
-		}
-	}
-	if !sawOpenFlight {
-		t.Fatalf("expected opening flight to morph partArtist")
-	}
-
-	// Settle at Album Page, then fly Back to Queue.
-	for range 20 {
-		tt.Advance(50 * time.Millisecond)
+	var lastMoving *image.RGBA
+	var artist ui.Rect
+	for range 50 {
+		tt.Frame()
 		if !a.fly.moving {
 			break
 		}
+		if a.fly.paired[partArtist] != morphs {
+			continue
+		}
+		if a.fly.words[partArtist] != nil || a.fly.own[partArtist] {
+			t.Fatalf("expected a single resized artist copy at q=%.3f", a.fly.q)
+		}
+		k := a.fly.travel()
+		if k > 0 && k < 1 {
+			src, dst := a.fly.src[partArtist].box, a.fly.texts[partArtist].box
+			if delta := a.fly.artistCopy.Bounds().W - lerp(src.W, dst.W, k); math.Abs(float64(delta)) > 1 {
+				t.Fatalf("artist left its allotted width at t=%.3f by %.2f DIP", k, delta)
+			}
+		}
+		if k == 1 && lastMoving == nil {
+			artist = a.fly.texts[partArtist].box
+			lastMoving = tt.Image()
+		}
 	}
+
+	if lastMoving == nil || a.fly.moving {
+		t.Fatal("missing artist landing frame")
+	}
+	rest := tt.Image()
+	check := func(phase string, im *image.RGBA) {
+		t.Helper()
+		mad, peak := regionMAD(im, rest, int(artist.X*scale), int((artist.X+artist.W)*scale), int(artist.Y*scale), int((artist.Y+artist.H)*scale))
+		if mad > 1.5 || peak > 24 {
+			t.Errorf("%s: truncated artist changed at rest (MAD=%.2f peak=%d)", phase, mad, peak)
+		}
+	}
+	check("open", lastMoving)
 	a.Back()
 	tt.Frame()
+	tt.Frame()
+	if a.fly.travel() != 1 || !a.fly.moving {
+		t.Fatal("missing first close frame")
+	}
+	check("close", tt.Image())
 	sawCloseFlight := false
 	for range 20 {
 		tt.Advance(25 * time.Millisecond)
