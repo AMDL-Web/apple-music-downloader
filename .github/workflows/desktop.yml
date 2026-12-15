@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: ''
+      full_desktop_matrix:
+        description: 'Build the full 6-platform desktop matrix even for prereleases/RCs'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -60,6 +65,11 @@ on:
         type: string
       upload:
         description: 'Upload to the existing GitHub Release of that version, built from its tag'
+        required: false
+        type: boolean
+        default: false
+      full_desktop_matrix:
+        description: 'Build the full 6-platform desktop matrix even for prereleases/RCs'
         required: false
         type: boolean
         default: false
@@ -98,6 +108,7 @@ jobs:
         id: matrix
         env:
           VERSION: ${{ inputs.version }}
+          FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
         run: node .github/scripts/desktop-release-matrix.mjs
 
       - name: Probe self-hosted macOS runner availability

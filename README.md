@@ -103,13 +103,14 @@ On other distros, unpack `amdl-desktop-<version>-linux-<arch>.tar.gz` (`amd64` o
 
 ### 3. Docker Compose (NAS / server)
 
-Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) to an empty directory and start the container:
+Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) to an empty directory, create `./data/downloads` first so Docker does not auto-create it as `root:root`, and start the container:
 
 ```bash
+mkdir -p data/downloads
 docker compose up -d
 ```
 
-Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID. Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
+Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID (you can also opt into the Beta WASM desktop console at `/wasm/` from the Console banner or Settings). Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, prerelease tag, `/wasm/`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
 
 > **Upgrading:** Coming from `1.x`? Back up your SQLite DB and read [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md) first.
 

@@ -103,13 +103,14 @@ sudo apt install ./amdl-desktop_<version>_amd64.deb
 
 ### 3. Docker Compose（NAS / 服务器）
 
-将 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) 复制到空目录后直接启动：
+将 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) 复制到空目录，先创建 `./data/downloads`（避免 Docker 自动以 `root:root` 创建导致无写权限），再启动容器：
 
 ```bash
+mkdir -p data/downloads
 docker compose up -d
 ```
 
-打开 `http://localhost:18080/`，进入 **Settings › Account** 直接登录 Apple ID 即可。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、反向代理及 Cloudflare WARP 部署说明见 [docs/deployment.md](docs/deployment.md)。
+打开 `http://localhost:18080/`，进入 **Settings › Account** 直接登录 Apple ID 即可（也可在控制台顶部横幅或设置中按需启用 `/wasm/` Beta 桌面控制台）。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、预览版镜像 tag、`/wasm/`、反向代理及 Cloudflare WARP 部署说明见 [docs/deployment.md](docs/deployment.md)。
 
 > **升级提示：** 从 `1.x` 升级前请先备份 SQLite 数据库并阅读 [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md)。
 
