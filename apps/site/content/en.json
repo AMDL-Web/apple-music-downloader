@@ -187,7 +187,7 @@
     },
     "console": {
       "tab": "Web console",
-      "caption": "Served at `/console/` with zero client install (`462 KiB` pre-compressed gzip), guided library migrations, account device management, and balanced 2×2 hook presets.",
+      "caption": "Served at `/console/` (`476 KiB` pre-compressed gzip), plus optional `/wasm/` Beta UI, guided migrations, account devices, and 2×2 hook presets.",
       "doc": "Read console docs",
       "label": "Web console Overview page with one failed link under Needs attention, three albums downloading as cards tinted in their cover colors, and one queued link."
     },
