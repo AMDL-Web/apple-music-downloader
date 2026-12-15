@@ -5,11 +5,12 @@ name: Release
 #
 # Tracks:
 #   - Stable (vX.Y.Z): reuses CI when the exact commit already has a completed
-#     GitHub Actions "Build and test" pass with zero failures (or runs the full
-#     parallel CI gate otherwise, or when run_gates=true), builds CLI + desktop
-#     packages concurrently, verifies all artifacts on a Draft release before
-#     publishing atomically, and pushes the multi-arch Docker image (+
-#     tap/bucket when enabled).
+#     full GitHub Actions CI suite pass (Build and test, Build and checks,
+#     Tests, and all 4 Race detector shards) with zero failures (or runs the
+#     full parallel CI gate otherwise, including after light-only commits or
+#     when run_gates=true), builds CLI + desktop packages concurrently, verifies
+#     all artifacts on a Draft release before publishing atomically, and pushes
+#     the multi-arch Docker image (+ tap/bucket when enabled).
 #   - Prerelease / RC (vX.Y.Z-rc.N): fast-tracks by default — skips duplicate
 #     CI gates (when Build and test passed, or on branch-protected main with no
 #     failed check), skips Docker image publishing unless requested via

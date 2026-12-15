@@ -105,11 +105,12 @@ Maintainers cut releases from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
 
 - **Stable releases (`vX.Y.Z`)**: reuse CI when `github.sha` already has a
-  completed GitHub Actions `Build and test` pass with zero failures (otherwise
-  run the full parallel CI gate, including the 4-shard race detector; pass
-  `run_gates=true` to force gates), cross-build CLI and desktop packages from
-  `github.sha`, verify every staged binary and signed update manifest on a draft
-  release before publishing atomically, and publish the multi-arch image to GHCR.
+  completed full GitHub Actions CI pass (`Build and test`, `Build and checks`,
+  `Tests`, and all 4 `Race detector` shards) with zero failures (otherwise run
+  the full parallel CI gate, including after light-only commits or when
+  `run_gates=true`), cross-build CLI and desktop packages from `github.sha`,
+  verify every staged binary and signed update manifest on a draft release
+  before publishing atomically, and publish the multi-arch image to GHCR.
 - **Prereleases / RCs (`vX.Y.Z-rc.N`)**: fast-track directly from `main` with no
   prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
   changed). By default (`auto`), RCs skip duplicate CI gates (relying on `main`'s
