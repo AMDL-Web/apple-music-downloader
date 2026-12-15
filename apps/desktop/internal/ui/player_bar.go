@@ -32,7 +32,7 @@ func (a *App) playerCover(t listening.Track, size float32) {
 }
 
 func playerButton(key, label string, glyph *ui.SVG, selected func() bool, click func()) ui.Element {
-	b := ui.ButtonBase().Key("player-" + key).Label(label).Tooltip(label).Style(stMoreBtn).OnClick(click)
+	b := ui.ButtonBase().Key("player-" + key).Label(label).Style(stMoreBtn).OnClick(click)
 	b.Children(func() {
 		i := ui.Icon(glyph).Style(s.FontSize(16), s.TextColor(adaptiveInk.Muted))
 		if selected != nil {
@@ -101,7 +101,7 @@ func (a *App) playerTitleSlot(sidebar, page func() bool) {
 
 func (a *App) playerIdentity(size float32) {
 	p := a.Player
-	ui.ButtonBase().Key("player-expand").Label(locales.PlayerNow()).Tooltip(func() string {
+	ui.ButtonBase().Key("player-expand").Label(locales.PlayerNow()).Description(func() string {
 		return p.Current().Title + " · " + p.artistOrError()
 	}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
 		s.Radius(radiusControl), s.Hover(s.Opacity(.8))).OnClick(func() { p.expanded.Set(true) }).Children(func() {

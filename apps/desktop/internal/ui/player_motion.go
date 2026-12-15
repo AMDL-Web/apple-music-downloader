@@ -55,6 +55,94 @@ func deckPart(el ui.Element, progress *ui.Animated, start, rise float32) ui.Elem
 		Blur(func() float64 { return float64((1 - shown()) * 4) })
 }
 
+// Fade only the two edge rows. LiveOpacity multiplies the opening transition
+// without changing the space reserved for the cover and lyrics.
+func (a *App) deckEdgeFade(root ui.Element, controls ...ui.Element) s.Attr {
+	const idle = 3 * time.Second
+	c := ui.Current()
+	active, hidden := c.WindowActive(), c.WindowHidden()
+	awake, held := ui.NewSignal(false), ui.NewSignal(false)
+	var inside bool
+	var deadline time.Time
+	var cancel func()
+	// Keep one wakeup per burst instead of allocating a timer per mouse move.
+	var expire func()
+	expire = func() {
+		if left := deadline.Sub(c.Now()); left > 0 {
+			cancel = c.After(left, expire)
+			return
+		}
+		cancel = nil
+		awake.Set(false)
+	}
+	wake := func() {
+		deadline = c.Now().Add(idle)
+		if cancel == nil {
+			cancel = c.After(idle, expire)
+		}
+		awake.Set(true)
+	}
+	sleep := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		awake.Set(false)
+	}
+	ui.OnCleanup(sleep)
+	var last ui.Point
+	root.OnHover(func(in bool) {
+		inside = in
+		if in {
+			wake()
+		} else {
+			sleep()
+		}
+	}).OnPointerMove(func(x, y float32) {
+		// MyGo also replays the current position when modifiers change.
+		at := ui.Point{X: x, Y: y}
+		if at != last {
+			last = at
+			wake()
+		}
+	})
+
+	// A press can outlive the timeout or leave the window during a volume
+	// drag. Only keyboard focus, not a previous mouse click, pins the rows.
+	shown := ui.NewMemo(func() bool {
+		if !active.Get() || hidden.Get() {
+			return false
+		}
+		if awake.Get() || held.Get() || !c.Preferences().Hover() {
+			return true
+		}
+		for _, el := range controls {
+			if el.FocusVisible() {
+				return true
+			}
+		}
+		return false
+	})
+	for _, el := range controls {
+		el.PassThrough(func() bool { return !shown.Get() }).OnPress(func(down bool) {
+			held.Set(down)
+			if !down && inside {
+				wake()
+			}
+		})
+	}
+	target := func() float32 {
+		if shown.Get() {
+			return 1
+		}
+		return 0
+	}
+	if !a.PageMotion || a.NoMotion {
+		return ui.LiveOpacity(target)
+	}
+	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseInOut})))
+}
+
 func (a *App) miniCover(size float32) {
 	p := a.Player
 	box := ui.Box().Key("player-origin").Style(s.Width(size), s.Height(size), s.NoShrink(true), s.When(p.present.Get, s.Opacity(0)))

@@ -23,7 +23,7 @@ func (p *Playback) volumeIcon() *ui.SVG {
 
 func (p *Playback) volumePopover(card ui.Element) {
 	open := ui.NewSignal(false)
-	b := ui.ButtonBase().Key("player-speaker").Label(locales.PlayerVolume()).Tooltip(locales.PlayerVolume()).
+	b := ui.ButtonBase().Key("player-speaker").Label(locales.PlayerVolume()).
 		Style(stMoreBtn, s.When(open.Get, s.Background(adaptiveInk.Track))).OnClick(func() { open.Set(!open.Peek()) })
 	b.Children(func() {
 		ui.Icon(p.volumeIcon).Style(s.FontSize(15), s.TextColor(adaptiveInk.Muted))
@@ -39,7 +39,7 @@ func (p *Playback) volumePopover(card ui.Element) {
 	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
 }
 
-func (p *Playback) volumeRow(full bool) {
+func (p *Playback) volumeRow(full bool) (mute, volume ui.Element) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		label := func() string {
 			if p.State.Get().Volume == 0 {
@@ -51,7 +51,7 @@ func (p *Playback) volumeRow(full bool) {
 		if full {
 			color, control = deckWhite, deckVolume
 		}
-		transportKey("mute", 28, color, func() {
+		mute = transportKey("mute", 28, color, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -62,11 +62,12 @@ func (p *Playback) volumeRow(full bool) {
 				}
 				p.Send("volume", v)
 			}
-		}).Label(label).Tooltip(label).Children(func() {
+		}).Label(label).Children(func() {
 			ui.Icon(p.volumeIcon).Style(s.FontSize(17), s.TextColor(color))
 		})
-		p.playerSlider(control)
+		volume, _, _ = p.playerSlider(control)
 	})
+	return mute, volume
 }
 
 type playerSliderKind int
@@ -82,7 +83,7 @@ const (
 // position four times a second, but while scrubbing the pointer alone owns
 // the thumb. Apply volume live. Commit a seek only on release, and never
 // seek a song that started mid-drag.
-func (p *Playback) playerSlider(kind playerSliderKind) (func() string, func() string) {
+func (p *Playback) playerSlider(kind playerSliderKind) (ui.Element, func() string, func() string) {
 	seek := kind == fullTimeline || kind == miniTimeline
 	key, label := "volume", locales.PlayerVolume()
 	if seek {
@@ -131,7 +132,7 @@ func (p *Playback) playerSlider(kind playerSliderKind) (func() string, func() st
 	if !seek {
 		opts.Step = 1
 	}
-	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).Tooltip(display).
+	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).
 		Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Padding(0, 5), s.Cursor(s.CursorPointer)).
 		Disabled(func() bool { return limit() <= 0 })
 	hover, down := ui.NewSignal(false), ui.NewSignal(false)
@@ -204,5 +205,5 @@ func (p *Playback) playerSlider(kind playerSliderKind) (func() string, func() st
 		}
 	})
 	ui.Effect(func() { _ = at.Get(); _ = limit(); _ = touch.Get(); track.Repaint() })
-	return display, remaining
+	return track, display, remaining
 }

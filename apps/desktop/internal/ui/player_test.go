@@ -168,6 +168,120 @@ func TestPlaybackPreservesBrowserGeometry(t *testing.T) {
 	}
 }
 
+func TestPlaybackHoverKeepsControlsNamedWithoutTooltips(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Title: "Song", Artist: "Artist"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Duration: time.Minute, Volume: .4})
+	tt := stillTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.Frame()
+	hover := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if err := tt.Hover(name); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if _, ok := tt.AccessByRole(ui.RoleTooltip, ""); ok {
+				t.Errorf("tooltip covers the player over %q", name)
+			}
+		}
+	}
+	hover(locales.PlayerPlay(), locales.PlayerSeek(), locales.PlayerNow(), locales.PlayerVolume())
+	if n, ok := tt.AccessNamed(locales.PlayerNow()); !ok || n.Description == "" {
+		t.Fatal("the screen reader lost the current track")
+	}
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	hover(locales.PlayerNext(), locales.PlayerShuffle(), locales.PlayerLyrics(), locales.PlayerCollapse(), locales.PlayerVolume(), "Song", "Artist")
+}
+
+func TestNowPlayingEdgesFollowPointerActivity(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Title: "Song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Duration: time.Minute, Volume: .4})
+	var sent string
+	p.Send = func(cmd string, _ float64) { sent = cmd }
+	tt := stillTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	find := func(name string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("missing %q", name)
+		}
+		return r
+	}
+	center, volume := find(locales.PlayerPlay()), find(locales.PlayerVolume())
+	tab := find(locales.PlayerQueue()).Center()
+	checkTab := func(visible bool, want playerPane) {
+		t.Helper()
+		// Click checks hit testing before sending pointer events.
+		if err := tt.Click(locales.PlayerQueue()); (err == nil) != visible {
+			t.Fatalf("expected queue hit testing to be %v, click returned %v", visible, err)
+		}
+		if got := p.pane.Peek(); got != want {
+			t.Fatalf("press at the queue button selected pane %d, want %d", got, want)
+		}
+	}
+	tt.MoveTo(tab)
+	tt.Advance(2 * time.Second)
+	tt.MoveTo(ui.Point{X: tab.X + 1, Y: tab.Y})
+	tt.Advance(2 * time.Second)
+	checkTab(true, queuePane)
+	tt.Advance(4 * time.Second)
+	checkTab(false, queuePane)
+	tt.HoldModifiers(ui.Shift)
+	checkTab(false, queuePane)
+	tt.HoldModifiers(0)
+	if find(locales.PlayerPlay()) != center {
+		t.Fatal("hiding edge controls moved the main transport")
+	}
+	tt.MoveTo(ui.Point{X: tab.X - 1, Y: tab.Y})
+	checkTab(true, closedPane)
+	tt.SetWindowActive(false)
+	checkTab(false, closedPane)
+	tt.SetWindowActive(true)
+	tt.MoveTo(ui.Point{X: -20, Y: -20})
+	checkTab(false, closedPane)
+	tt.MoveTo(volume.Center())
+	tt.PressButton(volume.Center(), 0, 1)
+	tt.Advance(4 * time.Second)
+	sent = ""
+	tt.MoveTo(ui.Point{X: volume.X + 8, Y: volume.Center().Y})
+	tt.ReleaseButton(volume.Center(), 0)
+	if sent != "volume" {
+		t.Fatal("idle timeout interrupted a volume drag")
+	}
+	tt.Advance(4 * time.Second)
+	if err := tt.Focus(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if p.pane.Peek() != queuePane {
+		t.Fatal("keyboard cannot restore the queue")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if p.expanded.Peek() {
+		t.Fatal("Escape no longer collapses the player")
+	}
+}
+
 func TestNowPlayingBlocksInputToTheCoveredWindow(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -670,6 +784,9 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 	checkCenter(1280)
 	tt.Resize(1040, 690)
 	checkCenter(1040)
+	if err := tt.Hover(locales.PlayerCollapse()); err != nil {
+		t.Fatal(err)
+	}
 	click(locales.PlayerCollapse())
 	tt.Advance(time.Second)
 	click(locales.PlayerNow())

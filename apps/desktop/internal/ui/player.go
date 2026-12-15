@@ -413,7 +413,7 @@ func (a *App) playerEntry(id string, overNumber bool, play func()) {
 		}
 		return locales.PlayerPlay()
 	}
-	b.Label(label).Tooltip(label).OnClick(func() {
+	b.Label(label).OnClick(func() {
 		if current() {
 			p.toggle()
 		} else {

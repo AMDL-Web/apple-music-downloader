@@ -53,7 +53,7 @@ func transportKey(key string, size float32, ink s.Color, click func()) ui.Elemen
 }
 
 func deckTool(key, label string, ic *ui.SVG, selected func() bool, click func()) ui.Element {
-	b := transportKey(key, deckButton, deckWhite, click).Label(label).Tooltip(label)
+	b := transportKey(key, deckButton, deckWhite, click).Label(label)
 	if selected != nil {
 		b.Checked(selected).Style(s.When(selected, s.Background(deckWhite.Alpha(.93))))
 	}
@@ -76,12 +76,12 @@ func (p *Playback) transport(large bool, gap float32) {
 		row.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween))
 	}
 	key := func(k, label string, ic *ui.SVG, press func()) ui.Element {
-		b := transportKey(k, edge, ink, press).Label(label).Tooltip(label)
+		b := transportKey(k, edge, ink, press).Label(label)
 		b.Children(func() { ui.Icon(ic).Style(s.FontSize(skip), s.TextColor(ink)) })
 		return b
 	}
 	mode := func(k, label string, ic *ui.SVG, on func() bool, press func()) {
-		b := transportKey(k, 36, ink, press).Label(label).Tooltip(label).Checked(on)
+		b := transportKey(k, 36, ink, press).Label(label).Checked(on)
 		b.Style(s.Radius(11), s.When(on, s.Background(deckWhite.Alpha(.24))))
 		b.Children(func() {
 			ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckMuted), s.When(on, s.TextColor(deckWhite)))
@@ -98,7 +98,7 @@ func (p *Playback) transport(large bool, gap float32) {
 			}
 			return locales.PlayerPlay()
 		}
-		b := transportKey("toggle", center, ink, p.toggle).Label(label).Tooltip(label).KeyShortcuts(0, ui.KeySpace)
+		b := transportKey("toggle", center, ink, p.toggle).Label(label).KeyShortcuts(0, ui.KeySpace)
 		b.Children(func() {
 			ui.Show(func() bool { return p.State.Get().Loading && p.Playing() }, func() { ui.Spinner().Style(s.FontSize(main*.82), s.TextColor(ink)) }, func() {
 				ui.Icon(p.playIcon).Style(s.FontSize(main), s.TextColor(ink))
@@ -124,20 +124,22 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 	bar := c.TitleBar()
 	header := func() float32 { return max(60, bar.Get().Height) }
 	collapse := func() { p.expanded.Set(false) }
-	ui.Column().Key("now-playing").Modal().Role(ui.RoleDialog).Label(locales.PlayerNow()).
+	root := ui.Column().Key("now-playing").Modal().Role(ui.RoleDialog).Label(locales.PlayerNow()).
 		OverlayShortcut(0, ui.KeyEscape, collapse).OverlayShortcut(0, ui.KeySpace, p.space).
-		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite)).Children(func() {
+		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite))
+	root.Children(func() {
 		a.playerBackdrop(func() float32 { return unit(travel.Get() / .72) })
+		var back, mute, volume, lyrics, queue ui.Element
 		head := ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
 			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
 			s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
 			s.Align(s.Center)).DragWindow()
 		deckPart(head, travel, .48, -10).Children(func() {
 			glassRow().Children(func() {
-				deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
+				back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, collapse).KeyShortcuts(0, ui.KeyEscape)
 			})
 			ui.Spacer()
-			glassRow().Style(s.Width(174), s.Padding(0, 10, 0, 4)).Children(func() { p.volumeRow(true) })
+			glassRow().Style(s.Width(174), s.Padding(0, 10, 0, 4)).Children(func() { mute, volume = p.volumeRow(true) })
 		})
 		const bottom = 60
 		margin := func() float32 { w := c.Size().Get().Width; return max(w*.086, (w-1460)/2) }
@@ -203,10 +205,13 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		foot := ui.Row().Style(s.Height(bottom), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
 		deckPart(foot, travel, .6, 10).Children(func() {
 			glassRow().Style(s.Gap(2)).Children(func() {
-				deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
-				deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
+				lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
+				queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
 			})
 		})
+		fade := a.deckEdgeFade(root, back, mute, volume, lyrics, queue)
+		head.Style(fade)
+		foot.Style(fade)
 	})
 }
 
@@ -227,10 +232,10 @@ func (p *Playback) playingDeck(width func() float32) {
 		return t.Artist + " — " + t.Album
 	}
 	title := func() string { return p.Current().Title }
-	ui.Text(title).Tooltip(title).Style(line(titleSize), s.FontWeight(700), s.TextColor(deckWhite))
-	ui.Text(credit).Tooltip(credit).Style(line(artistSize), s.TextColor(deckMuted), s.When(p.failed, s.TextColor(s.Hex("#ffe2d9"))))
+	ui.Text(title).Style(line(titleSize), s.FontWeight(700), s.TextColor(deckWhite))
+	ui.Text(credit).Style(line(artistSize), s.TextColor(deckMuted), s.When(p.failed, s.TextColor(s.Hex("#ffe2d9"))))
 	var elapsed, remaining func() string
-	ui.Row().Style(s.Width(s.Fill), s.MarginTop(12)).Children(func() { elapsed, remaining = p.playerSlider(fullTimeline) })
+	ui.Row().Style(s.Width(s.Fill), s.MarginTop(12)).Children(func() { _, elapsed, remaining = p.playerSlider(fullTimeline) })
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Height(18)).Children(func() {
 		monoFn(elapsed, 12).Style(s.Width(58), s.TextColor(deckMuted))
 		ui.Spacer()
