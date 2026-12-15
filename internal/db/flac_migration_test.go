@@ -9,6 +9,46 @@ import (
 	"amdl/internal/domain"
 )
 
+func TestDoneFileFenceSkipsResetAndStillMarksCurrentSlots(t *testing.T) {
+	t.Parallel()
+	s, ctx, stamp := openStore(t), t.Context(), now()
+	_, err := s.AddAlbum(ctx, AlbumAdd{ID: "a", SongIDs: []string{"1", "2"}, Source: domain.SourceManual, Now: stamp})
+	must(t, err)
+	for _, id := range []string{"1", "2"} {
+		must(t, s.MarkFileDone(ctx, mainSlot(domain.ResourceAlbum, "a", id), FileOutcome{
+			Path: "/music/" + id + ".m4a", Codec: "alac", FileSize: 42, Now: stamp,
+		}))
+	}
+	files, err := s.DoneFiles(ctx, "", "")
+	must(t, err)
+	first := files[0]
+	if first.StoredPath != "1.m4a" || first.UpdatedAt != formatTime(stamp) {
+		t.Fatalf("lost raw snapshot: %+v", first)
+	}
+	// Same path and timestamp; only the audio state invalidates the snapshot.
+	_, err = s.ResetFiles(ctx, FileReset{Kind: domain.ResourceAlbum, ID: "a", SongIDs: []string{"1"}, Now: stamp})
+	must(t, err)
+	later := stamp.Add(time.Minute)
+	must(t, s.UpdateFileSize(ctx, first, 123, later))
+	if ok, err := s.UpdateFileMigrated(ctx, first, "/music/2.m4a", "flac", 123, later); ok || err != nil {
+		t.Fatalf("stale migration to occupied destination: %v, %v", ok, err)
+	}
+	changed, err := s.MarkFilesMissing(ctx, files, later)
+	must(t, err)
+	a, err := s.GetAlbum(ctx, "a")
+	must(t, err)
+	f, err := s.GetFile(ctx, first.Key)
+	must(t, err)
+	if len(changed) != 1 || a.TracksMissing != 1 || f.AudioState != domain.AudioPending || f.FileSize != 42 || f.Path != first.StoredPath {
+		t.Fatalf("mixed batch: changed=%v, rollup=%+v, reset slot=%+v", changed, a.Rollup, f)
+	}
+	must(t, s.MarkFileDone(ctx, first.Key, FileOutcome{Path: first.Path, Now: later}))
+	if ok, err := s.MarkFileMissing(ctx, first.Key, stamp); ok || err != nil {
+		t.Fatalf("single mark predating replacement: %v, %v", ok, err)
+	}
+	assertRollupsConsistent(t, s)
+}
+
 func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,8 +92,10 @@ func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 
 	// Migrate slot to .flac and verify DB state + DoneFiles.
 	flacPath := "/music/library/Frank Ocean/Blonde/01. Nikes.flac"
-	if err := store.UpdateFileMigrated(ctx, key, flacPath, "flac", 36000000, now.Add(time.Minute)); err != nil {
-		t.Fatalf("UpdateFileMigrated: %v", err)
+	before, err := store.DoneFiles(ctx, domain.ResourceAlbum, "alb1")
+	must(t, err)
+	if ok, err := store.UpdateFileMigrated(ctx, before[0], flacPath, "flac", 36000000, now.Add(time.Minute)); err != nil || !ok {
+		t.Fatalf("UpdateFileMigrated: %v, %v", ok, err)
 	}
 	doneFiles, err := store.DoneFiles(ctx, domain.ResourceAlbum, "alb1")
 	if err != nil || len(doneFiles) != 1 {

@@ -27,7 +27,7 @@ const (
 // FileStore is the narrow subset of *db.Store used by FaststartTool.
 type FileStore interface {
 	DoneFiles(ctx context.Context, kind domain.ResourceKind, id string) ([]db.DoneFile, error)
-	UpdateFileSize(ctx context.Context, key domain.FileKey, size int64, now time.Time) error
+	UpdateFileSize(ctx context.Context, file db.DoneFile, size int64, now time.Time) error
 }
 
 // FaststartTool handles both tail-moov files and legacy head padding.
@@ -49,7 +49,7 @@ func (t *FaststartTool) DefaultOptions() Options {
 
 type candidateFile struct {
 	path       string
-	keys       []domain.FileKey
+	files      []db.DoneFile
 	alacDamage *domain.ALACDamage
 	sampleRate int
 }
@@ -57,7 +57,7 @@ type candidateFile struct {
 func (t *FaststartTool) collectCandidates(ctx context.Context, scope string) ([]candidateFile, error) {
 	byPath := map[string]*candidateFile{}
 	var order []string
-	add := func(path string, key *domain.FileKey) {
+	add := func(path string, file *db.DoneFile) {
 		clean := filepath.Clean(path)
 		if !strings.EqualFold(filepath.Ext(clean), ".m4a") {
 			return
@@ -68,8 +68,8 @@ func (t *FaststartTool) collectCandidates(ctx context.Context, scope string) ([]
 			byPath[clean] = entry
 			order = append(order, clean)
 		}
-		if key != nil {
-			entry.keys = append(entry.keys, *key)
+		if file != nil {
+			entry.files = append(entry.files, *file)
 		}
 	}
 
@@ -79,8 +79,7 @@ func (t *FaststartTool) collectCandidates(ctx context.Context, scope string) ([]
 			return nil, err
 		}
 		for _, df := range doneFiles {
-			k := df.Key
-			add(df.Path, &k)
+			add(df.Path, &df)
 		}
 	}
 
@@ -297,10 +296,13 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 					PreserveModTime: preserveMtime,
 					FreeSpaceFn:     t.FreeSpaceFn,
 				})
-				if merr == nil && res.Migrated && t.Store != nil && len(item.cand.keys) > 0 {
+				if merr == nil && res.Migrated && t.Store != nil && len(item.cand.files) > 0 {
 					now := time.Now().UTC()
-					for _, key := range item.cand.keys {
-						_ = t.Store.UpdateFileSize(ctx, key, res.NewSize, now)
+					for _, file := range item.cand.files {
+						if err := t.Store.UpdateFileSize(ctx, file, res.NewSize, now); err != nil {
+							merr = err
+							break
+						}
 					}
 				}
 				mu.Lock()

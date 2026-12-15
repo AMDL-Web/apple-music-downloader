@@ -282,6 +282,12 @@ func runLibraryModel(t *testing.T, seed uint64) {
 			k = ready[rng.IntN(len(ready))]
 			step([]string{"missing", "batch missing", "size", "migrate"}[op-6], func() {
 				f := m.files[k]
+				snapshots, err := s.DoneFiles(ctx, "", "")
+				must(t, err)
+				idx := slices.IndexFunc(snapshots, func(file DoneFile) bool { return file.Key == k })
+				if idx < 0 {
+					t.Fatalf("no snapshot for %+v", k)
+				}
 				switch op {
 				case 6, 7:
 					if op == 6 {
@@ -289,7 +295,7 @@ func runLibraryModel(t *testing.T, seed uint64) {
 						must(t, err)
 						ready = []domain.FileKey{k}
 					} else {
-						_, err := s.MarkFilesMissing(ctx, ready, now)
+						_, err := s.MarkFilesMissing(ctx, snapshots, now)
 						must(t, err)
 					}
 					checked := now
@@ -301,10 +307,11 @@ func runLibraryModel(t *testing.T, seed uint64) {
 					return
 				case 8:
 					f.FileSize++
-					must(t, s.UpdateFileSize(ctx, k, f.FileSize, now))
+					must(t, s.UpdateFileSize(ctx, snapshots[idx], f.FileSize, now))
 				case 9:
 					f.Path, f.Codec, f.FileSize = f.Path+".flac", "flac", 80
-					must(t, s.UpdateFileMigrated(ctx, k, "/music/"+f.Path, f.Codec, f.FileSize, now))
+					_, err := s.UpdateFileMigrated(ctx, snapshots[idx], "/music/"+f.Path, f.Codec, f.FileSize, now)
+					must(t, err)
 				}
 				f.UpdatedAt = now
 				m.files[k] = f

@@ -267,33 +267,37 @@ func (s *Store) SetFileLyricsState(ctx context.Context, key domain.FileKey, stat
 	return requireFileRow(res, err)
 }
 
-// MarkFileMissing records that a done slot's file is no longer at its path.
-// It reports whether the slot was done.
-func (s *Store) MarkFileMissing(ctx context.Context, key domain.FileKey, now time.Time) (bool, error) {
-	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
-		stamp := formatTime(now)
-		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'missing', checked_at = ?, updated_at = ? WHERE `+fileKeyWhere+` AND audio_state = 'done'`,
-			append([]any{stamp, stamp}, fileKeyArgs(key)...)...)
-		if err != nil {
-			return false, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n == 0 {
-			return false, err
-		}
-		return true, recomputeRollup(ctx, tx, key.OwnerKind, key.OwnerID, now)
-	})
+const doneFileWhere = fileKeyWhere + ` AND audio_state = 'done' AND path = ? AND updated_at = ?`
+
+func (f DoneFile) matchArgs() []any {
+	return append(fileKeyArgs(f.Key), f.StoredPath, f.UpdatedAt)
 }
 
-// MarkFilesMissing marks every done slot in keys missing in one transaction,
-// recomputing each affected record's rollup once. It returns the affected
-// records in deterministic order of first occurrence.
-func (s *Store) MarkFilesMissing(ctx context.Context, keys []domain.FileKey, now time.Time) ([]domain.ResourceRef, error) {
-	if len(keys) == 0 {
+// MarkFileMissing marks the current slot missing as of now. Background
+// checks must instead pass their original snapshot to MarkFilesMissing,
+// even for a single file.
+func (s *Store) MarkFileMissing(ctx context.Context, key domain.FileKey, now time.Time) (bool, error) {
+	file := DoneFile{Key: key}
+	err := s.readDB.QueryRowContext(ctx, `SELECT path, updated_at FROM files WHERE `+fileKeyWhere+` AND audio_state = 'done' AND updated_at <= ?`,
+		append(fileKeyArgs(key), formatTime(now))...).Scan(&file.StoredPath, &file.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	changed, err := s.MarkFilesMissing(ctx, []DoneFile{file}, now)
+	return len(changed) != 0, err
+}
+
+// MarkFilesMissing skips slots changed since the scan. It returns only
+// affected records, in deterministic order of first occurrence.
+func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time.Time) ([]domain.ResourceRef, error) {
+	if len(files) == 0 {
 		return nil, nil
 	}
 	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
-		stmt, err := tx.PrepareContext(ctx, `UPDATE files SET audio_state = 'missing', checked_at = ?, updated_at = ? WHERE `+fileKeyWhere+` AND audio_state = 'done'`)
+		stmt, err := tx.PrepareContext(ctx, `UPDATE files SET audio_state = 'missing', checked_at = ?, updated_at = ? WHERE `+doneFileWhere)
 		if err != nil {
 			return nil, err
 		}
@@ -301,8 +305,8 @@ func (s *Store) MarkFilesMissing(ctx context.Context, keys []domain.FileKey, now
 		stamp := formatTime(now)
 		seen := map[domain.ResourceRef]bool{}
 		var changed []domain.ResourceRef
-		for _, key := range keys {
-			res, err := stmt.ExecContext(ctx, append([]any{stamp, stamp}, fileKeyArgs(key)...)...)
+		for _, file := range files {
+			res, err := stmt.ExecContext(ctx, append([]any{stamp, stamp}, file.matchArgs()...)...)
 			if err != nil {
 				return nil, err
 			}
@@ -311,7 +315,7 @@ func (s *Store) MarkFilesMissing(ctx context.Context, keys []domain.FileKey, now
 				return nil, err
 			}
 			if n > 0 {
-				ref := domain.ResourceRef{Kind: key.OwnerKind, ID: key.OwnerID}
+				ref := domain.ResourceRef{Kind: file.Key.OwnerKind, ID: file.Key.OwnerID}
 				if !seen[ref] {
 					seen[ref] = true
 					changed = append(changed, ref)
@@ -580,27 +584,36 @@ func (s *Store) RecoverRunningFiles(ctx context.Context, now time.Time) (int, er
 
 // UpdateFileSize updates the recorded byte size of a done file slot after an
 // in-place container migration (such as faststart M4A remuxing) without
-// altering its completion state or download history.
-func (s *Store) UpdateFileSize(ctx context.Context, key domain.FileKey, size int64, now time.Time) error {
-	args := append([]any{size, formatTime(now)}, fileKeyArgs(key)...)
-	res, err := s.db.ExecContext(ctx, `UPDATE files SET file_size = ?, updated_at = ? WHERE `+fileKeyWhere, args...)
-	return requireFileRow(res, err)
+// altering its completion state or download history. Stale snapshots are ignored.
+func (s *Store) UpdateFileSize(ctx context.Context, file DoneFile, size int64, now time.Time) error {
+	args := append([]any{size, formatTime(now)}, file.matchArgs()...)
+	_, err := s.db.ExecContext(ctx, `UPDATE files SET file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+	return err
 }
 
 // UpdateFileMigrated atomically updates path, codec, and file_size of a done
 // file slot after a lossless container conversion (such as ALAC .m4a -> FLAC
-// .flac) while preserving completion state and download history.
-func (s *Store) UpdateFileMigrated(ctx context.Context, key domain.FileKey, newPath, codec string, size int64, now time.Time) error {
+// .flac). False with no error means the source changed: do not remove it.
+func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, codec string, size int64, now time.Time) (bool, error) {
 	stored := s.storedPath(newPath)
-	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
-		if err := checkPathFree(ctx, tx, key, stored); err != nil {
-			return struct{}{}, err
+	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+		// A stale conversion must not report a conflict with a new owner
+		// of its destination, either.
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE `+doneFileWhere+`)`, file.matchArgs()...).Scan(&current); err != nil || !current {
+			return false, err
 		}
-		args := append([]any{stored, codec, size, formatTime(now)}, fileKeyArgs(key)...)
-		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, codec = ?, file_size = ?, updated_at = ? WHERE `+fileKeyWhere, args...)
-		return struct{}{}, requireFileRow(res, err)
+		if err := checkPathFree(ctx, tx, file.Key, stored); err != nil {
+			return false, err
+		}
+		args := append([]any{stored, codec, size, formatTime(now)}, file.matchArgs()...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, codec = ?, file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n != 0, err
 	})
-	return err
 }
 
 func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {

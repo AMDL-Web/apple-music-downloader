@@ -9,8 +9,50 @@ import (
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 )
+
+func TestCheckSkipsReplacedMissingFiles(t *testing.T) {
+	t.Parallel()
+	root, ctx := t.TempDir(), t.Context()
+	store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
+	now := time.Unix(1700000000, 0).UTC()
+	_, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "r", SongIDs: []string{"1", "2"}, Source: domain.SourceManual, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := func(song, name, codec string, stamp time.Time) {
+		t.Helper()
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "r", SongID: song, Slot: domain.SlotMain}
+		if err := store.MarkFileDone(ctx, key, db.FileOutcome{Path: filepath.Join(root, name), Codec: codec, FileSize: 123, Now: stamp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete("1", "A.m4a", "alac", now)
+	complete("2", "same.m4a", "alac", now)
+	files, err := store.DoneFiles(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, _, _, _ := (&Manager{}).scanMissingFiles(files, nil, true)
+	if len(missing) != 2 {
+		t.Fatalf("missing before re-download = %+v", missing)
+	}
+	// Change only the path on one slot and only the timestamp on the other.
+	complete("1", "B.flac", "flac", now)
+	complete("2", "same.m4a", "alac", now.Add(time.Nanosecond))
+	changed, err := store.MarkFilesMissing(ctx, missing, now.Add(time.Second))
+	if err != nil || len(changed) != 0 {
+		t.Fatalf("stale check changed records %v: %v", changed, err)
+	}
+	for i, want := range []string{"B.flac", "same.m4a"} {
+		f, err := store.GetFile(ctx, files[i].Key)
+		if err != nil || f.AudioState != domain.AudioDone || f.Path != want || f.FileSize != 123 || f.CheckedAt != nil {
+			t.Fatalf("after stale check: %+v, %v", f, err)
+		}
+	}
+}
 
 func TestScanMissingFilesIncrementalDirFingerprint(t *testing.T) {
 	t.Parallel()
@@ -86,7 +128,7 @@ func TestScanMissingFilesIncrementalDirFingerprint(t *testing.T) {
 		Path: filepath.Join(album1, "03. Missing.m4a"),
 	}
 	missing, _, _, statsAdded := m.scanMissingFiles(append(append([]db.DoneFile(nil), files...), extra), nil, false)
-	if len(missing) != 1 || missing[0] != extra.Key {
+	if len(missing) != 1 || missing[0] != extra {
 		t.Fatalf("added expected file missing = %+v, want [%+v]", missing, extra.Key)
 	}
 	if statsAdded.readDirs != 1 || statsAdded.skippedDirs != 1 {
@@ -107,7 +149,7 @@ func TestScanMissingFilesIncrementalDirFingerprint(t *testing.T) {
 	}
 	_ = os.Chtimes(album1, origStat.ModTime(), origStat.ModTime())
 	missing, _, _, statsDel := m.scanMissingFiles(files, nil, false)
-	if len(missing) != 1 || missing[0] != files[0].Key {
+	if len(missing) != 1 || missing[0] != files[0] {
 		t.Fatalf("after delete missing = %+v, want [%+v]", missing, files[0].Key)
 	}
 	if statsDel.readDirs != 1 || statsDel.skippedDirs != 1 {
@@ -160,7 +202,7 @@ func TestScanMissingFilesNeverCachesSymlinkDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing, _, _, _ = m.scanMissingFiles(files, nil, false)
-	if len(missing) != 1 || missing[0] != files[0].Key {
+	if len(missing) != 1 || missing[0] != files[0] {
 		t.Fatalf("after symlink target removal missing = %+v, want [%+v]", missing, files[0].Key)
 	}
 }
