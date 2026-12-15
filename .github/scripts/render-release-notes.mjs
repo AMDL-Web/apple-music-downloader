@@ -36,6 +36,7 @@ function parseArgs(args) {
   let baseTag = null;
   let prerelease = null;
   let docker = true;
+  let fullDesktopMatrix = null;
   let notesText = '';
   let repo = DEFAULT_REPO;
   let notesDir = '.github/release-notes';
@@ -52,6 +53,7 @@ function parseArgs(args) {
     else if (arg === '--base') baseTag = value();
     else if (arg === '--prerelease') prerelease = parseBoolFlag('--prerelease', value());
     else if (arg === '--docker') docker = parseBoolFlag('--docker', value());
+    else if (arg === '--full-desktop-matrix') fullDesktopMatrix = parseBoolFlag('--full-desktop-matrix', value());
     else if (arg === '--notes') {
       const v = args[++i];
       if (v === undefined) throw new UsageError('--notes needs a value');
@@ -69,7 +71,10 @@ function parseArgs(args) {
   if (prerelease === null) {
     prerelease = version.includes('-');
   }
-  return { version, baseTag, prerelease, docker, notesText, repo, notesDir, outFile };
+  if (fullDesktopMatrix === null) {
+    fullDesktopMatrix = !prerelease;
+  }
+  return { version, baseTag, prerelease, docker, fullDesktopMatrix, notesText, repo, notesDir, outFile };
 }
 
 function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
@@ -78,7 +83,7 @@ function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
   return /^## (?:Desktop app|Packages & Install(?:\s*·.*)?)\s*$/m.test(body);
 }
 
-function renderDownloadsFooter({ version, prerelease, docker = true, repo }) {
+function renderDownloadsFooter({ version, prerelease, docker = true, fullDesktopMatrix = !prerelease, repo }) {
   const dockerTag = version.replace(/^v/, '');
   const installDoc = `https://github.com/${repo}/blob/${version}/docs/install.md#the-desktop-app`;
   const imageRef = `ghcr.io/${repo.toLowerCase()}:${dockerTag}`;
@@ -91,7 +96,7 @@ function renderDownloadsFooter({ version, prerelease, docker = true, repo }) {
   }
   cliParts.push(`[Install guide / 安装文档](${installDoc})`);
 
-  const desktopLine = prerelease
+  const desktopLine = prerelease && !fullDesktopMatrix
     ? '- **Desktop app / 桌面端 (RC)**: `amdl-desktop-*` for macOS (`.dmg`, Apple Silicon `arm64`), Windows (`-setup-*.exe`, portable `.tar.gz`, `amd64`), and Linux (`.deb`, `.tar.gz`, `amd64`, requires GTK 4.14+). Intel macOS (`amd64`) and `arm64` Windows/Linux desktop packages are built for stable releases. No external runtime tools (such as FFmpeg) are required:'
     : '- **Desktop app / 桌面端**: `amdl-desktop-*` for macOS (`.dmg`, Apple Silicon `arm64` / Intel `amd64`), Windows (`-setup-*.exe`, portable `.tar.gz`, `amd64` / `arm64`), and Linux (`.deb`, `.tar.gz`, `amd64` / `arm64`, requires GTK 4.14+). No external runtime tools (such as FFmpeg) are required:';
 
@@ -121,6 +126,7 @@ function renderReleaseNotes({
   baseTag = null,
   prerelease = version.includes('-'),
   docker = true,
+  fullDesktopMatrix = !prerelease,
   notesText = '',
   repo = DEFAULT_REPO,
   notesDir = '.github/release-notes',
@@ -148,7 +154,7 @@ function renderReleaseNotes({
     return body + '\n';
   }
 
-  const footer = renderDownloadsFooter({ version, prerelease, docker, repo });
+  const footer = renderDownloadsFooter({ version, prerelease, docker, fullDesktopMatrix, repo });
   return `${body}\n\n${footer}`;
 }
 

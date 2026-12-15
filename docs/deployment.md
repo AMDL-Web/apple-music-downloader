@@ -13,18 +13,31 @@ embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) natively in pu
 (`CGO_ENABLED=0`), a **single unprivileged Alpine container** handles everything — API,
 embedded web console, Apple ID + 2FA sign-in, FairPlay decryption, and pure-Go M4A muxing
 — with zero external wrapper sidecar, zero QEMU, zero `/dev/kvm`, and zero `ffmpeg`. Copy
-`deploy/docker-compose.yml` to an empty directory and start it there:
+`deploy/docker-compose.yml` to an empty directory, create `./data/downloads` first so
+Docker does not auto-create it as `root:root` (the entrypoint intentionally never
+`chown`s the downloads directory), and start the container:
 
 ```bash
+mkdir -p data/downloads
 docker compose up -d
 ```
 
 Open `http://localhost:18080/console/`, go to **Account**, and sign in with your Apple ID.
-Signed-in accounts and the disk FairPlay key cache persist under `./data/db/` alongside
-the SQLite database.
+Signed-in accounts, the disk FairPlay key cache, and the optional Beta WASM console bundle
+persist under `./data/db/` alongside the SQLite database.
 
-Image tags follow the release version — `v2.5.3` publishes `2.5.3`, `2.5` and `latest`.
-Pin a version by replacing `:latest` in the compose file with a concrete tag.
+> **Beta WASM console (`/wasm/`):** The container also exposes the optional desktop-class
+> Beta WASM console at `http://localhost:18080/wasm/`. Until installed, visiting `/wasm/`
+> redirects back to `/console/`. Enabling it from the Console banner/Settings (or
+> `POST /api/v1/system/wasm/install`) downloads the version-matched
+> `amdl-wasm_<version>.tar.gz` and `SHA256SUMS` from GitHub Releases (requires outbound
+> HTTPS access to GitHub from the container) and persists the verified bundle under
+> `./data/db/wasm/` across restarts and upgrades.
+
+Image tags follow the release version **without the leading `v`** — stable `v2.5.3`
+publishes `2.5.3`, `2.5`, and `latest`; prereleases/RCs such as `v2.5.4-rc.1` publish
+only `:2.5.4-rc.1` (and `:2.5.4-rc.1-allinone`) and never move `:latest`. Pin a version
+by replacing `:latest` in the compose file with the exact tag (no `v` prefix).
 
 > Anonymous pulls need the GHCR package to be public. This repository's is. If you fork
 > and self-host, your first push may create a **private** package, and then
@@ -481,14 +494,15 @@ Releases are cut from `main` by running the `Release` workflow manually
   verify all binaries, installers, and signed update manifests on a draft
   release before publishing atomically, and then cascade into `Docker Publish`.
 - **Prereleases / RCs** fast-track directly from `main` with no prep PR needed:
-  by default (`run_gates=auto`, `publish_docker=auto`), they skip duplicate CI
-  gates, Docker image publishing (opt in with `run_gates=true` or
-  `publish_docker=true`, or trigger `Docker Publish` manually against the tag),
-  and desktop delta patch generation (`updates.deltas = 0` in
+  by default (`run_gates=auto`, `publish_docker=auto`, `full_desktop_matrix=auto`),
+  they skip duplicate CI gates, Docker image publishing (opt in with
+  `run_gates=true` or `publish_docker=true`, or trigger `Docker Publish` manually
+  against the tag), and desktop delta patch generation (`updates.deltas = 0` in
   `apps/desktop/mygo.config.ts`), and narrow desktop packaging to
-  `linux/amd64`, `windows/amd64`, and `darwin/arm64` (full signed update
-  archives and `update-<os>-<arch>.json` manifests for those targets are still
-  attached; stable releases keep the full 6-platform desktop matrix).
+  `linux/amd64`, `windows/amd64`, and `darwin/arm64` (opt in to the full
+  6-platform desktop matrix with `full_desktop_matrix=true`; full signed update
+  archives and `update-<os>-<arch>.json` manifests for the built targets are still
+  attached, and stable releases always use the full 6-platform desktop matrix).
 
 Pushing a tag does not trigger a release.
 

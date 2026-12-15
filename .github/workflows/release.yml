@@ -44,6 +44,15 @@ on:
           - auto
           - 'true'
           - 'false'
+      full_desktop_matrix:
+        description: 'Build full 6-platform desktop matrix (auto: always true for stable, false for prerelease/RC)'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - 'true'
+          - 'false'
       notes:
         description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
         required: false
@@ -72,6 +81,7 @@ jobs:
       draft: ${{ steps.meta.outputs.draft }}
       run_gates: ${{ steps.meta.outputs.run_gates }}
       publish_docker: ${{ steps.meta.outputs.publish_docker }}
+      full_desktop_matrix: ${{ steps.meta.outputs.full_desktop_matrix }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
       base_tag: ${{ steps.base.outputs.base_tag }}
@@ -95,6 +105,7 @@ jobs:
           INPUT_DRAFT: ${{ github.event.inputs.draft }}
           INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
           INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
+          INPUT_FULL_DESKTOP_MATRIX: ${{ github.event.inputs.full_desktop_matrix }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
@@ -149,6 +160,17 @@ jobs:
             PUBLISH_DOCKER=false
           fi
 
+          if [ "$PRERELEASE" = "false" ]; then
+            if [ "$INPUT_FULL_DESKTOP_MATRIX" = "false" ]; then
+              echo "::notice::Stable releases always build the full 6-platform desktop matrix; ignoring full_desktop_matrix=false."
+            fi
+            FULL_DESKTOP_MATRIX=true
+          elif [ "$INPUT_FULL_DESKTOP_MATRIX" = "true" ]; then
+            FULL_DESKTOP_MATRIX=true
+          else
+            FULL_DESKTOP_MATRIX=false
+          fi
+
           if [ "$INPUT_DRAFT" = "true" ]; then
             DRAFT=true
             PUBLISH_DOCKER=false
@@ -163,10 +185,11 @@ jobs:
             echo "draft=$DRAFT"
             echo "run_gates=$RUN_GATES"
             echo "publish_docker=$PUBLISH_DOCKER"
+            echo "full_desktop_matrix=$FULL_DESKTOP_MATRIX"
             echo "commit=${SOURCE_SHA:0:8}"
             echo "build_date=$BUILD_DATE"
           } >> "$GITHUB_OUTPUT"
-          echo "Preparing $VERSION (prerelease=$PRERELEASE, run_gates=$RUN_GATES, publish_docker=$PUBLISH_DOCKER, sha=$SOURCE_SHA)"
+          echo "Preparing $VERSION (prerelease=$PRERELEASE, run_gates=$RUN_GATES, publish_docker=$PUBLISH_DOCKER, full_desktop_matrix=$FULL_DESKTOP_MATRIX, sha=$SOURCE_SHA)"
 
       - name: Checkout source
         uses: actions/checkout@v7
@@ -192,6 +215,7 @@ jobs:
         id: desktop_plan
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+          FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
         run: node .github/scripts/desktop-release-matrix.mjs
 
       - name: Select heavy Linux runner
@@ -243,6 +267,7 @@ jobs:
           BASE_TAG: ${{ steps.base.outputs.base_tag }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           PUBLISH_DOCKER: ${{ steps.meta.outputs.publish_docker }}
+          FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
           INPUT_NOTES: ${{ github.event.inputs.notes }}
           REPO: ${{ github.repository }}
         run: |
@@ -251,6 +276,7 @@ jobs:
             --version "$VERSION"
             --prerelease "$PRERELEASE"
             --docker "$PUBLISH_DOCKER"
+            --full-desktop-matrix "$FULL_DESKTOP_MATRIX"
             --repo "$REPO"
             --out release-notes.md
           )
@@ -472,6 +498,7 @@ jobs:
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
       upload: false
+      full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix == 'true' }}
 
   # Create a Draft release, verify every staged CLI, desktop, and signed-update
   # artifact, upload packages first and update-*.json manifests last, then

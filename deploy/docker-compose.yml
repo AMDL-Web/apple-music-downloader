@@ -1,10 +1,12 @@
 # Containerized deployment of the AMDL Backend.
 #
+#   mkdir -p data/downloads
 #   docker compose up -d
 #
-# By default this pulls the multi-arch prebuilt image from GHCR; no local build
-# is needed. To build from source, see the note next to amdl-backend.image
-# below.
+# Pre-creating ./data/downloads ensures it is owned by your user instead of
+# root:root (the container never chowns /app/data/downloads). By default this
+# pulls the multi-arch prebuilt image from GHCR; no local build is needed. To
+# build from source, see the note next to amdl-backend.image below.
 #
 # Runtime configuration and webhooks are stored in SQLite (./data/db/amdl.db).
 # To change settings after startup:
@@ -19,8 +21,9 @@
 services:
   amdl-backend:
     # Pulls the prebuilt image from GHCR by default (multi-arch linux/amd64 +
-    # linux/arm64). To pin a version, replace latest with a specific tag, for
-    # example :2.0 or :2.0.0.
+    # linux/arm64). To pin a version, replace latest with a specific tag without
+    # the leading "v", for example :2.5, :2.5.3, or :2.5.4-rc.1 (prereleases do
+    # not move :latest).
     image: ghcr.io/amdl-web/apple-music-downloader:latest
     # To build locally from source instead of pulling the image, run compose
     # from deploy/ in a clone of the repository and uncomment the build block
@@ -76,7 +79,9 @@ services:
       # and read-only hooks.yaml (for exec hooks). Not required for normal UI use.
       - ./configs:/app/configs
       # SQLite database directory (database.path defaults to data/db/amdl.db).
-      # Also stores native Apple Music account state (accounts/, keys/, usertoken/).
+      # Also stores native Apple Music account state (accounts/, keys/,
+      # usertoken/) and the on-demand Beta WASM console bundle (wasm/, served at
+      # /wasm/ once installed from GitHub Releases).
       - ./data/db:/app/data/db
       # Download output directory; to put it elsewhere on the host, change the
       # left side of the colon, for example /path/to/music:/app/data/downloads.

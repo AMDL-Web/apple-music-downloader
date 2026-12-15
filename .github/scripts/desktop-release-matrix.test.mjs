@@ -111,6 +111,34 @@ test('resolveDesktopReleasePlan narrows RC/prerelease builds to linux/amd64, win
   });
 });
 
+test('resolveDesktopReleasePlan supports opting into the full 6-platform matrix for RC builds', () => {
+  const rcFull = resolveDesktopReleasePlan('v2.5.4-rc.1', { fullMatrix: true });
+  assert.equal(rcFull.prerelease, true);
+  assert.equal(rcFull.fullMatrix, true);
+  assert.deepEqual(rcFull.macosArches, ['arm64', 'amd64']);
+  assert.deepEqual(rcFull.updateTargets, [
+    'darwin-arm64',
+    'darwin-amd64',
+    'linux-amd64',
+    'linux-arm64',
+    'windows-amd64',
+    'windows-arm64',
+  ]);
+  assert.deepEqual(rcFull.expectedCounts, {
+    dmg: 2,
+    exe: 2,
+    linuxTarGz: 2,
+    linuxDeb: 2,
+    manifests: 6,
+  });
+
+  // Stable releases always use the full matrix regardless of fullMatrix=false.
+  const stable = resolveDesktopReleasePlan('v2.5.4', { fullMatrix: false });
+  assert.equal(stable.prerelease, false);
+  assert.equal(stable.fullMatrix, true);
+  assert.equal(stable.expectedCounts.manifests, 6);
+});
+
 test('CLI writes single-line GitHub outputs for RC and stable versions', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-desktop-matrix-'));
   try {
@@ -134,11 +162,25 @@ test('CLI writes single-line GitHub outputs for RC and stable versions', () => {
         }),
     );
     assert.equal(kv.prerelease, 'true');
+    assert.equal(kv.full_matrix, 'false');
     assert.deepEqual(JSON.parse(kv.macos_arches), ['arm64']);
     assert.equal(JSON.parse(kv.build_matrix).include.length, 2);
     assert.equal(kv.artifact_dirs, 'desktop-macOS-arm64 desktop-Linux desktop-Windows');
     assert.equal(kv.update_targets, 'darwin-arm64 linux-amd64 windows-amd64');
     assert.equal(kv.expected_manifests, '3');
+
+    const fullOutPath = path.join(tmpDir, 'github_output_full.txt');
+    execFileSync(process.execPath, [scriptPath, '--version', 'v2.5.4-rc.7'], {
+      env: { ...process.env, FULL_DESKTOP_MATRIX: 'true', GITHUB_OUTPUT: fullOutPath },
+      encoding: 'utf8',
+    });
+    const fullContent = fs.readFileSync(fullOutPath, 'utf8');
+    assert.equal(
+      fullContent,
+      formatGitHubOutputs(resolveDesktopReleasePlan('v2.5.4-rc.7', { fullMatrix: true })),
+    );
+    assert.match(fullContent, /^full_matrix=true$/m);
+    assert.match(fullContent, /^expected_manifests=6$/m);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -149,10 +191,13 @@ test('desktop.yml and release.yml wire desktop-release-matrix outputs consistent
   const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
 
   assert.match(desktopYml, /\.github\/scripts\/desktop-release-matrix\.mjs/);
+  assert.match(desktopYml, /FULL_DESKTOP_MATRIX:\s+\$\{\{\s*inputs\.full_desktop_matrix\s*\}\}/);
   assert.match(desktopYml, /fromJSON\(needs\.prepare\.outputs\.build_matrix\)/);
   assert.match(desktopYml, /fromJSON\(needs\.prepare\.outputs\.macos_arches\)/);
 
   assert.match(releaseYml, /\.github\/scripts\/desktop-release-matrix\.mjs/);
+  assert.match(releaseYml, /FULL_DESKTOP_MATRIX:\s+\$\{\{\s*steps\.meta\.outputs\.full_desktop_matrix\s*\}\}/);
+  assert.match(releaseYml, /full_desktop_matrix:\s+\$\{\{\s*needs\.prepare\.outputs\.full_desktop_matrix == 'true'\s*\}\}/);
   assert.match(releaseYml, /DESKTOP_ARTIFACT_DIRS:\s+\$\{\{\s*needs\.prepare\.outputs\.desktop_artifact_dirs\s*\}\}/);
   assert.match(releaseYml, /DESKTOP_UPDATE_TARGETS:\s+\$\{\{\s*needs\.prepare\.outputs\.desktop_update_targets\s*\}\}/);
   assert.doesNotMatch(
@@ -295,24 +340,27 @@ test('release.yml publish stage step accepts RC 3-platform assets and rejects un
   }
 });
 
-test('release.yml publish stage step accepts full 6-platform assets for stable releases', () => {
-  const version = 'v2.5.4';
-  const plan = resolveDesktopReleasePlan(version);
-
-  const okDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-stage-stable-ok-'));
-  try {
-    populateStagedAssets(okDir, version, plan);
-    runStageScript(okDir, version, plan);
-    const manifests = fs.readdirSync(path.join(okDir, 'upload', 'manifests')).sort();
-    assert.deepEqual(manifests, [
-      'update-darwin-amd64.json',
-      'update-darwin-arm64.json',
-      'update-linux-amd64.json',
-      'update-linux-arm64.json',
-      'update-windows-amd64.json',
-      'update-windows-arm64.json',
-    ]);
-  } finally {
-    fs.rmSync(okDir, { recursive: true, force: true });
+test('release.yml publish stage step accepts full 6-platform assets for stable and full-matrix RC releases', () => {
+  for (const [version, opts] of [
+    ['v2.5.4', {}],
+    ['v2.5.4-rc.1', { fullMatrix: true }],
+  ]) {
+    const plan = resolveDesktopReleasePlan(version, opts);
+    const okDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-stage-full-ok-'));
+    try {
+      populateStagedAssets(okDir, version, plan);
+      runStageScript(okDir, version, plan);
+      const manifests = fs.readdirSync(path.join(okDir, 'upload', 'manifests')).sort();
+      assert.deepEqual(manifests, [
+        'update-darwin-amd64.json',
+        'update-darwin-arm64.json',
+        'update-linux-amd64.json',
+        'update-linux-arm64.json',
+        'update-windows-amd64.json',
+        'update-windows-arm64.json',
+      ]);
+    } finally {
+      fs.rmSync(okDir, { recursive: true, force: true });
+    }
   }
 });
