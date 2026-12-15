@@ -25,6 +25,170 @@ func takePermit(t *testing.T, sem *limits.Semaphore) func() {
 	return release
 }
 
+func TestPressureRangeShutdown(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for _, drain := range []bool{true, false} {
+			pool := newSegmentPoolFor(2, true)
+			g := pool.controller()
+			d := &Downloader{segmentPool: pool, background: &sync.WaitGroup{}}
+			a, b := takePermit(t, g.sem), takePermit(t, g.sem)
+			for range 4 {
+				g.begin()
+			}
+			g.end(1, true)
+			synctest.Wait()
+			if s := g.snapshot(); s.Borrowed != 2 || s.Extra != 0 || s.Retries != 1 || s.Stalls != 1 || g.sem.Load() != 4 {
+				t.Fatalf("saturated reservation: %+v, load=%d", s, g.sem.Load())
+			}
+			if drain {
+				if err := d.Wait(t.Context()); err != nil || g.sem.Load() != 2 {
+					t.Fatalf("shutdown: %v, load=%d", err, g.sem.Load())
+				}
+			}
+			var wg sync.WaitGroup
+			wg.Go(a)
+			wg.Go(b)
+			for range 3 {
+				wg.Go(func() { g.end(0, false) })
+			}
+			wg.Wait()
+			if s := g.snapshot(); s.Primary != 0 || s.Extra != 2 || s.Borrowed != 0 || g.sem.Load() != 0 {
+				t.Fatalf("leaked permit: %+v", s)
+			}
+			pool.extraConns = limits.NewSemaphore(1)
+			if pool.controller() != nil {
+				t.Fatal("controller still attached to replaced semaphore")
+			}
+		}
+	})
+}
+
+func TestPressureRangeBackoffAndRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := newSegmentPoolFor(16, false).controller()
+		for range 16 {
+			g.begin()
+		}
+		defer func() {
+			for range 16 {
+				g.end(0, false)
+			}
+		}()
+		report := g.progress(nil)
+		done := int64(80 << 20)
+		report(done, 0)
+		sample := func(kib int64) bandwidthStats {
+			var loans []func()
+			for range g.snapshot().Extra {
+				loans = append(loans, takePermit(t, g.sem))
+			}
+			time.Sleep(bandwidthWindow)
+			done += kib * 1024 / 2
+			report(done, 0)
+			for _, r := range loans {
+				r()
+			}
+			synctest.Wait()
+			return g.snapshot()
+		}
+		if s := sample(768); s.BytesPerSecond != 768<<10 || s.Extra != 8 {
+			t.Fatalf("resume prefix counted or no probe: %+v", s)
+		}
+		for _, seconds := range []int{10, 20, 30, 30} {
+			if s := sample(768); s.Extra != 0 {
+				t.Fatalf("flat probe: %+v", s)
+			}
+			for range 2*seconds - 1 {
+				if s := sample(768); s.Extra != 0 {
+					t.Fatalf("reopened before %ds: %+v", seconds, s)
+				}
+			}
+			if s := sample(768); s.Extra != 2 {
+				t.Fatalf("missing bounded probe at %ds: %+v", seconds, s)
+			}
+		}
+		if s := sample(864); s.Extra != 12 {
+			t.Fatalf("positive gradient ignored: %+v", s)
+		}
+		if s := sample(400); s.Extra >= 12 {
+			t.Fatalf("did not reconsider a link slowdown: %+v", s)
+		}
+	})
+}
+
+func TestPressureRangeLoansReplacingPrimaries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := newSegmentPoolFor(16, false).controller()
+		for range 10 {
+			g.begin()
+		}
+		var loans []func()
+		for _, want := range []int{6, 8, 10} {
+			if s := g.snapshot(); s.Extra != want {
+				t.Fatalf("probe across churn: %+v, want %d extra", s, want)
+			}
+			for len(loans) < want {
+				loans = append(loans, takePermit(t, g.sem))
+			}
+			time.Sleep(bandwidthWindow)
+			// 100 KiB/s per stream, below the fast-path threshold.
+			g.add(int64(g.snapshot().Primary+want) * 50 << 10)
+			if want == 6 {
+				g.end(0, false)
+				g.end(0, false)
+			}
+		}
+		if s := g.snapshot(); s.Extra != 12 || s.Suppressions != 0 {
+			t.Fatalf("neutral replacement mistaken for saturation: %+v", s)
+		}
+		for _, release := range loans {
+			release()
+		}
+		for range 8 {
+			g.end(0, false)
+		}
+	})
+}
+
+func TestPressureRangeCancellation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		pool := newSegmentPoolFor(2, true)
+		g := pool.controller()
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}
+		ctx, cancel := context.WithCancel(t.Context())
+		held := takePermit(t, g.sem)
+		other := takePermit(t, g.sem)
+		var wg sync.WaitGroup
+		for _, owner := range []string{"a", "b"} {
+			wg.Go(func() {
+				_, err := downloadToCheckpointWithSegments(ctx, client, "https://cdn.test/file", dir, owner, owner, 0, defaultSegmentConfig(pool), nil)
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("cancel: %v", err)
+				}
+			})
+		}
+		synctest.Wait()
+		if g.sem.Load() != 3 || g.snapshot().Primary != 2 {
+			t.Fatal("expected two transfers and one queued reservation")
+		}
+		cancel()
+		wg.Wait()
+		held()
+		other()
+		if s := g.snapshot(); s.Primary != 0 || s.Stalls != 0 || g.sem.Load() != 0 {
+			t.Fatalf("after cancel: %+v", s)
+		}
+	})
+}
+
 func TestPressureDownloadPriorityAndDrain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -173,6 +173,9 @@ func (d *Downloader) SetHTTPClient(client *http.Client) {
 // Wait blocks until the background work jobs started has finished, or ctx is
 // done. Call it after the job manager has stopped, so no job starts more.
 func (d *Downloader) Wait(ctx context.Context) error {
+	if d.segmentPool != nil && d.segmentPool.bandwidth != nil {
+		d.segmentPool.bandwidth.close()
+	}
 	done := make(chan struct{})
 	go func() {
 		d.background.Wait()
