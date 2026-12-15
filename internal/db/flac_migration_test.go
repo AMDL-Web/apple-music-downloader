@@ -22,8 +22,17 @@ func TestDoneFileFenceSkipsResetAndStillMarksCurrentSlots(t *testing.T) {
 	files, err := s.DoneFiles(ctx, "", "")
 	must(t, err)
 	first := files[0]
-	if first.StoredPath != "1.m4a" || first.UpdatedAt != formatTime(stamp) {
+	if first.StoredPath != "1.m4a" || first.CompletedAt != formatTime(stamp) {
 		t.Fatalf("lost raw snapshot: %+v", first)
+	}
+	// A concurrent sidecar-only lyrics refresh advances updated_at without
+	// replacing the audio file; UpdateFileSize on the untouched slot ("2")
+	// must still land instead of leaving a stale M4A byte size behind.
+	second := files[1]
+	must(t, s.SetFileLyricsState(ctx, second.Key, domain.LyricsFetched, stamp.Add(10*time.Second)))
+	must(t, s.UpdateFileSize(ctx, second, 1024, stamp.Add(20*time.Second)))
+	if f2, err := s.GetFile(ctx, second.Key); err != nil || f2.FileSize != 1024 {
+		t.Fatalf("UpdateFileSize after SetFileLyricsState: file=%+v, err=%v", f2, err)
 	}
 	// Same path and timestamp; only the audio state invalidates the snapshot.
 	_, err = s.ResetFiles(ctx, FileReset{Kind: domain.ResourceAlbum, ID: "a", SongIDs: []string{"1"}, Now: stamp})

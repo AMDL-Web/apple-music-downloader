@@ -294,10 +294,10 @@ func (s *Store) SetFileLyricsState(ctx context.Context, key domain.FileKey, stat
 	return requireFileRow(res, err)
 }
 
-const doneFileWhere = fileKeyWhere + ` AND audio_state = 'done' AND path = ? AND updated_at = ?`
+const doneFileWhere = fileKeyWhere + ` AND audio_state = 'done' AND path = ? AND COALESCE(completed_at, '') = ?`
 
 func (f DoneFile) matchArgs() []any {
-	return append(fileKeyArgs(f.Key), f.StoredPath, f.UpdatedAt)
+	return append(fileKeyArgs(f.Key), f.StoredPath, f.CompletedAt)
 }
 
 // MarkFileMissing marks the current slot missing as of now. Background
@@ -305,8 +305,8 @@ func (f DoneFile) matchArgs() []any {
 // even for a single file.
 func (s *Store) MarkFileMissing(ctx context.Context, key domain.FileKey, now time.Time) (bool, error) {
 	file := DoneFile{Key: key}
-	err := s.readDB.QueryRowContext(ctx, `SELECT path, updated_at FROM files WHERE `+fileKeyWhere+` AND audio_state = 'done' AND updated_at <= ?`,
-		append(fileKeyArgs(key), formatTime(now))...).Scan(&file.StoredPath, &file.UpdatedAt)
+	err := s.readDB.QueryRowContext(ctx, `SELECT path, COALESCE(completed_at, '') FROM files WHERE `+fileKeyWhere+` AND audio_state = 'done' AND (completed_at IS NULL OR completed_at <= ?)`,
+		append(fileKeyArgs(key), formatTime(now))...).Scan(&file.StoredPath, &file.CompletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
