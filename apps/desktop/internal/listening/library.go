@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -41,8 +42,9 @@ type (
 // Library is owned by one embedded backend. A backend restart revokes the
 // entire binding, including already buffered music, before closing the DB.
 type Library struct {
-	mu sync.Mutex
-	b  *binding
+	Log *slog.Logger
+	mu  sync.Mutex
+	b   *binding
 }
 
 type binding struct {
@@ -80,9 +82,20 @@ func (l *Library) acquire() *binding {
 // endpoint (which can mint tokens) nor the user's account directory is
 // passed to the child. Only the SDK sees upstream headers and stream URLs.
 type bridge struct {
+	log     *slog.Logger
 	allowed map[string]bool
 	session func() (*amsdk.Session, error)
 	streams sync.Map
+}
+
+// Keep the upstream reason before the local bridge turns it into a generic
+// HTTP failure. The SDK classifies the cause without exposing request data.
+func (p *bridge) failure(stage string, err error) {
+	if p.log == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	d := playback.Diagnose(err)
+	p.log.Debug("player source", "stage", stage, "reason", d.Code, "status", d.Status, "retryable", d.Retryable, "region", d.Region)
 }
 
 func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +106,7 @@ func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := p.session()
 	if err != nil {
+		p.failure("session", err)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -102,6 +116,7 @@ func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	stream, err := s.Resolve(r.Context(), req)
 	if err != nil {
+		p.failure("resolve", err)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -121,11 +136,13 @@ func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 	st := value.(*playback.Stream)
 	s, err := p.session()
 	if err != nil {
+		p.failure("session", err)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, st.URL, nil)
 	if err != nil {
+		p.failure("stream", err)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -139,6 +156,7 @@ func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.HTTPClient().Do(req)
 	if err != nil {
+		p.failure("audio", err)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -151,8 +169,11 @@ func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(res.StatusCode)
 	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent {
 		if _, err := io.Copy(w, res.Body); err != nil {
+			p.failure("read", err)
 			panic(http.ErrAbortHandler)
 		}
+	} else if res.StatusCode >= 400 {
+		p.failure("audio", playback.HTTPFailure(res))
 	}
 }
 
@@ -181,7 +202,7 @@ func (p *bridge) listen(ctx context.Context) (string, func(), error) {
 
 // Play blocks off the UI thread until stop, sign-out, backend shutdown or
 // process exit. A queue of local songs needs neither a login nor a helper.
-func (l *Library) Play(parent context.Context, path string, start Start, commands <-chan Command, report func(Status), lines func(string, []Line)) error {
+func (l *Library) Play(parent context.Context, path string, start Start, commands Controls, report func(Status), lines func(string, []Line)) error {
 	b := l.acquire()
 	if b == nil {
 		return errors.New("library unavailable")
@@ -231,7 +252,7 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 				_ = session.Close()
 			}
 		}()
-		p := bridge{allowed: allowed, session: func() (*amsdk.Session, error) {
+		p := bridge{log: l.Log, allowed: allowed, session: func() (*amsdk.Session, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			if ctx.Err() != nil {

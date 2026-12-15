@@ -54,13 +54,13 @@ func (a *App) syncedLyrics() {
 			if view.first == nil {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
 					if view.loaded {
-						ui.Icon(icNote).Style(s.FontSize(32), s.TextColor(adaptiveInk.Faint))
-						ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(16), s.TextColor(adaptiveInk.Muted))
+						ui.Icon(icNote).Style(s.FontSize(32), s.TextColor(deckWhite.Alpha(.52)))
+						ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(16), s.TextColor(deckMuted))
 						return
 					}
 					since := c.Now()
 					ui.Show(func() bool { return a.waited(!p.failed(), since) }, func() {
-						ui.Spinner().Style(s.FontSize(24), s.TextColor(adaptiveInk.Muted))
+						ui.Spinner().Style(s.FontSize(24), s.TextColor(deckMuted))
 					})
 				})
 				return
@@ -320,7 +320,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 	text := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
 		pos := clock.position(paint.Now())
 		if !on() || len(f.spans) == 0 {
-			paint.Text(f.layout, r.X, r.Y, adaptiveInk.Fg)
+			paint.Text(f.layout, r.X, r.Y, deckWhite)
 			return
 		}
 		// Compensate for the row's fade so unsung syllables never flash
@@ -371,19 +371,19 @@ func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest float
 		box.X += r.X
 		box.Y += r.Y
 		strength := unit(float32(w.end-w.start-380*time.Millisecond) / float32(750*time.Millisecond))
-		draw := func() { p.Text(f.layout, r.X, r.Y, adaptiveInk.Fg) }
+		draw := func() { p.Text(f.layout, r.X, r.Y, deckWhite) }
 		paint := func() {
 			if halo {
 				box.W *= u
 				fade := 1 - unit(float32(now-w.end)/float32(350*time.Millisecond))
 				glow := (.38 + .25*strength) * fade * unit(4*u)
-				p.Clip(box, 0, func() { p.Text(f.layout, r.X, r.Y, adaptiveInk.Fg.Alpha(glow)) })
+				p.Clip(box, 0, func() { p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(glow)) })
 				return
 			}
 			p.Clip(box, 0, func() {
 				switch {
 				case u <= 0:
-					p.Text(f.layout, r.X, r.Y, adaptiveInk.Fg.Alpha(rest))
+					p.Text(f.layout, r.X, r.Y, deckWhite.Alpha(rest))
 				case u >= 1:
 					draw()
 				default:

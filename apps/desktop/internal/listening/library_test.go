@@ -5,6 +5,7 @@ package listening
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,5 +100,19 @@ func TestEnhancedSidecarKeepsOnlyRealWordTimes(t *testing.T) {
 	lines := parseLyrics("[00:01.00]<00:01.00>星<00:01.27>空<00:02.10>\n[00:03.00]夜\n[00:04.00]<00:04.00>空<00:04.25>港")
 	if len(lines) != 3 || !lines[0].Sung || len(lines[0].Words) != 2 || lines[0].Words[1].Start != 1270*time.Millisecond || lines[0].End != 2100*time.Millisecond || lines[1].Sung || lines[2].Sung {
 		t.Fatalf("sidecar timing: %+v", lines)
+	}
+}
+
+func TestBridgeLogsFailureClassOnly(t *testing.T) {
+	t.Parallel()
+	var log strings.Builder
+	b := bridge{log: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	b.failure("audio", context.Canceled)
+	if log.Len() != 0 {
+		t.Fatalf("regular cancellation recorded as a failure: %s", log.String())
+	}
+	b.failure("resolve", errors.Join(context.DeadlineExceeded, errors.New("private stream URL")))
+	if s := log.String(); !strings.Contains(s, "stage=resolve") || !strings.Contains(s, "reason=timeout") || strings.Contains(s, "private") {
+		t.Fatalf("unexpected diagnostics: %s", s)
 	}
 }

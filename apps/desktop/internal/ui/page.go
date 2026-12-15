@@ -939,6 +939,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 			})
 		})
 	}
+	a.playerCollection(live)
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := p.ID != "" && a.waited(starting, since)

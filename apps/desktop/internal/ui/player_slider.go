@@ -33,13 +33,13 @@ func (p *Playback) volumePopover(card ui.Element) {
 			open.Set(false)
 		}
 	})
-	ui.Popover(card, open, func(panel ui.Element) {
-		panel.Style(s.Padding(8), s.Background(adaptiveInk.Raise), s.BorderColor(adaptiveInk.Line), s.Radius(radiusControl))
-		p.volumeRow()
+	ui.PopoverBase(card, open, func(panel ui.Element) {
+		panel.Style(s.Padding(7, 6), s.Background(adaptiveInk.Wash), s.Radius(radiusControl))
+		p.volumeRow(false)
 	}, ui.Placement{Side: ui.SideTop, Offset: 6, MatchWidth: true})
 }
 
-func (p *Playback) volumeRow() {
+func (p *Playback) volumeRow(full bool) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		label := func() string {
 			if p.State.Get().Volume == 0 {
@@ -47,7 +47,11 @@ func (p *Playback) volumeRow() {
 			}
 			return locales.PlayerMute()
 		}
-		ui.ButtonBase().Key("player-mute").Label(label).Tooltip(label).Style(stMoreBtn).OnClick(func() {
+		color, control := adaptiveInk.Muted, volumeSlider
+		if full {
+			color, control = deckWhite, deckVolume
+		}
+		transportKey("mute", 28, color, func() {
 			if v := p.State.Peek().Volume; v > 0 {
 				p.beforeMute = v
 				p.Send("volume", 0)
@@ -58,10 +62,10 @@ func (p *Playback) volumeRow() {
 				}
 				p.Send("volume", v)
 			}
-		}).Children(func() {
-			ui.Icon(p.volumeIcon).Style(s.FontSize(17), s.TextColor(adaptiveInk.Muted))
+		}).Label(label).Tooltip(label).Children(func() {
+			ui.Icon(p.volumeIcon).Style(s.FontSize(17), s.TextColor(color))
 		})
-		p.playerSlider(volumeSlider)
+		p.playerSlider(control)
 	})
 }
 
@@ -69,15 +73,17 @@ type playerSliderKind int
 
 const (
 	volumeSlider playerSliderKind = iota
+	deckVolume
 	miniTimeline
 	fullTimeline
 )
 
 // Use a real slider for keyboard and accessibility. The decoder reports
 // position four times a second, but while scrubbing the pointer alone owns
-// the thumb. Commit only once, and never seek a song that started mid-drag.
-func (p *Playback) playerSlider(kind playerSliderKind) func() string {
-	seek := kind != volumeSlider
+// the thumb. Apply volume live. Commit a seek only on release, and never
+// seek a song that started mid-drag.
+func (p *Playback) playerSlider(kind playerSliderKind) (func() string, func() string) {
+	seek := kind == fullTimeline || kind == miniTimeline
 	key, label := "volume", locales.PlayerVolume()
 	if seek {
 		key, label = "seek", locales.PlayerSeek()
@@ -115,9 +121,27 @@ func (p *Playback) playerSlider(kind playerSliderKind) func() string {
 		}
 		return fmt.Sprintf("%.0f%%", at.Get())
 	}
-	track := ui.SliderBase(at, 0, limit).Key("player-"+key).Label(label).Value(display).Tooltip(display).
+	remaining := func() string {
+		if limit() <= 0 {
+			return "–:––"
+		}
+		return "−" + format.Duration(time.Duration(max(0, limit()-at.Get())*float64(time.Second)).Round(time.Second))
+	}
+	var opts ui.SliderOptions
+	if !seek {
+		opts.Step = 1
+	}
+	track := ui.SliderBase(at, 0, limit, opts).Key("player-"+key).Label(label).Value(display).Tooltip(display).
 		Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Padding(0, 5), s.Cursor(s.CursorPointer)).
 		Disabled(func() bool { return limit() <= 0 })
+	hover, down := ui.NewSignal(false), ui.NewSignal(false)
+	track.OnHover(hover.Set)
+	touch := ui.AnimateTo(func() float32 {
+		if down.Get() || hover.Get() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: 135 * time.Millisecond, Ease: ui.EaseOut})
 	track.OnPointer(func(e ui.PointerEvent) {
 		switch e.Kind {
 		case ui.PointerPress:
@@ -125,22 +149,26 @@ func (p *Playback) playerSlider(kind playerSliderKind) func() string {
 				st := p.State.Peek()
 				song, index = st.ID, st.Index
 				dragging = true
+				down.Set(true)
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if !dragging {
 				return
 			}
 			st := p.State.Peek()
-			if e.Kind == ui.PointerRelease && (!seek || song == st.ID && index == st.Index) {
-				update()
-			} else {
-				at.Set(read())
+			if seek {
+				if e.Kind == ui.PointerRelease && song == st.ID && index == st.Index {
+					update()
+				} else {
+					at.Set(read())
+				}
 			}
 			dragging = false
+			down.Set(false)
 		}
 	})
 	track.OnChange(func() {
-		if !dragging {
+		if !seek || !dragging {
 			update()
 		}
 	})
@@ -150,23 +178,31 @@ func (p *Playback) playerSlider(kind playerSliderKind) func() string {
 		}
 	})
 	track.Draw(func(paint *ui.Painter, r ui.Rect) {
-		h := float32(4)
-		ink := adaptiveInk.Fg
-		if kind == miniTimeline {
-			h = 2.5
-			ink = adaptiveInk.Accent
+		k := touch.Peek()
+		if track.FocusVisible() {
+			k = 1
 		}
-		active := paint.Hovered() || paint.Pressed() || track.FocusVisible()
+		h, ink, unfilled := float32(4), adaptiveInk.Fg, adaptiveInk.Fg.Alpha(.18)
+		switch kind {
+		case miniTimeline:
+			h, ink = 2.5, adaptiveInk.Accent
+		case fullTimeline:
+			h, ink, unfilled = 5.5, deckWhite.Alpha(.82+.18*k), deckWhite.Alpha(.24)
+		case deckVolume:
+			ink, unfilled = deckWhite.Alpha(.9), deckWhite.Alpha(.28)
+		}
+		h += 3 * k
 		bar := ui.Rect{X: r.X + 5, Y: r.Y + (r.H-h)/2, W: max(0, r.W-10), H: h}
-		paint.Fill(bar, adaptiveInk.Fg.Alpha(.15), h/2)
+		paint.Fill(bar, unfilled, h/2)
 		if maxV := limit(); maxV > 0 {
-			bar.W *= float32(min(1, max(0, at.Peek()/maxV)))
+			bar.W *= unit(float32(at.Peek() / maxV))
 			paint.Fill(bar, ink, h/2)
-			if active {
-				paint.Fill(ui.Rect{X: bar.X + bar.W - 5, Y: r.Y + r.H/2 - 5, W: 10, H: 10}, ink, 5)
+			if k > 0 {
+				thumb := h + 5*k
+				paint.Fill(ui.Rect{X: bar.X + bar.W - thumb/2, Y: r.Y + (r.H-thumb)/2, W: thumb, H: thumb}, ink, thumb/2)
 			}
 		}
 	})
-	ui.Effect(func() { _ = at.Get(); _ = limit(); track.Repaint() })
-	return display
+	ui.Effect(func() { _ = at.Get(); _ = limit(); _ = touch.Get(); track.Repaint() })
+	return display, remaining
 }

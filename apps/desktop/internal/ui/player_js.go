@@ -11,6 +11,7 @@ import (
 // Desktop's optional executable has no browser counterpart.
 type Playback struct{}
 
+func (*App) playerCollection(bool)                    {}
 func (*App) playerOverlay()                           {}
 func (*App) playerSlot()                              {}
 func (*App) playerTitleSlot(func() bool, func() bool) {}

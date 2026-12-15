@@ -71,7 +71,7 @@ func (s *source) Resolve(ctx context.Context, req playback.Request) (*playback.S
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, errors.New(res.Status)
+		return nil, playback.HTTPFailure(res)
 	}
 	var stream playback.Stream
 	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&stream); err != nil {

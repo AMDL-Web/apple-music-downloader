@@ -17,6 +17,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
 
 	"amdl/apps/desktop/internal/playeripc"
 )
@@ -162,10 +163,7 @@ func run(in io.Reader, out io.Writer) error {
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
 		}
 		if s.Failed || failure != nil {
-			st.Failure = "play"
-			if errors.Is(errors.Join(s.Err, failure), errNoAccount) {
-				st.Failure = "account"
-			}
+			st.Failure = playbackFailure(errors.Join(s.Err, failure))
 		}
 		path := p.Engine().SignalPath()
 		if path.TrackID == st.ID {
@@ -194,6 +192,28 @@ func run(in io.Reader, out io.Writer) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// Only closed categories cross the process boundary. Errors can contain
+// file paths or private URLs, including in wrapped decoder failures.
+func playbackFailure(err error) string {
+	switch {
+	case errors.Is(err, errNoAccount):
+		return "account"
+	case errors.Is(err, audio.ErrDevice), errors.Is(err, audio.ErrExclusive):
+		return "device"
+	case errors.Is(err, audio.ErrFormat):
+		return "format"
+	case errors.Is(err, player.ErrStreamChanged):
+		return "stream_changed"
+	case errors.Is(err, player.ErrQueueBoundary):
+		return "queue"
+	}
+	switch d := playback.Diagnose(err); d.Code {
+	case "network", "timeout", "unavailable", "quality", "rateLimited":
+		return d.Code
+	}
+	return "play"
 }
 
 func control(p *player.Player, c playeripc.Command) error {

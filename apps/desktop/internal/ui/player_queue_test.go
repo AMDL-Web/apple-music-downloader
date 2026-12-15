@@ -16,10 +16,10 @@ func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	ui.TakeTurn(t)
 	p := NewPlayback(true)
 	q := []listening.Track{{ID: "11"}, {ID: "22"}, {ID: "33"}}
-	p.Play = func(queue []listening.Track, i int) { p.Begin(queue, listening.Start{Index: i}) }
+	p.Play = p.Begin
 	var sent listening.Command
 	p.Send = func(action string, value float64) { sent = listening.Command{Action: action, Value: value} }
-	p.Play(q, 0)
+	p.play(q, 0)
 	p.playFrom(2)
 	if !slices.Equal(p.order.Peek(), q) || sent.Action != "playAt" || sent.Value != 2 {
 		t.Fatalf("jump lost selected occurrence: %v, %v", p.order.Peek(), sent)

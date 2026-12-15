@@ -118,7 +118,7 @@ func startOrAttach(b local.Backend) (*ownBackend, local.Runtime, error) {
 func (a *App) startLocal(gen int, old *ownBackend) {
 	a.starting = true
 	b := a.localBackend()
-	lib := new(listening.Library)
+	lib := &listening.Library{Log: a.log}
 	b.AttachLocal = lib.Attach
 	a.player.library = lib
 	go func() {

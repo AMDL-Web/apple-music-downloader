@@ -45,7 +45,7 @@ func TestLivePlayer(t *testing.T) {
 	commands := make(chan Command, 4)
 	step := 0
 	lyrics := make(chan int, 1)
-	err = lib.Play(ctx, exe, Start{IDs: []string{id}, Cache: filepath.Join(dir, "audio"), Volume: 0.01}, commands, func(st Status) {
+	err = lib.Play(ctx, exe, Start{IDs: []string{id}, Cache: filepath.Join(dir, "audio"), Volume: 0.01}, Controls{Commands: commands}, func(st Status) {
 		if st.Failure != "" {
 			t.Errorf("play: %s", st.Failure)
 			cancel()

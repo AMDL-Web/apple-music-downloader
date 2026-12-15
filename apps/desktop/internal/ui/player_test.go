@@ -23,9 +23,9 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 	p := NewPlayback(false)
 	a.Player = p
 	var queue []listening.Track
-	p.Play = func(tracks []listening.Track, index int) {
+	p.Play = func(tracks []listening.Track, start listening.Start) {
 		queue = tracks
-		p.Begin(tracks, listening.Start{Index: index})
+		p.Begin(tracks, start)
 	}
 	var command listening.Command
 	p.Send = func(action string, value float64) {
@@ -257,7 +257,7 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	a.Store.Search.Result = &client.SearchResult{Songs: &client.HitGroup{Items: []client.SearchHit{h}}}
 	a.Store.Search.Status = store.SearchReady
 	var started string
-	p.Play = func(q []listening.Track, i int) { started = q[i].ID }
+	p.Play = func(q []listening.Track, start listening.Start) { started = q[start.Index].ID }
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
@@ -440,5 +440,170 @@ func TestNowPlayingQueuePositionAndEmptyLyrics(t *testing.T) {
 	}
 	if command.Action != "playAt" || command.Value != 39 {
 		t.Errorf("opening a long queue did not reveal the selected occurrence and its neighbor: %v", command)
+	}
+}
+
+func TestPlaybackVolumeDragAppliesBeforeRelease(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback(true)
+	p.Begin([]listening.Track{{ID: "101"}}, listening.Start{Volume: .9})
+	var sent []float64
+	p.Send = func(action string, v float64) {
+		if action == "volume" {
+			sent = append(sent, v)
+		}
+	}
+	tt := stillTester(func() { ui.Row().Style().Children(func() { p.playerSlider(volumeSlider) }) }, 360, 80)
+	defer tt.Close()
+	tt.Frame()
+	r, ok := tt.Find(locales.PlayerVolume())
+	if !ok {
+		t.Fatal("no volume slider")
+	}
+	tt.PressButton(ui.Point{X: r.X + 12, Y: r.Center().Y}, 0, 1)
+	tt.Frame()
+	tt.MoveTo(r.Center())
+	tt.Frame()
+	if len(sent) < 2 || sent[0] > .1 || sent[len(sent)-1] < .49 || sent[len(sent)-1] > .51 {
+		t.Fatalf("volume during drag: %v", sent)
+	}
+	p.Update(listening.Status{ID: "101", Playing: true, Volume: .12})
+	tt.Frame()
+	n := len(sent)
+	tt.ReleaseButton(r.Center(), 0)
+	if len(sent) != n {
+		t.Fatalf("stale volume or extra commit after release: %v", sent)
+	}
+	tt.Key(0, ui.KeyRight)
+	if len(sent) != n+1 || sent[n] < .5 {
+		t.Errorf("volume lost keyboard control: %v", sent)
+	}
+}
+
+func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, hits := searchApp(t)
+	p := NewPlayback(true)
+	a.Player = p
+	var got []listening.Track
+	var selected listening.Start
+	p.Play = func(q []listening.Track, s listening.Start) { got, selected = q, s }
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	a.OpenAlbum(hits[0])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{ID: page.ID, Title: hits[0].Name, TrackCount: 4, DiscCount: 2, Tracks: []client.AlbumTrack{
+		{ID: "i.local", DiscNumber: 1, TrackNumber: 1, Name: "Not in catalog"},
+		{ID: "201", DiscNumber: 1, TrackNumber: 2, Name: "First"},
+		{ID: "202", DiscNumber: 2, TrackNumber: 1, Name: "Second"},
+		{ID: "201", DiscNumber: 2, TrackNumber: 2, Name: "Reprise"},
+	}}
+	a.Sync()
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
+		t.Fatal("remote library has a playback action")
+	}
+	p.Available.Set(true)
+	p.State.Set(listening.Status{Shuffle: true, Repeat: 1})
+	tt.Frame()
+	if err := tt.Click(locales.PlayerPlayAll()); err != nil {
+		t.Fatal(err)
+	}
+	if selected.Index != 0 || selected.Shuffle || selected.Repeat != 0 {
+		t.Fatalf("Play All kept shuffle or repeat one: %+v", selected)
+	}
+	if len(got) != 3 || got[0].ID != "201" || got[1].ID != "202" || got[2].Title != "Reprise" {
+		t.Fatalf("queue: %v", got)
+	}
+	a.playAlbum(2)
+	if selected.Index != 1 || !selected.Shuffle || selected.Repeat != 1 {
+		t.Fatalf("row selection lost listening modes: %+v", selected)
+	}
+	p.State.Set(listening.Status{Repeat: 2})
+	if err := tt.Click(locales.PlayerPlayAll()); err != nil || selected.Repeat != 2 || selected.Index != 0 {
+		t.Fatalf("Play All dropped repeat all: %+v (%v)", selected, err)
+	}
+	page.Album.Tracks = page.Album.Tracks[:1]
+	a.Sync()
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
+		t.Fatal("all unavailable tracks should hide the action")
+	}
+}
+
+func TestPlaybackPlaylistChangesArtworkWithTheSong(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	p := NewPlayback(true)
+	a.Player = p
+	p.Play = p.Begin
+	page := &a.Store.Search.Album
+	page.Hit = client.SearchHit{Type: "playlist", Name: "Essentials", ArtistName: "Curator", ArtworkURL: "playlist", ArtworkBgColor: "101010"}
+	page.Album = client.Album{Title: page.Hit.Name, Tracks: []client.AlbumTrack{
+		{ID: "201", Name: "One", AlbumName: "Record", ArtworkURL: "album", ArtworkBgColor: "112233"},
+		{ID: "202", Name: "Two", ArtworkURL: "single"},
+		{ID: "203", Name: "Three"},
+	}}
+	a.playAlbum(0)
+	if song := p.Current(); song.Album != "Record" || song.Cover != "album" || song.Background != "112233" {
+		t.Fatalf("playing the collection instead of the first track: %+v", song)
+	}
+	p.Update(listening.Status{ID: "202", Index: 1, Playing: true})
+	if song := p.Current(); song.Cover != "single" || song.Background != "" || song.Album != "" || song.Artist != "" {
+		t.Fatalf("carried the wrong artist, collection or palette: %+v", song)
+	}
+	p.Update(listening.Status{ID: "203", Index: 2, Playing: true})
+	if song := p.Current(); song.Cover != "playlist" || song.Background != "101010" {
+		t.Fatalf("missing fallback artwork: %+v", song)
+	}
+}
+
+// The first layout of the expanded cover has no destination bounds yet.
+// It used to flash at full size for a frame and then fly up from the mini.
+func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion = ScreenHome, true
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "1", Title: "Track"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Duration: time.Minute})
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	before := tt.Image()
+	if err := tt.Click(locales.PlayerNow()); err != nil {
+		t.Fatal(err)
+	}
+	start := tt.Image()
+	if !p.expanded.Peek() {
+		t.Fatal("missing presentation")
+	}
+	tt.Advance(150 * time.Millisecond)
+	if err := tt.Click(locales.PlayerCollapse()); err != nil {
+		t.Fatal(err)
+	}
+	if p.expanded.Peek() || !p.present.Peek() {
+		t.Fatal("dialog left before the return trip")
+	}
+	tt.Advance(time.Second)
+	if p.present.Peek() {
+		t.Fatal("mini player never returned")
+	}
+	for y := 180; y < 340; y += 10 {
+		for x := 164; x < 344; x += 10 {
+			// The first frame can already have a few levels of ambient
+			// light. A full-size placeholder raises blue by over 20.
+			if int(start.RGBAAt(x, y).B)-int(before.RGBAAt(x, y).B) > 8 {
+				t.Fatalf("the cover reached the top on the click frame at %d,%d", x, y)
+			}
+		}
 	}
 }

@@ -148,12 +148,18 @@ the desktop executable before installation and launch. If the component no
 longer matches after upgrading AMDL, choose **Update player** or **Uninstall**.
 Uninstall stops playback and clears the player cache, not your downloads.
 
-Select the artwork on a song search result to play it. On an album or
-download job, hover a track number and select **Play** to start the queue
-there. The playback controls sit at the bottom of the sidebar, or in the
-title bar when the sidebar is hidden. Select the current song to open
-**Lyrics** or **Play Queue**. Press **Space** to pause or resume in the
-player and **Esc** to return to browsing.
+Select the artwork on a song search result to play it. On an album,
+playlist or download job, select **Play all** to start with the first
+playable track. To start further down the list, hover a track number and
+select **Play**. The controls sit at the bottom of the sidebar, or in
+the title bar when the sidebar is hidden. Drag the volume slider to adjust
+the level as you listen. Select the current song to open **Lyrics** or
+**Play Queue**. Use **Space** or the system media keys to control
+playback and **Esc** to return to browsing.
+
+For troubleshooting, the desktop diagnostics export includes playback
+state changes, media commands and failure categories in `desktop.log`.
+Player events omit track titles, catalog IDs, file paths and stream URLs.
 
 Completed ALAC and AAC M4A downloads play without signing in. If no playable copy is
 available (including FLAC or Atmos-only downloads), playback uses an eligible

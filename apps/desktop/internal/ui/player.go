@@ -12,8 +12,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 // Playback lives on the UI thread. Player ticks update only the transport;
@@ -23,12 +25,13 @@ type Playback struct {
 	State                                              *ui.Signal[listening.Status]
 	Lines                                              *ui.Signal[[]listening.Line]
 	current                                            *ui.Signal[listening.Track]
-	playing, expanded                                  *ui.Signal[bool]
+	playing, expanded, present                         *ui.Signal[bool]
 	tab                                                *ui.Signal[int]
+	origin                                             ui.Element
 	beforeMute                                         float64
 	order                                              *ui.Signal[[]listening.Track]
 	original                                           []listening.Track
-	Play                                               func([]listening.Track, int)
+	Play                                               func([]listening.Track, listening.Start)
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
 }
@@ -37,12 +40,15 @@ func NewPlayback(installed bool) *Playback {
 	return &Playback{
 		Installed: ui.NewSignal(installed), Outdated: ui.NewSignal(false), Available: ui.NewSignal(false), Busy: ui.NewSignal(false), InstallError: ui.NewSignal(false),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), tab: ui.NewSignal(0),
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), tab: ui.NewSignal(0),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 	}
 }
 
-func (p *Playback) Enabled() bool            { return p.Installed.Get() && p.Available.Get() && !p.Busy.Get() }
+func (p *Playback) Enabled() bool { return p.Installed.Get() && p.Available.Get() && !p.Busy.Get() }
+
+// Playing includes the pending transport intent during a track change.
+func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
@@ -122,12 +128,31 @@ func (p *Playback) Previous() {
 	p.Send("previous", 0)
 }
 
+func (p *Playback) play(q []listening.Track, index int) {
+	if index >= 0 {
+		st := p.State.Peek()
+		p.Play(q, listening.Start{Index: index, Shuffle: st.Shuffle, Repeat: st.Repeat})
+	}
+}
+
+// Play All starts in display order, even after shuffling or looping one
+// song in a different queue. Repeat All still applies to the new list.
+func (p *Playback) playAll(q []listening.Track, index int) {
+	if index >= 0 {
+		start := listening.Start{Index: index}
+		if p.State.Peek().Repeat == 2 {
+			start.Repeat = 2
+		}
+		p.Play(q, start)
+	}
+}
+
 func (p *Playback) playFrom(i int) {
 	if q := p.order.Peek(); i >= 0 && i < len(q) {
 		switch p.State.Peek().Failure {
 		case "account", "component", "version":
 			// The old process or its account binding cannot be reused.
-			p.Play(q, i)
+			p.play(q, i)
 		default:
 			p.Send("playAt", float64(i))
 		}
@@ -227,14 +252,67 @@ func onValue(on bool) float64 {
 	return 0
 }
 
-func (a *App) playAlbum(index int) {
+// The primary queue is the track list on screen. A job can be visible
+// while catalog metadata loads and may contain only part of the album.
+func (a *App) firstPlayable() (index int, item string) {
+	page := &a.Store.Search.Album
+	if page.ID != "" && page.Status == store.SearchReady {
+		for i, t := range page.Album.Tracks {
+			if ampapi.IsCatalogID(t.ID) {
+				return i, ""
+			}
+		}
+	} else if job := a.Store.Detail(); job != nil {
+		for _, t := range a.Store.JobItems(job.ID) {
+			if ampapi.IsCatalogID(t.AdamID) {
+				return -1, t.ID
+			}
+		}
+	}
+	return -1, ""
+}
+
+func (a *App) playerCollection(live bool) {
+	if a.Player == nil {
+		return
+	}
+	ui.Show(func() bool {
+		if !a.Player.Enabled() {
+			return false
+		}
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobStatus.Get()
+		index, id := a.firstPlayable()
+		return index >= 0 || id != ""
+	}, func() {
+		button(buttonOnArt, locales.PlayerPlayAll(), icPlayerPlay).Key("play-all").OnClick(func() {
+			if !live || !a.Player.Enabled() {
+				return
+			}
+			if index, item := a.firstPlayable(); index >= 0 {
+				a.Player.playAll(a.albumQueue(index))
+			} else if item != "" {
+				a.Player.playAll(a.jobQueue(item))
+			}
+		})
+	})
+}
+
+func (a *App) playAlbum(index int) { a.Player.play(a.albumQueue(index)) }
+func (a *App) playJob(item string) { a.Player.play(a.jobQueue(item)) }
+
+func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	page := &a.Store.Search.Album
 	tracks := page.Album.Tracks
 	if index < 0 || index >= len(tracks) {
-		return
+		return nil, -1
 	}
 	album := albumOf(page)
 	bg := firstNonEmptyStr(page.Album.ArtworkBgColor, page.Hit.ArtworkBgColor)
+	// A playlist's title and curator are not a song's album and artist.
+	if page.Kind() == domain.ResourcePlaylist {
+		album.title, album.artist = "", ""
+	}
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
@@ -242,18 +320,24 @@ func (a *App) playAlbum(index int) {
 			if i == index {
 				start = len(q)
 			}
-			q = append(q, listening.Track{ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist), Album: album.title, Cover: album.artwork, Background: bg, Duration: time.Duration(t.DurationMS) * time.Millisecond})
+			art, color := t.ArtworkURL, t.ArtworkBgColor
+			if art == "" {
+				art, color = album.artwork, bg
+			}
+			q = append(q, listening.Track{
+				ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
+				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color,
+				Duration: time.Duration(t.DurationMS) * time.Millisecond,
+			})
 		}
 	}
-	if start >= 0 {
-		a.Player.Play(q, start)
-	}
+	return q, start
 }
 
-func (a *App) playJob(item string) {
+func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	j := a.Store.Detail()
 	if j == nil {
-		return
+		return nil, -1
 	}
 	var q []listening.Track
 	start := -1
@@ -264,11 +348,14 @@ func (a *App) playJob(item string) {
 		if t.ID == item {
 			start = len(q)
 		}
-		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: firstNonEmptyStr(t.ArtworkURL, j.ArtworkURL), Background: j.ArtworkBgColor, Duration: time.Duration(t.DurationMS) * time.Millisecond})
+		art := firstNonEmptyStr(t.ArtworkURL, j.ArtworkURL)
+		var bg string
+		if art == j.ArtworkURL {
+			bg = j.ArtworkBgColor
+		}
+		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Duration: time.Duration(t.DurationMS) * time.Millisecond})
 	}
-	if start >= 0 {
-		a.Player.Play(q, start)
-	}
+	return q, start
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
@@ -277,7 +364,7 @@ func (a *App) playerSearch(h client.SearchHit) {
 	}
 	ui.Show(a.Player.Enabled, func() {
 		a.playerEntry(h.ID, false, func() {
-			a.Player.Play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Duration: time.Duration(h.DurationMS) * time.Millisecond}}, 0)
+			a.Player.play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Duration: time.Duration(h.DurationMS) * time.Millisecond}}, 0)
 		})
 	})
 }

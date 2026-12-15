@@ -16,7 +16,14 @@ import (
 
 var ErrIncompatible = errors.New("incompatible player component")
 
-func execute(parent context.Context, path string, start Start, commands <-chan Command, report func(Status)) error {
+// Controls separates discrete commands from the latest volume requested by
+// the UI, so a slow pipe cannot put a media key behind a whole slider drag.
+type Controls struct {
+	Commands <-chan Command
+	Volume   <-chan float64
+}
+
+func execute(parent context.Context, path string, start Start, commands Controls, report func(Status)) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
@@ -50,15 +57,25 @@ func execute(parent context.Context, path string, start Start, commands <-chan C
 		return err
 	}
 	go func() {
+		defer cancel()
 		for {
+			var c Command
 			select {
 			case <-ctx.Done():
 				return
-			case c, ok := <-commands:
-				if !ok || enc.Encode(c) != nil {
-					cancel()
+			case cmd, ok := <-commands.Commands:
+				if !ok {
 					return
 				}
+				c = cmd
+			case v, ok := <-commands.Volume:
+				if !ok {
+					return
+				}
+				c = Command{Action: "volume", Value: v}
+			}
+			if enc.Encode(c) != nil {
+				return
 			}
 		}
 	}()

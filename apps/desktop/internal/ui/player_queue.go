@@ -67,14 +67,14 @@ func (a *App) playerQueue() {
 					}
 					return locales.CountSongs(len(list.Get()))
 				}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.FontSize(font*1.35), s.FontWeight(700), s.SingleLine(true), s.Ellipsis("…"))
-				monoFn(func() string { return fmt.Sprintf("%d / %d", index.Get()+1, len(list.Get())) }, font*.8).Style(s.TextColor(adaptiveInk.Muted))
+				monoFn(func() string { return fmt.Sprintf("%d / %d", index.Get()+1, len(list.Get())) }, font*.8).Style(s.TextColor(deckMuted))
 			})
 			rows := ui.List(list, func(e entry) entry { return e }, func(e entry, _ ui.ListRow) {
 				active := func() bool { return e.index == index.Get() }
 				b := ui.ButtonBase().Key(fmt.Sprint("up-next-", e.index)).Label(e.track.Title).Style(
 					s.Height(pitch), s.Width(s.Fill), s.Gap(12), s.Padding(0, 16), s.Justify(s.Start), s.Align(s.Center),
-					s.Radius(radiusControl), s.Hover(s.Background(adaptiveInk.Raise2)), s.Cursor(s.CursorPointer),
-					s.When(active, s.Background(adaptiveInk.AccentSoft)))
+					s.Radius(radiusControl), s.Hover(s.Background(deckWash)), s.Cursor(s.CursorPointer),
+					s.When(active, s.Background(deckWhite.Alpha(.18))))
 				b.OnClick(func() {
 					if active() {
 						p.toggle()
@@ -85,22 +85,22 @@ func (a *App) playerQueue() {
 				b.Children(func() {
 					ui.Box().Style(s.Width(26), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 						ui.Show(active, func() {
-							ui.Icon(p.playIcon).Style(s.FontSize(font), s.TextColor(adaptiveInk.Accent))
+							ui.Icon(p.playIcon).Style(s.FontSize(font), s.TextColor(deckWhite))
 						}, func() {
-							mono(strconv.Itoa(e.index+1), font*.8).Style(s.TextColor(adaptiveInk.Muted))
+							mono(strconv.Itoa(e.index+1), font*.8).Style(s.TextColor(deckMuted))
 						})
 					})
 					if layout.artwork {
 						a.playerCover(e.track, pitch-14)
 					}
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Text(e.track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.When(active, s.TextColor(adaptiveInk.Accent)))
+						ui.Text(e.track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(deckWhite))
 						if layout.artists {
-							ui.Text(e.track.Artist).Style(s.FontSize(font*.84), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted))
+							ui.Text(e.track.Artist).Style(s.FontSize(font*.84), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(deckMuted))
 						}
 					})
 					if e.track.Duration > 0 {
-						mono(format.Duration(e.track.Duration), font*.8).Style(s.TextColor(adaptiveInk.Muted))
+						mono(format.Duration(e.track.Duration), font*.8).Style(s.TextColor(deckMuted))
 					}
 				})
 			}).EstimatedRowHeight(pitch).Style(s.Grow(1), s.MinHeight(0))

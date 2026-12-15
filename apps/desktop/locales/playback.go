@@ -26,6 +26,9 @@ func PlayerSoundCheck() string {
 func PlayerMatchRate() string {
 	return pickLang("Match the device sample rate to the music", "让设备采样率跟随歌曲", "讓裝置取樣率跟隨歌曲", "曲に合わせてデバイスのサンプルレートを変更")
 }
+func PlayerPlayAll() string {
+	return pickLang("Play all", "播放全部", "播放全部", "すべて再生")
+}
 func PlayerPlay() string  { return pickLang("Play", "播放", "播放", "再生") }
 func PlayerPause() string { return pickLang("Pause", "暂停", "暫停", "一時停止") }
 func PlayerStop() string {
