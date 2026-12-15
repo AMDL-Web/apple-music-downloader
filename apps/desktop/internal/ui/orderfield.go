@@ -285,7 +285,7 @@ func (a *App) orderField(f *configField, locked func() bool) {
 	offH := ui.AnimateTo(func() float32 { return blocks().offH }, orderMotion)
 
 	box := ui.Box().Key(f.key + "-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
-		s.Height(func() s.Length { return s.Px(boxH.Get()) }),
+		s.Height(func() s.Length { return s.Px(snapAnimatedHeight(c, boxH.Get(), boxH.Target())) }),
 	)
 	// Unused codecs have no persisted ordering, so keep the unused block in
 	// canonical option order both while hovering and when settling on drop;

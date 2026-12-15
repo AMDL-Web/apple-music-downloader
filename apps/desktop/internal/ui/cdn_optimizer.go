@@ -48,7 +48,7 @@ func (a *App) mediaCDNAutoHelp() string {
 }
 
 var (
-	cdnHeightSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond}}
+	cdnHeightSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Precision: 0.2}}
 	cdnFadeAnim     = ui.Animation{Duration: 220 * time.Millisecond, Ease: revealEase}
 	cdnBarSpring    = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
 )
@@ -424,7 +424,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 				if h < 0 {
 					h = 0
 				}
-				return style.Px(h)
+				return style.Px(snapAnimatedHeight(c, h, heightAnim.Target()))
 			}),
 		)
 		clip.Children(func() {

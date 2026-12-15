@@ -2,6 +2,8 @@ package ui
 
 import (
 	"encoding/json"
+	"image"
+	"math"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -330,4 +332,168 @@ func TestMediaCDNVisibleNetworkRetest(t *testing.T) {
 	if m.Err != "" || m.Snapshot.State != "stale" || m.Running() || starts.Load() != 1 || a.currentMediaCDNValue() != "192.0.2.19" {
 		t.Fatalf("repeated network flaps must not loop or overwrite the draft: starts=%d state=%+v", starts.Load(), m)
 	}
+}
+
+func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.Settings{})
+	a.PageMotion = true
+	a.ensureSignals()
+	a.set.cdnOptOpen = true
+	a.set.cdnOptAlternativesOpen = true
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{"media_cdn_ip": ""},
+		"catalog":  map[string]any{"proxy": "socks5://127.0.0.1:40000"},
+	}
+	a.Store.Config.MediaCDNOptimize.Loaded = true
+	a.Store.Config.MediaCDNOptimize.Snapshot = client.MediaCDNOptimizeSnapshot{
+		State:            "completed",
+		Phase:            "done",
+		Done:             12,
+		Total:            12,
+		Discovered:       28,
+		Reachable:        24,
+		Benchmarked:      12,
+		ThroughputTested: true,
+		Presets: []client.MediaCDNPreset{
+			{ID: "dns", Recommended: true, PoolMBps: 51.2, Samples: []float64{50.4, 51.2, 56.8}},
+			{ID: "balanced", Value: "202.102.11.134, 17.253.85.137", PoolMBps: 43.1, Samples: []float64{37.5, 43.3, 43.1}},
+		},
+		Alternatives: []client.MediaCDNPreset{
+			{ID: "fast", Value: "36.150.182.129, 221.231.47.31", PoolMBps: 38.4, Samples: []float64{36.0, 38.4, 39.2}},
+			{ID: "stable", Value: "17.253.69.198, 203.117.83.48", PoolMBps: 31.2, Samples: []float64{30.1, 31.2, 32.0}},
+		},
+		Nodes: []client.MediaCDNNodeResult{
+			{IP: "202.102.11.134", Class: "domestic_cdn", Provider: "alibaba", LatencyMS: 18, SpeedMBps: 56.7, HotCache: "hit"},
+		},
+	}
+
+	var networkFields []*configField
+	for _, f := range fieldsOf("jobs") {
+		if f.key == mediaCDNConfigKey || f.key == "catalog.proxy" {
+			networkFields = append(networkFields, f)
+		}
+	}
+	if len(networkFields) != 2 {
+		t.Fatalf("expected 2 network fields, got %d", len(networkFields))
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(720), style.Padding(16)).Children(func() {
+			ui.Column().Key("fields-Network").Style(
+				style.Width(style.Fill),
+				style.Padding(4, padCard),
+				style.Radius(radiusCard),
+				style.Background(adaptiveInk.Raise),
+			).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+				for _, f := range networkFields {
+					a.fieldRow(f)
+				}
+			})
+		})
+	}, 760, 760)
+	defer tt.Close()
+	tt.SetScale(2)
+
+	// Settle initial expanded state.
+	tt.Frame()
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	// Locate title and help rects for catalog.proxy at rest (expanded).
+	proxyTitle := locales.FieldCatalogProxyLabel()
+	proxyHelp := locales.FieldCatalogProxyHelp()
+
+	rowCentroidY := func(img *image.RGBA, r ui.Rect, scale float32) float64 {
+		b := img.Bounds()
+		x0 := max(b.Min.X, int(math.Floor(float64(r.X*scale))))
+		x1 := min(b.Max.X, int(math.Ceil(float64((r.X+r.W)*scale))))
+		y0 := max(b.Min.Y, int(math.Floor(float64(r.Y*scale)))-4)
+		y1 := min(b.Max.Y, int(math.Ceil(float64((r.Y+r.H)*scale)))+4)
+		bg := img.RGBAAt(max(b.Min.X, x0-6), y0)
+		var num, den float64
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				p := img.RGBAAt(x, y)
+				d := math.Abs(float64(int(p.R)-int(bg.R))) +
+					math.Abs(float64(int(p.G)-int(bg.G))) +
+					math.Abs(float64(int(p.B)-int(bg.B)))
+				if d > 25 {
+					num += float64(y) * d
+					den += d
+				}
+			}
+		}
+		if den == 0 {
+			return -1
+		}
+		return num / den
+	}
+
+	measurePair := func() (float64, float64, float64) {
+		tr, okT := tt.Find(proxyTitle)
+		hr, okH := tt.Find(proxyHelp)
+		if !okT || !okH {
+			t.Fatalf("missing proxy texts: title=%v help=%v", okT, okH)
+		}
+		img := tt.Image()
+		tc := rowCentroidY(img, tr, 2)
+		hc := rowCentroidY(img, hr, 2)
+		if tc < 0 || hc < 0 {
+			t.Fatalf("failed to measure text centroids: title=%v help=%v", tc, hc)
+		}
+		return tc, hc, hc - tc
+	}
+
+	_, _, baseGap := measurePair()
+
+	checkMotion := func(phase string) {
+		t.Helper()
+		if err := tt.Click(locales.CdnOptAlternativesToggle(2)); err != nil {
+			t.Fatal(err)
+		}
+		prevT, prevH, _ := measurePair()
+		var lastTMove, lastHMove int
+		var maxDrift float64
+		var worstFrame int
+		var worstGap float64
+		for step := 1; step <= 45; step++ {
+			tt.Advance(16 * time.Millisecond)
+			tc, hc, gap := measurePair()
+			if math.Abs(tc-prevT) > 0.25 {
+				lastTMove = step
+				prevT = tc
+			}
+			if math.Abs(hc-prevH) > 0.25 {
+				lastHMove = step
+				prevH = hc
+			}
+			drift := math.Abs(gap - baseGap)
+			if drift > maxDrift {
+				maxDrift = drift
+				worstFrame = step
+				worstGap = gap
+			}
+			if drift > 0.25 {
+				t.Logf("%s frame %02d (%3dms): titleCY=%.2f helpCY=%.2f gap=%.2f (base=%.2f, drift=%.2fpx)",
+					phase, step, step*16, tc, hc, gap, baseGap, gap-baseGap)
+			}
+		}
+		if maxDrift > 0.25 {
+			t.Fatalf("%s: sibling text lines drifted out of pixel lockstep: maxDrift=%.2fpx at frame %d (gap=%.2f vs base=%.2f)",
+				phase, maxDrift, worstFrame, worstGap, baseGap)
+		}
+		if lastTMove == 0 || lastTMove != lastHMove {
+			t.Fatalf("%s: title and help settled on different frames: title=%d help=%d", phase, lastTMove, lastHMove)
+		}
+		if lastTMove > 30 {
+			t.Fatalf("%s: height spring crept too long: last move at frame %d (%dms)", phase, lastTMove, lastTMove*16)
+		}
+	}
+
+	checkMotion("collapse")
+	checkMotion("expand")
 }
