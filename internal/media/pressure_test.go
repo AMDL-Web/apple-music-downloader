@@ -747,22 +747,30 @@ func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 	cancelSegs := *segs
 	cancelSegs.pool = cancelPool
 
-	cancelCtx, cancel := context.WithCancel(t.Context())
-	var retriedOnce sync.Once
+	cancelCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var failOnce sync.Once
+	var failedRange string
 	cancelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Range") == "" {
+		rng := r.Header.Get("Range")
+		if rng == "" {
 			writeChunk0AndHold(w, r, cancelCtx.Done())
 			return
 		}
-		cancelled := true
-		retriedOnce.Do(func() {
-			cancelled = false
-			w.WriteHeader(http.StatusServiceUnavailable)
+		first := false
+		failOnce.Do(func() {
+			failedRange = rng
+			first = true
 		})
-		if cancelled {
-			cancel()
-			<-r.Context().Done()
+		if first {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
+		// Sibling chunks can arrive before the failed range is retried.
+		if rng == failedRange {
+			cancel()
+		}
+		<-r.Context().Done()
 	}))
 	defer cancelSrv.Close()
 

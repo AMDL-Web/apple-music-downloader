@@ -39,7 +39,7 @@
     "F22": "One pure-Go engine powers the native desktop app, the embedded web console (`/console/`), the terminal UI (`amdl`), the JSON-first CLI, and the 4-tool progressive-disclosure MCP server (`amdl mcp`, covering 57 capabilities)",
     "F23": "Desktop app: native, for macOS (arm64 and amd64 `.dmg`, signed with an Apple Developer ID certificate and notarized by Apple), Windows (`setup.exe`, currently unsigned), and Linux (`.deb` and `.tar.gz`, GTK 4.14+); ships in 4 languages (English, 简体中文, 繁體中文, 日本語) with Ed25519 signed in-place delta auto-updates",
     "F24": "Desktop app runs standalone with the embedded pure-Go engine (choose This computer on first launch) or connects to a remote NAS; includes native GPU motion artwork, 5-shelf artist views, and releases up to 384 MiB when hidden to tray",
-    "F25": "Web console: zero-build Preact UI served at `/console/` with nothing to install on the client; pre-compressed gzip is 462 KiB (-67.6% vs raw), with guided Migrations, Account Devices, Apple Library bulk download, one-click Clear Queue/History, and balanced 2×2 hook presets. Never write the loopback IP address on the page; say \"this machine\"",
+    "F25": "Web console: zero-build Preact UI served at `/console/` with nothing to install on the client; pre-compressed gzip is 476 KiB (-67.8% vs raw), with optional on-demand Beta WASM UI at `/wasm/`, guided Migrations, Account Devices, Apple Library bulk download, one-click Clear Queue/History, and balanced 2×2 hook presets. Never write the loopback IP address on the page; say \"this machine\"",
     "F26": "The console's pages: New download, Overview, Activity, Library, Settings, Logs; command palette, keyboard shortcuts, and mobile bottom tabs",
     "F27": "Terminal UI: `amdl` with no arguments opens a 20 Hz interactive terminal UI (-4.7% to -18.5% ANSI bytes); supports `isrc:`, `amdl wrapper login`, and `amdl jobs clear-queue`",
     "F28": "Command line: every result is JSON on stdout, errors are JSON on stderr with an exit status per kind of failure; `amdl cli search \"<task>\"` finds the command for a task; `--dry-run` on changes",
@@ -203,7 +203,7 @@
     "apps.desktop.label": {"purpose": "Accessible description of the desktop mock.", "facts": ["F20"], "maxChars": 200, "maxCharsZh": 120, "marks": []},
 
     "apps.console.tab": {"purpose": "Stepper label 2: web console.", "facts": ["F25"], "maxChars": 16, "maxCharsZh": 10, "marks": []},
-    "apps.console.caption": {"purpose": "Console caption: served at /console/, zero-build pre-compressed gzip 462 KiB, guided Migrations, Account Devices, and balanced 2×2 hook presets.", "facts": ["F25", "F26", "F32"], "maxChars": 210, "maxCharsZh": 125, "marks": ["code"], "verbatim": ["462 KiB"]},
+    "apps.console.caption": {"purpose": "Console caption: served at /console/, zero-build pre-compressed gzip 476 KiB, optional /wasm/ Beta UI, guided Migrations, Account Devices, and balanced 2×2 hook presets.", "facts": ["F25", "F26", "F32"], "maxChars": 210, "maxCharsZh": 125, "marks": ["code"], "verbatim": ["476 KiB"]},
     "apps.console.doc": {"purpose": "Button to the web console section.", "facts": [], "maxChars": 28, "maxCharsZh": 17, "marks": []},
     "apps.console.label": {"purpose": "Accessible description of the console mock.", "facts": [], "maxChars": 200, "maxCharsZh": 120, "marks": []},
 
