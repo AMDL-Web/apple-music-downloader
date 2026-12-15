@@ -7,20 +7,56 @@ import (
 	"strings"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shell"
 )
 
 // loadBrowserRemote configures an in-memory remote session for a js/wasm
 // build pointed at a real backend via ?remote= or /wasm/, skipping local
 // filesystem paths and desktop upgrade wizards while restoring the browser's
-// saved theme preference from localStorage.
+// saved theme and notification preferences from localStorage.
 func (a *App) loadBrowserRemote() {
 	a.settings = mode.DefaultSettings()
 	if savedTheme := loadBrowserTheme(); savedTheme != "" {
 		a.settings.Theme = savedTheme
 	}
+	savedNotify, hasSavedNotify := loadBrowserNotify()
+	a.settings.Notify = resolveBrowserNotify(shell.BrowserNotificationPermission(), savedNotify, hasSavedNotify)
 	a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
+}
+
+// resolveBrowserNotify reconciles the browser's HTML5 Notification permission
+// with any user preference persisted in localStorage. Notifications remain off
+// until permission is granted; once granted, notifications default on unless
+// the user explicitly disabled them in Settings.
+func resolveBrowserNotify(perm shell.NotifyPermission, saved bool, hasSaved bool) bool {
+	if perm != shell.NotifyPermGranted {
+		return false
+	}
+	if hasSaved {
+		return saved
+	}
+	return true
+}
+
+func (a *App) handleBrowserNotificationPermissionChange(perm shell.NotifyPermission) {
+	if a.demo != nil {
+		return
+	}
+	a.post(func() {
+		saved, hasSaved := loadBrowserNotify()
+		want := resolveBrowserNotify(perm, saved, hasSaved)
+		if want != a.settings.Notify {
+			a.settings.Notify = want
+			if a.view != nil {
+				a.view.Settings = a.settings
+			}
+		}
+		if a.view != nil {
+			a.view.Sync()
+		}
+	})
 }
 
 // isWASMWelcomeSeen mirrors apps/console's version-locked banner dismissal:

@@ -53,7 +53,10 @@ type Options struct {
 	// KeepAwake reports whether the settings ask to keep the computer awake
 	// while downloads run.
 	KeepAwake func() bool
-	Log       *slog.Logger
+	// OnPermissionChange runs on the UI thread when browser notification
+	// permission changes while the page is open (js/wasm only).
+	OnPermissionChange func(NotifyPermission)
+	Log                *slog.Logger
 }
 
 // Shell owns the tray icon and the other system surfaces. Use it on the UI
@@ -84,6 +87,7 @@ type Shell struct {
 	notifyDone     chan struct{}
 	clickJobs      map[string]string
 	clickOrder     []string
+	browser        browserNotifyState
 
 	shownTitle  string
 	shownTip    string
@@ -95,6 +99,10 @@ type Shell struct {
 // libayatana-appindicator3), the rest still works.
 func New(opts Options) *Shell {
 	s := newShell(opts, runtime.GOOS)
+	if s.goos == "js" {
+		s.installBrowserNotifications()
+		return s
+	}
 	s.notificationsSupported = mygo.NotificationsSupported
 	s.deliverNotification = func(ctx context.Context, req notifyRequest) error {
 		return mygo.NewNotification(req.opts).ShowContext(ctx)
@@ -255,6 +263,7 @@ func (s *Shell) Close() {
 	if active && s.clearNotifications != nil && s.canNotify() {
 		s.clearNotifications()
 	}
+	s.closeBrowserNotifications()
 	if s.destroyTray != nil {
 		s.destroyTray()
 		s.destroyTray = nil

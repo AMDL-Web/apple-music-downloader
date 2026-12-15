@@ -227,6 +227,18 @@ func (a *App) initView() error {
 		a.view.SwitchToClassicConsole = switchToClassicConsole
 		a.view.MarkWASMWelcomeSeen = saveBrowserWASMWelcomeVersion
 	}
+	if a.opts.BrowserConsole || (runtime.GOOS == "js" && a.demo == nil) {
+		a.view.NotifyPermission = shell.BrowserNotificationPermission
+		a.view.RequestNotifyPermission = func(done func(shell.NotifyPermission)) {
+			shell.RequestBrowserNotificationPermission(func(perm shell.NotifyPermission) {
+				go a.post(func() {
+					if done != nil {
+						done(perm)
+					}
+				})
+			})
+		}
+	}
 	motionDir := ""
 	if dirs.Cache != "" {
 		motionDir = filepath.Join(dirs.Cache, "motion")
@@ -394,13 +406,14 @@ func (a *App) ready() {
 		})
 	})
 	a.shell = shell.New(shell.Options{
-		Open:      a.showWindow,
-		OpenJob:   func(id string) { a.view.OpenJob(id); a.showWindow() },
-		OpenQueue: func() { a.view.Go(appui.ScreenQueue); a.showWindow() },
-		Panel:     a.togglePanel,
-		Notify:    func() bool { return a.settings.Notify },
-		KeepAwake: func() bool { return a.settings.KeepAwake },
-		Log:       a.log,
+		Open:               a.showWindow,
+		OpenJob:            func(id string) { a.view.OpenJob(id); a.showWindow() },
+		OpenQueue:          func() { a.view.Go(appui.ScreenQueue); a.showWindow() },
+		Panel:              a.togglePanel,
+		Notify:             func() bool { return a.settings.Notify },
+		KeepAwake:          func() bool { return a.settings.KeepAwake },
+		OnPermissionChange: a.handleBrowserNotificationPermissionChange,
+		Log:                a.log,
 	})
 	a.store.SetNotifier(a.shell)
 	a.win.OnClose(func(e *mygo.CloseEvent) {

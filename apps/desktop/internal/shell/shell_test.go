@@ -393,3 +393,35 @@ func TestBatchNotificationSummariesAndClickRouting(t *testing.T) {
 		t.Fatalf("single-job click routed to jobs=%v, want [job-single]", openedJobs)
 	}
 }
+
+func TestParseBrowserNotifyState(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		isSecure  bool
+		hasAPI    bool
+		rawPerm   string
+		want      NotifyPermission
+		available bool
+	}{
+		{name: "insecure beats missing API", isSecure: false, hasAPI: false, want: NotifyPermInsecure, available: false},
+		{name: "insecure beats granted", isSecure: false, hasAPI: true, rawPerm: "granted", want: NotifyPermInsecure, available: false},
+		{name: "missing API", isSecure: true, hasAPI: false, want: NotifyPermUnsupported, available: false},
+		{name: "default prompt", isSecure: true, hasAPI: true, rawPerm: "default", want: NotifyPermPrompt, available: true},
+		{name: "granted", isSecure: true, hasAPI: true, rawPerm: "granted", want: NotifyPermGranted, available: true},
+		{name: "denied", isSecure: true, hasAPI: true, rawPerm: "denied", want: NotifyPermDenied, available: false},
+		{name: "unknown falls back to prompt", isSecure: true, hasAPI: true, rawPerm: "", want: NotifyPermPrompt, available: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := parseBrowserNotifyState(tc.isSecure, tc.hasAPI, tc.rawPerm)
+			if got != tc.want {
+				t.Fatalf("parseBrowserNotifyState(%v, %v, %q) = %v, want %v", tc.isSecure, tc.hasAPI, tc.rawPerm, got, tc.want)
+			}
+			if got.Available() != tc.available {
+				t.Fatalf("(%v).Available() = %v, want %v", got, got.Available(), tc.available)
+			}
+		})
+	}
+}

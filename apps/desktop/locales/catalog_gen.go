@@ -6337,6 +6337,66 @@ func (msgs Messages) SettingsNotifyMacHelp() string {
 	return Catalog.Format(msgs.locale, "settingsNotifyMacHelp", nil)
 }
 
+// SettingsNotifyWebGrantedHelp says "Browser notifications are allowed."
+// in the language the app shows.
+func SettingsNotifyWebGrantedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebGrantedHelp() })
+}
+
+// SettingsNotifyWebGrantedHelp says "Browser notifications are allowed."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebGrantedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebGrantedHelp", nil)
+}
+
+// SettingsNotifyWebPromptHelp says "Turn on to allow browser notifications."
+// in the language the app shows.
+func SettingsNotifyWebPromptHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebPromptHelp() })
+}
+
+// SettingsNotifyWebPromptHelp says "Turn on to allow browser notifications."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebPromptHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebPromptHelp", nil)
+}
+
+// SettingsNotifyWebDeniedHelp says "Blocked by browser; allow notifications in site settings."
+// in the language the app shows.
+func SettingsNotifyWebDeniedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebDeniedHelp() })
+}
+
+// SettingsNotifyWebDeniedHelp says "Blocked by browser; allow notifications in site settings."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebDeniedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebDeniedHelp", nil)
+}
+
+// SettingsNotifyWebInsecureHelp says "Requires HTTPS or localhost for browser notifications."
+// in the language the app shows.
+func SettingsNotifyWebInsecureHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebInsecureHelp() })
+}
+
+// SettingsNotifyWebInsecureHelp says "Requires HTTPS or localhost for browser notifications."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebInsecureHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebInsecureHelp", nil)
+}
+
+// SettingsNotifyWebUnsupportedHelp says "This browser does not support web notifications."
+// in the language the app shows.
+func SettingsNotifyWebUnsupportedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebUnsupportedHelp() })
+}
+
+// SettingsNotifyWebUnsupportedHelp says "This browser does not support web notifications."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebUnsupportedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebUnsupportedHelp", nil)
+}
+
 // AboutDesc says "Downloads music from Apple Music. Free software under the GNU AGPL 3.0."
 // in the language the app shows.
 func AboutDesc() string {

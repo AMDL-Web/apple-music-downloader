@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/updater"
 )
 
@@ -170,6 +171,33 @@ func TestShouldShowWASMWelcome(t *testing.T) {
 			if got := shouldShowWASMWelcome(tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion); got != tc.want {
 				t.Fatalf("shouldShowWASMWelcome(%v, %v, %q, %q, %q) = %v, want %v",
 					tc.browserConsole, tc.demo, tc.shots, tc.seenVersion, tc.currentVersion, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveBrowserNotify(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		perm     shell.NotifyPermission
+		saved    bool
+		hasSaved bool
+		want     bool
+	}{
+		{name: "prompt stays off even if saved true", perm: shell.NotifyPermPrompt, saved: true, hasSaved: true, want: false},
+		{name: "denied stays off", perm: shell.NotifyPermDenied, saved: true, hasSaved: true, want: false},
+		{name: "insecure stays off", perm: shell.NotifyPermInsecure, saved: true, hasSaved: true, want: false},
+		{name: "unsupported stays off", perm: shell.NotifyPermUnsupported, saved: true, hasSaved: true, want: false},
+		{name: "granted defaults on when unsaved", perm: shell.NotifyPermGranted, hasSaved: false, want: true},
+		{name: "granted honors saved off", perm: shell.NotifyPermGranted, saved: false, hasSaved: true, want: false},
+		{name: "granted honors saved on", perm: shell.NotifyPermGranted, saved: true, hasSaved: true, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := resolveBrowserNotify(tc.perm, tc.saved, tc.hasSaved); got != tc.want {
+				t.Fatalf("resolveBrowserNotify(%v, %v, %v) = %v, want %v", tc.perm, tc.saved, tc.hasSaved, got, tc.want)
 			}
 		})
 	}

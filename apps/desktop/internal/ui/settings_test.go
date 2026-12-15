@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -1407,5 +1408,137 @@ func TestSettingsCoverSizePresetsAndSingleNumberCustom(t *testing.T) {
 	tt.Frame()
 	if !slices.Contains(tt.Texts(), "1400 px") {
 		t.Fatalf("expected 1400 × 1400 to align to preset 1400 px in %q", tt.Texts())
+	}
+}
+
+type applyingActions struct {
+	*fakeActions
+	app *App
+}
+
+func (w applyingActions) ApplySettings(s mode.Settings) {
+	w.fakeActions.ApplySettings(s)
+	w.app.Settings = s
+}
+
+func TestBrowserConsoleNotificationSettings(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := remoteSettings()
+	s.Notify = false
+	a, act := newTestApp(s)
+	a.Act = applyingActions{fakeActions: act, app: a}
+	a.BrowserConsole = true
+
+	perm := shell.NotifyPermPrompt
+	var requests int
+	var pendingDone func(shell.NotifyPermission)
+	a.NotifyPermission = func() shell.NotifyPermission { return perm }
+	a.RequestNotifyPermission = func(done func(shell.NotifyPermission)) {
+		requests++
+		pendingDone = done
+	}
+	a.GoSettings("appearance")
+
+	tt := stillTester(a.View, 1280, 900)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Prompt state: switch visible with single-line prompt help.
+	if !tt.HasText(locales.SettingsNotifyTitle()) || !tt.HasText(locales.SettingsNotifyWebPromptHelp()) {
+		t.Fatalf("missing browser notification setting in prompt state: %q", tt.Texts())
+	}
+	helpPromptRect, ok := tt.Find(locales.SettingsNotifyWebPromptHelp())
+	if !ok {
+		t.Fatal("notify prompt help rect not found")
+	}
+
+	// Clicking the toggle in prompt state triggers RequestNotifyPermission synchronously.
+	if err := tt.Click(locales.SettingsNotifyTitle()); err != nil {
+		t.Fatalf("click notify toggle: %v", err)
+	}
+	tt.Frame()
+	if requests != 1 || pendingDone == nil {
+		t.Fatalf("requests = %d, pendingDone = %v, want 1 request", requests, pendingDone != nil)
+	}
+	if a.Settings.Notify {
+		t.Fatal("Notify enabled before browser granted permission")
+	}
+
+	// Granting permission enables Notify and updates help text with 0px vertical shift.
+	perm = shell.NotifyPermGranted
+	pendingDone(shell.NotifyPermGranted)
+	tt.Frame()
+	if !a.Settings.Notify || act.applied == nil || !act.applied.Notify {
+		t.Fatalf("expected Notify=true saved after grant; settings=%v applied=%+v", a.Settings.Notify, act.applied)
+	}
+	helpGrantedRect, ok := tt.Find(locales.SettingsNotifyWebGrantedHelp())
+	if !ok {
+		t.Fatalf("expected granted help after authorization: %q", tt.Texts())
+	}
+	if helpGrantedRect.Y != helpPromptRect.Y || helpGrantedRect.H != helpPromptRect.H {
+		t.Fatalf("geometry jitter on prompt->granted: prompt=(y=%.1f,h=%.1f) granted=(y=%.1f,h=%.1f)",
+			helpPromptRect.Y, helpPromptRect.H, helpGrantedRect.Y, helpGrantedRect.H)
+	}
+
+	// Toggling off when already granted persists Notify=false without re-prompting.
+	if err := tt.Click(locales.SettingsNotifyTitle()); err != nil {
+		t.Fatalf("click notify toggle off: %v", err)
+	}
+	tt.Frame()
+	if a.Settings.Notify || requests != 1 {
+		t.Fatalf("toggling off failed: Notify=%v requests=%d", a.Settings.Notify, requests)
+	}
+
+	// Toggling back on when granted skips permission prompt.
+	if err := tt.Click(locales.SettingsNotifyTitle()); err != nil {
+		t.Fatalf("click notify toggle back on: %v", err)
+	}
+	tt.Frame()
+	if !a.Settings.Notify || requests != 1 {
+		t.Fatalf("toggling back on re-prompted or failed: Notify=%v requests=%d", a.Settings.Notify, requests)
+	}
+
+	// Denial flow from prompt keeps Notify=false and switches to denied help.
+	perm = shell.NotifyPermPrompt
+	a.Settings.Notify = false
+	pendingDone = nil
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click(locales.SettingsNotifyTitle()); err != nil {
+		t.Fatalf("click notify toggle for denial: %v", err)
+	}
+	tt.Frame()
+	if requests != 2 || pendingDone == nil {
+		t.Fatalf("expected second prompt request, got requests=%d", requests)
+	}
+	perm = shell.NotifyPermDenied
+	pendingDone(shell.NotifyPermDenied)
+	tt.Frame()
+	if a.Settings.Notify {
+		t.Fatal("Notify enabled after browser denied permission")
+	}
+
+	// Denied, insecure, and unsupported states show their specific help lines with 0px shift.
+	for _, tc := range []struct {
+		p    shell.NotifyPermission
+		help string
+	}{
+		{shell.NotifyPermDenied, locales.SettingsNotifyWebDeniedHelp()},
+		{shell.NotifyPermInsecure, locales.SettingsNotifyWebInsecureHelp()},
+		{shell.NotifyPermUnsupported, locales.SettingsNotifyWebUnsupportedHelp()},
+	} {
+		perm = tc.p
+		a.Sync()
+		tt.Frame()
+		r, ok := tt.Find(tc.help)
+		if !ok {
+			t.Fatalf("perm %v: expected help %q in %q", tc.p, tc.help, tt.Texts())
+		}
+		if r.Y != helpPromptRect.Y || r.H != helpPromptRect.H {
+			t.Fatalf("perm %v geometry jitter: got (y=%.1f,h=%.1f), want (y=%.1f,h=%.1f)",
+				tc.p, r.Y, r.H, helpPromptRect.Y, helpPromptRect.H)
+		}
 	}
 }

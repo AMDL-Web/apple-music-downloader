@@ -43,6 +43,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 		}
 	} else if a.demo == nil && runtime.GOOS == "js" {
 		saveBrowserTheme(s.Theme)
+		saveBrowserNotify(s.Notify)
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||
