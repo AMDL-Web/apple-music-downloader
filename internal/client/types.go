@@ -101,6 +101,66 @@ type StorageProbeResult struct {
 	Temp             StorageDirProbe `json:"temp"`
 }
 
+// MediaCDNPreset is a tested route. The dns preset clears download.media_cdn_ip.
+type MediaCDNPreset struct {
+	ValidationMBps []float64 `json:"validation_mbps,omitempty"`
+	ID             string    `json:"id"`
+	IPs            []string  `json:"ips"`
+	Value          string    `json:"value"`
+	Recommended    bool      `json:"recommended,omitempty"`
+	PoolMBps       float64   `json:"pool_mbps,omitempty"`
+	Samples        []float64 `json:"samples_mbps,omitempty"`
+	Timeouts       []bool    `json:"sample_timeouts,omitempty"`
+	PeakMBps       float64   `json:"peak_mbps,omitempty"`
+	AvgMBps        float64   `json:"avg_mbps,omitempty"`
+	ColdMBps       float64   `json:"cold_mbps,omitempty"`
+	BestMS         int64     `json:"best_ms,omitempty"`
+}
+
+// MediaCDNNodeResult is the measured result for one Apple media CDN edge IP.
+type MediaCDNNodeResult struct {
+	IP          string  `json:"ip"`
+	Class       string  `json:"class"`
+	Provider    string  `json:"provider,omitempty"`
+	PoP         string  `json:"pop,omitempty"`
+	Region      string  `json:"region,omitempty"`
+	LatencyMS   int64   `json:"latency_ms"`
+	SpeedMBps   float64 `json:"speed_mbps,omitempty"`
+	HotCache    string  `json:"hot_cache,omitempty"`
+	ColdMBps    float64 `json:"cold_mbps,omitempty"`
+	ColdCache   string  `json:"cold_cache,omitempty"`
+	BytesTested int64   `json:"bytes_tested,omitempty"`
+	Configured  bool    `json:"configured,omitempty"`
+}
+
+// MediaCDNOptimizeSnapshot is the response of GET/POST
+// /api/v1/config/media-cdn/optimize and POST
+// /api/v1/config/media-cdn/optimize/cancel.
+type MediaCDNOptimizeSnapshot struct {
+	CurrentValue     string               `json:"current_value,omitempty"`
+	Validation       string               `json:"validation,omitempty"`
+	ValidationTracks []string             `json:"validation_tracks,omitempty"`
+	ValidationBytes  int64                `json:"validation_bytes,omitempty"`
+	State            string               `json:"state"`
+	Phase            string               `json:"phase,omitempty"`
+	Done             int                  `json:"done,omitempty"`
+	Total            int                  `json:"total,omitempty"`
+	CurrentIP        string               `json:"current_ip,omitempty"`
+	Discovered       int                  `json:"discovered,omitempty"`
+	Reachable        int                  `json:"reachable,omitempty"`
+	Benchmarked      int                  `json:"benchmarked,omitempty"`
+	ThroughputTested bool                 `json:"throughput_tested"`
+	ColdTested       bool                 `json:"cold_tested"`
+	HotTrack         string               `json:"hot_track,omitempty"`
+	ColdTrack        string               `json:"cold_track,omitempty"`
+	MeasuredAt       *time.Time           `json:"measured_at,omitempty"`
+	Note             string               `json:"note,omitempty"`
+	Error            string               `json:"error,omitempty"`
+	Presets          []MediaCDNPreset     `json:"presets"`
+	Alternatives     []MediaCDNPreset     `json:"alternatives,omitempty"`
+	Nodes            []MediaCDNNodeResult `json:"nodes"`
+}
+
 // RemoteWrapperStatus describes the optional remote wrapper connection
 // (SyngUp/wrapper lite, multi-region wrapper-manager relay, or native-lite).
 type RemoteWrapperStatus struct {

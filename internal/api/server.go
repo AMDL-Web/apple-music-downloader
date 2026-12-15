@@ -116,6 +116,8 @@ type Server struct {
 	probeCatalogProxy  func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
 	probeMediaCDNIP    func(ctx context.Context, ip string) NetworkTestResult
 	probeRemoteWrapper func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
+	mediaCDNOpt        *mediaCDNOptimizer
+	mediaCDNAuto       *mediaCDNAuto
 	// storageProbeSem serializes POST /system/storage-probe runs while honoring
 	// request cancellation; storageCacheMu protects storageCache so polled
 	// GET /system never blocks on a running probe.
@@ -162,6 +164,8 @@ func New(deps Deps) (*Server, error) {
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
 		storageProbeSem: make(chan struct{}, 1),
+		mediaCDNOpt:     newMediaCDNOptimizer(),
+		mediaCDNAuto:    newMediaCDNAuto(),
 		artistCache:     newDiscographyCache(),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
@@ -217,6 +221,9 @@ func (s *Server) routes() []route {
 		{http.MethodPut, "/api/v1/config", h(s.updateConfig)},
 		{http.MethodPost, "/api/v1/config/reload", h(s.reloadConfig)},
 		{http.MethodPost, "/api/v1/config/test-network", h(s.testNetwork)},
+		{http.MethodGet, "/api/v1/config/media-cdn/optimize", h(s.getMediaCDNOptimize)},
+		{http.MethodPost, "/api/v1/config/media-cdn/optimize", h(s.startMediaCDNOptimize)},
+		{http.MethodPost, "/api/v1/config/media-cdn/optimize/cancel", h(s.cancelMediaCDNOptimize)},
 		{http.MethodGet, "/api/v1/hooks", h(s.listHooks)},
 		{http.MethodPut, "/api/v1/hooks", h(s.setHooksEnabled)},
 		{http.MethodGet, "/api/v1/hooks/presets", h(s.listHookPresets)},

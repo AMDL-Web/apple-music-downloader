@@ -365,6 +365,8 @@ var configFields = []configField{
 		min: 1, max: 10},
 	{key: "download.give_up_after_runs", section: "jobs", group: "Failure", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
 		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
+	{key: mediaCDNAutoKey, section: "jobs", group: "Network", kind: fieldSwitch,
+		labelFn: locales.FieldMediaCDNAutoLabel, helpFn: locales.FieldMediaCDNAutoHelp},
 	{key: "download.media_cdn_ip", section: "jobs", group: "Network", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
 		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134, 17.253.85.138", probeTarget: "media_cdn_ip"},
 	{key: "catalog.proxy", section: "jobs", group: "Network", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,

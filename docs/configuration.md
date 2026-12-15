@@ -180,11 +180,113 @@ endpoints (for example `socks5://127.0.0.1:40000` with a local Cloudflare WARP p
 [Deployment](deployment.md#catalog-proxy-cloudflare-warp)). Media CDN audio transfers (`download.media_cdn_ip`) are never routed through `catalog.proxy`; `download.media_cdn_ip` accepts a single IP or a comma-separated pool (up to 16 IPv4/IPv6 edge addresses) that rotates across concurrent connections and participates in bad-edge deprioritization and tail-hedge failover.
 When empty, the backend keeps Go's standard `HTTP_PROXY`/`HTTPS_PROXY` environment behavior
 (direct connections when unset). It is a runtime key: changing it evicts idle control-plane
-connections and applies to the next request without a restart. Both `catalog.proxy` and
-`download.media_cdn_ip` offer a **Test** button in Settings (`POST /api/v1/config/test-network`)
-that probes the candidate value (HTTP/1.1 `HEAD` + TLS SNI for every configured CDN IP) without saving it; click **Save** after verifying to apply
-the change. If the URL carries a password, `GET /api/v1/config` redacts the password to `...`,
+connections and applies to the next request without a restart. Use **Test** for `catalog.proxy` or **Test latency** for
+`download.media_cdn_ip` in Settings to probe the input without saving it
+(`POST /api/v1/config/test-network`, HTTP/1.1 `HEAD` + TLS SNI for each CDN IP). If the URL carries a password, `GET /api/v1/config` redacts the password to `...`,
 and a `PUT` sending that redacted URL back keeps the saved credentials.
+
+### Media CDN auto-pick
+
+Enable **Auto-select media CDN** in **Settings → Jobs → Network** to let the
+backend choose a route for new audio transfers. The runtime setting
+`download.media_cdn_auto` defaults to `false`. In the Console, click **Save**
+to start. The backend also tests once at startup if the switch is on. A
+full test can use **hundreds of MiB**. Simulation suspends automatic tests.
+
+Downloads start immediately. The first transfer uses the saved
+`download.media_cdn_ip` (blank for system DNS) until a better route passes
+verification. Each transfer keeps its own IP pool for all ranges and retries.
+The chosen route appears under the switch and stays in memory. Turning the
+switch off restores the saved route for the next transfer. Editing the saved
+pool resets the choice and starts a new comparison. Automatic selection
+applies to audio playlists and track data. Radio and artwork keep their
+existing routing.
+
+An audio transfer or a manual benchmark interrupts the background test.
+The worker waits for at least three quiet seconds before trying again.
+Two interruptions within a minute extend the pause to 30 seconds. A result
+lasts up to 15 minutes. A network change invalidates it immediately on
+detection. After five minutes without downloads the worker stops scheduling
+active checks until another transfer needs one. A failed or inconclusive
+test leaves the route unchanged and backs off for two minutes.
+
+For a busy link, the backend measures overlapping transfers together and
+compares solo and parallel downloads separately. Three consecutive batches
+below 45% of the previous three batches' median speed, or repeated transfer
+problems, request a new comparison against the current live route. Two
+consecutive transport failures drop an automatic override so the next song
+can try the saved route. Cancellations and local disk errors do not count
+as network failures.
+
+Automatic selection also protects a fast working route. If the last batch
+was at least 10% faster than the challenger's best rate across all five
+trials, the backend keeps the current route. This applies only to a complete
+batch with at least four concurrent tracks, 16 MiB and one second of
+transfer time, without retries, failed hedges or signs of a slowdown.
+It never promotes a route on the strength of a single download.
+
+**Benchmark** runs a separate manual test with the input field as its
+starting point. Applying a result edits the manual fallback. A manual test
+never installs an automatic choice.
+
+#### How routes are compared
+
+Both modes test real audio transfers from the backend's network. The optimizer gives
+the original IPs and local DNS answers priority when collecting up to 48
+candidates. It measures up to 12 edges with a chart track and up to six with a
+second track. Only an explicit cache miss contributes to the second speed
+column. A miss describes the reporting cache and does not prove that the
+request reached the origin.
+
+System DNS, the original input and the candidate routes each get three
+segmented trials on the same chart track. The starting route rotates between
+rounds. The second track helps form candidates but stays out of the race
+because overlapping routes can warm the same cache. The optimizer skips chart
+tracks known to be below the downloader's 16 MiB segmentation threshold.
+
+Each trial targets 1–12 MiB based on link speed. An asterisk marks a trial
+that reached its three-second limit. If at least 1 MiB arrived, its rate uses
+the bytes received over the entire elapsed time, including connection setup.
+Smaller partial transfers and errors count as zero. A partial trial cannot
+win a paired round against a completed transfer.
+
+A candidate needs three usable trials, at least a 10% gain in median speed
+and in two paired rounds, and less total time for equal amounts of data.
+A fixed route must beat both the original input and DNS. Among qualifying
+routes, the lowest total time wins the first stage.
+
+Before suggesting a change, the optimizer compares the winner with the original
+route and DNS on four different recordings (two chart tracks and two catalog
+tracks). Each route downloads all four in parallel, sharing the downloader's
+normal limits. Each trial measures the time until all four reach the same
+target of 1–4 MiB per track. The second round reverses the route order. A
+switch requires a gain of at least 10% against each distinct control in
+**both** rounds. Missing tracks, errors and four-second trial timeouts
+leave the result inconclusive. **Other routes** still offers manual choices.
+
+#### Manual results
+
+Results expire after 15 minutes. The open panel checks the backend's network
+every 15 seconds after completion and again before applying a choice. A
+change of outgoing address on the default routes or the path to a measured
+edge invalidates the result. The edge stays fixed for this check so DNS
+rotation alone cannot trigger a retest. The visible panel retries once
+after a network change, waiting for a route if connectivity drops. Further
+changes or expiry prompt a manual retest. Reopening the panel checks the previous
+result and retests if needed. A change behind the same router may be
+invisible, so retest if performance changes.
+
+Testing leaves saved settings unchanged. Applying **System DNS** clears the
+IP field. When that change wins, the backend rechecks DNS before offering
+the result. If it cannot confirm any of the validated subnets, it withdraws
+the suggestion and prompts a manual retest. Other results survive normal
+DNS rotation.
+
+With seven routes, the nominal maximum per run is 348 MiB for
+the initial samples and first stage plus up to 96 MiB for the four-track
+check (444 MiB total). A retry is a separate run. Retries, in-flight data
+and protocol overhead can add traffic. Temporary download checkpoints are
+removed after each trial.
 
 ## Simulate mode
 

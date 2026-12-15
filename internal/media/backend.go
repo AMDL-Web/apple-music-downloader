@@ -351,7 +351,15 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 			}
 		}
 	}
-	path, live, res, err := downloadToCheckpointWithStats(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
+	client, finish := m.d.beginMediaTransfer(req.uri)
+	path, live, res, err := downloadToCheckpointWithStats(ctx, client, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
+	if finish != nil {
+		if ctx.Err() != nil {
+			finish(res, context.Canceled)
+		} else {
+			finish(res, err)
+		}
+	}
 	return encryptedMedia{codec: req.codec, rawPath: path, live: live, size: res.Total, transferredBytes: res.Written}, err
 }
 

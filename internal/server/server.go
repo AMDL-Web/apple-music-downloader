@@ -423,6 +423,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("build api server: %w", err)
 	}
+	downloader.SetMediaCDNSelector(apiServer)
 	routes := apiServer.Routes()
 	httpServer := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -451,6 +452,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// Keeps the scraped music.apple.com web token warm, so requests never pay
 	// the inline scrape.
 	background.Go(func() { catalog.RunTokenRefresher(backgroundCtx) })
+	background.Go(func() { apiServer.RunMediaCDNAuto(backgroundCtx) })
 	background.Go(func() { libraryWatcher.Run(backgroundCtx) })
 	background.Go(func() { appleLibrary.Run(backgroundCtx) })
 	background.Go(func() { accountService.Run(backgroundCtx) })
