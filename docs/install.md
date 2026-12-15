@@ -153,7 +153,11 @@ playlist or download job, select **Play all** to start with the first
 playable track. To start further down the list, hover a track number and
 select **Play**. The controls sit at the bottom of the sidebar, or in
 the title bar when the sidebar is hidden. Drag the volume slider to adjust
-the level as you listen. Select the current song to expand the player.
+the level as you listen.
+
+Select the current song to expand the player. Move the pointer inside the
+window to reveal the corner controls. They fade when the pointer leaves
+the window or stays still for three seconds.
 Select **Lyrics** or **Play Queue** to show a panel, then select it again
 to center the cover and controls. The player uses the song's album artwork,
 including motion artwork when available and enabled. Use **Space** or
