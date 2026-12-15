@@ -457,17 +457,27 @@ func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
 		}
 		prevT, prevH, _ := measurePair()
 		var lastTMove, lastHMove int
+		var started, pausedAfterMove bool
 		var maxDrift float64
 		var worstFrame int
 		var worstGap float64
-		for step := 1; step <= 45; step++ {
-			tt.Advance(16 * time.Millisecond)
+		for step := 1; step <= 35; step++ {
+			tt.Frame() // 16ms per frame (~62.5fps)
 			tc, hc, gap := measurePair()
-			if math.Abs(tc-prevT) > 0.25 {
+			tMoved := math.Abs(tc-prevT) > 0.25
+			hMoved := math.Abs(hc-prevH) > 0.25
+			if tMoved {
+				if pausedAfterMove {
+					t.Fatalf("%s: extra tail jump after pause at frame %d (%dms): titleCY %.2f -> %.2f",
+						phase, step, step*16, prevT, tc)
+				}
+				started = true
 				lastTMove = step
 				prevT = tc
+			} else if started {
+				pausedAfterMove = true
 			}
-			if math.Abs(hc-prevH) > 0.25 {
+			if hMoved {
 				lastHMove = step
 				prevH = hc
 			}
@@ -489,8 +499,8 @@ func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
 		if lastTMove == 0 || lastTMove != lastHMove {
 			t.Fatalf("%s: title and help settled on different frames: title=%d help=%d", phase, lastTMove, lastHMove)
 		}
-		if lastTMove > 30 {
-			t.Fatalf("%s: height spring crept too long: last move at frame %d (%dms)", phase, lastTMove, lastTMove*16)
+		if lastTMove > 18 {
+			t.Fatalf("%s: height animation crept too long: last move at frame %d (%dms)", phase, lastTMove, lastTMove*16)
 		}
 	}
 
