@@ -599,6 +599,138 @@ func TestTrackMetadataResolverPipelineSmallCollectionNoBackgroundGoroutine(t *te
 	})
 }
 
+func TestTrackMetadataWorkingSet(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const total, workers = 2000, 16
+		playlist, songs, albums := buildLargePlaylistFixture(total, 1)
+		calls := &callLog{}
+		cat := &pipelineFakeCatalog{fakeDownloaderCatalog: fakeDownloaderCatalog{calls: calls, songs: songs, albums: albums}}
+		d := newTestDownloader(&Downloader{cfg: simulateConfig(t), catalog: cat})
+		r := newTrackMetadataResolver(d, "us")
+		var slots []applemusic.Song
+		for _, track := range playlist.Tracks {
+			// One main and one additional quality, one batch entry.
+			slots = append(slots, track, track)
+			r.planTrack(track.ID)
+			r.planTrack(track.ID)
+		}
+		stop := r.startPrefetchPipeline(t.Context(), slots, applemusic.TypePlaylist, true, workers)
+		defer stop()
+		var peakSongs, peakAlbums int
+		read := func(track applemusic.Song) {
+			got, err := r.song(t.Context(), track, applemusic.TypePlaylist)
+			if err != nil || got.ID != track.ID || got.AlbumArtist == "" {
+				t.Fatalf("resolve %s: %+v, %v", track.ID, got, err)
+			}
+		}
+		for i, track := range playlist.Tracks {
+			read(track)
+			if i%metadataPrefetchWaveSize == 0 {
+				// The cursor opens a wave here. Settle both batch writes
+				// before releasing anything: the high water mark.
+				synctest.Wait()
+			}
+			r.mu.Lock()
+			peakSongs = max(peakSongs, len(r.songs))
+			peakAlbums = max(peakAlbums, len(r.albums))
+			r.mu.Unlock()
+			r.releaseTrack(track.ID)
+			// Keep 15 slow consumers pinned while the last worker drains
+			// all other songs. A retry is not another terminal item.
+			if i >= workers-1 {
+				read(track)
+				r.releaseTrack(track.ID)
+			}
+		}
+		for _, track := range playlist.Tracks[:workers-1] {
+			read(track)
+			read(track)
+			r.releaseTrack(track.ID)
+		}
+		stop()
+		if len(r.songs)+len(r.albums)+len(r.remaining)+len(r.albumRefs)+len(r.waveWait)+len(r.wavePos) != 0 {
+			t.Fatal("working set did not drain")
+		}
+		const window = 2 * metadataPrefetchWaveSize
+		if peakSongs > window+workers || peakAlbums > window+workers+metadataPrefetchWaveSize {
+			t.Fatalf("unbounded working set: %d songs, %d albums", peakSongs, peakAlbums)
+		}
+		songWaves, albumWaves := cat.songWavesSnapshot(), cat.albumWavesSnapshot()
+		for name, waves := range map[string][][]string{"SongsBatch": songWaves, "AlbumsBatch": albumWaves} {
+			seen := map[string]bool{}
+			for _, wave := range waves {
+				for _, id := range wave {
+					if seen[id] {
+						t.Fatalf("duplicate %s ID %s", name, id)
+					}
+					seen[id] = true
+				}
+			}
+			if len(waves) != (total+metadataPrefetchWaveSize-1)/metadataPrefetchWaveSize || len(seen) != total {
+				t.Fatalf("%s: %d waves, %d IDs", name, len(waves), len(seen))
+			}
+		}
+		singleSongs, singleAlbums := idCounts(calls)
+		if len(singleSongs)+len(singleAlbums) != 0 {
+			t.Fatalf("unexpected fallbacks: songs=%v albums=%v", singleSongs, singleAlbums)
+		}
+		t.Logf("%d songs, %d slots: peak songs=%d albums=%d, batch calls=%d/%d, duplicate IDs=0, single calls=0/0",
+			total, len(slots), peakSongs, peakAlbums, len(songWaves), len(albumWaves))
+	})
+}
+
+func TestTrackMetadataReleaseAcrossWaves(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		playlist, songs, albums := buildLargePlaylistFixture(66, 66)
+		calls := &callLog{}
+		unblock := make(chan struct{})
+		cat := &pipelineFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{calls: calls, songs: songs, albums: albums},
+			songsBatchHook: func(ctx context.Context, wave int, _ []string) error {
+				if wave == 1 {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-unblock:
+					}
+				}
+				return nil
+			},
+		}
+		d := newTestDownloader(&Downloader{cfg: simulateConfig(t), catalog: cat})
+		r := newTrackMetadataResolver(d, "us")
+		tracks := append(playlist.Tracks, playlist.Tracks[0], playlist.Tracks[1])
+		finished := make([]bool, len(tracks))
+		finished[len(tracks)-1] = true
+		order := r.planOneOff(tracks, finished)
+		if len(order) != 67 || order[0] != 0 || order[1] != 66 || order[2] != 1 {
+			t.Fatalf("unexpected repeated-track order: %v", order)
+		}
+		stop := r.startPrefetchPipeline(t.Context(), tracks, applemusic.TypePlaylist, true, 8)
+		defer stop()
+		synctest.Wait()
+		for _, index := range order[:65] {
+			r.releaseTrack(tracks[index].ID)
+		}
+		// Skip an item with its batch already in flight; the successful
+		// response must not resurrect it. The last item needs the old album.
+		r.releaseTrack(tracks[64].ID)
+		close(unblock)
+		got, err := r.song(t.Context(), tracks[65], applemusic.TypePlaylist)
+		if err != nil || got.AlbumArtist == "" || len(r.songs) != 1 {
+			t.Fatalf("late batch: %+v %v; songs=%d", got, err, len(r.songs))
+		}
+		r.releaseTrack(tracks[65].ID)
+		stop()
+		singleSongs, singleAlbums := idCounts(calls)
+		if len(cat.albumWavesSnapshot()) != 1 || len(singleSongs)+len(singleAlbums)+len(r.albums)+len(r.songs) != 0 {
+			t.Fatal("shared album re-fetched or late metadata retained")
+		}
+	})
+}
+
 func TestTrackMetadataResolverPipelineWaitsForWaveAlbumsAndFallsBackOnOmittedSong(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

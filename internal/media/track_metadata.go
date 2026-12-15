@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
@@ -65,6 +66,12 @@ type trackMetadataResolver struct {
 	cursor   int
 	wakeCh   chan struct{}
 	bgPanic  *prefetchPanic
+
+	// Only the lightweight consumer counts span the plan. Multiple slots
+	// and retries share one song; each resident song pins its album once.
+	remaining  map[string]int
+	albumRefs  map[string]int
+	idleAlbums []string
 }
 
 func newTrackMetadataResolver(d *Downloader, storefront string) *trackMetadataResolver {
@@ -74,6 +81,84 @@ func newTrackMetadataResolver(d *Downloader, storefront string) *trackMetadataRe
 		songs:      make(map[string]applemusic.Song),
 		albums:     make(map[string]*albumMetadataResult),
 	}
+}
+
+// planTrack runs before workers or prefetch start. Count even early adoptions:
+// a file can disappear or require a sidecar repair after the initial stat.
+func (r *trackMetadataResolver) planTrack(id string) {
+	if r.remaining == nil {
+		r.remaining = make(map[string]int)
+		r.albumRefs = make(map[string]int)
+	}
+	r.remaining[id]++
+}
+
+// releaseTrack is paired with one terminal item, not one metadata attempt.
+func (r *trackMetadataResolver) releaseTrack(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.remaining[id] == 0 {
+		return
+	}
+	r.remaining[id]--
+	if r.remaining[id] != 0 {
+		return
+	}
+	delete(r.remaining, id)
+	delete(r.waveWait, id)
+	delete(r.wavePos, id)
+	albumID := r.songs[id].AlbumID
+	delete(r.songs, id)
+	if albumID != "" {
+		r.albumRefs[albumID]--
+		if r.albumRefs[albumID] == 0 {
+			delete(r.albumRefs, albumID)
+			r.idleAlbumLocked(albumID)
+		}
+	}
+	if len(r.remaining) == 0 {
+		clear(r.albums)
+		r.idleAlbums = nil
+	}
+}
+
+// A playlist stub often lacks its AlbumID until SongsBatch returns. Keep
+// one wave of unreferenced albums across that gap. Never evict an in-flight
+// coalescing barrier or an album pinned by an outstanding song.
+func (r *trackMetadataResolver) idleAlbumLocked(id string) {
+	p := r.albums[id]
+	if r.remaining == nil || r.albumRefs[id] != 0 || p == nil {
+		return
+	}
+	select {
+	case <-p.done:
+	default:
+		return
+	}
+	if len(r.idleAlbums) == metadataPrefetchWaveSize {
+		delete(r.albums, r.idleAlbums[0])
+		r.idleAlbums = r.idleAlbums[1:]
+	}
+	r.idleAlbums = append(r.idleAlbums, id)
+}
+
+func (r *trackMetadataResolver) cacheSongLocked(id string, song applemusic.Song) bool {
+	if r.remaining != nil {
+		// An early skip can finish while its wave is still being fetched.
+		if r.remaining[id] == 0 {
+			return false
+		}
+		if albumID := song.AlbumID; albumID != "" {
+			if r.albumRefs[albumID] == 0 && r.albums[albumID] != nil {
+				if i := slices.Index(r.idleAlbums, albumID); i >= 0 {
+					r.idleAlbums = slices.Delete(r.idleAlbums, i, i+1)
+				}
+			}
+			r.albumRefs[albumID]++
+		}
+	}
+	r.songs[id] = song
+	return true
 }
 
 // canReuseResolvedTrack reports whether initial already carries every catalog
@@ -124,7 +209,7 @@ func (r *trackMetadataResolver) prefetchSongIDs(ctx context.Context, bc songBatc
 	r.mu.Lock()
 	missing := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if _, cached := r.songs[id]; !cached {
+		if _, cached := r.songs[id]; !cached && (r.remaining == nil || r.remaining[id] > 0) {
 			missing = append(missing, id)
 		}
 	}
@@ -140,13 +225,12 @@ func (r *trackMetadataResolver) prefetchSongIDs(ctx context.Context, bc songBatc
 	r.mu.Lock()
 	for _, id := range missing {
 		s, ok := fetched[id]
-		if !ok {
+		if !ok || !r.cacheSongLocked(id, s) {
 			continue
 		}
-		r.songs[id] = s
 		out = append(out, s)
 	}
-	if len(out) < len(fetched) {
+	if r.remaining == nil && len(out) < len(fetched) {
 		for id, s := range fetched {
 			if _, exists := r.songs[id]; exists {
 				continue
@@ -351,7 +435,7 @@ func (r *trackMetadataResolver) prefetchAlbumsBatch(ctx context.Context, songs [
 	ids := make([]string, 0, len(songs))
 	seen := make(map[string]struct{}, len(songs))
 	for _, s := range songs {
-		if s.AlbumID == "" {
+		if s.AlbumID == "" || (r.remaining != nil && r.albumRefs[s.AlbumID] == 0) {
 			continue
 		}
 		if _, cached := r.albums[s.AlbumID]; cached {
@@ -399,6 +483,7 @@ func (r *trackMetadataResolver) prefetchAlbumsBatch(ctx context.Context, songs [
 			if alb, found := fetched[id]; found {
 				p.album = alb
 				close(p.done)
+				r.idleAlbumLocked(id)
 				continue
 			}
 		}
@@ -489,8 +574,8 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 	// album fields available to album and artist resolves (station tracks come
 	// from the rolling next-tracks feed, whose album relationship lacks
 	// per-track disc totals and the album artist id). Preserve Song's
-	// historical best-effort enrichment, but share one album read across every
-	// track from that album and every concurrent worker in this job.
+	// historical best-effort enrichment, but share one album read across
+	// every concurrent worker and all tracks in the active window.
 	album, err := r.album(ctx, song.AlbumID)
 	if err == nil && len(album.Tracks) > 0 {
 		song = applemusic.EnrichWithAlbum(song, album)
@@ -543,6 +628,7 @@ func (r *trackMetadataResolver) album(ctx context.Context, albumID string) (appl
 		}
 		settled = true
 		close(pending.done)
+		r.idleAlbumLocked(albumID)
 		r.mu.Unlock()
 		return pending.album, pending.err
 	}
