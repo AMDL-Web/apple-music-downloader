@@ -159,9 +159,9 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 	return recovered, nil
 }
 
-// worker runs queued jobs one at a time, always the first claimable one in
-// run order, until ctx ends.
-func (m *Manager) worker(ctx context.Context, index int) {
+// dispatch serializes claims, not processing. A batch of ready slots wakes
+// one dispatcher instead of every idle worker contending for the same row.
+func (m *Manager) dispatch(ctx context.Context) {
 	defer m.workerWG.Done()
 	var backoff time.Duration
 	for {
@@ -175,7 +175,7 @@ func (m *Manager) worker(ctx context.Context, index int) {
 				return
 			}
 			backoff = min(max(2*backoff, time.Second), claimRetryMax)
-			m.logger.Error("read the next queued job", "worker", index, "error", err, "retry_in", backoff.String())
+			m.logger.Error("read the next queued job", "error", err, "retry_in", backoff.String())
 			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():
@@ -187,7 +187,7 @@ func (m *Manager) worker(ctx context.Context, index int) {
 		}
 		backoff = 0
 		if ok {
-			m.run(claim.ctx, claim.cancel, claim.job)
+			m.workerWG.Go(func() { m.run(claim.ctx, claim.cancel, claim.job) })
 			continue
 		}
 		select {
@@ -216,6 +216,9 @@ type claimed struct {
 func (m *Manager) claimNext(parent context.Context) (claimed, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if len(m.waiting.ids) == 0 || !m.canClaimLocked() {
+		return claimed{}, false, nil
+	}
 	for {
 		if parent.Err() != nil {
 			return claimed{}, false, nil

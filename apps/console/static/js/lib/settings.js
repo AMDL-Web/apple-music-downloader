@@ -501,7 +501,7 @@ export const FIELDS = [
     max: 3600,
     unit: 's',
   },
-  { key: 'download.max_running_jobs', section: 'jobs', group: 'parallel', type: 'number', label: 'Jobs at once', defaultValue: 3, min: 1, max: 32, restart: true },
+  { key: 'download.max_running_jobs', section: 'jobs', group: 'parallel', type: 'number', label: 'Jobs at once', defaultValue: 16, min: 1, max: 32, restart: true },
   { key: 'download.max_parallel_downloads', section: 'jobs', group: 'parallel', type: 'number', label: 'Parallel tracks', defaultValue: 16, min: 1, max: 64, restart: true },
   { key: 'catalog.max_parallel_requests', section: 'jobs', group: 'parallel', type: 'number', label: 'API requests', defaultValue: 16, min: 1, max: 64, restart: true },
   {

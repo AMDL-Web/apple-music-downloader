@@ -40,6 +40,10 @@ type Manager struct {
 	// refuses jobs present in either map.
 	finalizing map[string]bool
 	workers    int
+	// downloadWindow is sampled at claim time. remaining holds only active
+	// audio runs that have finished planning, guarded by mu.
+	downloadWindow func() int
+	remaining      map[string]int
 	// capacity is how many submitted or retried jobs may wait for a worker
 	// (queueCapacity; tests lower it).
 	capacity int
@@ -57,7 +61,7 @@ type Manager struct {
 	// start, so one bad row cannot stall the queue behind it. Such a job stays
 	// queued and keeps its place in waiting (and its admission slot).
 	unclaimable map[string]bool
-	// wake tells idle workers that a job may have become claimable.
+	// wake tells the dispatcher that a job may have become claimable.
 	wake signal
 	// pickWake tells the picker a record may have work; resolveWake tells
 	// the resolver a pending add may be resolvable; prefetchWake tells the
@@ -248,8 +252,8 @@ func (m *Manager) HasActiveJobs() bool {
 	return m.active.Load() > 0
 }
 
-// Start runs the worker pool, the picker and the resolver until Shutdown or
-// until ctx ends.
+// Start runs the dispatcher, picker, resolver and prefetcher until Shutdown
+// or until ctx ends. The dispatcher stays in workerWG while starting runs.
 func (m *Manager) Start(ctx context.Context) {
 	m.lifecycleMu.Lock()
 	if m.started {
@@ -260,12 +264,10 @@ func (m *Manager) Start(ctx context.Context) {
 	m.started = true
 	m.startedAtomic.Store(true)
 	m.workerCancel = cancel
-	m.workerWG.Add(m.workers + 3)
+	m.workerWG.Add(4)
 	m.lifecycleMu.Unlock()
 
-	for i := 0; i < m.workers; i++ {
-		go m.worker(workerCtx, i)
-	}
+	go m.dispatch(workerCtx)
 	go func() {
 		defer m.workerWG.Done()
 		m.picker(workerCtx, pickInterval)

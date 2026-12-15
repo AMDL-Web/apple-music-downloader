@@ -7,12 +7,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/db"
 	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
+	"amdl/internal/limits"
 )
 
 type prefetchBlockingProcessor struct {
@@ -274,6 +276,66 @@ func TestPrefetchQueuedAlbumsBatchesAndFallsBack(t *testing.T) {
 	if cat.batchCalls.Load() == 0 {
 		t.Fatalf("expected AlbumMetadataBatch to be used for multiple queued albums")
 	}
+}
+
+type previewQueueCatalog struct {
+	fakeCatalog
+	requests []context.Context
+}
+
+func (c *previewQueueCatalog) AlbumMetadataBatch(ctx context.Context, _ string, _ []string) (map[string]JobMetadata, error) {
+	c.requests = append(c.requests, context.WithoutCancel(ctx))
+	return nil, nil // also exercise the single-album fallback
+}
+
+func (c *previewQueueCatalog) JobMetadata(ctx context.Context, _ JobMetadataTarget) (JobMetadata, error) {
+	c.requests = append(c.requests, context.WithoutCancel(ctx))
+	return JobMetadata{}, nil
+}
+
+func TestQueuedPreviewsYieldToRunningDownloads(t *testing.T) {
+	t.Parallel()
+	m := newTestManager(t)
+	cat := &previewQueueCatalog{}
+	m.SetCatalog(cat)
+	submitOne(t, m, "album|us|100")
+	submitOne(t, m, "album|us|200")
+	m.prefetchQueued(t.Context())
+	if len(cat.requests) != 3 {
+		t.Fatalf("expected a batch and two fallback reads, got %d", len(cat.requests))
+	}
+	synctest.Test(t, func(t *testing.T) {
+		gate := limits.NewRequestGate(1, 10, 16)
+		unblock, err := gate.Acquire(t.Context(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		order := make(chan string, 5)
+		queue := func(ctx context.Context, name string) {
+			go func() {
+				release, err := gate.Acquire(ctx, true)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				order <- name
+				release()
+			}()
+			synctest.Wait()
+		}
+		// The first waiter already owns the pacer while it waits for
+		// concurrency. Only contenders queued behind it can be reordered.
+		queue(t.Context(), "pacer")
+		for _, ctx := range cat.requests {
+			queue(ctx, "preview")
+		}
+		queue(limits.WithPriority(t.Context(), time.Now().UnixNano()), "download")
+		unblock()
+		synctest.Wait()
+		if first, next := <-order, <-order; first != "pacer" || next != "download" {
+			t.Errorf("catalog order = %s, %s; expected the pacer holder then the running job", first, next)
+		}
+	})
 }
 
 func TestQueueRecordRunReusesStoredRecordMetadata(t *testing.T) {

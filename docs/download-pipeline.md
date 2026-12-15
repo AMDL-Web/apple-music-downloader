@@ -218,21 +218,44 @@ representations.
 
 ## Concurrency
 
-All pools are process-wide, shared across every job, sized at startup, and not shared
-between backend replicas. The three config keys need a restart to change; the rest are
-fixed sizes in `internal/config` (`MaxParallelDecrypts`, `MaxParallelWrapperRequests`,
-`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `amcore-hiro-go`'s per-account
-`StoreGate` (wired by `internal/wrapper#Open`).
+Limits are shared across jobs in one backend, not across replicas. The three config
+keys set **ceilings** at startup, not targets the scheduler must fill. A run owns one
+record; it may need just one selected song or hundreds of tracks.
 
 | Pool | Size | Bounds |
 | --- | ---: | --- |
-| `download.max_running_jobs` | 3 (default) | Worker slots — concurrently running jobs |
+| `download.max_running_jobs` | 16 (default) | Concurrent runs, including resolve and finalization |
 | `download.max_parallel_downloads` | 16 (default) | Encrypted media transfers in flight |
+| Extra Range requests / tail hedges | Up to 12 / 4 | Shared across tracks, with at most four regular streams per track; constrained-memory mode caps extras / hedges at 2 / 1 |
 | Decrypts | CPUs (`GOMAXPROCS`) | Tracks in the decrypt stage, and the goroutines decrypting their samples |
-| Native store requests (`pools.wrapper_requests`) | 4 per account | Per-account `amcore-hiro-go` `StoreGate` concurrency for native `subPlaybackDispatch` manifests and FairPlay `/music/fps` key delivery |
+| Cross-volume commits | 3 | Parallel file copies, not same-volume renames |
+| Native store requests (`pools.wrapper_requests`) | 4 per account | Per-account `amcore-hiro-go` `StoreGate` concurrency for native `subPlaybackDispatch` manifests and FairPlay `/music/fps` key delivery; adaptive pacing within 2–6 requests/s |
 | `catalog.max_parallel_requests` | 16 (default) | Apple control-plane HTTP: Catalog API, web token, HLS manifests, artwork, and lyrics |
 | Catalog rate | 10 per second | Sustained authenticated amp-api rate |
 | Catalog burst | 16 | Token-bucket burst for the same traffic |
+
+**Upgrading:** a saved `max_running_jobs` of 3 (including older desktop defaults)
+still means at most three simultaneous runs. To let more single-song records overlap,
+set **Jobs at once** to 16 and restart. No saved value is rewritten.
+
+**Admission.** Bare song links are resolved in pages of 64 pending adds, so earlier
+records can start before later lookups finish. The dispatcher always takes the next
+run in queue order. It overlaps up to three initial reads, bounded by both ceilings.
+Each unresolved run reserves a third of the current transfer window (rounded up);
+one-offs and lyrics/cover refreshes keep that reservation. Once an audio run plans,
+its actual outstanding quality slots replace the estimate, not the album's track
+count. Each persisted outcome frees demand. A run waiting only on artwork or album
+finalization counts against the run ceiling but no longer reserves a transfer.
+This lets a batch of independent one-song plans fill all 16 default slots
+without starting 16 large playlists. The estimate is not a transfer permit: a newly
+resolved plan can be larger, but all tracks still go through the shared pools.
+
+**Backpressure.** The dispatcher samples the same download window that governs
+transfers when claiming work. Slow cross-volume copies, a post-download backlog or
+large outstanding checkpoints can shrink it. Existing runs drain without cancellation;
+planning, slot outcomes and run exits trigger new admission checks. The media pools
+also withhold returning permits during pressure, including within a single large run.
+Neither the worker ceiling in `GET /system` nor the configured transfer ceiling changes.
 
 Decryption runs directly in-process via hardware-accelerated AES-128-CBC
 (`amcore-hiro-go/fairplay`, zero-CGO Plan 9 AVX-512 VAES / AVX2 VAES / AES-NI / ARMv8
@@ -251,9 +274,11 @@ Media already downloaded but not yet decrypted is additionally held back by inte
 in-flight backpressure — with `D` download and `X` decrypt permits the internal in-flight
 ceiling is `D+X`.
 
-When Apple returns 429 the backend honours `Retry-After`, triggers a global cooldown and
-retries once automatically. The global cooldown is capped at 60 seconds (a longer hint is
-logged and clamped), because it holds back every Apple request, interactive ones included.
+On a catalog HTTP 429 the shared request gate honours `Retry-After` for that upstream
+host (capped at 60 seconds) and normally retries a replayable request once. The
+catalog token bucket and per-account store pacing are separate from run admission.
+Queued display metadata competes at background priority. A running job joining a
+shared catalog lookup can promote that lookup instead of duplicating it.
 
 When several jobs compete for a full pool, permits go to the **earliest submitted**
 unfinished job, so jobs tend to complete one after another rather than all creeping

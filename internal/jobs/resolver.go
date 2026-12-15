@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"amdl/internal/db"
@@ -78,10 +79,12 @@ func (m *Manager) resolver(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// resolvePending resolves the pending adds, oldest first within each priority
-// class. When multiple PendingSong rows lack an AlbumHint and the catalog
-// supports SongAlbumBatchCatalog, their album IDs are pre-fetched in batches
-// grouped by storefront before walking the rows.
+// resolveLookahead lets the first page start running before later lookups.
+// One page of bare songs in a storefront fits a single SongsBatch request.
+const resolveLookahead = 64
+
+// resolvePending resolves pending adds oldest first within each priority
+// class, batching the lookups within each page by storefront.
 func (m *Manager) resolvePending(ctx context.Context) {
 	rows, err := m.store.ListPending(ctx, domain.PendingAddPending)
 	if err != nil {
@@ -90,12 +93,14 @@ func (m *Manager) resolvePending(ctx context.Context) {
 		}
 		return
 	}
-	m.prefetchPendingSongAlbums(ctx, rows)
-	for _, row := range rows {
-		if ctx.Err() != nil {
-			return
+	for page := range slices.Chunk(rows, resolveLookahead) {
+		m.prefetchPendingSongAlbums(ctx, page)
+		for _, row := range page {
+			if ctx.Err() != nil {
+				return
+			}
+			m.resolveOne(ctx, row)
 		}
-		m.resolveOne(ctx, row)
 	}
 }
 
