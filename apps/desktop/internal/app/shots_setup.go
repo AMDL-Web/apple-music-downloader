@@ -160,7 +160,7 @@ func stagedSetup(post func(func())) *setup.Setup {
 	return setup.New(post, setup.Deps{})
 }
 
-func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) {
+func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter, fastShaders bool) (int, error) {
 	post := func(fn func()) { fn() }
 	wrote := 0
 	for _, st := range setupStages {
@@ -176,7 +176,7 @@ func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) 
 				}
 				s := stagedSetup(post)
 				v := &appui.App{Store: store.New(post, nil), Art: artwork.New(post), Settings: settings, Dirs: dirs,
-					Act: st.act, Theme: theme, Setup: s, NoMotion: true}
+					Act: st.act, Theme: theme, Setup: s, NoMotion: true, FlatBackdrop: true}
 				v.OpenSetup(st.show)
 				tt := ui.NewTester(v.View, float32(size[0]), float32(size[1]))
 				tt.SetLocale(locales.Current())
@@ -184,6 +184,10 @@ func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) 
 				tt.Frame()
 				if st.stage != nil {
 					st.stage(v, s, tt)
+					v.Sync()
+				}
+				if !fastShaders {
+					v.FlatBackdrop = false
 					v.Sync()
 				}
 				tt.Frame()
@@ -208,7 +212,7 @@ func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) 
 				settings.Mode = mode.Remote
 			}
 			v := &appui.App{Store: store.New(post, nil), Art: artwork.New(post), Settings: settings, Dirs: dirs,
-				Act: shotActions{}, Theme: theme, Setup: stagedSetup(post), NoMotion: true}
+				Act: shotActions{}, Theme: theme, Setup: stagedSetup(post), NoMotion: true, FlatBackdrop: fastShaders}
 			v.Store.Server.Wrapper = nativeStatus(true)
 			v.GoSettings("connection")
 			tt := ui.NewTester(v.View, 1280, 800)
@@ -233,7 +237,7 @@ func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) 
 			settings := mode.DefaultSettings()
 			settings.Mode = mode.Standalone
 			v := &appui.App{Store: store.New(post, nil), Art: artwork.New(post), Settings: settings, Dirs: dirs,
-				Act: shotActions{}, Theme: theme, Setup: stagedSetup(post), NoMotion: true}
+				Act: shotActions{}, Theme: theme, Setup: stagedSetup(post), NoMotion: true, FlatBackdrop: true}
 			sv := &v.Store.Server
 			sv.Read = seen
 			sv.Wrapper = nativeStatus(kind == "accounts")
@@ -251,6 +255,10 @@ func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) 
 			tt.SetLocale(locales.Current())
 			tt.SetScale(2)
 			tt.Frame()
+			if !fastShaders {
+				v.FlatBackdrop = false
+				v.Sync()
+			}
 			tt.Frame()
 			path := filepath.Join(dir, name+".png")
 			if err := writePNG(path, tt.Image()); err != nil {

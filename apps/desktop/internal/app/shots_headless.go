@@ -276,6 +276,9 @@ func (a *App) runHeadless() error {
 	if err := a.initView(); err != nil {
 		return err
 	}
+	if a.opts.fastShaders {
+		a.view.FlatBackdrop, a.view.EdgeFades = true, false
+	}
 	var shotErr error
 	shotDone := make(chan struct{})
 	a.headless.run(a, func() {
