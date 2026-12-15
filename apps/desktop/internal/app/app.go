@@ -69,6 +69,10 @@ type Options struct {
 	// BrowserConsole marks a production /wasm/ browser session hosted by amdl
 	// serve (as opposed to the desktop app or standalone browser demo).
 	BrowserConsole bool
+	// fastShaders skips CPU-interpreted backdrop and edge-fade shaders in unit
+	// tests so `-race` runs stay fast; production `-headless` runs keep real
+	// shaders enabled.
+	fastShaders bool
 }
 
 // App is the running desktop app. Its fields belong to the UI thread.

@@ -133,11 +133,12 @@ func TestHeadlessOnlyCapturesSingleStagedShot(t *testing.T) {
 	ui.TakeTurn(t)
 	dir := t.TempDir()
 	err := Run(Options{
-		Demo:     true,
-		Theme:    "dark",
-		Shots:    dir,
-		Only:     "setup-01-choose-dark-1280",
-		Headless: true,
+		Demo:        true,
+		Theme:       "dark",
+		Shots:       dir,
+		Only:        "setup-01-choose-dark-1280",
+		Headless:    true,
+		fastShaders: true,
 	})
 	if err != nil {
 		t.Fatalf("Run(-only setup-01-choose-dark-1280): %v", err)

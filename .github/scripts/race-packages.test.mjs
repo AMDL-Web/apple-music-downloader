@@ -15,6 +15,7 @@ const SAMPLE_PKGS = [
   'amdl/apps/console',
   'amdl/apps/desktop/internal/app',
   'amdl/apps/desktop/internal/artwork',
+  'amdl/apps/desktop/internal/store',
   'amdl/apps/desktop/internal/widgets',
   'amdl/internal/accounts',
   'amdl/internal/api',
@@ -26,7 +27,6 @@ const SAMPLE_PKGS = [
   'amdl/internal/media',
   'amdl/internal/media/integration',
   'amdl/internal/server',
-  'amdl/internal/wrapperhost',
   'amdl/tools/repocheck',
 ];
 
@@ -62,9 +62,17 @@ test('two-way split places the two heaviest packages on opposite shards', () => 
   const s1 = selectShard(SAMPLE_PKGS, '1/2');
   const s2 = selectShard(SAMPLE_PKGS, '2/2');
   assert.ok(s1.includes('amdl/internal/api'));
-  assert.ok(s2.includes('amdl/apps/amdl'));
-  assert.equal(s1.includes('amdl/apps/amdl'), false);
+  assert.ok(s2.includes('amdl/internal/db'));
+  assert.equal(s1.includes('amdl/internal/db'), false);
   assert.equal(s2.includes('amdl/internal/api'), false);
+
+  const otherPkgs = SAMPLE_PKGS.filter((pkg) => pkg !== 'amdl/internal/api');
+  const o1 = selectShard(otherPkgs, '1/2');
+  const o2 = selectShard(otherPkgs, '2/2');
+  assert.ok(o1.includes('amdl/internal/db'));
+  assert.ok(o2.includes('amdl/apps/desktop/internal/store'));
+  assert.equal(o1.includes('amdl/apps/desktop/internal/store'), false);
+  assert.equal(o2.includes('amdl/internal/db'), false);
 });
 
 test('partition is deterministic regardless of input order and deduplicates blanks', () => {

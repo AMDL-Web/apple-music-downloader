@@ -110,7 +110,7 @@ func (a *App) captureScreens(dir string) error {
 	}
 	setupCh := make(chan setupRes, 1)
 	if !a.tryPost(func() {
-		n, err := renderSetupShots(dir, a.dirs, a.shotOnly)
+		n, err := renderSetupShots(dir, a.dirs, a.shotOnly, a.opts.fastShaders)
 		setupCh <- setupRes{wrote: n, err: err}
 	}) {
 		return errors.New("ui loop stopped before setup shots")

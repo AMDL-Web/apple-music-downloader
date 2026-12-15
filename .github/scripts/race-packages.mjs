@@ -8,25 +8,30 @@
 //   go test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests 1/2
 import { fileURLToPath } from 'node:url';
 
-// Relative race-detector weights measured after parallelizing tests and
-// adopting pre-migrated SQLite templates, so the slowest packages land on
-// opposite shards without hardcoding a closed package list. Any package not
-// listed gets DEFAULT_WEIGHT and distributes evenly.
+// Relative race-detector weights (approximate CI `-race` seconds on
+// ubuntu-latest) so the slowest packages land on opposite shards without
+// hardcoding a closed package list. Any package not listed gets DEFAULT_WEIGHT
+// and distributes evenly.
 export const PACKAGE_WEIGHTS = {
-  'amdl/internal/api': 13,
-  'amdl/apps/amdl': 11,
-  'amdl/internal/db': 10,
-  'amdl/internal/jobs': 7,
-  'amdl/apps/desktop/internal/app': 6,
-  'amdl/internal/media/integration': 6,
-  'amdl/internal/wrapperhost': 6,
-  'amdl/internal/ext4': 4,
-  'amdl/internal/media': 4,
-  'amdl/tools/upgradecheck': 4,
-  'amdl/internal/local': 3,
-  'amdl/internal/server': 3,
+  'amdl/internal/api': 120,
+  'amdl/internal/db': 72,
+  'amdl/apps/desktop/internal/store': 43,
+  'amdl/internal/jobs': 38,
+  'amdl/internal/server': 32,
+  'amdl/apps/amdl': 22,
+  'amdl/internal/media': 22,
+  'amdl/internal/media/integration': 22,
+  'amdl/internal/local': 20,
+  'amdl/tools/upgradecheck': 19,
+  'amdl/apps/desktop/internal/app': 15,
+  'amdl/internal/applelibrary': 10,
+  'amdl/apps/desktop/internal/widgets': 9,
+  'amdl/internal/ext4': 8,
+  'amdl/apps/console': 5,
+  'amdl/internal/demo': 5,
+  'amdl/internal/accounts': 4,
+  'amdl/internal/upgrade': 4,
   'amdl/apps/amdl/internal/cli': 3,
-  'amdl/internal/applelibrary': 3,
 };
 
 // Relative race-detector weights for the slowest top-level tests in
