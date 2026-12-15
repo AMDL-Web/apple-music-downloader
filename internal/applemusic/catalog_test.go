@@ -107,6 +107,77 @@ func TestCatalogLeavesInjectedGateStatic(t *testing.T) {
 	}
 }
 
+func TestCatalogAdaptiveGateProxySwitchAndSlowBaselineRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var currentProxy atomic.Value
+		currentProxy.Store("")
+		var latencyNS atomic.Int64
+		latencyNS.Store(int64(100 * time.Millisecond))
+
+		cfg := enUS
+		cfg.MaxParallelRequests = 4
+		client := NewCatalogClient(
+			cfg,
+			nil,
+			WithProxy(func() string { return currentProxy.Load().(string) }),
+			withDeveloperTokenProvider(func(context.Context, bool) (string, time.Time, error) {
+				return testWebToken, time.Now().Add(time.Hour), nil
+			}),
+		)
+		client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if d := time.Duration(latencyNS.Load()); d > 0 {
+				time.Sleep(d)
+			}
+			id := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+			resp := jsonResponse(http.StatusOK, fmt.Sprintf(`{"data":[{"id":%q,"type":"songs","attributes":{"name":"Song","artistName":"Artist","albumName":"Album"},"relationships":{}}]}`, id))
+			resp.Request = req
+			return resp, nil
+		})
+
+		const ceiling = config.CatalogRequestsPerSecond
+		// Warm a fast 100ms direct baseline.
+		for i := range 8 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("fast-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Live proxy change resets the RTT baseline immediately so 2s responses
+		// over the new proxy incur zero false congestion backoff.
+		currentProxy.Store("http://127.0.0.1:8080")
+		latencyNS.Store(int64(2 * time.Second))
+		for i := range 6 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("proxy-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+			if got := client.PressureSnapshot().EffectiveRPS; got != ceiling {
+				t.Fatalf("proxy switch triggered false backoff at request %d: EffectiveRPS=%v, want %v", i, got, ceiling)
+			}
+		}
+
+		// Without changing proxy, simulate a fast 100ms phase followed by sustained
+		// 2s heavy responses (e.g., 64-song batches): initial spikes back off, then
+		// ewmaRTT re-anchors and recovers back to ceiling instead of pinning at 1 RPS.
+		latencyNS.Store(int64(100 * time.Millisecond))
+		client.RequestGate().ResetAdaptiveBaseline()
+		for i := range 8 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("relearn-fast-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		latencyNS.Store(int64(2 * time.Second))
+		for i := range 220 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("relearn-slow-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := client.PressureSnapshot().EffectiveRPS; got != ceiling {
+			t.Fatalf("sustained slower route stayed throttled: EffectiveRPS=%v, want %v", got, ceiling)
+		}
+	})
+}
+
 func TestSongRequestsAndMapsExtendedAssetURLs(t *testing.T) {
 	t.Parallel()
 	var extend string

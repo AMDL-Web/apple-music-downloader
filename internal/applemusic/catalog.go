@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/internal/config"
@@ -69,8 +70,9 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		staticProxy := cfg.Proxy
 		options.proxyURL = func() string { return staticProxy }
 	}
+	ownsGate := options.gate == nil
 	gate := options.gate
-	if gate == nil {
+	if ownsGate {
 		gate = limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst)
 		gate.EnableAdaptiveRate(1, float64(config.CatalogRequestsPerSecond))
 	}
@@ -88,8 +90,13 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 	}
 	c.api = ampapi.NewClient(ampapi.Config{
 		HTTPClient: &http.Client{
-			Timeout:   c.http.Timeout,
-			Transport: &catalogRoundTripper{c: c},
+			Timeout: c.http.Timeout,
+			Transport: &catalogRoundTripper{
+				c:         c,
+				proxyURL:  options.proxyURL,
+				ownsGate:  ownsGate,
+				lastProxy: strings.TrimSpace(options.proxyURL()),
+			},
 		},
 		Logger:                 logger,
 		Language:               cfg.Language,
@@ -105,10 +112,27 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 // ampapi copies its http.Client to enforce API-only redirects. Keep both
 // clients on the same transport, including any host-supplied replacement.
 type catalogRoundTripper struct {
-	c *CatalogClient
+	c        *CatalogClient
+	proxyURL func() string
+	ownsGate bool
+
+	mu        sync.Mutex
+	lastProxy string
 }
 
 func (rt *catalogRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.ownsGate && rt.proxyURL != nil {
+		cur := strings.TrimSpace(rt.proxyURL())
+		rt.mu.Lock()
+		changed := cur != rt.lastProxy
+		if changed {
+			rt.lastProxy = cur
+		}
+		rt.mu.Unlock()
+		if changed {
+			rt.c.gate.ResetAdaptiveBaseline()
+		}
+	}
 	base := rt.c.http.Transport
 	if base == nil {
 		base = http.DefaultTransport

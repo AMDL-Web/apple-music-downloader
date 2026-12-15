@@ -220,7 +220,15 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 	if segments != nil {
 		if gate := segments.pool.controller(); gate != nil {
 			gate.begin()
-			defer func() { gate.end(res.ChunkRetries, errors.Is(err, errTransferStalled)) }()
+			defer func() {
+				retries := res.ChunkRetries
+				stalled := errors.Is(err, errTransferStalled)
+				if ctx.Err() != nil {
+					retries = 0
+					stalled = false
+				}
+				gate.end(retries, stalled)
+			}()
 			onProgress = gate.progress(onProgress)
 		}
 	}

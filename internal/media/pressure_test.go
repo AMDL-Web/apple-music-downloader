@@ -1,11 +1,14 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -14,6 +17,8 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/limits"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 func takePermit(t *testing.T, sem *limits.Semaphore) func() {
@@ -566,5 +571,202 @@ func TestPressureParksReturningMotionCover(t *testing.T) {
 	}
 	if d.downloadLimit.Load() != 0 || d.inFlightLimit.Load() != 0 {
 		t.Fatal("leaked permits")
+	}
+}
+
+func TestPressureRangePostSuppressionProbeAndPartialLoanSlowdown(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := newSegmentPoolFor(16, false).controller()
+		// 3 primary tracks sharing a 1024 KiB/s pipe.
+		for range 3 {
+			g.begin()
+		}
+		defer func() {
+			for range 3 {
+				g.end(0, false)
+			}
+		}()
+		report := g.progress(nil)
+		var done int64 = 1 << 20
+		report(done, 0)
+
+		// Trigger a suppression via a fourth track reporting a chunk retry, leaving 3 primaries.
+		g.begin()
+		g.end(1, false)
+		synctest.Wait()
+		if s := g.snapshot(); s.Extra != 0 || s.Suppressions != 1 {
+			t.Fatalf("after suppress: %+v", s)
+		}
+
+		// Advance past the 10s cooldown while the 3 primary streams share 1024 KiB/s
+		// (~341 KiB/s per primary stream, well above the 160 KiB/s ample threshold).
+		// Post-suppression re-entry with borrowed==0 must emit a bounded +2 probe
+		// rather than falsely reopening all 12 extra Range slots.
+		time.Sleep(10*time.Second + bandwidthWindow)
+		done += int64((10*time.Second + bandwidthWindow).Seconds() * (1024 << 10))
+		report(done, 0)
+		synctest.Wait()
+		if s := g.snapshot(); s.Extra != 2 {
+			t.Fatalf("post-suppression primary-only sample reopened %d slots, want bounded 2: %+v", s.Extra, s)
+		}
+
+		// When those 2 probe loans are borrowed (5 streams total -> ~205 KiB/s per
+		// stream, still >= 160 KiB/s ample) and aggregate throughput stays flat at
+		// 1024 KiB/s, marginal-throughput evaluation must suppress again rather than
+		// taking the ample shortcut.
+		var probeLoans []func()
+		for range 2 {
+			probeLoans = append(probeLoans, takePermit(t, g.sem))
+		}
+		time.Sleep(bandwidthWindow)
+		done += (1024 << 10) / 2
+		report(done, 0)
+		for _, r := range probeLoans {
+			r()
+		}
+		synctest.Wait()
+		if s := g.snapshot(); s.Extra != 0 || s.Suppressions != 2 {
+			t.Fatalf("flat 1024 KiB/s probe with perFlow>=ample failed to suppress: %+v", s)
+		}
+
+		// Advance past the 20s second cooldown, emit the bounded +2 probe again,
+		// and now prove a genuinely faster link (300 KiB/s per stream across 12 streams).
+		time.Sleep(20*time.Second + bandwidthWindow)
+		done += int64((20*time.Second + bandwidthWindow).Seconds() * (1024 << 10))
+		report(done, 0)
+		synctest.Wait()
+		if s := g.snapshot(); s.Extra != 2 {
+			t.Fatalf("second post-suppression probe = %+v, want Extra=2", s)
+		}
+		var loans []func()
+		for range 2 {
+			loans = append(loans, takePermit(t, g.sem))
+		}
+		time.Sleep(bandwidthWindow)
+		done += (12 * 300 << 10) / 2
+		report(done, 0)
+		synctest.Wait()
+		if s := g.snapshot(); s.Extra != 12 {
+			t.Fatalf("fast probe did not open full pool: %+v", s)
+		}
+		for len(loans) < 9 {
+			loans = append(loans, takePermit(t, g.sem))
+		}
+		// Drop per-stream throughput below 0.7 * provenPerFlow while borrowed=9 < Limit=12.
+		time.Sleep(bandwidthWindow)
+		done += (12 * 100 << 10) / 2
+		report(done, 0)
+		for _, r := range loans {
+			r()
+		}
+		synctest.Wait()
+		if s := g.snapshot(); s.Extra != 4 {
+			t.Fatalf("partial-loan slowdown ignored (want Extra=4 from 9/2): %+v", s)
+		}
+	})
+}
+
+func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("abcd"), 512<<10) // 2 MiB
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		if rng == "" || strings.HasPrefix(rng, "bytes=0-") {
+			http.ServeContent(w, r, "track.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	pool := newSegmentPoolFor(4, true)
+	g := pool.controller()
+	// Hold two sibling primary transfers active so end() stays in multi-transfer mode (Primary >= 2).
+	g.begin()
+	g.begin()
+	defer func() {
+		g.end(0, false)
+		g.end(0, false)
+	}()
+
+	segs := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 << 10,
+		chunkBytes: 512 << 10,
+		pool:       pool,
+		hedge:      cdnhttp.HedgePolicy{Disabled: true},
+		retryBackoff: func(int, time.Duration) time.Duration {
+			return 0
+		},
+	}
+	_, _, res, err := downloadToCheckpointWithStats(
+		schedule.WithMaxRetries(t.Context(), 2),
+		srv.Client(),
+		srv.URL+"/track.mp4",
+		t.TempDir(),
+		"job",
+		"exhausted-503",
+		time.Second,
+		segs,
+		nil,
+		nil,
+	)
+	if err == nil || res.ChunkRetries < 2 {
+		t.Fatalf("expected exhausted 503 failure with >=2 chunk retries, got err=%v retries=%d", err, res.ChunkRetries)
+	}
+	if s := g.snapshot(); s.Retries < 2 || s.Suppressions != 1 || s.Extra != 0 {
+		t.Fatalf("failed transfer chunk retries did not suppress bandwidth gate: %+v", s)
+	}
+
+	// A user-canceled transfer after a transient retry must not trigger suppression.
+	cancelPool := newSegmentPoolFor(4, true)
+	cancelGate := cancelPool.controller()
+	cancelGate.begin()
+	cancelGate.begin()
+	defer func() {
+		cancelGate.end(0, false)
+		cancelGate.end(0, false)
+	}()
+	cancelSegs := *segs
+	cancelSegs.pool = cancelPool
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	var retriedOnce sync.Once
+	cancelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		if rng == "" || strings.HasPrefix(rng, "bytes=0-") {
+			http.ServeContent(w, r, "track.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+			return
+		}
+		cancelled := true
+		retriedOnce.Do(func() {
+			cancelled = false
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		if cancelled {
+			cancel()
+			<-r.Context().Done()
+		}
+	}))
+	defer cancelSrv.Close()
+
+	_, _, cancelRes, cancelErr := downloadToCheckpointWithStats(
+		cancelCtx,
+		cancelSrv.Client(),
+		cancelSrv.URL+"/track.mp4",
+		t.TempDir(),
+		"job",
+		"canceled-after-retry",
+		time.Second,
+		&cancelSegs,
+		nil,
+		nil,
+	)
+	if !errors.Is(cancelErr, context.Canceled) || cancelRes.ChunkRetries < 1 {
+		t.Fatalf("expected canceled transfer after >=1 retry, got err=%v retries=%d", cancelErr, cancelRes.ChunkRetries)
+	}
+	if s := cancelGate.snapshot(); s.Retries != 0 || s.Suppressions != 0 || s.Extra == 0 {
+		t.Fatalf("canceled transfer counted as congestion: %+v", s)
 	}
 }

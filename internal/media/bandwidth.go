@@ -218,20 +218,20 @@ func (g *bandwidthGate) add(n int64) {
 	const ample = 160 << 10 // bytes/s per stream
 	base := g.probe
 	switch {
-	case perFlow >= ample:
-		g.open(perFlow)
 	case base.streams > 0 && borrowed > base.borrowed && streams > base.streams:
 		if g.BytesPerSecond <= base.rate*1.04 {
 			g.suppress(now)
 		} else {
 			g.open(perFlow)
 		}
+	case perFlow >= ample && g.backoff == 0:
+		g.open(perFlow)
 	case g.provenPerFlow > 0:
 		// Re-test a capacity drop, not the natural decline in aggregate
 		// throughput as primary transfers leave a short album.
-		if perFlow < 0.7*g.provenPerFlow && borrowed == g.sem.Limit() {
+		if perFlow < 0.7*g.provenPerFlow && borrowed > 0 {
 			g.provenPerFlow = 0
-			g.resize(max(1, borrowed/2))
+			g.resize(borrowed / 2)
 		}
 	case borrowed == g.Extra && g.Extra < g.sem.Limit():
 		g.probe = bandwidthSample{streams: streams, borrowed: borrowed, rate: g.BytesPerSecond}
