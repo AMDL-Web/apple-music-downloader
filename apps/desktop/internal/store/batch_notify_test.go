@@ -379,3 +379,45 @@ func TestBatchNotifyIgnoresStaleRunningFeedAfterJobStreamFinished(t *testing.T) 
 		t.Fatalf("job status regressed to %s, want completed", got)
 	}
 }
+
+func TestBatchNotifyCountsSavedTracksFromPartiallyFailedAlbums(t *testing.T) {
+	t.Parallel()
+	s, rec := newTestStore(t)
+
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{ID: "alb1", Type: "album", Status: domain.JobRunning, TotalItems: 10},
+			{ID: "alb2", Type: "album", Status: domain.JobQueued, TotalItems: 10},
+		},
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Total: 2},
+	})
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "download_upserted",
+		Job: &domain.Job{
+			ID: "alb1", Type: "album", Status: domain.JobCompleted,
+			TotalItems: 10, CompletedItems: 10,
+		},
+		StatusCounts: domain.JobStatusCounts{Running: 1, Completed: 1, Total: 2},
+	})
+	// Second album saved 9 tracks (90 MiB) before failing on track 10.
+	items := make([]domain.JobItem, 10)
+	for i := range 9 {
+		items[i] = domain.JobItem{ID: string(rune('a' + i)), Index: i + 1, Status: domain.ItemCompleted, FileSize: 10 << 20}
+	}
+	items[9] = domain.JobItem{ID: "j", Index: 10, Status: domain.ItemFailed}
+	s.applyDetail("alb2", client.DownloadDetail{
+		Job: domain.Job{
+			ID: "alb2", Type: "album", Status: domain.JobFailed,
+			TotalItems: 10, CompletedItems: 9, FailedItems: 1, Error: "track 10 failed",
+		},
+		Items: items,
+	})
+
+	if len(rec.batches) != 1 {
+		t.Fatalf("got %d notifications, want 1", len(rec.batches))
+	}
+	got := rec.batches[0]
+	if got.CompletedJobs != 1 || got.FailedJobs != 1 || got.TracksDownloaded != 19 || got.Bytes != 90<<20 {
+		t.Fatalf("summary = %+v, want 1 completed / 1 failed / 19 tracks / 90 MiB", got)
+	}
+}

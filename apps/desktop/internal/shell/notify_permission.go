@@ -1,5 +1,7 @@
 package shell
 
+import "strings"
+
 // NotifyPermission describes the host environment's notification capability
 // and authorization state (used on js/wasm for HTML5 Notification permission).
 type NotifyPermission int
@@ -15,7 +17,9 @@ const (
 	// NotifyPermInsecure means the page is not in a secure context (plain HTTP
 	// on a non-localhost origin), where browsers disable notifications.
 	NotifyPermInsecure
-	// NotifyPermUnsupported means the browser does not expose the Notification API.
+	// NotifyPermUnsupported means the browser does not expose the Notification API
+	// or rejects page-constructed notifications (e.g., Chrome on Android without
+	// a service worker).
 	NotifyPermUnsupported
 )
 
@@ -24,11 +28,19 @@ func (p NotifyPermission) Available() bool {
 	return p == NotifyPermGranted || p == NotifyPermPrompt
 }
 
-func parseBrowserNotifyState(isSecure, hasAPI bool, rawPerm string) NotifyPermission {
+// isAndroidChromiumUA reports whether a browser User-Agent belongs to a
+// Chromium-based browser on Android, which exposes window.Notification and
+// grants permission but throws TypeError ("Illegal constructor") on direct
+// `new Notification(...)` calls without a ServiceWorkerRegistration.
+func isAndroidChromiumUA(ua string) bool {
+	return strings.Contains(ua, "Android") && strings.Contains(ua, "Chrome/")
+}
+
+func parseBrowserNotifyState(isSecure, hasAPI, directBlocked bool, rawPerm string) NotifyPermission {
 	if !isSecure {
 		return NotifyPermInsecure
 	}
-	if !hasAPI {
+	if !hasAPI || directBlocked {
 		return NotifyPermUnsupported
 	}
 	switch rawPerm {

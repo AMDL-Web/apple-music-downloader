@@ -6,10 +6,16 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 
 	"github.com/egoist/mygo"
 )
+
+// browserDirectNotifRejected flips to true if a browser accepts permission
+// queries but throws on `new Notification(...)` at delivery time, so Settings
+// degrades cleanly to NotifyPermUnsupported instead of staying falsely on.
+var browserDirectNotifRejected atomic.Bool
 
 type browserNotifEntry struct {
 	notif   js.Value
@@ -48,7 +54,15 @@ func BrowserNotificationPermission() (perm NotifyPermission) {
 			rawPerm = p.String()
 		}
 	}
-	return parseBrowserNotifyState(isSecure, hasAPI, rawPerm)
+	directBlocked := browserDirectNotifRejected.Load()
+	if !directBlocked {
+		if nav := global.Get("navigator"); !nav.IsUndefined() && !nav.IsNull() {
+			if ua := nav.Get("userAgent"); ua.Type() == js.TypeString && isAndroidChromiumUA(ua.String()) {
+				directBlocked = true
+			}
+		}
+	}
+	return parseBrowserNotifyState(isSecure, hasAPI, directBlocked, rawPerm)
 }
 
 // RequestBrowserNotificationPermission invokes Notification.requestPermission
@@ -86,7 +100,7 @@ func RequestBrowserNotificationPermission(done func(NotifyPermission)) {
 			}()
 			perm := BrowserNotificationPermission()
 			if raw != "" && perm == NotifyPermPrompt {
-				perm = parseBrowserNotifyState(true, true, raw)
+				perm = parseBrowserNotifyState(true, true, false, raw)
 			}
 			if done != nil {
 				done(perm)
@@ -252,7 +266,24 @@ func (s *Shell) deliverBrowserNotification(ctx context.Context, req notifyReques
 		opts.Set("icon", icon)
 	}
 
-	notif := ctor.New(req.opts.Title, opts)
+	var notif js.Value
+	var ctorFailed bool
+	func() {
+		defer func() {
+			if recover() != nil {
+				ctorFailed = true
+			}
+		}()
+		notif = ctor.New(req.opts.Title, opts)
+	}()
+	if ctorFailed {
+		// Browsers such as Chrome on Android reject direct `new Notification`
+		// calls without a ServiceWorkerRegistration. Degrade to unsupported
+		// and notify the UI instead of leaving the toggle falsely enabled.
+		browserDirectNotifRejected.Store(true)
+		s.checkBrowserPermissionChange()
+		return errors.ErrUnsupported
+	}
 	entry := &browserNotifEntry{notif: notif}
 	notifID := req.opts.ID
 

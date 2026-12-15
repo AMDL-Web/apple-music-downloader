@@ -202,3 +202,28 @@ func TestResolveBrowserNotify(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldPersistBrowserNotify(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		prev bool
+		next bool
+		perm shell.NotifyPermission
+		want bool
+	}{
+		{name: "theme change while denied does not overwrite opt-in", prev: false, next: false, perm: shell.NotifyPermDenied, want: false},
+		{name: "theme change while granted does not rewrite unchanged notify", prev: true, next: true, perm: shell.NotifyPermGranted, want: false},
+		{name: "explicit opt-out while granted persists", prev: true, next: false, perm: shell.NotifyPermGranted, want: true},
+		{name: "explicit opt-in after grant persists", prev: false, next: true, perm: shell.NotifyPermGranted, want: true},
+		{name: "permission loss while denied does not persist opt-out", prev: true, next: false, perm: shell.NotifyPermDenied, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := shouldPersistBrowserNotify(tc.prev, tc.next, tc.perm); got != tc.want {
+				t.Fatalf("shouldPersistBrowserNotify(%v, %v, %v) = %v, want %v", tc.prev, tc.next, tc.perm, got, tc.want)
+			}
+		})
+	}
+}

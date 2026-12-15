@@ -1500,9 +1500,10 @@ func TestBrowserConsoleNotificationSettings(t *testing.T) {
 		t.Fatalf("toggling back on re-prompted or failed: Notify=%v requests=%d", a.Settings.Notify, requests)
 	}
 
-	// Denial flow from prompt keeps Notify=false and switches to denied help.
+	// Denial flow from prompt keeps Notify=false without persisting an explicit opt-out.
 	perm = shell.NotifyPermPrompt
 	a.Settings.Notify = false
+	act.applied = nil
 	pendingDone = nil
 	a.Sync()
 	tt.Frame()
@@ -1518,6 +1519,9 @@ func TestBrowserConsoleNotificationSettings(t *testing.T) {
 	tt.Frame()
 	if a.Settings.Notify {
 		t.Fatal("Notify enabled after browser denied permission")
+	}
+	if act.applied != nil {
+		t.Fatalf("permission denial unexpectedly called ApplySettings(%+v)", act.applied)
 	}
 
 	// Denied, insecure, and unsupported states show their specific help lines with 0px shift.

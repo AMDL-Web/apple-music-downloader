@@ -34,6 +34,11 @@ type notifyBatch struct {
 }
 
 func downloadedTracks(j *Job) int {
+	if j.Status == domain.JobFailed {
+		// Failed jobs may still have saved some tracks before failing; count
+		// only completed items rather than TotalItems.
+		return max(0, j.CompletedItems)
+	}
 	if d := j.Done(); d > 0 {
 		return d
 	}
@@ -150,6 +155,8 @@ func (b *notifyBatch) takeIfIdle(activeCount int) (BatchSummary, bool) {
 			sum.Bytes += o.bytes
 		case domain.JobFailed:
 			sum.FailedJobs++
+			sum.TracksDownloaded += o.tracks
+			sum.Bytes += o.bytes
 		}
 	}
 	if sum.CompletedJobs+sum.FailedJobs == 1 {

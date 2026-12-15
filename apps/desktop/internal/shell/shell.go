@@ -487,7 +487,7 @@ func batchNotification(summary store.BatchSummary) (title, body string) {
 		return locales.NotifyDownloadedTitle(tracks), j.Name() + " — " + j.By()
 	}
 
-	if summary.CompletedJobs == 0 {
+	if summary.CompletedJobs == 0 && summary.TracksDownloaded == 0 {
 		return locales.NotifyDownloadFailedTitle(), locales.NotifyQueueFailedBody(summary.FailedJobs)
 	}
 

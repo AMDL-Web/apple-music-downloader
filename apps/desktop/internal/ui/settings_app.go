@@ -365,10 +365,12 @@ func (a *App) notifySettingRow() {
 			a.RequestNotifyPermission(func(res shell.NotifyPermission) {
 				granted := res == shell.NotifyPermGranted
 				notifySig.Set(granted)
-				next := a.Settings
-				next.Notify = granted
-				f.draft.Notify = granted
-				a.Act.ApplySettings(next)
+				if granted {
+					next := a.Settings
+					next.Notify = true
+					f.draft.Notify = true
+					a.Act.ApplySettings(next)
+				}
 				a.Sync()
 			})
 		})

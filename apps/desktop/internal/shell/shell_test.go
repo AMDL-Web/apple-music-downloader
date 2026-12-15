@@ -397,16 +397,18 @@ func TestBatchNotificationSummariesAndClickRouting(t *testing.T) {
 func TestParseBrowserNotifyState(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name      string
-		isSecure  bool
-		hasAPI    bool
-		rawPerm   string
-		want      NotifyPermission
-		available bool
+		name          string
+		isSecure      bool
+		hasAPI        bool
+		directBlocked bool
+		rawPerm       string
+		want          NotifyPermission
+		available     bool
 	}{
 		{name: "insecure beats missing API", isSecure: false, hasAPI: false, want: NotifyPermInsecure, available: false},
 		{name: "insecure beats granted", isSecure: false, hasAPI: true, rawPerm: "granted", want: NotifyPermInsecure, available: false},
 		{name: "missing API", isSecure: true, hasAPI: false, want: NotifyPermUnsupported, available: false},
+		{name: "direct constructor blocked (e.g. Android Chrome)", isSecure: true, hasAPI: true, directBlocked: true, rawPerm: "granted", want: NotifyPermUnsupported, available: false},
 		{name: "default prompt", isSecure: true, hasAPI: true, rawPerm: "default", want: NotifyPermPrompt, available: true},
 		{name: "granted", isSecure: true, hasAPI: true, rawPerm: "granted", want: NotifyPermGranted, available: true},
 		{name: "denied", isSecure: true, hasAPI: true, rawPerm: "denied", want: NotifyPermDenied, available: false},
@@ -415,13 +417,32 @@ func TestParseBrowserNotifyState(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := parseBrowserNotifyState(tc.isSecure, tc.hasAPI, tc.rawPerm)
+			got := parseBrowserNotifyState(tc.isSecure, tc.hasAPI, tc.directBlocked, tc.rawPerm)
 			if got != tc.want {
-				t.Fatalf("parseBrowserNotifyState(%v, %v, %q) = %v, want %v", tc.isSecure, tc.hasAPI, tc.rawPerm, got, tc.want)
+				t.Fatalf("parseBrowserNotifyState(%v, %v, %v, %q) = %v, want %v", tc.isSecure, tc.hasAPI, tc.directBlocked, tc.rawPerm, got, tc.want)
 			}
 			if got.Available() != tc.available {
 				t.Fatalf("(%v).Available() = %v, want %v", got, got.Available(), tc.available)
 			}
 		})
+	}
+}
+
+func TestIsAndroidChromiumUA(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		ua   string
+		want bool
+	}{
+		{"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36", true},
+		{"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0", true},
+		{"Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0", false},
+		{"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", false},
+		{"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", false},
+	}
+	for _, tc := range cases {
+		if got := isAndroidChromiumUA(tc.ua); got != tc.want {
+			t.Errorf("isAndroidChromiumUA(%q) = %v, want %v", tc.ua, got, tc.want)
+		}
 	}
 }

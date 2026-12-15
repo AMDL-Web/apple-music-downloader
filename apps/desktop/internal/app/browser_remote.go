@@ -40,6 +40,15 @@ func resolveBrowserNotify(perm shell.NotifyPermission, saved bool, hasSaved bool
 	return true
 }
 
+// shouldPersistBrowserNotify reports whether a settings save represents an
+// explicit user toggle of browser notifications while permission is granted.
+// Saving unrelated settings (such as Theme) while browser permission is
+// revoked or denied must not turn temporary permission loss into an explicit
+// opt-out in localStorage.
+func shouldPersistBrowserNotify(prevNotify, nextNotify bool, perm shell.NotifyPermission) bool {
+	return nextNotify != prevNotify && perm == shell.NotifyPermGranted
+}
+
 func (a *App) handleBrowserNotificationPermissionChange(perm shell.NotifyPermission) {
 	if a.demo != nil {
 		return
