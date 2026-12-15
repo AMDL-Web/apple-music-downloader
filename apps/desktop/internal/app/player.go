@@ -35,7 +35,7 @@ func (a *App) initPlayer() {
 	if a.demo != nil || a.dirs.Data == "" || a.dirs.Cache == "" {
 		return
 	}
-	a.player.volume = 0.65
+	a.player.volume = listening.DefaultVolume
 	p := appui.NewPlayback(playerinstall.Installed(a.dirs.Data))
 	p.Outdated.Set(!p.Installed.Peek() && playerinstall.Present(a.dirs.Data))
 	p.Manage = a.managePlayer
@@ -159,7 +159,7 @@ func (a *App) play(queue []listening.Track, index int) {
 			case mygo.MediaPlay:
 				p.Resume()
 			case mygo.MediaPause:
-				a.sendPlayer("pause", 0)
+				p.Pause()
 			case mygo.MediaStop:
 				a.stopPlayback()
 			case mygo.MediaNext:

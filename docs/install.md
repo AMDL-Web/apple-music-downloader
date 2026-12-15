@@ -148,9 +148,14 @@ the desktop executable before installation and launch. If the component no
 longer matches after upgrading AMDL, choose **Update player** or **Uninstall**.
 Uninstall stops playback and clears the player cache, not your downloads.
 
-Play a search result, or hover a track number on an album or download job
-to start a queue there. Select the cover for lyrics or the queue. Completed
-ALAC and AAC M4A downloads play without signing in. If no playable copy is
+Select the artwork on a song search result to play it. On an album or
+download job, hover a track number and select **Play** to start the queue
+there. The playback controls sit at the bottom of the sidebar, or in the
+title bar when the sidebar is hidden. Select the current song to open
+**Lyrics** or **Play Queue**. Press **Space** to pause or resume in the
+player and **Esc** to return to browsing.
+
+Completed ALAC and AAC M4A downloads play without signing in. If no playable copy is
 available (including FLAC or Atmos-only downloads), playback uses an eligible
 local Apple Music subscription and a separate, account-scoped 512 MiB cache.
 Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog. The player

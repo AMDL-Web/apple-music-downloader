@@ -3,9 +3,7 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -24,7 +22,8 @@ var (
 	icShuffle     = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
 	icRepeat      = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2"/>`)
 	icVolume      = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6q1.5 2 0 4m2-6q3 4 0 8"/>`)
-	icLyrics      = icon(`<path d="M2 3h12v9H8l-3 2v-2H2zM5 6h6M5 9h4"/>`)
+	icPlayerStop  = icon(`<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor"/>`)
+	icMuted       = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6l3 4m0-4-3 4"/>`)
 )
 
 func (a *App) playerExpanded() bool { return a.Player != nil && a.Player.expanded.Get() }
@@ -45,57 +44,99 @@ func playerButton(key, label string, glyph *ui.SVG, selected func() bool, click 
 	return b
 }
 
-const playerHeight = 80
-
-func (a *App) playerBar() {
+// Now Playing has a separate input layer. Keep the browser (including the
+// button that opened it) mounted so Escape restores focus and scroll position.
+func (a *App) playerOverlay() {
 	p := a.Player
 	if p == nil {
 		return
 	}
-	ui.Show(func() bool { return p.Current().ID != "" && a.sig.screen.Get() != ScreenSetup }, func() {
-		ui.Show(p.expanded.Get, a.nowPlaying, a.compactPlayer)
+	ui.Show(func() bool { return p.active() && a.sig.screen.Get() != ScreenSetup }, func() {
+		ui.Shortcut(0, ui.KeySpace, p.space)
+		ui.Show(p.expanded.Get, func() { ui.Overlay(a.nowPlaying) })
 	})
 }
 
-func (a *App) compactPlayer() {
+// The mini player also handles Space within its own subtree: otherwise
+// a focused Next or Previous button would consume the window shortcut.
+func (p *Playback) space() {
+	if !ui.Current().ShortcutRepeated() {
+		p.toggle()
+	}
+}
+
+func (p *Playback) active() bool { return p.Current().ID != "" }
+
+func (p *Playback) expand(tab int) {
+	p.tab.Set(tab)
+	p.expanded.Set(true)
+}
+
+// The player grows up into the spacer. A download already in progress
+// and the connection card below it keep their hit targets.
+func (a *App) playerSlot() {
 	p := a.Player
-	ui.Row().Key("player-bar").Style(s.Height(playerHeight), s.Width(s.Fill), s.NoShrink(true),
-		s.Padding(0, 18), s.Gap(18), s.Align(s.Center), s.Background(adaptiveInk.Raise),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(adaptiveInk.Line)).Children(func() {
-		ui.ButtonBase().Key("player-expand").Label(locales.PlayerNow()).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(12),
-			s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer)).OnClick(func() {
-			p.expanded.Set(!p.expanded.Peek())
-		}).Children(func() {
-			ui.DynamicOn(p.Current, func(t listening.Track) { a.playerCover(t, 50) })
-			ui.Column().Style(s.MinWidth(0), s.Shrink(1), s.Gap(4)).Children(func() {
-				ui.Text(func() string { return p.Current().Title }).Style(s.FontSize(14), s.FontWeight(650), s.SingleLine(true), s.Ellipsis("…"))
-				ui.Text(p.artistOrError).Style(s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted),
-					s.When(func() bool { return p.State.Get().Failure != "" }, s.TextColor(adaptiveInk.Bad)))
+	if p == nil {
+		return
+	}
+	ui.Show(p.active, func() {
+		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
+			card := ui.Column().Style(s.Padding(8, 6, 6, 6), s.Radius(radiusControl), s.Background(adaptiveInk.Wash))
+			card.Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
+					a.playerIdentity(38)
+					playerButton("stop", locales.PlayerStop(), icCross, nil, func() { p.Send("stop", 0) }).
+						Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)))
+				})
+				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+					p.volumePopover(card)
+					p.transport(30, 6)
+					playerButton("queue", locales.PlayerQueue(), icQueue, nil, func() { p.expand(1) })
+				})
 			})
-		})
-		ui.Column().Style(s.Grow(1.5), s.Basis(0), s.MinWidth(248), s.Gap(1), s.Align(s.Center)).Children(func() {
-			p.transport(false)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				monoFn(func() string { return format.Duration(p.State.Get().Position.Truncate(time.Second)) }, 11).Style(s.Width(48), s.TextAlign(s.End), s.TextColor(adaptiveInk.Muted))
-				p.timeline()
-				monoFn(p.durationText, 11).Style(s.Width(48), s.TextColor(adaptiveInk.Muted))
-			})
-		})
-		ui.Row().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.Align(s.Center), s.Justify(s.End)).Children(func() {
-			ui.Icon(icVolume).Style(s.FontSize(16), s.TextColor(adaptiveInk.Muted))
-			ui.Row().Style(s.Width(82), s.MarginEnd(8)).Children(func() {
-				playerSlider("volume", locales.PlayerVolume(), func() float64 { return p.State.Get().Volume }, func(v float64) { p.Send("volume", v) })
-			})
-			open := func(queue bool) {
-				p.expanded.Set(!p.expanded.Peek() || p.queueVisible.Peek() != queue)
-				p.queueVisible.Set(queue)
-			}
-			playerButton("lyrics", locales.PlayerLyrics(), icLyrics, func() bool { return p.expanded.Get() && !p.queueVisible.Get() }, func() { open(false) })
-			playerButton("queue", locales.PlayerQueue(), icQueue, func() bool { return p.expanded.Get() && p.queueVisible.Get() }, func() { open(true) })
-			playerButton("stop", locales.PlayerStop(), icCross, nil, func() { p.Send("stop", 0) })
 		})
 	})
 }
+
+// With the sidebar closed, use only the flexible space between Back and
+// the page actions. A floating bar would cover the last row of the page.
+func (a *App) playerTitleSlot(sidebar, page func() bool) {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	ui.Show(func() bool { return p.active() && !sidebar() && page() }, func() {
+		ui.Row().Key("player-title").OnShortcut(0, ui.KeySpace, p.space).Style(a.fadePresence(), s.Width(296), s.Shrink(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
+			a.playerIdentity(32)
+			p.transport(30, 2)
+		})
+	})
+}
+
+func (a *App) playerIdentity(size float32) {
+	p := a.Player
+	ui.ButtonBase().Key("player-expand").Label(locales.PlayerNow()).Tooltip(func() string {
+		return p.Current().Title + " · " + p.artistOrError()
+	}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
+		s.Radius(radiusControl), s.Hover(s.Opacity(.8))).OnClick(func() { p.expand(0) }).Children(func() {
+		a.currentCover(size)
+		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+			ui.Text(func() string { return p.Current().Title }).Style(s.Height(20), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(p.artistOrError).Style(s.Height(18), s.FontSize(11.5), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted),
+				s.When(p.failed, s.TextColor(adaptiveInk.Bad)))
+		})
+	})
+}
+
+func (a *App) currentCover(size float32) {
+	p := a.Player
+	ui.DynamicOn(func() string { return p.Current().Cover }, func(string) {
+		a.playerCover(p.current.Peek(), size)
+	})
+}
+
+func (p *Playback) failed() bool { return p.State.Get().Failure != "" }
 
 func (p *Playback) artistOrError() string {
 	switch p.State.Get().Failure {
@@ -117,117 +158,80 @@ func (p *Playback) durationText() string {
 	return format.Duration(p.State.Get().Duration)
 }
 
-func (p *Playback) timeline() {
-	playerSlider("seek", locales.PlayerSeek(), func() float64 {
-		st := p.State.Get()
-		if st.Duration <= 0 {
-			return 0
-		}
-		return float64(st.Position) / float64(st.Duration)
-	}, func(v float64) {
-		if d := p.State.Peek().Duration; d > 0 {
-			p.Send("seek", v*d.Seconds())
-		}
-	})
+func (p *Playback) playIcon() *ui.SVG {
+	if p.playing.Get() {
+		return icPlayerPause
+	}
+	return icPlayerPlay
 }
 
-func (p *Playback) transport(large bool) {
-	size, gap, scale := float32(34), float32(10), float32(1)
+func (p *Playback) transport(size, gap float32) {
+	large := size > 32
+	edge, icon := float32(28), float32(17)
 	if large {
-		size, gap, scale = 52, 24, 1.35
-		if ui.Current().Size().Peek().Width < 1040 {
-			size, gap, scale = 42, 13, 1.15
-		}
+		edge, icon = size*.82, size*.45
 	}
-	ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(gap), s.Height(size+2)).Children(func() {
-		playerButton("shuffle", locales.PlayerShuffle(), icShuffle, func() bool { return p.State.Get().Shuffle }, func() {
-			p.Send("shuffle", onValue(!p.State.Peek().Shuffle))
-		}).Style(s.Scale(scale))
-		playerButton("previous", locales.PlayerPrevious(), icPlayerPrev, nil, p.Previous).Style(s.Scale(scale))
+	ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(gap), s.NoShrink(true)).Children(func() {
+		if large {
+			playerButton("shuffle", locales.PlayerShuffle(), icShuffle, func() bool { return p.State.Get().Shuffle }, func() {
+				p.Send("shuffle", onValue(!p.State.Peek().Shuffle))
+			}).Style(s.Scale(edge / 28))
+		}
+		step := func(key, name string, glyph *ui.SVG, click func()) ui.Element {
+			btn := ui.ButtonBase().Key("player-"+key).Style(stMoreBtn, s.Width(edge), s.Height(edge)).Label(name).Tooltip(name).OnClick(click)
+			btn.Children(func() { ui.Icon(glyph).Style(s.FontSize(icon), s.TextColor(adaptiveInk.Fg)) })
+			return btn
+		}
+		step("previous", locales.PlayerPrevious(), icPlayerPrev, p.Previous)
 		label := func() string {
 			if p.playing.Get() {
 				return locales.PlayerPause()
 			}
 			return locales.PlayerPlay()
 		}
-		ui.ButtonBase().Key("player-toggle").Label(label).Tooltip(label).Style(
-			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(s.CursorPointer), s.Background(adaptiveInk.Fg), s.Hover(s.Opacity(0.83)),
-		).OnClick(p.toggle).Children(func() {
-			ui.Show(func() bool { return p.State.Get().Loading }, func() {
-				ui.Text("···").Style(s.FontSize(18), s.FontWeight(700), s.TextColor(adaptiveInk.Raise))
+		toggle := ui.ButtonBase().Key("player-toggle").Label(label).Tooltip(label).KeyShortcuts(0, ui.KeySpace).
+			Style(s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.78))).OnClick(p.toggle)
+		ink := adaptiveInk.Fg
+		playSize := float32(20)
+		if large {
+			toggle.Style(s.Background(adaptiveInk.Fg))
+			ink = adaptiveInk.Ground
+			playSize = size / 2
+		}
+		toggle.Children(func() {
+			ui.Show(func() bool { return p.State.Get().Loading && p.playing.Get() }, func() {
+				ui.Spinner().Style(s.FontSize(playSize), s.TextColor(ink))
 			}, func() {
-				ui.Icon(func() *ui.SVG {
-					if p.playing.Get() {
-						return icPlayerPause
-					}
-					return icPlayerPlay
-				}).Style(s.FontSize(size/2), s.TextColor(adaptiveInk.Raise))
+				ui.Icon(p.playIcon).Style(s.FontSize(playSize), s.TextColor(ink))
 			})
 		})
 		end := func() bool { return !p.HasNext() }
-		playerButton("next", locales.PlayerNext(), icPlayerNext, nil, func() { p.Send("next", 0) }).Disabled(end).Style(s.Scale(scale), s.When(end, s.Opacity(0.32)))
-		ui.DynamicOn(func() bool { return p.State.Get().Repeat == 1 }, func(one bool) {
-			glyph, label := icRepeat, locales.PlayerRepeat()
-			if one {
-				glyph, label = icRepeatOne, locales.PlayerRepeatOne()
-			}
-			playerButton("repeat", label, glyph, func() bool { return p.State.Get().Repeat != 0 }, func() {
-				p.Send("repeat", float64((p.State.Peek().Repeat+2)%3))
-			}).Style(s.Scale(scale))
-		})
+		step("next", locales.PlayerNext(), icPlayerNext, func() { p.Send("next", 0) }).Disabled(end).Style(s.When(end, s.Opacity(.3)))
+		if large {
+			ui.DynamicOn(func() bool { return p.State.Get().Repeat == 1 }, func(one bool) {
+				glyph, label := icRepeat, locales.PlayerRepeat()
+				if one {
+					glyph, label = icRepeatOne, locales.PlayerRepeatOne()
+				}
+				playerButton("repeat", label, glyph, func() bool { return p.State.Get().Repeat != 0 }, func() {
+					p.Send("repeat", float64((p.State.Peek().Repeat+2)%3))
+				}).Style(s.Scale(edge / 28))
+			})
+		}
 	})
 }
 
 var icRepeatOne = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2M7 7l1-1v4"/>`)
 
-// Keep the drag preview under the pointer despite intervening engine ticks;
-// seek only once on release, never on pointer cancellation.
-func playerSlider(key, label string, value func() float64, commit func(float64)) {
-	track := ui.Box().Key("player-"+key).Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(20), s.Cursor(s.CursorPointer))
-	w := track.Size()
-	drag := ui.NewSignal(float32(-1))
-	span := func() float32 { return max(1, w.Get().Width-10) }
-	at := func(x float32) float32 { return min(1, max(0, (x-5)/span())) }
-	x := func() s.Length {
-		v := drag.Get()
-		if v < 0 {
-			v = float32(min(1, max(0, value())))
-		}
-		return s.Px(v * span())
-	}
-	track.OnPointer(func(e ui.PointerEvent) {
-		switch e.Kind {
-		case ui.PointerPress:
-			if e.Button == 0 {
-				drag.Set(at(e.X))
-			}
-		case ui.PointerMove:
-			if drag.Peek() >= 0 {
-				drag.Set(at(e.X))
-			}
-		case ui.PointerCancel:
-			drag.Set(-1)
-		case ui.PointerRelease:
-			if drag.Peek() >= 0 {
-				commit(float64(at(e.X)))
-				drag.Set(-1)
-			}
-		}
-	})
-	track.Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Left(5), s.Right(5), s.Height(4), s.Radius(2), s.Background(adaptiveInk.Track))
-		ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Left(5), s.Width(x), s.Height(4), s.Radius(2), s.Background(adaptiveInk.Fg))
-		ui.Box().Style(s.Position(s.Absolute), s.Top(5), s.Left(x), s.Width(10), s.Height(10), s.Radius(5), s.Background(adaptiveInk.Fg))
-	})
-}
-
 func (a *App) nowPlaying() {
 	p := a.Player
 	c := ui.Current()
 	collapse := func() { p.expanded.Set(false) }
-	ui.Shortcut(0, ui.KeyEscape, collapse)
-	ui.Column().Key("now-playing").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Background(adaptiveInk.Ground)).Children(func() {
+	ui.Column().Key("now-playing").Modal().Role(ui.RoleDialog).Label(locales.PlayerNow()).
+		OverlayShortcut(0, ui.KeyEscape, collapse).
+		OverlayShortcut(0, ui.KeySpace, p.space).
+		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Background(adaptiveInk.Ground)).Children(func() {
 		ui.DynamicOn(func() string { return p.Current().Background }, func(bg string) {
 			if bg == "" {
 				return
@@ -240,23 +244,29 @@ func (a *App) nowPlaying() {
 			})
 		})
 		bar := c.TitleBar()
-		ui.Row().Style(s.Height(func() s.Length { return s.Px(max(58, bar.Get().Height)) }),
+		header := func() float32 { return max(58, bar.Get().Height) }
+		ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
 			s.PaddingStart(func() float32 { return max(26, bar.Get().Left+captionGap) }),
 			s.PaddingEnd(func() float32 { return max(26, bar.Get().Right+captionGap) }),
 			s.Align(s.Center), s.Gap(10)).DragWindow().Children(func() {
-			playerButton("collapse", locales.PlayerNow(), icChevron, nil, collapse)
-			label(locales.PlayerNow())
+			button(buttonGhost, locales.PlayerCollapse(), icChevron).Key("player-collapse").KeyShortcuts(0, ui.KeyEscape).OnClick(collapse)
 			ui.Spacer()
-			playerButton("lyrics", locales.PlayerLyrics(), icLyrics, func() bool { return !p.queueVisible.Get() }, func() { p.queueVisible.Set(false) })
-			playerButton("queue", locales.PlayerQueue(), icQueue, p.queueVisible.Get, func() { p.queueVisible.Set(true) })
-			playerButton("stop", locales.PlayerStop(), icCross, nil, func() { p.Send("stop", 0) })
+			segmented("player-view", p.tab, []string{locales.PlayerLyrics(), locales.PlayerQueue()}, nil)
+			playerButton("stop", locales.PlayerStop(), icPlayerStop, nil, func() { p.Send("stop", 0) })
 		})
+		const bottom = 32
 		margin := func() float32 { w := c.Size().Get().Width; return max(w*.082, (w-1510)/2) }
-		width := func() float32 { sz := c.Size().Get(); return max(208, min(580, sz.Width*.32, sz.Height-322)) }
-		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(func() float32 { return min(c.Size().Get().Width*.072, 144) }), s.PaddingStart(margin), s.PaddingEnd(margin), s.PaddingBottom(32), s.Align(s.Stretch)).Children(func() {
+		width := func() float32 {
+			sz := c.Size().Get()
+			// Reserve 180 DIP for controls and spacing. Alongside the cover,
+			// its top margin and the two scaled text lines need up to 22% more.
+			fit := (sz.Height - header() - bottom - 180) / 1.22
+			return max(208, min(580, sz.Width*.32, fit))
+		}
+		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(func() float32 { return min(c.Size().Get().Width*.072, 144) }), s.PaddingStart(margin), s.PaddingEnd(margin), s.PaddingBottom(bottom), s.Align(s.Stretch)).Children(func() {
 			ui.Column().Style(s.Width(width), s.Align(s.Center), s.Justify(s.Center), s.MinWidth(0)).Children(func() { a.playingDeck(width) })
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.Center)).Children(func() {
-				ui.Show(p.queueVisible.Get, a.playerQueue, a.syncedLyrics)
+				ui.Show(func() bool { return p.tab.Get() == 1 }, a.playerQueue, a.syncedLyrics)
 			})
 		})
 	})
@@ -267,16 +277,25 @@ func (a *App) playingDeck(width func() float32) {
 	ui.DynamicOn(func() int { return int(width()) }, func(n int) {
 		size := float32(n)
 		ui.Box().Style(s.Width(size), s.Height(size), s.Radius(14), s.Shadow(s.BoxShadow{Y: size * .04, Blur: size * .12, Spread: -8, Color: s.RGBA(0, 0, 0, .24)})).Children(func() {
-			ui.DynamicOn(p.Current, func(t listening.Track) { a.playerCover(t, size) })
+			a.currentCover(size)
 		})
 	})
+	// Fallback fonts have different natural line metrics. Keep both slots
+	// stable so switching scripts never moves the timeline under the pointer.
+	titleSize := func() float32 { return max(18, min(29, width()*.058)) }
+	artistSize := func() float32 { return max(14, min(20, width()*.04)) }
+	line := func(size func() float32) s.Attr {
+		return s.Of(s.FontSize(size), s.Height(func() s.Length { return s.Px(size() * 1.55) }),
+			s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
+	}
 	ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return width() * .05 }), s.Gap(4)).Children(func() {
-		ui.Text(func() string { return p.Current().Title }).Style(s.FontSize(func() float32 { return max(18, min(29, width()*.058)) }), s.FontWeight(700), s.SingleLine(true), s.Ellipsis("…"))
-		ui.Text(p.artistOrError).Style(s.FontSize(func() float32 { return max(14, min(20, width()*.04)) }), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"), s.When(func() bool { return p.State.Get().Failure != "" }, s.TextColor(adaptiveInk.Bad)))
+		ui.Text(func() string { return p.Current().Title }).Style(line(titleSize), s.FontWeight(700))
+		ui.Text(p.artistOrError).Style(line(artistSize), s.TextColor(adaptiveInk.Muted), s.When(p.failed, s.TextColor(adaptiveInk.Bad)))
 	})
-	ui.Row().Style(s.Width(s.Fill), s.MarginTop(13)).Children(p.timeline)
+	var elapsed func() string
+	ui.Row().Style(s.Width(s.Fill), s.MarginTop(13)).Children(func() { elapsed = p.playerSlider(fullTimeline) })
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Height(18)).Children(func() {
-		monoFn(func() string { return format.Duration(p.State.Get().Position.Truncate(time.Second)) }, 12).Style(s.Width(50), s.TextColor(adaptiveInk.Muted))
+		monoFn(elapsed, 12).Style(s.Width(50), s.TextColor(adaptiveInk.Muted))
 		ui.Spacer()
 		metaTextFn(func() string {
 			st := p.State.Get()
@@ -293,71 +312,13 @@ func (a *App) playingDeck(width func() float32) {
 		monoFn(p.durationText, 12).Style(s.Width(50), s.TextAlign(s.End), s.TextColor(adaptiveInk.Muted))
 	})
 	ui.Box().Style(s.Margin(15, 0)).Children(func() {
-		ui.DynamicOn(func() bool { return ui.Current().Size().Get().Width < 1040 }, func(bool) { p.transport(true) })
-	})
-	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-		ui.Icon(icVolume).Style(s.FontSize(17), s.TextColor(adaptiveInk.Muted))
-		playerSlider("volume", locales.PlayerVolume(), func() float64 { return p.State.Get().Volume }, func(v float64) { p.Send("volume", v) })
-	})
-}
-
-func (a *App) playerQueue() {
-	p := a.Player
-	c := ui.Current()
-	ui.DynamicOn(func() bool { return c.Size().Get().Height >= 760 }, func(large bool) {
-		font, cover, pitch := float32(14), float32(40), float32(56)
-		if large {
-			font, cover, pitch = 18, 58, 82
-		}
-		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.PaddingTop(func() float32 { return max(0, (c.Size().Get().Height-900)*.36) }), s.Gap(16)).Children(func() {
-			ui.Text(locales.PlayerQueue()).Style(s.FontSize(font*1.46), s.FontWeight(700), s.MarginStart(12))
-			a.upcomingTracks(p, font, cover, pitch)
-		})
-	})
-}
-
-func (a *App) upcomingTracks(p *Playback, font, cover, pitch float32) {
-	type entry struct {
-		Index int
-		Track listening.Track
-	}
-	list := ui.NewMemoFunc(func() []entry {
-		q := p.order.Get()
-		items := make([]entry, len(q))
-		for i, t := range q {
-			items[i] = entry{i, t}
-		}
-		return items
-	}, nil)
-	index := ui.NewMemo(func() int { return p.State.Get().Index })
-	rows := ui.List(list, func(e entry) entry { return e }, func(e entry, _ ui.ListRow) {
-		active := func() bool { return e.Index == index.Get() }
-		b := ui.ButtonBase().Key(fmt.Sprint("up-next-", e.Index)).Label(e.Track.Title).Style(s.Height(pitch), s.Width(s.Fill), s.Gap(14), s.Padding(0, 12),
-			s.Justify(s.Start), s.Align(s.Center), s.Radius(radiusControl), s.Hover(s.Background(adaptiveInk.Raise2)), s.Cursor(s.CursorPointer),
-			s.When(active, s.Background(adaptiveInk.AccentSoft)))
-		b.OnClick(func() {
-			if active() {
-				p.toggle()
+		ui.DynamicOn(func() bool { return ui.Current().Size().Get().Width < 1040 }, func(narrow bool) {
+			if narrow {
+				p.transport(42, 9)
 			} else {
-				p.playFrom(e.Index)
+				p.transport(52, 17)
 			}
 		})
-		b.Children(func() {
-			a.playerCover(e.Track, cover)
-			ui.Column().Style(s.Shrink(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text(e.Track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.When(active, s.TextColor(adaptiveInk.Accent)))
-				ui.Text(e.Track.Artist).Style(s.FontSize(font*.84), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(adaptiveInk.Muted))
-			})
-			ui.Spacer()
-			ui.Show(active, func() {
-				ui.Icon(func() *ui.SVG {
-					if p.playing.Get() {
-						return icPlayerPause
-					}
-					return icPlayerPlay
-				}).Style(s.FontSize(font), s.TextColor(adaptiveInk.Accent), s.MarginEnd(8))
-			})
-		})
-	}).EstimatedRowHeight(pitch).Style(s.Grow(1), s.MinHeight(0))
-	ui.Watch(index.Get, func(i, _ int) { rows.ScrollTo(i, s.Center) })
+	})
+	p.volumeRow()
 }

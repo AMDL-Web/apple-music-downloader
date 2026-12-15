@@ -5,7 +5,9 @@ package ui
 import (
 	"runtime"
 	"slices"
+	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -21,9 +23,11 @@ type Playback struct {
 	State                                              *ui.Signal[listening.Status]
 	Lines                                              *ui.Signal[[]listening.Line]
 	current                                            *ui.Signal[listening.Track]
-	playing, expanded, queueVisible                    *ui.Signal[bool]
+	playing, expanded                                  *ui.Signal[bool]
+	tab                                                *ui.Signal[int]
+	beforeMute                                         float64
 	order                                              *ui.Signal[[]listening.Track]
-	byID                                               map[string]listening.Track
+	original                                           []listening.Track
 	Play                                               func([]listening.Track, int)
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
@@ -33,7 +37,7 @@ func NewPlayback(installed bool) *Playback {
 	return &Playback{
 		Installed: ui.NewSignal(installed), Outdated: ui.NewSignal(false), Available: ui.NewSignal(false), Busy: ui.NewSignal(false), InstallError: ui.NewSignal(false),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), queueVisible: ui.NewSignal(false),
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), tab: ui.NewSignal(0),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 	}
 }
@@ -42,37 +46,70 @@ func (p *Playback) Enabled() bool            { return p.Installed.Get() && p.Ava
 func (p *Playback) Current() listening.Track { return p.current.Get() }
 
 func (p *Playback) Begin(q []listening.Track, start listening.Start) {
-	p.byID = make(map[string]listening.Track, len(q))
-	for _, t := range q {
-		p.byID[t.ID] = t
-	}
+	p.original = q
 	p.order.Set(q)
 	p.Lines.Set(nil)
+	p.playing.Set(true)
 	p.Update(listening.Status{ID: q[start.Index].ID, Index: start.Index, Loading: true, Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat})
 }
 
 func (p *Playback) Update(st listening.Status) {
-	if st.ID != p.current.Peek().ID {
+	prev := p.State.Peek()
+	if st.ID != prev.ID {
 		p.Lines.Set(nil)
 	}
+	// A loading decoder reports Playing=false even when it will start
+	// automatically. Preserve Pause/Resume until this selection is ready.
+	if st.Loading && st.Failure == "" {
+		if !prev.Loading || prev.ID != st.ID || (st.Order == nil && prev.Index != st.Index) {
+			p.playing.Set(true)
+		}
+	} else {
+		p.playing.Set(st.Playing && st.Failure == "")
+	}
 	if st.Order != nil {
-		q := make([]listening.Track, len(st.Order))
-		for i, id := range st.Order {
-			q[i] = p.byID[id]
+		q := p.original
+		if st.Shuffle {
+			q = shuffledTracks(q, st.Order, prev.Index)
 		}
 		p.order.Set(q)
 		st.Order = nil
 	}
-	p.current.Set(p.byID[st.ID])
-	p.playing.Set(st.Playing)
+	var track listening.Track
+	if q := p.order.Peek(); st.Index >= 0 && st.Index < len(q) && q[st.Index].ID == st.ID {
+		track = q[st.Index]
+	}
+	p.current.Set(track)
 	p.State.Set(st)
 }
 
+// Shuffle pins the active occurrence to slot zero. The wire order has
+// catalog IDs only, so consume remaining copies in their source order.
+func shuffledTracks(original []listening.Track, ids []string, current int) []listening.Track {
+	occurrences := make(map[string][]int, len(original))
+	if current >= 0 && current < len(original) {
+		occurrences[original[current].ID] = []int{current}
+	}
+	for i, t := range original {
+		if i != current {
+			occurrences[t.ID] = append(occurrences[t.ID], i)
+		}
+	}
+	q := make([]listening.Track, len(ids))
+	for i, id := range ids {
+		if group := occurrences[id]; len(group) != 0 {
+			q[i] = original[group[0]]
+			occurrences[id] = group[1:]
+		}
+	}
+	return q
+}
+
 func (p *Playback) Clear() {
-	p.byID = nil
+	p.original = nil
 	p.order.Set(nil)
 	p.expanded.Set(false)
-	p.queueVisible.Set(false)
+	p.tab.Set(0)
 	p.Update(listening.Status{})
 }
 
@@ -102,13 +139,23 @@ func (p *Playback) Resume() {
 	if st.Failure != "" {
 		p.playFrom(st.Index)
 	} else {
+		if st.Loading {
+			p.playing.Set(true)
+		}
 		p.Send("resume", 0)
 	}
 }
 
+func (p *Playback) Pause() {
+	if p.State.Peek().Loading {
+		p.playing.Set(false)
+	}
+	p.Send("pause", 0)
+}
+
 func (p *Playback) toggle() {
 	if p.playing.Peek() {
-		p.Send("pause", 0)
+		p.Pause()
 	} else {
 		p.Resume()
 	}
@@ -191,11 +238,11 @@ func (a *App) playAlbum(index int) {
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
-		if t.ID != "" {
+		if ampapi.IsCatalogID(t.ID) {
 			if i == index {
 				start = len(q)
 			}
-			q = append(q, listening.Track{ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist), Album: album.title, Cover: album.artwork, Background: bg})
+			q = append(q, listening.Track{ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist), Album: album.title, Cover: album.artwork, Background: bg, Duration: time.Duration(t.DurationMS) * time.Millisecond})
 		}
 	}
 	if start >= 0 {
@@ -211,13 +258,13 @@ func (a *App) playJob(item string) {
 	var q []listening.Track
 	start := -1
 	for _, t := range a.Store.JobItems(j.ID) {
-		if t.AdamID == "" {
+		if !ampapi.IsCatalogID(t.AdamID) {
 			continue
 		}
 		if t.ID == item {
 			start = len(q)
 		}
-		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: firstNonEmptyStr(t.ArtworkURL, j.ArtworkURL), Background: j.ArtworkBgColor})
+		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: firstNonEmptyStr(t.ArtworkURL, j.ArtworkURL), Background: j.ArtworkBgColor, Duration: time.Duration(t.DurationMS) * time.Millisecond})
 	}
 	if start >= 0 {
 		a.Player.Play(q, start)
@@ -225,19 +272,19 @@ func (a *App) playJob(item string) {
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
-	if a.Player == nil {
+	if a.Player == nil || !ampapi.IsCatalogID(h.ID) {
 		return
 	}
 	ui.Show(a.Player.Enabled, func() {
 		a.playerEntry(h.ID, false, func() {
-			a.Player.Play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor}}, 0)
+			a.Player.Play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Duration: time.Duration(h.DurationMS) * time.Millisecond}}, 0)
 		})
 	})
 }
 
 func (a *App) playerNumber(number ui.Element, id string, play func()) {
 	p := a.Player
-	if p == nil || id == "" {
+	if p == nil || !ampapi.IsCatalogID(id) {
 		return
 	}
 	number.Style(s.When(p.Enabled, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
@@ -249,10 +296,19 @@ func (a *App) playerEntry(id string, overNumber bool, play func()) {
 	p := a.Player
 	current := func() bool { return p.Current().ID == id }
 	playing := func() bool { return current() && p.playing.Get() }
-	b := ui.ButtonBase().Key("play-" + id).Style(stMoreBtn)
+	b := ui.ButtonBase().Key("play-"+id).Style(stMoreBtn, s.Position(s.Absolute),
+		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+	ink, highlight := adaptiveInk.Muted, adaptiveInk.Accent
 	if overNumber {
-		b.Style(s.Position(s.Absolute), s.Left(4), s.Top(trackPadY+2),
-			s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
+		// The number sits flush right. Center on its last digit.
+		b.Style(s.Left(trackNumber-trackControl/2), s.Top(trackPadY+(trackNamesHeight-trackControl)*.5))
+	} else {
+		const size = songHeight - 2*padTile
+		// The row centers the cover vertically inside its one-DIP border.
+		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl),
+			s.Background(s.RGBA(0, 0, 0, .48)), s.Hover(s.Background(s.RGBA(0, 0, 0, .60))))
+		ink = s.RGB(255, 255, 255)
+		highlight = ink
 	}
 	label := func() string {
 		if playing() {
@@ -273,6 +329,6 @@ func (a *App) playerEntry(id string, overNumber bool, play func()) {
 				return icPlayerPause
 			}
 			return icPlayerPlay
-		}).Style(s.FontSize(17), s.TextColor(adaptiveInk.Muted), s.When(current, s.TextColor(adaptiveInk.Accent)))
+		}).Style(s.FontSize(17), s.TextColor(ink), s.When(current, s.TextColor(highlight)))
 	})
 }

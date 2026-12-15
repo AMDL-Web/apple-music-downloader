@@ -40,3 +40,24 @@ func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 		t.Fatalf("restart lost queue or cursor: %v, %+v", p.order.Peek(), p.State.Peek())
 	}
 }
+
+func TestPlaybackQueueKeepsRepeatedTrackMetadata(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p := NewPlayback(true)
+	q := []listening.Track{{ID: "11", Title: "First occurrence"}, {ID: "22"}, {ID: "11", Title: "Another occurrence"}}
+	p.Begin(q, listening.Start{})
+	p.Update(listening.Status{ID: "11", Order: []string{"11", "22", "11"}, Playing: true})
+	if p.Current() != q[0] || !slices.Equal(p.order.Peek(), q) {
+		t.Errorf("a repeated ID overwrote the current track: %v", p.order.Peek())
+	}
+	p.Update(listening.Status{ID: "11", Index: 2, Playing: true})
+	p.Update(listening.Status{ID: "11", Index: 0, Shuffle: true, Order: []string{"11", "11", "22"}, Playing: true})
+	if p.Current() != q[2] || !slices.Equal(p.order.Peek(), []listening.Track{q[2], q[0], q[1]}) {
+		t.Errorf("shuffle changed the track under the playhead: %v", p.order.Peek())
+	}
+	p.Update(listening.Status{ID: "11", Index: 2, Order: []string{"11", "22", "11"}, Playing: true})
+	if p.Current() != q[2] || !slices.Equal(p.order.Peek(), q) {
+		t.Errorf("disabling shuffle lost the original order: %v", p.order.Peek())
+	}
+}

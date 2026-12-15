@@ -46,9 +46,16 @@ func PlayerRepeat() string { return pickLang("Repeat", "循环播放", "循環�
 func PlayerRepeatOne() string {
 	return pickLang("Repeat one", "单曲循环", "單曲循環", "1曲リピート")
 }
+func PlayerCollapse() string {
+	return pickLang("Minimize player", "收起播放器", "收起播放器", "プレーヤーをたたむ")
+}
+func PlayerMute() string { return pickLang("Mute", "静音", "靜音", "消音") }
+func PlayerUnmute() string {
+	return pickLang("Unmute", "取消静音", "取消靜音", "消音を解除")
+}
 func PlayerNow() string { return pickLang("Now Playing", "正在播放", "現正播放", "再生中") }
 func PlayerQueue() string {
-	return pickLang("Up Next", "接下来播放", "接下來播放", "次に再生")
+	return pickLang("Play Queue", "播放队列", "播放佇列", "再生キュー")
 }
 func PlayerLyrics() string { return pickLang("Lyrics", "歌词", "歌詞", "歌詞") }
 func PlayerNoLyrics() string {

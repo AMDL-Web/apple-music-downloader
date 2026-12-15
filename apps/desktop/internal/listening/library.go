@@ -24,9 +24,12 @@ import (
 	"amdl/internal/wrapper"
 )
 
+const DefaultVolume = 0.65
+
 type Track struct {
 	ID, Title, Artist, Album, Cover string
 	Background                      string
+	Duration                        time.Duration
 }
 
 type (

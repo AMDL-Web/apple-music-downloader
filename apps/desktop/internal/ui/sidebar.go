@@ -39,7 +39,7 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 		).Children(func() {
 			col := ui.Column().Style(
 				style.Width(sidebarWidth), style.Grow(1),
-				style.Padding(0, 10, 12, 10), style.Gap(14),
+				style.Padding(0, 10, 12, 10),
 				style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 				style.Dynamic(func() style.Attr {
 					if !vib.Get() || a.sig.opaque.Get() {
@@ -53,7 +53,7 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 				// (sidebarToggle), which drags the window.
 				ui.Box().Style(
 					style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
-					style.Margin(0, -10, -6, -10),
+					style.Margin(0, -10, 8, -10),
 				).DragWindow()
 				navSel := ui.NewSelector(ui.NewMemo(func() Screen {
 					_ = a.sig.screen.Get()
@@ -75,8 +75,11 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 					})
 					a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 				})
-				ui.Spacer()
+				// Let this gap contract at minimum height when a download,
+				// maintenance and an update share the sidebar with the player.
+				ui.Spacer().Style(style.MinHeight(4))
 				ui.Column().Children(func() {
+					a.playerSlot()
 					a.nowSlot()
 					a.upgradeProgressSlot()
 					a.updateSlot()

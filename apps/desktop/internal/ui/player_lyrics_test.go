@@ -79,7 +79,7 @@ func TestNowPlayingHiDPILyricSeek(t *testing.T) {
 		tt := ui.NewTester(a.View, 2560/scale, 1440/scale)
 		tt.SetScale(scale)
 		tt.Frame()
-		if err := tt.Click(locales.PlayerLyrics()); err != nil {
+		if err := tt.Click(locales.PlayerNow()); err != nil {
 			t.Fatal(err)
 		}
 		for range 4 {

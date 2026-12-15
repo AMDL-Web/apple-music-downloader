@@ -52,9 +52,17 @@ func (a *App) syncedLyrics() {
 			return view
 		}, func(view page) {
 			if view.first == nil {
-				if view.loaded {
-					ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(22), s.TextColor(adaptiveInk.Muted), s.AlignSelf(s.Center))
-				}
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+					if view.loaded {
+						ui.Icon(icNote).Style(s.FontSize(32), s.TextColor(adaptiveInk.Faint))
+						ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(16), s.TextColor(adaptiveInk.Muted))
+						return
+					}
+					since := c.Now()
+					ui.Show(func() bool { return a.waited(!p.failed(), since) }, func() {
+						ui.Spinner().Style(s.FontSize(24), s.TextColor(adaptiveInk.Muted))
+					})
+				})
 				return
 			}
 			if view.size.Width < 50 || view.size.Height < 50 {

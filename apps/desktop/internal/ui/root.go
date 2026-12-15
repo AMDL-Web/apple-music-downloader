@@ -270,7 +270,7 @@ func (a *App) View() {
 		})
 		a.codecDragGhost()
 		a.queueDragGhost()
-		a.playerBar()
+		a.playerOverlay()
 	})
 	a.deleteDialog()
 	a.removeDialog()
@@ -370,13 +370,11 @@ func (a *App) titleBar(sidebar, page func() bool) {
 	).DragWindow().Children(func() {
 		// Back and the page's buttons come and go with the page, Back
 		// naming where it went.
-		ui.Show(func() bool {
+		album := func() bool {
 			_ = a.sig.fly.Get()
-			if !page() {
-				return false
-			}
-			return a.sig.screen.Get() == ScreenAlbum || a.fly.moving
-		}, func() {
+			return page() && (a.sig.screen.Get() == ScreenAlbum || a.fly.moving)
+		}
+		ui.Show(album, func() {
 			type backKey struct {
 				in   bool
 				text string
@@ -398,7 +396,11 @@ func (a *App) titleBar(sidebar, page func() bool) {
 					}
 				})
 			})
-			ui.Spacer()
+		})
+		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.Center)).Children(func() {
+			a.playerTitleSlot(sidebar, page)
+		})
+		ui.Show(album, func() {
 			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
 			a.flyFadeClear(acts)
 			acts.Children(func() {
