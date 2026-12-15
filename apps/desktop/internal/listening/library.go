@@ -19,8 +19,20 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/db"
 	"amdl/internal/wrapper"
+)
+
+type Track struct {
+	ID, Title, Artist, Album, Cover string
+	Background                      string
+}
+
+type (
+	Start   = playeripc.Start
+	Status  = playeripc.Status
+	Command = playeripc.Command
 )
 
 // Library is owned by one embedded backend. A backend restart revokes the
@@ -259,17 +271,29 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			}
 		})
 	}
-	var current string
-	var stopLyrics context.CancelFunc
 	defer func() { cancel(); workers.Wait() }()
+	follow := followLyrics(ctx, &workers, files, catalog, lines)
 	return execute(ctx, path, start, commands, func(st Status) {
 		report(st)
-		if st.ID == current || !allowed[st.ID] || st.Loading || st.Failure != "" || lines == nil {
-			return
+		if lines != nil && allowed[st.ID] {
+			follow(st)
+		}
+	})
+}
+
+func followLyrics(ctx context.Context, workers *sync.WaitGroup, files map[string][]string, catalog func(context.Context, string) (string, error), lines func(string, []Line)) func(Status) {
+	var current string
+	var stopLyrics context.CancelFunc
+	return func(st Status) {
+		// The UI clears the previous lyrics on selection, not on success.
+		// Retire the old request even if the next song never finishes loading.
+		if current != st.ID && stopLyrics != nil {
+			stopLyrics()
+			stopLyrics = nil
 		}
 		current = st.ID
-		if stopLyrics != nil {
-			stopLyrics()
+		if stopLyrics != nil || st.Loading || st.Failure != "" {
+			return
 		}
 		lyricsCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 		stopLyrics = stop
@@ -277,8 +301,11 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			defer stop()
 			lyrics := readLyrics(lyricsCtx, st.ID, files[st.ID], catalog)
 			if !errors.Is(lyricsCtx.Err(), context.Canceled) {
+				if lyrics == nil {
+					lyrics = []Line{}
+				}
 				lines(st.ID, lyrics)
 			}
 		})
-	})
+	}
 }

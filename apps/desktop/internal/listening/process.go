@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"time"
 
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/sysproc"
 )
 
@@ -41,7 +42,7 @@ func execute(parent context.Context, path string, start Start, commands <-chan C
 	defer hello.Stop()
 	dec, enc := json.NewDecoder(out), json.NewEncoder(in)
 	var first Status
-	if err := dec.Decode(&first); err != nil || first.Protocol != Protocol {
+	if err := dec.Decode(&first); err != nil || first.Protocol != playeripc.Protocol {
 		return ErrIncompatible
 	}
 	hello.Stop()

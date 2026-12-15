@@ -12,7 +12,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 
-	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playeripc"
 )
 
 // Exercise the SDK's actual cache probe and decoder without opening a device.
@@ -33,7 +33,7 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range []string{"", "other-login"} {
-		src := newSource(t.Context(), listening.Start{
+		src := newSource(t.Context(), playeripc.Start{
 			Scope: scope, Cache: t.TempDir(),
 			Files: map[string][]string{"123": {bad, song}, "456": {bad}},
 		})

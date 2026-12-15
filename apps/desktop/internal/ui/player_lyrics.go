@@ -1,0 +1,400 @@
+//go:build !js
+
+package ui
+
+import (
+	"math"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
+
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/locales"
+)
+
+// The process reports audio at 4 Hz. Interpolate only while playing, and
+// never run away from a stalled device. A seek replaces the anchor at once.
+type lyricClock struct {
+	st listening.Status
+	at time.Time
+}
+
+func (k lyricClock) position(now time.Time) time.Duration {
+	pos := k.st.Position
+	if k.st.Playing && !k.st.Loading {
+		pos += min(max(0, now.Sub(k.at)), 400*time.Millisecond)
+	}
+	return pos
+}
+
+func (a *App) syncedLyrics() {
+	p := a.Player
+	c := ui.Current()
+	pane := ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+	size := pane.Size()
+	type page struct {
+		first  *listening.Line
+		loaded bool
+		size   ui.Size
+	}
+	pane.Children(func() {
+		ui.DynamicOn(func() page {
+			lines := p.Lines.Get()
+			view := page{loaded: lines != nil, size: size.Get()}
+			if len(lines) > 0 {
+				view.first = &lines[0]
+			}
+			return view
+		}, func(view page) {
+			if view.first == nil {
+				if view.loaded {
+					ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(22), s.TextColor(adaptiveInk.Muted), s.AlignSelf(s.Center))
+				}
+				return
+			}
+			if view.size.Width < 50 || view.size.Height < 50 {
+				return
+			}
+			a.lyricPage(c, p.Lines.Peek(), view.size)
+		})
+	})
+}
+
+func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size) {
+	p := a.Player
+	still := lyrics.IsStill(lines)
+	font := min(40, max(21, min(size.Width*.055, size.Height*.045)))
+	pad := font * .4
+	width := size.Width - 2*pad
+	anchor := size.Height * .37
+	scroll := ui.NewScrollState()
+	list := ui.ScrollView().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(scroll)
+	mask := edgeFade.NewValues()
+	mask.Float(edgeFadeTop, size.Height*.16).Float(edgeFadeBottom, size.Height*.21)
+	list.Effect(edgeFade.Effect(shader.Options{Values: mask}))
+	clock := lyricClock{p.State.Peek(), c.Now()}
+	initial := lyrics.IndexAt(lines, clock.st.Position)
+	if still {
+		initial = -1
+		anchor = size.Height * .14
+	}
+	active := ui.NewSignal(initial)
+	browse := ui.NewSignal(still)
+	var cancelBrowse, cancelFocus func()
+	ui.OnCleanup(func() {
+		if cancelFocus != nil {
+			cancelFocus()
+		}
+		if cancelBrowse != nil {
+			cancelBrowse()
+		}
+	})
+	if !still {
+		list.OnScroll(func(ui.ScrollEvent) bool {
+			browse.Set(true)
+			if cancelBrowse != nil {
+				cancelBrowse()
+			}
+			cancelBrowse = c.After(3*time.Second, func() { browse.Set(false) })
+			return false
+		})
+		ui.WatchFunc(p.State.Get, func(st, _ listening.Status) {
+			clock = lyricClock{st, c.Now()}
+			if cancelFocus != nil {
+				cancelFocus()
+				cancelFocus = nil
+			}
+			i := lyrics.IndexAt(lines, st.Position)
+			active.Set(i)
+			if st.Playing && !st.Loading && i+1 < len(lines) {
+				if wait := lines[i+1].At - st.Position; wait > 0 && wait <= 400*time.Millisecond {
+					cancelFocus = c.After(wait, func() { active.Set(lyrics.IndexAt(lines, clock.position(c.Now()))) })
+				}
+			}
+		}, nil)
+	}
+	offsets := make([]float32, len(lines))
+	lag := make([]*ui.Animated, len(lines))
+	list.Children(func() {
+		ui.Box().Style(s.Height(anchor))
+		var y float32
+		for i, l := range lines {
+			face := shapeLyric(l, font, width)
+			rowH := face.layout.Height + 2*pad
+			offsets[i] = y
+			y += rowH
+			lag[i] = ui.NewAnimated(0, ui.Smooth)
+			hover := ui.NewSignal(false)
+			on := func() bool { return active.Get() == i }
+			depth := ui.NewMemo(func() float32 {
+				if on() {
+					return 0
+				}
+				if hover.Get() || browse.Get() {
+					return -1
+				}
+				return min(5, float32(math.Abs(float64(i-active.Get()))))
+			})
+			alpha := ui.AnimateTo(func() float32 {
+				d := depth.Get()
+				switch {
+				case d == 0 || hover.Get():
+					return 1
+				case d < 0:
+					return .78
+				default:
+					return .62 - .076*d
+				}
+			}, a.tune.slowed(ui.Animation{Duration: 320 * time.Millisecond, NonMotion: true}))
+			soft := ui.AnimateTo(func() float32 {
+				d := depth.Get()
+				return max(0, d-.6) * font * .021
+			}, a.tune.slowed(ui.Animation{Duration: 380 * time.Millisecond, Ease: ui.EaseInOut}))
+			zoom := ui.AnimateTo(func() float32 {
+				if on() || browse.Get() {
+					return 1
+				}
+				return .954
+			}, a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: .1}}))
+			b := ui.ButtonBase().Key(i).Label(l.Text).FocusRing(false).OnHover(hover.Set).
+				Style(s.Width(s.Fill), s.Height(rowH), s.Padding(pad), s.Origin(0, .5),
+					ui.LivePose(func() s.Transform { return s.Transform{Scale: zoom.Get(), Y: lag[i].Get()} }))
+			if !still {
+				b.Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+					if cancelBrowse != nil {
+						cancelBrowse()
+					}
+					browse.Set(false)
+					p.Send("seek", l.At.Seconds())
+				})
+			}
+			b.Children(func() {
+				ui.Box().Style(s.Width(width), s.Height(face.layout.Height), ui.LiveOpacity(alpha)).
+					Blur(func() float64 { return float64(soft.Get()) }).PassThrough(true).Children(func() {
+					face.show(p, &clock, on, alpha)
+				})
+			})
+		}
+		ui.Box().Style(s.Height(size.Height - anchor))
+	})
+	if still {
+		return
+	}
+	// Move the actual scroll offset once. Only the nearby rows need to
+	// catch up; the short stagger makes the next line lead its neighbors.
+	last := max(0, active.Peek())
+	scroll.ScrollTo(0, offsets[last])
+	ui.Watch(func() int {
+		if browse.Get() {
+			return -1
+		}
+		return max(0, active.Get())
+	}, func(i, prev int) {
+		if i < 0 {
+			return
+		}
+		delta := offsets[i] - offsets[last]
+		last = i
+		motion := a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 570 * time.Millisecond, Bounce: .08}})
+		if prev < 0 || delta < 0 || delta > size.Height*.32 || c.Preferences().ReduceMotion {
+			scroll.ScrollTo(0, offsets[i], motion)
+			return
+		}
+		scroll.ScrollTo(0, offsets[i])
+		for j, y := range offsets {
+			if y < offsets[i]-size.Height || y > offsets[i]+size.Height {
+				continue
+			}
+			lag[j].Jump(lag[j].Peek() + delta)
+			motion.Delay = a.tune.scaleDuration(time.Duration(min(6, max(0, j-i))) * 32 * time.Millisecond)
+			lag[j].Animate(0, motion)
+		}
+	})
+}
+
+// Shape the full line once, not one text element per syllable: the font
+// engine retains kerning, ligatures, and the actual wraps at this width.
+type lyricFace struct {
+	layout *ui.TextLayout
+	font   float32
+	spans  []syllable
+}
+
+type syllable struct {
+	box        ui.Rect
+	start, end time.Duration
+}
+
+func shapeLyric(line listening.Line, font, width float32) lyricFace {
+	layout := ui.ShapeText(line.Text, s.Of(s.FontSize(font), s.FontWeight(750), s.LineHeight(1.32)), width)
+	f := lyricFace{layout: layout, font: font}
+	if !line.Sung {
+		return f
+	}
+	for _, row := range layout.Lines {
+		if row.RTL {
+			return f
+		}
+	}
+	var spans []syllable
+	cursor := 0
+	for _, word := range line.Words {
+		w := strings.TrimSpace(word.Text)
+		if w == "" {
+			continue
+		}
+		next := strings.Index(line.Text[cursor:], w)
+		if next < 0 {
+			return f
+		}
+		cursor += next
+		from := utf8.RuneCountInString(line.Text[:cursor])
+		cursor += len(w)
+		rects := layout.Selection(from, from+utf8.RuneCountInString(w))
+		var total float32
+		for _, r := range rects {
+			total += r.W
+		}
+		at := word.Start
+		for _, r := range rects {
+			if r.W <= 0 {
+				continue
+			}
+			end := at + time.Duration(float64(word.End-word.Start)*float64(r.W/total))
+			spans = append(spans, syllable{ui.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H}, at, end})
+			at = end
+		}
+	}
+	for i := range spans {
+		r := &spans[i].box
+		if i == 0 || spans[i-1].box.Y != r.Y {
+			r.X = -3
+		}
+		right := r.X + r.W + 3
+		for _, row := range layout.Lines {
+			if r.Y+r.H/2 >= row.Y && r.Y+r.H/2 < row.Y+row.Height {
+				right = row.X + row.Width + 3
+				break
+			}
+		}
+		if i+1 < len(spans) && spans[i+1].box.Y == r.Y {
+			right = spans[i+1].box.X
+		}
+		r.W = right - r.X
+	}
+	f.spans = spans
+	return f
+}
+
+func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *ui.Animated) {
+	if len(f.spans) > 0 {
+		ui.Show(on, func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)).Blur(float64(f.font * .18)).Children(func() {
+				halo := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
+					if paint.ReduceMotion() {
+						return
+					}
+					pos := clock.position(paint.Now())
+					f.paint(paint, r, pos, 1, true)
+					if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+350*time.Millisecond {
+						paint.AnimationFrame()
+					}
+				})
+				ui.Effect(func() { _ = p.State.Get(); halo.Repaint() })
+			})
+		})
+	}
+	text := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
+		pos := clock.position(paint.Now())
+		if !on() || len(f.spans) == 0 {
+			paint.Text(f.layout, r.X, r.Y, adaptiveInk.Fg)
+			return
+		}
+		// Compensate for the row's fade so unsung syllables never flash
+		// darker during the first frame of a change of focus.
+		f.paint(paint, r, pos, min(1, .51/max(.01, alpha.Peek())), false)
+		if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+300*time.Millisecond {
+			paint.AnimationFrame()
+		}
+	})
+	ui.Effect(func() {
+		if on() {
+			_ = p.State.Get()
+		}
+		text.Repaint()
+	})
+}
+
+// The highlight has a soft leading edge. Only the syllable being sung
+// needs a gradient; already sung and upcoming runs are plain text.
+var syllableLight = shader.MustCompile(`package main
+var Frontier float
+var Feather float
+var Rest float
+func Fragment(dst vec4, pos vec2) vec4 {
+	intensity := mix(1.0,Rest,smoothstep(Frontier-Feather,Frontier+Feather,pos.x))
+	return vec4(intensity,intensity,intensity,intensity)
+}`)
+
+func (f lyricFace) paint(p *ui.Painter, r ui.Rect, now time.Duration, rest float32, halo bool) {
+	for i := 0; i < len(f.spans); i++ {
+		w := f.spans[i]
+		box := w.box
+		u := unit(float32(now-w.start) / float32(max(w.end-w.start, 60*time.Millisecond)))
+		during := u > 0 && u < 1
+		if halo && (now <= w.start || now > w.end+350*time.Millisecond) {
+			continue
+		}
+		if !during && !halo {
+			for i+1 < len(f.spans) {
+				next := f.spans[i+1]
+				if next.box.Y != box.Y || !(u == 1 && now >= next.end || u == 0 && now <= next.start) {
+					break
+				}
+				box.W = next.box.X + next.box.W - box.X
+				i++
+			}
+		}
+		box.X += r.X
+		box.Y += r.Y
+		strength := unit(float32(w.end-w.start-380*time.Millisecond) / float32(750*time.Millisecond))
+		draw := func() { p.Text(f.layout, r.X, r.Y, adaptiveInk.Fg) }
+		paint := func() {
+			if halo {
+				box.W *= u
+				fade := 1 - unit(float32(now-w.end)/float32(350*time.Millisecond))
+				glow := (.38 + .25*strength) * fade * unit(4*u)
+				p.Clip(box, 0, func() { p.Text(f.layout, r.X, r.Y, adaptiveInk.Fg.Alpha(glow)) })
+				return
+			}
+			p.Clip(box, 0, func() {
+				switch {
+				case u <= 0:
+					p.Text(f.layout, r.X, r.Y, adaptiveInk.Fg.Alpha(rest))
+				case u >= 1:
+					draw()
+				default:
+					soft := min(f.font*.3, box.W*.4)
+					val := syllableLight.NewValues()
+					val.Float(syllableLight.Uniform("Frontier"), u*(box.W+2*soft)-soft).Float(syllableLight.Uniform("Feather"), soft).Float(syllableLight.Uniform("Rest"), rest)
+					syllableLight.Fill(p, box, shader.Options{Values: val}, draw)
+				}
+			})
+		}
+		if !during || p.ReduceMotion() {
+			paint()
+			continue
+		}
+		wave := float32(math.Sin(float64(u) * math.Pi))
+		envelope := wave * wave
+		scale := 1 + .042*strength*envelope
+		rise := f.font * (.075 + .048*strength) * envelope
+		move := ui.Scaling(scale, scale).Around(box.X+box.W*.5, box.Y+box.H*.7).Then(ui.Translation(0, -rise))
+		p.Transform(move, paint)
+	}
+}

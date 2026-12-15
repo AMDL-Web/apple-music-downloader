@@ -21,9 +21,9 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 	p := NewPlayback(false)
 	a.Player = p
 	var queue []listening.Track
-	p.Play = func(tracks []listening.Track) {
+	p.Play = func(tracks []listening.Track, index int) {
 		queue = tracks
-		p.Begin(tracks, listening.Start{})
+		p.Begin(tracks, listening.Start{Index: index})
 	}
 	var command listening.Command
 	p.Send = func(action string, value float64) {
@@ -89,5 +89,9 @@ func TestPlaybackRequiresComponentAndOwnedLibrary(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerSeek()); ok {
 		t.Fatal("timeline survived stop")
+	}
+	a.playAlbum(1)
+	if len(queue) != 2 || p.Current().ID != "102" || p.State.Peek().Index != 1 {
+		t.Fatalf("starting from track 2 lost the beginning: %v, %+v", queue, p.State.Peek())
 	}
 }

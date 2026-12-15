@@ -24,7 +24,7 @@ type Playback struct {
 	playing, expanded, queueVisible                    *ui.Signal[bool]
 	order                                              *ui.Signal[[]listening.Track]
 	byID                                               map[string]listening.Track
-	Play                                               func([]listening.Track)
+	Play                                               func([]listening.Track, int)
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
 }
@@ -48,7 +48,7 @@ func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 	}
 	p.order.Set(q)
 	p.Lines.Set(nil)
-	p.Update(listening.Status{ID: q[0].ID, Loading: true, Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat})
+	p.Update(listening.Status{ID: q[start.Index].ID, Index: start.Index, Loading: true, Volume: start.Volume, Shuffle: start.Shuffle, Repeat: start.Repeat})
 }
 
 func (p *Playback) Update(st listening.Status) {
@@ -82,17 +82,18 @@ func (p *Playback) HasNext() bool {
 }
 
 func (p *Playback) Previous() {
-	st := p.State.Peek()
-	if st.Index == 0 && st.Repeat != 2 {
-		p.Send("seek", 0)
-	} else {
-		p.Send("previous", 0)
-	}
+	p.Send("previous", 0)
 }
 
 func (p *Playback) playFrom(i int) {
 	if q := p.order.Peek(); i >= 0 && i < len(q) {
-		p.Play(q[i:])
+		switch p.State.Peek().Failure {
+		case "account", "component", "version":
+			// The old process or its account binding cannot be reused.
+			p.Play(q, i)
+		default:
+			p.Send("playAt", float64(i))
+		}
 	}
 }
 
@@ -186,13 +187,20 @@ func (a *App) playAlbum(index int) {
 		return
 	}
 	album := albumOf(page)
-	q := make([]listening.Track, 0, len(tracks)-index)
-	for _, t := range tracks[index:] {
+	bg := firstNonEmptyStr(page.Album.ArtworkBgColor, page.Hit.ArtworkBgColor)
+	q := make([]listening.Track, 0, len(tracks))
+	start := -1
+	for i, t := range tracks {
 		if t.ID != "" {
-			q = append(q, listening.Track{ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist), Album: album.title, Cover: album.artwork})
+			if i == index {
+				start = len(q)
+			}
+			q = append(q, listening.Track{ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist), Album: album.title, Cover: album.artwork, Background: bg})
 		}
 	}
-	a.Player.Play(q)
+	if start >= 0 {
+		a.Player.Play(q, start)
+	}
 }
 
 func (a *App) playJob(item string) {
@@ -201,13 +209,19 @@ func (a *App) playJob(item string) {
 		return
 	}
 	var q []listening.Track
+	start := -1
 	for _, t := range a.Store.JobItems(j.ID) {
-		if (len(q) == 0 && t.ID != item) || t.AdamID == "" {
+		if t.AdamID == "" {
 			continue
 		}
-		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: j.ArtworkURL})
+		if t.ID == item {
+			start = len(q)
+		}
+		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: firstNonEmptyStr(t.ArtworkURL, j.ArtworkURL), Background: j.ArtworkBgColor})
 	}
-	a.Player.Play(q)
+	if start >= 0 {
+		a.Player.Play(q, start)
+	}
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
@@ -216,7 +230,7 @@ func (a *App) playerSearch(h client.SearchHit) {
 	}
 	ui.Show(a.Player.Enabled, func() {
 		a.playerEntry(h.ID, false, func() {
-			a.Player.Play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL}})
+			a.Player.Play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor}}, 0)
 		})
 	})
 }

@@ -129,9 +129,9 @@ func (a *App) sendPlayer(action string, value float64) {
 	}
 }
 
-func (a *App) play(queue []listening.Track) {
+func (a *App) play(queue []listening.Track, index int) {
 	p, lib := a.view.Player, a.player.library
-	if len(queue) == 0 || lib == nil || !p.Enabled() || a.quitting {
+	if index < 0 || index >= len(queue) || lib == nil || !p.Enabled() || a.quitting {
 		return
 	}
 	wait := a.player.lastDone
@@ -146,7 +146,7 @@ func (a *App) play(queue []listening.Track) {
 	start := listening.Start{
 		Cache: filepath.Join(a.dirs.Cache, "player"), Volume: a.player.volume,
 		SoundCheck: a.settings.SoundCheck, MatchRate: a.settings.MatchRate,
-		Shuffle: prev.Shuffle, Repeat: prev.Repeat,
+		Shuffle: prev.Shuffle, Repeat: prev.Repeat, Index: index,
 	}
 	for _, t := range queue {
 		start.IDs = append(start.IDs, t.ID)

@@ -8,14 +8,35 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 )
+
+func TestLyricsResumeAfterFailedSkip(t *testing.T) {
+	t.Parallel()
+	var workers sync.WaitGroup
+	var seen []string
+	follow := followLyrics(t.Context(), &workers, nil, func(context.Context, string) (string, error) {
+		return "[00:01.00]line", nil
+	}, func(id string, lines []Line) {
+		if len(lines) > 0 {
+			seen = append(seen, id)
+		}
+	})
+	for _, st := range []Status{{ID: "1"}, {ID: "1", Playing: true}, {ID: "2", Loading: true}, {ID: "2", Failure: "play"}, {ID: "1"}} {
+		follow(st)
+		workers.Wait()
+	}
+	if !reflect.DeepEqual(seen, []string{"1", "1"}) {
+		t.Fatalf("expected lyrics again after failed skip, got %v", seen)
+	}
+}
 
 func TestBridgeRestrictsRoutesAndQueue(t *testing.T) {
 	t.Parallel()
@@ -62,13 +83,21 @@ func TestLocalSidecarBeforeCatalog(t *testing.T) {
 	if err := os.WriteFile(name+".lrc", []byte("[ar:artist]\n[00:02.00][00:01.25]<00:01.25>local\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLyrics(t.Context(), "123", paths, catalog); !slices.Equal(got, []Line{{1250 * time.Millisecond, "local"}, {2 * time.Second, "local"}}) {
+	if got := readLyrics(t.Context(), "123", paths, catalog); !reflect.DeepEqual(got, []Line{{At: 1250 * time.Millisecond, Text: "local"}, {At: 2 * time.Second, Text: "local"}}) {
 		t.Fatalf("local sidecar: %v", got)
 	}
 	if err := os.Remove(name + ".lrc"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLyrics(t.Context(), "123", paths, catalog); !slices.Equal(got, []Line{{500 * time.Millisecond, "online"}}) {
+	if got := readLyrics(t.Context(), "123", paths, catalog); !reflect.DeepEqual(got, []Line{{At: 500 * time.Millisecond, Text: "online"}}) {
 		t.Fatalf("catalog fallback: %v", got)
+	}
+}
+
+func TestEnhancedSidecarKeepsOnlyRealWordTimes(t *testing.T) {
+	t.Parallel()
+	lines := parseLyrics("[00:01.00]<00:01.00>星<00:01.27>空<00:02.10>\n[00:03.00]夜\n[00:04.00]<00:04.00>空<00:04.25>港")
+	if len(lines) != 3 || !lines[0].Sung || len(lines[0].Words) != 2 || lines[0].Words[1].Start != 1270*time.Millisecond || lines[0].End != 2100*time.Millisecond || lines[1].Sung || lines[2].Sung {
+		t.Fatalf("sidecar timing: %+v", lines)
 	}
 }

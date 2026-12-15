@@ -16,7 +16,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 
-	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playeripc"
 )
 
 const localQuality = "local"
@@ -34,7 +34,7 @@ type source struct {
 	refresh sync.Map
 }
 
-func newSource(ctx context.Context, start listening.Start) *source {
+func newSource(ctx context.Context, start playeripc.Start) *source {
 	s := &source{
 		ctx: ctx, scope: playback.Scope{AccountID: start.Scope}, base: start.Base,
 		Cache: player.NewCache(start.Cache, 512<<20), files: make(map[string][]string),

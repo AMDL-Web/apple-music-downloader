@@ -1,23 +1,15 @@
-// Package listening is the native desktop's boundary with the optional
-// player process. No decoder, output device or plugin loader lives in the UI.
-package listening
+// Package playeripc is the wire contract between two independent executables.
+// Neither binary should need the other's database or audio dependencies.
+package playeripc
 
 import "time"
 
 // Protocol is exchanged before sending any library paths or stream access.
 const Protocol = 1
 
-type Track struct {
-	ID, Title, Artist, Album, Cover string
-}
-
-type Line struct {
-	At   time.Duration
-	Text string
-}
-
 type Start struct {
 	IDs        []string
+	Index      int
 	Files      map[string][]string
 	Base       string // private, per-queue capability, never logged
 	Scope      string // opaque account/storefront hash
