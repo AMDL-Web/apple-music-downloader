@@ -23,24 +23,22 @@ func (m *Manager) canClaimLocked() bool {
 		return true
 	}
 	window := max(1, m.downloadWindow())
-	if active >= window {
-		return false
-	}
-	// Let a few records overlap even when one large plan fills the pool:
-	// it may still be fetching metadata or waiting for keys.
-	if active < planLookahead {
-		return true
-	}
 	// Split the window among unresolved probes. Charging just one slot
 	// each would open another wave before we know their actual fan-out.
 	unknown := active - len(m.remaining)
+	producing := unknown
 	demand := unknown * ((window + planLookahead - 1) / planLookahead)
 	for _, slots := range m.remaining {
-		// Charge at least one until finalization, including cover/album
-		// post-processing. A cut only stops new claims; never evict a run.
-		demand += max(1, slots)
+		// A run waiting only on artwork or album finalization still
+		// counts against workers, but no longer needs a transfer.
+		if slots > 0 {
+			producing++
+			demand += slots
+		}
 	}
-	return demand < window
+	// Overlap some reads even if a large plan alone fills the window:
+	// its tracks may still be fetching metadata or waiting for keys.
+	return producing < min(planLookahead, window) || demand < window
 }
 
 func (m *Manager) plannedAudio(runID string, slots int) {

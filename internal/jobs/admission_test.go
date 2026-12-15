@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -13,6 +14,48 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
+
+// The audio has settled, but a run can still wait on standalone artwork.
+type slowCoverProcessor struct {
+	*recordProcessor
+	release chan struct{}
+}
+
+func (p slowCoverProcessor) ProcessJob(ctx context.Context, job domain.Job, r Reporter) error {
+	if err := p.recordProcessor.ProcessJob(ctx, job, r); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.release:
+		return nil
+	}
+}
+
+func TestSettledRunsReleaseDemandBeforeCoverCleanup(t *testing.T) {
+	t.Parallel()
+	p := slowCoverProcessor{&recordProcessor{
+		dir: t.TempDir(), tracks: []string{"1"}, started: make(chan domain.Job, 3),
+	}, make(chan struct{})}
+	m := NewManager(dbtest.Open(t), events.NewHub(), p, 2, slog.Default())
+	m.SetDownloadWindow(func() int { return 1 })
+	for _, id := range []string{"101", "102", "103"} {
+		submitOne(t, m, "album|us|"+id)
+	}
+	startManager(t, m)
+	defer close(p.release)
+	for range 2 {
+		select {
+		case <-p.started:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("cover held the download window: %+v", m.QueueStats())
+		}
+	}
+	if stats := m.QueueStats(); stats.Active != 2 || stats.QueueDepth != 1 {
+		t.Fatalf("cover cleanup must still count against the run cap: %+v", stats)
+	}
+}
 
 // Each link wants a single slot, even though the album read lists every
 // song. Hold the slots open so a series of short runs cannot pass this test.

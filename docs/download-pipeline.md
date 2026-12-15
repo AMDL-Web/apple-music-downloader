@@ -244,8 +244,9 @@ run in queue order. It overlaps up to three initial reads, bounded by both ceili
 Each unresolved run reserves a third of the current transfer window (rounded up);
 one-offs and lyrics/cover refreshes keep that reservation. Once an audio run plans,
 its actual outstanding quality slots replace the estimate, not the album's track
-count. Each persisted outcome frees demand, retaining a charge of one until the run
-exits. This lets a batch of independent one-song plans fill all 16 default slots
+count. Each persisted outcome frees demand. A run waiting only on artwork or album
+finalization counts against the run ceiling but no longer reserves a transfer.
+This lets a batch of independent one-song plans fill all 16 default slots
 without starting 16 large playlists. The estimate is not a transfer permit: a newly
 resolved plan can be larger, but all tracks still go through the shared pools.
 
@@ -276,6 +277,8 @@ ceiling is `D+X`.
 On a catalog HTTP 429 the shared request gate honours `Retry-After` for that upstream
 host (capped at 60 seconds) and normally retries a replayable request once. The
 catalog token bucket and per-account store pacing are separate from run admission.
+Queued display metadata competes at background priority. A running job joining a
+shared catalog lookup can promote that lookup instead of duplicating it.
 
 When several jobs compete for a full pool, permits go to the **earliest submitted**
 unfinished job, so jobs tend to complete one after another rather than all creeping
