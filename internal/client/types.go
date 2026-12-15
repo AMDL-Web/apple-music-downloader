@@ -103,17 +103,18 @@ type StorageProbeResult struct {
 
 // MediaCDNPreset is a tested route. The dns preset clears download.media_cdn_ip.
 type MediaCDNPreset struct {
-	ID          string    `json:"id"`
-	IPs         []string  `json:"ips"`
-	Value       string    `json:"value"`
-	Recommended bool      `json:"recommended,omitempty"`
-	PoolMBps    float64   `json:"pool_mbps,omitempty"`
-	Samples     []float64 `json:"samples_mbps,omitempty"`
-	Timeouts    []bool    `json:"sample_timeouts,omitempty"`
-	PeakMBps    float64   `json:"peak_mbps,omitempty"`
-	AvgMBps     float64   `json:"avg_mbps,omitempty"`
-	ColdMBps    float64   `json:"cold_mbps,omitempty"`
-	BestMS      int64     `json:"best_ms,omitempty"`
+	ValidationMBps []float64 `json:"validation_mbps,omitempty"`
+	ID             string    `json:"id"`
+	IPs            []string  `json:"ips"`
+	Value          string    `json:"value"`
+	Recommended    bool      `json:"recommended,omitempty"`
+	PoolMBps       float64   `json:"pool_mbps,omitempty"`
+	Samples        []float64 `json:"samples_mbps,omitempty"`
+	Timeouts       []bool    `json:"sample_timeouts,omitempty"`
+	PeakMBps       float64   `json:"peak_mbps,omitempty"`
+	AvgMBps        float64   `json:"avg_mbps,omitempty"`
+	ColdMBps       float64   `json:"cold_mbps,omitempty"`
+	BestMS         int64     `json:"best_ms,omitempty"`
 }
 
 // MediaCDNNodeResult is the measured result for one Apple media CDN edge IP.
@@ -136,6 +137,10 @@ type MediaCDNNodeResult struct {
 // /api/v1/config/media-cdn/optimize and POST
 // /api/v1/config/media-cdn/optimize/cancel.
 type MediaCDNOptimizeSnapshot struct {
+	CurrentValue     string               `json:"current_value,omitempty"`
+	Validation       string               `json:"validation,omitempty"`
+	ValidationTracks []string             `json:"validation_tracks,omitempty"`
+	ValidationBytes  int64                `json:"validation_bytes,omitempty"`
 	State            string               `json:"state"`
 	Phase            string               `json:"phase,omitempty"`
 	Done             int                  `json:"done,omitempty"`

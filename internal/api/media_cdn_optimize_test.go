@@ -181,6 +181,7 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		t.Fatalf("initial state = %q, want idle", snap.State)
 	}
 
+	srv.mediaCDNOpt.lookupDNS = func(context.Context) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.10")} }
 	srv.mediaCDNOpt.discover = func(_ context.Context, _ string) []mediaCDNCandidate {
 		return []mediaCDNCandidate{
 			{Addr: netip.MustParseAddr("221.231.47.26"), CNAME: "aod.itunes.apple.com.w.alikunlun.com.", Region: "CN", Configured: true},
@@ -241,6 +242,18 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		return 35
 	}
 
+	srv.mediaCDNOpt.resolveValidation = func(_ context.Context, _ uint64, hot, cold mediaCDNProbeAsset) []mediaCDNProbeAsset {
+		if hot.Label != "Hot Song · CN" || cold.Label != "Cold Track" {
+			return nil
+		}
+		return []mediaCDNProbeAsset{{Label: "Third"}, {Label: "Fourth"}, {Label: "Fifth"}, {Label: "Sixth"}}
+	}
+	srv.mediaCDNOpt.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 {
+		if len(ips) == 0 {
+			return 70
+		}
+		return 50
+	}
 	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{"current_value":"221.231.47.26"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST start status = %d, body = %s", rec.Code, rec.Body.String())
@@ -267,7 +280,7 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 	if snap.Nodes[0].IP != "36.156.19.195" || snap.Nodes[0].HotCache != "hit" || snap.Nodes[3].IP != "121.17.122.56" {
 		t.Fatalf("node ranking = %+v", snap.Nodes)
 	}
-	if len(snap.Presets) != 3 || snap.Presets[0].ID != "dns" || snap.Presets[0].Value != "" || !snap.Presets[0].Recommended || snap.Presets[0].PoolMBps != 51.2 {
+	if snap.Validation != "passed" || len(snap.Presets) != 3 || len(snap.Presets[0].ValidationMBps) != 2 || snap.Presets[0].ID != "dns" || snap.Presets[0].Value != "" || !snap.Presets[0].Recommended || snap.Presets[0].PoolMBps != 51.2 {
 		t.Fatalf("faster DNS should beat both the original and proposed pools: %+v", snap.Presets)
 	}
 	if snap.Nodes[2].ColdMBps != 24.8 || snap.Nodes[2].ColdCache != "miss" {
@@ -275,6 +288,14 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 	}
 	if snap.Nodes[1].ColdCache != "hit" || snap.Nodes[1].ColdMBps != 0 {
 		t.Fatalf("already cached sample counted as a cache miss: %+v", snap.Nodes[1])
+	}
+	srv.mediaCDNOpt.lookupDNS = func(context.Context) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.99")} }
+	if got := readCDNSnapshot(t, srv); got.State != "completed" {
+		t.Fatal("ordinary DNS rotation invalidated the measurement")
+	}
+	srv.mediaCDNOpt.lookupDNS = func(context.Context) []netip.Addr { return []netip.Addr{netip.MustParseAddr("203.0.113.11")} }
+	if got := readCDNSnapshot(t, srv); got.State != "stale" || got.Note != "dns_changed" || len(got.Presets) != 0 {
+		t.Fatal("recommended removing a pin after losing all measured DNS subnets", got)
 	}
 
 	// Verify RTT-only graceful fallback when probe asset lookup fails.

@@ -8233,6 +8233,138 @@ func (msgs Messages) CdnOptPhasePools() string {
 	return Catalog.Format(msgs.locale, "cdnOptPhasePools", nil)
 }
 
+// CdnOptChecking says "Checking the last result…"
+// in the language the app shows.
+func CdnOptChecking() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptChecking() })
+}
+
+// CdnOptChecking says "Checking the last result…"
+// in the language of msgs.
+func (msgs Messages) CdnOptChecking() string {
+	return Catalog.Format(msgs.locale, "cdnOptChecking", nil)
+}
+
+// CdnOptPhaseValidating says "Verifying routes with four tracks in parallel…"
+// in the language the app shows.
+func CdnOptPhaseValidating() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseValidating() })
+}
+
+// CdnOptPhaseValidating says "Verifying routes with four tracks in parallel…"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseValidating() string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseValidating", nil)
+}
+
+// CdnOptValidated says "At least 10% faster in both four-track trials"
+// in the language the app shows.
+func CdnOptValidated() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptValidated() })
+}
+
+// CdnOptValidated says "At least 10% faster in both four-track trials"
+// in the language of msgs.
+func (msgs Messages) CdnOptValidated() string {
+	return Catalog.Format(msgs.locale, "cdnOptValidated", nil)
+}
+
+// CdnOptRejected says "Four-track check found no consistent gain. Keep the original route."
+// in the language the app shows.
+func CdnOptRejected() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRejected() })
+}
+
+// CdnOptRejected says "Four-track check found no consistent gain. Keep the original route."
+// in the language of msgs.
+func (msgs Messages) CdnOptRejected() string {
+	return Catalog.Format(msgs.locale, "cdnOptRejected", nil)
+}
+
+// CdnOptUnavailable says "Four-track check incomplete. No switch recommended."
+// in the language the app shows.
+func CdnOptUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptUnavailable() })
+}
+
+// CdnOptUnavailable says "Four-track check incomplete. No switch recommended."
+// in the language of msgs.
+func (msgs Messages) CdnOptUnavailable() string {
+	return Catalog.Format(msgs.locale, "cdnOptUnavailable", nil)
+}
+
+// CdnOptParallel says "4 tracks"
+// in the language the app shows.
+func CdnOptParallel() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptParallel() })
+}
+
+// CdnOptParallel says "4 tracks"
+// in the language of msgs.
+func (msgs Messages) CdnOptParallel() string {
+	return Catalog.Format(msgs.locale, "cdnOptParallel", nil)
+}
+
+// CdnOptOffline says "Waiting for the backend network to reconnect…"
+// in the language the app shows.
+func CdnOptOffline() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptOffline() })
+}
+
+// CdnOptOffline says "Waiting for the backend network to reconnect…"
+// in the language of msgs.
+func (msgs Messages) CdnOptOffline() string {
+	return Catalog.Format(msgs.locale, "cdnOptOffline", nil)
+}
+
+// CdnOptDNSChanged says "Re-test before switching to system DNS."
+// in the language the app shows.
+func CdnOptDNSChanged() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptDNSChanged() })
+}
+
+// CdnOptDNSChanged says "Re-test before switching to system DNS."
+// in the language of msgs.
+func (msgs Messages) CdnOptDNSChanged() string {
+	return Catalog.Format(msgs.locale, "cdnOptDNSChanged", nil)
+}
+
+// CdnOptExpired says "Results expired. Re-test to refresh."
+// in the language the app shows.
+func CdnOptExpired() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptExpired() })
+}
+
+// CdnOptExpired says "Results expired. Re-test to refresh."
+// in the language of msgs.
+func (msgs Messages) CdnOptExpired() string {
+	return Catalog.Format(msgs.locale, "cdnOptExpired", nil)
+}
+
+// CdnOptChanged says "Backend network changed. Re-test to refresh."
+// in the language the app shows.
+func CdnOptChanged() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptChanged() })
+}
+
+// CdnOptChanged says "Backend network changed. Re-test to refresh."
+// in the language of msgs.
+func (msgs Messages) CdnOptChanged() string {
+	return Catalog.Format(msgs.locale, "cdnOptChanged", nil)
+}
+
+// CdnOptRestarting says "Network changed. Re-testing routes…"
+// in the language the app shows.
+func CdnOptRestarting() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRestarting() })
+}
+
+// CdnOptRestarting says "Network changed. Re-testing routes…"
+// in the language of msgs.
+func (msgs Messages) CdnOptRestarting() string {
+	return Catalog.Format(msgs.locale, "cdnOptRestarting", nil)
+}
+
 // CdnOptInconclusive says "Not enough samples to recommend a route"
 // in the language the app shows.
 func CdnOptInconclusive() string {

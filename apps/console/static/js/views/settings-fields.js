@@ -4,6 +4,7 @@
 
 import { html, useState, useReducer, useRef, useLayoutEffect, useEffect } from '../ui/preact.js';
 import { testNetworkConfig, getMediaCDNOptimize, startMediaCDNOptimize, cancelMediaCDNOptimize } from '../api.js';
+import { createMediaCDNOptimizer } from '../lib/media-cdn-optimizer.js';
 import { MediaCDNOptimizerDrawer } from './settings-cdn-optimizer.js';
 import { parseNumberInput, sameValue, createCustomSelectState, reduceCustomSelect, viewCustomSelect } from '../lib/settings-draft.js';
 import { valueLabel } from '../lib/settings.js';
@@ -43,58 +44,37 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
   const [probe, setProbe] = useState(null);
   const probeReq = useRef(0);
   const isMediaCDN = field.key === 'download.media_cdn_ip';
-  const [cdnOptOpen, setCdnOptOpen] = useState(false);
-  const [cdnOptSnap, setCdnOptSnap] = useState(null);
-  const [cdnOptErr, setCdnOptErr] = useState('');
-  const cdnOptRunning = Boolean(cdnOptSnap && cdnOptSnap.state === 'running');
+  const [cdn, setCDN] = useState({ open: false });
+  const cdnRef = useRef(null);
+  const latest = useRef(null);
+  if (isMediaCDN) {
+    latest.current = { cur, disabled: disabled || lockedBy, onChange };
+    if (!cdnRef.current) {
+      cdnRef.current = createMediaCDNOptimizer({
+        read: getMediaCDNOptimize,
+        start: startMediaCDNOptimize,
+        cancel: cancelMediaCDNOptimize,
+        input: () => latest.current.cur,
+        apply: (v) => {
+          if (latest.current.disabled) return;
+          setProbe(null);
+          latest.current.onChange(v);
+        },
+        publish: setCDN,
+      });
+    }
+  }
+  const optimizer = cdnRef.current;
   useEffect(() => {
-    if (!isMediaCDN || !cdnOptRunning) return undefined;
-    let alive = true;
-    const timer = setInterval(async () => {
-      try {
-        const next = await getMediaCDNOptimize();
-        if (alive) {
-          setCdnOptSnap(next);
-          setCdnOptErr('');
-        }
-      } catch {
-        // Keep polling transiently while active.
-      }
-    }, 250);
+    if (!isMediaCDN) return;
+    const visibility = () => optimizer.setVisible(!document.hidden);
+    visibility();
+    document.addEventListener('visibilitychange', visibility);
     return () => {
-      alive = false;
-      clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+      optimizer.dispose();
     };
-  }, [isMediaCDN, cdnOptRunning]);
-  const startCDNOptimize = async () => {
-    setCdnOptErr('');
-    setCdnOptSnap({ state: 'running', phase: 'discovering', presets: [], nodes: [] });
-    try {
-      const next = await startMediaCDNOptimize(cur);
-      setCdnOptSnap(next);
-    } catch (e) {
-      setCdnOptSnap(null);
-      setCdnOptErr((e && e.message) || 'Failed to start edge benchmark.');
-    }
-  };
-  const toggleCDNOptimize = async () => {
-    if (cdnOptOpen) {
-      if (cdnOptRunning) {
-        try {
-          const next = await cancelMediaCDNOptimize();
-          setCdnOptSnap(next);
-        } catch {
-          // Ignore cancel error on close.
-        }
-      }
-      setCdnOptOpen(false);
-      return;
-    }
-    setCdnOptOpen(true);
-    if (!cdnOptSnap || cdnOptSnap.state !== 'completed') {
-      await startCDNOptimize();
-    }
-  };
+  }, [isMediaCDN, optimizer]);
   const runProbe = async () => {
     const seq = ++probeReq.current;
     setProbe({ testing: true, value: cur });
@@ -128,7 +108,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
     onChange: handleChange,
     probing: Boolean(activeProbe && activeProbe.testing),
     onProbe: field.probeTarget ? runProbe : null,
-    cdnOpt: isMediaCDN ? { open: cdnOptOpen, running: cdnOptRunning, onToggle: toggleCDNOptimize } : null,
+    cdnOpt: isMediaCDN ? { open: cdn.open, running: cdn.snap?.state === 'running', onToggle: () => optimizer.toggle() } : null,
   };
   const grouped = GROUPED.has(field.type);
   const [expanded, setExpanded] = useState(false);
@@ -198,14 +178,15 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
       ${showKeys ? html`<code class="field-key">${field.key}</code>` : null}
     </div>
     ${tagList && !expanded ? null : disabled ? html`<fieldset class="field-control" disabled>${control(ctl)}</fieldset>` : html`<div class="field-control">${control(ctl)}</div>`}
-    ${isMediaCDN && cdnOptOpen
+    ${isMediaCDN && cdn.open
       ? html`<${MediaCDNOptimizerDrawer}
-          snap=${cdnOptSnap}
-          error=${cdnOptErr}
+          snap=${cdn.snap}
+          error=${cdn.error}
           currentValue=${cur}
           disabled=${Boolean(disabled || lock)}
-          onApply=${(val) => handleChange(val)}
-          onRetest=${startCDNOptimize}
+          onApply=${optimizer.choose}
+          onClear=${() => handleChange('')}
+          onRetest=${optimizer.test}
         />`
       : null}
     ${error ? html`<p class="field-error" id=${`${id}-error`} data-role="danger"><${Icon} name="circle-x" size="sm" /><span>${error}</span></p>` : null}

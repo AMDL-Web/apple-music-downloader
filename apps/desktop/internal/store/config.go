@@ -152,10 +152,64 @@ func (m *MediaCDNOptimizeState) Running() bool {
 	return m.Starting || m.Snapshot.State == "running"
 }
 
-// LoadMediaCDNOptimize reads GET /api/v1/config/media-cdn/optimize once.
-func (s *Store) LoadMediaCDNOptimize() {
+// Offline reports a temporary loss of all previously visible routes.
+func (m *MediaCDNOptimizeState) Offline() bool {
+	return m.Snapshot.State == "stale" && m.Snapshot.Note == "offline"
+}
+
+// OpenMediaCDNOptimize never displays a cached choice before checking the
+// backend. Reuse only results for the same input, including explicit DNS.
+func (s *Store) OpenMediaCDNOptimize(currentValue string) {
 	m := &s.Config.MediaCDNOptimize
-	if s.client == nil || m.Loading {
+	if m.Running() || s.client == nil {
+		return
+	}
+	if m.Snapshot.State != "completed" && !m.Offline() && m.Snapshot.State != "checking" {
+		s.StartMediaCDNOptimize(currentValue)
+		return
+	}
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{State: "checking"}
+	s.refreshMediaCDNOptimize(func(next client.MediaCDNOptimizeSnapshot) {
+		// The visible drawer owns the single retry after a network change.
+		if m.Offline() || next.State == "running" || (next.State == "stale" && next.Note == "network_changed") {
+			return
+		}
+		if next.State != "completed" || next.CurrentValue != currentValue {
+			s.StartMediaCDNOptimize(currentValue)
+		}
+	})
+}
+
+// CheckMediaCDNOptimize reads the current result without starting a new run.
+// A pending Apply is valid only for the exact measurement the user saw.
+func (s *Store) CheckMediaCDNOptimize(apply func()) {
+	m := &s.Config.MediaCDNOptimize
+	if m.Running() || (apply == nil && m.Loading) {
+		return
+	}
+	if m.Snapshot.State != "completed" && (apply != nil || !m.Offline()) {
+		return
+	}
+	stamp := m.Snapshot.MeasuredAt
+	s.refreshMediaCDNOptimize(func(next client.MediaCDNOptimizeSnapshot) {
+		if apply != nil && next.State == "completed" && stamp != nil && next.MeasuredAt != nil && next.MeasuredAt.Equal(*stamp) {
+			apply()
+		}
+	})
+}
+
+// DismissMediaCDNCheck drops a pending reopen or Apply on drawer close.
+func (s *Store) DismissMediaCDNCheck() {
+	m := &s.Config.MediaCDNOptimize
+	if m.Loading {
+		m.gen++
+		m.Loading = false
+	}
+}
+
+func (s *Store) refreshMediaCDNOptimize(then func(client.MediaCDNOptimizeSnapshot)) {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil {
 		return
 	}
 	m.Loading = true
@@ -165,12 +219,13 @@ func (s *Store) LoadMediaCDNOptimize() {
 	go func() {
 		snap, err := c.GetMediaCDNOptimize(ctx)
 		s.postIf(ctx, func() {
-			m.Loading = false
 			if m.gen != gen {
 				return
 			}
+			m.Loading = false
 			if err != nil {
 				m.Err = Reason(err)
+				m.Snapshot = client.MediaCDNOptimizeSnapshot{}
 			} else {
 				m.Snapshot = snap
 				m.Loaded = true
@@ -178,6 +233,7 @@ func (s *Store) LoadMediaCDNOptimize() {
 				if snap.State == "running" {
 					s.scheduleMediaCDNOptimizePoll(ctx)
 				}
+				then(snap)
 			}
 			s.markDirty(DirtyConfig)
 		})
@@ -191,7 +247,9 @@ func (s *Store) StartMediaCDNOptimize(currentValue string) {
 	if s.client == nil || m.Running() {
 		return
 	}
+	m.Loading = false
 	m.Starting = true
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{CurrentValue: currentValue}
 	m.Err = ""
 	m.gen++
 	gen := m.gen
@@ -200,10 +258,10 @@ func (s *Store) StartMediaCDNOptimize(currentValue string) {
 	go func() {
 		snap, err := c.StartMediaCDNOptimize(ctx, currentValue)
 		s.postIf(ctx, func() {
-			m.Starting = false
 			if m.gen != gen {
 				return
 			}
+			m.Starting = false
 			if err != nil {
 				m.Err = Reason(err)
 			} else {
@@ -226,7 +284,9 @@ func (s *Store) CancelMediaCDNOptimize() {
 		return
 	}
 	m.Starting = false
+	m.Loading = false
 	m.polling = false
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{State: "cancelled"}
 	m.gen++
 	gen := m.gen
 	c, ctx := s.client, s.ctx
@@ -263,13 +323,10 @@ func (s *Store) scheduleMediaCDNOptimizePoll(ctx context.Context) {
 		}
 		snap, err := c.GetMediaCDNOptimize(ctx)
 		s.postIf(ctx, func() {
-			m.polling = false
 			if m.gen != gen {
-				if m.Snapshot.State == "running" {
-					s.scheduleMediaCDNOptimizePoll(ctx)
-				}
 				return
 			}
+			m.polling = false
 			if err == nil {
 				m.Snapshot = snap
 				m.Loaded = true

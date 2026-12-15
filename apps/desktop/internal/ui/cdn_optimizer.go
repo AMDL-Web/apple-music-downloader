@@ -32,6 +32,15 @@ func (a *App) currentMediaCDNValue() string {
 }
 
 func (a *App) applyMediaCDNValue(val string) {
+	before := a.currentMediaCDNValue()
+	a.Store.CheckMediaCDNOptimize(func() {
+		if a.set.cdnOptOpen && a.Store.Config.LockedBy(mediaCDNConfigKey) == "" && before == a.currentMediaCDNValue() {
+			a.saveMediaCDNValue(val)
+		}
+	})
+}
+
+func (a *App) saveMediaCDNValue(val string) {
 	delete(a.set.edit.text, mediaCDNConfigKey)
 	delete(a.set.edit.errs, mediaCDNConfigKey)
 	a.Store.Config.ForgetRefusal(mediaCDNConfigKey)
@@ -132,14 +141,14 @@ func mediaCDNPresetTitle(id string) string {
 	}
 }
 
-func mediaCDNTrials(p client.MediaCDNPreset) string {
-	values := make([]string, len(p.Samples))
-	for i, v := range p.Samples {
+func mediaCDNTrials(samples []float64, timeouts []bool) string {
+	values := make([]string, len(samples))
+	for i, v := range samples {
 		values[i] = "—"
 		if v > 0 {
 			values[i] = fmt.Sprintf("%.1f", v)
 		}
-		if i < len(p.Timeouts) && p.Timeouts[i] {
+		if i < len(timeouts) && timeouts[i] {
 			values[i] += "*"
 		}
 	}
@@ -157,7 +166,7 @@ func mediaCDNTrialSummary(p client.MediaCDNPreset) {
 		if timeout {
 			text.Tooltip(locales.CdnOptTimeoutDetail())
 		}
-		mono(mediaCDNTrials(p), 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+		mono(mediaCDNTrials(p.Samples, p.Timeouts), 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 	})
 }
 
@@ -171,7 +180,9 @@ func mediaCDNProgressRatio(snap client.MediaCDNOptimizeSnapshot) float32 {
 	case "benchmarking_cold":
 		return 0.55 + 0.15*fraction
 	case "comparing_pools":
-		return 0.70 + 0.29*fraction
+		return 0.70 + 0.17*fraction
+	case "validating":
+		return 0.87 + 0.12*fraction
 	case "done":
 		return 1
 	default:
@@ -201,7 +212,7 @@ func mediaCDNColdInk(speed float64) style.Color {
 	}
 }
 
-func mediaCDNProbeTooltip(hotTrack, coldTrack string) string {
+func mediaCDNProbeTooltip(hotTrack, coldTrack string, validation []string) string {
 	var parts []string
 	if hotTrack != "" {
 		parts = append(parts, locales.CdnOptMetricHot()+": "+hotTrack)
@@ -209,7 +220,70 @@ func mediaCDNProbeTooltip(hotTrack, coldTrack string) string {
 	if coldTrack != "" {
 		parts = append(parts, locales.CdnOptMetricCold()+": "+coldTrack)
 	}
+	if len(validation) > 0 {
+		parts = append(parts, locales.CdnOptParallel()+" · "+strings.Join(validation, " / "))
+	}
 	return strings.Join(parts, "  ·  ")
+}
+
+// Check the backend only while the drawer is visible. The Store owns the
+// faster in-progress poll. Limit automatic retries so a flapping network
+// cannot turn an open drawer into a continuous bandwidth test.
+func (a *App) watchMediaCDNResults(open, off func() bool) {
+	c := ui.Current()
+	hidden := c.WindowHidden()
+	var cancel func()
+	var suspended bool
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	ui.OnCleanup(func() {
+		stop()
+		a.Store.DismissMediaCDNCheck()
+	})
+	ui.Effect(func() {
+		_ = a.sig.revConfig.Get()
+		m := &a.Store.Config.MediaCDNOptimize
+		if !open() || hidden.Get() || off() {
+			stop()
+			suspended = open()
+			a.Store.DismissMediaCDNCheck()
+			return
+		}
+		resumed := suspended
+		suspended = false
+		switch {
+		case m.Snapshot.State == "checking" && !m.Loading:
+			a.Store.OpenMediaCDNOptimize(a.currentMediaCDNValue())
+		case resumed && (m.Snapshot.State == "completed" || m.Offline()):
+			a.Store.CheckMediaCDNOptimize(nil)
+		case m.Snapshot.State == "completed" || m.Offline():
+			if cancel == nil {
+				every := 15 * time.Second
+				if m.Offline() {
+					every = 3 * time.Second
+				}
+				cancel = c.After(every, func() {
+					cancel = nil
+					a.Store.CheckMediaCDNOptimize(nil)
+				})
+			}
+		case m.Snapshot.State == "stale" && m.Snapshot.Note == "network_changed" && !a.set.cdnOptRetried:
+			stop()
+			cancel = c.After(500*time.Millisecond, func() {
+				cancel = nil
+				a.set.cdnOptRetried = true
+				a.set.cdnOptAlternativesOpen = false
+				a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
+				a.Sync()
+			})
+		default:
+			stop()
+		}
+	})
 }
 
 // mediaCDNOptimizerDrawer renders the flush in-place edge discovery, live
@@ -233,6 +307,8 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 		_ = a.sig.revConfig.Get()
 		return a.Store.Config.MediaCDNOptimize.Running()
 	}
+
+	a.watchMediaCDNResults(isOpen, off)
 
 	initOpen := float32(0)
 	if ui.Untrack(isOpen) {
@@ -430,19 +506,47 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 				return locales.CdnOptPhaseProbing()
 			case "comparing_pools":
 				return locales.CdnOptPhasePools()
+			case "validating":
+				return locales.CdnOptPhaseValidating()
 			case "benchmarking_cold":
 				if snap.CurrentIP != "" {
 					return locales.CdnOptPhaseBenchmarkingCold(snap.CurrentIP)
 				}
 				return locales.CdnOptPhaseProbing()
 			default:
+				if a.set.cdnOptRetried {
+					return locales.CdnOptRestarting()
+				}
 				return locales.CdnOptPhaseDiscovering()
 			}
+		case snap.State == "checking":
+			return locales.CdnOptChecking()
 		case errMsg != "":
 			return errMsg
 		case snap.State == "cancelled":
 			return locales.CdnOptCancelled()
+		case m.Offline():
+			return locales.CdnOptOffline()
+		case snap.State == "stale":
+			if snap.Note == "dns_changed" {
+				return locales.CdnOptDNSChanged()
+			}
+			if snap.Note == "expired" {
+				return locales.CdnOptExpired()
+			}
+			if !a.set.cdnOptRetried {
+				return locales.CdnOptRestarting()
+			}
+			return locales.CdnOptChanged()
 		case snap.State == "completed":
+			switch snap.Validation {
+			case "passed":
+				return locales.CdnOptValidated()
+			case "rejected":
+				return locales.CdnOptRejected()
+			case "unavailable":
+				return locales.CdnOptUnavailable()
+			}
 			if snap.Note == "inconclusive" {
 				return locales.CdnOptInconclusive()
 			}
@@ -480,9 +584,9 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 				hasErr:    m.Err != "" || snap.Error != "",
 				done:      snap.Done,
 				total:     snap.Total,
-				hasVal:    a.currentMediaCDNValue() != "" && !slices.ContainsFunc(snap.Presets, func(p client.MediaCDNPreset) bool { return p.ID == "dns" }),
+				hasVal:    snap.State != "stale" && !m.Loading && a.currentMediaCDNValue() != "" && !slices.ContainsFunc(snap.Presets, func(p client.MediaCDNPreset) bool { return p.ID == "dns" }),
 				isOff:     off(),
-				tip:       mediaCDNProbeTooltip(snap.HotTrack, snap.ColdTrack),
+				tip:       mediaCDNProbeTooltip(snap.HotTrack, snap.ColdTrack, snap.ValidationTracks),
 			}
 		}, func(hk headerKey) {
 			col := adaptiveInk.Muted
@@ -512,11 +616,12 @@ func (a *App) mediaCDNOptimizerHeader(off func() bool) {
 			} else {
 				if hk.hasVal && !hk.isOff {
 					button(buttonGhost, locales.CdnOptUseSystemDNS(), nil).Style(style.Height(28)).OnClick(func() {
-						a.applyMediaCDNValue("")
+						a.saveMediaCDNValue("")
 					})
 				}
 				buttonOff(buttonPlain, locales.CdnOptRetest(), nil, hk.isOff).Style(style.Height(28)).OnClick(func() {
 					a.set.cdnOptAlternativesOpen = false
+					a.set.cdnOptRetried = false
 					a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
 					a.Sync()
 				})
@@ -567,7 +672,7 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 				ps := presets()
 				var b strings.Builder
 				for _, p := range ps {
-					fmt.Fprintf(&b, "%s=%s/%g/%v/%v/%t;", p.ID, p.Value, p.PoolMBps, p.Samples, p.Timeouts, p.Recommended)
+					fmt.Fprintf(&b, "%s=%s/%g/%v/%v/%v/%t;", p.ID, p.Value, p.PoolMBps, p.Samples, p.Timeouts, p.ValidationMBps, p.Recommended)
 				}
 				return presetsKey{
 					sig:    b.String(),
@@ -641,6 +746,16 @@ func (a *App) mediaCDNOptimizerPresets(off func() bool, alternatives bool) {
 									ui.Text(label).Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
 								})
 								mediaCDNTrialSummary(preset)
+								if len(a.Store.Config.MediaCDNOptimize.Snapshot.ValidationTracks) > 0 {
+									rates := "—"
+									if len(preset.ValidationMBps) > 0 {
+										rates = mediaCDNTrials(preset.ValidationMBps, nil)
+									}
+									ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+										ui.Text(locales.CdnOptParallel()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+										mono(rates, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+									})
+								}
 							} else if preset.BestMS > 0 {
 								mono(strconv.FormatInt(preset.BestMS, 10)+" ms", 15).Style(style.TextColor(adaptiveInk.Fg))
 								ui.Text(locales.CdnOptPresetLatencyDesc()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
@@ -732,7 +847,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 						_ = a.sig.revSettingsForm.Get()
 						snap := a.Store.Config.MediaCDNOptimize.Snapshot
 						done := snap.Done
-						if snap.Phase == "comparing_pools" {
+						if snap.Phase == "comparing_pools" || snap.Phase == "validating" {
 							done = 0 // The per-edge measurements no longer change.
 						}
 						return nodesKey{
@@ -740,7 +855,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 							done:     done,
 							showCold: snap.ColdTested || snap.ColdTrack != "" || snap.Phase == "benchmarking_cold",
 							curVal:   a.currentMediaCDNValue(),
-							isOff:    off(),
+							isOff:    off() || snap.State != "completed",
 						}
 					}, func(nk nodesKey) {
 						nodes := a.Store.Config.MediaCDNOptimize.Snapshot.Nodes

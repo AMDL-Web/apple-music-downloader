@@ -455,12 +455,22 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				assertOneLineInBox(name, txt, 230, 11.5, 1.4)
 			}
 			for name, txt := range map[string]string{
-				"cdn-opt-compare":      locales.CdnOptPhasePools(),
-				"cdn-opt-keep":         locales.CdnOptKeep(),
-				"cdn-opt-inconclusive": locales.CdnOptInconclusive(),
-				"cdn-opt-summary":      locales.CdnOptSummary(12, 36),
-				"cdn-opt-rtt-only":     locales.CdnOptSummaryRTTOnly(12),
-				"cdn-opt-cancel":       locales.CdnOptCancelled(),
+				"cdn-opt-checking":        locales.CdnOptChecking(),
+				"cdn-opt-phasevalidating": locales.CdnOptPhaseValidating(),
+				"cdn-opt-validated":       locales.CdnOptValidated(),
+				"cdn-opt-rejected":        locales.CdnOptRejected(),
+				"cdn-opt-unavailable":     locales.CdnOptUnavailable(),
+				"cdn-opt-offline":         locales.CdnOptOffline(),
+				"cdn-opt-dns-changed":     locales.CdnOptDNSChanged(),
+				"cdn-opt-expired":         locales.CdnOptExpired(),
+				"cdn-opt-changed":         locales.CdnOptChanged(),
+				"cdn-opt-restarting":      locales.CdnOptRestarting(),
+				"cdn-opt-compare":         locales.CdnOptPhasePools(),
+				"cdn-opt-keep":            locales.CdnOptKeep(),
+				"cdn-opt-inconclusive":    locales.CdnOptInconclusive(),
+				"cdn-opt-summary":         locales.CdnOptSummary(12, 36),
+				"cdn-opt-rtt-only":        locales.CdnOptSummaryRTTOnly(12),
+				"cdn-opt-cancel":          locales.CdnOptCancelled(),
 			} {
 				assertOneLineInBox(name, txt, 520, 12.5, 1.4)
 			}

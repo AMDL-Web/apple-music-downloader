@@ -64,7 +64,9 @@ export function progressPct(snap) {
     case 'benchmarking_cold':
       return 55 + fraction * 15;
     case 'comparing_pools':
-      return 70 + fraction * 29;
+      return 70 + fraction * 17;
+    case 'validating':
+      return 87 + fraction * 12;
     case 'done':
       return 100;
     default:
@@ -96,7 +98,7 @@ function TrialSummary({ preset }) {
   </p>`;
 }
 
-export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, onApply, onRetest }) {
+export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, onApply, onClear, onRetest }) {
   const [expanded, setExpanded] = useState(null);
   const running = Boolean(snap && snap.state === 'running');
   const errMsg = error || (snap && snap.error) || '';
@@ -129,7 +131,11 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
   let statusText = 'Discovering edge nodes…';
   let statusRole = 'muted';
   if (running) {
-    if (snap.phase === 'probing') {
+    if (snap.phase === 'validating') {
+      statusText = 'Verifying routes with four tracks in parallel…';
+    } else if (snap.restarting) {
+      statusText = 'Network changed. Re-testing routes…';
+    } else if (snap.phase === 'probing') {
       statusText = 'Probing edge latency…';
     } else if (snap.phase === 'benchmarking') {
       statusText = snap.current_ip ? `Testing chart track · ${snap.current_ip}` : 'Probing edge latency…';
@@ -141,11 +147,25 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
   } else if (errMsg) {
     statusText = errMsg;
     statusRole = 'danger';
+  } else if (snap?.state === 'checking') {
+    statusText = 'Checking the last result…';
+  } else if (snap?.state === 'stale' && snap.note === 'offline') {
+    statusText = 'Waiting for the backend network to reconnect…';
+  } else if (snap?.state === 'stale' && snap.note === 'dns_changed') {
+    statusText = 'Re-test before switching to system DNS.';
+  } else if (snap?.state === 'stale') {
+    statusText = snap.note === 'expired' ? 'Results expired. Re-test to refresh.' : 'Backend network changed. Re-test to refresh.';
   } else if (snap && snap.state === 'cancelled') {
     statusText = 'Edge benchmark cancelled.';
   } else if (snap && snap.state === 'completed') {
     statusRole = 'strong';
-    if (snap.note === 'inconclusive') {
+    if (snap.validation === 'passed') {
+      statusText = 'At least 10% faster in both four-track trials';
+    } else if (snap.validation === 'rejected') {
+      statusText = 'Four-track check found no consistent gain. Keep the original route.';
+    } else if (snap.validation === 'unavailable') {
+      statusText = 'Four-track check incomplete. No switch recommended.';
+    } else if (snap.note === 'inconclusive') {
       statusText = 'Not enough samples to recommend a route';
     } else if (snap.note === 'keep') {
       statusText = 'No consistent 10% gain over the original route';
@@ -156,7 +176,11 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
     }
   }
 
-  const trackTip = [snap && snap.hot_track ? `Chart: ${snap.hot_track}` : '', snap && snap.cold_track ? `Second track: ${snap.cold_track}` : '']
+  const trackTip = [
+    snap?.hot_track ? `Chart · ${snap.hot_track}` : '',
+    snap?.cold_track ? `Second track · ${snap.cold_track}` : '',
+    snap?.validation_tracks?.join(' / '),
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -168,8 +192,8 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
           ? html`<span class="cdn-opt-frac mono">${snap.done || 0} / ${snap.total}</span>`
           : null
         : html`<div class="cdn-opt-header-actions">
-            ${currentValue && !disabled && !presets.some((p) => p.id === 'dns')
-              ? html`<${Button} variant="ghost" size="sm" onClick=${() => onApply('')}>Use system DNS</${Button}>`
+            ${currentValue && !disabled && !['checking', 'stale'].includes(snap?.state) && !presets.some((p) => p.id === 'dns')
+              ? html`<${Button} variant="ghost" size="sm" onClick=${onClear}>Use system DNS</${Button}>`
               : null}
             <${Button} variant="secondary" size="sm" disabled=${disabled} onClick=${retest}>Re-test</${Button}>
           </div>`}
@@ -199,7 +223,10 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                       </span>
                       <span class="cdn-opt-metric-k">${p.pool_mbps > 0 ? 'Median speed' : 'Too few samples'}</span>
                     </div>
-                    <${TrialSummary} preset=${p} />`
+                    <${TrialSummary} preset=${p} />
+                    ${snap.validation_tracks?.length
+                      ? html`<p class="cdn-opt-preset-desc">4 tracks <span class="mono">${p.validation_mbps?.map((v) => v.toFixed(1)).join(' / ') || '—'}</span></p>`
+                      : null}`
                 : html`<div class="cdn-opt-hero-metrics mono">${p.best_ms} ms</div>
                     <p class="cdn-opt-preset-desc">Download speed unverified</p>`}
               <code class="cdn-opt-preset-ips mono" title=${route}>${route}</code>
@@ -266,7 +293,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                       type="button"
                       class="cdn-opt-node"
                       data-selected=${selected ? '' : undefined}
-                      disabled=${disabled}
+                      disabled=${disabled || snap.state !== 'completed'}
                       onClick=${() => onApply(toggleCDNIP(currentValue, n.ip))}
                     >
                       <span class="cdn-opt-node-check">${selected ? html`<${Icon} name="check" size="sm" />` : null}</span>

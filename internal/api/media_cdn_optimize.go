@@ -31,6 +31,7 @@ const (
 	mediaCDNOptimizeStateIdle      = "idle"
 	mediaCDNOptimizeStateRunning   = "running"
 	mediaCDNOptimizeStateCompleted = "completed"
+	mediaCDNOptimizeStateStale     = "stale"
 	mediaCDNOptimizeStateCancelled = "cancelled"
 	mediaCDNOptimizeStateFailed    = "failed"
 
@@ -39,6 +40,7 @@ const (
 	mediaCDNOptimizePhaseBenchmarking     = "benchmarking"
 	mediaCDNOptimizePhaseBenchmarkingCold = "benchmarking_cold"
 	mediaCDNOptimizePhasePools            = "comparing_pools"
+	mediaCDNOptimizePhaseValidation       = "validating"
 	mediaCDNOptimizePhaseDone             = "done"
 
 	mediaCDNClassDomestic = "domestic_cdn"
@@ -84,6 +86,10 @@ type mediaCDNOptimizeRequest struct {
 // /api/v1/config/media-cdn/optimize and POST
 // /api/v1/config/media-cdn/optimize/cancel.
 type MediaCDNOptimizeSnapshot struct {
+	CurrentValue     string               `json:"current_value,omitempty"`
+	Validation       string               `json:"validation,omitempty"`
+	ValidationTracks []string             `json:"validation_tracks,omitempty"`
+	ValidationBytes  int64                `json:"validation_bytes,omitempty"`
 	State            string               `json:"state"`
 	Phase            string               `json:"phase,omitempty"`
 	Done             int                  `json:"done,omitempty"`
@@ -106,17 +112,18 @@ type MediaCDNOptimizeSnapshot struct {
 
 // MediaCDNPreset is a tested route. The dns preset clears download.media_cdn_ip.
 type MediaCDNPreset struct {
-	ID          string    `json:"id"`
-	IPs         []string  `json:"ips"`
-	Value       string    `json:"value"`
-	Recommended bool      `json:"recommended,omitempty"`
-	PoolMBps    float64   `json:"pool_mbps,omitempty"`
-	Samples     []float64 `json:"samples_mbps,omitempty"`
-	Timeouts    []bool    `json:"sample_timeouts,omitempty"`
-	PeakMBps    float64   `json:"peak_mbps,omitempty"`
-	AvgMBps     float64   `json:"avg_mbps,omitempty"`
-	ColdMBps    float64   `json:"cold_mbps,omitempty"`
-	BestMS      int64     `json:"best_ms,omitempty"`
+	ValidationMBps []float64 `json:"validation_mbps,omitempty"`
+	ID             string    `json:"id"`
+	IPs            []string  `json:"ips"`
+	Value          string    `json:"value"`
+	Recommended    bool      `json:"recommended,omitempty"`
+	PoolMBps       float64   `json:"pool_mbps,omitempty"`
+	Samples        []float64 `json:"samples_mbps,omitempty"`
+	Timeouts       []bool    `json:"sample_timeouts,omitempty"`
+	PeakMBps       float64   `json:"peak_mbps,omitempty"`
+	AvgMBps        float64   `json:"avg_mbps,omitempty"`
+	ColdMBps       float64   `json:"cold_mbps,omitempty"`
+	BestMS         int64     `json:"best_ms,omitempty"`
 }
 
 // MediaCDNNodeResult is the measured probe/throughput outcome for one edge IP.
@@ -144,6 +151,8 @@ type mediaCDNCandidate struct {
 }
 
 type mediaCDNProbeAsset struct {
+	TrackID    string
+	ISRC       string
 	URL        string
 	Host       string
 	Label      string
@@ -182,23 +191,33 @@ type mediaCDNChartCatalog interface {
 }
 
 type mediaCDNOptimizer struct {
-	mu          sync.Mutex
-	snap        MediaCDNOptimizeSnapshot
-	runID       uint64
-	coldSeq     uint64
-	cancel      context.CancelFunc
-	assetMu     sync.Mutex
-	hotAssets   map[string]mediaCDNProbeAsset
-	discover    func(ctx context.Context, currentValue string) []mediaCDNCandidate
-	triage      func(ctx context.Context, cand mediaCDNCandidate) mediaCDNTriageOutcome
-	resolveHot  func(ctx context.Context, preferCN bool) (mediaCDNProbeAsset, error)
-	resolveCold func(ctx context.Context, seq uint64) (mediaCDNProbeAsset, error)
-	benchPool   mediaCDNPoolBenchmark
-	bench       func(ctx context.Context, cand mediaCDNCandidate, asset mediaCDNProbeAsset, transferCap time.Duration) mediaCDNBenchOutcome
+	mu                sync.Mutex
+	snap              MediaCDNOptimizeSnapshot
+	runID             uint64
+	coldSeq           uint64
+	network           func(netip.Addr) mediaCDNNetwork
+	startedOn         mediaCDNNetwork
+	edge              netip.Addr
+	lookupDNS         func(context.Context) []netip.Addr
+	validatedDNS      []netip.Addr
+	networkCheckedAt  time.Time
+	resolveValidation func(context.Context, uint64, mediaCDNProbeAsset, mediaCDNProbeAsset) []mediaCDNProbeAsset
+	benchValidation   mediaCDNValidationBenchmark
+	cancel            context.CancelFunc
+	assetMu           sync.Mutex
+	hotAssets         map[string]mediaCDNProbeAsset
+	discover          func(ctx context.Context, currentValue string) []mediaCDNCandidate
+	triage            func(ctx context.Context, cand mediaCDNCandidate) mediaCDNTriageOutcome
+	resolveHot        func(ctx context.Context, preferCN bool) (mediaCDNProbeAsset, error)
+	resolveCold       func(ctx context.Context, seq uint64) (mediaCDNProbeAsset, error)
+	benchPool         mediaCDNPoolBenchmark
+	bench             func(ctx context.Context, cand mediaCDNCandidate, asset mediaCDNProbeAsset, transferCap time.Duration) mediaCDNBenchOutcome
 }
 
 func newMediaCDNOptimizer() *mediaCDNOptimizer {
 	return &mediaCDNOptimizer{
+		network:   currentMediaCDNNetwork,
+		lookupDNS: lookupMediaCDNDNS,
 		snap: MediaCDNOptimizeSnapshot{
 			State:   mediaCDNOptimizeStateIdle,
 			Presets: []MediaCDNPreset{},
@@ -214,6 +233,7 @@ func cloneMediaCDNOptimizeSnapshot(s MediaCDNOptimizeSnapshot) MediaCDNOptimizeS
 		t := *s.MeasuredAt
 		cp.MeasuredAt = &t
 	}
+	cp.ValidationTracks = slices.Clone(s.ValidationTracks)
 	cp.Presets = cloneMediaCDNPresets(s.Presets)
 	cp.Alternatives = cloneMediaCDNPresets(s.Alternatives)
 	cp.Nodes = slices.Clone(s.Nodes)
@@ -227,6 +247,7 @@ func cloneMediaCDNPresets(presets []MediaCDNPreset) []MediaCDNPreset {
 	out := make([]MediaCDNPreset, len(presets))
 	for i, p := range presets {
 		p.IPs = slices.Clone(p.IPs)
+		p.ValidationMBps = slices.Clone(p.ValidationMBps)
 		p.Samples = slices.Clone(p.Samples)
 		p.Timeouts = slices.Clone(p.Timeouts)
 		out[i] = p
@@ -234,15 +255,10 @@ func cloneMediaCDNPresets(presets []MediaCDNPreset) []MediaCDNPreset {
 	return out
 }
 
-func (o *mediaCDNOptimizer) snapshot() MediaCDNOptimizeSnapshot {
+func (o *mediaCDNOptimizer) cancelRun(now func() time.Time) MediaCDNOptimizeSnapshot {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return cloneMediaCDNOptimizeSnapshot(o.snap)
-}
-
-func (o *mediaCDNOptimizer) cancelRun() MediaCDNOptimizeSnapshot {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.invalidateIfStale(now(), false)
 	if o.snap.State == mediaCDNOptimizeStateRunning {
 		if o.cancel != nil {
 			o.cancel()
@@ -254,12 +270,13 @@ func (o *mediaCDNOptimizer) cancelRun() MediaCDNOptimizeSnapshot {
 	return cloneMediaCDNOptimizeSnapshot(o.snap)
 }
 
-func (s *Server) getMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.mediaCDNOpt.snapshot())
+func (s *Server) getMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.mediaCDNOpt.snapshot(r.Context(), s.mediaCDNNow))
 }
 
 func (s *Server) cancelMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.mediaCDNOpt.cancelRun())
+	writeJSON(w, http.StatusOK, s.mediaCDNOpt.cancelRun(s.mediaCDNNow))
 }
 
 func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
@@ -278,12 +295,22 @@ func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
 
 	opt := s.mediaCDNOpt
 	opt.mu.Lock()
+	opt.invalidateIfStale(s.mediaCDNNow(), true)
 	if opt.snap.State == mediaCDNOptimizeStateRunning {
 		snap := cloneMediaCDNOptimizeSnapshot(opt.snap)
 		opt.mu.Unlock()
 		writeJSON(w, http.StatusAccepted, snap)
 		return
 	}
+	opt.validatedDNS = nil
+	opt.edge, opt.startedOn.edge = netip.Addr{}, netip.Addr{}
+	network := opt.network(opt.edge)
+	if network != opt.startedOn || opt.snap.State == mediaCDNOptimizeStateStale {
+		opt.assetMu.Lock()
+		clear(opt.hotAssets)
+		opt.assetMu.Unlock()
+	}
+	opt.startedOn, opt.networkCheckedAt = network, s.mediaCDNNow()
 	opt.runID++
 	opt.coldSeq++
 	runID := opt.runID
@@ -295,10 +322,11 @@ func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(parentCtx, mediaCDNOptimizeTotalTimeout)
 	opt.cancel = cancel
 	opt.snap = MediaCDNOptimizeSnapshot{
-		State:   mediaCDNOptimizeStateRunning,
-		Phase:   mediaCDNOptimizePhaseDiscovering,
-		Presets: []MediaCDNPreset{},
-		Nodes:   []MediaCDNNodeResult{},
+		CurrentValue: currentVal,
+		State:        mediaCDNOptimizeStateRunning,
+		Phase:        mediaCDNOptimizePhaseDiscovering,
+		Presets:      []MediaCDNPreset{},
+		Nodes:        []MediaCDNNodeResult{},
 	}
 	snap := cloneMediaCDNOptimizeSnapshot(opt.snap)
 	opt.mu.Unlock()
@@ -323,6 +351,9 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 		opt.mu.Lock()
 		defer opt.mu.Unlock()
 		if opt.runID != runID || opt.snap.State != mediaCDNOptimizeStateRunning {
+			return
+		}
+		if opt.invalidateIfStale(s.mediaCDNNow(), true) {
 			return
 		}
 		opt.cancel = nil
@@ -482,6 +513,12 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 
 	// Stage 2a: Sequential Hot-Cache Range throughput test on up to 12 balanced finalists.
 	finalists := selectMediaCDNFinalists(reachable)
+	if !update(func(_ *MediaCDNOptimizeSnapshot) {
+		opt.edge = finalists[0].cand.Addr
+		opt.startedOn.edge = opt.network(opt.edge).edge
+	}) {
+		return
+	}
 	measured := make([]MediaCDNNodeResult, 0, len(finalists))
 	candByIP := make(map[string]mediaCDNCandidate, len(finalists))
 	for _, f := range finalists {
@@ -635,6 +672,7 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 		}
 	}
 
+	var validation mediaCDNValidation
 	presets := synthesizeMediaCDNPresets(measured, throughputTested, coldTested)
 	if throughputTested {
 		// Reserve the second track for the per-edge MISS measurements. With
@@ -654,20 +692,43 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 			note = "inconclusive"
 		} else if presets[0].ID == mediaCDNPresetCurrent || (currentVal == "" && presets[0].ID == mediaCDNPresetDNS) {
 			note = "keep"
+		} else {
+			validation = s.validateMediaCDNSwitch(ctx, coldSeq, hotAsset, coldAsset, presets, func(done, total int) {
+				update(func(sn *MediaCDNOptimizeSnapshot) {
+					sn.Phase = mediaCDNOptimizePhaseValidation
+					sn.Done, sn.Total = done, total
+				})
+			})
+			if ctx.Err() != nil {
+				finishErr("")
+				return
+			}
+			switch validation.status {
+			case "rejected":
+				note = "keep"
+			case "unavailable":
+				note = "inconclusive"
+			}
 		}
 	}
-	now := time.Now().UTC()
-	if s.now != nil {
-		now = s.now().UTC()
-	}
-
 	opt.mu.Lock()
 	defer opt.mu.Unlock()
+	now := s.mediaCDNNow()
 	if opt.runID != runID || opt.snap.State != mediaCDNOptimizeStateRunning {
 		return
 	}
+	if opt.invalidateIfStale(now, true) {
+		return
+	}
 	opt.cancel = nil
+	if validation.status == "passed" {
+		opt.validatedDNS = validation.dns
+	}
 	opt.snap = MediaCDNOptimizeSnapshot{
+		CurrentValue:     currentVal,
+		Validation:       validation.status,
+		ValidationTracks: validation.tracks,
+		ValidationBytes:  validation.target,
 		State:            mediaCDNOptimizeStateCompleted,
 		Phase:            mediaCDNOptimizePhaseDone,
 		Done:             len(measured),
@@ -1104,7 +1165,7 @@ func resolveHLSMediaURI(ctx context.Context, masterURL string, preferStandardLos
 		return "", "", errors.New("invalid probe asset URL")
 	}
 	if minSize > 0 && shortMediaCDNObject(mediaPL, mediaURI, minSize) {
-		return "", "", errors.New("chart track too small for segmented downloads")
+		return "", "", errors.New("track too small for segmented downloads")
 	}
 	return mediaURI, parsed.Hostname(), nil
 }
@@ -1204,10 +1265,13 @@ func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, preferCN bool
 		}
 		asset := mediaCDNProbeAsset{
 			URL: uri, Host: host, Label: label, Storefront: pickedSF,
+			TrackID: song.ID, ISRC: song.ISRC,
 			RangeLen: mediaCDNBenchmarkRangeBytes, FetchedAt: time.Now(),
 		}
 		opt.assetMu.Lock()
-		opt.hotAssets[pickedSF] = asset
+		if ctx.Err() == nil {
+			opt.hotAssets[pickedSF] = asset
+		}
 		opt.assetMu.Unlock()
 		return asset, nil
 	}
@@ -1226,6 +1290,10 @@ var mediaCDNColdSearchQueries = []string{
 }
 
 func (s *Server) resolveMediaCDNColdProbeAsset(ctx context.Context, seq uint64) (mediaCDNProbeAsset, error) {
+	return s.resolveMediaCDNCatalogAsset(ctx, seq, 0)
+}
+
+func (s *Server) resolveMediaCDNCatalogAsset(ctx context.Context, seq uint64, minSize int64, exclude ...mediaCDNProbeAsset) (mediaCDNProbeAsset, error) {
 	if s.catalog == nil {
 		return mediaCDNProbeAsset{}, errors.New("catalog service unavailable")
 	}
@@ -1241,8 +1309,8 @@ func (s *Server) resolveMediaCDNColdProbeAsset(ctx context.Context, seq uint64) 
 	qIdx := int(seq % uint64(len(mediaCDNColdSearchQueries)))
 	offset := int((seq/uint64(len(mediaCDNColdSearchQueries)))%3) * 10
 
-	var pickedSong applemusic.Song
-	for attempt := 0; attempt < 2 && pickedSong.EnhancedHLS == ""; attempt++ {
+	var lastErr error
+	for attempt := 0; attempt < 2 && ctx.Err() == nil; attempt++ {
 		term := mediaCDNColdSearchQueries[(qIdx+attempt)%len(mediaCDNColdSearchQueries)]
 		res, err := s.catalog.Search(ctx, sf, term, []applemusic.SearchType{applemusic.SearchSongs}, 12, offset, "")
 		if err != nil {
@@ -1264,36 +1332,41 @@ func (s *Server) resolveMediaCDNColdProbeAsset(ctx context.Context, seq uint64) 
 				}
 			}
 		}
-		for i := 0; i < len(cands) && i < 3; i++ {
-			cand := cands[i]
-			if strings.TrimSpace(cand.EnhancedHLS) != "" {
-				pickedSong = cand
-				break
+		for _, song := range cands[:min(len(cands), 3)] {
+			if err := ctx.Err(); err != nil {
+				return mediaCDNProbeAsset{}, err
 			}
-			full, err := s.catalog.SongMetadata(ctx, sf, cand.ID)
-			if err == nil && strings.TrimSpace(full.EnhancedHLS) != "" {
-				pickedSong = full
-				break
+			if strings.TrimSpace(song.EnhancedHLS) == "" {
+				full, err := s.catalog.SongMetadata(ctx, sf, song.ID)
+				if err != nil || strings.TrimSpace(full.EnhancedHLS) == "" {
+					continue
+				}
+				song = full
+			}
+			// A long recording can still compress below the segmentation
+			// threshold. Try the next candidate within the same deadline.
+			uri, host, err := resolveHLSMediaURI(ctx, strings.TrimSpace(song.EnhancedHLS), false, minSize)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			asset := mediaCDNProbeAsset{
+				URL: uri, Host: host, TrackID: song.ID, ISRC: song.ISRC,
+				Label: strings.TrimSpace(song.Name), Storefront: sf,
+				RangeStart: mediaCDNColdRangeOffset, RangeLen: mediaCDNColdRangeBytes, FetchedAt: time.Now(),
+			}
+			if validMediaCDNAsset(asset) && !asset.duplicates(exclude) {
+				return asset, nil
 			}
 		}
 	}
-	if pickedSong.EnhancedHLS == "" {
-		return mediaCDNProbeAsset{}, errors.New("no cold catalog probe track available")
+	if ctx.Err() != nil {
+		return mediaCDNProbeAsset{}, ctx.Err()
 	}
-
-	mediaURI, host, err := resolveHLSMediaURI(ctx, strings.TrimSpace(pickedSong.EnhancedHLS), false, 0)
-	if err != nil {
-		return mediaCDNProbeAsset{}, err
+	if lastErr == nil {
+		lastErr = errors.New("no suitable catalog probe track available")
 	}
-	return mediaCDNProbeAsset{
-		URL:        mediaURI,
-		Host:       host,
-		Label:      strings.TrimSpace(pickedSong.Name),
-		Storefront: sf,
-		RangeStart: mediaCDNColdRangeOffset,
-		RangeLen:   mediaCDNColdRangeBytes,
-		FetchedAt:  time.Now(),
-	}, nil
+	return mediaCDNProbeAsset{}, lastErr
 }
 
 func defaultBenchmarkMediaCDNNode(ctx context.Context, cand mediaCDNCandidate, asset mediaCDNProbeAsset, transferCap time.Duration) mediaCDNBenchOutcome {

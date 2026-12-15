@@ -74,6 +74,7 @@ type settingsForm struct {
 	// cdnOptOpen expands the inline Apple media CDN edge optimizer drawer
 	// beneath download.media_cdn_ip; cdnOptNodesOpen expands the raw node table.
 	cdnOptOpen             bool
+	cdnOptRetried          bool
 	cdnOptNodesOpen        bool
 	cdnOptAlternativesOpen bool
 	// Diagnostic bundle export state in Settings -> Logs.

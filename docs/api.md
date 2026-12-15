@@ -1025,20 +1025,37 @@ DNS even when IPs are saved. Invalid drafts return `422 invalid_config`. Poll
 `POST /api/v1/config/media-cdn/optimize/cancel` to stop. None of these calls save
 settings.
 
-During `comparing_pools`, `done` and `total` count individual trials across all
-routes. Completed `presets` show up to three routes, keeping the original input
-and DNS visible. Optional `alternatives` lists other measured routes by descending
-median speed. Each measured route reports three chronological `samples_mbps`,
+During `comparing_pools` and `validating`, `done` and `total` count trials across
+all routes in the current phase. Completed `presets` show up to three routes,
+keeping the original input and DNS visible. Optional `alternatives` lists other
+measured routes by descending median speed. Each measured route reports three
+chronological `samples_mbps`,
 their median `pool_mbps` in MiB/s (including connection setup), and matching
 `sample_timeouts` flags. A timed-out sample with at least 1 MiB received
 retains its measured rate. Smaller partial samples and errors count as zero.
 Controls with fewer than two usable trials keep their samples and omit the
-median. The `dns` route has an empty
-`value` and `ips` array. Apply a route by sending its `value` as
-`download.media_cdn_ip` to the regular config PUT. The note `keep` means the
-original route won. The notes `rtt_only` and `inconclusive` mean no switch could be
-recommended. See [configuration.md](configuration.md#media-cdn-auto-pick) for
-the comparison rules and traffic budget.
+median. The `dns` route has an empty `value` and `ips` array. The snapshot's
+`current_value` identifies the original input and is omitted for DNS.
+
+Only a proposed change triggers `validating`. Each participating route reports
+its completed four-track trials in `validation_mbps` (aggregate MiB/s, in
+round order). The snapshot includes the recording names in `validation_tracks`
+and the per-track target in `validation_bytes` when available. A switch requires
+`validation: passed`. A `rejected` result retains the original route. An
+`unavailable` result leaves all choices unendorsed. The note `keep` means the
+original route was retained. The notes `rtt_only` and `inconclusive` mean no
+switch could be recommended.
+
+Read the snapshot again before applying a result. Check for `completed` with
+the same `measured_at` and an unchanged input. After 15 minutes or a detected
+backend network change, GET returns `stale` with empty choices and a note of
+`expired`, `network_changed` or `offline`. A suggestion to remove pinned IPs also
+becomes `stale` with `dns_changed` if the backend cannot confirm any validated
+DNS subnet. This warrants a manual retest. After `offline`, wait for GET to
+report `network_changed` before restarting. A fresh POST starts a new run.
+To apply a choice, send its `value` as `download.media_cdn_ip` to the regular
+config PUT. See [configuration.md](configuration.md#media-cdn-auto-pick)
+for the comparison rules and traffic budget.
 
 `GET /api/v1/config` returns every key except the startup-only `server.listen` and
 `database.path`, and has no side effects: runtime keys as they run,

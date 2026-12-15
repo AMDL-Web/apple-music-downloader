@@ -194,10 +194,20 @@ var errPoolSampleComplete = errors.New("CDN sample complete")
 // disposable checkpoint instead. Stop on aggregate progress across streams,
 // not bytes flushed in file order. Never retain media or log signed URLs.
 func benchmarkMediaCDNPool(ctx context.Context, asset mediaCDNProbeAsset, ips []netip.Addr, target int64) float64 {
-	u, err := url.Parse(asset.URL)
-	if err != nil || u.Scheme != "https" || !slices.Contains(cdnhttp.DefaultMediaCDNHosts(), u.Hostname()) {
+	if !validMediaCDNAsset(asset) {
 		return 0
 	}
+	client, closeIdle := mediaCDNPoolClient(ips)
+	defer closeIdle()
+	return sampleMediaCDNPool(ctx, client, asset.URL, target)
+}
+
+func validMediaCDNAsset(asset mediaCDNProbeAsset) bool {
+	u, err := url.Parse(asset.URL)
+	return err == nil && u.Scheme == "https" && slices.Contains(cdnhttp.DefaultMediaCDNHosts(), u.Hostname())
+}
+
+func mediaCDNPoolClient(ips []netip.Addr) (*http.Client, func()) {
 	edge := cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
 		MaxParallel:           cdnhttp.DefaultPerTrackSegments,
 		PinnedIPs:             func() []netip.Addr { return ips },
@@ -205,13 +215,23 @@ func benchmarkMediaCDNPool(ctx context.Context, asset mediaCDNProbeAsset, ips []
 		TLSHandshakeTimeout:   mediaCDNBenchmarkDialTimeout,
 		ResponseHeaderTimeout: mediaCDNBenchmarkDialTimeout,
 	})
-	defer edge.CloseIdleConnections()
 	client := edge.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return sampleMediaCDNPool(ctx, client, asset.URL, target)
+	return client, edge.CloseIdleConnections
+}
+
+func mediaCDNSampler(client *http.Client, target int64) *cdnhttp.SegmentedDownloader {
+	return cdnhttp.NewSegmentedDownloader(cdnhttp.SegmentedOptions{
+		Client: client, ChunkBytes: target / cdnhttp.DefaultPerTrackSegments,
+		SyncEvery: -1,
+	})
 }
 
 func sampleMediaCDNPool(ctx context.Context, client *http.Client, uri string, target int64) float64 {
+	return sampleMediaCDNTrack(ctx, mediaCDNSampler(client, target), uri, target)
+}
+
+func sampleMediaCDNTrack(ctx context.Context, dl *cdnhttp.SegmentedDownloader, uri string, target int64) float64 {
 	dir, err := os.MkdirTemp("", "amdl-cdn-")
 	if err != nil {
 		slog.Warn("creating CDN benchmark checkpoint", "error", err)
@@ -222,10 +242,6 @@ func sampleMediaCDNPool(ctx context.Context, client *http.Client, uri string, ta
 			slog.Warn("removing CDN benchmark checkpoint", "error", err)
 		}
 	}()
-	dl := cdnhttp.NewSegmentedDownloader(cdnhttp.SegmentedOptions{
-		Client: client, ChunkBytes: target / cdnhttp.DefaultPerTrackSegments,
-		SyncEvery: -1,
-	})
 	trial, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	// OnProgress is serialized by the downloader and includes out-of-order

@@ -298,13 +298,17 @@ func TestMediaCDNHotTrackSkipsSmallObject(t *testing.T) {
 	}))
 	defer ts.Close()
 	catalog := &fakeCatalog{t: t, search: &applemusic.SearchResults{Songs: []applemusic.Song{
-		{Name: "Quiet", EnhancedHLS: ts.URL + "/small", DurationInMillis: 240000},
-		{Name: "Full", EnhancedHLS: ts.URL + "/large", DurationInMillis: 180000},
+		{ID: "1", Name: "Quiet", EnhancedHLS: ts.URL + "/small", DurationInMillis: 240000},
+		{ID: "2", Name: "Full", EnhancedHLS: ts.URL + "/large", DurationInMillis: 240000},
 	}}}
 	s := newServer(t, Deps{Catalog: catalog})
 	got, err := s.resolveMediaCDNHotProbeAsset(t.Context(), true)
 	if err != nil || got.URL != "https://aod.itunes.apple.com/large.m3u8.mp4" {
 		t.Fatalf("did not skip the short media object: %q, %v", got.Label, err)
+	}
+	other, err := s.resolveMediaCDNCatalogAsset(t.Context(), 2, 16<<20)
+	if err != nil || other.TrackID != "2" || other.URL != got.URL {
+		t.Fatalf("catalog selection stopped at the first undersized object: %q, %v", other.Label, err)
 	}
 }
 

@@ -207,17 +207,41 @@ the bytes received over the entire elapsed time, including connection setup.
 Smaller partial transfers and errors count as zero. A partial trial cannot
 win a paired round against a completed transfer.
 
-A switch requires three usable trials, at least a 10% gain in median speed
+A candidate needs three usable trials, at least a 10% gain in median speed
 and in two paired rounds, and less total time for equal amounts of data.
 A fixed route must beat both the original input and DNS. Among qualifying
-routes, the lowest total time wins. Open **Other routes** to inspect or apply
-additional results. Testing leaves settings unchanged. Applying **System DNS**
-clears the IP field.
+routes, the lowest total time wins the first stage.
 
-With seven routes the nominal maximum is 348 MiB including the initial edge
-samples. Retries, in-flight data and protocol overhead can add traffic.
-Temporary download checkpoints are removed after each trial. Results reflect
-the current network and cache state. Retest when either changes.
+Before suggesting a change, Auto-pick compares the winner with the original
+route and DNS on four different recordings (two chart tracks and two catalog
+tracks). Each route downloads all four in parallel, sharing the downloader's
+normal limits. Each trial measures the time until all four reach the same
+target of 1–4 MiB per track. The second round reverses the route order. A
+switch requires a gain of at least 10% against each distinct control in
+**both** rounds. Missing tracks, errors and four-second trial timeouts
+leave the result inconclusive. **Other routes** still offers manual choices.
+
+Results expire after 15 minutes. The open panel checks the backend's network
+every 15 seconds after completion and again before applying a choice. A
+change of outgoing address on the default routes or the path to a measured
+edge invalidates the result. The edge stays fixed for this check so DNS
+rotation alone cannot trigger a retest. The visible panel retries once
+after a network change, waiting for a route if connectivity drops. Further
+changes or expiry prompt a manual retest. Reopening the panel checks the previous
+result and retests if needed. A change behind the same router may be
+invisible, so retest if performance changes.
+
+Testing leaves saved settings unchanged. Applying **System DNS** clears the
+IP field. When that change wins, the backend rechecks DNS before offering
+the result. If it cannot confirm any of the validated subnets, it withdraws
+the suggestion and prompts a manual retest. Other results survive normal
+DNS rotation.
+
+With seven routes, the nominal maximum per run is 348 MiB for
+the initial samples and first stage plus up to 96 MiB for the four-track
+check (444 MiB total). A retry is a separate run. Retries, in-flight data
+and protocol overhead can add traffic. Temporary download checkpoints are
+removed after each trial.
 
 ## Simulate mode
 

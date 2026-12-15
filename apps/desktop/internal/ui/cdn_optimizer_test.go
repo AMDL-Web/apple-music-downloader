@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"encoding/json"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -8,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -227,7 +231,7 @@ func TestMediaCDNExplicitDNSAndPoolProgress(t *testing.T) {
 		t.Fatal("equivalent pools must have the same applied state")
 	}
 	last := float32(0)
-	for _, phase := range []string{"probing", "benchmarking", "benchmarking_cold", "comparing_pools"} {
+	for _, phase := range []string{"probing", "benchmarking", "benchmarking_cold", "comparing_pools", "validating"} {
 		for i := 0; i <= 6; i++ {
 			progress := mediaCDNProgressRatio(client.MediaCDNOptimizeSnapshot{Phase: phase, Done: i, Total: 6})
 			if progress < last-0.0001 || progress >= 1 || (i > 0 && progress <= last) {
@@ -235,5 +239,54 @@ func TestMediaCDNExplicitDNSAndPoolProgress(t *testing.T) {
 			}
 			last = progress
 		}
+	}
+}
+
+func TestMediaCDNVisibleNetworkRetest(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const path = "/api/v1/config/media-cdn/optimize"
+	var starts atomic.Int32
+	a, until := demoOver(t, map[string]http.HandlerFunc{
+		"GET " + path: func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, 200, map[string]any{"state": "stale", "note": "network_changed"})
+		},
+		"POST " + path: func(w http.ResponseWriter, r *http.Request) {
+			var draft struct {
+				Value string `json:"current_value"`
+			}
+			if json.NewDecoder(r.Body).Decode(&draft) != nil || draft.Value != "192.0.2.19" {
+				http.Error(w, "wrong draft", 400)
+				return
+			}
+			starts.Add(1)
+			testkit.Reply(w, 202, map[string]any{"state": "running", "phase": "discovering"})
+		},
+	})
+	a.ensureSignals()
+	a.set.cdnOptOpen = true
+	a.set.edit.text = map[string]string{mediaCDNConfigKey: "192.0.2.19"}
+	m := &a.Store.Config.MediaCDNOptimize
+	now := time.Now()
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{State: "completed", MeasuredAt: &now, Presets: []client.MediaCDNPreset{{ID: "dns", Recommended: true}}}
+	tt := stillTester(func() {
+		ui.Column().Style(style.Width(820)).Children(func() {
+			a.mediaCDNOptimizerDrawer(func() bool { return false })
+		})
+	}, 860, 560)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(16 * time.Second)
+	until(func() bool { return m.Snapshot.State == "stale" || m.Err != "" })
+	tt.Frame()
+	if m.Err != "" || tt.HasExactText(locales.CdnOptApply()) {
+		t.Fatalf("obsolete choices visible: %+v", m)
+	}
+	tt.Advance(time.Second)
+	until(func() bool { return (!m.Running() && starts.Load() == 1) || m.Err != "" })
+	tt.Frame()
+	tt.Advance(time.Minute)
+	if m.Err != "" || m.Snapshot.State != "stale" || m.Running() || starts.Load() != 1 || a.currentMediaCDNValue() != "192.0.2.19" {
+		t.Fatalf("repeated network flaps must not loop or overwrite the draft: starts=%d state=%+v", starts.Load(), m)
 	}
 }

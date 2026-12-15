@@ -673,7 +673,8 @@ paths:
       description: >-
         Returns the state, live progress, benchmarked edge nodes, and synthesized
         routes for download.media_cdn_ip. The dns route uses an empty value.
-        A recommendation requires measured pool performance. No settings are saved.
+        A network change or a result age of 15 minutes returns stale with no
+        choices. Start a new run to measure again. No settings are saved.
       operationId: getMediaCDNOptimize
       responses:
         '200':
@@ -692,7 +693,9 @@ paths:
         transfers, then compares system DNS, the original setting and proposed
         pools with three interleaved segmented trials on the same chart track.
         Switching requires at least a 10% gain in the median and in two paired
-        trials, plus less time to transfer equal amounts of data.
+        trials, plus less time to transfer equal amounts of data. A proposed
+        change must also beat the original route and DNS by at least 10% in
+        both rounds of a separate check with four other tracks in parallel.
       operationId: startMediaCDNOptimize
       requestBody:
         required: false
@@ -5693,6 +5696,13 @@ components:
           maxItems: 3
           items:
             type: boolean
+        validation_mbps:
+          type: array
+          description: Completed four-track trials in MiB/s through the slower track, in chronological order.
+          maxItems: 2
+          items:
+            type: number
+            minimum: 0
         peak_mbps:
           type: number
           description: Fastest individual edge in the proposal, in MiB/s.
@@ -5745,10 +5755,28 @@ components:
       properties:
         state:
           type: string
-          enum: [idle, running, completed, cancelled, failed]
+          enum: [idle, running, completed, cancelled, failed, stale]
+        current_value:
+          type: string
+          description: Original input for this run. Empty or omitted for system DNS.
+        validation:
+          type: string
+          enum: [passed, rejected, unavailable]
+          description: Independent check of a proposed switch. Omitted if the short trials did not select a challenger.
+        validation_tracks:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: string
+        validation_bytes:
+          type: integer
+          description: Target bytes per track per validation trial.
+          minimum: 1048576
+          maximum: 4194304
         phase:
           type: string
-          enum: [discovering, probing, benchmarking, benchmarking_cold, comparing_pools, done]
+          enum: [discovering, probing, benchmarking, benchmarking_cold, comparing_pools, validating, done]
         done:
           type: integer
           minimum: 0
@@ -5780,6 +5808,7 @@ components:
           format: date-time
         note:
           type: string
+          description: Stale snapshots report network_changed, offline, expired or dns_changed. Completed runs can report keep, inconclusive or rtt_only.
         error:
           type: string
         presets:

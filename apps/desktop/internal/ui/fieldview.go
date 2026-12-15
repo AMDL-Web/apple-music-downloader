@@ -862,6 +862,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 				}
 				buttonRooms(buttonPlain, verb, nil, bk.isOff, locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()).Style(style.Height(32)).OnClick(func() {
 					if a.set.cdnOptOpen {
+						a.Store.DismissMediaCDNCheck()
 						if cf.MediaCDNOptimize.Running() {
 							a.Store.CancelMediaCDNOptimize()
 						}
@@ -871,9 +872,8 @@ func (a *App) pathField(f *configField, off func() bool) {
 						return
 					}
 					a.set.cdnOptOpen = true
-					if !cf.MediaCDNOptimize.Running() && cf.MediaCDNOptimize.Snapshot.State != "completed" {
-						a.Store.StartMediaCDNOptimize(a.currentMediaCDNValue())
-					}
+					a.set.cdnOptRetried = false
+					a.Store.OpenMediaCDNOptimize(a.currentMediaCDNValue())
 					a.Sync()
 				})
 			}
