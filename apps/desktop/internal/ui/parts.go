@@ -191,21 +191,28 @@ func warnTag(s string) ui.Element {
 	return el
 }
 
-// tagBox is a tag's box, outlined in fg (Muted for none), gilt as gold
-// says, from 0 to 1, as the album page's flight turns one tag into
-// another; ink is the color its text takes.
-func tagBox(gold float32, fg style.Color) (el ui.Element, ink style.Color) {
-	attrs := []style.Attr{stTagBase}
-	if fg.A == 0 {
-		fg = adaptiveInk.Muted
-	}
+// The stationary tag and its moving copy share one gradient and outline.
+func tagSurface(gold float32, fg style.Color) style.Attr {
+	var attrs []style.Attr
 	if gold > 0 {
-		attrs = append(attrs, ui.GradientFill(ui.LinearGradient{Stops: []ui.GradientStop{{Color: style.Hex("#c9b27a").Alpha(gold), At: 0}, {Color: style.Hex("#e9d7a6").Alpha(gold), At: 1}}, Angle: 90}))
+		attrs = append(attrs, ui.GradientFill(ui.LinearGradient{
+			From: style.Hex("#c9b27a").Alpha(gold), To: style.Hex("#e9d7a6").Alpha(gold), Angle: 90,
+		}))
 	}
 	if gold < 1 {
 		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(fg.Alpha(0.3*(1-gold))))
 	}
-	el = ui.Row().Style(attrs...)
+	return style.Of(attrs...)
+}
+
+// tagBox is a tag's box, outlined in fg (Muted for none), gilt as gold
+// says, from 0 to 1, as the album page's flight turns one tag into
+// another; ink is the color its text takes.
+func tagBox(gold float32, fg style.Color) (el ui.Element, ink style.Color) {
+	if fg.A == 0 {
+		fg = adaptiveInk.Muted
+	}
+	el = ui.Row().Style(stTagBase, tagSurface(gold, fg))
 	if gold >= 1 {
 		return el, style.Hex("#2a2210")
 	}

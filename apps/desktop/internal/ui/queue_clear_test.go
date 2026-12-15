@@ -5,9 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -305,6 +307,46 @@ func TestQueueCompletionHandoffNoHeroFlashOrYoyoBounce(t *testing.T) {
 		tt.Advance(16 * time.Millisecond)
 		if bar, ok := tt.Find(locales.QueueTabAll()); !ok || math.Abs(float64(bar.Y-bar0.Y)) > 0.5 {
 			t.Fatalf("after last finish frame %d: toolbar Y drifted: before=%.1f now=%.1f", i, bar0.Y, bar.Y)
+		}
+	}
+}
+
+// The queue feather can span just a few levels on a muted cover. Even where
+// individual pixels round to the same byte, the row mean should follow the
+// fade instead of jumping from one whole level to the next.
+func TestQueueFeatherKeepsFractionalLevels(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const width = 128
+	for _, theme := range []*Tokens{&DarkTokens, &LightTokens} {
+		ground := theme.Ground
+		delta := 8
+		if !theme.Dark {
+			delta = -8
+		}
+		bg := style.RGB(ground.R, ground.G, uint8(int(ground.B)+delta))
+		tt := stillTester(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(widgets.GroundFeather(adaptiveInk.Ground))
+			})
+		}, width, queueGroundFeatherH)
+		t.Cleanup(tt.Close)
+		tt.SetScale(1)
+		tt.SetDark(theme.Dark)
+		tt.Frame()
+		img := tt.Image()
+		for y := range int(queueGroundFeatherH) {
+			sum := 0
+			for x := range width {
+				sum += int(img.RGBAAt(x, y).B)
+			}
+			u := (float64(y) + 0.5) / float64(queueGroundFeatherH)
+			fade := u * u * u * (10 - 15*u + 6*u*u)
+			want := float64(ground.B) + float64(delta)*(1-fade)
+			if diff := float64(sum)/width - want; math.Abs(diff) > 0.1 {
+				t.Errorf("dark=%v: queue feather row %d mean off by %.3f levels", theme.Dark, y, diff)
+				break
+			}
 		}
 	}
 }

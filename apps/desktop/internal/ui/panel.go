@@ -434,7 +434,9 @@ func (a *App) panelNow(initial *store.Job, closing *bool) {
 		style.Dynamic(func() style.Attr {
 			nc := colors.Get()
 			if nc.pal.OK {
-				return ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: nc.light.Alpha(0.55), At: 0}, {Color: nc.deep.Alpha(0.55), At: 1}}})
+				return ui.GradientFill(ui.LinearGradient{
+					From: nc.light.Alpha(0.55), To: nc.deep.Alpha(0.55), Angle: 135,
+				})
 			}
 			return style.Background(adaptiveInk.Raise2)
 		}),
