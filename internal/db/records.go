@@ -147,50 +147,67 @@ func scanPlaylist(row jobScanner) (domain.Playlist, error) {
 	return p, nil
 }
 
+const albumTracksSQL = `SELECT album_id, song_id, disc_number, track_number, song_number, name, artist_name, duration_ms,
+			has_lyrics, isrc, wanted, availability, list_position
+		FROM tracks WHERE album_id = ?`
+
+func scanAlbumTrack(row jobScanner) (domain.Track, error) {
+	var t domain.Track
+	var availability string
+	err := row.Scan(&t.AlbumID, &t.SongID, &t.DiscNumber, &t.TrackNumber, &t.SongNumber, &t.Name, &t.ArtistName, &t.DurationMS,
+		&t.HasLyrics, &t.ISRC, &t.Wanted, &availability, &t.ListPosition)
+	t.Availability = domain.Availability(availability)
+	return t, err
+}
+
 // ListAlbumTracks returns an album record's tracks in list order; tracks no
 // read has listed yet (placeholders) come first.
 func (s *Store) ListAlbumTracks(ctx context.Context, albumID string) ([]domain.Track, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT album_id, song_id, disc_number, track_number, song_number, name, artist_name, duration_ms,
-			has_lyrics, isrc, wanted, availability, list_position
-		FROM tracks WHERE album_id = ? ORDER BY list_position, song_id`, albumID)
+	rows, err := s.readDB.QueryContext(ctx, albumTracksSQL+` ORDER BY list_position, song_id`, albumID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []domain.Track{}
 	for rows.Next() {
-		var t domain.Track
-		var availability string
-		if err := rows.Scan(&t.AlbumID, &t.SongID, &t.DiscNumber, &t.TrackNumber, &t.SongNumber, &t.Name, &t.ArtistName, &t.DurationMS,
-			&t.HasLyrics, &t.ISRC, &t.Wanted, &availability, &t.ListPosition); err != nil {
+		t, err := scanAlbumTrack(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.Availability = domain.Availability(availability)
 		out = append(out, t)
 	}
 	return out, rows.Err()
 }
 
+const playlistTracksSQL = `SELECT playlist_id, song_id, position, name, artist_name, album_name, duration_ms, has_lyrics,
+			availability, removed_at
+		FROM playlist_tracks WHERE playlist_id = ?`
+
+// A refresh only needs the NULL bit; defer timestamp parsing to list reads.
+func scanPlaylistTrack(row jobScanner) (domain.PlaylistTrack, sql.NullString, error) {
+	var t domain.PlaylistTrack
+	var availability string
+	var removed sql.NullString
+	err := row.Scan(&t.PlaylistID, &t.SongID, &t.Position, &t.Name, &t.ArtistName, &t.AlbumName, &t.DurationMS,
+		&t.HasLyrics, &availability, &removed)
+	t.Availability = domain.Availability(availability)
+	return t, removed, err
+}
+
 // ListPlaylistTracks returns a playlist record's songs by position, removed
 // ones included.
 func (s *Store) ListPlaylistTracks(ctx context.Context, playlistID string) ([]domain.PlaylistTrack, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT playlist_id, song_id, position, name, artist_name, album_name, duration_ms, has_lyrics,
-			availability, removed_at
-		FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, song_id`, playlistID)
+	rows, err := s.readDB.QueryContext(ctx, playlistTracksSQL+` ORDER BY position, song_id`, playlistID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []domain.PlaylistTrack{}
 	for rows.Next() {
-		var t domain.PlaylistTrack
-		var availability string
-		var removed sql.NullString
-		if err := rows.Scan(&t.PlaylistID, &t.SongID, &t.Position, &t.Name, &t.ArtistName, &t.AlbumName, &t.DurationMS, &t.HasLyrics,
-			&availability, &removed); err != nil {
+		t, removed, err := scanPlaylistTrack(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.Availability = domain.Availability(availability)
 		t.RemovedAt = parseOptionalTime(removed)
 		out = append(out, t)
 	}
