@@ -4100,7 +4100,7 @@ components:
           properties:
             workers:
               type: integer
-              description: Worker count, fixed at startup by download.max_running_jobs.
+              description: Hard limit on simultaneous runs at startup, not the current admission window.
             active:
               type: integer
               description: Jobs being processed now.
@@ -4920,7 +4920,9 @@ components:
               type: integer
               maximum: 32
               x-applies: restart
-              description: Jobs running at once; values <= 0 behave as 1.
+              description: >-
+                Hard limit on simultaneous runs (default 16); values <= 0 behave as 1.
+                Fewer runs may start when planned slots fill the download window or output backs up.
             max_parallel_downloads:
               type: integer
               maximum: 64

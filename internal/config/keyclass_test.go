@@ -70,7 +70,7 @@ func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
 		t.Fatalf("wrapper section = %v", view["wrapper"])
 	}
 	download, _ := view["download"].(map[string]any)
-	if download["max_running_jobs"] != 3 || download["check_integrity"] != true {
+	if download["max_running_jobs"] != Default().Download.MaxRunningJobs || download["check_integrity"] != true {
 		t.Fatalf("download section = %v", view["download"])
 	}
 	catalog, _ := view["catalog"].(map[string]any)
@@ -315,8 +315,9 @@ func TestSetLeafInsertsAtTheSectionsOwnIndent(t *testing.T) {
 // still gets a file that loads.
 func TestEnsureFileSeedsIntoASectionEndingInAList(t *testing.T) {
 	t.Parallel()
-	path := writeConfig(t, "download:\n  quality_priority:\n    - alac\n    - aac\n")
-	if _, err := EnsureFile(path, configs.Example, Seed{"download.max_running_jobs", "3"}); err != nil {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	example := []byte("download:\n  quality_priority:\n    - alac\n    - aac\n")
+	if _, err := EnsureFile(path, example, Seed{"download.max_running_jobs", "3"}); err != nil {
 		t.Fatalf("EnsureFile: %v", err)
 	}
 	cfg, err := Load(path)

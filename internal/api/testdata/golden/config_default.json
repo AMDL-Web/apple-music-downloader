@@ -40,7 +40,7 @@
       "lyrics_timing": "line",
       "max_attempts": 3,
       "max_parallel_downloads": 16,
-      "max_running_jobs": 3,
+      "max_running_jobs": 16,
       "media_cdn_ip": "",
       "motion_cover_files": [],
       "motion_cover_quality": "hevc",

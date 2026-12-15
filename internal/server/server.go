@@ -278,6 +278,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
+	manager.SetDownloadWindow(func() int { return downloader.PressureSnapshot().Downloads })
 	hookDispatcher := hooks.NewDispatcher(boot.hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))
 	manager.SetHooks(hookDispatcher)
 	manager.SetConfig(cfgStore.Get)

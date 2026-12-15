@@ -368,7 +368,7 @@ func Default() Config {
 		},
 		Download: DownloadConfig{
 			QualityPriority: []string{"alac", "aac"}, CodecAlternative: true,
-			MaxRunningJobs: 3, MaxParallelDownloads: 16, MaxAttempts: 3, GiveUpAfterRuns: 3,
+			MaxRunningJobs: 16, MaxParallelDownloads: 16, MaxAttempts: 3, GiveUpAfterRuns: 3,
 			ProgressEventIntervalMS: 500,
 			DownloadsDir:            "data/downloads",
 			LibraryPathFormat:       "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",

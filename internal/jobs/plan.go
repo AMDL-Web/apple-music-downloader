@@ -269,6 +269,9 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 	if err := m.store.SetRunPlan(ctx, job.ID, encoded); err != nil {
 		return Plan{}, err
 	}
+	if plan.Scope == ScopeAudio {
+		m.plannedAudio(job.ID, len(plan.Slots))
+	}
 	return plan, nil
 }
 
@@ -323,7 +326,9 @@ func (m *Manager) SlotDone(ctx context.Context, runID string, key domain.FileKey
 	if out.Now.IsZero() {
 		out.Now = time.Now().UTC()
 	}
-	return m.store.MarkFileDone(ctx, key, out)
+	err := m.store.MarkFileDone(ctx, key, out)
+	m.slotFinished(runID, err)
+	return err
 }
 
 // SlotFailed counts the run's failure of a slot: it is retried by a later run
@@ -334,14 +339,18 @@ func (m *Manager) SlotFailed(ctx context.Context, runID string, key domain.FileK
 	if cause != nil {
 		text = cause.Error()
 	}
-	return m.store.MarkFileFailed(ctx, key, db.FileFailure{
+	state, err := m.store.MarkFileFailed(ctx, key, db.FileFailure{
 		Error: text, RunID: runID, Now: time.Now().UTC(),
 		GiveUpAfter: m.config().Download.GiveUpAfterRuns, NonRetryable: IsNonRetryable(cause),
 	})
+	m.slotFinished(runID, err)
+	return state, err
 }
 
 func (m *Manager) SlotUnavailable(ctx context.Context, runID string, key domain.FileKey) error {
-	return m.store.MarkFileUnavailable(ctx, key, runID, time.Now().UTC())
+	err := m.store.MarkFileUnavailable(ctx, key, runID, time.Now().UTC())
+	m.slotFinished(runID, err)
+	return err
 }
 
 // SlotLyrics records a lyrics run's refresh of a done slot.

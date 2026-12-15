@@ -101,7 +101,8 @@ Returns what is running and what it has to work with:
   `catalog.default_storefront` key (used while no account is known). The API refuses a
   link without a storefront in its path (`invalid_url`); a client that accepts such links, like the
   web console, completes them with this value. Search, artist albums and the album page default to it.
-- `jobs`: `workers` (`download.max_running_jobs` at startup), `active`, `queue_depth` of
+- `jobs`: `workers` (the startup ceiling `download.max_running_jobs`, not the
+  [adaptive admission window](download-pipeline.md#concurrency)), `active`, `queue_depth` of
   `queue_capacity` (a full queue rejects submissions with `queue_full`), and
   `recovery_backlog`, the jobs resumed at startup that still wait for a worker (they do
   not take queue slots and run in queue order like any other job).
