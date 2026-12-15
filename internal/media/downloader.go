@@ -381,12 +381,32 @@ func (d *Downloader) validateStorefront(ctx context.Context, storefront, which s
 	}
 }
 
-// PressureSnapshot returns numeric process-wide disk backpressure diagnostics
-// across job clones.
-func (d *Downloader) PressureSnapshot() (disk diskStats) {
+func (d *Downloader) diskSnapshot() (disk diskStats) {
 	if p := d.diskController(); p != nil {
 		return p.snapshot()
 	}
 	disk.Downloads, disk.Minimum = d.downloadLimit.Limit(), d.downloadLimit.Limit()
 	return disk
+}
+
+// DownloadWindow keeps the scheduler's hot path independent of Range sampling.
+func (d *Downloader) DownloadWindow() int {
+	return d.diskSnapshot().Downloads
+}
+
+// Pressure contains only process-wide counters and limits, never track data.
+type Pressure struct {
+	Disk      diskStats      `json:"disk"`
+	Bandwidth bandwidthStats `json:"bandwidth"`
+}
+
+// PressureSnapshot samples the two controllers without nesting their locks.
+func (d *Downloader) PressureSnapshot() Pressure {
+	p := Pressure{Disk: d.diskSnapshot()}
+	if g := d.segmentPool.controller(); g != nil {
+		p.Bandwidth = g.snapshot()
+	} else if d.segmentPool != nil {
+		p.Bandwidth.Extra = d.segmentPool.extraConns.Limit()
+	}
+	return p
 }

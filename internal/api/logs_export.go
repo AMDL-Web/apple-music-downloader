@@ -12,16 +12,48 @@ import (
 	"strings"
 	"time"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/logging"
+	"amdl/internal/media"
 )
 
 const (
 	exportMaxFailedJobs        = 20
+	exportMaxRouteJobs         = 20
+	exportRoutePageSize        = 128
 	exportMaxEventsPerJob      = 30
 	exportSummaryRecentErrsMax = 10
 )
+
+// RuntimePressure is a point-in-time sample, not a history of the exported runs.
+type RuntimePressure struct {
+	media.Pressure
+	Catalog applemusic.CatalogPressure `json:"catalog"`
+}
+
+type exportedRouteEvent struct {
+	ID        int64            `json:"id"`
+	JobID     string           `json:"job_id"`
+	Type      domain.EventType `json:"type"`
+	Phase     string           `json:"phase"`
+	CreatedAt time.Time        `json:"created_at"`
+	Payload   routePayload     `json:"payload"`
+}
+
+// Never forward raw run_events messages, arbitrary map keys or new upstream
+// attributes. Only region codes and explicitly recognized counters are useful.
+type routePayload struct {
+	TargetRegion        string                   `json:"target_region,omitempty"`
+	PeerRegion          string                   `json:"peer_region,omitempty"`
+	SameRegionAccounts  *int                     `json:"same_region_accounts,omitempty"`
+	PrimaryRequests     *int                     `json:"primary_requests,omitempty"`
+	CrossRegionRequests *int                     `json:"cross_region_requests,omitempty"`
+	CrossRegionRefusals *int                     `json:"cross_region_refusals,omitempty"`
+	PeerCounts          map[string]int           `json:"peer_counts,omitempty"`
+	CacheHits           *media.PlaybackCacheHits `json:"cache_hits,omitempty"`
+}
 
 type exportedFailureJob struct {
 	ID           string                 `json:"id"`
@@ -194,6 +226,15 @@ func (s *Server) buildDiagnosticZip(ctx context.Context, entries []logging.Entry
 	}
 	failJSON = append(failJSON, '\n')
 
+	routes, err := s.collectRecentRoutes(ctx, homeDir)
+	if err != nil {
+		return nil, fmt.Errorf("collect recent routes: %w", err)
+	}
+	routeJSON, err := json.MarshalIndent(routes, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+
 	summary := s.buildDiagnosticSummary(ctx, sysInfo, entries, failures, homeDir)
 
 	var logsBuf bytes.Buffer
@@ -204,18 +245,27 @@ func (s *Server) buildDiagnosticZip(ctx context.Context, entries []logging.Entry
 		}
 	}
 
-	var out bytes.Buffer
-	zw := zip.NewWriter(&out)
-	files := []struct {
+	type entry struct {
 		name string
 		data []byte
-	}{
+	}
+	files := []entry{
 		{"summary.txt", []byte(summary)},
 		{"logs.jsonl", logsBuf.Bytes()},
 		{"system.json", sysJSON},
 		{"config.json", cfgJSON},
 		{"recent_failures.json", failJSON},
+		{"recent_routes.json", append(routeJSON, '\n')},
 	}
+	if s.runtimePressure != nil {
+		raw, err := json.MarshalIndent(s.runtimePressure(), "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, entry{"runtime_pressure.json", append(raw, '\n')})
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
 	now := s.clock().UTC()
 	for _, f := range files {
 		hdr := &zip.FileHeader{
@@ -237,6 +287,73 @@ func (s *Server) buildDiagnosticZip(ctx context.Context, entries []logging.Entry
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+func routeRegion(raw string) string {
+	if len(raw) != 2 || raw[0] < 'A' || raw[0] > 'Z' || raw[1] < 'A' || raw[1] > 'Z' {
+		return ""
+	}
+	return raw
+}
+
+// ListEventsAfterLimit is oldest-first. Page to a fixed watermark so a
+// long album's closing summary isn't lost behind progress events, and
+// ongoing downloads cannot prolong export. Bound both pages and output.
+func (s *Server) collectRecentRoutes(ctx context.Context, homeDir string) ([]exportedRouteEvent, error) {
+	out := []exportedRouteEvent{}
+	if s.store == nil {
+		return out, nil
+	}
+	jobs, _, err := s.store.ListJobs(ctx, db.JobListFilter{Limit: exportMaxRouteJobs, Sort: "updated_at"})
+	if err != nil {
+		return nil, err
+	}
+	until, err := s.store.LatestGlobalEventID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, job := range jobs {
+		start := len(out)
+		for after := int64(0); after < until; {
+			page, err := s.store.ListEventsAfterLimit(ctx, job.ID, after, exportRoutePageSize)
+			if err != nil {
+				return nil, err
+			}
+			for _, ev := range page {
+				if ev.ID > until || ev.Type != domain.EventLoadBalanced {
+					continue
+				}
+				switch ev.Phase {
+				case "same_region", "cross_region", "summary":
+				default:
+					continue
+				}
+				var payload routePayload
+				if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+					continue
+				}
+				payload.TargetRegion = routeRegion(payload.TargetRegion)
+				payload.PeerRegion = routeRegion(payload.PeerRegion)
+				for region := range payload.PeerCounts {
+					if routeRegion(region) == "" {
+						delete(payload.PeerCounts, region)
+					}
+				}
+				if len(out)-start == exportMaxEventsPerJob {
+					out = append(out[:start], out[start+1:]...)
+				}
+				out = append(out, exportedRouteEvent{
+					ID: ev.ID, JobID: logging.SanitizeExportText(job.ID, homeDir),
+					Type: ev.Type, Phase: ev.Phase, CreatedAt: ev.CreatedAt, Payload: payload,
+				})
+			}
+			if len(page) < exportRoutePageSize {
+				break
+			}
+			after = page[len(page)-1].ID
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) collectRecentFailures(ctx context.Context, homeDir string) []exportedFailureJob {

@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/logging"
+	"amdl/internal/media"
 )
 
 func TestExportLogsZipContainsSanitizedFlightDebugAndFailures(t *testing.T) {
@@ -154,4 +156,89 @@ func TestExportLogsFormatsAndValidation(t *testing.T) {
 	// invalid format rejected
 	bad := serve(t, server.Routes(), httptest.NewRequest(http.MethodGet, "/api/v1/logs/export?format=xml", nil))
 	assertErrorCode(t, bad, http.StatusBadRequest, CodeInvalidRequest)
+}
+
+func TestExportLogsRuntimePressureAndCompletedRoutes(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.MaxParallelDownloads = 4
+	store := config.NewStore(cfg)
+	catalog := applemusic.NewCatalogClient(cfg.Catalog, quietLogger)
+	d := media.NewDownloaderFrom(store, nil, catalog, nil, quietLogger)
+	calls := 0
+	srv := newServer(t, Deps{
+		Config: store,
+		RuntimePressure: func() RuntimePressure {
+			calls++
+			return RuntimePressure{Pressure: d.PressureSnapshot(), Catalog: catalog.PressureSnapshot()}
+		},
+	})
+	now := time.Now().UTC()
+	job := domain.Job{ID: "completed-album", Status: domain.JobCompleted, CreatedAt: now, UpdatedAt: now}
+	if err := srv.store.CreateJob(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	add := func(typ domain.EventType, phase, payload string) {
+		t.Helper()
+		if _, err := srv.store.AddEvent(t.Context(), domain.Event{
+			JobID: job.ID, Type: typ, Phase: phase, Payload: json.RawMessage(payload), Message: "private-message",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(domain.EventLoadBalanced, "cross_region", `{"target_region":"JP","peer_region":"US"}`)
+	for range exportRoutePageSize + 1 {
+		add(domain.EventItemProgress, "downloading", `{"url":"private-url"}`)
+	}
+	add(domain.EventLoadBalanced, "private-phase", `{}`)
+	add(domain.EventLoadBalanced, "summary", `{
+		"target_region":"JP","primary_requests":8,"cross_region_requests":3,"cross_region_refusals":1,
+		"peer_region":"private-peer","peer_counts":{"US":3,"private-label":99},
+		"account_id":"private-account","cache_hits":{"key":{"memory":7,"disk":2,"path":"private-path"},
+		"m3u8":{"disk":1},"private-op":{"memory":8}}}`)
+	catalog.RequestGate().Penalize(10 * time.Second)
+	raw, err := srv.buildDiagnosticZip(t.Context(), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string, dst any) {
+		t.Helper()
+		f, err := zr.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte("private-")) {
+			t.Fatalf("%s leaked untrusted fields: %s", name, b)
+		}
+		if err := json.Unmarshal(b, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pressure RuntimePressure
+	read("runtime_pressure.json", &pressure)
+	if calls != 1 || pressure.Disk.Downloads != 4 || pressure.Bandwidth.Extra == 0 ||
+		pressure.Catalog.EffectiveRPS >= config.CatalogRequestsPerSecond || pressure.Catalog.CooldownMS <= 0 {
+		t.Fatalf("pressure not sampled at export: %+v (calls=%d)", pressure, calls)
+	}
+	var routes []exportedRouteEvent
+	read("recent_routes.json", &routes)
+	if len(routes) != 2 || routes[0].Phase != "cross_region" || routes[0].Payload.PeerRegion != "US" ||
+		routes[1].Phase != "summary" || routes[1].JobID != job.ID || routes[1].ID <= routes[0].ID {
+		t.Fatalf("missing completed-job events: %+v", routes)
+	}
+	p := routes[1].Payload
+	if p.CacheHits == nil || p.CacheHits.Key.Disk != 2 || p.CacheHits.Key.Memory != 7 || p.CacheHits.M3U8.Disk != 1 ||
+		p.TargetRegion != "JP" || p.PeerCounts["US"] != 3 || p.CrossRegionRefusals == nil || *p.CrossRegionRefusals != 1 {
+		t.Fatalf("missing route and key cache summary: %+v", p)
+	}
 }

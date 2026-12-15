@@ -69,7 +69,7 @@ func TestJobRouteTrackerEmitsSameRegionCrossRegionAndSummaryWithoutSpam(t *testi
 		Primary  int               `json:"primary_requests"`
 		Cross    int               `json:"cross_region_requests"`
 		Refusals int               `json:"cross_region_refusals"`
-		Hits     playbackCacheHits `json:"cache_hits"`
+		Hits     PlaybackCacheHits `json:"cache_hits"`
 	}
 	if err := json.Unmarshal(cap.events[2].Payload, &sum); err != nil {
 		t.Fatal(err)

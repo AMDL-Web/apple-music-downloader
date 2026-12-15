@@ -38,7 +38,7 @@ func TestPressureRangeShutdown(t *testing.T) {
 			}
 			g.end(1, true)
 			synctest.Wait()
-			if s := g.snapshot(); s.Borrowed != 2 || s.Extra != 0 || s.Retries != 1 || s.Stalls != 1 || g.sem.Load() != 4 {
+			if s := d.withConfig(d.cfg).PressureSnapshot().Bandwidth; s.Borrowed != 2 || s.Extra != 0 || s.Retries != 1 || s.Stalls != 1 || s.ProbeInMS != 10000 || g.sem.Load() != 4 {
 				t.Fatalf("saturated reservation: %+v, load=%d", s, g.sem.Load())
 			}
 			if drain {
@@ -57,7 +57,7 @@ func TestPressureRangeShutdown(t *testing.T) {
 				t.Fatalf("leaked permit: %+v", s)
 			}
 			pool.extraConns = limits.NewSemaphore(1)
-			if pool.controller() != nil {
+			if pool.controller() != nil || d.PressureSnapshot().Bandwidth.Extra != 1 {
 				t.Fatal("controller still attached to replaced semaphore")
 			}
 		}
@@ -318,7 +318,7 @@ func TestPressureReplacementAndCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newTestDownloader(&Downloader{cfg: simulateConfig(t)})
 		d.downloadLimit = limits.NewSemaphore(1)
-		if s := d.PressureSnapshot(); s.Downloads != 1 {
+		if s := d.PressureSnapshot().Disk; s.Downloads != 1 || d.DownloadWindow() != 1 {
 			t.Fatalf("stale ceiling after pool replacement: %+v", s)
 		}
 		held := takePermit(t, d.downloadLimit)
@@ -356,11 +356,11 @@ func TestPressureBacklogSurvivesEarlyPermitReturn(t *testing.T) {
 		defer m.release()
 		m.remuxed()
 		m.remuxed()
-		if s := d.PressureSnapshot(); s.Post != 1 || s.CheckpointBytes != 1<<20 || d.downloadLimit.Load() != 0 || d.inFlightLimit.Load() != 0 {
+		if s := d.PressureSnapshot().Disk; s.Post != 1 || s.CheckpointBytes != 1<<20 || d.downloadLimit.Load() != 0 || d.inFlightLimit.Load() != 0 {
 			t.Fatalf("remux must free fast-path permits but keep the checkpoint visible: %+v", s)
 		}
 		m.release()
-		if s := d.PressureSnapshot(); s.Post != 0 || s.CheckpointBytes != 0 {
+		if s := d.PressureSnapshot().Disk; s.Post != 0 || s.CheckpointBytes != 0 {
 			t.Fatalf("post cleanup: %+v", s)
 		}
 	})

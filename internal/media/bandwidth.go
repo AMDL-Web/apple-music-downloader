@@ -29,9 +29,14 @@ type bandwidthGate struct {
 }
 
 type bandwidthStats struct {
-	Primary, Extra, Borrowed      int
-	Suppressions, Retries, Stalls int
-	BytesPerSecond                float64
+	Primary        int     `json:"primary"`
+	Extra          int     `json:"extra"`
+	Borrowed       int     `json:"borrowed"`
+	Suppressions   int     `json:"suppressions"`
+	Retries        int     `json:"retries"`
+	Stalls         int     `json:"stalls"`
+	BytesPerSecond float64 `json:"bytes_per_second"`
+	ProbeInMS      int64   `json:"probe_in_ms"`
 }
 
 type bandwidthSample struct {
@@ -54,6 +59,7 @@ func (g *bandwidthGate) snapshot() bandwidthStats {
 	defer g.mu.Unlock()
 	s := g.bandwidthStats
 	s.Borrowed = g.borrowed()
+	s.ProbeInMS = max(0, time.Until(g.probeAfter).Milliseconds())
 	return s
 }
 
