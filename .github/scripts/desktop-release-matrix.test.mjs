@@ -362,11 +362,12 @@ test('release staging requires exactly the standalone players for this tag and m
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-stage-player-'));
     try {
       populateStagedAssets(dir, version, plan);
-      const packages = path.join(dir, 'staged', 'desktop-Windows', 'packages');
-      const player = path.join(packages, `amdl-player-${version}-windows-amd64.exe`);
-      if (variant === 'wrong-tag') fs.renameSync(player, player.replace(version, 'v2.5.4'));
+      const packages = path.join(dir, 'staged', 'desktop-Windows-amd64', 'packages');
+      const playerPath = (tag, arch) => path.join(packages, `amdl-player-${tag}-windows-${arch}.exe`);
+      const player = playerPath(version, 'amd64');
+      if (variant === 'wrong-tag') fs.renameSync(player, playerPath('v2.5.4', 'amd64'));
       if (variant === 'empty') fs.truncateSync(player);
-      if (variant === 'extra-arch') fs.copyFileSync(player, player.replace('amd64', 'arm64'));
+      if (variant === 'extra-arch') fs.copyFileSync(player, playerPath(version, 'arm64'));
       assert.throws(() => runStageScript(dir, version, plan, false), variant);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
