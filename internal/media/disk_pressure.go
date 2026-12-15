@@ -21,11 +21,14 @@ type diskPressure struct {
 // including resumed bytes. It is not a filesystem free-space estimate.
 // CommitWait and CommitWrite are EWMAs of queue and service time.
 type diskStats struct {
-	Downloads, Minimum, Cuts int
-	Pressured                bool
-	Post                     int
-	CheckpointBytes          int64
-	CommitWait, CommitWrite  time.Duration
+	Downloads       int           `json:"downloads"`
+	Minimum         int           `json:"minimum"`
+	Cuts            int           `json:"cuts"`
+	Pressured       bool          `json:"pressured"`
+	Post            int           `json:"post"`
+	CheckpointBytes int64         `json:"checkpoint_bytes"`
+	CommitWait      time.Duration `json:"commit_wait_ns"`
+	CommitWrite     time.Duration `json:"commit_write_ns"`
 }
 
 type parkedPermits struct {

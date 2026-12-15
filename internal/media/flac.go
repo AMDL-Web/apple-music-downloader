@@ -1155,7 +1155,7 @@ func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := renameReplace(tmpPath, path); err != nil {
 		return err
 	}
 	cleanupTmp = false

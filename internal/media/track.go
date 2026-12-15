@@ -189,6 +189,9 @@ func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial ap
 // record run, reports the slot's outcome. A panic anywhere in the pipeline
 // fails this item instead of the process.
 func (r *trackRun) run(ctx context.Context) (err error) {
+	if r.metadata != nil {
+		defer r.metadata.releaseTrack(r.initial.ID)
+	}
 	ctx = logging.WithPerfMeta(ctx, logging.PerfMeta{
 		JobID:  r.job.ID,
 		ItemID: r.item.ID,

@@ -473,14 +473,12 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
+	order := metadata.planOneOff(tracks, finished)
 	stopPrefetch := func() {}
 	if parsed.Type != applemusic.TypeSong && len(tracks) > 1 {
 		backend := d.backend()
 		needed := make([]applemusic.Song, 0, len(tracks))
-		for i := range tracks {
-			if finished[i] {
-				continue
-			}
+		for _, i := range order {
 			if outPath, ok := targets[i].earlySkipPath(d.cfg, tracks[i]); ok {
 				if _, exists := backend.statOutput(outPath); exists {
 					continue
@@ -502,7 +500,9 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		d.albumRG = newAlbumReplayGainCollector()
 	}
 	log := logging.FromContext(ctx, d.logger)
-	runErr := runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
+	runErr := runTrackTasksBounded(ctx, log, len(order), make([]bool, len(order)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, pos int) error {
+		i := order[pos]
+		trackCtx = limits.WithSubpriority(trackCtx, int64(i))
 		return d.runLogged(trackCtx, d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter))
 	})
 	stopPrefetch()
@@ -511,6 +511,38 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	}
 	stopOrDetachCovers()
 	return runErr
+}
+
+// Record slots already arrive in track order. A one-off playlist can repeat
+// every song again much later. Dispatch repeats together so those consumers
+// cannot pin an entire playlist; retain the original item, position and
+// semaphore subpriority for each occurrence.
+func (r *trackMetadataResolver) planOneOff(tracks []applemusic.Song, finished []bool) []int {
+	order := make([]int, 0, len(tracks))
+	var repeats map[string][]int
+	for i, track := range tracks {
+		if finished[i] {
+			continue
+		}
+		r.planTrack(track.ID)
+		if r.remaining[track.ID] == 1 {
+			order = append(order, i)
+		} else {
+			if repeats == nil {
+				repeats = make(map[string][]int)
+			}
+			repeats[track.ID] = append(repeats[track.ID], i)
+		}
+	}
+	if repeats == nil {
+		return order
+	}
+	grouped := make([]int, 0, len(tracks))
+	for _, i := range order {
+		grouped = append(grouped, i)
+		grouped = append(grouped, repeats[tracks[i].ID]...)
+	}
+	return grouped
 }
 
 // describeJob copies the resolved collection's display values onto job.

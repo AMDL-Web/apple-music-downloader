@@ -21,7 +21,7 @@ import (
 )
 
 // Deps are the components the HTTP layer serves. Every field is required
-// except Logger, Logging, Tokens, Console, Hooks and Restart; New
+// except Logger, Logging, RuntimePressure, Tokens, Console, Hooks and Restart; New
 // refuses a nil one, so no handler answers 503 for a missing dependency.
 type Deps struct {
 	// Config is the live runtime config shared with the download pipeline;
@@ -36,10 +36,12 @@ type Deps struct {
 	// log-level changes. When it is nil, or logging.buffer_size is 0 (no
 	// in-memory retention), the two log routes answer 503
 	// feature_unavailable.
-	Logging     *logging.System
-	Wrapper     WrapperService
-	Quality     QualityService
-	LibrarySync LibrarySyncService
+	Logging *logging.System
+	// RuntimePressure samples numeric diagnostics on ZIP export only.
+	RuntimePressure func() RuntimePressure
+	Wrapper         WrapperService
+	Quality         QualityService
+	LibrarySync     LibrarySyncService
 	// Accounts is the accounts table and its discovery (internal/accounts).
 	Accounts AccountsService
 	// AppleLibrary backs /apple-library and the in_apple_library mark on
@@ -76,13 +78,14 @@ type Deps struct {
 
 // Server holds the HTTP handlers; build it with New and serve Routes.
 type Server struct {
-	cfg       *config.Store
-	store     *db.Store
-	hub       *events.Hub
-	manager   *jobs.Manager
-	logger    *slog.Logger
-	logSystem *logging.System
-	logStore  *logging.Store
+	cfg             *config.Store
+	store           *db.Store
+	hub             *events.Hub
+	manager         *jobs.Manager
+	logger          *slog.Logger
+	logSystem       *logging.System
+	logStore        *logging.Store
+	runtimePressure func() RuntimePressure
 	// logsOff is set when logging.buffer_size is 0: the log routes answer 503
 	// feature_unavailable with that reason.
 	logsOff      bool
@@ -153,7 +156,8 @@ func New(deps Deps) (*Server, error) {
 	s := &Server{
 		cfg: deps.Config, store: deps.Store, hub: deps.Hub, manager: deps.Manager,
 		logger: deps.Logger, logSystem: deps.Logging,
-		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
+		runtimePressure: deps.RuntimePressure,
+		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks,
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,

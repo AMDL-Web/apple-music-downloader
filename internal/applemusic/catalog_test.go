@@ -9,11 +9,174 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/limits"
 )
 
 var enUS = config.CatalogConfig{Language: "en-US"}
+
+func TestCatalogAdaptiveGate(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := enUS
+		cfg.MaxParallelRequests = 4
+		client := NewCatalogClient(cfg, nil, withDeveloperTokenProvider(func(context.Context, bool) (string, time.Time, error) {
+			return testWebToken, time.Now().Add(time.Hour), nil
+		}))
+		client.retryDelay = func(http.Header) time.Duration { return 50 * time.Millisecond }
+
+		var throttleFirst atomic.Bool
+		throttleFirst.Store(true)
+		client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Hostname() == "amp-api.music.apple.com" && throttleFirst.CompareAndSwap(true, false) {
+				resp := jsonResponse(http.StatusTooManyRequests, `{"message":"too many requests"}`)
+				resp.Request = req
+				return resp, nil
+			}
+			if strings.HasSuffix(req.URL.Path, "/missing") {
+				resp := jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+				resp.Request = req
+				return resp, nil
+			}
+			id := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+			resp := jsonResponse(http.StatusOK, fmt.Sprintf(`{"data":[{"id":%q,"type":"songs","attributes":{"name":"Song","artistName":"Artist","albumName":"Album"},"relationships":{}}]}`, id))
+			resp.Request = req
+			return resp, nil
+		})
+
+		const ceiling = config.CatalogRequestsPerSecond
+		if s := client.PressureSnapshot(); s.EffectiveRPS != ceiling || s.CooldownMS != 0 {
+			t.Fatalf("initial gate: %+v", s)
+		}
+
+		// First Song call hits a real HTTP 429, backs off to 5 RPS, and retries to 200.
+		if _, err := client.Song(context.Background(), "us", "1"); err != nil {
+			t.Fatalf("Song after 429 retry: %v", err)
+		}
+		after429 := client.PressureSnapshot().EffectiveRPS
+		if after429 >= ceiling || after429 < 4.5 {
+			t.Fatalf("effective RPS after catalog 429 = %v, want ~5", after429)
+		}
+
+		// An unpaced CDN 429 sharing the same RequestGate must cool down only that CDN host
+		// without halving the catalog token-bucket rate.
+		cdnClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+		})}
+		cdnReq, _ := http.NewRequest(http.MethodGet, "https://is1-ssl.mzstatic.com/image/thumb/cover.jpg", nil)
+		cdnResp, err := client.RequestGate().DoWithCooldown(context.Background(), cdnClient, cdnReq, false, func(http.Header) time.Duration {
+			return 2 * time.Second
+		}, false)
+		if err != nil {
+			t.Fatalf("unpaced CDN DoWithCooldown: %v", err)
+		}
+		_ = cdnResp.Body.Close()
+		if got := client.PressureSnapshot(); got.EffectiveRPS != after429 || got.CooldownMS != 0 {
+			t.Fatalf("unpaced CDN 429 leaked into catalog gate: %+v (want EffectiveRPS=%v, CooldownMS=0)", got, after429)
+		}
+
+		// Subsequent healthy catalog 200 and fast 404 responses recover EffectiveRPS to ceiling
+		// end-to-end without any manual ObserveSuccess calls.
+		for i := 2; i <= 100; i++ {
+			if i%5 == 0 {
+				_, _ = client.Song(context.Background(), "us", "missing")
+			} else {
+				if _, err := client.Song(context.Background(), "us", fmt.Sprintf("s-%d", i)); err != nil {
+					t.Fatalf("Song %d: %v", i, err)
+				}
+			}
+			if client.RequestGate().CurrentRate() > ceiling {
+				t.Fatalf("exceeded catalog ceiling: %v", client.RequestGate().CurrentRate())
+			}
+		}
+		if s := client.PressureSnapshot(); s.EffectiveRPS != ceiling || s.CooldownMS != 0 {
+			t.Fatalf("did not recover to ceiling through real HTTP traffic: %+v", s)
+		}
+	})
+}
+
+func TestCatalogLeavesInjectedGateStatic(t *testing.T) {
+	t.Parallel()
+	gate := limits.NewRequestGate(2, 7, 1)
+	client := NewCatalogClient(enUS, nil, withRequestGate(gate))
+	gate.Penalize(time.Second)
+	if client.RequestGate() != gate || client.PressureSnapshot().EffectiveRPS != 7 {
+		t.Fatal("client replaced or enabled adaptation on the caller's gate")
+	}
+}
+
+func TestCatalogAdaptiveGateProxySwitchAndSlowBaselineRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var currentProxy atomic.Value
+		currentProxy.Store("")
+		var latencyNS atomic.Int64
+		latencyNS.Store(int64(100 * time.Millisecond))
+
+		cfg := enUS
+		cfg.MaxParallelRequests = 4
+		client := NewCatalogClient(
+			cfg,
+			nil,
+			WithProxy(func() string { return currentProxy.Load().(string) }),
+			withDeveloperTokenProvider(func(context.Context, bool) (string, time.Time, error) {
+				return testWebToken, time.Now().Add(time.Hour), nil
+			}),
+		)
+		client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if d := time.Duration(latencyNS.Load()); d > 0 {
+				time.Sleep(d)
+			}
+			id := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+			resp := jsonResponse(http.StatusOK, fmt.Sprintf(`{"data":[{"id":%q,"type":"songs","attributes":{"name":"Song","artistName":"Artist","albumName":"Album"},"relationships":{}}]}`, id))
+			resp.Request = req
+			return resp, nil
+		})
+
+		const ceiling = config.CatalogRequestsPerSecond
+		// Warm a fast 100ms direct baseline.
+		for i := range 8 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("fast-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Live proxy change resets the RTT baseline immediately so 2s responses
+		// over the new proxy incur zero false congestion backoff.
+		currentProxy.Store("http://127.0.0.1:8080")
+		latencyNS.Store(int64(2 * time.Second))
+		for i := range 6 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("proxy-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+			if got := client.PressureSnapshot().EffectiveRPS; got != ceiling {
+				t.Fatalf("proxy switch triggered false backoff at request %d: EffectiveRPS=%v, want %v", i, got, ceiling)
+			}
+		}
+
+		// Without changing proxy, simulate a fast 100ms phase followed by sustained
+		// 2s heavy responses (e.g., 64-song batches): initial spikes back off, then
+		// ewmaRTT re-anchors and recovers back to ceiling instead of pinning at 1 RPS.
+		latencyNS.Store(int64(100 * time.Millisecond))
+		client.RequestGate().ResetAdaptiveBaseline()
+		for i := range 8 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("relearn-fast-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		latencyNS.Store(int64(2 * time.Second))
+		for i := range 220 {
+			if _, err := client.SongMetadata(context.Background(), "us", fmt.Sprintf("relearn-slow-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := client.PressureSnapshot().EffectiveRPS; got != ceiling {
+			t.Fatalf("sustained slower route stayed throttled: EffectiveRPS=%v, want %v", got, ceiling)
+		}
+	})
+}
 
 func TestSongRequestsAndMapsExtendedAssetURLs(t *testing.T) {
 	t.Parallel()

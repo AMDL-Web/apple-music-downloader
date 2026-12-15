@@ -34,8 +34,17 @@ func newByteBudget(capacity int64) *byteBudget {
 // buffer bytes.
 type segmentPool struct {
 	extraConns *ampapi.Semaphore
+	bandwidth  *bandwidthGate
 	hedgeConns *ampapi.Semaphore
 	memBudget  *cdnhttp.ByteBudget
+}
+
+func (p *segmentPool) controller() *bandwidthGate {
+	// Fixtures can supply a literal pool or replace just the semaphore.
+	if p == nil || p.bandwidth == nil || p.bandwidth.sem != p.extraConns {
+		return nil
+	}
+	return p.bandwidth
 }
 
 func newSegmentPool(maxParallel int) *segmentPool {
@@ -54,8 +63,10 @@ func newSegmentPoolFor(maxParallel int, constrained bool) *segmentPool {
 		hedges = constrainedMaxGlobalHedges
 		budget = constrainedGlobalSegmentBudget
 	}
+	sem := ampapi.NewSemaphore(extra)
 	return &segmentPool{
-		extraConns: ampapi.NewSemaphore(extra),
+		extraConns: sem,
+		bandwidth:  newBandwidthGate(sem),
 		hedgeConns: ampapi.NewSemaphore(hedges),
 		memBudget:  cdnhttp.NewByteBudget(budget),
 	}
