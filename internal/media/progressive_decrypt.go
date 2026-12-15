@@ -115,6 +115,8 @@ func inlineCheckFromAMCore(v ammp4.InlineVerifyResult) inlineAudioCheck {
 	if v.ALACReport != nil {
 		check.repairedPackets = v.ALACReport.PatchedPackets
 		check.alacDamage = alacDamageFromReport(*v.ALACReport)
+		check.alacBitDepth = v.ALACReport.BitDepth
+		check.alacSampleRate = v.ALACReport.SampleRate
 	}
 	return check
 }

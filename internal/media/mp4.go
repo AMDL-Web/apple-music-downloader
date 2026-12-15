@@ -26,6 +26,10 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 }
 
 func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags) error {
+	return p.writeMetadataWithExtras(ctx, path, song, lyrics, cover, rg, "")
+}
+
+func (p *MP4Processor) writeMetadataWithExtras(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, alacBroken string) error {
 	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
 	artist := formatArtistList(song.ArtistName, song.Artists, p.cfg.Download.ArtistSeparator)
 	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, p.cfg.Download.ArtistSeparator)
@@ -35,6 +39,9 @@ func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path str
 		"ISRC":        song.ISRC,
 		"LABEL":       song.RecordLabel,
 		"UPC":         song.UPC,
+	}
+	if alacBroken != "" {
+		custom[mp4ALACBrokenKey] = alacBroken
 	}
 	for k, v := range rg.mp4CustomMap() {
 		custom[k] = v

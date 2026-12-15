@@ -1206,7 +1206,7 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 	}
 	click("ARTISTSORT", "ARTISTSORT")
 	toggle()
-	if tt.HasText("TITLESORT") || !tt.HasText("28 / 29") {
+	if tt.HasText("TITLESORT") || !tt.HasText("29 / 30") {
 		t.Fatal("collapsed list did not retain the enabled tag count")
 	}
 	toggle()

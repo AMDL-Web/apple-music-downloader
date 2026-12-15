@@ -296,7 +296,9 @@ download:
   # DATE, RELEASETIME, LABEL, PUBLISHER, PERFORMER
   # ARTISTS, ALBUMARTISTS, ISRC, UPC, COPYRIGHT
   # TITLESORT, ARTISTSORT, ALBUMSORT, ALBUMARTISTSORT, COMPOSERSORT
-  # ITUNESALBUMID, ITUNESARTISTID, ITUNESCATALOGID, ITUNESADVISORY
+  # ITUNESALBUMID, ITUNESARTISTID, ITUNESCATALOGID, ITUNESADVISORY, ALACBROKEN
+  # (ALACBROKEN controls the ----:com.apple.iTunes:AlacBroken / Vorbis ALACBROKEN
+  # diagnostic tag written only on ALAC tracks with upstream frame corruption.)
   disabled_tags: []
   # string path: temporary media working directory. Relative paths are resolved from the backend working directory.
   # Default: data/tmp. All disk-backed per-track scratch and the flattened/verified/tagged file are

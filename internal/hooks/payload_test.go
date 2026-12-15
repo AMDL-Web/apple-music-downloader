@@ -84,3 +84,53 @@ func TestItemPayloadOutputPathIsAbsolute(t *testing.T) {
 		t.Errorf("missing output path = %q, want empty", items[2].OutputPath)
 	}
 }
+
+func TestItemPayloadExposesALACDamageWhenPresent(t *testing.T) {
+	t.Parallel()
+	dmg := &domain.ALACDamage{
+		PatchedPackets:         2,
+		DamagedEscapeFrames:    2,
+		InvisibleDamagedFrames: 1,
+		FrameIndices:           []int{125, 659},
+		DamagedFrames: []domain.ALACDamagedFrame{
+			{Index: 125, Verdict: "noEnd"},
+			{Index: 659, Verdict: "hidden"},
+		},
+		TotalFrames:     2108,
+		EscapeFrames:    25,
+		SamplesPerFrame: 4096,
+		PackagedAt:      "2024-01-01T00:00:00Z",
+		Packager:        "Apple Core Media 1.25",
+	}
+	items := itemPayloads([]domain.JobItem{
+		{ID: "damaged", Status: domain.ItemCompleted, Codec: "alac", ALACDamage: dmg},
+		{ID: "clean", Status: domain.ItemCompleted, Codec: "alac"},
+	})
+	// Mutating source must not affect cloned payload.
+	dmg.FrameIndices[0] = 999
+	dmg.DamagedFrames[0].Index = 999
+
+	raw, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got[1]["alac_damage"]; ok {
+		t.Fatalf("clean item unexpectedly included alac_damage: %s", raw)
+	}
+	gotDmg, ok := got[0]["alac_damage"].(map[string]any)
+	if !ok {
+		t.Fatalf("damaged item missing alac_damage: %s", raw)
+	}
+	if gotDmg["damaged_escape_frames"] != float64(2) || gotDmg["invisible_damaged_frames"] != float64(1) ||
+		gotDmg["total_frames"] != float64(2108) || gotDmg["escape_frames"] != float64(25) ||
+		gotDmg["packaged_at"] != "2024-01-01T00:00:00Z" || gotDmg["packager"] != "Apple Core Media 1.25" {
+		t.Fatalf("unexpected alac_damage JSON: %v", gotDmg)
+	}
+	if items[0].ALACDamage.FrameIndices[0] != 125 || items[0].ALACDamage.DamagedFrames[0].Index != 125 {
+		t.Fatalf("ALACDamage aliased source slices: %+v", items[0].ALACDamage)
+	}
+}

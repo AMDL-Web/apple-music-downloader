@@ -300,6 +300,7 @@ export const FIELDS = [
       'ARTISTS', 'ALBUMARTISTS', 'ISRC', 'UPC', 'COPYRIGHT',
       'TITLESORT', 'ARTISTSORT', 'ALBUMSORT', 'ALBUMARTISTSORT', 'COMPOSERSORT',
       'ITUNESALBUMID', 'ITUNESARTISTID', 'ITUNESCATALOGID', 'ITUNESADVISORY',
+      'ALACBROKEN',
     ].map((value) => ({ value, label: value })),
   },
   // Lyrics & artwork

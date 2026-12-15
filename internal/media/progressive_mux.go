@@ -14,6 +14,8 @@ type inlineAudioCheck struct {
 	err             error
 	repairedPackets int
 	alacDamage      *domain.ALACDamage
+	alacBitDepth    int
+	alacSampleRate  int
 	sampleCount     int
 }
 

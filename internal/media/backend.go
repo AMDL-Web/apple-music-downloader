@@ -256,6 +256,9 @@ type stagedFile struct {
 	pcmLoudness *trackLoudness
 	// replayGain holds formatted ReplayGain 2.0 tags to embed during tag/tagFLAC.
 	replayGain replayGainTags
+	// alacBroken holds the formatted AlacBroken / ALACBROKEN diagnostic tag
+	// when upstream Apple Music ALAC damage was detected on this track.
+	alacBroken string
 }
 
 type decryptRequest struct {
@@ -583,7 +586,7 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 }
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
-	return m.d.mp4.writeMetadataWithReplayGain(ctx, staged.path, song, lyrics, cover, staged.replayGain)
+	return m.d.mp4.writeMetadataWithExtras(ctx, staged.path, song, lyrics, cover, staged.replayGain, staged.alacBroken)
 }
 
 func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {
@@ -591,7 +594,7 @@ func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemus
 	if !m.cfg().Download.EmbedCover {
 		embedCover = nil
 	}
-	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	tags := buildFLACTagsWithExtras(m.cfg().Download, song, lyrics, staged.alacBroken)
 	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
 		tags = append(tags, rgTags...)
 	}
@@ -615,7 +618,7 @@ func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song 
 	if !m.cfg().Download.EmbedCover {
 		embedCover = nil
 	}
-	tags := buildFLACTags(m.cfg().Download, song, lyrics)
+	tags := buildFLACTagsWithExtras(m.cfg().Download, song, lyrics, staged.alacBroken)
 	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
 		tags = append(tags, rgTags...)
 	}

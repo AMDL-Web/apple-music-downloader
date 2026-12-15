@@ -244,9 +244,11 @@ func inspectALACUntouchedDamage(r io.ReaderAt, fileSize int64, params ammp4.ALAC
 	lastIdx := len(samples) - 1
 	var (
 		buf                    []byte
+		escapeFrames           int
 		damagedEscapeFrames    int
 		invisibleDamagedFrames int
 		frameIndices           []int
+		damagedFrames          []domain.ALACDamagedFrame
 	)
 	for i, loc := range samples {
 		if loc.Size <= 0 || loc.Offset < 0 || loc.Offset+int64(loc.Size) > fileSize {
@@ -263,25 +265,46 @@ func inspectALACUntouchedDamage(r io.ReaderAt, fileSize int64, params ammp4.ALAC
 			continue
 		}
 		st := ammp4.InspectALACPacket(pkt, params)
-		if !st.Valid() || !st.DamagedEscape() {
+		if !st.Valid() {
+			continue
+		}
+		if st.IsEscape {
+			escapeFrames++
+		}
+		if !st.DamagedEscape() {
 			continue
 		}
 		damagedEscapeFrames++
+		verdict := string(ammp4.ALACVerdictNoEnd)
 		if st.InvisibleDamagedEscape() {
 			invisibleDamagedFrames++
+			verdict = string(ammp4.ALACVerdictHidden)
 		}
 		if len(frameIndices) < domain.MaxALACDamageFrameIndices {
 			frameIndices = append(frameIndices, i+1)
+			damagedFrames = append(damagedFrames, domain.ALACDamagedFrame{Index: i + 1, Verdict: verdict})
 		}
 	}
 	if damagedEscapeFrames == 0 {
 		return nil
 	}
+	var packagedAt, packager string
+	if pkg, err := ammp4.ReadPackageInfo(r, fileSize); err == nil {
+		if !pkg.PackagedAt.IsZero() {
+			packagedAt = pkg.PackagedAt.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		packager = pkg.Packager
+	}
 	return &domain.ALACDamage{
 		DamagedEscapeFrames:    damagedEscapeFrames,
 		InvisibleDamagedFrames: invisibleDamagedFrames,
 		FrameIndices:           frameIndices,
+		DamagedFrames:          damagedFrames,
+		TotalFrames:            len(samples),
+		EscapeFrames:           escapeFrames,
 		SamplesPerFrame:        params.MaxSamplesPerFrame,
+		PackagedAt:             packagedAt,
+		Packager:               packager,
 	}
 }
 
@@ -792,7 +815,17 @@ func readMP4MetadataAsFLAC(path string) (tags []flacTag, cover []byte, catalogSo
 			continue
 		}
 		if multi := mp4Tags.MultiCustom[k]; len(multi) > 0 {
+			var seen map[string]struct{}
+			if vorbisKey == flacALACBrokenKey {
+				seen = make(map[string]struct{}, len(multi))
+			}
 			for _, v := range multi {
+				if seen != nil {
+					if _, dup := seen[v]; dup {
+						continue
+					}
+					seen[v] = struct{}{}
+				}
 				add(vorbisKey, v)
 			}
 		} else if v := mp4Tags.Custom[k]; v != "" {
