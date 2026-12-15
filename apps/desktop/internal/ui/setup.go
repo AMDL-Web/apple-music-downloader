@@ -292,13 +292,7 @@ func (a *App) setupHeroFn(remote bool, copyFn func() (title, subtitle string)) {
 				style.Width(60), style.Height(60), style.Radius(16),
 				style.Align(style.Center), style.Justify(style.Center),
 				style.BorderWidth(1), style.BorderColor(style.RGB(255, 255, 255).Alpha(0.16)),
-				ui.GradientFill(ui.LinearGradient{
-					Angle: 145,
-					Stops: []ui.GradientStop{
-						{Color: widgets.IconIndigo, At: 0},
-						{Color: style.Hex("#425ad4"), At: 1},
-					},
-				}),
+				ui.GradientFill(ui.LinearGradient{From: widgets.IconIndigo, To: style.Hex("#425ad4"), Angle: 145}),
 			).Children(func() {
 				ui.Icon(icServer).Style(style.FontSize(26), style.TextColor(style.RGB(255, 255, 255)))
 			})

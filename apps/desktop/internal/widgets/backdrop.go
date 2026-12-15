@@ -120,12 +120,7 @@ func ShowBackdrop(read func() Backdrop) {
 	).PassThrough(true)
 	var layer ui.Element
 	host.Children(func() {
-		layer = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Draw(func(p *ui.Painter, r ui.Rect) {
-			if paint.flat || (paint.light.A == 0 && paint.deep.A == 0) {
-				return
-			}
-			drawGlow(p, r, paint.ground, paint.light, paint.deep)
-		})
+		layer = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Draw(paint.drawGlow())
 	})
 	ui.Effect(func() {
 		b := read()

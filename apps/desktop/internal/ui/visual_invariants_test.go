@@ -40,6 +40,36 @@ type siblingRowCheck struct {
 	minGap float32
 }
 
+// A wide disk meter spans fewer blue levels than columns. Rounding its
+// gradient before rasterization turns every column into a solid stripe.
+func TestDiskMeterKeepsFractionalLevels(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const w, h = 480, 12
+	tt := stillTester(func() { meter(1, h) }, w, h)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.Frame()
+	img := tt.Image()
+	mixed := 0
+	for x := h; x < w-h; x++ { // Skip the round caps.
+		lo, hi := uint8(255), uint8(0)
+		for y := 1; y < h-1; y++ {
+			b := img.RGBAAt(x, y).B
+			lo, hi = min(lo, b), max(hi, b)
+		}
+		if hi-lo > 1 {
+			t.Fatalf("column %d spans %d..%d, want adjacent blue levels", x, lo, hi)
+		}
+		if hi > lo {
+			mixed++
+		}
+	}
+	if mixed < (w-2*h)/2 {
+		t.Errorf("only %d columns retained fractional blue levels", mixed)
+	}
+}
+
 // assertVisualInvariants is the Layer 2 geometry and layout invariant oracle:
 // sibling zero-collision, minimum badge spacing, virtual list non-overlap, and
 // viewport containment within 0.5 DIP tolerance.
