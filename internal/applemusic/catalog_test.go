@@ -20,31 +20,79 @@ var enUS = config.CatalogConfig{Language: "en-US"}
 func TestCatalogAdaptiveGate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		client := NewCatalogClient(enUS, nil)
-		gate := client.RequestGate()
+		cfg := enUS
+		cfg.MaxParallelRequests = 4
+		client := NewCatalogClient(cfg, nil, withDeveloperTokenProvider(func(context.Context, bool) (string, time.Time, error) {
+			return testWebToken, time.Now().Add(time.Hour), nil
+		}))
+		client.retryDelay = func(http.Header) time.Duration { return 50 * time.Millisecond }
+
+		var throttleFirst atomic.Bool
+		throttleFirst.Store(true)
+		client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Hostname() == "amp-api.music.apple.com" && throttleFirst.CompareAndSwap(true, false) {
+				resp := jsonResponse(http.StatusTooManyRequests, `{"message":"too many requests"}`)
+				resp.Request = req
+				return resp, nil
+			}
+			if strings.HasSuffix(req.URL.Path, "/missing") {
+				resp := jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+				resp.Request = req
+				return resp, nil
+			}
+			id := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+			resp := jsonResponse(http.StatusOK, fmt.Sprintf(`{"data":[{"id":%q,"type":"songs","attributes":{"name":"Song","artistName":"Artist","albumName":"Album"},"relationships":{}}]}`, id))
+			resp.Request = req
+			return resp, nil
+		})
+
 		const ceiling = config.CatalogRequestsPerSecond
 		if s := client.PressureSnapshot(); s.EffectiveRPS != ceiling || s.CooldownMS != 0 {
 			t.Fatalf("initial gate: %+v", s)
 		}
-		gate.PenalizeHost("amp-api.music.apple.com", 2*time.Second)
-		if s := client.PressureSnapshot(); s.EffectiveRPS >= ceiling || s.CooldownMS != 2000 {
-			t.Fatalf("catalog throttling not reflected: %+v", s)
+
+		// First Song call hits a real HTTP 429, backs off to 5 RPS, and retries to 200.
+		if _, err := client.Song(context.Background(), "us", "1"); err != nil {
+			t.Fatalf("Song after 429 retry: %v", err)
 		}
-		for range 10 {
-			gate.Penalize(time.Second)
+		after429 := client.PressureSnapshot().EffectiveRPS
+		if after429 >= ceiling || after429 < 4.5 {
+			t.Fatalf("effective RPS after catalog 429 = %v, want ~5", after429)
 		}
-		if s := client.PressureSnapshot(); s.EffectiveRPS != 1 || s.CooldownMS != 2000 {
-			t.Fatalf("floor or host cooldown lost: %+v", s)
+
+		// An unpaced CDN 429 sharing the same RequestGate must cool down only that CDN host
+		// without halving the catalog token-bucket rate.
+		cdnClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+		})}
+		cdnReq, _ := http.NewRequest(http.MethodGet, "https://is1-ssl.mzstatic.com/image/thumb/cover.jpg", nil)
+		cdnResp, err := client.RequestGate().DoWithCooldown(context.Background(), cdnClient, cdnReq, false, func(http.Header) time.Duration {
+			return 2 * time.Second
+		}, false)
+		if err != nil {
+			t.Fatalf("unpaced CDN DoWithCooldown: %v", err)
 		}
-		time.Sleep(3 * time.Second)
-		for range 1000 {
-			gate.ObserveSuccess(10 * time.Millisecond)
-			if gate.CurrentRate() > ceiling {
-				t.Fatal("exceeded catalog ceiling")
+		_ = cdnResp.Body.Close()
+		if got := client.PressureSnapshot(); got.EffectiveRPS != after429 || got.CooldownMS != 0 {
+			t.Fatalf("unpaced CDN 429 leaked into catalog gate: %+v (want EffectiveRPS=%v, CooldownMS=0)", got, after429)
+		}
+
+		// Subsequent healthy catalog 200 and fast 404 responses recover EffectiveRPS to ceiling
+		// end-to-end without any manual ObserveSuccess calls.
+		for i := 2; i <= 100; i++ {
+			if i%5 == 0 {
+				_, _ = client.Song(context.Background(), "us", "missing")
+			} else {
+				if _, err := client.Song(context.Background(), "us", fmt.Sprintf("s-%d", i)); err != nil {
+					t.Fatalf("Song %d: %v", i, err)
+				}
+			}
+			if client.RequestGate().CurrentRate() > ceiling {
+				t.Fatalf("exceeded catalog ceiling: %v", client.RequestGate().CurrentRate())
 			}
 		}
 		if s := client.PressureSnapshot(); s.EffectiveRPS != ceiling || s.CooldownMS != 0 {
-			t.Fatalf("did not recover to ceiling: %+v", s)
+			t.Fatalf("did not recover to ceiling through real HTTP traffic: %+v", s)
 		}
 	})
 }

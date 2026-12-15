@@ -226,10 +226,7 @@ func (s *Server) buildDiagnosticZip(ctx context.Context, entries []logging.Entry
 	}
 	failJSON = append(failJSON, '\n')
 
-	routes, err := s.collectRecentRoutes(ctx, homeDir)
-	if err != nil {
-		return nil, fmt.Errorf("collect recent routes: %w", err)
-	}
+	routes := s.collectRecentRoutes(ctx, homeDir)
 	routeJSON, err := json.MarshalIndent(routes, "", "  ")
 	if err != nil {
 		return nil, err
@@ -299,25 +296,25 @@ func routeRegion(raw string) string {
 // ListEventsAfterLimit is oldest-first. Page to a fixed watermark so a
 // long album's closing summary isn't lost behind progress events, and
 // ongoing downloads cannot prolong export. Bound both pages and output.
-func (s *Server) collectRecentRoutes(ctx context.Context, homeDir string) ([]exportedRouteEvent, error) {
+func (s *Server) collectRecentRoutes(ctx context.Context, homeDir string) []exportedRouteEvent {
 	out := []exportedRouteEvent{}
 	if s.store == nil {
-		return out, nil
+		return out
 	}
 	jobs, _, err := s.store.ListJobs(ctx, db.JobListFilter{Limit: exportMaxRouteJobs, Sort: "updated_at"})
 	if err != nil {
-		return nil, err
+		return out
 	}
 	until, err := s.store.LatestGlobalEventID(ctx)
 	if err != nil {
-		return nil, err
+		return out
 	}
 	for _, job := range jobs {
 		start := len(out)
 		for after := int64(0); after < until; {
 			page, err := s.store.ListEventsAfterLimit(ctx, job.ID, after, exportRoutePageSize)
 			if err != nil {
-				return nil, err
+				return out
 			}
 			for _, ev := range page {
 				if ev.ID > until || ev.Type != domain.EventLoadBalanced {
@@ -353,7 +350,7 @@ func (s *Server) collectRecentRoutes(ctx context.Context, homeDir string) ([]exp
 			after = page[len(page)-1].ID
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (s *Server) collectRecentFailures(ctx context.Context, homeDir string) []exportedFailureJob {
