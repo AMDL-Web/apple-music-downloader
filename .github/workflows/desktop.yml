@@ -86,6 +86,9 @@ jobs:
       build_matrix: ${{ steps.matrix.outputs.build_matrix }}
       macos_arches: ${{ steps.matrix.outputs.macos_arches }}
       use_self_hosted: ${{ steps.pick.outputs.use_self_hosted }}
+      use_worker: ${{ steps.pick.outputs.use_worker }}
+      worker_runners: ${{ steps.pick.outputs.worker_runners }}
+      fallback_on_unavailable: ${{ steps.pick.outputs.fallback_on_unavailable }}
       macos_mode: ${{ steps.pick.outputs.macos_mode }}
       reason: ${{ steps.pick.outputs.reason }}
     steps:
@@ -111,9 +114,10 @@ jobs:
           FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
         run: node .github/scripts/desktop-release-matrix.mjs
 
-      - name: Probe self-hosted macOS runner availability
+      - name: Probe macOS runner availability
         id: pick
         env:
+          AVREA_MACOS_ENABLED: ${{ vars.AVREA_MACOS_ENABLED }}
           MACOS_SELF_HOSTED_ENABLED: ${{ vars.MACOS_SELF_HOSTED_ENABLED }}
           IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
           IS_ALLOWED_EVENT: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' }}
@@ -159,13 +163,15 @@ jobs:
       - name: Build and verify desktop packages
         uses: ./.github/actions/desktop-build
         with:
-          target-os: ${{ matrix.name }}
+          target-os: ${{ matrix.target_os }}
           platforms: ${{ matrix.platforms }}
           files: ${{ matrix.files }}
           count: ${{ matrix.count }}
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
+          cache-scope: ${{ matrix.cache_scope }}
+          artifact-name: ${{ matrix.artifact_name }}
           upload: ${{ inputs.upload }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
@@ -189,7 +195,9 @@ jobs:
       upload: ${{ inputs.upload }}
       commit: ${{ inputs.commit }}
       build_date: ${{ inputs.build_date }}
-      use_self_hosted: ${{ needs.prepare.outputs.use_self_hosted == 'true' }}
+      use_worker: ${{ needs.prepare.outputs.use_worker == 'true' }}
+      worker_runners: ${{ needs.prepare.outputs.worker_runners }}
+      fallback_on_unavailable: ${{ needs.prepare.outputs.fallback_on_unavailable == 'true' }}
     secrets:
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
       MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}

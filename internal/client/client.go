@@ -336,6 +336,28 @@ func (c *Client) ProbeStorage(ctx context.Context, refresh bool) (StorageProbeRe
 	return res, err
 }
 
+// GetMediaCDNOptimize reads GET /api/v1/config/media-cdn/optimize.
+func (c *Client) GetMediaCDNOptimize(ctx context.Context) (MediaCDNOptimizeSnapshot, error) {
+	var snap MediaCDNOptimizeSnapshot
+	err := c.do(ctx, http.MethodGet, "/api/v1/config/media-cdn/optimize", nil, nil, &snap)
+	return snap, err
+}
+
+// StartMediaCDNOptimize starts POST /api/v1/config/media-cdn/optimize.
+func (c *Client) StartMediaCDNOptimize(ctx context.Context, currentValue string) (MediaCDNOptimizeSnapshot, error) {
+	var snap MediaCDNOptimizeSnapshot
+	body := map[string]string{"current_value": currentValue}
+	err := c.do(ctx, http.MethodPost, "/api/v1/config/media-cdn/optimize", nil, body, &snap)
+	return snap, err
+}
+
+// CancelMediaCDNOptimize calls POST /api/v1/config/media-cdn/optimize/cancel.
+func (c *Client) CancelMediaCDNOptimize(ctx context.Context) (MediaCDNOptimizeSnapshot, error) {
+	var snap MediaCDNOptimizeSnapshot
+	err := c.do(ctx, http.MethodPost, "/api/v1/config/media-cdn/optimize/cancel", nil, nil, &snap)
+	return snap, err
+}
+
 // WrapperStatus reads GET /api/v1/wrapper/status.
 func (c *Client) WrapperStatus(ctx context.Context) (WrapperStatus, error) {
 	var s WrapperStatus

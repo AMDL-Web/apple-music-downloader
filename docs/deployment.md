@@ -489,10 +489,14 @@ wrapper container, sidecar, QEMU VM, `/dev/kvm`, or Linux user namespaces are ne
 Releases are cut from `main` by running the `Release` workflow manually
 (`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.3`):
 
-- **Stable releases** run the full parallel CI gate (with a 4-shard race
-  detector), CLI cross-builds, and desktop packaging from the selected commit,
-  verify all binaries, installers, and signed update manifests on a draft
-  release before publishing atomically, and then cascade into `Docker Publish`.
+- **Stable releases** reuse CI when the exact release commit already has a
+  completed full GitHub Actions CI pass (`Build and test`, `Build and checks`,
+  `Tests`, and all 4 `Race detector` shards) with zero failures (or run the full
+  parallel CI gate with the 4-shard race detector otherwise, including after
+  light-only commits or when `run_gates=true`), run CLI cross-builds and full
+  6-platform desktop packaging from the selected commit, verify all binaries,
+  installers, and signed update manifests on a draft release before publishing
+  atomically, and then cascade into `Docker Publish`.
 - **Prereleases / RCs** fast-track directly from `main` with no prep PR needed:
   by default (`run_gates=auto`, `publish_docker=auto`, `full_desktop_matrix=auto`),
   they skip duplicate CI gates, Docker image publishing (opt in with

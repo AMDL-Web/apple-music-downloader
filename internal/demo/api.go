@@ -162,6 +162,9 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("PUT /api/v1/config", b.putConfig)
 	m.HandleFunc("POST /api/v1/config/reload", b.reloadConfig)
 	m.HandleFunc("POST /api/v1/config/test-network", b.testNetwork)
+	m.HandleFunc("GET /api/v1/config/media-cdn/optimize", b.getMediaCDNOptimize)
+	m.HandleFunc("POST /api/v1/config/media-cdn/optimize", b.startMediaCDNOptimize)
+	m.HandleFunc("POST /api/v1/config/media-cdn/optimize/cancel", b.cancelMediaCDNOptimize)
 	m.HandleFunc("GET /api/v1/downloads", b.list)
 	m.HandleFunc("POST /api/v1/downloads", b.submit)
 	m.HandleFunc("POST /api/v1/downloads/clear-queue", b.clearQueue)
@@ -281,17 +284,95 @@ func (b *Backend) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s)
 }
 
+func (b *Backend) writeConfig(w http.ResponseWriter) {
+	view := map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}}
+	if d, ok := b.config["download"].(map[string]any); ok && d["media_cdn_auto"] == true {
+		view["media_cdn_status"] = map[string]any{"state": "simulated", "effective_value": d["media_cdn_ip"]}
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
 func (b *Backend) getConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+	b.writeConfig(w)
 }
 
 func (b *Backend) reloadConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.invalidate(domain.StateConfig, domain.StateSystem)
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+	b.writeConfig(w)
+}
+
+func (b *Backend) demoMediaCDNOptimizeSnapshot() client.MediaCDNOptimizeSnapshot {
+	now := b.now().UTC()
+	return client.MediaCDNOptimizeSnapshot{
+		State:            "completed",
+		Phase:            "done",
+		Done:             3,
+		Total:            3,
+		Discovered:       12,
+		Reachable:        9,
+		Benchmarked:      3,
+		ThroughputTested: true,
+		ColdTested:       true,
+		MeasuredAt:       &now,
+		Presets: []client.MediaCDNPreset{
+			{
+				ID:          "balanced",
+				IPs:         []string{"17.253.85.134", "17.253.87.202"},
+				Value:       "17.253.85.134, 17.253.87.202",
+				Recommended: true,
+				PoolMBps:    53.1,
+				Samples:     []float64{53.1, 55.4, 51.8},
+				PeakMBps:    48.6,
+				AvgMBps:     41.2,
+				ColdMBps:    26.4,
+				BestMS:      34,
+			},
+		},
+		Nodes: []client.MediaCDNNodeResult{
+			{IP: "17.253.85.134", Class: "apple_edge", Provider: "apple", PoP: "hkhkg1", Region: "HK", LatencyMS: 34, SpeedMBps: 48.6, HotCache: "hit", ColdMBps: 26.4, ColdCache: "miss", BytesTested: 6 << 20},
+			{IP: "17.253.87.202", Class: "apple_edge", Provider: "apple", PoP: "hkhkg3", Region: "HK", LatencyMS: 41, SpeedMBps: 33.8, HotCache: "hit", ColdMBps: 21.8, ColdCache: "miss", BytesTested: 6 << 20},
+			{IP: "17.253.71.143", Class: "apple_edge", Provider: "apple", PoP: "jptyo7", Region: "JP", LatencyMS: 68, SpeedMBps: 29.4, HotCache: "hit", ColdMBps: 19.2, ColdCache: "miss", BytesTested: 6 << 20},
+		},
+	}
+}
+
+func (b *Backend) getMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
+	b.mu.Lock()
+	snap := b.mediaCDNOpt
+	b.mu.Unlock()
+	if snap == nil {
+		writeJSON(w, http.StatusOK, client.MediaCDNOptimizeSnapshot{
+			State:   "idle",
+			Presets: []client.MediaCDNPreset{},
+			Nodes:   []client.MediaCDNNodeResult{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, *snap)
+}
+
+func (b *Backend) startMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
+	snap := b.demoMediaCDNOptimizeSnapshot()
+	b.mu.Lock()
+	b.mediaCDNOpt = &snap
+	b.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
+func (b *Backend) cancelMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
+	snap := client.MediaCDNOptimizeSnapshot{
+		State:   "cancelled",
+		Presets: []client.MediaCDNPreset{},
+		Nodes:   []client.MediaCDNNodeResult{},
+	}
+	b.mu.Lock()
+	b.mediaCDNOpt = &snap
+	b.mu.Unlock()
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (b *Backend) testNetwork(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +464,7 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	b.invalidate(domain.StateConfig, domain.StateSystem)
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+	b.writeConfig(w)
 }
 
 func (b *Backend) list(w http.ResponseWriter, r *http.Request) {

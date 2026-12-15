@@ -23,6 +23,19 @@ import { HooksPanel } from './settings-hooks.js';
 import { MigrationsPanel, FlacMigrateInlinePrompt, migrationToolHash } from './settings-migrations.js';
 import { TOOL_FLAC, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
 
+function mediaCDNHelp(status) {
+  const route = status.effective_value || 'System DNS';
+  switch (status.state) {
+    case 'ready': return `New tracks use ${route}`;
+    case 'pending': return `Waiting for idle time · Using ${route}`;
+    case 'testing': return `Testing in the background · Using ${route}`;
+    case 'standby': return 'Will check again on the next download.';
+    case 'offline': return 'Waiting for a network connection.';
+    case 'simulated': return 'Paused in simulation mode.';
+    default: return `Test inconclusive · Using ${route}`;
+  }
+}
+
 /** The DOM id of a sub-group's block. */
 export const groupDomId = (id) => `settings-group-${id}`;
 
@@ -43,7 +56,8 @@ function FieldRows({ fields, form, after = {}, layout = '' }) {
         typeof form.dismissFlacPngWarning === 'function';
       return html`<${SettingsField}
         key=${f.key}
-        field=${f}
+        field=${f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus
+          ? { ...f, help: mediaCDNHelp(form.mediaCDNStatus) } : f}
         value=${form.valueOf(f.key)}
         probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}

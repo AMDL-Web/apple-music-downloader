@@ -88,7 +88,7 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 		MaxSampleRate: d.cfg.Download.ALACMaxSampleRate,
 		MaxBitDepth:   d.cfg.Download.ALACMaxBitDepth,
 		FetchText: func(fetchCtx context.Context, rawURL string) (string, error) {
-			return downloadText(fetchCtx, d.http, rawURL, d.requestGate)
+			return d.fetchAudioPlaylistText(fetchCtx, rawURL)
 		},
 	}
 	if d.wrapper != nil {

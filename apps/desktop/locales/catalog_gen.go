@@ -8173,6 +8173,114 @@ func (msgs Messages) FieldOptALACEscapeConceal() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeConceal", nil)
 }
 
+// FieldMediaCDNAutoLabel says "Auto-select media CDN"
+// in the language the app shows.
+func FieldMediaCDNAutoLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNAutoLabel() })
+}
+
+// FieldMediaCDNAutoLabel says "Auto-select media CDN"
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNAutoLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNAutoLabel", nil)
+}
+
+// FieldMediaCDNAutoHelp says "Tests when idle. Each run can use hundreds of MB."
+// in the language the app shows.
+func FieldMediaCDNAutoHelp() string {
+	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNAutoHelp() })
+}
+
+// FieldMediaCDNAutoHelp says "Tests when idle. Each run can use hundreds of MB."
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNAutoHelp() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNAutoHelp", nil)
+}
+
+// CdnAutoReady says "New tracks use {route}"
+// in the language the app shows.
+func CdnAutoReady(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoReady(route) })
+}
+
+// CdnAutoReady says "New tracks use {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoReady(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoReady", map[string]any{"route": route})
+}
+
+// CdnAutoPending says "Waiting for idle time · Using {route}"
+// in the language the app shows.
+func CdnAutoPending(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoPending(route) })
+}
+
+// CdnAutoPending says "Waiting for idle time · Using {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoPending(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoPending", map[string]any{"route": route})
+}
+
+// CdnAutoTesting says "Testing in the background · Using {route}"
+// in the language the app shows.
+func CdnAutoTesting(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoTesting(route) })
+}
+
+// CdnAutoTesting says "Testing in the background · Using {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoTesting(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoTesting", map[string]any{"route": route})
+}
+
+// CdnAutoStandby says "Will check again on the next download."
+// in the language the app shows.
+func CdnAutoStandby() string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoStandby() })
+}
+
+// CdnAutoStandby says "Will check again on the next download."
+// in the language of msgs.
+func (msgs Messages) CdnAutoStandby() string {
+	return Catalog.Format(msgs.locale, "cdnAutoStandby", nil)
+}
+
+// CdnAutoUnavailable says "Test inconclusive · Using {route}"
+// in the language the app shows.
+func CdnAutoUnavailable(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoUnavailable(route) })
+}
+
+// CdnAutoUnavailable says "Test inconclusive · Using {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoUnavailable(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoUnavailable", map[string]any{"route": route})
+}
+
+// CdnAutoOffline says "Waiting for a network connection."
+// in the language the app shows.
+func CdnAutoOffline() string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoOffline() })
+}
+
+// CdnAutoOffline says "Waiting for a network connection."
+// in the language of msgs.
+func (msgs Messages) CdnAutoOffline() string {
+	return Catalog.Format(msgs.locale, "cdnAutoOffline", nil)
+}
+
+// CdnAutoSimulated says "Paused in simulation mode."
+// in the language the app shows.
+func CdnAutoSimulated() string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoSimulated() })
+}
+
+// CdnAutoSimulated says "Paused in simulation mode."
+// in the language of msgs.
+func (msgs Messages) CdnAutoSimulated() string {
+	return Catalog.Format(msgs.locale, "cdnAutoSimulated", nil)
+}
+
 // FieldMediaCDNIPLabel says "Apple media CDN IP"
 // in the language the app shows.
 func FieldMediaCDNIPLabel() string {
@@ -8185,16 +8293,760 @@ func (msgs Messages) FieldMediaCDNIPLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
 }
 
-// FieldMediaCDNIPHelp says "Pin one or more edge IPs (comma-separated). Blank uses DNS."
+// FieldMediaCDNIPHelp says "Manual IPs, separated by commas. Leave blank for DNS."
 // in the language the app shows.
 func FieldMediaCDNIPHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNIPHelp() })
 }
 
-// FieldMediaCDNIPHelp says "Pin one or more edge IPs (comma-separated). Blank uses DNS."
+// FieldMediaCDNIPHelp says "Manual IPs, separated by commas. Leave blank for DNS."
 // in the language of msgs.
 func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
+}
+
+// CdnOptTestLatency says "Test latency"
+// in the language the app shows.
+func CdnOptTestLatency() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTestLatency() })
+}
+
+// CdnOptTestLatency says "Test latency"
+// in the language of msgs.
+func (msgs Messages) CdnOptTestLatency() string {
+	return Catalog.Format(msgs.locale, "cdnOptTestLatency", nil)
+}
+
+// CdnOptTrigger says "Benchmark"
+// in the language the app shows.
+func CdnOptTrigger() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTrigger() })
+}
+
+// CdnOptTrigger says "Benchmark"
+// in the language of msgs.
+func (msgs Messages) CdnOptTrigger() string {
+	return Catalog.Format(msgs.locale, "cdnOptTrigger", nil)
+}
+
+// CdnOptClose says "Close"
+// in the language the app shows.
+func CdnOptClose() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClose() })
+}
+
+// CdnOptClose says "Close"
+// in the language of msgs.
+func (msgs Messages) CdnOptClose() string {
+	return Catalog.Format(msgs.locale, "cdnOptClose", nil)
+}
+
+// CdnOptRetest says "Re-test"
+// in the language the app shows.
+func CdnOptRetest() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRetest() })
+}
+
+// CdnOptRetest says "Re-test"
+// in the language of msgs.
+func (msgs Messages) CdnOptRetest() string {
+	return Catalog.Format(msgs.locale, "cdnOptRetest", nil)
+}
+
+// CdnOptApply says "Apply"
+// in the language the app shows.
+func CdnOptApply() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptApply() })
+}
+
+// CdnOptApply says "Apply"
+// in the language of msgs.
+func (msgs Messages) CdnOptApply() string {
+	return Catalog.Format(msgs.locale, "cdnOptApply", nil)
+}
+
+// CdnOptApplied says "Applied"
+// in the language the app shows.
+func CdnOptApplied() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptApplied() })
+}
+
+// CdnOptApplied says "Applied"
+// in the language of msgs.
+func (msgs Messages) CdnOptApplied() string {
+	return Catalog.Format(msgs.locale, "cdnOptApplied", nil)
+}
+
+// CdnOptUseSystemDNS says "Use system DNS"
+// in the language the app shows.
+func CdnOptUseSystemDNS() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptUseSystemDNS() })
+}
+
+// CdnOptUseSystemDNS says "Use system DNS"
+// in the language of msgs.
+func (msgs Messages) CdnOptUseSystemDNS() string {
+	return Catalog.Format(msgs.locale, "cdnOptUseSystemDNS", nil)
+}
+
+// CdnOptPhaseDiscovering says "Discovering edge nodes…"
+// in the language the app shows.
+func CdnOptPhaseDiscovering() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseDiscovering() })
+}
+
+// CdnOptPhaseDiscovering says "Discovering edge nodes…"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseDiscovering() string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseDiscovering", nil)
+}
+
+// CdnOptPhaseProbing says "Probing edge latency…"
+// in the language the app shows.
+func CdnOptPhaseProbing() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseProbing() })
+}
+
+// CdnOptPhaseProbing says "Probing edge latency…"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseProbing() string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseProbing", nil)
+}
+
+// CdnOptPhaseBenchmarking says "Testing chart track · {ip}"
+// in the language the app shows.
+func CdnOptPhaseBenchmarking(ip string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseBenchmarking(ip) })
+}
+
+// CdnOptPhaseBenchmarking says "Testing chart track · {ip}"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseBenchmarking(ip string) string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseBenchmarking", map[string]any{"ip": ip})
+}
+
+// CdnOptPhaseBenchmarkingCold says "Checking cache misses · {ip}"
+// in the language the app shows.
+func CdnOptPhaseBenchmarkingCold(ip string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseBenchmarkingCold(ip) })
+}
+
+// CdnOptPhaseBenchmarkingCold says "Checking cache misses · {ip}"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseBenchmarkingCold(ip string) string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseBenchmarkingCold", map[string]any{"ip": ip})
+}
+
+// CdnOptSummary says "Benchmarked {benchmarked} of {discovered} edges"
+// in the language the app shows.
+func CdnOptSummary(benchmarked int, discovered int) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptSummary(benchmarked, discovered) })
+}
+
+// CdnOptSummary says "Benchmarked {benchmarked} of {discovered} edges"
+// in the language of msgs.
+func (msgs Messages) CdnOptSummary(benchmarked int, discovered int) string {
+	return Catalog.Format(msgs.locale, "cdnOptSummary", map[string]any{"benchmarked": benchmarked, "discovered": discovered})
+}
+
+// CdnOptSummaryRTTOnly says "Ranked {benchmarked} edges by HTTP RTT"
+// in the language the app shows.
+func CdnOptSummaryRTTOnly(benchmarked int) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptSummaryRTTOnly(benchmarked) })
+}
+
+// CdnOptSummaryRTTOnly says "Ranked {benchmarked} edges by HTTP RTT"
+// in the language of msgs.
+func (msgs Messages) CdnOptSummaryRTTOnly(benchmarked int) string {
+	return Catalog.Format(msgs.locale, "cdnOptSummaryRTTOnly", map[string]any{"benchmarked": benchmarked})
+}
+
+// CdnOptPhasePools says "Comparing routes with segmented downloads…"
+// in the language the app shows.
+func CdnOptPhasePools() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhasePools() })
+}
+
+// CdnOptPhasePools says "Comparing routes with segmented downloads…"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhasePools() string {
+	return Catalog.Format(msgs.locale, "cdnOptPhasePools", nil)
+}
+
+// CdnOptChecking says "Checking the last result…"
+// in the language the app shows.
+func CdnOptChecking() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptChecking() })
+}
+
+// CdnOptChecking says "Checking the last result…"
+// in the language of msgs.
+func (msgs Messages) CdnOptChecking() string {
+	return Catalog.Format(msgs.locale, "cdnOptChecking", nil)
+}
+
+// CdnOptPhaseValidating says "Verifying routes with four tracks in parallel…"
+// in the language the app shows.
+func CdnOptPhaseValidating() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPhaseValidating() })
+}
+
+// CdnOptPhaseValidating says "Verifying routes with four tracks in parallel…"
+// in the language of msgs.
+func (msgs Messages) CdnOptPhaseValidating() string {
+	return Catalog.Format(msgs.locale, "cdnOptPhaseValidating", nil)
+}
+
+// CdnOptValidated says "At least 10% faster in both four-track trials"
+// in the language the app shows.
+func CdnOptValidated() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptValidated() })
+}
+
+// CdnOptValidated says "At least 10% faster in both four-track trials"
+// in the language of msgs.
+func (msgs Messages) CdnOptValidated() string {
+	return Catalog.Format(msgs.locale, "cdnOptValidated", nil)
+}
+
+// CdnOptRejected says "Four-track check found no consistent gain. Keep the original route."
+// in the language the app shows.
+func CdnOptRejected() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRejected() })
+}
+
+// CdnOptRejected says "Four-track check found no consistent gain. Keep the original route."
+// in the language of msgs.
+func (msgs Messages) CdnOptRejected() string {
+	return Catalog.Format(msgs.locale, "cdnOptRejected", nil)
+}
+
+// CdnOptUnavailable says "Four-track check incomplete. No switch recommended."
+// in the language the app shows.
+func CdnOptUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptUnavailable() })
+}
+
+// CdnOptUnavailable says "Four-track check incomplete. No switch recommended."
+// in the language of msgs.
+func (msgs Messages) CdnOptUnavailable() string {
+	return Catalog.Format(msgs.locale, "cdnOptUnavailable", nil)
+}
+
+// CdnOptParallel says "4 tracks"
+// in the language the app shows.
+func CdnOptParallel() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptParallel() })
+}
+
+// CdnOptParallel says "4 tracks"
+// in the language of msgs.
+func (msgs Messages) CdnOptParallel() string {
+	return Catalog.Format(msgs.locale, "cdnOptParallel", nil)
+}
+
+// CdnOptOffline says "Waiting for the backend network to reconnect…"
+// in the language the app shows.
+func CdnOptOffline() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptOffline() })
+}
+
+// CdnOptOffline says "Waiting for the backend network to reconnect…"
+// in the language of msgs.
+func (msgs Messages) CdnOptOffline() string {
+	return Catalog.Format(msgs.locale, "cdnOptOffline", nil)
+}
+
+// CdnOptDNSChanged says "Re-test before switching to system DNS."
+// in the language the app shows.
+func CdnOptDNSChanged() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptDNSChanged() })
+}
+
+// CdnOptDNSChanged says "Re-test before switching to system DNS."
+// in the language of msgs.
+func (msgs Messages) CdnOptDNSChanged() string {
+	return Catalog.Format(msgs.locale, "cdnOptDNSChanged", nil)
+}
+
+// CdnOptExpired says "Results expired. Re-test to refresh."
+// in the language the app shows.
+func CdnOptExpired() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptExpired() })
+}
+
+// CdnOptExpired says "Results expired. Re-test to refresh."
+// in the language of msgs.
+func (msgs Messages) CdnOptExpired() string {
+	return Catalog.Format(msgs.locale, "cdnOptExpired", nil)
+}
+
+// CdnOptChanged says "Backend network changed. Re-test to refresh."
+// in the language the app shows.
+func CdnOptChanged() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptChanged() })
+}
+
+// CdnOptChanged says "Backend network changed. Re-test to refresh."
+// in the language of msgs.
+func (msgs Messages) CdnOptChanged() string {
+	return Catalog.Format(msgs.locale, "cdnOptChanged", nil)
+}
+
+// CdnOptRestarting says "Network changed. Re-testing routes…"
+// in the language the app shows.
+func CdnOptRestarting() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRestarting() })
+}
+
+// CdnOptRestarting says "Network changed. Re-testing routes…"
+// in the language of msgs.
+func (msgs Messages) CdnOptRestarting() string {
+	return Catalog.Format(msgs.locale, "cdnOptRestarting", nil)
+}
+
+// CdnOptInconclusive says "Not enough samples to recommend a route"
+// in the language the app shows.
+func CdnOptInconclusive() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptInconclusive() })
+}
+
+// CdnOptInconclusive says "Not enough samples to recommend a route"
+// in the language of msgs.
+func (msgs Messages) CdnOptInconclusive() string {
+	return Catalog.Format(msgs.locale, "cdnOptInconclusive", nil)
+}
+
+// CdnOptKeep says "No consistent 10% gain over the original route"
+// in the language the app shows.
+func CdnOptKeep() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptKeep() })
+}
+
+// CdnOptKeep says "No consistent 10% gain over the original route"
+// in the language of msgs.
+func (msgs Messages) CdnOptKeep() string {
+	return Catalog.Format(msgs.locale, "cdnOptKeep", nil)
+}
+
+// CdnOptPresetDNSTitle says "System DNS"
+// in the language the app shows.
+func CdnOptPresetDNSTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetDNSTitle() })
+}
+
+// CdnOptPresetDNSTitle says "System DNS"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetDNSTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetDNSTitle", nil)
+}
+
+// CdnOptPresetDNSDesc says "Leave blank for automatic DNS"
+// in the language the app shows.
+func CdnOptPresetDNSDesc() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetDNSDesc() })
+}
+
+// CdnOptPresetDNSDesc says "Leave blank for automatic DNS"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetDNSDesc() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetDNSDesc", nil)
+}
+
+// CdnOptPresetCurrentTitle says "Original"
+// in the language the app shows.
+func CdnOptPresetCurrentTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetCurrentTitle() })
+}
+
+// CdnOptPresetCurrentTitle says "Original"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetCurrentTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetCurrentTitle", nil)
+}
+
+// CdnOptPresetSingleTitle says "Single edge"
+// in the language the app shows.
+func CdnOptPresetSingleTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetSingleTitle() })
+}
+
+// CdnOptPresetSingleTitle says "Single edge"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetSingleTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetSingleTitle", nil)
+}
+
+// CdnOptPresetSubnetTitle says "Same subnet"
+// in the language the app shows.
+func CdnOptPresetSubnetTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetSubnetTitle() })
+}
+
+// CdnOptPresetSubnetTitle says "Same subnet"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetSubnetTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetSubnetTitle", nil)
+}
+
+// CdnOptPresetLatencyTitle says "Low latency"
+// in the language the app shows.
+func CdnOptPresetLatencyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetLatencyTitle() })
+}
+
+// CdnOptPresetLatencyTitle says "Low latency"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetLatencyTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetLatencyTitle", nil)
+}
+
+// CdnOptPresetLatencyDesc says "Download speed unverified"
+// in the language the app shows.
+func CdnOptPresetLatencyDesc() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetLatencyDesc() })
+}
+
+// CdnOptPresetLatencyDesc says "Download speed unverified"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetLatencyDesc() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetLatencyDesc", nil)
+}
+
+// CdnOptFewSamples says "Too few samples"
+// in the language the app shows.
+func CdnOptFewSamples() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptFewSamples() })
+}
+
+// CdnOptFewSamples says "Too few samples"
+// in the language of msgs.
+func (msgs Messages) CdnOptFewSamples() string {
+	return Catalog.Format(msgs.locale, "cdnOptFewSamples", nil)
+}
+
+// CdnOptMedian says "Median speed"
+// in the language the app shows.
+func CdnOptMedian() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptMedian() })
+}
+
+// CdnOptMedian says "Median speed"
+// in the language of msgs.
+func (msgs Messages) CdnOptMedian() string {
+	return Catalog.Format(msgs.locale, "cdnOptMedian", nil)
+}
+
+// CdnOptRounds says "3 trials"
+// in the language the app shows.
+func CdnOptRounds() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRounds() })
+}
+
+// CdnOptRounds says "3 trials"
+// in the language of msgs.
+func (msgs Messages) CdnOptRounds() string {
+	return Catalog.Format(msgs.locale, "cdnOptRounds", nil)
+}
+
+// CdnOptCancelled says "Edge benchmark cancelled."
+// in the language the app shows.
+func CdnOptCancelled() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptCancelled() })
+}
+
+// CdnOptCancelled says "Edge benchmark cancelled."
+// in the language of msgs.
+func (msgs Messages) CdnOptCancelled() string {
+	return Catalog.Format(msgs.locale, "cdnOptCancelled", nil)
+}
+
+// CdnOptPresetsTitle says "Recommended pools"
+// in the language the app shows.
+func CdnOptPresetsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetsTitle() })
+}
+
+// CdnOptPresetsTitle says "Recommended pools"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetsTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetsTitle", nil)
+}
+
+// CdnOptRecommendedTag says "Top pick"
+// in the language the app shows.
+func CdnOptRecommendedTag() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptRecommendedTag() })
+}
+
+// CdnOptRecommendedTag says "Top pick"
+// in the language of msgs.
+func (msgs Messages) CdnOptRecommendedTag() string {
+	return Catalog.Format(msgs.locale, "cdnOptRecommendedTag", nil)
+}
+
+// CdnOptPresetBalancedTitle says "Mixed"
+// in the language the app shows.
+func CdnOptPresetBalancedTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetBalancedTitle() })
+}
+
+// CdnOptPresetBalancedTitle says "Mixed"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetBalancedTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetBalancedTitle", nil)
+}
+
+// CdnOptPresetFastTitle says "Chart picks"
+// in the language the app shows.
+func CdnOptPresetFastTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetFastTitle() })
+}
+
+// CdnOptPresetFastTitle says "Chart picks"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetFastTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetFastTitle", nil)
+}
+
+// CdnOptPresetStableTitle says "Cold picks"
+// in the language the app shows.
+func CdnOptPresetStableTitle() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptPresetStableTitle() })
+}
+
+// CdnOptPresetStableTitle says "Cold picks"
+// in the language of msgs.
+func (msgs Messages) CdnOptPresetStableTitle() string {
+	return Catalog.Format(msgs.locale, "cdnOptPresetStableTitle", nil)
+}
+
+// CdnOptMetricHot says "Chart"
+// in the language the app shows.
+func CdnOptMetricHot() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptMetricHot() })
+}
+
+// CdnOptMetricHot says "Chart"
+// in the language of msgs.
+func (msgs Messages) CdnOptMetricHot() string {
+	return Catalog.Format(msgs.locale, "cdnOptMetricHot", nil)
+}
+
+// CdnOptMetricCold says "Second track"
+// in the language the app shows.
+func CdnOptMetricCold() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptMetricCold() })
+}
+
+// CdnOptMetricCold says "Second track"
+// in the language of msgs.
+func (msgs Messages) CdnOptMetricCold() string {
+	return Catalog.Format(msgs.locale, "cdnOptMetricCold", nil)
+}
+
+// CdnOptTimeoutMark says "* Timeout"
+// in the language the app shows.
+func CdnOptTimeoutMark() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTimeoutMark() })
+}
+
+// CdnOptTimeoutMark says "* Timeout"
+// in the language of msgs.
+func (msgs Messages) CdnOptTimeoutMark() string {
+	return Catalog.Format(msgs.locale, "cdnOptTimeoutMark", nil)
+}
+
+// CdnOptTimeoutDetail says "Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —."
+// in the language the app shows.
+func CdnOptTimeoutDetail() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTimeoutDetail() })
+}
+
+// CdnOptTimeoutDetail says "Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —."
+// in the language of msgs.
+func (msgs Messages) CdnOptTimeoutDetail() string {
+	return Catalog.Format(msgs.locale, "cdnOptTimeoutDetail", nil)
+}
+
+// CdnOptAlternativesToggle says "Other routes ({count})"
+// in the language the app shows.
+func CdnOptAlternativesToggle(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptAlternativesToggle(count) })
+}
+
+// CdnOptAlternativesToggle says "Other routes ({count})"
+// in the language of msgs.
+func (msgs Messages) CdnOptAlternativesToggle(count int) string {
+	return Catalog.Format(msgs.locale, "cdnOptAlternativesToggle", map[string]any{"count": count})
+}
+
+// CdnOptNodesToggle says "Measured edges ({count})"
+// in the language the app shows.
+func CdnOptNodesToggle(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptNodesToggle(count) })
+}
+
+// CdnOptNodesToggle says "Measured edges ({count})"
+// in the language of msgs.
+func (msgs Messages) CdnOptNodesToggle(count int) string {
+	return Catalog.Format(msgs.locale, "cdnOptNodesToggle", map[string]any{"count": count})
+}
+
+// CdnOptNodesHint says "Click rows to customize pool"
+// in the language the app shows.
+func CdnOptNodesHint() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptNodesHint() })
+}
+
+// CdnOptNodesHint says "Click rows to customize pool"
+// in the language of msgs.
+func (msgs Messages) CdnOptNodesHint() string {
+	return Catalog.Format(msgs.locale, "cdnOptNodesHint", nil)
+}
+
+// CdnOptColIP says "Edge IP"
+// in the language the app shows.
+func CdnOptColIP() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColIP() })
+}
+
+// CdnOptColIP says "Edge IP"
+// in the language of msgs.
+func (msgs Messages) CdnOptColIP() string {
+	return Catalog.Format(msgs.locale, "cdnOptColIP", nil)
+}
+
+// CdnOptColRoute says "Route / PoP"
+// in the language the app shows.
+func CdnOptColRoute() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColRoute() })
+}
+
+// CdnOptColRoute says "Route / PoP"
+// in the language of msgs.
+func (msgs Messages) CdnOptColRoute() string {
+	return Catalog.Format(msgs.locale, "cdnOptColRoute", nil)
+}
+
+// CdnOptColRTT says "RTT"
+// in the language the app shows.
+func CdnOptColRTT() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColRTT() })
+}
+
+// CdnOptColRTT says "RTT"
+// in the language of msgs.
+func (msgs Messages) CdnOptColRTT() string {
+	return Catalog.Format(msgs.locale, "cdnOptColRTT", nil)
+}
+
+// CdnOptColHot says "Chart track"
+// in the language the app shows.
+func CdnOptColHot() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColHot() })
+}
+
+// CdnOptColHot says "Chart track"
+// in the language of msgs.
+func (msgs Messages) CdnOptColHot() string {
+	return Catalog.Format(msgs.locale, "cdnOptColHot", nil)
+}
+
+// CdnOptColCold says "2nd track"
+// in the language the app shows.
+func CdnOptColCold() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptColCold() })
+}
+
+// CdnOptColCold says "2nd track"
+// in the language of msgs.
+func (msgs Messages) CdnOptColCold() string {
+	return Catalog.Format(msgs.locale, "cdnOptColCold", nil)
+}
+
+// CdnOptClassApple says "Apple"
+// in the language the app shows.
+func CdnOptClassApple() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassApple() })
+}
+
+// CdnOptClassApple says "Apple"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassApple() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassApple", nil)
+}
+
+// CdnOptClassISPCache says "Apple Cache"
+// in the language the app shows.
+func CdnOptClassISPCache() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassISPCache() })
+}
+
+// CdnOptClassISPCache says "Apple Cache"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassISPCache() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassISPCache", nil)
+}
+
+// CdnOptClassAkamai says "Akamai"
+// in the language the app shows.
+func CdnOptClassAkamai() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassAkamai() })
+}
+
+// CdnOptClassAkamai says "Akamai"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassAkamai() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassAkamai", nil)
+}
+
+// CdnOptClassAlibaba says "Alibaba CDN"
+// in the language the app shows.
+func CdnOptClassAlibaba() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassAlibaba() })
+}
+
+// CdnOptClassAlibaba says "Alibaba CDN"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassAlibaba() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassAlibaba", nil)
+}
+
+// CdnOptClassKingsoft says "Kingsoft CDN"
+// in the language the app shows.
+func CdnOptClassKingsoft() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassKingsoft() })
+}
+
+// CdnOptClassKingsoft says "Kingsoft CDN"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassKingsoft() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassKingsoft", nil)
+}
+
+// CdnOptClassDomestic says "Local CDN"
+// in the language the app shows.
+func CdnOptClassDomestic() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassDomestic() })
+}
+
+// CdnOptClassDomestic says "Local CDN"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassDomestic() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassDomestic", nil)
+}
+
+// CdnOptClassGlobal says "Global Edge"
+// in the language the app shows.
+func CdnOptClassGlobal() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptClassGlobal() })
+}
+
+// CdnOptClassGlobal says "Global Edge"
+// in the language of msgs.
+func (msgs Messages) CdnOptClassGlobal() string {
+	return Catalog.Format(msgs.locale, "cdnOptClassGlobal", nil)
 }
 
 // FieldCatalogProxyLabel says "Catalog proxy"

@@ -64,6 +64,7 @@ type Backend struct {
 	paused, removed map[string]bool
 	check           *domain.CheckRun
 	upgrade         *demoUpgradeState
+	mediaCDNOpt     *client.MediaCDNOptimizeSnapshot
 	stateRevs       map[domain.StateDomain]uint64
 }
 

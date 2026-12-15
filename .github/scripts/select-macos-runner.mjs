@@ -18,7 +18,20 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const GITHUB_MACOS_RUNNER = 'macos-latest';
+export const AVREA_MACOS_RUNNER = 'avrea-macos-latest-8-vcpu';
 export const DEFAULT_SELF_HOSTED_LABEL = 'amdl-macos';
+
+function isExplicitlyDisabled(raw) {
+  const norm = String(raw || '').trim().toLowerCase();
+  return (
+    norm === 'false' ||
+    norm === '0' ||
+    norm === 'no' ||
+    norm === 'off' ||
+    norm === 'hosted' ||
+    norm === 'official'
+  );
+}
 
 function hasLabel(runner, target) {
   if (!runner || !Array.isArray(runner.labels)) return false;
@@ -51,8 +64,45 @@ export function findOnlineMacOSRunners(payload, requiredLabel = DEFAULT_SELF_HOS
   return { total: matching.length, idle: idle.length };
 }
 
+function probeSelfHosted({ enabled, hasToken, runnersJson, probeError, requiredLabel }) {
+  const normEnabled = String(enabled || '').trim().toLowerCase();
+  if (isExplicitlyDisabled(normEnabled)) {
+    return { available: false, reason: 'self-hosted-disabled' };
+  }
+  if (!hasToken) {
+    if (normEnabled === 'force' || normEnabled === 'always') {
+      return { available: true, reason: 'forced-by-var-without-token' };
+    }
+    return { available: false, reason: 'no-probe-token' };
+  }
+  if (probeError) {
+    return { available: false, reason: 'probe-failed' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(String(runnersJson || ''));
+  } catch {
+    return { available: false, reason: 'probe-unparseable' };
+  }
+  const stats = findOnlineMacOSRunners(parsed, requiredLabel);
+  if (stats === null) {
+    return { available: false, reason: 'probe-unparseable' };
+  }
+  if (stats.total === 0) {
+    return { available: false, reason: 'self-hosted-offline' };
+  }
+  return {
+    available: true,
+    reason:
+      stats.idle > 0
+        ? `self-hosted-online(idle=${stats.idle}/${stats.total})`
+        : `self-hosted-online(busy=${stats.total})`,
+  };
+}
+
 export function selectMacOSRunner({
   enabled = '',
+  avreaEnabled = '',
   isOfficialRepo = true,
   isAllowedEvent = true,
   hasToken = false,
@@ -60,27 +110,13 @@ export function selectMacOSRunner({
   probeError = false,
   requiredLabel = DEFAULT_SELF_HOSTED_LABEL,
 } = {}) {
-  const normEnabled = String(enabled).trim().toLowerCase();
-  if (
-    normEnabled === 'false' ||
-    normEnabled === '0' ||
-    normEnabled === 'no' ||
-    normEnabled === 'off' ||
-    normEnabled === 'hosted' ||
-    normEnabled === 'official'
-  ) {
-    return {
-      use_self_hosted: 'false',
-      macos_mode: 'hosted',
-      macos_runner: GITHUB_MACOS_RUNNER,
-      reason: 'disabled-by-var',
-    };
-  }
-
   const official = isOfficialRepo === true || String(isOfficialRepo).trim().toLowerCase() === 'true';
   if (!official) {
     return {
       use_self_hosted: 'false',
+      use_worker: 'false',
+      worker_runners: '',
+      fallback_on_unavailable: 'false',
       macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'non-official-repo',
@@ -91,77 +127,62 @@ export function selectMacOSRunner({
   if (!allowed) {
     return {
       use_self_hosted: 'false',
+      use_worker: 'false',
+      worker_runners: '',
+      fallback_on_unavailable: 'false',
       macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'disallowed-event',
     };
   }
 
-  if (!hasToken) {
-    if (normEnabled === 'force' || normEnabled === 'always') {
-      return {
-        use_self_hosted: 'true',
-        macos_mode: 'race',
-        macos_runner: requiredLabel,
-        reason: 'forced-by-var-without-token',
-      };
-    }
+  const useAvrea = !isExplicitlyDisabled(avreaEnabled);
+  const selfHosted = probeSelfHosted({ enabled, hasToken, runnersJson, probeError, requiredLabel });
+
+  if (useAvrea && selfHosted.available) {
     return {
-      use_self_hosted: 'false',
-      macos_mode: 'hosted',
-      macos_runner: GITHUB_MACOS_RUNNER,
-      reason: 'no-probe-token',
+      use_self_hosted: 'true',
+      use_worker: 'true',
+      worker_runners: 'avrea,self-hosted',
+      fallback_on_unavailable: 'true',
+      macos_mode: 'avrea-race',
+      macos_runner: AVREA_MACOS_RUNNER,
+      reason: `avrea+${selfHosted.reason}`,
     };
   }
 
-  if (probeError) {
+  if (useAvrea) {
     return {
       use_self_hosted: 'false',
-      macos_mode: 'hosted',
-      macos_runner: GITHUB_MACOS_RUNNER,
-      reason: 'probe-failed',
+      use_worker: 'true',
+      worker_runners: 'avrea',
+      fallback_on_unavailable: 'true',
+      macos_mode: 'avrea',
+      macos_runner: AVREA_MACOS_RUNNER,
+      reason: `avrea-primary(${selfHosted.reason})`,
     };
   }
 
-  let parsed;
-  try {
-    parsed = JSON.parse(String(runnersJson || ''));
-  } catch {
+  if (selfHosted.available) {
     return {
-      use_self_hosted: 'false',
-      macos_mode: 'hosted',
-      macos_runner: GITHUB_MACOS_RUNNER,
-      reason: 'probe-unparseable',
-    };
-  }
-
-  const stats = findOnlineMacOSRunners(parsed, requiredLabel);
-  if (stats === null) {
-    return {
-      use_self_hosted: 'false',
-      macos_mode: 'hosted',
-      macos_runner: GITHUB_MACOS_RUNNER,
-      reason: 'probe-unparseable',
-    };
-  }
-
-  if (stats.total === 0) {
-    return {
-      use_self_hosted: 'false',
-      macos_mode: 'hosted',
-      macos_runner: GITHUB_MACOS_RUNNER,
-      reason: 'self-hosted-offline',
+      use_self_hosted: 'true',
+      use_worker: 'true',
+      worker_runners: 'hosted,self-hosted',
+      fallback_on_unavailable: 'false',
+      macos_mode: 'race',
+      macos_runner: requiredLabel,
+      reason: selfHosted.reason,
     };
   }
 
   return {
-    use_self_hosted: 'true',
-    macos_mode: 'race',
-    macos_runner: requiredLabel,
-    reason:
-      stats.idle > 0
-        ? `self-hosted-online(idle=${stats.idle}/${stats.total})`
-        : `self-hosted-online(busy=${stats.total})`,
+    use_self_hosted: 'false',
+    use_worker: 'false',
+    worker_runners: '',
+    fallback_on_unavailable: 'false',
+    macos_mode: 'hosted',
+    macos_runner: GITHUB_MACOS_RUNNER,
+    reason: `avrea-disabled(${selfHosted.reason})`,
   };
 }
 
@@ -178,6 +199,7 @@ if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
 
   const decision = selectMacOSRunner({
     enabled: process.env.MACOS_SELF_HOSTED_ENABLED || '',
+    avreaEnabled: process.env.AVREA_MACOS_ENABLED || '',
     isOfficialRepo: process.env.IS_OFFICIAL_REPO === 'true',
     isAllowedEvent: process.env.IS_ALLOWED_EVENT === 'true',
     hasToken: process.env.HAS_TOKEN === 'true',
@@ -189,6 +211,9 @@ if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
   const out =
     [
       `use_self_hosted=${decision.use_self_hosted}`,
+      `use_worker=${decision.use_worker}`,
+      `worker_runners=${decision.worker_runners}`,
+      `fallback_on_unavailable=${decision.fallback_on_unavailable}`,
       `macos_mode=${decision.macos_mode}`,
       `macos_runner=${decision.macos_runner}`,
       `reason=${decision.reason}`,
@@ -198,6 +223,6 @@ if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
     appendFileSync(process.env.GITHUB_OUTPUT, out);
   }
   console.log(
-    `macos-runner-select: mode=${decision.macos_mode} use_self_hosted=${decision.use_self_hosted} macos_runner=${decision.macos_runner} reason=${decision.reason}`,
+    `macos-runner-select: mode=${decision.macos_mode} use_worker=${decision.use_worker} worker_runners=${decision.worker_runners || 'direct'} fallback=${decision.fallback_on_unavailable} macos_runner=${decision.macos_runner} reason=${decision.reason}`,
   );
 }

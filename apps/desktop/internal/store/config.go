@@ -37,6 +37,11 @@ type Config struct {
 	// Probes holds the latest connectivity test state for network fields
 	// (download.media_cdn_ip, catalog.proxy).
 	Probes map[string]NetworkProbe
+	// MediaCDNOptimize tracks the live Apple media CDN edge discovery and
+	// throughput benchmark state for download.media_cdn_ip.
+	MediaCDNOptimize MediaCDNOptimizeState
+	// MediaCDNStatus is the runtime route, separate from the editable IP pool.
+	MediaCDNStatus MediaCDNStatus
 	// Reloading is set while the backend reads its config.yaml again, from
 	// ReloadSince; ReloadErr says why that file could not be used, and stays
 	// until the next reload answers.
@@ -109,9 +114,16 @@ func (cf *Config) LockedBy(key string) string {
 	return cf.LockedKeys[key]
 }
 
+// MediaCDNStatus describes the backend's choice for the next audio transfer.
+type MediaCDNStatus struct {
+	State          string `json:"state"`
+	EffectiveValue string `json:"effective_value"`
+}
+
 // configAnswer is the ConfigResponse schema.
 type configAnswer struct {
 	Config         map[string]any    `json:"config"`
+	MediaCDNStatus MediaCDNStatus    `json:"media_cdn_status"`
 	Persisted      bool              `json:"persisted"`
 	ReloadError    string            `json:"reload_error"`
 	PendingRestart []string          `json:"pending_restart"`
@@ -128,6 +140,218 @@ type NetworkProbe struct {
 	Err       string
 	Value     string
 	seq       uint64
+}
+
+const mediaCDNOptimizePollInterval = 250 * time.Millisecond
+
+// MediaCDNOptimizeState tracks GET/POST /api/v1/config/media-cdn/optimize.
+type MediaCDNOptimizeState struct {
+	Snapshot client.MediaCDNOptimizeSnapshot
+	Loaded   bool
+	Loading  bool
+	Starting bool
+	Err      string
+
+	polling bool
+	gen     uint64
+}
+
+// Running reports whether a media CDN optimization run is currently active.
+func (m *MediaCDNOptimizeState) Running() bool {
+	return m.Starting || m.Snapshot.State == "running"
+}
+
+// Offline reports a temporary loss of all previously visible routes.
+func (m *MediaCDNOptimizeState) Offline() bool {
+	return m.Snapshot.State == "stale" && m.Snapshot.Note == "offline"
+}
+
+// OpenMediaCDNOptimize never displays a cached choice before checking the
+// backend. Reuse only results for the same input, including explicit DNS.
+func (s *Store) OpenMediaCDNOptimize(currentValue string) {
+	m := &s.Config.MediaCDNOptimize
+	if m.Running() || s.client == nil {
+		return
+	}
+	if m.Snapshot.State != "completed" && !m.Offline() && m.Snapshot.State != "checking" {
+		s.StartMediaCDNOptimize(currentValue)
+		return
+	}
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{State: "checking"}
+	s.refreshMediaCDNOptimize(func(next client.MediaCDNOptimizeSnapshot) {
+		// The visible drawer owns the single retry after a network change.
+		if m.Offline() || next.State == "running" || (next.State == "stale" && next.Note == "network_changed") {
+			return
+		}
+		if next.State != "completed" || next.CurrentValue != currentValue {
+			s.StartMediaCDNOptimize(currentValue)
+		}
+	})
+}
+
+// CheckMediaCDNOptimize reads the current result without starting a new run.
+// A pending Apply is valid only for the exact measurement the user saw.
+func (s *Store) CheckMediaCDNOptimize(apply func()) {
+	m := &s.Config.MediaCDNOptimize
+	if m.Running() || (apply == nil && m.Loading) {
+		return
+	}
+	if m.Snapshot.State != "completed" && (apply != nil || !m.Offline()) {
+		return
+	}
+	stamp := m.Snapshot.MeasuredAt
+	s.refreshMediaCDNOptimize(func(next client.MediaCDNOptimizeSnapshot) {
+		if apply != nil && next.State == "completed" && stamp != nil && next.MeasuredAt != nil && next.MeasuredAt.Equal(*stamp) {
+			apply()
+		}
+	})
+}
+
+// DismissMediaCDNCheck drops a pending reopen or Apply on drawer close.
+func (s *Store) DismissMediaCDNCheck() {
+	m := &s.Config.MediaCDNOptimize
+	if m.Loading {
+		m.gen++
+		m.Loading = false
+	}
+}
+
+func (s *Store) refreshMediaCDNOptimize(then func(client.MediaCDNOptimizeSnapshot)) {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil {
+		return
+	}
+	m.Loading = true
+	m.gen++
+	gen := m.gen
+	c, ctx := s.client, s.ctx
+	go func() {
+		snap, err := c.GetMediaCDNOptimize(ctx)
+		s.postIf(ctx, func() {
+			if m.gen != gen {
+				return
+			}
+			m.Loading = false
+			if err != nil {
+				m.Err = Reason(err)
+				m.Snapshot = client.MediaCDNOptimizeSnapshot{}
+			} else {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+				if snap.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+				then(snap)
+			}
+			s.markDirty(DirtyConfig)
+		})
+	}()
+}
+
+// StartMediaCDNOptimize kicks off POST /api/v1/config/media-cdn/optimize and
+// polls until it finishes or is cancelled.
+func (s *Store) StartMediaCDNOptimize(currentValue string) {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil || m.Running() {
+		return
+	}
+	m.Loading = false
+	m.Starting = true
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{CurrentValue: currentValue}
+	m.Err = ""
+	m.gen++
+	gen := m.gen
+	s.markDirty(DirtyConfig)
+	c, ctx := s.client, s.ctx
+	go func() {
+		snap, err := c.StartMediaCDNOptimize(ctx, currentValue)
+		s.postIf(ctx, func() {
+			if m.gen != gen {
+				return
+			}
+			m.Starting = false
+			if err != nil {
+				m.Err = Reason(err)
+			} else {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+				if snap.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+			}
+			s.markDirty(DirtyConfig)
+		})
+	}()
+}
+
+// CancelMediaCDNOptimize calls POST /api/v1/config/media-cdn/optimize/cancel.
+func (s *Store) CancelMediaCDNOptimize() {
+	m := &s.Config.MediaCDNOptimize
+	if s.client == nil {
+		return
+	}
+	m.Starting = false
+	m.Loading = false
+	m.polling = false
+	m.Snapshot = client.MediaCDNOptimizeSnapshot{State: "cancelled"}
+	m.gen++
+	gen := m.gen
+	c, ctx := s.client, s.ctx
+	go func() {
+		snap, err := c.CancelMediaCDNOptimize(ctx)
+		s.postIf(ctx, func() {
+			if m.gen != gen {
+				return
+			}
+			if err != nil {
+				m.Err = Reason(err)
+			} else {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+			}
+			s.markDirty(DirtyConfig)
+		})
+	}()
+}
+
+func (s *Store) scheduleMediaCDNOptimizePoll(ctx context.Context) {
+	m := &s.Config.MediaCDNOptimize
+	if m.polling || ctx == nil || s.client == nil {
+		return
+	}
+	m.polling = true
+	m.gen++
+	gen := m.gen
+	c := s.client
+	s.after(mediaCDNOptimizePollInterval, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		snap, err := c.GetMediaCDNOptimize(ctx)
+		s.postIf(ctx, func() {
+			if m.gen != gen {
+				return
+			}
+			m.polling = false
+			if err == nil {
+				m.Snapshot = snap
+				m.Loaded = true
+				m.Err = ""
+				s.markDirty(DirtyConfig)
+				if snap.State == "running" {
+					s.scheduleMediaCDNOptimizePoll(ctx)
+				}
+				return
+			}
+			// Transient poll failure: retry once if still marked running.
+			if m.Snapshot.State == "running" {
+				s.scheduleMediaCDNOptimizePoll(ctx)
+			}
+		})
+	})
 }
 
 // ClearProbe drops any previous connectivity check result for key.
@@ -241,6 +465,7 @@ func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
 	cf.applied = seq
 	cf.Err = ""
 	cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
+	cf.MediaCDNStatus = ans.MediaCDNStatus
 	return true
 }
 
@@ -417,6 +642,7 @@ func (s *Store) WatchConfig() {
 			cf.Err, cf.Restarting, cf.stale = "", false, false
 			s.markDirty(DirtyConfig)
 			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
+			cf.MediaCDNStatus = ans.MediaCDNStatus
 			if wasRestarting {
 				// The recovered backend has applied every pre-restart snapshot.
 				cf.seq++

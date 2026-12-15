@@ -593,6 +593,36 @@ func TestDemoGetConfigDoesNotInvalidateFeed(t *testing.T) {
 	})
 }
 
+func TestDemoMediaCDNOptimizeSnapshotTimestampStable(t *testing.T) {
+	t.Parallel()
+	_, c, clk := newDemo(t)
+
+	idle, err := c.GetMediaCDNOptimize(t.Context())
+	if err != nil {
+		t.Fatalf("initial GET: %v", err)
+	}
+	if idle.State != "idle" || idle.MeasuredAt != nil {
+		t.Fatalf("initial snapshot = %+v, want idle without timestamp", idle)
+	}
+
+	started, err := c.StartMediaCDNOptimize(t.Context(), "")
+	if err != nil {
+		t.Fatalf("POST start: %v", err)
+	}
+	if started.State != "completed" || started.MeasuredAt == nil {
+		t.Fatalf("started snapshot = %+v, want completed with timestamp", started)
+	}
+
+	clk.add(5 * time.Second)
+	checked, err := c.GetMediaCDNOptimize(t.Context())
+	if err != nil {
+		t.Fatalf("follow-up GET: %v", err)
+	}
+	if checked.MeasuredAt == nil || !checked.MeasuredAt.Equal(*started.MeasuredAt) {
+		t.Fatalf("GET measured_at = %v, want %v", checked.MeasuredAt, started.MeasuredAt)
+	}
+}
+
 // received reports whether c has a value ready, without waiting.
 func received[T any](c <-chan T) bool {
 	select {

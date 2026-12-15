@@ -1,9 +1,11 @@
 name: Desktop macOS (single arch)
 
-# Runs one macOS architecture (arm64 or amd64) for desktop.yml, racing
-# hosted macos-latest against [self-hosted, macOS, amdl-macos] when available
-# and falling back to a direct macos-latest build if dispatch fails or
-# self-hosted racing is disabled.
+# Runs one macOS architecture (arm64 or amd64) for desktop.yml.
+# By default on the official repo, dispatches an isolated Avrea worker
+# (`avrea-macos-latest-8-vcpu`) via desktop-macos-worker.yml (racing with
+# self-hosted if online) and automatically falls back to GitHub's `macos-latest`
+# if Avrea's monthly free quota is exhausted (worker cancelled), queues past
+# 90s, or dispatch is unavailable.
 on:
   workflow_call:
     inputs:
@@ -25,9 +27,18 @@ on:
         required: false
         type: string
         default: ''
-      use_self_hosted:
-        required: true
+      use_worker:
+        required: false
         type: boolean
+        default: false
+      worker_runners:
+        required: false
+        type: string
+        default: ''
+      fallback_on_unavailable:
+        required: false
+        type: boolean
+        default: false
     secrets:
       MYGO_UPDATER_PRIVATE_KEY:
         required: false
@@ -49,8 +60,8 @@ permissions:
 
 jobs:
   race:
-    name: macOS (${{ inputs.arch }} race)
-    if: ${{ inputs.use_self_hosted }}
+    name: macOS (${{ inputs.arch }} worker)
+    if: ${{ inputs.use_worker && inputs.worker_runners != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -74,7 +85,7 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Race official and self-hosted macOS builds
+      - name: Run macOS worker lane(s) with automatic fallback
         id: race
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,6 +96,8 @@ jobs:
           COMMIT: ${{ inputs.commit }}
           BUILD_DATE: ${{ inputs.build_date }}
           ARCH: ${{ inputs.arch }}
+          RUNNERS: ${{ inputs.worker_runners }}
+          FALLBACK_ON_UNAVAILABLE: ${{ inputs.fallback_on_unavailable && 'true' || 'false' }}
           ARTIFACT_NAME: desktop-macOS-${{ inputs.arch }}
           RACE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.arch }}
           STATE_FILE: ${{ runner.temp }}/macos-race-state-${{ inputs.arch }}.json
@@ -157,9 +170,9 @@ jobs:
           fi
 
   build:
-    name: macOS (${{ inputs.arch }})
+    name: macOS (${{ inputs.arch }} hosted)
     needs: race
-    if: ${{ !cancelled() && (!inputs.use_self_hosted || needs.race.outputs.fallback_direct == 'true') }}
+    if: ${{ !cancelled() && (!(inputs.use_worker && inputs.worker_runners != '') || needs.race.outputs.fallback_direct == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 35
     permissions:

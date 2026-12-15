@@ -150,11 +150,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, race_shard: '', heavy: true }
-          - { name: 'Race detector (api 1/2)', target: race, cache_name: race, cache_scope: race-api-1, race_shard: 'api:1/2', heavy: true }
-          - { name: 'Race detector (api 2/2)', target: race, cache_name: race, cache_scope: race-api-2, race_shard: 'api:2/2', heavy: true }
-          - { name: 'Race detector (other 1/2)', target: race, cache_name: race, cache_scope: race-other-1, race_shard: 'other:1/2', heavy: false }
-          - { name: 'Race detector (other 2/2)', target: race, cache_name: race, cache_scope: race-other-2, race_shard: 'other:2/2', heavy: false }
+          - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, cache_save: auto, race_shard: '', heavy: true }
+          - { name: 'Race detector (api 1/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'api:1/2', heavy: true }
+          - { name: 'Race detector (api 2/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'api:2/2', heavy: true }
+          - { name: 'Race detector (other 1/2)', target: race, cache_name: race, cache_scope: race, cache_save: auto, race_shard: 'other:1/2', heavy: false }
+          - { name: 'Race detector (other 2/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'other:2/2', heavy: false }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -172,6 +172,7 @@ jobs:
         with:
           name: ${{ matrix.cache_name }}
           scope: ${{ matrix.cache_scope }}
+          save: ${{ matrix.cache_save }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

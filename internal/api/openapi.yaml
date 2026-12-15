@@ -710,6 +710,78 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/config/media-cdn/optimize:
+    get:
+      tags: [System]
+      summary: Read the current or latest Apple media CDN edge optimization snapshot
+      description: >-
+        Returns the manual test state, live progress, benchmarked edge nodes and
+        proposed routes. Background selection reports through ConfigResponse.
+        The dns route uses an empty value.
+        A network change or a result age of 15 minutes returns stale with no
+        choices. Start a new run to measure again. No settings are saved.
+      operationId: getMediaCDNOptimize
+      responses:
+        '200':
+          description: Current or latest optimization snapshot (state is idle before the first run).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaCDNOptimizeResponse'
+    post:
+      tags: [System]
+      summary: Discover and benchmark Apple media CDN edge IPs
+      description: >-
+        Discovers candidate edge IPs for aod.itunes.apple.com via system DNS and
+        multi-resolver DoH/ECS, runs concurrent TLS + HTTP/1.1 HEAD triage, and
+        benchmarks top balanced finalists sequentially with real Range media
+        transfers, then compares system DNS, the original setting and proposed
+        pools with three interleaved segmented trials on the same chart track.
+        Switching requires at least a 10% gain in the median and in two paired
+        trials, plus less time to transfer equal amounts of data. A proposed
+        change must also beat the original route and DNS by at least 10% in
+        both rounds of a separate check with four other tracks in parallel.
+      operationId: startMediaCDNOptimize
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                current_value:
+                  type: string
+                  description: Optional comma-separated media_cdn_ip draft. Omit to use the saved value. An explicit empty string selects system DNS.
+      responses:
+        '202':
+          description: Optimization started (or already running); poll GET /api/v1/config/media-cdn/optimize for live progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaCDNOptimizeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          description: Invalid current_value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/config/media-cdn/optimize/cancel:
+    post:
+      tags: [System]
+      summary: Cancel an active Apple media CDN edge optimization run
+      operationId: cancelMediaCDNOptimize
+      responses:
+        '200':
+          description: Updated optimization snapshot after cancellation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaCDNOptimizeResponse'
   /api/v1/hooks:
     get:
       tags: [System]
@@ -5197,6 +5269,13 @@ components:
                 AC-3 while preserving MP4 ludt boxes). off (default) writes no
                 ReplayGain tags; track writes per-track gain/peak; album also
                 writes album gain/peak across complete album downloads.
+            media_cdn_auto:
+              type: boolean
+              default: false
+              description: >-
+                Benchmark routes in the background, yielding to audio downloads.
+                Verified choices apply only to new transfers and never change
+                media_cdn_ip. A full test can use hundreds of MiB.
             media_cdn_ip:
               type: string
               description: >-
@@ -5644,6 +5723,169 @@ components:
         error:
           type: string
           description: Failure reason when succeeded is false.
+    MediaCDNPreset:
+      type: object
+      additionalProperties: false
+      required: [id, ips, value]
+      properties:
+        id:
+          type: string
+          enum: [dns, current, fast, balanced, stable, single, subnet, latency]
+        ips:
+          type: array
+          items:
+            type: string
+        value:
+          type: string
+        recommended:
+          type: boolean
+        pool_mbps:
+          type: number
+          description: Median transfer speed for this route in MiB/s, including connection setup.
+        samples_mbps:
+          type: array
+          description: Chronological rates in MiB/s including usable partial trials. Zero denotes an insufficient or failed sample.
+          minItems: 3
+          maxItems: 3
+          items:
+            type: number
+            minimum: 0
+        sample_timeouts:
+          type: array
+          description: Whether each trial reached three seconds. At least 1 MiB must arrive for a timeout to count as a measured rate.
+          minItems: 3
+          maxItems: 3
+          items:
+            type: boolean
+        validation_mbps:
+          type: array
+          description: Completed four-track trials in MiB/s through the slower track, in chronological order.
+          maxItems: 2
+          items:
+            type: number
+            minimum: 0
+        peak_mbps:
+          type: number
+          description: Fastest individual edge in the proposal, in MiB/s.
+        avg_mbps:
+          type: number
+        cold_mbps:
+          type: number
+        best_ms:
+          type: integer
+          minimum: 0
+    MediaCDNNodeResult:
+      type: object
+      additionalProperties: false
+      required: [ip, class, latency_ms]
+      properties:
+        ip:
+          type: string
+        class:
+          type: string
+          enum: [domestic_cdn, apple_edge]
+        provider:
+          type: string
+        pop:
+          type: string
+        region:
+          type: string
+        latency_ms:
+          type: integer
+          minimum: 0
+        speed_mbps:
+          type: number
+        hot_cache:
+          type: string
+          enum: [hit, miss]
+        cold_mbps:
+          type: number
+          description: Throughput in MiB/s for the second sample, only if the CDN reported a cache miss.
+        cold_cache:
+          type: string
+          enum: [hit, miss]
+        bytes_tested:
+          type: integer
+          minimum: 0
+        configured:
+          type: boolean
+    MediaCDNOptimizeResponse:
+      type: object
+      additionalProperties: false
+      required: [state, presets, nodes]
+      properties:
+        state:
+          type: string
+          enum: [idle, running, completed, cancelled, failed, stale]
+        current_value:
+          type: string
+          description: Original input for this run. Empty or omitted for system DNS.
+        validation:
+          type: string
+          enum: [passed, rejected, unavailable]
+          description: Independent check of a proposed switch. Omitted if the short trials did not select a challenger.
+        validation_tracks:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: string
+        validation_bytes:
+          type: integer
+          description: Target bytes per track per validation trial.
+          minimum: 1048576
+          maximum: 4194304
+        phase:
+          type: string
+          enum: [discovering, probing, benchmarking, benchmarking_cold, comparing_pools, validating, done]
+        done:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+        current_ip:
+          type: string
+        discovered:
+          type: integer
+          minimum: 0
+        reachable:
+          type: integer
+          minimum: 0
+        benchmarked:
+          type: integer
+          minimum: 0
+        throughput_tested:
+          type: boolean
+        cold_tested:
+          type: boolean
+          description: At least one successful second sample reported a cache miss.
+        hot_track:
+          type: string
+        cold_track:
+          type: string
+        measured_at:
+          type: string
+          format: date-time
+        note:
+          type: string
+          description: Stale snapshots report network_changed, offline, expired or dns_changed. Completed runs can report keep, inconclusive or rtt_only.
+        error:
+          type: string
+        presets:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/MediaCDNPreset'
+        alternatives:
+          type: array
+          description: Remaining measured routes for manual selection, ordered by median speed.
+          items:
+            $ref: '#/components/schemas/MediaCDNPreset'
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaCDNNodeResult'
     ConfigResponse:
       type: object
       required: [config, persisted, pending_restart]
@@ -5664,6 +5906,23 @@ components:
           description: >-
             Whether the configuration store persists updates across restarts
             (amdl.db in normal deployments).
+        media_cdn_status:
+          type: object
+          description: >-
+            Live audio route when download.media_cdn_auto is enabled. Omitted
+            when disabled. Runtime only, outside the editable config object.
+          required: [state, effective_value]
+          properties:
+            state:
+              type: string
+              enum: [pending, testing, ready, standby, unavailable, offline, simulated]
+            effective_value:
+              type: string
+              description: Comma-separated IPs for the next track, or empty for system DNS.
+            measured_at:
+              type: string
+              format: date-time
+              description: When the current route was last confirmed.
         locked_keys:
           type: object
           additionalProperties:

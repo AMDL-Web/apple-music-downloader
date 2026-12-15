@@ -71,6 +71,12 @@ type settingsForm struct {
 	// flacPNGWarnDismissed hides the inline FLAC + PNG cover warning for the
 	// current Settings session until the user changes a related setting.
 	flacPNGWarnDismissed bool
+	// cdnOptOpen expands the inline Apple media CDN edge optimizer drawer
+	// beneath download.media_cdn_ip; cdnOptNodesOpen expands the raw node table.
+	cdnOptOpen             bool
+	cdnOptRetried          bool
+	cdnOptNodesOpen        bool
+	cdnOptAlternativesOpen bool
 	// Diagnostic bundle export state in Settings -> Logs.
 	exporting        bool
 	exportSince      time.Time

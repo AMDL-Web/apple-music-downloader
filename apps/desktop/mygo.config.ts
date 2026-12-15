@@ -95,6 +95,8 @@ export function buildConfig(
     linux: {
       comment: "Download music from Apple Music",
       categories: ["AudioVideo", "Audio"],
+      // Ship only .deb + update .tar.gz; skip unused .rpm and PKGBUILD generation.
+      formats: ["deb"],
       // Native UI only: the package needs GTK, not WebKitGTK.
       webview: false,
     },

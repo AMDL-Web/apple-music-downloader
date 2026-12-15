@@ -1023,6 +1023,62 @@ without saving it, answering `200` with
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 
+To enable background selection, send
+`{"download":{"media_cdn_auto":true}}` to `PUT /api/v1/config`.
+The backend runs independently of the client. A new audio transfer
+preempts a background test. Only a verified route change affects new
+transfers. To restore the saved `media_cdn_ip`, set the switch to `false`.
+
+While enabled, config responses include `media_cdn_status` alongside
+`config`. Its `effective_value` is the IP list for the next transfer
+(empty for system DNS). Optional `measured_at` records when this choice
+was verified. The `state` is `pending`, `testing`, `ready`, `standby`
+(waiting for use), `offline`, `unavailable` (inconclusive or failed) or
+`simulated`. Changes invalidate the `config` domain on the overview feed.
+The backend never writes this choice into `config.download.media_cdn_ip`.
+
+`POST /api/v1/config/media-cdn/optimize` starts a manual download benchmark and
+returns `202` with the current snapshot. A second POST during a run joins that run.
+Omit `current_value` to benchmark the saved IPs, or pass a draft such as
+`{"current_value":"192.0.2.1, 192.0.2.2"}`. An explicit empty string selects system
+DNS even when IPs are saved. Invalid drafts return `422 invalid_config`. Poll
+`GET /api/v1/config/media-cdn/optimize` for progress, or use
+`POST /api/v1/config/media-cdn/optimize/cancel` to stop. None of these calls save
+settings. These endpoints use a separate snapshot and take priority over
+background tests. Draft IPs never become automatic choices.
+
+During `comparing_pools` and `validating`, `done` and `total` count trials across
+all routes in the current phase. Completed `presets` show up to three routes,
+keeping the original input and DNS visible. Optional `alternatives` lists other
+measured routes by descending median speed. Each measured route reports three
+chronological `samples_mbps`,
+their median `pool_mbps` in MiB/s (including connection setup), and matching
+`sample_timeouts` flags. A timed-out sample with at least 1 MiB received
+retains its measured rate. Smaller partial samples and errors count as zero.
+Controls with fewer than two usable trials keep their samples and omit the
+median. The `dns` route has an empty `value` and `ips` array. The snapshot's
+`current_value` identifies the original input and is omitted for DNS.
+
+Only a proposed change triggers `validating`. Each participating route reports
+its completed four-track trials in `validation_mbps` (aggregate MiB/s, in
+round order). The snapshot includes the recording names in `validation_tracks`
+and the per-track target in `validation_bytes` when available. A switch requires
+`validation: passed`. A `rejected` result retains the original route. An
+`unavailable` result leaves all choices unendorsed. The note `keep` means the
+original route was retained. The notes `rtt_only` and `inconclusive` mean no
+switch could be recommended.
+
+Read the snapshot again before applying a result. Check for `completed` with
+the same `measured_at` and an unchanged input. After 15 minutes or a detected
+backend network change, GET returns `stale` with empty choices and a note of
+`expired`, `network_changed` or `offline`. A suggestion to remove pinned IPs also
+becomes `stale` with `dns_changed` if the backend cannot confirm any validated
+DNS subnet. This warrants a manual retest. After `offline`, wait for GET to
+report `network_changed` before restarting. A fresh POST starts a new run.
+To apply a choice, send its `value` as `download.media_cdn_ip` to the regular
+config PUT. See [configuration.md](configuration.md#media-cdn-auto-pick)
+for the comparison rules and traffic budget.
+
 `GET /api/v1/config` returns every key except the startup-only `server.listen` and
 `database.path`, and has no side effects: runtime keys as they run,
 restart keys as saved, `locked_keys` (a map from dotted key to override source: `"file"`, `"env"`, or `"cli"`),

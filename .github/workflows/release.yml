@@ -4,17 +4,20 @@ name: Release
 # an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.3").
 #
 # Tracks:
-#   - Stable (vX.Y.Z): always runs the full parallel CI gate (unit, test,
-#     2-shard race), builds CLI + desktop packages concurrently, verifies all
-#     artifacts on a Draft release before publishing atomically, and pushes the
-#     multi-arch Docker image (+ tap/bucket when enabled).
+#   - Stable (vX.Y.Z): reuses CI when the exact commit already has a completed
+#     full GitHub Actions CI suite pass (Build and test, Build and checks,
+#     Tests, and all 4 Race detector shards) with zero failures (or runs the
+#     full parallel CI gate otherwise, including after light-only commits or
+#     when run_gates=true), builds CLI + desktop packages concurrently, verifies
+#     all artifacts on a Draft release before publishing atomically, and pushes
+#     the multi-arch Docker image (+ tap/bucket when enabled).
 #   - Prerelease / RC (vX.Y.Z-rc.N): fast-tracks by default — skips duplicate
-#     CI gates (main is branch-protected by Build and test), skips Docker
-#     image publishing unless requested via workflow_dispatch inputs, narrows
-#     desktop packaging to linux/amd64, windows/amd64, and darwin/arm64, and
-#     skips desktop delta patch generation (`updates.deltas = 0` in
-#     mygo.config.ts; full signed archives and update manifests for those
-#     targets are still attached).
+#     CI gates (when Build and test passed, or on branch-protected main with no
+#     failed check), skips Docker image publishing unless requested via
+#     workflow_dispatch inputs, narrows desktop packaging to linux/amd64,
+#     windows/amd64, and darwin/arm64, and skips desktop delta patch generation
+#     (`updates.deltas = 0` in mygo.config.ts; full signed archives and update
+#     manifests for those targets are still attached).
 on:
   workflow_dispatch:
     inputs:
@@ -27,7 +30,7 @@ on:
         required: false
         type: string
       run_gates:
-        description: 'Run CI gates during release (auto: always true for stable, false for prerelease/RC)'
+        description: 'Run CI gates during release (auto: reuse passed Build and test on exact SHA for stable; fast-track prerelease/RC)'
         required: false
         type: choice
         default: auto
@@ -79,7 +82,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       draft: ${{ steps.meta.outputs.draft }}
-      run_gates: ${{ steps.meta.outputs.run_gates }}
+      run_gates: ${{ steps.gates.outputs.run_gates }}
       publish_docker: ${{ steps.meta.outputs.publish_docker }}
       full_desktop_matrix: ${{ steps.meta.outputs.full_desktop_matrix }}
       commit: ${{ steps.meta.outputs.commit }}
@@ -98,12 +101,8 @@ jobs:
       - name: Resolve version and release track
         id: meta
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          GITHUB_REF_FULL: ${{ github.ref }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_DRAFT: ${{ github.event.inputs.draft }}
-          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
           INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
           INPUT_FULL_DESKTOP_MATRIX: ${{ github.event.inputs.full_desktop_matrix }}
           SOURCE_SHA: ${{ github.sha }}
@@ -119,35 +118,6 @@ jobs:
             *-*) PRERELEASE=true ;;
             *) PRERELEASE=false ;;
           esac
-
-          if [ "$PRERELEASE" = "false" ]; then
-            if [ "$INPUT_RUN_GATES" = "false" ]; then
-              echo "::notice::Stable releases always run the full CI gate; ignoring run_gates=false."
-            fi
-            RUN_GATES=true
-          elif [ "$INPUT_RUN_GATES" = "true" ]; then
-            RUN_GATES=true
-          elif [ "$INPUT_RUN_GATES" = "false" ]; then
-            RUN_GATES=false
-          else
-            # run_gates=auto on a prerelease/RC: skip duplicate gates when the
-            # commit already passed "Build and test" OR is on branch-protected
-            # main with no failed "Build and test" check (e.g. dispatched right
-            # after merging a green PR while main's push CI is still running).
-            checks_json=$(gh api "repos/$REPO/commits/$SOURCE_SHA/check-runs?check_name=Build%20and%20test&per_page=20" 2>/dev/null || echo '{"check_runs":[]}')
-            passed_gate=$(printf '%s' "$checks_json" | jq -r '[.check_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
-            failed_gate=$(printf '%s' "$checks_json" | jq -r '[.check_runs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length')
-            if [ "$passed_gate" -gt 0 ]; then
-              echo "Build and test already passed on $SOURCE_SHA; fast-tracking RC."
-              RUN_GATES=false
-            elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ "$failed_gate" -eq 0 ]; then
-              echo "Dispatching RC from branch-protected main with no failed Build and test check; fast-tracking RC."
-              RUN_GATES=false
-            else
-              echo "::notice::No passing Build and test check on $SOURCE_SHA (ref=$GITHUB_REF_FULL, failed=$failed_gate); running release gates."
-              RUN_GATES=true
-            fi
-          fi
 
           if [ "$PRERELEASE" = "false" ]; then
             if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
@@ -183,13 +153,12 @@ jobs:
             echo "version=$VERSION"
             echo "prerelease=$PRERELEASE"
             echo "draft=$DRAFT"
-            echo "run_gates=$RUN_GATES"
             echo "publish_docker=$PUBLISH_DOCKER"
             echo "full_desktop_matrix=$FULL_DESKTOP_MATRIX"
             echo "commit=${SOURCE_SHA:0:8}"
             echo "build_date=$BUILD_DATE"
           } >> "$GITHUB_OUTPUT"
-          echo "Preparing $VERSION (prerelease=$PRERELEASE, run_gates=$RUN_GATES, publish_docker=$PUBLISH_DOCKER, full_desktop_matrix=$FULL_DESKTOP_MATRIX, sha=$SOURCE_SHA)"
+          echo "Preparing $VERSION (prerelease=$PRERELEASE, publish_docker=$PUBLISH_DOCKER, full_desktop_matrix=$FULL_DESKTOP_MATRIX, sha=$SOURCE_SHA)"
 
       - name: Checkout source
         uses: actions/checkout@v7
@@ -210,6 +179,17 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '26'
+
+      - name: Resolve release CI gates
+        id: gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: node .github/scripts/resolve-release-gates.mjs
 
       - name: Resolve desktop release matrix
         id: desktop_plan
@@ -392,10 +372,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 'api 1/2', shard: 'api:1/2', cache_scope: race-api-1, heavy: true }
-          - { name: 'api 2/2', shard: 'api:2/2', cache_scope: race-api-2, heavy: true }
-          - { name: 'other 1/2', shard: 'other:1/2', cache_scope: race-other-1, heavy: false }
-          - { name: 'other 2/2', shard: 'other:2/2', cache_scope: race-other-2, heavy: false }
+          - { name: 'api 1/2', shard: 'api:1/2', cache_scope: race, heavy: true }
+          - { name: 'api 2/2', shard: 'api:2/2', cache_scope: race, heavy: true }
+          - { name: 'other 1/2', shard: 'other:1/2', cache_scope: race, heavy: false }
+          - { name: 'other 2/2', shard: 'other:2/2', cache_scope: race, heavy: false }
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -797,6 +777,7 @@ jobs:
       latest: ${{ needs.prepare.outputs.prerelease != 'true' }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+      prebuilt_artifact: cli-dist
 
   # Notify issues labeled `intake: merged-pending-release` whose closing PR
   # commit is an ancestor of the newly published stable tag. `publish` mints a

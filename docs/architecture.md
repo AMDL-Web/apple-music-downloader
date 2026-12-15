@@ -22,7 +22,8 @@ the HTTP server fails, stops them in this order
    (`internal/api#Server.EndStreams`, so a connected client never holds the drain;
    EventSource reconnects and resumes from `Last-Event-ID`), give ordinary requests a
    short drain, then cancel the base context of whatever is still running.
-2. Library watcher and catalog token refresher: stop and wait.
+2. Stop and wait for background services, including library watchers, the
+   catalog token refresher and the automatic media CDN worker.
 3. Job manager: cancel workers with the cause `jobs.ErrShutdown`. A job interrupted by
    shutdown is **not** cancelled: it stays `running` in the database, keeps its items
    and resume checkpoints, emits no terminal event and fires no hook.
