@@ -179,6 +179,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	for _, t := range queue {
 		start.IDs = append(start.IDs, t.ID)
 	}
+	p.SongMotion = lib.SongMotion
 	p.Begin(queue, start)
 	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck)
 	data := a.dirs.Data

@@ -3,11 +3,13 @@
 package ui
 
 import (
+	"context"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
@@ -67,6 +69,31 @@ func (a *App) miniCover(size float32) {
 	})
 }
 
+// Keep the still mounted while resolving a playlist song. The watch owns
+// the optional read, so changing songs or closing the deck cancels it.
+// A pending or late response can never light a different album.
+func (a *App) deckVideo() func() *ui.VideoPlayer {
+	p := a.Player
+	master := ui.NewSignal("")
+	ui.Watch(func() listening.Track {
+		if a.Motion == nil || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+			return listening.Track{}
+		}
+		return p.Current()
+	}, func(t, _ listening.Track) {
+		master.Set(t.Motion)
+		resolve := p.SongMotion
+		if t.Motion != "" || resolve == nil || t.SongStorefront == "" || t.ID == "" {
+			return
+		}
+		read := ui.NewAsync[struct{}](nil, func(ctx context.Context, _ struct{}) (string, error) {
+			return resolve(ctx, t.SongStorefront, t.ID), nil
+		})
+		ui.Watch(read.Get, func(url, _ string) { master.Set(url) })
+	})
+	return ui.NewMemo(func() *ui.VideoPlayer { return a.motionPlayer(master.Get()) }).Get
+}
+
 func (a *App) deckCover(width func() float32, progress *ui.Animated) {
 	p := a.Player
 	scale := ui.AnimateTo(func() float32 {
@@ -98,10 +125,12 @@ func (a *App) deckCover(width func() float32, progress *ui.Animated) {
 		r.Radius = lerp(from.W/8, r.Radius, k)
 		return r
 	}
+	video := a.deckVideo()
 	slot := widgets.ShowCover(func() widgets.Cover {
 		t := p.Current()
 		size := width()
 		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), Image: a.peekArt(t.Cover, 76), ArtKey: artKey, HoldArt: a.holdArt,
+			Video: video(), HoldVideo: a.holdMotion, VideoFadeOut: 1 - unit((progress.Get()-.2)/.7),
 			Placeholder: deckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Shadow: .6 * progress.Get(), Place: place}
 	}).Key("player-artwork").Label(locales.AlbumArtworkLabel())
 	ready := slot.Size()

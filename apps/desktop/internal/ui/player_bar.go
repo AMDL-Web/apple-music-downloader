@@ -19,7 +19,6 @@ var (
 	icShuffle     = icon(`<path d="M2 4h1.5c3 0 5 8 8 8H14m-2-2 2 2-2 2M2 12h1.5c1 0 1.7-.8 2.5-2m4-4c.8-1.3 1.5-2 2-2h2m-2-2 2 2-2 2"/>`)
 	icRepeat      = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2"/>`)
 	icVolume      = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6q1.5 2 0 4m2-6q3 4 0 8"/>`)
-	icPlayerStop  = icon(`<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor"/>`)
 	icMuted       = icon(`<path d="M2 6h2l4-3v10l-4-3H2zM11 6l3 4m0-4-3 4"/>`)
 )
 
@@ -53,8 +52,8 @@ func (p *Playback) space() {
 
 func (p *Playback) active() bool { return p.Current().ID != "" }
 
-func (p *Playback) expand(tab int) {
-	p.tab.Set(tab)
+func (p *Playback) openQueue() {
+	p.pane.Set(queuePane)
 	p.expanded.Set(true)
 }
 
@@ -78,7 +77,7 @@ func (a *App) playerSlot() {
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
 					p.volumePopover(card)
 					p.transport(false, 6)
-					playerButton("queue", locales.PlayerQueue(), icQueue, nil, func() { p.expand(1) })
+					playerButton("queue", locales.PlayerQueue(), icQueue, nil, p.openQueue)
 				})
 			})
 		})
@@ -105,7 +104,7 @@ func (a *App) playerIdentity(size float32) {
 	ui.ButtonBase().Key("player-expand").Label(locales.PlayerNow()).Tooltip(func() string {
 		return p.Current().Title + " · " + p.artistOrError()
 	}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
-		s.Radius(radiusControl), s.Hover(s.Opacity(.8))).OnClick(func() { p.expand(0) }).Children(func() {
+		s.Radius(radiusControl), s.Hover(s.Opacity(.8))).OnClick(func() { p.expanded.Set(true) }).Children(func() {
 		a.miniCover(size)
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 			ui.Text(func() string { return p.Current().Title }).Style(s.Height(20), s.FontSize(13), s.FontWeight(600), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))

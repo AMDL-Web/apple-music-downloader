@@ -607,3 +607,105 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion = ScreenHome, true
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}, {ID: "2", Title: "Next song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Playing: true, Duration: time.Minute})
+	p.Lines.Set([]listening.Line{})
+	p.Send = func(action string, _ float64) { t.Fatalf("unexpected transport command %q", action) }
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		return r
+	}
+	checkCenter := func(w float32) {
+		t.Helper()
+		tt.Advance(time.Second)
+		for _, name := range []string{locales.AlbumArtworkLabel(), locales.PlayerPause(), locales.PlayerSeek()} {
+			if x := find(name).Center().X; x < w/2-.51 || x > w/2+.51 {
+				t.Fatalf("%s at %.1f instead of %.1f", name, x, w/2)
+			}
+		}
+		for _, name := range []string{locales.PlayerNoLyrics(), "Next song"} {
+			if _, ok := tt.Find(name); ok {
+				t.Fatalf("hidden panel kept %s mounted", name)
+			}
+		}
+	}
+	click(locales.PlayerNow())
+	tt.Advance(time.Second)
+	left := find(locales.AlbumArtworkLabel())
+	click(locales.PlayerLyrics())
+	tt.Advance(120 * time.Millisecond)
+	if x := find(locales.AlbumArtworkLabel()).Center().X; x <= left.Center().X || x >= 640 {
+		t.Errorf("no intermediate cover position, x=%v", x)
+	}
+	checkCenter(1280)
+	click(locales.PlayerQueue())
+	tt.Advance(time.Second)
+	find("Next song")
+	if now := find(locales.AlbumArtworkLabel()); now != left {
+		t.Errorf("queue changed cover layout: %v -> %v", left, now)
+	}
+	click(locales.PlayerQueue())
+	checkCenter(1280)
+	tt.Resize(1040, 690)
+	checkCenter(1040)
+	click(locales.PlayerCollapse())
+	tt.Advance(time.Second)
+	click(locales.PlayerNow())
+	checkCenter(1040)
+	click(locales.PlayerLyrics())
+	tt.Advance(time.Second)
+	find(locales.PlayerNoLyrics())
+}
+
+func TestPlaybackPanelCapsuleSharesButtonCenters(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var group, first, last ui.Element
+	tt := ui.NewTester(func() {
+		ui.Row().Children(func() {
+			group = glassRow()
+			group.Children(func() {
+				first = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return true }, func() {})
+				last = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return false }, func() {})
+			})
+		})
+	}, 240, 100)
+	defer tt.Close()
+	for _, scale := range []float32{1, 1.5, 2} {
+		tt.SetScale(scale)
+		tt.Frame()
+		box := group.Bounds()
+		for i, btn := range []ui.Element{first, last} {
+			c := btn.Bounds().Center()
+			want := box.X + box.H/2
+			if i > 0 {
+				want = box.X + box.W - box.H/2
+			}
+			if c.X != want || c.Y != box.Center().Y {
+				t.Errorf("scale %.1f group %v button %v is not concentric", scale, box, btn.Bounds())
+			}
+		}
+	}
+}

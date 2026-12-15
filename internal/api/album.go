@@ -156,6 +156,22 @@ func (s *Server) albumMotion(ctx context.Context, storefront, id string) func() 
 	}
 }
 
+// SongMotion is the embedded player's lazy lookup for a song opened
+// outside its album. Only Apple's song-to-album relationship can identify
+// the cover. A playlist's own editorial video belongs to the playlist.
+func (s *Server) SongMotion(ctx context.Context, storefront, songID string) (string, error) {
+	reader, ok := s.catalog.(motionArtworkReader)
+	if !ok || !s.currentConfig().Catalog.MotionArtworkEnabled {
+		return "", nil
+	}
+	song, err := s.catalog.SongMetadata(ctx, storefront, songID)
+	if err != nil || song.AlbumID == "" {
+		return "", err
+	}
+	art, err := reader.MotionArtworkViaWebToken(ctx, storefront, song.AlbumID)
+	return art.Square, err
+}
+
 // newAlbumResponse builds the answer.
 func newAlbumResponse(storefront, id string, album applemusic.Collection) albumResponse {
 	resp := albumResponse{

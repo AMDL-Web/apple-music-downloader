@@ -29,8 +29,11 @@ const DefaultVolume = 0.65
 
 type Track struct {
 	ID, Title, Artist, Album, Cover string
-	Background                      string
-	Duration                        time.Duration
+	Background, Motion              string
+	// SongStorefront is set only when playing outside an album. The
+	// expanded view can then resolve this song's own album on demand.
+	SongStorefront string
+	Duration       time.Duration
 }
 
 type (
@@ -48,15 +51,16 @@ type Library struct {
 }
 
 type binding struct {
-	ctx   context.Context
-	store *db.Store
-	pool  *wrapper.Client
-	users sync.WaitGroup
+	ctx    context.Context
+	store  *db.Store
+	pool   *wrapper.Client
+	motion func(context.Context, string, string) (string, error)
+	users  sync.WaitGroup
 }
 
-func (l *Library) Attach(store *db.Store, pool *wrapper.Client) func() {
+func (l *Library) Attach(store *db.Store, pool *wrapper.Client, motion func(context.Context, string, string) (string, error)) func() {
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &binding{ctx: ctx, store: store, pool: pool}
+	b := &binding{ctx: ctx, store: store, pool: pool, motion: motion}
 	l.mu.Lock()
 	l.b = b
 	l.mu.Unlock()
@@ -76,6 +80,30 @@ func (l *Library) acquire() *binding {
 		l.b.users.Add(1)
 	}
 	return l.b
+}
+
+// SongMotion shares the backend's catalog cache and cancellation scope.
+// An unavailable video must leave playback and the still cover untouched.
+func (l *Library) SongMotion(parent context.Context, storefront, id string) string {
+	b := l.acquire()
+	if b == nil {
+		return ""
+	}
+	defer b.users.Done()
+	if b.motion == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	master, err := b.motion(ctx, storefront, id)
+	if err != nil {
+		if l.Log != nil && !errors.Is(err, context.Canceled) {
+			l.Log.Debug("player motion cover unavailable", "timeout", errors.Is(err, context.DeadlineExceeded))
+		}
+		return ""
+	}
+	return master
 }
 
 // A private, short-lived bridge for one queue. Neither the general amhelper

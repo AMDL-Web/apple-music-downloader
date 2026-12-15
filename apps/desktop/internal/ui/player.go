@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"runtime"
 	"slices"
 	"time"
@@ -26,12 +27,13 @@ type Playback struct {
 	Lines                                              *ui.Signal[[]listening.Line]
 	current                                            *ui.Signal[listening.Track]
 	playing, expanded, present                         *ui.Signal[bool]
-	tab                                                *ui.Signal[int]
+	pane                                               *ui.Signal[playerPane]
 	origin                                             ui.Element
 	beforeMute                                         float64
 	order                                              *ui.Signal[[]listening.Track]
 	original                                           []listening.Track
 	Play                                               func([]listening.Track, listening.Start)
+	SongMotion                                         func(ctx context.Context, storefront, songID string) string
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
 }
@@ -40,7 +42,7 @@ func NewPlayback(installed bool) *Playback {
 	return &Playback{
 		Installed: ui.NewSignal(installed), Outdated: ui.NewSignal(false), Available: ui.NewSignal(false), Busy: ui.NewSignal(false), InstallError: ui.NewSignal(false),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
-		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), tab: ui.NewSignal(0),
+		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
 	}
 }
@@ -115,7 +117,7 @@ func (p *Playback) Clear() {
 	p.original = nil
 	p.order.Set(nil)
 	p.expanded.Set(false)
-	p.tab.Set(0)
+	p.pane.Set(lyricsPane)
 	p.Update(listening.Status{})
 }
 
@@ -309,9 +311,11 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	}
 	album := albumOf(page)
 	bg := firstNonEmptyStr(page.Album.ArtworkBgColor, page.Hit.ArtworkBgColor)
+	var songStorefront string
 	// A playlist's title and curator are not a song's album and artist.
 	if page.Kind() == domain.ResourcePlaylist {
-		album.title, album.artist = "", ""
+		album.title, album.artist, album.motion = "", "", ""
+		songStorefront = firstNonEmptyStr(page.Album.Storefront, page.Storefront)
 	}
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
@@ -326,7 +330,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 			}
 			q = append(q, listening.Track{
 				ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
-				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color,
+				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion, SongStorefront: songStorefront,
 				Duration: time.Duration(t.DurationMS) * time.Millisecond,
 			})
 		}
@@ -340,6 +344,12 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 		return nil, -1
 	}
 	var q []listening.Track
+	var master, songStorefront string
+	if j.ResourceKind == domain.ResourceAlbum {
+		master = j.MotionArtworkURL
+	} else {
+		songStorefront = j.Storefront
+	}
 	start := -1
 	for _, t := range a.Store.JobItems(j.ID) {
 		if !ampapi.IsCatalogID(t.AdamID) {
@@ -353,7 +363,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 		if art == j.ArtworkURL {
 			bg = j.ArtworkBgColor
 		}
-		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Duration: time.Duration(t.DurationMS) * time.Millisecond})
+		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Motion: master, SongStorefront: songStorefront, Duration: time.Duration(t.DurationMS) * time.Millisecond})
 	}
 	return q, start
 }
@@ -364,7 +374,7 @@ func (a *App) playerSearch(h client.SearchHit) {
 	}
 	ui.Show(a.Player.Enabled, func() {
 		a.playerEntry(h.ID, false, func() {
-			a.Player.play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Duration: time.Duration(h.DurationMS) * time.Millisecond}}, 0)
+			a.Player.play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, SongStorefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()), Duration: time.Duration(h.DurationMS) * time.Millisecond}}, 0)
 		})
 	})
 }

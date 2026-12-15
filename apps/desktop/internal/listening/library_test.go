@@ -116,3 +116,36 @@ func TestBridgeLogsFailureClassOnly(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %s", s)
 	}
 }
+
+func TestPlayerMotionReadStopsWithEmbeddedBackend(t *testing.T) {
+	t.Parallel()
+	var lib Library
+	entered, left := make(chan struct{}), make(chan struct{})
+	release := lib.Attach(nil, nil, func(ctx context.Context, _, _ string) (string, error) {
+		close(entered)
+		<-ctx.Done()
+		close(left)
+		return "", ctx.Err()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	result := make(chan string, 1)
+	go func() { result <- lib.SongMotion(ctx, "jp", "123") }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("motion read did not start")
+	}
+	release()
+	select {
+	case <-left:
+	default:
+		t.Fatal("backend released while its catalog was still in use")
+	}
+	if <-result != "" || ctx.Err() != nil {
+		t.Fatal("read outlived the backend")
+	}
+	if lib.SongMotion(ctx, "jp", "124") != "" {
+		t.Fatal("detached library still served motion")
+	}
+}

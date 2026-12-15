@@ -44,6 +44,11 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
+// AttachLocal lends an in-process client the library, account pool and the
+// optional song artwork lookup. Release runs before their dependencies close.
+// None of these playback capabilities adds a route to the HTTP service.
+type AttachLocal func(store *db.Store, pool *wrapper.Client, songMotion func(ctx context.Context, storefront, songID string) (string, error)) func()
+
 // Options are what Run needs from its caller.
 type Options struct {
 	// ConfigPath is the optional config.yaml for bootstrap or file overrides.
@@ -93,11 +98,8 @@ type Options struct {
 	// is ready to serve and nil as soon as shutdown starts (before HTTP drain).
 	// Requests sent to that handler share the server's base context, EndStreams
 	// hook, and graceful drain budget with TCP requests.
-	OnHandler func(http.Handler)
-	// AttachLocal lends an embedding application the same library and
-	// account pool. Its release runs before either dependency shuts down.
-	// It never adds routes to the HTTP service.
-	AttachLocal func(*db.Store, *wrapper.Client) func()
+	OnHandler   func(http.Handler)
+	AttachLocal AttachLocal
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -472,7 +474,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var detach func()
 	if opts.AttachLocal != nil {
-		detach = opts.AttachLocal(store, wrapperClient)
+		detach = opts.AttachLocal(store, wrapperClient, apiServer.SongMotion)
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
