@@ -140,7 +140,7 @@ func (a *App) deckEdgeFade(root ui.Element, controls ...ui.Element) s.Attr {
 	if !a.PageMotion || a.NoMotion {
 		return ui.LiveOpacity(target)
 	}
-	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseInOut})))
+	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})))
 }
 
 func (a *App) miniCover(size float32) {
