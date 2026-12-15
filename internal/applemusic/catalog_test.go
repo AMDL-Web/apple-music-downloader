@@ -9,11 +9,55 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/limits"
 )
 
 var enUS = config.CatalogConfig{Language: "en-US"}
+
+func TestCatalogAdaptiveGate(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		client := NewCatalogClient(enUS, nil)
+		gate := client.RequestGate()
+		const ceiling = config.CatalogRequestsPerSecond
+		if s := client.PressureSnapshot(); s.EffectiveRPS != ceiling || s.CooldownMS != 0 {
+			t.Fatalf("initial gate: %+v", s)
+		}
+		gate.PenalizeHost("amp-api.music.apple.com", 2*time.Second)
+		if s := client.PressureSnapshot(); s.EffectiveRPS >= ceiling || s.CooldownMS != 2000 {
+			t.Fatalf("catalog throttling not reflected: %+v", s)
+		}
+		for range 10 {
+			gate.Penalize(time.Second)
+		}
+		if s := client.PressureSnapshot(); s.EffectiveRPS != 1 || s.CooldownMS != 2000 {
+			t.Fatalf("floor or host cooldown lost: %+v", s)
+		}
+		time.Sleep(3 * time.Second)
+		for range 1000 {
+			gate.ObserveSuccess(10 * time.Millisecond)
+			if gate.CurrentRate() > ceiling {
+				t.Fatal("exceeded catalog ceiling")
+			}
+		}
+		if s := client.PressureSnapshot(); s.EffectiveRPS != ceiling || s.CooldownMS != 0 {
+			t.Fatalf("did not recover to ceiling: %+v", s)
+		}
+	})
+}
+
+func TestCatalogLeavesInjectedGateStatic(t *testing.T) {
+	t.Parallel()
+	gate := limits.NewRequestGate(2, 7, 1)
+	client := NewCatalogClient(enUS, nil, withRequestGate(gate))
+	gate.Penalize(time.Second)
+	if client.RequestGate() != gate || client.PressureSnapshot().EffectiveRPS != 7 {
+		t.Fatal("client replaced or enabled adaptation on the caller's gate")
+	}
+}
 
 func TestSongRequestsAndMapsExtendedAssetURLs(t *testing.T) {
 	t.Parallel()

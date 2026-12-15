@@ -72,6 +72,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 	gate := options.gate
 	if gate == nil {
 		gate = limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst)
+		gate.EnableAdaptiveRate(1, float64(config.CatalogRequestsPerSecond))
 	}
 	maxHedges, hedgeBudget := coverHedgeSettings(limits.ConstrainedMemory())
 	c := &CatalogClient{
@@ -140,6 +141,21 @@ func newCatalogHTTPClient(maxParallel int, proxyURL func() string) *http.Client 
 // a per-job limiter.
 func (c *CatalogClient) RequestGate() *limits.RequestGate {
 	return c.gate
+}
+
+// CatalogPressure reports effective pacing and the pause applicable to AMP
+// requests (the longer of the global and catalog-host cooldowns).
+type CatalogPressure struct {
+	EffectiveRPS float64 `json:"effective_rps"`
+	CooldownMS   int64   `json:"cooldown_ms"`
+}
+
+func (c *CatalogClient) PressureSnapshot() CatalogPressure {
+	host := strings.TrimPrefix(ampapi.DefaultAPIBase, "https://")
+	return CatalogPressure{
+		EffectiveRPS: c.gate.CurrentRate(),
+		CooldownMS:   max(0, c.gate.CooldownRemaining(host).Milliseconds()),
+	}
 }
 
 // Song reads a catalog song and, when it belongs to an album, enriches it from
