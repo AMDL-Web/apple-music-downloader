@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
@@ -293,28 +294,7 @@ func (a *App) appearanceSettings() {
 		})
 	})
 	a.languageSettingRow()
-	if !a.BrowserConsole {
-		notifySig := ui.NewSignal(a.Settings.Notify)
-		ui.Watch(func() bool {
-			_ = a.sig.revSettingsForm.Get()
-			_ = a.sig.appRuntime.Get()
-			return a.Settings.Notify
-		}, func(v, _ bool) {
-			notifySig.Set(v)
-		})
-		notifyHelp := ""
-		if runtime.GOOS == "darwin" {
-			notifyHelp = locales.SettingsNotifyMacHelp()
-		}
-		settingRow("notify", notifySig, locales.SettingsNotifyTitle(), notifyHelp).OnChange(func() {
-			on := notifySig.Peek()
-			next := a.Settings
-			next.Notify = on
-			f.draft.Notify = on
-			a.Act.ApplySettings(next)
-			a.Sync()
-		})
-	}
+	a.notifySettingRow()
 	ui.Show(func() bool {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
@@ -335,6 +315,102 @@ func (a *App) appearanceSettings() {
 			a.Sync()
 		})
 	})
+}
+
+func (a *App) notifySettingRow() {
+	f := &a.set
+	if a.NotifyPermission != nil {
+		readPerm := func() shell.NotifyPermission {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.appRuntime.Get()
+			return a.NotifyPermission()
+		}
+		initOn := a.Settings.Notify && a.NotifyPermission() == shell.NotifyPermGranted
+		notifySig := ui.NewSignal(initOn)
+		ui.Watch(func() bool {
+			perm := readPerm()
+			return a.Settings.Notify && perm == shell.NotifyPermGranted
+		}, func(v, _ bool) {
+			notifySig.Set(v)
+		})
+		disabledFn := func() bool { return !readPerm().Available() }
+		helpFn := func() string { return webNotifyHelp(readPerm()) }
+		settingRowDynamic("notify", notifySig, locales.SettingsNotifyTitle(), helpFn, disabledFn).OnChange(func() {
+			on := notifySig.Peek()
+			if !on {
+				next := a.Settings
+				next.Notify = false
+				f.draft.Notify = false
+				a.Act.ApplySettings(next)
+				a.Sync()
+				return
+			}
+			perm := a.NotifyPermission()
+			if perm == shell.NotifyPermGranted {
+				next := a.Settings
+				next.Notify = true
+				f.draft.Notify = true
+				a.Act.ApplySettings(next)
+				a.Sync()
+				return
+			}
+			if perm != shell.NotifyPermPrompt || a.RequestNotifyPermission == nil {
+				notifySig.Set(false)
+				a.Sync()
+				return
+			}
+			// Keep toggle off until the browser grants permission, while
+			// requesting permission synchronously inside this click gesture.
+			notifySig.Set(false)
+			a.RequestNotifyPermission(func(res shell.NotifyPermission) {
+				granted := res == shell.NotifyPermGranted
+				notifySig.Set(granted)
+				if granted {
+					next := a.Settings
+					next.Notify = true
+					f.draft.Notify = true
+					a.Act.ApplySettings(next)
+				}
+				a.Sync()
+			})
+		})
+		return
+	}
+	notifySig := ui.NewSignal(a.Settings.Notify)
+	ui.Watch(func() bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.Settings.Notify
+	}, func(v, _ bool) {
+		notifySig.Set(v)
+	})
+	notifyHelp := ""
+	if runtime.GOOS == "darwin" {
+		notifyHelp = locales.SettingsNotifyMacHelp()
+	}
+	settingRow("notify", notifySig, locales.SettingsNotifyTitle(), notifyHelp).OnChange(func() {
+		on := notifySig.Peek()
+		next := a.Settings
+		next.Notify = on
+		f.draft.Notify = on
+		a.Act.ApplySettings(next)
+		a.Sync()
+	})
+}
+
+func webNotifyHelp(perm shell.NotifyPermission) string {
+	switch perm {
+	case shell.NotifyPermGranted:
+		return locales.SettingsNotifyWebGrantedHelp()
+	case shell.NotifyPermPrompt:
+		return locales.SettingsNotifyWebPromptHelp()
+	case shell.NotifyPermDenied:
+		return locales.SettingsNotifyWebDeniedHelp()
+	case shell.NotifyPermInsecure:
+		return locales.SettingsNotifyWebInsecureHelp()
+	default:
+		return locales.SettingsNotifyWebUnsupportedHelp()
+	}
 }
 
 type languageChoice struct {

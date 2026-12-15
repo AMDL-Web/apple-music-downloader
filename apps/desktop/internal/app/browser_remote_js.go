@@ -10,6 +10,7 @@ import (
 
 const (
 	browserThemeKey      = "amdl:wasm:theme"
+	browserNotifyKey     = "amdl:wasm:notify"
 	browserWelcomeVerKey = "amdl:wasm:welcomeSeenVersion"
 	consolePrefCookie    = "amdl_console"
 	consolePrefMaxAge    = "31536000"
@@ -62,6 +63,39 @@ func saveBrowserTheme(theme string) {
 		storage.Call("setItem", browserThemeKey, theme)
 	default:
 		storage.Call("removeItem", browserThemeKey)
+	}
+}
+
+func loadBrowserNotify() (bool, bool) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return false, false
+	}
+	v := storage.Call("getItem", browserNotifyKey)
+	if v.Type() != js.TypeString {
+		return false, false
+	}
+	switch v.String() {
+	case "1":
+		return true, true
+	case "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func saveBrowserNotify(on bool) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	if on {
+		storage.Call("setItem", browserNotifyKey, "1")
+	} else {
+		storage.Call("setItem", browserNotifyKey, "0")
 	}
 }
 

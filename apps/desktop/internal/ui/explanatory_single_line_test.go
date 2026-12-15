@@ -450,13 +450,18 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("account-notice-limit", locales.AccountNoticeDeviceLimit(), 742, 12, 1.45)
 			assertOneLineInBox("account-notice-login", locales.AccountNoticeNeedsLogin(), 742, 12, 1.45)
 			for name, txt := range map[string]string{
-				"storage-same-disk":    locales.StorageSameDiskBody(),
-				"storage-same-fs":      locales.StorageSameFSBody(),
-				"storage-keep-network": locales.StorageKeepNetworkTempBody(),
-				"storage-keep-fast":    locales.StorageKeepFastTempBody(),
-				"storage-move-dl":      locales.StorageMoveToDownloadsBody(),
-				"storage-untested":     locales.StorageUntestedBody(),
-				"settings-wasm-beta":   locales.SettingsWebConsoleBetaHelp(),
+				"storage-same-disk":           locales.StorageSameDiskBody(),
+				"storage-same-fs":             locales.StorageSameFSBody(),
+				"storage-keep-network":        locales.StorageKeepNetworkTempBody(),
+				"storage-keep-fast":           locales.StorageKeepFastTempBody(),
+				"storage-move-dl":             locales.StorageMoveToDownloadsBody(),
+				"storage-untested":            locales.StorageUntestedBody(),
+				"settings-wasm-beta":          locales.SettingsWebConsoleBetaHelp(),
+				"settings-notify-web-granted": locales.SettingsNotifyWebGrantedHelp(),
+				"settings-notify-web-prompt":  locales.SettingsNotifyWebPromptHelp(),
+				"settings-notify-web-denied":  locales.SettingsNotifyWebDeniedHelp(),
+				"settings-notify-web-insec":   locales.SettingsNotifyWebInsecureHelp(),
+				"settings-notify-web-unsup":   locales.SettingsNotifyWebUnsupportedHelp(),
 			} {
 				assertOneLineInBox(name, txt, 738, 12, 1.45)
 			}

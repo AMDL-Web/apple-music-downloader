@@ -16,9 +16,19 @@ import (
 	"amdl/internal/progress"
 )
 
-type recorder struct{ finished []string }
+type recorder struct {
+	finished []string
+	batches  []BatchSummary
+}
 
-func (r *recorder) JobFinished(j *Job) { r.finished = append(r.finished, j.ID+":"+string(j.Status)) }
+func (r *recorder) BatchFinished(sum BatchSummary) {
+	r.batches = append(r.batches, sum)
+	if sum.SingleJob != nil {
+		r.finished = append(r.finished, sum.SingleJob.ID+":"+string(sum.SingleJob.Status))
+		return
+	}
+	r.finished = append(r.finished, fmt.Sprintf("batch:ok=%d,fail=%d,tracks=%d", sum.CompletedJobs, sum.FailedJobs, sum.TracksDownloaded))
+}
 
 // newTestStore has no client, so it starts no goroutines: the apply methods
 // run as the UI thread would run them.

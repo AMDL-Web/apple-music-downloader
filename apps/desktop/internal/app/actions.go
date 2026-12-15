@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shell"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -42,7 +43,12 @@ func (a *App) ApplySettings(s mode.Settings) {
 			a.log.Error("settings not saved", "error", err)
 		}
 	} else if a.demo == nil && runtime.GOOS == "js" {
-		saveBrowserTheme(s.Theme)
+		if s.Theme != prev.Theme {
+			saveBrowserTheme(s.Theme)
+		}
+		if shouldPersistBrowserNotify(prev.Notify, s.Notify, shell.BrowserNotificationPermission()) {
+			saveBrowserNotify(s.Notify)
+		}
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||
