@@ -23,8 +23,9 @@ type cacheTierHits struct {
 	Disk   int `json:"disk"`
 }
 
-// Fixed fields keep SDK identifiers and unrecognized labels out of logs and SSE.
-type playbackCacheHits struct {
+// PlaybackCacheHits keeps SDK identifiers and unrecognized labels out of
+// logs, SSE and diagnostic archives.
+type PlaybackCacheHits struct {
 	M3U8        cacheTierHits `json:"m3u8"`
 	WebPlayback cacheTierHits `json:"webplayback"`
 	Key         cacheTierHits `json:"key"`
@@ -45,7 +46,7 @@ type jobRouteTracker struct {
 	primaryRequests    int
 	crossRequests      int
 	crossRefusals      int
-	cacheHits          playbackCacheHits
+	cacheHits          PlaybackCacheHits
 	peerCounts         map[string]int
 	announcedSame      bool
 	announcedCross     bool

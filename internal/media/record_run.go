@@ -221,6 +221,9 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	}
 	log := logging.FromContext(ctx, d.logger)
 	runErr := runTrackTasksBounded(ctx, log, len(runs), make([]bool, len(runs)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
+		// Don't retain a completed run's enriched song and lyrics through
+		// the plan slice until the slowest track finishes.
+		defer func() { runs[i] = nil }()
 		err := d.runLogged(trackCtx, runs[i])
 		if errors.As(err, new(slotUnavailableError)) {
 			// Not offered is an outcome, not a failure of the run.
@@ -581,6 +584,7 @@ func (d *Downloader) slotRuns(job domain.Job, plan jobs.Plan, items []domain.Job
 			target.placement = &placement
 			target.albumDir, target.artistDir = libraryCoverDirs(d.cfg, placement.Album)
 		}
+		metadata.planTrack(slot.SongID)
 		run := d.newTrackRun(job, item, resolved.Tracks[i], target, metadata, reporter)
 		run.slot = &slot
 		run.record = record

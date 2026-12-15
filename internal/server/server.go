@@ -278,7 +278,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
-	manager.SetDownloadWindow(func() int { return downloader.PressureSnapshot().Downloads })
+	manager.SetDownloadWindow(downloader.DownloadWindow)
 	hookDispatcher := hooks.NewDispatcher(boot.hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))
 	manager.SetHooks(hookDispatcher)
 	manager.SetConfig(cfgStore.Get)
@@ -406,6 +406,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
+		RuntimePressure: func() api.RuntimePressure {
+			return api.RuntimePressure{Pressure: downloader.PressureSnapshot(), Catalog: catalog.PressureSnapshot()}
+		},
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor,
 		Upgrades:          upgradeManager,
