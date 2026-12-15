@@ -79,6 +79,7 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 // Inventory and downloads share the same request gate, configured ceilings
 // and account routing. An empty codec requests a master-only inventory.
 func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, codec string) playback.EnhancedSelectOptions {
+	client := d.audioPlaylistClient()
 	opts := playback.EnhancedSelectOptions{
 		SongID:        song.ID,
 		Codec:         codec,
@@ -87,7 +88,7 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 		MaxSampleRate: d.cfg.Download.ALACMaxSampleRate,
 		MaxBitDepth:   d.cfg.Download.ALACMaxBitDepth,
 		FetchText: func(fetchCtx context.Context, rawURL string) (string, error) {
-			return downloadText(fetchCtx, d.http, rawURL, d.requestGate)
+			return downloadText(fetchCtx, client, rawURL, d.requestGate)
 		},
 	}
 	if d.wrapper != nil {

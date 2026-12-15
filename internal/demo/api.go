@@ -276,17 +276,25 @@ func (b *Backend) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s)
 }
 
+func (b *Backend) writeConfig(w http.ResponseWriter) {
+	view := map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}}
+	if d, ok := b.config["download"].(map[string]any); ok && d["media_cdn_auto"] == true {
+		view["media_cdn_status"] = map[string]any{"state": "simulated", "effective_value": d["media_cdn_ip"]}
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
 func (b *Backend) getConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+	b.writeConfig(w)
 }
 
 func (b *Backend) reloadConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.invalidate(domain.StateConfig, domain.StateSystem)
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+	b.writeConfig(w)
 }
 
 func (b *Backend) demoMediaCDNOptimizeSnapshot() client.MediaCDNOptimizeSnapshot {
@@ -429,7 +437,7 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	b.invalidate(domain.StateConfig, domain.StateSystem)
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
+	b.writeConfig(w)
 }
 
 func (b *Backend) list(w http.ResponseWriter, r *http.Request) {

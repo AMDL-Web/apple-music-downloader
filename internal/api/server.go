@@ -111,6 +111,7 @@ type Server struct {
 	probeMediaCDNIP    func(ctx context.Context, ip string) NetworkTestResult
 	probeRemoteWrapper func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
 	mediaCDNOpt        *mediaCDNOptimizer
+	mediaCDNAuto       *mediaCDNAuto
 	// storageProbeSem serializes POST /system/storage-probe runs while honoring
 	// request cancellation; storageCacheMu protects storageCache so polled
 	// GET /system never blocks on a running probe.
@@ -157,6 +158,7 @@ func New(deps Deps) (*Server, error) {
 		upgrades:        deps.Upgrades,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
+		mediaCDNAuto:    newMediaCDNAuto(),
 		artistCache:     newDiscographyCache(),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())

@@ -34,12 +34,12 @@ type mediaCDNValidation struct {
 // rankMediaCDNPools puts a winning challenger first, followed by the original
 // route, then DNS if distinct. Only these routes participate in the holdout.
 // Keep the short trials visible even if the independent check cannot finish.
-func (s *Server) validateMediaCDNSwitch(ctx context.Context, seq uint64, hot, cold mediaCDNProbeAsset, ranked []MediaCDNPreset, progress func(int, int)) mediaCDNValidation {
+func (s *Server) validateMediaCDNSwitch(ctx context.Context, opt *mediaCDNOptimizer, seq uint64, hot, cold mediaCDNProbeAsset, ranked []MediaCDNPreset, progress func(int, int)) mediaCDNValidation {
 	routes := ranked[:2]
 	if len(ranked) > 2 && ranked[2].ID == mediaCDNPresetDNS {
 		routes = ranked[:3]
 	}
-	check := s.compareMediaCDNValidation(ctx, seq, hot, cold, routes, progress)
+	check := s.compareMediaCDNValidation(ctx, opt, seq, hot, cold, routes, progress)
 	if check.status != "passed" {
 		routes[0].Recommended = false
 		routes[0], routes[1] = routes[1], routes[0]
@@ -48,7 +48,7 @@ func (s *Server) validateMediaCDNSwitch(ctx context.Context, seq uint64, hot, co
 	return check
 }
 
-func (s *Server) compareMediaCDNValidation(ctx context.Context, seq uint64, hot, cold mediaCDNProbeAsset, routes []MediaCDNPreset, progress func(int, int)) mediaCDNValidation {
+func (s *Server) compareMediaCDNValidation(ctx context.Context, opt *mediaCDNOptimizer, seq uint64, hot, cold mediaCDNProbeAsset, routes []MediaCDNPreset, progress func(int, int)) mediaCDNValidation {
 	check := mediaCDNValidation{status: "unavailable"}
 	total := len(routes) * mediaCDNValidationRounds
 	progress(0, total)
@@ -59,7 +59,7 @@ func (s *Server) compareMediaCDNValidation(ctx context.Context, seq uint64, hot,
 		defer cancel()
 		ctx = capped
 	}
-	resolve := s.mediaCDNOpt.resolveValidation
+	resolve := opt.resolveValidation
 	if resolve == nil {
 		resolve = s.resolveMediaCDNValidationAssets
 	}
@@ -83,14 +83,14 @@ func (s *Server) compareMediaCDNValidation(ctx context.Context, seq uint64, hot,
 	for check.target < mediaCDNValidationMaxBytes && float64(2*check.target*mediaCDNValidationTracks)/(1<<20) <= 2*slowest {
 		check.target *= 2
 	}
-	bench := s.mediaCDNOpt.benchValidation
+	bench := opt.benchValidation
 	if bench == nil {
 		bench = benchmarkMediaCDNTracks
 	}
 	// Keep a DNS fingerprint only when the winner would remove an existing
 	// pin. Never treat unrelated CDN rotation as a network handoff.
 	if routes[0].ID == mediaCDNPresetDNS {
-		check.dns = s.mediaCDNOpt.lookupDNS(ctx)
+		check.dns = opt.lookupDNS(ctx)
 		if len(check.dns) == 0 {
 			return check
 		}

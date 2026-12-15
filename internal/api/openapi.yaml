@@ -671,8 +671,9 @@ paths:
       tags: [System]
       summary: Read the current or latest Apple media CDN edge optimization snapshot
       description: >-
-        Returns the state, live progress, benchmarked edge nodes, and synthesized
-        routes for download.media_cdn_ip. The dns route uses an empty value.
+        Returns the manual test state, live progress, benchmarked edge nodes and
+        proposed routes. Background selection reports through ConfigResponse.
+        The dns route uses an empty value.
         A network change or a result age of 15 minutes returns stale with no
         choices. Start a new run to measure again. No settings are saved.
       operationId: getMediaCDNOptimize
@@ -5215,6 +5216,13 @@ components:
                 AC-3 while preserving MP4 ludt boxes). off (default) writes no
                 ReplayGain tags; track writes per-track gain/peak; album also
                 writes album gain/peak across complete album downloads.
+            media_cdn_auto:
+              type: boolean
+              default: false
+              description: >-
+                Benchmark routes in the background, yielding to audio downloads.
+                Verified choices apply only to new transfers and never change
+                media_cdn_ip. A full test can use hundreds of MiB.
             media_cdn_ip:
               type: string
               description: >-
@@ -5845,6 +5853,23 @@ components:
           description: >-
             Whether the configuration store persists updates across restarts
             (amdl.db in normal deployments).
+        media_cdn_status:
+          type: object
+          description: >-
+            Live audio route when download.media_cdn_auto is enabled. Omitted
+            when disabled. Runtime only, outside the editable config object.
+          required: [state, effective_value]
+          properties:
+            state:
+              type: string
+              enum: [pending, testing, ready, standby, unavailable, offline, simulated]
+            effective_value:
+              type: string
+              description: Comma-separated IPs for the next track, or empty for system DNS.
+            measured_at:
+              type: string
+              format: date-time
+              description: When the current route was last confirmed.
         locked_keys:
           type: object
           additionalProperties:

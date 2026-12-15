@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,10 +12,50 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
+
+func TestMediaCDNAutoStatusPreservesManualField(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.Settings{})
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{"media_cdn_auto": true, "media_cdn_ip": "192.0.2.5"},
+	}
+	tt := stillTester(func() {
+		ui.Column().Style(style.Width(680)).Children(func() {
+			for _, f := range fieldsOf("jobs") {
+				if f.key == mediaCDNAutoKey || f.key == mediaCDNConfigKey {
+					a.fieldRow(f)
+				}
+			}
+		})
+	}, 720, 280)
+	defer tt.Close()
+	tt.Frame()
+	before, ok := tt.Find(locales.CdnOptTrigger())
+	if !ok {
+		t.Fatal("missing manual benchmark")
+	}
+	const draft = "192.0.2.8"
+	a.set.edit.text[mediaCDNConfigKey] = draft
+	for _, state := range []string{"pending", "testing", "ready", "unavailable", "standby"} {
+		a.Store.Config.MediaCDNStatus = store.MediaCDNStatus{
+			State: state, EffectiveValue: strings.Repeat("2001:db8:1234:abcd::1, ", 15) + "2001:db8::1",
+		}
+		a.sig.revConfig.Set(a.sig.revConfig.Peek() + 1)
+		tt.Frame()
+		if after, ok := tt.Find(locales.CdnOptTrigger()); !ok || after != before {
+			t.Errorf("manual control moved during %s: %v -> %v", state, before, after)
+		}
+		if a.currentMediaCDNValue() != draft {
+			t.Fatalf("%s overwrote a manual draft", state)
+		}
+	}
+}
 
 func TestToggleMediaCDNIPHelper(t *testing.T) {
 	t.Parallel()

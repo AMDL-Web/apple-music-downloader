@@ -168,7 +168,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
           : null}
       </div>
       ${field.help || hint
-        ? html`<p class="field-help" id=${`${id}-help`}>
+        ? html`<p class="field-help" id=${`${id}-help`} title=${field.key === 'download.media_cdn_auto' ? field.help : undefined}>
             ${field.help}${field.help && hint ? ' ' : ''}${hint ? html`<span class="field-option-hint">${hint}</span>` : null}
           </p>`
         : null}
@@ -340,17 +340,18 @@ function TextControl({ field, id, value, invalid, described, onChange, probing, 
     onInput=${(e) => onChange(e.currentTarget.value)}
   />`;
   if (!onProbe && !cdnOpt) return input;
-  const cdnLabel = cdnOpt ? (cdnOpt.open ? (cdnOpt.running ? 'Cancel' : 'Close') : 'Auto-pick') : '';
+  const probeLabel = cdnOpt ? 'Test latency' : 'Test';
+  const cdnLabel = cdnOpt ? (cdnOpt.open ? (cdnOpt.running ? 'Cancel' : 'Close') : 'Benchmark') : '';
   return html`<div class="probe-row">
     ${input}
     ${cdnOpt
-      ? html`<${Button} variant="secondary" size="sm" className="probe-btn" room="Auto-pick" onClick=${cdnOpt.onToggle}>
+      ? html`<${Button} variant="secondary" size="sm" className="probe-btn" room=${['Benchmark', 'Cancel', 'Close'].filter((v) => v !== cdnLabel)} onClick=${cdnOpt.onToggle}>
           ${cdnLabel}
         </${Button}>`
       : null}
     ${onProbe
-      ? html`<${Button} variant="ghost" size="sm" className="probe-btn" room=${probing ? 'Test' : 'Testing…'} disabled=${probing} onClick=${onProbe}>
-          ${probing ? 'Testing…' : 'Test'}
+      ? html`<${Button} variant="ghost" size="sm" className="probe-btn" room=${probing ? probeLabel : 'Testing…'} disabled=${probing} onClick=${onProbe}>
+          ${probing ? 'Testing…' : probeLabel}
         </${Button}>`
       : null}
   </div>`;

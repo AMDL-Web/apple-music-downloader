@@ -235,6 +235,9 @@ type DownloadConfig struct {
 	//   - "album": write both track and album ReplayGain tags for album
 	//     downloads (and track tags for singles/playlists/stations).
 	ReplayGain string `yaml:"replaygain" json:"replaygain"`
+	// MediaCDNAuto enables background route selection for audio transfers.
+	// The selected route is held in memory and never changes MediaCDNIP.
+	MediaCDNAuto bool `yaml:"media_cdn_auto" json:"media_cdn_auto"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to one or more comma-separated IPv4 or IPv6 edge addresses while preserving
 	// TLS SNI and the HTTP Host header. Multiple IPs are rotated across concurrent

@@ -40,6 +40,8 @@ type Config struct {
 	// MediaCDNOptimize tracks the live Apple media CDN edge discovery and
 	// throughput benchmark state for download.media_cdn_ip.
 	MediaCDNOptimize MediaCDNOptimizeState
+	// MediaCDNStatus is the runtime route, separate from the editable IP pool.
+	MediaCDNStatus MediaCDNStatus
 	// Reloading is set while the backend reads its config.yaml again, from
 	// ReloadSince; ReloadErr says why that file could not be used, and stays
 	// until the next reload answers.
@@ -112,9 +114,16 @@ func (cf *Config) LockedBy(key string) string {
 	return cf.LockedKeys[key]
 }
 
+// MediaCDNStatus describes the backend's choice for the next audio transfer.
+type MediaCDNStatus struct {
+	State          string `json:"state"`
+	EffectiveValue string `json:"effective_value"`
+}
+
 // configAnswer is the ConfigResponse schema.
 type configAnswer struct {
 	Config         map[string]any    `json:"config"`
+	MediaCDNStatus MediaCDNStatus    `json:"media_cdn_status"`
 	Persisted      bool              `json:"persisted"`
 	ReloadError    string            `json:"reload_error"`
 	PendingRestart []string          `json:"pending_restart"`
@@ -456,6 +465,7 @@ func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
 	cf.applied = seq
 	cf.Err = ""
 	cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
+	cf.MediaCDNStatus = ans.MediaCDNStatus
 	return true
 }
 
@@ -614,6 +624,7 @@ func (s *Store) WatchConfig() {
 			cf.Err, cf.Restarting, cf.stale = "", false, false
 			s.markDirty(DirtyConfig)
 			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
+			cf.MediaCDNStatus = ans.MediaCDNStatus
 			if wasRestarting {
 				// The recovered backend has applied every pre-restart snapshot.
 				cf.seq++

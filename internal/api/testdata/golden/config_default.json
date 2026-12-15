@@ -41,6 +41,7 @@
       "max_attempts": 3,
       "max_parallel_downloads": 16,
       "max_running_jobs": 3,
+      "media_cdn_auto": false,
       "media_cdn_ip": "",
       "motion_cover_files": [],
       "motion_cover_quality": "hevc",

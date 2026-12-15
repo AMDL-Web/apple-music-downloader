@@ -313,6 +313,10 @@ func (a *App) fieldRow(f *configField) {
 				})
 				if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 					a.folderState(f.key)
+				} else if f.key == mediaCDNAutoKey {
+					ui.Text(a.mediaCDNAutoHelp).Tooltip(a.mediaCDNAutoHelp).Style(
+						style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45),
+						style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				} else if f.helpValFn != nil {
 					ui.Text(func() string {
 						return f.helpValFn(a.configVal(f.key))
@@ -879,6 +883,9 @@ func (a *App) pathField(f *configField, off func() bool) {
 			}
 			if f.probeTarget != "" {
 				verb := locales.ActionTest()
+				if f.key == mediaCDNConfigKey {
+					verb = locales.CdnOptTestLatency()
+				}
 				room := locales.ActionTesting()
 				if bk.testing {
 					verb, room = room, verb

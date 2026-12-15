@@ -8053,6 +8053,114 @@ func (msgs Messages) FieldOptALACEscapeConceal() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeConceal", nil)
 }
 
+// FieldMediaCDNAutoLabel says "Auto-select media CDN"
+// in the language the app shows.
+func FieldMediaCDNAutoLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNAutoLabel() })
+}
+
+// FieldMediaCDNAutoLabel says "Auto-select media CDN"
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNAutoLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNAutoLabel", nil)
+}
+
+// FieldMediaCDNAutoHelp says "Tests when idle. Each run can use hundreds of MB."
+// in the language the app shows.
+func FieldMediaCDNAutoHelp() string {
+	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNAutoHelp() })
+}
+
+// FieldMediaCDNAutoHelp says "Tests when idle. Each run can use hundreds of MB."
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNAutoHelp() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNAutoHelp", nil)
+}
+
+// CdnAutoReady says "New tracks use {route}"
+// in the language the app shows.
+func CdnAutoReady(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoReady(route) })
+}
+
+// CdnAutoReady says "New tracks use {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoReady(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoReady", map[string]any{"route": route})
+}
+
+// CdnAutoPending says "Waiting for idle time · Using {route}"
+// in the language the app shows.
+func CdnAutoPending(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoPending(route) })
+}
+
+// CdnAutoPending says "Waiting for idle time · Using {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoPending(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoPending", map[string]any{"route": route})
+}
+
+// CdnAutoTesting says "Testing in the background · Using {route}"
+// in the language the app shows.
+func CdnAutoTesting(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoTesting(route) })
+}
+
+// CdnAutoTesting says "Testing in the background · Using {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoTesting(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoTesting", map[string]any{"route": route})
+}
+
+// CdnAutoStandby says "Will check again on the next download."
+// in the language the app shows.
+func CdnAutoStandby() string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoStandby() })
+}
+
+// CdnAutoStandby says "Will check again on the next download."
+// in the language of msgs.
+func (msgs Messages) CdnAutoStandby() string {
+	return Catalog.Format(msgs.locale, "cdnAutoStandby", nil)
+}
+
+// CdnAutoUnavailable says "Test inconclusive · Using {route}"
+// in the language the app shows.
+func CdnAutoUnavailable(route string) string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoUnavailable(route) })
+}
+
+// CdnAutoUnavailable says "Test inconclusive · Using {route}"
+// in the language of msgs.
+func (msgs Messages) CdnAutoUnavailable(route string) string {
+	return Catalog.Format(msgs.locale, "cdnAutoUnavailable", map[string]any{"route": route})
+}
+
+// CdnAutoOffline says "Waiting for a network connection."
+// in the language the app shows.
+func CdnAutoOffline() string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoOffline() })
+}
+
+// CdnAutoOffline says "Waiting for a network connection."
+// in the language of msgs.
+func (msgs Messages) CdnAutoOffline() string {
+	return Catalog.Format(msgs.locale, "cdnAutoOffline", nil)
+}
+
+// CdnAutoSimulated says "Paused in simulation mode."
+// in the language the app shows.
+func CdnAutoSimulated() string {
+	return i18n.Say(func(l string) string { return In(l).CdnAutoSimulated() })
+}
+
+// CdnAutoSimulated says "Paused in simulation mode."
+// in the language of msgs.
+func (msgs Messages) CdnAutoSimulated() string {
+	return Catalog.Format(msgs.locale, "cdnAutoSimulated", nil)
+}
+
 // FieldMediaCDNIPLabel says "Apple media CDN IP"
 // in the language the app shows.
 func FieldMediaCDNIPLabel() string {
@@ -8065,25 +8173,37 @@ func (msgs Messages) FieldMediaCDNIPLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
 }
 
-// FieldMediaCDNIPHelp says "Pin one or more edge IPs (comma-separated). Blank uses DNS."
+// FieldMediaCDNIPHelp says "Manual IPs, separated by commas. Leave blank for DNS."
 // in the language the app shows.
 func FieldMediaCDNIPHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNIPHelp() })
 }
 
-// FieldMediaCDNIPHelp says "Pin one or more edge IPs (comma-separated). Blank uses DNS."
+// FieldMediaCDNIPHelp says "Manual IPs, separated by commas. Leave blank for DNS."
 // in the language of msgs.
 func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
 }
 
-// CdnOptTrigger says "Auto-pick"
+// CdnOptTestLatency says "Test latency"
+// in the language the app shows.
+func CdnOptTestLatency() string {
+	return i18n.Say(func(l string) string { return In(l).CdnOptTestLatency() })
+}
+
+// CdnOptTestLatency says "Test latency"
+// in the language of msgs.
+func (msgs Messages) CdnOptTestLatency() string {
+	return Catalog.Format(msgs.locale, "cdnOptTestLatency", nil)
+}
+
+// CdnOptTrigger says "Benchmark"
 // in the language the app shows.
 func CdnOptTrigger() string {
 	return i18n.Say(func(l string) string { return In(l).CdnOptTrigger() })
 }
 
-// CdnOptTrigger says "Auto-pick"
+// CdnOptTrigger says "Benchmark"
 // in the language of msgs.
 func (msgs Messages) CdnOptTrigger() string {
 	return Catalog.Format(msgs.locale, "cdnOptTrigger", nil)

@@ -20,8 +20,8 @@ const (
 	// httpHandlerExitTimeout bounds the wait for handlers still running after
 	// the drain, once their base context is cancelled.
 	httpHandlerExitTimeout = 5 * time.Second
-	// backgroundStopTimeout bounds the wait for the library watcher and the
-	// token refresher; a pass in flight ends with its context.
+	// backgroundStopTimeout bounds the wait for background services, including
+	// the catalog refresher, library watchers and media CDN tests.
 	backgroundStopTimeout = 10 * time.Second
 	// jobShutdownTimeout bounds the wait for workers to return from
 	// ProcessJob after they are cancelled with jobs.ErrShutdown.
@@ -72,7 +72,7 @@ type shutdownSteps struct {
 	// after the drain.
 	cancelHTTPBase   func()
 	waitHTTPHandlers func(context.Context) error
-	// stopBackground cancels the library watcher and the token refresher.
+	// stopBackground cancels the server background services.
 	stopBackground func()
 	waitBackground func(context.Context) error
 	jobs           interface {
@@ -99,9 +99,9 @@ func (s shutdownSteps) run() {
 	s.cancelHTTPBase()
 	s.wait("HTTP handlers", s.timeouts.httpHandlerExit, s.waitHTTPHandlers)
 
-	// 2. Library watcher and token refresher.
+	// 2. Stop the server background services.
 	s.stopBackground()
-	s.wait("library watcher and token refresher", s.timeouts.backgroundStop, s.waitBackground)
+	s.wait("server background services", s.timeouts.backgroundStop, s.waitBackground)
 
 	// 3. Job workers, cancelled with jobs.ErrShutdown: interrupted jobs stay
 	// running in the store for recovery on the next start.

@@ -433,6 +433,10 @@ download:
   # and album tags to existing stereo files in that quality slot. Standalone songs, playlists
   # and stations get track tags only. Runtime key: applies immediately.
   replaygain: "off"
+  # bool: benchmark audio routes in the background on enable and when needed after downloads.
+  # May transfer hundreds of MiB per run. Active downloads take priority. Verified choices
+  # apply to new tracks only and stay in memory. Disable to resume media_cdn_ip immediately.
+  media_cdn_auto: false
   # string IP(s): optional IPv4 or IPv6 edge address, or comma-separated pool (up to 16), used
   # instead of DNS when dialing Apple's media CDN hostnames (aod.itunes.apple.com,
   # aod-ssl.itunes.apple.com, audio.itunes.apple.com, audio-ssl.itunes.apple.com,

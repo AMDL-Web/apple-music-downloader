@@ -44,6 +44,7 @@ type Downloader struct {
 	playback playbackClient
 	wrapper  Wrapper
 	http     *http.Client
+	routes   *mediaRoutes
 	mp4      *MP4Processor
 	covers   *coverCache
 	logger   *slog.Logger
@@ -165,6 +166,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 func (d *Downloader) SetHTTPClient(client *http.Client) {
 	if client != nil {
 		d.http = client
+		d.routes = nil
 	}
 }
 

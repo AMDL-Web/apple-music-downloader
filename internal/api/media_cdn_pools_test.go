@@ -302,7 +302,7 @@ func TestMediaCDNHotTrackSkipsSmallObject(t *testing.T) {
 		{ID: "2", Name: "Full", EnhancedHLS: ts.URL + "/large", DurationInMillis: 240000},
 	}}}
 	s := newServer(t, Deps{Catalog: catalog})
-	got, err := s.resolveMediaCDNHotProbeAsset(t.Context(), true)
+	got, err := s.resolveMediaCDNHotProbeAsset(t.Context(), s.mediaCDNOpt, true)
 	if err != nil || got.URL != "https://aod.itunes.apple.com/large.m3u8.mp4" {
 		t.Fatalf("did not skip the short media object: %q, %v", got.Label, err)
 	}

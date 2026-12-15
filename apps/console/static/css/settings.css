@@ -407,6 +407,12 @@
   line-height: var(--lh-13);
 }
 
+.field[data-key="download.media_cdn_auto"] .field-help {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .field-default {
   color: var(--text-secondary);
   font-size: var(--fs-13);

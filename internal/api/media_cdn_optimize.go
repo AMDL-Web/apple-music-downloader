@@ -302,6 +302,25 @@ func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, snap)
 		return
 	}
+	parentCtx := s.streams
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	resume := s.pauseMediaCDNAuto()
+	run := s.prepareMediaCDNOptimize(parentCtx, opt, currentVal)
+	snap := cloneMediaCDNOptimizeSnapshot(opt.snap)
+	opt.mu.Unlock()
+	go func() {
+		defer resume()
+		run()
+	}()
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
+// Called with opt.mu held. Interactive and automatic tests use the same
+// algorithm, but separate snapshots, cancellation handles and asset caches.
+// The background worker runs the returned function synchronously.
+func (s *Server) prepareMediaCDNOptimize(parentCtx context.Context, opt *mediaCDNOptimizer, currentVal string) func() {
 	opt.validatedDNS = nil
 	opt.edge, opt.startedOn.edge = netip.Addr{}, netip.Addr{}
 	network := opt.network(opt.edge)
@@ -315,10 +334,6 @@ func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
 	opt.coldSeq++
 	runID := opt.runID
 	coldSeq := opt.coldSeq
-	parentCtx := s.streams
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
 	ctx, cancel := context.WithTimeout(parentCtx, mediaCDNOptimizeTotalTimeout)
 	opt.cancel = cancel
 	opt.snap = MediaCDNOptimizeSnapshot{
@@ -328,16 +343,11 @@ func (s *Server) startMediaCDNOptimize(w http.ResponseWriter, r *http.Request) {
 		Presets:      []MediaCDNPreset{},
 		Nodes:        []MediaCDNNodeResult{},
 	}
-	snap := cloneMediaCDNOptimizeSnapshot(opt.snap)
-	opt.mu.Unlock()
-
-	go s.runMediaCDNOptimize(ctx, cancel, runID, coldSeq, currentVal)
-	writeJSON(w, http.StatusAccepted, snap)
+	return func() { s.runMediaCDNOptimize(ctx, opt, cancel, runID, coldSeq, currentVal) }
 }
 
-func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelFunc, runID, coldSeq uint64, currentVal string) {
+func (s *Server) runMediaCDNOptimize(ctx context.Context, opt *mediaCDNOptimizer, cancel context.CancelFunc, runID, coldSeq uint64, currentVal string) {
 	defer cancel()
-	opt := s.mediaCDNOpt
 	update := func(fn func(*MediaCDNOptimizeSnapshot)) bool {
 		opt.mu.Lock()
 		defer opt.mu.Unlock()
@@ -379,7 +389,9 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 	}
 	resolveHotFn := opt.resolveHot
 	if resolveHotFn == nil {
-		resolveHotFn = s.resolveMediaCDNHotProbeAsset
+		resolveHotFn = func(ctx context.Context, cn bool) (mediaCDNProbeAsset, error) {
+			return s.resolveMediaCDNHotProbeAsset(ctx, opt, cn)
+		}
 	}
 	resolveColdFn := opt.resolveCold
 	if resolveColdFn == nil {
@@ -439,6 +451,14 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 		aCtx, aCancel := context.WithTimeout(ctx, 10*time.Second)
 		defer aCancel()
 		coldAsset, coldAssetErr = resolveColdFn(aCtx, coldSeq)
+	}()
+
+	// Even an early return (for instance a download preempting the test)
+	// must drain both lookups before the next run or server shutdown.
+	defer func() {
+		cancel()
+		<-hotDone
+		<-coldDone
 	}()
 
 	// Stage 1b: Concurrent TLS + HTTP/1.1 HEAD reachability & latency triage.
@@ -693,7 +713,7 @@ func (s *Server) runMediaCDNOptimize(ctx context.Context, cancel context.CancelF
 		} else if presets[0].ID == mediaCDNPresetCurrent || (currentVal == "" && presets[0].ID == mediaCDNPresetDNS) {
 			note = "keep"
 		} else {
-			validation = s.validateMediaCDNSwitch(ctx, coldSeq, hotAsset, coldAsset, presets, func(done, total int) {
+			validation = s.validateMediaCDNSwitch(ctx, opt, coldSeq, hotAsset, coldAsset, presets, func(done, total int) {
 				update(func(sn *MediaCDNOptimizeSnapshot) {
 					sn.Phase = mediaCDNOptimizePhaseValidation
 					sn.Done, sn.Total = done, total
@@ -1185,7 +1205,7 @@ func shortMediaCDNObject(pl amhls.MediaPlaylist, uri string, minSize int64) bool
 	return true
 }
 
-func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, preferCN bool) (mediaCDNProbeAsset, error) {
+func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, opt *mediaCDNOptimizer, preferCN bool) (mediaCDNProbeAsset, error) {
 	storefronts := []string{}
 	addSF := func(sf string) {
 		sf = strings.ToLower(strings.TrimSpace(sf))
@@ -1205,7 +1225,6 @@ func (s *Server) resolveMediaCDNHotProbeAsset(ctx context.Context, preferCN bool
 	addSF("us")
 	addSF("jp")
 
-	opt := s.mediaCDNOpt
 	opt.assetMu.Lock()
 	for _, sf := range storefronts {
 		if cached, ok := opt.hotAssets[sf]; ok && time.Since(cached.FetchedAt) < mediaCDNProbeAssetCacheTTL {

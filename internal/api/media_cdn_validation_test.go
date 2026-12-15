@@ -51,7 +51,7 @@ func TestMediaCDNSwitchValidation(t *testing.T) {
 				{ID: "stable", Value: "192.0.2.3", PoolMBps: 5},
 			}
 			last := -1
-			check := s.validateMediaCDNSwitch(t.Context(), 0, mediaCDNProbeAsset{}, mediaCDNProbeAsset{}, ranked, func(done, total int) {
+			check := s.validateMediaCDNSwitch(t.Context(), o, 0, mediaCDNProbeAsset{}, mediaCDNProbeAsset{}, ranked, func(done, total int) {
 				if total != 6 || done != last+1 {
 					t.Fatalf("invalid progress after %d: %d/%d", last, done, total)
 				}

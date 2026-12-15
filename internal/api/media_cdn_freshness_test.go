@@ -61,7 +61,7 @@ func TestMediaCDNShortWinAloneCannotSwitch(t *testing.T) {
 	opt.startedOn = opt.network(opt.edge)
 	opt.snap.State = "running"
 	ctx, cancel := context.WithCancel(t.Context())
-	s.runMediaCDNOptimize(ctx, cancel, 0, 1, "192.0.2.2")
+	s.runMediaCDNOptimize(ctx, opt, cancel, 0, 1, "192.0.2.2")
 	got := readCDNSnapshot(t, s)
 	if got.State != "completed" || !got.ThroughputTested || got.Note != "inconclusive" || len(got.Presets) < 2 || got.Presets[0].Recommended {
 		t.Fatalf("a short win with no independent tracks must not recommend a switch: %+v", got)

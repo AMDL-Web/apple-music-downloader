@@ -39,6 +39,7 @@ func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
 		s.applyWrapperConfig(r.Context())
 	}
 	if reloadErr == nil {
+		s.configureMediaCDNAuto()
 		s.invalidate(domain.StateConfig, domain.StateSystem, domain.StateLibrarySync, domain.StateWrapper, domain.StateAccounts)
 	}
 	s.writeConfigView(w, reloadErr)
@@ -117,6 +118,9 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 		"config":          view,
 		"persisted":       s.cfg != nil && s.cfg.Persistent(),
 		"pending_restart": s.pendingRestart(cfg),
+	}
+	if cfg.Download.MediaCDNAuto {
+		resp["media_cdn_status"] = s.mediaCDNAutoStatus(cfg)
 	}
 	if locked := s.lockedKeys(); len(locked) > 0 {
 		resp["locked_keys"] = locked
@@ -281,6 +285,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// apply the store's final snapshot so an older request cannot restore its
 	// logging level after a newer write.
 	s.applyLoggingConfig()
+	s.configureMediaCDNAuto()
 	if updated.Wrapper != prevWrapper {
 		s.applyWrapperConfig(r.Context())
 	}

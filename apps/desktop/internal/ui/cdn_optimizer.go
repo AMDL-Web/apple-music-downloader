@@ -17,6 +17,35 @@ import (
 )
 
 const mediaCDNConfigKey = "download.media_cdn_ip"
+const mediaCDNAutoKey = "download.media_cdn_auto"
+
+func (a *App) mediaCDNAutoHelp() string {
+	_ = a.sig.revConfig.Get()
+	status := a.Store.Config.MediaCDNStatus
+	if a.configVal(mediaCDNAutoKey) != true || status.State == "" {
+		return locales.FieldMediaCDNAutoHelp()
+	}
+	route := status.EffectiveValue
+	if route == "" {
+		route = locales.CdnOptPresetDNSTitle()
+	}
+	switch status.State {
+	case "ready":
+		return locales.CdnAutoReady(route)
+	case "testing":
+		return locales.CdnAutoTesting(route)
+	case "pending":
+		return locales.CdnAutoPending(route)
+	case "standby":
+		return locales.CdnAutoStandby()
+	case "simulated":
+		return locales.CdnAutoSimulated()
+	case "offline":
+		return locales.CdnAutoOffline()
+	default:
+		return locales.CdnAutoUnavailable(route)
+	}
+}
 
 var (
 	cdnHeightSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond}}

@@ -1016,14 +1016,29 @@ without saving it, answering `200` with
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 
-`POST /api/v1/config/media-cdn/optimize` starts a live download benchmark and
+To enable background selection, send
+`{"download":{"media_cdn_auto":true}}` to `PUT /api/v1/config`.
+The backend runs independently of the client. A new audio transfer
+preempts a background test. Only a verified route change affects new
+transfers. To restore the saved `media_cdn_ip`, set the switch to `false`.
+
+While enabled, config responses include `media_cdn_status` alongside
+`config`. Its `effective_value` is the IP list for the next transfer
+(empty for system DNS). Optional `measured_at` records when this choice
+was verified. The `state` is `pending`, `testing`, `ready`, `standby`
+(waiting for use), `offline`, `unavailable` (inconclusive or failed) or
+`simulated`. Changes invalidate the `config` domain on the overview feed.
+The backend never writes this choice into `config.download.media_cdn_ip`.
+
+`POST /api/v1/config/media-cdn/optimize` starts a manual download benchmark and
 returns `202` with the current snapshot. A second POST during a run joins that run.
-Omit `current_value` to benchmark the active configuration, or pass a draft such as
+Omit `current_value` to benchmark the saved IPs, or pass a draft such as
 `{"current_value":"192.0.2.1, 192.0.2.2"}`. An explicit empty string selects system
 DNS even when IPs are saved. Invalid drafts return `422 invalid_config`. Poll
 `GET /api/v1/config/media-cdn/optimize` for progress, or use
 `POST /api/v1/config/media-cdn/optimize/cancel` to stop. None of these calls save
-settings.
+settings. These endpoints use a separate snapshot and take priority over
+background tests. Draft IPs never become automatic choices.
 
 During `comparing_pools` and `validating`, `done` and `total` count trials across
 all routes in the current phase. Completed `presets` show up to three routes,
