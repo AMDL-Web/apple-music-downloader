@@ -562,7 +562,7 @@ func stageFileAtomic(path string, data []byte) (install func() error, discard fu
 		_ = os.Remove(tmpPath)
 		return nil, nil, writeErr
 	}
-	return func() error { return os.Rename(tmpPath, path) }, func() { _ = os.Remove(tmpPath) }, nil
+	return func() error { return renameReplace(tmpPath, path) }, func() { _ = os.Remove(tmpPath) }, nil
 }
 
 // stagedSidecars are the lyrics sidecars of one track, written to temp files
@@ -653,7 +653,7 @@ func finalizeToOutputWithLimit(src, dst string, commitLimit *limits.Semaphore) e
 }
 
 func finalizeToOutputWithSize(src, dst string, commitLimit *limits.Semaphore) (int64, error) {
-	return finalizeToOutputWithRenameSize(src, dst, commitLimit, os.Rename)
+	return finalizeToOutputWithRenameSize(src, dst, commitLimit, renameReplace)
 }
 
 func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) error {
@@ -729,7 +729,7 @@ func copyIntoPlaceWithSize(src, dst string) (written int64, chmodDone bool, err 
 		_ = os.Remove(partPath)
 		return 0, false, err
 	}
-	if err := os.Rename(partPath, dst); err != nil {
+	if err := renameReplace(partPath, dst); err != nil {
 		_ = os.Remove(partPath)
 		return 0, false, err
 	}

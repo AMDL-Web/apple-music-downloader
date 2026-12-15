@@ -3,11 +3,44 @@
 package media
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func TestRenameReplaceRetriesTransientWindowsContention(t *testing.T) {
+	t.Parallel()
+
+	for _, errno := range []syscall.Errno{errAccessDenied, errSharingViolation} {
+		calls := 0
+		var slept []time.Duration
+		err := renameReplaceWith("src.part", "dst.m4a", func(oldPath, newPath string) error {
+			calls++
+			if calls <= 3 {
+				return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: errno}
+			}
+			return nil
+		}, func(d time.Duration) {
+			slept = append(slept, d)
+		})
+		if err != nil || calls != 4 || len(slept) != 3 {
+			t.Fatalf("errno=%#x: err=%v calls=%d slept=%v", errno, err, calls, slept)
+		}
+	}
+
+	// Persistent permission failure still surfaces after 5 bounded retries.
+	calls := 0
+	err := renameReplaceWith("src.part", "dst.m4a", func(oldPath, newPath string) error {
+		calls++
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: errAccessDenied}
+	}, func(time.Duration) {})
+	if !errors.Is(err, errAccessDenied) || calls != 6 {
+		t.Fatalf("persistent ERROR_ACCESS_DENIED: err=%v calls=%d, want 6", err, calls)
+	}
+}
 
 func TestIsCrossDeviceRenameErrorWindows(t *testing.T) {
 	t.Parallel()
