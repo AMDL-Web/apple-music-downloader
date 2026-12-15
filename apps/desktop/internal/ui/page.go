@@ -267,8 +267,6 @@ func (a *App) albumScreen(_ float32) {
 	).Label(locales.AlbumTracksLabel())
 	a.flyPanel(lower)
 	lower.Children(func() {
-		// The rows come and go once the panel's ground is whole
-		// (flyRows), so it never stands empty over the screen under it.
 		rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
 		a.flyRows(rows)
 		rows.Children(func() {

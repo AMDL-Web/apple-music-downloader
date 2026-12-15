@@ -1030,6 +1030,7 @@ func (a *App) queueScreen(_ bool) {
 					)
 					// The list's top, which the album page's lower panel flies from.
 					a.flyEdge(top)
+					a.flyQueueToolbar(top)
 					top.Children(func() {
 						display(locales.NavQueue(), 22).Style(style.SingleLine(true))
 						// Each count keeps the room of two digits, so a count going from 9 to 10
