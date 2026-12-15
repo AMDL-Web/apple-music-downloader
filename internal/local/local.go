@@ -24,6 +24,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/server"
+	"amdl/internal/wrapper"
 )
 
 // appName is the directory name under the user's config, cache and music
@@ -85,6 +86,8 @@ type Backend struct {
 	WASMDir string
 	// WASMBaseURL optionally overrides the release download base URL.
 	WASMBaseURL string
+	// AttachLocal is for in-process consumers only (server.Options.AttachLocal).
+	AttachLocal func(*db.Store, *wrapper.Client) func()
 }
 
 // ConfigPath is the legacy embedded backend config.yaml path.
@@ -537,6 +540,7 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, onH
 			AccountsDir:       b.Dirs.AccountsDir(),
 			LegacyAccountsDir: filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
 			OnHandler:         onHandler,
+			AttachLocal:       b.AttachLocal,
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err

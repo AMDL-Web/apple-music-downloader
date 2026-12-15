@@ -1,0 +1,284 @@
+//go:build !js
+
+package listening
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/amhelper"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/playback"
+
+	"amdl/internal/db"
+	"amdl/internal/wrapper"
+)
+
+// Library is owned by one embedded backend. A backend restart revokes the
+// entire binding, including already buffered music, before closing the DB.
+type Library struct {
+	mu sync.Mutex
+	b  *binding
+}
+
+type binding struct {
+	ctx   context.Context
+	store *db.Store
+	pool  *wrapper.Client
+	users sync.WaitGroup
+}
+
+func (l *Library) Attach(store *db.Store, pool *wrapper.Client) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &binding{ctx: ctx, store: store, pool: pool}
+	l.mu.Lock()
+	l.b = b
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		l.b = nil
+		l.mu.Unlock()
+		cancel()
+		b.users.Wait()
+	}
+}
+
+func (l *Library) acquire() *binding {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b != nil {
+		l.b.users.Add(1)
+	}
+	return l.b
+}
+
+// A private, short-lived bridge for one queue. Neither the general amhelper
+// endpoint (which can mint tokens) nor the user's account directory is
+// passed to the child. Only the SDK sees upstream headers and stream URLs.
+type bridge struct {
+	allowed map[string]bool
+	session func() (*amsdk.Session, error)
+	streams sync.Map
+}
+
+func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !p.allowed[id] {
+		http.NotFound(w, r)
+		return
+	}
+	s, err := p.session()
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	req := playback.Request{ID: id, Kind: playback.KindCatalog, Quality: "lossless", Ahead: r.URL.Query().Has("ahead")}
+	if r.URL.Query().Has("refresh") {
+		s.Invalidate(req)
+	}
+	stream, err := s.Resolve(r.Context(), req)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	p.streams.Store(id, stream)
+	meta := *stream
+	meta.URL, meta.Headers, meta.CacheScope = "", nil, ""
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(meta)
+}
+
+func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
+	value, ok := p.streams.Load(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	st := value.(*playback.Stream)
+	s, err := p.session()
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, st.URL, nil)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	for k, v := range st.Headers {
+		req.Header[k] = v
+	}
+	for _, k := range []string{"Range", "If-Range"} {
+		if v := r.Header.Get(k); v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	res, err := s.HTTPClient().Do(req)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer res.Body.Close()
+	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Retry-After"} {
+		if v := res.Header.Get(k); v != "" {
+			w.Header().Set(k, v)
+		}
+	}
+	w.WriteHeader(res.StatusCode)
+	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent {
+		if _, err := io.Copy(w, res.Body); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+}
+
+func (p *bridge) listen(ctx context.Context) (string, func(), error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	path := "/" + rand.Text()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+path+"/resolve/{id}", p.resolve)
+	mux.HandleFunc("GET "+path+"/audio/{id}", p.audio)
+	srv := http.Server{
+		Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	go srv.Serve(ln)
+	return "http://" + ln.Addr().String() + path, func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if srv.Shutdown(shutdown) != nil {
+			_ = srv.Close()
+		}
+	}, nil
+}
+
+// Play blocks off the UI thread until stop, sign-out, backend shutdown or
+// process exit. A queue of local songs needs neither a login nor a helper.
+func (l *Library) Play(parent context.Context, path string, start Start, commands <-chan Command, report func(Status), lines func(string, []Line)) error {
+	b := l.acquire()
+	if b == nil {
+		return errors.New("library unavailable")
+	}
+	defer b.users.Done()
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	allowed := make(map[string]bool)
+	unique := make([]string, 0, len(start.IDs))
+	for _, id := range start.IDs {
+		if !ampapi.IsCatalogID(id) {
+			return errors.New("invalid song ID")
+		}
+		if !allowed[id] {
+			unique = append(unique, id)
+			allowed[id] = true
+		}
+	}
+	files, err := b.store.CompletedPaths(ctx, unique)
+	if err != nil {
+		return err
+	}
+	start.Files = files
+	var workers sync.WaitGroup
+	var catalog func(context.Context, string) (string, error)
+	if id := b.pool.LocalPlaybackAccount(); id != "" {
+		mgr := b.pool.Manager()
+		account, err := mgr.BindPlayback(id)
+		if err != nil {
+			return err
+		}
+		info, err := account.Info()
+		if err != nil {
+			return err
+		}
+		defer context.AfterFunc(account.Lifetime(), cancel)()
+		scope := playback.Scope{AccountID: id, Storefront: info.Region}
+		start.Scope = scope.Key()
+		var session *amsdk.Session
+		var mu sync.Mutex
+		defer func() {
+			cancel()
+			mu.Lock()
+			defer mu.Unlock()
+			if session != nil {
+				_ = session.Close()
+			}
+		}()
+		p := bridge{allowed: allowed, session: func() (*amsdk.Session, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if session == nil {
+				var err error
+				session, err = amsdk.NewSession(amsdk.SessionConfig{
+					Playback: playback.Config{Scope: scope, API: mgr.AMPClient()},
+					Helper:   amhelper.Config{Engine: account},
+				})
+				return session, err
+			}
+			return session, nil
+		}}
+		base, closeBridge, err := p.listen(ctx)
+		if err != nil {
+			return err
+		}
+		defer closeBridge()
+		start.Base = base
+		catalog = func(ctx context.Context, song string) (string, error) {
+			return mgr.Lyrics(amcore.WithAccount(ctx, id), song, amcore.LyricsOptions{})
+		}
+		// A disabled or demoted account can remain logged in. Revoke the
+		// queue rather than silently reusing its cache for the next login.
+		workers.Go(func() {
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if b.pool.LocalPlaybackAccount() != id {
+						cancel()
+						return
+					}
+				}
+			}
+		})
+	}
+	var current string
+	var stopLyrics context.CancelFunc
+	defer func() { cancel(); workers.Wait() }()
+	return execute(ctx, path, start, commands, func(st Status) {
+		report(st)
+		if st.ID == current || !allowed[st.ID] || st.Loading || st.Failure != "" || lines == nil {
+			return
+		}
+		current = st.ID
+		if stopLyrics != nil {
+			stopLyrics()
+		}
+		lyricsCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+		stopLyrics = stop
+		workers.Go(func() {
+			defer stop()
+			lyrics := readLyrics(lyricsCtx, st.ID, files[st.ID], catalog)
+			if !errors.Is(lyricsCtx.Err(), context.Canceled) {
+				lines(st.ID, lyrics)
+			}
+		})
+	})
+}

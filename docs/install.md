@@ -138,6 +138,34 @@ and open the release page to upgrade through the package manager.
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
+### Optional desktop player
+
+The desktop package does **not** include an audio player. In **This computer**
+mode, when the app runs its own backend, choose **Settings › Playback › Install
+player**. Only that action downloads the matching native component from the
+same GitHub release. The app verifies its SHA-256 against a digest built into
+the desktop executable before installation and launch. If the component no
+longer matches after upgrading AMDL, choose **Update player** or **Uninstall**.
+Uninstall stops playback and clears the player cache, not your downloads.
+
+Play a search result, or hover a track number on an album or download job
+to start a queue there. Select the cover for lyrics or the queue. Completed
+ALAC and AAC M4A downloads play without signing in. If no playable copy is
+available (including FLAC or Atmos-only downloads), playback uses an eligible
+local Apple Music subscription and a separate, account-scoped 512 MiB cache.
+Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog. The player
+does not add any routes to `amdl serve` and is unavailable in remote or
+shared-backend mode, the browser, CLI, and demo.
+
+For an isolated development build, install the component manually:
+
+```sh
+d=$(mktemp -d)
+mkdir -p -m 700 "$d/data/player"
+make desktop-player PLAYER_OUT="$d/data/player/amdl-player$(go env GOEXE)"
+go run ./apps/desktop -data "$d"
+```
+
 <a id="try-it-without-a-wrapper"></a>
 
 ## Try it without signing in (simulate mode)

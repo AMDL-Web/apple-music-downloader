@@ -255,6 +255,7 @@ function populateStagedAssets(rootDir, version, plan) {
     fs.mkdirSync(path.join(dir, 'manifests'), { recursive: true });
     const dmg = `amdl-desktop-${ver}-${arch}.dmg`;
     const arc = `amdl-desktop-${ver}-darwin-${arch}.tar.gz`;
+    fs.writeFileSync(path.join(dir, 'packages', `amdl-player-${version}-darwin-${arch}`), 'player');
     fs.writeFileSync(path.join(dir, 'packages', dmg), 'dmg');
     fs.writeFileSync(path.join(dir, 'packages', arc), 'arc');
     fs.writeFileSync(
@@ -269,6 +270,7 @@ function populateStagedAssets(rootDir, version, plan) {
   for (const arch of plan.targets.windows) {
     const exe = `amdl-desktop-setup-${ver}-${arch}.exe`;
     const arc = `amdl-desktop-${ver}-windows-${arch}.tar.gz`;
+    fs.writeFileSync(path.join(winDir, 'packages', `amdl-player-${version}-windows-${arch}.exe`), 'player');
     fs.writeFileSync(path.join(winDir, 'packages', exe), 'exe');
     fs.writeFileSync(path.join(winDir, 'packages', arc), 'arc');
     fs.writeFileSync(
@@ -283,6 +285,7 @@ function populateStagedAssets(rootDir, version, plan) {
   for (const arch of plan.targets.linux) {
     const tgz = `amdl-desktop-${ver}-linux-${arch}.tar.gz`;
     const deb = `amdl-desktop_${debVer}_${arch}.deb`;
+    fs.writeFileSync(path.join(linDir, 'packages', `amdl-player-${version}-linux-${arch}`), 'player');
     fs.writeFileSync(path.join(linDir, 'packages', tgz), 'tgz');
     fs.writeFileSync(path.join(linDir, 'packages', deb), 'deb');
     fs.writeFileSync(
@@ -292,14 +295,14 @@ function populateStagedAssets(rootDir, version, plan) {
   }
 }
 
-function runStageScript(rootDir, version, plan) {
+function runStageScript(rootDir, version, plan, signedUpdates = true) {
   const script = extractReleaseStageScript();
   execFileSync('bash', ['-c', script], {
     cwd: rootDir,
     env: {
       ...process.env,
       VERSION: version,
-      SIGNED_UPDATES: 'true',
+      SIGNED_UPDATES: String(signedUpdates),
       DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
       DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
       EXPECTED_DMG: String(plan.expectedCounts.dmg),
@@ -311,6 +314,25 @@ function runStageScript(rootDir, version, plan) {
     stdio: 'pipe',
   });
 }
+
+test('release staging requires exactly the standalone players for this tag and matrix, even without updates', () => {
+  const version = 'v2.5.4-rc.1';
+  const plan = resolveDesktopReleasePlan(version);
+  for (const variant of ['wrong-tag', 'empty', 'extra-arch']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-stage-player-'));
+    try {
+      populateStagedAssets(dir, version, plan);
+      const packages = path.join(dir, 'staged', 'desktop-Windows', 'packages');
+      const player = path.join(packages, `amdl-player-${version}-windows-amd64.exe`);
+      if (variant === 'wrong-tag') fs.renameSync(player, player.replace(version, 'v2.5.4'));
+      if (variant === 'empty') fs.truncateSync(player);
+      if (variant === 'extra-arch') fs.copyFileSync(player, player.replace('amd64', 'arm64'));
+      assert.throws(() => runStageScript(dir, version, plan, false), variant);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 test('release.yml publish stage step accepts RC 3-platform assets and rejects unexpected extra arch', () => {
   const version = 'v2.5.4-rc.1';

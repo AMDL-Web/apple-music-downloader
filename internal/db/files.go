@@ -56,6 +56,41 @@ func (s *Store) GetFile(ctx context.Context, key domain.FileKey) (domain.File, e
 	return f, err
 }
 
+// CompletedPaths finds every finished rendition of these songs, including
+// copies owned by a different record. It does not change the library's
+// missing-file state when a volume is offline.
+func (s *Store) CompletedPaths(ctx context.Context, ids []string) (map[string][]string, error) {
+	out := make(map[string][]string)
+	dir := s.DownloadsDir()
+	for len(ids) > 0 {
+		n := min(len(ids), 500)
+		args := make([]any, n)
+		for i, id := range ids[:n] {
+			args[i] = id
+		}
+		rows, err := s.readDB.QueryContext(ctx, `SELECT song_id, path FROM files
+			WHERE audio_state = 'done' AND path <> '' AND song_id IN (`+placeholders(n)+`)
+			ORDER BY song_id, slot <> 'main', completed_at DESC, path`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, path string
+			if err := rows.Scan(&id, &path); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = append(out[id], domain.ResolveStoredPath(dir, path))
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+	}
+	return out, nil
+}
+
 // ListFiles returns a record's slots by song, main slot first.
 func (s *Store) ListFiles(ctx context.Context, kind domain.ResourceKind, ownerID string) ([]domain.File, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT `+fileColumns+` FROM files WHERE owner_kind = ? AND owner_id = ?

@@ -27,6 +27,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
+	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -93,6 +94,10 @@ type Options struct {
 	// Requests sent to that handler share the server's base context, EndStreams
 	// hook, and graceful drain budget with TCP requests.
 	OnHandler func(http.Handler)
+	// AttachLocal lends an embedding application the same library and
+	// account pool. Its release runs before either dependency shuts down.
+	// It never adds routes to the HTTP service.
+	AttachLocal func(*db.Store, *wrapper.Client) func()
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -460,6 +465,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		opts.OnHandler(inproc)
 	}
+	var detach func()
+	if opts.AttachLocal != nil {
+		detach = opts.AttachLocal(store, wrapperClient)
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	// Warm the scraped web-player JWT asynchronously after the HTTP listener is
@@ -486,6 +495,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		runErr = fmt.Errorf("http server: %w", err)
 	}
 
+	if detach != nil {
+		detach()
+	}
 	var httpShutdown interface {
 		Shutdown(context.Context) error
 	} = httpServer

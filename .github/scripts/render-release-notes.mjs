@@ -109,6 +109,7 @@ function renderDownloadsFooter({ version, prerelease, docker = true, fullDesktop
     desktopLine,
     '  - **macOS**: signed with an Apple Developer ID certificate and notarized by Apple — drag **AMDL** to Applications and open directly, with Ed25519-verified in-app auto-updates.（已通过 Apple Developer ID 签名与公证，拖入「应用程序」即可直接打开，支持 Ed25519 校验应用内自动更新。）',
     '  - **Windows**: installers are not code-signed yet; click *More info › Run anyway* when SmartScreen prompts.（Windows 安装包暂未代码签名，SmartScreen 提示时点「更多信息 › 仍要运行」。）',
+    '  - **Optional player / 可选播放器**: Install `amdl-player-*` from desktop Settings, not by running it directly.（桌面端默认不带播放器，请在「设置」中按需安装，无需单独运行。）',
     `- **CLI & Server / 命令行与服务端**: ${cliParts.join(' · ')}`,
   ];
 

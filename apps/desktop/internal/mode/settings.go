@@ -36,6 +36,9 @@ type Settings struct {
 	Theme string `json:"theme,omitempty"`
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
+	// Preferences for the separately installed native audio component.
+	SoundCheck bool `json:"sound_check,omitempty"`
+	MatchRate  bool `json:"match_rate,omitempty"`
 	// AutoCheckUpdates checks for newer desktop releases in the background.
 	AutoCheckUpdates bool `json:"auto_check_updates"`
 	// AutoDownloadUpdates downloads and installs updates found in the

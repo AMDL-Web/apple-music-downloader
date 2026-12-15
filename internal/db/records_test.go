@@ -23,6 +23,34 @@ func albumRead(id string, now time.Time, songs ...string) AlbumRead {
 	return read
 }
 
+func TestCompletedPathsResolvesOnlyFinishedRenditions(t *testing.T) {
+	t.Parallel()
+	ctx, store, now := t.Context(), openStore(t), time.Now()
+	_, err := store.AddAlbum(ctx, AlbumAdd{ID: "1", SongIDs: []string{"11", "12"}, Source: domain.SourceManual, Now: now})
+	must(t, err)
+	path := func(name string) string { return domain.ResolveStoredPath(store.DownloadsDir(), name) }
+	main := mainSlot(domain.ResourceAlbum, "1", "11")
+	must(t, store.MarkFileDone(ctx, main, FileOutcome{Path: path("one.m4a"), Codec: "alac", RunID: "r", Now: now}))
+	extra := main
+	extra.Slot = "aac-binaural"
+	must(t, store.RequestSlot(ctx, extra, now))
+	must(t, store.MarkFileDone(ctx, extra, FileOutcome{Path: path("alt.m4a"), Codec: extra.Slot, RunID: "r", Now: now.Add(time.Second)}))
+	must(t, store.ClaimPath(ctx, mainSlot(domain.ResourceAlbum, "1", "12"), path("pending.m4a"), "r", now))
+	ids := append(make([]string, 499), "12", "11")
+	paths, err := store.CompletedPaths(ctx, ids)
+	must(t, err)
+	if len(paths) != 1 || !slices.Equal(paths["11"], []string{path("one.m4a"), path("alt.m4a")}) {
+		t.Fatalf("completed paths across batches: %v", paths)
+	}
+	_, err = store.MarkFileMissing(ctx, main, now)
+	must(t, err)
+	paths, err = store.CompletedPaths(ctx, []string{"11"})
+	must(t, err)
+	if !slices.Equal(paths["11"], []string{path("alt.m4a")}) {
+		t.Fatalf("after volume went offline: %v", paths)
+	}
+}
+
 func TestAlbumRecordLifecycleKeepsRollupInStep(t *testing.T) {
 	t.Parallel()
 	store := openStore(t)

@@ -1040,6 +1040,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 		})
 
+		a.playerSearch(h)
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()

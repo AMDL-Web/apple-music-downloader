@@ -195,14 +195,14 @@ func (a *App) View() {
 		return max(0, winSize.Get().Width-sw)
 	}
 
-	root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
 	a.linkTarget(root)
 	a.bindOrderRoot(root)
 	a.bindQueueRoot(root)
 	a.flightQ(root)
 
 	root.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 			a.sidebar(vib, side)
 			main := ui.Box().Style(
 				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(adaptiveInk.Ground),
@@ -270,6 +270,7 @@ func (a *App) View() {
 		})
 		a.codecDragGhost()
 		a.queueDragGhost()
+		a.playerBar()
 	})
 	a.deleteDialog()
 	a.removeDialog()
@@ -318,7 +319,7 @@ func (a *App) shortcuts() {
 	ui.Shortcut(ui.Cmd, ui.Key3, k.library)
 	ui.Shortcut(ui.Cmd, ui.KeyComma, k.settings)
 	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM, k.tune)
-	ui.Show(func() bool { return a.sig.screen.Get() == ScreenAlbum }, func() {
+	ui.Show(func() bool { return a.sig.screen.Get() == ScreenAlbum && !a.playerExpanded() }, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
 			if a.tune.rec.viewing {
 				a.exitMotionPlayback()
@@ -327,7 +328,7 @@ func (a *App) shortcuts() {
 			a.Back()
 		})
 	})
-	ui.Show(func() bool { return a.sig.screen.Get() == ScreenHome }, func() {
+	ui.Show(func() bool { return a.sig.screen.Get() == ScreenHome && !a.playerExpanded() }, func() {
 		a.homeKeys()
 	})
 }

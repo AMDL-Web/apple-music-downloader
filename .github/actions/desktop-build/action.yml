@@ -252,12 +252,44 @@ runs:
         MACOS_NOTARY_PROFILE: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.profile || '' }}
         NOTARY_KEYCHAIN: ${{ steps.macos-sign.outputs.enabled == 'true' && steps.macos-sign.outputs.keychain || '' }}
       run: |
-        set -eu
+        set -euo pipefail
         rm -rf apps/desktop/build apps/desktop/out
         args=(VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS")
         if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
         if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
-        make desktop "${args[@]}"
+
+        # Keep players outside MyGo's inputs. Pin the final bytes (after
+        # codesign) in the desktop binary, covered by the signed updater.
+        mkdir -p apps/desktop/out/players
+        pins=
+        for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
+          os=${plat%/*}
+          arch=${plat#*/}
+          deps=$(GOOS="$os" GOARCH="$arch" go list -deps ./apps/desktop ./apps/amdl)
+          if grep -Eq '^github\.com/SyngUp/amcore-hiro-go/player(/|$)' <<< "$deps"; then
+            echo "::error::a default $plat binary depends on the optional player"
+            exit 1
+          fi
+          name="amdl-player-$VERSION-$os-$arch"
+          if [ "$os" = windows ]; then name+=.exe; fi
+          player="apps/desktop/out/players/$name"
+          make desktop-player "${args[@]}" GOOS="$os" GOARCH="$arch" PLAYER_OUT="$player"
+          if [ "$os" = darwin ] && [ -n "$MACOS_SIGNING_IDENTITY" ]; then
+            codesign --force --sign "$MACOS_SIGNING_IDENTITY" --options runtime --timestamp "$player"
+            codesign --verify --strict --verbose=2 "$player"
+            # The ZIP is only for notarytool. A standalone Mach-O gets
+            # an online ticket, but cannot have a ticket stapled to it.
+            ditto -c -k --keepParent "$player" "$player.zip"
+            xcrun notarytool submit "$player.zip" --keychain-profile "$MACOS_NOTARY_PROFILE" \
+              --keychain "$NOTARY_KEYCHAIN" --wait --output-format json |
+              node -e 'const result = JSON.parse(require("node:fs").readFileSync(0)); console.log(result); if (result.status !== "Accepted") process.exit(1)'
+            rm "$player.zip"
+          fi
+          test -s "$player"
+          digest=$(shasum -a 256 "$player")
+          pins="${pins:+$pins,}$name=${digest%% *}"
+        done
+        make desktop "${args[@]}" PLAYER_PINS="${pins:?missing player checksums}"
 
     - name: Collect the packages
       shell: bash
@@ -269,7 +301,6 @@ runs:
         SIGNED_UPDATES: ${{ inputs.mygo-updater-private-key != '' }}
       run: |
         set -eu
-        rm -rf ../out
         mkdir -p ../out/packages ../out/manifests
         # FILES holds globs, expanded here on purpose.
         # shellcheck disable=SC2086
@@ -281,6 +312,8 @@ runs:
           echo "::error::$n packages, want $COUNT"
           exit 1
         fi
+        mv ../out/players/* ../out/packages/
+        rmdir ../out/players
         if [ "$SIGNED_UPDATES" = "true" ]; then
           for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
             target=$(printf '%s' "$plat" | tr '/' '-')
@@ -356,6 +389,10 @@ runs:
                 echo "::error::$dmg unexpectedly bundles ffmpeg"
                 exit 1
               fi
+              if [ -n "$(find "$app" -name 'amdl-player*')" ]; then
+                echo "::error::$dmg unexpectedly bundles the player"
+                exit 1
+              fi
               hdiutil detach "$WORK/mnt" >/dev/null
               rmdir "$WORK/mnt"
               if [ "$SIGNED_UPDATES" = "true" ]; then
@@ -371,8 +408,9 @@ runs:
               deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*_${arch}.deb" | head -n 1)
               test -f "$tgz"
               test -f "$deb"
-              if tar -tzf "$tgz" | grep -q "/bin/ffmpeg$"; then
-                echo "::error::$tgz unexpectedly bundles ffmpeg"
+              listing=$(dpkg-deb -c "$deb")
+              if grep -q '/amdl-player' <<< "$listing"; then
+                echo "::error::$deb unexpectedly bundles the player"
                 exit 1
               fi
             done
@@ -383,8 +421,9 @@ runs:
               arch="${plat#*/}"
               exe=$(find apps/desktop/out/packages -maxdepth 1 -name "*-setup-*-${arch}.exe" | head -n 1)
               test -f "$exe"
-              if "$sevenz" l -slt "$exe" | tr '\\' '/' | grep -Fq "bin/ffmpeg.exe"; then
-                echo "::error::$exe unexpectedly bundles ffmpeg"
+              listing=$("$sevenz" l -slt "$exe" | tr "\\\\" '/')
+              if grep -Eq 'bin/ffmpeg\.exe|amdl-player' <<< "$listing"; then
+                echo "::error::$exe unexpectedly bundles ffmpeg or the player"
                 exit 1
               fi
               if [ "$SIGNED_UPDATES" = "true" ]; then
@@ -398,6 +437,15 @@ runs:
             exit 1
             ;;
         esac
+        # The Linux installer tarballs double as update archives.
+        for archive in apps/desktop/out/packages/*.tar.gz; do
+          if [ ! -f "$archive" ]; then continue; fi
+          listing=$(tar -tzf "$archive")
+          if grep -Eq '/bin/ffmpeg$|(^|/)amdl-player' <<< "$listing"; then
+            echo "::error::$archive unexpectedly bundles ffmpeg or the player"
+            exit 1
+          fi
+        done
 
     - name: Keep them with the run
       uses: actions/upload-artifact@v7

@@ -573,9 +573,18 @@ jobs:
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq "$EXPECTED_EXE"
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq "$EXPECTED_LINUX_TGZ"
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq "$EXPECTED_LINUX_DEB"
-          for target in $DESKTOP_UPDATE_TARGETS; do
+          # One standalone player per target, even without signed updates.
+          read -ra targets <<< "$DESKTOP_UPDATE_TARGETS"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-player-*' | wc -l)" -eq "${#targets[@]}"
+          for target in "${targets[@]}"; do
             os="${target%-*}"
             arch="${target#*-}"
+            player="upload/packages/amdl-player-${VERSION}-${target}"
+            if [ "$os" = windows ]; then player+=.exe; fi
+            if [ ! -s "$player" ]; then
+              echo "::error::missing standalone player $player"
+              exit 1
+            fi
             case "$os" in
               darwin)
                 test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-${arch}.dmg" | wc -l)" -eq 1
@@ -601,7 +610,7 @@ jobs:
               echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
               exit 1
             fi
-            for target in $DESKTOP_UPDATE_TARGETS; do
+            for target in "${targets[@]}"; do
               manifest="upload/manifests/update-${target}.json"
               if [ ! -f "$manifest" ]; then
                 echo "::error::missing signed update manifest $manifest"

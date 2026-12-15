@@ -665,6 +665,19 @@ func (c *Client) HasReadyLocalAccount(selector string) bool {
 	return false
 }
 
+// LocalPlaybackAccount selects the first eligible native login in the
+// user's preferred order. Never open another Manager on a live state dir.
+func (c *Client) LocalPlaybackAccount() string {
+	if c != nil && c.mgr != nil {
+		for _, a := range c.orderedLocalAccounts() {
+			if a.Ready && !c.isSchedulingExcluded(a.ID) && !c.health.State(a.ID).Degraded(c.now()) {
+				return a.ID
+			}
+		}
+	}
+	return ""
+}
+
 func selectorFromContext(ctx context.Context) (sel string, regionOnly bool) {
 	if ctx == nil {
 		return "", false
