@@ -108,11 +108,11 @@ func (b *sseBatcher[T]) stop() {
 	b.mu.Unlock()
 }
 
-// Notifier hears about jobs that finished while the app watched.
+// Notifier hears about download batches that finished while the app watched.
 type Notifier interface {
-	// JobFinished is called once per run of a job that reached completed or
-	// failed after the app saw it unfinished.
-	JobFinished(j *Job)
+	// BatchFinished is called once when the active download queue becomes idle
+	// after at least one observed job reached completed or failed.
+	BatchFinished(summary BatchSummary)
 }
 
 // Store is the app's state. Use it only on the UI thread.
@@ -228,6 +228,8 @@ type Store struct {
 	nowValid            bool
 	nowCache            *Job
 	batch               downloadBatch
+	notifyBatch         notifyBatch
+	notifyBatchDepth    int
 	summaryBaseVer      uint64
 	summaryBaseMidnight time.Time
 	summaryBaseValid    bool
@@ -272,6 +274,8 @@ func (s *Store) reset() {
 	s.queuedValid, s.queuedCache = false, nil
 	s.nowValid, s.nowCache = false, nil
 	s.batch = downloadBatch{}
+	s.notifyBatch = notifyBatch{}
+	s.notifyBatchDepth = 0
 	s.summaryBaseValid, s.summaryBase, s.summaryBaseMidnight = false, Summary{}, time.Time{}
 	clear(s.summaryRunning)
 	s.summaryRunning = nil
@@ -359,6 +363,8 @@ func (s *Store) Connect(c *client.Client) {
 	go func() {
 		batcher := newSSEBatcher[decodedFeedMsg](sseCoalesceInterval, func(batch []decodedFeedMsg) {
 			s.postIf(ctx, func() {
+				s.beginNotifyBatch()
+				defer s.endNotifyBatch()
 				for _, dm := range batch {
 					s.applyDecodedMessage(dm)
 				}

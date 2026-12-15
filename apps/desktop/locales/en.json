@@ -170,6 +170,32 @@
       }
     }
   },
+  "notifyQueueDoneTitle": "Queue complete",
+  "notifyQueueAllDoneBody": "All queued downloads finished.",
+  "notifyQueueDoneJobsBody": "Queue complete · {count, plural, one {# download} other {# downloads}} finished.",
+  "@notifyQueueDoneJobsBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notifyQueuePartialFailedBody": "Queue complete · {failed, plural, one {# download} other {# downloads}} failed.",
+  "@notifyQueuePartialFailedBody": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "notifyQueueFailedBody": "{failed, plural, one {# download} other {# downloads}} failed.",
+  "@notifyQueueFailedBody": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "panelToday": "Today",
   "panelTracksUnit": "tracks",
   "panelDownloadsFinished": "{count, plural, one {# download finished} other {# downloads finished}}",
@@ -1618,7 +1644,7 @@
   "settingsThemeDark": "Dark",
   "settingsLanguageLabel": "Language",
   "settingsLanguageSystem": "Follow system",
-  "settingsNotifyTitle": "Notify when a download finishes or fails",
+  "settingsNotifyTitle": "Notify when downloads finish or fail",
   "settingsNotifyMacHelp": "On macOS, only in the packaged app.",
   "aboutDesc": "Downloads music from Apple Music. Free software under the GNU AGPL 3.0.",
   "aboutLicenses": "Built with MyGo (MIT).",

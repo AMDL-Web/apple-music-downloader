@@ -383,6 +383,8 @@ func (j *Job) recompute(now time.Time) {
 // Loaded once the queue's lists and counts are read too, so the queue's
 // first frame shows them.
 func (s *Store) ApplySnapshot(l client.DownloadList) {
+	s.beginNotifyBatch()
+	defer s.endNotifyBatch()
 	defer func() {
 		s.snapshotIn = true
 		if s.client != nil {
@@ -406,9 +408,6 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		j.recompute(s.now())
 		keep[j.ID] = j
 		s.Jobs = append(s.Jobs, j)
-		if client.Terminal(j.Status) {
-			s.notified[j.ID] = j.Status
-		}
 	}
 	for id, cancel := range s.followers {
 		if keep[id] == nil && id != s.DetailID {
@@ -419,6 +418,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 	}
 	s.byID = keep
 	s.batch.snapshot(keep, s.Count(TabActive))
+	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		s.DetailID = ""
 	}
@@ -453,10 +453,14 @@ func (s *Store) applyMessage(m domain.DownloadFeedMessage) {
 }
 
 func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
+	s.beginNotifyBatch()
+	defer s.endNotifyBatch()
 	m := dm.msg
+	countsChanged := false
 	if s.Counts != m.StatusCounts {
 		runningOrQueuedChanged := s.Counts.Running != m.StatusCounts.Running || s.Counts.Queued != m.StatusCounts.Queued
 		s.Counts = m.StatusCounts
+		countsChanged = true
 		// The final count can arrive on a deletion of an unseen run.
 		s.batch.resetIfIdle(s.Count(TabActive))
 		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
@@ -485,10 +489,33 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 			s.applyStateInvalidation(*m.Invalidation)
 		}
 	}
+	if countsChanged {
+		s.notifyBatch.syncPartial(s.Count(TabActive))
+	}
 }
 
 // upsert merges a job snapshot newer than what the store holds.
 func (s *Store) upsert(dj domain.Job) *Job {
+	return s.upsertWith(dj, false)
+}
+
+func isStaleNonTerminalUpdate(cur, next domain.Job) bool {
+	if !cur.Status.IsTerminal() || next.Status.IsTerminal() {
+		return false
+	}
+	if !cur.UpdatedAt.IsZero() && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(cur.UpdatedAt) {
+		return true
+	}
+	if cur.FinishedAt != nil && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(*cur.FinishedAt) {
+		return true
+	}
+	if next.Status == domain.JobRunning && cur.StartedAt != nil && next.StartedAt != nil && next.StartedAt.Equal(*cur.StartedAt) {
+		return true
+	}
+	return false
+}
+
+func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 	j := s.byID[dj.ID]
 	if j == nil {
 		j = &Job{seq: s.nextSeq}
@@ -498,6 +525,9 @@ func (s *Store) upsert(dj domain.Job) *Job {
 		j.Job = dj
 		s.sortJobs()
 	} else {
+		if isStaleNonTerminalUpdate(j.Job, dj) {
+			return j
+		}
 		j.Job = dj
 	}
 	j.saveTerminalCounts(dj)
@@ -506,7 +536,7 @@ func (s *Store) upsert(dj domain.Job) *Job {
 	s.markJobDirty(j.ID)
 	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
-	s.noteStatus(j)
+	s.noteStatus(j, fromDetail)
 	if j.Status == domain.JobRunning {
 		s.follow(j, false)
 	} else {
@@ -577,36 +607,47 @@ func (s *Store) reconcileTerminalAfterUnfollow(j *Job) {
 	}
 }
 
-// noteStatus tells the notifier about a run that just finished, once.
-func (s *Store) noteStatus(j *Job) {
+func (s *Store) beginNotifyBatch() { s.notifyBatchDepth++ }
+
+func (s *Store) endNotifyBatch() {
+	if s.notifyBatchDepth > 0 {
+		s.notifyBatchDepth--
+	}
+	s.flushNotifyBatchIfIdle()
+}
+
+func (s *Store) flushNotifyBatchIfIdle() {
+	if s.notifyBatchDepth > 0 {
+		return
+	}
+	sum, ok := s.notifyBatch.takeIfIdle(s.Count(TabActive))
+	if ok && s.notifier != nil {
+		s.notifier.BatchFinished(sum)
+	}
+}
+
+// noteStatus records a job's lifecycle change for the sidebar batch and the
+// queue-completion notification batch.
+func (s *Store) noteStatus(j *Job, fromDetail bool) {
 	s.batch.observe(j)
 	s.batch.resetIfIdle(s.Count(TabActive))
-	prev, seen := s.notified[j.ID]
-	if !client.Terminal(j.Status) {
-		if seen {
-			delete(s.notified, j.ID) // a retry starts a new run
-		}
-		return
-	}
-	if seen && prev == j.Status {
-		return
-	}
-	s.notified[j.ID] = j.Status
-	if s.notifier != nil && (j.Status == domain.JobCompleted || j.Status == domain.JobFailed) {
-		s.notifier.JobFinished(j)
-	}
+	s.notifyBatch.observe(j, s.notified, fromDetail)
+	s.flushNotifyBatchIfIdle()
 }
 
 func (s *Store) remove(id string) {
 	j := s.byID[id]
 	if j == nil {
 		s.Queue.runGone(s, id)
+		s.notifyBatch.remove(id)
+		s.flushNotifyBatchIfIdle()
 		return
 	}
 	s.Queue.runFeed(s, j, true)
 	delete(s.byID, id)
 	delete(s.batch.active, id)
 	s.batch.resetIfIdle(s.Count(TabActive))
+	s.notifyBatch.remove(id)
 	s.Search.gone[id] = true
 	delete(s.Selection, id)
 	delete(s.notified, id)
@@ -627,6 +668,7 @@ func (s *Store) remove(id string) {
 	s.markJobDirty(id)
 	s.markDirty(DirtyJobStatus | DirtySearch)
 	s.bumpJobs()
+	s.flushNotifyBatchIfIdle()
 }
 
 // sortJobs orders the jobs newest first; jobs created together keep the
@@ -642,12 +684,13 @@ func (s *Store) sortJobs() {
 }
 
 func (s *Store) applyDetail(id string, d client.DownloadDetail) {
+	s.beginNotifyBatch()
+	defer s.endNotifyBatch()
 	j := s.byID[id]
 	if j == nil {
-		j = s.upsert(d.Job)
-	} else {
+		j = s.upsertWith(d.Job, true)
+	} else if !isStaleNonTerminalUpdate(j.Job, d.Job) {
 		j.Job = d.Job
-		s.noteStatus(j)
 	}
 	j.Items = append(j.Items[:0], d.Items...)
 	sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
@@ -655,6 +698,7 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	j.snapshotCursor = d.EventCursor
 	j.rebuildHot()
 	j.finishRecompute(s.now())
+	s.noteStatus(j, true)
 	s.markJobDirty(j.ID)
 	s.markDirty(DirtyJobStatus)
 	for _, it := range j.Items {
@@ -724,6 +768,8 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	if j == nil || len(batch) == 0 {
 		return
 	}
+	s.beginNotifyBatch()
+	defer s.endNotifyBatch()
 	var now time.Time
 	itemsMutated := false
 	metaChanged := false
@@ -764,7 +810,7 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			s.markJobDirty(id)
 			s.markDirty(DirtyJobStatus)
 			s.bumpJobs()
-			s.noteStatus(j)
+			s.noteStatus(j, false)
 			itemsMutated = false
 			metaChanged = false
 		}

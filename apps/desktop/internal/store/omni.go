@@ -316,11 +316,13 @@ func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts 
 	go func() {
 		res, err := c.SubmitWith(ctx, urls, overrides, opts)
 		s.postIf(ctx, func() {
+			s.beginNotifyBatch()
 			for _, r := range res.Results {
 				if r.Job != nil {
 					s.upsert(*r.Job)
 				}
 			}
+			s.endNotifyBatch()
 			s.noteSubmitted(res)
 			then(res, err)
 		})

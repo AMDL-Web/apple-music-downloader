@@ -396,6 +396,7 @@ func (a *App) ready() {
 	a.shell = shell.New(shell.Options{
 		Open:      a.showWindow,
 		OpenJob:   func(id string) { a.view.OpenJob(id); a.showWindow() },
+		OpenQueue: func() { a.view.Go(appui.ScreenQueue); a.showWindow() },
 		Panel:     a.togglePanel,
 		Notify:    func() bool { return a.settings.Notify },
 		KeepAwake: func() bool { return a.settings.KeepAwake },

@@ -1225,6 +1225,66 @@ func (msgs Messages) NotifyDownloadedTitleWithSize(count int, size string) strin
 	return Catalog.Format(msgs.locale, "notifyDownloadedTitleWithSize", map[string]any{"count": count, "size": size})
 }
 
+// NotifyQueueDoneTitle says "Queue complete"
+// in the language the app shows.
+func NotifyQueueDoneTitle() string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueDoneTitle() })
+}
+
+// NotifyQueueDoneTitle says "Queue complete"
+// in the language of msgs.
+func (msgs Messages) NotifyQueueDoneTitle() string {
+	return Catalog.Format(msgs.locale, "notifyQueueDoneTitle", nil)
+}
+
+// NotifyQueueAllDoneBody says "All queued downloads finished."
+// in the language the app shows.
+func NotifyQueueAllDoneBody() string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueAllDoneBody() })
+}
+
+// NotifyQueueAllDoneBody says "All queued downloads finished."
+// in the language of msgs.
+func (msgs Messages) NotifyQueueAllDoneBody() string {
+	return Catalog.Format(msgs.locale, "notifyQueueAllDoneBody", nil)
+}
+
+// NotifyQueueDoneJobsBody says "Queue complete · {count, plural, one {# download} other {# downloads}} finished."
+// in the language the app shows.
+func NotifyQueueDoneJobsBody(count int) string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueDoneJobsBody(count) })
+}
+
+// NotifyQueueDoneJobsBody says "Queue complete · {count, plural, one {# download} other {# downloads}} finished."
+// in the language of msgs.
+func (msgs Messages) NotifyQueueDoneJobsBody(count int) string {
+	return Catalog.Format(msgs.locale, "notifyQueueDoneJobsBody", map[string]any{"count": count})
+}
+
+// NotifyQueuePartialFailedBody says "Queue complete · {failed, plural, one {# download} other {# downloads}} failed."
+// in the language the app shows.
+func NotifyQueuePartialFailedBody(failed int) string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueuePartialFailedBody(failed) })
+}
+
+// NotifyQueuePartialFailedBody says "Queue complete · {failed, plural, one {# download} other {# downloads}} failed."
+// in the language of msgs.
+func (msgs Messages) NotifyQueuePartialFailedBody(failed int) string {
+	return Catalog.Format(msgs.locale, "notifyQueuePartialFailedBody", map[string]any{"failed": failed})
+}
+
+// NotifyQueueFailedBody says "{failed, plural, one {# download} other {# downloads}} failed."
+// in the language the app shows.
+func NotifyQueueFailedBody(failed int) string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueFailedBody(failed) })
+}
+
+// NotifyQueueFailedBody says "{failed, plural, one {# download} other {# downloads}} failed."
+// in the language of msgs.
+func (msgs Messages) NotifyQueueFailedBody(failed int) string {
+	return Catalog.Format(msgs.locale, "notifyQueueFailedBody", map[string]any{"failed": failed})
+}
+
 // PanelToday says "Today"
 // in the language the app shows.
 func PanelToday() string {
@@ -6253,13 +6313,13 @@ func (msgs Messages) SettingsLanguageSystem() string {
 	return Catalog.Format(msgs.locale, "settingsLanguageSystem", nil)
 }
 
-// SettingsNotifyTitle says "Notify when a download finishes or fails"
+// SettingsNotifyTitle says "Notify when downloads finish or fail"
 // in the language the app shows.
 func SettingsNotifyTitle() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsNotifyTitle() })
 }
 
-// SettingsNotifyTitle says "Notify when a download finishes or fails"
+// SettingsNotifyTitle says "Notify when downloads finish or fail"
 // in the language of msgs.
 func (msgs Messages) SettingsNotifyTitle() string {
 	return Catalog.Format(msgs.locale, "settingsNotifyTitle", nil)
