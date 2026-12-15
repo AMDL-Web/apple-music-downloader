@@ -44,11 +44,14 @@ func TestThirdPartyTagEditors(t *testing.T) {
 	cfg := config.Default()
 	cfg.Download.EmbedCover = true
 	cover := makeTestJPEG(t, 48, 48)
-	const initial = "[00:00.00]A"
-	if err := newMP4Processor(cfg).writeMetadata(t.Context(), m4a, song, initial, cover); err != nil {
+	const (
+		initial    = "[00:00.00]A"
+		alacBroken = "result=damaged; noEnd=1; hidden=1; oversize=0; frames=10; escapes=2; format=16/48000; bad=#0@0.000:noEnd,#1@0.085:hidden; endTagRepair=on; checked=2026-12-15T20:55:00Z; by=amdl"
+	)
+	if err := newMP4Processor(cfg).writeMetadataWithExtras(t.Context(), m4a, song, initial, cover, replayGainTags{}, alacBroken); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := transcodeALACToFLAC(t.Context(), m4a, flac, 5, buildFLACTags(cfg.Download, song, initial), cover); err != nil {
+	if _, err := transcodeALACToFLAC(t.Context(), m4a, flac, 5, buildFLACTagsWithExtras(cfg.Download, song, initial, alacBroken), cover); err != nil {
 		t.Fatal(err)
 	}
 	if interopPCM(t, m4a) != interopPCM(t, flac) {

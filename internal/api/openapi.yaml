@@ -5113,7 +5113,8 @@ components:
                   DATE, RELEASETIME, LABEL, PUBLISHER, PERFORMER,
                   ARTISTS, ALBUMARTISTS, ISRC, UPC, COPYRIGHT,
                   TITLESORT, ARTISTSORT, ALBUMSORT, ALBUMARTISTSORT, COMPOSERSORT,
-                  ITUNESALBUMID, ITUNESARTISTID, ITUNESCATALOGID, ITUNESADVISORY
+                  ITUNESALBUMID, ITUNESARTISTID, ITUNESCATALOGID, ITUNESADVISORY,
+                  ALACBROKEN
                 ]
             temp_dir: {type: string}
             cover_size:
@@ -7957,10 +7958,35 @@ components:
         frame_indices:
           type: array
           items: {type: integer}
-          description: Up to 32 1-based packet indices of affected frames in ascending order.
+          description: Up to 50 1-based packet indices of affected frames in ascending order.
+        damaged_frames:
+          type: array
+          description: Up to 50 affected packets with 1-based index and per-frame verdict (noEnd, hidden, or oversize).
+          items:
+            type: object
+            required: [index, verdict]
+            properties:
+              index: {type: integer}
+              verdict: {type: string, enum: [noEnd, hidden, oversize]}
+        total_frames:
+          type: integer
+          description: Total ALAC packets inspected in the track.
+        escape_frames:
+          type: integer
+          description: Total uncompressed ALAC escape frames inspected (both undamaged and damaged).
+        oversize_frames:
+          type: integer
+          description: Non-escape packets exceeding one raw PCM frame buffer that required tail normalization.
         samples_per_frame:
           type: integer
           description: MaxSamplesPerFrame from the ALAC magic cookie (typically 4096), used with sample_rate for timestamps.
+        packaged_at:
+          type: string
+          format: date-time
+          description: Source moov/mvhd UTC creation timestamp when present.
+        packager:
+          type: string
+          description: Source moov/udta/swre packager software identifier when present.
     CodecFallback:
       type: object
       required: [requested_codec, actual_codec, is_downgrade]

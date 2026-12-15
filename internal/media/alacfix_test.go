@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"testing"
+	"time"
 
 	"amdl/internal/domain"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -19,29 +20,47 @@ func TestALACDamageFromReport(t *testing.T) {
 	}
 
 	indices := make([]int, domain.MaxALACDamageFrameIndices+5)
+	frames := make([]ammp4.ALACDamagedFrame, domain.MaxALACDamageFrameIndices+5)
 	for i := range indices {
 		indices[i] = i + 1
+		verdict := ammp4.ALACVerdictNoEnd
+		if i%2 == 1 {
+			verdict = ammp4.ALACVerdictHidden
+		}
+		frames[i] = ammp4.ALACDamagedFrame{Index: i + 1, Verdict: verdict}
 	}
+	pkgTime := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 	got := alacDamageFromReport(ammp4.ALACRepairReport{
 		PatchedPackets:         3,
 		DamagedEscapeFrames:    5,
 		InvisibleDamagedFrames: 2,
 		ConcealedEscapeFrames:  4,
+		EscapeFrames:           9,
+		OversizeFrames:         1,
+		TotalPackets:           200,
 		DamagedFrameIndices:    indices,
+		DamagedFrames:          frames,
 		SamplesPerFrame:        4096,
+		PackagedAt:             pkgTime,
+		Packager:               "Apple Core Media 1.25",
 	})
 	if got == nil {
 		t.Fatal("non-empty report returned nil")
 	}
-	if got.PatchedPackets != 3 || got.DamagedEscapeFrames != 5 || got.InvisibleDamagedFrames != 2 || !got.Concealed || got.SamplesPerFrame != 4096 {
+	if got.PatchedPackets != 3 || got.DamagedEscapeFrames != 5 || got.InvisibleDamagedFrames != 2 || !got.Concealed || got.SamplesPerFrame != 4096 ||
+		got.TotalFrames != 200 || got.EscapeFrames != 9 || got.OversizeFrames != 1 || got.PackagedAt != "2024-06-01T12:00:00Z" || got.Packager != "Apple Core Media 1.25" {
 		t.Fatalf("damage fields = %+v", got)
 	}
-	if len(got.FrameIndices) != domain.MaxALACDamageFrameIndices {
-		t.Fatalf("len(FrameIndices) = %d, want cap %d", len(got.FrameIndices), domain.MaxALACDamageFrameIndices)
+	if len(got.FrameIndices) != domain.MaxALACDamageFrameIndices || len(got.DamagedFrames) != domain.MaxALACDamageFrameIndices {
+		t.Fatalf("len(FrameIndices)=%d len(DamagedFrames)=%d, want cap %d", len(got.FrameIndices), len(got.DamagedFrames), domain.MaxALACDamageFrameIndices)
 	}
 	indices[0] = 999
+	frames[0].Index = 999
 	if !slices.Equal(got.FrameIndices[:3], []int{1, 2, 3}) {
 		t.Fatalf("FrameIndices aliased caller slice: %v", got.FrameIndices[:3])
+	}
+	if got.DamagedFrames[0] != (domain.ALACDamagedFrame{Index: 1, Verdict: "noEnd"}) || got.DamagedFrames[1] != (domain.ALACDamagedFrame{Index: 2, Verdict: "hidden"}) {
+		t.Fatalf("DamagedFrames[:2] = %+v", got.DamagedFrames[:2])
 	}
 }
 

@@ -31,12 +31,36 @@ func alacDamageFromReport(r ammp4.ALACRepairReport) *domain.ALACDamage {
 	if len(indices) > 0 {
 		copied = append([]int(nil), indices...)
 	}
+	frames := r.DamagedFrames
+	if len(frames) > domain.MaxALACDamageFrameIndices {
+		frames = frames[:domain.MaxALACDamageFrameIndices]
+	}
+	var copiedFrames []domain.ALACDamagedFrame
+	if len(frames) > 0 {
+		copiedFrames = make([]domain.ALACDamagedFrame, len(frames))
+		for i, f := range frames {
+			copiedFrames[i] = domain.ALACDamagedFrame{
+				Index:   f.Index,
+				Verdict: string(f.Verdict),
+			}
+		}
+	}
+	var packagedAt string
+	if !r.PackagedAt.IsZero() {
+		packagedAt = r.PackagedAt.UTC().Format("2006-01-02T15:04:05Z")
+	}
 	return &domain.ALACDamage{
 		PatchedPackets:         r.PatchedPackets,
 		DamagedEscapeFrames:    r.DamagedEscapeFrames,
 		InvisibleDamagedFrames: r.InvisibleDamagedFrames,
 		Concealed:              r.ConcealedEscapeFrames > 0,
 		FrameIndices:           copied,
+		DamagedFrames:          copiedFrames,
+		TotalFrames:            r.TotalPackets,
+		EscapeFrames:           r.EscapeFrames,
+		OversizeFrames:         r.OversizeFrames,
 		SamplesPerFrame:        r.SamplesPerFrame,
+		PackagedAt:             packagedAt,
+		Packager:               r.Packager,
 	}
 }

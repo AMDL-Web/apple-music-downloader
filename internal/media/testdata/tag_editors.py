@@ -73,11 +73,15 @@ def run(path, stage, lyrics, *flags):
                 if flac:
                     require(tags.get("TRACKTOTAL") == ["12"] and tags.get("DISCTOTAL") == ["3"],
                             "track and disc totals")
+                    require(any(v.startswith("result=damaged;") for v in tags.get("ALACBROKEN", [])),
+                            "missing FLAC ALACBROKEN")
                 else:
                     require(native["plID"] == [4294967297] and native["cnID"] == [1234567]
                             and native["atID"] == [7654321], "Apple catalog IDs")
                     require(native["rtng"] == [1] and native["©pub"] == ["Example Label"],
                             "rating and publisher")
+                    require(any(bytes(v).startswith(b"result=damaged;") for v in native.get(prefix + "AlacBroken", [])),
+                            "missing M4A AlacBroken")
                 require(len(pictures) == 1, "missing cover")
             tags["AMDLTAGLIB"] = ["TagLib α"]
             require(not reader.save(), "TagLib rejected a field")
@@ -98,13 +102,20 @@ def run(path, stage, lyrics, *flags):
         saved = File(path)
         require(saved.get(lyric_key, []) == original_lyrics, f"{stage} changed lyrics")
         if stage == "taglib" and not flac:
-            # pytaglib can add uppercase copies of the four lowercase gain
-            # fields. Keep both spellings in all subsequent comparisons.
-            for key in ("track_gain", "track_peak", "album_gain", "album_peak"):
-                lower = prefix + "replaygain_" + key
-                upper = prefix + "REPLAYGAIN_" + key.upper()
-                if lower in native and upper not in native and upper in saved:
-                    require(saved[upper] == native[lower], f"conflicting {upper}")
+            # pytaglib can add uppercase copies of non-uppercase iTunes freeform
+            # fields (the four lowercase ReplayGain tags and camelCase AlacBroken).
+            # Keep both spellings in all subsequent comparisons when values match.
+            for raw_key in (
+                "replaygain_track_gain",
+                "replaygain_track_peak",
+                "replaygain_album_gain",
+                "replaygain_album_peak",
+                "AlacBroken",
+            ):
+                orig = prefix + raw_key
+                upper = prefix + raw_key.upper()
+                if orig in native and upper not in native and upper in saved:
+                    require(saved[upper] == native[orig], f"conflicting {upper}")
                     native[upper] = saved[upper]
     print(json.dumps([keep, native, art], sort_keys=True, default=bytes.hex))
 

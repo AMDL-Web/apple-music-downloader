@@ -267,9 +267,23 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	if out.item.SampleRate == 0 {
 		if out.staged.sampleRate > 0 {
 			out.item.SampleRate = out.staged.sampleRate
+		} else if out.staged.inlineCheck != nil && out.staged.inlineCheck.alacSampleRate > 0 {
+			out.item.SampleRate = out.staged.inlineCheck.alacSampleRate
 		} else if rate, err := backend.sampleRate(out.staged); err == nil {
 			out.item.SampleRate = rate
 		}
+	}
+	if out.item.BitDepth == 0 {
+		if out.staged.bitDepth > 0 {
+			out.item.BitDepth = out.staged.bitDepth
+		} else if out.staged.inlineCheck != nil && out.staged.inlineCheck.alacBitDepth > 0 {
+			out.item.BitDepth = out.staged.inlineCheck.alacBitDepth
+		}
+	}
+	if out.item.ALACDamage.HasDamage() {
+		out.staged.alacBroken = formatAlacBrokenTag(out.item.ALACDamage, out.item.BitDepth, out.item.SampleRate, time.Now().UTC())
+	} else {
+		out.staged.alacBroken = ""
 	}
 	if err := backend.mkdirAll(filepath.Dir(out.outPath)); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
