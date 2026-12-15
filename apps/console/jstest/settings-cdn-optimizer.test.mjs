@@ -1,13 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMediaCDNOptimizer } from '../static/js/lib/media-cdn-optimizer.js';
-import { sameIPSet, progressPct, formatCDNTrials } from '../static/js/views/settings-cdn-optimizer.js';
+import { sameIPSet, toggleCDNIP, progressPct, formatCDNTrials } from '../static/js/views/settings-cdn-optimizer.js';
 
 test('system DNS is applied only for an empty input, and pool ordering is immaterial', () => {
   assert.ok(sameIPSet('', ''));
   assert.ok(!sameIPSet('192.0.2.10', ''));
   assert.ok(!sameIPSet(',', ''));
+  assert.ok(!sameIPSet('not-an-ip', ''));
+  assert.ok(!sameIPSet('192.0.2.1, ', '192.0.2.1'));
   assert.ok(sameIPSet('192.0.2.1, 192.0.2.2', '192.0.2.2,192.0.2.1'));
+  assert.ok(sameIPSet('2001:DB8:0:0:0:0:0:10, 2001:db8::10', '2001:db8::10'));
+});
+
+test('toggleCDNIP matches canonical IPv6 spellings and removes all duplicate pins', () => {
+  assert.equal(toggleCDNIP('2001:db8:0:0:0:0:0:10', '2001:db8::10'), '');
+  assert.equal(toggleCDNIP('192.0.2.1, 2001:DB8:0000::10, 2001:db8::10', '2001:db8::10'), '192.0.2.1');
+  assert.equal(toggleCDNIP('192.0.2.1, 192.0.2.1', '192.0.2.1'), '');
+  assert.equal(toggleCDNIP('192.0.2.1', '2001:db8:0:0:0:0:0:10'), '192.0.2.1, 2001:db8::10');
 });
 
 test('pool comparison continues from the previous phase when zero done is omitted', () => {

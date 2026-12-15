@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -44,7 +46,9 @@ func autoCDNServer() *Server {
 		return 10
 	}
 	o.benchPool = func(_ context.Context, _ mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 { return rate(ips) }
-	o.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 { return rate(ips) }
+	o.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) (float64, map[string][]netip.Addr) {
+		return rate(ips), nil
+	}
 	return s
 }
 
@@ -183,7 +187,9 @@ func TestMediaCDNAutoValidationAndCooldown(t *testing.T) {
 		s := autoCDNServer()
 		o := s.mediaCDNAuto.opt
 		validate := o.benchValidation
-		o.benchValidation = func(context.Context, []mediaCDNProbeAsset, []netip.Addr, int64) float64 { return 0 }
+		o.benchValidation = func(context.Context, []mediaCDNProbeAsset, []netip.Addr, int64) (float64, map[string][]netip.Addr) {
+			return 0, nil
+		}
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		go s.RunMediaCDNAuto(ctx)
@@ -290,9 +296,9 @@ func TestMediaCDNAutoWithdrawsChangedDNS(t *testing.T) {
 		s := autoCDNServer()
 		o := s.mediaCDNAuto.opt
 		var subnet atomic.Value
-		subnet.Store("192.0.2.9")
-		o.lookupDNS = func(context.Context) []netip.Addr {
-			return []netip.Addr{netip.MustParseAddr(subnet.Load().(string))}
+		subnet.Store([]netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("2001:db8::9")})
+		o.lookupDNS = func(_ context.Context, _ string) []netip.Addr {
+			return subnet.Load().([]netip.Addr)
 		}
 		rate := func(ips []netip.Addr) float64 {
 			if len(ips) == 0 {
@@ -301,21 +307,66 @@ func TestMediaCDNAutoWithdrawsChangedDNS(t *testing.T) {
 			return 10
 		}
 		o.benchPool = func(_ context.Context, _ mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 { return rate(ips) }
-		o.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 { return rate(ips) }
+		o.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) (float64, map[string][]netip.Addr) {
+			if len(ips) == 0 {
+				// Only the IPv4 peer actually served the validation trials.
+				return rate(ips), map[string][]netip.Addr{mediaCDNProbeHost: {netip.MustParseAddr("192.0.2.9")}}
+			}
+			return rate(ips), nil
+		}
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		go s.RunMediaCDNAuto(ctx)
 		setAutoCDN(t, s, `{"download":{"media_cdn_auto":true,"media_cdn_ip":"192.0.2.3"}}`)
 		expectAutoCDN(t, s, "ready", "")
-		subnet.Store("192.0.2.253")
+		subnet.Store([]netip.Addr{netip.MustParseAddr("192.0.2.253"), netip.MustParseAddr("2001:db8::9")})
 		time.Sleep(time.Minute)
 		expectAutoCDN(t, s, "ready", "")
-		subnet.Store("203.0.113.20")
+		// Dropping the tested IPv4 subnet while keeping the untested IPv6 subnet
+		// must withdraw the DNS override instead of keeping it fresh.
+		subnet.Store([]netip.Addr{netip.MustParseAddr("203.0.113.20"), netip.MustParseAddr("2001:db8::9")})
 		time.Sleep(time.Minute)
 		expectAutoCDN(t, s, "standby", "192.0.2.3")
 		if o.runID != 1 {
 			t.Fatal("DNS rotation started a bandwidth test")
 		}
+	})
+}
+
+func TestMediaCDNAutoPlaylistFailureDropsOverride(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := autoCDNServer()
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go s.RunMediaCDNAuto(ctx)
+		setAutoCDN(t, s, `{"download":{"media_cdn_auto":true,"media_cdn_ip":"192.0.2.3"}}`)
+		expectAutoCDN(t, s, "ready", autoEdge)
+
+		// Non-transport errors (e.g. HTTP 404 or cancellation) keep the override.
+		route, report := s.BeginMediaCDNPlaylist()
+		if route != autoEdge {
+			t.Fatalf("playlist route = %q, want %q", route, autoEdge)
+		}
+		report(errors.New("download playlist failed: 404 Not Found"))
+		report(context.Canceled)
+		if got := s.CurrentMediaCDNRoute(); got != autoEdge {
+			t.Fatalf("non-transport error dropped route: %q", got)
+		}
+
+		// Two consecutive transport errors drop the automatic override back to the
+		// saved route without changing the network fingerprint.
+		for range 2 {
+			r, done := s.BeginMediaCDNPlaylist()
+			if r != autoEdge {
+				t.Fatalf("unexpected route before threshold: %q", r)
+			}
+			done(io.ErrUnexpectedEOF)
+		}
+		if got := s.CurrentMediaCDNRoute(); got != "192.0.2.3" {
+			t.Fatalf("route after playlist transport failures = %q, want saved 192.0.2.3", got)
+		}
+		expectAutoCDN(t, s, "pending", "192.0.2.3")
 	})
 }
 

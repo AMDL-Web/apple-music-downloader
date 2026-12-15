@@ -43,7 +43,7 @@ type mediaCDNRoute struct {
 	measured time.Time
 	edge     netip.Addr
 	network  mediaCDNNetwork
-	dns      []netip.Addr
+	dns      map[string][]netip.Addr
 	lastDNS  time.Time
 }
 
@@ -213,6 +213,39 @@ func (s *Server) CurrentMediaCDNRoute() string {
 	return a.route.value
 }
 
+// BeginMediaCDNPlaylist returns the active media route for audio playlist
+// fetches and records generation-scoped transport failures so a broken
+// automatic override falls back to the saved route instead of stranding retries.
+func (s *Server) BeginMediaCDNPlaylist() (string, func(error)) {
+	a := s.mediaCDNAuto
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := s.mediaCDNNow()
+	a.configure(s.currentConfig(), now)
+	a.checkChoice(now)
+	gen := a.generation
+	return a.route.value, func(err error) {
+		if err == nil {
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if !a.enabled || gen != a.generation {
+			return
+		}
+		if a.health.observePlaylistError(err) {
+			now := s.mediaCDNNow()
+			if a.health.failures >= 2 && a.route.value != a.saved {
+				a.reset(a.opt.network(netip.Addr{}))
+			}
+			a.pending = true
+			a.lastUse = now
+			a.waitForQuiet(now)
+			a.signal()
+		}
+	}
+}
+
 func (a *mediaCDNAuto) checkChoice(now time.Time) {
 	if a.route.measured.IsZero() {
 		return
@@ -332,15 +365,19 @@ func (s *Server) recheckMediaCDNDNS(ctx context.Context) {
 	a := s.mediaCDNAuto
 	a.mu.Lock()
 	gen := a.generation
+	validated := cloneMediaCDNDNSPeers(a.route.dns)
 	a.mu.Unlock()
-	dns := a.opt.lookupDNS(ctx)
+	if len(validated) == 0 {
+		return
+	}
+	fresh := sharesMediaCDNDNSPeers(ctx, validated, a.opt.lookupDNS)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if gen != a.generation || ctx.Err() != nil {
 		return
 	}
 	a.route.lastDNS = s.mediaCDNNow()
-	if len(a.route.dns) > 0 && !sharesMediaCDNSubnet(a.route.dns, dns) {
+	if len(a.route.dns) > 0 && !fresh {
 		a.reset(a.opt.network(netip.Addr{}))
 	}
 }
@@ -387,7 +424,7 @@ func (a *mediaCDNAuto) accept(snap MediaCDNOptimizeSnapshot, now time.Time) bool
 	if snap.Validation == "passed" {
 		if !a.health.keepLiveRoute(winner) {
 			a.route.value = winner.Value
-			a.route.dns, a.route.lastDNS = a.opt.validatedDNS, now
+			a.route.dns, a.route.lastDNS = cloneMediaCDNDNSPeers(a.opt.validatedDNS), now
 		}
 	} else {
 		incumbent := winner.ID == mediaCDNPresetCurrent || (a.route.value == "" && winner.ID == mediaCDNPresetDNS)

@@ -202,8 +202,8 @@ func TestMediaCDNCheckDoesNotInvalidateAnotherRun(t *testing.T) {
 	now := time.Now()
 	o.network = func(netip.Addr) mediaCDNNetwork { return mediaCDNNetwork{} }
 	o.snap = MediaCDNOptimizeSnapshot{State: "completed", MeasuredAt: &now}
-	o.validatedDNS = []netip.Addr{netip.MustParseAddr("192.0.2.1")}
-	o.lookupDNS = func(context.Context) []netip.Addr {
+	o.validatedDNS = map[string][]netip.Addr{mediaCDNProbeHost: {netip.MustParseAddr("192.0.2.1")}}
+	o.lookupDNS = func(context.Context, string) []netip.Addr {
 		if !o.mu.TryLock() {
 			t.Fatal("resolver blocked other clients")
 		}
@@ -216,11 +216,35 @@ func TestMediaCDNCheckDoesNotInvalidateAnotherRun(t *testing.T) {
 	if got := readCDNSnapshot(t, s); got.State != "completed" || got.CurrentValue != "192.0.2.9" {
 		t.Fatalf("late resolver erased newer results: %+v", got)
 	}
-	o.lookupDNS = func(context.Context) []netip.Addr {
+	o.lookupDNS = func(context.Context, string) []netip.Addr {
 		t.Fatal("queried DNS without a recommendation to clear the input")
 		return nil
 	}
 	if got := readCDNSnapshot(t, s); got.State != "completed" {
 		t.Fatal(got)
+	}
+}
+
+func TestMediaCDNDNSFreshnessChecksActualHostsAndSubnets(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, Deps{})
+	o := s.mediaCDNOpt
+	now := time.Now()
+	o.network = func(netip.Addr) mediaCDNNetwork { return mediaCDNNetwork{} }
+	o.snap = MediaCDNOptimizeSnapshot{State: "completed", MeasuredAt: &now}
+	o.validatedDNS = map[string][]netip.Addr{
+		"audio.itunes.apple.com": {netip.MustParseAddr("192.0.2.10")},
+	}
+	var queried []string
+	o.lookupDNS = func(_ context.Context, host string) []netip.Addr {
+		queried = append(queried, host)
+		// Surviving IPv6 subnet was never tested during validation.
+		return []netip.Addr{netip.MustParseAddr("2001:db8::10")}
+	}
+	if got := readCDNSnapshot(t, s); got.State != "stale" || got.Note != "dns_changed" {
+		t.Fatalf("untested subnet kept DNS result fresh: %+v", got)
+	}
+	if len(queried) != 1 || queried[0] != "audio.itunes.apple.com" {
+		t.Fatalf("queried hosts = %v, want [audio.itunes.apple.com]", queried)
 	}
 }

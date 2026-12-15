@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"sync"
@@ -12,6 +13,7 @@ import (
 // completed audio transfers across all jobs.
 type MediaCDNSelector interface {
 	CurrentMediaCDNRoute() string
+	BeginMediaCDNPlaylist() (string, func(error))
 	BeginMediaCDNTransfer() (string, func(cdnhttp.DownloadResult, error))
 }
 
@@ -36,6 +38,29 @@ func (d *Downloader) audioPlaylistClient() *http.Client {
 		return d.http
 	}
 	return d.routes.clientFor(d.routes.selector.CurrentMediaCDNRoute(), d.cfg.Download.MaxParallelDownloads)
+}
+
+func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) (string, error) {
+	if d.routes == nil || d.cfg.Simulate.Enabled {
+		return downloadText(ctx, d.http, rawURL, d.requestGate)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || !isAppleMediaCDNHost(u.Hostname()) {
+		return downloadText(ctx, d.http, rawURL, d.requestGate)
+	}
+	value, finish := d.routes.selector.BeginMediaCDNPlaylist()
+	client := d.routes.clientFor(value, d.cfg.Download.MaxParallelDownloads)
+	text, err := downloadText(ctx, client, rawURL, d.requestGate)
+	if err == nil || ctx.Err() != nil {
+		finish(nil)
+		return text, err
+	}
+	finish(err)
+	if next := d.routes.selector.CurrentMediaCDNRoute(); next != value {
+		fallback := d.routes.clientFor(next, d.cfg.Download.MaxParallelDownloads)
+		return downloadText(ctx, fallback, rawURL, d.requestGate)
+	}
+	return "", err
 }
 
 func (d *Downloader) beginMediaTransfer(uri string) (*http.Client, func(cdnhttp.DownloadResult, error)) {

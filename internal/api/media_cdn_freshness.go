@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -119,10 +120,40 @@ func sharesMediaCDNSubnet(before, after []netip.Addr) bool {
 	return false
 }
 
-func lookupMediaCDNDNS(ctx context.Context) []netip.Addr {
+func cloneMediaCDNDNSPeers(src map[string][]netip.Addr) map[string][]netip.Addr {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string][]netip.Addr, len(src))
+	for host, addrs := range src {
+		dst[host] = slices.Clone(addrs)
+	}
+	return dst
+}
+
+func sharesMediaCDNDNSPeers(ctx context.Context, validated map[string][]netip.Addr, lookup func(context.Context, string) []netip.Addr) bool {
+	if len(validated) == 0 {
+		return false
+	}
+	for host, tested := range validated {
+		if len(tested) == 0 || ctx.Err() != nil {
+			return false
+		}
+		current := lookup(ctx, host)
+		if ctx.Err() != nil || !sharesMediaCDNSubnet(tested, current) {
+			return false
+		}
+	}
+	return true
+}
+
+func lookupMediaCDNDNS(ctx context.Context, host string) []netip.Addr {
+	if host == "" {
+		host = mediaCDNProbeHost
+	}
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	addrs, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", mediaCDNProbeHost)
+	addrs, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	return addrs
 }
 
@@ -135,16 +166,16 @@ func (o *mediaCDNOptimizer) snapshot(ctx context.Context, now func() time.Time) 
 		defer o.mu.Unlock()
 		return cloneMediaCDNOptimizeSnapshot(o.snap)
 	}
-	id, validated := o.runID, o.validatedDNS
+	id, validated := o.runID, cloneMediaCDNDNSPeers(o.validatedDNS)
 	o.mu.Unlock()
 
 	// Avoid holding the lock across DNS. The user can close or restart the
 	// optimizer during this lookup. Never expire a newer run or a cancelled GET.
-	current := o.lookupDNS(ctx)
+	fresh := sharesMediaCDNDNSPeers(ctx, validated, o.lookupDNS)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.runID == id && o.snap.State == mediaCDNOptimizeStateCompleted &&
-		!o.invalidateIfStale(now(), false) && ctx.Err() == nil && !sharesMediaCDNSubnet(validated, current) {
+		!o.invalidateIfStale(now(), false) && ctx.Err() == nil && !fresh {
 		o.expire("dns_changed")
 	}
 	return cloneMediaCDNOptimizeSnapshot(o.snap)

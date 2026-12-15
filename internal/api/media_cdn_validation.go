@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -22,13 +25,13 @@ const (
 	mediaCDNValidationTimeout  = 4 * time.Second
 )
 
-type mediaCDNValidationBenchmark func(context.Context, []mediaCDNProbeAsset, []netip.Addr, int64) float64
+type mediaCDNValidationBenchmark func(context.Context, []mediaCDNProbeAsset, []netip.Addr, int64) (float64, map[string][]netip.Addr)
 
 type mediaCDNValidation struct {
 	status string
 	tracks []string
 	target int64
-	dns    []netip.Addr
+	dns    map[string][]netip.Addr
 }
 
 // rankMediaCDNPools puts a winning challenger first, followed by the original
@@ -87,14 +90,10 @@ func (s *Server) compareMediaCDNValidation(ctx context.Context, opt *mediaCDNOpt
 	if bench == nil {
 		bench = benchmarkMediaCDNTracks
 	}
-	// Keep a DNS fingerprint only when the winner would remove an existing
-	// pin. Never treat unrelated CDN rotation as a network handoff.
-	if routes[0].ID == mediaCDNPresetDNS {
-		check.dns = opt.lookupDNS(ctx)
-		if len(check.dns) == 0 {
-			return check
-		}
-	}
+	// Record the actual DNS-route peers that served the validation trials
+	// when DNS would remove an existing pin. Untested DNS answers must not
+	// keep the result fresh after the tested subnets disappear.
+	var dnsPeers map[string][]netip.Addr
 	for round := range mediaCDNValidationRounds {
 		for step := range routes {
 			if ctx.Err() != nil {
@@ -110,15 +109,24 @@ func (s *Server) compareMediaCDNValidation(ctx context.Context, opt *mediaCDNOpt
 				return check
 			}
 			trial, cancel := context.WithTimeout(ctx, mediaCDNValidationTimeout)
-			rate := bench(trial, tracks, ips, check.target)
+			rate, peers := bench(trial, tracks, ips, check.target)
 			complete := trial.Err() == nil && rate > 0
 			cancel()
 			progress(round*len(routes)+step+1, total)
 			if !complete {
 				return check
 			}
+			if p.ID == mediaCDNPresetDNS && routes[0].ID == mediaCDNPresetDNS {
+				dnsPeers = mergeMediaCDNDNSPeers(dnsPeers, peers)
+			}
 			p.ValidationMBps = append(p.ValidationMBps, rate)
 		}
+	}
+	if routes[0].ID == mediaCDNPresetDNS {
+		if !hasValidatedDNSPeers(tracks, dnsPeers) {
+			return check
+		}
+		check.dns = dnsPeers
 	}
 	check.status = "passed"
 	for _, control := range routes[1:] {
@@ -131,18 +139,101 @@ func (s *Server) compareMediaCDNValidation(ctx context.Context, opt *mediaCDNOpt
 	return check
 }
 
-func benchmarkMediaCDNTracks(ctx context.Context, tracks []mediaCDNProbeAsset, ips []netip.Addr, target int64) float64 {
+type mediaCDNPeerTracker struct {
+	base  http.RoundTripper
+	mu    sync.Mutex
+	peers map[string][]netip.Addr
+}
+
+func (t *mediaCDNPeerTracker) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn == nil || info.Conn.RemoteAddr() == nil || host == "" {
+				return
+			}
+			var addr netip.Addr
+			if ta, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
+				addr = ta.AddrPort().Addr().Unmap()
+			} else if ap, err := netip.ParseAddrPort(info.Conn.RemoteAddr().String()); err == nil {
+				addr = ap.Addr().Unmap()
+			}
+			if !addr.IsValid() {
+				return
+			}
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.peers == nil {
+				t.peers = map[string][]netip.Addr{}
+			}
+			if !slices.Contains(t.peers[host], addr) {
+				t.peers[host] = append(t.peers[host], addr)
+			}
+		},
+	}
+	return t.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+}
+
+func (t *mediaCDNPeerTracker) snapshot() map[string][]netip.Addr {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return cloneMediaCDNDNSPeers(t.peers)
+}
+
+func mergeMediaCDNDNSPeers(dst, src map[string][]netip.Addr) map[string][]netip.Addr {
+	for host, addrs := range src {
+		if host == "" || len(addrs) == 0 {
+			continue
+		}
+		if dst == nil {
+			dst = map[string][]netip.Addr{}
+		}
+		for _, addr := range addrs {
+			if addr.IsValid() && !slices.Contains(dst[host], addr) {
+				dst[host] = append(dst[host], addr)
+			}
+		}
+	}
+	return dst
+}
+
+func hasValidatedDNSPeers(tracks []mediaCDNProbeAsset, peers map[string][]netip.Addr) bool {
+	if len(peers) == 0 {
+		return false
+	}
+	for _, track := range tracks {
+		u, err := url.Parse(track.URL)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		if len(peers[u.Hostname()]) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func benchmarkMediaCDNTracks(ctx context.Context, tracks []mediaCDNProbeAsset, ips []netip.Addr, target int64) (float64, map[string][]netip.Addr) {
 	if len(tracks) != mediaCDNValidationTracks {
-		return 0
+		return 0, nil
 	}
 	for _, track := range tracks {
 		if !validMediaCDNAsset(track) {
-			return 0
+			return 0, nil
 		}
 	}
 	client, closeIdle := mediaCDNPoolClient(ips)
 	defer closeIdle()
-	return sampleMediaCDNTracks(ctx, mediaCDNSampler(client, target), tracks, target)
+	var tracker *mediaCDNPeerTracker
+	if len(ips) == 0 {
+		tracker = &mediaCDNPeerTracker{base: client.Transport}
+		client.Transport = tracker
+	}
+	rate := sampleMediaCDNTracks(ctx, mediaCDNSampler(client, target), tracks, target)
+	if rate <= 0 || tracker == nil {
+		return rate, nil
+	}
+	return rate, tracker.snapshot()
 }
 
 // One downloader per route shares its connection and byte budgets across the

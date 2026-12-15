@@ -341,19 +341,38 @@ func (b *Backend) demoMediaCDNOptimizeSnapshot() client.MediaCDNOptimizeSnapshot
 }
 
 func (b *Backend) getMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, b.demoMediaCDNOptimizeSnapshot())
+	b.mu.Lock()
+	snap := b.mediaCDNOpt
+	b.mu.Unlock()
+	if snap == nil {
+		writeJSON(w, http.StatusOK, client.MediaCDNOptimizeSnapshot{
+			State:   "idle",
+			Presets: []client.MediaCDNPreset{},
+			Nodes:   []client.MediaCDNNodeResult{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, *snap)
 }
 
 func (b *Backend) startMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusAccepted, b.demoMediaCDNOptimizeSnapshot())
+	snap := b.demoMediaCDNOptimizeSnapshot()
+	b.mu.Lock()
+	b.mediaCDNOpt = &snap
+	b.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, snap)
 }
 
 func (b *Backend) cancelMediaCDNOptimize(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, client.MediaCDNOptimizeSnapshot{
+	snap := client.MediaCDNOptimizeSnapshot{
 		State:   "cancelled",
 		Presets: []client.MediaCDNPreset{},
 		Nodes:   []client.MediaCDNNodeResult{},
-	})
+	}
+	b.mu.Lock()
+	b.mediaCDNOpt = &snap
+	b.mu.Unlock()
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (b *Backend) testNetwork(w http.ResponseWriter, r *http.Request) {

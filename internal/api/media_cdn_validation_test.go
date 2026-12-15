@@ -37,12 +37,12 @@ func TestMediaCDNSwitchValidation(t *testing.T) {
 				return []mediaCDNProbeAsset{{Label: "A"}, {Label: "B"}, {Label: "C"}, {Label: "D"}}
 			}
 			var order []string
-			o.benchValidation = func(ctx context.Context, tracks []mediaCDNProbeAsset, ips []netip.Addr, target int64) float64 {
+			o.benchValidation = func(ctx context.Context, tracks []mediaCDNProbeAsset, ips []netip.Addr, target int64) (float64, map[string][]netip.Addr) {
 				if _, ok := ctx.Deadline(); !ok || target != 4<<20 || len(tracks) != 4 || tracks[0].Label != "A" || tracks[1].Label != "B" {
 					t.Fatalf("inconsistent validation trial: %v %d", tracks, target)
 				}
 				order = append(order, fmt.Sprint(ips))
-				return tc.rates[len(order)-1]
+				return tc.rates[len(order)-1], nil
 			}
 			ranked := []MediaCDNPreset{
 				{ID: "fast", Value: "192.0.2.1", PoolMBps: 20, Recommended: true},
@@ -129,13 +129,21 @@ func TestMediaCDNParallelSampler(t *testing.T) {
 			defer cancel()
 			extra := schedule.NewSemaphore(1)
 			budget := cdnhttp.NewByteBudget(512 << 10)
+			client := server.Client()
+			tracker := &mediaCDNPeerTracker{base: client.Transport}
+			client.Transport = tracker
 			dl := cdnhttp.NewSegmentedDownloader(cdnhttp.SegmentedOptions{
-				Client: server.Client(), ChunkBytes: 512 << 10, ExtraConns: extra, ByteBudget: budget, SyncEvery: -1,
+				Client: client, ChunkBytes: 512 << 10, ExtraConns: extra, ByteBudget: budget, SyncEvery: -1,
 			})
 			tracks := []mediaCDNProbeAsset{{URL: server.URL + "/a"}, {URL: server.URL + "/b"}, {URL: server.URL + "/c"}, {URL: server.URL + "/d"}}
 			speed := sampleMediaCDNTracks(ctx, dl, tracks, 2<<20)
 			if (speed > 0) == fail || ctx.Err() != nil || extra.Load() != 0 || budget.Available() != budget.Capacity() {
 				t.Fatalf("speed=%v err=%v permits=%d bytes=%d", speed, ctx.Err(), extra.Load(), budget.Available())
+			}
+			if !fail {
+				if peers := tracker.snapshot(); !hasValidatedDNSPeers(tracks, peers) {
+					t.Fatalf("peer tracker missed validation host peers: %+v", peers)
+				}
 			}
 			cancel()
 			if sampleMediaCDNTracks(ctx, dl, tracks, 2<<20) != 0 {

@@ -198,8 +198,8 @@ type mediaCDNOptimizer struct {
 	network           func(netip.Addr) mediaCDNNetwork
 	startedOn         mediaCDNNetwork
 	edge              netip.Addr
-	lookupDNS         func(context.Context) []netip.Addr
-	validatedDNS      []netip.Addr
+	lookupDNS         func(context.Context, string) []netip.Addr
+	validatedDNS      map[string][]netip.Addr
 	networkCheckedAt  time.Time
 	resolveValidation func(context.Context, uint64, mediaCDNProbeAsset, mediaCDNProbeAsset) []mediaCDNProbeAsset
 	benchValidation   mediaCDNValidationBenchmark
@@ -900,7 +900,7 @@ func discoverMediaCDNCandidates(ctx context.Context, currentValue string) []medi
 		defer wg.Done()
 		lCtx, cancel := context.WithTimeout(ctx, mediaCDNDoHQueryTimeout)
 		defer cancel()
-		addrs, err := net.DefaultResolver.LookupNetIP(lCtx, "ip4", mediaCDNProbeHost)
+		addrs, err := net.DefaultResolver.LookupNetIP(lCtx, "ip", mediaCDNProbeHost)
 		if err != nil {
 			return
 		}

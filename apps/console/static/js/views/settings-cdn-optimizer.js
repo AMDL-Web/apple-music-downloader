@@ -20,6 +20,85 @@ const PROVIDER_LABELS = {
   kingsoft: 'Kingsoft CDN',
 };
 
+function parseIPv4Octets(s) {
+  const parts = s.split('.');
+  if (parts.length !== 4) return null;
+  const out = [];
+  for (const p of parts) {
+    if (!/^(0|[1-9]\d{0,2})$/.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+export function canonicalCDNIP(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.includes('%')) return null;
+  if (!s.includes(':')) {
+    const v4 = parseIPv4Octets(s);
+    return v4 ? v4.join('.') : null;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (part, allowV4) => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const groups = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (allowV4 && i === tokens.length - 1 && tok.includes('.')) {
+        const v4 = parseIPv4Octets(tok);
+        if (!v4) return null;
+        groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        groups.push(parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+  const left = parseSide(halves[0], halves.length === 1);
+  const right = halves.length === 2 ? parseSide(halves[1], true) : [];
+  if (!left || !right) return null;
+  let groups;
+  if (halves.length === 1) {
+    if (left.length !== 8) return null;
+    groups = left;
+  } else {
+    const fill = 8 - left.length - right.length;
+    if (fill < 1) return null;
+    groups = [...left, ...new Array(fill).fill(0), ...right];
+  }
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff) {
+    return `::ffff:${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  for (let i = 0; i < 8; ) {
+    if (groups[i] !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < 8 && groups[j] === 0) j++;
+    if (j - i > bestLen) {
+      bestStart = i;
+      bestLen = j - i;
+    }
+    i = j;
+  }
+  if (bestLen < 2) return groups.map((g) => g.toString(16)).join(':');
+  const before = groups.slice(0, bestStart).map((g) => g.toString(16)).join(':');
+  const after = groups.slice(bestStart + bestLen).map((g) => g.toString(16)).join(':');
+  return `${before}::${after}`;
+}
+
+function ipIdentity(raw) {
+  return canonicalCDNIP(raw) ?? String(raw || '').trim();
+}
+
 export function parseCDNIPList(raw) {
   return String(raw || '')
     .split(',')
@@ -28,21 +107,38 @@ export function parseCDNIPList(raw) {
 }
 
 export function toggleCDNIP(currentRaw, ip) {
+  const target = ipIdentity(ip);
   const list = parseCDNIPList(currentRaw);
-  const idx = list.indexOf(ip);
-  if (idx >= 0) {
-    list.splice(idx, 1);
-    return list.join(', ');
+  const hasTarget = list.some((entry) => ipIdentity(entry) === target);
+  if (hasTarget) {
+    return list.filter((entry) => ipIdentity(entry) !== target).join(', ');
   }
-  if (list.length >= 16) return list.join(', ');
-  list.push(ip);
+  const unique = new Set(list.map(ipIdentity));
+  if (unique.size >= 16) return list.join(', ');
+  list.push(target);
   return list.join(', ');
 }
 
+function canonicalIPSet(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  const parts = trimmed.split(',');
+  const set = new Set();
+  for (const part of parts) {
+    const canon = canonicalCDNIP(part);
+    if (!canon) return null;
+    set.add(canon);
+  }
+  return [...set].sort();
+}
+
 export function sameIPSet(a, b) {
-  if (!a.trim() || !b.trim()) return a.trim() === b.trim();
-  const la = parseCDNIPList(a).sort();
-  const lb = parseCDNIPList(b).sort();
+  const ta = String(a || '').trim();
+  const tb = String(b || '').trim();
+  if (!ta || !tb) return ta === tb;
+  const la = canonicalIPSet(ta);
+  const lb = canonicalIPSet(tb);
+  if (!la || !lb) return false;
   return la.length > 0 && la.length === lb.length && la.every((v, i) => v === lb[i]);
 }
 
@@ -105,7 +201,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
   const presets = (snap && Array.isArray(snap.presets) && snap.presets) || [];
   const alternatives = snap?.alternatives || [];
   const nodes = (snap && Array.isArray(snap.nodes) && snap.nodes) || [];
-  const activeIPs = parseCDNIPList(currentValue);
+  const activeIPs = new Set(parseCDNIPList(currentValue).map(ipIdentity));
   const maxSpeed = nodes.reduce((m, n) => Math.max(m, n.speed_mbps || 0), 0);
   const showCold = Boolean((snap && (snap.cold_tested || snap.cold_track)) || (snap && snap.phase === 'benchmarking_cold'));
   const showTable = running || expanded === 'nodes';
@@ -285,7 +381,7 @@ export function MediaCDNOptimizerDrawer({ snap, error, currentValue, disabled, o
                 </div>
                 <div class="cdn-opt-nodes">
                   ${nodes.map((n) => {
-                    const selected = activeIPs.includes(n.ip);
+                    const selected = activeIPs.has(ipIdentity(n.ip));
                     const missSpeed = n.cold_cache === 'miss' ? n.cold_mbps : 0;
                     const pct = maxSpeed > 0 && n.speed_mbps > 0 ? Math.max(8, Math.min(100, (n.speed_mbps / maxSpeed) * 100)) : 0;
                     return html`<button

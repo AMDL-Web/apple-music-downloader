@@ -181,7 +181,9 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		t.Fatalf("initial state = %q, want idle", snap.State)
 	}
 
-	srv.mediaCDNOpt.lookupDNS = func(context.Context) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.10")} }
+	srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}
+	}
 	srv.mediaCDNOpt.discover = func(_ context.Context, _ string) []mediaCDNCandidate {
 		return []mediaCDNCandidate{
 			{Addr: netip.MustParseAddr("221.231.47.26"), CNAME: "aod.itunes.apple.com.w.alikunlun.com.", Region: "CN", Configured: true},
@@ -248,11 +250,11 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 		}
 		return []mediaCDNProbeAsset{{Label: "Third"}, {Label: "Fourth"}, {Label: "Fifth"}, {Label: "Sixth"}}
 	}
-	srv.mediaCDNOpt.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 {
+	srv.mediaCDNOpt.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) (float64, map[string][]netip.Addr) {
 		if len(ips) == 0 {
-			return 70
+			return 70, map[string][]netip.Addr{mediaCDNProbeHost: {netip.MustParseAddr("192.0.2.10")}}
 		}
-		return 50
+		return 50, nil
 	}
 	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{"current_value":"221.231.47.26"}`)
 	if rec.Code != http.StatusAccepted {
@@ -289,11 +291,13 @@ func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 	if snap.Nodes[1].ColdCache != "hit" || snap.Nodes[1].ColdMBps != 0 {
 		t.Fatalf("already cached sample counted as a cache miss: %+v", snap.Nodes[1])
 	}
-	srv.mediaCDNOpt.lookupDNS = func(context.Context) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.99")} }
+	srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.99")} }
 	if got := readCDNSnapshot(t, srv); got.State != "completed" {
 		t.Fatal("ordinary DNS rotation invalidated the measurement")
 	}
-	srv.mediaCDNOpt.lookupDNS = func(context.Context) []netip.Addr { return []netip.Addr{netip.MustParseAddr("203.0.113.11")} }
+	srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.11"), netip.MustParseAddr("2001:db8::10")}
+	}
 	if got := readCDNSnapshot(t, srv); got.State != "stale" || got.Note != "dns_changed" || len(got.Presets) != 0 {
 		t.Fatal("recommended removing a pin after losing all measured DNS subnets", got)
 	}

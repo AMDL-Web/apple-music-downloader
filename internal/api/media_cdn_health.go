@@ -32,14 +32,32 @@ func (h *mediaCDNHealth) begin(now time.Time, active int) {
 	h.peak = max(h.peak, active+1)
 }
 
+func isMediaCDNTransportError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, cdnhttp.ErrTransferStalled) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &netErr)
+}
+
+func (h *mediaCDNHealth) observePlaylistError(err error) bool {
+	if !isMediaCDNTransportError(err) {
+		return false
+	}
+	h.failures++
+	h.troubled++
+	return h.troubled >= 2
+}
+
 // Only consecutive transport errors justify dropping an automatic override
 // immediately. Retried chunks and sustained slowdowns request verification.
 func (h *mediaCDNHealth) observe(now time.Time, remaining int, r cdnhttp.DownloadResult, err error) bool {
 	if err != nil {
 		h.started = time.Time{}
-		var netErr net.Error
-		if errors.Is(err, context.Canceled) || !(errors.Is(err, cdnhttp.ErrTransferStalled) ||
-			errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr)) {
+		if !isMediaCDNTransportError(err) {
 			return false // Cancellations and local errors say nothing about the route.
 		}
 		h.failures++
