@@ -157,12 +157,25 @@ type flightSrc struct {
 // flightText is where a text of the page that morphs is laid out, its
 // font size and color.
 type flightText struct {
-	box        ui.Rect
-	size       float32
-	color      style.Color
-	truncated  bool
-	truncKnown bool
-	fitArtist  bool // same full artist at both ends; both widths measure the name
+	box          ui.Rect
+	size         float32
+	color        style.Color
+	truncated    bool
+	truncKnown   bool
+	advance      textAdvance // native, unellipsized widths, not the column widths
+	resizeArtist bool        // keep the ellipsis on a single independently sized copy
+}
+
+type textAdvance struct{ from, to float32 }
+
+func (w textAdvance) valid() bool { return w.from > 0 && w.to > 0 }
+
+func (w textAdvance) scale(t float32, useDst bool) float32 {
+	base := w.from
+	if useDst {
+		base = w.to
+	}
+	return lerp(w.from, w.to, t) / base
 }
 
 // flightLabel is where the page's label is laid out, what it says and its

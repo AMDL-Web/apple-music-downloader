@@ -107,24 +107,39 @@ func (a *App) evalDestReg(d *flightDestReg) {
 			return
 		}
 		f.paired[d.part] = morphs
-		if d.part == partArtist && src.text == d.text {
-			ft.fitArtist = !artistNeedsCopy(src, ft)
-			if !ft.fitArtist {
-				f.own[d.part] = false
+		if src.text == d.text {
+			switch d.part {
+			case partArtist:
+				ft.resizeArtist = artistNeedsCopy(src, ft)
+				ft.advance = textAdvance{src.box.W, dst.W}
+				if ft.resizeArtist {
+					f.own[d.part] = false
+					// A clipped box measures available room, not tracking.
+					c := a.uiCtx()
+					ft.advance = textAdvance{
+						c.ShapeText(src.text, style.FontSize(src.size), 0).Width,
+						c.ShapeText(src.text, style.FontSize(ft.size), 0).Width,
+					}
+				}
+			case partTitle:
+				// A title stretches to fill its column. Only fit the actual
+				// glyph run, and leave wrapping/ellipsis to the existing paths.
+				c := a.uiCtx()
+				from := c.ShapeText(src.text, displayStyleFor(src.text, src.size), 0)
+				to := c.ShapeText(d.text, displayStyleFor(d.text, d.size), 0)
+				if len(from.Lines) == 1 && len(to.Lines) == 1 && from.Width <= src.box.W && to.Width <= dst.W {
+					ft.advance = textAdvance{from.Width, to.Width}
+				} else if w, ok := wordMorphWith(c, src, d.span, dst); ok {
+					f.words[d.part] = w
+				}
 			}
 		}
 		f.texts[d.part] = ft
-		if d.part == partTitle {
-			if w, ok := wordMorphWith(a.uiCtx(), src, d.span, dst); ok {
-				f.words[d.part] = w
-				return
-			}
-		}
 	}
 }
 
 // artistNeedsCopy reports whether a morphing artist text must stay on the
-// dynamically resized source copy because either endpoint is ellipsized. When
+// dynamically resized copy because either endpoint is ellipsized. When
 // neither endpoint is truncated, partArtist follows the word-flight midpoint
 // handoff so native 15pt/17pt glyphs swap mid-flight instead of popping at
 // rest or on the first close frame.
@@ -185,8 +200,8 @@ func morphTextPose(c *ui.Context, src flightSrc, dst flightText, t float32, useD
 	dx := lerp(src.box.X, dst.box.X, t) - box.X
 	dy := lerp(src.box.Y, dst.box.Y, t) - box.Y
 	pose := textFlightPose(c, dx, dy, sc, max(box.W, box.H))
-	if dst.fitArtist && pose.Scale != 0 && box.W > 0 {
-		pose.ScaleX = lerp(src.box.W, dst.box.W, t) / (box.W * sc)
+	if dst.advance.valid() && pose.Scale != 0 {
+		pose.ScaleX = dst.advance.scale(t, useDst) / sc
 	}
 	return pose
 }
@@ -201,17 +216,16 @@ func (a *App) updateTextOwnLines() {
 		if d.kind != destText || f.paired[d.part] != morphs {
 			continue
 		}
-		if f.words[d.part] != nil || f.texts[d.part].fitArtist {
+		if f.texts[d.part].resizeArtist {
+			continue
+		}
+		if f.words[d.part] != nil || f.texts[d.part].advance.valid() {
 			if in && t >= 0.5 || !in && t <= 0.5 {
 				f.own[d.part] = in
 			}
 			continue
 		}
 		src := f.src[d.part]
-		if d.part == partArtist && src.text == d.text {
-			// A truncated artist stays on the dynamically resized copy.
-			continue
-		}
 		dst := f.texts[d.part].box
 		if dst.W <= 0 || src.size <= 0 || d.size <= 0 {
 			continue
