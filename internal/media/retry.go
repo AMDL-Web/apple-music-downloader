@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"amdl/internal/wrapper"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 type retryFailure struct {
@@ -34,7 +35,7 @@ func isAccountFatalError(err error) bool {
 }
 
 func isNonRetryableError(err error) bool {
-	if isAccountFatalError(err) {
+	if isAccountFatalError(err) || errors.Is(err, amcore.ErrRegionalUnavailable) {
 		return true
 	}
 	var marker nonRetryable

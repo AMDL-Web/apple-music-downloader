@@ -55,6 +55,7 @@ type Downloader struct {
 	liveDecryptLimit *limits.Semaphore
 	inFlightLimit    *limits.Semaphore
 	commitLimit      *limits.Semaphore
+	disk             *diskPressure
 	segmentPool      *segmentPool
 	requestGate      *limits.RequestGate
 	// disableStreamOverlap forces serial download-then-decrypt (used by parity
@@ -151,6 +152,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		simulatedOutputs: newOutputSet(),
 		background:       &sync.WaitGroup{},
 	}
+	d.disk = newDiskPressure(d.downloadLimit, d.inFlightLimit)
 	if playback, ok := catalog.(playbackClient); ok {
 		d.playback = playback
 	}
@@ -376,4 +378,14 @@ func (d *Downloader) validateStorefront(ctx context.Context, storefront, which s
 		Code: "decryptor_unavailable", Message: message, Storefront: storefront,
 		SupportedStorefronts: append([]string(nil), status.Regions...),
 	}
+}
+
+// PressureSnapshot returns numeric process-wide disk backpressure diagnostics
+// across job clones.
+func (d *Downloader) PressureSnapshot() (disk diskStats) {
+	if p := d.diskController(); p != nil {
+		return p.snapshot()
+	}
+	disk.Downloads, disk.Minimum = d.downloadLimit.Limit(), d.downloadLimit.Limit()
+	return disk
 }

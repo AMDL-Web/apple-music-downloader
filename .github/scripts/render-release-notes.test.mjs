@@ -32,3 +32,19 @@ test('renderDownloadsFooter narrows desktop targets to darwin/arm64, windows/amd
   assert.doesNotMatch(footer, /Docker: `ghcr\.io/);
   assert.match(footer, /Prerelease install/);
 });
+
+test('renderDownloadsFooter lists full 6-platform desktop targets for RC when fullDesktopMatrix=true', () => {
+  const footer = renderDownloadsFooter({
+    version: 'v2.5.4-rc.1',
+    prerelease: true,
+    docker: true,
+    fullDesktopMatrix: true,
+    repo: 'AMDL-Web/apple-music-downloader',
+  });
+  assert.match(footer, /Apple Silicon `arm64` \/ Intel `amd64`/);
+  assert.match(footer, /Windows \(`-setup-\*\.exe`, portable `\.tar\.gz`, `amd64` \/ `arm64`\)/);
+  assert.match(footer, /Linux \(`\.deb`, `\.tar\.gz`, `amd64` \/ `arm64`/);
+  assert.doesNotMatch(footer, /built for stable releases/);
+  assert.match(footer, /Docker: `ghcr\.io\/amdl-web\/apple-music-downloader:2\.5\.4-rc\.1`/);
+  assert.match(footer, /Prerelease install/);
+});

@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"amdl/internal/config"
 )
@@ -552,4 +554,266 @@ func TestEmptyCatalogLanguageOmitsQueryParam(t *testing.T) {
 	if len(seen) < 15 {
 		t.Fatalf("checked only %d requests: %v", len(seen), seen)
 	}
+}
+
+func TestSongsBatchCoalescesOverlap(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var calls []string
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			ids := req.URL.Query().Get("ids")
+			calls = append(calls, ids)
+			if ids == "A,B,C" {
+				<-release
+			}
+			var rows []string
+			for _, id := range strings.Split(ids, ",") {
+				rows = append(rows, fmt.Sprintf(`{"id":%q,"type":"songs","attributes":{"genreNames":["Jazz"]}}`, id))
+			}
+			return jsonResponse(http.StatusOK, `{"data":[`+strings.Join(rows, ",")+`]}`)
+		})
+		fetch := func(ids ...string) {
+			songs, err := client.SongsBatch(t.Context(), "us", ids)
+			if err != nil || len(songs) != len(ids) || songs["B"].ID != "B" {
+				t.Errorf("SongsBatch(%v) = %v, %v", ids, songs, err)
+			}
+		}
+		go fetch("A", "B", "C")
+		synctest.Wait()
+		go fetch("B", "C", "D")
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if !reflect.DeepEqual(calls, []string{"A,B,C", "D"}) {
+			t.Fatalf("upstream batches = %v", calls)
+		}
+		songs, err := client.SongsBatch(t.Context(), "us", []string{"B"})
+		if err != nil || len(songs["B"].GenreNames) == 0 {
+			t.Fatalf("cached B = %v, %v", songs, err)
+		}
+		songs["B"].GenreNames[0] = "mutated"
+		if song, err := client.SongMetadata(t.Context(), "us", "B"); err != nil || song.GenreNames[0] != "Jazz" {
+			t.Fatalf("cached song mutated: %v, %v", song, err)
+		}
+	})
+}
+
+func TestSongsBatchCancellationKeepsSingleLookupAlive(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			if req.URL.Query().Get("ids") != "A,B,C" {
+				t.Errorf("unexpected separate lookup: %s", req.URL)
+				return jsonResponse(http.StatusNotFound, "{}")
+			}
+			<-release
+			if err := req.Context().Err(); err != nil {
+				t.Errorf("shared request canceled: %v", err)
+			}
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"B","type":"songs"}]}`)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var batchErr error
+		go func() {
+			_, batchErr = client.SongsBatch(ctx, "us", []string{"A", "B", "C"})
+		}()
+		synctest.Wait()
+		go func() {
+			if song, err := client.SongMetadata(t.Context(), "us", "B"); err != nil || song.ID != "B" {
+				t.Errorf("single lookup = %v, %v", song, err)
+			}
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if batchErr != context.Canceled {
+			t.Errorf("batch error before release = %v", batchErr)
+		}
+		close(release)
+		synctest.Wait()
+	})
+}
+
+func TestSongsBatchOmittedAnd404IDsRemainUncached(t *testing.T) {
+	t.Parallel()
+	var singles []string
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		switch req.URL.Query().Get("ids") {
+		case "A,B":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"A","type":"songs"}]}`)
+		case "":
+			singles = append(singles, req.URL.Path)
+		}
+		return jsonResponse(http.StatusNotFound, "{}")
+	})
+	if got, err := client.SongsBatch(t.Context(), "us", []string{"A", "B"}); err != nil || len(got) != 1 || got["A"].ID != "A" {
+		t.Fatalf("partially missing batch = %v, %v", got, err)
+	}
+	if got, err := client.SongsBatch(t.Context(), "us", []string{"C", "D"}); err != nil || len(got) != 0 {
+		t.Fatalf("404 batch = %v, %v", got, err)
+	}
+	for _, id := range []string{"B", "C", "D"} {
+		if _, err := client.SongMetadata(t.Context(), "us", id); !IsNotFound(err) {
+			t.Fatalf("SongMetadata(%s) error = %v", id, err)
+		}
+	}
+	if !reflect.DeepEqual(singles, []string{"/v1/catalog/us/songs/B", "/v1/catalog/us/songs/C", "/v1/catalog/us/songs/D"}) {
+		t.Fatalf("single lookups = %v", singles)
+	}
+}
+
+func TestAlbumsBatchSharesPartialSuccessWithAlbum(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			switch req.URL.Query().Get("ids") {
+			case "A,B,C,D,E,F,G,H,I,J,K,L":
+				<-release
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"A","type":"albums","relationships":{"tracks":{"data":[{"id":"s1","type":"songs"}]}}}]}`)
+			case "M":
+				return jsonResponse(http.StatusBadRequest, `{"errors":[{"title":"private detail"}]}`)
+			default:
+				t.Errorf("unexpected lookup: %s", req.URL)
+				return jsonResponse(http.StatusNotFound, "{}")
+			}
+		})
+		go func() {
+			albums, err := client.AlbumsBatch(t.Context(), "us", strings.Split("ABCDEFGHIJKLM", ""))
+			if err == nil || strings.Contains(err.Error(), "private detail") || len(albums["A"].Tracks) != 1 {
+				t.Errorf("partial batch = %v, %v", albums, err)
+				return
+			}
+			albums["A"].Tracks[0].ID = "mutated"
+		}()
+		synctest.Wait()
+		lookup := func() {
+			album, err := client.Album(t.Context(), "us", "A")
+			if err != nil || len(album.Tracks) != 1 || album.Tracks[0].ID != "s1" {
+				t.Errorf("Album(A) = %v, %v", album, err)
+			}
+		}
+		go lookup()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		lookup()
+	})
+}
+
+func TestSongsBatchJoiningSingle404OmitsMissingSong(t *testing.T) {
+	t.Parallel()
+	for _, failChunk := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+				if req.URL.Path == "/v1/catalog/us/songs/B" {
+					<-release
+					return jsonResponse(http.StatusNotFound, "{}")
+				}
+				if got := req.URL.Query().Get("ids"); got != "A,C" {
+					t.Errorf("batch ids = %q, want A,C", got)
+				}
+				if failChunk {
+					return jsonResponse(http.StatusBadRequest, "{}")
+				}
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"A"},{"id":"C"}]}`)
+			})
+			go func() {
+				if _, err := client.SongMetadata(t.Context(), "us", "B"); !IsNotFound(err) {
+					t.Errorf("single error = %v, want 404", err)
+				}
+			}()
+			synctest.Wait()
+			go func() {
+				got, err := client.SongsBatch(t.Context(), "us", []string{"B", "A", "C"})
+				if failChunk {
+					if err == nil || IsNotFound(err) {
+						t.Errorf("joined 404 masked batch failure: %v", err)
+					}
+					return
+				}
+				if err != nil || len(got) != 2 || got["A"].ID != "A" || got["C"].ID != "C" {
+					t.Errorf("joined batch = %v, %v", got, err)
+				}
+			}()
+			synctest.Wait()
+			close(release)
+			synctest.Wait()
+		})
+	}
+}
+
+func TestSongsBatchCachesEarlierChunksOnError(t *testing.T) {
+	t.Parallel()
+	ids := make([]string, 65)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i + 1)
+	}
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		switch req.URL.Query().Get("ids") {
+		case strings.Join(ids[:64], ","):
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"1","type":"songs"}]}`)
+		case "65":
+			return jsonResponse(http.StatusBadRequest, `{"errors":[{"title":"private detail"}]}`)
+		default:
+			t.Errorf("unexpected lookup: %s", req.URL)
+			return jsonResponse(http.StatusNotFound, "{}")
+		}
+	})
+	got, err := client.SongsBatch(t.Context(), "us", ids)
+	if err == nil || strings.Contains(err.Error(), "private detail") || len(got) != 1 || got["1"].ID != "1" {
+		t.Fatalf("partial songs = %v, %v", got, err)
+	}
+	if song, err := client.SongMetadata(t.Context(), "us", "1"); err != nil || song.ID != "1" {
+		t.Fatalf("cached song = %v, %v", song, err)
+	}
+}
+
+func TestAlbumJoiningBatchWithSiblingTrackPage404RetriesDirectLookup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var directCalls atomic.Int32
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			switch {
+			case req.URL.Path == "/v1/catalog/us/albums" && req.URL.Query().Get("ids") == "A,B":
+				<-release
+				return jsonResponse(http.StatusOK, `{"data":[
+					{"id":"A","type":"albums","attributes":{"name":"Album A","trackCount":2},"relationships":{"tracks":{"next":"/v1/catalog/us/albums/A/tracks?offset=1","data":[{"id":"s1","type":"songs","attributes":{"name":"Track 1"}}]}} },
+					{"id":"B","type":"albums","attributes":{"name":"Album B","trackCount":1},"relationships":{"tracks":{"data":[{"id":"s2","type":"songs","attributes":{"name":"Track B"}}]}} }
+				]}`)
+			case req.URL.Path == "/v1/catalog/us/albums/A/tracks":
+				return jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+			case req.URL.Path == "/v1/catalog/us/albums/B":
+				directCalls.Add(1)
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"B","type":"albums","attributes":{"name":"Album B","trackCount":1},"relationships":{"tracks":{"data":[{"id":"s2","type":"songs","attributes":{"name":"Track B"}}]}}}]}`)
+			default:
+				t.Errorf("unexpected lookup: %s", req.URL)
+				return jsonResponse(http.StatusNotFound, "{}")
+			}
+		})
+		go func() {
+			if _, err := client.AlbumsBatch(t.Context(), "us", []string{"A", "B"}); !IsNotFound(err) {
+				t.Errorf("AlbumsBatch err = %v, want 404", err)
+			}
+		}()
+		synctest.Wait()
+		for range 2 {
+			go func() {
+				album, err := client.Album(t.Context(), "us", "B")
+				if err != nil || album.ID != "B" || len(album.Tracks) != 1 || album.Tracks[0].ID != "s2" {
+					t.Errorf("joined Album(B) = %+v, %v", album, err)
+				}
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if got := directCalls.Load(); got != 1 {
+			t.Fatalf("coalesced direct Album(B) calls = %d, want 1", got)
+		}
+	})
 }

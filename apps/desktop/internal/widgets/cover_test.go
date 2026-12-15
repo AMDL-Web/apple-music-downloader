@@ -435,3 +435,71 @@ func TestCoverRevealsSmoothlyFromPlaceholderColor(t *testing.T) {
 	}
 	ttDyn.Close()
 }
+
+// TestShowCoverVideoFadeOutCrossfadesToStill verifies that VideoFadeOut smoothly
+// attenuates the playing video layer toward the sharp static still underneath
+// without stopping the underlying VideoPlayer, and restores it cleanly when
+// VideoFadeOut returns to 0.
+func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	p, err := ui.NewVideoPlayer(redVideo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	blueImg := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	for y := range 40 {
+		for x := range 40 {
+			blueImg.SetRGBA(x, y, color.RGBA{0, 0, 255, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, blueImg); err != nil {
+		t.Fatal(err)
+	}
+	still, err := ui.DecodeImage(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fade := ui.NewSignal[float32](0)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{
+				Image:        still,
+				Placeholder:  style.Hex("#00ff00"),
+				Size:         40,
+				Color:        1,
+				Video:        p,
+				VideoFadeOut: fade.Get(),
+			}
+		})
+	}, 40, 40)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	if c := tt.Image().RGBAAt(20, 20); c.R < 245 || c.B > 10 {
+		t.Fatalf("fade=0 pixel = %v, want full red video", c)
+	}
+	fade.Set(0.5)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 20); c.R < 90 || c.R > 165 || c.B < 90 || c.B > 165 {
+		t.Fatalf("fade=0.5 pixel = %v, want blended red/blue", c)
+	}
+	fade.Set(1)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 20); c.R > 10 || c.B < 245 {
+		t.Fatalf("fade=1 pixel = %v, want full blue still", c)
+	}
+	if !p.Playing() {
+		t.Fatalf("video player stopped while faded out; expected playback to continue for mid-flight reversal")
+	}
+	fade.Set(0)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 20); c.R < 245 || c.B > 10 {
+		t.Fatalf("fade restored to 0 pixel = %v, want full red video again", c)
+	}
+}

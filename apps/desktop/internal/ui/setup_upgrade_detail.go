@@ -14,15 +14,16 @@ import (
 type upgradePipelineStage string
 
 const (
-	upgradeStageWelcome    upgradePipelineStage = "release-welcome"
-	upgradeStageLegacy     upgradePipelineStage = "legacy-wrapper"
-	upgradeStageFaststart  upgradePipelineStage = client.UpgradeToolFaststartM4A
-	upgradeStageALACToFLAC upgradePipelineStage = client.UpgradeToolALACToFLAC
+	upgradeStageWelcome     upgradePipelineStage = "release-welcome"
+	upgradeStageWASMWelcome upgradePipelineStage = "wasm-welcome"
+	upgradeStageLegacy      upgradePipelineStage = "legacy-wrapper"
+	upgradeStageFaststart   upgradePipelineStage = client.UpgradeToolFaststartM4A
+	upgradeStageALACToFLAC  upgradePipelineStage = client.UpgradeToolALACToFLAC
 )
 
 func (s upgradePipelineStage) stepCount() int {
 	switch s {
-	case upgradeStageWelcome:
+	case upgradeStageWelcome, upgradeStageWASMWelcome:
 		return 1
 	case upgradeStageLegacy:
 		return 2
@@ -39,6 +40,8 @@ func (s upgradePipelineStage) label() string {
 	switch s {
 	case upgradeStageWelcome:
 		return locales.UpgradeStageWelcomeLabel()
+	case upgradeStageWASMWelcome:
+		return locales.WasmWelcomeEyebrow()
 	case upgradeStageLegacy:
 		return locales.UpgradeStageLegacyLabel()
 	case upgradeStageFaststart:
@@ -170,6 +173,9 @@ func (a *App) advanceUpgradeStage() {
 	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome {
 		a.markReleaseWelcomeSeen()
 	}
+	if a.currentUpgradeStage() == upgradeStageWASMWelcome {
+		a.markWASMWelcomeSeen()
+	}
 	a.leaveUpgradeGuide()
 }
 
@@ -230,6 +236,13 @@ func (a *App) upgradeFooterStepDots() {
 	}
 	stages := a.su.upgradeStages
 	if len(stages) == 0 {
+		return
+	}
+	totalSteps := 0
+	for _, st := range stages {
+		totalSteps += st.stepCount()
+	}
+	if totalSteps <= 1 {
 		return
 	}
 	ui.Row().Style(style.Align(style.Center), style.Gap(12), style.NoShrink(true)).Children(func() {
@@ -699,6 +712,35 @@ func welcomeHighlightFacts() []upgradeAiryFact {
 			Title: locales.UpgradeWelcomeFactDiagTitle(),
 			Body:  locales.UpgradeWelcomeFactDiagBody(),
 			Tone:  "ok",
+		},
+	}
+}
+
+func wasmWelcomeHighlightFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icBolt,
+			Title: locales.WasmWelcomeFactMotionTitle(),
+			Body:  locales.WasmWelcomeFactMotionBody(),
+			Tone:  "accent",
+		},
+		{
+			Icon:  icLaptop,
+			Title: locales.WasmWelcomeFactDesktopTitle(),
+			Body:  locales.WasmWelcomeFactDesktopBody(),
+			Tone:  "ok",
+		},
+		{
+			Icon:  icWarn,
+			Title: locales.WasmWelcomeFactSizeTitle(),
+			Body:  locales.WasmWelcomeFactSizeBody(),
+			Tone:  "warn",
+		},
+		{
+			Icon:  icSync,
+			Title: locales.WasmWelcomeFactSwitchTitle(),
+			Body:  locales.WasmWelcomeFactSwitchBody(),
+			Tone:  "muted",
 		},
 	}
 }

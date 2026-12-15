@@ -14,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -126,6 +127,23 @@ type App struct {
 	// Demo is set while the app runs the demo (package demo): there is no
 	// backend of this computer to offer.
 	Demo bool
+	// BrowserConsole is set while the app runs as the production /wasm/ web
+	// console hosted by amdl serve. Desktop-only controls (standalone mode,
+	// cross-origin URL editor, local filesystem reveal/export) stay hidden and
+	// a switch back to the classic web console is offered.
+	BrowserConsole bool
+	// SwitchToClassicConsole switches a BrowserConsole session back to
+	// ../console/ and updates the server preference cookie.
+	SwitchToClassicConsole func()
+	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
+	// localStorage once the user dismisses the first-time WASM console welcome.
+	MarkWASMWelcomeSeen func(version string)
+	// NotifyPermission reports the browser's HTML5 notification capability and
+	// permission state (nil on native desktop builds).
+	NotifyPermission func() shell.NotifyPermission
+	// RequestNotifyPermission triggers Notification.requestPermission inside
+	// the active user gesture and invokes done on the UI thread.
+	RequestNotifyPermission func(done func(shell.NotifyPermission))
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)

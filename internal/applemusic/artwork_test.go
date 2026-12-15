@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/logging"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
@@ -420,5 +421,157 @@ func TestFetchCoverFast503DeprioritizesAndRetriesAlternateEdge(t *testing.T) {
 	}
 	if got := badHits.Load(); got != 1 {
 		t.Fatalf("503 edge hit %d times, want 1 (retry must move to healthy edge)", got)
+	}
+}
+
+func TestCoverHedgeSettingsConstrainedVsDefault(t *testing.T) {
+	t.Parallel()
+	maxHedges, budget := coverHedgeSettings(false)
+	if maxHedges != 2 {
+		t.Fatalf("default maxHedges = %d, want 2", maxHedges)
+	}
+	if !budget.TryAcquire() {
+		t.Fatal("default cover hedge budget should admit 1st concurrent hedge")
+	}
+	if !budget.TryAcquire() {
+		t.Fatal("default cover hedge budget should admit 2nd concurrent hedge")
+	}
+	if budget.TryAcquire() {
+		t.Fatal("default cover hedge budget should reject a 3rd concurrent hedge")
+	}
+	budget.Release()
+	budget.Release()
+
+	cMaxHedges, cBudget := coverHedgeSettings(true)
+	if cMaxHedges != 1 {
+		t.Fatalf("constrained maxHedges = %d, want 1", cMaxHedges)
+	}
+	if !cBudget.TryAcquire() {
+		t.Fatal("constrained cover hedge budget should admit 1 hedge")
+	}
+	if cBudget.TryAcquire() {
+		t.Fatal("constrained cover hedge budget should reject a 2nd concurrent hedge")
+	}
+	cBudget.Release()
+}
+
+func TestFetchCoverStagedHedgingAndRedactedDiagnostics(t *testing.T) {
+	t.Parallel()
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "staged-cover-ok")
+	}))
+	defer fastSrv.Close()
+
+	fastAddr := fastSrv.Listener.Addr().String()
+	const (
+		slowIP = "198.51.100.10"
+		fastIP = "198.51.100.11"
+	)
+
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if host == slowIP {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, fastAddr)
+	}
+	lookup := func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP(slowIP)}, {IP: net.ParseIP(fastIP)}}, nil
+	}
+
+	logSys, err := logging.NewWithOptions(config.LoggingConfig{Level: "info", BufferSize: 100}, logging.Options{})
+	if err != nil {
+		t.Fatalf("logging.NewWithOptions: %v", err)
+	}
+	client := newTestCatalogClient(config.CatalogConfig{}, logSys.Logger)
+	client.artworkEdge = cdnhttp.NewCoverEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialContext:  baseDial,
+		LookupIPAddr: lookup,
+	}, cdnhttp.CoverIPPoolOptions{})
+	client.coverPolicy = coverFetchPolicy{
+		TotalBudget:       2 * time.Second,
+		AttemptTimeout:    1 * time.Second,
+		StallTimeout:      500 * time.Millisecond,
+		ConnectHedgeDelay: 25 * time.Millisecond,
+	}
+
+	data, err := client.FetchCover(t.Context(), []string{"http://cdn.staged.test/img/{w}x{h}bb.jpg?sig=secret-token"}, "jpg", "5000x5000")
+	if err != nil {
+		t.Fatalf("FetchCover() error = %v", err)
+	}
+	if string(data) != "staged-cover-ok" {
+		t.Fatalf("FetchCover() = %q, want staged-cover-ok", data)
+	}
+
+	entries := logSys.Flight.Snapshot(logging.Filter{Query: "cover fetch diagnostic"})
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 cover fetch diagnostic entry in flight recorder, got %d", len(entries))
+	}
+	attrs := entries[0].Attributes
+	if attrs["host"] != "cdn.staged.test" {
+		t.Fatalf("diagnostic host = %v, want cdn.staged.test", attrs["host"])
+	}
+	if attrs["winner_ip"] != fastIP || attrs["primary_ip"] != slowIP {
+		t.Fatalf("diagnostic IPs = winner:%v primary:%v, want winner:%s primary:%s", attrs["winner_ip"], attrs["primary_ip"], fastIP, slowIP)
+	}
+	for k, v := range attrs {
+		if strings.Contains(strings.ToLower(k), "url") || strings.Contains(strings.ToLower(k), "token") {
+			t.Fatalf("unexpected sensitive key %q in diagnostic log", k)
+		}
+		if s, ok := v.(string); ok && strings.Contains(s, "secret-token") {
+			t.Fatalf("diagnostic attr %q leaked query secret: %q", k, s)
+		}
+	}
+
+	// Second request hits the preferred fast IP directly with no hedge and stays quiet.
+	data2, err := client.FetchCover(t.Context(), []string{"http://cdn.staged.test/img/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
+	if err != nil || string(data2) != "staged-cover-ok" {
+		t.Fatalf("second FetchCover() = (%q, %v)", data2, err)
+	}
+	entriesAfter := logSys.Flight.Snapshot(logging.Filter{Query: "cover fetch diagnostic"})
+	if len(entriesAfter) != 1 {
+		t.Fatalf("fast unhedged cover should not emit extra diagnostic entry, got %d", len(entriesAfter))
+	}
+}
+
+func TestFetchCoverSerialFallbackPastMultipleRefusedEdges(t *testing.T) {
+	t.Parallel()
+	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "third-edge-cover-ok")
+	}))
+	defer goodSrv.Close()
+
+	goodAddr := goodSrv.Listener.Addr().String()
+	const (
+		deadIP1 = "198.51.100.21"
+		deadIP2 = "198.51.100.22"
+		goodIP  = "198.51.100.23"
+	)
+
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if host == goodIP {
+			return (&net.Dialer{}).DialContext(ctx, network, goodAddr)
+		}
+		return nil, errors.New("connection refused")
+	}
+	lookup := func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP(deadIP1)},
+			{IP: net.ParseIP(deadIP2)},
+			{IP: net.ParseIP(goodIP)},
+		}, nil
+	}
+
+	client := newTestCatalogClient(config.CatalogConfig{}, nil)
+	client.artworkEdge = cdnhttp.NewCoverEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialContext:  baseDial,
+		LookupIPAddr: lookup,
+	}, cdnhttp.CoverIPPoolOptions{})
+
+	data, err := client.FetchCover(t.Context(), []string{"http://cdn.refused.test/img/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
+	if err != nil || string(data) != "third-edge-cover-ok" {
+		t.Fatalf("FetchCover() = (%q, %v), want (third-edge-cover-ok, nil)", data, err)
 	}
 }

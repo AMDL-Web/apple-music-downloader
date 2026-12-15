@@ -224,7 +224,7 @@ func (a *App) setupScreen() {
 					if !a.su.first {
 						return "close"
 					}
-					if a.su.upgradeWelcomeFlow && !a.upgradeWizardLocked() && a.currentUpgradeStage() != upgradeStageLegacy && a.currentUpgradeStage() != upgradeStageWelcome {
+					if a.su.upgradeWelcomeFlow && !a.upgradeWizardLocked() && a.currentUpgradeStage() != upgradeStageLegacy && a.currentUpgradeStage() != upgradeStageWelcome && a.currentUpgradeStage() != upgradeStageWASMWelcome {
 						return "skip-welcome"
 					}
 					return ""

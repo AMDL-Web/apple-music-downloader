@@ -20,13 +20,14 @@ import (
 )
 
 const (
-	// windowsDownloadNotificationID reuses one notification slot on Windows.
+	// downloadNotificationID reuses one notification slot for queue batch
+	// summaries, browser HTML5 notifications, and all Windows notifications.
 	// In egoist/mygo v1.0.0-beta.11, Windows notifications are Shell_NotifyIconW
 	// balloons: once an unclicked toast parks in Notification Center without
 	// NIN_BALLOONTIMEOUT, the permanent tray's slot stays occupied and every new
 	// distinct ID spawns a 6-minute temporary NIM_ADD tray icon. Reusing one ID
 	// forces mygo to release and reuse the permanent tray icon in place.
-	windowsDownloadNotificationID = "amdl/download"
+	downloadNotificationID = "amdl/download"
 
 	maxPendingNotifications = 32
 	maxTrackedClickJobs     = 512
@@ -43,6 +44,8 @@ type Options struct {
 	Open func()
 	// OpenJob shows the main window with a job's detail.
 	OpenJob func(id string)
+	// OpenQueue shows the main window on the download queue screen.
+	OpenQueue func()
 	// Panel opens the tray icon's panel, or closes it when it is open.
 	Panel func()
 	// Notify reports whether the settings allow notifications.
@@ -50,7 +53,10 @@ type Options struct {
 	// KeepAwake reports whether the settings ask to keep the computer awake
 	// while downloads run.
 	KeepAwake func() bool
-	Log       *slog.Logger
+	// OnPermissionChange runs on the UI thread when browser notification
+	// permission changes while the page is open (js/wasm only).
+	OnPermissionChange func(NotifyPermission)
+	Log                *slog.Logger
 }
 
 // Shell owns the tray icon and the other system surfaces. Use it on the UI
@@ -81,6 +87,7 @@ type Shell struct {
 	notifyDone     chan struct{}
 	clickJobs      map[string]string
 	clickOrder     []string
+	browser        browserNotifyState
 
 	shownTitle  string
 	shownTip    string
@@ -92,6 +99,10 @@ type Shell struct {
 // libayatana-appindicator3), the rest still works.
 func New(opts Options) *Shell {
 	s := newShell(opts, runtime.GOOS)
+	if s.goos == "js" {
+		s.installBrowserNotifications()
+		return s
+	}
 	s.notificationsSupported = mygo.NotificationsSupported
 	s.deliverNotification = func(ctx context.Context, req notifyRequest) error {
 		return mygo.NewNotification(req.opts).ShowContext(ctx)
@@ -252,6 +263,7 @@ func (s *Shell) Close() {
 	if active && s.clearNotifications != nil && s.canNotify() {
 		s.clearNotifications()
 	}
+	s.closeBrowserNotifications()
 	if s.destroyTray != nil {
 		s.destroyTray()
 		s.destroyTray = nil
@@ -259,28 +271,35 @@ func (s *Shell) Close() {
 	}
 }
 
-// JobFinished shows a notification for a download that finished or failed.
-// It implements store.Notifier. A record's next run replaces the one still
-// shown for it, so a record downloaded again in a row shows once. On Windows,
-// all download notifications share one ID so mygo reuses the permanent tray
-// icon instead of spawning temporary tray icons.
-func (s *Shell) JobFinished(j *store.Job) {
+// BatchFinished shows a notification once the active download queue becomes
+// idle after one or more jobs completed or failed. It implements
+// store.Notifier. Single-job batches preserve per-job title/body details and
+// click-to-detail navigation; multi-job batches summarize total downloaded
+// tracks (and failures, if any) and route clicks to the queue screen.
+func (s *Shell) BatchFinished(summary store.BatchSummary) {
+	if summary.CompletedJobs == 0 && summary.FailedJobs == 0 {
+		return
+	}
 	if s.opts.Notify != nil && !s.opts.Notify() {
 		return
 	}
 	if !s.canNotify() {
 		return
 	}
-	title, body := notification(j)
+	title, body := batchNotification(summary)
+	var jobID string
+	if summary.SingleJob != nil {
+		jobID = summary.SingleJob.ID
+	}
 	req := notifyRequest{
 		opts: mygo.NotificationOptions{
-			ID:    notificationID(s.goos, j),
+			ID:    batchNotificationID(s.goos, summary),
 			Title: title,
 			Body:  body,
 			Group: "downloads",
 			Image: notificationIconForOS(s.goos),
 		},
-		jobID: j.ID,
+		jobID: jobID,
 	}
 	s.enqueueNotification(req)
 }
@@ -289,11 +308,11 @@ func (s *Shell) canNotify() bool {
 	return s.notificationsSupported != nil && s.notificationsSupported()
 }
 
-func notificationID(goos string, j *store.Job) string {
-	if goos == "windows" {
-		return windowsDownloadNotificationID
+func batchNotificationID(goos string, summary store.BatchSummary) string {
+	if goos == "windows" || goos == "js" || summary.SingleJob == nil {
+		return downloadNotificationID
 	}
-	return j.Target() + "/" + string(j.Status)
+	return summary.SingleJob.Target() + "/" + string(summary.SingleJob.Status)
 }
 
 func (s *Shell) enqueueNotification(req notifyRequest) {
@@ -434,25 +453,60 @@ func (s *Shell) handleNotificationClick(notifID string) {
 	if !ok {
 		return
 	}
-	if s.opts.OpenJob != nil {
+	switch {
+	case jobID != "" && s.opts.OpenJob != nil:
 		s.opts.OpenJob(jobID)
+	case s.opts.OpenQueue != nil:
+		s.opts.OpenQueue()
+	case s.opts.Open != nil:
+		s.opts.Open()
 	}
 	if s.closeNotification != nil {
 		s.closeNotification(notifID)
 	}
 }
 
-// notification writes a finished job's notification.
-func notification(j *store.Job) (title, body string) {
-	if j.Status == "failed" {
-		reason := strings.TrimSpace(j.Error)
-		if reason == "" {
-			reason = locales.NotifyDownloadFailedFallback(j.FailedItems, j.TotalItems)
+// batchNotification writes the title and body for a finished queue batch.
+func batchNotification(summary store.BatchSummary) (title, body string) {
+	if summary.SingleJob != nil && summary.CompletedJobs+summary.FailedJobs == 1 {
+		j := summary.SingleJob
+		if summary.FailedJobs == 1 || j.Status == "failed" {
+			reason := strings.TrimSpace(j.Error)
+			if reason == "" {
+				reason = locales.NotifyDownloadFailedFallback(j.FailedItems, j.TotalItems)
+			}
+			return locales.NotifyDownloadFailedTitle(), j.Name() + " — " + reason
 		}
-		return locales.NotifyDownloadFailedTitle(), j.Name() + " — " + reason
+		tracks := summary.TracksDownloaded
+		if tracks <= 0 {
+			tracks = j.TotalItems
+		}
+		if b := max(summary.Bytes, j.Bytes()); b > 0 {
+			return locales.NotifyDownloadedTitleWithSize(tracks, format.Bytes(b)), j.Name() + " — " + j.By()
+		}
+		return locales.NotifyDownloadedTitle(tracks), j.Name() + " — " + j.By()
 	}
-	if b := j.Bytes(); b > 0 {
-		return locales.NotifyDownloadedTitleWithSize(j.TotalItems, format.Bytes(b)), j.Name() + " — " + j.By()
+
+	if summary.CompletedJobs == 0 && summary.TracksDownloaded == 0 {
+		return locales.NotifyDownloadFailedTitle(), locales.NotifyQueueFailedBody(summary.FailedJobs)
 	}
-	return locales.NotifyDownloadedTitle(j.TotalItems), j.Name() + " — " + j.By()
+
+	switch {
+	case summary.TracksDownloaded > 0 && summary.Bytes > 0:
+		title = locales.NotifyDownloadedTitleWithSize(summary.TracksDownloaded, format.Bytes(summary.Bytes))
+	case summary.TracksDownloaded > 0:
+		title = locales.NotifyDownloadedTitle(summary.TracksDownloaded)
+	default:
+		title = locales.NotifyQueueDoneTitle()
+	}
+
+	switch {
+	case summary.FailedJobs > 0:
+		body = locales.NotifyQueuePartialFailedBody(summary.FailedJobs)
+	case summary.TracksDownloaded > 0 && summary.CompletedJobs == summary.TracksDownloaded:
+		body = locales.NotifyQueueAllDoneBody()
+	default:
+		body = locales.NotifyQueueDoneJobsBody(summary.CompletedJobs)
+	}
+	return title, body
 }

@@ -26,8 +26,8 @@
 //   - Every Job the store returns carries item counters derived from run_items
 //     by the jobColumns select list; no counter is stored.
 //   - A record's rollup (tracks_wanted, tracks_done, the flag counts, state)
-//     is stored and recomputed in the transaction of every write to its tracks
-//     or files, so it always equals computeRollup.
+//     is maintained in the same transaction as its tracks or files, using
+//     per-song deltas or a full recount, so it always equals computeRollup.
 //   - files.path is unique and stored relative to the downloads dir when the
 //     file is under it; ClaimPath and MarkFileDone report a path another slot
 //     holds as a *PathTakenError.

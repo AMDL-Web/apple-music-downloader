@@ -10,11 +10,11 @@ require (
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/Eyevinn/mp4ff v0.64.0
-	github.com/SyngUp/amcore-hiro-go v1.5.3
+	github.com/SyngUp/amcore-hiro-go v1.7.1
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/egoist/mygo v1.0.0-beta.11
+	github.com/egoist/mygo v1.0.0-beta.13
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/tphakala/go-flac v1.5.0
@@ -67,4 +67,4 @@ require (
 
 tool github.com/egoist/mygo/cmd/mygo
 
-replace github.com/egoist/mygo => github.com/LYJW131/mygo v0.0.0-20261212095339-0484b7e2f3de
+replace github.com/egoist/mygo => github.com/LYJW131/mygo v0.0.0-20261214195811-c37d992ef8ab

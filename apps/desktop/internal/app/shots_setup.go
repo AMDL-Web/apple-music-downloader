@@ -115,6 +115,12 @@ var setupStages = []setupStage{
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepSkipStage())
 	}},
+	{name: "00c-wasm-welcome", settings: remoteAddr, show: mode.Remote, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
+		v.AppVersion = "v2.6.0-beta.1"
+		v.BrowserConsole = true
+		v.SwitchToClassicConsole = func() {}
+		v.OpenWASMConsoleWelcome(true)
+	}},
 	{name: "01-choose", show: ""},
 	{name: "02-local", show: mode.Standalone},
 	{name: "10-sign-in", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {

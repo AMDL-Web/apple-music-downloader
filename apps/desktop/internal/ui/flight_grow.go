@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -278,7 +279,7 @@ func (a *App) growUnder(el ui.Element) {
 	f := &a.fly
 	el.Blur(func() float64 {
 		_ = a.sig.fly.Get()
-		if !f.growing() {
+		if runtime.GOOS == "js" || !f.growing() {
 			return 0
 		}
 		if t := unit(f.q); a.tune.Blur > 0 && t > 0 {

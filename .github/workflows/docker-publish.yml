@@ -5,11 +5,12 @@ name: Docker Publish
 #
 # Triggers (one of three):
 #   - workflow_call: called by release.yml after the release is published; the
-#     main path. release.yml creates and publishes the release with
-#     GITHUB_TOKEN, and GitHub does not let such events trigger other workflows,
-#     so the release trigger below never sees automatic releases; release.yml
-#     must call this.
-#   - release published: a release created and published by hand on GitHub.
+#     main path, respecting publish_docker and passing buildinfo commit/date.
+#   - release published: a release created or published by hand on GitHub (for
+#     example publishing a draft=true release). Events sent by `lyjw131[bot]`
+#     are skipped here because release.yml publishes as `lyjw131[bot]` and
+#     already orchestrates Docker publishing via workflow_call (preventing both
+#     duplicate stable pushes and unintended RC pushes when publish_docker=false).
 #   - workflow_dispatch: build or rebuild the image for an existing tag by hand.
 #
 # A package linked to a public repository through the OCI source label is
@@ -61,6 +62,7 @@ permissions:
 jobs:
   publish:
     name: Build and push image
+    if: ${{ github.event_name != 'release' || github.event.sender.login != 'lyjw131[bot]' }}
     runs-on: ubuntu-latest
     steps:
       - name: Resolve tag

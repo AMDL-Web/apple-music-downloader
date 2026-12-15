@@ -142,6 +142,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/wasm:
+    get:
+      tags: [System]
+      summary: Read Beta WASM console availability and install progress
+      operationId: getWASMConsoleStatus
+      responses:
+        '200':
+          description: Current Beta WASM console status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WASMConsoleStatus'
+  /api/v1/system/wasm/install:
+    post:
+      tags: [System]
+      summary: Download and install the Beta WASM console bundle for this release
+      operationId: installWASMConsole
+      responses:
+        '200':
+          description: WASM console bundle is already installed and ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WASMConsoleStatus'
+        '202':
+          description: On-demand download started or already in progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WASMConsoleStatus'
+        '409':
+          description: On-demand installation is not available for this build or configuration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: WASM console support is not enabled on this server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/system/upgrades:
     get:
       tags: [System]
@@ -4130,7 +4172,7 @@ components:
           properties:
             workers:
               type: integer
-              description: Worker count, fixed at startup by download.max_running_jobs.
+              description: Hard limit on simultaneous runs at startup, not the current admission window.
             active:
               type: integer
               description: Jobs being processed now.
@@ -4867,6 +4909,12 @@ components:
         wrapper:
           type: object
           properties:
+            enabled:
+              type: boolean
+              description: >-
+                Whether the configured remote wrapper is active (default true).
+                Turn off to pause remote decryption while keeping wrapper.address
+                and wrapper.token saved.
             address:
               type: string
               description: >-
@@ -4944,7 +4992,9 @@ components:
               type: integer
               maximum: 32
               x-applies: restart
-              description: Jobs running at once; values <= 0 behave as 1.
+              description: >-
+                Hard limit on simultaneous runs (default 16); values <= 0 behave as 1.
+                Fewer runs may start when planned slots fill the download window or output backs up.
             max_parallel_downloads:
               type: integer
               maximum: 64
@@ -4961,8 +5011,9 @@ components:
               type: integer
               maximum: 10
               description: >-
-                Tries of each operation inside one run. Positive values 1-10 are
-                allowed; values <=0 are treated as 1.
+                Attempts per operation inside one run. Each codec gets one initial
+                fetch and shares the remaining fetch retries with the other codecs
+                for that track. Values 1-10 are allowed. Values <=0 count as 1.
             give_up_after_runs:
               type: integer
               minimum: 0
@@ -7872,6 +7923,9 @@ components:
             integrity_overruled, which carries only quick_error. operation_*
             without an item_id: operation, codec, attempt, max_attempts and the
             retry fields. hook_*: hook plus attempt and duration_ms, or attempts.
+            load_balanced summaries include primary_requests, cross_region_requests,
+            cross_region_refusals and cache_hits with memory and disk counts for
+            m3u8, webplayback and key.
             Any other event with a message: {message}. job_deleted and
             motion_artwork_resolved have none.
         created_at:
@@ -8225,3 +8279,33 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/UpgradeTool'
+    WASMConsoleStatus:
+      type: object
+      required: [state, version, can_install, source]
+      properties:
+        state:
+          type: string
+          enum: [ready, not_installed, update_available, downloading, unavailable, error]
+        version:
+          type: string
+        installed_version:
+          type: string
+        can_install:
+          type: boolean
+        source:
+          type: string
+          enum: [custom_dir, managed, none]
+        stage:
+          type: string
+        downloaded_bytes:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+        bundle_bytes:
+          type: integer
+          format: int64
+          description: Compressed transfer size in bytes of the installed WASM bundle when ready.
+        error:
+          type: string

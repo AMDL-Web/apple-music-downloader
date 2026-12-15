@@ -5,8 +5,7 @@ package jobs
 // one lock; Active is read apart from them, so it can be momentarily
 // inconsistent with the other two.
 type QueueStats struct {
-	// Workers is the number of worker goroutines, fixed when the manager is
-	// built (download.max_running_jobs at startup).
+	// Workers is the hard ceiling on concurrent runs, fixed at startup.
 	Workers int
 	// Active is the number of jobs inside Processor.ProcessJob.
 	Active int

@@ -246,3 +246,66 @@ func TestProbeMediaCDNTargetHTTPViaPoolAndServerErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkProbeRemoteWrapperPrefersNewEmbeddedTokenOverSavedToken(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Wrapper.Address = "https://old.wrapper.example.com"
+	cfg.Wrapper.Token = "old-saved-token"
+	var probed config.WrapperConfig
+	srv := newServer(t, Deps{Config: config.NewStore(cfg)})
+	srv.probeRemoteWrapper = func(_ context.Context, w config.WrapperConfig) NetworkTestResult {
+		probed = w
+		return NetworkTestResult{Succeeded: true, LatencyMS: 12}
+	}
+
+	// Client sends a newly pasted URL with embedded token while token box still holds the old saved token.
+	rec := requestJSON(t, srv.Routes(), http.MethodPost, "/api/v1/config/test-network",
+		`{"target":"remote_wrapper","value":"https://new-url-token@new.wrapper.example.com","token":"old-saved-token"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe status = %d %s", rec.Code, rec.Body.String())
+	}
+	if probed.Address != "https://new.wrapper.example.com" || probed.Token != "new-url-token" {
+		t.Fatalf("probed = (%q, %q), want (https://new.wrapper.example.com, new-url-token)", probed.Address, probed.Token)
+	}
+
+	// Explicit unsaved token in token box overrides the URL's embedded token.
+	rec2 := requestJSON(t, srv.Routes(), http.MethodPost, "/api/v1/config/test-network",
+		`{"target":"remote_wrapper","value":"https://new-url-token@new.wrapper.example.com","token":"typed-override-token"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("probe explicit status = %d %s", rec2.Code, rec2.Body.String())
+	}
+	if probed.Address != "https://new.wrapper.example.com" || probed.Token != "typed-override-token" {
+		t.Fatalf("probed explicit = (%q, %q), want (https://new.wrapper.example.com, typed-override-token)", probed.Address, probed.Token)
+	}
+
+	// When wrapper.token is locked by an override, probing an embedded-userinfo URL keeps the locked token.
+	deps := fillDeps(t, Deps{})
+	envEntries, _, err := config.LoadEnv([]string{"AMDL_WRAPPER_TOKEN=locked-env-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := config.ApplyOverrideEntries(config.Default(), envEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.Config = config.NewLayeredStore(live, config.LayeredStoreOptions{
+		Backend:      deps.Store,
+		DBBaseline:   config.Default(),
+		EnvOverrides: envEntries,
+	})
+	lockedSrv := newServer(t, deps)
+	var lockedProbed config.WrapperConfig
+	lockedSrv.probeRemoteWrapper = func(_ context.Context, w config.WrapperConfig) NetworkTestResult {
+		lockedProbed = w
+		return NetworkTestResult{Succeeded: true, LatencyMS: 9}
+	}
+	rec3 := requestJSON(t, lockedSrv.Routes(), http.MethodPost, "/api/v1/config/test-network",
+		`{"target":"remote_wrapper","value":"https://embedded-ignored@new.wrapper.example.com","token":"locked-env-token"}`)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("probe locked status = %d %s", rec3.Code, rec3.Body.String())
+	}
+	if lockedProbed.Address != "https://new.wrapper.example.com" || lockedProbed.Token != "locked-env-token" {
+		t.Fatalf("probed locked = (%q, %q), want (https://new.wrapper.example.com, locked-env-token)", lockedProbed.Address, lockedProbed.Token)
+	}
+}

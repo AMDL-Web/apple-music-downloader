@@ -835,3 +835,77 @@ func TestMotionRejectsDamagedAndLinkedReferences(t *testing.T) {
 		t.Fatal("followed a symlink instead of rejecting a non-regular reference")
 	}
 }
+
+func TestDisklessOpensSingleMP4URLAndMultiPieceData(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	h := newHLS(t, fakeMedia)
+
+	// 1. Single-file fragmented MP4 (standard Apple Music motion cover):
+	// diskless mode passes the direct MP4 URL to openURL without fetching bytes.
+	var openedURL string
+	posted := make(chan func(), 8)
+	c := New(func(fn func()) { posted <- fn }, "", nil)
+	c.diskless = true
+	c.http = h.Client()
+	c.openURL = func(raw string) (*ui.VideoPlayer, error) {
+		openedURL = raw
+		return ui.NewVideoPlayer(&fakeVideo{closed: make(chan struct{})})
+	}
+	c.openData = func([]byte) (*ui.VideoPlayer, error) {
+		t.Fatal("unexpected openData call for single-URL MP4 playlist")
+		return nil, nil
+	}
+	defer c.Close()
+
+	c.Get(h.master("single"), 512)
+	fn := <-posted
+	fn()
+	if openedURL == "" || !strings.HasSuffix(openedURL, "/single.mp4") {
+		t.Fatalf("diskless openURL = %q, want .../single.mp4", openedURL)
+	}
+	h.mu.Lock()
+	mp4Hits := h.hits["single.mp4"]
+	h.mu.Unlock()
+	if mp4Hits != 0 {
+		t.Fatalf("single-URL fast path should not download MP4 bytes in Go, got %d requests", mp4Hits)
+	}
+
+	// 2. Multi-file media playlist falls back to in-memory concatenation + openData.
+	multiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=512x512,CODECS=\"avc1.64001f\"\nmedia.m3u8\n"))
+		case "/media.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\nseg1.m4s\n#EXT-X-ENDLIST\n"))
+		case "/init.mp4":
+			_, _ = w.Write([]byte("INIT"))
+		case "/seg1.m4s":
+			_, _ = w.Write([]byte("SEG1"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer multiSrv.Close()
+
+	var openedData []byte
+	c2 := New(func(fn func()) { posted <- fn }, "", nil)
+	c2.diskless = true
+	c2.http = multiSrv.Client()
+	c2.openURL = func(string) (*ui.VideoPlayer, error) {
+		t.Fatal("unexpected openURL call for multi-file playlist")
+		return nil, nil
+	}
+	c2.openData = func(b []byte) (*ui.VideoPlayer, error) {
+		openedData = append([]byte(nil), b...)
+		return ui.NewVideoPlayer(&fakeVideo{closed: make(chan struct{})})
+	}
+	defer c2.Close()
+
+	c2.Get(multiSrv.URL+"/master.m3u8", 512)
+	fn = <-posted
+	fn()
+	if string(openedData) != "INITSEG1" {
+		t.Fatalf("diskless openData = %q, want INITSEG1", string(openedData))
+	}
+}

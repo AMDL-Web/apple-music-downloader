@@ -59,11 +59,14 @@ logging:
 
 wrapper:
   # Optional decrypt-only remote wrapper backend (SyngUp/wrapper wrapper-lite, multi-region relays, or
-  # AMDL-Web/native-lite). When address is set, local Apple IDs serve their own storefronts first; storefronts
-  # not covered locally route directly to the remote wrapper. Empty disables remote routing.
+  # AMDL-Web/native-lite). When enabled is true and address is set, local Apple IDs serve their own
+  # storefronts first; storefronts not covered locally route directly to the remote wrapper.
+  # bool: true activates the configured remote wrapper; false pauses remote decryption while keeping
+  # address and token saved. Runtime-mutable; no restart is required.
+  enabled: true
   # string URL: base URL ("http://host:port" or "https://host"), for example "https://wrapper.example.com" or
   # "http://wrapper.lan:12340". Pasting a URL with embedded userinfo such as "https://<key>@wrapper.example.com"
-  # automatically extracts <key> into wrapper.token and redacts it from API views. Runtime-mutable; no restart.
+  # automatically extracts <key> into wrapper.token. Empty disables remote routing. Runtime-mutable; no restart.
   address: ""
   # string: optional Bearer API key sent as "Authorization: Bearer <token>" on every remote wrapper request.
   # Runtime-mutable; no restart is required.
@@ -149,11 +152,12 @@ download:
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
   codec_alternative: true
   # integer: maximum runs in flight (a run is one download pass over one album, playlist or
-  # station; an album or playlist has at most one run at a time); sizes the worker pool built at startup.
+  # station; an album or playlist has at most one run at a time). The scheduler admits fewer runs
+  # when their pending tracks already fill the download window or the output disk falls behind.
   # Positive values allow 1-32; values <=0 behave as 1; values above 32 in this file are
-  # clamped to 32 (the config API rejects them). Default: 3.
+  # clamped to 32 (the config API rejects them). Default: 16. An existing value of 3 stays a hard limit.
   # Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
-  max_running_jobs: 3
+  max_running_jobs: 16
   # integer: maximum media transfers in flight across all jobs. Positive values allow 1-64; values <=0 behave as 1;
   # values above 64 in this file are clamped to 64. Default: 16.
   # This sizes a process-wide pool at startup and cannot be overridden per job.
@@ -168,8 +172,9 @@ download:
   # The remaining download keys are runtime-mutable through PUT /api/v1/config
   # and config reload; no restart is required.
   # integer: maximum total attempts (including the first) within one run for metadata, cover,
-  # lyrics, and each codec's download/decrypt phase. Positive values allow 1-10; values <=0 behave as 1;
-  # values above 10 in this file are clamped to 10 (the config API rejects them). Default: 3.
+  # lyrics and each codec's decrypt phase. Each codec gets one fetch plus any remaining
+  # retries from a shared pool of max_attempts - 1 per track. Values <=0 behave as 1.
+  # Values above 10 in this file are clamped to 10 (the config API rejects them). Default: 3.
   max_attempts: 3
   # integer: how many runs may fail a track's quality slot before it is given up. A failed slot is
   # retried by a new run 30 minutes after the failure, then 2 hours after the next, and so on, each

@@ -81,6 +81,10 @@ type Backend struct {
 	LogFile string
 	// Console serves the web console next to the API; nil serves the API alone.
 	Console http.Handler
+	// WASMDir optionally points to a pre-built Beta WASM console bundle directory.
+	WASMDir string
+	// WASMBaseURL optionally overrides the release download base URL.
+	WASMBaseURL string
 }
 
 // ConfigPath is the legacy embedded backend config.yaml path.
@@ -528,6 +532,8 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, onH
 			Listener:          ln,
 			LogOutput:         logOut,
 			Console:           b.Console,
+			WASMDir:           b.WASMDir,
+			WASMBaseURL:       b.WASMBaseURL,
 			AccountsDir:       b.Dirs.AccountsDir(),
 			LegacyAccountsDir: filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
 			OnHandler:         onHandler,

@@ -1225,6 +1225,66 @@ func (msgs Messages) NotifyDownloadedTitleWithSize(count int, size string) strin
 	return Catalog.Format(msgs.locale, "notifyDownloadedTitleWithSize", map[string]any{"count": count, "size": size})
 }
 
+// NotifyQueueDoneTitle says "Queue complete"
+// in the language the app shows.
+func NotifyQueueDoneTitle() string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueDoneTitle() })
+}
+
+// NotifyQueueDoneTitle says "Queue complete"
+// in the language of msgs.
+func (msgs Messages) NotifyQueueDoneTitle() string {
+	return Catalog.Format(msgs.locale, "notifyQueueDoneTitle", nil)
+}
+
+// NotifyQueueAllDoneBody says "All queued downloads finished."
+// in the language the app shows.
+func NotifyQueueAllDoneBody() string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueAllDoneBody() })
+}
+
+// NotifyQueueAllDoneBody says "All queued downloads finished."
+// in the language of msgs.
+func (msgs Messages) NotifyQueueAllDoneBody() string {
+	return Catalog.Format(msgs.locale, "notifyQueueAllDoneBody", nil)
+}
+
+// NotifyQueueDoneJobsBody says "Queue complete · {count, plural, one {# download} other {# downloads}} finished."
+// in the language the app shows.
+func NotifyQueueDoneJobsBody(count int) string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueDoneJobsBody(count) })
+}
+
+// NotifyQueueDoneJobsBody says "Queue complete · {count, plural, one {# download} other {# downloads}} finished."
+// in the language of msgs.
+func (msgs Messages) NotifyQueueDoneJobsBody(count int) string {
+	return Catalog.Format(msgs.locale, "notifyQueueDoneJobsBody", map[string]any{"count": count})
+}
+
+// NotifyQueuePartialFailedBody says "Queue complete · {failed, plural, one {# download} other {# downloads}} failed."
+// in the language the app shows.
+func NotifyQueuePartialFailedBody(failed int) string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueuePartialFailedBody(failed) })
+}
+
+// NotifyQueuePartialFailedBody says "Queue complete · {failed, plural, one {# download} other {# downloads}} failed."
+// in the language of msgs.
+func (msgs Messages) NotifyQueuePartialFailedBody(failed int) string {
+	return Catalog.Format(msgs.locale, "notifyQueuePartialFailedBody", map[string]any{"failed": failed})
+}
+
+// NotifyQueueFailedBody says "{failed, plural, one {# download} other {# downloads}} failed."
+// in the language the app shows.
+func NotifyQueueFailedBody(failed int) string {
+	return i18n.Say(func(l string) string { return In(l).NotifyQueueFailedBody(failed) })
+}
+
+// NotifyQueueFailedBody says "{failed, plural, one {# download} other {# downloads}} failed."
+// in the language of msgs.
+func (msgs Messages) NotifyQueueFailedBody(failed int) string {
+	return Catalog.Format(msgs.locale, "notifyQueueFailedBody", map[string]any{"failed": failed})
+}
+
 // PanelToday says "Today"
 // in the language the app shows.
 func PanelToday() string {
@@ -6253,13 +6313,13 @@ func (msgs Messages) SettingsLanguageSystem() string {
 	return Catalog.Format(msgs.locale, "settingsLanguageSystem", nil)
 }
 
-// SettingsNotifyTitle says "Notify when a download finishes or fails"
+// SettingsNotifyTitle says "Notify when downloads finish or fail"
 // in the language the app shows.
 func SettingsNotifyTitle() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsNotifyTitle() })
 }
 
-// SettingsNotifyTitle says "Notify when a download finishes or fails"
+// SettingsNotifyTitle says "Notify when downloads finish or fail"
 // in the language of msgs.
 func (msgs Messages) SettingsNotifyTitle() string {
 	return Catalog.Format(msgs.locale, "settingsNotifyTitle", nil)
@@ -6275,6 +6335,66 @@ func SettingsNotifyMacHelp() string {
 // in the language of msgs.
 func (msgs Messages) SettingsNotifyMacHelp() string {
 	return Catalog.Format(msgs.locale, "settingsNotifyMacHelp", nil)
+}
+
+// SettingsNotifyWebGrantedHelp says "Browser notifications are allowed."
+// in the language the app shows.
+func SettingsNotifyWebGrantedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebGrantedHelp() })
+}
+
+// SettingsNotifyWebGrantedHelp says "Browser notifications are allowed."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebGrantedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebGrantedHelp", nil)
+}
+
+// SettingsNotifyWebPromptHelp says "Turn on to allow browser notifications."
+// in the language the app shows.
+func SettingsNotifyWebPromptHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebPromptHelp() })
+}
+
+// SettingsNotifyWebPromptHelp says "Turn on to allow browser notifications."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebPromptHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebPromptHelp", nil)
+}
+
+// SettingsNotifyWebDeniedHelp says "Blocked by browser; allow notifications in site settings."
+// in the language the app shows.
+func SettingsNotifyWebDeniedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebDeniedHelp() })
+}
+
+// SettingsNotifyWebDeniedHelp says "Blocked by browser; allow notifications in site settings."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebDeniedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebDeniedHelp", nil)
+}
+
+// SettingsNotifyWebInsecureHelp says "Requires HTTPS or localhost for browser notifications."
+// in the language the app shows.
+func SettingsNotifyWebInsecureHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebInsecureHelp() })
+}
+
+// SettingsNotifyWebInsecureHelp says "Requires HTTPS or localhost for browser notifications."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebInsecureHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebInsecureHelp", nil)
+}
+
+// SettingsNotifyWebUnsupportedHelp says "This browser does not support web notifications."
+// in the language the app shows.
+func SettingsNotifyWebUnsupportedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNotifyWebUnsupportedHelp() })
+}
+
+// SettingsNotifyWebUnsupportedHelp says "This browser does not support web notifications."
+// in the language of msgs.
+func (msgs Messages) SettingsNotifyWebUnsupportedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNotifyWebUnsupportedHelp", nil)
 }
 
 // AboutDesc says "Downloads music from Apple Music. Free software under the GNU AGPL 3.0."
@@ -13979,4 +14099,172 @@ func UpgradeFLACSyncOnlySub(count int) string {
 // in the language of msgs.
 func (msgs Messages) UpgradeFLACSyncOnlySub(count int) string {
 	return Catalog.Format(msgs.locale, "upgradeFLACSyncOnlySub", map[string]any{"count": count})
+}
+
+// SidebarClassicConsole says "Classic web console"
+// in the language the app shows.
+func SidebarClassicConsole() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarClassicConsole() })
+}
+
+// SidebarClassicConsole says "Classic web console"
+// in the language of msgs.
+func (msgs Messages) SidebarClassicConsole() string {
+	return Catalog.Format(msgs.locale, "sidebarClassicConsole", nil)
+}
+
+// SettingsWebConsoleTitle says "Web console"
+// in the language the app shows.
+func SettingsWebConsoleTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsWebConsoleTitle() })
+}
+
+// SettingsWebConsoleTitle says "Web console"
+// in the language of msgs.
+func (msgs Messages) SettingsWebConsoleTitle() string {
+	return Catalog.Format(msgs.locale, "settingsWebConsoleTitle", nil)
+}
+
+// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// in the language the app shows.
+func SettingsWebConsoleBetaHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsWebConsoleBetaHelp() })
+}
+
+// SettingsWebConsoleBetaHelp says "Running the Beta WebAssembly console in this browser."
+// in the language of msgs.
+func (msgs Messages) SettingsWebConsoleBetaHelp() string {
+	return Catalog.Format(msgs.locale, "settingsWebConsoleBetaHelp", nil)
+}
+
+// ActionSwitchClassicConsole says "Switch to classic"
+// in the language the app shows.
+func ActionSwitchClassicConsole() string {
+	return i18n.Say(func(l string) string { return In(l).ActionSwitchClassicConsole() })
+}
+
+// ActionSwitchClassicConsole says "Switch to classic"
+// in the language of msgs.
+func (msgs Messages) ActionSwitchClassicConsole() string {
+	return Catalog.Format(msgs.locale, "actionSwitchClassicConsole", nil)
+}
+
+// WasmWelcomeEyebrow says "Beta Preview"
+// in the language the app shows.
+func WasmWelcomeEyebrow() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeEyebrow() })
+}
+
+// WasmWelcomeEyebrow says "Beta Preview"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeEyebrow() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeEyebrow", nil)
+}
+
+// WasmWelcomeTitle says "Welcome to the WebAssembly Console"
+// in the language the app shows.
+func WasmWelcomeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeTitle() })
+}
+
+// WasmWelcomeTitle says "Welcome to the WebAssembly Console"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeTitle", nil)
+}
+
+// WasmWelcomeFactMotionTitle says "Refined motion & fluid transitions"
+// in the language the app shows.
+func WasmWelcomeFactMotionTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactMotionTitle() })
+}
+
+// WasmWelcomeFactMotionTitle says "Refined motion & fluid transitions"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactMotionTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactMotionTitle", nil)
+}
+
+// WasmWelcomeFactMotionBody says "Cover flight transitions, smooth tab motion, and flicker-free themes."
+// in the language the app shows.
+func WasmWelcomeFactMotionBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactMotionBody() })
+}
+
+// WasmWelcomeFactMotionBody says "Cover flight transitions, smooth tab motion, and flicker-free themes."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactMotionBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactMotionBody", nil)
+}
+
+// WasmWelcomeFactDesktopTitle says "Cross-compiled from desktop with MyGo"
+// in the language the app shows.
+func WasmWelcomeFactDesktopTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactDesktopTitle() })
+}
+
+// WasmWelcomeFactDesktopTitle says "Cross-compiled from desktop with MyGo"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactDesktopTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactDesktopTitle", nil)
+}
+
+// WasmWelcomeFactDesktopBody says "Same single-source UI as the native desktop app, in four languages."
+// in the language the app shows.
+func WasmWelcomeFactDesktopBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactDesktopBody() })
+}
+
+// WasmWelcomeFactDesktopBody says "Same single-source UI as the native desktop app, in four languages."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactDesktopBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactDesktopBody", nil)
+}
+
+// WasmWelcomeFactSizeTitle says "Higher browser resource usage"
+// in the language the app shows.
+func WasmWelcomeFactSizeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSizeTitle() })
+}
+
+// WasmWelcomeFactSizeTitle says "Higher browser resource usage"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSizeTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSizeTitle", nil)
+}
+
+// WasmWelcomeFactSizeBody says "Uses more memory and GPU than classic; best on desktop browsers."
+// in the language the app shows.
+func WasmWelcomeFactSizeBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSizeBody() })
+}
+
+// WasmWelcomeFactSizeBody says "Uses more memory and GPU than classic; best on desktop browsers."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSizeBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSizeBody", nil)
+}
+
+// WasmWelcomeFactSwitchTitle says "Switch back to classic anytime"
+// in the language the app shows.
+func WasmWelcomeFactSwitchTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSwitchTitle() })
+}
+
+// WasmWelcomeFactSwitchTitle says "Switch back to classic anytime"
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSwitchTitle() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSwitchTitle", nil)
+}
+
+// WasmWelcomeFactSwitchBody says "Queues and settings stay synced; toggle from sidebar or Settings."
+// in the language the app shows.
+func WasmWelcomeFactSwitchBody() string {
+	return i18n.Say(func(l string) string { return In(l).WasmWelcomeFactSwitchBody() })
+}
+
+// WasmWelcomeFactSwitchBody says "Queues and settings stay synced; toggle from sidebar or Settings."
+// in the language of msgs.
+func (msgs Messages) WasmWelcomeFactSwitchBody() string {
+	return Catalog.Format(msgs.locale, "wasmWelcomeFactSwitchBody", nil)
 }

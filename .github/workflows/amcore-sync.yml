@@ -91,7 +91,7 @@ jobs:
           fi
           branch="chore/amcore-hiro-go-sync"
           git config user.name 'lyjw131[bot]'
-          git config user.email '5201294+lyjw131[bot]@users.noreply.github.com'
+          git config user.email '338272049+lyjw131[bot]@users.noreply.github.com'
           git checkout -B "$branch"
           git add go.mod go.sum
           title="chore(deps): bump amcore-hiro-go to ${ROOT_TAG}"

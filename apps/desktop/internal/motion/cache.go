@@ -1,6 +1,7 @@
 package motion
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -63,9 +64,19 @@ type Cache struct {
 	// touches dir after Close returns.
 	trimDone chan struct{}
 
-	// now and openFile are time.Now and video.Open, overridable in tests.
+	// now, openFile, openURL, and openData are overridable in tests.
 	now      func() time.Time
 	openFile func(file string) (*ui.VideoPlayer, error)
+	openURL  func(rawURL string) (*ui.VideoPlayer, error)
+	openData func(data []byte) (*ui.VideoPlayer, error)
+	// diskless enables the browser streaming/in-memory path (true on js/wasm).
+	diskless bool
+}
+
+type loadedSource struct {
+	file string
+	url  string
+	data []byte
 }
 
 type key struct {
@@ -92,14 +103,21 @@ func New(post func(func()), dir string, log *slog.Logger) *Cache {
 	if log == nil {
 		log = slog.Default()
 	}
+	var rt http.RoundTripper = netproxy.Transport()
+	if runtime.GOOS == "js" {
+		rt = http.DefaultTransport
+	}
 	c := &Cache{
 		post: post, dir: dir, log: log,
-		http:     &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute},
+		http:     &http.Client{Transport: rt, Timeout: time.Minute},
 		entries:  map[key]*entry{},
 		masters:  map[string]*masterSub{},
 		slots:    make(chan struct{}, 2),
 		now:      time.Now,
 		openFile: video.Open,
+		openURL:  video.OpenURL,
+		openData: video.OpenData,
+		diskless: runtime.GOOS == "js",
 		trimDone: make(chan struct{}),
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
@@ -297,7 +315,7 @@ func bucket(px int) int {
 // opens, when closed/unsupported, or after it failed. Views call it every
 // frame they show the cover: a player not asked for in idleClose stops.
 func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
-	if master == "" || c.closed || c.unsupported || runtime.GOOS == "js" || c.dir == "" {
+	if master == "" || c.closed || c.unsupported || (!c.diskless && c.dir == "") {
 		return nil
 	}
 	if c.paused {
@@ -330,7 +348,7 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 	ctx := c.ctx
 	c.loads.Add(1)
 	go func() {
-		file, err := c.load(ctx, k, retry)
+		src, err := c.load(ctx, k, retry)
 		c.post(func() {
 			e.loading = false
 			if c.closed || c.entries[k] != e {
@@ -340,9 +358,16 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 			var p *ui.VideoPlayer
 			if err == nil {
 				// Opening a VideoPlayer initializes MyGo reactive signals and
-				// must run on the UI thread; video.Open returns immediately
-				// and decodes asynchronously.
-				p, err = c.openFile(file)
+				// must run on the UI thread; video.Open/OpenURL/OpenData return
+				// immediately and decode asynchronously.
+				switch {
+				case src.url != "":
+					p, err = c.openURL(src.url)
+				case len(src.data) > 0:
+					p, err = c.openData(src.data)
+				default:
+					p, err = c.openFile(src.file)
+				}
 			}
 			switch {
 			case errors.Is(err, video.ErrUnsupported):
@@ -364,6 +389,21 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 		})
 	}()
 	return nil
+}
+
+// Seed installs an already-opened VideoPlayer for (master, px) into the cache
+// so deterministic UI tests and offline motion captures can exercise motion
+// cover transitions without network HLS fetches or OS video decoders.
+func (c *Cache) Seed(master string, px int, p *ui.VideoPlayer) {
+	if master == "" || p == nil || c.closed {
+		return
+	}
+	k := key{master, bucket(px)}
+	if prev := c.entries[k]; prev != nil && prev.player != nil && prev.player != p {
+		prev.player.Close()
+	}
+	c.entries[k] = &entry{player: p, used: c.now()}
+	c.bumpMaster(master)
 }
 
 // Has reports whether a player of master has a decoded frame ready to show,
@@ -452,19 +492,88 @@ func (c *Cache) sweepUntracked(now time.Time, notify bool) {
 
 // load fetches k's cached rendition in one of the slots unless ctx ends first,
 // and is done with the directory once it returns.
-func (c *Cache) load(ctx context.Context, k key, retry bool) (string, error) {
+func (c *Cache) load(ctx context.Context, k key, retry bool) (loadedSource, error) {
 	defer c.loads.Done()
 	select {
 	case c.slots <- struct{}{}:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return loadedSource{}, ctx.Err()
 	}
 	defer func() { <-c.slots }()
-	file, err := c.fetch(ctx, k, retry)
-	if err == nil && ctx.Err() != nil {
-		return "", ctx.Err()
+	var src loadedSource
+	var err error
+	if c.diskless {
+		src, err = c.fetchDiskless(ctx, k)
+	} else {
+		src.file, err = c.fetch(ctx, k, retry)
 	}
-	return file, err
+	if err == nil && ctx.Err() != nil {
+		return loadedSource{}, ctx.Err()
+	}
+	return src, err
+}
+
+// fetchDiskless resolves an Apple Music motion cover playlist for browser
+// playback without local disk storage: when every piece points at one MP4 URL
+// (standard Apple Music single-file fragmented MP4), it returns that direct URL
+// for zero-copy <video> streaming; otherwise it concatenates segments in memory
+// for Blob playback via video.OpenData.
+func (c *Cache) fetchDiskless(ctx context.Context, k key) (loadedSource, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	base, err := url.Parse(k.master)
+	if err != nil {
+		return loadedSource{}, err
+	}
+	text, err := c.text(ctx, k.master)
+	if err != nil {
+		return loadedSource{}, err
+	}
+	v, ok := Pick(ParseMaster(text, base), k.px)
+	if !ok {
+		return loadedSource{}, errors.New("motion: no video rendition")
+	}
+	vBase, err := url.Parse(v.URL)
+	if err != nil {
+		return loadedSource{}, err
+	}
+	mediaText, err := c.text(ctx, v.URL)
+	if err != nil {
+		return loadedSource{}, err
+	}
+	pieces, err := parseMedia(mediaText, vBase)
+	if err != nil {
+		return loadedSource{}, err
+	}
+	if singleURL, ok := singleStreamURL(pieces); ok {
+		return loadedSource{url: singleURL}, nil
+	}
+	var buf bytes.Buffer
+	var written int64
+	for _, p := range pieces {
+		n, err := c.copyPiece(ctx, &buf, p, fileLimit-written)
+		if err != nil {
+			return loadedSource{}, err
+		}
+		written += n
+	}
+	if written == 0 {
+		return loadedSource{}, io.ErrUnexpectedEOF
+	}
+	return loadedSource{data: buf.Bytes()}, nil
+}
+
+func singleStreamURL(pieces []piece) (string, bool) {
+	if len(pieces) == 0 || pieces[0].url == "" {
+		return "", false
+	}
+	first := pieces[0].url
+	for _, p := range pieces[1:] {
+		if p.url != first {
+			return "", false
+		}
+	}
+	return first, true
 }
 
 // fetch downloads the rendition for k when it is not cached yet and returns

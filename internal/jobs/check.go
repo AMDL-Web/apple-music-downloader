@@ -218,7 +218,7 @@ type scanStats struct {
 // parallel. On confirmed local POSIX filesystems, non-forced checks skip
 // os.ReadDir in O(1) via a single stat when a previously clean directory's
 // (dev, ino, mtime_ns, ctime_ns) and expected file set are unchanged.
-func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun, force bool) ([]domain.FileKey, []string, map[string]checkedDirEntry, scanStats) {
+func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun, force bool) ([]db.DoneFile, []string, map[string]checkedDirEntry, scanStats) {
 	if len(files) == 0 {
 		return nil, nil, nil, scanStats{}
 	}
@@ -261,7 +261,7 @@ func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun, fo
 
 	var (
 		mu          sync.Mutex
-		missing     []domain.FileKey
+		missing     []db.DoneFile
 		checked     int
 		lastPublish int
 		nextCache   = make(map[string]checkedDirEntry, len(groups))
@@ -273,7 +273,7 @@ func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun, fo
 			for g := range jobsCh {
 				fHash := expectedFilesHash(g.files)
 				var (
-					dirMissing []domain.FileKey
+					dirMissing []db.DoneFile
 					nextEntry  checkedDirEntry
 					hasNext    bool
 					skipped    bool
@@ -356,19 +356,15 @@ func expectedFilesHash(files []db.DoneFile) uint64 {
 	return sum ^ (xor * 0x9e3779b97f4a7c15) ^ uint64(len(files))
 }
 
-func scanDirGroup(dir string, files []db.DoneFile) (missing []domain.FileKey, cacheable bool) {
+func scanDirGroup(dir string, files []db.DoneFile) (missing []db.DoneFile, cacheable bool) {
 	entries, dirErr := os.ReadDir(dir)
 	if dirErr != nil {
 		if errors.Is(dirErr, fs.ErrNotExist) {
-			missing = make([]domain.FileKey, len(files))
-			for i, f := range files {
-				missing[i] = f.Key
-			}
-			return missing, false
+			return files, false
 		}
 		for _, f := range files {
 			if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
-				missing = append(missing, f.Key)
+				missing = append(missing, f)
 			}
 		}
 		return missing, false
@@ -387,7 +383,7 @@ func scanDirGroup(dir string, files []db.DoneFile) (missing []domain.FileKey, ca
 		// not change this directory's mtime/ctime.
 		cacheable = false
 		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
-			missing = append(missing, f.Key)
+			missing = append(missing, f)
 		}
 	}
 	return missing, cacheable && len(missing) == 0

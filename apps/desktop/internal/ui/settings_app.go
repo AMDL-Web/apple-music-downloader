@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
@@ -22,6 +23,26 @@ import (
 // screen.
 
 func (a *App) connectionSettings() {
+	if a.BrowserConsole {
+		ui.Column().Style(style.Gap(10)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
+				ui.Text(locales.SettingsModeRemote()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+				metaText(hostOf(a.Settings.RemoteURL), 12).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			})
+			if a.SwitchToClassicConsole != nil {
+				ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
+						ui.Text(locales.SettingsWebConsoleTitle()).Style(style.FontSize(13), style.FontWeight(600))
+						ui.Text(locales.SettingsWebConsoleBetaHelp()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
+					})
+					button(buttonPlain, locales.ActionSwitchClassicConsole(), nil).Style(style.NoShrink(true)).OnClick(func() {
+						a.SwitchToClassicConsole()
+					})
+				})
+			}
+		})
+		return
+	}
 	c := ui.Current()
 	f := &a.set
 	d := &f.draft
@@ -273,26 +294,7 @@ func (a *App) appearanceSettings() {
 		})
 	})
 	a.languageSettingRow()
-	notifySig := ui.NewSignal(a.Settings.Notify)
-	ui.Watch(func() bool {
-		_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
-		return a.Settings.Notify
-	}, func(v, _ bool) {
-		notifySig.Set(v)
-	})
-	notifyHelp := ""
-	if runtime.GOOS == "darwin" {
-		notifyHelp = locales.SettingsNotifyMacHelp()
-	}
-	settingRow("notify", notifySig, locales.SettingsNotifyTitle(), notifyHelp).OnChange(func() {
-		on := notifySig.Peek()
-		next := a.Settings
-		next.Notify = on
-		f.draft.Notify = on
-		a.Act.ApplySettings(next)
-		a.Sync()
-	})
+	a.notifySettingRow()
 	ui.Show(func() bool {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
@@ -313,6 +315,102 @@ func (a *App) appearanceSettings() {
 			a.Sync()
 		})
 	})
+}
+
+func (a *App) notifySettingRow() {
+	f := &a.set
+	if a.NotifyPermission != nil {
+		readPerm := func() shell.NotifyPermission {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.appRuntime.Get()
+			return a.NotifyPermission()
+		}
+		initOn := a.Settings.Notify && a.NotifyPermission() == shell.NotifyPermGranted
+		notifySig := ui.NewSignal(initOn)
+		ui.Watch(func() bool {
+			perm := readPerm()
+			return a.Settings.Notify && perm == shell.NotifyPermGranted
+		}, func(v, _ bool) {
+			notifySig.Set(v)
+		})
+		disabledFn := func() bool { return !readPerm().Available() }
+		helpFn := func() string { return webNotifyHelp(readPerm()) }
+		settingRowDynamic("notify", notifySig, locales.SettingsNotifyTitle(), helpFn, disabledFn).OnChange(func() {
+			on := notifySig.Peek()
+			if !on {
+				next := a.Settings
+				next.Notify = false
+				f.draft.Notify = false
+				a.Act.ApplySettings(next)
+				a.Sync()
+				return
+			}
+			perm := a.NotifyPermission()
+			if perm == shell.NotifyPermGranted {
+				next := a.Settings
+				next.Notify = true
+				f.draft.Notify = true
+				a.Act.ApplySettings(next)
+				a.Sync()
+				return
+			}
+			if perm != shell.NotifyPermPrompt || a.RequestNotifyPermission == nil {
+				notifySig.Set(false)
+				a.Sync()
+				return
+			}
+			// Keep toggle off until the browser grants permission, while
+			// requesting permission synchronously inside this click gesture.
+			notifySig.Set(false)
+			a.RequestNotifyPermission(func(res shell.NotifyPermission) {
+				granted := res == shell.NotifyPermGranted
+				notifySig.Set(granted)
+				if granted {
+					next := a.Settings
+					next.Notify = true
+					f.draft.Notify = true
+					a.Act.ApplySettings(next)
+				}
+				a.Sync()
+			})
+		})
+		return
+	}
+	notifySig := ui.NewSignal(a.Settings.Notify)
+	ui.Watch(func() bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.Settings.Notify
+	}, func(v, _ bool) {
+		notifySig.Set(v)
+	})
+	notifyHelp := ""
+	if runtime.GOOS == "darwin" {
+		notifyHelp = locales.SettingsNotifyMacHelp()
+	}
+	settingRow("notify", notifySig, locales.SettingsNotifyTitle(), notifyHelp).OnChange(func() {
+		on := notifySig.Peek()
+		next := a.Settings
+		next.Notify = on
+		f.draft.Notify = on
+		a.Act.ApplySettings(next)
+		a.Sync()
+	})
+}
+
+func webNotifyHelp(perm shell.NotifyPermission) string {
+	switch perm {
+	case shell.NotifyPermGranted:
+		return locales.SettingsNotifyWebGrantedHelp()
+	case shell.NotifyPermPrompt:
+		return locales.SettingsNotifyWebPromptHelp()
+	case shell.NotifyPermDenied:
+		return locales.SettingsNotifyWebDeniedHelp()
+	case shell.NotifyPermInsecure:
+		return locales.SettingsNotifyWebInsecureHelp()
+	default:
+		return locales.SettingsNotifyWebUnsupportedHelp()
+	}
 }
 
 type languageChoice struct {
@@ -445,7 +543,9 @@ func (a *App) aboutSettings() {
 		ui.Text(locales.AboutDesc()).Style(style.TextColor(adaptiveInk.Muted))
 		ui.Text(locales.AboutLicenses()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 		ui.Text(locales.AboutFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
-		metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Faint))
+		if a.Dirs.Data != "" {
+			metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Faint))
+		}
 		ui.Text(func() string {
 			_ = a.sig.revSettingsForm.Get()
 			_ = a.sig.appRuntime.Get()

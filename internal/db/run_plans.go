@@ -164,46 +164,16 @@ func (s *Store) SetRunPriority(ctx context.Context, runID string, priority int) 
 }
 
 // ReleaseRunSlots sets the slots runID left running back to pending, without
-// counting a failure, and recomputes the affected rollups: the run was paused
+// counting a failure or changing any rollup flag: the run was paused
 // or cancelled. It returns how many slots it released.
 func (s *Store) ReleaseRunSlots(ctx context.Context, runID string, now time.Time) (int, error) {
-	return withTx(ctx, s.db, func(tx *sql.Tx) (int, error) {
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT owner_kind, owner_id FROM files WHERE audio_state = 'running' AND last_run_id = ?`, runID)
-		if err != nil {
-			return 0, err
-		}
-		var owners []RecordRef
-		for rows.Next() {
-			var ref RecordRef
-			var kind string
-			if err := rows.Scan(&kind, &ref.ID); err != nil {
-				rows.Close()
-				return 0, err
-			}
-			ref.Kind = domain.ResourceKind(kind)
-			owners = append(owners, ref)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return 0, err
-		}
-		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'pending', updated_at = ? WHERE audio_state = 'running' AND last_run_id = ?`,
-			formatTime(now), runID)
-		if err != nil {
-			return 0, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		for _, owner := range owners {
-			if err := recomputeRollup(ctx, tx, owner.Kind, owner.ID, now); err != nil {
-				return 0, err
-			}
-		}
-		return int(n), nil
-	})
+	res, err := s.db.ExecContext(ctx, `UPDATE files SET audio_state = 'pending', updated_at = ? WHERE audio_state = 'running' AND last_run_id = ?`,
+		formatTime(now), runID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func requireJobRow(res sql.Result, err error) error {

@@ -218,7 +218,7 @@ func TestExhaustedLocalAccountsFallBackToRemoteOrRecoverWhenRetried(t *testing.T
 
 	c, err := Open(t.TempDir(), OpenOptions{
 		KeyCacheDir: t.TempDir(),
-		Wrapper:     config.WrapperConfig{Address: srv.URL},
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -526,7 +526,7 @@ func TestWithRegionRoutingAndExclusionWithStorefrontNamedIDs(t *testing.T) {
 	var expiredIDs []string
 	c, err := Open(t.TempDir(), OpenOptions{
 		KeyCacheDir: t.TempDir(),
-		Wrapper:     config.WrapperConfig{Address: srv.URL},
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -685,6 +685,17 @@ func TestMigrateLegacyHiroAccountsPreservesIDsAndSkipsUnreadableTarget(t *testin
 		}
 		if len(pEntries) != 1 || pEntries[0].Name() != "existing" {
 			t.Fatalf("unreadable accounts dir was modified: %v", pEntries)
+		}
+	}
+}
+
+func TestTrackFailuresDoNotDegradeAccount(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	for _, err := range []error{amcore.ErrRegionalUnavailable, &ampapi.RequestError{StatusCode: http.StatusNotFound}} {
+		c.observeError(t.Context(), "jp", err)
+		if isAccountFailoverError(mapError(err)) || c.health.State("jp").Degraded(c.now()) {
+			t.Fatalf("track error %v triggered account failover or degradation", err)
 		}
 	}
 }

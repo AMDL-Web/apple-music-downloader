@@ -13,8 +13,9 @@ import (
 )
 
 // envMetaVars are AMDL_* variables handled outside Config keys: file paths
-// (read by amdl serve) and the client server URL (read by amdl CLI commands).
-var envMetaVars = []string{"AMDL_CONFIG", "AMDL_HOOKS_CONFIG", "AMDL_URL"}
+// and WASM console options (read by amdl serve) and the client server URL
+// (read by amdl CLI commands).
+var envMetaVars = []string{"AMDL_CONFIG", "AMDL_HOOKS_CONFIG", "AMDL_URL", "AMDL_WASM_DIR", "AMDL_WASM_BASE_URL"}
 
 // EnvOverride is one recognized AMDL_<SECTION>_<KEY> environment variable
 // that overrides a configuration key at startup.

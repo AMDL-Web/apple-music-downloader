@@ -55,6 +55,8 @@ type Deps struct {
 	// redirects to it. Nil leaves both routes out. The binary passes it in so
 	// this package does not import a product.
 	Console http.Handler
+	// WASMConsole manages and serves the optional Beta WASM console under /wasm/.
+	WASMConsole WASMConsoleService
 	// Hooks writes hooks.yaml for the hook routes that change it; nil
 	// answers them 503 feature_unavailable.
 	Hooks HooksService
@@ -94,6 +96,7 @@ type Server struct {
 	accountStorefront func(ctx context.Context) (string, error)
 	tokens            *usertoken.Provider
 	console           http.Handler
+	wasmConsole       WASMConsoleService
 	artistCache       *discographyCache
 	hooks             HooksService
 	restart           func()
@@ -153,7 +156,7 @@ func New(deps Deps) (*Server, error) {
 		cfg: deps.Config, store: deps.Store, hub: deps.Hub, manager: deps.Manager,
 		logger: deps.Logger, logSystem: deps.Logging,
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
-		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
+		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks,
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
 		storageProbeSem: make(chan struct{}, 1),
@@ -204,6 +207,8 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/run", h(s.runUpgrade)},
 		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/cancel", h(s.cancelUpgrade)},
 		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/dismiss", h(s.dismissUpgrade)},
+		{http.MethodGet, "/api/v1/system/wasm", h(s.wasmConsoleStatus)},
+		{http.MethodPost, "/api/v1/system/wasm/install", h(s.installWASMConsole)},
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},
@@ -285,10 +290,17 @@ func (s *Server) routes() []route {
 	if s.console == nil {
 		return table
 	}
-	return append(table,
-		route{http.MethodGet, "/{$}", h(redirectToConsole)},
+	table = append(table,
+		route{http.MethodGet, "/{$}", h(s.redirectToConsole)},
 		route{http.MethodGet, "/console/", http.StripPrefix("/console", s.console)},
 	)
+	if s.wasmConsole != nil {
+		table = append(table,
+			route{http.MethodGet, "/wasm", h(redirectWASMRoot)},
+			route{http.MethodGet, "/wasm/", http.StripPrefix("/wasm", s.wasmConsole.Handler())},
+		)
+	}
+	return table
 }
 
 // Routes returns the handler to serve: the route table on one mux, wrapped in
@@ -357,9 +369,4 @@ func apiFallback(table []route) http.Handler {
 		w.Header().Set("Allow", strings.Join(methods, ", "))
 		writeError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, r.Method+" is not allowed on "+r.URL.Path)
 	})
-}
-
-// redirectToConsole sends the bare root to the web console.
-func redirectToConsole(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/console/", http.StatusFound)
 }

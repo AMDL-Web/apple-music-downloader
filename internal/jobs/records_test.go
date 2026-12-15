@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -363,6 +364,45 @@ func TestResolverBatchesPendingSongAlbumReads(t *testing.T) {
 	fileState(t, store, "a1", "s1", domain.SlotMain)
 	fileState(t, store, "a1", "s2", domain.SlotMain)
 	fileState(t, store, "a2", "s3", domain.SlotMain)
+}
+
+type interruptedCatalog struct {
+	fakeCatalog
+	cancel context.CancelFunc
+}
+
+func (c interruptedCatalog) SongAlbumIDs(_ context.Context, _ string, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if id == "last" {
+			c.cancel()
+			return nil, context.Canceled
+		}
+		out[id] = "album-" + id
+	}
+	return out, nil
+}
+
+// A later page can block or be interrupted. Earlier catalog results must
+// already be runnable, not waiting for the whole library to resolve.
+func TestResolverPipelinesLargeSongAdds(t *testing.T) {
+	t.Parallel()
+	m := newTestManager(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.SetCatalog(&interruptedCatalog{cancel: cancel})
+	var adds []domain.PendingAdd
+	for i := range resolveLookahead + 1 {
+		adds = append(adds, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: fmt.Sprint(i + 1), Storefront: "us", Source: domain.SourceManual})
+	}
+	adds = append(adds, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: "last", Storefront: "us", Source: domain.SourceManual})
+	if err := m.AddPendingBatch(ctx, adds); err != nil {
+		t.Fatal(err)
+	}
+	m.resolvePending(ctx)
+	if ctx.Err() == nil || m.QueueStats().QueueDepth != resolveLookahead {
+		t.Fatalf("later lookup blocked all earlier songs: ctx=%v, queue=%+v", ctx.Err(), m.QueueStats())
+	}
 }
 
 // An artist add's include reaches the catalog read: albums and singles each

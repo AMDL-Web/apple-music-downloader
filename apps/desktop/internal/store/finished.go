@@ -25,13 +25,13 @@ func (s *Store) Finished() []*Job {
 	sort.SliceStable(out, func(a, b int) bool { return finishedAt(out[a]).After(finishedAt(out[b])) })
 	kept := out[:0]
 	if len(out) > 8 {
-		seen := make(map[string]struct{}, len(out))
+		seen := make(map[targetKey]struct{}, len(out))
 		for _, j := range out {
-			t := j.Target()
-			if _, ok := seen[t]; ok {
+			tk := j.targetKey()
+			if _, ok := seen[tk]; ok {
 				continue
 			}
-			seen[t] = struct{}{}
+			seen[tk] = struct{}{}
 			kept = append(kept, j)
 		}
 	} else {
@@ -56,6 +56,20 @@ func sameTarget(a, b *Job) bool {
 		return a.ResourceKind == b.ResourceKind && a.ResourceID == b.ResourceID
 	}
 	return a.ID == b.ID
+}
+
+// targetKey is a zero-allocation map key equivalent to Job.Target().
+type targetKey struct {
+	kind  domain.ResourceKind
+	id    string
+	isRun bool
+}
+
+func (j *Job) targetKey() targetKey {
+	if j.ResourceID != "" {
+		return targetKey{kind: j.ResourceKind, id: j.ResourceID}
+	}
+	return targetKey{id: j.ID, isRun: true}
 }
 
 // Target is what the run downloads: its record, or a station run itself,

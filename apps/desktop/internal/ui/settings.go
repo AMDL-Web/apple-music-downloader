@@ -241,6 +241,9 @@ func (a *App) settings() {
 						ui.Text(locales.SettingsNavThisApp()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Padding(0, 10, 4, 10))
 					}
 					for _, p := range group {
+						if a.BrowserConsole && p.id == "updates" {
+							continue
+						}
 						a.settingsNavItem(pageSel, p)
 					}
 				}
@@ -445,7 +448,9 @@ func (a *App) settingsSections(width func() float32) {
 			case "appearance":
 				a.settingsSection(page, func() { a.appearanceSettings() })
 			case "updates":
-				a.settingsSection(page, func() { a.updatesSettings() })
+				if !a.BrowserConsole {
+					a.settingsSection(page, func() { a.updatesSettings() })
+				}
 			case "about":
 				a.settingsSection(page, func() { a.aboutSettings() })
 			case "migrations":
@@ -808,6 +813,14 @@ func settingRow(key string, on *ui.Signal[bool], title, help string) ui.Element 
 }
 
 func settingRowDisabled(key string, on *ui.Signal[bool], title, help string, disabled func() bool) ui.Element {
+	var helpFn func() string
+	if help != "" {
+		helpFn = func() string { return help }
+	}
+	return settingRowDynamic(key, on, title, helpFn, disabled)
+}
+
+func settingRowDynamic(key string, on *ui.Signal[bool], title string, help func() string, disabled func() bool) ui.Element {
 	var sw ui.Element
 	attrs := []style.Attr{
 		style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl),
@@ -834,7 +847,7 @@ func settingRowDisabled(key string, on *ui.Signal[bool], title, help string, dis
 		}
 		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 			ui.Text(title).Style(style.FontSize(13), style.FontWeight(600))
-			if help != "" {
+			if help != nil {
 				ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
 			}
 		})

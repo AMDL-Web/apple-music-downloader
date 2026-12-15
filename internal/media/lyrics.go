@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 	amlyrics "github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // trackLyrics holds the tag and sidecars derived from one lyrics request.
@@ -120,6 +124,7 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		return nil
 	}
 	attempts := clampAttempts(r.maxAttempts())
+	lyricsStart := time.Now()
 	doc, lyricsAttempts, err := retryValue(ctx, r.maxAttempts(), retryBackoff, func(attempt int) (string, error) {
 		d.setItemAttempt(ctx, r.reporter, item, "lyrics", attempt, attempts, fmt.Sprintf("Fetching lyrics (%d/%d)", attempt, attempts))
 		return fetchLyricsDocument(ctx, r.media, r.song.ID, d.cfg, r.song.PlainLyricsOnly)
@@ -128,6 +133,7 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "lyrics", "", failure)
 	})
 	if err != nil {
+		logSlowOrFailedLyrics(logging.FromContext(ctx, d.logger), r.job.ID, item.ID, item.AdamID, r.song.PlainLyricsOnly, time.Since(lyricsStart), lyricsAttempts, domain.LyricsFailed, err)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -143,14 +149,17 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 	lyrics, convertErr := renderLyrics(doc, cfg, d.cfg.Catalog.Language)
 	switch {
 	case convertErr != nil:
+		logSlowOrFailedLyrics(logging.FromContext(ctx, d.logger), r.job.ID, item.ID, item.AdamID, r.song.PlainLyricsOnly, time.Since(lyricsStart), lyricsAttempts, domain.LyricsFailed, convertErr)
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics conversion failed; continuing without embedded lyrics: " + convertErr.Error()
 		_ = r.reporter.UpdateItem(ctx, item)
 	case !lyrics.valid:
+		logSlowOrFailedLyrics(logging.FromContext(ctx, d.logger), r.job.ID, item.ID, item.AdamID, r.song.PlainLyricsOnly, time.Since(lyricsStart), lyricsAttempts, domain.LyricsFailed, nil)
 		item.LyricsStatus = domain.LyricsFailed
 		item.StatusMessage = "Lyrics fetch returned an empty document; continuing without embedded lyrics"
 		_ = r.reporter.UpdateItem(ctx, item)
 	default:
+		logSlowOrFailedLyrics(logging.FromContext(ctx, d.logger), r.job.ID, item.ID, item.AdamID, r.song.PlainLyricsOnly, time.Since(lyricsStart), lyricsAttempts, domain.LyricsFetched, nil)
 		r.lyrics = lyrics
 		item.LyricsStatus = domain.LyricsFetched
 		_ = r.reporter.UpdateItem(ctx, item)
@@ -159,6 +168,32 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func redactLyricsError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return logging.RedactString(playback.RedactURLs(err).Error())
+}
+
+func logSlowOrFailedLyrics(log *slog.Logger, jobID, itemID, adamID string, plainOnly bool, elapsed time.Duration, attempts int, status domain.LyricsStatus, err error) {
+	if log == nil || (elapsed <= slowLyricsFetchThreshold && err == nil && status != domain.LyricsFailed) {
+		return
+	}
+	attrs := []any{
+		"job_id", jobID,
+		"item_id", itemID,
+		"adam_id", adamID,
+		"plain_only", plainOnly,
+		"attempts", attempts,
+		"status", string(status),
+		"dur_ms", elapsed.Milliseconds(),
+	}
+	if err != nil {
+		attrs = append(attrs, "err", redactLyricsError(err))
+	}
+	log.Debug("lyrics fetch diagnostic", attrs...)
 }
 
 // renderLyrics shares the parsed document across both LRC outputs and only

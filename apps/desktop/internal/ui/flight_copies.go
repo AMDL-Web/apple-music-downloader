@@ -386,14 +386,24 @@ func (a *App) flightCopies() {
 						if src0.build == nil {
 							return
 						}
-						// Measure untruncated artist text at both endpoints once
-						// on mount instead of re-shaping every frame or assuming
-						// linear font-size scaling (optical tracking / hinting).
+						// A clipped artist cannot use the page element mid-flight:
+						// changing its width would reflow the adjacent tags. Keep
+						// one copy, but change its native size and anchor together.
+						useDst := func() bool {
+							_ = a.sig.fly.Get()
+							return f.texts[part].resizeArtist && f.travel() >= 0.5
+						}
+						anchor := func() ui.Rect {
+							if useDst() {
+								return f.texts[part].box
+							}
+							return f.src[part].box
+						}
 						var artistFullSrc, artistFullDst float32
 						if part == partArtist && src0.size > 0 {
-							artistFullSrc = ui.ShapeText(src0.text, style.FontSize(src0.size), 0).Width
+							artistFullSrc = c.ShapeText(src0.text, style.FontSize(src0.size), 0).Width
 							if dst0 := f.texts[part]; dst0.size > 0 {
-								artistFullDst = ui.ShapeText(src0.text, style.FontSize(dst0.size), 0).Width
+								artistFullDst = c.ShapeText(src0.text, style.FontSize(dst0.size), 0).Width
 							}
 						}
 						ui.Box().Key(part).Style(
@@ -409,25 +419,28 @@ func (a *App) flightCopies() {
 							copyEl := src0.build().Style(
 								style.Position(style.Absolute),
 								style.Left(func() style.Length {
-									_ = a.sig.fly.Get()
-									return style.Offset(f.src[part].box.X - origin().X)
+									return style.Offset(anchor().X - origin().X)
 								}),
 								style.Top(func() style.Length {
-									_ = a.sig.fly.Get()
-									return style.Offset(f.src[part].box.Y - origin().Y)
+									return style.Offset(anchor().Y - origin().Y)
 								}),
 								style.Width(func() style.Length {
 									_ = a.sig.fly.Get()
 									src, dst, t := f.src[part], f.texts[part], f.travel()
-									w := src.box.W
+									if part != partArtist || dst.box.W <= 0 {
+										return style.Px(src.box.W)
+									}
+									if dst.resizeArtist && dst.advance.valid() {
+										// Layout in the active font's coordinates so the
+										// visible right edge follows the available room.
+										w := lerp(src.box.W, dst.box.W, t) / dst.advance.scale(t, useDst())
+										return style.Px(w)
+									}
 									sc := float32(1)
 									if t > 0 && src.size > 0 {
 										sc = lerp(1, dst.size/src.size, t)
 									}
-									if part == partArtist && dst.box.W > 0 {
-										w = artistFlightWidthMeasured(src, dst, t, sc, artistFullSrc, artistFullDst)
-									}
-									return style.Px(w)
+									return style.Px(artistFlightWidthMeasured(src, dst, t, sc, artistFullSrc, artistFullDst))
 								}),
 								style.TextColor(func() style.Color {
 									_ = a.sig.fly.Get()
@@ -439,15 +452,16 @@ func (a *App) flightCopies() {
 									if t <= 0 {
 										return style.Transform{}
 									}
-									src, dst := f.src[part], f.texts[part]
-									sc := float32(1)
-									if src.size > 0 {
-										sc = lerp(1, dst.size/src.size, t)
-									}
-									return textFlightPose(t*(dst.box.X-src.box.X), t*(dst.box.Y-src.box.Y), sc, max(src.box.W, src.box.H))
+									return morphTextPose(c, f.src[part], f.texts[part], t, useDst())
 								}),
 							)
 							if part == partArtist {
+								copyEl.Style(style.FontSize(func() float32 {
+									if useDst() {
+										return f.texts[part].size
+									}
+									return f.src[part].size
+								}))
 								f.artistCopy = copyEl
 								ui.OnCleanup(func() {
 									if f.artistCopy == copyEl {

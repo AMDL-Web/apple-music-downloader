@@ -5,16 +5,20 @@ import (
 	"net/http"
 	"time"
 
+	"amdl/internal/limits"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
 const (
-	defaultPerTrackSegments    = cdnhttp.DefaultPerTrackSegments
-	defaultMinSegmentedBytes   = cdnhttp.DefaultMinSegmentedBytes
-	defaultGlobalSegmentBudget = cdnhttp.DefaultGlobalSegmentBudget
-	defaultMaxGlobalExtraConns = cdnhttp.DefaultMaxGlobalExtraConns
-	defaultMaxGlobalHedges     = cdnhttp.DefaultMaxGlobalHedges
+	defaultPerTrackSegments        = cdnhttp.DefaultPerTrackSegments
+	defaultMinSegmentedBytes       = cdnhttp.DefaultMinSegmentedBytes
+	defaultGlobalSegmentBudget     = cdnhttp.DefaultGlobalSegmentBudget
+	defaultMaxGlobalExtraConns     = cdnhttp.DefaultMaxGlobalExtraConns
+	defaultMaxGlobalHedges         = cdnhttp.DefaultMaxGlobalHedges
+	constrainedGlobalSegmentBudget = int64(16 << 20)
+	constrainedMaxGlobalExtraConns = 2
+	constrainedMaxGlobalHedges     = 1
 )
 
 type byteBudget = cdnhttp.ByteBudget
@@ -35,14 +39,25 @@ type segmentPool struct {
 }
 
 func newSegmentPool(maxParallel int) *segmentPool {
+	return newSegmentPoolFor(maxParallel, limits.ConstrainedMemory())
+}
+
+func newSegmentPoolFor(maxParallel int, constrained bool) *segmentPool {
 	if maxParallel < 1 {
 		maxParallel = 1
 	}
 	extra := min(max(maxParallel*2, defaultPerTrackSegments-1), defaultMaxGlobalExtraConns)
+	hedges := defaultMaxGlobalHedges
+	budget := defaultGlobalSegmentBudget
+	if constrained {
+		extra = min(extra, constrainedMaxGlobalExtraConns)
+		hedges = constrainedMaxGlobalHedges
+		budget = constrainedGlobalSegmentBudget
+	}
 	return &segmentPool{
 		extraConns: ampapi.NewSemaphore(extra),
-		hedgeConns: ampapi.NewSemaphore(defaultMaxGlobalHedges),
-		memBudget:  cdnhttp.NewByteBudget(defaultGlobalSegmentBudget),
+		hedgeConns: ampapi.NewSemaphore(hedges),
+		memBudget:  cdnhttp.NewByteBudget(budget),
 	}
 }
 

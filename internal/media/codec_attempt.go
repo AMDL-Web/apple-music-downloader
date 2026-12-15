@@ -29,8 +29,8 @@ func (a *codecAttempt) releaseInFlight() {
 	a.keys.end()
 }
 
-// runCodec runs one codec's fetch phase and decrypt phase, each with its own
-// retry budget, so a decrypt failure never re-downloads bytes already fetched.
+// runCodec shares fetch retries across codecs. Decrypt has its own budget
+// per codec so a decrypt failure never re-downloads bytes already fetched.
 // done reports that the item reached a terminal state (completed or skipped).
 // When fetch failed after starting a resumable transfer, failedCheckpoint names
 // the checkpoint key left behind so runCodecs can discard it if a later
@@ -75,8 +75,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 
 	// Fetch phase: acquire the still-encrypted media into the configured
 	// memory or disk backing.
-	_, fetchAttempts, fetchErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
-		return struct{}{}, r.fetch(ctx, attempt, n, set)
+	fetchCap := clampAttempts(maxAttempts) - r.fetchRetriesUsed
+	_, fetchAttempts, fetchErr := retryValue(ctx, fetchCap, retryBackoff, func(n int) (struct{}, error) {
+		return struct{}{}, r.fetch(ctx, attempt, n, fetchCap, set)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
 		operation := codecName
@@ -86,6 +87,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		d.setRetryFailure(ctx, r.reporter, item, "download", operation, failure)
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "download", codec, failure)
 	})
+	r.fetchRetriesUsed += fetchAttempts - 1
 	if attempt.skipped && fetchErr == nil {
 		r.output.release()
 		return true, "", nil
@@ -93,7 +95,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	if fetchErr != nil {
 		r.output.release()
 		if ctx.Err() == nil {
-			d.reportCodecFailed(ctx, r.reporter, r.job, *item, codec, "download", maxAttempts, fetchAttempts, fetchErr)
+			d.reportCodecFailed(ctx, r.reporter, r.job, *item, codec, "download", fetchCap, fetchAttempts, fetchErr)
 			return false, attempt.checkpointKey, fetchErr
 		}
 		return false, "", fetchErr
@@ -193,6 +195,10 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"select_ms", r.timings.selectStream.Milliseconds(),
 			"enrich_ms", r.timings.enrich.Milliseconds(),
 			"enrich_wait_ms", r.timings.enrichWait.Milliseconds(),
+			"cover_ms", r.timings.cover.Milliseconds(),
+			"lyrics_ms", r.timings.lyrics.Milliseconds(),
+			"cover_bytes", r.timings.coverBytes,
+			"cover_cache_hit", r.timings.coverCacheHit,
 			"key_wait_ms", r.timings.keyWait.Milliseconds(),
 			"download_ms", r.timings.download.Milliseconds(),
 			"decrypt_ms", r.timings.decrypt.Milliseconds(),
@@ -209,10 +215,17 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 // fetch is one attempt of a codec's fetch phase: pick the stream, take the
 // output lock, stop if the output already exists, start asynchronous cover and
 // lyrics enrichment if no earlier attempt did, then transfer.
-func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set publishStage) error {
+func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts int, set publishStage) error {
 	d, item := r.d, &r.item
 	codecName := strings.ToUpper(attempt.codec)
-	attempts := clampAttempts(r.maxAttempts())
+	// Leave full recovery enabled while retries remain. On the final try (and
+	// fallback probes), cap control-plane selection and Store/FPS key prefetch
+	// to 0 extra retries so 429s are not amplified across codecs, while keeping
+	// 1 in-place Range segment retry on the CDN media transfer.
+	selectCtx, dlCtx := ctx, ctx
+	if n == attempts {
+		selectCtx, dlCtx = withFinalAttemptCaps(ctx)
+	}
 	// When the output path does not depend on codec/quality (the default
 	// template on playlists/stations where early placement skip did not run)
 	// and an existing file would be adopted, check disk BEFORE requesting the
@@ -236,7 +249,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Selecting %s (%d/%d)", codecName, n, attempts))
 	selectStart := time.Now()
 	selectSpan := logging.BeginPerfSpan(ctx, d.logger, "select_stream", "codec", attempt.codec)
-	selected, err := d.selectEnhancedMedia(ctx, r.job, item, r.song, attempt.codec, r.reporter, set)
+	selected, err := d.selectEnhancedMedia(selectCtx, r.job, item, r.song, attempt.codec, r.reporter, set)
 	r.timings.selectStream += time.Since(selectStart)
 	if err != nil {
 		selectSpan.End("err", err.Error())
@@ -258,7 +271,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
 	attempt.checkpointKey = attempt.outPath
 	dlStart := time.Now()
-	selected, err = d.downloadSelectedEnhancedMediaWithBackend(ctx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
+	selected, err = d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
 	r.timings.download += time.Since(dlStart)
 	if err != nil {
 		return err

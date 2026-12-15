@@ -20,6 +20,7 @@ import (
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 // selectedMediaInfo is the subset of playback.EnhancedSelection the AMDL
@@ -180,10 +181,28 @@ func acquirePermitSpan(ctx context.Context, logger *slog.Logger, sem *limits.Sem
 // downloadSelectedEnhancedMedia is the enhanced codec's fetch phase: it waits
 // for the in-flight and download permits and transfers the still-encrypted
 // media, fetching the stream's keys in the background through keys once it
-// holds the in-flight permit. The in-flight permit is returned held, in
-// selected.releaseInFlight, until decryption has consumed the bytes.
+// holds the in-flight permit. The caller must release the result after
+// the codec attempt finishes, including commit and retries.
 func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
 	return d.downloadSelectedEnhancedMediaWithBackend(ctx, d.backend(), selected, codec, owner, outPath, keys, set)
+}
+
+type controlContextKey struct{}
+
+// withFinalAttemptCaps derives separate retry caps from ctx so schedule's
+// monotonic min() clamp keeps control-plane selection and Store/FPS key
+// prefetch at 0 extra retries while granting CDN segment transfers 1 retry.
+func withFinalAttemptCaps(ctx context.Context) (selectCtx, dlCtx context.Context) {
+	controlCtx := schedule.WithMaxRetries(ctx, 0)
+	transferCtx := context.WithValue(schedule.WithMaxRetries(ctx, 1), controlContextKey{}, controlCtx)
+	return controlCtx, transferCtx
+}
+
+func controlPlaneContext(ctx context.Context) context.Context {
+	if c, ok := ctx.Value(controlContextKey{}).(context.Context); ok && c != nil {
+		return c
+	}
+	return ctx
 }
 
 func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Context, backend mediaBackend, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
@@ -198,14 +217,15 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 		set(domain.ItemDownloading, fmt.Sprintf("%s download %.0f%%", codecName, p*100), downloadProgress(done, p))
 	}
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
+	pressure := d.diskController()
 	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
 	if err != nil {
 		return selectedDownloadMedia{}, err
 	}
-	keys.start(ctx, d, selected.songID, selected.info.Keys)
+	keys.startWithBackend(controlPlaneContext(ctx), backend, d, selected.songID, selected.info.Keys)
 	releaseDownload, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
 	if err != nil {
-		releaseInFlight()
+		pressure.returnPermits(nil, releaseInFlight)
 		return selectedDownloadMedia{}, err
 	}
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
@@ -213,7 +233,6 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)
 	media, err := func() (encryptedMedia, error) {
 		defer cdnWatch.stop()
-		defer releaseDownload()
 		return backend.fetch(ctx, fetchRequest{
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
 			estimatedBytes: selected.estimatedBytes,
@@ -223,8 +242,14 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	}()
 	if err != nil {
 		dlSpan.End("err", err.Error())
-		releaseInFlight()
+		pressure.returnPermits(releaseDownload, releaseInFlight)
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
+	}
+	if pressure != nil {
+		media.remuxed, releaseInFlight = pressure.downloaded(max(media.size, media.transferredBytes), releaseDownload, releaseInFlight)
+	} else {
+		media.remuxed = releaseInFlight
+		releaseDownload()
 	}
 	if media.transferredBytes > 0 {
 		dlSpan.End("bytes", media.transferredBytes)
@@ -266,6 +291,10 @@ var closedKeyPrefetchCh = func() chan struct{} {
 // keys runs or succeeded. A retry that chose a stream with other keys ends the
 // old fetch; one after a failed fetch starts it again.
 func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, keys []string) {
+	p.startWithBackend(ctx, d.backend(), d, songID, keys)
+}
+
+func (p *keyPrefetch) startWithBackend(ctx context.Context, backend mediaBackend, d *Downloader, songID string, keys []string) {
 	if len(keys) == 0 || (p.stop != nil && slices.Equal(p.keys, keys) && !p.failed.Load()) {
 		return
 	}
@@ -274,7 +303,10 @@ func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, k
 	failed, warmed := new(atomic.Bool), new(atomic.Bool)
 	done := make(chan struct{})
 	p.keys, p.stop, p.failed, p.warmed, p.done = keys, cancel, failed, warmed, done
-	backend, log := d.backend(), logging.FromContext(ctx, d.logger)
+	if backend == nil {
+		backend = d.backend()
+	}
+	log := logging.FromContext(ctx, d.logger)
 	go func() {
 		defer close(done)
 		span := logging.BeginPerfSpan(ctx, log, "prefetch_keys")
@@ -371,7 +403,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 				defer cleanupStaged()
 				set(domain.ItemRemuxing, "remuxing", decryptFrac(1))
 				set(domain.ItemRemuxing, "remuxed", markRemuxed)
-				selected.release()
+				if selected.remuxed != nil {
+					selected.remuxed()
+				}
 				return d.finalizeTrackOutput(ctx, backend, trackOutput{
 					job: job, item: item, reporter: reporter, song: song, codec: codec,
 					quality:     qualityLabel(selected.info),
@@ -481,7 +515,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		return err
 	}
 	set(domain.ItemRemuxing, "remuxed", markRemuxed)
-	selected.release()
+	if selected.remuxed != nil {
+		selected.remuxed()
+	}
 
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: codec,

@@ -7,6 +7,7 @@ import (
 
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/limits"
 )
 
 // JobMetadata is the display metadata prefetched for a queued run before a
@@ -112,6 +113,9 @@ type prefetchEntry struct {
 // untried queued jobs in claim order. It reports true when more untried queued
 // jobs remain and the caller should immediately run another pass.
 func (m *Manager) prefetchQueued(ctx context.Context) bool {
+	// Untagged requests outrank every download. Queue previews are
+	// speculative; a run joining a shared catalog read promotes it.
+	ctx = limits.WithPriority(ctx, limits.BackgroundPriority)
 	catalog := m.catalogReads()
 	metaCatalog, ok := catalog.(JobMetadataCatalog)
 	if !ok {

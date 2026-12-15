@@ -1224,6 +1224,38 @@ test('workflows: issue-intake and do-not-merge guard upstream job results and bu
   assert.match(relCbBlock, /publish\.mjs/);
   assert.match(relCbBlock, /--mode release/);
   assert.match(relCbBlock, /--tag "\$VERSION"/);
+
+  // release.yml publishes GitHub Releases and packaging commits as lyjw131[bot],
+  // and on:release listeners skip lyjw131[bot] events to prevent duplicate runs
+  const relPublishIdx = releaseYml.indexOf('\n  publish:\n');
+  const relPackagingIdx = releaseYml.indexOf('\n  packaging:\n');
+  const relDockerIdx = releaseYml.indexOf('\n  docker:\n');
+  assert.ok(relPublishIdx > 0 && relPackagingIdx > relPublishIdx && relDockerIdx > relPackagingIdx);
+  const relPublishBlock = releaseYml.slice(relPublishIdx, relPackagingIdx);
+  assert.match(relPublishBlock, /permissions:\n\s+contents:\s*read\b/);
+  assert.match(relPublishBlock, /uses:\s*actions\/create-github-app-token@v3/);
+  assert.match(relPublishBlock, /client-id:\s*Iv23liSmKTDKh0bxIfzB/);
+  assert.match(relPublishBlock, /private-key:\s*\$\{\{\s*secrets\.BOT_PRIVATE_KEY\s*\}\}/);
+  assert.match(relPublishBlock, /permission-contents:\s*write/);
+  assert.match(relPublishBlock, /GH_TOKEN:\s*\$\{\{\s*steps\.app\.outputs\.token\s*\}\}/);
+  assert.doesNotMatch(relPublishBlock, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+
+  const relPackagingBlock = releaseYml.slice(relPackagingIdx, relDockerIdx);
+  assert.match(relPackagingBlock, /user\.name='lyjw131\[bot\]'/);
+  assert.match(relPackagingBlock, /user\.email='338272049\+lyjw131\[bot\]@users\.noreply\.github\.com'/);
+  assert.doesNotMatch(relPackagingBlock, /github-actions\[bot\]/);
+
+  const dockerYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'docker-publish.yml'), 'utf8');
+  assert.match(
+    dockerYml,
+    /if:\s*\$\{\{\s*github\.event_name != 'release' \|\| github\.event\.sender\.login != 'lyjw131\[bot\]'\s*\}\}/,
+    'docker-publish.yml must skip on:release events published by lyjw131[bot] because release.yml invokes it via workflow_call',
+  );
+  assert.match(
+    releaseCbBlock,
+    /github\.event\.sender\.login != 'lyjw131\[bot\]'/,
+    'issue-intake.yml release_callback must skip on:release events published by lyjw131[bot] to avoid racing with release.yml issue_release_callback',
+  );
 });
 
 test('publish: release callback dry-run preview, idempotent rerun, tag verification, PR auth error, and release lookup', async () => {

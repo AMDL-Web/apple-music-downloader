@@ -329,6 +329,17 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLine(tt, "legacy-step2-sub", locales.SetupUpgradeStepConfirmSub(), 13.5, 1.55)
 			assertOneLine(tt, "legacy-step2-dir", locales.SetupUpgradeWrapperDirSub(), 13, 1.55)
 
+			// 1e. First-visit Beta WASM console welcome screen.
+			a.BrowserConsole = true
+			a.SwitchToClassicConsole = func() {}
+			a.OpenWASMConsoleWelcome(true)
+			tt.Frame()
+			for _, f := range wasmWelcomeHighlightFacts() {
+				assertOneLine(tt, "wasm-welcome-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+			a.BrowserConsole = false
+			a.SwitchToClassicConsole = nil
+
 			// --- 2. Settings screens (Migrations + all configField helps) ---
 			sa, _ := newTestApp(remoteSettings())
 			sa.Store.Server.Read = time.Now()
@@ -435,15 +446,22 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("sync-guide-continue", locales.SyncGuideContinueOldDesc(), 428, 12, 1.45)
 
 			// --- 5. Account Notices & Storage Advice Cards (742px / 738px, fs 12) ---
+			assertOneLineInBox("remote-wrapper-paused-detail", locales.RemoteWrapperPausedDetail(), 520, 11.5, 1.45)
 			assertOneLineInBox("account-notice-limit", locales.AccountNoticeDeviceLimit(), 742, 12, 1.45)
 			assertOneLineInBox("account-notice-login", locales.AccountNoticeNeedsLogin(), 742, 12, 1.45)
 			for name, txt := range map[string]string{
-				"storage-same-disk":    locales.StorageSameDiskBody(),
-				"storage-same-fs":      locales.StorageSameFSBody(),
-				"storage-keep-network": locales.StorageKeepNetworkTempBody(),
-				"storage-keep-fast":    locales.StorageKeepFastTempBody(),
-				"storage-move-dl":      locales.StorageMoveToDownloadsBody(),
-				"storage-untested":     locales.StorageUntestedBody(),
+				"storage-same-disk":           locales.StorageSameDiskBody(),
+				"storage-same-fs":             locales.StorageSameFSBody(),
+				"storage-keep-network":        locales.StorageKeepNetworkTempBody(),
+				"storage-keep-fast":           locales.StorageKeepFastTempBody(),
+				"storage-move-dl":             locales.StorageMoveToDownloadsBody(),
+				"storage-untested":            locales.StorageUntestedBody(),
+				"settings-wasm-beta":          locales.SettingsWebConsoleBetaHelp(),
+				"settings-notify-web-granted": locales.SettingsNotifyWebGrantedHelp(),
+				"settings-notify-web-prompt":  locales.SettingsNotifyWebPromptHelp(),
+				"settings-notify-web-denied":  locales.SettingsNotifyWebDeniedHelp(),
+				"settings-notify-web-insec":   locales.SettingsNotifyWebInsecureHelp(),
+				"settings-notify-web-unsup":   locales.SettingsNotifyWebUnsupportedHelp(),
 			} {
 				assertOneLineInBox(name, txt, 738, 12, 1.45)
 			}

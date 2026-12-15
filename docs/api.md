@@ -101,7 +101,8 @@ Returns what is running and what it has to work with:
   `catalog.default_storefront` key (used while no account is known). The API refuses a
   link without a storefront in its path (`invalid_url`); a client that accepts such links, like the
   web console, completes them with this value. Search, artist albums and the album page default to it.
-- `jobs`: `workers` (`download.max_running_jobs` at startup), `active`, `queue_depth` of
+- `jobs`: `workers` (the startup ceiling `download.max_running_jobs`, not the
+  [adaptive admission window](download-pipeline.md#concurrency)), `active`, `queue_depth` of
   `queue_capacity` (a full queue rejects submissions with `queue_full`), and
   `recovery_backlog`, the jobs resumed at startup that still wait for a worker (they do
   not take queue slots and run in queue order like any other job).
@@ -400,8 +401,9 @@ carries a suffix such as ` [EC3 768Kbps]`. Each slot has `audio_state` (`pending
 landed (`codec`, `quality_label`, `bit_depth`, `sample_rate`, `bitrate`, `file_size`), the
 absolute `path`, `failures`, `next_attempt_at`, `last_error` and `last_job_id`.
 
-**Retries.** Inside a run, `download.max_attempts` bounds the tries of each operation. A
-run that ends a slot failed counts a failure and the scheduler queues a new run (trigger
+**Retries.** Inside a run, `download.max_attempts` bounds the tries of each operation.
+Each codec gets one initial fetch, and all codecs on the same track share the remaining
+fetch retries. Decrypt attempts count separately for each codec. A run that ends a slot failed counts a failure and the scheduler queues a new run (trigger
 `retry`) 30 minutes later, then each wait four times the last; after
 `download.give_up_after_runs` (default 3) the slot is `given_up` until a reset. An error
 that cannot pass gives up at once. A track its storefront stops listing, and a
@@ -735,6 +737,11 @@ Event types (the `EventType` enum in the spec; Go constants in `internal/domain`
 | Records | `record_changed`: a record changed outside its runs (paused, resumed, reset, added to, asked for again, deleted, files found missing); its `job_id` is empty, its payload is `{resource_kind, resource_id}`, and a record keeps only its latest one |
 | Other | `standalone_cover_failed` |
 | Not emitted since 2.0 | `job_retried`, `item_overwrite`: a retry is a new job; they stay so 1.x history decodes |
+
+A `load_balanced` summary appears only when multiple local accounts served requests
+or a cross-region request succeeded. It includes `primary_requests`, `cross_region_requests`,
+`cross_region_refusals` and `cache_hits`. Each of `cache_hits.m3u8`, `cache_hits.webplayback`
+and `cache_hits.key` contains `memory` and `disk` counts. Cache hits alone produce no activity event.
 
 A retry inside a codec attempt is an `operation_*` event whose `phase` is the codec.
 `job_deleted` and `motion_artwork_resolved` have no payload. Only the list-level

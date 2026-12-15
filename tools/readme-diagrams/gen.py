@@ -165,8 +165,8 @@ def track():
             "decrypt phase (decrypt in-process with amcore-hiro-go/fairplay hardware AES, stream straight into the pure-Go "
             "progressive M4A muxer with head free reservation and inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, "
             "pure-Go container layout verification when check_integrity is on, zero-copy faststart "
-            "head-moov tag with 16 KiB free padding, move into downloads_dir). Each phase has its own download.max_attempts "
-            "budget; when one runs out the next codec is tried. End states: completed, skipped_existing, "
+            "head-moov tag with 16 KiB free padding, move into downloads_dir). Each codec gets one fetch. "
+            "Fetch retries are shared across codecs, with separate decrypt attempts per codec. End states: completed, skipped_existing, "
             "failed and cancelled.")
     s.heading = "one track, from link to file (pure Go)"
     s.legend(30, 56, 960, [("resolve", "start"), ("choose", "check"), ("fetch & decrypt", "draw"),
@@ -179,7 +179,7 @@ def track():
 
     # regions
     s.group(36, 296, 790, 1170, "For each codec: quality_priority, then aac-lc")
-    s.group(270, 356, 545, 474, "Fetch phase, max_attempts tries")
+    s.group(270, 356, 545, 474, "Fetch phase, retries shared across codecs")
     s.group(270, 898, 545, 550, "Decrypt & mux phase, max_attempts tries")
 
     B = s.node(MX, 406, "Choosing a manifest", "check")

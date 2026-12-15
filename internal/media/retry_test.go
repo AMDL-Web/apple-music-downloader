@@ -3,9 +3,17 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/config"
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 func TestRetryValueRetriesThenSucceeds(t *testing.T) {
@@ -97,4 +105,142 @@ func TestRetryBackoffAddsBoundedJitter(t *testing.T) {
 			t.Fatalf("attempt %d backoff=%s, want [%s,%s]", attempt+1, got, base, base+base/2)
 		}
 	}
+}
+
+type retryProbeBackend struct {
+	mediaBackend
+	firstErr error
+	calls    []string
+}
+
+func (b *retryProbeBackend) fetch(ctx context.Context, req fetchRequest, _ transferProgress) (encryptedMedia, error) {
+	label := req.codec
+	if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+		label += fmt.Sprintf("/cap=%d", limit)
+	}
+	b.calls = append(b.calls, label)
+	if req.codec == "aac" {
+		return encryptedMedia{}, b.firstErr
+	}
+	return encryptedMedia{}, context.DeadlineExceeded
+}
+
+func TestTrackFetchRetryBudget(t *testing.T) {
+	t.Parallel()
+	fullFallback := []string{"aac", "he", "he", "he/cap=1"}
+	fastFallback := []string{"aac", "aac", "aac/cap=1", "he/cap=1"}
+	for _, tc := range []struct {
+		name     string
+		firstErr error
+		want     []string
+	}{
+		{"missing codec", codecNotFoundError{Codec: "aac"}, fullFallback},
+		{"missing song", &ampapi.RequestError{StatusCode: 404}, fullFallback},
+		{"regional refusal", amcore.ErrRegionalUnavailable, fullFallback},
+		{"service unavailable", &ampapi.RequestError{StatusCode: 503}, fastFallback},
+		{"timeout", context.DeadlineExceeded, fastFallback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cfg := simulateConfig(t)
+				cfg.Download.MaxAttempts = 3
+				cfg.Download.EmbedCover = false
+				d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+				run := newOutputRun(d, newStoreReporter(), false)
+				run.song = applemusic.Song{ID: "s1", Name: "Song"}
+				backend := &retryProbeBackend{mediaBackend: run.media, firstErr: tc.firstErr}
+				run.media = backend
+				err := run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context()))
+				if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(backend.calls, tc.want) {
+					t.Fatalf("fetches = %v, err = %v, want %v and timeout", backend.calls, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestTrackFetchSplitsSelectAndDownloadRetryCapsOnFinalAttempt(t *testing.T) {
+	t.Parallel()
+	var selectCaps []int
+	w := fakeDownloaderWrapper{
+		m3u8Hook: func(ctx context.Context, _ string) (string, error) {
+			if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+				selectCaps = append(selectCaps, limit)
+			} else {
+				selectCaps = append(selectCaps, -1)
+			}
+			return "", errors.New("manifest failed")
+		},
+	}
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	cfg.Download.EmbedCover = false
+	d := newTestDownloader(&Downloader{cfg: cfg, wrapper: w, logger: discardLogger()})
+	run := newOutputRun(d, newStoreReporter(), false)
+	run.song = applemusic.Song{ID: "s-cap", Name: "Song", EnhancedHLS: "https://hls.test/master.m3u8"}
+	if err := run.runCodecs(t.Context(), []string{"alac"}, run.stageSetter(t.Context())); err == nil {
+		t.Fatal("expected manifest failure error")
+	}
+	if !slices.Equal(selectCaps, []int{0}) {
+		t.Fatalf("control-plane select retry caps = %v, want [0] on final attempt", selectCaps)
+	}
+
+	// Verify Store/FPS key prefetch keeps cap=0 while CDN media transfer gets cap=1.
+	keyCapCh := make(chan int, 1)
+	var fetchCap int
+	base := newOutputRun(d, newStoreReporter(), false).media
+	probe := &finalAttemptKeyAndTransferProbe{
+		mediaBackend: base,
+		onPrefetchKeys: func(ctx context.Context) {
+			if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+				keyCapCh <- limit
+			} else {
+				keyCapCh <- -1
+			}
+		},
+		onFetch: func(ctx context.Context) {
+			if limit, ok := schedule.MaxRetriesFromContext(ctx); ok {
+				fetchCap = limit
+			} else {
+				fetchCap = -1
+			}
+		},
+	}
+	var keys keyPrefetch
+	defer keys.end()
+	_, dlCtx := withFinalAttemptCaps(t.Context())
+	_, _ = d.downloadSelectedEnhancedMediaWithBackend(
+		dlCtx,
+		probe,
+		selectedDownloadMedia{
+			songID: "s-cap",
+			info:   selectedMediaInfo{MediaURI: "https://cdn.test/seg.mp4", Keys: []string{"skd://itunes.apple.com/P1/s1/e1"}},
+		},
+		"alac",
+		"owner-1",
+		t.TempDir()+"/out.m4a",
+		&keys,
+		run.stageSetter(t.Context()),
+	)
+	gotKeyCap := <-keyCapCh
+	if gotKeyCap != 0 || fetchCap != 1 {
+		t.Fatalf("final attempt caps: keyPrefetch=%d transfer=%d, want 0 and 1", gotKeyCap, fetchCap)
+	}
+}
+
+type finalAttemptKeyAndTransferProbe struct {
+	mediaBackend
+	onPrefetchKeys func(context.Context)
+	onFetch        func(context.Context)
+}
+
+func (p *finalAttemptKeyAndTransferProbe) prefetchKeys(ctx context.Context, _ string, _ []string) (bool, error) {
+	p.onPrefetchKeys(ctx)
+	return false, errors.New("fps 429")
+}
+
+func (p *finalAttemptKeyAndTransferProbe) fetch(ctx context.Context, _ fetchRequest, _ transferProgress) (encryptedMedia, error) {
+	p.onFetch(ctx)
+	return encryptedMedia{}, errors.New("stop after probe")
 }

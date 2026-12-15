@@ -201,7 +201,9 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 		cancel(nil)
 		m.mu.Lock()
 		delete(m.cancels, jobID)
+		delete(m.remaining, jobID)
 		m.mu.Unlock()
+		m.wake.broadcast()
 		m.wakeStreams(jobID)
 		if job.ResourceID != "" {
 			m.pickWake.broadcast()

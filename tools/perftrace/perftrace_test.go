@@ -59,13 +59,40 @@ func TestParseAPILogsJSONAndNDJSON(t *testing.T) {
 		t.Fatalf("unexpected parsed API spans: %+v", parsed.Spans)
 	}
 
-	ndjson := `{"sequence":1,"level":"debug","message":"perf span","attributes":{"stage":"tag","start_ns":1000,"end_ns":3000000,"dur_ms":2.999,"job_id":"job_b","item_id":"item_b"}}` + "\n"
+	ndjson := `{"sequence":1,"level":"debug","message":"perf span","attributes":{"stage":"tag","start_ns":1000,"end_ns":3000000,"dur_ms":2.999,"job_id":"job_b","item_id":"item_b"}}` + "\n" +
+		`{"sequence":2,"level":"debug","message":"track timings","attributes":{"job_id":"job_b","item_id":"item_b","adam_id":"99","total_ms":4200,"enrich_ms":3800,"enrich_wait_ms":1200,"cover_ms":950,"lyrics_ms":3800,"cover_bytes":17904211,"cover_cache_hit":true}}` + "\n"
 	parsed2, err := parseInput(strings.NewReader(ndjson))
 	if err != nil {
 		t.Fatalf("parseInput NDJSON: %v", err)
 	}
 	if len(parsed2.Spans) != 1 || parsed2.Spans[0].Stage != "tag" {
 		t.Fatalf("unexpected NDJSON spans: %+v", parsed2.Spans)
+	}
+	if len(parsed2.Timings) != 1 {
+		t.Fatalf("got %d NDJSON timings, want 1", len(parsed2.Timings))
+	}
+	tt := parsed2.Timings[0]
+	if tt.EnrichMS != 3800 || tt.EnrichWaitMS != 1200 || tt.CoverMS != 950 || tt.LyricsMS != 3800 || tt.CoverBytes != 17904211 || !tt.CoverCacheHit {
+		t.Fatalf("unexpected enrich breakdown in NDJSON timing: %+v", tt)
+	}
+
+	// Text slog format with and without the new enrich breakdown fields.
+	textSample := strings.Join([]string{
+		`time=2026-12-15T00:00:01Z level=DEBUG msg="track timings" job_id=job_old item_id=i1 total_ms=500 enrich_ms=120 enrich_wait_ms=0`,
+		`time=2026-12-15T00:00:02Z level=DEBUG msg="track timings" job_id=job_new item_id=i2 total_ms=900 enrich_ms=400 enrich_wait_ms=50 cover_ms=10 lyrics_ms=400 cover_bytes=12345 cover_cache_hit=true`,
+	}, "\n")
+	parsed3, err := parseInput(strings.NewReader(textSample))
+	if err != nil {
+		t.Fatalf("parseInput text enrich timings: %v", err)
+	}
+	if len(parsed3.Timings) != 2 {
+		t.Fatalf("got %d text timings, want 2", len(parsed3.Timings))
+	}
+	if parsed3.Timings[0].CoverMS != 0 || parsed3.Timings[0].LyricsMS != 0 || parsed3.Timings[0].CoverCacheHit {
+		t.Fatalf("legacy timing should zero-fill new fields: %+v", parsed3.Timings[0])
+	}
+	if parsed3.Timings[1].CoverMS != 10 || parsed3.Timings[1].LyricsMS != 400 || parsed3.Timings[1].CoverBytes != 12345 || !parsed3.Timings[1].CoverCacheHit {
+		t.Fatalf("text timing missing enrich breakdown: %+v", parsed3.Timings[1])
 	}
 }
 

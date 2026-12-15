@@ -1,16 +1,18 @@
 package media
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/limits"
 	"amdl/internal/logging"
-	"amdl/internal/sysproc"
 )
 
 type coverCacheKey struct {
@@ -39,13 +41,12 @@ type coverFetcher interface {
 }
 
 const (
-	defaultCoverCacheBytes     int64 = 24 << 20
+	defaultCoverCacheBytes     int64 = 64 << 20
 	constrainedCoverCacheBytes int64 = 12 << 20
-	constrainedCgroupThreshold int64 = 768 << 20
 )
 
 func coverCacheLimitBytes() int64 {
-	if limit, ok := sysproc.CgroupMemoryLimit(); ok && limit <= constrainedCgroupThreshold {
+	if limits.ConstrainedMemory() {
 		return constrainedCoverCacheBytes
 	}
 	return defaultCoverCacheBytes
@@ -162,6 +163,9 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey, cacheable 
 			}
 			data, err := pending.data, pending.err
 			c.mu.Unlock()
+			if err == nil {
+				markCoverCacheHit(ctx)
+			}
 			return data, err
 		}
 		if cacheable {
@@ -186,6 +190,26 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey, cacheable 
 }
 
 type coverCacheObserverKey struct{}
+
+type coverCacheHitKey struct{}
+
+// withCoverCacheHitTracker attaches a boolean flag that coverCache sets to true
+// when fetchOne returns directly from a completed LRU entry.
+func withCoverCacheHitTracker(ctx context.Context, hit *atomic.Bool) context.Context {
+	if hit == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, coverCacheHitKey{}, hit)
+}
+
+func markCoverCacheHit(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if hit, ok := ctx.Value(coverCacheHitKey{}).(*atomic.Bool); ok && hit != nil {
+		hit.Store(true)
+	}
+}
 
 // withCoverCacheObserver attaches a per-waiter CoverEvent callback that
 // receives live slow-edge hedge/retry/timeout notifications even when the
@@ -250,12 +274,18 @@ func (c *coverCache) runFetch(fetchCtx context.Context, pending *coverCacheResul
 		c.broadcastEvent(pending, ev)
 	})
 	data, err := c.fetcher.FetchCover(hookedCtx, []string{pending.key.url}, pending.key.format, pending.key.size)
+	if err == nil && len(data) > 0 && cap(data)-len(data) > len(data)>>3 {
+		// Trim excess backing capacity (e.g. from bytes.Buffer doubling) before
+		// retaining or sharing the immutable artwork bytes.
+		data = bytes.Clone(data)
+	}
 	c.mu.Lock()
 	pending.data = data
 	pending.err = err
 	pending.complete = true
 	pending.listeners = nil
-	if err != nil || !pending.cacheable {
+	fitsCache := err == nil && pending.cacheable && int64(len(data)) <= c.maxBytes
+	if !fitsCache {
 		if c.results[pending.key] == pending {
 			delete(c.results, pending.key)
 		}
@@ -467,23 +497,31 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 	for _, urls := range candidates {
 		// Pre-register the primary cover key synchronously so an immediate
 		// peekOrWaitSize call never misses an in-flight T=0ms prefetch due to
-		// goroutine scheduling latency.
+		// goroutine scheduling latency. Once registered, launch runFetch
+		// unconditionally so any track joining pending before prefetchCtx
+		// cancels never hangs waiting on an unstarted fetch; refcount cleanup
+		// in wait() still cancels the fetch when no waiters remain.
 		primaryKey := coverCacheKey{url: urls[0], format: format, size: size}
 		var (
 			pending  *coverCacheResult
 			fetchCtx context.Context
 		)
-		d.covers.mu.Lock()
-		if _, exists := d.covers.results[primaryKey]; !exists {
-			var cancelFetch context.CancelFunc
-			fetchCtx, cancelFetch = context.WithCancel(context.WithoutCancel(prefetchCtx))
-			pending = &coverCacheResult{key: primaryKey, done: make(chan struct{}), cancel: cancelFetch, waiters: 1, cacheable: true}
-			d.covers.results[primaryKey] = pending
+		if prefetchCtx.Err() == nil {
+			d.covers.mu.Lock()
+			if _, exists := d.covers.results[primaryKey]; !exists {
+				var cancelFetch context.CancelFunc
+				fetchCtx, cancelFetch = context.WithCancel(context.WithoutCancel(prefetchCtx))
+				pending = &coverCacheResult{key: primaryKey, done: make(chan struct{}), cancel: cancelFetch, waiters: 1, cacheable: true}
+				d.covers.results[primaryKey] = pending
+			}
+			d.covers.mu.Unlock()
+			if pending != nil {
+				go d.covers.runFetch(fetchCtx, pending)
+			}
 		}
-		d.covers.mu.Unlock()
 
 		wg.Add(1)
-		go func(urls []string, pending *coverCacheResult, fetchCtx context.Context) {
+		go func(urls []string, pending *coverCacheResult) {
 			defer wg.Done()
 			span := logging.BeginPerfSpan(prefetchCtx, log, "prefetch_cover")
 			var (
@@ -491,22 +529,8 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 				err  error
 			)
 			if pending != nil {
-				if prefetchCtx.Err() != nil {
-					d.covers.mu.Lock()
-					pending.waiters--
-					if pending.waiters == 0 && !pending.complete {
-						if d.covers.results[pending.key] == pending {
-							delete(d.covers.results, pending.key)
-						}
-						pending.cancel()
-					}
-					d.covers.mu.Unlock()
-					span.End("err", prefetchCtx.Err().Error())
-					return
-				}
 				budgetCtx, cancelBudget := context.WithTimeout(prefetchCtx, budget)
 				defer cancelBudget()
-				go d.covers.runFetch(fetchCtx, pending)
 				data, err = d.covers.wait(budgetCtx, pending, 0)
 				if err != nil && len(urls) > 1 && prefetchCtx.Err() == nil {
 					data, err = d.fetchCover(prefetchCtx, urls[1:], format, size)
@@ -519,7 +543,7 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 				return
 			}
 			span.End("bytes", len(data))
-		}(urls, pending, fetchCtx)
+		}(urls, pending)
 	}
 	return func() {
 		cancel()

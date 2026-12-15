@@ -37,6 +37,7 @@ import {
 import { punctuated } from '../lib/format.js';
 import { settingsSection, settingsField, settingsTool, settingsHash, parseHash, buildHash } from '../lib/route.js';
 import { useApp, Notice, LinkButton } from '../ui/components.js';
+import { WasmConsoleCard } from '../ui/wasm-console.js';
 import { ConfirmDialog, isDialogOpen } from '../ui/dialogs.js';
 import { focusField } from '../ui/field-focus.js';
 import { SectionBody, groupDomId } from './settings-section.js';
@@ -453,7 +454,7 @@ export function SettingsPage({ route }) {
 
   const faultKeys = saveError ? FIELD_KEYS.filter((k) => saveError.fields[k]) : [];
   let main;
-  if (listView) main = html`<${SettingsList} dirty=${dirtySections} invalid=${errorSections} views=${views} summaries=${summaries} />`;
+  if (listView) main = html`<${SettingsList} dirty=${dirtySections} invalid=${errorSections} views=${views} summaries=${summaries} /><${WasmConsoleCard} />`;
   else if (boardView) main = html`<${SettingsBoard} views=${views} />`;
   else
     main = html`${phone ? html`<${SettingsBack} />` : null}

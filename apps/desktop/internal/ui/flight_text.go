@@ -107,22 +107,40 @@ func (a *App) evalDestReg(d *flightDestReg) {
 			return
 		}
 		f.paired[d.part] = morphs
-		f.texts[d.part] = ft
-		if d.part == partTitle {
-			if w, ok := wordMorphWith(a.uiCtx(), src, d.span, dst); ok {
-				f.words[d.part] = w
-				return
+		if src.text == d.text {
+			switch d.part {
+			case partArtist:
+				ft.resizeArtist = artistNeedsCopy(src, ft)
+				ft.advance = textAdvance{src.box.W, dst.W}
+				if ft.resizeArtist {
+					f.own[d.part] = false
+					// A clipped box measures available room, not tracking.
+					c := a.uiCtx()
+					ft.advance = textAdvance{
+						c.ShapeText(src.text, style.FontSize(src.size), 0).Width,
+						c.ShapeText(src.text, style.FontSize(ft.size), 0).Width,
+					}
+				}
+			case partTitle:
+				// A title stretches to fill its column. Only fit the actual
+				// glyph run, and leave wrapping/ellipsis to the existing paths.
+				c := a.uiCtx()
+				from := c.ShapeText(src.text, displayStyleFor(src.text, src.size), 0)
+				to := c.ShapeText(d.text, displayStyleFor(d.text, d.size), 0)
+				if len(from.Lines) == 1 && len(to.Lines) == 1 && from.Width <= src.box.W && to.Width <= dst.W {
+					ft.advance = textAdvance{from.Width, to.Width}
+				} else if w, ok := wordMorphWith(c, src, d.span, dst); ok {
+					f.words[d.part] = w
+				}
 			}
 		}
-		if d.part == partArtist && src.text == d.text && artistNeedsCopy(src, ft) {
-			f.own[d.part] = false
-		}
+		f.texts[d.part] = ft
 	}
 }
 
 // artistNeedsCopy reports whether a morphing artist text must stay on the
-// dynamically resized source copy because either endpoint is ellipsized. When
-// neither endpoint is truncated, partArtist follows the standard textSwap
+// dynamically resized copy because either endpoint is ellipsized. When
+// neither endpoint is truncated, partArtist follows the word-flight midpoint
 // handoff so native 15pt/17pt glyphs swap mid-flight instead of popping at
 // rest or on the first close frame.
 func artistNeedsCopy(src flightSrc, dst flightText) bool {
@@ -139,24 +157,25 @@ func artistNeedsCopy(src flightSrc, dst flightText) bool {
 
 // textFlightPose builds the LivePose transform for a flying/morphing text at
 // offset (dx, dy) and scale sc over a box of width span. Once sc enters MyGo's
-// rasterscale unscaled() slack (~0.43%) and contributes less than half a DIP
-// across the text, it drops Scale to 1 and integer-aligns the residual
-// translation so MyGo does not drop glyph supersampling and bilinear-blur the
-// 1x glyph atlas on the final landing frames.
-func textFlightPose(dx, dy, sc, span float32) style.Transform {
+// rasterscale unscaled() slack (~0.43%) and contributes less than half a
+// physical pixel, align the residual translation to the device grid. Rounding
+// whole DIPs instead makes slow landing frames jump two pixels at 2x.
+func textFlightPose(c *ui.Context, dx, dy, sc, span float32) style.Transform {
 	if sc == 0 {
 		sc = 1
 	}
 	ds := math.Abs(float64(sc - 1))
-	if ds < 0.0043 && ds*float64(max(span, 1)) < 0.5 {
-		sc = 1
-	}
-	if sc == 1 {
-		rx, ry := float32(math.Round(float64(dx))), float32(math.Round(float64(dy)))
-		if rx == 0 && ry == 0 {
-			return style.Transform{}
+	if ds < 0.0043 {
+		px := float32(1)
+		if c != nil {
+			px = c.Scale().Get() * c.Zoom()
 		}
-		return style.Transform{X: rx, Y: ry}
+		if ds*float64(max(span, 1)*px) < 0.5 {
+			return style.Transform{
+				X: float32(math.Round(float64(dx*px))) / px,
+				Y: float32(math.Round(float64(dy*px))) / px,
+			}
+		}
 	}
 	return style.Transform{
 		X:       dx,
@@ -165,6 +184,26 @@ func textFlightPose(dx, dy, sc, span float32) style.Transform {
 		OriginX: style.Frac(0),
 		OriginY: style.Frac(0),
 	}
+}
+
+// Both native layers must trace the same edges across the handoff. Optical
+// tracking means a 15pt name scaled by 17/15 need not be as wide as at 17pt.
+func morphTextPose(c *ui.Context, src flightSrc, dst flightText, t float32, useDst bool) style.Transform {
+	box, size := src.box, src.size
+	if useDst {
+		box, size = dst.box, dst.size
+	}
+	sc := float32(1)
+	if size > 0 {
+		sc = lerp(src.size, dst.size, t) / size
+	}
+	dx := lerp(src.box.X, dst.box.X, t) - box.X
+	dy := lerp(src.box.Y, dst.box.Y, t) - box.Y
+	pose := textFlightPose(c, dx, dy, sc, max(box.W, box.H))
+	if dst.advance.valid() && pose.Scale != 0 {
+		pose.ScaleX = dst.advance.scale(t, useDst) / sc
+	}
+	return pose
 }
 
 // updateTextOwnLines updates f.own[part] for morphing texts using the current
@@ -177,21 +216,16 @@ func (a *App) updateTextOwnLines() {
 		if d.kind != destText || f.paired[d.part] != morphs {
 			continue
 		}
-		if f.words[d.part] != nil {
+		if f.texts[d.part].resizeArtist {
+			continue
+		}
+		if f.words[d.part] != nil || f.texts[d.part].advance.valid() {
 			if in && t >= 0.5 || !in && t <= 0.5 {
 				f.own[d.part] = in
 			}
 			continue
 		}
 		src := f.src[d.part]
-		if d.part == partArtist && src.text == d.text {
-			if artistNeedsCopy(src, f.texts[d.part]) {
-				f.own[d.part] = false
-			} else if in && t >= 1-textSwap || !in && t <= textSwap {
-				f.own[d.part] = in
-			}
-			continue
-		}
 		dst := f.texts[d.part].box
 		if dst.W <= 0 || src.size <= 0 || d.size <= 0 {
 			continue
@@ -463,19 +497,17 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func
 				if (part == partTitle || part == partArtist) && size > 0 {
 					sc = lerp(src.size/size, 1, t)
 				}
-				return textFlightPose(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y, sc, max(dst.W, dst.H))
+				return textFlightPose(c, lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y, sc, max(dst.W, dst.H))
 			case morphs:
 				if f.words[part] != nil || !f.own[part] {
 					return style.Transform{}
 				}
 				src := f.src[part]
-				dst := f.texts[part].box
-				if !src.ok || dst.W <= 0 || size <= 0 {
+				dst := f.texts[part]
+				if !src.ok || dst.box.W <= 0 || size <= 0 {
 					return style.Transform{}
 				}
-				t := f.travel()
-				sc := lerp(src.size/size, 1, t)
-				return textFlightPose(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y, sc, max(dst.W, dst.H))
+				return morphTextPose(c, src, dst, f.travel(), true)
 			default:
 				return style.Transform{}
 			}

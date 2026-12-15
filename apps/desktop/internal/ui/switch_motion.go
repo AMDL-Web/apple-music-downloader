@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -28,8 +29,16 @@ const (
 	stageSwitchCaptureWindow = 360 * time.Millisecond
 	switchSlideOffset        = float32(14)
 	switchSlideMinAlpha      = float32(0.30)
-	searchSwitchBlur         = float32(6)
 )
+
+// searchSwitchBlur is disabled on js/wasm where dynamic per-frame blur radii
+// trigger WebGL2 offscreen FBO reallocations and synchronous GPU stalls.
+var searchSwitchBlur = func() float32 {
+	if runtime.GOOS == "js" {
+		return 0
+	}
+	return 6
+}()
 
 var (
 	switchOut       = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
