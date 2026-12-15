@@ -313,6 +313,10 @@ func (a *App) fieldRow(f *configField) {
 				})
 				if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 					a.folderState(f.key)
+				} else if f.key == mediaCDNAutoKey {
+					ui.Text(a.mediaCDNAutoHelp).Tooltip(a.mediaCDNAutoHelp).Style(
+						style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45),
+						style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				} else if f.helpValFn != nil {
 					ui.Text(func() string {
 						return f.helpValFn(a.configVal(f.key))
@@ -827,11 +831,13 @@ func (a *App) pathField(f *configField, off func() bool) {
 			a.templateVariables(f, in, off)
 		}
 		type pathBtnsKey struct {
-			isOff     bool
-			testing   bool
-			showApply bool
-			showRev   bool
-			choose    bool
+			isOff      bool
+			testing    bool
+			cdnOptOpen bool
+			cdnOptRun  bool
+			showApply  bool
+			showRev    bool
+			choose     bool
 		}
 		ui.DynamicOn(func() pathBtnsKey {
 			_ = a.sig.revConfig.Get()
@@ -840,15 +846,46 @@ func (a *App) pathField(f *configField, off func() bool) {
 			draft, edited := e.text[f.key]
 			_, refused := cf.Refused[f.key]
 			return pathBtnsKey{
-				isOff:     off(),
-				testing:   f.probeTarget != "" && cf.Probes[f.key].Testing,
-				showApply: f.confirm && edited && draft != saved,
-				showRev:   refused && !edited,
-				choose:    f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
+				isOff:      off(),
+				testing:    f.probeTarget != "" && cf.Probes[f.key].Testing,
+				cdnOptOpen: f.key == mediaCDNConfigKey && a.set.cdnOptOpen,
+				cdnOptRun:  f.key == mediaCDNConfigKey && cf.MediaCDNOptimize.Running(),
+				showApply:  f.confirm && edited && draft != saved,
+				showRev:    refused && !edited,
+				choose:     f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
 			}
 		}, func(bk pathBtnsKey) {
+			if f.key == mediaCDNConfigKey {
+				verb := locales.CdnOptTrigger()
+				if bk.cdnOptOpen {
+					if bk.cdnOptRun {
+						verb = locales.ActionCancel()
+					} else {
+						verb = locales.CdnOptClose()
+					}
+				}
+				buttonRooms(buttonPlain, verb, nil, bk.isOff, locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()).Style(style.Height(32)).OnClick(func() {
+					if a.set.cdnOptOpen {
+						a.Store.DismissMediaCDNCheck()
+						if cf.MediaCDNOptimize.Running() {
+							a.Store.CancelMediaCDNOptimize()
+						}
+						a.set.cdnOptOpen = false
+						a.set.cdnOptAlternativesOpen = false
+						a.Sync()
+						return
+					}
+					a.set.cdnOptOpen = true
+					a.set.cdnOptRetried = false
+					a.Store.OpenMediaCDNOptimize(a.currentMediaCDNValue())
+					a.Sync()
+				})
+			}
 			if f.probeTarget != "" {
 				verb := locales.ActionTest()
+				if f.key == mediaCDNConfigKey {
+					verb = locales.CdnOptTestLatency()
+				}
 				room := locales.ActionTesting()
 				if bk.testing {
 					verb, room = room, verb
@@ -915,6 +952,9 @@ func (a *App) pathField(f *configField, off func() bool) {
 	})
 	if f.key == "download.temp_dir" {
 		a.storageAdviceCard()
+	}
+	if f.key == mediaCDNConfigKey {
+		a.mediaCDNOptimizerDrawer(off)
 	}
 }
 

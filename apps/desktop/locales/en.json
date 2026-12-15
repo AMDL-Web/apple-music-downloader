@@ -1868,8 +1868,124 @@
   "fieldOptReplayGainAlbum": "Album + track gain",
   "fieldOptALACEscapeEndOnly": "Repair endings only",
   "fieldOptALACEscapeConceal": "Smooth clicks (lossy)",
+  "fieldMediaCDNAutoLabel": "Auto-select media CDN",
+  "fieldMediaCDNAutoHelp": "Tests when idle. Each run can use hundreds of MB.",
+  "cdnAutoReady": "New tracks use {route}",
+  "cdnAutoPending": "Waiting for idle time · Using {route}",
+  "cdnAutoTesting": "Testing in the background · Using {route}",
+  "cdnAutoStandby": "Will check again on the next download.",
+  "cdnAutoUnavailable": "Test inconclusive · Using {route}",
+  "cdnAutoOffline": "Waiting for a network connection.",
+  "cdnAutoSimulated": "Paused in simulation mode.",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
-  "fieldMediaCDNIPHelp": "Pin one or more edge IPs (comma-separated). Blank uses DNS.",
+  "fieldMediaCDNIPHelp": "Manual IPs, separated by commas. Leave blank for DNS.",
+  "cdnOptTestLatency": "Test latency",
+  "cdnOptTrigger": "Benchmark",
+  "cdnOptClose": "Close",
+  "cdnOptRetest": "Re-test",
+  "cdnOptApply": "Apply",
+  "cdnOptApplied": "Applied",
+  "cdnOptUseSystemDNS": "Use system DNS",
+  "cdnOptPhaseDiscovering": "Discovering edge nodes…",
+  "cdnOptPhaseProbing": "Probing edge latency…",
+  "cdnOptPhaseBenchmarking": "Testing chart track · {ip}",
+  "@cdnOptPhaseBenchmarking": {
+    "placeholders": {
+      "ip": {
+        "type": "String"
+      }
+    }
+  },
+  "cdnOptPhaseBenchmarkingCold": "Checking cache misses · {ip}",
+  "@cdnOptPhaseBenchmarkingCold": {
+    "placeholders": {
+      "ip": {
+        "type": "String"
+      }
+    }
+  },
+  "cdnOptSummary": "Benchmarked {benchmarked} of {discovered} edges",
+  "@cdnOptSummary": {
+    "placeholders": {
+      "benchmarked": {
+        "type": "int"
+      },
+      "discovered": {
+        "type": "int"
+      }
+    }
+  },
+  "cdnOptSummaryRTTOnly": "Ranked {benchmarked} edges by HTTP RTT",
+  "@cdnOptSummaryRTTOnly": {
+    "placeholders": {
+      "benchmarked": {
+        "type": "int"
+      }
+    }
+  },
+  "cdnOptPhasePools": "Comparing routes with segmented downloads…",
+  "cdnOptChecking": "Checking the last result…",
+  "cdnOptPhaseValidating": "Verifying routes with four tracks in parallel…",
+  "cdnOptValidated": "At least 10% faster in both four-track trials",
+  "cdnOptRejected": "Four-track check found no consistent gain. Keep the original route.",
+  "cdnOptUnavailable": "Four-track check incomplete. No switch recommended.",
+  "cdnOptParallel": "4 tracks",
+  "cdnOptOffline": "Waiting for the backend network to reconnect…",
+  "cdnOptDNSChanged": "Re-test before switching to system DNS.",
+  "cdnOptExpired": "Results expired. Re-test to refresh.",
+  "cdnOptChanged": "Backend network changed. Re-test to refresh.",
+  "cdnOptRestarting": "Network changed. Re-testing routes…",
+  "cdnOptInconclusive": "Not enough samples to recommend a route",
+  "cdnOptKeep": "No consistent 10% gain over the original route",
+  "cdnOptPresetDNSTitle": "System DNS",
+  "cdnOptPresetDNSDesc": "Leave blank for automatic DNS",
+  "cdnOptPresetCurrentTitle": "Original",
+  "cdnOptPresetSingleTitle": "Single edge",
+  "cdnOptPresetSubnetTitle": "Same subnet",
+  "cdnOptPresetLatencyTitle": "Low latency",
+  "cdnOptPresetLatencyDesc": "Download speed unverified",
+  "cdnOptFewSamples": "Too few samples",
+  "cdnOptMedian": "Median speed",
+  "cdnOptRounds": "3 trials",
+  "cdnOptCancelled": "Edge benchmark cancelled.",
+  "cdnOptPresetsTitle": "Recommended pools",
+  "cdnOptRecommendedTag": "Top pick",
+  "cdnOptPresetBalancedTitle": "Mixed",
+  "cdnOptPresetFastTitle": "Chart picks",
+  "cdnOptPresetStableTitle": "Cold picks",
+  "cdnOptMetricHot": "Chart",
+  "cdnOptMetricCold": "Second track",
+  "cdnOptTimeoutMark": "* Timeout",
+  "cdnOptTimeoutDetail": "Timed trials use bytes received in 3 seconds. Below 1 MiB, the rate is shown as —.",
+  "cdnOptAlternativesToggle": "Other routes ({count})",
+  "@cdnOptAlternativesToggle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cdnOptNodesToggle": "Measured edges ({count})",
+  "@cdnOptNodesToggle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cdnOptNodesHint": "Click rows to customize pool",
+  "cdnOptColIP": "Edge IP",
+  "cdnOptColRoute": "Route / PoP",
+  "cdnOptColRTT": "RTT",
+  "cdnOptColHot": "Chart track",
+  "cdnOptColCold": "2nd track",
+  "cdnOptClassApple": "Apple",
+  "cdnOptClassISPCache": "Apple Cache",
+  "cdnOptClassAkamai": "Akamai",
+  "cdnOptClassAlibaba": "Alibaba CDN",
+  "cdnOptClassKingsoft": "Kingsoft CDN",
+  "cdnOptClassDomestic": "Local CDN",
+  "cdnOptClassGlobal": "Global Edge",
   "fieldCatalogProxyLabel": "Catalog proxy",
   "fieldCatalogProxyHelp": "HTTP/SOCKS5 proxy for Apple Music API & account requests (e.g. WARP); media downloads stay direct.",
   "fieldLibrarySyncEnabledLabel": "Auto-download new albums",
