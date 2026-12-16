@@ -55,8 +55,11 @@ type webSession struct {
 	crossfadeSec    int
 	crossfading     bool
 	crossfadeCancel context.CancelFunc
+	trackSeq        uint64
 	trackCancel     context.CancelFunc
+	lyricsSeq       uint64
 	lyricsCancel    context.CancelFunc
+	prefetchSeq     uint64
 	prefetchCancel  context.CancelFunc
 	prefetch        *prefetchedTrack
 	historyActiveID string
@@ -301,6 +304,8 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 		a.pushWebPlayerStatus(false)
 		return
 	}
+	s.trackSeq++
+	seq := s.trackSeq
 	tctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
 	s.trackCancel = cancel
 	req := client.PlayerResolveRequest{
@@ -315,7 +320,7 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 		defer cancel()
 		res, err := c.ResolvePlayer(tctx, req)
 		a.postNoSync(func() {
-			if a.player.session != s || tctx.Err() == context.Canceled || a.quitting {
+			if a.player.session != s || s.trackSeq != seq || a.quitting {
 				return
 			}
 			cur, ok := a.currentTrack(s)
@@ -360,6 +365,8 @@ func (a *App) fetchLyrics(s *webSession, songID string) {
 	if c == nil {
 		return
 	}
+	s.lyricsSeq++
+	seq := s.lyricsSeq
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	s.lyricsCancel = cancel
 	lang := locales.Current()
@@ -367,7 +374,7 @@ func (a *App) fetchLyrics(s *webSession, songID string) {
 		defer cancel()
 		lines, err := c.PlayerLyrics(ctx, songID, lang)
 		a.postNoSync(func() {
-			if a.player.session != s || ctx.Err() == context.Canceled || a.quitting {
+			if a.player.session != s || s.lyricsSeq != seq || a.quitting {
 				return
 			}
 			if a.view.Player.State.Peek().ID != songID {
@@ -405,6 +412,8 @@ func (a *App) schedulePrefetch(s *webSession) {
 	if c == nil || a.player.engine == nil {
 		return
 	}
+	s.prefetchSeq++
+	seq := s.prefetchSeq
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	s.prefetchCancel = cancel
 	req := client.PlayerResolveRequest{
@@ -422,7 +431,7 @@ func (a *App) schedulePrefetch(s *webSession) {
 			return
 		}
 		a.postNoSync(func() {
-			if a.player.session != s || ctx.Err() != nil || a.quitting {
+			if a.player.session != s || s.prefetchSeq != seq || a.quitting {
 				return
 			}
 			s.prefetch = &prefetchedTrack{

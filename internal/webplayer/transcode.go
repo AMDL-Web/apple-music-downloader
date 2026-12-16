@@ -80,8 +80,32 @@ func packInterleavedLE(dst []byte, chans [][]int32, chanOrder []int, n, bytesPer
 	}
 }
 
+type writeOnly struct{ io.Writer }
+
+// patchFLACTotalSamples updates the 36-bit total_samples field inside the
+// 34-byte STREAMINFO block (bytes 18..25 of the FLAC file) without altering
+// block sizes or file length, so streaming readers see a spec-legal header
+// from byte 0 while subsequent Range requests get exact total duration.
+func patchFLACTotalSamples(ws io.WriteSeeker, sampleRate, channels, bitDepth int, totalSamples uint64) {
+	if ws == nil || totalSamples == 0 || sampleRate <= 0 || channels < 1 || bitDepth < 4 {
+		return
+	}
+	if _, err := ws.Seek(18, io.SeekStart); err != nil {
+		return
+	}
+	packed := (uint64(sampleRate)&0xFFFFF)<<44 |
+		(uint64(channels-1)&0x7)<<41 |
+		(uint64(bitDepth-1)&0x1F)<<36 |
+		(totalSamples & 0xFFFFFFFFF)
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], packed)
+	_, _ = ws.Write(buf[:])
+}
+
 // transcodeLocalALACToFLAC decodes a regular M4A ALAC file and encodes a
-// lossless FLAC stream (level 0 with 1 s seek points) into dst.
+// lossless FLAC stream (level 0) into dst. Using a non-seekable writer wrapper
+// forces go-flac to emit a spec-legal STREAMINFO upfront so progressive HTTP
+// readers can start decoding immediately.
 func transcodeLocalALACToFLAC(ctx context.Context, srcPath string, dst io.WriteSeeker) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
@@ -119,18 +143,18 @@ func transcodeLocalALACToFLAC(ctx context.Context, srcPath string, dst io.WriteS
 	if err != nil {
 		return err
 	}
-	enc, err := flacpcm.NewEncoder(dst, flacpcm.Config{
-		SampleRate:        sampleRate,
-		Channels:          int(params.Channels),
-		BitDepth:          int(params.SampleSize),
-		CompressionLevel:  0,
-		SeekTableInterval: sampleRate,
+	enc, err := flacpcm.NewEncoder(writeOnly{dst}, flacpcm.Config{
+		SampleRate:       sampleRate,
+		Channels:         int(params.Channels),
+		BitDepth:         int(params.SampleSize),
+		CompressionLevel: 0,
 	})
 	if err != nil {
 		return err
 	}
 	bytesPerSample := (int(params.SampleSize) + 7) / 8
 	var pktBuf, pcmBuf []byte
+	var totalSamples uint64
 	for i, loc := range track.Samples {
 		if i&31 == 0 && ctx.Err() != nil {
 			return ctx.Err()
@@ -153,6 +177,7 @@ func transcodeLocalALACToFLAC(ctx context.Context, srcPath string, dst io.WriteS
 		if n <= 0 {
 			continue
 		}
+		totalSamples += uint64(n)
 		need := n * len(chanOrder) * bytesPerSample
 		if cap(pcmBuf) < need {
 			pcmBuf = make([]byte, need)
@@ -164,7 +189,11 @@ func transcodeLocalALACToFLAC(ctx context.Context, srcPath string, dst io.WriteS
 			return err
 		}
 	}
-	return enc.Close()
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	patchFLACTotalSamples(dst, sampleRate, int(params.Channels), int(params.SampleSize), totalSamples)
+	return nil
 }
 
 // transcodeFragmentedALACToFLAC reads a decrypted fMP4 ALAC stream (as produced
@@ -174,16 +203,17 @@ func transcodeLocalALACToFLAC(ctx context.Context, srcPath string, dst io.WriteS
 func transcodeFragmentedALACToFLAC(ctx context.Context, src io.Reader, dst io.WriteSeeker, onProgress func()) error {
 	br := bufio.NewReaderSize(src, 128<<10)
 	var (
-		params      ammp4.ALACParams
-		hasParams   bool
-		trex        *mp4ff.TrexBox
-		dec         *ammp4.ALACDecoder
-		enc         *flacpcm.Encoder
-		chanOrder   []int
-		bps         int
-		pcmBuf      []byte
-		pendingMoof *mp4ff.MoofBox
-		offset      uint64
+		params       ammp4.ALACParams
+		hasParams    bool
+		trex         *mp4ff.TrexBox
+		dec          *ammp4.ALACDecoder
+		enc          *flacpcm.Encoder
+		chanOrder    []int
+		bps          int
+		pcmBuf       []byte
+		pendingMoof  *mp4ff.MoofBox
+		offset       uint64
+		totalSamples uint64
 	)
 
 	initCodec := func(moov *mp4ff.MoovBox) error {
@@ -208,12 +238,11 @@ func transcodeFragmentedALACToFLAC(ctx context.Context, src io.Reader, dst io.Wr
 		if err != nil {
 			return err
 		}
-		enc, err = flacpcm.NewEncoder(dst, flacpcm.Config{
-			SampleRate:        int(params.SampleRate),
-			Channels:          int(params.Channels),
-			BitDepth:          int(params.SampleSize),
-			CompressionLevel:  0,
-			SeekTableInterval: int(params.SampleRate),
+		enc, err = flacpcm.NewEncoder(writeOnly{dst}, flacpcm.Config{
+			SampleRate:       int(params.SampleRate),
+			Channels:         int(params.Channels),
+			BitDepth:         int(params.SampleSize),
+			CompressionLevel: 0,
 		})
 		if err != nil {
 			return err
@@ -267,6 +296,7 @@ func transcodeFragmentedALACToFLAC(ctx context.Context, src io.Reader, dst io.Wr
 				if n <= 0 {
 					continue
 				}
+				totalSamples += uint64(n)
 				need := n * len(chanOrder) * bps
 				if cap(pcmBuf) < need {
 					pcmBuf = make([]byte, need)
@@ -286,7 +316,11 @@ func transcodeFragmentedALACToFLAC(ctx context.Context, src io.Reader, dst io.Wr
 	if enc == nil {
 		return errors.New("fMP4 stream contained no ALAC audio")
 	}
-	return enc.Close()
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	patchFLACTotalSamples(dst, int(params.SampleRate), int(params.Channels), int(params.SampleSize), totalSamples)
+	return nil
 }
 
 func extractALACParamsFromMoov(moov *mp4ff.MoovBox) (ammp4.ALACParams, bool) {

@@ -226,3 +226,51 @@ func TestLyricsSidecarAndFallback(t *testing.T) {
 		t.Fatalf("unexpected sidecar lyrics: %+v", lines)
 	}
 }
+
+func TestStreamingFLACHeaderLegalBeforeClose(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stream.flac")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	enc, err := flacpcm.NewEncoder(writeOnly{f}, flacpcm.Config{
+		SampleRate:       48000,
+		Channels:         2,
+		BitDepth:         24,
+		CompressionLevel: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]byte, 4096*2*3)
+	if _, err := enc.Write(pcm); err != nil {
+		t.Fatal(err)
+	}
+	// Before enc.Close(), the header must already advertise legal non-zero block sizes
+	// so browser FFmpegDemuxer can decode progressively.
+	var hdr [14]byte
+	if _, err := f.ReadAt(hdr[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	minBlk := binary.BigEndian.Uint16(hdr[8:10])
+	maxBlk := binary.BigEndian.Uint16(hdr[10:12])
+	if minBlk < 16 || maxBlk < 16 {
+		t.Fatalf("illegal streaming STREAMINFO block sizes before Close: min=%d max=%d", minBlk, maxBlk)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	patchFLACTotalSamples(f, 48000, 2, 24, 4096)
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, ok := probeLocalFLAC(f, st.Size())
+	if !ok || probe.sampleRate != 48000 || probe.bitDepth != 24 || probe.duration == 0 {
+		t.Fatalf("patched FLAC probe failed: ok=%v probe=%+v", ok, probe)
+	}
+}
