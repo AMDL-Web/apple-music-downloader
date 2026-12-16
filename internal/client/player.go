@@ -9,34 +9,64 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 )
 
-// PlayerResolveRequest asks the backend to resolve a catalog song for browser playback.
+// PlayerResolveRequest asks the backend control plane to resolve a catalog song
+// for browser Wasm or remote desktop playback.
 type PlayerResolveRequest struct {
-	SongID        string `json:"song_id"`
-	Level         string `json:"level,omitempty"`
-	Policy        string `json:"policy,omitempty"`
-	Atmos         string `json:"atmos,omitempty"`
-	ALACSupported bool   `json:"alac_supported,omitempty"`
-	Ahead         bool   `json:"ahead,omitempty"`
-	Refresh       bool   `json:"refresh,omitempty"`
+	SongID       string `json:"song_id"`
+	Level        string `json:"level,omitempty"`
+	Policy       string `json:"policy,omitempty"`
+	Atmos        string `json:"atmos,omitempty"`
+	PreferRemote bool   `json:"prefer_remote,omitempty"`
+	Ahead        bool   `json:"ahead,omitempty"`
+	Refresh      bool   `json:"refresh,omitempty"`
 }
 
-// PlayerResolveResponse carries the resolved stream URL and measured audio properties.
+// PlayerByteRange is an inclusive start offset and byte length within a media resource.
+type PlayerByteRange struct {
+	Offset int64 `json:"offset"`
+	Length int64 `json:"length"`
+}
+
+// PlayerSegment describes one HLS media segment for direct client CDN fetching.
+type PlayerSegment struct {
+	URI        string `json:"uri,omitempty"`
+	Offset     int64  `json:"offset,omitempty"`
+	Length     int64  `json:"length,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+	KeyURI     string `json:"key_uri,omitempty"`
+}
+
+// PlayerKeyMaterial carries a FairPlay AES-128-CBC content key and IV (base64).
+type PlayerKeyMaterial struct {
+	URI string `json:"uri"`
+	Key string `json:"key"`
+	IV  string `json:"iv"`
+}
+
+// PlayerResolveResponse carries either a local file stream URL or a direct
+// Apple CDN manifest + FairPlay content keys.
 type PlayerResolveResponse struct {
-	Token          string  `json:"token"`
-	StreamURL      string  `json:"stream_url"`
-	ContentType    string  `json:"content_type"`
-	Local          bool    `json:"local"`
-	Complete       bool    `json:"complete"`
-	Codec          string  `json:"codec"`
-	BitDepth       int     `json:"bit_depth,omitempty"`
-	SampleRate     int     `json:"sample_rate,omitempty"`
-	Bitrate        int     `json:"bitrate,omitempty"`
-	DurationMS     int64   `json:"duration_ms,omitempty"`
-	Quality        string  `json:"quality,omitempty"`
-	Fallback       string  `json:"fallback,omitempty"`
-	LoudnessGainDB float64 `json:"loudness_gain_db,omitempty"`
-	LoudnessPeak   float64 `json:"loudness_peak,omitempty"`
-	HasLoudness    bool    `json:"has_loudness,omitempty"`
+	Mode             string              `json:"mode"`
+	Token            string              `json:"token"`
+	StreamURL        string              `json:"stream_url,omitempty"`
+	ProxyURL         string              `json:"proxy_url,omitempty"`
+	ContentType      string              `json:"content_type,omitempty"`
+	Local            bool                `json:"local"`
+	Codec            string              `json:"codec"`
+	BitDepth         int                 `json:"bit_depth,omitempty"`
+	SampleRate       int                 `json:"sample_rate,omitempty"`
+	Bitrate          int                 `json:"bitrate,omitempty"`
+	DurationMS       int64               `json:"duration_ms,omitempty"`
+	Quality          string              `json:"quality,omitempty"`
+	RequestedQuality string              `json:"requested_quality,omitempty"`
+	FallbackReason   string              `json:"fallback_reason,omitempty"`
+	LoudnessGainDB   float64             `json:"loudness_gain_db,omitempty"`
+	LoudnessPeak     float64             `json:"loudness_peak,omitempty"`
+	HasLoudness      bool                `json:"has_loudness,omitempty"`
+	MediaURL         string              `json:"media_url,omitempty"`
+	InitRange        *PlayerByteRange    `json:"init_range,omitempty"`
+	Segments         []PlayerSegment     `json:"segments,omitempty"`
+	Keys             []PlayerKeyMaterial `json:"keys,omitempty"`
 }
 
 // PlayerSongCredits holds resolved catalog links for a song.
@@ -60,26 +90,33 @@ type PlayerActivityEvent struct {
 	Resumed    bool   `json:"resumed,omitempty"`
 }
 
-// PlayerCacheStatus reports server-side playback cache usage and limit.
-type PlayerCacheStatus struct {
-	Bytes      int64 `json:"bytes"`
-	LimitBytes int64 `json:"limit_bytes"`
-}
-
-// ResolvePlayer resolves a song into a browser-playable audio stream.
+// ResolvePlayer resolves a song via the server control plane.
 func (c *Client) ResolvePlayer(ctx context.Context, req PlayerResolveRequest) (PlayerResolveResponse, error) {
 	var out PlayerResolveResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/player/resolve", nil, req, &out, http.StatusOK)
 	return out, err
 }
 
-// PlayerStreamURL turns a server-returned stream path (e.g. /api/v1/player/audio/<tok>)
-// into a full URL against this client's base URL.
+// PlayerStreamURL turns a server-returned stream or proxy path into a full URL
+// against this client's base URL.
 func (c *Client) PlayerStreamURL(streamPath string) string {
 	if strings.HasPrefix(streamPath, "http://") || strings.HasPrefix(streamPath, "https://") {
 		return streamPath
 	}
 	return c.url(streamPath, nil)
+}
+
+// PlayerProxyURL builds the allowlisted fallback proxy URL for targetURL.
+func (c *Client) PlayerProxyURL(proxyPath, targetURL string) string {
+	base := c.PlayerStreamURL(proxyPath)
+	if targetURL == "" {
+		return base
+	}
+	sep := "?"
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
+	return base + sep + "url=" + url.QueryEscape(targetURL)
 }
 
 // PlayerLyrics fetches resolved timed/plain lyrics for songID.
@@ -131,28 +168,4 @@ func (c *Client) RecordPlayerActivity(ctx context.Context, ev PlayerActivityEven
 // RevokePlayerActivity cancels any queued server-side listening history reports.
 func (c *Client) RevokePlayerActivity(ctx context.Context) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/player/activity", nil, nil, nil, http.StatusNoContent)
-}
-
-// PlayerCache returns server-side playback cache usage and limit.
-func (c *Client) PlayerCache(ctx context.Context) (PlayerCacheStatus, error) {
-	var out PlayerCacheStatus
-	err := c.do(ctx, http.MethodGet, "/api/v1/player/cache", nil, nil, &out, http.StatusOK)
-	return out, err
-}
-
-// SetPlayerCacheLimit updates the server-side playback cache byte limit.
-func (c *Client) SetPlayerCacheLimit(ctx context.Context, limitBytes int64) (PlayerCacheStatus, error) {
-	var out PlayerCacheStatus
-	body := struct {
-		LimitBytes int64 `json:"limit_bytes"`
-	}{LimitBytes: limitBytes}
-	err := c.do(ctx, http.MethodPut, "/api/v1/player/cache", nil, body, &out, http.StatusOK)
-	return out, err
-}
-
-// ClearPlayerCache clears the server-side playback cache without touching downloads.
-func (c *Client) ClearPlayerCache(ctx context.Context) (PlayerCacheStatus, error) {
-	var out PlayerCacheStatus
-	err := c.do(ctx, http.MethodDelete, "/api/v1/player/cache", nil, nil, &out, http.StatusOK)
-	return out, err
 }

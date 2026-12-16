@@ -154,6 +154,12 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 	}
 	bootCSSFile := hashedName("boot", ".css", bootCSSBytes)
 
+	workletJSBytes, err := pageAssets.ReadFile("page/pcm-worklet.js")
+	if err != nil {
+		return err
+	}
+	workletJSFile := hashedName("pcm-worklet", ".js", workletJSBytes)
+
 	iconBytes, err := os.ReadFile(filepath.Join(root, "apps", "desktop", "icon.png"))
 	if err != nil {
 		return fmt.Errorf("read apps/desktop/icon.png: %w", err)
@@ -171,6 +177,7 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		"{{BOOT_CSS_FILE}}", bootCSSFile,
 		"{{LOADER_FILE}}", loaderFile,
 		"{{BOOT_JS_FILE}}", bootJSFile,
+		"{{WORKLET_JS_FILE}}", workletJSFile,
 	)
 	indexBytes := []byte(repl.Replace(string(indexTmpl)))
 
@@ -188,6 +195,7 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		LoaderFile:    loaderFile,
 		BootJSFile:    bootJSFile,
 		BootCSSFile:   bootCSSFile,
+		WorkletJSFile: workletJSFile,
 		IconFile:      iconFile,
 	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
@@ -203,6 +211,7 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		loaderFile:               loaderBytes,
 		bootJSFile:               bootJSBytes,
 		bootCSSFile:              bootCSSBytes,
+		workletJSFile:            workletJSBytes,
 		iconFile:                 iconBytes,
 	}
 	if brFile != "" {

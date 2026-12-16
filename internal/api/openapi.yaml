@@ -206,6 +206,48 @@ paths:
                 format: binary
         '404':
           $ref: '#/components/responses/Error'
+  /api/v1/player/proxy/{token}:
+    get:
+      tags: [Player]
+      summary: Optional fallback proxy for an allowlisted Apple CDN media URL bound to token
+      operationId: proxyPlayerAudio
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: url
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Upstream media bytes.
+          content:
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Byte-range partial upstream media bytes.
+          content:
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
   /api/v1/player/songs/{song_id}/lyrics:
     get:
       tags: [Player]
@@ -314,40 +356,6 @@ paths:
       responses:
         '204':
           description: Pending listening history revoked.
-  /api/v1/player/cache:
-    get:
-      tags: [Player]
-      summary: Read server-side playback cache usage and limit
-      operationId: getPlayerCache
-      responses:
-        '200':
-          description: Playback cache status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PlayerCacheStatus'
-    put:
-      tags: [Player]
-      summary: Update server-side playback cache byte limit
-      operationId: updatePlayerCache
-      responses:
-        '200':
-          description: Updated playback cache status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PlayerCacheStatus'
-    delete:
-      tags: [Player]
-      summary: Clear server-side playback cache without touching downloads
-      operationId: clearPlayerCache
-      responses:
-        '200':
-          description: Cleared playback cache status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PlayerCacheStatus'
   /api/v1/system/wasm:
     get:
       tags: [System]
@@ -8564,25 +8572,65 @@ components:
           type: string
         atmos:
           type: string
-        alac_supported:
+        prefer_remote:
           type: boolean
         ahead:
           type: boolean
         refresh:
           type: boolean
+    PlayerByteRange:
+      type: object
+      required: [offset, length]
+      properties:
+        offset:
+          type: integer
+          format: int64
+        length:
+          type: integer
+          format: int64
+    PlayerSegment:
+      type: object
+      required: [duration_ms]
+      properties:
+        uri:
+          type: string
+        offset:
+          type: integer
+          format: int64
+        length:
+          type: integer
+          format: int64
+        duration_ms:
+          type: integer
+          format: int64
+        key_uri:
+          type: string
+    PlayerKeyMaterial:
+      type: object
+      required: [uri, key, iv]
+      properties:
+        uri:
+          type: string
+        key:
+          type: string
+        iv:
+          type: string
     PlayerResolveResponse:
       type: object
-      required: [token, stream_url, content_type, local, complete, codec]
+      required: [mode, token, local, codec]
       properties:
+        mode:
+          type: string
+          enum: [local, direct]
         token:
           type: string
         stream_url:
           type: string
+        proxy_url:
+          type: string
         content_type:
           type: string
         local:
-          type: boolean
-        complete:
           type: boolean
         codec:
           type: string
@@ -8597,7 +8645,9 @@ components:
           format: int64
         quality:
           type: string
-        fallback:
+        requested_quality:
+          type: string
+        fallback_reason:
           type: string
         loudness_gain_db:
           type: number
@@ -8605,13 +8655,15 @@ components:
           type: number
         has_loudness:
           type: boolean
-    PlayerCacheStatus:
-      type: object
-      required: [bytes, limit_bytes]
-      properties:
-        bytes:
-          type: integer
-          format: int64
-        limit_bytes:
-          type: integer
-          format: int64
+        media_url:
+          type: string
+        init_range:
+          $ref: '#/components/schemas/PlayerByteRange'
+        segments:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerSegment'
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerKeyMaterial'

@@ -2,17 +2,26 @@ package webplayer
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
-	"os"
-	"path/filepath"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
-	"github.com/SyngUp/amcore-hiro-go/amhelper"
-	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/fairplay"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+)
+
+const (
+	losslessMaxRate = 48000
+	hiResMaxRate    = 192000
+	hiResMaxBits    = 24
 )
 
 type onlineSource struct {
@@ -22,14 +31,12 @@ type onlineSource struct {
 }
 
 type playbackOwner struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	scope     playback.Scope
-	dir       string
-	account   *amcore.PlaybackAccount
-	session   *amsdk.Session
-	transient *amsdk.Session
-	edge      *cdnhttp.EdgeTransport
+	ctx        context.Context
+	cancel     context.CancelFunc
+	scope      playback.Scope
+	account    *amcore.PlaybackAccount
+	edge       *cdnhttp.EdgeTransport
+	httpClient *http.Client
 }
 
 func (s *onlineSource) close() {
@@ -46,27 +53,10 @@ func (s *onlineSource) revokeLocked() {
 	if old := s.owner; old != nil {
 		s.owner = nil
 		old.cancel()
-		_ = old.closeSessions()
 		if old.edge != nil {
 			old.edge.CloseIdleConnections()
 		}
 	}
-}
-
-func (a *playbackOwner) closeSessions() error {
-	if a == nil {
-		return nil
-	}
-	var err error
-	if a.session != nil {
-		err = a.session.Close()
-		a.session = nil
-	}
-	if a.transient != nil {
-		err = errors.Join(err, a.transient.Close())
-		a.transient = nil
-	}
-	return err
 }
 
 func (s *Service) recheckAccount() {
@@ -106,17 +96,7 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
-	var dir string
-	if s.cfg.CacheDir != "" && s.cache.limitBytes.Load() > 0 {
-		dir = filepath.Join(s.cfg.CacheDir, "resolver")
-	}
 	id := s.selectionLocked()
-	if a := o.owner; a != nil && a.dir != dir {
-		if err := a.closeSessions(); err != nil {
-			return nil, err
-		}
-		a.dir = dir
-	}
 	if o.owner != nil || id == "" {
 		return o.owner, nil
 	}
@@ -133,66 +113,348 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(account.Lifetime())
+	var edge *cdnhttp.EdgeTransport
+	hc := &http.Client{Timeout: 30 * time.Second}
+	if s.cfg.NewPlaybackTransport != nil {
+		edge = s.cfg.NewPlaybackTransport()
+		hc.Transport = edge
+	}
 	o.owner = &playbackOwner{
-		ctx: ctx, cancel: cancel, account: account, dir: dir,
-		scope: playback.Scope{AccountID: id, Storefront: info.Region},
+		ctx:        ctx,
+		cancel:     cancel,
+		account:    account,
+		edge:       edge,
+		httpClient: hc,
+		scope:      playback.Scope{AccountID: id, Storefront: info.Region},
 	}
 	context.AfterFunc(ctx, s.recheckAccount)
 	s.selectionLocked()
 	if o.owner == nil {
-		return nil, amsdk.ErrStaleAccount
+		return nil, errors.New("webplayer: playback account changed")
 	}
 	return o.owner, nil
 }
 
-func (s *Service) sessionFor(ctx context.Context, a *playbackOwner, bypassDisk bool) (*amsdk.Session, error) {
-	o := &s.online
-	o.Lock()
-	defer o.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if o.owner != a || a.ctx.Err() != nil || s.ctx.Err() != nil {
-		return nil, amsdk.ErrStaleAccount
-	}
-	target, dir := &a.session, a.dir
-	if bypassDisk && dir != "" {
-		target, dir = &a.transient, ""
-	}
-	if *target == nil {
-		if a.edge == nil && s.cfg.NewPlaybackTransport != nil {
-			a.edge = s.cfg.NewPlaybackTransport()
+type qualityCandidate struct {
+	quality string
+	codec   string
+	maxRate int
+	maxBits int
+}
+
+func hasTrait(traits []string, target string) bool {
+	return slices.Contains(traits, target)
+}
+
+func qualityCandidates(level, atmos, policy string, hints playback.AudioHints, hasHints bool) ([]qualityCandidate, string) {
+	wanted := level
+	traitsKnown := hasHints && hints.TraitsKnown
+	hasAtmos := hasTrait(hints.Traits, "atmos")
+	hasLossless := hasTrait(hints.Traits, "lossless") || hasTrait(hints.Traits, "hi-res-lossless")
+	var out []qualityCandidate
+	if atmos != "" {
+		if atmos == "headphones" {
+			wanted = "atmos-binaural"
+			if !traitsKnown || hasAtmos || policy == "strict" {
+				out = append(out, qualityCandidate{quality: "atmos-binaural", codec: "aac-binaural"})
+			}
+		} else {
+			wanted = "atmos-downmix"
+			if !traitsKnown || hasAtmos || policy == "strict" {
+				out = append(out, qualityCandidate{quality: "atmos-downmix", codec: "aac-downmix"})
+			}
 		}
-		sess, err := amsdk.NewSession(amsdk.SessionConfig{
-			Playback: playback.Config{
-				Scope:    a.scope,
-				API:      s.cfg.Pool.Manager().AMPClient(),
-				Hints:    s.cfg.Hints,
-				CacheDir: dir,
+	}
+	switch level {
+	case "hires", "lossless":
+		if !traitsKnown || hasLossless || policy == "strict" {
+			maxRate := losslessMaxRate
+			if level == "hires" {
+				maxRate = hiResMaxRate
+			}
+			out = append(out, qualityCandidate{
+				quality: level,
+				codec:   "alac",
+				maxRate: maxRate,
+				maxBits: hiResMaxBits,
+			})
+		}
+		out = append(out,
+			qualityCandidate{quality: "high", codec: "aac"},
+			qualityCandidate{quality: "efficient", codec: "he"},
+		)
+	case "efficient":
+		out = append(out,
+			qualityCandidate{quality: "efficient", codec: "he"},
+			qualityCandidate{quality: "high", codec: "aac"},
+		)
+	default:
+		out = append(out,
+			qualityCandidate{quality: "high", codec: "aac"},
+			qualityCandidate{quality: "efficient", codec: "he"},
+		)
+	}
+	if policy == "strict" && len(out) > 1 {
+		out = out[:1]
+	} else if policy == "stable" && (atmos != "" || level == "lossless" || level == "hires") {
+		slices.SortStableFunc(out, func(a, b qualityCandidate) int {
+			rank := func(c qualityCandidate) int {
+				switch c.quality {
+				case "high":
+					return 0
+				case "efficient":
+					return 1
+				default:
+					return 2
+				}
+			}
+			return rank(a) - rank(b)
+		})
+	}
+	return out, wanted
+}
+
+func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req ResolveRequest) (ResolveResult, error) {
+	level := normalizeLevel(req.Level)
+	atmos := normalizeAtmos(req.Atmos)
+	policy := normalizePolicyMode(req.Policy)
+
+	var hints playback.AudioHints
+	var hasHints bool
+	if s.cfg.Hints != nil {
+		hints, hasHints = s.cfg.Hints.Lookup(owner.scope.Storefront, songID)
+	}
+	if req.Refresh {
+		owner.account.InvalidateM3U8(ctx, songID)
+	}
+
+	candidates, wanted := qualityCandidates(level, atmos, policy, hints, hasHints)
+	var (
+		chosen    *playback.EnhancedSelection
+		chosenC   qualityCandidate
+		lastErr   error
+		sawNotFnd bool
+	)
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			return ResolveResult{}, ctx.Err()
+		}
+		enhancedHLS := ""
+		hiRes := false
+		if policy != "strict" && hasHints {
+			if hints.MasterKnown {
+				enhancedHLS = hints.MasterURL
+			}
+			hiRes = hasTrait(hints.Traits, "hi-res-lossless") || !hints.TraitsKnown
+		}
+		sel, err := playback.SelectEnhancedStream(ctx, playback.EnhancedSelectOptions{
+			SongID:        songID,
+			Codec:         c.codec,
+			EnhancedHLS:   enhancedHLS,
+			HiResLossless: hiRes && c.quality == "hires",
+			MaxSampleRate: c.maxRate,
+			MaxBitDepth:   c.maxBits,
+			HTTPClient:    owner.httpClient,
+			DeviceManifest: func(callCtx context.Context) (string, error) {
+				return owner.account.M3U8(callCtx, songID)
 			},
-			Helper: amhelper.Config{
-				Engine:       a.account,
-				Cache:        dir,
-				CDNTransport: a.edge,
+			InvalidateDeviceManifest: func(callCtx context.Context) {
+				owner.account.InvalidateM3U8(callCtx, songID)
+			},
+			WebPlaybackFallback: func(callCtx context.Context) ([]hls.AudioVariant, error) {
+				return owner.account.WebPlaybackVariants(callCtx, songID)
 			},
 		})
 		if err != nil {
-			return nil, err
+			if isCandidateMissingErr(err) {
+				sawNotFnd = true
+				lastErr = err
+				continue
+			}
+			return ResolveResult{}, classifyOnlineError(err)
 		}
-		*target = sess
+		if policy == "strict" && c.quality == "hires" && sel.Variant.SampleRate <= losslessMaxRate {
+			sawNotFnd = true
+			lastErr = playback.ErrQualityUnavailable
+			continue
+		}
+		chosen = sel
+		chosenC = c
+		break
 	}
-	return *target, nil
+	if chosen == nil {
+		if sawNotFnd {
+			return ResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: lastErr}
+		}
+		return ResolveResult{}, classifyOnlineError(lastErr)
+	}
+
+	// Acquire FairPlay AES-128 content keys in parallel for the selected stream.
+	keyURIs := chosen.Keys
+	if len(keyURIs) == 0 {
+		keyURIs = chosen.Media.Keys
+	}
+	keys, err := fetchFairPlayKeys(ctx, owner.account, songID, keyURIs, req.Refresh)
+	if err != nil {
+		return ResolveResult{}, classifyOnlineError(err)
+	}
+
+	mediaURL := chosen.Media.MediaURI
+	var initRange *ByteRange
+	if chosen.Media.MapRange != nil && chosen.Media.MapRange.Length > 0 {
+		initRange = &ByteRange{
+			Offset: chosen.Media.MapRange.Offset,
+			Length: chosen.Media.MapRange.Length,
+		}
+	} else if chosen.Media.HeadLen > 0 {
+		initRange = &ByteRange{Offset: 0, Length: int64(chosen.Media.HeadLen)}
+	}
+
+	allowed := map[string]struct{}{}
+	if mediaURL != "" {
+		allowed[mediaURL] = struct{}{}
+	}
+	segs := make([]Segment, 0, len(chosen.Media.Segments))
+	for _, seg := range chosen.Media.Segments {
+		if seg.URI != "" {
+			allowed[seg.URI] = struct{}{}
+		}
+		item := Segment{
+			DurationMS: int64(math.Round(seg.Duration * 1000)),
+			KeyURI:     seg.KeyURI,
+		}
+		if seg.URI != "" && seg.URI != mediaURL {
+			item.URI = seg.URI
+		}
+		if seg.ByteRange != nil {
+			item.Offset = seg.ByteRange.Offset
+			item.Length = seg.ByteRange.Length
+		}
+		segs = append(segs, item)
+	}
+
+	codecLabel := canonicalCodecLabel(chosen.Variant.Codecs, chosenC.codec)
+	actualQuality := actualQualityLabel(chosenC.quality, codecLabel, chosen.Variant.SampleRate)
+	fallbackReason := ""
+	if actualQuality != wanted {
+		if policy == "stable" {
+			fallbackReason = string(playback.FallbackStability)
+		} else {
+			fallbackReason = string(playback.FallbackUnavailable)
+		}
+	}
+	bitRate := chosen.Variant.Bandwidth
+	if br := hls.GroupBitRate(chosen.Variant.Audio); br > 0 {
+		bitRate = br
+	}
+
+	tok := s.issueToken(&tokenEntry{
+		owner:       owner,
+		ownerCtx:    owner.ctx,
+		mediaURL:    mediaURL,
+		allowedURLs: allowed,
+	})
+	return ResolveResult{
+		Mode:             "direct",
+		Token:            tok,
+		ProxyURL:         "/api/v1/player/proxy/" + tok,
+		ContentType:      "audio/mp4",
+		Local:            false,
+		Codec:            codecLabel,
+		BitDepth:         chosen.Variant.BitDepth,
+		SampleRate:       chosen.Variant.SampleRate,
+		BitRate:          bitRate,
+		DurationMS:       int64(math.Round(chosen.Media.Duration * 1000)),
+		Quality:          actualQuality,
+		RequestedQuality: wanted,
+		FallbackReason:   fallbackReason,
+		MediaURL:         mediaURL,
+		InitRange:        initRange,
+		Segments:         segs,
+		Keys:             keys,
+	}, nil
 }
 
-func (s *Service) clearResolverCache() error {
-	s.online.Lock()
-	err := s.online.owner.closeSessions()
-	s.online.Unlock()
-	if err != nil {
-		return err
+func fetchFairPlayKeys(ctx context.Context, account *amcore.PlaybackAccount, songID string, uris []string, refresh bool) ([]KeyMaterial, error) {
+	if len(uris) == 0 {
+		return nil, nil
 	}
-	if s.cfg.CacheDir == "" {
-		return nil
+	out := make([]KeyMaterial, len(uris))
+	errs := make([]error, len(uris))
+	var wg sync.WaitGroup
+	for i, uri := range uris {
+		wg.Add(1)
+		go func(idx int, keyURI string) {
+			defer wg.Done()
+			if refresh {
+				account.InvalidateKey(keyURI)
+			}
+			k, err := fetchSingleKey(ctx, account, songID, keyURI)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			out[idx] = KeyMaterial{
+				URI: keyURI,
+				Key: base64.StdEncoding.EncodeToString(k.KeyBytes()),
+				IV:  base64.StdEncoding.EncodeToString(k.IVBytes()),
+			}
+		}(i, uri)
 	}
-	return os.RemoveAll(filepath.Join(s.cfg.CacheDir, "resolver"))
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func fetchSingleKey(ctx context.Context, account *amcore.PlaybackAccount, songID, keyURI string) (*fairplay.Key, error) {
+	reqAdam := songID
+	if keyURI == hls.PrefetchKey {
+		reqAdam = amcore.PrefetchAdamID
+	}
+	k, err := account.Key(ctx, reqAdam, keyURI)
+	if err == nil || reqAdam != amcore.PrefetchAdamID || ctx.Err() != nil {
+		return k, err
+	}
+	return account.Key(ctx, songID, keyURI)
+}
+
+func isCandidateMissingErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var notFound *hls.CodecNotFoundError
+	return errors.As(err, &notFound) ||
+		errors.Is(err, playback.ErrQualityUnavailable) ||
+		errors.Is(err, playback.ErrNoEnhancedHLS)
+}
+
+func canonicalCodecLabel(variantCodec, fallback string) string {
+	c := strings.ToLower(strings.TrimSpace(variantCodec))
+	if c == "" {
+		c = strings.ToLower(strings.TrimSpace(fallback))
+	}
+	switch {
+	case strings.Contains(c, "alac"):
+		return "alac"
+	case strings.Contains(c, "ec-3") || c == "ec3":
+		return "ec3"
+	case strings.Contains(c, "ac-3") || c == "ac3":
+		return "ac3"
+	default:
+		return "aac"
+	}
+}
+
+func actualQualityLabel(candidateQuality, codec string, sampleRate int) string {
+	if codec == "alac" {
+		if sampleRate > losslessMaxRate {
+			return "hires"
+		}
+		return "lossless"
+	}
+	return candidateQuality
 }

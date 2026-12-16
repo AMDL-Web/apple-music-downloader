@@ -2,9 +2,7 @@ package webplayer
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,14 +84,14 @@ func TestProbeLocalFLACAndResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := New(Config{Store: store, CacheDir: filepath.Join(dir, "player-cache")})
+	svc := New(Config{Store: store})
 	defer svc.Close()
 
 	res, err := svc.Resolve(ctx, ResolveRequest{SongID: "123456"})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if !res.Local || !res.Complete || res.Codec != "flac" || res.ContentType != "audio/flac" {
+	if res.Mode != "local" || !res.Local || res.Codec != "flac" || res.ContentType != "audio/flac" {
 		t.Fatalf("unexpected resolve result: %+v", res)
 	}
 	if res.BitDepth != 24 || res.SampleRate != 96000 || res.DurationMS < 900 || res.DurationMS > 1100 {
@@ -113,82 +111,47 @@ func TestProbeLocalFLACAndResolve(t *testing.T) {
 	}
 }
 
-func TestProgressiveStreamAndRangeComplete(t *testing.T) {
+func TestServeProxyEnforcesTokenAllowlist(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	cache := newStreamCache(filepath.Join(dir, "cache"), 10<<20)
-	defer cache.Close()
-
-	release := make(chan struct{})
-	chunk1 := bytes.Repeat([]byte("A"), 4096)
-	chunk2 := bytes.Repeat([]byte("B"), 4096)
-
-	entry, err := cache.getOrStart("track1", ".m4a", "audio/mp4", func(ctx context.Context, pw *progressiveWriter) error {
-		if _, err := pw.Write(chunk1); err != nil {
-			return err
-		}
-		<-release
-		if _, err := pw.Write(chunk2); err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Start a streaming GET while the producer is still writing.
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		entry.serveHTTP(w, r)
-	}))
-	defer ts.Close()
-
-	streamDone := make(chan []byte, 1)
-	go func() {
-		resp, err := http.Get(ts.URL)
-		if err != nil {
-			streamDone <- nil
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Header.Get("Range") == "bytes=0-3" {
+			w.Header().Set("Content-Range", "bytes 0-3/8")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("ftyp"))
 			return
 		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		streamDone <- b
-	}()
+		_, _ = w.Write([]byte("ftypmoov"))
+	}))
+	defer upstream.Close()
 
-	// Wait briefly so the streaming reader receives chunk1, then release chunk2.
-	time.Sleep(30 * time.Millisecond)
-	close(release)
+	svc := New(Config{})
+	defer svc.Close()
 
-	got := <-streamDone
-	want := append(append([]byte(nil), chunk1...), chunk2...)
-	if !bytes.Equal(got, want) {
-		t.Fatalf("streamed %d bytes, want %d", len(got), len(want))
-	}
+	mediaURL := upstream.URL + "/track.m4a"
+	tok := svc.issueToken(&tokenEntry{
+		owner:       &playbackOwner{ctx: t.Context(), httpClient: upstream.Client()},
+		ownerCtx:    t.Context(),
+		mediaURL:    mediaURL,
+		allowedURLs: map[string]struct{}{mediaURL: {}},
+	})
 
-	// Once finalized, Range requests return exact 206 Partial Content.
-	req, _ := http.NewRequest(http.MethodGet, ts.URL, nil)
-	req.Header.Set("Range", "bytes=4096-4103")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusPartialContent {
-		t.Fatalf("Range status = %d, want 206", resp.StatusCode)
-	}
-	part, _ := io.ReadAll(resp.Body)
-	if string(part) != "BBBBBBBB" {
-		t.Fatalf("Range body = %q, want BBBBBBBB", string(part))
+	// Allowed URL with Range succeeds with 206.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/player/proxy/"+tok, nil)
+	req.Header.Set("Range", "bytes=0-3")
+	rec := httptest.NewRecorder()
+	svc.ServeProxy(rec, req, tok)
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "ftyp" {
+		t.Fatalf("allowed proxy = %d %q, want 206 ftyp", rec.Code, rec.Body.String())
 	}
 
-	// Verify cache stats and clear.
-	st, err := cache.stats()
-	if err != nil || st.Bytes != int64(len(want)) {
-		t.Fatalf("cache stats = %+v, err=%v", st, err)
-	}
-	st, err = cache.clear()
-	if err != nil || st.Bytes != 0 {
-		t.Fatalf("after clear stats = %+v, err=%v", st, err)
+	// Unlisted URL is strictly rejected (SSRF protection).
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/player/proxy/"+tok+"?url=http://169.254.169.254/latest", nil)
+	badRec := httptest.NewRecorder()
+	svc.ServeProxy(badRec, badReq, tok)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("disallowed proxy status = %d, want 403", badRec.Code)
 	}
 }
 
@@ -224,53 +187,5 @@ func TestLyricsSidecarAndFallback(t *testing.T) {
 	lines := readLyrics(t.Context(), "123", []string{audioPath}, "en", nil)
 	if len(lines) != 1 || lines[0].Text != "Hello world" || !lines[0].Sung || len(lines[0].Words) != 2 {
 		t.Fatalf("unexpected sidecar lyrics: %+v", lines)
-	}
-}
-
-func TestStreamingFLACHeaderLegalBeforeClose(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "stream.flac")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	enc, err := flacpcm.NewEncoder(writeOnly{f}, flacpcm.Config{
-		SampleRate:       48000,
-		Channels:         2,
-		BitDepth:         24,
-		CompressionLevel: 0,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pcm := make([]byte, 4096*2*3)
-	if _, err := enc.Write(pcm); err != nil {
-		t.Fatal(err)
-	}
-	// Before enc.Close(), the header must already advertise legal non-zero block sizes
-	// so browser FFmpegDemuxer can decode progressively.
-	var hdr [14]byte
-	if _, err := f.ReadAt(hdr[:], 0); err != nil {
-		t.Fatal(err)
-	}
-	minBlk := binary.BigEndian.Uint16(hdr[8:10])
-	maxBlk := binary.BigEndian.Uint16(hdr[10:12])
-	if minBlk < 16 || maxBlk < 16 {
-		t.Fatalf("illegal streaming STREAMINFO block sizes before Close: min=%d max=%d", minBlk, maxBlk)
-	}
-	if err := enc.Close(); err != nil {
-		t.Fatal(err)
-	}
-	patchFLACTotalSamples(f, 48000, 2, 24, 4096)
-	st, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe, ok := probeLocalFLAC(f, st.Size())
-	if !ok || probe.sampleRate != 48000 || probe.bitDepth != 24 || probe.duration == 0 {
-		t.Fatalf("patched FLAC probe failed: ok=%v probe=%+v", ok, probe)
 	}
 }

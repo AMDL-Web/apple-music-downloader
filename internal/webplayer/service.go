@@ -1,6 +1,8 @@
-// Package webplayer provides server-side playback resolution, lossless ALAC-to-FLAC
-// browser compatibility transcoding, streaming cache, lyrics, credits, and
-// opt-in listening history for the Wasm browser console.
+// Package webplayer provides the thin server-side playback control plane for
+// the browser Wasm player: local downloaded file serving, online Apple Music
+// HLS manifest + FairPlay key resolution for direct browser CDN fetching,
+// allowlisted fallback proxy, lyrics, credits, motion artwork, and opt-in
+// listening history.
 package webplayer
 
 import (
@@ -8,10 +10,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,8 +43,6 @@ type Config struct {
 	SongMotion           func(context.Context, string, string) (string, error)
 	Hints                *playback.HintStore
 	NewPlaybackTransport func() *cdnhttp.EdgeTransport
-	CacheDir             string
-	CacheLimitBytes      int64
 	Logger               *slog.Logger
 }
 
@@ -50,17 +51,18 @@ type tokenEntry struct {
 	createdAt   time.Time
 	localPath   string
 	contentType string
-	progressive *progressiveEntry
+	owner       *playbackOwner
 	ownerCtx    context.Context // nil for local files; revokes online tokens on account change
+	mediaURL    string
+	allowedURLs map[string]struct{}
 }
 
-// Service serves browser Wasm playback over the HTTP API.
+// Service serves the browser Wasm player control plane over the HTTP API.
 type Service struct {
 	cfg      Config
 	ctx      context.Context
 	cancel   context.CancelFunc
 	unsub    func()
-	cache    *streamCache
 	online   onlineSource
 	histMu   sync.Mutex
 	history  *playHistory
@@ -71,18 +73,11 @@ type Service struct {
 
 // New creates a Service backed by cfg. Call Close on server shutdown.
 func New(cfg Config) *Service {
-	limit := cfg.CacheLimitBytes
-	if limit == 0 {
-		limit = DefaultCacheLimitBytes
-	} else if limit < 0 {
-		limit = 0
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		cfg:    cfg,
 		ctx:    ctx,
 		cancel: cancel,
-		cache:  newStreamCache(cfg.CacheDir, limit),
 		tokens: map[string]*tokenEntry{},
 	}
 	if cfg.Pool != nil {
@@ -91,7 +86,7 @@ func New(cfg Config) *Service {
 	return s
 }
 
-// Close releases active sessions, background downloads, and transient files.
+// Close releases active sessions and revokes active tokens.
 func (s *Service) Close() {
 	if s.unsub != nil {
 		s.unsub()
@@ -99,20 +94,10 @@ func (s *Service) Close() {
 	s.cancel()
 	s.RevokeActivity()
 	s.online.close()
-	s.cache.Close()
 	s.tokMu.Lock()
-	entries := make([]*tokenEntry, 0, len(s.tokens))
-	for _, e := range s.tokens {
-		entries = append(entries, e)
-	}
 	s.tokens = map[string]*tokenEntry{}
 	s.tokOrder = nil
 	s.tokMu.Unlock()
-	for _, e := range entries {
-		if e.progressive != nil {
-			e.progressive.cleanupTransient()
-		}
-	}
 }
 
 func (s *Service) issueToken(e *tokenEntry) string {
@@ -126,7 +111,6 @@ func (s *Service) issueToken(e *tokenEntry) string {
 	s.tokens[tok] = e
 	s.tokOrder = append(s.tokOrder, tok)
 	now := time.Now()
-	var evicted []*tokenEntry
 	for len(s.tokOrder) > 0 {
 		oldest := s.tokOrder[0]
 		cur := s.tokens[oldest]
@@ -139,23 +123,19 @@ func (s *Service) issueToken(e *tokenEntry) string {
 		}
 		s.tokOrder = s.tokOrder[1:]
 		delete(s.tokens, oldest)
-		evicted = append(evicted, cur)
 	}
 	s.tokMu.Unlock()
-
-	for _, old := range evicted {
-		if old.progressive != nil {
-			old.progressive.cleanupTransient()
-		}
-	}
 	return tok
 }
 
-func (s *Service) lookupToken(tok string) (*tokenEntry, bool) {
+func (s *Service) lookupToken(token string) (*tokenEntry, bool) {
 	s.tokMu.Lock()
-	e := s.tokens[tok]
+	e, ok := s.tokens[token]
 	s.tokMu.Unlock()
-	if e == nil || time.Since(e.createdAt) > tokenTTL {
+	if !ok || e == nil {
+		return nil, false
+	}
+	if time.Since(e.createdAt) >= tokenTTL {
 		return nil, false
 	}
 	if e.ownerCtx != nil && e.ownerCtx.Err() != nil {
@@ -164,264 +144,241 @@ func (s *Service) lookupToken(tok string) (*tokenEntry, bool) {
 	return e, true
 }
 
-func normalizeLevel(level string) string {
-	switch level {
-	case "efficient", "high", "lossless":
-		return level
+func normalizeSongID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" || len(id) > 64 {
+		return ""
+	}
+	for _, r := range id {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' || r == '_' {
+			continue
+		}
+		return ""
+	}
+	return id
+}
+
+func normalizeLevel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "efficient", "high", "lossless", "hires":
+		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "hires"
 	}
 }
 
-func normalizePolicy(policy string) playback.QualityPolicy {
-	if policy == "stable" || policy == "strict" {
-		return playback.QualityPolicy{Mode: playback.QualityMode(policy)}
+func normalizeAtmos(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "headphones", "speakers":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
 	}
-	return playback.QualityPolicy{}
 }
 
-func normalizeAtmos(atmos string) string {
-	if atmos == "headphones" || atmos == "speakers" {
-		return atmos
+func normalizePolicyMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "strict":
+		return "strict"
+	case "stable":
+		return "stable"
+	default:
+		return ""
 	}
-	return ""
 }
 
-// Resolve locates a playable local download first, or resolves an Apple Music
-// subscription stream, and returns a short-lived streaming token and metadata.
+// Resolve locates a completed local download or resolves an Apple Music HLS
+// stream manifest and FairPlay keys for direct client CDN playback. When
+// req.PreferRemote is true, direct Apple streaming is attempted first with
+// automatic fallback to any completed local download if online resolution fails.
 func (s *Service) Resolve(ctx context.Context, req ResolveRequest) (ResolveResult, error) {
-	songID := strings.TrimSpace(req.SongID)
-	if !ampapi.IsCatalogID(songID) {
+	songID := normalizeSongID(req.SongID)
+	if songID == "" {
 		return ResolveResult{}, ErrInvalidSongID
 	}
 
-	// 1. Completed downloads take priority and work offline.
-	if s.cfg.Store != nil {
+	findLocal := func() (ResolveResult, bool) {
+		if s.cfg.Store == nil {
+			return ResolveResult{}, false
+		}
 		files, rates, err := s.cfg.Store.CompletedPaths(ctx, []string{songID})
-		if err == nil {
-			for _, p := range files[songID] {
-				probe, ok := probeLocalTrack(p, rates[p])
-				if !ok {
-					continue
-				}
-				return s.resolveLocal(probe, req.ALACSupported)
+		if err != nil {
+			return ResolveResult{}, false
+		}
+		for _, p := range files[songID] {
+			probe, ok := probeLocalTrack(p, rates[p])
+			if !ok {
+				continue
 			}
+			return s.resolveLocal(probe), true
+		}
+		return ResolveResult{}, false
+	}
+
+	if !req.PreferRemote {
+		if res, ok := findLocal(); ok {
+			return res, nil
 		}
 	}
 
-	// 2. Fall back to an eligible Apple Music subscription account.
+	// Control-plane resolution against the eligible Apple Music account.
 	owner, err := s.selectAccount()
 	if err != nil {
+		if req.PreferRemote {
+			if res, ok := findLocal(); ok {
+				return res, nil
+			}
+		}
 		return ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
 	}
 	if owner == nil {
+		if req.PreferRemote {
+			if res, ok := findLocal(); ok {
+				return res, nil
+			}
+		}
 		return ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusForbidden}
 	}
-	bypassDisk := s.cache.limitBytes.Load() <= 0
-	sess, err := s.sessionFor(ctx, owner, bypassDisk)
-	if err != nil {
-		return ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
-	}
-
-	level := normalizeLevel(req.Level)
-	atmos := normalizeAtmos(req.Atmos)
-	policy := normalizePolicy(req.Policy)
-	ask := playback.Ask(level, atmos)
-	pbReq := playback.Request{
-		ID:      songID,
-		Kind:    playback.KindCatalog,
-		Quality: ask,
-		Policy:  policy,
-		Ahead:   req.Ahead,
-	}
-	if req.Refresh {
-		sess.Invalidate(pbReq)
-	}
-	stream, err := sess.Resolve(ctx, pbReq)
-	if err != nil {
-		return ResolveResult{}, classifyResolveError(err)
-	}
-
-	transcodeFLAC := strings.EqualFold(stream.Codec, "alac") && !req.ALACSupported
-	ext, contentType := ".m4a", "audio/mp4"
-	if transcodeFLAC {
-		ext, contentType = ".flac", "audio/flac"
-	}
-	cacheKey := s.cache.cacheKey("online", owner.scope.Key(), songID, stream.Quality, string(policy.Mode), ext)
-	httpClient := sess.HTTPClient()
-	streamURL := stream.URL
-	streamHeaders := stream.Headers.Clone()
-	ownerCtx := owner.ctx
-
-	entry, err := s.cache.getOrStart(cacheKey, ext, contentType, func(bgCtx context.Context, pw *progressiveWriter) error {
-		fetchCtx, cancel := context.WithCancel(bgCtx)
-		defer cancel()
-		stopOwner := context.AfterFunc(ownerCtx, cancel)
-		defer stopOwner()
-
-		httpReq, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, streamURL, nil)
-		if err != nil {
-			return err
+	res, err := s.resolveOnline(ctx, owner, songID, req)
+	if err != nil && req.PreferRemote && ctx.Err() == nil {
+		if localRes, ok := findLocal(); ok {
+			return localRes, nil
 		}
-		for k, v := range streamHeaders {
-			httpReq.Header[k] = v
-		}
-		res, err := httpClient.Do(httpReq)
-		if err != nil {
-			return err
-		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
-			return playback.HTTPFailure(res)
-		}
-		if transcodeFLAC {
-			return transcodeFragmentedALACToFLAC(fetchCtx, res.Body, pw, pw.Notify)
-		}
-		_, err = io.Copy(pw, res.Body)
-		return err
-	})
-	if err != nil {
-		return ResolveResult{}, &ResolveError{Category: "play", Status: http.StatusBadGateway, Err: err}
 	}
-
-	tok := s.issueToken(&tokenEntry{
-		contentType: contentType,
-		progressive: entry,
-		ownerCtx:    ownerCtx,
-	})
-	codec := strings.ToLower(strings.TrimSpace(stream.Codec))
-	if codec == "" {
-		codec = "aac"
-	}
-	res := ResolveResult{
-		Token:       tok,
-		StreamURL:   "/api/v1/player/audio/" + tok,
-		ContentType: contentType,
-		Local:       false,
-		Complete:    entry.isComplete(),
-		Codec:       codec,
-		BitDepth:    stream.BitDepth,
-		SampleRate:  stream.SampleRate,
-		Bitrate:     stream.BitRate,
-		DurationMS:  durationToMS(stream.Duration),
-		Quality:     stream.Quality,
-		Fallback:    string(stream.FallbackReason),
-	}
-	if stream.Loudness != nil && stream.Loudness.LKFS != 0 {
-		res.LoudnessGainDB = stream.Loudness.SoundCheckGain()
-		res.LoudnessPeak = stream.Loudness.Peak
-		res.HasLoudness = true
-	}
-	return res, nil
+	return res, err
 }
 
-func (s *Service) resolveLocal(probe localTrackProbe, alacSupported bool) (ResolveResult, error) {
-	var (
-		tok         string
-		contentType string
-		complete    = true
-	)
-	switch {
-	case probe.codec == "flac":
-		contentType = "audio/flac"
-		tok = s.issueToken(&tokenEntry{localPath: probe.path, contentType: contentType})
-	case probe.codec == "aac" || (probe.codec == "alac" && alacSupported):
-		contentType = "audio/mp4"
-		tok = s.issueToken(&tokenEntry{localPath: probe.path, contentType: contentType})
-	default:
-		// Browser cannot decode ALAC natively (Chrome/Firefox/Edge): transcode
-		// losslessly to FLAC into the server playback cache.
-		contentType = "audio/flac"
-		key := s.cache.cacheKey("local-alac-flac", probe.path, strconv.FormatInt(probe.size, 10), strconv.FormatInt(probe.modTime.UnixNano(), 10))
-		entry, err := s.cache.getOrStart(key, ".flac", contentType, func(ctx context.Context, pw *progressiveWriter) error {
-			return transcodeLocalALACToFLAC(ctx, probe.path, pw)
-		})
-		if err != nil {
-			return ResolveResult{}, &ResolveError{Category: "play", Status: http.StatusInternalServerError, Err: err}
-		}
-		complete = entry.isComplete()
-		tok = s.issueToken(&tokenEntry{contentType: contentType, progressive: entry})
+func (s *Service) resolveLocal(probe localTrackProbe) ResolveResult {
+	ct := "audio/mp4"
+	if probe.codec == "flac" {
+		ct = "audio/flac"
 	}
+	quality := "high"
+	if probe.codec == "alac" || probe.codec == "flac" {
+		if probe.sampleRate > losslessMaxRate {
+			quality = "hires"
+		} else {
+			quality = "lossless"
+		}
+	}
+	tok := s.issueToken(&tokenEntry{
+		localPath:   probe.path,
+		contentType: ct,
+	})
 	return ResolveResult{
+		Mode:           "local",
 		Token:          tok,
 		StreamURL:      "/api/v1/player/audio/" + tok,
-		ContentType:    contentType,
+		ContentType:    ct,
 		Local:          true,
-		Complete:       complete,
 		Codec:          probe.codec,
 		BitDepth:       probe.bitDepth,
 		SampleRate:     probe.sampleRate,
-		Bitrate:        probe.bitrate,
-		DurationMS:     durationToMS(probe.duration),
-		Quality:        "local",
+		BitRate:        probe.bitrate,
+		DurationMS:     probe.duration.Milliseconds(),
+		Quality:        quality,
 		LoudnessGainDB: probe.gainDB,
 		LoudnessPeak:   probe.peak,
 		HasLoudness:    probe.hasLoudness,
-	}, nil
-}
-
-func classifyResolveError(err error) error {
-	if errors.Is(err, playback.ErrQualityUnavailable) {
-		return &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
-	}
-	d := playback.Diagnose(err)
-	switch d.Code {
-	case "signIn", "setup":
-		return &ResolveError{Category: "account", Status: http.StatusForbidden, Err: err}
-	case "network", "timeout", "unavailable", "quality", "rateLimited":
-		status := http.StatusBadGateway
-		if d.Code == "quality" {
-			status = http.StatusNotAcceptable
-		} else if d.Code == "rateLimited" {
-			status = http.StatusTooManyRequests
-		}
-		return &ResolveError{Category: d.Code, Status: status, Err: err}
-	default:
-		return &ResolveError{Category: "play", Status: http.StatusBadGateway, Err: err}
 	}
 }
 
-// ServeAudio streams the resolved audio identified by token.
+// ServeAudio streams a resolved local audio file with full HTTP 206 byte-range support.
 func (s *Service) ServeAudio(w http.ResponseWriter, r *http.Request, token string) {
 	e, ok := s.lookupToken(token)
-	if !ok {
-		http.NotFound(w, r)
+	if !ok || e.localPath == "" {
+		http.Error(w, "stream token not found", http.StatusNotFound)
 		return
 	}
-	if e.localPath != "" {
-		serveFile(w, r, e.localPath, e.contentType)
+	f, err := os.Open(e.localPath)
+	if err != nil {
+		http.Error(w, "audio file unavailable", http.StatusNotFound)
 		return
 	}
-	if e.progressive != nil {
-		e.progressive.serveHTTP(w, r)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		http.Error(w, "audio file unavailable", http.StatusNotFound)
 		return
 	}
-	http.NotFound(w, r)
+	w.Header().Set("Content-Type", e.contentType)
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("Accept-Ranges", "bytes")
+	http.ServeContent(w, r, filepath.Base(e.localPath), st.ModTime(), f)
 }
 
-// Lyrics returns resolved timed/plain lyrics for songID, preferring local
-// sidecars before falling back to Apple Music catalog lyrics.
+// ServeProxy is an optional emergency fallback for direct browser CDN fetches
+// (for example when a browser network cannot reach Apple CDN directly). It only
+// proxies URLs strictly allowlisted inside the issued playback token.
+func (s *Service) ServeProxy(w http.ResponseWriter, r *http.Request, token string) {
+	e, ok := s.lookupToken(token)
+	if !ok || e.owner == nil || len(e.allowedURLs) == 0 {
+		http.Error(w, "stream token not found", http.StatusNotFound)
+		return
+	}
+	target := strings.TrimSpace(r.URL.Query().Get("url"))
+	if target == "" {
+		target = e.mediaURL
+	}
+	if _, allowed := e.allowedURLs[target]; !allowed {
+		http.Error(w, "proxy url not allowed", http.StatusForbidden)
+		return
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	if e.ownerCtx != nil {
+		stop := context.AfterFunc(e.ownerCtx, cancel)
+		defer stop()
+	}
+
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		http.Error(w, "invalid target url", http.StatusBadRequest)
+		return
+	}
+	if rng := r.Header.Get("Range"); rng != "" {
+		upReq.Header.Set("Range", rng)
+	}
+	resp, err := e.owner.httpClient.Do(upReq)
+	if err != nil {
+		http.Error(w, "upstream media fetch failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	for _, h := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// Lyrics returns parsed synced/plain lyrics for songID, checking local
+// sidecars and embedded MP4 tags first before falling back to Apple Music.
 func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics.ResolvedLine, error) {
-	if !ampapi.IsCatalogID(songID) {
+	songID = normalizeSongID(songID)
+	if songID == "" {
 		return nil, ErrInvalidSongID
 	}
-	var paths []string
+	var localPaths []string
 	if s.cfg.Store != nil {
 		if files, _, err := s.cfg.Store.CompletedPaths(ctx, []string{songID}); err == nil {
-			paths = files[songID]
+			localPaths = files[songID]
 		}
 	}
-	var catalogFn func(context.Context, string) (string, error)
-	if owner, err := s.selectAccount(); err == nil && owner != nil && s.cfg.Pool != nil && s.cfg.Pool.Manager() != nil {
-		accountID := owner.scope.AccountID
-		catalogFn = func(ctx context.Context, song string) (string, error) {
-			return s.cfg.Pool.Manager().Lyrics(amcore.WithAccount(ctx, accountID), song, amcore.LyricsOptions{
-				Language: language,
-				Script:   ampapi.DefaultLyricsScript,
-			})
+	var fallback func(context.Context, string) (string, error)
+	if s.cfg.Pool != nil {
+		if mgr := s.cfg.Pool.Manager(); mgr != nil {
+			fallback = func(callCtx context.Context, id string) (string, error) {
+				return mgr.Lyrics(callCtx, id, amcore.LyricsOptions{Language: language, Script: ampapi.DefaultLyricsScript})
+			}
 		}
 	}
-	lines := readLyrics(ctx, songID, paths, language, catalogFn)
+	lines := readLyrics(ctx, songID, localPaths, language, fallback)
 	if lines == nil {
 		lines = []lyrics.ResolvedLine{}
 	}
@@ -430,17 +387,16 @@ func (s *Service) Lyrics(ctx context.Context, songID, language string) ([]lyrics
 
 // SongCredits resolves artist and album catalog links for songID.
 func (s *Service) SongCredits(ctx context.Context, storefront, songID string) (SongCredits, error) {
-	if !ampapi.IsCatalogID(songID) {
+	songID = normalizeSongID(songID)
+	if songID == "" {
 		return SongCredits{}, ErrInvalidSongID
 	}
 	if s.cfg.Song == nil {
 		return SongCredits{}, nil
 	}
-	tctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	song, err := s.cfg.Song(tctx, storefront, songID)
-	if err != nil || song.ID != songID {
-		return SongCredits{}, nil
+	song, err := s.cfg.Song(ctx, storefront, songID)
+	if err != nil {
+		return SongCredits{}, err
 	}
 	artistID := song.ArtistID
 	if !ampapi.IsCatalogID(artistID) {
@@ -454,46 +410,83 @@ func (s *Service) SongCredits(ctx context.Context, storefront, songID string) (S
 	}, nil
 }
 
-// SongMotion resolves the animated cover HLS master URL for songID.
+// SongMotion looks up an animated artwork HLS video URL for songID.
 func (s *Service) SongMotion(ctx context.Context, storefront, songID string) (string, error) {
-	if !ampapi.IsCatalogID(songID) {
+	songID = normalizeSongID(songID)
+	if songID == "" {
 		return "", ErrInvalidSongID
 	}
 	if s.cfg.SongMotion == nil {
 		return "", nil
 	}
-	tctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	master, err := s.cfg.SongMotion(tctx, storefront, songID)
-	if err != nil {
-		return "", nil
-	}
-	return master, nil
+	return s.cfg.SongMotion(ctx, storefront, songID)
 }
 
-// CacheStatus returns current playback cache usage and limit.
-func (s *Service) CacheStatus() (CacheStatus, error) {
-	return s.cache.stats()
+func classifyOnlineError(err error) error {
+	if err == nil {
+		return &ResolveError{Category: "play", Status: http.StatusBadGateway}
+	}
+	var re *ResolveError
+	if errors.As(err, &re) {
+		return re
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if isCandidateMissingErr(err) {
+		return &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}
+	}
+	diag := playback.Diagnose(err)
+	category := "play"
+	status := http.StatusBadGateway
+	switch diag.Code {
+	case "account", "auth", "subscription", "session":
+		category = "account"
+		status = http.StatusForbidden
+	case "quality", "unavailable":
+		category = "quality"
+		status = http.StatusNotAcceptable
+	case "rate_limited", "rateLimited":
+		category = "rateLimited"
+		status = http.StatusTooManyRequests
+	case "network", "timeout":
+		category = "network"
+		status = http.StatusServiceUnavailable
+	default:
+		if cat := amcore.ErrorCategory(err); cat == "auth" || cat == "subscription" {
+			category = "account"
+			status = http.StatusForbidden
+		}
+	}
+	return &ResolveError{Category: category, Status: status, Err: err}
 }
 
-// SetCacheLimit updates the playback cache byte limit and trims excess files.
-func (s *Service) SetCacheLimit(limitBytes int64) (CacheStatus, error) {
-	if limitBytes <= 0 {
-		_ = s.clearResolverCache()
+// StatusCode returns the HTTP status code associated with err.
+func StatusCode(err error) int {
+	var re *ResolveError
+	if errors.As(err, &re) && re.Status > 0 {
+		return re.Status
 	}
-	return s.cache.setLimit(limitBytes)
+	if errors.Is(err, ErrInvalidSongID) {
+		return http.StatusBadRequest
+	}
+	if errors.Is(err, ErrTokenNotFound) {
+		return http.StatusNotFound
+	}
+	if errors.Is(err, ErrProxyURLNotAllowed) {
+		return http.StatusForbidden
+	}
+	return http.StatusInternalServerError
 }
 
-// ClearCache removes cached playback streams and resolver metadata without
-// touching user downloads.
-func (s *Service) ClearCache() (CacheStatus, error) {
-	resErr := s.clearResolverCache()
-	st, cacheErr := s.cache.clear()
-	if cacheErr != nil {
-		return st, cacheErr
+// Category returns the UI failure taxonomy category for err ("account", "quality", "network", "play").
+func Category(err error) string {
+	var re *ResolveError
+	if errors.As(err, &re) && re.Category != "" {
+		return re.Category
 	}
-	if resErr != nil {
-		return st, fmt.Errorf("clear resolver cache: %w", resErr)
-	}
-	return st, nil
+	return "play"
 }
+
+// FormatInt64 formats an integer safely for HTTP headers.
+func FormatInt64(v int64) string { return strconv.FormatInt(v, 10) }

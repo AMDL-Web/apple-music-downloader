@@ -263,14 +263,12 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/playlists/{playlist_id}", h(s.getPlaylist)},
 		{http.MethodPost, "/api/v1/player/resolve", h(s.resolvePlayer)},
 		{http.MethodGet, "/api/v1/player/audio/{token}", h(s.playerAudio)},
+		{http.MethodGet, "/api/v1/player/proxy/{token}", h(s.playerProxy)},
 		{http.MethodGet, "/api/v1/player/songs/{song_id}/lyrics", h(s.playerLyrics)},
 		{http.MethodGet, "/api/v1/player/songs/{song_id}/credits", h(s.playerSongCredits)},
 		{http.MethodGet, "/api/v1/player/songs/{song_id}/motion", h(s.playerSongMotion)},
 		{http.MethodPost, "/api/v1/player/activity", h(s.recordPlayerActivity)},
 		{http.MethodDelete, "/api/v1/player/activity", h(s.revokePlayerActivity)},
-		{http.MethodGet, "/api/v1/player/cache", h(s.getPlayerCache)},
-		{http.MethodPut, "/api/v1/player/cache", h(s.updatePlayerCache)},
-		{http.MethodDelete, "/api/v1/player/cache", h(s.clearPlayerCache)},
 		// Records. The literal segments (summary, add, reset, check, pending)
 		// are more specific than {kind}.
 		{http.MethodGet, "/api/v1/library/summary", h(s.librarySummary)},

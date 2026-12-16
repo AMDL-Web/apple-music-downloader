@@ -424,12 +424,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if wasmMgr != nil {
 		wasmSvc = wasmMgr
 	}
-	playerCacheDir := ""
-	if dbDir := filepath.Dir(cfg.Database.Path); dbDir != "" && dbDir != "." {
-		playerCacheDir = filepath.Join(dbDir, "player-cache")
-	} else {
-		playerCacheDir = "player-cache"
-	}
 	var songMotionFn func(context.Context, string, string) (string, error)
 	webPlayer := webplayer.New(webplayer.Config{
 		Store: store,
@@ -443,7 +437,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 		},
 		Hints:                hints,
 		NewPlaybackTransport: downloader.NewPlaybackTransport,
-		CacheDir:             playerCacheDir,
 		Logger:               logSystem.Logger.With("component", "http"),
 	})
 	defer webPlayer.Close()
