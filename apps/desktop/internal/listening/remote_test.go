@@ -108,3 +108,81 @@ func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
 		t.Fatalf("expected 0 fallback proxy hits on direct CDN success, got %d", proxyHits.Load())
 	}
 }
+
+func TestRemoteBridgeNormalizesLocalFLACStreamType(t *testing.T) {
+	t.Parallel()
+	const fakeFLAC = "fLaCpayload"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/player/resolve":
+			_ = json.NewEncoder(w).Encode(client.PlayerResolveResponse{
+				Mode:           "local",
+				Token:          "flac1",
+				StreamURL:      "/api/v1/player/audio/flac1",
+				ContentType:    "audio/flac",
+				Local:          true,
+				Codec:          "flac",
+				BitDepth:       24,
+				SampleRate:     96000,
+				DurationMS:     180000,
+				Quality:        "hires",
+				LoudnessGainDB: -5.5,
+				LoudnessPeak:   0.95,
+				HasLoudness:    true,
+			})
+		case "/api/v1/player/audio/flac1":
+			w.Header().Set("Content-Type", "audio/flac")
+			_, _ = io.WriteString(w, fakeFLAC)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.NewWith(srv.URL, srv.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prefer atomic.Bool
+	rb := &remoteBridge{
+		allowed:      map[string]bool{"1542953977": true},
+		client:       c,
+		directHTTP:   srv.Client(),
+		preferRemote: &prefer,
+	}
+	base, stop, err := rb.listen(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	resp, err := http.Get(base + "/resolve/1542953977?level=hires")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resolve status = %d", resp.StatusCode)
+	}
+	var st playback.Stream
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Type != "flac" || st.Codec != "flac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Loudness == nil {
+		t.Fatalf("unexpected remote FLAC playback.Stream: %+v", st)
+	}
+
+	audioResp, err := http.Get(base + "/audio/1542953977?level=hires")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audioResp.Body.Close()
+	body, err := io.ReadAll(audioResp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audioResp.StatusCode != http.StatusOK || string(body) != fakeFLAC || audioResp.Header.Get("Content-Type") != "audio/flac" {
+		t.Fatalf("unexpected remote FLAC audio stream: status=%d ct=%q body=%q", audioResp.StatusCode, audioResp.Header.Get("Content-Type"), string(body))
+	}
+}

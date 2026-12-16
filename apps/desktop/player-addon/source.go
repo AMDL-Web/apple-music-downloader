@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
 
@@ -138,15 +137,11 @@ func openLocal(path string) (*player.Download, *player.StreamInfo) {
 	if err != nil {
 		return nil, nil
 	}
-	header, err := mp4.ProbePlaybackHeader(f, fi.Size())
-	if err != nil || (header.Codec != "alac" && header.Codec != "mp4a") {
+	info, err := player.ProbeFile(f, fi.Size())
+	if err != nil {
 		f.Close()
 		return nil, nil
 	}
-	loudness, _ := mp4.ReadLoudnessAt(f, fi.Size())
-	info := player.LoudnessInfo(&loudness)
-	info.Size, info.Type = fi.Size(), "m4a"
-	info.BitDepth, info.SampleRate = header.BitDepth, header.SampleRate
 	dl, err := player.CachedFile(f)
 	if err != nil {
 		f.Close()

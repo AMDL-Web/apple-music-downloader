@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -312,8 +313,12 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p.streams.Store(key, res)
+	streamType := "m4a"
+	if strings.EqualFold(res.Codec, "flac") || strings.EqualFold(res.ContentType, "audio/flac") {
+		streamType = "flac"
+	}
 	meta := playback.Stream{
-		Type:             res.ContentType,
+		Type:             streamType,
 		Codec:            res.Codec,
 		SampleRate:       res.SampleRate,
 		BitDepth:         res.BitDepth,
