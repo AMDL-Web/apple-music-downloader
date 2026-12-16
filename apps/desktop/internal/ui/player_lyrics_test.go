@@ -124,7 +124,7 @@ func TestLyricSyllableSpanningWrappedRows(t *testing.T) {
 		{Text: "空と青空", Start: time.Second, End: 3 * time.Second},
 	}}
 	var face lyricFace
-	tt := ui.NewTester(func() { face = shapeLyric(line, 30, 65, "") }, 160, 240)
+	tt := ui.NewTester(func() { face = shapeLyric(line, 30, 65) }, 160, 240)
 	tt.Frame()
 	spans := face.spans
 	if len(spans) < 3 || spans[0].box.Y == spans[len(spans)-1].box.Y {
@@ -181,5 +181,105 @@ func TestNowPlayingHiDPILyricSeek(t *testing.T) {
 		if command.Action != "seek" || command.Value != 3.25 {
 			t.Fatalf("scale %.2f: lyric seek %v", scale, command)
 		}
+	}
+}
+
+func TestNowPlayingLyricDetailReflowsInPlace(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	p := NewPlayback(true)
+	a.Player = p
+	const current = 63
+	lines := make([]listening.Line, 90)
+	for i := range lines {
+		lines[i] = listening.Line{Text: fmt.Sprintf("Verse %d", i), At: time.Duration(i+1) * time.Second, Pronunciation: "reading", Translation: strings.Repeat("translation ", 7)}
+	}
+	p.Update(listening.Status{ID: "1", Position: lines[current].At})
+	p.Lines.Set(lines)
+	detail := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		a.syncedLyrics(ui.NewAnimated(1, ui.Animation{}), detail.Get)
+	}, 390, 580)
+	defer tt.Close()
+	tt.SetScale(1.5)
+	tt.Advance(time.Second)
+	row := func(i int) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(lines[i].Text)
+		if !ok {
+			t.Fatalf("lost lyric %d", i)
+		}
+		return r
+	}
+	base := row(current)
+	for _, choice := range []string{"pronunciation", "translation", ""} {
+		start := row(current + 1).Y
+		detail.Set(choice)
+		var middle float32
+		for frame := range 28 {
+			tt.Frame()
+			if dy := row(current).Y - base.Y; abs32(dy) > 1 {
+				t.Fatalf("switch to %q displaced the singing line by %.2f", choice, dy)
+			}
+			if frame == 5 {
+				middle = row(current + 1).Y
+			}
+		}
+		end := row(current + 1).Y
+		if middle <= min(start, end) || middle >= max(start, end) {
+			t.Errorf("switch to %q jumped from %.1f to %.1f via %.1f", choice, start, end, middle)
+		}
+	}
+	// Browsing a different verse must not be cancelled by a language change.
+	const other = 74
+	tt.Scroll(ui.Point{X: 120, Y: 300}, 0, row(other).Y-base.Y)
+	tt.Advance(550 * time.Millisecond)
+	before := row(other)
+	detail.Set("pronunciation")
+	tt.Advance(480 * time.Millisecond)
+	if r := row(other); abs32(r.Y-before.Y) > 2 || r.Y < 0 || r.Y > 500 {
+		t.Fatalf("lost the browsed verse: %v -> %v", before, r)
+	}
+}
+
+func TestPlaybackPaneReopensAtBrowsedVerse(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion = ScreenHome, true
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Position: time.Second, Duration: time.Minute})
+	var lines []listening.Line
+	for i := range 36 {
+		lines = append(lines, listening.Line{Text: fmt.Sprintf("Verse %d", i), At: time.Duration(i+1) * time.Second})
+	}
+	p.Lines.Set(lines)
+	p.expanded.Set(true)
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	point := ui.Point{X: 910, Y: 360}
+	r, _ := tt.Find(lines[15].Text)
+	tt.Scroll(point, 0, r.Center().Y-point.Y)
+	tt.Advance(400 * time.Millisecond)
+	r, _ = tt.Find(lines[15].Text)
+	if abs32(r.Center().Y-point.Y) > 4 {
+		t.Fatalf("scroll failed: %v", r)
+	}
+	for _, pane := range []playerPane{closedPane, queuePane, lyricsPane} {
+		p.pane.Set(pane)
+		tt.Advance(130 * time.Millisecond)
+		if _, ok := tt.Find(lines[15].Text); pane == queuePane && ok {
+			t.Fatal("opening the queue from a centered cover brought back the lyrics")
+		}
+		tt.Advance(380 * time.Millisecond)
+	}
+	if now, ok := tt.Find(lines[15].Text); !ok || abs32(r.Y-now.Y) > 1 {
+		t.Fatalf("reopening rebuilt the lyric pane and reset scrolling: %v -> %v", r, now)
 	}
 }

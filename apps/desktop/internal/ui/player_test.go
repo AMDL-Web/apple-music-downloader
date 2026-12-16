@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -879,4 +880,52 @@ func TestPlaybackPanelCapsuleSharesButtonCenters(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Occluding the browser must stop its paint work without discarding the
+// mini player's layout, including when the overlay is torn down mid-flight.
+func TestPlaybackSkipsCoveredPageAndRestoresOnStop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion = ScreenHome, true
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "1", Title: "First"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Duration: time.Minute})
+	var page ui.Element
+	painted := 0
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		a.attachCtx(ui.Current())
+		page = ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		page.Draw(func(*ui.Painter, ui.Rect) { painted++ })
+		page.Children(func() { p.origin = ui.Box().Style(s.Width(38), s.Height(38)) })
+		a.playerOverlay(page)
+	}, 960, 700)
+	defer tt.Close()
+	check := func(visible bool) {
+		t.Helper()
+		painted = 0
+		page.Repaint()
+		tt.Frame()
+		if (painted > 0) != visible || p.origin.LayoutBounds().W != 38 {
+			t.Fatalf("page visible=%t, paint count %d, origin %v", visible, painted, p.origin.LayoutBounds())
+		}
+	}
+	tt.Frame()
+	check(true)
+	p.expanded.Set(true)
+	tt.Advance(time.Second)
+	check(false)
+	p.expanded.Set(false)
+	tt.Advance(200 * time.Millisecond)
+	check(true)
+	p.expanded.Set(true)
+	tt.Advance(time.Second)
+	check(false)
+	p.Clear()
+	tt.Advance(time.Second)
+	check(true)
 }

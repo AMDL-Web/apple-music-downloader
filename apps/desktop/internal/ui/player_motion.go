@@ -18,12 +18,16 @@ var deckEase = ui.CubicBezier(.31, .2, .17, 1)
 
 // Keep the modal alive on the return trip. The album and its scroll position
 // stay mounted underneath. Reversals pick up the current presentation value.
-func (a *App) playerOverlay() {
+func (a *App) playerOverlay(page ui.Element) {
 	p := a.Player
 	if p == nil {
 		return
 	}
 	c := ui.Current()
+	// Once the player is opaque, skip painting the page behind it. Keep
+	// layout alive so the mini cover is still a valid return destination.
+	covered := ui.NewSignal(false)
+	page.Style(s.When(covered.Get, s.Opacity(0)))
 	ui.Show(func() bool { return p.active() && a.sig.screen.Get() != ScreenSetup }, func() {
 		ui.Shortcut(0, ui.KeySpace, p.space)
 		travel := ui.NewAnimated(0, ui.Animation{})
@@ -43,9 +47,61 @@ func (a *App) playerOverlay() {
 			travel.Jump(1)
 		}
 		ui.Show(func() bool { return p.expanded.Get() || travel.Get() > 0 }, func() {
-			ui.OnCleanup(func() { p.present.Set(false) })
+			ui.Effect(func() { covered.Set(travel.Get() == 1 && p.expanded.Get()) })
+			ui.OnCleanup(func() {
+				covered.Set(false)
+				p.present.Set(false)
+			})
 			ui.Overlay(func() { a.nowPlaying(travel) })
 		})
+	})
+}
+
+func (a *App) deckReveal(visible func() bool, duration time.Duration, ease ui.Easing) func() float32 {
+	target := func() float32 {
+		if visible() {
+			return 1
+		}
+		return 0
+	}
+	if !a.PageMotion || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+		return target
+	}
+	return ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: duration, Ease: ease})).Get
+}
+
+// Mount each pane on first use. Hidden keeps the measured rows and the
+// scroll position without painting them or leaving invisible hit targets.
+// A close uses the cover's own fade; only a direct tab change crossfades.
+func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
+	p := a.Player
+	visited := ui.NewSignal(false)
+	fade := ui.NewAnimated(0, a.tune.slowed(ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseInOut}))
+	first := true
+	ui.Watch(p.pane.Get, func(next, _ playerPane) {
+		if next == closedPane {
+			return
+		}
+		var target float32
+		if next == kind {
+			visited.Set(true)
+			target = 1
+		}
+		// After centering the cover, opening the other pane should
+		// never briefly reveal the last one underneath it.
+		if first || split() <= paneFadeStart || !a.PageMotion || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+			fade.Jump(target)
+		} else {
+			fade.Set(target)
+		}
+		first = false
+	})
+	ui.Show(visited.Get, func() {
+		off := func() bool { return p.pane.Get() != kind }
+		hidden := func() bool { return off() && (fade.Get() == 0 || split() <= paneFadeStart) }
+		ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).
+			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(fade)).
+			Children(content)
 	})
 }
 

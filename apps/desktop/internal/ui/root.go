@@ -202,7 +202,8 @@ func (a *App) View() {
 	a.flightQ(root)
 
 	root.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+		page := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Align(s.Stretch))
+		page.Children(func() {
 			a.sidebar(vib, side)
 			main := ui.Box().Style(
 				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(adaptiveInk.Ground),
@@ -270,7 +271,7 @@ func (a *App) View() {
 		})
 		a.codecDragGhost()
 		a.queueDragGhost()
-		a.playerOverlay()
+		a.playerOverlay(page)
 	})
 	a.deleteDialog()
 	a.removeDialog()

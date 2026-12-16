@@ -12,7 +12,7 @@ import (
 type Playback struct{}
 
 func (*App) playerCollection(bool)                        {}
-func (*App) playerOverlay()                               {}
+func (*App) playerOverlay(ui.Element)                     {}
 func (*App) playerSlot()                                  {}
 func (*App) playerTitleSlot(func() bool, func() bool)     {}
 func (*App) playerExpanded() bool                         { return false }

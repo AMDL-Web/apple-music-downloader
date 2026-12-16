@@ -23,6 +23,7 @@ var (
 )
 
 const playerPaneStart = .5
+const paneFadeStart = .3
 
 type playerPane uint8
 
@@ -157,16 +158,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		// on every frame would change their position under the fading text.
 		// Move the actual cover slot so collapsing from solo mode still
 		// starts from the correct window coordinates.
-		fraction := func() float32 {
-			if p.pane.Get() == closedPane {
-				return 0
-			}
-			return 1
-		}
-		split := fraction
-		if a.PageMotion && !a.NoMotion {
-			split = ui.AnimateTo(fraction, a.tune.slowed(ui.Animation{Duration: 420 * time.Millisecond, Ease: deckEase})).Get
-		}
+		split := a.deckReveal(func() bool { return p.pane.Get() != closedPane }, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
 		// Slide both columns together. A stationary panel would draw its
 		// last lines on top of the cover as the cover crosses the gutter.
 		shift := func() float32 {
@@ -183,32 +175,14 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				el := ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return min(32, width()*.07) }))
 				deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
 			})
-			// Retain the outgoing pane through the slide, then unmount it.
-			shown := ui.NewSignal(p.pane.Peek())
-			ui.Watch(p.pane.Get, func(next, _ playerPane) {
-				if next != closedPane {
-					shown.Set(next)
-				}
-			})
-			ui.Show(func() bool { return split() > 0 }, func() {
-				// Keep travel off the animated content. Otherwise fadePresence
-				// retargets every frame and the pane lingers behind the cover.
-				flight := func() float32 { return unit((travel.Get() - playerPaneStart) / (1 - playerPaneStart)) }
-				pane := ui.Column().Style(s.Position(s.Absolute), s.Left(right), s.Right(func() s.Length { return s.Px(margin()) }), s.Top(0), s.Bottom(0),
-					ui.LivePose(func() s.Transform { return s.Transform{X: shift(), Y: (1 - flight()) * 24} }),
-					ui.LiveOpacity(func() float32 { return smoothstep(.3, 1, split()) * flight() }))
-				pane.Children(func() {
-					ui.DynamicOn(shown.Get, func(selected playerPane) {
-						content := ui.Column().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), a.fadePresence())
-						content.Children(func() {
-							if selected == queuePane {
-								a.playerQueue()
-							} else {
-								a.syncedLyrics(travel, detail.Get)
-							}
-						})
-					})
-				})
+			// Both panes share the same track. Sliding it must not re-wrap
+			// lyrics or rebuild the list on the cover's first moving frame.
+			flight := func() float32 { return unit((travel.Get() - playerPaneStart) / (1 - playerPaneStart)) }
+			ui.Column().Style(s.Position(s.Absolute), s.Left(right), s.Right(func() s.Length { return s.Px(margin()) }), s.Top(0), s.Bottom(0),
+				ui.LivePose(func() s.Transform { return s.Transform{X: shift(), Y: (1 - flight()) * 24} }),
+				ui.LiveOpacity(func() float32 { return smoothstep(paneFadeStart, 1, split()) * flight() })).Children(func() {
+				a.deckPane(lyricsPane, split, func() { a.syncedLyrics(travel, detail.Get) })
+				a.deckPane(queuePane, split, a.playerQueue)
 			})
 		})
 		a.playerBackdrop(light, travel, split, artwork)

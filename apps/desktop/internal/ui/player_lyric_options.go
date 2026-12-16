@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -46,7 +48,9 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 		return choice == ""
 	}
 	var trigger ui.Element
-	glassRow().Hidden(hidden).Children(func() {
+	visible := a.deckReveal(func() bool { return !hidden() }, 200*time.Millisecond, ui.EaseInOut)
+	glassRow().Hidden(func() bool { return hidden() && visible() == 0 }).IgnoreInput(hidden).AccessHidden(hidden).
+		Style(ui.LiveOpacity(visible), ui.LivePose(func() s.Transform { return s.Transform{X: (1 - visible()) * 8} })).Children(func() {
 		sel := ui.SelectBaseOpen(detail, open)
 		on := func() bool { return open.Get() || detail.Get() != "" && available(detail.Get()) }
 		trigger = sel.Trigger.Key("player-lyric-detail").Label(locales.PlayerLyricDetail()).Style(
