@@ -48,7 +48,7 @@ import { useShowKeys } from './settings-keys.js';
 import { useRestart } from './settings-restart.js';
 
 const EMPTY = { loaded: false, error: null, base: {}, persisted: true, reloadError: '', pending: [], lockedKeys: {} };
-const STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config', 'upgrades'];
+const STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'rules', 'stats', 'logs', 'config', 'upgrades'];
 
 // The head actions that read a domain again (D18), by section, and the keys they read.
 const REFRESH = {
@@ -66,6 +66,14 @@ function artworkSummary(base) {
   const files = Array.isArray(base['download.lyrics_files']) ? base['download.lyrics_files'] : [];
   const cover = [formatCoverSizeLabel(size), typeof fmt === 'string' ? fmt.toUpperCase() : ''].filter(Boolean).join(' ');
   return [cover, files.map((f) => String(f).toUpperCase()).join(' + ')].filter(Boolean).join(' · ');
+}
+
+/** Processing rules' line on the phone list: "2 active", "1 off", or "None". */
+function rulesSummary(data) {
+  if (!data || !Array.isArray(data.rules)) return null;
+  if (data.rules.length === 0) return { text: 'None' };
+  const active = data.rules.filter((r) => r.enabled).length;
+  return { text: active > 0 ? `${active} active` : `${data.rules.length} off` };
 }
 
 const HOLD_MS = 400;
@@ -449,7 +457,14 @@ export function SettingsPage({ route }) {
         ? html`<${RefreshButton} label=${refresh.label} disabled=${offline} onRefresh=${() => Promise.all(refresh.keys.map(refreshStatus))} />`
         : null;
   const summaries = Object.fromEntries(
-    SETTINGS_SECTIONS.map((s) => [s.id, s.id === 'lyrics_artwork' ? (cfg.loaded ? { text: artworkSummary(cfg.base) } : null) : views[s.id] && views[s.id].summary]),
+    SETTINGS_SECTIONS.map((s) => [
+      s.id,
+      s.id === 'lyrics_artwork'
+        ? (cfg.loaded ? { text: artworkSummary(cfg.base) } : null)
+        : s.id === 'rules'
+          ? rulesSummary(st.rules && st.rules.data)
+          : views[s.id] && views[s.id].summary,
+    ]),
   );
 
   const faultKeys = saveError ? FIELD_KEYS.filter((k) => saveError.fields[k]) : [];

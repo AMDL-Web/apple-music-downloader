@@ -397,6 +397,10 @@ var segmentSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Mi
 // slides to the chosen segment's box; a segment not laid out yet fills itself.
 // It returns the track and the currently selected segment.
 func segmentedTips(key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color, tips []string) (track, active ui.Element) {
+	return segmentedWithMotion(key, selected, labels, room, colors, tips, segmentSlide)
+}
+
+func segmentedWithMotion(key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color, tips []string, motion ui.Animation) (track, active ui.Element) {
 	labelFns := make([]func() string, len(labels))
 	roomFns := make([]func() string, len(labels))
 	for i, l := range labels {
@@ -411,17 +415,17 @@ func segmentedTips(key string, selected *ui.Signal[int], labels, room []string, 
 	if len(colors) > 0 {
 		colorFn = func(i int) style.Color { return colors[i] }
 	}
-	return segmentedTipsFn(key, selected, labelFns, roomFns, colorFn, tips)
+	return segmentedTipsFn(key, selected, labelFns, roomFns, colorFn, tips, motion)
 }
 
 // segmentedRoomFn is segmentedRoom whose segment labels, room sizers, and tint
 // colors update reactively in place without remounting the track or
 // interrupting its pill slide animation.
 func segmentedRoomFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color) (track, active ui.Element) {
-	return segmentedTipsFn(key, selected, labels, room, colors, nil)
+	return segmentedTipsFn(key, selected, labels, room, colors, nil, segmentSlide)
 }
 
-func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string) (track, active ui.Element) {
+func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string, motion ui.Animation) (track, active ui.Element) {
 	c := ui.Current()
 	parts := ui.SegmentedBase(selected)
 	track = parts.Group.Key(key).Style(
@@ -432,8 +436,8 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 	var pillX, pillW *ui.Animated
 	var pillY, pillH float32
 	pillReady := ui.NewSignal(false)
-	xAnim := ui.NewAnimated(0, segmentSlide)
-	wAnim := ui.NewAnimated(0, segmentSlide)
+	xAnim := ui.NewAnimated(0, motion)
+	wAnim := ui.NewAnimated(0, motion)
 	pillX, pillW = xAnim, wAnim
 
 	selIdx := ui.NewSelector(selected)
@@ -466,9 +470,9 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 				}
 				return adaptiveInk.Muted
 			}
-			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), segmentSlide)
+			ink := ui.NewAnimatedColor(ui.Untrack(targetInk), motion)
 			ui.Watch(targetInk, func(col, _ style.Color) {
-				ink.Animate(col, ctxSlowed(c, segmentSlide))
+				ink.Animate(col, ctxSlowed(c, motion))
 			})
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
@@ -508,7 +512,7 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 			pillX.Jump(v[0])
 			pillW.Jump(v[1])
 		} else {
-			anim := ctxSlowed(c, segmentSlide)
+			anim := ctxSlowed(c, motion)
 			pillX.Animate(v[0], anim)
 			pillW.Animate(v[1], anim)
 		}

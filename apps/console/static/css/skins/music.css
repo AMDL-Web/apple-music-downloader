@@ -2300,6 +2300,7 @@
 :root[data-skin="music"] :is(.settings-panel, .account-block) > .kv > .kv-row,
 :root[data-skin="music"] .fact-row,
 :root[data-skin="music"] .settings-hook,
+:root[data-skin="music"] .settings-rule,
 :root[data-skin="music"] .settings-actions {
   margin-right: calc(-1 * var(--card-pad));
   padding-right: var(--card-pad);

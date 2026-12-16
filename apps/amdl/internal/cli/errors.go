@@ -47,9 +47,9 @@ func exitFor(code string, status int) int {
 	case "invalid_request", "invalid_json", "invalid_scope", "request_too_large", "invalid_overrides",
 		"config_key_not_mutable", "invalid_config", "no_urls_accepted", "usage_error":
 		return exitInput
-	case "route_not_found", "job_not_found", "login_not_found", "account_not_found", "catalog_not_found", "resource_not_found":
+	case "rule_not_found", "route_not_found", "job_not_found", "login_not_found", "account_not_found", "catalog_not_found", "resource_not_found":
 		return exitNotFound
-	case "job_active", "job_not_retryable", "job_not_cancellable", "job_not_queued", "duplicate_active",
+	case "rule_already_exists", "job_active", "job_not_retryable", "job_not_cancellable", "job_not_queued", "duplicate_active",
 		"already_logged_in", "login_pending", "account_limit_reached", "method_not_allowed", "apple_library_sync_running",
 		"run_active", "main_not_done", "quality_present", "check_running":
 		return exitConflict
@@ -91,6 +91,10 @@ func asCLIError(err error) *cliError {
 		}
 		ce := &cliError{Code: code, Message: msg, Details: api.Details, exit: exitFor(code, api.Status)}
 		switch code {
+		case "invalid_rule":
+			ce.Hint = "check the document with amdl rules check --document @rule.json before saving"
+		case "rule_already_exists":
+			ce.Hint = "run amdl rules list, choose a new id and keep --create-only"
 		case "config_key_not_mutable":
 			ce.Hint = "key is locked by startup flags, environment variables, or config.yaml; remove the override or edit it there, then restart or reload"
 		case "wrapper_unavailable":

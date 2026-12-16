@@ -4,6 +4,7 @@ package pathformat
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -112,4 +113,48 @@ func Expand(pattern string, lookup func(string) (string, bool)) string {
 func atoi(v string) int {
 	i, _ := strconv.Atoi(v)
 	return i
+}
+
+// FoldPath normalizes a path into a Unicode-lowercased, forward-slash-cleaned
+// key without trailing slashes so SQLite B-tree range lookups and in-memory
+// album-directory claims agree across OSes and non-ASCII characters.
+func FoldPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	cleaned := path.Clean(strings.ReplaceAll(p, "\\", "/"))
+	if cleaned == "." {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(cleaned, "/"))
+}
+
+// LibraryFolders applies the same cleaning, suffix placement and byte limits
+// to the download and the rules preview.
+func LibraryFolders(dirSegments []string, albumFolderSuffix string, lookup func(string) (string, bool)) []string {
+	albumIdx := -1
+	if albumFolderSuffix != "" {
+		for i, segment := range dirSegments {
+			if References(segment, "AlbumName", "AlbumId") {
+				albumIdx = i
+			}
+		}
+		if albumIdx < 0 && len(dirSegments) > 0 {
+			albumIdx = len(dirSegments) - 1
+		}
+	}
+	folders := make([]string, 0, len(dirSegments))
+	for i, segment := range dirSegments {
+		expanded := Expand(segment, lookup)
+		if i == albumIdx && albumFolderSuffix != "" {
+			cleanSuffix := Clean(albumFolderSuffix)
+			if strings.HasPrefix(albumFolderSuffix, " ") {
+				cleanSuffix = " " + cleanSuffix
+			}
+			folders = append(folders, CleanCapped(expanded, MaxSegmentBytes-len(cleanSuffix))+cleanSuffix)
+			continue
+		}
+		folders = append(folders, Clean(expanded))
+	}
+	return folders
 }

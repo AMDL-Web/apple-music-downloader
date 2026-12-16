@@ -303,10 +303,10 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   `resource_sources`, `deleted_resources`, `check_runs` and the Apple library cache.
   It imports the 1.x jobs tables in the same transaction (`internal/db#import1x`) and
   drops them. Versions 2 to 5 belonged to the release candidates; `Open` refuses them.
-- Migrations 7 through 14 evolve the 2.x schema incrementally (v7–v9 multi-account and
+- Migrations 7 through 15 evolve the 2.x schema incrementally (v7–v9 multi-account and
   backfills, v10 indexes and `runs.scope`, v11 `alac_damage`, v12 `codec_fallback`, v13
   SQLite SSOT `runtime_config` / `config_meta` / `webhook_hooks`, v14 `accounts.enabled`
-  per-account master switch). Before running any
+  per-account master switch, v15 ordered `output_rules` and the `files.path_fold` index). Before running any
   migration, `Open` writes an automatic backup (`amdl.db.v<N>.bak`).
 - Migrations preserve every row of user data (runs, items, milestone events, records,
   files, the library-sync anchor). A test builds a database from the frozen 1.x schema

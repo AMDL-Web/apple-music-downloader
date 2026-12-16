@@ -20,6 +20,7 @@ import { AccountPanel } from './settings-account.js';
 import { SyncResetAction, SyncAccountLines, ConfigFilePanel, LogExportAction } from './settings-panels.js';
 import { FactRows } from './settings-facts.js';
 import { HooksPanel } from './settings-hooks.js';
+import { RulesPanel } from './settings-rules.js';
 import { MigrationsPanel, FlacMigrateInlinePrompt, migrationToolHash } from './settings-migrations.js';
 import { TOOL_FLAC, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
 
@@ -361,6 +362,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         ${block('images', 'setting-columns')}
         ${block('motion')}
         <${LyricsRows} form=${form} base=${cfg.base} />`;
+    case 'rules':
+      return html`<${RulesPanel} rulesData=${st.rules && st.rules.data} offline=${offline} />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
       const showPrompt =

@@ -171,9 +171,12 @@ type Store struct {
 	// Notice is the latest message for a toast, or zero.
 	Notice Notice
 	// HookTests are the webhooks' last tests, by name.
-	HookTests    map[string]HookTest
-	hookWrites   map[string]uint64
-	hookRevision uint64
+	HookTests        map[string]HookTest
+	hookWrites       map[string]uint64
+	hookRevision     uint64
+	ruleWrites       map[string]uint64
+	ruleRevision     uint64
+	rulesStaleWrites bool
 	// Server is the backend's health, resources and settings in effect, for
 	// Settings and the tray panel.
 	Server Server
@@ -287,6 +290,7 @@ func (s *Store) reset() {
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
 	s.HookTests, s.hookWrites = nil, nil
+	s.ruleWrites, s.rulesStaleWrites = nil, false
 	s.AccountSubs = map[string]AccountSubState{}
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}

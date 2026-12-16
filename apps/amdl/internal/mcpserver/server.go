@@ -35,6 +35,7 @@ var rules = []string{
 	"Find music with search_catalog (or list_artist_albums for an artist hit), pass the hits' url values to start_download, then follow each job_id with wait_for_job, calling it again while it answers done=false.",
 	"Signing in to Apple is done by a person, never by an agent: do not ask for, type, read or store an Apple ID password or two-step code.",
 	"Do not route around a refusal.",
+	"For processing rules, fetch the guide at guide_url from list_rule_catalog. Include positive and negative tests, then call check_rule with the rule or bundle JSON text. Inspect chain and per-rule differences until verified is true. Use preview_rules_library to check the impact on library tracks. Only with user approval, append enabled rules with import_rules or create one named rule with set_rule and create_only=true, then read back list_rules.",
 }
 
 const (
@@ -106,6 +107,8 @@ func buildInstructions(reg *registry) string {
 	b.WriteString(rules[1])
 	b.WriteString("\nA tool error carries a code and often a hint. ")
 	b.WriteString(rules[2])
+	b.WriteString("\n")
+	b.WriteString(rules[3])
 	return b.String()
 }
 
@@ -435,18 +438,19 @@ func wantType(prop map[string]any, v any) string {
 	case "array":
 		items, _ := prop["items"].(map[string]any)
 		want := "an array"
-		if items["type"] == "string" {
+		switch items["type"] {
+		case "string":
 			want = "an array of strings"
+		case "object":
+			want = "an array of objects"
 		}
 		list, ok := v.([]any)
 		if !ok {
 			return want
 		}
-		if items["type"] == "string" {
-			for _, x := range list {
-				if _, ok := x.(string); !ok {
-					return want
-				}
+		for _, x := range list {
+			if wantType(items, x) != "" {
+				return want
 			}
 		}
 	}
@@ -522,6 +526,7 @@ var idempotent = map[string]bool{
 	"pause_resource": true, "resume_resource": true,
 	"delete_library_pending": true, "reset_library_sync": true,
 	"set_hooks_enabled": true, "delete_hook": true,
+	"reorder_rules": true, "delete_rule": true,
 	"cancel_migration": true, "dismiss_migration": true,
 }
 
@@ -598,6 +603,10 @@ var paramDescriptions = map[string]string{
 	"set_hooks_enabled.enabled":                  "Set true to enable job hooks globally, or false to disable every hook.",
 	"set_hook.type":                              "Hook type; only \"webhook\" can be created or edited through the API.",
 	"set_hook.enabled":                           "Set true to enable this hook or false to disable it; omit to keep the current value.",
+	"set_rule.enabled":                           "Set true to enable this processing rule or false to disable it; omit to keep the current value.",
+	"reorder_rules.ids":                          "Ordered list containing every configured rule id exactly once.",
+	"preview_rules_library.draft_rule":           "Optional unsaved rule merged by ID or appended for all selected tracks.",
+	"preview_rules.draft_rule":                   "Optional unsaved rule merged in-place or appended for live preview.",
 }
 
 const storefrontRef = "A two-letter storefront such as us or jp. Valid values are the regions of the logged-in accounts (the region of each account in list_accounts); omit it for the default account's region. Search in another region to find what its catalog has; each hit's url carries that storefront."
@@ -742,15 +751,18 @@ func (h handlers) passthrough(c capability.Capability) runner {
 }
 
 // typed converts JSON arguments to what capability.Operation.Build takes:
-// whole numbers for integer parameters and string lists for arrays.
+// whole numbers for integer parameters and string lists for simple arrays.
+// Leave arrays of objects intact, including [] used to clear an optional list.
 func typed(op capability.Operation, args map[string]any) (map[string]any, error) {
 	types := map[string]string{}
 	for _, p := range op.Params {
 		types[p.Name] = p.Type()
 	}
 	for _, f := range op.BodyFields() {
-		t, _ := f.Schema["type"].(string)
-		types[f.Name] = t
+		if !f.ObjectArray() {
+			t, _ := f.Schema["type"].(string)
+			types[f.Name] = t
+		}
 	}
 	out := make(map[string]any, len(args))
 	for k, v := range args {

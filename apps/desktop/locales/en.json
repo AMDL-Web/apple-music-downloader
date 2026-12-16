@@ -1879,7 +1879,6 @@
   "fieldTagsLabel": "Embedded tags",
   "fieldTagsHelp": "Write checked tags to new M4A and FLAC downloads.",
   "fieldArtistSepLabel": "Multi-artist separator",
-  "fieldArtistSepHelp": "e.g. \"; \"; blank keeps Apple’s wording.",
   "fieldCoverSizeLabel": "Cover size",
   "fieldCoverSizeHint": "Pixels, e.g. 2000 or 1200x800",
   "fieldCoverFormatLabel": "Cover format",
@@ -3646,5 +3645,305 @@
   "wasmWelcomeFactSizeTitle": "Higher browser resource usage",
   "wasmWelcomeFactSizeBody": "Uses more memory and GPU than classic; best on desktop browsers.",
   "wasmWelcomeFactSwitchTitle": "Switch back to classic anytime",
-  "wasmWelcomeFactSwitchBody": "Queues and settings stay synced; toggle from sidebar or Settings."
+  "wasmWelcomeFactSwitchBody": "Queues and settings stay synced; toggle from sidebar or Settings.",
+  "settingsNavRules": "Processing rules",
+  "ruleAddRule": "Add rule",
+  "ruleSectionIntro": "Transform output paths and embedded tags before files are saved.",
+  "ruleCollisionNote": "Same-name albums auto-append [AlbumId] to avoid folder collisions.",
+  "ruleGroupCleanup": "Text & paths",
+  "ruleGroupTags": "Audio tags",
+  "rulePresetStripAlbumSuffix": "Remove - Single / - EP from albums",
+  "rulePresetYearOnly": "Keep only the year in DATE",
+  "rulePresetHideFeatured": "Remove (feat. …) from filenames",
+  "ruleProcStripAlbumSuffix": "Strip album suffix",
+  "ruleProcTextReplace": "Text replace",
+  "ruleProcFormatDateTag": "Format date tag",
+  "ruleProcTagOnALACDamage": "Tag damaged ALAC",
+  "ruleCustom": "Custom rule",
+  "rulePresets": "Start from a preset",
+  "ruleConditions": "Conditions",
+  "ruleAddCondition": "Add condition",
+  "ruleAll": "Match all",
+  "ruleAny": "Match any",
+  "ruleActions": "Actions",
+  "ruleAddAction": "Add action",
+  "ruleMatched": "Sample matches",
+  "ruleUnmatched": "No match on sample",
+  "ruleProcSet": "Set value",
+  "ruleProcJoin": "Join list",
+  "ruleNamedTag": "Named tag",
+  "ruleInPlace": "In place",
+  "ruleLists": "Lists",
+  "ruleList": "List",
+  "ruleOnEmpty": "If tag is empty",
+  "ruleSkip": "Skip",
+  "ruleUseOriginal": "Use original",
+  "ruleProcRemoveTag": "Remove tag",
+  "ruleFieldSeparator": "Separator",
+  "ruleFieldTemplate": "Template",
+  "ruleFieldArtist": "Track artist",
+  "ruleFieldAlbumArtist": "Album artist",
+  "ruleOpEqual": "Equals",
+  "ruleOpNotEqual": "Does not equal",
+  "ruleOpContains": "Contains",
+  "ruleOpPrefix": "Starts with",
+  "ruleOpSuffix": "Ends with",
+  "ruleOpEmpty": "Is empty",
+  "ruleOpNotEmpty": "Has a value",
+  "ruleOpGreater": "Greater than",
+  "ruleOpLess": "Less than",
+  "ruleArtistCount": "Track artist count",
+  "ruleAlbumArtistCount": "Album artist count",
+  "ruleTrackTitle": "Track title",
+  "ruleAlbumTitle": "Album title",
+  "ruleGenre": "Genre",
+  "ruleYear": "Release year",
+  "ruleDate": "Release date",
+  "ruleQuality": "Quality",
+  "ruleCodec": "Codec",
+  "ruleALACStatus": "ALAC status",
+  "ruleBadFrames": "Damaged frames",
+  "ruleBitDepth": "Bit depth",
+  "ruleRate": "Sample rate",
+  "ruleLabel": "Record label",
+  "ruleComposer": "Composer",
+  "ruleImport": "Import JSON",
+  "ruleCopyJSON": "Copy JSON",
+  "ruleExport": "Export JSON",
+  "ruleExported": "JSON exported",
+  "ruleDuplicate": "Duplicate rule",
+  "ruleCopySuffix": "Copy",
+  "rulePreserveAlbum": "Keep original album name",
+  "ruleAlbumYear": "Add year to album name",
+  "ruleVisual": "Visual",
+  "ruleAICopy": "Copy AI prompt",
+  "ruleAlways": "Always apply",
+  "ruleCurrent": "This rule",
+  "ruleCombined": "All rules",
+  "rulePasteJSON": "Paste one rule or a JSON code block",
+  "ruleLocalCheck": "Checks run locally before saving",
+  "ruleValidOnly": "Valid format · No tests",
+  "ruleTestsPassed": "Tests passed",
+  "ruleTestsFailed": "Tests failed",
+  "ruleCopyDiff": "Copy differences",
+  "ruleCopyError": "Copy error",
+  "ruleMissingParameter": "Action {step} needs a value for {field}",
+  "@ruleMissingParameter": {
+    "placeholders": {
+      "step": {
+        "type": "String"
+      },
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleJSONInvalid": "Invalid rule",
+  "ruleNoAction": "Add an action to preview",
+  "ruleEditing": "Edit rule",
+  "ruleFixJSON": "Fix the JSON to continue",
+  "ruleName": "Rule name",
+  "ruleScopeBoth": "Tags & paths",
+  "ruleScopeTags": "Tags only",
+  "ruleScopePaths": "Paths only",
+  "ruleFieldApplyTo": "Apply to",
+  "ruleFieldTargetField": "Field",
+  "ruleFieldMatchMode": "Match mode",
+  "ruleFieldPattern": "Pattern",
+  "ruleFieldReplacement": "Replacement",
+  "ruleFieldTagKey": "Tag key",
+  "ruleFieldValue": "Value",
+  "ruleFieldWriteMode": "Write mode",
+  "ruleModeSuffix": "Suffix",
+  "ruleModePrefix": "Prefix",
+  "ruleModeLiteral": "Exact",
+  "ruleModeRegex": "Regex",
+  "ruleWriteSet": "Replace",
+  "ruleWriteAppend": "Append",
+  "ruleOverwriteEmpty": "If empty",
+  "rulePreviewHeading": "Live preview",
+  "rulePreviewFolder": "Album folder",
+  "rulePreviewFile": "Track file",
+  "rulePreviewCollision": "If colliding",
+  "rulePreviewNoChange": "No changes on sample track",
+  "ruleMoveUp": "Move {name} up",
+  "@ruleMoveUp": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleMoveDown": "Move {name} down",
+  "@ruleMoveDown": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleToggleOn": "{name} on",
+  "@ruleToggleOn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleDeleteTitle": "Delete “{name}”?",
+  "@ruleDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleDeleteBody": "It is removed from amdl.db and stops applying to new downloads.",
+  "storeRuleDidNotChange": "Rule “{name}” did not change: {err}",
+  "@storeRuleDidNotChange": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "storeRuleNotDeleted": "Could not delete rule “{name}”: {err}",
+  "@storeRuleNotDeleted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "storeRulesDidNotReorder": "Could not reorder rules: {err}",
+  "@storeRulesDidNotReorder": {
+    "placeholders": {
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleProcExtract": "Extract text",
+  "ruleProcMap": "Map values",
+  "ruleProcNormalize": "Normalize text",
+  "ruleFieldFrom": "Source",
+  "ruleFieldOutput": "Output",
+  "ruleFieldMaxItems": "Max items",
+  "ruleFieldOverflow": "Overflow suffix",
+  "ruleFieldCaseSensitive": "Case sensitive",
+  "ruleFieldEntries": "Entries",
+  "ruleFieldOps": "Steps",
+  "ruleLimitItems": "Limit items",
+  "ruleEntryFrom": "From",
+  "ruleEntryTo": "To",
+  "ruleAddEntry": "Add entry",
+  "ruleMissingEntries": "Action {step} needs a mapping entry",
+  "@ruleMissingEntries": {
+    "placeholders": {
+      "step": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleIncompleteEntry": "Action {step} needs both From and To",
+  "@ruleIncompleteEntry": {
+    "placeholders": {
+      "step": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleCompilation": "Compilation",
+  "ruleAlbumTrackCount": "Album track count",
+  "ruleContentRating": "Content rating",
+  "ruleHasLyrics": "Has lyrics",
+  "ruleTrackNumber": "Track number",
+  "ruleTrackCount": "Track count",
+  "ruleDiscNumber": "Disc number",
+  "ruleDiscCount": "Disc count",
+  "ruleGenres": "Genres",
+  "ruleAudioTraits": "Audio traits",
+  "ruleOpGreaterEqual": "At least",
+  "ruleOpLessEqual": "At most",
+  "ruleOpIn": "Is one of",
+  "ruleOpNotIn": "Is not one of",
+  "ruleNormNFC": "Unicode NFC",
+  "ruleNormWidth": "Half-width",
+  "ruleNormSpace": "Collapse spaces",
+  "ruleChoiceYes": "Yes",
+  "ruleChoiceNo": "No",
+  "ruleSummaryMaxItems": "max {count}",
+  "@ruleSummaryMaxItems": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleSummaryEntries": "{count, plural, one {# entry} other {# entries}}",
+  "@ruleSummaryEntries": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rulePreviewSample": "Preview sample",
+  "ruleSampleDefault": "Sample track",
+  "rulePreviewNoChangeTrack": "No changes on this track",
+  "ruleExportAll": "Export all",
+  "ruleBundleJSONOnly": "Import rule bundles in JSON mode",
+  "ruleBundleEditBlocked": "Import bundles via Add rule",
+  "ruleBundleCount": "{count, plural, one {# rule} other {# rules}}",
+  "@ruleBundleCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleBundleValidOnly": "{count, plural, one {# rule} other {# rules}} · No tests",
+  "@ruleBundleValidOnly": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleBundleItemFallback": "Rule {index}",
+  "@ruleBundleItemFallback": {
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleBundleItemValid": "Valid",
+  "ruleBundleChainTests": "Chain tests",
+  "ruleImportedCount": "Imported {count, plural, one {# rule} other {# rules}}",
+  "@ruleImportedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleDuplicateEntry": "Action {index} has a duplicate key: {key}",
+  "@ruleDuplicateEntry": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      },
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleListJSONOnly": "Contains semicolons or edge spaces — edit in JSON mode"
 }

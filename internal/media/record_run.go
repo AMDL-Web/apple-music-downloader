@@ -95,6 +95,11 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	if err != nil {
 		return err
 	}
+	releaseClaims, err := d.preparePlacements(ctx, &resolved)
+	if err != nil {
+		return err
+	}
+	defer releaseClaims()
 	if parsed.Storefront != storefront {
 		// Found in another account's storefront (resolveRecord): the run reads
 		// and decrypts it there.
@@ -374,7 +379,7 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 					first = enriched
 				}
 			}
-			folder := collectionFolderPath(d.cfg, first, parsed.Type, resolved.Name, resolved.ID)
+			folder := collectionFolderPathWithRules(d.cfg, d.activeRules, first, parsed.Type, resolved.Name, resolved.ID)
 			var wg sync.WaitGroup
 			if cfg.SavePlaylistCover {
 				cover = domain.CoverDone
@@ -407,7 +412,7 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 		}
 	case len(resolved.Placements) > 0:
 		placement := resolved.Placements[0]
-		albumDir, artistDir := libraryCoverDirs(d.cfg, placement.Album)
+		albumDir, artistDir := libraryPlacementCoverDirs(d.cfg, placement)
 		song := resolved.Tracks[0]
 		song.AlbumArtworkURL = firstNonEmpty(song.AlbumArtworkURL, placement.Album.ArtworkURL)
 		var wg sync.WaitGroup
@@ -576,13 +581,14 @@ func (d *Downloader) slotRuns(job domain.Job, plan jobs.Plan, items []domain.Job
 		target := trackTarget{
 			storefront: parsed.Storefront, collectionType: parsed.Type, collectionName: resolved.Name,
 			collectionID: resolved.ID, collectionIndex: max(1, slot.Position),
+			pathRules: d.activeRules,
 			fixedPath: slot.FixedPath, extra: slot.Slot != domain.SlotMain, mainPath: slot.MainPath, replace: slot.Replace,
 		}
 		if i < len(resolved.Placements) {
 			placement := resolved.Placements[i]
 			target.collectionIndex = placement.Number
 			target.placement = &placement
-			target.albumDir, target.artistDir = libraryCoverDirs(d.cfg, placement.Album)
+			target.albumDir, target.artistDir = libraryPlacementCoverDirs(d.cfg, placement)
 		}
 		metadata.planTrack(slot.SongID)
 		run := d.newTrackRun(job, item, resolved.Tracks[i], target, metadata, reporter)

@@ -16,12 +16,13 @@ import (
 
 // Well-known config_meta keys persisted in amdl.db.
 const (
-	MetaConfigInitialized  = "config_initialized"
-	MetaLegacyConfigImport = "legacy_config_imported"
-	MetaLegacyHooksImport  = "legacy_hooks_imported"
-	MetaHooksEnabled       = "hooks_enabled"
-	metaBoolTrue           = "1"
-	metaBoolFalse          = "0"
+	MetaConfigInitialized       = "config_initialized"
+	MetaLegacyConfigImport      = "legacy_config_imported"
+	MetaArtistSeparatorImported = "artist_separator_imported"
+	MetaLegacyHooksImport       = "legacy_hooks_imported"
+	MetaHooksEnabled            = "hooks_enabled"
+	metaBoolTrue                = "1"
+	metaBoolFalse               = "0"
 )
 
 // WebhookRow is one persisted webhook entry in webhook_hooks, ordered by Position.
@@ -463,4 +464,161 @@ func (s *Store) ImportLegacyHooks(ctx context.Context, enabled bool, webhooks []
 		return false, fmt.Errorf("commit legacy hooks import: %w", err)
 	}
 	return true, nil
+}
+
+// OutputRuleRow is one persisted row in output_rules.
+type OutputRuleRow struct {
+	ID       string
+	Position int
+	RuleJSON json.RawMessage
+}
+
+// LoadOutputRules returns all persisted output_rules rows in execution order.
+func (s *Store) LoadOutputRules(ctx context.Context) ([]OutputRuleRow, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id, position, rule_json FROM output_rules ORDER BY position ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("query output_rules: %w", err)
+	}
+	defer rows.Close()
+	out := []OutputRuleRow{}
+	for rows.Next() {
+		var r OutputRuleRow
+		var raw string
+		if err := rows.Scan(&r.ID, &r.Position, &raw); err != nil {
+			return nil, fmt.Errorf("scan output_rules: %w", err)
+		}
+		r.RuleJSON = json.RawMessage(raw)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate output_rules: %w", err)
+	}
+	return out, nil
+}
+
+// UpsertOutputRule inserts or replaces one rule row in output_rules. Updating
+// preserves its position; inserting appends it after the current maximum.
+func (s *Store) UpsertOutputRule(ctx context.Context, id string, ruleJSON []byte) error {
+	return s.UpsertOutputRules(ctx, []OutputRuleRow{{ID: id, RuleJSON: ruleJSON}})
+}
+
+// UpsertOutputRules inserts or replaces one or more rule rows in a single
+// SQLite transaction. Existing rows retain their position; new rows append in
+// slice order after the current maximum. Any failure or context cancellation
+// rolls back the entire batch.
+func (s *Store) UpsertOutputRules(ctx context.Context, entries []OutputRuleRow) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin output rule upsert: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ts := formatTime(now())
+	maxPos := -1
+	for _, entry := range entries {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE output_rules SET rule_json = ?, updated_at = ? WHERE id = ?`,
+			string(entry.RuleJSON), ts, entry.ID,
+		)
+		if err != nil {
+			return fmt.Errorf("update output rule %q: %w", entry.ID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("output rule %q rows affected: %w", entry.ID, err)
+		}
+		if n == 0 {
+			if maxPos < 0 {
+				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM output_rules`).Scan(&maxPos); err != nil {
+					return fmt.Errorf("read max output rule position: %w", err)
+				}
+			}
+			maxPos++
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO output_rules (id, position, rule_json, updated_at) VALUES (?, ?, ?, ?)`,
+				entry.ID, maxPos, string(entry.RuleJSON), ts,
+			); err != nil {
+				return fmt.Errorf("insert output rule %q: %w", entry.ID, err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit output rule upsert: %w", err)
+	}
+	return nil
+}
+
+// DeleteOutputRule deletes rule id and reports whether a row was removed.
+func (s *Store) DeleteOutputRule(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM output_rules WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("delete output rule %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delete output rule %q rows affected: %w", id, err)
+	}
+	return n > 0, nil
+}
+
+// ReorderOutputRules updates every rule's position to match ids (1-based).
+func (s *Store) ReorderOutputRules(ctx context.Context, ids []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin output rule reorder: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ts := formatTime(now())
+	stmt, err := tx.PrepareContext(ctx, `UPDATE output_rules SET position = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return fmt.Errorf("prepare output rule reorder: %w", err)
+	}
+	defer stmt.Close()
+	for i, id := range ids {
+		if _, err := stmt.ExecContext(ctx, i+1, ts, id); err != nil {
+			return fmt.Errorf("reorder output rule %q: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit output rule reorder: %w", err)
+	}
+	return nil
+}
+
+// ImportArtistSeparator atomically replaces the legacy setting with an ordered
+// rule (or records completion and clears the legacy key when ruleJSON is empty).
+// The marker outlives deletion so a read-only YAML override cannot resurrect a
+// rule the user has removed.
+func (s *Store) ImportArtistSeparator(ctx context.Context, id string, ruleJSON json.RawMessage) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	ts := formatTime(now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO config_meta(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO NOTHING`, MetaArtistSeparatorImported, id, ts)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 && len(ruleJSON) > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO output_rules(id,position,rule_json,updated_at)
+ SELECT ?,COALESCE(MAX(position),0)+1,?,? FROM output_rules`, id, string(ruleJSON), ts); err != nil {
+			return false, err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM runtime_config WHERE key='download.artist_separator'`); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }

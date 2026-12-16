@@ -279,8 +279,6 @@ var configFields = []configField{
 			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},
 			{value: "CD{DiscNumber:02d}", label: "CD01"}, {value: "Disc {DiscNumber:02d}", label: "Disc 01"},
 		}, custom: true, hintFn: locales.FieldDiscFolderHint},
-	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, labelFn: locales.FieldArtistSepLabel,
-		helpFn: locales.FieldArtistSepHelp},
 
 	{key: "download.disabled_tags", section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
 		helpFn: locales.FieldTagsHelp, options: tagOptions()},

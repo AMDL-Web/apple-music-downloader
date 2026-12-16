@@ -459,6 +459,14 @@ func (a *App) hooksListStore() *ui.Store[[]hookSnap] {
 	return a.sig.hooksStore
 }
 
+func (a *App) rulesListStore() *ui.Store[[]ruleSnap] {
+	a.ensureSignals()
+	if a.sig.rulesStore == nil {
+		a.sig.rulesStore = ui.NewStore(a.snapshotRules())
+	}
+	return a.sig.rulesStore
+}
+
 func (a *App) accountsListStore() *ui.Store[[]accountSnap] {
 	a.ensureSignals()
 	if a.sig.accountsStore == nil {
@@ -506,6 +514,12 @@ func (a *App) reconcileBoundedLists(mask store.DirtyDomain, forceAll bool) {
 		fresh := a.snapshotHooks()
 		a.sig.hooksStore.Update(func(dst *[]hookSnap) {
 			ui.Reconcile(dst, fresh, func(s hookSnap) string { return s.Key })
+		})
+	}
+	if a.sig.rulesStore != nil && (forceAll || mask&(store.DirtyRules|store.DirtyServer) != 0) {
+		fresh := a.snapshotRules()
+		a.sig.rulesStore.Update(func(dst *[]ruleSnap) {
+			ui.Reconcile(dst, fresh, func(s ruleSnap) string { return s.ID })
 		})
 	}
 	if a.sig.accountsStore != nil && (forceAll || mask&store.DirtyServer != 0) {

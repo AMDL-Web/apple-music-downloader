@@ -116,6 +116,7 @@ type appSignals struct {
 	revConfig    *ui.Signal[uint64]
 	revLogin     *ui.Signal[uint64]
 	revHooks     *ui.Signal[uint64]
+	revRules     *ui.Signal[uint64]
 	revNotice    *ui.Signal[uint64]
 	revActivity  *ui.Signal[uint64]
 	revThemes    *ui.Signal[uint64]
@@ -128,6 +129,7 @@ type appSignals struct {
 	revOrderDrag    *ui.Signal[uint64]
 	revQueueDrag    *ui.Signal[uint64]
 	revHookForm     *ui.Signal[uint64]
+	revRuleForm     *ui.Signal[uint64]
 	revTune         *ui.Signal[uint64]
 	revSearchUI     *ui.Signal[uint64]
 	revLibraryUI    *ui.Signal[uint64]
@@ -157,6 +159,7 @@ type appSignals struct {
 
 	// Bounded reactive stores reconciled via ui.Reconcile + ui.ForStore.
 	hooksStore      *ui.Store[[]hookSnap]
+	rulesStore      *ui.Store[[]ruleSnap]
 	accountsStore   *ui.Store[[]accountSnap]
 	failedAddsStore *ui.Store[[]failedAddSnap]
 	omniLinksStore  *ui.Store[[]omniLinkSnap]
@@ -202,6 +205,7 @@ type appSignals struct {
 	artistConfirmOpen *ui.Signal[bool]
 	downloadOpen      *ui.Signal[bool]
 	hookOpen          *ui.Signal[bool]
+	ruleOpen          *ui.Signal[bool]
 	tuneOpen          *ui.Signal[bool]
 
 	fieldTxt      *ui.Signal[string]
@@ -235,6 +239,7 @@ func (a *App) ensureSignals() {
 	a.sig.revConfig = ui.NewSignal(uint64(1))
 	a.sig.revLogin = ui.NewSignal(uint64(1))
 	a.sig.revHooks = ui.NewSignal(uint64(1))
+	a.sig.revRules = ui.NewSignal(uint64(1))
 	a.sig.revNotice = ui.NewSignal(uint64(1))
 	a.sig.revActivity = ui.NewSignal(uint64(1))
 	a.sig.revThemes = ui.NewSignal(uint64(1))
@@ -244,6 +249,7 @@ func (a *App) ensureSignals() {
 	a.sig.revOrderDrag = ui.NewSignal(uint64(1))
 	a.sig.revQueueDrag = ui.NewSignal(uint64(1))
 	a.sig.revHookForm = ui.NewSignal(uint64(1))
+	a.sig.revRuleForm = ui.NewSignal(uint64(1))
 	a.sig.revTune = ui.NewSignal(uint64(1))
 	a.sig.revNowHandoff = ui.NewSignal(uint64(1))
 	a.sig.revSearchUI = ui.NewSignal(uint64(1))
@@ -290,6 +296,7 @@ func (a *App) ensureSignals() {
 	a.sig.artistConfirmOpen = ui.NewSignal(a.artistConfirmOpen)
 	a.sig.downloadOpen = ui.NewSignal(a.asking != nil && a.asking.open)
 	a.sig.hookOpen = ui.NewSignal(a.hookAsk != nil && a.hookAsk.open)
+	a.sig.ruleOpen = ui.NewSignal(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen = ui.NewSignal(a.tune.open)
 
 	txt := a.fieldTxt
@@ -461,6 +468,7 @@ func (a *App) Sync() {
 		bumpSignal(a.sig.revOrderDrag)
 		bumpSignal(a.sig.revQueueDrag)
 		bumpSignal(a.sig.revHookForm)
+		bumpSignal(a.sig.revRuleForm)
 		bumpSignal(a.sig.revTune)
 		bumpSignal(a.sig.revSearchUI)
 		bumpSignal(a.sig.revLibraryUI)
@@ -552,6 +560,7 @@ func (a *App) syncAppFields() {
 	a.sig.artistConfirmOpen.Set(a.artistConfirmOpen)
 	a.sig.downloadOpen.Set(a.asking != nil && a.asking.open)
 	a.sig.hookOpen.Set(a.hookAsk != nil && a.hookAsk.open)
+	a.sig.ruleOpen.Set(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen.Set(a.tune.open)
 	a.sig.appRuntime.Set(a.snapshotAppRuntime())
 	a.sig.copiedURL.Set(a.copiedURL)
@@ -641,6 +650,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyHooks != 0 {
 			bumpSignal(a.sig.revHooks)
+		}
+		if mask&store.DirtyRules != 0 {
+			bumpSignal(a.sig.revRules)
 		}
 		if mask&store.DirtyNotice != 0 {
 			bumpSignal(a.sig.revNotice)

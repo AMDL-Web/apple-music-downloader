@@ -126,6 +126,17 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("PUT /api/v1/hooks/{name}", b.putHook)
 	m.HandleFunc("DELETE /api/v1/hooks/{name}", b.deleteHook)
 	m.HandleFunc("POST /api/v1/hooks/{name}/test", b.testHook)
+	m.HandleFunc("GET /api/v1/rules", b.listRules)
+	m.HandleFunc("GET /api/v1/rules/catalog", b.ruleCatalog)
+	m.HandleFunc("PUT /api/v1/rules/order", b.reorderRules)
+	m.HandleFunc("POST /api/v1/rules/preview", b.previewRules)
+	m.HandleFunc("POST /api/v1/rules/check", b.checkRule)
+	m.HandleFunc("POST /api/v1/rules/import", b.importRules)
+	m.HandleFunc("GET /api/v1/rules/export", b.exportRules)
+	m.HandleFunc("POST /api/v1/rules/preview/library", b.previewRulesLibrary)
+	m.HandleFunc("GET /api/v1/rules/samples", b.listRuleSamples)
+	m.HandleFunc("PUT /api/v1/rules/{id}", b.putRule)
+	m.HandleFunc("DELETE /api/v1/rules/{id}", b.deleteRule)
 	m.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"logs": []any{}})
 	})
@@ -451,6 +462,13 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if value, ok := body["download"]["artist_separator"]; ok {
+		download, _ := b.config["download"].(map[string]any)
+		if !reflect.DeepEqual(value, download["artist_separator"]) {
+			writeError(w, http.StatusUnprocessableEntity, "config_key_not_mutable", "download.artist_separator moved to processing rules; edit the migrated Join list action")
+			return
+		}
+	}
 	for section, leaves := range body {
 		m, ok := b.config[section].(map[string]any)
 		if !ok {

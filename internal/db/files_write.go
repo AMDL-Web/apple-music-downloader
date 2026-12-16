@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"amdl/internal/domain"
+	"amdl/internal/pathformat"
 )
 
 // ErrPathTaken matches every *PathTakenError.
@@ -88,8 +89,8 @@ func (s *Store) ClaimPath(ctx context.Context, key domain.FileKey, path, runID s
 				return struct{}{}, err
 			}
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, audio_state = 'running', last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere,
-			append([]any{claimPath, runID, formatTime(now)}, fileKeyArgs(key)...)...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, path_fold = ?, audio_state = 'running', last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere,
+			append([]any{claimPath, pathformat.FoldPath(claimPath), runID, formatTime(now)}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
 		}
@@ -154,11 +155,13 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 			return struct{}{}, err
 		}
 		stamp := formatTime(out.Now)
+		storedFold := pathformat.FoldPath(stored)
 		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'done', path = CASE WHEN ? <> '' THEN ? ELSE path END,
+				path_fold = CASE WHEN ? <> '' THEN ? ELSE path_fold END,
 				codec = ?, quality_label = ?, bit_depth = ?, sample_rate = ?, bitrate = ?, file_size = ?, alac_damage = ?, codec_fallback = ?, lyrics_state = ?,
 				failures = 0, next_attempt_at = NULL, last_error = '', last_run_id = ?, completed_at = ?, updated_at = ?
 			WHERE `+fileKeyWhere,
-			append([]any{stored, stored, out.Codec, out.QualityLabel, out.BitDepth, out.SampleRate, out.Bitrate, out.FileSize, out.ALACDamage.MarshalColumn(), out.CodecFallback.MarshalColumn(), string(out.LyricsState),
+			append([]any{stored, stored, stored, storedFold, out.Codec, out.QualityLabel, out.BitDepth, out.SampleRate, out.Bitrate, out.FileSize, out.ALACDamage.MarshalColumn(), out.CodecFallback.MarshalColumn(), string(out.LyricsState),
 				out.RunID, stamp, stamp}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err
@@ -622,8 +625,8 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 		if err := checkPathFree(ctx, tx, file.Key, stored); err != nil {
 			return false, err
 		}
-		args := append([]any{stored, codec, size, formatTime(now)}, file.matchArgs()...)
-		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, codec = ?, file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+		args := append([]any{stored, pathformat.FoldPath(stored), codec, size, formatTime(now)}, file.matchArgs()...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, path_fold = ?, codec = ?, file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
 		if err != nil {
 			return false, err
 		}

@@ -1,0 +1,765 @@
+/* Settings › Processing rules (views/settings-rules.js, settings-rule-sheet.js):
+   the concise intro, ordered rule rows (reorder, toggle, edit/delete menu),
+   balanced processor picker, collision note, and the add/edit sheet with live
+   sample preview. Uses only skin & neutral tokens so both themes stay crisp. */
+
+.rules-panel {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+
+.rules-intro {
+  margin: 0 0 var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+/* ---- Rows ---------------------------------------------------------- */
+
+.settings-rules {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head controls"
+    "sub controls";
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  padding: var(--s-3) 0;
+  border-top: var(--row-divider);
+}
+
+.settings-rule[data-off] .settings-rule-name {
+  color: var(--text-secondary);
+}
+
+.settings-rule-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.settings-rule-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-14);
+  line-height: var(--lh-14);
+  font-weight: var(--w-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-rule-sub {
+  grid-area: sub;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-rule-controls {
+  grid-area: controls;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-1);
+}
+
+.rule-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+@container (max-width: 519px) {
+  .settings-rule {
+    grid-template-areas:
+      "head controls"
+      "sub sub";
+  }
+}
+
+/* ---- Add rule, presets & collision notice -------------------------- */
+
+.rules-add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding-top: var(--s-3);
+  border-top: var(--row-divider);
+}
+
+.rules-export {
+  margin-left: auto;
+}
+
+.rules-collision-note {
+  margin-top: var(--s-4);
+}
+
+.rule-presets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.rule-preset-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.rule-preset-label {
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+  font-weight: var(--w-medium);
+}
+
+.rule-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+  gap: var(--s-2);
+}
+
+.rule-preset {
+  width: 100%;
+}
+
+/* ---- Sheet --------------------------------------------------------- */
+
+.sheet-rule {
+  width: min(598px, 100%);
+  max-height: calc(94vh - var(--s-2));
+  overflow: hidden;
+}
+
+/* Keep preview diffs from moving the form footer while typing. */
+[data-placement="center"] > .sheet-rule:has(.rule-form) {
+  height: min(690px, 91vh);
+}
+
+.sheet-rule > * {
+  flex-shrink: 0;
+}
+
+.sheet-rule > .rule-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: var(--s-1);
+  overscroll-behavior: contain;
+}
+
+.overlay-host:has(> .sheet-rule)[data-placement="center"] {
+  padding-top: 6vh;
+}
+
+.overlay-host[data-placement="bottom"] > .sheet-rule {
+  height: 100%;
+}
+
+.rule-sheet-head {
+  gap: var(--s-1);
+}
+
+.rule-sheet-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-form,
+.rule-editor-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.rule-form-desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+/* Keep each action together as it is reordered, without nesting cards. */
+.rule-conditions,
+.rule-actions,
+.rule-action {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  border-top: var(--row-divider);
+  padding-top: var(--s-3);
+}
+
+.rule-section-head,
+.rule-action-head,
+.rule-text {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.rule-section-head > h3 {
+  margin: 0;
+  font-size: var(--fs-14);
+  font-weight: var(--w-semibold);
+}
+
+.rule-section-head > :last-child {
+  margin-left: auto;
+}
+
+.rule-action-head {
+  gap: var(--s-1);
+  font-size: var(--fs-13);
+}
+
+.rule-action-head > strong {
+  margin-right: auto;
+  font-weight: var(--w-semibold);
+}
+
+.rule-action-number {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  min-width: var(--s-4);
+}
+
+.rule-condition {
+  display: grid;
+  align-items: center;
+  gap: var(--s-2);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+}
+
+.rule-condition > *,
+.rule-text > * {
+  min-width: 0;
+}
+
+.rule-text .select {
+  flex: 0 0 9.5rem;
+}
+
+.rule-section-head + .rule-action {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.rule-action .form-row {
+  display: grid;
+  /* Match the Music skin's taller text inputs when swapping a list or scope. */
+  min-height: max(var(--control-h), 34px);
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.rule-action .seg {
+  justify-self: start;
+}
+
+.rule-action .check-group {
+  min-height: var(--control-h);
+  align-items: center;
+}
+
+.rule-limit-toggle {
+  justify-self: start;
+  color: var(--text-secondary);
+}
+
+.rule-action .rule-entries-row {
+  align-items: start;
+}
+
+.rule-action .rule-entries-row > .field-label {
+  padding-top: var(--s-1_5);
+}
+
+.rule-entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.rule-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.rule-entry > * {
+  min-width: 0;
+}
+
+.rule-entry-add {
+  align-self: flex-start;
+}
+
+@media (max-width: 639px) {
+  .rule-sheet-body .form-row {
+    display: flex;
+    align-items: stretch;
+    gap: var(--s-1);
+  }
+
+  .rule-action .rule-entries-row > .field-label {
+    padding-top: 0;
+  }
+
+  .rule-limit-row > .field-label:empty {
+    display: none;
+  }
+
+  .rule-limit-toggle {
+    align-self: flex-start;
+  }
+
+  .rule-condition {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+
+  .rule-condition > :nth-child(3) {
+    grid-row: 2;
+    grid-column: 1 / 3;
+  }
+
+  .rule-section-head {
+    flex-wrap: wrap;
+  }
+
+  .rule-text .select {
+    flex-basis: 40%;
+  }
+
+  .rule-presets .rule-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 419px) {
+  .rule-presets .rule-preset-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.rule-create,
+.rule-editor-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.rule-create > :last-child,
+.rule-editor-bar > :nth-child(2) {
+  margin-left: auto;
+}
+
+.rule-editor-bar .seg-btn:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.rule-json {
+  flex: 1;
+  min-height: 0;
+}
+
+.rule-json textarea.field-input {
+  flex: 1;
+  height: auto;
+  min-height: 240px;
+  width: 100%;
+  padding: var(--s-3);
+  resize: vertical;
+  text-overflow: clip;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.rule-report {
+  min-width: 0;
+  border-top: var(--row-divider);
+  padding-top: var(--s-2);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+.rule-report .rule-result {
+  min-height: var(--control-h);
+  margin-bottom: var(--s-2);
+}
+
+.rule-result > h3:only-child {
+  margin: 0;
+}
+
+.rule-report [data-error],
+.rule-diff {
+  color: var(--danger);
+}
+
+.rule-cases {
+  padding: 0;
+  margin: 0 0 var(--s-3);
+  list-style: none;
+}
+
+.rule-cases li {
+  display: flex;
+  gap: var(--s-2);
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  padding-block: var(--s-1);
+}
+
+.rule-cases li span:last-child {
+  flex: none;
+  font-weight: var(--w-medium);
+}
+
+.rule-bundle-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.rule-bundle-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rule-bundle-item {
+  padding-block: var(--s-2);
+  border-top: var(--row-divider);
+}
+
+.rule-bundle-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.rule-bundle-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.rule-bundle-item-head > span:first-child {
+  font-weight: var(--w-medium);
+  overflow-wrap: anywhere;
+}
+
+.rule-bundle-item-head > span:last-child {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.rule-bundle-item-head > span[data-error] {
+  color: var(--danger);
+}
+
+.rule-bundle-subcases {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.rule-bundle-chain {
+  padding-top: var(--s-2);
+  border-top: var(--row-divider);
+}
+
+.rule-bundle-subhead {
+  margin: 0 0 var(--s-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: var(--w-semibold);
+}
+
+.rule-sample-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.rule-diff {
+  margin: 0 0 var(--s-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-12);
+  line-height: 1.5;
+}
+
+@media (max-width: 529px) {
+  .rule-editor-bar > .seg {
+    flex-basis: 100%;
+  }
+
+  .rule-editor-bar .seg-btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .rule-editor-bar > :nth-child(2),
+  .rule-create > :last-child {
+    margin-left: 0;
+  }
+
+  .rule-json textarea.field-input {
+    min-height: 140px;
+    flex-basis: clamp(140px, 22dvh, 220px);
+    resize: none;
+  }
+}
+
+/* ---- Live preview -------------------------------------------------- */
+
+.rule-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding-top: var(--s-3);
+  border-top: var(--row-divider);
+}
+
+.rule-preview-empty {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1_5);
+  margin: 0;
+}
+
+.rule-preview-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--s-2);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-row dt {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-preview-row dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rule-preview-before,
+.rule-preview-after,
+.rule-preview-collision {
+  white-space: pre-wrap;
+}
+
+.rule-preview-before {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
+
+.rule-preview-arrow {
+  color: var(--text-secondary);
+}
+
+.rule-preview-after {
+  color: var(--text-primary);
+  font-weight: var(--w-medium);
+}
+
+.rule-preview-collision {
+  color: var(--text-primary);
+  font-weight: var(--w-medium);
+}
+
+.rule-preview-note {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1_5);
+  margin: var(--s-1) 0 0;
+  padding-top: var(--s-2);
+  border-top: var(--row-divider);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-note .icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+/* ---- Sheet actions ------------------------------------------------- */
+
+.overlay-host > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.overlay-host > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions > .btn {
+  flex: none;
+  min-width: 96px;
+}
+
+.rule-sheet-error {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--danger);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* ---- Touch --------------------------------------------------------- */
+
+@media (max-width: 639px), (pointer: coarse) {
+  .rule-switch {
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+
+  .rule-sheet-error:empty {
+    display: none;
+  }
+
+  .rule-sheet-error {
+    flex-basis: 100%;
+  }
+
+  .rule-preview-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-0_5);
+  }
+}
+
+.overlay-host[data-placement="bottom"] > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.overlay-host[data-placement="bottom"] > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions > .btn {
+  width: 100%;
+  margin: 0;
+}
+
+[data-placement="bottom"] > .sheet-rule > .rule-sheet-actions > .rule-save {
+  order: 1;
+}
+
+[data-placement="bottom"] > .sheet-rule > .rule-sheet-actions > .rule-cancel {
+  order: 2;
+}
+
+/* Keep edits and their effect visible together on wide screens. */
+@media (min-width: 980px) {
+  [data-placement="center"] > .sheet-rule:has(.rule-form) {
+    width: min(1060px, 96vw);
+    height: min(710px, 91vh);
+  }
+
+  .sheet-rule > .rule-sheet-body:has(.rule-form) {
+    overflow: hidden;
+    scrollbar-gutter: auto;
+  }
+
+  .sheet-rule .rule-form {
+    display: grid;
+    height: 100%;
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .rule-json textarea.field-input {
+    resize: none;
+  }
+
+  .rule-editor-fields, .rule-report {
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: var(--s-1);
+  }
+
+  .rule-report {
+    border-top: 0;
+    border-left: var(--row-divider);
+    padding-left: var(--s-4);
+  }
+
+  .rule-preview-row dd {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rule-preview-arrow {
+    display: none;
+  }
+
+  .rule-preview-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-1);
+    margin-bottom: var(--s-2);
+  }
+}

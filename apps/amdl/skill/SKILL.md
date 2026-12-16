@@ -1,13 +1,13 @@
 ---
 name: amdl
-description: Download music from Apple Music with the amdl command line or the amdl MCP server - search the catalog, start and follow downloads, check jobs, Apple Music accounts and the local backend. Use when asked to find, download or check Apple Music albums, songs, playlists or artists with amdl, when an amdl command exits non-zero, or when setting amdl up for an agent.
+description: Download music from Apple Music with the amdl command line or the amdl MCP server - search the catalog, start and follow downloads, check jobs, Apple Music accounts and the local backend. Use when asked to find, download or check Apple Music albums, songs, playlists or artists with amdl, when authoring or checking processing rules, when an amdl command exits non-zero, or when setting amdl up for an agent.
 ---
 
 # amdl
 
 One amdl server, two ways in:
 
-- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 57 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
+- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 68 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
 - **The `amdl` command** otherwise, and in shells, scripts and CI. `amdl cli search "<task>"` finds the command for a task; `amdl schema <command>` shows its flags, request and exit codes (`--view full` adds the body and output schemas).
 
 ## Download
@@ -20,9 +20,20 @@ On the command line:
 2. `amdl download <url>...` starts jobs. A link already queued or running is rejected with `duplicate_active` and the `existing_job_id` to follow. A link whose every track is downloaded answers `already_downloaded` and queues nothing; `amdl library reset <kind> <id> --what audio` downloads it again, and `--codec` is ignored: `amdl library download <kind> <id> --codec <codec>` adds another quality as a second file. A song or artist link answers `pending` with no `job_id`: it is read into records first, and `amdl library pending list` shows it until then.
 3. `amdl jobs wait <job_id> --timeout 30m` follows one; `amdl download <url> --wait` does both. Files land on the server's disk.
 
+## Processing rules
+
+For processing rules, fetch the guide at guide_url from list_rule_catalog. Include positive and negative tests, then call check_rule with the rule or bundle JSON text. Inspect chain and per-rule differences until verified is true. Use preview_rules_library to check the impact on library tracks. Only with user approval, append enabled rules with import_rules or create one named rule with set_rule and create_only=true, then read back list_rules.
+
+- Use MCP `call_read` for discovery, checks and previews. Provide inline JSON text as `document`. Use `call_write` only for the approved save.
+- Read the bundled Markdown with `amdl rules guide` offline. For server-specific information, get `amdl rules catalog` for the schema, guide URL and presets. Run `amdl rules check --document @rule.json` locally. Use `-` for stdin or pass JSON directly. Exit 0 with `verified:false` means the document is valid but has no tests. Exit 1 with `rule_test_failed` includes expected and actual values on stdout. Exit 2 indicates invalid input.
+- Use `amdl rules preview --isolated --draft-rule '<rule JSON>'` to preview a rule with the server's path and tag settings. A draft has `id` and `enabled` in place of the portable document's `version`. Omit `--isolated` to check interactions with saved rules.
+- Inspect catalog samples with `amdl rules samples` or `list_rule_samples`. Run `amdl rules preview-library` with optional `--album-id`, `--limit`, `--draft-rule` and `--isolated`. Without a draft all sampled tracks count as matched.
+- Export saved documents with `amdl rules export` or `export_rules`. Review `results` and `rules[].results` for a bundle. After approval, `amdl rules import --document @bundle.json` appends enabled rules with fresh IDs. Repeating it creates copies.
+- After approval, `amdl rules set credits --document @rule.json --create-only` imports without overwriting an existing ID. Read it back with `amdl rules list`.
+
 ## Output
 
-- stdout is the result as JSON, the API's own response, and nothing else. `--fields a,b` keeps those keys (`search` and `lookup` hits carry an artwork color palette; `--fields id,name,url` cuts it).
+- Except for the Markdown guide, stdout is the result as JSON, the API's own response, and nothing else. `--fields a,b` keeps those keys (`search` and `lookup` hits carry an artwork color palette; `--fields id,name,url` cuts it).
 - stderr has progress notes and, on failure, `{"error":{"code","message","hint","details"}}`. The exit status is the class of failure; `error.code` is the exact cause, `error.hint` the next command.
 
 ## Before you change anything
@@ -36,7 +47,7 @@ On the command line:
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | 0 | Done | |
-| 1 | Internal error | Report `error.message` |
+| 1 | Internal error or failed rule test | Check `results[].differences` for `rule_test_failed`, otherwise report `error.message` |
 | 2 | Bad input | Fix the arguments: `amdl schema <command>` |
 | 3 | Not found | Check the id |
 | 4 | Conflict, such as a login already pending | Wait, or finish what is pending |

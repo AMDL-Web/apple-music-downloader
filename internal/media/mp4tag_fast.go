@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"strings"
 
 	"amdl/internal/limits"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -76,8 +77,19 @@ func writeMP4MetadataContextWithPadding(ctx context.Context, path string, tags a
 			opts.ReplaceCustomKeys = append(opts.ReplaceCustomKeys, mp4ALACBrokenKey)
 			continue
 		default:
-			delete(tags.Custom, key)
-			delete(tags.MultiCustom, key)
+			for k := range tags.Custom {
+				if strings.EqualFold(k, key) {
+					delete(tags.Custom, k)
+					if k != key {
+						opts.ReplaceCustomKeys = append(opts.ReplaceCustomKeys, k)
+					}
+				}
+			}
+			for k := range tags.MultiCustom {
+				if strings.EqualFold(k, key) {
+					delete(tags.MultiCustom, k)
+				}
+			}
 			opts.ReplaceCustomKeys = append(opts.ReplaceCustomKeys, key)
 			continue
 		}

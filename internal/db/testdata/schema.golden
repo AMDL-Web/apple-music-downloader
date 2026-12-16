@@ -5,6 +5,7 @@ index idx_apple_library_items_catalog on apple_library_items(account_id, kind, c
 index idx_apple_library_items_order on apple_library_items(account_id, kind, add_order) unique=0 origin=c
 index idx_apple_library_items_seen on apple_library_items(account_id, kind, seen_run) unique=0 origin=c
 index idx_check_runs_scope_finished on check_runs(scope, finished_at) unique=0 origin=c WHERE aborted_reason = '' AND finished_at IS NOT NULL
+index idx_files_album_path_fold on files(owner_kind, path_fold) unique=0 origin=c WHERE path_fold <> ''
 index idx_files_due on files(audio_state, next_attempt_at) unique=0 origin=c
 index idx_files_path on files(path) unique=1 origin=c WHERE path <> ''
 index idx_pending_adds_catalog on pending_adds(kind, catalog_id) unique=1 origin=c
@@ -162,6 +163,7 @@ table files
   column updated_at TEXT notnull=1 default=NULL pk=0
   column alac_damage TEXT notnull=1 default='' pk=0
   column codec_fallback TEXT notnull=1 default='' pk=0
+  column path_fold TEXT notnull=1 default='' pk=0
   constraint pk(owner_kind, owner_id, song_id, slot)
 table library_sync_anchor
   column account_id TEXT notnull=1 default='' pk=1
@@ -170,6 +172,12 @@ table library_sync_anchor
   column song_name TEXT notnull=1 default='' pk=0
   column album_name TEXT notnull=1 default='' pk=0
   constraint pk(account_id, position)
+table output_rules
+  column id TEXT notnull=0 default=NULL pk=1
+  column position INTEGER notnull=1 default=NULL pk=0
+  column rule_json TEXT notnull=1 default=NULL pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(id)
 table pending_adds autoincrement
   column id INTEGER notnull=0 default=NULL pk=1
   column kind TEXT notnull=1 default=NULL pk=0

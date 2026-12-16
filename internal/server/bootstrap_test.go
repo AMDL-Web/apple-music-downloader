@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"amdl/configs"
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/outputrule"
 )
 
 func discardBootLogger() *slog.Logger {
@@ -527,5 +529,245 @@ func TestOptionalBootstrapFileOnlyDefaultsWhenAbsent(t *testing.T) {
 	}
 	if _, _, err := readOptionalFile(dir); err == nil {
 		t.Fatal("directory treated as missing config")
+	}
+}
+
+func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"sqlite", "yaml"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+			open := func() *bootstrapResult {
+				b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			b := open()
+			if len(b.outputRules) != 0 {
+				t.Fatal("empty default must not create a rule")
+			}
+			if err := b.store.UpsertOutputRule(t.Context(), "artist-separator", []byte(`{"id":"artist-separator","enabled":true,"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"(?s)^\\s*([0-9]{4}).*$","replacement":"$1","on_empty":"original"}}]}`)); err != nil {
+				t.Fatal(err)
+			}
+			if source == "sqlite" {
+				if err := b.store.SaveRuntimeConfig(t.Context(), map[string]json.RawMessage{"download.artist_separator": json.RawMessage(`"; "`)}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			b.store.Close()
+			b = open()
+			if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 2 || b.outputRules[0].Actions[0].Processor != "text_replace" || b.outputRules[0].Actions[0].Params["tag_key"] != "DATE" {
+				t.Fatalf("migration: %#v", b.outputRules)
+			}
+			rule := b.outputRules[1]
+			if !rule.Enabled || rule.ID != "artist-separator-2" || rule.Actions[0].Processor != "join" || rule.Actions[0].Params["separator"] != "; " || rule.Actions[0].Params["targets"] != "artist,album_artist" || rule.Actions[0].Params["apply_to"] != "both" {
+				t.Fatalf("converted rule: %+v", rule)
+			}
+			b.store.Close()
+			b = open()
+			if len(b.outputRules) != 2 || b.cfg.Download.ArtistSeparator != "" {
+				t.Fatalf("restart: %+v", b.outputRules)
+			}
+			if ok, err := b.store.DeleteOutputRule(t.Context(), rule.ID); err != nil || !ok {
+				t.Fatalf("delete: %v %v", ok, err)
+			}
+			b.store.Close()
+			b = open()
+			defer b.store.Close()
+			if len(b.outputRules) != 1 || b.cfg.Download.ArtistSeparator != "" {
+				t.Fatalf("rule resurrected: %+v", b.outputRules)
+			}
+		})
+	}
+}
+
+func TestBootstrapArtistSeparatorEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty YAML override clears legacy DB value and never resurrects over user rule", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.store.SaveRuntimeConfig(t.Context(), map[string]json.RawMessage{"download.artist_separator": json.RawMessage(`"; "`)}); err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// Explicitly mask the legacy DB value with artist_separator: "" in config.yaml.
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b.outputRules) != 0 {
+			t.Fatalf("masked empty override should not create rule: %+v", b.outputRules)
+		}
+		// User creates their own custom " + " rule.
+		userRule := outputrule.ArtistSeparatorRule("user-sep", " + ")
+		raw, err := outputrule.EncodeRule(userRule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.store.UpsertOutputRule(t.Context(), userRule.ID, raw); err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// Remove the deprecated YAML override and restart: old DB "; " must NOT resurrect.
+		if err := os.Remove(opts.ConfigPath); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		if len(b.outputRules) != 1 || b.outputRules[0].ID != "user-sep" || b.outputRules[0].Actions[0].Params["separator"] != " + " {
+			t.Fatalf("stale DB separator resurrected after YAML override removal: %+v", b.outputRules)
+		}
+	})
+
+	t.Run("invalid YAML artist_separator after migration warns instead of blocking startup", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// After migration, an invalid deprecated YAML value must warn, not block startup.
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"/\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatalf("already-migrated artist_separator blocked startup: %v", err)
+		}
+		defer b.store.Close()
+		if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 1 {
+			t.Fatalf("unexpected post-migration state: sep=%q rules=%+v", b.cfg.Download.ArtistSeparator, b.outputRules)
+		}
+		if !slices.Contains(b.migrationWarns, "download.artist_separator was already migrated; edit it in Processing rules") {
+			t.Fatalf("expected deprecation warning, got %v", b.migrationWarns)
+		}
+	})
+
+	t.Run("generated-header YAML with invalid artist_separator after migration still starts", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// Write a generated-header YAML with invalid artist_separator: "/".
+		if err := os.WriteFile(opts.ConfigPath, []byte("# Configuration example.\ndownload:\n  artist_separator: \"/\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatalf("generated-header YAML with already-migrated artist_separator blocked startup: %v", err)
+		}
+		defer b.store.Close()
+		if len(b.outputRules) != 1 || b.cfg.Download.ArtistSeparator != "" {
+			t.Fatalf("unexpected state: rules=%d sep=%q", len(b.outputRules), b.cfg.Download.ArtistSeparator)
+		}
+	})
+
+	t.Run("migration respects MaxBundleRules cap and does not write a 33rd rule", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range outputrule.MaxBundleRules {
+			id := "rule-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+			raw, err := outputrule.EncodeRule(outputrule.Rule{
+				ID: id, Name: id, Enabled: true,
+				Actions: []outputrule.Action{{Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "COMPOSER"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.store.UpsertOutputRule(t.Context(), id, raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.store.Close()
+
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		if len(b.outputRules) != outputrule.MaxBundleRules {
+			t.Fatalf("migration bypassed rule cap: got %d rules, want %d", len(b.outputRules), outputrule.MaxBundleRules)
+		}
+		if _, err := outputrule.CheckText(outputrule.ExportBundle(b.outputRules).JSON()); err != nil {
+			t.Fatalf("exported rules after capped migration failed CheckText: %v", err)
+		}
+	})
+}
+
+func TestBootstrapRuleReadsLeaveStoredRowsIntact(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+	b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"id":"cleanup","name":"My album","enabled":false,"actions":[{"processor":"text_replace","params":{"field":"album","apply_to":"both","match_mode":"regex","pattern":"([ \t]* - (Single|EP))+$","replacement":""}},{"processor":"set","params":{"field":"tag","tag_key":"RAW","template":"{album_raw}","mode":"if_empty"}}]}`
+	if err := b.store.UpsertOutputRule(t.Context(), "cleanup", []byte(original)); err != nil {
+		t.Fatal(err)
+	}
+	b.store.Close()
+	b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.store.Close()
+	m, err := outputrule.NewManager(dbRulesStore{s: b.store}, b.outputRules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := m.List().Rules
+	if len(rules) != 1 || rules[0].Enabled || len(rules[0].Actions) != 2 || rules[0].Actions[0].Processor != "text_replace" || rules[0].Actions[1].Params["template"] != "{album_raw}" {
+		t.Fatalf("loaded rules: %+v", rules)
+	}
+	saved, err := b.store.LoadOutputRules(t.Context())
+	if err != nil || len(saved) != 1 || string(saved[0].RuleJSON) != original {
+		t.Fatalf("reading changed SQLite rows: %v %+v", err, saved)
 	}
 }

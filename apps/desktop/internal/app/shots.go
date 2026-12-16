@@ -73,7 +73,8 @@ var liveShotNames = []string{
 	"01-queue", "02-detail", "04-light", "05-compact", "16-compact-light", "17-files-compact",
 	"03-settings", "06-new", "08-status",
 	"14-settings-account", "14-settings-quality", "14-settings-files", "14-settings-lyrics_artwork",
-	"14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
+	"14-settings-rules", "14-settings-rules-sheet", "14-settings-rules-picker", "14-settings-rules-import", "14-settings-rules-json",
+	"14-settings-rules-separator", "14-settings-rules-custom", "14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
 	"14-settings-server", "14-settings-appearance",
 	"10-new-light", "12-status-light", "15-files-light",
 	"42-library-apple", "43-library-apple-songs", "44-library-apple-playlists", "45-library-light",
@@ -236,13 +237,53 @@ func (a *App) captureScreens(dir string) error {
 		a.store.SetOmniText("")
 		a.view.GoSettings("")
 	}, 3*time.Second)
-	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
+	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "rules", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
 		p := page
 		shot("14-settings-"+p, func() {
 			a.view.Theme = a.opts.Theme
 			a.setShotSize(a.shotW, a.shotH)
 			a.view.GoSettings(p)
 		}, 1500*time.Millisecond)
+	}
+	for _, entry := range []struct{ kind, preset string }{{"sheet", "strip_album_suffix"}, {"picker", ""}, {"import", "_import"}} {
+		name := "14-settings-rules-" + entry.kind
+		if !a.shotOnly.match(name) {
+			continue
+		}
+		shot(name, func() {
+			a.view.Theme = a.opts.Theme
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.GoSettings("rules")
+			a.view.OpenRuleSheet(entry.preset)
+		}, 1500*time.Millisecond)
+		a.runShotSetup(a.view.CloseRuleSheet)
+	}
+	// Opening Settings starts an asynchronous rules fetch, including when
+	// -only skips every preceding settings page.
+	if a.shotOnly.matchAny("14-settings-rules-separator", "14-settings-rules-custom", "14-settings-rules-json") {
+		a.runShotSetup(func() { a.view.CloseRuleSheet(); a.view.GoSettings("rules") })
+		ids, err := a.savedRuleShotIDs()
+		if err != nil {
+			return err
+		}
+		for _, kind := range []string{"separator", "custom", "json"} {
+			if id := ids[kind]; id != "" {
+				name := "14-settings-rules-" + kind
+				if !a.shotOnly.match(name) {
+					continue
+				}
+				shot(name, func() {
+					a.view.Theme = a.opts.Theme
+					a.setShotSize(a.shotW, a.shotH)
+					if kind == "json" {
+						a.view.EditRuleJSON(id)
+					} else {
+						a.view.EditRule(id)
+					}
+				}, 1500*time.Millisecond)
+				a.runShotSetup(a.view.CloseRuleSheet)
+			}
+		}
 	}
 	shot("10-new-light", func() {
 		a.view.Theme = "light"
@@ -438,4 +479,39 @@ func (a *App) submitForShots(link string) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// savedRuleShotIDs returns the first real rule of each requested shape.
+func (a *App) savedRuleShotIDs() (map[string]string, error) {
+	ready := make(chan map[string]string, 1)
+	deadline := time.Now().Add(shotTimeout)
+	for time.Now().Before(deadline) {
+		if !a.tryPost(func() {
+			rs := a.store.Server.Rules
+			if rs == nil {
+				ready <- nil
+				return
+			}
+			ids := map[string]string{}
+			for _, rule := range rs.Rules {
+				if len(rule.Actions) == 1 && rule.Actions[0].Processor == "join" && !rule.Actions[0].IsTag() && ids["separator"] == "" {
+					ids["separator"] = rule.ID
+				}
+				if len(rule.Actions) > 1 && ids["custom"] == "" {
+					ids["custom"] = rule.ID
+				}
+				if len(rule.Tests) > 0 && ids["json"] == "" {
+					ids["json"] = rule.ID
+				}
+			}
+			ready <- ids
+		}) {
+			return nil, errors.New("UI stopped before rule shots")
+		}
+		if ids := <-ready; ids != nil {
+			return ids, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, errors.New("timed out loading rules for screenshots")
 }

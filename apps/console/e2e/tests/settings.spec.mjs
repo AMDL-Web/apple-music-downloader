@@ -41,6 +41,83 @@ test('a hook is added from a preset, then edited', async ({ page }) => {
   await expect(hooks.getByRole('listitem').filter({ hasText: 'ntfy' })).toContainText('Finished · Failed · Cancelled');
 });
 
+test('featured credit cleanup starts with filenames only and keeps the rule editable', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  const preset = sheet.getByRole('button', { name: 'Remove (feat. …) from filenames' });
+  await preset.click();
+  const preview = sheet.getByRole('region', { name: 'Live preview' });
+  await expect(preview.getByText('01. Midnight (feat. Luna).m4a', { exact: true })).toBeVisible();
+  await expect(preview.getByText('01. Midnight.m4a', { exact: true })).toBeVisible();
+  await expect(preview.getByText('TITLE', { exact: true })).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Tags only' }).click();
+  await expect(preview.getByText('TITLE', { exact: true })).toBeVisible();
+  await expect(preview.getByText('Track file')).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Back' }).click();
+  await preset.click();
+  await sheet.getByRole('button', { name: 'JSON', exact: true }).click();
+  const doc = JSON.parse(await sheet.getByLabel('Rule JSON').inputValue());
+  expect(doc.actions).toMatchObject([{ processor: 'text_replace', params: { field: 'title', apply_to: 'paths' } }]);
+});
+
+test('processing rules support live preview, collision notice, reordering, editing and deletion', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await expect(rules.getByRole('button')).toHaveCount(1);
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove - Single / - EP from albums' }).click();
+
+  const sheet = page.getByRole('dialog', { name: 'Remove - Single / - EP from albums' });
+  await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight$/)).toBeVisible();
+  await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight \[1440857781\]$/)).toBeVisible();
+  await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(sheet).toBeHidden();
+
+  await expect(rules.getByRole('switch', { name: 'Remove - Single / - EP from albums on' })).toBeChecked();
+  await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeVisible();
+
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog', { name: 'Add rule' }).getByRole('button', { name: 'Keep only the year in DATE' }).click();
+  const dateSheet = page.getByRole('dialog', { name: 'Keep only the year in DATE' });
+  await expect(dateSheet.getByText('2026', { exact: true })).toBeVisible();
+  await expect(dateSheet.getByRole('button', { name: 'This rule' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dateSheet.locator('[data-collision]')).toHaveCount(0);
+  await dateSheet.getByRole('button', { name: 'All rules' }).click();
+  await expect(dateSheet.locator('[data-collision]')).toBeVisible();
+  await dateSheet.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(dateSheet).toBeHidden();
+
+  const items = rules.getByRole('list', { name: 'Processing rules' }).getByRole('listitem');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText('Remove - Single / - EP from albums');
+  await expect(items.nth(1)).toContainText('Keep only the year in DATE');
+
+  await rules.getByRole('button', { name: 'Move Keep only the year in DATE up' }).click();
+  await expect(items.nth(0)).toContainText('Keep only the year in DATE');
+  await expect(items.nth(1)).toContainText('Remove - Single / - EP from albums');
+
+  // Restrict album cleanup to tags and confirm the folder collision note clears.
+  await rules.getByRole('button', { name: 'More actions for Remove - Single / - EP from albums' }).click();
+  await page.getByRole('menuitem', { name: 'Edit…' }).click();
+  const editSheet = page.getByRole('dialog', { name: 'Remove - Single / - EP from albums' });
+  await editSheet.getByRole('button', { name: 'Tags only' }).click();
+  await editSheet.getByRole('button', { name: 'Save' }).click();
+  await expect(editSheet).toBeHidden();
+  await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeHidden();
+
+  // Delete both rules and restore focus to the only entry point.
+  for (const name of ['Keep only the year in DATE', 'Remove - Single / - EP from albums']) {
+    await rules.getByRole('button', { name: `More actions for ${name}` }).click();
+    await page.getByRole('menuitem', { name: 'Delete…' }).click();
+    const dlg = page.getByRole('alertdialog', { name: `Delete “${name}”?` });
+    await dlg.getByRole('button', { name: 'Delete' }).click();
+    await expect(dlg).toBeHidden();
+  }
+  await expect(rules.getByRole('button')).toHaveCount(1);
+  await expect(rules.getByRole('button', { name: 'Add rule' })).toBeFocused();
+});
+
 test('an account logs out, and another logs in with its two-step code', async ({ page }) => {
   await open(page, '#/settings?section=account');
   const accounts = page.getByRole('region', { name: 'Logged-in accounts' });
@@ -397,4 +474,412 @@ test('external config update while custom cover size is focused syncs on blur', 
   await custom.press('Tab');
   await expect(custom).toBeHidden();
   await expect(size).toHaveValue('1400x1400');
+});
+
+test('custom processing rules keep ordered actions, variables and conditions across edits', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Custom rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByLabel('Rule name').fill('Collaboration');
+  const add = sheet.getByRole('combobox', { name: 'Add action' });
+  await add.selectOption('join');
+  await sheet.getByLabel('Separator').fill(' & ');
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  await sheet.getByLabel('Condition 1 value').fill('No match');
+  await expect(sheet.getByText('Sample does not match')).toBeVisible();
+  const save = sheet.getByRole('button', { name: 'Add', exact: true });
+  const before = await save.boundingBox();
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  await sheet.getByLabel('Condition 2 operator').selectOption('not_empty');
+  await sheet.getByRole('button', { name: 'Any', exact: true }).click();
+  await expect(sheet.getByText('Sample matches')).toBeVisible();
+  expect(await save.boundingBox()).toEqual(before);
+  await add.selectOption('set');
+  await sheet.getByRole('group', { name: 'Action 2' }).getByLabel('Target', { exact: true }).selectOption('tag');
+  await sheet.getByLabel('Tag key').fill('ORIGINALALBUM');
+  await sheet.getByLabel('Template').fill('Album ');
+  await sheet.getByLabel('Insert variable').selectOption('album_raw');
+  await expect(sheet.getByLabel('Template')).toHaveValue('Album {album_raw}');
+  await add.selectOption('text_replace');
+  await sheet.getByLabel('Pattern').fill(' - Single');
+  await expect(sheet.getByRole('group', { name: 'Action 2' })).toContainText('Text replace');
+  await sheet.getByRole('button', { name: 'Move action 2 up' }).click();
+  await expect(sheet.getByRole('group', { name: 'Action 1' })).toContainText('Text replace');
+  await expect(sheet.getByRole('button', { name: 'Move action 3 up' })).toBeDisabled();
+  await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await page.reload();
+  await rules.getByRole('button', { name: 'More actions for Collaboration' }).click();
+  await page.getByRole('menuitem', { name: 'Edit…' }).click();
+  await expect(sheet.getByLabel('Separator')).toHaveValue(' & ');
+  await expect(sheet.getByLabel('Template')).toHaveValue('Album {album_raw}');
+  await expect(sheet.getByLabel('Condition 1 value')).toHaveValue('No match');
+  await expect(sheet.getByRole('button', { name: 'Any', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await sheet.getByRole('button', { name: 'Remove condition 1' }).click();
+  await sheet.getByRole('button', { name: 'Remove condition 1' }).click();
+  await sheet.getByRole('button', { name: 'Remove action 1' }).click();
+  await sheet.getByRole('button', { name: 'Remove action 2' }).click();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByText(/“ & ”/)).toBeVisible();
+});
+
+test('processing rules keep independent separators and fit a phone viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Multi-artist separator' }).click();
+  const sheet = page.getByRole('dialog');
+  const track = sheet.getByRole('group', { name: 'Action 1' });
+  await expect(track.getByLabel('Separator')).toHaveValue('; ');
+  await track.getByRole('button', { name: 'Tags only' }).click();
+  await track.getByLabel('Album artists').uncheck();
+  await sheet.getByLabel('Add action').selectOption('join');
+  const album = sheet.getByRole('group', { name: 'Action 2' });
+  await album.getByLabel('Track artists').uncheck();
+  await album.getByLabel('Separator').fill('、');
+  await album.getByRole('button', { name: 'Paths only' }).click();
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  await sheet.getByLabel('Condition 1 field').selectOption('album_artist_count');
+  await sheet.getByLabel('Condition 1 operator').selectOption('gt');
+  await sheet.getByLabel('Condition 1 value').fill('1');
+  await expect(sheet.getByText('Sample matches')).toBeVisible();
+  await expect(sheet.getByText('Calvin Harris; Disciples', { exact: true })).toBeVisible();
+  await expect(sheet.getByText(/Calvin Harris、Disciples\//).first()).toBeVisible();
+  expect(await sheet.locator('.rule-sheet-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch')).toBeChecked();
+});
+
+test('changing a list destination moves the step and sends only its active fields', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Multi-artist separator' }).click();
+  const separator = sheet.getByLabel('Separator');
+  const initial = await separator.boundingBox();
+  const action = sheet.getByRole('group', { name: 'Action 1' });
+  const initialAction = await action.boundingBox();
+  await sheet.getByRole('button', { name: 'Named tag' }).click();
+  await expect(sheet.getByLabel('Tag key')).toBeVisible();
+  expect(await separator.boundingBox()).toEqual(initial);
+  expect(await action.boundingBox()).toEqual(initialAction);
+  await expect(sheet.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+  await sheet.getByRole('button', { name: 'In place' }).click();
+  const add = sheet.getByLabel('Add action');
+  await add.selectOption('text_replace');
+  await sheet.getByLabel('Pattern').fill(' - Single');
+  const first = sheet.getByRole('group', { name: 'Action 1' });
+  const second = sheet.getByRole('group', { name: 'Action 2' });
+  await first.getByRole('button', { name: 'Named tag' }).click();
+  await expect(first.getByLabel('Pattern')).toHaveValue(' - Single');
+  await second.getByLabel('Tag key').fill('CREDITS');
+  await second.getByRole('button', { name: 'In place' }).click();
+  await expect(second.getByLabel('Tag key')).toHaveCount(0);
+  await second.getByRole('button', { name: 'Named tag' }).click();
+  await expect(second.getByLabel('Tag key')).toHaveValue('CREDITS');
+  await second.getByLabel('Separator').fill(' / ');
+  await expect(sheet.getByText('Calvin Harris / Disciples', { exact: true })).toBeVisible();
+  await sheet.getByRole('button', { name: 'JSON', exact: true }).click();
+  const actions = JSON.parse(await sheet.getByLabel('Rule JSON').inputValue()).actions;
+  expect(actions[1]).toEqual({ processor: 'join', params: { field: 'tag', source: 'artist', separator: ' / ', tag_key: 'CREDITS' } });
+  await sheet.getByRole('button', { name: 'Visual' }).click();
+  await second.getByRole('button', { name: 'In place' }).click();
+  await second.getByLabel('Separator').fill('; ');
+  await expect(second.getByLabel('Tag key')).toHaveCount(0);
+  await expect(second.getByLabel('Album artists')).toBeChecked();
+  await expect(sheet.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
+});
+
+test('JSON import checks raw and fenced text, preserves tests and never writes until confirmed', async ({ page, context }) => {
+  await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-TW,zh;q=0.8' });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const writes = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/v1/rules/') && req.method() === 'PUT') writes.push(req.postDataJSON());
+  });
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  const copyPrompt = sheet.getByRole('button', { name: 'Copy AI prompt' });
+  await copyPrompt.click();
+  await expect.poll(clipboard).toMatch(/JSON.*https:\/\/raw\.githubusercontent\.com\/AMDL-Web\/apple-music-downloader\/refs\/(heads|tags)\/[^\s]+\/docs\/processing-rules-ai\.md$/s);
+  const prompt = await clipboard();
+  const catalogPrompt = async (locale) => {
+    const res = await page.request.get('/api/v1/rules/catalog', { headers: { 'Accept-Language': locale } });
+    return (await res.json()).ai_guide;
+  };
+  expect(prompt).toBe(await catalogPrompt('zh-Hant'));
+  expect(prompt).not.toBe(await catalogPrompt('en'));
+  expect(prompt.match(/https:\/\//g)).toHaveLength(1);
+  expect(prompt).not.toContain('```');
+  await sheet.getByRole('button', { name: 'Import JSON' }).click();
+  const input = sheet.getByLabel('Rule JSON');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  const visual = sheet.getByRole('button', { name: 'Visual' });
+  const json = sheet.getByRole('button', { name: 'JSON', exact: true });
+  const errors = sheet.getByRole('button', { name: 'Copy errors' });
+  const doc = {
+    version: 1, name: 'Credits',
+    actions: [{ processor: 'join', params: { field: 'source', separator: ' + ', targets: 'artist', apply_to: 'tags' } }],
+    tests: [{ name: 'Two artists', input: { artist: 'A & B', artists: ['A', 'B'] }, expect: { tags: { ARTIST: 'wrong' } } }],
+  };
+  await input.fill('{"version": 1,');
+  await expect(errors).toBeVisible();
+  await expect(visual).toBeDisabled();
+  await expect(add).toBeDisabled();
+  await input.fill(JSON.stringify(doc));
+  await expect(sheet.getByText('1 test failed')).toBeVisible();
+  await expect(add).toBeDisabled();
+  await errors.click();
+  await expect.poll(clipboard).toMatch(/Two artists.*ARTIST.*wrong.*A \+ B/);
+  await copyPrompt.click();
+  await expect.poll(clipboard).toBe(prompt);
+  await expect(input).toHaveValue(JSON.stringify(doc));
+  await expect(add).toBeDisabled();
+  doc.tests[0].expect.tags.ARTIST = 'A + B';
+  const source = '```json\n' + JSON.stringify(doc) + '\n```';
+  await input.fill(source);
+  await expect(sheet.getByText('1 test passed')).toBeVisible();
+  await visual.click();
+  await expect(sheet.getByLabel('Separator')).toHaveValue(' + ');
+  await json.click();
+  await expect(input).toHaveValue(source);
+  await visual.click();
+  await sheet.getByLabel('Rule name').fill('Collaborators');
+  await json.click();
+  await expect(input).toHaveValue(/Collaborators/);
+  await expect(sheet.getByText('1 test passed')).toBeVisible();
+  expect(writes).toHaveLength(0);
+  await add.click();
+  await expect(sheet).toBeHidden();
+  expect(writes).toHaveLength(1);
+  expect(writes[0].create_only).toBe(true);
+  expect(writes[0].tests).toMatchObject(doc.tests);
+  const menu = rules.getByRole('button', { name: 'More actions for Collaborators' });
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Copy JSON' }).click();
+  await expect.poll(clipboard).toContain('Collaborators');
+  const portable = JSON.parse(await clipboard());
+  expect(portable).toMatchObject({ ...doc, name: 'Collaborators' });
+  expect(portable).not.toHaveProperty('id');
+  expect(portable).not.toHaveProperty('enabled');
+  await menu.click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Export JSON' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/\.json$/);
+  const chunks = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual(portable);
+  await rules.getByRole('switch').uncheck();
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Duplicate…' }).click();
+  await expect(sheet.getByText('1 test passed')).toBeVisible();
+  await add.click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch')).toHaveCount(2);
+  await expect(rules.getByRole('switch').last()).not.toBeChecked();
+  await rules.getByRole('button', { name: 'More actions for Collaborators', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Edit…' }).click();
+  await json.click();
+  await input.fill(JSON.stringify({ ...portable, tests: [] }));
+  await expect(sheet.getByText('Valid format · No tests')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch').first()).not.toBeChecked();
+  expect(writes.at(-1).tests).toEqual([]);
+
+  // Leaving a duplicate draft must not carry its disabled switch into a new preset.
+  await rules.getByRole('button', { name: 'More actions for Collaborators', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Duplicate…' }).click();
+  await sheet.getByRole('button', { name: 'Back' }).click();
+  await sheet.getByRole('button', { name: 'Remove - Single / - EP from albums' }).click();
+  await add.click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch').last()).toBeChecked();
+});
+
+test('a late rule check cannot enable saving a newer invalid draft', async ({ page }) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let responded;
+  const received = new Promise((resolve) => { responded = resolve; });
+  await page.route('**/api/v1/rules/check', async (route) => {
+    if (route.request().postDataJSON().document.includes('Slow')) {
+      const response = await route.fetch();
+      responded();
+      await held;
+      return route.fulfill({ response });
+    }
+    return route.continue();
+  });
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Import JSON' }).click();
+  const input = page.getByLabel('Rule JSON');
+  const save = page.getByRole('button', { name: 'Add', exact: true });
+  await input.fill(JSON.stringify({ version: 1, name: 'Slow', actions: [{ processor: 'remove_tag', params: { tag_key: 'COMPOSER' } }] }));
+  await received;
+  await input.fill('{');
+  await expect(page.getByRole('button', { name: 'Copy errors' })).toBeVisible();
+  release();
+  await expect(save).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Visual' })).toBeDisabled();
+});
+
+test('typed condition operators, map entries, and join item limits serialize cleanly', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Custom rule' }).click();
+  const sheet = page.getByRole('dialog');
+
+  await sheet.getByLabel('Rule name').fill('Genre cleanup');
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  const field = sheet.getByLabel('Condition 1 field');
+  const op = sheet.getByLabel('Condition 1 operator');
+  await field.selectOption('is_compilation');
+  await expect(op).toHaveValue('not_empty');
+  await op.selectOption('eq');
+  await expect(sheet.getByLabel('Condition 1 value')).toHaveValue('true');
+  await expect(sheet.getByLabel('Condition 1 value')).not.toBeEditable();
+
+  await field.selectOption('genres');
+  await expect(op).toHaveValue('in');
+  await sheet.getByLabel('Condition 1 value').fill('Pop; J-Pop; Pop');
+
+  const addAction = sheet.getByRole('combobox', { name: 'Add action' });
+  await addAction.selectOption('map');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  await expect(add).toBeDisabled();
+  await sheet.getByLabel('Entry 1 from').fill('J-Pop');
+  await sheet.getByLabel('Entry 1 to').fill('Japanese Pop');
+  await sheet.getByRole('button', { name: 'Add entry' }).click();
+  await sheet.getByLabel('Entry 2 from').fill('K-Pop');
+  await sheet.getByLabel('Entry 2 to').fill('Korean Pop');
+
+  await addAction.selectOption('join');
+  const joinAction = sheet.getByRole('group', { name: 'Action 2' });
+  await joinAction.getByRole('button', { name: 'Limit items' }).click();
+  await joinAction.getByLabel('Max items').fill('2');
+  await joinAction.getByLabel('Overflow suffix').fill(' et al.');
+
+  await sheet.getByRole('button', { name: 'JSON', exact: true }).click();
+  const doc = JSON.parse(await sheet.getByLabel('Rule JSON').inputValue());
+  expect(doc.conditions).toEqual([{ field: 'genres', op: 'in', values: ['Pop', 'J-Pop'] }]);
+  expect(doc.actions[0]).toMatchObject({
+    processor: 'map',
+    entries: { 'J-Pop': 'Japanese Pop', 'K-Pop': 'Korean Pop' },
+  });
+  expect(doc.actions[1]).toMatchObject({
+    processor: 'join',
+    params: { max_items: '2', overflow: ' et al.' },
+  });
+});
+
+test('Copy errors includes the JSON fix context, and bundles support check, import, and Export all', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await expect(rules.getByRole('button', { name: 'Export all' })).toHaveCount(0);
+
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Import JSON' }).click();
+  const input = sheet.getByLabel('Rule JSON');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  const visual = sheet.getByRole('button', { name: 'Visual' });
+
+  const bundle = {
+    version: 1,
+    rules: [
+      {
+        version: 1,
+        name: 'Strip EP',
+        actions: [{ processor: 'text_replace', params: { field: 'album', match_mode: 'suffix', pattern: ' - EP', replacement: '', apply_to: 'both' } }],
+        tests: [{ name: 'EP suffix', input: { album: 'Light - EP' }, expect: { tags: { ALBUM: 'Light' } } }],
+      },
+      {
+        version: 1,
+        name: 'Drop composer',
+        actions: [{ processor: 'remove_tag', params: { tag_key: 'COMPOSER' } }],
+      },
+    ],
+    tests: [{ name: 'Combined', input: { album: 'Light - EP', composer: 'Ada' }, expect: { tags: { ALBUM: 'Wrong', COMPOSER: null } } }],
+  };
+
+  await input.fill(JSON.stringify(bundle));
+  await expect(sheet.getByText('2 rules · 1 of 2 tests passed')).toBeVisible();
+  await expect(visual).toBeDisabled();
+  await expect(add).toBeDisabled();
+
+  await sheet.getByRole('button', { name: 'Copy errors' }).click();
+  await expect.poll(clipboard).toContain('```json');
+  const copied = await clipboard();
+  expect(copied).toMatch(/Combined.*ALBUM.*Wrong.*Light/);
+  expect(copied).toContain('"Strip EP"');
+
+  bundle.tests[0].expect.tags.ALBUM = 'Light';
+  await input.fill(JSON.stringify(bundle));
+  await expect(sheet.getByText('2 rules · 2 of 2 tests passed')).toBeVisible();
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(sheet).toBeHidden();
+
+  const items = rules.getByRole('list', { name: 'Processing rules' }).getByRole('listitem');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText('Strip EP');
+  await expect(items.nth(1)).toContainText('Drop composer');
+
+  const exportBtn = rules.getByRole('button', { name: 'Export all' });
+  await expect(exportBtn).toBeVisible();
+  const download = page.waitForEvent('download');
+  await exportBtn.click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('amdl-rules-bundle.json');
+  const chunks = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  const exported = JSON.parse(Buffer.concat(chunks).toString());
+  expect(exported.version).toBe(1);
+  expect(exported.rules.map((r) => r.name)).toEqual(['Strip EP', 'Drop composer']);
+});
+
+test('preview sample switcher forwards a selected library track to preview', async ({ page }) => {
+  const previewBodies = [];
+  await page.route('**/api/v1/rules/samples*', (route) =>
+    route.fulfill({
+      json: {
+        samples: [
+          {
+            label: 'Hikaru Utada — First Love (First Love)',
+            album_id: '1440857781',
+            song_id: '1440857782',
+            sample: { title: 'First Love', artist: 'Hikaru Utada', album: 'First Love - Single', album_artist: 'Hikaru Utada' },
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/api/v1/rules/preview', async (route) => {
+    previewBodies.push(route.request().postDataJSON());
+    return route.continue();
+  });
+
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Remove - Single / - EP from albums' }).click();
+
+  const sampleSelect = sheet.getByRole('combobox', { name: 'Preview sample' });
+  await expect(sampleSelect).toBeVisible();
+  await sampleSelect.selectOption('0');
+  await expect.poll(() => previewBodies.some((b) => b.album === 'First Love - Single')).toBe(true);
 });

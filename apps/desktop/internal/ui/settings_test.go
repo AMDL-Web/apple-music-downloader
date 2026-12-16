@@ -60,6 +60,8 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		}
 		shown[f.key] = true
 	}
+	// Former settings managed by processing rules keep a legacy read key.
+	shown["download.artist_separator"] = true
 	// Internal/developer tuning keys remain configurable in
 	// config.yaml / CLI / API but are intentionally hidden from the UI.
 	for _, hidden := range []string{

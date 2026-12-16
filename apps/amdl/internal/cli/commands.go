@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/amdl/internal/jobview"
 	"amdl/internal/capability"
+	"amdl/internal/outputrule"
 )
 
 // custom returns the commands written out by hand; every other capability with
@@ -16,6 +17,8 @@ import (
 func custom() map[string]func(fs *flag.FlagSet) func(e *env, args []string) error {
 	return map[string]func(fs *flag.FlagSet) func(e *env, args []string) error{
 		"download":            downloadCmd,
+		"rules check":         checkRuleCmd,
+		"rules guide":         noFlags(rulesGuide),
 		"library check":       libraryCheckCmd,
 		"migrate scan":        migrateScanCmd,
 		"migrate run":         migrateRunCmd,
@@ -55,6 +58,7 @@ func custom() map[string]func(fs *flag.FlagSet) func(e *env, args []string) erro
 
 // offline are the commands that never talk to a server.
 var offline = map[string]bool{
+	"rules check": true, "rules guide": true,
 	"cli search": true, "cli commands": true, "cli setup": true, "schema": true, "context list": true,
 	"context add": true, "context use": true, "context remove": true, "serve": true, "version": true,
 	"doctor": true, "service install": true, "service uninstall": true, "service start": true, "service stop": true, "service status": true,
@@ -124,6 +128,20 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				values[name] = n
 				return nil
 			})
+		case "object-array":
+			fs.Func(flagName(name), usage+"; a JSON array of objects", func(s string) error {
+				var list []map[string]any
+				if err := json.Unmarshal([]byte(s), &list); err != nil || list == nil {
+					return fmt.Errorf("%s must be a JSON array of objects", name)
+				}
+				for _, obj := range list {
+					if obj == nil {
+						return fmt.Errorf("%s must contain objects", name)
+					}
+				}
+				values[name] = list
+				return nil
+			})
 		case "array":
 			fs.Func(flagName(name), usage+"; comma-separated", func(s string) error {
 				values[name] = append(asStrings(values[name]), splitList(s)...)
@@ -156,6 +174,17 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 	}
 	for _, f := range op.BodyFields() {
 		typ, _ := f.Schema["type"].(string)
+		if f.Name == "document" {
+			switch op.ID {
+			case "updateRule":
+				f.Description = ruleDocumentUsage
+			case "importRules":
+				f.Description = ruleBundleUsage
+			}
+		}
+		if f.ObjectArray() {
+			typ = "object-array"
+		}
 		enum, _ := f.Schema["enum"].([]any)
 		add(f.Name, typ, f.Description, enum)
 	}
@@ -183,6 +212,19 @@ func passthrough(c capability.Capability) func(fs *flag.FlagSet) func(e *env, ar
 			}
 			for i, a := range args {
 				values[c.Args[i]] = a
+			}
+			if op.ID == "updateRule" || op.ID == "importRules" {
+				if raw, ok := values["document"].(string); ok {
+					limit := int64(outputrule.MaxDocumentBytes)
+					if op.ID == "importRules" {
+						limit = outputrule.MaxBundleBytes
+					}
+					doc, err := readRuleDocument(e.Stdin, raw, limit)
+					if err != nil {
+						return err
+					}
+					values["document"] = doc
+				}
 			}
 			if err := e.c.ResolveAccounts(e.ctx, values); err != nil {
 				return err

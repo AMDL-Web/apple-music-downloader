@@ -346,6 +346,7 @@ func (a *App) View() {
 	a.artistConfirmDialog()
 	a.downloadSheet()
 	a.hookDialog()
+	a.ruleDialog()
 	a.toast()
 	a.tunePanel()
 	a.scrollbars()

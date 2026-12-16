@@ -24,12 +24,14 @@ type shotActions struct {
 	startErr string
 }
 
-func (shotActions) ApplySettings(mode.Settings)            {}
-func (shotActions) TestServer(string, func([]mode.Check))  {}
-func (shotActions) Reveal(string)                          {}
-func (shotActions) CopyText(string)                        {}
-func (shotActions) ClipboardText() string                  { return "" }
-func (shotActions) ChooseFolder(string, func(string))      {}
+func (shotActions) ApplySettings(mode.Settings)                      {}
+func (shotActions) TestServer(string, func([]mode.Check))            {}
+func (shotActions) Reveal(string)                                    {}
+func (shotActions) CopyText(string)                                  {}
+func (shotActions) ClipboardText() string                            { return "" }
+func (shotActions) ChooseFolder(string, func(string))                {}
+func (shotActions) ExportRuleJSON(string, string, func(bool, error)) {}
+
 func (shotActions) ExportDiagnostics(func(string, string)) {}
 func (shotActions) ShowWindow()                            {}
 func (shotActions) FitPanel(float32)                       {}

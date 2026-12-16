@@ -262,6 +262,11 @@ type stagedFile struct {
 	// alacBroken holds the formatted AlacBroken / ALACBROKEN diagnostic tag
 	// when upstream Apple Music ALAC damage was detected on this track.
 	alacBroken string
+	// tagCodec, tagQuality, and alacDamage carry runtime audio metadata into
+	// tags-stage processing rules without interfering with staged.codec checks.
+	tagCodec   string
+	tagQuality string
+	alacDamage *domain.ALACDamage
 	// maxFreePadding bounds excess head-slot free padding during MP4 tagging
 	// (used for Classic .m4p downloads whose upstream 512 KiB leading free box
 	// would otherwise bloat small-cover tracks and cause Mutagen to shift mdat).
@@ -671,7 +676,15 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 }
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
-	return m.d.mp4.writeMetadataWithOptions(ctx, staged.path, song, lyrics, cover, staged.replayGain, staged.alacBroken, staged.maxFreePadding)
+	return m.d.mp4.writeMetadataWithOptions(ctx, staged.path, song, lyrics, cover, staged.replayGain, tagRuleRuntime{
+		codec:           firstNonEmpty(staged.tagCodec, staged.codec),
+		quality:         firstNonEmpty(staged.tagQuality, staged.quality),
+		alacBroken:      staged.alacBroken,
+		alacDamage:      staged.alacDamage,
+		bitDepth:        staged.bitDepth,
+		sampleRate:      staged.sampleRate,
+		albumTrackCount: albumTrackCountFromContext(ctx),
+	}, staged.maxFreePadding)
 }
 
 func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {
@@ -679,7 +692,15 @@ func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemus
 	if !m.cfg().Download.EmbedCover {
 		embedCover = nil
 	}
-	tags := buildFLACTagsWithExtras(m.cfg().Download, song, lyrics, staged.alacBroken)
+	tags := buildFLACTagsWithRules(m.cfg().Download, m.d.activeRules, song, lyrics, tagRuleRuntime{
+		codec:           firstNonEmpty(staged.tagCodec, "flac"),
+		quality:         firstNonEmpty(staged.tagQuality, staged.quality),
+		alacBroken:      staged.alacBroken,
+		alacDamage:      staged.alacDamage,
+		bitDepth:        staged.bitDepth,
+		sampleRate:      staged.sampleRate,
+		albumTrackCount: albumTrackCountFromContext(ctx),
+	})
 	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
 		tags = append(tags, rgTags...)
 	}
@@ -703,7 +724,15 @@ func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song 
 	if !m.cfg().Download.EmbedCover {
 		embedCover = nil
 	}
-	tags := buildFLACTagsWithExtras(m.cfg().Download, song, lyrics, staged.alacBroken)
+	tags := buildFLACTagsWithRules(m.cfg().Download, m.d.activeRules, song, lyrics, tagRuleRuntime{
+		codec:           firstNonEmpty(staged.tagCodec, "flac"),
+		quality:         firstNonEmpty(staged.tagQuality, staged.quality),
+		alacBroken:      staged.alacBroken,
+		alacDamage:      staged.alacDamage,
+		bitDepth:        staged.bitDepth,
+		sampleRate:      staged.sampleRate,
+		albumTrackCount: albumTrackCountFromContext(ctx),
+	})
 	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
 		tags = append(tags, rgTags...)
 	}

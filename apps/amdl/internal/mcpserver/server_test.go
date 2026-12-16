@@ -18,6 +18,7 @@ import (
 	"amdl/apps/amdl/skill"
 	"amdl/internal/capability"
 	"amdl/internal/client"
+	"amdl/internal/demo"
 )
 
 type session struct {
@@ -77,6 +78,12 @@ func connectTo(t *testing.T, base string) *session {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return connectClient(t, c)
+}
+
+func connectClient(t *testing.T, c *client.Client) *session {
+	t.Helper()
+	var err error
 	c.RetryMin, c.RetryMax = time.Millisecond, 5*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -300,6 +307,57 @@ func TestSafetyPartitionEnforcement(t *testing.T) {
 	}
 }
 
+func TestRuleCheckThenExplicitImport(t *testing.T) {
+	t.Parallel()
+	c, err := client.NewWith(demo.Address, demo.New(time.Now).Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := connectClient(t, c)
+	const doc = `{"version":1,"actions":[{"processor":"set","params":{"field":"album","template":"{album} [{release_year}]","apply_to":"tags"}}],"tests":[{"input":{"album":"Echo","release_date":"2025-01-01"},"expect":{"tags":{"ALBUM":"Echo [2025]"}}}]}`
+	check := func(text string) (map[string]any, bool) {
+		return s.callRaw(t, toolCallRead, map[string]any{"tool": "check_rule", "arguments": map[string]any{"document": text}})
+	}
+	if out, failed := check("@rule.json"); !failed || errorOf(t, out)["code"] != "invalid_rule" {
+		t.Fatalf("check_rule must take inline JSON: %v", out)
+	}
+	out, failed := check(strings.Replace(doc, "[2025]", "[2024]", 1))
+	if failed || out["verified"] != false {
+		t.Fatalf("check_rule mismatch: %v", out)
+	}
+	diff := out["results"].([]any)[0].(map[string]any)["differences"].([]any)[0].(map[string]any)
+	if diff["field"] != "tags/ALBUM" || diff["actual"] != "Echo [2025]" || diff["expected"] != "Echo [2024]" {
+		t.Fatalf("incorrect differences: %v", diff)
+	}
+	out, failed = check(doc)
+	if failed || out["verified"] != true {
+		t.Fatalf("check_rule: %v", out)
+	}
+	// Preview the checked actions as an unsaved draft, using different sample data.
+	draft := out["document"].(map[string]any)
+	delete(draft, "version")
+	draft["id"], draft["enabled"] = "echo", true
+	preview, failed := s.call(t, "preview_rules", map[string]any{
+		"isolated": true, "draft_rule": draft, "album": "Morning", "release_date": "2026-02-04",
+	})
+	if failed || preview["after_tags"].(map[string]any)["ALBUM"] != "Morning [2026]" {
+		t.Fatalf("preview_rules: %v", preview)
+	}
+	save := map[string]any{"tool": "set_rule", "arguments": map[string]any{"id": "echo", "document": doc, "create_only": true}}
+	if _, failed := s.callRaw(t, toolCallRead, save); !failed {
+		t.Fatal("read tier accepted set_rule")
+	}
+	if out, failed := s.call(t, "list_rules", nil); failed || len(out["rules"].([]any)) != 0 {
+		t.Fatalf("unexpected mutation: %v", out)
+	}
+	if out, failed := s.callRaw(t, toolCallWrite, save); failed || out["id"] != "echo" || len(out["tests"].([]any)) != 1 {
+		t.Fatalf("set_rule: %v", out)
+	}
+	if out, failed := s.call(t, "list_rules", nil); failed || len(out["rules"].([]any)) != 1 {
+		t.Fatalf("list_rules: %v", out)
+	}
+}
+
 func TestRulesMatchAgentSkill(t *testing.T) {
 	t.Parallel()
 	for _, r := range rules {
@@ -426,6 +484,7 @@ func TestBadArgumentsNameTheField(t *testing.T) {
 		{"start_download", map[string]any{"urls": []any{1}}, "urls"},
 		{"start_download", map[string]any{"urls": []string{"x"}, "bogus": true}, "bogus"},
 		{"get_status", map[string]any{"verbose": true}, ""},
+		{"set_rule", map[string]any{"id": "credits", "actions": []string{"bad"}}, "actions"},
 		{"list_jobs", map[string]any{"limit": "5"}, "limit"},
 		{"list_jobs", map[string]any{"limit": 1.5}, "limit"},
 		{"set_config", map[string]any{"changes": []string{"a"}}, "changes"},
@@ -731,6 +790,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
+		{"set_rule", map[string]any{"id": "credits", "actions": []any{map[string]any{"processor": "set", "params": map[string]string{"field": "tag", "tag_key": "ORIGINALARTIST", "template": "{artist_raw}"}}}, "conditions": []any{}}},
 		{"list_migrations", nil},
 		{"scan_migration", map[string]any{"tool_id": "faststart-m4a-v1", "scope": "db"}},
 		{"run_migration", map[string]any{"tool_id": "alac-to-flac-v1", "scope": "db", "cover_mode": "all_jpeg"}},
@@ -746,6 +806,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		}
 	}
 	want := []string{
+		`PUT /api/v1/rules/credits {"actions":[{"params":{"field":"tag","tag_key":"ORIGINALARTIST","template":"{artist_raw}"},"processor":"set"}],"conditions":[]}`,
 		"GET /api/v1/system/upgrades",
 		`POST /api/v1/system/upgrades/faststart-m4a-v1/scan {"scope":"db"}`,
 		`POST /api/v1/system/upgrades/alac-to-flac-v1/run {"cover_mode":"all_jpeg","scope":"db"}`,
@@ -760,5 +821,45 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 	defer mu.Unlock()
 	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
 		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestRuleLibraryToolsAndBundle(t *testing.T) {
+	t.Parallel()
+	c, err := client.NewWith(demo.Address, demo.New(time.Now).Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := connectClient(t, c)
+	for _, name := range []string{"import_rules", "export_rules", "list_rule_samples", "preview_rules_library"} {
+		out, failed := s.callRaw(t, toolSearch, map[string]any{"query": name})
+		hits, _ := out["tools"].([]any)
+		if failed || len(hits) == 0 || hits[0].(map[string]any)["tool"] != name {
+			t.Fatalf("discover %s: %v", name, out)
+		}
+	}
+	const bundle = `{"version":1,"rules":[{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"TITLE"}}]}]}`
+	args := map[string]any{"document": bundle}
+	if out, failed := s.call(t, "check_rule", args); failed || out["kind"] != "bundle" {
+		t.Fatalf("check_rule: %v", out)
+	}
+	write := map[string]any{"tool": "import_rules", "arguments": args}
+	if _, failed := s.callRaw(t, toolCallRead, write); !failed {
+		t.Fatal("read tier imported rules")
+	}
+	if out, failed := s.callRaw(t, toolCallWrite, write); failed || len(out["rules"].([]any)) != 1 {
+		t.Fatalf("import_rules: %v", out)
+	}
+	if out, failed := s.call(t, "export_rules", nil); failed || len(out["rules"].([]any)) != 1 || out["version"] != float64(1) {
+		t.Fatalf("export_rules: %v", out)
+	}
+	samples, failed := s.call(t, "list_rule_samples", map[string]any{"limit": 1})
+	if failed || len(samples["samples"].([]any)) != 1 {
+		t.Fatalf("list_rule_samples: %v", samples)
+	}
+	first := samples["samples"].([]any)[0].(map[string]any)
+	out, failed := s.call(t, "preview_rules_library", map[string]any{"album_id": first["album_id"], "limit": 1})
+	if failed || out["changed"] != float64(1) || out["items"].([]any)[0].(map[string]any)["song_id"] != first["song_id"] {
+		t.Fatalf("preview_rules_library: %v", out)
 	}
 }

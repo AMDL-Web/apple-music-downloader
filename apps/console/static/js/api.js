@@ -162,6 +162,27 @@ export const putHook = (name, body) => request('PUT', `/api/v1/hooks/${encodeURI
 export const testHook = (name) => request('POST', `/api/v1/hooks/${encodeURIComponent(name)}/test`, undefined, { timeoutMs: HOOK_TEST_TIMEOUT_MS });
 /** Removes the webhook entry `name` from hooks.yaml. */
 export const deleteHook = (name) => request('DELETE', `/api/v1/hooks/${encodeURIComponent(name)}`);
+/** Ordered processing rules, including conditions and follow-up actions. */
+export const getRules = () => request('GET', '/api/v1/rules');
+/** Built-in processing rule processors and their parameter descriptors: {processors: [...]}. */
+export const getRuleCatalog = () => request('GET', '/api/v1/rules/catalog');
+/** Read-only validation and isolated tests, including fenced JSON from an AI. */
+export const checkRule = (document, { signal } = {}) => request('POST', '/api/v1/rules/check', undefined, { body: { document }, signal });
+/** Creates or updates processing rule `id`; resolves to the normalized Rule as persisted. */
+export const putRule = (id, body) => request('PUT', `/api/v1/rules/${encodeURIComponent(id)}`, undefined, { body });
+/** Removes processing rule `id` from amdl.db. */
+export const deleteRule = (id) => request('DELETE', `/api/v1/rules/${encodeURIComponent(id)}`);
+/** Sets execution order for all configured processing rules; resolves to the ordered RulesResponse. */
+export const reorderRules = (ids) => request('PUT', '/api/v1/rules/order', undefined, { body: { ids } });
+/** Previews configured rules (plus an optional draft_rule) against sample metadata without persisting. */
+export const previewRules = (body, { signal } = {}) => request('POST', '/api/v1/rules/preview', undefined, { body, signal });
+/** Imports a single rule or multi-rule bundle document; resolves to {rules: [...]}. */
+export const importRules = (document, opts = {}) =>
+  request('POST', '/api/v1/rules/import', undefined, { ...opts, body: { document } });
+/** Exports all configured processing rules as a portable rule bundle. */
+export const exportRules = (opts = {}) => request('GET', '/api/v1/rules/export', undefined, opts);
+/** Lists real tracks from the local library as preview samples: {samples: [{label, album_id, song_id, sample}]}. */
+export const getRuleSamples = (params, opts = {}) => request('GET', '/api/v1/rules/samples', params, opts);
 /** {enabled, interval_minutes, accounts: [{account_id, name, region, enabled, anchor_size, last_poll_at, last_error, last_submitted, total_submitted}]}. */
 export const getLibrarySync = () => request('GET', '/api/v1/library-sync');
 /** {accounts: [{id, name, region, position, default, enabled, library_sync, apple_library, state, ...}]}, default first. */

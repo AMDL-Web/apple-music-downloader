@@ -33,12 +33,14 @@ const (
 	CodeAccountNotFound ErrorCode = "account_not_found"
 	CodeCatalogNotFound ErrorCode = "catalog_not_found"
 	CodeHookNotFound    ErrorCode = "hook_not_found"
+	CodeRuleNotFound    ErrorCode = "rule_not_found"
 	// CodeResourceNotFound: no album or playlist record, or pending add,
 	// has the id.
 	CodeResourceNotFound ErrorCode = "resource_not_found"
 	// 405
 	CodeMethodNotAllowed ErrorCode = "method_not_allowed"
 	// 409
+	CodeRuleAlreadyExists ErrorCode = "rule_already_exists"
 	CodeJobActive         ErrorCode = "job_active"
 	CodeJobNotRetryable   ErrorCode = "job_not_retryable"
 	CodeJobNotCancellable ErrorCode = "job_not_cancellable"
@@ -69,6 +71,7 @@ const (
 	CodeInvalidConfig       ErrorCode = "invalid_config"
 	CodeInvalidHook         ErrorCode = "invalid_hook"
 	CodeInvalidHooksFile    ErrorCode = "invalid_hooks_file"
+	CodeInvalidRule         ErrorCode = "invalid_rule"
 	CodeNoURLsAccepted      ErrorCode = "no_urls_accepted"
 	// 429
 	CodeUpstreamRateLimited ErrorCode = "upstream_rate_limited"

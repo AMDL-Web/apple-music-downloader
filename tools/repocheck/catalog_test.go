@@ -46,6 +46,13 @@ func TestNoCatalogTitleSuffixHeuristicsInInternal(t *testing.T) {
 			if d.Name() == "testdata" {
 				return fs.SkipDir
 			}
+			// internal/outputrule is the sole opt-in user output-shaping package
+			// (disabled by default; never used for catalog classification or DB
+			// records). TestOutputRuleBoundary enforces that internal/applemusic
+			// and internal/db never import it.
+			if relDir, relErr := filepath.Rel(internalRoot, path); relErr == nil && filepath.ToSlash(relDir) == "outputrule" {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
@@ -67,6 +74,45 @@ func TestNoCatalogTitleSuffixHeuristicsInInternal(t *testing.T) {
 	}
 	if parsedFiles < 20 {
 		t.Fatalf("parsed only %d Go files under internal/; AST walk looks broken", parsedFiles)
+	}
+}
+
+// TestOutputRuleBoundary ensures the opt-in internal/outputrule package never
+// leaks into catalog resolution (internal/applemusic) or database persistence
+// (internal/db), preserving verbatim Apple Music metadata everywhere outside
+// the output materialization layer.
+func TestOutputRuleBoundary(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	for _, pkgDir := range []string{"applemusic", "db"} {
+		root := filepath.Join("..", "..", "internal", pkgDir)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == "testdata" {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			for _, imp := range f.Imports {
+				if unq, err := strconv.Unquote(imp.Path.Value); err == nil && unq == "amdl/internal/outputrule" {
+					t.Errorf("%s imports amdl/internal/outputrule; keep opt-in output rules isolated from internal/%s", filepath.ToSlash(path), pkgDir)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk internal/%s: %v", pkgDir, err)
+		}
 	}
 }
 

@@ -124,6 +124,16 @@ var collectionVariables = map[string]bool{
 // may not, because every quality of an album shares one folder.
 var qualityVariables = map[string]bool{"Quality": true, "Codec": true}
 
+// ValidateLibraryPathFormat validates a path for an isolated rule test using
+// the same checks as the complete download configuration.
+func ValidateLibraryPathFormat(format string) error {
+	const key = "download.library_path_format"
+	if err := validatePathFormat(key, format); err != nil {
+		return err
+	}
+	return validateLibraryFormat(key, format, false)
+}
+
 // validateLibraryFormat checks download.library_path_format on top of
 // validatePathFormat. Folders are named by album-level variables only, so
 // one album is one folder (with optional disc subfolders when

@@ -333,6 +333,11 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	if err != nil {
 		return err
 	}
+	releaseClaims, err := d.preparePlacements(ctx, &resolved)
+	if err != nil {
+		return err
+	}
+	defer releaseClaims()
 	tracks := resolved.Tracks
 	ctx, flushRoutes := d.attachRouteTracker(ctx, job.ID, reporter)
 	defer flushRoutes()
@@ -392,7 +397,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 						first = enriched
 					}
 				}
-				folder := collectionFolderPath(d.cfg, first, parsed.Type, collectionName, collectionID)
+				folder := collectionFolderPathWithRules(d.cfg, d.activeRules, first, parsed.Type, collectionName, collectionID)
 				var wg sync.WaitGroup
 				if needStatic {
 					wg.Add(1)
@@ -589,12 +594,13 @@ func (d *Downloader) trackTargets(parsed applemusic.ParsedURL, resolved resolved
 		target := trackTarget{
 			storefront: parsed.Storefront, collectionType: parsed.Type, collectionName: resolved.Name,
 			collectionID: resolved.ID, collectionIndex: i + 1,
+			pathRules: d.activeRules,
 		}
 		if inLibrary(parsed.Type) && i < len(resolved.Placements) {
 			placement := resolved.Placements[i]
 			target.collectionIndex = placement.Number
 			target.placement = &placement
-			target.albumDir, target.artistDir = libraryCoverDirs(d.cfg, placement.Album)
+			target.albumDir, target.artistDir = libraryPlacementCoverDirs(d.cfg, placement)
 		}
 		targets[i] = target
 	}

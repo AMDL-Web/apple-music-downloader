@@ -17,6 +17,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
+	"amdl/internal/outputrule"
 )
 
 // trackTarget is where a track of a collection lands: the values the path
@@ -31,6 +32,7 @@ type trackTarget struct {
 	// in the library (libraryTrackPathFor, libraryCoverDirs). placement is nil
 	// for playlist and station tracks.
 	placement *libraryPlacement
+	pathRules *outputrule.Pipeline
 	albumDir  string
 	artistDir string
 	// fixedPath is the path of the file the slot completed before (a reset of
@@ -42,6 +44,9 @@ type trackTarget struct {
 	// main file, with a quality suffix (qualitySuffixedPath).
 	extra    bool
 	mainPath string
+	// albumTrackCount carries the authoritative album track total cached for
+	// playlist and station tracks after metadata resolution.
+	albumTrackCount int
 	// replace is set when the slot was done before this run: a file at the
 	// target is replaced once the new copy is complete, instead of being
 	// adopted as the slot's file.
@@ -78,12 +83,15 @@ func (t trackTarget) templatePath(cfg config.Config, song applemusic.Song, codec
 	if t.placement != nil {
 		return libraryTrackPathFor(cfg, *t.placement, codec, quality)
 	}
-	return outputPath(cfg, song, t.collectionType, t.collectionIndex, t.collectionName, t.collectionID, codec, quality)
+	return outputPathWithRulesAndAlbumCount(cfg, t.pathRules, song, t.albumTrackCount, t.collectionType, t.collectionIndex, t.collectionName, t.collectionID, codec, quality)
 }
 
 func (t trackTarget) coverDirs(cfg config.Config, song applemusic.Song) (albumDir, artistDir string) {
 	if t.placement != nil {
 		return t.albumDir, t.artistDir
+	}
+	if t.pathRules.AffectsPaths() {
+		song = applyOutputToSongForPathsWithAlbumCount(t.pathRules, song, t.albumTrackCount)
 	}
 	return libraryCoverDirs(cfg, trackAlbum(song))
 }
@@ -200,6 +208,9 @@ func (r *trackRun) run(ctx context.Context) (err error) {
 	ctx = withWaitNoticeSink(ctx, func(notice *domain.WaitNotice) {
 		r.setWaitNotice(ctx, notice)
 	})
+	if r.target.placement != nil {
+		ctx = withAlbumTrackCount(ctx, r.target.placement.Album.TrackCount)
+	}
 	r.timings.startedAt = time.Now()
 	defer func() {
 		r.stopEnrich()
@@ -413,6 +424,12 @@ func (r *trackRun) process(ctx context.Context) error {
 		return err
 	}
 	resolveSpan.End()
+	if albumTrackCountFromContext(ctx) == 0 && r.metadata != nil && r.song.AlbumID != "" {
+		if count := r.metadata.albumTrackCount(r.song.AlbumID); count > 0 {
+			ctx = withAlbumTrackCount(ctx, count)
+			r.target.albumTrackCount = count
+		}
+	}
 	r.timings.resolve += time.Since(resolveStart)
 	// Record runs already fetch standalone album/artist/motion covers in a
 	// background goroutine (record_run.go#runRecord); calling saveStandaloneCovers

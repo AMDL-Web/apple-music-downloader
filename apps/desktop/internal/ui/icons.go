@@ -62,6 +62,7 @@ var (
 	icTrash     = icon(`<path d="M3 4.5h10M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3"/>`)
 	icEye       = icon(`<path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4-6.2-4-6.2-4z"/><circle cx="8" cy="8" r="1.8"/>`)
 	icEyeOff    = icon(`<path d="M2.5 2.5l11 11"/><path d="M6.7 4.2A6.5 6.5 0 0 1 8 4c3.9 0 6.2 4 6.2 4a11 11 0 0 1-2.1 2.5"/><path d="M9.7 11.7A6.5 6.5 0 0 1 8 12c-3.9 0-6.2-4-6.2-4a11 11 0 0 1 2.7-2.9"/>`)
+	icSliders   = icon(`<path d="M2.5 5h1.7M7.8 5h5.7M2.5 11h5.7M11.8 11h1.7"/><circle cx="6" cy="5" r="1.8"/><circle cx="10" cy="11" r="1.8"/>`)
 	icPalette   = icon(`<path d="M8 2.2a5.8 5.8 0 1 0 0 11.6h.8a1.5 1.5 0 0 0 1.4-2 1.2 1.2 0 0 1 1.1-1.6H12a2 2 0 0 0 2-2 5.8 5.8 0 0 0-6-6Z"/><circle cx="5.4" cy="7.2" r=".7" fill="currentColor"/><circle cx="7.4" cy="5.2" r=".7" fill="currentColor"/><circle cx="10.2" cy="6" r=".7" fill="currentColor"/>`)
 	icImage     = icon(`<rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="m3 11.4 3.2-3.2 2.4 2.3 1.7-1.6 2.7 2.5"/>`)
 	icCopy      = icon(`<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.2"/><path d="M3.8 10.5H3.4A1.2 1.2 0 0 1 2.2 9.3V3.4a1.2 1.2 0 0 1 1.2-1.2h5.9a1.2 1.2 0 0 1 1.2 1.2v.4"/>`)

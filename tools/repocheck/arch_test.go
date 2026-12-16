@@ -73,6 +73,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 	// 2. Allowlist rules: packages whose internal/* imports are strictly bounded.
 	allowedInternal := map[string][]string{
 		"amdl/internal/hookpreset": nil,
+		"amdl/internal/outputrule": {"amdl/internal/buildinfo", "amdl/internal/pathformat"},
 		"amdl/internal/format":     nil,
 		"amdl/internal/ids":        nil,
 		"amdl/internal/buildinfo":  nil,
@@ -81,7 +82,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 		"amdl/internal/themes":     nil,
 		"amdl/internal/domain":     {"amdl/internal/config"},
 		"amdl/internal/events":     {"amdl/internal/domain"},
-		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain", "amdl/internal/themes"},
+		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain", "amdl/internal/outputrule", "amdl/internal/themes"},
 	}
 	for pkg, allow := range allowedInternal {
 		imps, ok := imports[pkg]

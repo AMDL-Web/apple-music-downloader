@@ -6,6 +6,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/outputrule"
 	"amdl/internal/pathformat"
 )
 
@@ -18,6 +19,28 @@ type libraryPlacement struct {
 	Album  applemusic.Collection
 	Index  int
 	Number int
+	// PathAlbum, when non-nil, carries the output-rule transformed album view
+	// for path expansion (keeping Album untouched for canonical metadata).
+	PathAlbum *applemusic.Collection
+	// AlbumFolderSuffix, when non-empty (e.g. " [123456]"), is appended to
+	// the album folder segment on same-name album directory collision.
+	AlbumFolderSuffix string
+	// ExistingCoverDir / ExistingTrackDir / ExistingArtistDir, when non-empty,
+	// pin covers and subsequent/reset tracks to the album's already-tracked
+	// folder in SQLite so toggling processing rules never splits covers from audio.
+	ExistingCoverDir  string
+	ExistingTrackDir  string
+	ExistingArtistDir string
+	// PathRules is the job's snapshotted processing rule pipeline for track
+	// filename expansion.
+	PathRules *outputrule.Pipeline
+}
+
+func (p libraryPlacement) pathAlbum() applemusic.Collection {
+	if p.PathAlbum != nil {
+		return *p.PathAlbum
+	}
+	return p.Album
 }
 
 // albumPlacements places every track of album, in album.Tracks order.
@@ -85,21 +108,24 @@ func albumTemplateSong(album applemusic.Collection) applemusic.Song {
 	return applemusic.Song{AlbumName: album.Name, AlbumArtist: album.Artist, AlbumArtists: album.Artists, AlbumID: album.ID, AlbumRelease: album.ReleaseDate}
 }
 
-// libraryFolders expands the folder segments of the library template for
-// album, each sanitized on its own.
-func libraryFolders(cfg config.Config, album applemusic.Collection) []string {
+// libraryFoldersFor expands the folder segments of the library template for
+// album, each sanitized on its own, optionally appending albumFolderSuffix to
+// the album segment.
+func libraryFoldersFor(cfg config.Config, album applemusic.Collection, albumFolderSuffix string) []string {
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
+	dirSegments := segments[:len(segments)-1]
 	ctx := pathTemplateContext{song: albumTemplateSong(album), artistSeparator: cfg.Download.ArtistSeparator}
-	folders := make([]string, 0, len(segments)-1)
-	for _, segment := range segments[:len(segments)-1] {
-		folders = append(folders, safeName(formatPattern(segment, ctx)))
-	}
-	return folders
+	values := ctx.values()
+	return pathformat.LibraryFolders(dirSegments, albumFolderSuffix, values.Lookup)
 }
 
 // libraryAlbumDir is the folder every track of album lands in.
 func libraryAlbumDir(cfg config.Config, album applemusic.Collection) string {
-	return filepath.Join(append([]string{cfg.Download.DownloadsDir}, libraryFolders(cfg, album)...)...)
+	return libraryAlbumDirFor(cfg, album, "")
+}
+
+func libraryAlbumDirFor(cfg config.Config, album applemusic.Collection, albumFolderSuffix string) string {
+	return filepath.Join(append([]string{cfg.Download.DownloadsDir}, libraryFoldersFor(cfg, album, albumFolderSuffix)...)...)
 }
 
 // libraryTrackPath is the final .m4a path of the track at p, with {Codec}
@@ -130,7 +156,14 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 	if p.Index >= 1 && p.Index <= len(p.Album.Tracks) {
 		track = p.Album.Tracks[p.Index-1]
 	}
+	pathAlb := p.pathAlbum()
+	// Start track filename expansion from raw album metadata so output-stage
+	// path rules run exactly once on AlbumName/AlbumArtist (avoiding double
+	// replacement when the filename template references {AlbumName}).
 	track.AlbumName, track.AlbumArtist, track.AlbumArtists, track.AlbumID, track.AlbumRelease = p.Album.Name, p.Album.Artist, p.Album.Artists, p.Album.ID, p.Album.ReleaseDate
+	if p.PathRules.AffectsPaths() {
+		track = applyOutputToSongForPathsWithAlbumCount(p.PathRules, track, p.Album.TrackCount)
+	}
 	discCount := albumDiscCount(p.Album, track)
 	if track.DiscCount < discCount {
 		track.DiscCount = discCount
@@ -138,7 +171,10 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: outCodec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ext
-	dir := libraryAlbumDir(cfg, p.Album)
+	dir := p.ExistingTrackDir
+	if dir == "" {
+		dir = libraryAlbumDirFor(cfg, pathAlb, p.AlbumFolderSuffix)
+	}
 	if cfg.Download.DiscFolderFormat != "" && discCount > 1 {
 		discDir := safeName(formatPattern(cfg.Download.DiscFolderFormat, pathTemplateContext{song: track}))
 		dir = filepath.Join(dir, discDir)
@@ -152,6 +188,17 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 // {AlbumArtist} or {PrimaryAlbumArtist}. artistDir is empty when no folder
 // names the album artist, and the artist cover is then skipped.
 func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir, artistDir string) {
+	return libraryCoverDirsFor(cfg, album, "")
+}
+
+func libraryPlacementCoverDirs(cfg config.Config, p libraryPlacement) (albumDir, artistDir string) {
+	if p.ExistingCoverDir != "" {
+		return p.ExistingCoverDir, p.ExistingArtistDir
+	}
+	return libraryCoverDirsFor(cfg, p.pathAlbum(), p.AlbumFolderSuffix)
+}
+
+func libraryCoverDirsFor(cfg config.Config, album applemusic.Collection, albumFolderSuffix string) (albumDir, artistDir string) {
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	dirSegments := segments[:len(segments)-1]
 	albumIdx, artistIdx := len(dirSegments)-1, -1
@@ -163,7 +210,7 @@ func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir,
 			artistIdx = i
 		}
 	}
-	parts := append([]string{cfg.Download.DownloadsDir}, libraryFolders(cfg, album)...)
+	parts := append([]string{cfg.Download.DownloadsDir}, libraryFoldersFor(cfg, album, albumFolderSuffix)...)
 	albumDir = filepath.Join(parts[:albumIdx+2]...)
 	if artistIdx >= 0 {
 		artistDir = filepath.Join(parts[:artistIdx+2]...)

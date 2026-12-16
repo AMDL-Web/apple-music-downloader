@@ -77,6 +77,8 @@ type Actions interface {
 	// ChooseFile asks for a file of this computer and hands it to done on
 	// the UI thread unless the user cancels.
 	ChooseFile(title string, done func(path string))
+	// ExportRuleJSON saves a rule on the client. Cancellation returns false, nil.
+	ExportRuleJSON(filename, data string, done func(saved bool, err error))
 	// ExportDiagnostics opens the native save dialog and writes a sanitized
 	// troubleshooting .zip bundle off the UI thread, calling done on the UI
 	// thread with the saved path or an error message (both empty if cancelled).
@@ -317,6 +319,8 @@ type App struct {
 	dropSince time.Time
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
+	// ruleAsk is the processing-rule sheet that is up, or nil.
+	ruleAsk *ruleSheet
 	// nowShown is the job the sidebar's now card shows, kept while the
 	// card closes after it.
 	nowShown *store.Job

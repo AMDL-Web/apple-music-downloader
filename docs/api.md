@@ -35,7 +35,7 @@ write it lists the offending keys, on a failed `POST /lookup` it holds the parse
 | 404 | `route_not_found`, `job_not_found`, `login_not_found`, `account_not_found`, `catalog_not_found`, `hook_not_found`, `resource_not_found` (no record or pending add) |
 | 405 | `method_not_allowed`, with an `Allow` header |
 | 409 | `job_active`, `job_not_retryable`, `job_not_cancellable`, `job_not_queued`, `duplicate_active`, `already_logged_in`, `login_pending`, `account_limit_reached`, `device_limit_reached`, `hook_read_only`, `apple_library_sync_running`, `run_active`, `main_not_done`, `quality_present`, `check_running` |
-| 413 | `request_too_large` (JSON bodies are capped at 1 MiB) |
+| 413 | `request_too_large` (JSON bodies are capped at 1 MiB, except rule check and import which allow 2 MiB plus 1 KiB for escaping and framing) |
 | 422 | `invalid_overrides`, `config_key_not_mutable`, `invalid_config`, `invalid_hook`, `invalid_hooks_file`, `no_urls_accepted` |
 | 429 | `upstream_rate_limited` (Apple returned 429; forwards `Retry-After`) |
 | 500 | `internal_error`, `store_error` (the job store failed; retrying may succeed) |
@@ -1005,6 +1005,43 @@ transfer. Region validation requires a signed-in account serving the URL's store
 All link types return per-track `tracks`; a song returns one element, collections keep
 Apple Music's original order and duplicate track occurrences. Stations use the account's
 `media-user-token`.
+
+## Processing rules
+
+[Processing rules](processing-rules.md) control new output paths and text
+tags. A JSON document can describe one rule or an ordered bundle. Rule IDs, order and
+activation live on the server. See the [agent guide](processing-rules-ai.md)
+for an executable example and the [schema](processing-rules.schema.json).
+
+| Method and path under `/api/v1` | Effect |
+| --- | --- |
+| `GET /rules/catalog` | Return available actions, fields, [editable presets](processing-rules.md), `schema`, GitHub `guide_url` and a short prompt (`ai_guide`) containing that URL. Only the prompt follows `Accept-Language` (English by default, also `zh-Hans`, `zh-Hant` and `ja`). |
+| `GET /rules` | List the saved rules in execution order. |
+| `POST /rules/check` | Send the rule or bundle as a string in `document`, optionally fenced as JSON. Invalid input returns 422. Valid input returns 200 even if tests fail. |
+| `POST /rules/import` | Send the same body to append enabled rules with new IDs. Returns only the added `rules`. Validation or test failures return 422 `invalid_rule`. Each successful repeat appends another copy. |
+| `GET /rules/export` | Return `{"version":1,"rules":[...]}` in execution order, including disabled rules. IDs and activation are omitted. |
+| `GET /rules/samples` | List `samples` with `label`, `album_id`, `song_id` and a nested `sample`. Accepts optional `album_id` and `limit` query parameters. |
+| `POST /rules/preview/library` | Send an object containing any of `draft_rule`, `isolated`, `album_id` and `limit` to preview the selected tracks with current settings. |
+| `POST /rules/preview` | Preview a `draft_rule` and sample metadata using current settings. Set `isolated` to true to exclude saved rules. |
+| `PUT /rules/{id}` | Save a `document` or patch individual fields. `create_only: true` rejects an existing ID with 409. Invalid rules and failed tests return 422 without changing the stored rule. |
+| `PUT /rules/order` | Supply all rule IDs in order as `ids`. |
+| `DELETE /rules/{id}` | Delete one saved rule. |
+
+For `kind: "rule"`, the check report includes `document`, `verified` and
+`results`. For `kind: "bundle"`, it includes the normalized `bundle`, chain
+`results` and individual reports in `rules`. The overall `verified` flag
+requires at least one test and no failures. Input limits are 128 KiB per
+rule and 1 MiB per bundle of 1–32 rules. The IDs `catalog`, `check`, `order`,
+`preview`, `import`, `export` and `samples` are reserved regardless of case.
+
+Both library operations select 20 tracks by default, capped at 50, ordered
+by recent album update and track sequence. They use catalog records and
+primary audio properties from SQLite without reading tags from files.
+The preview returns `total`, `matched`, `changed` and `items`. Each item
+carries the sample identifiers, label and a `preview`. A match means the
+draft conditions passed. All tracks count when no draft or conditions are
+supplied. A change means the path or at least one tag changed across the
+whole evaluated pipeline. Set `isolated` to exclude saved rules.
 
 ## Config and hooks
 

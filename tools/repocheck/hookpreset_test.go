@@ -1,15 +1,18 @@
 package repocheck
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"amdl/internal/hookpreset"
+	"amdl/internal/outputrule"
 )
 
 // TestHookPresetGridBalanceAndParity keeps the backend hook-preset catalog
@@ -120,5 +123,77 @@ func desktopPresetGridCols(t *testing.T, src string) func(int) int {
 		default:
 			return c3
 		}
+	}
+}
+
+// Presets form a single grid. Each one can use either destination of
+// the same operation, so compare the actual editor round-trip and stage,
+// rather than matching a list of hardcoded processor categories.
+func TestOutputRuleGridBalanceAndParity(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `import(process.argv[1]).then(m => {
+        const catalog = JSON.parse(process.argv[2]);
+        console.log(JSON.stringify({
+            cols: Array.from({length:13},(_,n)=>m.ruleGridCols(n)),
+            presets: catalog.presets.map(({document})=>{
+                const draft=m.visualDraft(document,catalog.processors);
+                return {actions:m.visualDocument(draft).actions,tags:draft.steps.map(m.tagStep)};
+            }),
+        }));
+    })`
+	jsURL := "file://" + filepath.Join(root, "apps", "console", "static", "js", "lib", "rule-presets.js")
+	presets := outputrule.Presets()
+	encoded, err := json.Marshal(map[string]any{"presets": presets, "processors": outputrule.All})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsURL, string(encoded)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node rule-presets.js: %v %s", err, out)
+	}
+	var console struct {
+		Cols    []int
+		Presets []struct {
+			Actions []outputrule.Action
+			Tags    []bool
+		}
+	}
+	if err = json.Unmarshal(out, &console); err != nil {
+		t.Fatal(err)
+	}
+	if len(console.Presets) != len(presets) {
+		t.Fatalf("lost presets: %d / %d", len(console.Presets), len(presets))
+	}
+	for i, p := range presets {
+		got := console.Presets[i]
+		if !reflect.DeepEqual(got.Actions, p.Document.Actions) || len(got.Tags) != len(got.Actions) {
+			t.Fatalf("%s changed across editors: %+v", p.ID, got)
+		}
+		for j, a := range got.Actions {
+			if got.Tags[j] != a.IsTag() {
+				t.Errorf("different execution stage for %s action %d", p.ID, j+1)
+			}
+		}
+	}
+	hooks, err := os.ReadFile(filepath.Join(root, "apps", "desktop", "internal", "ui", "hooks.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	desktopCols := desktopPresetGridCols(t, string(hooks))
+	for n, cols := range console.Cols {
+		if desktopCols(n) != cols {
+			t.Errorf("ruleGridCols(%d) desktop=%d console=%d", n, desktopCols(n), cols)
+		}
+	}
+	n := len(presets)
+	if n >= len(console.Cols) {
+		t.Fatal("extend grid test coverage")
+	}
+	if cols := console.Cols[n]; cols < 1 || cols > 3 || n > 1 && n%cols == 1 {
+		t.Errorf("%d presets do not fit %d columns", n, cols)
 	}
 }

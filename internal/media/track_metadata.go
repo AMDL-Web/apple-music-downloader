@@ -634,6 +634,27 @@ func (r *trackMetadataResolver) album(ctx context.Context, albumID string) (appl
 	}
 }
 
+func (r *trackMetadataResolver) albumTrackCount(albumID string) int {
+	if r == nil || albumID == "" {
+		return 0
+	}
+	r.mu.Lock()
+	pending, ok := r.albums[albumID]
+	r.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	select {
+	case <-pending.done:
+		if pending.err != nil {
+			return 0
+		}
+		return pending.album.TrackCount
+	default:
+		return 0
+	}
+}
+
 func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	song.ID = firstNonEmpty(song.ID, initial.ID)
 	song.Name = firstNonEmpty(song.Name, initial.Name)
@@ -658,6 +679,12 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	}
 	song.ISRC = firstNonEmpty(song.ISRC, initial.ISRC)
 	song.ContentRating = firstNonEmpty(song.ContentRating, initial.ContentRating)
+	if len(song.AudioTraits) == 0 && len(initial.AudioTraits) > 0 {
+		song.AudioTraits = append([]string(nil), initial.AudioTraits...)
+	}
+	if song.AlbumID == "" || song.AlbumID == initial.AlbumID {
+		song.IsCompilation = song.IsCompilation || initial.IsCompilation
+	}
 	song.ArtworkURL = firstNonEmpty(song.ArtworkURL, initial.ArtworkURL)
 	song.ArtistArtworkURL = firstNonEmpty(song.ArtistArtworkURL, initial.ArtistArtworkURL)
 	song.EnhancedHLS = firstNonEmpty(song.EnhancedHLS, initial.EnhancedHLS)
@@ -688,6 +715,9 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 }
 
 func preserveCollectionTrackContext(song, initial applemusic.Song) applemusic.Song {
+	if initial.AlbumID != "" {
+		song.IsCompilation = initial.IsCompilation
+	}
 	song.AlbumID = firstNonEmpty(initial.AlbumID, song.AlbumID)
 	song.AlbumName = firstNonEmpty(initial.AlbumName, song.AlbumName)
 	song.AlbumArtist = firstNonEmpty(initial.AlbumArtist, song.AlbumArtist)

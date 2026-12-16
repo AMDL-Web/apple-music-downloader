@@ -95,7 +95,7 @@ func (d *Downloader) processLiveStation(
 	}
 	item := &items[0]
 	item.Codec = "aac"
-	outPath := outputPath(d.cfg, song, applemusic.TypeStation, 1, stationName, parsed.ID, "aac", "Live")
+	outPath := outputPathWithRules(d.cfg, d.activeRules, song, applemusic.TypeStation, 1, stationName, parsed.ID, "aac", "Live")
 	backend := d.backend()
 
 	item.Status = domain.ItemDownloading
@@ -182,6 +182,8 @@ func (d *Downloader) processLiveStation(
 	if d.cfg.Download.EmbedCover && info.ArtworkURL != "" {
 		cover, _ = backend.coverArt(ctx, []string{info.ArtworkURL}, embedFormat, embedSize)
 	}
+	staged.tagCodec = "aac"
+	staged.tagQuality = "Live"
 	if err := backend.tag(ctx, staged, song, "", cover); err != nil {
 		return d.failLiveStationItem(ctx, job, item, reporter, fmt.Errorf("tag live radio capture: %w", err))
 	}

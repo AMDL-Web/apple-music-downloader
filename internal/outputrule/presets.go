@@ -1,0 +1,57 @@
+package outputrule
+
+// Preset contains an ordinary, editable document. The ID is a stable key for
+// translations and the picker, never an operation or a saved rule identity.
+type Preset struct {
+	ID          string   `json:"id"`
+	Description string   `json:"description"`
+	Document    Document `json:"document"`
+}
+
+const (
+	suffixPattern = `([ \t]* - (Single|EP))+$`
+	yearPattern   = `(?s)^\s*([0-9]{4}).*$`
+	monthPattern  = `(?s)^\s*([0-9]{4}(-[0-9]{2})?).*$`
+	dayPattern    = `(?s)^\s*([0-9]{4}(-[0-9]{2}){0,2}).*$`
+)
+
+func dateAction(pattern string) Action {
+	return Action{Processor: ProcessorTextReplace, Params: map[string]string{
+		"field": FieldTag, "tag_key": "DATE", "match_mode": "regex", "pattern": pattern, "replacement": "$1", "on_empty": "original",
+	}}
+}
+
+// ArtistSeparatorRule is the same editable preset used by the picker and the
+// one-time import of download.artist_separator.
+func ArtistSeparatorRule(id, separator string) Rule {
+	return Rule{ID: id, Enabled: true, Name: "Multi-artist separator", Actions: []Action{{
+		Processor: ProcessorJoin, Params: map[string]string{"field": "source", "targets": "artist,album_artist", "separator": separator, "apply_to": ApplyBoth},
+	}}}
+}
+
+// Presets returns fresh documents. Fill all parameters before exporting so
+// that a subsequent change of defaults won't alter a saved template.
+func Presets() []Preset {
+	preset := func(id, name, description string, action Action) Preset {
+		r, err := NormalizeRule(Rule{ID: id, Name: name, Enabled: true, Actions: []Action{action}})
+		if err != nil {
+			panic(err)
+		}
+		return Preset{ID: id, Description: description, Document: r.Document()}
+	}
+	sep := ArtistSeparatorRule("artist_separator", "; ")
+	return []Preset{
+		preset("strip_album_suffix", "Remove - Single / - EP from albums", "Remove these suffixes from album names in tags and paths.", Action{
+			Processor: ProcessorTextReplace, Params: map[string]string{
+				"field": "album", "match_mode": "regex", "pattern": suffixPattern, "replacement": "", "apply_to": ApplyBoth,
+			},
+		}),
+		preset(sep.ID, sep.Name, "Join multiple track and album credits with a semicolon and a space.", sep.Actions[0]),
+		preset("format_date_tag", "Keep only the year in DATE", "Shorten the DATE tag without changing the track release time or paths.", dateAction(yearPattern)),
+		preset("hide_featured_artist", "Remove (feat. …) from filenames", "Hide a trailing (feat. …) or (ft. …) in filenames and keep the full title in tags.", Action{
+			Processor: ProcessorTextReplace, Params: map[string]string{
+				"field": "title", "match_mode": "regex", "pattern": `(?i) +\((feat|ft)\. +[^()\s][^()]*\)$`, "replacement": "", "apply_to": ApplyPaths,
+			},
+		}),
+	}
+}

@@ -1,12 +1,14 @@
 package client
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"amdl/internal/domain"
+	"amdl/internal/outputrule"
 )
 
 // The response envelopes below mirror schemas of internal/api/openapi.yaml
@@ -426,6 +428,109 @@ type HookTest struct {
 	Succeeded bool   `json:"succeeded"`
 	Error     string `json:"error,omitempty"`
 }
+
+// Rules is the RulesResponse schema.
+type Rules struct {
+	Rules []Rule `json:"rules"`
+}
+
+// Rule is the Rule schema: one ordered processing rule.
+type Rule = outputrule.Rule
+
+// RuleWrite is the RuleWrite schema for PUT /api/v1/rules/{id}.
+type RuleWrite = outputrule.RulePatch
+
+// RuleShowWhen is the RuleShowWhen schema.
+type RuleShowWhen = outputrule.ShowWhen
+
+// RuleField is the RuleField schema.
+type RuleField struct {
+	Key         string        `json:"key"`
+	Label       string        `json:"label"`
+	Type        string        `json:"type"`
+	Placeholder string        `json:"placeholder,omitempty"`
+	Default     string        `json:"default,omitempty"`
+	Optional    bool          `json:"optional,omitempty"`
+	Choices     []string      `json:"choices,omitempty"`
+	ShowWhen    *RuleShowWhen `json:"show_when,omitempty"`
+}
+
+// RuleCatalogResponse is the picker and editor schema for processing rules.
+type RuleCatalogResponse struct {
+	Presets             []outputrule.Preset `json:"presets"`
+	AIGuide             string              `json:"ai_guide"`
+	GuideURL            string              `json:"guide_url"`
+	Schema              json.RawMessage     `json:"schema"`
+	Processors          []RuleProcessor     `json:"processors"`
+	ConditionFields     []string            `json:"condition_fields"`
+	ConditionFieldTypes map[string]string   `json:"condition_field_types"`
+	ConditionOps        []string            `json:"condition_ops"`
+	TemplateFields      []string            `json:"template_fields"`
+	OutputFields        []string            `json:"output_fields"`
+	TrackFields         []string            `json:"track_fields"`
+}
+
+// RuleProcessor is the RuleProcessor schema returned by GET /api/v1/rules/catalog.
+type RuleProcessor struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Kind        string      `json:"kind"`
+	Stage       string      `json:"stage"`
+	HasEntries  bool        `json:"has_entries,omitempty"`
+	Fields      []RuleField `json:"fields"`
+}
+
+// RuleSample is one labelled catalog track from the server's library.
+type RuleSample = outputrule.LibrarySample
+type RuleSamplesResponse = outputrule.LibrarySamples
+type RuleLibraryPreviewRequest = outputrule.LibraryPreviewRequest
+type RuleLibraryPreviewResponse = outputrule.LibraryPreviewResult
+type RuleLibraryPreviewItem = outputrule.LibraryPreviewItem
+
+// RulePreviewRequest is the RulePreviewRequest schema for POST /api/v1/rules/preview.
+type RulePreviewRequest struct {
+	SongID             string   `json:"song_id,omitempty"`
+	ArtistID           string   `json:"artist_id,omitempty"`
+	SongNumber         int      `json:"song_number,omitempty"`
+	TrackNumber        int      `json:"track_number,omitempty"`
+	TrackCount         int      `json:"track_count,omitempty"`
+	AlbumTrackCount    int      `json:"album_track_count,omitempty"`
+	DiscNumber         int      `json:"disc_number,omitempty"`
+	DiscCount          int      `json:"disc_count,omitempty"`
+	TrackReleaseDate   string   `json:"track_release_date,omitempty"`
+	Isolated           bool     `json:"isolated,omitempty"`
+	ExactSample        bool     `json:"exact_sample,omitempty"`
+	Artists            []string `json:"artists,omitempty"`
+	AlbumArtists       []string `json:"album_artists,omitempty"`
+	Genres             []string `json:"genres,omitempty"`
+	AudioTraits        []string `json:"audio_traits,omitempty"`
+	ContentRating      string   `json:"content_rating,omitempty"`
+	IsCompilation      bool     `json:"is_compilation,omitempty"`
+	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
+	HasLyrics          bool     `json:"has_lyrics,omitempty"`
+	Composer           string   `json:"composer,omitempty"`
+	BitDepth           int      `json:"bit_depth,omitempty"`
+	SampleRate         int      `json:"sample_rate,omitempty"`
+	Title              string   `json:"title,omitempty"`
+	Artist             string   `json:"artist,omitempty"`
+	Album              string   `json:"album,omitempty"`
+	AlbumArtist        string   `json:"album_artist,omitempty"`
+	AlbumID            string   `json:"album_id,omitempty"`
+	Genre              string   `json:"genre,omitempty"`
+	ReleaseDate        string   `json:"release_date,omitempty"`
+	RecordLabel        string   `json:"record_label,omitempty"`
+	ISRC               string   `json:"isrc,omitempty"`
+	UPC                string   `json:"upc,omitempty"`
+	Copyright          string   `json:"copyright,omitempty"`
+	Codec              string   `json:"codec,omitempty"`
+	Quality            string   `json:"quality,omitempty"`
+	ALACBroken         string   `json:"alac_broken,omitempty"`
+	DraftRule          *Rule    `json:"draft_rule,omitempty"`
+}
+
+// RulePreviewResponse is the RulePreviewResponse schema.
+type RulePreviewResponse = outputrule.PreviewResult
 
 // ClearQueueRequest is the ClearQueueRequest schema.
 type ClearQueueRequest struct {

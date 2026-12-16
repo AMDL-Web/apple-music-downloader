@@ -526,9 +526,21 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"library-reason-disabled": locales.LibraryReasonDisabled(),
 				"library-reason-notoken":  locales.LibraryReasonNoToken(),
 				"library-reason-refused":  locales.LibraryReasonTokenRefused(),
+				"rule-delete":             locales.RuleDeleteBody(),
 			} {
-				assertOneLineInBox(name, txt, 420, 12.5, 1.45)
+				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
 			}
+			assertOneLineInBox("rule-intro", locales.RuleSectionIntro(), 640, 12.5, 1.4)
+			assertOneLineInBox("rule-local-check", locales.RuleLocalCheck(), 320, 12, 1.4)
+			assertOneLineInBox("rule-valid-only", locales.RuleValidOnly(), 220, 12, 1.4)
+			assertOneLineInBox("rule-no-action", locales.RuleNoAction(), 320, 12, 1.4)
+			assertOneLineInBox("rule-collision", locales.RuleCollisionNote(), 460, 11.5, 1.4)
+			assertOneLineInBox("rule-bundle-json-only", locales.RuleBundleJSONOnly(), 320, 12, 1.4)
+			assertOneLineInBox("rule-bundle-edit-blocked", locales.RuleBundleEditBlocked(), 320, 12, 1.4)
+			assertOneLineInBox("rule-missing-entries", locales.RuleMissingEntries("1"), 320, 12, 1.4)
+			assertOneLineInBox("rule-incomplete-entry", locales.RuleIncompleteEntry("1"), 320, 12, 1.4)
+			assertOneLineInBox("rule-bundle-valid-only", locales.RuleBundleValidOnly(3), 220, 12, 1.4)
+			assertOneLineInBox("rule-no-change-track", locales.RulePreviewNoChangeTrack(), 320, 12, 1.4)
 
 			// --- 7. Settings -> Appearance Command-Line Tool Copy ---
 			for name, txt := range map[string]string{
