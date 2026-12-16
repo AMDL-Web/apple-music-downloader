@@ -443,6 +443,10 @@ runs:
                 echo "::error::$exe unexpectedly bundles ffmpeg or the player"
                 exit 1
               fi
+              if ! "$sevenz" l -slt "$exe" | tr '\\' '/' | grep -Fq "bin/amdl.exe"; then
+                echo "::error::$exe is missing bundled Windows CLI stub bin/amdl.exe"
+                exit 1
+              fi
               if [ "$SIGNED_UPDATES" = "true" ]; then
                 arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-windows-${arch}.tar.gz" | head -n 1)
                 test -f "$arc"

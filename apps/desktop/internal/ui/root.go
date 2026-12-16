@@ -93,6 +93,22 @@ func (a *App) View() {
 		}
 	})
 
+	// Release a deferred first entry into Settings the moment its initial
+	// Server/Config snapshot arrives (or if the backend becomes unreachable).
+	ui.OnCleanup(a.cancelSettingsWarm)
+	ui.Watch(func() bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.set.warming && !a.settingsNeedsWarm()
+	}, func(ready, _ bool) {
+		if ready {
+			a.finishSettingsWarm()
+		}
+	})
+
 	// Keep sidebar accounts synced via SSE push invalidation when visible and
 	// past setup; only fall back to periodic polling while the SSE feed is not
 	// live.

@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
@@ -117,9 +118,14 @@ type App struct {
 	quitting       bool
 	quitCh         chan struct{}
 	// menuSet is set once the menu bar is installed, with the sidebar's
-	// state and locale its items name in menuSidebar and menuLocale (syncMenu).
+	// state, locale, and CLI install state its items name (syncMenu).
 	menuSet, menuSidebar bool
 	menuLocale           string
+	menuCLIState         cliinstall.State
+	menuCLIBusy          bool
+	// cliStatus is the cached desktop-bundled `amdl` CLI install status.
+	cliStatus cliinstall.Status
+	cliBusy   bool
 	// appearance is the theme source last handed to MyGo (syncAppearance).
 	appearance mygo.ThemeSource
 }
@@ -286,6 +292,9 @@ func (a *App) initView() error {
 	a.updater.ApplyPreferences(updaterPrefs(a.settings))
 	a.view.Updater = a.updater
 	a.view.AppVersion = a.currentReleaseVersion()
+	if !a.opts.BrowserConsole && a.demo == nil && runtime.GOOS != "js" {
+		a.cliStatus = cliinstall.Check()
+	}
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
 	a.applyInitialScreen()

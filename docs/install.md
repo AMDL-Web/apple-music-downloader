@@ -122,6 +122,23 @@ remote server. No external runtime tools are required or bundled. The app keeps 
 settings beside the backend's files ([Where files go](#where-files-go)), which
 uninstalling the app leaves in place.
 
+The desktop binary also includes the full `amdl` command-line tool, so installing
+the desktop app does not require downloading a second CLI binary. Open
+**Settings › Appearance › Command-line tool** (or **AMDL › Install Command-Line Tool…**
+in the macOS menu bar) to wire `amdl` into `PATH` without overwriting existing
+installations:
+
+- **macOS**: links `/usr/local/bin/amdl` (or `~/.local/bin/amdl` when running from
+  `~/Applications`) to `AMDL.app/Contents/MacOS/AMDL`, prompting for macOS
+  administrator authorization only when `/usr/local/bin` is not writable.
+- **Windows**: adds `<installDir>\bin` (a thin console-subsystem `amdl.exe`
+  launcher forwarding to `AMDL.exe`) to the current user's `PATH` and removes it
+  automatically when uninstalling the desktop app.
+- **Linux**: links `~/.local/bin/amdl` to `amdl-desktop` without root privileges.
+
+Because `amdl` dispatches directly into the desktop binary, in-place desktop updates
+keep the CLI on the same version automatically.
+
 The desktop app checks for updates under Settings › Updates, with options to check
 automatically, download updates in the background, and include prereleases. Releases
 built with an Ed25519 update signing key (`MYGO_UPDATER_PRIVATE_KEY` from

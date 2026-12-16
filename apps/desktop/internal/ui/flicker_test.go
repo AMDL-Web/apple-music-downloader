@@ -402,3 +402,118 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 		}
 	})
 }
+
+// First entry into Settings must not flash a 2x4 skeleton frame before a fast
+// local/Wasm backend answers: hovering a sidebar entry prefetches Settings in
+// the background, hover-less entry (Cmd+, / fast click) holds the previous
+// screen up to settingsWarmCap until Server/Config land, and slow backends fall
+// through to an isomorphic 3-row skeleton with minimal vertical shift.
+func TestFirstEntryToSettingsDoesNotFlash(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	setupHome := func(t *testing.T, w, h float32) (*App, *ui.Tester, func(func() bool)) {
+		t.Helper()
+		a, run := demoApp(t)
+		a.Art = nil
+		a.Screen = ScreenHome
+		tt := stillTester(a.View, w, h)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		run(func() bool {
+			tt.Frame()
+			return a.Store.Conn.Phase == client.Live &&
+				a.Store.Config.Values != nil &&
+				a.Store.Server.Accounts != nil
+		})
+		for range 4 {
+			tt.Frame()
+		}
+		if !a.Store.Server.Read.IsZero() {
+			t.Fatal("expected cold Server.Read on Home before visiting Settings")
+		}
+		return a, tt, run
+	}
+
+	t.Run("hoverless entry holds previous frame until answer", func(t *testing.T) {
+		a, tt, run := setupHome(t, 1280, 800)
+		_, _, after := noFlashOn(t, tt, "opening Settings without hover", func() {
+			a.Go(ScreenSettings)
+		}, func() {
+			run(func() bool { return !a.Store.Server.Read.IsZero() })
+		})
+		if a.Screen != ScreenSettings {
+			t.Fatalf("screen = %v, want ScreenSettings", a.Screen)
+		}
+		if !tt.HasText(locales.SettingsNavServer()) || len(after.texts) == 0 {
+			t.Fatalf("Settings did not land populated: %q", tt.Texts())
+		}
+	})
+
+	t.Run("hover on sidebar Settings prefetches before click", func(t *testing.T) {
+		a, tt, run := setupHome(t, 1280, 800)
+		restOn(tt, locales.NavSettings())
+		run(func() bool { return !a.Store.Server.Read.IsZero() })
+		tt.Frame()
+		if err := tt.Click(locales.NavSettings()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.Screen != ScreenSettings || !tt.HasText(locales.SettingsNavServer()) {
+			t.Fatalf("prefetched click did not show populated Settings immediately: screen=%v texts=%q", a.Screen, tt.Texts())
+		}
+	})
+
+	t.Run("slow backend falls through at settingsWarmCap with isomorphic skeleton", func(t *testing.T) {
+		a, tt, run := setupHome(t, 1460, 860)
+		// Open Settings without draining the store queue so WatchServer stays in flight.
+		a.Go(ScreenSettings)
+		tt.Frame()
+		if a.Screen != ScreenHome || !a.set.warming {
+			t.Fatalf("expected warm gate to hold Home before cap: screen=%v warming=%v", a.Screen, a.set.warming)
+		}
+		tt.Advance(settingsWarmCap - 2*16*time.Millisecond - time.Millisecond)
+		if a.Screen != ScreenHome {
+			t.Fatalf("warm gate released early before settingsWarmCap: screen=%v", a.Screen)
+		}
+		tt.Advance(2 * time.Millisecond)
+		if a.Screen != ScreenSettings || a.set.warming {
+			t.Fatalf("warm gate did not fall through after settingsWarmCap: screen=%v warming=%v", a.Screen, a.set.warming)
+		}
+		skelH := a.set.secEls[""].Bounds().H
+		// Already-loaded accounts from root.go must render immediately even before Wrapper arrives.
+		if len(a.Store.Server.Accounts) > 0 && !tt.HasText(locales.AccountLibrarySync()) {
+			t.Fatalf("expected preloaded account list while server status is still loading: %q", tt.Texts())
+		}
+
+		// Now let WatchServer finish and confirm minimal vertical shift on the status board.
+		run(func() bool { return !a.Store.Server.Read.IsZero() })
+		tt.Frame()
+		realH := a.set.secEls[""].Bounds().H
+		if skelH <= 0 || realH <= 0 {
+			t.Fatalf("invalid status board heights: skel=%v real=%v", skelH, realH)
+		}
+		if diff := abs32(realH - skelH); diff > 32 {
+			t.Fatalf("status board height jumped by %.1f DIPs from skeleton (%.1f) to real cards (%.1f)", diff, skelH, realH)
+		}
+	})
+
+	t.Run("navigating elsewhere cancels pending settings warm", func(t *testing.T) {
+		a, tt, run := setupHome(t, 1280, 800)
+		a.Go(ScreenSettings)
+		tt.Frame()
+		if !a.set.warming {
+			t.Fatal("expected warming to be active")
+		}
+		a.Go(ScreenQueue)
+		tt.Frame()
+		if a.set.warming || a.Screen != ScreenQueue {
+			t.Fatalf("expected Queue to cancel warming: warming=%v screen=%v", a.set.warming, a.Screen)
+		}
+		run(func() bool { return !a.Store.Server.Read.IsZero() })
+		tt.Advance(settingsWarmCap + 50*time.Millisecond)
+		if a.Screen != ScreenQueue {
+			t.Fatalf("cancelled Settings warm hijacked screen back to %v", a.Screen)
+		}
+	})
+}

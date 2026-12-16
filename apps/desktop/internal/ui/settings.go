@@ -84,6 +84,17 @@ type settingsForm struct {
 	exportErr        string
 	exportCopiedPath string
 	exportCopiedAt   time.Time
+	// Desktop-bundled `amdl` CLI install state in Settings -> Appearance.
+	cliBusy       bool
+	cliBusyAction string
+	cliErr        string
+	cliCopiedAt   time.Time
+
+	// First-entry warm gate: hold the previous screen briefly while initial
+	// Server/Config state is fetched so fast local/Wasm answers land directly
+	// on populated Settings without flashing a skeleton frame.
+	warming    bool
+	warmCancel func()
 
 	// Reactive signals and mounted element references.
 	pageSig       *ui.Signal[string]
@@ -126,6 +137,12 @@ func (f *settingsForm) ensureSignals() {
 // way: one that answers sooner shows its answer alone, with no flash of the
 // waiting state.
 const statusDelay = 250 * time.Millisecond
+
+// settingsWarmCap bounds how long a first entry into Settings waits on the
+// previous screen for the initial Server/Config snapshot before falling through
+// to Settings' isomorphic skeleton. Local and LAN/Wasm backends typically
+// answer in 5–30ms (1–2 frames), well within this cap.
+const settingsWarmCap = 150 * time.Millisecond
 
 var waitedTick = ui.NewSignal(uint64(0))
 
@@ -184,12 +201,67 @@ func (a *App) GoSettings(page string) {
 // showSection brings section id to the top of Settings' page and holds it
 // there until the user scrolls.
 func (a *App) showSection(id string) {
+	if id == "status" {
+		id = ""
+	}
 	f := &a.set
 	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = id, id, true, -1, false, 0, false, false
 	if f.pageSig != nil {
 		f.pageSig.Set(id)
 	}
 	a.Sync()
+}
+
+// warmSettings kicks off Settings' server and config fetches when reachable and
+// unloaded (or invalidated), so hovering a sidebar entry or opening Settings
+// lands directly on live data instead of flashing an empty skeleton.
+func (a *App) warmSettings() {
+	if a.Store == nil || a.isUnreachable() {
+		return
+	}
+	if a.Store.Server.Read.IsZero() || a.Store.Server.Stale() {
+		a.Store.WatchServer()
+	}
+	if a.Store.Config.Values == nil || a.Store.Config.Stale() {
+		a.Store.WatchConfig()
+	}
+}
+
+func (a *App) settingsNeedsWarm() bool {
+	if a.Store == nil || a.isUnreachable() {
+		return false
+	}
+	serverCold := a.Store.Server.Read.IsZero()
+	configCold := a.Store.Config.Values == nil && a.Store.Config.Err == ""
+	return serverCold || configCold
+}
+
+func (a *App) beginSettingsWarm() {
+	a.warmSettings()
+	if a.set.warming {
+		return
+	}
+	a.set.warming = true
+	if a.sig.ctx != nil {
+		a.set.warmCancel = a.sig.ctx.After(settingsWarmCap, a.finishSettingsWarm)
+	}
+	a.Sync()
+}
+
+func (a *App) cancelSettingsWarm() {
+	if a.set.warmCancel != nil {
+		a.set.warmCancel()
+		a.set.warmCancel = nil
+	}
+	a.set.warming = false
+}
+
+func (a *App) finishSettingsWarm() {
+	if !a.set.warming {
+		return
+	}
+	a.cancelSettingsWarm()
+	a.enterScreenNow(ScreenSettings, false)
 }
 
 func (a *App) isUnreachable() bool {

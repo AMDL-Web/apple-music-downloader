@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/updater"
@@ -295,6 +296,9 @@ func (a *App) appearanceSettings() {
 	})
 	a.languageSettingRow()
 	a.notifySettingRow()
+	if !a.BrowserConsole && runtime.GOOS != "js" {
+		a.cliSettingRow()
+	}
 	ui.Show(func() bool {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
@@ -549,6 +553,164 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 		})
 	})
 	return trigger
+}
+
+func (a *App) cliSettingRow() {
+	c := ui.Current()
+	f := &a.set
+	type cliRowKey struct {
+		state      cliinstall.State
+		reason     string
+		target     string
+		active     string
+		pathDir    string
+		busy       bool
+		busyAction string
+		copied     bool
+		errMsg     string
+	}
+	readKey := func() cliRowKey {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		var st cliinstall.Status
+		if a.Act != nil {
+			st = a.Act.CLIStatus()
+		}
+		copied := !f.cliCopiedAt.IsZero() && c.Now().Sub(f.cliCopiedAt) < 1500*time.Millisecond
+		return cliRowKey{
+			state:      st.State,
+			reason:     st.Reason,
+			target:     st.TargetPath,
+			active:     st.ActivePath,
+			pathDir:    st.PathDir,
+			busy:       f.cliBusy,
+			busyAction: f.cliBusyAction,
+			copied:     copied,
+			errMsg:     f.cliErr,
+		}
+	}
+
+	ui.Column().Key("cli-install-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+		ui.DynamicOn(readKey, func(k cliRowKey) {
+			helpText, warnTone := cliStatusCopy(k.state, k.reason, k.target, k.active, k.pathDir)
+			ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(locales.SettingsCLITitle()).Style(style.FontSize(13), style.FontWeight(600))
+					helpColor := adaptiveInk.Faint
+					if warnTone {
+						helpColor = adaptiveInk.Warn
+					}
+					ui.Text(helpText).Style(style.FontSize(11.5), style.TextColor(helpColor), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+				})
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					if k.state == cliinstall.StateNeedsPath && k.pathDir != "" {
+						copyLabel := locales.SettingsCLICopyPath()
+						if k.copied {
+							copyLabel = locales.ActionCopied()
+						}
+						buttonRooms(buttonPlain, copyLabel, nil, false, locales.SettingsCLICopyPath(), locales.ActionCopied()).OnClick(func() {
+							if a.Act != nil {
+								a.Act.CopyText(fmt.Sprintf(`export PATH="%s:$PATH"`, k.pathDir))
+							}
+							now := c.Now()
+							f.cliCopiedAt = now
+							a.Sync()
+							c.After(1500*time.Millisecond, func() {
+								if f.cliCopiedAt.Equal(now) {
+									f.cliCopiedAt = time.Time{}
+									a.Sync()
+								}
+							})
+						})
+					}
+
+					btnKind := buttonPlain
+					btnLabel := locales.SettingsCLIInstall()
+					disabled := k.busy || k.state == cliinstall.StateUnavailable
+					switch {
+					case k.busy && k.busyAction == "uninstall":
+						btnLabel = locales.SettingsCLIUninstalling()
+					case k.busy:
+						btnLabel = locales.SettingsCLIInstalling()
+					case k.state == cliinstall.StateInstalled || k.state == cliinstall.StateNeedsPath || k.state == cliinstall.StateShadowed:
+						btnLabel = locales.SettingsCLIUninstall()
+					case k.state == cliinstall.StateConflict:
+						btnLabel = locales.SettingsCLIReplace()
+					}
+
+					buttonRooms(
+						btnKind, btnLabel, nil, k.busy,
+						locales.SettingsCLIInstall(),
+						locales.SettingsCLIInstalling(),
+						locales.SettingsCLIUninstall(),
+						locales.SettingsCLIUninstalling(),
+						locales.SettingsCLIReplace(),
+					).Disabled(disabled).OnClick(func() {
+						if a.Act == nil || f.cliBusy || k.state == cliinstall.StateUnavailable {
+							return
+						}
+						f.cliBusy = true
+						f.cliErr = ""
+						if k.state == cliinstall.StateInstalled || k.state == cliinstall.StateNeedsPath || k.state == cliinstall.StateShadowed {
+							f.cliBusyAction = "uninstall"
+							a.Sync()
+							a.Act.UninstallCLI(func(_ cliinstall.Status, errMsg string) {
+								f.cliBusy = false
+								f.cliBusyAction = ""
+								f.cliErr = errMsg
+								a.Sync()
+							})
+							return
+						}
+						f.cliBusyAction = "install"
+						force := k.state == cliinstall.StateConflict
+						a.Sync()
+						a.Act.InstallCLI(force, func(_ cliinstall.Status, errMsg string) {
+							f.cliBusy = false
+							f.cliBusyAction = ""
+							f.cliErr = errMsg
+							a.Sync()
+						})
+					})
+				})
+			})
+		})
+		ui.Show(func() bool {
+			_ = a.sig.revSettingsForm.Get()
+			return f.cliErr != ""
+		}, func() {
+			ui.Row().Style(style.Padding(0, 16, 12, 16), a.revealMotion()).Children(func() {
+				ui.Text(func() string {
+					_ = a.sig.revSettingsForm.Get()
+					return f.cliErr
+				}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), style.SingleLine(true), style.Ellipsis("…"))
+			})
+		})
+	})
+}
+
+func cliStatusCopy(state cliinstall.State, reason, target, active, pathDir string) (text string, warn bool) {
+	switch state {
+	case cliinstall.StateInstalled:
+		return locales.SettingsCLIInstalled(target), false
+	case cliinstall.StateNeedsPath:
+		return locales.SettingsCLINeedsPath(pathDir), true
+	case cliinstall.StateShadowed:
+		return locales.SettingsCLIShadowed(active), true
+	case cliinstall.StateConflict:
+		return locales.SettingsCLIConflict(target), true
+	case cliinstall.StateUnavailable:
+		switch reason {
+		case cliinstall.ReasonTranslocated:
+			return locales.SettingsCLITranslocated(), true
+		case cliinstall.ReasonMissingStub:
+			return locales.SettingsCLIMissingStub(), false
+		default:
+			return locales.SettingsCLINotInstalled(), false
+		}
+	default:
+		return locales.SettingsCLINotInstalled(), false
+	}
 }
 
 func (a *App) aboutSettings() {

@@ -237,6 +237,13 @@ func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, na
 	item.OnClick(func() {
 		a.Go(s)
 	})
+	if s == ScreenSettings {
+		item.OnHover(func(in bool) {
+			if in {
+				a.warmSettings()
+			}
+		})
+	}
 	item.Children(func() {
 		ui.Box().Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(14), style.TextColor(func() style.Color {
@@ -363,6 +370,11 @@ func (a *App) updateSlot() {
 				card.OnClick(func() {
 					a.GoSettings("updates")
 				})
+				card.OnHover(func(in bool) {
+					if in {
+						a.warmSettings()
+					}
+				})
 				card.Children(func() {
 					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(adaptiveInk.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(adaptiveInk.AccentInk))
@@ -422,7 +434,12 @@ func (a *App) serverCard() {
 			a.GoSettings("account")
 			return
 		}
-		a.GoSettings("status")
+		a.GoSettings("")
+	})
+	card.OnHover(func(in bool) {
+		if in {
+			a.warmSettings()
+		}
 	})
 	card.Children(func() {
 		ui.Box().Style(
