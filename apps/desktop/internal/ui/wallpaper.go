@@ -82,13 +82,25 @@ type blur16Pair struct {
 }
 
 type wallpaperEntry struct {
-	bmp      *ui.Bitmap
-	small    []float32 // sw * sh * 3 RGB in [0, 1]
-	sw, sh   int
-	blurred  map[int]*blur16Pair // keyed by int(math.Round(blur * 2))
-	blurKeys []int
-	err      string
-	loaded   bool
+	bmp          *ui.Bitmap
+	small        []float32 // sw * sh * 3 RGB in [0, 1]
+	sw, sh       int
+	raw          []byte // retained until full-res bmp is lazily decoded when blur == 0
+	fullInflight bool
+	blurred      map[int]*blur16Pair // keyed by int(math.Round(blur * 2))
+	blurKeys     []int
+	err          string
+	loaded       bool
+}
+
+func (wc *wallpaperCache) hasImage(ent *wallpaperEntry) bool {
+	if ent == nil {
+		return false
+	}
+	if len(ent.small) > 0 && ent.sw > 0 && ent.sh > 0 {
+		return true
+	}
+	return wc.entryBitmap(ent) != nil
 }
 
 // wallpaperCache asynchronously fetches, decodes, and caches custom background
@@ -110,7 +122,7 @@ func newWallpaperCache() *wallpaperCache {
 	}
 }
 
-func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, string) ([]byte, error), fetchURL string, onReady func()) (*wallpaperEntry, string) {
+func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, string) ([]byte, error), fetchURL string, needFull bool, onReady func()) (*wallpaperEntry, string) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil, ""
@@ -118,6 +130,9 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	wc.mu.Lock()
 	if ent, ok := wc.entries[key]; ok {
 		wc.mu.Unlock()
+		if needFull && ent.bmp == nil && len(ent.raw) > 0 {
+			wc.ensureFull(ent, onReady)
+		}
 		return ent, ent.err
 	}
 	if wc.inflight[key] {
@@ -131,7 +146,7 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		fetchURL = key
 	}
 	go func() {
-		ent := wc.fetch(fetchURL, fetchFn)
+		ent := wc.fetch(fetchURL, fetchFn, needFull)
 		wc.mu.Lock()
 		delete(wc.inflight, key)
 		wc.putLocked(key, ent)
@@ -143,16 +158,61 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	return nil, ""
 }
 
+func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
+	if ent == nil {
+		return
+	}
+	wc.mu.Lock()
+	if ent.bmp != nil || ent.fullInflight || len(ent.raw) == 0 {
+		wc.mu.Unlock()
+		return
+	}
+	ent.fullInflight = true
+	raw := ent.raw
+	wc.mu.Unlock()
+
+	go func() {
+		bmp, err := decodeWallpaperFull(raw)
+		wc.mu.Lock()
+		ent.fullInflight = false
+		if err == nil && bmp != nil {
+			ent.bmp = bmp
+			ent.raw = nil
+		}
+		wc.mu.Unlock()
+		if onReady != nil {
+			onReady()
+		}
+	}()
+}
+
+func (wc *wallpaperCache) entryBitmap(ent *wallpaperEntry) *ui.Bitmap {
+	if ent == nil {
+		return nil
+	}
+	wc.mu.Lock()
+	bmp := ent.bmp
+	wc.mu.Unlock()
+	return bmp
+}
+
+func (wc *wallpaperCache) entryImage(ent *wallpaperEntry) ui.ImageSource {
+	if bmp := wc.entryBitmap(ent); bmp != nil {
+		return bmp
+	}
+	return nil
+}
+
 func (wc *wallpaperCache) get(url string, fetchFn func(context.Context, string) ([]byte, error), onReady func()) (*ui.Bitmap, string) {
-	ent, errMsg := wc.getEntry(url, fetchFn, url, onReady)
+	ent, errMsg := wc.getEntry(url, fetchFn, url, true, onReady)
 	if ent == nil {
 		return nil, errMsg
 	}
-	return ent.bmp, errMsg
+	return wc.entryBitmap(ent), errMsg
 }
 
 func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
-	ent, err := decodeWallpaperEntry(raw)
+	ent, err := decodeWallpaperEntry(raw, true)
 	if err != nil {
 		return nil, err
 	}
@@ -163,12 +223,15 @@ func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
 }
 
 func (wc *wallpaperCache) blurPair(ent *wallpaperEntry, blur float32) *blur16Pair {
-	if ent == nil || len(ent.small) == 0 || ent.sw <= 0 || ent.sh <= 0 || blur <= 0 {
+	if ent == nil || len(ent.small) == 0 || ent.sw <= 0 || ent.sh <= 0 {
 		return nil
 	}
-	bkey := int(math.Round(float64(blur) * 2))
-	if bkey < 1 {
-		bkey = 1
+	bkey := 0
+	if blur > 0 {
+		bkey = int(math.Round(float64(blur) * 2))
+		if bkey < 1 {
+			bkey = 1
+		}
 	}
 	wc.mu.Lock()
 	if p := ent.blurred[bkey]; p != nil {
@@ -210,7 +273,7 @@ func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
 	}
 }
 
-func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error)) *wallpaperEntry {
+func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) *wallpaperEntry {
 	if fetchFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		raw, err := fetchFn(ctx, url)
@@ -218,7 +281,7 @@ func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string
 		if err != nil {
 			return &wallpaperEntry{err: err.Error(), loaded: true}
 		}
-		ent, err := decodeWallpaperEntry(raw)
+		ent, err := decodeWallpaperEntry(raw, needFull)
 		if err != nil {
 			return &wallpaperEntry{err: err.Error(), loaded: true}
 		}
@@ -239,14 +302,51 @@ func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string
 	if len(raw) > wallpaperMaxBytes {
 		return &wallpaperEntry{err: "image exceeds 12 MiB limit", loaded: true}
 	}
-	ent, err := decodeWallpaperEntry(raw)
+	ent, err := decodeWallpaperEntry(raw, needFull)
 	if err != nil {
 		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
 	return ent
 }
 
-func decodeWallpaperEntry(raw []byte) (*wallpaperEntry, error) {
+func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) {
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	var bmp *ui.Bitmap
+	var keepRaw []byte
+	scaleSrc := img
+	if needFull {
+		full := img
+		if w > wallpaperMaxSide || h > wallpaperMaxSide {
+			nw, nh := fitInside(w, h, wallpaperMaxSide)
+			dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+			draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+			full = dst
+		}
+		scaleSrc = full
+		bmp = ui.NewBitmap(full)
+	} else {
+		keepRaw = raw
+	}
+	sw, sh := fitInside(w, h, wallpaperSmallSide)
+	smallRGBA := image.NewRGBA(image.Rect(0, 0, sw, sh))
+	draw.BiLinear.Scale(smallRGBA, smallRGBA.Bounds(), scaleSrc, scaleSrc.Bounds(), draw.Src, nil)
+	small := rgbaBytesToFloatRGB(smallRGBA.Pix, sw, sh)
+	return &wallpaperEntry{
+		bmp:    bmp,
+		small:  small,
+		sw:     sw,
+		sh:     sh,
+		raw:    keepRaw,
+		loaded: true,
+	}, nil
+}
+
+func decodeWallpaperFullGo(raw []byte) (*ui.Bitmap, error) {
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -257,31 +357,22 @@ func decodeWallpaperEntry(raw []byte) (*wallpaperEntry, error) {
 	if w > wallpaperMaxSide || h > wallpaperMaxSide {
 		nw, nh := fitInside(w, h, wallpaperMaxSide)
 		dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
-		draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+		draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
 		full = dst
 	}
-	sw, sh := fitInside(w, h, wallpaperSmallSide)
-	smallRGBA := image.NewRGBA(image.Rect(0, 0, sw, sh))
-	draw.CatmullRom.Scale(smallRGBA, smallRGBA.Bounds(), img, b, draw.Src, nil)
-	small := make([]float32, sw*sh*3)
-	for y := range sh {
-		row := smallRGBA.Pix[y*smallRGBA.Stride:]
-		off := y * sw * 3
-		for x := range sw {
-			p := x * 4
-			o := off + x*3
-			small[o] = float32(row[p]) / 255
-			small[o+1] = float32(row[p+1]) / 255
-			small[o+2] = float32(row[p+2]) / 255
-		}
+	return ui.NewBitmap(full), nil
+}
+
+func rgbaBytesToFloatRGB(pix []byte, w, h int) []float32 {
+	small := make([]float32, w*h*3)
+	for i := range w * h {
+		p := i * 4
+		o := i * 3
+		small[o] = float32(pix[p]) / 255
+		small[o+1] = float32(pix[p+1]) / 255
+		small[o+2] = float32(pix[p+2]) / 255
 	}
-	return &wallpaperEntry{
-		bmp:    ui.NewBitmap(full),
-		small:  small,
-		sw:     sw,
-		sh:     sh,
-		loaded: true,
-	}, nil
+	return small
 }
 
 func fitInside(w, h, maxSide int) (int, int) {
@@ -319,10 +410,35 @@ func coverTexMap(r ui.Rect, bmp *ui.Bitmap) [4]float32 {
 // and packs each RGB channel at 16-bit precision (65,536 levels) into hi/lo
 // byte bitmaps for zero-banding reconstruction in wallpaperBlur16Shader.
 func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
+	pack := func(v float32) (uint8, uint8) {
+		if v <= 0 {
+			return 0, 0
+		}
+		if v >= 1 {
+			return 255, 255
+		}
+		q := uint16(math.Round(float64(v) * 65535.0))
+		return uint8(q >> 8), uint8(q & 0xff)
+	}
+	if blurDIP <= 0.05 {
+		hiImg := image.NewRGBA(image.Rect(0, 0, w, h))
+		loImg := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := range h {
+			for x := range w {
+				o := (y*w + x) * 3
+				rh, rl := pack(src[o])
+				ghb, gl := pack(src[o+1])
+				bh, bl := pack(src[o+2])
+				hiImg.SetRGBA(x, y, color.RGBA{R: rh, G: ghb, B: bh, A: 255})
+				loImg.SetRGBA(x, y, color.RGBA{R: rl, G: gl, B: bl, A: 255})
+			}
+		}
+		return &blur16Pair{hi: ui.NewBitmap(hiImg), lo: ui.NewBitmap(loImg)}
+	}
 	work, gw, gh := src, w, h
-	// For large blur radii (>= 10 DIPs), downsample 2× in float32 once so
-	// Gaussian convolution stays sub-millisecond with identical visual smoothness.
-	if blurDIP >= 10 && max(gw, gh) > 128 {
+	// For medium/large blur radii (>= 6 DIPs), downsample 2× in float32 once so
+	// Gaussian convolution stays sub-millisecond even in single-threaded WASM.
+	if blurDIP >= 6 && max(gw, gh) > 128 {
 		nw, nh := max(1, gw/2), max(1, gh/2)
 		down := make([]float32, nw*nh*3)
 		for y := range nh {
@@ -395,16 +511,6 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 	// Vertical separable pass (edge-clamped) + 16-bit packing into hi/lo bitmaps.
 	hiImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
 	loImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
-	pack := func(v float32) (uint8, uint8) {
-		if v <= 0 {
-			return 0, 0
-		}
-		if v >= 1 {
-			return 255, 255
-		}
-		q := uint16(math.Round(float64(v) * 65535.0))
-		return uint8(q >> 8), uint8(q & 0xff)
-	}
 	for y := range gh {
 		for x := range gw {
 			var r, g, b float32
@@ -614,7 +720,7 @@ func (a *App) wallpaperLayer() {
 
 		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
 			if img == nil && ent != nil {
-				img = ent.bmp
+				img = a.wallpapers.entryImage(ent)
 			}
 			if img == nil && ent == nil {
 				return
@@ -720,19 +826,20 @@ func (a *App) wallpaperLayer() {
 					fetchFn = cl.FetchThemeAssetBytes
 				}
 				u := t.url
-				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, func() {
+				needFull := blurMemo.Peek() <= 0
+				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, needFull, func() {
 					c.Post(func() {
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
-							if ready, _ := a.wallpapers.getEntry(u, nil, u, nil); ready != nil && ready.bmp != nil {
-								present(wallID{mode: cur.mode, key: cur.key}, ready.bmp, ready, false)
+							if ready, _ := a.wallpapers.getEntry(u, nil, u, false, nil); a.wallpapers.hasImage(ready) {
+								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
 							}
 						}
 						bumpSignal(a.sig.revWallpaper)
 					})
 				})
-				if ent != nil && ent.bmp != nil {
-					present(id, ent.bmp, ent, initial)
+				if a.wallpapers.hasImage(ent) {
+					present(id, a.wallpapers.entryImage(ent), ent, initial)
 				}
 			case "album":
 				if t.url == "" {
@@ -751,12 +858,12 @@ func (a *App) wallpaperLayer() {
 						return artCache.FetchBytes(ctx, tpl, 256)
 					}
 				}
-				ent, _ := a.wallpapers.getEntry(cacheKey, albumFetch, tpl, func() {
+				ent, _ := a.wallpapers.getEntry(cacheKey, albumFetch, tpl, false, func() {
 					c.Post(func() {
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "album" && cur.key == t.key {
-							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, nil); ready != nil && ready.bmp != nil {
-								present(wallID{mode: cur.mode, key: cur.key}, ready.bmp, ready, false)
+							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
+								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
 							}
 						}
 					})
@@ -777,9 +884,9 @@ func (a *App) wallpaperLayer() {
 						}
 					}
 				}
-				if ent != nil && ent.bmp != nil {
+				if a.wallpapers.hasImage(ent) {
 					if sharp == nil {
-						sharp = ent.bmp
+						sharp = a.wallpapers.entryImage(ent)
 					}
 					present(id, sharp, ent, initial)
 				} else if sharp != nil && blurMemo.Peek() <= 0 {
@@ -830,8 +937,36 @@ func (a *App) wallpaperLayer() {
 			}
 		})
 
+		// When the user lowers blur to 0 on a lazily decoded image wallpaper,
+		// decode its full-res bitmap off-main-thread without flashing blank.
+		ui.Effect(func() {
+			blur := blurMemo.Get()
+			ent := currEntSig.Get()
+			if blur <= 0 && ent != nil && currImgSig.Peek() == nil {
+				if bmp := a.wallpapers.entryBitmap(ent); bmp != nil {
+					currImgSig.Set(bmp)
+					return
+				}
+				a.wallpapers.ensureFull(ent, func() {
+					c.Post(func() {
+						if currEntSig.Peek() == ent {
+							if bmp := a.wallpapers.entryBitmap(ent); bmp != nil {
+								currImgSig.Set(bmp)
+							}
+						}
+					})
+				})
+			}
+		})
+
 		useBlur16 := ui.NewMemo(func() bool {
-			return blurMemo.Get() > 0 && currEntSig.Get() != nil
+			ent := currEntSig.Get()
+			if ent == nil || len(ent.small) == 0 {
+				return false
+			}
+			// Stay on the 16-bit shader while blur > 0, or while full-res bmp
+			// finishes lazy decoding after dragging blur down to 0.
+			return blurMemo.Get() > 0 || currImgSig.Get() == nil
 		})
 		blur16Values := wallpaperBlur16Shader.NewValues()
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -340,32 +341,34 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 			Body:       io.NopCloser(bytes.NewReader(body)),
 		}, nil
 	}))
-	drainArt := func(wait func() bool) bool {
-		// Wait up to 40 simulated frames (or 20s wall-clock under -race) for
-		// async artwork fetch + crossfade ticks.
-		deadline := time.Now().Add(20 * time.Second)
-		for step := 0; step < 60 && time.Now().Before(deadline); step++ {
-			drained := false
-			for {
-				select {
-				case fn := <-artPosted:
-					fn()
-					drained = true
-				default:
-					goto doneDrain
-				}
+	// Shrink the software-rasterized test surface for step 4 so full-window
+	// 16-bit shader crossfade frames stay sub-second even under -race.
+	tt.Resize(480, 300)
+	const sampleX, sampleY = 360, 180
+
+	waitWallKey := func(key string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			a.wallpapers.mu.Lock()
+			ent := a.wallpapers.entries[key]
+			a.wallpapers.mu.Unlock()
+			if ent != nil && ent.loaded {
+				return
 			}
-		doneDrain:
-			if drained {
-				tt.Frame()
-			}
-			if wait() {
-				return true
-			}
-			tt.Advance(32 * time.Millisecond)
 			time.Sleep(5 * time.Millisecond)
 		}
-		return false
+		t.Fatalf("timed out waiting for wallpaper cache key %q", key)
+	}
+	drainArt := func() {
+		for {
+			select {
+			case fn := <-artPosted:
+				fn()
+			default:
+				return
+			}
+		}
 	}
 
 	hero.ArtworkURL = "https://example.test/cover-red/{w}x{h}bb.png"
@@ -373,34 +376,30 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
 	a.SyncStore()
 	tt.Frame()
-	if !drainArt(func() bool {
-		px := tt.Image().RGBAAt(900, 500)
-		return px.R > px.B+30
-	}) {
-		t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", tt.Image().RGBAAt(900, 500))
+	waitWallKey("album:" + hero.ArtworkURL)
+	drainArt()
+	tt.Frame()
+	// Advance across the 460ms crossfade from previous custom wallpaper to red cover.
+	for range 6 {
+		tt.Advance(100 * time.Millisecond)
 	}
-	// Let the initial cover crossfade settle completely.
-	for range 12 {
-		tt.Advance(48 * time.Millisecond)
+	redSettled := tt.Image().RGBAAt(sampleX, sampleY)
+	if redSettled.R <= redSettled.B+30 {
+		t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", redSettled)
 	}
-	redSettled := tt.Image().RGBAAt(900, 500)
 
 	// Switch to rowJob (blue cover): verify smooth crossfade (intermediate blended
 	// frames exist rather than hard-cutting straight to blue), then full settle.
 	a.openingFrom("row:" + rowJob.ID)
 	a.OpenJob(rowJob.ID)
-	sawBlueDecode := drainArt(func() bool {
-		// Wait until blue cover decode has arrived and started shifting blue upward.
-		px := tt.Image().RGBAAt(900, 500)
-		return px.B > redSettled.B+3
-	})
-	if !sawBlueDecode {
-		t.Fatalf("Album Glass did not start crossfading to blue cover: redSettled=%v cur=%v", redSettled, tt.Image().RGBAAt(900, 500))
-	}
+	tt.Frame()
+	waitWallKey("album:" + rowJob.ArtworkURL)
+	drainArt()
+	tt.Frame()
 	sawMidBlend := false
-	for range 18 {
-		tt.Advance(32 * time.Millisecond)
-		px := tt.Image().RGBAAt(900, 500)
+	for range 7 {
+		tt.Advance(80 * time.Millisecond)
+		px := tt.Image().RGBAAt(sampleX, sampleY)
 		if px.R > 35 && px.B > 35 {
 			diff := int(px.R) - int(px.B)
 			if diff < 0 {
@@ -412,9 +411,9 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 		}
 	}
 	if !sawMidBlend {
-		t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, tt.Image().RGBAAt(900, 500))
+		t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, tt.Image().RGBAAt(sampleX, sampleY))
 	}
-	blueSettled := tt.Image().RGBAAt(900, 500)
+	blueSettled := tt.Image().RGBAAt(sampleX, sampleY)
 	if blueSettled.B <= blueSettled.R+25 {
 		t.Fatalf("Album Glass did not settle on blue cover: %v", blueSettled)
 	}
@@ -422,14 +421,14 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	// Navigating Back (already cached red cover) must also crossfade smoothly rather than snap.
 	a.Back()
 	tt.Advance(16 * time.Millisecond)
-	backEarly := tt.Image().RGBAAt(900, 500)
+	backEarly := tt.Image().RGBAAt(sampleX, sampleY)
 	if backEarly.R > backEarly.B+20 {
 		t.Fatalf("Album Glass Back snapped immediately to red on frame 1 (%v) instead of crossfading from blue (%v)", backEarly, blueSettled)
 	}
-	for range 16 {
-		tt.Advance(36 * time.Millisecond)
+	for range 6 {
+		tt.Advance(100 * time.Millisecond)
 	}
-	backSettled := tt.Image().RGBAAt(900, 500)
+	backSettled := tt.Image().RGBAAt(sampleX, sampleY)
 	if backSettled.R <= backSettled.B+25 {
 		t.Fatalf("Album Glass Back did not settle back to red cover: %v", backSettled)
 	}
@@ -504,5 +503,105 @@ func TestBlurredWallpaperPreservesFractionalLevels(t *testing.T) {
 	}
 	if distinctFractional < 8 {
 		t.Fatalf("expected smoothly dithered fractional column means across slow dark ramp, got only %d/22 fractional columns", distinctFractional)
+	}
+}
+
+// TestSidebarInitialMeasureSkipsBootSlide reproduces the WASM cold-load race
+// where the view mounts before the browser reports its first viewport width
+// (0 -> 1280): the sidebar must settle immediately at sidebarWidth on frame 1
+// rather than sliding open from 0, while subsequent user toggles still animate.
+func TestSidebarInitialMeasureSkipsBootSlide(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	tt := ui.NewTester(a.View, 0, 0)
+	t.Cleanup(tt.Close)
+
+	tt.Resize(1280, 800)
+	tt.Frame()
+	fieldCenterX := func() float32 {
+		r, ok := tt.Find(shortcutLabel)
+		if !ok {
+			t.Fatalf("search shortcut %q not found in texts=%q", shortcutLabel, tt.Texts())
+		}
+		return r.X + r.W/2
+	}
+	// Sidebar settled at full width (232) puts main center at (232+1280)/2 = 756;
+	// sliding from 0 would start near 640.
+	openX := fieldCenterX()
+	tt.Advance(sidebarSlide + 50*time.Millisecond)
+	settledOpenX := fieldCenterX()
+	if diff := settledOpenX - openX; diff > 2 || diff < -2 {
+		t.Fatalf("sidebar slid from 0 on initial viewport measure: frame1 fieldX=%.1f settled fieldX=%.1f", openX, settledOpenX)
+	}
+
+	// Subsequent user toggle must still animate rather than snapping immediately.
+	a.ToggleSidebar()
+	tt.Advance(40 * time.Millisecond)
+	midX := fieldCenterX()
+	tt.Advance(sidebarSlide + 50*time.Millisecond)
+	closedX := fieldCenterX()
+	if !(midX < settledOpenX-5 && midX > closedX+5) {
+		t.Fatalf("subsequent ToggleSidebar did not animate smoothly: open=%.1f mid=%.1f closed=%.1f", settledOpenX, midX, closedX)
+	}
+}
+
+// TestWallpaperLazyFullDecodeOnZeroBlur verifies that blurred wallpapers decode
+// only their compact float thumbnail initially and lazily decode the full-res
+// bitmap (releasing raw bytes) when full resolution is requested.
+func TestWallpaperLazyFullDecodeOnZeroBlur(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	im := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	for y := range 200 {
+		for x := range 320 {
+			im.SetRGBA(x, y, color.RGBA{R: 80, G: 140, B: 220, A: 255})
+		}
+	}
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+
+	wc := newWallpaperCache()
+	readyCh := make(chan struct{}, 2)
+	_, _ = wc.getEntry("lazy-wall", func(_ context.Context, _ string) ([]byte, error) {
+		return raw, nil
+	}, "lazy-wall", false, func() { readyCh <- struct{}{} })
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for lazy wallpaper thumbnail decode")
+	}
+
+	ent, errMsg := wc.getEntry("lazy-wall", nil, "lazy-wall", false, nil)
+	if errMsg != "" || !wc.hasImage(ent) {
+		t.Fatalf("expected thumbnail-ready entry, got ent=%v err=%q", ent, errMsg)
+	}
+	if wc.entryBitmap(ent) != nil {
+		t.Fatal("expected bmp to stay nil until blur == 0 requests full-res decode")
+	}
+	if pair := wc.blurPair(ent, 8); pair == nil || pair.hi == nil || pair.lo == nil {
+		t.Fatal("expected blurPair to build from compact float thumbnail")
+	}
+
+	fullCh := make(chan struct{}, 1)
+	wc.ensureFull(ent, func() { fullCh <- struct{}{} })
+	select {
+	case <-fullCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for lazy full-res bitmap decode")
+	}
+	if wc.entryBitmap(ent) == nil {
+		t.Fatal("expected full-res bmp after ensureFull")
+	}
+	wc.mu.Lock()
+	rawCleared := len(ent.raw) == 0
+	wc.mu.Unlock()
+	if !rawCleared {
+		t.Fatal("expected raw bytes to be released after full-res decode")
 	}
 }

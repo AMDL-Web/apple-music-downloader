@@ -199,12 +199,32 @@ func (a *App) View() {
 	shown := func() bool {
 		return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
 	}
-	side := ui.AnimateTo(func() float32 {
-		if shown() {
-			return sidebarWidth
+	type sideState struct {
+		open     bool
+		measured bool
+	}
+	readSide := func() sideState {
+		return sideState{open: shown(), measured: winSize.Get().Width > 0}
+	}
+	initSideState := ui.Untrack(readSide)
+	initSide := float32(0)
+	if initSideState.open {
+		initSide = sidebarWidth
+	}
+	side := ui.NewAnimated(initSide, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+	ui.Watch(readSide, func(next, prev sideState) {
+		target := float32(0)
+		if next.open {
+			target = sidebarWidth
 		}
-		return 0
-	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+		if !prev.measured && next.measured {
+			// Initial viewport measurement (e.g. WASM before first ResizeObserver /
+			// drawFrame) settles the sidebar at once instead of sliding in from 0.
+			side.Jump(target)
+			return
+		}
+		side.Set(target)
+	})
 
 	ui.Effect(func() {
 		_ = a.isCompact()
