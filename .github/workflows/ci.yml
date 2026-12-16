@@ -441,6 +441,12 @@ jobs:
       - name: Set up Docker Buildx
         if: needs.changes.outputs.use_blacksmith != 'true'
         uses: docker/setup-buildx-action@v4
+        with:
+          # The runner pulls BuildKit before its registry mirrors take effect.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       # The same build args as docker-publish.yml, so the ldflags path is
       # exercised before a release depends on it.
