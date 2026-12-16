@@ -27,8 +27,10 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 	}
 	dir := t.TempDir()
 	song := filepath.Join(dir, "song.m4a")
+	aac := filepath.Join(dir, "aac.m4a")
 	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi",
-		"-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-c:a", "alac", song).CombinedOutput(); err != nil {
+		"-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-c:a", "alac", song,
+		"-t", "1", "-c:a", "aac", aac).CombinedOutput(); err != nil {
 		t.Fatalf("generate M4A: %v: %s", err, out)
 	}
 	bad := filepath.Join(dir, "broken.m4a")
@@ -38,7 +40,8 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 	for _, scope := range []string{"", "other-login"} {
 		src := newSource(t.Context(), playeripc.Start{
 			Scope: scope, Cache: t.TempDir(),
-			Files: map[string][]string{"123": {bad, song}, "456": {bad}},
+			Files:        map[string][]string{"123": {bad, song}, "456": {bad}, "789": {bad, aac}},
+			FileBitrates: map[string]int{bad: 64000, aac: 256000},
 		})
 		engine := player.NewEngine(player.Events{}, player.WithAudioStore(src))
 		engine.SetHTTPClient(src.HTTPClient())
@@ -53,6 +56,17 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 				t.Fatalf("local ALAC lost precedence with %v, %q: %v", stream, scope, err)
 			}
 			h.Close()
+		}
+		// The bitrate belongs to the file the decoder actually opened.
+		req.ID = "789"
+		h, err := engine.PrepareSong(t.Context(), t.Context(), src, "aac", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+		path := player.SignalPath{TrackID: req.ID, Quality: localQuality, Decoded: player.Format{Codec: "aac"}}
+		if rate := src.signal(path).Bitrate; rate != 256000 {
+			t.Fatalf("bitrate from unreadable copy: %d", rate)
 		}
 		req.ID = "456"
 		if _, err := engine.PrepareSong(t.Context(), t.Context(), src, "second", req); !errors.Is(err, errNoAccount) {
