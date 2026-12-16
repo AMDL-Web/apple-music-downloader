@@ -47,7 +47,9 @@ func (a *App) playerOverlay(page ui.Element) {
 			travel.Jump(1)
 		}
 		ui.Show(func() bool { return p.expanded.Get() || travel.Get() > 0 }, func() {
-			ui.Effect(func() { covered.Set(travel.Get() == 1 && p.expanded.Get()) })
+			ui.Watch(func() bool { return travel.Get() == 1 && p.expanded.Get() }, func(opaque, _ bool) {
+				covered.Set(opaque)
+			})
 			ui.OnCleanup(func() {
 				covered.Set(false)
 				p.present.Set(false)
@@ -64,9 +66,10 @@ func (a *App) deckReveal(visible func() bool, duration time.Duration, ease ui.Ea
 		}
 		return 0
 	}
-	if !a.PageMotion || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+	if !a.PageMotion || a.NoMotion {
 		return target
 	}
+	// AnimateTo respects the live Reduce Motion preference on each change.
 	return ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: duration, Ease: ease})).Get
 }
 

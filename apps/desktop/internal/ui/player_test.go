@@ -929,3 +929,34 @@ func TestPlaybackSkipsCoveredPageAndRestoresOnStop(t *testing.T) {
 	tt.Advance(time.Second)
 	check(true)
 }
+
+func TestPlaybackRevealFollowsLiveMotionPreference(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{PageMotion: true}
+	mounted, open := ui.NewSignal(false), ui.NewSignal(false)
+	var split func() float32
+	tt := ui.NewTester(func() {
+		ui.Show(mounted.Get, func() {
+			split = a.deckReveal(open.Get, 400*time.Millisecond, ui.EaseInOut)
+			ui.Box().Style(s.Opacity(split))
+		})
+	}, 320, 240)
+	defer tt.Close()
+	tt.Frame()
+	tt.SetReduceMotion(true)
+	mounted.Set(true)
+	tt.Frame()
+	open.Set(true)
+	tt.Frame()
+	if split() != 1 {
+		t.Fatal("reduced motion did not open immediately")
+	}
+	tt.SetReduceMotion(false)
+	tt.Frame()
+	open.Set(false)
+	tt.Advance(100 * time.Millisecond)
+	if v := split(); v <= 0 || v >= 1 {
+		t.Fatalf("panel ignored the live motion preference: %v", v)
+	}
+}
