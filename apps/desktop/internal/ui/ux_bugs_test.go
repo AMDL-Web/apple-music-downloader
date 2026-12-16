@@ -66,6 +66,13 @@ func TestGoSettingsStatusScrollsBackToTop(t *testing.T) {
 	if st.Y() != 0 || a.set.page != "" {
 		t.Fatalf("GoSettings(\"\") left scroll at Y=%v page=%q, want Y=0 page=\"\"", st.Y(), a.set.page)
 	}
+	// Legacy "status" alias and clicking the sidebar server card must also
+	// normalize to "" so the Status nav item highlights properly.
+	a.GoSettings("status")
+	tt.Frame()
+	if a.set.page != "" || a.set.pin != "" {
+		t.Fatalf("GoSettings(\"status\") left page=%q pin=%q, want \"\"", a.set.page, a.set.pin)
+	}
 }
 
 func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
