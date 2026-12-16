@@ -71,6 +71,9 @@ type Deps struct {
 	Upgrades UpgradeService
 	// Player serves browser Wasm playback over /api/v1/player/*. Optional.
 	Player PlayerService
+	// Themes persists synced custom themes and uploaded wallpaper assets
+	// (/api/v1/themes*). Optional: nil answers 503 feature_unavailable.
+	Themes ThemesService
 	// AccountStorefront is the default account's storefront
 	// (internal/media#Downloader.AccountStorefront): POST /lookup reads a
 	// song, album or playlist whose storefront no account serves there, as
@@ -107,6 +110,7 @@ type Server struct {
 	restart           func()
 	upgrades          UpgradeService
 	player            PlayerService
+	themes            ThemesService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -167,6 +171,7 @@ func New(deps Deps) (*Server, error) {
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
 		player:          deps.Player,
+		themes:          deps.Themes,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
 		mediaCDNAuto:    newMediaCDNAuto(),
@@ -217,6 +222,12 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/dismiss", h(s.dismissUpgrade)},
 		{http.MethodGet, "/api/v1/system/wasm", h(s.wasmConsoleStatus)},
 		{http.MethodPost, "/api/v1/system/wasm/install", h(s.installWASMConsole)},
+		{http.MethodGet, "/api/v1/themes", h(s.listThemes)},
+		{http.MethodPut, "/api/v1/themes/active", h(s.setActiveTheme)},
+		{http.MethodPost, "/api/v1/themes/assets", h(s.uploadThemeAsset)},
+		{http.MethodGet, "/api/v1/themes/assets/{asset_id}", h(s.getThemeAsset)},
+		{http.MethodPut, "/api/v1/themes/{id}", h(s.putTheme)},
+		{http.MethodDelete, "/api/v1/themes/{id}", h(s.deleteTheme)},
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},

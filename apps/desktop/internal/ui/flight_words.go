@@ -261,7 +261,7 @@ func drawWords(
 				}),
 				style.TextColor(func() style.Color {
 					_, src, dst, _, t := stateFn()
-					return mixResolved(src.color, dst.color, t, darkFn())
+					return mixResolvedFor(c, src.color, dst.color, t, darkFn())
 				}),
 				ui.LivePose(func() style.Transform {
 					w, src, dst, _, t := stateFn()

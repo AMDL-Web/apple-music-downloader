@@ -39,7 +39,16 @@ func (a *App) screens(page func() float32) {
 			l := layer(u)
 			l.Style(ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
+				_ = a.sig.revThemes.Get()
+				_ = a.sig.revThemeDraft.Get()
 				if f.moving && !f.growing() {
+					if ThemeHasWallpaper(a.activeThemeDef()) {
+						// Over a shared wallpaper stage, detailGround is translucent
+						// rather than opaque; clear the outgoing screen completely by
+						// cross=0.5 before incoming track rows fade in across [0.5, 1]
+						// so two sharp lists never overlap (U-03).
+						return 1 - smoothstep(0, 0.5, f.cross())
+					}
 					if op := f.underShown(); op < 1 {
 						return op
 					}
@@ -48,8 +57,14 @@ func (a *App) screens(page func() float32) {
 			}))
 			l.Blur(func() float64 {
 				_ = a.sig.fly.Get()
+				_ = a.sig.revThemes.Get()
+				_ = a.sig.revThemeDraft.Get()
 				if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
-					if op := f.underShown(); op > 0 && op < 1 {
+					op := f.underShown()
+					if ThemeHasWallpaper(a.activeThemeDef()) {
+						op = 1 - smoothstep(0, 0.5, f.cross())
+					}
+					if op > 0 && op < 1 {
 						return flightBlurRadius(op)
 					}
 				}

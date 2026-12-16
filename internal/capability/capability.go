@@ -343,6 +343,12 @@ var NotExposed = map[string]string{
 	"getPlayerSongMotion":  "resolves animated cover video URLs for remote/Wasm playback; not a CLI or MCP workflow",
 	"recordPlayerActivity": "reports opt-in listening history events from remote/Wasm playback; not a CLI or MCP workflow",
 	"revokePlayerActivity": "revokes queued listening history reports when the user opts out; not a CLI or MCP workflow",
+	"listThemes":           "syncs Desktop/WASM custom themes and active theme selection; not a CLI or MCP workflow",
+	"putTheme":             "saves a Desktop/WASM custom theme from the interactive Theme Studio; not a CLI or MCP workflow",
+	"deleteTheme":          "deletes a Desktop/WASM custom theme from the interactive Theme Studio; not a CLI or MCP workflow",
+	"setActiveTheme":       "updates the active Desktop/WASM theme selection across clients; not a CLI or MCP workflow",
+	"uploadThemeAsset":     "uploads a custom wallpaper image asset for Desktop/WASM themes; not a CLI or MCP workflow",
+	"getThemeAsset":        "serves an uploaded custom wallpaper image asset to Desktop/WASM clients; not a CLI or MCP workflow",
 }
 
 // Find returns the capability with a command or tool name.

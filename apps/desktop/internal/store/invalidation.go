@@ -135,6 +135,9 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 			s.Upgrades.dirty = true
 			s.markDirty(DirtyServer)
 		}
+	case domain.StateThemes:
+		s.Themes.dirty = true
+		s.LoadThemes()
 	}
 }
 

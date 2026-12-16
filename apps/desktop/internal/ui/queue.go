@@ -150,6 +150,8 @@ func (a *App) backdrop() {
 	widgets.ShowBackdrop(func() widgets.Backdrop {
 		sc := a.sig.screen.Get()
 		_ = a.sig.fly.Get()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
 		switch sc {
 		case ScreenHome:
 			_ = a.sig.revOmni.Get()
@@ -174,11 +176,23 @@ func (a *App) backdrop() {
 			b = paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)
 			b.From, b.Mix = &from, f.light()
 			if f.grow {
-				// The page brings its own light (growSurface); the screen under
-				// it keeps its own, as a mix, so that the light it keeps at rest
-				// starts again where the flight ends rather than easing there.
-				b, b.From, b.Mix = from, &from, 0
+				if rk.HasWallpaper {
+					// Over a wallpaper, growSurface becomes transparent and brings
+					// its own ShowBackdrop, so fade main's under-backdrop out cleanly
+					// instead of double-painting it behind the album page.
+					plain := paletteBackdrop(rk, Palette{}, false)
+					b = plain
+					b.From, b.Mix = &from, smoothstep(0.08, 0.65, unit(f.q))
+				} else {
+					// The page brings its own light (growSurface); the screen under
+					// it keeps its own, as a mix, so that the light it keeps at rest
+					// starts again where the flight ends rather than easing there.
+					b, b.From, b.Mix = from, &from, 0
+				}
 			}
+		} else if a.fly.grow && sc == ScreenAlbum && rk.HasWallpaper {
+			// growSurface owns the settled Album backdrop over wallpaper.
+			b = paletteBackdrop(rk, Palette{}, false)
 		}
 		b.Flat = a.FlatBackdrop
 		return b
@@ -230,9 +244,33 @@ func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
 	case !k.Dark:
 		strength = 0.28
 	}
-	b := widgets.Backdrop{Ground: k.Ground, Strength: strength, Height: height}
+	ground := k.Ground
+	if k.HasWallpaper {
+		ground = k.Ground.Alpha(0)
+	}
+	b := widgets.Backdrop{Ground: ground, Strength: strength, Height: height}
+	if k.BackdropMode == "off" {
+		return b
+	}
+	if k.HasWallpaper {
+		// Keep album ambient glow airy over wallpapers so Queue and Album
+		// never bury the user's background image under an opaque wash.
+		if k.BackdropMode == "subtle" {
+			strength *= 0.22
+		} else {
+			strength *= 0.35
+		}
+		b.Strength = strength
+	} else if k.BackdropMode == "subtle" {
+		strength *= 0.45
+		b.Strength = strength
+	}
 	if pal.OK {
-		b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, style.Hex("#05081f"), 0.65, min(strength*1.45, 1), k.Dark, true)
+		deepBase := style.Hex("#05081f")
+		if k.NonDefaultCanvas {
+			deepBase = k.Ink
+		}
+		b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, deepBase, 0.65, min(strength*1.45, 1), k.Dark, true)
 	}
 	return b
 }
@@ -252,8 +290,10 @@ type heroColorsLive struct {
 
 func (a *App) newHeroColorsLive(c *ui.Context, read func() heroColors) heroColorsLive {
 	type keyedHeroColors struct {
-		dark bool
-		hc   heroColors
+		dark     bool
+		themeRev uint64
+		draftRev uint64
+		hc       heroColors
 	}
 	initHC := ui.Untrack(read)
 	live := heroColorsLive{
@@ -264,9 +304,14 @@ func (a *App) newHeroColorsLive(c *ui.Context, read func() heroColors) heroColor
 		ink:    ui.NewAnimatedColor(initHC.ink, ui.Smooth),
 	}
 	ui.Watch(func() keyedHeroColors {
-		return keyedHeroColors{dark: a.isDark(c), hc: read()}
+		return keyedHeroColors{
+			dark:     a.isDark(c),
+			themeRev: a.sig.revThemes.Get(),
+			draftRev: a.sig.revThemeDraft.Get(),
+			hc:       read(),
+		}
 	}, func(next, prev keyedHeroColors) {
-		if next.dark != prev.dark {
+		if next.dark != prev.dark || next.themeRev != prev.themeRev || next.draftRev != prev.draftRev {
 			// Theme appearance flipped: snap hero text in 1 frame alongside
 			// style.LightDark backgrounds so text never flashes dark-on-dark or
 			// light-on-light during a 240ms crossfade.
@@ -293,10 +338,11 @@ func heroColorsFor(pal Palette, k *Tokens) heroColors {
 	}
 	b := paletteBackdrop(k, pal, false)
 	da := min(b.Strength*1.45, 1)
-	lightBg := b.Ground.Mix(b.Light, b.Strength)
-	deepBg := b.Ground.Mix(b.Deep, da)
+	baseGround := k.Ground
+	lightBg := baseGround.Mix(b.Light, b.Strength)
+	deepBg := baseGround.Mix(b.Deep, da)
 	bothBg := lightBg.Mix(b.Deep, da)
-	samples := [4]style.Color{b.Ground, lightBg, deepBg, bothBg}
+	samples := [4]style.Color{baseGround, lightBg, deepBg, bothBg}
 	h.title = ReadableOn(pal.Text1, k, samples[:]...)
 	// Stat labels and units render hc.meta at 0.8 alpha over the backdrop.
 	h.meta = readableWithAlpha(pal.Text2, 0.8, k, samples[:]...)
@@ -969,12 +1015,18 @@ func (a *App) queueScreen(_ bool) {
 		// inner queue-header-body collapses showcase + toolbar together as one
 		// unit (zero double-slicing and zero sharp blue-to-ground line).
 		ui.Column().Key("queue-header").Children(func() {
-			ui.Box().Key("header-ground-feather").Style(
-				style.Position(style.Absolute),
-				style.Left(0), style.Right(0), style.Bottom(0),
-				style.Height(queueGroundFeatherH),
-				style.MaxHeight(style.Percent(100)),
-			).PassThrough(true).Draw(widgets.GroundFeather(adaptiveInk.Ground))
+			ui.Show(func() bool {
+				_ = a.sig.revThemes.Get()
+				_ = a.sig.revThemeDraft.Get()
+				return !ThemeHasWallpaper(a.activeThemeDef())
+			}, func() {
+				ui.Box().Key("header-ground-feather").Style(
+					style.Position(style.Absolute),
+					style.Left(0), style.Right(0), style.Bottom(0),
+					style.Height(queueGroundFeatherH),
+					style.MaxHeight(style.Percent(100)),
+				).PassThrough(true).Draw(widgets.GroundFeather(adaptiveInk.Ground))
+			})
 
 			ui.Show(hasQueueContent, func() {
 				hadShowcase := ui.Untrack(hasShowcase)
@@ -1123,7 +1175,14 @@ func (a *App) queueScreen(_ bool) {
 		// Paint opaque Ground on the whole stage (not just queueList) so empty
 		// and failed filter tabs under an active hero backdrop never let the
 		// 560-DIP backdrop glow pop back out below the Queue bar's opaque bottom.
-		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(adaptiveInk.Ground))
+		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(func() style.Color {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if ThemeHasWallpaper(a.activeThemeDef()) {
+				return style.Transparent
+			}
+			return adaptiveInk.Ground
+		}))
 		// Subtab <-> Subtab switches share the directional blur-out + 55 ms
 		// delayed crisp slide-in stage transition (like Search & Library);
 		// same-tab state swaps and TabAll <-> empty/failed dissolve in place
@@ -1360,7 +1419,14 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 
 	// The list fades under the bar above it (fadeEdges), over the ground,
 	// not the backdrop behind the page.
-	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(adaptiveInk.Ground))
+	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(func() style.Color {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		if ThemeHasWallpaper(a.activeThemeDef()) {
+			return style.Transparent
+		}
+		return adaptiveInk.Ground
+	}))
 	qf.listGen = stageGen
 	qf.listArea = area
 	qf.listScroll = st
@@ -1377,11 +1443,16 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 					return
 				}
 				tr := a.tune.slowedTransition(ui.Transition{Animation: searchSwitchOut, Opacity: true})
+				departBlur := searchSwitchBlur
+				if ThemeHasWallpaper(a.activeThemeDef()) {
+					// Avoid blurring a rectangular slice of sharp wallpaper on desktop.
+					departBlur = 0
+				}
 				ui.Box().Key(fmt.Sprintf("queue-depart-%d", gen)).Style(
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 					style.Overflow(style.Clip),
 					style.Enter(style.Of(style.Opacity(1), style.Blur(0))),
-					style.Opacity(0), style.Blur(searchSwitchBlur),
+					style.Opacity(0), style.Blur(departBlur),
 					ui.Animate(&tr),
 				).PassThrough(true).Children(func() {
 					for i, band := range g.bands {

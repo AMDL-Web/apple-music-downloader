@@ -18,6 +18,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/progress"
+	"amdl/internal/themes"
 )
 
 // Address is the demo backend's address, which clients of it name.
@@ -64,6 +65,7 @@ type Backend struct {
 	paused, removed map[string]bool
 	check           *domain.CheckRun
 	upgrade         *demoUpgradeState
+	themes          *themes.Store
 	mediaCDNOpt     *client.MediaCDNOptimizeSnapshot
 	stateRevs       map[domain.StateDomain]uint64
 }
@@ -84,7 +86,7 @@ type job struct {
 // that moment: two running, one waiting, some finished, one failed.
 func New(now func() time.Time) *Backend {
 	b := &Backend{now: now, signedIn: true, accountEnabled: true, accountSync: true, accountApple: true, pending: map[string]bool{}, feeds: map[chan domain.DownloadFeedMessage]bool{}, covers: map[string][]byte{}, hooks: demoHooks(),
-		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade()}
+		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade(), themes: themes.NewMemoryStore()}
 	view, err := config.MutableView(config.Default())
 	if err != nil {
 		panic("demo: the default config does not render: " + err.Error())
