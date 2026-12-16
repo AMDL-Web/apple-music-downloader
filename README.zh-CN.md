@@ -30,10 +30,16 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 1.1 GB 40 首 24-bit/48 kHz ALAC 原声带实测下载结果、逐曲状态与双账号负载均衡活动日志">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 1.1 GB 40 首 24-bit/48 kHz ALAC 原声带实测下载结果、左下角迷你播放器、逐曲状态与双账号负载均衡活动日志">
   </picture>
   <br>
-  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒）。</sub>
+  <sub>测试环境：2 Gbps 带宽，双账号跨区负载均衡（JP 22 · CN 20 次请求，总耗时 4.68 秒），左下角展示可选迷你播放条。</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL 桌面应用全屏无损播放器界面：展示 24-bit/96 kHz ALAC 播放、封面流光背景与逐字同步歌词">
+  <br>
+  <sub>可选无损播放器（默认不下载）：支持逐字同步歌词、封面流光背景与 ALAC / FLAC / AAC 播放，覆盖桌面端、远程模式与 <code>/wasm/</code>。</sub>
 </p>
 
 ## 为什么这么快

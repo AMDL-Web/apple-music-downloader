@@ -30,10 +30,16 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App showing a completed 40-track 24-bit/48 kHz ALAC soundtrack download (1.1 GB in 5 seconds) with per-track status, 2-account load-balancing activity log, and adaptive dark and light themes">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App showing a completed 40-track 24-bit/48 kHz ALAC soundtrack download (1.1 GB in 5 seconds) with Play all, active sidebar mini-player, per-track status, 2-account load-balancing activity log, and adaptive dark and light themes">
   </picture>
   <br>
-  <sub>Measured on a 2 Gbps link with 2-account cross-region load balancing (JP 22 · CN 20 requests, 4.68 s total).</sub>
+  <sub>Measured on a 2 Gbps link with 2-account cross-region load balancing (JP 22 · CN 20 requests, 4.68 s total), with the optional sidebar mini-player active.</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/desktop-player.webp" width="100%" alt="AMDL Desktop full-screen lossless player playing 24-bit/96 kHz ALAC audio with cover-colored luminous backdrop, word-synced lyrics, and transport controls">
+  <br>
+  <sub>Optional lossless player (not downloaded by default) with word-synced lyrics, cover-colored backdrop, and ALAC / FLAC / AAC playback across desktop, remote mode, and <code>/wasm/</code>.</sub>
 </p>
 
 ## Why it's so fast
