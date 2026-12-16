@@ -17,6 +17,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
+	"amdl/internal/outputrule"
 )
 
 // trackTarget is where a track of a collection lands: the values the path
@@ -31,6 +32,7 @@ type trackTarget struct {
 	// in the library (libraryTrackPathFor, libraryCoverDirs). placement is nil
 	// for playlist and station tracks.
 	placement *libraryPlacement
+	pathRules *outputrule.Pipeline
 	albumDir  string
 	artistDir string
 	// fixedPath is the path of the file the slot completed before (a reset of
@@ -78,12 +80,15 @@ func (t trackTarget) templatePath(cfg config.Config, song applemusic.Song, codec
 	if t.placement != nil {
 		return libraryTrackPathFor(cfg, *t.placement, codec, quality)
 	}
-	return outputPath(cfg, song, t.collectionType, t.collectionIndex, t.collectionName, t.collectionID, codec, quality)
+	return outputPathWithRules(cfg, t.pathRules, song, t.collectionType, t.collectionIndex, t.collectionName, t.collectionID, codec, quality)
 }
 
 func (t trackTarget) coverDirs(cfg config.Config, song applemusic.Song) (albumDir, artistDir string) {
 	if t.placement != nil {
 		return t.albumDir, t.artistDir
+	}
+	if t.pathRules.AffectsPaths() {
+		song = applyOutputToSongForPaths(t.pathRules, song)
 	}
 	return libraryCoverDirs(cfg, trackAlbum(song))
 }

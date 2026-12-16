@@ -8,15 +8,21 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/logging"
+	"amdl/internal/outputrule"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 type MP4Processor struct {
-	cfg config.Config
+	cfg   config.Config
+	rules *outputrule.Pipeline
 }
 
 func newMP4Processor(cfg config.Config) *MP4Processor {
-	return &MP4Processor{cfg: cfg}
+	return newMP4ProcessorWithRules(cfg, nil)
+}
+
+func newMP4ProcessorWithRules(cfg config.Config, rules *outputrule.Pipeline) *MP4Processor {
+	return &MP4Processor{cfg: cfg, rules: rules}
 }
 
 // writeMetadata writes the track's tags, lyrics and (when embed_cover is on)
@@ -30,18 +36,28 @@ func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path str
 }
 
 func (p *MP4Processor) writeMetadataWithExtras(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, alacBroken string) error {
-	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
-	artist := formatArtistList(song.ArtistName, song.Artists, p.cfg.Download.ArtistSeparator)
-	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, p.cfg.Download.ArtistSeparator)
-	custom := map[string]string{
-		"PERFORMER":   song.ArtistName,
-		"RELEASETIME": song.ReleaseDate,
-		"ISRC":        song.ISRC,
-		"LABEL":       song.RecordLabel,
-		"UPC":         song.UPC,
+	return p.writeMetadataWithRules(ctx, path, song, lyrics, cover, rg, tagRuleRuntime{alacBroken: alacBroken})
+}
+
+func (p *MP4Processor) writeMetadataWithRules(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, rt tagRuleRuntime) error {
+	ts := applyOutputRulesToTagSet(p.rules, p.cfg.Download, song, rt)
+	custom := make(map[string]string, len(ts.Custom)+4)
+	for k, v := range ts.Custom {
+		if v != "" {
+			custom[k] = v
+		}
 	}
-	if alacBroken != "" {
-		custom[mp4ALACBrokenKey] = alacBroken
+	if rt.alacBroken != "" {
+		hasBroken := false
+		for k := range custom {
+			if strings.EqualFold(k, mp4ALACBrokenKey) {
+				hasBroken = true
+				break
+			}
+		}
+		if !hasBroken {
+			custom[mp4ALACBrokenKey] = rt.alacBroken
+		}
 	}
 	for k, v := range rg.mp4CustomMap() {
 		custom[k] = v
@@ -50,25 +66,25 @@ func (p *MP4Processor) writeMetadataWithExtras(ctx context.Context, path string,
 	setMultiValueCustom(multiCustom, "ARTISTS", song.Artists)
 	setMultiValueCustom(multiCustom, "ALBUMARTISTS", song.AlbumArtists)
 	tags := ammp4.TrackTags{
-		Title:           song.Name,
-		Artist:          artist,
-		Album:           song.AlbumName,
-		AlbumArtist:     albumArtist,
-		Composer:        song.ComposerName,
-		Genre:           firstGenre(song.GenreNames),
+		Title:           ts.Title,
+		Artist:          ts.Artist,
+		Album:           ts.Album,
+		AlbumArtist:     ts.AlbumArtist,
+		Composer:        ts.Composer,
+		Genre:           ts.Genre,
 		Lyrics:          lyrics,
 		TrackNumber:     song.TrackNumber,
 		TrackTotal:      song.TrackCount,
 		DiscNumber:      song.DiscNumber,
 		DiscTotal:       song.DiscCount,
-		Date:            firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
-		Copyright:       song.Copyright,
-		Publisher:       song.RecordLabel,
-		TitleSort:       song.Name,
-		ArtistSort:      song.ArtistName,
-		AlbumSort:       song.AlbumName,
-		AlbumArtistSort: rawAlbumArtist,
-		ComposerSort:    song.ComposerName,
+		Date:            ts.Date,
+		Copyright:       ts.Copyright,
+		Publisher:       ts.Publisher,
+		TitleSort:       ts.TitleSort,
+		ArtistSort:      ts.ArtistSort,
+		AlbumSort:       ts.AlbumSort,
+		AlbumArtistSort: ts.AlbumArtistSort,
+		ComposerSort:    ts.ComposerSort,
 		AlbumID:         itunesTagID64(ctx, "album_id", song.AlbumID),
 		ArtistID:        int64(itunesTagID(ctx, "artist_id", song.ArtistID)),
 		CatalogID:       int64(itunesTagID(ctx, "song_id", song.ID)),

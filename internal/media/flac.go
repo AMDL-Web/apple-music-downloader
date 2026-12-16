@@ -22,6 +22,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/limits"
+	"amdl/internal/outputrule"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -207,12 +208,13 @@ func buildFLACTags(cfg config.DownloadConfig, song applemusic.Song, lyrics strin
 }
 
 func buildFLACTagsWithExtras(cfg config.DownloadConfig, song applemusic.Song, lyrics, alacBroken string) []flacTag {
-	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
-	artist := formatArtistList(song.ArtistName, song.Artists, cfg.ArtistSeparator)
-	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, cfg.ArtistSeparator)
-	date := firstNonEmpty(song.AlbumRelease, song.ReleaseDate)
+	return buildFLACTagsWithRules(cfg, nil, song, lyrics, tagRuleRuntime{alacBroken: alacBroken})
+}
 
-	tags := make([]flacTag, 0, 32)
+func buildFLACTagsWithRules(cfg config.DownloadConfig, rules *outputrule.Pipeline, song applemusic.Song, lyrics string, rt tagRuleRuntime) []flacTag {
+	ts := applyOutputRulesToTagSet(rules, cfg, song, rt)
+
+	tags := make([]flacTag, 0, 32+len(ts.Custom))
 	add := func(k, v string) {
 		if v != "" {
 			tags = append(tags, flacTag{Key: k, Value: v})
@@ -224,31 +226,31 @@ func buildFLACTagsWithExtras(cfg config.DownloadConfig, song applemusic.Song, ly
 		}
 	}
 
-	add("TITLE", song.Name)
-	add("ARTIST", artist)
-	add("ALBUM", song.AlbumName)
-	add("ALBUMARTIST", albumArtist)
-	add("COMPOSER", song.ComposerName)
-	add("GENRE", firstGenre(song.GenreNames))
+	add("TITLE", ts.Title)
+	add("ARTIST", ts.Artist)
+	add("ALBUM", ts.Album)
+	add("ALBUMARTIST", ts.AlbumArtist)
+	add("COMPOSER", ts.Composer)
+	add("GENRE", ts.Genre)
 	addInt("TRACKNUMBER", song.TrackNumber)
 	addInt("TRACKTOTAL", song.TrackCount)
 	addInt("DISCNUMBER", song.DiscNumber)
 	addInt("DISCTOTAL", song.DiscCount)
-	add("DATE", date)
-	add("COPYRIGHT", song.Copyright)
-	add("LABEL", song.RecordLabel)
-	add("PUBLISHER", song.RecordLabel)
-	add("PERFORMER", song.ArtistName)
-	add("RELEASETIME", song.ReleaseDate)
-	add("ISRC", song.ISRC)
-	add("UPC", song.UPC)
+	add("DATE", ts.Date)
+	add("COPYRIGHT", ts.Copyright)
+	add("LABEL", ts.Get("LABEL"))
+	add("PUBLISHER", ts.Publisher)
+	add("PERFORMER", ts.Get("PERFORMER"))
+	add("RELEASETIME", ts.Get("RELEASETIME"))
+	add("ISRC", ts.Get("ISRC"))
+	add("UPC", ts.Get("UPC"))
 
 	// Sort tags (matching mp4.go)
-	add("TITLESORT", song.Name)
-	add("ARTISTSORT", song.ArtistName)
-	add("ALBUMSORT", song.AlbumName)
-	add("ALBUMARTISTSORT", rawAlbumArtist)
-	add("COMPOSERSORT", song.ComposerName)
+	add("TITLESORT", ts.TitleSort)
+	add("ARTISTSORT", ts.ArtistSort)
+	add("ALBUMSORT", ts.AlbumSort)
+	add("ALBUMARTISTSORT", ts.AlbumArtistSort)
+	add("COMPOSERSORT", ts.ComposerSort)
 
 	// Multi-value artist arrays (MusicBrainz Picard / Navidrome standard:
 	// repeated ARTISTS and ALBUMARTISTS Vorbis Comments when >1 entry).
@@ -269,7 +271,20 @@ func buildFLACTagsWithExtras(cfg config.DownloadConfig, song applemusic.Song, ly
 		add("COMPILATION", "1")
 	}
 
-	add(flacALACBrokenKey, alacBroken)
+	add(flacALACBrokenKey, rt.alacBroken)
+	// Emit any additional custom Vorbis Comments added by processing rules
+	// (e.g. ROONTRACKTAG, ORIGINALDATE, ORIGALBUM) in deterministic order.
+	baseCustom := map[string]bool{
+		"LABEL": true, "PERFORMER": true, "RELEASETIME": true,
+		"ISRC": true, "UPC": true, flacALACBrokenKey: true,
+	}
+	for _, k := range sortedCustomKeys(ts.Custom) {
+		upper := strings.ToUpper(strings.TrimSpace(k))
+		if upper == "" || baseCustom[upper] {
+			continue
+		}
+		add(upper, ts.Custom[k])
+	}
 	add("LYRICS", lyrics)
 	return slices.DeleteFunc(tags, func(t flacTag) bool {
 		return slices.Contains(cfg.DisabledTags, t.Key)

@@ -345,6 +345,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("initialize processing rules: %w", err)
 	}
+	downloader.SetRules(rulesManager)
+	downloader.SetAlbumDirChecker(store)
 	upgradeManager := upgrade.NewManager(
 		store,
 		logSystem.Logger.With("component", "upgrade"),

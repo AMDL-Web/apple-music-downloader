@@ -9,6 +9,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/outputrule"
 	"amdl/internal/pathformat"
 )
 
@@ -84,6 +85,13 @@ func fileNamesQuality(pattern string) bool {
 // A song, album or artist track the job placed in the library takes
 // libraryTrackPath instead (trackTarget.outputPath).
 func outputPath(cfg config.Config, song applemusic.Song, collectionType applemusic.URLType, collectionIndex int, playlistName, playlistID, codec, quality string) string {
+	return outputPathWithRules(cfg, nil, song, collectionType, collectionIndex, playlistName, playlistID, codec, quality)
+}
+
+func outputPathWithRules(cfg config.Config, rules *outputrule.Pipeline, song applemusic.Song, collectionType applemusic.URLType, collectionIndex int, playlistName, playlistID, codec, quality string) string {
+	if rules.AffectsPaths() {
+		song = applyOutputToSongForPaths(rules, song)
+	}
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
 	ctx := pathTemplateContext{
 		song:            song,
@@ -108,7 +116,11 @@ func outputPath(cfg config.Config, song applemusic.Song, collectionType applemus
 }
 
 func collectionFolderPath(cfg config.Config, song applemusic.Song, collectionType applemusic.URLType, name, id string) string {
-	return filepath.Dir(outputPath(cfg, song, collectionType, 1, name, id, "", ""))
+	return collectionFolderPathWithRules(cfg, nil, song, collectionType, name, id)
+}
+
+func collectionFolderPathWithRules(cfg config.Config, rules *outputrule.Pipeline, song applemusic.Song, collectionType applemusic.URLType, name, id string) string {
+	return filepath.Dir(outputPathWithRules(cfg, rules, song, collectionType, 1, name, id, "", ""))
 }
 
 func pathPattern(cfg config.Config, collectionType applemusic.URLType) string {

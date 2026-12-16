@@ -15,6 +15,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
+	"amdl/internal/outputrule"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 )
@@ -67,6 +68,12 @@ type Downloader struct {
 	// simulatedOutputs is shared like the limiters above: what one simulated
 	// job committed counts as on disk for every later job.
 	simulatedOutputs *outputSet
+	// rules holds the live processing-rule manager shared across jobs;
+	// activeRules is the immutable snapshot pinned once per job in withConfig.
+	rules           *outputrule.Manager
+	activeRules     *outputrule.Pipeline
+	albumDirChecker AlbumDirChecker
+	albumDirClaims  *albumDirRegistry
 
 	// Per-job suppression for standalone cover paths that were already handled
 	// (written, unavailable, or exhausted). The state has its own mutex because
@@ -150,6 +157,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
+		albumDirClaims:   newAlbumDirRegistry(),
 		background:       &sync.WaitGroup{},
 	}
 	d.disk = newDiskPressure(d.downloadLimit, d.inFlightLimit)
@@ -207,7 +215,8 @@ func (d *Downloader) baseConfig() config.Config {
 func (d *Downloader) withConfig(cfg config.Config) *Downloader {
 	clone := *d
 	clone.cfg = cfg
-	clone.mp4 = newMP4Processor(cfg)
+	clone.activeRules = d.currentRules()
+	clone.mp4 = newMP4ProcessorWithRules(cfg, clone.activeRules)
 	clone.standaloneCoverState = nil
 	clone.albumRG = nil
 	return &clone

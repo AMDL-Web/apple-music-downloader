@@ -357,6 +357,18 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 
 	tagStart := time.Now()
+	out.staged.tagCodec = outCodec
+	if convertToFLAC {
+		out.staged.tagCodec = "flac"
+	}
+	out.staged.tagQuality = out.quality
+	out.staged.alacDamage = out.item.ALACDamage
+	if out.staged.bitDepth == 0 {
+		out.staged.bitDepth = out.item.BitDepth
+	}
+	if out.staged.sampleRate == 0 {
+		out.staged.sampleRate = out.item.SampleRate
+	}
 	if alreadyFLAC {
 		tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", "flac")
 		coverSkipped, err := backend.tagFLAC(ctx, out.staged, out.song, embedded, cover)
