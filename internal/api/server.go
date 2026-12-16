@@ -104,9 +104,9 @@ type Server struct {
 	wasmConsole       WASMConsoleService
 	artistCache       *discographyCache
 	hooks             HooksService
-	restart  func()
-	upgrades UpgradeService
-	player   PlayerService
+	restart           func()
+	upgrades          UpgradeService
+	player            PlayerService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -164,9 +164,9 @@ func New(deps Deps) (*Server, error) {
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks,
-		restart:  deps.Restart,
-		upgrades: deps.Upgrades,
-		player:   deps.Player,
+		restart:         deps.Restart,
+		upgrades:        deps.Upgrades,
+		player:          deps.Player,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
 		mediaCDNAuto:    newMediaCDNAuto(),

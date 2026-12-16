@@ -174,16 +174,16 @@ func transcodeLocalALACToFLAC(ctx context.Context, srcPath string, dst io.WriteS
 func transcodeFragmentedALACToFLAC(ctx context.Context, src io.Reader, dst io.WriteSeeker, onProgress func()) error {
 	br := bufio.NewReaderSize(src, 128<<10)
 	var (
-		params     ammp4.ALACParams
-		hasParams  bool
-		trex       *mp4ff.TrexBox
-		dec        *ammp4.ALACDecoder
-		enc        *flacpcm.Encoder
-		chanOrder  []int
-		bps        int
-		pcmBuf     []byte
+		params      ammp4.ALACParams
+		hasParams   bool
+		trex        *mp4ff.TrexBox
+		dec         *ammp4.ALACDecoder
+		enc         *flacpcm.Encoder
+		chanOrder   []int
+		bps         int
+		pcmBuf      []byte
 		pendingMoof *mp4ff.MoofBox
-		offset     uint64
+		offset      uint64
 	)
 
 	initCodec := func(moov *mp4ff.MoovBox) error {

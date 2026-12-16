@@ -142,10 +142,10 @@ type Status struct {
 type Client struct {
 	mgr *amcore.Manager
 
-	stateMu            sync.RWMutex
-	health             amcore.AccountHealth
-	accountOrder       []string
-	schedulingExcluded []string
+	stateMu             sync.RWMutex
+	health              amcore.AccountHealth
+	accountOrder        []string
+	schedulingExcluded  []string
 	onSessionExpired    func(accountID string)
 	onDeviceLimit       func(accountID string)
 	onPlaybackChange    func()

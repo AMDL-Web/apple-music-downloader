@@ -334,7 +334,9 @@ func jobQuality(j *store.Job) string {
 
 // isHiRes gives a quality the gold tag: the design gilds every 24-bit lossless,
 // 24/48 included.
-func isHiRes(q string) bool { return strings.HasPrefix(q, "ALAC 24/") || strings.HasPrefix(q, "FLAC 24/") }
+func isHiRes(q string) bool {
+	return strings.HasPrefix(q, "ALAC 24/") || strings.HasPrefix(q, "FLAC 24/")
+}
 
 // Share both the full label and the queue's gold treatment with Now Playing.
 func qualitySpec(codec string, depth, rate int) (string, bool) {

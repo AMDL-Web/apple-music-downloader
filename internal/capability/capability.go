@@ -335,6 +335,16 @@ var NotExposed = map[string]string{
 	"clearAccountToken":    "pairs with setAccountToken, which is console-only",
 	"getWASMConsoleStatus": "serves the browser console switcher banner and Settings card; not a CLI or MCP workflow",
 	"installWASMConsole":   "triggers browser-initiated on-demand download of the Beta WASM console bundle; not a CLI or MCP workflow",
+	"resolvePlayerTrack":   "resolves a track into a short-lived browser audio token for the Wasm player; not a CLI or MCP workflow",
+	"streamPlayerAudio":    "streams binary audio bytes for the Wasm browser player; not a CLI or MCP workflow",
+	"getPlayerLyrics":      "loads parsed timed lyrics for the Wasm browser player; not a CLI or MCP workflow",
+	"getPlayerSongCredits": "resolves clickable artist/album links in the Wasm browser player; not a CLI or MCP workflow",
+	"getPlayerSongMotion":  "resolves animated cover video URLs for the Wasm browser player; not a CLI or MCP workflow",
+	"recordPlayerActivity": "reports opt-in listening history events from the Wasm browser player; not a CLI or MCP workflow",
+	"revokePlayerActivity": "revokes queued listening history reports when the browser user opts out; not a CLI or MCP workflow",
+	"getPlayerCache":       "inspects server-side browser playback cache usage for Settings; not a CLI or MCP workflow",
+	"updatePlayerCache":    "updates server-side browser playback cache limit for Settings; not a CLI or MCP workflow",
+	"clearPlayerCache":     "clears server-side browser playback cache for Settings; not a CLI or MCP workflow",
 }
 
 // Find returns the capability with a command or tool name.

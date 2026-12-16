@@ -13,9 +13,9 @@ const (
 	browserNotifyKey      = "amdl:wasm:notify"
 	browserWelcomeVerKey  = "amdl:wasm:welcomeSeenVersion"
 	browserPlayerPrefsKey = "amdl:wasm:playerPrefs"
-	consolePrefCookie    = "amdl_console"
-	consolePrefMaxAge    = "31536000"
-	classicConsoleRelTo  = "../console/"
+	consolePrefCookie     = "amdl_console"
+	consolePrefMaxAge     = "31536000"
+	classicConsoleRelTo   = "../console/"
 )
 
 // browserRemoteURL computes the backend URL for js/wasm builds. When hosted

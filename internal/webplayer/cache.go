@@ -90,22 +90,6 @@ func (c *streamCache) filePath(key, ext string) string {
 	return filepath.Join(c.dir, key+ext)
 }
 
-// lookupComplete returns an existing complete cached file path and touches its
-// mtime for LRU ordering.
-func (c *streamCache) lookupComplete(key, ext string) (string, bool) {
-	if c.dir == "" || c.limitBytes.Load() <= 0 {
-		return "", false
-	}
-	p := c.filePath(key, ext)
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
-		return "", false
-	}
-	now := time.Now()
-	_ = os.Chtimes(p, now, now)
-	return p, true
-}
-
 // getOrStart returns an in-flight or newly started progressive entry. When a
 // complete cached file already exists, it returns a finished entry immediately.
 func (c *streamCache) getOrStart(key, ext, contentType string, produce func(ctx context.Context, w *progressiveWriter) error) (*progressiveEntry, error) {
@@ -296,14 +280,14 @@ type progressiveEntry struct {
 	finalPath   string
 	cancel      context.CancelFunc
 
-	mu         sync.Mutex
-	cond       *sync.Cond
-	written    int64 // highest sequential byte offset safe for streaming readers
-	rewriting  bool  // true once encoder seeks back to patch headers during Close
-	done       bool
-	persisted  bool
-	err        error
-	transient  bool // true when cache is disabled and file should be unlinked on release
+	mu        sync.Mutex
+	cond      *sync.Cond
+	written   int64 // highest sequential byte offset safe for streaming readers
+	rewriting bool  // true once encoder seeks back to patch headers during Close
+	done      bool
+	persisted bool
+	err       error
+	transient bool // true when cache is disabled and file should be unlinked on release
 }
 
 func (e *progressiveEntry) isComplete() bool {
