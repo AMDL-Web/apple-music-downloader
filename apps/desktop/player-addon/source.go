@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -111,9 +112,13 @@ func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, b
 	// Only streaming caches are quality- and policy-specific. A download
 	// from this queue's library takes precedence under every online policy.
 	song := id[strings.LastIndexByte(id, '/')+1:]
-	for _, path := range s.files[song] {
+	for i, path := range s.files[song] {
 		if dl, info := openLocal(path); dl != nil {
-			s.bitrates.Store(streamKey{song, localQuality}, s.fileBitrates[path])
+			// SignalPath retains the quality key of this specific handle.
+			// Keep a repeated song opening a different file independent.
+			info.Quality = localQuality + "/" + strconv.Itoa(i)
+			info.BitRate = s.fileBitrates[path]
+			s.bitrates.Store(streamKey{song, info.Quality}, info.BitRate)
 			return dl, info, true
 		}
 	}
@@ -140,7 +145,7 @@ func openLocal(path string) (*player.Download, *player.StreamInfo) {
 	}
 	loudness, _ := mp4.ReadLoudnessAt(f, fi.Size())
 	info := player.LoudnessInfo(&loudness)
-	info.Size, info.Type, info.Quality = fi.Size(), "m4a", localQuality
+	info.Size, info.Type = fi.Size(), "m4a"
 	info.BitDepth, info.SampleRate = header.BitDepth, header.SampleRate
 	dl, err := player.CachedFile(f)
 	if err != nil {

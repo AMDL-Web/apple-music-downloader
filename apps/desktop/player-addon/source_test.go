@@ -28,9 +28,11 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 	dir := t.TempDir()
 	song := filepath.Join(dir, "song.m4a")
 	aac := filepath.Join(dir, "aac.m4a")
+	backup := filepath.Join(dir, "copy.m4a")
 	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi",
 		"-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-c:a", "alac", song,
-		"-t", "1", "-c:a", "aac", aac).CombinedOutput(); err != nil {
+		"-t", "1", "-c:a", "aac", "-b:a", "256k", aac,
+		"-t", "1", "-c:a", "aac", "-b:a", "64k", backup).CombinedOutput(); err != nil {
 		t.Fatalf("generate M4A: %v: %s", err, out)
 	}
 	bad := filepath.Join(dir, "broken.m4a")
@@ -40,8 +42,7 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 	for _, scope := range []string{"", "other-login"} {
 		src := newSource(t.Context(), playeripc.Start{
 			Scope: scope, Cache: t.TempDir(),
-			Files:        map[string][]string{"123": {bad, song}, "456": {bad}, "789": {bad, aac}},
-			FileBitrates: map[string]int{bad: 64000, aac: 256000},
+			Files: map[string][]string{"123": {bad, song}, "456": {bad}},
 		})
 		engine := player.NewEngine(player.Events{}, player.WithAudioStore(src))
 		engine.SetHTTPClient(src.HTTPClient())
@@ -57,21 +58,32 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 			}
 			h.Close()
 		}
-		// The bitrate belongs to the file the decoder actually opened.
-		req.ID = "789"
-		h, err := engine.PrepareSong(t.Context(), t.Context(), src, "aac", req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.Close()
-		path := player.SignalPath{TrackID: req.ID, Quality: localQuality, Decoded: player.Format{Codec: "aac"}}
-		if rate := src.signal(path).Bitrate; rate != 256000 {
-			t.Fatalf("bitrate from unreadable copy: %d", rate)
-		}
 		req.ID = "456"
 		if _, err := engine.PrepareSong(t.Context(), t.Context(), src, "second", req); !errors.Is(err, errNoAccount) {
 			t.Fatalf("unreadable song should fall through to resolver, got %v", err)
 		}
+	}
+	// Two occurrences of a song can resolve to different completed files.
+	// Keep the first handle open while the next one falls back to a copy.
+	src := newSource(t.Context(), playeripc.Start{
+		Files:        map[string][]string{"789": {bad, aac, backup}},
+		FileBitrates: map[string]int{bad: 32000, aac: 256000, backup: 64000},
+	})
+	open := func() player.SignalPath {
+		t.Helper()
+		dl, info, ok := src.Lookup("789", "high")
+		if !ok {
+			t.Fatal("local AAC was not opened")
+		}
+		t.Cleanup(func() { dl.Close() })
+		return player.SignalPath{TrackID: "789", Quality: info.Quality, Decoded: player.Format{Codec: "aac"}}
+	}
+	current := open()
+	// Simulate a drive going offline. Do not rename an open file on Windows.
+	src.files["789"][1] = filepath.Join(dir, "unmounted", "aac.m4a")
+	next := open()
+	if a, b := src.signal(current).Bitrate, src.signal(next).Bitrate; a != 256000 || b != 64000 {
+		t.Fatalf("next copy changed current bitrate: got %d and %d", a, b)
 	}
 }
 

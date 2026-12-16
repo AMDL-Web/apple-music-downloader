@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/player"
@@ -48,6 +49,9 @@ func (src *source) signal(path player.SignalPath) playeripc.Signal {
 	s := playeripc.Signal{
 		BitDepth: path.Decoded.BitDepth, SampleRate: path.Decoded.SampleRate,
 		Quality: path.Quality, Fallback: string(path.FallbackReason),
+	}
+	if strings.HasPrefix(path.Quality, localQuality+"/") {
+		s.Quality = localQuality
 	}
 	if path.Decoded.Codec == "aac" {
 		rate, _ := src.bitrates.Load(streamKey{path.TrackID, path.Quality})
