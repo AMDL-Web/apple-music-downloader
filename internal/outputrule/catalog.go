@@ -203,9 +203,9 @@ func Find(id string) (Processor, bool) {
 }
 
 // Catalog is shared by the server and the in-memory browser backend.
-func Catalog() map[string]any {
+func Catalog(acceptLanguage string) map[string]any {
 	return map[string]any{
-		"presets": Presets(), "ai_guide": AgentPrompt(), "guide_url": GuideURL, "schema": Schema(),
+		"presets": Presets(), "ai_guide": AgentPrompt(acceptLanguage), "guide_url": GuideURL, "schema": Schema(),
 		"processors": All, "condition_fields": ConditionFields, "condition_ops": ConditionOps,
 		"template_fields": TemplateFields, "output_fields": OutputFields, "track_fields": TrackFields,
 	}

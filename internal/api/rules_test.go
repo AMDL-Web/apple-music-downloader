@@ -131,6 +131,41 @@ func TestRulesRoutesAndContract(t *testing.T) {
 	doReq(http.MethodDelete, "/api/v1/rules/missing", "", http.StatusNotFound)
 }
 
+func TestRuleCatalogNegotiatesOnlyThePrompt(t *testing.T) {
+	t.Parallel()
+	h := rulesServer(t)
+	get := func(header string) client.RuleCatalogResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/rules/catalog", nil)
+		if header != "" {
+			req.Header.Set("Accept-Language", header)
+		}
+		r := serve(t, h, req)
+		var catalog client.RuleCatalogResponse
+		if r.Code != http.StatusOK || !slices.Contains(r.Header().Values("Vary"), "Accept-Language") {
+			t.Fatalf("catalog %q: %d, Vary %v", header, r.Code, r.Header().Values("Vary"))
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &catalog); err != nil {
+			t.Fatal(err)
+		}
+		return catalog
+	}
+	base := get("")
+	for header, want := range map[string]string{
+		"en-US": "en", "fr-FR": "en", "zh-CN": "zh-Hans", "zh-TW": "zh-Hant", "zh-HK": "zh-Hant",
+		"zh-Hans-TW": "zh-Hans", "zh;q=0.2, ja-JP;q=0.9": "ja", "ja;q=0": "en",
+	} {
+		got := get(header)
+		if got.AIGuide != outputrule.AgentPrompt(want) {
+			t.Errorf("language preference %q did not select %s", header, want)
+		}
+		got.AIGuide = base.AIGuide
+		if !reflect.DeepEqual(got, base) {
+			t.Errorf("language preference %q changed the rule vocabulary or schema", header)
+		}
+	}
+}
+
 func testRuleBackends(t *testing.T, test func(*testing.T, *client.Client)) {
 	t.Helper()
 	for _, backend := range []string{"server", "demo"} {

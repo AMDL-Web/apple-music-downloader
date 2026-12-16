@@ -43,7 +43,7 @@ func (a *App) copyRuleText(s string) {
 
 func (a *App) rulePromptButton() {
 	button(buttonPlain, locales.RuleAICopy(), nil).Key("rule-ai").OnClick(func() {
-		a.copyRuleText(outputrule.AgentPrompt())
+		a.copyRuleText(outputrule.AgentPrompt(locales.Current()))
 	})
 }
 

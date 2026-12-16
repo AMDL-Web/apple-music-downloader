@@ -57,9 +57,11 @@ Choose **Set value → Named tag**, enter `ROONTRACKTAG` and set the value to
 
 ## Share a rule or ask an agent to write one
 
-1. Choose **Add rule → Copy AI prompt**. Paste the short English prompt into
-   your agent and describe the change. The prompt links to the
-   [GitHub guide](processing-rules-ai.md) and asks the agent to run its tests.
+1. Choose **Add rule → Copy AI prompt**. Paste it into your agent and describe
+   the change. The prompt links to the [GitHub guide](processing-rules-ai.md)
+   and asks the agent to run its tests. Desktop and Wasm use the app language.
+   Console uses your browser preferences. Supported languages are English
+   (fallback), Simplified Chinese, Traditional Chinese and Japanese.
 2. Choose **Import JSON** and paste the rule or a single JSON code block.
    The editor checks it immediately. An invalid field is reported with its location. A failed
    test shows the expected and actual values. Correct the JSON or send the

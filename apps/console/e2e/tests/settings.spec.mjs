@@ -596,6 +596,7 @@ test('changing a list destination moves the step and sends only its active field
 });
 
 test('JSON import checks raw and fenced text, preserves tests and never writes until confirmed', async ({ page, context }) => {
+  await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-TW,zh;q=0.8' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   const writes = [];
@@ -610,6 +611,12 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   await copyPrompt.click();
   await expect.poll(clipboard).toMatch(/JSON.*https:\/\/github\.com\/AMDL-Web\/apple-music-downloader\/blob\/[^\s]+\/docs\/processing-rules-ai\.md$/s);
   const prompt = await clipboard();
+  const catalogPrompt = async (locale) => {
+    const res = await page.request.get('/api/v1/rules/catalog', { headers: { 'Accept-Language': locale } });
+    return (await res.json()).ai_guide;
+  };
+  expect(prompt).toBe(await catalogPrompt('zh-Hant'));
+  expect(prompt).not.toBe(await catalogPrompt('en'));
   expect(prompt.match(/https:\/\//g)).toHaveLength(1);
   expect(prompt).not.toContain('```');
   await sheet.getByRole('button', { name: 'Import JSON' }).click();

@@ -23,7 +23,8 @@ func (b *Backend) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Backend) ruleCatalog(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, outputrule.Catalog())
+	w.Header().Add("Vary", "Accept-Language")
+	writeJSON(w, http.StatusOK, outputrule.Catalog(r.Header.Get("Accept-Language")))
 }
 
 func decodeDemoRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {

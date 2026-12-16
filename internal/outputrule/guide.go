@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/language"
 )
 
 //go:generate go run ../../tools/ruleguide -out ../../docs
@@ -17,14 +19,33 @@ var GuideURL = "https://github.com/AMDL-Web/apple-music-downloader/blob/main/doc
 //go:embed guide.md.tmpl
 var guideTemplate string
 
-// AgentPrompt is shared by all UI languages and the rules catalog. Keep the
-// full specification in the linked guide so it stays out of the clipboard.
-func AgentPrompt() string {
-	return `Help me create an AMDL rule for file paths or audio tags. Read the guide below and ask what I want to change if I haven't specified it yet.
+var promptLanguages = []language.Tag{language.English, language.SimplifiedChinese, language.TraditionalChinese, language.Japanese}
+var promptMatcher = language.NewMatcher(promptLanguages)
 
-Return one importable JSON rule with tests for what should change and what should stay the same. Run the tests and fix any failures. If you can't run them, say so.
+// AgentPrompt accepts the app locale or a browser's Accept-Language header.
+// The rule vocabulary and versioned guide link stay the same in every language.
+func AgentPrompt(preferred string) string {
+	_, i := language.MatchStrings(promptMatcher, preferred)
+	var prompt string
+	switch promptLanguages[i] {
+	case language.SimplifiedChinese:
+		prompt = `请先阅读下面的指南，帮我写一条 AMDL 规则来整理文件路径或音频标签。如果我还没说想改什么，请先问我。
 
-` + GuideURL
+请返回一条可直接导入的 JSON 规则，附上测试，验证哪些内容应该修改、哪些应该保留。请运行测试并修正问题，无法运行时请说明。`
+	case language.TraditionalChinese:
+		prompt = `請先閱讀下方指南，幫我寫一條 AMDL 規則來整理檔案路徑或音訊標籤。如果我還沒說想改什麼，請先問我。
+
+請回傳一條可直接匯入的 JSON 規則，附上測試，驗證哪些內容應該修改、哪些應該保留。請執行測試並修正問題，若無法執行，請說明。`
+	case language.Japanese:
+		prompt = `以下のガイドを読んで、ファイルパスや音声タグを整理する AMDL のルールを 1 つ作成してください。変更内容が不明な場合は、先に私に確認してください。
+
+そのままインポートできる JSON で、変更する内容と維持する内容を確認するテストも含めてください。テストを実行し、失敗したらルールを修正してください。実行できない場合はその旨を伝えてください。`
+	default:
+		prompt = `Help me create an AMDL rule for file paths or audio tags. Read the guide below and ask what I want to change if I haven't specified it yet.
+
+Return one importable JSON rule with tests for what should change and what should stay the same. Run the tests and fix any failures. If you can't run them, say so.`
+	}
+	return prompt + "\n\n" + GuideURL
 }
 
 // Guide generates the GitHub document from the editor and schema definitions.

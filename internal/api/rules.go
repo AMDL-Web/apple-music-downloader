@@ -30,7 +30,8 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listRuleCatalog(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, outputrule.Catalog())
+	w.Header().Add("Vary", "Accept-Language")
+	writeJSON(w, http.StatusOK, outputrule.Catalog(r.Header.Get("Accept-Language")))
 }
 
 func (s *Server) rulesEditor(w http.ResponseWriter) (RulesService, bool) {

@@ -1000,6 +1000,12 @@ paths:
         Returns every built-in processor supported by PUT /rules/{id},
         grouped by kind and stage with parameter metadata for panel forms.
       operationId: listRuleCatalog
+      parameters:
+        - name: Accept-Language
+          in: header
+          description: Preferred language for ai_guide (en, zh-Hans, zh-Hant or ja). Defaults to English.
+          schema:
+            type: string
       responses:
         '200':
           description: Built-in processing rule processors in picker order.
@@ -1020,7 +1026,7 @@ paths:
                     description: JSON Schema for portable processing rule documents.
                   ai_guide:
                     type: string
-                    description: Short English prompt with a link to the GitHub authoring guide.
+                    description: Short localized prompt with a link to the GitHub authoring guide.
                   guide_url:
                     type: string
                     description: Public URL for the authoring guide.

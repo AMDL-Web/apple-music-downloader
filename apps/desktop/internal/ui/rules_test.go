@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/outputrule"
 )
@@ -394,6 +395,34 @@ func TestRuleJSONImportAndCheck(t *testing.T) {
 	r, _ := ruleByIDInStore(a, "rule")
 	if len(r.Tests) != 1 || r.Actions[0].Params["separator"] != "; " {
 		t.Fatalf("wrong saved rule: %+v", r)
+	}
+}
+
+func TestRulePromptFollowsAppLanguage(t *testing.T) {
+	// SetLocale changes MyGo's process-wide tester locale.
+	ui.TakeTurn(t)
+	_, tt, _ := rulesApp(t)
+	defer tt.SetLocale("")
+	seen := make(map[string]string)
+	for _, tag := range locales.Supported {
+		tt.SetLocale(tag)
+		msg := locales.In(tag)
+		clickRule(t, tt, msg.RuleAddRule(), msg.RuleAICopy())
+		prompt := tt.Clipboard()
+		if prompt != outputrule.AgentPrompt(tag) || !strings.HasSuffix(prompt, outputrule.GuideURL) || strings.Count(prompt, "https://") != 1 || !strings.Contains(prompt, "JSON") {
+			t.Fatalf("wrong clipboard prompt for %s: %q", tag, prompt)
+		}
+		if other, ok := seen[prompt]; ok {
+			t.Fatalf("%s reused the %s clipboard prompt", tag, other)
+		}
+		seen[prompt] = tag
+		clickRule(t, tt, msg.RuleImport())
+		tt.SetClipboard("")
+		clickRule(t, tt, msg.RuleAICopy())
+		if tt.Clipboard() != prompt {
+			t.Fatalf("editor and picker used different languages for %s", tag)
+		}
+		clickRule(t, tt, msg.ActionCancel())
 	}
 }
 
