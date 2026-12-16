@@ -362,6 +362,17 @@ func TestExtractBoundedExpansionSkipsOversizedTemplate(t *testing.T) {
 	if _, ok := boundedExpandString(regexp.MustCompile(`.+`), "${"+strings.Repeat("$0", 128), bigSrc, bigMatch, maxValueBytes); ok {
 		t.Fatal("malformed brace repetition unexpectedly succeeded past maxValueBytes")
 	}
+
+	// Duplicate named capture groups must select the first matched group (matching stdlib).
+	dupRe := regexp.MustCompile(`(?P<x>a)|(?P<x>b)`)
+	dupMatch := dupRe.FindStringSubmatchIndex("b")
+	for _, tpl := range []string{"$x", "${x}"} {
+		want := string(dupRe.ExpandString(nil, tpl, "b", dupMatch))
+		gotBytes, ok := boundedExpandString(dupRe, tpl, "b", dupMatch, maxValueBytes)
+		if !ok || string(gotBytes) != want || string(gotBytes) != "b" {
+			t.Errorf("duplicate named capture %q = (%q, %v), want (%q, true)", tpl, string(gotBytes), ok, want)
+		}
+	}
 }
 
 func TestPreviewExactSampleOmitsDemoDefaults(t *testing.T) {

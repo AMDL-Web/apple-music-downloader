@@ -488,7 +488,14 @@ func boundedExpandString(re *regexp.Regexp, template, src string, match []int, m
 		template = rest
 		idx := num
 		if idx < 0 {
-			idx = re.SubexpIndex(name)
+			// Match Go stdlib regexp.Expand: duplicate named capture groups
+			// pick the first group with matching name that participated in match.
+			for j, subName := range re.SubexpNames() {
+				if subName == name && 2*j+1 < len(match) && match[2*j] >= 0 {
+					idx = j
+					break
+				}
+			}
 		}
 		if idx >= 0 && 2*idx+1 < len(match) && match[2*idx] >= 0 {
 			if !appendChunk(src[match[2*idx]:match[2*idx+1]]) {

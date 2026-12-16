@@ -405,6 +405,9 @@ func TestRuleBundleRoundTrip(t *testing.T) {
 		if len(rawExport) > outputrule.MaxBundleBytes {
 			t.Fatalf("HTTP export bloated past 1 MiB (%d bytes)", len(rawExport))
 		}
+		if strings.HasSuffix(string(rawExport), "\n") {
+			t.Fatal("HTTP export must not append trailing newline past exact 1 MiB bound")
+		}
 		if res, err := outputrule.CheckText(string(rawExport)); err != nil || res.Kind != "bundle" || len(res.Rules) != 7 {
 			t.Fatalf("raw HTTP export failed CheckText: %+v err=%v", res, err)
 		}
