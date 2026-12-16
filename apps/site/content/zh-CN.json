@@ -143,7 +143,7 @@
     },
     "file": {
       "title": "磁盘上的文件",
-      "text": "可配置 `library/` 目录，支持 `skip_existing` 与 Plex、Jellyfin、Emby、Navidrome、Telegram、Bark、ntfy 预设。",
+      "text": "可配置 `library/` 目录与内置规则，支持 `skip_existing` 及 Plex、Jellyfin、Emby、Navidrome、Telegram、Bark、ntfy。",
       "note": "已有文件直接校验本地路径，零上游请求跳过。"
     },
     "label": "library/ 下的目录树：艺人文件夹 Mira Solenne 内含 artist.jpg 与专辑文件夹 Glass Weather，专辑文件夹内含按曲目编号的 .m4a 文件与 cover.jpg。",
@@ -158,7 +158,7 @@
       "lyrics": "歌词",
       "lyricsValue": "内嵌与 `.lrc` 时间轴可分别设置",
       "tags": "元数据标签",
-      "tagsValue": "按需选择标签，可选 ReplayGain",
+      "tagsValue": "处理规则、可选标签与 ReplayGain",
       "verify": "完整性校验",
       "verifyValue": "纯 Go 逐包快检（`0` ffmpeg）"
     },
@@ -168,7 +168,7 @@
     "rows": {
       "alac": "无损最高 24-bit / 192 kHz（可选纯 Go 直转 FLAC）。",
       "ec3": "杜比全景声空间音频；ETSI CRC-16 逐帧校验。",
-      "aac": "256 kbps 立体声音频；AAC 帧头语法校验。",
+      "aac": "256 kbps 立体声与 Classic AAC；AAC 帧头校验。",
       "he": "高效低码率有损回退档位，显式可控且可自由排序或移除。"
     },
     "also": "其他可选编码",
@@ -181,13 +181,13 @@
     "more": "同时提供：",
     "desktop": {
       "tab": "桌面应用",
-      "caption": "原生支持四语界面与 Ed25519 签名就地自动更新，具备 GPU 动态封面、五货架歌手页与托盘内存释放（高达 384 MiB），支持单机或连远程 NAS。",
+      "caption": "原生四语客户端与 Ed25519 自动更新，提供可选无损播放器、自定义主题与壁纸、内置处理规则、一键 CLI 与最高 384 MiB 托盘内存释放。",
       "doc": "阅读桌面端指南",
       "label": "桌面应用的专辑页面，显示正在下载的 Glass Weather（12 首曲目已保存 5 首）以及目标保存目录路径。"
     },
     "console": {
       "tab": "网页控制台",
-      "caption": "服务端在 `/console/` 直接提供（预压缩 gzip `476 KiB`），另提供可选 `/wasm/` Beta 界面、引导式曲库迁移、设备管理与 2×2 钩子预设。",
+      "caption": "服务端在 `/console/` 提供（gzip `476 KiB`），另含可选 `/wasm/` 界面与纯 Go 播放、处理规则与 AI 提示词、CDN 自动优选及引导迁移。",
       "doc": "阅读控制台文档",
       "label": "网页控制台的 Overview 页面：Needs attention 下有一条失败链接，三张专辑正以封面主色调卡片形式下载，另有一条排队链接。"
     },
