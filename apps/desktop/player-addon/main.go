@@ -66,9 +66,6 @@ func run(in io.Reader, out io.Writer) error {
 	defer p.Close()
 	unavailable := prefs.DeviceID != "" && !selectOutput(ctx, p.Engine(), prefs.DeviceID)
 	p.Engine().Configure(prefs.SoundCheck, prefs.MatchRate)
-	if err := p.Engine().SetDSP(equalizer(prefs.Equalizer)); err != nil {
-		return err
-	}
 	p.Engine().SetVolume(start.Volume)
 	if err := p.SetRepeat(player.RepeatMode(start.Repeat)); err != nil {
 		return err
@@ -138,11 +135,6 @@ func run(in io.Reader, out io.Writer) error {
 			}
 			next := c.Preferences.Normalized()
 			old := prefs
-			if old.Equalizer != next.Equalizer {
-				if err := p.Engine().SetDSP(equalizer(next.Equalizer)); err != nil {
-					return err
-				}
-			}
 			if old.SoundCheck != next.SoundCheck || old.MatchRate != next.MatchRate {
 				p.Engine().Configure(next.SoundCheck, next.MatchRate)
 			}

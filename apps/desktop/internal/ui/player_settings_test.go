@@ -17,7 +17,9 @@ import (
 func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	a, act := newTestApp(mode.Settings{Mode: mode.Standalone})
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, act := newTestApp(prefs)
 	a.Act = applyingActions{fakeActions: act, app: a}
 	a.Screen = ScreenSettings
 	p := NewPlayback(false)
@@ -48,34 +50,45 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	}
 	click(locales.PlayerTitle())
 	a.set.draft.RemoteURL = "http://pending.invalid"
-	before, ok := tt.Find(locales.PlayerEqualizer())
+	before, ok := tt.Find(locales.PlayerTransition())
 	if !ok {
 		t.Fatal("installed player settings did not mount")
 	}
 	click(locales.PlayerStreamQuality())
-	click(locales.PlayerHiRes())
+	click(locales.PlayerLossless())
 	click(locales.PlayerPolicy())
 	click(locales.PlayerStrict())
-	click(locales.PlayerEqualizer())
-	click(locales.PlayerVocal())
 	click(locales.PlayerSoundCheck())
+	// The device arrives after opening. The menu must stay open, accept
+	// the new route and refrain from inspecting again on each response.
+	count := len(requests)
+	click(locales.PlayerOutput())
 	p.Details.Set(&playeripc.Details{Devices: []playeripc.Device{{ID: "out-1", Name: "Desk"}}, CacheBytes: 3000})
 	tt.Frame()
+	if len(requests) != count+1 || requests[count] != "inspect" {
+		t.Fatalf("opening the output picker: %v", requests)
+	}
+	click("Desk")
+	click(locales.PlayerOutput())
+	if len(requests) != count+2 {
+		t.Fatalf("reopening the output picker: %v", requests)
+	}
+	click(locales.PlayerSystemOutput())
 	click(locales.PlayerOutput())
 	click("Desk")
 	click(locales.PlayerCache())
 	click("2 GiB")
-	if live.DeviceID != "out-1" || live.Stream.Level != "hires" || live.Stream.Policy != "strict" || live.Equalizer != "vocal" || !live.SoundCheck || live.CacheBytes() != 2<<30 {
+	if live.DeviceID != "out-1" || live.Stream.Level != "lossless" || live.Stream.Policy != "strict" || live.SoundCheck || live.CacheBytes() != 2<<30 {
 		t.Fatalf("changes did not reach audio: %+v", live)
 	}
 	if act.applied == nil || act.applied.AudioPreferences != live || a.set.draft.AudioPreferences != live || act.applied.RemoteURL != "" || a.set.draft.RemoteURL != "http://pending.invalid" {
 		t.Fatalf("settings and pending edits diverged: saved=%+v draft=%+v", act.applied, a.set.draft)
 	}
-	if after, _ := tt.Find(locales.PlayerEqualizer()); before != after {
+	if after, _ := tt.Find(locales.PlayerTransition()); before != after {
 		t.Fatalf("settings shifted: %v -> %v", before, after)
 	}
 	click(locales.PlayerRemove())
-	if _, ok := tt.Find(locales.PlayerEqualizer()); ok {
+	if _, ok := tt.Find(locales.PlayerTransition()); ok {
 		t.Fatal("uninstall left the controls active")
 	}
 }

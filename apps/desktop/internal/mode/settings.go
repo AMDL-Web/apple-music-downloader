@@ -41,7 +41,6 @@ type Settings struct {
 	// Preferences for the separately installed native audio component.
 	playeripc.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`
-	StillCover  bool   `json:"player_still_cover,omitempty"`
 	// AutoCheckUpdates checks for newer desktop releases in the background.
 	AutoCheckUpdates bool `json:"auto_check_updates"`
 	// AutoDownloadUpdates downloads and installs updates found in the
@@ -231,7 +230,10 @@ func (l *LegacyWrapper) HasAnything() bool {
 
 // DefaultSettings are a first launch's settings.
 func DefaultSettings() Settings {
-	return Settings{KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true}
+	return Settings{
+		KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true,
+		AudioPreferences: playeripc.AudioPreferences{SoundCheck: true},
+	}
 }
 
 const settingsFile = "settings.json"

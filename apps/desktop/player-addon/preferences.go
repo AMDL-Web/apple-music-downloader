@@ -7,22 +7,9 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/player"
-	"github.com/SyngUp/amcore-hiro-go/player/audio"
 
 	"amdl/apps/desktop/internal/playeripc"
 )
-
-func equalizer(preset string) player.DSPConfig {
-	var eq audio.Equalizer
-	// Leave enough headroom for the boost at the center frequency.
-	switch preset {
-	case "bass":
-		eq = audio.Equalizer{PreampDB: -3, Bands: []audio.EQBand{{Frequency: 85, GainDB: 3, Q: 0.8}}}
-	case "vocal":
-		eq = audio.Equalizer{PreampDB: -2, Bands: []audio.EQBand{{Frequency: 2400, GainDB: 2, Q: 0.9}}}
-	}
-	return player.DSPConfig{Equalizer: eq}
-}
 
 // A saved route may have disappeared since the last queue. Never alter
 // the OS default or stop the current song on a failed route change.

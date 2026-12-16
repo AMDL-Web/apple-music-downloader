@@ -509,7 +509,10 @@ type settingsChoice struct{ value, label string }
 // Keep the visible control at a fixed width while the popup tracks stable
 // values, including device IDs whose display names may be identical.
 func settingsSelect(key, title string, width float32, curSig *ui.Signal[string], choices []settingsChoice) ui.Element {
-	sel := ui.SelectBase(curSig)
+	return settingsSelectOptions(key, title, width, curSig, ui.SelectBase(curSig), func() []settingsChoice { return choices })
+}
+
+func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsChoice) ui.Element {
 	trigger := sel.Trigger.Key(key).Label(title).Style(
 		style.Width(width), style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
 		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
@@ -525,7 +528,7 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 	trigger.Children(func() {
 		ui.Text(func() string {
 			cur := curSig.Get()
-			for _, ch := range choices {
+			for _, ch := range choices() {
 				if cur == ch.value {
 					return ch.label
 				}
@@ -541,9 +544,9 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 		)
-		for _, ch := range choices {
+		ui.For(choices, func(ch settingsChoice) settingsChoice { return ch }, func(ch settingsChoice) {
 			styleSelectItem(sel.Item(ch.value), ch.label, func() bool { return curSig.Get() == ch.value })
-		}
+		})
 	})
 	return trigger
 }

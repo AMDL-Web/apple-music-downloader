@@ -21,9 +21,13 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.AutoDownloadUpdates = true
 	s.IncludePrereleases = true
 	s.SkippedVersion = "2.2.0"
-	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "hires", "headphones", "strict"
-	s.DeviceID, s.Equalizer, s.CrossfadeSeconds = "external", "bass", 6
-	s.CacheMiB, s.LyricDetail, s.StillCover = -1, "translation", true
+	if !s.SoundCheck || s.Stream.Normalized().Level != "hires" {
+		t.Fatalf("initial audio preferences: %+v", s.AudioPreferences)
+	}
+	s.SoundCheck = false
+	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "lossless", "headphones", "strict"
+	s.DeviceID, s.CrossfadeSeconds = "external", 6
+	s.CacheMiB, s.LyricDetail = -1, "translation"
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +43,7 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 	// An older settings.json written before update preferences existed (or
 	// carrying the retired ffmpeg override) keeps update defaults and loads
 	// cleanly.
-	old := `{"mode":"remote","remote_url":"http://nas:18570","ffmpeg":"/usr/local/bin/ffmpeg","keep_awake":true,"notify":false,"theme":"dark","match_rate":true,"sound_check":true}`
+	old := `{"mode":"remote","remote_url":"http://nas:18570","ffmpeg":"/usr/local/bin/ffmpeg","keep_awake":true,"notify":false,"theme":"dark","match_rate":true}`
 	if err := os.WriteFile(filepath.Join(dir, settingsFile), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +55,7 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 		t.Fatalf("upgraded settings lost update defaults: %+v", got)
 	}
 	p := got.AudioPreferences.Normalized()
-	if !p.SoundCheck || !p.MatchRate || p.Stream.Level != "lossless" || p.CacheBytes() != 512<<20 || p.CrossfadeSeconds != 0 || got.StillCover {
+	if !p.SoundCheck || !p.MatchRate || p.Stream.Level != "hires" || p.CacheBytes() != 512<<20 || p.CrossfadeSeconds != 0 {
 		t.Fatalf("legacy player defaults or switches changed: %+v", p)
 	}
 	if got.Notify || got.Theme != "dark" {

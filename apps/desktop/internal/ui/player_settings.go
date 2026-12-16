@@ -14,7 +14,6 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/playeripc"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -75,7 +74,7 @@ func (a *App) playerSettings() {
 		ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {
 			a.streamSettings()
 			a.playerOutputSettings()
-			a.playbackDisplayAndCache()
+			a.playbackCache()
 		})
 	})
 	a.playerInstallation()
@@ -87,7 +86,7 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	next := a.Settings
 	edit(&next)
 	previous := a.Settings.AudioPreferences
-	a.set.draft.AudioPreferences, a.set.draft.StillCover = next.AudioPreferences, next.StillCover
+	a.set.draft.AudioPreferences = next.AudioPreferences
 	a.Act.ApplySettings(next)
 	p := a.Player
 	if next.AudioPreferences != previous && p.Configure != nil {
@@ -198,12 +197,6 @@ func (a *App) playerOutputSettings() {
 				func(s *mode.Settings, v string) { s.CrossfadeSeconds, _ = strconv.Atoi(v) })
 		})
 		playbackRule()
-		playbackRow(locales.PlayerEqualizer(), nil, func() {
-			a.playbackChoice("eq", locales.PlayerEqualizer(), prefs.Equalizer, []settingsChoice{
-				{"", locales.PlayerOff()}, {"bass", locales.PlayerBass()}, {"vocal", locales.PlayerVocal()},
-			}, func(s *mode.Settings, v string) { s.Equalizer = v })
-		})
-		playbackRule()
 		a.playbackSwitch("soundcheck", locales.PlayerSoundCheck(), locales.PlayerSoundHelp, prefs.SoundCheck,
 			func(s *mode.Settings, v bool) { s.SoundCheck = v })
 		if runtime.GOOS == "darwin" {
@@ -226,24 +219,32 @@ func (a *App) outputDevice() {
 		}
 		return signalLabel(st)
 	}, func() {
-		button(buttonPlain, "", icSync).Label(locales.PlayerOutputRefresh()).Key("player-refresh").Disabled(p.Inspecting.Get).OnClick(func() {
-			p.Inspect("inspect")
+		// Keep the trigger and popup mounted while the asynchronous
+		// device list changes, including keyboard and VoiceOver opens.
+		chosen := ui.NewSignal(a.Settings.DeviceID)
+		sel := ui.SelectBase(chosen)
+		ui.Watch(sel.Open, func(open, _ bool) {
+			if open && p.Inspect != nil {
+				p.Inspect("inspect")
+			}
 		})
-		ui.DynamicOn(p.Details.Get, func(d *playeripc.Details) {
+		choices := func() []settingsChoice {
 			options := []settingsChoice{{"", locales.PlayerSystemOutput()}}
-			chosen := a.Settings.DeviceID
-			found := chosen == ""
-			if d != nil {
+			id := chosen.Get()
+			found := id == ""
+			if d := p.Details.Get(); d != nil {
 				for _, device := range d.Devices {
 					options = append(options, settingsChoice{device.ID, device.Name})
-					found = found || device.ID == chosen
+					found = found || device.ID == id
 				}
 			}
 			if !found {
-				options = append(options, settingsChoice{chosen, locales.PlayerOutputMissing()})
+				options = append(options, settingsChoice{id, locales.PlayerOutputMissing()})
 			}
-			a.playbackChoice("output", locales.PlayerOutput(), chosen, options,
-				func(s *mode.Settings, v string) { s.DeviceID = v })
+			return options
+		}
+		settingsSelectOptions("player-output", locales.PlayerOutput(), audioChoiceWidth, chosen, sel, choices).OnChange(func() {
+			a.changePlayback(func(next *mode.Settings) { next.DeviceID = chosen.Peek() })
 		})
 	})
 }
@@ -286,12 +287,9 @@ func signalLabel(st listening.Status) string {
 	return label
 }
 
-func (a *App) playbackDisplayAndCache() {
+func (a *App) playbackCache() {
 	p := a.Player
 	playbackGroup(func() {
-		a.playbackSwitch("motion", locales.PlayerAnimatedCover(), nil, !a.Settings.StillCover,
-			func(s *mode.Settings, v bool) { s.StillCover = !v })
-		playbackRule()
 		playbackRow(locales.PlayerCache(), func() string {
 			d := p.Details.Get()
 			switch {

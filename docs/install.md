@@ -174,14 +174,17 @@ system media keys to control playback and **Esc** to return to browsing.
 
 **Settings › Playback** separates playback preferences from download settings.
 
-- Streaming quality, fallback policy and the Dolby Atmos headphone or speaker
-  mix apply from the next song. Atmos mixes use stereo AAC when available.
-- Choose an output device, adjust Sound Check and select an equalizer preset
-  while listening. On macOS, matching the device sample rate to the song can
+- Streaming defaults to Hi-Res Lossless. Quality, fallback policy and the
+  Dolby Atmos headphone or speaker mix apply from the next song. Atmos
+  mixes use stereo AAC when available.
+- Sound Check is on by default. The output list refreshes whenever you
+  open it. On macOS, matching the device sample rate to the song can
   briefly interrupt other audio.
 - New queues use gapless playback or a 3, 6 or 9 second crossfade.
-- Toggle animated album artwork and manage the streaming cache. Its default
-  limit is 512 MiB. Clearing it leaves downloaded songs intact.
+- The streaming cache defaults to 512 MiB. Clearing it leaves downloaded
+  songs intact.
+
+The player follows the global animated artwork setting.
 
 For troubleshooting, the desktop diagnostics export includes playback
 state changes, media commands and failure categories in `desktop.log`.

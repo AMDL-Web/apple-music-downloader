@@ -143,9 +143,6 @@ func PlayerOutputMissing() string {
 func PlayerOutputError() string {
 	return pickLang("Couldn’t switch output. Choose another device.", "输出切换失败，请选择其他设备。", "輸出切換失敗，請選擇其他裝置。", "出力を切り替えられません。ほかの機器を選んでください。")
 }
-func PlayerOutputRefresh() string {
-	return pickLang("Refresh output devices", "刷新输出设备", "重新整理輸出裝置", "出力デバイスを再読み込み")
-}
 func PlayerOutputMix() string {
 	return pickLang("Mixer", "混音", "混音", "ミキサー")
 }
@@ -167,15 +164,6 @@ func PlayerGapless() string {
 func PlayerCrossfade() string {
 	return pickLang("Crossfade", "交叉淡化", "交叉淡化", "クロスフェード")
 }
-func PlayerEqualizer() string {
-	return pickLang("Equalizer", "均衡器", "等化器", "イコライザ")
-}
-func PlayerBass() string {
-	return pickLang("Bass boost", "增强低音", "增強低音", "低音を強調")
-}
-func PlayerVocal() string {
-	return pickLang("Vocal boost", "突出人声", "突顯人聲", "ボーカルを強調")
-}
 func PlayerSoundHelp() string {
 	return pickLang("Reduce loudness differences between songs.", "减小歌曲之间的音量差异。", "減少歌曲之間的音量差異。", "曲ごとの音量差を抑えます。")
 }
@@ -193,9 +181,6 @@ func PlayerTranslation() string {
 }
 func PlayerPronunciation() string {
 	return pickLang("Pronunciation", "注音", "注音", "読み方")
-}
-func PlayerAnimatedCover() string {
-	return pickLang("Animated artwork", "动态封面", "動態封面", "アニメーションアートワーク")
 }
 func PlayerCache() string {
 	return pickLang("Streaming cache", "播放缓存", "播放快取", "ストリーミングキャッシュ")

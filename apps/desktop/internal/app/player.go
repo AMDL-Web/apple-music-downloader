@@ -204,7 +204,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	p.SongCredits = lib.SongCredits
 	p.Begin(queue, start)
 	a.log.Debug("player start", "queue", a.player.sequence, "count", len(queue), "index", index, "shuffle", start.Shuffle, "repeat", start.Repeat, "match_rate", start.MatchRate, "sound_check", start.SoundCheck,
-		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds, "eq", start.Equalizer)
+		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
 	data := a.dirs.Data
 	if a.player.off == nil && a.headless == nil {

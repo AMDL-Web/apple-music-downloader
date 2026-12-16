@@ -220,7 +220,11 @@ func (a *App) deckVideo() func() *ui.VideoPlayer {
 	p := a.Player
 	master := ui.NewSignal("")
 	ui.Watch(func() listening.Track {
-		if a.Motion == nil || a.NoMotion || a.Settings.StillCover || ui.Current().Preferences().ReduceMotion {
+		if a.Motion == nil || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+			return listening.Track{}
+		}
+		// Check the global switch before using even a cached album URL.
+		if enabled, ok := a.configVal("catalog.motion_artwork_enabled").(bool); ok && !enabled {
 			return listening.Track{}
 		}
 		return p.Current()

@@ -1,13 +1,12 @@
 package playeripc
 
 // AudioPreferences is kept comparable so a settings change can update the
-// active player without resetting the queue. Zero preserves the original
-// desktop defaults, including lossless streaming and a 512 MiB audio cache.
+// active player without resetting the queue. A missing stream level selects
+// Hi-Res Lossless. Persist false for Sound Check to remember an opt-out.
 type AudioPreferences struct {
-	SoundCheck       bool   `json:"sound_check,omitempty"`
+	SoundCheck       bool   `json:"sound_check"`
 	MatchRate        bool   `json:"match_rate,omitempty"`
 	Stream           Stream `json:"player_stream,omitzero"`
-	Equalizer        string `json:"player_equalizer,omitempty"`
 	CrossfadeSeconds int    `json:"player_crossfade_seconds,omitempty"`
 	CacheMiB         int    `json:"player_cache_mib,omitempty"`
 	DeviceID         string `json:"player_device,omitempty"`
@@ -21,9 +20,9 @@ type Stream struct {
 
 func (s Stream) Normalized() Stream {
 	switch s.Level {
-	case "efficient", "high", "hires":
+	case "efficient", "high", "lossless":
 	default:
-		s.Level = "lossless"
+		s.Level = "hires"
 	}
 	if s.Policy != "stable" && s.Policy != "strict" {
 		s.Policy = ""
@@ -36,9 +35,6 @@ func (s Stream) Normalized() Stream {
 
 func (p AudioPreferences) Normalized() AudioPreferences {
 	p.Stream = p.Stream.Normalized()
-	if p.Equalizer != "bass" && p.Equalizer != "vocal" {
-		p.Equalizer = ""
-	}
 	switch p.CrossfadeSeconds {
 	case 3, 6, 9:
 	default:

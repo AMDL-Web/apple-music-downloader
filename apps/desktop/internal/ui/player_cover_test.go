@@ -124,6 +124,12 @@ func TestPlaybackDeckShowsAlbumVideoInBothLayouts(t *testing.T) {
 	check(false)
 	tt.SetReduceMotion(false)
 	check(true)
+	// The catalog switch also controls video URLs already in the queue.
+	for _, enabled := range []bool{false, true} {
+		a.Store.Config.Values = map[string]any{"catalog": map[string]any{"motion_artwork_enabled": enabled}}
+		a.Sync()
+		check(enabled)
+	}
 	// A playlist's own video must not replace the next song's artwork.
 	page.Hit.Type = "playlist"
 	page.Album.Tracks[0].ID = "202"

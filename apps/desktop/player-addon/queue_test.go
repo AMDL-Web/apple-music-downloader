@@ -69,10 +69,10 @@ func TestSkipBlockedStart(t *testing.T) {
 			t.Fatalf("blocked waiting for song %s", id)
 		}
 	}
-	want("11", playeripc.Stream{Level: "lossless"})
+	want("11", playeripc.Stream{Level: "hires"})
 	// Changing the profile must not restart the blocked selection. The
 	// very next song must carry the new tier, fallback policy and mix.
-	prefs := playeripc.AudioPreferences{Stream: playeripc.Stream{Level: "hires", Policy: "strict", Atmos: "headphones"}}
+	prefs := playeripc.AudioPreferences{Stream: playeripc.Stream{Level: "lossless", Policy: "strict", Atmos: "headphones"}}
 	if err := enc.Encode(playeripc.Command{Action: "preferences", Preferences: &prefs}); err != nil {
 		t.Fatal(err)
 	}

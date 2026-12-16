@@ -90,7 +90,7 @@ func TestNowPlayingRejectsLateSongCredits(t *testing.T) {
 	p := NewPlayback(true)
 	p.Available.Set(true)
 	a.Player = p
-	a.Settings.StillCover = true
+	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"motion_artwork_enabled": false}}
 	started := make(chan context.Context, 1)
 	p.SongCredits = func(ctx context.Context, track listening.Track) listening.Track {
 		started <- ctx
