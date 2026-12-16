@@ -27,7 +27,7 @@ func DecodeRule(raw json.RawMessage) (Rule, error) {
 		switch a.Processor {
 		case "strip_album_suffix":
 			// The old step trimmed spaces and tabs between successive suffixes.
-			pattern := `([ \t]* - (Single|EP))+$`
+			pattern := suffixPattern
 			switch p["suffixes"] {
 			case "single":
 				pattern = `([ \t]* - Single)+$`

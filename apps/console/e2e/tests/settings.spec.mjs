@@ -41,25 +41,45 @@ test('a hook is added from a preset, then edited', async ({ page }) => {
   await expect(hooks.getByRole('listitem').filter({ hasText: 'ntfy' })).toContainText('Finished · Failed · Cancelled');
 });
 
+test('featured credit cleanup starts with filenames only and keeps the rule editable', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  const preset = sheet.getByRole('button', { name: 'Remove (feat. …) from filenames' });
+  await preset.click();
+  const preview = sheet.getByRole('region', { name: 'Live preview' });
+  await expect(preview.getByText('01. Midnight (feat. Luna).m4a', { exact: true })).toBeVisible();
+  await expect(preview.getByText('01. Midnight.m4a', { exact: true })).toBeVisible();
+  await expect(preview.getByText('TITLE', { exact: true })).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Tags only' }).click();
+  await expect(preview.getByText('TITLE', { exact: true })).toBeVisible();
+  await expect(preview.getByText('Track file')).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Back' }).click();
+  await preset.click();
+  await sheet.getByRole('button', { name: 'JSON', exact: true }).click();
+  const doc = JSON.parse(await sheet.getByLabel('Rule JSON').inputValue());
+  expect(doc.actions).toMatchObject([{ processor: 'text_replace', params: { field: 'title', apply_to: 'paths' } }]);
+});
+
 test('processing rules support live preview, collision notice, reordering, editing and deletion', async ({ page }) => {
   await open(page, '#/settings?section=rules');
   const rules = page.getByRole('region', { name: 'Processing rules' });
   await expect(rules.getByRole('button')).toHaveCount(1);
   await rules.getByRole('button', { name: 'Add rule' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Strip album suffix' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove - Single / - EP from albums' }).click();
 
-  const sheet = page.getByRole('dialog', { name: 'Strip album suffix' });
+  const sheet = page.getByRole('dialog', { name: 'Remove - Single / - EP from albums' });
   await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight$/)).toBeVisible();
   await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight \[1440857781\]$/)).toBeVisible();
   await sheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(sheet).toBeHidden();
 
-  await expect(rules.getByRole('switch', { name: 'Strip album suffix on' })).toBeChecked();
+  await expect(rules.getByRole('switch', { name: 'Remove - Single / - EP from albums on' })).toBeChecked();
   await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeVisible();
 
   await rules.getByRole('button', { name: 'Add rule' }).click();
-  await page.getByRole('dialog', { name: 'Add rule' }).getByRole('button', { name: 'Format date tag' }).click();
-  const dateSheet = page.getByRole('dialog', { name: 'Format date tag' });
+  await page.getByRole('dialog', { name: 'Add rule' }).getByRole('button', { name: 'Keep only the year in DATE' }).click();
+  const dateSheet = page.getByRole('dialog', { name: 'Keep only the year in DATE' });
   await expect(dateSheet.getByText('2026', { exact: true })).toBeVisible();
   await expect(dateSheet.getByRole('button', { name: 'This rule' })).toHaveAttribute('aria-pressed', 'true');
   await expect(dateSheet.locator('[data-collision]')).toHaveCount(0);
@@ -70,24 +90,24 @@ test('processing rules support live preview, collision notice, reordering, editi
 
   const items = rules.getByRole('list', { name: 'Processing rules' }).getByRole('listitem');
   await expect(items).toHaveCount(2);
-  await expect(items.nth(0)).toContainText('Strip album suffix');
-  await expect(items.nth(1)).toContainText('Format date tag');
+  await expect(items.nth(0)).toContainText('Remove - Single / - EP from albums');
+  await expect(items.nth(1)).toContainText('Keep only the year in DATE');
 
-  await rules.getByRole('button', { name: 'Move Format date tag up' }).click();
-  await expect(items.nth(0)).toContainText('Format date tag');
-  await expect(items.nth(1)).toContainText('Strip album suffix');
+  await rules.getByRole('button', { name: 'Move Keep only the year in DATE up' }).click();
+  await expect(items.nth(0)).toContainText('Keep only the year in DATE');
+  await expect(items.nth(1)).toContainText('Remove - Single / - EP from albums');
 
-  // Switch Strip album suffix to Tags only and confirm the album-folder collision note clears.
-  await rules.getByRole('button', { name: 'More actions for Strip album suffix' }).click();
+  // Restrict album cleanup to tags and confirm the folder collision note clears.
+  await rules.getByRole('button', { name: 'More actions for Remove - Single / - EP from albums' }).click();
   await page.getByRole('menuitem', { name: 'Edit…' }).click();
-  const editSheet = page.getByRole('dialog', { name: 'Strip album suffix' });
+  const editSheet = page.getByRole('dialog', { name: 'Remove - Single / - EP from albums' });
   await editSheet.getByRole('button', { name: 'Tags only' }).click();
   await editSheet.getByRole('button', { name: 'Save' }).click();
   await expect(editSheet).toBeHidden();
   await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeHidden();
 
   // Delete both rules and restore focus to the only entry point.
-  for (const name of ['Format date tag', 'Strip album suffix']) {
+  for (const name of ['Keep only the year in DATE', 'Remove - Single / - EP from albums']) {
     await rules.getByRole('button', { name: `More actions for ${name}` }).click();
     await page.getByRole('menuitem', { name: 'Delete…' }).click();
     const dlg = page.getByRole('alertdialog', { name: `Delete “${name}”?` });
@@ -674,7 +694,7 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   await rules.getByRole('button', { name: 'More actions for Collaborators', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Duplicate…' }).click();
   await sheet.getByRole('button', { name: 'Back' }).click();
-  await sheet.getByRole('button', { name: /Strip album suffix/ }).click();
+  await sheet.getByRole('button', { name: 'Remove - Single / - EP from albums' }).click();
   await add.click();
   await expect(sheet).toBeHidden();
   await expect(rules.getByRole('switch').last()).toBeChecked();

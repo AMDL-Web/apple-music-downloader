@@ -52,7 +52,7 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 		}
 	}
 	checkList()
-	clickRule(t, tt, "Add rule", "Strip album suffix")
+	clickRule(t, tt, "Add rule", "Remove - Single / - EP from albums")
 	if !tt.HasText("Artist Name/Midnight") || !tt.HasText("Artist Name/Midnight [1440857781]") {
 		t.Fatalf("live preview missing stripped folder or collision folder: %q", tt.Texts())
 	}
@@ -67,9 +67,9 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 		t.Errorf("missing collision hint after adding path-modifying rule: %q", tt.Texts())
 	}
 
-	// Add a second rule (Format date tag) and reorder it above the first rule.
+	// Reorder the date rule above the album rule.
 	checkList()
-	clickRule(t, tt, "Add rule", "Format date tag")
+	clickRule(t, tt, "Add rule", "Keep only the year in DATE")
 	if tt.HasText("Artist Name/Midnight [1440857781]") {
 		t.Fatal("saved rule unexpectedly included by default")
 	}
@@ -91,7 +91,7 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	tt.Frame()
 
 	// Move second rule up.
-	if err := tt.Click("Move Format date tag up"); err != nil {
+	if err := tt.Click("Move Keep only the year in DATE up"); err != nil {
 		t.Fatalf("move rule up: %v in %q", err, tt.Texts())
 	}
 	run(func() bool {
@@ -100,8 +100,8 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Toggle Strip album suffix off -> collision hint disappears cleanly.
-	a.Store.SwitchRule("strip-album-suffix", "Strip album suffix", false)
+	// Disabling the album rule clears the collision hint.
+	a.Store.SwitchRule("strip-album-suffix", "Remove - Single / - EP from albums", false)
 	run(func() bool {
 		r, ok := ruleByIDInStore(a, "strip-album-suffix")
 		return ok && !r.Enabled
@@ -111,6 +111,26 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	r, _ := ruleByIDInStore(a, "strip-album-suffix")
 	if len(r.Actions) != 1 || r.Actions[0].Processor != outputrule.ProcessorTextReplace || r.Enabled {
 		t.Fatalf("expected strip-album-suffix disabled, got %+v", r)
+	}
+}
+
+func TestRuleFilenamePresetKeepsTagScopeOptIn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+	clickRule(t, tt, "Add rule", "Remove (feat. …) from filenames")
+	if !tt.HasText("01. Midnight (feat. Luna).m4a") || !tt.HasText("01. Midnight.m4a") || tt.HasText("TITLE") {
+		t.Fatalf("expected only a filename change: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Tags only")
+	if !tt.HasText("TITLE") || tt.HasText("01. Midnight.m4a") {
+		t.Fatalf("editing scope did not update the preview: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Back", "Remove (feat. …) from filenames", "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "hide-featured-artist"); return ok })
+	saved, _ := ruleByIDInStore(a, "hide-featured-artist")
+	if len(saved.Actions) != 1 || saved.Actions[0].Params["apply_to"] != outputrule.ApplyPaths {
+		t.Fatalf("an abandoned edit changed the preset: %+v", saved)
 	}
 }
 
@@ -292,18 +312,15 @@ func TestRuleTemplateInsertionAndPreview(t *testing.T) {
 	a.Store.Config.Values["download"].(map[string]any)["library_path_format"] = "my library/{AlbumName}/{SongName}"
 	a.Sync()
 	tt.Frame()
-	for _, label := range []string{"Add rule", "Add year to album name", "Insert variable", "{release_year}"} {
-		if err := tt.Click(label); err != nil {
-			t.Fatalf("click %q: %v, menu %v", label, err, tt.Menu())
-		}
-		tt.Frame()
-		tt.Advance(300 * time.Millisecond)
-	}
+	clickRule(t, tt, "Add rule", "Custom rule", "Add action", "Set value", "Template")
+	tt.Type("{album} - ")
+	tt.Frame()
+	clickRule(t, tt, "Insert variable", "{release_year}")
 	pattern := a.ruleAsk.actions[0].Params["template"]
-	if strings.Count(pattern, "{release_year}") != 2 {
+	if pattern != "{album} - {release_year}" {
 		t.Fatalf("insertion lost existing pattern: %q", pattern)
 	}
-	if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "my library/") && strings.Count(s, "2026") == 2 }) {
+	if !tt.HasText("my library/Midnight - Single - 2026") {
 		t.Fatalf("preview did not use saved path format and current template: %v", tt.Texts())
 	}
 }

@@ -88,26 +88,14 @@ func ruleLook(kind string) (*ui.SVG, style.Color) {
 
 func ruleProcessorLabel(id, fallback string) string {
 	switch id {
-	case "strip_album_suffix":
-		return locales.RuleProcStripAlbumSuffix()
 	case outputrule.ProcessorTextReplace:
 		return locales.RuleProcTextReplace()
-	case "format_date_tag":
-		return locales.RuleProcFormatDateTag()
-	case "tag_on_alac_damage":
-		return locales.RuleProcTagOnALACDamage()
-	case "artist_separator":
-		return locales.FieldArtistSepLabel()
 	case outputrule.ProcessorSet:
 		return locales.RuleProcSet()
 	case outputrule.ProcessorJoin:
 		return locales.RuleProcJoin()
 	case outputrule.ProcessorRemoveTag:
 		return locales.RuleProcRemoveTag()
-	case "preserve_album":
-		return locales.RulePreserveAlbum()
-	case "album_year":
-		return locales.RuleAlbumYear()
 	default:
 		if fallback != "" {
 			return fallback
@@ -496,7 +484,7 @@ func (a *App) rulePresetGrid(pickFn func(id string)) {
 		label(locales.RulePresets())
 		ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
 			for _, p := range rulePresets() {
-				title := ruleProcessorLabel(p.ID, p.Document.Name)
+				title := rulePresetLabel(p)
 				ic, tile := ruleLook(string(outputrule.KindCleanup))
 				if len(p.Document.Actions) > 0 && p.Document.Actions[0].IsTag() {
 					ic, tile = ruleLook(string(outputrule.KindTags))
@@ -514,11 +502,38 @@ func (a *App) rulePresetGrid(pickFn func(id string)) {
 	})
 }
 
+func rulePresetLabel(p outputrule.Preset) string {
+	switch p.ID {
+	case "strip_album_suffix":
+		return locales.RulePresetStripAlbumSuffix()
+	case "artist_separator":
+		return locales.FieldArtistSepLabel()
+	case "format_date_tag":
+		return locales.RulePresetYearOnly()
+	case "hide_featured_artist":
+		return locales.RulePresetHideFeatured()
+	}
+	return p.Document.Name
+}
+
 func ruleDisplayName(name string) string {
 	for _, p := range rulePresets() {
 		if name == p.Document.Name {
-			return ruleProcessorLabel(p.ID, name)
+			return rulePresetLabel(p)
 		}
+	}
+	// Keep the localized names of existing rules when the picker changes.
+	switch name {
+	case "Strip album suffix":
+		return locales.RuleProcStripAlbumSuffix()
+	case "Format date tag":
+		return locales.RuleProcFormatDateTag()
+	case "Tag damaged ALAC":
+		return locales.RuleProcTagOnALACDamage()
+	case "Preserve album name":
+		return locales.RulePreserveAlbum()
+	case "Album with year":
+		return locales.RuleAlbumYear()
 	}
 	return name
 }

@@ -13,11 +13,7 @@ import (
 func TestStripAlbumSuffix(t *testing.T) {
 	t.Parallel()
 
-	p, err := Compile([]Rule{{
-		ID:      "strip",
-		Enabled: true,
-		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}},
-	}})
+	p, err := Compile([]Rule{presetDocument(t, "strip_album_suffix").Rule("strip", true)})
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -31,6 +27,8 @@ func TestStripAlbumSuffix(t *testing.T) {
 	}{
 		{"Midnight - Single", "Midnight"},
 		{"Show - EP", "Show"},
+		{"Show - EP  - Single", "Show"},
+		{"Show - EP (Live)", "Show - EP (Live)"},
 		{"夜に駆ける - Single", "夜に駆ける"},
 		{"nameless story EP", "nameless story EP"}, // no dash: preserved
 		{"Album - Deluxe", "Album - Deluxe"},       // unrelated suffix: preserved
@@ -321,7 +319,7 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 		Enabled: true,
 		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "title", "apply_to": ApplyPaths, "match_mode": "literal", "pattern": "Midnight", "replacement": "Night"}}},
 	}
-	resFile, err := Preview(nil, PreviewInput{DraftRule: &titleDraft})
+	resFile, err := Preview(nil, PreviewInput{DraftRule: &titleDraft, Sample: Sample{Title: "Midnight"}})
 	if err != nil {
 		t.Fatalf("Preview title path replace: %v", err)
 	}
@@ -404,7 +402,7 @@ func TestManagerCRUDAndReorder(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	proc1 := Presets()[0].Document.Actions
+	proc1 := presetDocument(t, "strip_album_suffix").Actions
 	r1, err := mgr.Put(ctx, "strip-suffix", RulePatch{Actions: proc1})
 	if err != nil {
 		t.Fatalf("Put r1: %v", err)

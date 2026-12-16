@@ -613,7 +613,7 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	if in.AlbumArtist == "" {
 		in.AlbumArtist = strings.Join(in.AlbumArtists, " & ")
 	}
-	in.Title = defaultIfEmpty(in.Title, "Midnight")
+	in.Title = defaultIfEmpty(in.Title, "Midnight (feat. Luna)")
 	in.Artist = defaultIfEmpty(in.Artist, "Artist Name")
 	in.Album = defaultIfEmpty(in.Album, "Midnight - Single")
 	in.AlbumArtist = defaultIfEmpty(in.AlbumArtist, "Artist Name")

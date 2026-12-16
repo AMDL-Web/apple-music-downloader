@@ -22,26 +22,29 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
+func presetRule(t *testing.T, id string) outputrule.Rule {
+	t.Helper()
+	for _, p := range outputrule.Presets() {
+		if p.ID == id {
+			return p.Document.Rule(id, true)
+		}
+	}
+	t.Fatalf("unknown preset %q", id)
+	return outputrule.Rule{}
+}
+
 func TestOutputRulesEndToEndMP4AndFLACTags(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.Default()
 	pipeline, err := outputrule.Compile([]outputrule.Rule{
-		{
-			ID:      "strip-suffix",
-			Enabled: true,
-			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": outputrule.ApplyBoth}}},
-		},
+		presetRule(t, "strip_album_suffix"),
 		{
 			ID:      "clean-title",
 			Enabled: true,
 			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "title", "apply_to": outputrule.ApplyTags, "match_mode": "suffix", "pattern": " (Single Version)", "replacement": ""}}},
 		},
-		{
-			ID:      "date-year",
-			Enabled: true,
-			Actions: []outputrule.Action{outputrule.Presets()[2].Document.Actions[0]},
-		},
+		presetRule(t, "format_date_tag"),
 		{
 			ID:         "roon-alac",
 			Enabled:    true,
@@ -114,8 +117,7 @@ func TestOutputRulesEndToEndMP4AndFLACTags(t *testing.T) {
 		}
 	}
 
-	// Verify disabled_tags still removes ALACBROKEN while preserving ROONTRACKTAG
-	// written by tag_on_alac_damage.
+	// Disabling ALACBROKEN preserves the separate, user-defined Roon tag.
 	cfg.Download.DisabledTags = []string{"ALACBROKEN"}
 	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithOptions(t.Context(), path, song, "", nil, replayGainTags{}, rt, 0); err != nil {
 		t.Fatalf("writeMetadataWithRules disabled: %v", err)
@@ -471,16 +473,8 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 			Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}},
 			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorJoin}, {Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "CREDITS", "template": "{artist} [{release_year}]"}}},
 		},
-		{
-			ID:      "strip",
-			Enabled: true,
-			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": outputrule.ApplyBoth}}},
-		},
-		{
-			ID:      "year",
-			Enabled: true,
-			Actions: []outputrule.Action{outputrule.Presets()[2].Document.Actions[0]},
-		},
+		presetRule(t, "strip_album_suffix"),
+		presetRule(t, "format_date_tag"),
 		{
 			ID:         "roon",
 			Enabled:    true,
@@ -711,7 +705,7 @@ func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
 	cfg.Download.LibraryPathFormat = "{PrimaryAlbumArtist}/{AlbumArtist}/{AlbumName} {ReleaseYear}/{SongNumber:02d}. {DiscNumber}-{TrackNumber} {ArtistId} {SongId} {ArtistName} - {SongName} [{Codec}]"
 	cfg.Download.DisabledTags = []string{"GENRE"}
 	song := applemusic.Song{
-		ID: "101", ArtistID: "202", Name: "春 / 夏", ArtistName: "A & B", Artists: []string{"A", "B"},
+		ID: "101", ArtistID: "202", Name: "春 / 夏 (feat. 山)", ArtistName: "A & B", Artists: []string{"A", "B"},
 		AlbumID: "303", AlbumName: strings.Repeat("樂隊", 57) + " - EP", AlbumArtist: "甲 & 乙", AlbumArtists: []string{"甲", "乙"},
 		AlbumRelease: "2020-12-02", ReleaseDate: "2019-05-03", TrackNumber: 3, TrackCount: 8, DiscNumber: 2, DiscCount: 2,
 		GenreNames: []string{"Pop"}, RecordLabel: "Label", ComposerName: "Composer", ISRC: "1234", UPC: "9876", Copyright: "© Company",
@@ -724,12 +718,13 @@ func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
 		Genre: "Pop", RecordLabel: song.RecordLabel, Composer: song.ComposerName, ISRC: song.ISRC, UPC: song.UPC, Copyright: song.Copyright, Codec: "flac",
 	}}
 	doc := outputrule.Document{Version: 1, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}}, Actions: []outputrule.Action{
-		{Processor: "join", Params: map[string]string{"separator": "; "}},
-		{Processor: "text_replace", Params: map[string]string{"pattern": " - EP"}},
+		presetRule(t, "artist_separator").Actions[0],
+		presetRule(t, "strip_album_suffix").Actions[0],
+		presetRule(t, "hide_featured_artist").Actions[0],
 		{Processor: "set", Params: map[string]string{"template": "[{release_year}] {album}"}},
 		{Processor: "set", Params: map[string]string{"field": "tag", "tag_key": "ORIGINAL", "template": "{album_raw}"}},
 	}, Tests: []outputrule.TestCase{{Input: &in, Expect: outputrule.Expectation{Matched: new(true), PathChanged: new(true), Tags: map[string]*string{
-		"ALBUMARTIST": new("甲; 乙"), "ARTIST": new("A; B"), "GENRE": nil, "DATE": new(song.AlbumRelease), "RELEASETIME": new(song.ReleaseDate), "ORIGINAL": new(song.AlbumName),
+		"TITLE": new(song.Name), "ALBUMARTIST": new("甲; 乙"), "ARTIST": new("A; B"), "GENRE": nil, "DATE": new(song.AlbumRelease), "RELEASETIME": new(song.ReleaseDate), "ORIGINAL": new(song.AlbumName),
 	}}}}}
 	report, err := outputrule.CheckDocument(doc.JSON())
 	if err != nil || !report.Verified {
@@ -759,6 +754,9 @@ func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
 	defer release()
 	placement = resolved.Placements[0]
 	checkPath(actual.AfterAlbumFolder, actual.AfterTrackFile)
+	if !strings.Contains(actual.BeforeTrackFile, "(feat. 山)") || strings.Contains(actual.AfterTrackFile, "(feat.") {
+		t.Fatalf("featured credit cleanup: %q -> %q", actual.BeforeTrackFile, actual.AfterTrackFile)
+	}
 	placement.AlbumFolderSuffix = " [303]"
 	checkPath(actual.CollisionFolder, actual.AfterTrackFile)
 	if !strings.HasSuffix(actual.CollisionFolder, placement.AlbumFolderSuffix) || !strings.HasPrefix(actual.AfterTrackFile, "07. 2-3 202 101 A; B") {

@@ -3,9 +3,20 @@
 > Type: reference
 
 Open **Settings → Processing rules → Add rule** in Desktop or Console.
-To clean up an album name, choose **Strip album suffix**. The preset opens as an editable
-**Text replace** action that removes trailing ` - EP` and ` - Single` from
-the album field. Choose tags, paths or both. It never assigns a release type.
+Choose a preset to open an editable rule. Nothing changes until you choose **Add**.
+
+| Preset | Default effect |
+| --- | --- |
+| Remove - Single / - EP from albums | `Midnight - Single` becomes `Midnight` in album tags and paths. This never sets a release type. |
+| Multi-artist separator | Two credits such as `A & B` become `A; B` in tags and paths. A single artist with `&` in its name stays intact. |
+| Keep only the year in DATE | `2026-04-12` becomes `2026` in DATE. RELEASETIME and paths stay unchanged. |
+| Remove (feat. …) from filenames | `01. Midnight (feat. Luna).m4a` becomes `01. Midnight.m4a`. The full title and credits stay in the file's tags. |
+
+The filename preset also matches `(ft. …)`, ignoring case. It only removes
+a credit at the end of the title. `Midnight (feat. Luna) (Live)` stays intact.
+The change is visible when the filename template includes the song title.
+Saved rules are independent of the picker. Removing a preset does not disable
+or change any rule you already added.
 
 For a custom rule, add conditions, select **All** or **Any**, then add one
 or more actions. With no conditions, the rule always runs. Each rule has its
@@ -39,10 +50,10 @@ downloads. The preview shows a possible collision name without reserving it.
 ### ALAC diagnostics
 
 The built-in `ALACBROKEN` setting controls the diagnostic report written to a
-damaged track. No processing rule is required. The **Tag damaged ALAC** preset
-uses the detection result to write a separate `ROONTRACKTAG` value of
-`ALAC Broken`. Either tag can be enabled independently. The editor uses a
-sample damage report for this preset.
+damaged track. No processing rule is required. For a separate Roon marker,
+create a custom rule with the condition **ALAC status** equals `damaged`.
+Choose **Set value → Named tag**, enter `ROONTRACKTAG` and set the value to
+`ALAC Broken`. This rule works independently of the diagnostic tag.
 
 ## Share a rule or ask an agent to write one
 
@@ -104,9 +115,9 @@ than compare integers. Missing values match only the empty check.
 Each preset opens as an ordinary rule. The editor and JSON use the same
 four operations.
 
-| Operation | Use it to | Preset example |
+| Operation | Use it to | Example |
 | --- | --- | --- |
-| Set value (`set`) | Assign a literal or build a value from fields | Add a year to the album name, keep ORIGINALALBUM, or mark damaged ALAC |
+| Set value (`set`) | Assign a literal or build a value from fields | Keep the original album name in ORIGINALALBUM |
 | Text replace (`text_replace`) | Change just the matching text | Strip album suffixes or keep only the year in DATE |
 | Join list (`join`) | Combine structured entries with a separator | Change the display of multi-artist credits |
 | Remove tag (`remove_tag`) | Omit a specific text tag from a new file | Remove a tag only when the rule matches |

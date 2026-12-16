@@ -50,7 +50,13 @@ func TestAgentCheckAndCorrection(t *testing.T) {
 
 func TestCheckUsesOnlyExplicitTestInputs(t *testing.T) {
 	t.Parallel()
-	plain := Presets()[3].Document
+	plain := Document{
+		Version:    DocumentVersion,
+		Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+		Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{
+			"field": FieldTag, "tag_key": "ROONTRACKTAG", "template": "ALAC Broken", "mode": "set",
+		}}},
+	}
 	unchecked, err := Check(plain)
 	if err != nil || unchecked.Verified || unchecked.Results == nil || len(unchecked.Results) > 0 || unchecked.ErrorText() != "" {
 		t.Fatalf("unchecked: %+v %v", unchecked, err)
@@ -68,8 +74,8 @@ func TestCheckUsesOnlyExplicitTestInputs(t *testing.T) {
 	if got := r.Results[0].Actual.AfterTags; !reflect.DeepEqual(got, map[string]string{"TITLE": "Clean", "TITLESORT": "Clean"}) {
 		t.Fatalf("unexpected demo data: %#v", got)
 	}
-	base := Presets()[0].Document.Rule("strip", true)
-	draft := Presets()[1].Document.Rule("", true)
+	base := presetDocument(t, "strip_album_suffix").Rule("strip", true)
+	draft := presetDocument(t, "artist_separator").Rule("", true)
 	a, _ := Preview([]Rule{base}, PreviewInput{DraftRule: &draft, Isolated: true})
 	b, _ := Preview([]Rule{base}, PreviewInput{DraftRule: &draft})
 	if a.AfterTags["ALBUM"] != "Midnight - Single" || b.AfterTags["ALBUM"] != "Midnight" {
@@ -175,7 +181,7 @@ func TestCheckedImportIsAtomicAndKeepsIndependentTests(t *testing.T) {
 	if _, err = m.Put(ctx, "keep", RulePatch{Enabled: new(false)}); err != nil {
 		t.Fatal(err)
 	}
-	doc := Presets()[2].Document.JSON()
+	doc := presetDocument(t, "format_date_tag").JSON()
 	updated, err := m.Put(ctx, "keep", RulePatch{Document: &doc})
 	if err != nil || updated.Enabled || len(updated.Tests) != 0 || len(updated.Conditions) != 0 {
 		t.Fatalf("replacement leaked old state: %+v %v", updated, err)
@@ -188,7 +194,7 @@ func TestCheckedImportIsAtomicAndKeepsIndependentTests(t *testing.T) {
 
 func TestPreviewReportsDisabledDraftCondition(t *testing.T) {
 	t.Parallel()
-	draft := Presets()[0].Document.Rule("inactive", false)
+	draft := presetDocument(t, "strip_album_suffix").Rule("inactive", false)
 	draft.Conditions = []Condition{{Field: "album", Op: "eq", Value: "Other"}}
 	report, err := Preview(nil, PreviewInput{DraftRule: &draft, Sample: Sample{Album: "Sky - EP"}})
 	if err != nil || report.Matched == nil || *report.Matched || report.PathChanged {

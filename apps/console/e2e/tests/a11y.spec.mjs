@@ -19,7 +19,7 @@ const pages = [
   }],
   ['Settings: Rule editor', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Add rule' }), async (page) => {
     const sheet = page.getByRole('dialog');
-    await sheet.getByRole('button', { name: 'Preserve album name' }).click();
+    await sheet.getByRole('button', { name: 'Remove (feat. …) from filenames' }).click();
     await sheet.getByRole('button', { name: 'Add condition' }).click();
     await sheet.getByLabel('Condition 1 operator').selectOption('not_empty');
     await sheet.getByLabel('Add action').selectOption('join');

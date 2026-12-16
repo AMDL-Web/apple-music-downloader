@@ -5344,7 +5344,7 @@ components:
           description: Sample rate in Hz.
         title:
           type: string
-          description: Sample track title; defaults to "Midnight".
+          description: Sample track title; defaults to "Midnight (feat. Luna)".
         artist:
           type: string
           description: Sample track artist; defaults to "Artist Name".

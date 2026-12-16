@@ -14569,6 +14569,42 @@ func (msgs Messages) RuleGroupTags() string {
 	return Catalog.Format(msgs.locale, "ruleGroupTags", nil)
 }
 
+// RulePresetStripAlbumSuffix says "Remove - Single / - EP from albums"
+// in the language the app shows.
+func RulePresetStripAlbumSuffix() string {
+	return i18n.Say(func(l string) string { return In(l).RulePresetStripAlbumSuffix() })
+}
+
+// RulePresetStripAlbumSuffix says "Remove - Single / - EP from albums"
+// in the language of msgs.
+func (msgs Messages) RulePresetStripAlbumSuffix() string {
+	return Catalog.Format(msgs.locale, "rulePresetStripAlbumSuffix", nil)
+}
+
+// RulePresetYearOnly says "Keep only the year in DATE"
+// in the language the app shows.
+func RulePresetYearOnly() string {
+	return i18n.Say(func(l string) string { return In(l).RulePresetYearOnly() })
+}
+
+// RulePresetYearOnly says "Keep only the year in DATE"
+// in the language of msgs.
+func (msgs Messages) RulePresetYearOnly() string {
+	return Catalog.Format(msgs.locale, "rulePresetYearOnly", nil)
+}
+
+// RulePresetHideFeatured says "Remove (feat. …) from filenames"
+// in the language the app shows.
+func RulePresetHideFeatured() string {
+	return i18n.Say(func(l string) string { return In(l).RulePresetHideFeatured() })
+}
+
+// RulePresetHideFeatured says "Remove (feat. …) from filenames"
+// in the language of msgs.
+func (msgs Messages) RulePresetHideFeatured() string {
+	return Catalog.Format(msgs.locale, "rulePresetHideFeatured", nil)
+}
+
 // RuleProcStripAlbumSuffix says "Strip album suffix"
 // in the language the app shows.
 func RuleProcStripAlbumSuffix() string {
