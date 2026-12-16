@@ -125,6 +125,12 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("PUT /api/v1/hooks/{name}", b.putHook)
 	m.HandleFunc("DELETE /api/v1/hooks/{name}", b.deleteHook)
 	m.HandleFunc("POST /api/v1/hooks/{name}/test", b.testHook)
+	m.HandleFunc("GET /api/v1/rules", b.listRules)
+	m.HandleFunc("GET /api/v1/rules/catalog", b.ruleCatalog)
+	m.HandleFunc("PUT /api/v1/rules/order", b.reorderRules)
+	m.HandleFunc("POST /api/v1/rules/preview", b.previewRules)
+	m.HandleFunc("PUT /api/v1/rules/{id}", b.putRule)
+	m.HandleFunc("DELETE /api/v1/rules/{id}", b.deleteRule)
 	m.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"logs": []any{}})
 	})

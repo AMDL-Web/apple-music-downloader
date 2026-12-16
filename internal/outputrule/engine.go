@@ -33,6 +33,10 @@ func ValidateID(id string) error {
 	if !validRuleIDRe.MatchString(id) {
 		return InvalidError{fmt.Errorf("rule id %q must start with a letter or digit and contain only letters, digits, ., _, or - (max 64 chars)", id)}
 	}
+	switch strings.ToLower(id) {
+	case "catalog", "order", "preview":
+		return InvalidError{fmt.Errorf("rule id %q is reserved", id)}
+	}
 	return nil
 }
 

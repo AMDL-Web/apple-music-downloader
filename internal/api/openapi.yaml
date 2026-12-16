@@ -976,6 +976,156 @@ paths:
           $ref: '#/components/responses/InvalidHooksFile'
         '503':
           $ref: '#/components/responses/HooksNotEditable'
+  /api/v1/rules:
+    get:
+      tags: [System]
+      summary: List configured built-in processing rules
+      description: >-
+        Returns the ordered list of built-in synchronous processing rules
+        stored in amdl.db. An empty list means no processing rules run and
+        Apple Music metadata and paths are written verbatim.
+      operationId: listRules
+      responses:
+        '200':
+          description: Ordered processing rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RulesResponse'
+  /api/v1/rules/catalog:
+    get:
+      tags: [System]
+      summary: List built-in processing rule processors
+      description: >-
+        Returns every built-in processor supported by PUT /rules/{id},
+        grouped by kind and stage with parameter metadata for panel forms.
+      operationId: listRuleCatalog
+      responses:
+        '200':
+          description: Built-in processing rule processors in picker order.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [processors]
+                properties:
+                  processors:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RuleProcessor'
+  /api/v1/rules/order:
+    put:
+      tags: [System]
+      summary: Reorder configured processing rules
+      description: >-
+        Updates the execution order of all persisted processing rules. ids
+        must be an exact permutation of the currently configured rule ids.
+      operationId: reorderRules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleOrderWrite'
+      responses:
+        '200':
+          description: Reordered processing rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RulesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          $ref: '#/components/responses/InvalidRule'
+        '503':
+          $ref: '#/components/responses/RulesNotEditable'
+  /api/v1/rules/preview:
+    post:
+      tags: [System]
+      summary: Preview processing rule output without saving
+      description: >-
+        Evaluates the active processing rules (optionally merging a draft rule)
+        against sample track metadata and returns before/after folder paths,
+        collision fallback path, and embedded tags.
+      operationId: previewRules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RulePreviewRequest'
+      responses:
+        '200':
+          description: Evaluated before/after preview.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RulePreviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          $ref: '#/components/responses/InvalidRule'
+  /api/v1/rules/{id}:
+    put:
+      tags: [System]
+      summary: Create or update a processing rule
+      description: >-
+        Creates or updates rule id in amdl.db and atomically publishes the
+        recompiled rule pipeline for subsequent downloads. Omitted fields keep
+        their existing values when editing an existing rule.
+      operationId: updateRule
+      parameters:
+        - $ref: '#/components/parameters/RuleID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleWrite'
+      responses:
+        '200':
+          description: The normalized rule as persisted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          $ref: '#/components/responses/InvalidRule'
+        '503':
+          $ref: '#/components/responses/RulesNotEditable'
+    delete:
+      tags: [System]
+      summary: Delete a processing rule
+      description: Removes rule id from amdl.db so it no longer runs on subsequent downloads.
+      operationId: deleteRule
+      parameters:
+        - $ref: '#/components/parameters/RuleID'
+      responses:
+        '200':
+          description: The rule has been removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: deleted
+        '404':
+          $ref: '#/components/responses/RuleNotFound'
+        '503':
+          $ref: '#/components/responses/RulesNotEditable'
   /api/v1/library-sync:
     get:
       tags: [System]
@@ -3447,6 +3597,14 @@ components:
       schema:
         type: string
       example: notify
+    RuleID:
+      name: id
+      in: path
+      required: true
+      description: Unique rule identifier (letters, digits, ., _, -; max 64 chars).
+      schema:
+        type: string
+      example: strip-album-suffix
     LoginID:
       name: login_id
       in: path
@@ -3727,6 +3885,24 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    RuleNotFound:
+      description: rule_not_found; no processing rule has this id.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InvalidRule:
+      description: invalid_rule; rule id, processor, or parameter values failed validation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RulesNotEditable:
+      description: feature_unavailable; processing rules cannot be edited in this process.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     Conflict:
       description: >-
         already_logged_in: the account is already signed in; login_pending: a
@@ -3837,6 +4013,7 @@ components:
         - account_not_found
         - catalog_not_found
         - hook_not_found
+        - rule_not_found
         - resource_not_found
         - method_not_allowed
         - job_active
@@ -3860,6 +4037,7 @@ components:
         - invalid_config
         - invalid_hook
         - invalid_hooks_file
+        - invalid_rule
         - no_urls_accepted
         - upstream_rate_limited
         - internal_error
@@ -4669,6 +4847,190 @@ components:
         error:
           type: string
           description: Present when succeeded is false; what a dispatched run would record in its hook_failed event.
+    RulesResponse:
+      type: object
+      additionalProperties: false
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/Rule'
+    Rule:
+      type: object
+      additionalProperties: false
+      required: [id, name, enabled, processor]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        enabled:
+          type: boolean
+        processor:
+          type: string
+        params:
+          type: object
+          additionalProperties:
+            type: string
+    RuleWrite:
+      type: object
+      additionalProperties: false
+      description: Create or update a processing rule; omitted fields keep existing values on update.
+      properties:
+        name:
+          type: string
+          description: Display name shown in the rules list; defaults to the processor name when omitted.
+        enabled:
+          type: boolean
+          description: Whether the rule is active.
+        processor:
+          type: string
+          description: Built-in processor id from GET /rules/catalog.
+        params:
+          type: object
+          description: Processor parameters keyed by field name.
+          additionalProperties:
+            type: string
+    RuleOrderWrite:
+      type: object
+      additionalProperties: false
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+    RuleShowWhen:
+      type: object
+      additionalProperties: false
+      required: [key, value]
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+    RuleField:
+      type: object
+      additionalProperties: false
+      required: [key, label, type]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        type:
+          type: string
+          enum: [text, choice, multi_choice]
+        placeholder:
+          type: string
+        default:
+          type: string
+        optional:
+          type: boolean
+        choices:
+          type: array
+          items:
+            type: string
+        show_when:
+          $ref: '#/components/schemas/RuleShowWhen'
+    RuleProcessor:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, kind, stage, fields]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        kind:
+          type: string
+          enum: [cleanup, tags]
+        stage:
+          type: string
+          enum: [output, tags]
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleField'
+    RulePreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          description: Sample track title; defaults to "Midnight".
+        artist:
+          type: string
+          description: Sample track artist; defaults to "Artist Name".
+        album:
+          type: string
+          description: Sample album name; defaults to "Midnight - Single".
+        album_artist:
+          type: string
+          description: Sample album artist; defaults to "Artist Name".
+        album_id:
+          type: string
+          description: Sample Apple Music album id used for collision folder preview.
+        genre:
+          type: string
+          description: Sample genre; defaults to "Pop".
+        release_date:
+          type: string
+          description: Sample release date (YYYY-MM-DD); defaults to "2026-04-12".
+        record_label:
+          type: string
+          description: Sample record label.
+        isrc:
+          type: string
+          description: Sample ISRC code.
+        upc:
+          type: string
+          description: Sample UPC barcode.
+        copyright:
+          type: string
+          description: Sample copyright line.
+        codec:
+          type: string
+          description: Sample output codec (e.g. alac, flac, aac).
+        quality:
+          type: string
+          description: Sample audio quality label (e.g. "24-bit/96 kHz").
+        alac_broken:
+          type: string
+          description: Optional ALAC damage diagnostic string to test damaged-ALAC rules.
+        draft_rule:
+          description: Optional unsaved rule merged in-place or appended for live preview.
+          $ref: '#/components/schemas/Rule'
+    RulePreviewResponse:
+      type: object
+      additionalProperties: false
+      required: [before_album_folder, after_album_folder, before_tags, after_tags, path_changed, affects_album_path]
+      properties:
+        before_album_folder:
+          type: string
+        after_album_folder:
+          type: string
+        collision_folder:
+          type: string
+        before_tags:
+          type: object
+          additionalProperties:
+            type: string
+        after_tags:
+          type: object
+          additionalProperties:
+            type: string
+        changed_tags:
+          type: array
+          items:
+            type: string
+        path_changed:
+          type: boolean
+        affects_album_path:
+          type: boolean
     LogEntry:
       type: object
       required: [sequence, time, level, message]
@@ -7726,7 +8088,7 @@ components:
         total: {type: integer, minimum: 0}
     StateDomain:
       type: string
-      enum: [accounts, config, wrapper, library_sync, hooks, stats, logs, system, upgrades]
+      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades]
       description: >-
         Control-plane state domain invalidated by a state_invalidated beacon on
         GET /downloads/events.

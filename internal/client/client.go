@@ -421,6 +421,48 @@ func (c *Client) TestHook(ctx context.Context, name string) (HookTest, error) {
 	return t, err
 }
 
+// Rules reads GET /api/v1/rules.
+func (c *Client) Rules(ctx context.Context) (Rules, error) {
+	var r Rules
+	err := c.do(ctx, http.MethodGet, "/api/v1/rules", nil, nil, &r)
+	return r, err
+}
+
+// RuleCatalog reads GET /api/v1/rules/catalog.
+func (c *Client) RuleCatalog(ctx context.Context) ([]RuleProcessor, error) {
+	var r struct {
+		Processors []RuleProcessor `json:"processors"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/rules/catalog", nil, nil, &r)
+	return r.Processors, err
+}
+
+// PutRule creates or updates a processing rule (PUT /api/v1/rules/{id}).
+func (c *Client) PutRule(ctx context.Context, id string, w RuleWrite) (Rule, error) {
+	var r Rule
+	err := c.do(ctx, http.MethodPut, "/api/v1/rules/"+url.PathEscape(id), nil, w, &r)
+	return r, err
+}
+
+// DeleteRule removes processing rule id (DELETE /api/v1/rules/{id}).
+func (c *Client) DeleteRule(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/rules/"+url.PathEscape(id), nil, nil, nil)
+}
+
+// ReorderRules updates processing rule order (PUT /api/v1/rules/order).
+func (c *Client) ReorderRules(ctx context.Context, ids []string) (Rules, error) {
+	var r Rules
+	err := c.do(ctx, http.MethodPut, "/api/v1/rules/order", nil, map[string][]string{"ids": ids}, &r)
+	return r, err
+}
+
+// PreviewRules evaluates rules against sample metadata (POST /api/v1/rules/preview).
+func (c *Client) PreviewRules(ctx context.Context, req RulePreviewRequest) (RulePreviewResponse, error) {
+	var r RulePreviewResponse
+	err := c.do(ctx, http.MethodPost, "/api/v1/rules/preview", nil, req, &r)
+	return r, err
+}
+
 // Downloads reads one page of GET /api/v1/downloads.
 func (c *Client) Downloads(ctx context.Context, q ListQuery) (DownloadList, error) {
 	var l DownloadList

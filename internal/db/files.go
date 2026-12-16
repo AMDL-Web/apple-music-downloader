@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"amdl/internal/domain"
 )
@@ -81,5 +83,70 @@ func (s *Store) HasFailedFile(ctx context.Context, kind domain.ResourceKind, own
 	var has bool
 	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = 'failed')`,
 		string(kind), ownerID).Scan(&has)
+	return has, err
+}
+
+// normalizeStoredDirPrefix converts a candidate album directory into the
+// slash-separated lowercase LIKE prefix matching stored files.path entries
+// (both POSIX '/' and Windows '\' separators).
+func (s *Store) normalizeStoredDirPrefix(dir string) string {
+	rel := storedPath(s.DownloadsDir(), dir)
+	slash := strings.TrimRight(filepath.ToSlash(filepath.Clean(rel)), "/")
+	if slash == "" || slash == "." {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(slash) + 4)
+	for _, r := range strings.ToLower(slash) {
+		if r == '\\' || r == '%' || r == '_' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteString("/%")
+	return b.String()
+}
+
+// FindAlbumDirOwner returns another album record's owner_id if any tracked
+// album file with owner_id != excludeAlbumID lives under dir (including disc
+// subfolders). Returns "" when no other album occupies dir.
+func (s *Store) FindAlbumDirOwner(ctx context.Context, dir, excludeAlbumID string) (string, error) {
+	prefix := s.normalizeStoredDirPrefix(dir)
+	if prefix == "" {
+		return "", nil
+	}
+	var ownerID string
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT owner_id FROM files
+		 WHERE owner_kind = 'album' AND owner_id <> ? AND path <> ''
+		   AND LOWER(REPLACE(path, '\', '/')) LIKE ? ESCAPE '\'
+		 LIMIT 1`,
+		excludeAlbumID, prefix,
+	).Scan(&ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return ownerID, err
+}
+
+// HasAlbumFilesInDir reports whether albumID already has at least one tracked
+// file under dir (including disc subfolders).
+func (s *Store) HasAlbumFilesInDir(ctx context.Context, albumID, dir string) (bool, error) {
+	if albumID == "" {
+		return false, nil
+	}
+	prefix := s.normalizeStoredDirPrefix(dir)
+	if prefix == "" {
+		return false, nil
+	}
+	var has bool
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT EXISTS(
+			SELECT 1 FROM files
+			WHERE owner_kind = 'album' AND owner_id = ? AND path <> ''
+			  AND LOWER(REPLACE(path, '\', '/')) LIKE ? ESCAPE '\'
+		)`,
+		albumID, prefix,
+	).Scan(&has)
 	return has, err
 }

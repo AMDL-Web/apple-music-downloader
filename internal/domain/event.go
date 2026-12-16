@@ -285,6 +285,7 @@ const (
 	StateWrapper     StateDomain = "wrapper"
 	StateLibrarySync StateDomain = "library_sync"
 	StateHooks       StateDomain = "hooks"
+	StateRules       StateDomain = "rules"
 	StateStats       StateDomain = "stats"
 	StateLogs        StateDomain = "logs"
 	StateSystem      StateDomain = "system"
@@ -299,6 +300,7 @@ var StateDomains = []StateDomain{
 	StateWrapper,
 	StateLibrarySync,
 	StateHooks,
+	StateRules,
 	StateStats,
 	StateLogs,
 	StateSystem,

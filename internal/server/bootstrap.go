@@ -17,6 +17,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/hooks"
+	"amdl/internal/outputrule"
 )
 
 type bootstrapResult struct {
@@ -35,6 +36,7 @@ type bootstrapResult struct {
 	ignoredDBKeys  []string
 	hooksCfg       hooks.Config
 	execHooks      []hooks.Entry
+	outputRules    []outputrule.Rule
 	ignoredHooks   []string
 	hookCollisions []string
 	migrationNotes []string
@@ -71,6 +73,34 @@ func (a dbHooksStore) UpsertWebhookHook(ctx context.Context, name string, entryJ
 
 func (a dbHooksStore) DeleteWebhookHook(ctx context.Context, name string) (bool, error) {
 	return a.s.DeleteWebhookHook(ctx, name)
+}
+
+type dbRulesStore struct {
+	s *db.Store
+}
+
+func (a dbRulesStore) LoadOutputRules(ctx context.Context) ([]outputrule.StoredRule, error) {
+	rows, err := a.s.LoadOutputRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]outputrule.StoredRule, len(rows))
+	for i, r := range rows {
+		out[i] = outputrule.StoredRule{ID: r.ID, Position: r.Position, RuleJSON: r.RuleJSON}
+	}
+	return out, nil
+}
+
+func (a dbRulesStore) UpsertOutputRule(ctx context.Context, id string, ruleJSON []byte) error {
+	return a.s.UpsertOutputRule(ctx, id, ruleJSON)
+}
+
+func (a dbRulesStore) DeleteOutputRule(ctx context.Context, id string) (bool, error) {
+	return a.s.DeleteOutputRule(ctx, id)
+}
+
+func (a dbRulesStore) ReorderOutputRules(ctx context.Context, ids []string) error {
+	return a.s.ReorderOutputRules(ctx, ids)
 }
 
 // bootstrapState resolves bootstrap layers, opens amdl.db, performs one-time
@@ -488,6 +518,23 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 	}
 	res.execHooks = execEntries
 	res.hooksCfg, res.hookCollisions = hooks.MergeConfig(hooksEnabled, execEntries, dbWebhooks)
+
+	storedRules, err := store.LoadOutputRules(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load processing rules from database: %w", err)
+	}
+	rules := make([]outputrule.Rule, 0, len(storedRules))
+	for _, r := range storedRules {
+		rule, err := outputrule.DecodeRule(r.RuleJSON)
+		if err != nil {
+			return nil, fmt.Errorf("decode processing rule %q from database: %w", r.ID, err)
+		}
+		if rule.ID == "" {
+			rule.ID = r.ID
+		}
+		rules = append(rules, rule)
+	}
+	res.outputRules = rules
 
 	closeOnErr = false
 	return res, nil

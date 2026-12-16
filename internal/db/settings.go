@@ -464,3 +464,110 @@ func (s *Store) ImportLegacyHooks(ctx context.Context, enabled bool, webhooks []
 	}
 	return true, nil
 }
+
+// OutputRuleRow is one persisted row in output_rules.
+type OutputRuleRow struct {
+	ID       string
+	Position int
+	RuleJSON json.RawMessage
+}
+
+// LoadOutputRules returns all persisted output_rules rows in execution order.
+func (s *Store) LoadOutputRules(ctx context.Context) ([]OutputRuleRow, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id, position, rule_json FROM output_rules ORDER BY position ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("query output_rules: %w", err)
+	}
+	defer rows.Close()
+	out := []OutputRuleRow{}
+	for rows.Next() {
+		var r OutputRuleRow
+		var raw string
+		if err := rows.Scan(&r.ID, &r.Position, &raw); err != nil {
+			return nil, fmt.Errorf("scan output_rules: %w", err)
+		}
+		r.RuleJSON = json.RawMessage(raw)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate output_rules: %w", err)
+	}
+	return out, nil
+}
+
+// UpsertOutputRule inserts or replaces one rule row in output_rules. Updating
+// preserves its position; inserting appends it after the current maximum.
+func (s *Store) UpsertOutputRule(ctx context.Context, id string, ruleJSON []byte) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin output rule upsert: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ts := formatTime(now())
+	res, err := tx.ExecContext(ctx,
+		`UPDATE output_rules SET rule_json = ?, updated_at = ? WHERE id = ?`,
+		string(ruleJSON), ts, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update output rule %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("output rule %q rows affected: %w", id, err)
+	}
+	if n == 0 {
+		var maxPos int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM output_rules`).Scan(&maxPos); err != nil {
+			return fmt.Errorf("read max output rule position: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO output_rules (id, position, rule_json, updated_at) VALUES (?, ?, ?, ?)`,
+			id, maxPos+1, string(ruleJSON), ts,
+		); err != nil {
+			return fmt.Errorf("insert output rule %q: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit output rule upsert: %w", err)
+	}
+	return nil
+}
+
+// DeleteOutputRule deletes rule id and reports whether a row was removed.
+func (s *Store) DeleteOutputRule(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM output_rules WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("delete output rule %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delete output rule %q rows affected: %w", id, err)
+	}
+	return n > 0, nil
+}
+
+// ReorderOutputRules updates every rule's position to match ids (1-based).
+func (s *Store) ReorderOutputRules(ctx context.Context, ids []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin output rule reorder: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ts := formatTime(now())
+	stmt, err := tx.PrepareContext(ctx, `UPDATE output_rules SET position = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return fmt.Errorf("prepare output rule reorder: %w", err)
+	}
+	defer stmt.Close()
+	for i, id := range ids {
+		if _, err := stmt.ExecContext(ctx, i+1, ts, id); err != nil {
+			return fmt.Errorf("reorder output rule %q: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit output rule reorder: %w", err)
+	}
+	return nil
+}

@@ -62,6 +62,9 @@ type Deps struct {
 	// Hooks writes hooks.yaml for the hook routes that change it; nil
 	// answers them 503 feature_unavailable.
 	Hooks HooksService
+	// Rules manages ordered built-in processing rules in SQLite; nil serves an
+	// empty list on GET and 503 on mutating routes.
+	Rules RulesService
 	// Restart asks the process to stop and start again (POST
 	// /system/restart); it must not block. Nil answers that route 503
 	// feature_unavailable.
@@ -102,6 +105,7 @@ type Server struct {
 	wasmConsole       WASMConsoleService
 	artistCache       *discographyCache
 	hooks             HooksService
+	rules             RulesService
 	restart           func()
 	upgrades          UpgradeService
 	// now is the clock of GET /system uptime and the GET /stats window and
@@ -160,7 +164,7 @@ func New(deps Deps) (*Server, error) {
 		logger: deps.Logger, logSystem: deps.Logging,
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
-		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks,
+		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks, rules: deps.Rules,
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
 		storageProbeSem: make(chan struct{}, 1),
@@ -230,6 +234,12 @@ func (s *Server) routes() []route {
 		{http.MethodPut, "/api/v1/hooks/{name}", h(s.updateHook)},
 		{http.MethodDelete, "/api/v1/hooks/{name}", h(s.deleteHook)},
 		{http.MethodPost, "/api/v1/hooks/{name}/test", h(s.testHook)},
+		{http.MethodGet, "/api/v1/rules", h(s.listRules)},
+		{http.MethodGet, "/api/v1/rules/catalog", h(s.listRuleCatalog)},
+		{http.MethodPut, "/api/v1/rules/order", h(s.reorderRules)},
+		{http.MethodPost, "/api/v1/rules/preview", h(s.previewRules)},
+		{http.MethodPut, "/api/v1/rules/{id}", h(s.updateRule)},
+		{http.MethodDelete, "/api/v1/rules/{id}", h(s.deleteRule)},
 		{http.MethodGet, "/api/v1/accounts", h(s.listAccounts)},
 		{http.MethodPatch, "/api/v1/accounts/{account_id}", h(s.updateAccount)},
 		{http.MethodDelete, "/api/v1/accounts/{account_id}", h(s.deleteAccount)},

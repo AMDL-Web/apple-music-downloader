@@ -34,6 +34,7 @@ import (
 	"amdl/internal/librarysync"
 	"amdl/internal/logging"
 	"amdl/internal/media"
+	"amdl/internal/outputrule"
 	"amdl/internal/sysproc"
 	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
@@ -340,6 +341,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer cancelHTTPHandlers()
 	var activeHTTPHandlers sync.WaitGroup
 	hooksEditor := hooks.NewEditor(dbHooksStore{s: store}, boot.execHooks, hookDispatcher)
+	rulesManager, err := outputrule.NewManager(dbRulesStore{s: store}, boot.outputRules)
+	if err != nil {
+		return fmt.Errorf("initialize processing rules: %w", err)
+	}
 	upgradeManager := upgrade.NewManager(
 		store,
 		logSystem.Logger.With("component", "upgrade"),
@@ -410,7 +415,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return api.RuntimePressure{Pressure: downloader.PressureSnapshot(), Catalog: catalog.PressureSnapshot()}
 		},
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
-		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor,
+		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor, Rules: rulesManager,
 		Upgrades:          upgradeManager,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {

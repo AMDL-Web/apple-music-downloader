@@ -43,6 +43,7 @@ var migrations = []migrationStep{
 	{11, 12, migrateTo12}, // persisted codec_fallback JSON on run_items and files + backfill from codec_fallback events
 	{12, 13, migrateTo13}, // runtime_config, config_meta, webhook_hooks tables for SQLite SSOT
 	{13, 14, migrateTo14}, // accounts.enabled per-account master switch
+	{14, 15, migrateTo15}, // output_rules table for built-in synchronous processing rules
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

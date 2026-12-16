@@ -522,6 +522,7 @@ var idempotent = map[string]bool{
 	"pause_resource": true, "resume_resource": true,
 	"delete_library_pending": true, "reset_library_sync": true,
 	"set_hooks_enabled": true, "delete_hook": true,
+	"reorder_rules": true, "delete_rule": true,
 	"cancel_migration": true, "dismiss_migration": true,
 }
 
@@ -598,6 +599,11 @@ var paramDescriptions = map[string]string{
 	"set_hooks_enabled.enabled":                  "Set true to enable job hooks globally, or false to disable every hook.",
 	"set_hook.type":                              "Hook type; only \"webhook\" can be created or edited through the API.",
 	"set_hook.enabled":                           "Set true to enable this hook or false to disable it; omit to keep the current value.",
+	"set_rule.enabled":                           "Set true to enable this processing rule or false to disable it; omit to keep the current value.",
+	"set_rule.processor":                         "Built-in processor id from list_rule_catalog (e.g. strip_album_suffix, text_replace, format_date_tag, tag_on_alac_damage, map_tag).",
+	"set_rule.params":                            "Processor parameters keyed by field name from list_rule_catalog.",
+	"reorder_rules.ids":                          "Ordered list containing every configured rule id exactly once.",
+	"preview_rules.draft_rule":                   "Optional unsaved rule merged in-place or appended for live preview.",
 }
 
 const storefrontRef = "A two-letter storefront such as us or jp. Valid values are the regions of the logged-in accounts (the region of each account in list_accounts); omit it for the default account's region. Search in another region to find what its catalog has; each hit's url carries that storefront."

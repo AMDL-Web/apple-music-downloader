@@ -427,6 +427,87 @@ type HookTest struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// Rules is the RulesResponse schema.
+type Rules struct {
+	Rules []Rule `json:"rules"`
+}
+
+// Rule is the Rule schema: one ordered built-in processing rule.
+type Rule struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Enabled   bool              `json:"enabled"`
+	Processor string            `json:"processor"`
+	Params    map[string]string `json:"params,omitempty"`
+}
+
+// RuleWrite is the RuleWrite schema for PUT /api/v1/rules/{id}.
+type RuleWrite struct {
+	Name      *string           `json:"name,omitempty"`
+	Enabled   *bool             `json:"enabled,omitempty"`
+	Processor *string           `json:"processor,omitempty"`
+	Params    map[string]string `json:"params,omitempty"`
+}
+
+// RuleShowWhen is the RuleShowWhen schema.
+type RuleShowWhen struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// RuleField is the RuleField schema.
+type RuleField struct {
+	Key         string        `json:"key"`
+	Label       string        `json:"label"`
+	Type        string        `json:"type"`
+	Placeholder string        `json:"placeholder,omitempty"`
+	Default     string        `json:"default,omitempty"`
+	Optional    bool          `json:"optional,omitempty"`
+	Choices     []string      `json:"choices,omitempty"`
+	ShowWhen    *RuleShowWhen `json:"show_when,omitempty"`
+}
+
+// RuleProcessor is the RuleProcessor schema returned by GET /api/v1/rules/catalog.
+type RuleProcessor struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Kind        string      `json:"kind"`
+	Stage       string      `json:"stage"`
+	Fields      []RuleField `json:"fields"`
+}
+
+// RulePreviewRequest is the RulePreviewRequest schema for POST /api/v1/rules/preview.
+type RulePreviewRequest struct {
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Album       string `json:"album,omitempty"`
+	AlbumArtist string `json:"album_artist,omitempty"`
+	AlbumID     string `json:"album_id,omitempty"`
+	Genre       string `json:"genre,omitempty"`
+	ReleaseDate string `json:"release_date,omitempty"`
+	RecordLabel string `json:"record_label,omitempty"`
+	ISRC        string `json:"isrc,omitempty"`
+	UPC         string `json:"upc,omitempty"`
+	Copyright   string `json:"copyright,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	Quality     string `json:"quality,omitempty"`
+	ALACBroken  string `json:"alac_broken,omitempty"`
+	DraftRule   *Rule  `json:"draft_rule,omitempty"`
+}
+
+// RulePreviewResponse is the RulePreviewResponse schema.
+type RulePreviewResponse struct {
+	BeforeAlbumFolder string            `json:"before_album_folder"`
+	AfterAlbumFolder  string            `json:"after_album_folder"`
+	CollisionFolder   string            `json:"collision_folder,omitempty"`
+	BeforeTags        map[string]string `json:"before_tags"`
+	AfterTags         map[string]string `json:"after_tags"`
+	ChangedTags       []string          `json:"changed_tags,omitempty"`
+	PathChanged       bool              `json:"path_changed"`
+	AffectsAlbumPath  bool              `json:"affects_album_path"`
+}
+
 // ClearQueueRequest is the ClearQueueRequest schema.
 type ClearQueueRequest struct {
 	IncludeRunning bool  `json:"include_running,omitempty"`
