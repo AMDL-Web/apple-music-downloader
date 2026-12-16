@@ -30,6 +30,10 @@ func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path str
 }
 
 func (p *MP4Processor) writeMetadataWithExtras(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, alacBroken string) error {
+	return p.writeMetadataWithOptions(ctx, path, song, lyrics, cover, rg, alacBroken, 0)
+}
+
+func (p *MP4Processor) writeMetadataWithOptions(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, alacBroken string, maxFreePadding int) error {
 	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
 	artist := formatArtistList(song.ArtistName, song.Artists, p.cfg.Download.ArtistSeparator)
 	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, p.cfg.Download.ArtistSeparator)
@@ -87,7 +91,7 @@ func (p *MP4Processor) writeMetadataWithExtras(ctx context.Context, path string,
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []ammp4.TrackPicture{{Format: ammp4.ImageAuto, Data: cover}}
 	}
-	return writeMP4MetadataContext(ctx, path, tags, p.cfg.Download.DisabledTags)
+	return writeMP4MetadataContextWithPadding(ctx, path, tags, p.cfg.Download.DisabledTags, maxFreePadding)
 }
 
 // setMultiValueCustom records key as a multi-value iTunes freeform atom
