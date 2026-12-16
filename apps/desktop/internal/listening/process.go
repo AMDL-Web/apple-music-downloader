@@ -19,10 +19,11 @@ var ErrIncompatible = errors.New("incompatible player component")
 // Controls separates discrete commands from the latest volume and settings,
 // so a slow pipe cannot put a media key behind a whole slider drag.
 type Controls struct {
-	LyricLanguage string // stays in the desktop, only used for catalog and sidecar lyrics
-	Commands      <-chan Command
-	Volume        <-chan float64
-	Preferences   <-chan playeripc.AudioPreferences
+	BypassResolverCache func() bool // checked before each online resolution
+	LyricLanguage       string      // stays in the desktop, only used for catalog and sidecar lyrics
+	Commands            <-chan Command
+	Volume              <-chan float64
+	Preferences         <-chan playeripc.AudioPreferences
 }
 
 // Inspect starts the verified component without passing any library, account

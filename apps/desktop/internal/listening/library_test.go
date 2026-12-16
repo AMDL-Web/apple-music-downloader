@@ -216,13 +216,8 @@ func TestBridgeFlushesShortAudioBeforeUpstreamContinues(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	s, err := amsdk.NewSession(amsdk.SessionConfig{Playback: playback.Config{MediaUserToken: func(context.Context, bool) (string, error) { return "", errors.New("unexpected lookup") }}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	p := bridge{session: func() (*amsdk.Session, error) { return s, nil }}
-	p.streams.Store(streamKey{"123", playeripc.Stream{}.Normalized()}, &playback.Stream{URL: upstream.URL})
+	p := bridge{session: func() (*amsdk.Session, error) { return nil, errors.New("resolver changed") }}
+	p.streams.Store(streamKey{"123", playeripc.Stream{}.Normalized()}, resolvedStream{&playback.Stream{URL: upstream.URL}, upstream.Client()})
 	base, stop, err := p.listen(t.Context())
 	if err != nil {
 		t.Fatal(err)

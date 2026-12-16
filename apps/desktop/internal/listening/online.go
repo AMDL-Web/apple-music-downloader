@@ -4,6 +4,7 @@ package listening
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,13 +26,14 @@ type onlineSource struct {
 }
 
 type playbackOwner struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	scope   playback.Scope
-	dir     string
-	account *amcore.PlaybackAccount
-	session *amsdk.Session
-	edge    *cdnhttp.EdgeTransport
+	ctx       context.Context
+	cancel    context.CancelFunc
+	scope     playback.Scope
+	dir       string
+	account   *amcore.PlaybackAccount
+	session   *amsdk.Session
+	transient *amsdk.Session // new resolutions after a live clear or opt-out
+	edge      *cdnhttp.EdgeTransport
 }
 
 func (s *onlineSource) close() {
@@ -48,13 +50,29 @@ func (s *onlineSource) revokeLocked() {
 	if old := s.owner; old != nil {
 		s.owner = nil
 		old.cancel()
-		if old.session != nil {
-			_ = old.session.Close()
-		}
+		_ = old.closeSessions()
 		if old.edge != nil {
 			old.edge.CloseIdleConnections()
 		}
 	}
+}
+
+// Called with onlineSource locked. Dropping cache state should not
+// invalidate the account or interrupt the last history event.
+func (a *playbackOwner) closeSessions() error {
+	if a == nil {
+		return nil
+	}
+	var err error
+	if a.session != nil {
+		err = a.session.Close()
+		a.session = nil
+	}
+	if a.transient != nil {
+		err = errors.Join(err, a.transient.Close())
+		a.transient = nil
+	}
+	return err
 }
 
 // Refresh eligibility without binding a replacement. Only Play may do that.
@@ -93,10 +111,13 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 	if start.Cache != "" && start.CacheBytes() > 0 {
 		dir = filepath.Join(start.Cache, "resolver")
 	}
-	if s.owner != nil && s.owner.dir != dir {
-		s.revokeLocked()
-	}
 	id := b.selectionLocked()
+	if a := s.owner; a != nil && a.dir != dir {
+		if err := a.closeSessions(); err != nil {
+			return nil, err
+		}
+		a.dir = dir
+	}
 	if s.owner != nil || id == "" {
 		return s.owner, nil
 	}
@@ -122,9 +143,10 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 	return s.owner, nil
 }
 
-// The streaming bridge and opt-in history share a session. Playing a
-// download alone never opens it.
-func (b *binding) session(ctx context.Context, a *playbackOwner) (*amsdk.Session, error) {
+// Only resolving an online track needs the SDK session. A live opt-out
+// redirects new resolutions to memory while the old helper serves any
+// already open streams until the queue closes.
+func (b *binding) session(ctx context.Context, a *playbackOwner, bypassDisk bool) (*amsdk.Session, error) {
 	s := &b.online
 	s.Lock()
 	defer s.Unlock()
@@ -134,20 +156,24 @@ func (b *binding) session(ctx context.Context, a *playbackOwner) (*amsdk.Session
 	if s.owner != a || a.ctx.Err() != nil || b.ctx.Err() != nil {
 		return nil, amsdk.ErrStaleAccount
 	}
-	if a.session == nil {
+	target, dir := &a.session, a.dir
+	if bypassDisk && dir != "" {
+		target, dir = &a.transient, ""
+	}
+	if *target == nil {
 		if a.edge == nil && b.NewPlaybackTransport != nil {
 			a.edge = b.NewPlaybackTransport()
 		}
 		sess, err := amsdk.NewSession(amsdk.SessionConfig{
-			Playback: playback.Config{Scope: a.scope, API: b.Pool.Manager().AMPClient(), Hints: b.Hints, CacheDir: a.dir},
-			Helper:   amhelper.Config{Engine: a.account, Cache: a.dir, CDNTransport: a.edge},
+			Playback: playback.Config{Scope: a.scope, API: b.Pool.Manager().AMPClient(), Hints: b.Hints, CacheDir: dir},
+			Helper:   amhelper.Config{Engine: a.account, Cache: dir, CDNTransport: a.edge},
 		})
 		if err != nil {
 			return nil, err
 		}
-		a.session = sess
+		*target = sess
 	}
-	return a.session, nil
+	return *target, nil
 }
 
 // ReleasePlayer drains any session before uninstall removes its cache.
@@ -161,8 +187,13 @@ func (l *Library) ReleasePlayer() {
 // ClearResolverCache runs between queues, after the child has closed. An
 // SDK session must stop publishing plans before its files can be removed.
 func (l *Library) ClearResolverCache(cache string) error {
-	if l != nil {
-		l.ReleasePlayer()
+	if b := l.acquire(); b != nil {
+		defer b.users.Done()
+		b.online.Lock()
+		defer b.online.Unlock()
+		if err := b.online.owner.closeSessions(); err != nil {
+			return err
+		}
 	}
 	if cache == "" {
 		return nil

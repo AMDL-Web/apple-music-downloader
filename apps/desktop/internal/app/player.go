@@ -254,7 +254,10 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 			})
 			return
 		}
-		controls := listening.Controls{Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language}
+		controls := listening.Controls{
+			Commands: s.commands, Volume: s.volume, Preferences: s.preferences, LyricLanguage: language,
+			BypassResolverCache: s.clearResolver.Load,
+		}
 		err := lib.Play(ctx, playerinstall.Path(data), start, controls, func(st listening.Status) {
 			post(func() {
 				before := p.State.Peek()

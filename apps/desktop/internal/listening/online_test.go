@@ -62,7 +62,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	// Simultaneous opens at a queue boundary must share just one helper.
 	for range 8 {
 		wg.Go(func() {
-			if _, err := b.session(ctx, owner); err != nil {
+			if _, err := b.session(ctx, owner, false); err != nil {
 				t.Error(err)
 			}
 		})
@@ -77,14 +77,14 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if err != nil || again != owner {
 		t.Fatalf("queue switch discarded the login: %v", err)
 	}
-	if got, err := b.session(t.Context(), again); err != nil || got != first || !got.Ready() {
+	if got, err := b.session(t.Context(), again, false); err != nil || got != first || !got.Ready() {
 		t.Fatalf("second queue did not reuse the helper: %v", err)
 	}
 	b.Pool.SetSchedulingExcluded([]string{"first"})
 	if owner.ctx.Err() == nil || first.Ready() {
 		t.Fatal("disabled account still playing")
 	}
-	if _, err := b.session(t.Context(), owner); !errors.Is(err, amsdk.ErrStaleAccount) {
+	if _, err := b.session(t.Context(), owner, false); !errors.Is(err, amsdk.ErrStaleAccount) {
 		t.Fatalf("revoked queue regained access: %v", err)
 	}
 	if opened.Load() != 1 {
@@ -94,7 +94,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if err != nil || second == nil || second.scope.AccountID != "second" {
 		t.Fatalf("second login: %v", err)
 	}
-	s, err := b.session(t.Context(), second)
+	s, err := b.session(t.Context(), second, false)
 	if err != nil || s == first {
 		t.Fatalf("second login session: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if err != nil || restored == nil {
 		t.Fatal(err)
 	}
-	s, err = b.session(t.Context(), restored)
+	s, err = b.session(t.Context(), restored, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
 	if err != nil || last == nil {
 		t.Fatal(err)
 	}
-	s, err = b.session(t.Context(), last)
+	s, err = b.session(t.Context(), last, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestOnlineSessionHonorsDiskOptOutAcrossQueues(t *testing.T) {
 		if err != nil || owner == nil {
 			t.Fatal(err)
 		}
-		s, err := b.session(t.Context(), owner)
+		s, err := b.session(t.Context(), owner, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,7 @@ func TestOnlineDetachFencesFirstOpen(t *testing.T) {
 			}
 			defer active.users.Done()
 			<-start
-			if _, err := active.session(t.Context(), owner); err != nil && !errors.Is(err, amsdk.ErrStaleAccount) {
+			if _, err := active.session(t.Context(), owner, false); err != nil && !errors.Is(err, amsdk.ErrStaleAccount) {
 				t.Errorf("open raced with detach: %v", err)
 			}
 		})
@@ -208,5 +208,46 @@ func TestOnlineDetachFencesFirstOpen(t *testing.T) {
 	if active := lib.acquire(); active != nil {
 		active.users.Done()
 		t.Fatal("detached library still available")
+	}
+}
+
+func TestOnlineCacheOptOutDuringQueue(t *testing.T) {
+	t.Parallel()
+	lib, b, _, opened := offlineLibrary(t)
+	start := Start{Cache: t.TempDir()}
+	owner, err := b.selectAccount(start)
+	if err != nil || owner == nil {
+		t.Fatal(err)
+	}
+	current, err := b.session(t.Context(), owner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.NoteAudio("123", []string{"lossless"})
+	dir := filepath.Join(start.Cache, "resolver")
+	if _, err := os.Stat(current.Scope().Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the test files so any subsequent write is visible.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	next, err := b.session(t.Context(), owner, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.NoteAudio("456", []string{"lossless"})
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("next track wrote metadata after disk cache was disabled")
+	}
+	again, err := b.session(t.Context(), owner, true)
+	if err != nil || again != next || opened.Load() != 1 || !current.Ready() {
+		t.Fatalf("queue interrupted or transport recreated: %v", err)
+	}
+	if err := lib.ClearResolverCache(start.Cache); err != nil {
+		t.Fatal(err)
+	}
+	if current.Ready() || next.Ready() || owner.ctx.Err() != nil {
+		t.Fatal("cache cleanup must close both resolvers without revoking the account")
 	}
 }

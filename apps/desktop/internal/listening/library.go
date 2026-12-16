@@ -77,6 +77,9 @@ func (l *Library) Attach(services server.LocalLibrary) func() {
 }
 
 func (l *Library) acquire() *binding {
+	if l == nil {
+		return nil
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.b != nil {
@@ -156,6 +159,13 @@ type streamKey struct {
 	stream playeripc.Stream
 }
 
+// Stream URLs are local to the helper that resolved them. Keep its client
+// even when subsequent tracks have switched to an in-memory resolver.
+type resolvedStream struct {
+	*playback.Stream
+	client *http.Client
+}
+
 type bridge struct {
 	log     *slog.Logger
 	allowed map[string]bool
@@ -201,7 +211,7 @@ func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
-	p.streams.Store(key, stream)
+	p.streams.Store(key, resolvedStream{stream, s.HTTPClient()})
 	meta := *stream
 	meta.URL, meta.Headers, meta.CacheScope = "", nil, ""
 	w.Header().Set("Content-Type", "application/json")
@@ -226,13 +236,7 @@ func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	st := value.(*playback.Stream)
-	s, err := p.session()
-	if err != nil {
-		p.failure("session", err)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
+	st := value.(resolvedStream)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, st.URL, nil)
 	if err != nil {
 		p.failure("stream", err)
@@ -247,7 +251,7 @@ func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 			req.Header.Set(k, v)
 		}
 	}
-	res, err := s.HTTPClient().Do(req)
+	res, err := st.client.Do(req)
 	if err != nil {
 		p.failure("audio", err)
 		w.WriteHeader(http.StatusBadGateway)
@@ -330,7 +334,7 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 		defer context.AfterFunc(owner.ctx, cancel)()
 		start.Scope = owner.scope.Key()
 		p := bridge{log: l.Log, allowed: allowed, session: func() (*amsdk.Session, error) {
-			return b.session(ctx, owner)
+			return b.session(ctx, owner, commands.BypassResolverCache != nil && commands.BypassResolverCache())
 		}}
 		base, closeBridge, err := p.listen(ctx)
 		if err != nil {
