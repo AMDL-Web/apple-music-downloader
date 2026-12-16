@@ -45,8 +45,11 @@ func fieldValue(key string, current OutputMetadata, ctx TagContext) string {
 	case "genre":
 		return current.Genre
 	case "release_year":
-		v, _ := formatDateValue(raw.ReleaseDate, "YYYY")
-		return v
+		v := strings.TrimSpace(raw.ReleaseDate)
+		if len(v) >= 4 && isDigits(v[:4]) {
+			return v[:4]
+		}
+		return ""
 	case "release_date":
 		return raw.ReleaseDate
 	case "album_id":
@@ -234,10 +237,40 @@ func (t valueTemplate) expand(current OutputMetadata, ctx TagContext) string {
 	return strings.TrimSpace(b.String())
 }
 
-func compileArtistSeparator(p map[string]string) (compiledProcessor, error) {
+// Joining list items preserves their boundaries. In-place joins only change
+// display text and leave the sort key and original multi-value tags intact.
+func compileJoin(p map[string]string) (compiledProcessor, error) {
 	sep := p["separator"]
-	if len(sep) > 32 || strings.ContainsFunc(sep, func(r rune) bool { return r < 0x20 || r == 0x7f || strings.ContainsRune(`/\<>:"|?*`, r) }) {
-		return compiledProcessor{}, fmt.Errorf("separator: must be at most 32 bytes without reserved filename or control characters")
+	named := p["field"] == FieldTag
+	if len(sep) > 32 || strings.ContainsFunc(sep, func(r rune) bool { return r < 0x20 || r == 0x7f || !named && strings.ContainsRune(`/\<>:"|?*`, r) }) {
+		return compiledProcessor{}, fmt.Errorf("separator: use at most 32 bytes and no control characters or reserved filename characters in output fields")
+	}
+	join := func(items []string) string {
+		if len(items) == 0 {
+			return ""
+		}
+		size := 0
+		for i, v := range items {
+			size += len(v)
+			if i > 0 {
+				size += len(sep)
+			}
+			if size > maxValueBytes {
+				return ""
+			}
+		}
+		return strings.Join(items, sep)
+	}
+	if named {
+		source := p["source"]
+		return compileValue(p, func(_ string, _ OutputMetadata, ctx TagContext) (string, bool) {
+			items := ctx.Raw.Artists
+			if source == "album_artist" {
+				items = ctx.Raw.AlbumArtists
+			}
+			v := join(items)
+			return v, v != ""
+		})
 	}
 	targets := parseMultiChoice(p["targets"])
 	song, album := slices.Contains(targets, "artist"), slices.Contains(targets, "album_artist")
@@ -248,95 +281,22 @@ func compileArtistSeparator(p map[string]string) (compiledProcessor, error) {
 				return
 			}
 			if song && len(m.Artists) > 1 {
-				m.Artist = strings.Join(m.Artists, sep)
+				if v := join(m.Artists); v != "" {
+					m.Artist = v
+				}
 			}
 			if album && len(m.AlbumArtists) > 1 {
-				m.AlbumArtist = strings.Join(m.AlbumArtists, sep)
-			}
-		}}, nil
-}
-
-func compileTemplate(p map[string]string) (compiledProcessor, error) {
-	tpl, err := parseTemplate(p["template"], true)
-	if err != nil {
-		return compiledProcessor{}, fmt.Errorf("template: %w", err)
-	}
-	field := p["field"]
-	paths, tags := p["apply_to"] != ApplyTags && field != "genre", p["apply_to"] != ApplyPaths
-	if !paths && !tags {
-		return compiledProcessor{}, fmt.Errorf("apply_to: genre is only available in tags")
-	}
-	album := paths && (field == "album" || field == "album_artist")
-	if album {
-		for _, part := range tpl {
-			if trackOnly(strings.TrimSuffix(part.field, "_raw")) {
-				return compiledProcessor{}, fmt.Errorf("template: {%s} varies by track and cannot name an album folder", part.field)
-			}
-		}
-	}
-	return compiledProcessor{stage: StageOutput, affectsPaths: paths, affectsTags: tags, affectsAlbum: album,
-		applyOutput: func(m *OutputMetadata, raw OutputMetadata, forPaths bool) {
-			if forPaths && !paths || !forPaths && !tags {
-				return
-			}
-			value := tpl.expand(*m, TagContext{Raw: raw})
-			if value == "" {
-				return
-			}
-			switch field {
-			case "album":
-				m.Album = value
-			case "title":
-				m.Title = value
-			case "artist":
-				rewriteCredit(&m.Artist, &m.ArtistSort, &m.Artists, value)
-			case "album_artist":
-				rewriteCredit(&m.AlbumArtist, &m.AlbumArtistSort, &m.AlbumArtists, value)
-			case "genre":
-				m.Genre = value
+				if v := join(m.AlbumArtists); v != "" {
+					m.AlbumArtist = v
+				}
 			}
 		}}, nil
 }
 
 func trackOnly(field string) bool { return slices.Contains(TrackFields, field) }
 
-func compileWriteTag(p map[string]string) (compiledProcessor, error) {
-	key, mode := strings.TrimSpace(p["tag_key"]), p["mode"]
-	if err := validateTagKey(key); err != nil {
-		return compiledProcessor{}, fmt.Errorf("tag_key: %w", err)
-	}
-	tpl, err := parseTemplate(p["template"], false)
-	if err != nil {
-		return compiledProcessor{}, fmt.Errorf("template: %w", err)
-	}
-	return compiledProcessor{stage: StageTags, affectsTags: true, applyTags: func(tags *TagSet, ctx TagContext) {
-		existing := tags.Get(key)
-		if mode == "if_empty" && existing != "" {
-			return
-		}
-		current := OutputMetadata{Album: tags.Album, Artist: tags.Artist, AlbumArtist: tags.AlbumArtist, Title: tags.Title, Genre: tags.Genre}
-		ctx.ReleaseDate, ctx.TrackReleaseDate = tags.Date, tags.Get("RELEASETIME")
-		ctx.Copyright = tags.Copyright
-		ctx.RecordLabel, ctx.ISRC, ctx.UPC = tags.Get("LABEL"), tags.Get("ISRC"), tags.Get("UPC")
-		val := tpl.expand(current, ctx)
-		if val == "" {
-			return
-		}
-		if mode == "append" && existing != "" {
-			if len(existing)+2+len(val) > maxValueBytes || containsSemicolonToken(existing, val) {
-				return
-			}
-			val = existing + "; " + val
-		}
-		tags.Set(key, val)
-	}}, nil
-}
-
 func compileRemoveTag(p map[string]string) (compiledProcessor, error) {
 	key := strings.TrimSpace(p["tag_key"])
-	if err := validateTagKey(key); err != nil {
-		return compiledProcessor{}, fmt.Errorf("tag_key: %w", err)
-	}
 	return compiledProcessor{stage: StageTags, affectsTags: true, applyTags: func(t *TagSet, _ TagContext) {
 		t.Set(key, "")
 		t.Removed = append(t.Removed, strings.ToUpper(key))

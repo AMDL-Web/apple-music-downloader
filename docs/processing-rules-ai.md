@@ -66,8 +66,8 @@ middle intact.
       "field": "album", "apply_to": "both", "match_mode": "regex",
       "pattern": "( - (Single|EP))+$", "replacement": ""
     }},
-    {"processor": "write_tag", "params": {
-      "tag_key": "ORIGINALALBUM", "template": "{album_raw}", "mode": "if_empty"
+    {"processor": "set", "params": {
+      "field": "tag", "tag_key": "ORIGINALALBUM", "template": "{album_raw}", "mode": "if_empty"
     }}
   ],
   "tests": [
@@ -104,10 +104,20 @@ middle intact.
 - Operators · `eq`, `ne`, `contains`, `prefix`, `suffix`, `regex`, `empty`, `not_empty`, `gt`, `lt`
 - Text comparisons are case sensitive. `gt` and `lt` use base-10 integers.
   Regexes use Go syntax, up to 256 bytes. Escape backslashes in JSON.
-- Each action has a `processor` and a string-to-string `params` object. Omit
-  parameters to use the indicated defaults. Output actions must precede tag
-  actions. Across rules all output actions run first, then all tag actions.
-  Each stage follows list order. Paths and tags have separate current values.
+- Use just four operations. `set` builds a whole value, `text_replace`
+  edits matching text, `join` combines a structured list, and `remove_tag`
+  explicitly omits a tag. Preset names are never processor IDs.
+- Each action has a `processor` and a string-to-string `params` object.
+  Omit parameters to use the indicated defaults. Use only the keys for
+  the chosen destination. In particular, omit `apply_to` for a named tag.
+- With `field: "tag"`, specify `tag_key`. This edits one final tag after
+  verification. `remove_tag` always runs here and needs just `tag_key`.
+  All other targets edit output fields before path expansion and tag
+  construction. For example, changing `album` with `apply_to: "tags"`
+  affects both ALBUM and ALBUMSORT. Targeting tag ALBUM affects only ALBUM.
+- Put output actions before final tag actions. Across rules, all output
+  actions run first, then all tag actions. Each stage follows list order.
+  Paths and tags have separate current values.
 - Output actions can use only output fields in conditions and templates.
   An album folder cannot depend on track fields (`artist`, `artist_count`, `title`, `genre`), including
   their raw forms. Use `apply_to: "tags"` for track-dependent album edits.
@@ -120,10 +130,23 @@ middle intact.
   more than 64 KiB in one field leave its previous value unchanged.
 - Output template fields · `album`, `title`, `artist`, `album_artist`, `genre`, `release_year`, `release_date`, `album_id`, `artist_count`, `album_artist_count`, `album_raw`, `title_raw`, `artist_raw`, `album_artist_raw`, `genre_raw`
 - Additional tag template fields · `codec`, `quality`, `alac_broken`, `alac_status`, `bad_frames`, `bit_depth`, `sample_rate`, `label`, `isrc`, `upc`, `composer`, `alac_frames`, `alac_format`, `copyright`, `date`, `release_time`
-- Structured artist lists are authoritative. Joining them never splits a
-  band name. An explicit rewrite takes precedence over a later join.
-- `write_tag` can set, append a distinct semicolon-separated value or write
-  only if empty. Use `remove_tag` for explicit removal. Tag keys are 1–64
+- `join` with `field: "source"` formats each selected display field only
+  when it has multiple credits. It preserves earlier explicit rewrites,
+  sort names and multi-value tags. To write a separate credit tag, use
+  `field: "tag"`, `source: "artist"` or `"album_artist"` and `tag_key`.
+  This uses the original list, including a single credit. Never split a
+  display string. Separators are at most 32 bytes without control characters.
+  Reserved filename characters such as `/` are allowed only for named tags.
+- `set` on a named tag can replace it, append a distinct semicolon-separated
+  value or write only if empty. `text_replace` reads the current value.
+  For a named tag, `on_empty: "original"` can use its value before tag
+  actions if it is now empty. A missing match or empty result leaves the
+  tag alone. Use `remove_tag` for explicit removal.
+- For a year-only DATE, use `text_replace` with `field: "tag"`,
+  `tag_key: "DATE"`, `match_mode: "regex"`, `pattern: "(?s)^\\s*([0-9]{4}).*$"`
+  and `replacement: "$1"`. This preserves RELEASETIME. To keep up to a month
+  or day, add `(-[0-9]{2})?` or `(-[0-9]{2}){0,2}` inside the first capture.
+- Tag keys are 1–64
   ASCII letters, digits, spaces, underscores or hyphens. The following
   keys and `REPLAYGAIN_` names are managed by AMDL and cannot be edited
   as text tags · `ALACBROKEN`, `ALBUMARTISTS`, `ALBUMID`, `ARTISTID`, `ARTISTS`, `COMPILATION`, `DISCNUMBER`, `DISCTOTAL`, `EXPLICIT`, `ITUNESADVISORY`, `ITUNESALBUMID`, `ITUNESARTISTID`, `ITUNESCATALOGID`, `LYRICS`, `MEDIA_TYPE`, `SONGID`, `TOTALDISCS`, `TOTALTRACKS`, `TRACKNUMBER`, `TRACKTOTAL`, `UNSYNCEDLYRICS`
@@ -131,49 +154,42 @@ middle intact.
 
 ## Available actions
 
-### `text_replace` (output)
+### `set` (target)
 
-Clean or replace text in output metadata fields using literal or RE2 regex matching.
+Assign a literal or a template result to a field or a named tag.
 
-- `field` · `album`, `title`, `artist`, `album_artist`, `genre` · default `"album"`
-- `apply_to` · `both`, `tags`, `paths` · default `"both"`
+- `field` · `album`, `title`, `artist`, `album_artist`, `genre`, `tag` · default `"album"`
+- `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`
+- `tag_key` · only when `field = tag` · required
+- `template` · required
+- `mode` · only when `field = tag` · `set`, `append`, `if_empty` · default `"set"`
+
+### `text_replace` (target)
+
+Replace matching text in one field or named tag. Regex replacement supports $1 and ${name}.
+
+- `field` · `album`, `title`, `artist`, `album_artist`, `genre`, `tag` · default `"album"`
+- `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`
+- `tag_key` · only when `field = tag` · required
 - `match_mode` · `suffix`, `prefix`, `literal`, `regex` · default `"suffix"`
 - `pattern` · required
 - `replacement` · default `""`
+- `on_empty` · only when `field = tag` · `skip`, `original` · default `"skip"`
 
-### `format_date_tag` (tags)
+### `join` (target)
 
-Shorten embedded DATE tags for legacy players while preserving RELEASETIME.
+Join structured list items in place or into a named tag. Never split a display string.
 
-- `format` · `YYYY`, `YYYY-MM`, `YYYY-MM-DD` · default `"YYYY"`
-
-### `artist_separator` (output)
-
-Join structured artist credits without splitting band names.
-
-- `targets` · comma-separated choices · `artist`, `album_artist` · default `"artist,album_artist"`
+- `field` · `source`, `tag` · default `"source"`
+- `targets` · only when `field = source` · comma-separated choices · `artist`, `album_artist` · default `"artist,album_artist"`
+- `source` · only when `field = tag` · `artist`, `album_artist` · default `"artist"`
 - `separator` · default `"; "`
-- `apply_to` · `both`, `tags`, `paths` · default `"both"`
-
-### `template` (output)
-
-Combine source and current values in a naming template.
-
-- `field` · `album`, `title`, `artist`, `album_artist`, `genre` · default `"album"`
-- `template` · default `"{album} [{release_year}]"`
-- `apply_to` · `both`, `tags`, `paths` · default `"both"`
-
-### `write_tag` (tags)
-
-Write or append a value built from track and audio fields.
-
-- `tag_key` · default `"ORIGINALALBUM"`
-- `template` · default `"{album_raw}"`
-- `mode` · `set`, `append`, `if_empty` · default `"set"`
+- `tag_key` · only when `field = tag` · required
+- `apply_to` · only when `field = source` · `both`, `tags`, `paths` · default `"both"`
 
 ### `remove_tag` (tags)
 
-Omit a text tag from new output files.
+Explicitly omit a text tag from the file.
 
 - `tag_key` · required
 

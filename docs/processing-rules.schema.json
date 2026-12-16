@@ -7,62 +7,208 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "Clean or replace text in output metadata fields using literal or RE2 regex matching.",
+            "description": "Assign a literal or a template result to a field or a named tag.",
             "properties": {
               "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "apply_to": {
-                    "default": "both",
-                    "enum": [
-                      "both",
-                      "tags",
-                      "paths"
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "apply_to": {
+                        "default": "both",
+                        "enum": [
+                          "both",
+                          "tags",
+                          "paths"
+                        ],
+                        "minLength": 1,
+                        "title": "Apply to",
+                        "type": "string"
+                      },
+                      "field": {
+                        "default": "album",
+                        "enum": [
+                          "album",
+                          "title",
+                          "artist",
+                          "album_artist",
+                          "genre"
+                        ],
+                        "minLength": 1,
+                        "title": "Target",
+                        "type": "string"
+                      },
+                      "template": {
+                        "minLength": 1,
+                        "title": "Template",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "template"
                     ],
-                    "minLength": 1,
-                    "title": "Apply to",
-                    "type": "string"
+                    "type": "object"
                   },
-                  "field": {
-                    "default": "album",
-                    "enum": [
-                      "album",
-                      "title",
-                      "artist",
-                      "album_artist",
-                      "genre"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "const": "tag"
+                      },
+                      "mode": {
+                        "default": "set",
+                        "enum": [
+                          "set",
+                          "append",
+                          "if_empty"
+                        ],
+                        "minLength": 1,
+                        "title": "Write mode",
+                        "type": "string"
+                      },
+                      "tag_key": {
+                        "minLength": 1,
+                        "title": "Tag key",
+                        "type": "string"
+                      },
+                      "template": {
+                        "minLength": 1,
+                        "title": "Template",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "tag_key",
+                      "template"
                     ],
-                    "minLength": 1,
-                    "title": "Field",
-                    "type": "string"
-                  },
-                  "match_mode": {
-                    "default": "suffix",
-                    "enum": [
-                      "suffix",
-                      "prefix",
-                      "literal",
-                      "regex"
-                    ],
-                    "minLength": 1,
-                    "title": "Match mode",
-                    "type": "string"
-                  },
-                  "pattern": {
-                    "minLength": 1,
-                    "title": "Pattern",
-                    "type": "string"
-                  },
-                  "replacement": {
-                    "default": "",
-                    "title": "Replacement",
-                    "type": "string"
+                    "type": "object"
                   }
-                },
-                "required": [
-                  "pattern"
-                ],
-                "type": "object"
+                ]
+              },
+              "processor": {
+                "const": "set"
+              }
+            },
+            "required": [
+              "processor",
+              "params"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace matching text in one field or named tag. Regex replacement supports $1 and ${name}.",
+            "properties": {
+              "params": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "apply_to": {
+                        "default": "both",
+                        "enum": [
+                          "both",
+                          "tags",
+                          "paths"
+                        ],
+                        "minLength": 1,
+                        "title": "Apply to",
+                        "type": "string"
+                      },
+                      "field": {
+                        "default": "album",
+                        "enum": [
+                          "album",
+                          "title",
+                          "artist",
+                          "album_artist",
+                          "genre"
+                        ],
+                        "minLength": 1,
+                        "title": "Target",
+                        "type": "string"
+                      },
+                      "match_mode": {
+                        "default": "suffix",
+                        "enum": [
+                          "suffix",
+                          "prefix",
+                          "literal",
+                          "regex"
+                        ],
+                        "minLength": 1,
+                        "title": "Match mode",
+                        "type": "string"
+                      },
+                      "pattern": {
+                        "minLength": 1,
+                        "title": "Pattern",
+                        "type": "string"
+                      },
+                      "replacement": {
+                        "default": "",
+                        "title": "Replacement",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "pattern"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "const": "tag"
+                      },
+                      "match_mode": {
+                        "default": "suffix",
+                        "enum": [
+                          "suffix",
+                          "prefix",
+                          "literal",
+                          "regex"
+                        ],
+                        "minLength": 1,
+                        "title": "Match mode",
+                        "type": "string"
+                      },
+                      "on_empty": {
+                        "default": "skip",
+                        "enum": [
+                          "skip",
+                          "original"
+                        ],
+                        "minLength": 1,
+                        "title": "If tag is empty",
+                        "type": "string"
+                      },
+                      "pattern": {
+                        "minLength": 1,
+                        "title": "Pattern",
+                        "type": "string"
+                      },
+                      "replacement": {
+                        "default": "",
+                        "title": "Replacement",
+                        "type": "string"
+                      },
+                      "tag_key": {
+                        "minLength": 1,
+                        "title": "Tag key",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "tag_key",
+                      "pattern"
+                    ],
+                    "type": "object"
+                  }
+                ]
               },
               "processor": {
                 "const": "text_replace"
@@ -76,27 +222,87 @@
           },
           {
             "additionalProperties": false,
-            "description": "Shorten embedded DATE tags for legacy players while preserving RELEASETIME.",
+            "description": "Join structured list items in place or into a named tag. Never split a display string.",
             "properties": {
               "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "format": {
-                    "default": "YYYY",
-                    "enum": [
-                      "YYYY",
-                      "YYYY-MM",
-                      "YYYY-MM-DD"
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "apply_to": {
+                        "default": "both",
+                        "enum": [
+                          "both",
+                          "tags",
+                          "paths"
+                        ],
+                        "minLength": 1,
+                        "title": "Apply to",
+                        "type": "string"
+                      },
+                      "field": {
+                        "default": "source",
+                        "enum": [
+                          "source"
+                        ],
+                        "minLength": 1,
+                        "title": "Target",
+                        "type": "string"
+                      },
+                      "separator": {
+                        "default": "; ",
+                        "minLength": 1,
+                        "title": "Separator",
+                        "type": "string"
+                      },
+                      "targets": {
+                        "default": "artist,album_artist",
+                        "description": "Comma-separated selection of artist, album_artist",
+                        "minLength": 1,
+                        "title": "Lists",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "const": "tag"
+                      },
+                      "separator": {
+                        "default": "; ",
+                        "minLength": 1,
+                        "title": "Separator",
+                        "type": "string"
+                      },
+                      "source": {
+                        "default": "artist",
+                        "enum": [
+                          "artist",
+                          "album_artist"
+                        ],
+                        "minLength": 1,
+                        "title": "List",
+                        "type": "string"
+                      },
+                      "tag_key": {
+                        "minLength": 1,
+                        "title": "Tag key",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "tag_key"
                     ],
-                    "minLength": 1,
-                    "title": "Date format",
-                    "type": "string"
+                    "type": "object"
                   }
-                },
-                "type": "object"
+                ]
               },
               "processor": {
-                "const": "format_date_tag"
+                "const": "join"
               }
             },
             "required": [
@@ -106,141 +312,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Join structured artist credits without splitting band names.",
-            "properties": {
-              "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "apply_to": {
-                    "default": "both",
-                    "enum": [
-                      "both",
-                      "tags",
-                      "paths"
-                    ],
-                    "minLength": 1,
-                    "title": "Apply to",
-                    "type": "string"
-                  },
-                  "separator": {
-                    "default": "; ",
-                    "minLength": 1,
-                    "title": "Separator",
-                    "type": "string"
-                  },
-                  "targets": {
-                    "default": "artist,album_artist",
-                    "description": "Comma-separated selection of artist, album_artist",
-                    "minLength": 1,
-                    "title": "Artist fields",
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              },
-              "processor": {
-                "const": "artist_separator"
-              }
-            },
-            "required": [
-              "processor"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Combine source and current values in a naming template.",
-            "properties": {
-              "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "apply_to": {
-                    "default": "both",
-                    "enum": [
-                      "both",
-                      "tags",
-                      "paths"
-                    ],
-                    "minLength": 1,
-                    "title": "Apply to",
-                    "type": "string"
-                  },
-                  "field": {
-                    "default": "album",
-                    "enum": [
-                      "album",
-                      "title",
-                      "artist",
-                      "album_artist",
-                      "genre"
-                    ],
-                    "minLength": 1,
-                    "title": "Field",
-                    "type": "string"
-                  },
-                  "template": {
-                    "default": "{album} [{release_year}]",
-                    "minLength": 1,
-                    "title": "Template",
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              },
-              "processor": {
-                "const": "template"
-              }
-            },
-            "required": [
-              "processor"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Write or append a value built from track and audio fields.",
-            "properties": {
-              "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "mode": {
-                    "default": "set",
-                    "enum": [
-                      "set",
-                      "append",
-                      "if_empty"
-                    ],
-                    "minLength": 1,
-                    "title": "Write mode",
-                    "type": "string"
-                  },
-                  "tag_key": {
-                    "default": "ORIGINALALBUM",
-                    "minLength": 1,
-                    "title": "Tag key",
-                    "type": "string"
-                  },
-                  "template": {
-                    "default": "{album_raw}",
-                    "minLength": 1,
-                    "title": "Template",
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              },
-              "processor": {
-                "const": "write_tag"
-              }
-            },
-            "required": [
-              "processor"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Omit a text tag from new output files.",
+            "description": "Explicitly omit a text tag from the file.",
             "properties": {
               "params": {
                 "additionalProperties": false,

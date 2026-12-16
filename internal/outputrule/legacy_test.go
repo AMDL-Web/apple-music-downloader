@@ -65,3 +65,48 @@ func TestLegacyRowsRoundTripThroughPortableRules(t *testing.T) {
 		})
 	}
 }
+
+// The first portable exports used six action IDs. Importing one must leave
+// the rule small enough to export again, even at the action limit.
+func TestLegacyV1DatePrecisionAndChaining(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ format, album, track, want string }{
+		{"YYYY", "2026-04-12", "2020-08-12", "2026"},
+		{"YYYY-MM", "", "2024-10-09", "2024-10"},
+		{"YYYY-MM-DD", "2024-10", "", "2024-10"},
+		{"YYYY-MM-DD", "2024-02-09T17:01:00Z", "", "2024-02-09"},
+		{"YYYY-MM", "2015", "", "2015"},
+	} {
+		d := Document{Version: 1, Actions: []Action{
+			{Processor: "artist_separator", Params: map[string]string{"separator": " + "}},
+			{Processor: "text_replace", Params: map[string]string{"field": "album", "pattern": " - EP"}},
+			{Processor: "template", Params: map[string]string{"template": "{album}!"}},
+			{Processor: "remove_tag", Params: map[string]string{"tag_key": "DATE"}},
+			{Processor: "format_date_tag", Params: map[string]string{"format": tc.format}},
+			{Processor: "write_tag", Params: map[string]string{"tag_key": "COPY", "template": "{date}"}},
+		}, Tests: []TestCase{{
+			Input:  &TestInput{Sample: Sample{ReleaseDate: tc.album, TrackReleaseDate: tc.track, Album: "Sky - EP", Artists: []string{"A", "B"}}},
+			Expect: Expectation{Tags: map[string]*string{"DATE": &tc.want, "COPY": &tc.want, "ALBUM": new("Sky!"), "ARTIST": new("A + B")}},
+		}}}
+		first, err := CheckDocument(d.JSON())
+		if err != nil || !first.Verified {
+			t.Fatalf("legacy date %v: %v %s", tc, err, first.ErrorText())
+		}
+		for _, a := range first.Document.Actions {
+			if _, ok := Find(a.Processor); !ok {
+				t.Fatalf("exported unregistered operation %+v", a)
+			}
+		}
+		again, err := CheckDocument(first.Document.JSON())
+		if err != nil || !reflect.DeepEqual(again, first) {
+			t.Fatalf("reimport changed %v: %v %s", tc, err, again.ErrorText())
+		}
+	}
+	maxed := Document{Version: 1}
+	for range 32 {
+		maxed.Actions = append(maxed.Actions, Action{Processor: "format_date_tag"})
+	}
+	if r, err := CheckDocument(maxed.JSON()); err != nil || len(r.Document.Actions) != 32 {
+		t.Fatalf("valid old document grew beyond action limit: %v", err)
+	}
+}

@@ -460,7 +460,7 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 	if value, ok := body["download"]["artist_separator"]; ok {
 		download, _ := b.config["download"].(map[string]any)
 		if !reflect.DeepEqual(value, download["artist_separator"]) {
-			writeError(w, http.StatusUnprocessableEntity, "config_key_not_mutable", "download.artist_separator moved to processing rules; edit the artist_separator rule instead")
+			writeError(w, http.StatusUnprocessableEntity, "config_key_not_mutable", "download.artist_separator moved to processing rules; edit the migrated Join list action")
 			return
 		}
 	}

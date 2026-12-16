@@ -17,7 +17,8 @@ import {
   ruleChoiceLabel,
   ruleFieldVisible,
   ruleGridCols,
-  ruleGroups,
+  tagStep,
+  orderRuleSteps,
   ruleBody,
   ruleJSON,
   visualDocument,
@@ -434,7 +435,7 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
 
 function RuleConditions({ draft, catalog, set }) {
   const { conditions, steps, match } = draft;
-  const hasOutput = steps.some((s) => s.processor.stage === 'output');
+  const hasOutput = steps.some((s) => !tagStep(s));
   const albumFolder = steps.some((s) => actionAffectsAlbumFolder({ processor: s.processor.id, params: s.params }));
   const change = (index, patch) => set({ conditions: conditions.map((c, i) => i === index ? { ...c, ...patch } : c) });
   const add = () => set({ conditions: [...conditions, { field: 'album', op: 'contains', value: '' }] });
@@ -474,7 +475,7 @@ function RuleActions({ draft, catalog, set }) {
     const processor = catalog.processors.find((p) => p.id === e.currentTarget.value);
     e.currentTarget.value = '';
     if (!processor) return;
-    const next = insertRuleStep(steps, processor, trackSpecific);
+    const next = insertRuleStep(steps, processor, trackSpecific, tagsOnly);
     const index = next.findIndex((step, i) => steps[i] !== step);
     const container = e.currentTarget.closest('.rule-actions');
     set({ steps: next });
@@ -487,23 +488,22 @@ function RuleActions({ draft, catalog, set }) {
     [next[i], next[j]] = [next[j], next[i]];
     set({ steps: next });
   };
-  const change = (index, field, value) => set({
-    steps: steps.map((step, i) => i === index ? { ...step, params: { ...step.params, [field]: value } } : step),
-  });
+  const change = (index, field, value) => {
+    const next = steps.map((step, i) => i === index ? { ...step, params: { ...step.params, [field]: value } } : step);
+    set({ steps: field === 'field' ? orderRuleSteps(next) : next });
+  };
   return html`<section class="rule-actions" aria-label="Actions">
     <div class="rule-section-head">
       <h3>Actions</h3>
       ${tagsOnly && html`<span class="rule-form-desc">These conditions require tag actions</span>`}
       <select class="select" aria-label="Add action" value="" onChange=${add}>
         <option value="" disabled>Add action</option>
-        ${ruleGroups(catalog.processors).map((g) => html`<optgroup key=${g.id} label=${g.label}>
-          ${g.processors.map((p) => html`<option key=${p.id} value=${p.id} disabled=${tagsOnly && p.stage === 'output'}>${p.name}</option>`)}
-        </optgroup>`)}
+        ${catalog.processors.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
       </select>
     </div>
     ${steps.map(({ processor, params }, i) => {
       const albumFolder = actionAffectsAlbumFolder({ processor: processor.id, params });
-      const variables = catalog.template_fields.filter((v) => fieldAvailable(catalog, v, processor.stage === 'output', albumFolder));
+      const variables = catalog.template_fields.filter((v) => fieldAvailable(catalog, v, !tagStep(steps[i]), albumFolder));
       return html`<div key=${`${i}-${processor.id}`} class="rule-action" role="group" aria-label=${`Action ${i + 1}`}>
         <div class="rule-action-head">
           <span class="rule-action-number">${i + 1}</span>
@@ -511,7 +511,7 @@ function RuleActions({ draft, catalog, set }) {
           ${steps.length > 1 && [-1, 1].map((delta) => {
             const dir = delta < 0 ? 'up' : 'down';
             return html`<${Button} key=${dir} icon=${'chevron-' + dir} size="sm" variant="ghost"
-              aria-label=${`Move action ${i + 1} ${dir}`} disabled=${steps[i + delta]?.processor.stage !== processor.stage}
+              aria-label=${`Move action ${i + 1} ${dir}`} disabled=${!steps[i + delta] || tagStep(steps[i + delta]) !== tagStep(steps[i])}
               onClick=${() => move(i, i + delta)} />`;
           })}
           <${Button} icon="x" size="sm" variant="ghost" aria-label=${`Remove action ${i + 1}`}

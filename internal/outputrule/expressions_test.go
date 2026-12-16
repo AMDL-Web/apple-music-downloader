@@ -10,10 +10,10 @@ func TestConditionGroupUsesSourceAndActionsUseCurrentValues(t *testing.T) {
 	draft := Rule{
 		Enabled:    true,
 		Conditions: []Condition{{Field: "album", Op: "suffix", Value: " - EP"}, {Field: "release_year", Op: "gt", Value: "2018"}},
-		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}, {Processor: ProcessorTemplate, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}},
-			{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "ORIGINALALBUM", "template": "{album_raw}"}},
-			{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "ALBUM", "template": "{album} / {artist}"}},
-			{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "DISPLAY", "template": "{album}"}},
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}, {Processor: ProcessorSet, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}},
+			{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ORIGINALALBUM", "template": "{album_raw}"}},
+			{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ALBUM", "template": "{album} / {artist}"}},
+			{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "DISPLAY", "template": "{album}"}},
 			{Processor: ProcessorRemoveTag, Params: map[string]string{"tag_key": "label"}}},
 	}
 	in := PreviewInput{
@@ -47,7 +47,7 @@ func TestRuleRuntimeConditionAndSafeMissingValue(t *testing.T) {
 		ID:         "hi",
 		Enabled:    true,
 		Conditions: []Condition{{Field: "bit_depth", Op: "gt", Value: "16"}, {Field: "codec", Op: "regex", Value: "^(alac|flac)$"}},
-		Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "QUALITY", "template": "{bit_depth} bit / {sample_rate} Hz"}}},
+		Actions:    []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "QUALITY", "template": "{bit_depth} bit / {sample_rate} Hz"}}},
 	}
 	p, err := Compile([]Rule{r})
 	if err != nil {
@@ -72,19 +72,19 @@ func TestCompoundRuleRejectsUnavailableInputs(t *testing.T) {
 			Conditions: []Condition{{Field: "bad_frames", Op: "gt", Value: "0"}},
 			Actions:    []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}},
 		},
-		{Actions: []Action{{Processor: ProcessorTemplate, Params: map[string]string{"template": "{title}"}}}},
-		{Actions: []Action{{Processor: ProcessorTemplate, Params: map[string]string{"template": "{quality}"}}}},
-		{Actions: []Action{{Processor: ProcessorFormatDateTag}, {Processor: ProcessorArtistSeparator}}},
-		{Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "{unknown}"}}}},
+		{Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"template": "{title}"}}}},
+		{Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"template": "{quality}"}}}},
+		{Actions: []Action{dateAction(yearPattern), {Processor: ProcessorJoin}}},
+		{Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "COPY", "template": "{unknown}"}}}},
 		{Actions: []Action{{Processor: ProcessorRemoveTag, Params: map[string]string{"tag_key": "alacbroken"}}}},
-		{Actions: []Action{{Processor: ProcessorArtistSeparator, Params: map[string]string{"separator": " / "}}}},
+		{Actions: []Action{{Processor: ProcessorJoin, Params: map[string]string{"separator": " / "}}}},
 		{
 			Conditions: []Condition{{Field: "album", Op: "regex", Value: "["}},
-			Actions:    []Action{{Processor: ProcessorArtistSeparator}},
+			Actions:    []Action{{Processor: ProcessorJoin}},
 		},
 		{
 			Conditions: []Condition{{Field: "quality", Op: "gt", Value: "hi"}},
-			Actions:    []Action{{Processor: ProcessorWriteTag}},
+			Actions:    []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ORIGINALALBUM", "template": "{album_raw}"}}},
 		},
 	} {
 		r.ID = "invalid"
@@ -100,7 +100,7 @@ func TestCompoundPatchPreservesOrClearsChildren(t *testing.T) {
 		ID:         "r",
 		Enabled:    true,
 		Conditions: []Condition{{Field: "album", Op: "not_empty"}},
-		Actions:    []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}, {Processor: ProcessorWriteTag, Params: map[string]string{"template": "{artist}"}}},
+		Actions:    []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}, {Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "COPY", "template": "{artist}"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestSeparatorDoesNotSplitArtistDisplayStrings(t *testing.T) {
 	rule := Rule{
 		ID:      "credits",
 		Enabled: true,
-		Actions: []Action{{Processor: ProcessorArtistSeparator, Params: map[string]string{"separator": "; ", "targets": "artist", "apply_to": "tags"}}, {Processor: ProcessorArtistSeparator, Params: map[string]string{"separator": "、", "apply_to": "paths"}}},
+		Actions: []Action{{Processor: ProcessorJoin, Params: map[string]string{"separator": "; ", "targets": "artist", "apply_to": "tags"}}, {Processor: ProcessorJoin, Params: map[string]string{"separator": "、", "apply_to": "paths"}}},
 	}
 	r, err := Preview(nil, PreviewInput{DraftRule: &rule, Sample: Sample{Artists: []string{"Simon & Garfunkel"}, AlbumArtists: []string{"A", "B"}}})
 	if err != nil {
@@ -143,7 +143,7 @@ func TestSeparatorPreservesExplicitArtistRewrite(t *testing.T) {
 			Enabled: true,
 			Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "artist", "match_mode": "prefix", "pattern": "A", "replacement": "Alpha"}}},
 		},
-		{ID: "legacy", Enabled: true, Actions: []Action{{Processor: ProcessorArtistSeparator}}},
+		{ID: "legacy", Enabled: true, Actions: []Action{{Processor: ProcessorJoin}}},
 	})
 	if err != nil {
 		t.Fatal(err)

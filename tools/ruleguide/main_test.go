@@ -71,6 +71,9 @@ func TestPublishedGuideAndSchema(t *testing.T) {
 		strings.Replace(example, `"apply_to"`, `"applyTo"`, 1),
 		strings.Replace(example, `"apply_to": "both"`, `"apply_to": 2`, 1),
 		strings.Replace(example, `"matched": true`, `"matched": "true"`, 1),
+		strings.Replace(example, `"field": "tag"`, `"field": "album"`, 1),
+		strings.Replace(example, `"tag_key": "ORIGINALALBUM"`, `"apply_to": "paths"`, 1),
+		strings.Replace(example, `"processor": "set"`, `"processor": "write_tag"`, 1),
 	} {
 		if err := validate(bad); err == nil {
 			t.Errorf("invalid example passed schema: %s", bad)

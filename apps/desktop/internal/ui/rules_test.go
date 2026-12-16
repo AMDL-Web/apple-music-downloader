@@ -198,22 +198,25 @@ func TestRuleEditorCustomRoundtrip(t *testing.T) {
 	tt.Type("Single")
 	tt.Frame()
 	click("Add action")
-	click("Multi-artist separator")
+	click("Join list")
 	click("Add action")
-	click("Format with template")
-	click("Move Format with template up")
+	click("Set value")
+	click("Template")
+	tt.Type("{album} [{release_year}]")
+	tt.Frame()
+	click("Move Set value up")
 	click("Add")
 	run(func() bool { _, ok := ruleByIDInStore(a, "rule"); return ok })
 	r, _ := ruleByIDInStore(a, "rule")
-	if len(r.Conditions) != 1 || r.Conditions[0].Value != "Single" || len(r.Actions) != 2 || r.Actions[0].Processor != outputrule.ProcessorTemplate || r.Actions[1].Params["separator"] != "; " {
+	if len(r.Conditions) != 1 || r.Conditions[0].Value != "Single" || len(r.Actions) != 2 || r.Actions[0].Processor != outputrule.ProcessorSet || r.Actions[1].Params["separator"] != "; " {
 		t.Fatalf("saved custom rule lost order or whitespace: %+v", r)
 	}
 	tt.Frame()
 	a.EditRule(r.ID)
 	tt.Frame()
 	click("Remove · Conditions 1")
-	click("Remove · Multi-artist separator")
-	if len(r.Actions) != 2 || r.Actions[0].Processor != outputrule.ProcessorTemplate || r.Actions[1].Params["separator"] != "; " || r.Conditions[0].Value != "Single" {
+	click("Remove · Join list")
+	if len(r.Actions) != 2 || r.Actions[0].Processor != outputrule.ProcessorSet || r.Actions[1].Params["separator"] != "; " || r.Conditions[0].Value != "Single" {
 		t.Fatal("editing draft mutated saved rule")
 	}
 	click("Save")
@@ -221,6 +224,41 @@ func TestRuleEditorCustomRoundtrip(t *testing.T) {
 		r, ok := ruleByIDInStore(a, "rule")
 		return ok && len(r.Conditions) == 0 && len(r.Actions) == 1
 	})
+}
+
+func TestRuleSwitchTargetAndStage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+	clickRule(t, tt, "Add rule", "Multi-artist separator", "Add action", "Text replace", "Pattern")
+	tt.Type(" - EP")
+	tt.Frame()
+	clickRule(t, tt, "Named tag")
+	// The tag step is now last. Reveal its final input above the sheet footer.
+	tt.Scroll(ui.Point{X: 480, Y: 520}, 0, 150)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	clickRule(t, tt, "Tag key")
+	tt.Type("CREDITS")
+	tt.Frame()
+	check, err := a.ruleAsk.check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joins := check.Document.Actions[1]
+	if joins.Processor != "join" || joins.Params["source"] != "artist" || joins.Params["tag_key"] != "CREDITS" || joins.Params["apply_to"] != "" {
+		t.Fatalf("wrong tag action after switching targets: %+v", check.Document.Actions)
+	}
+	clickRule(t, tt, "In place")
+	check, err = a.ruleAsk.check()
+	if err != nil || check.Document.Actions[1].Params["tag_key"] != "" || check.Document.Actions[1].Params["targets"] != "artist,album_artist" {
+		t.Fatalf("switching back left inactive parameters: %+v %v", check.Document.Actions, err)
+	}
+	clickRule(t, tt, "Named tag")
+	check, err = a.ruleAsk.check()
+	if err != nil || check.Document.Actions[1].Params["tag_key"] != "CREDITS" {
+		t.Fatalf("switching targets lost the tag draft: %+v %v", check.Document.Actions, err)
+	}
 }
 
 func TestRuleTemplateInsertionAndPreview(t *testing.T) {

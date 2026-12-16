@@ -40,18 +40,18 @@ func TestOutputRulesEndToEndMP4AndFLACTags(t *testing.T) {
 		{
 			ID:      "date-year",
 			Enabled: true,
-			Actions: []outputrule.Action{{Processor: outputrule.ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
+			Actions: []outputrule.Action{outputrule.Presets()[2].Document.Actions[0]},
 		},
 		{
 			ID:         "roon-alac",
 			Enabled:    true,
 			Conditions: []outputrule.Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
-			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "ALAC Broken ({alac_format})", "mode": "set"}}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ROONTRACKTAG", "template": "ALAC Broken ({alac_format})", "mode": "set"}}},
 		},
 		{
 			ID:      "keep-raw-album",
 			Enabled: true,
-			Actions: []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
 		},
 	})
 	if err != nil {
@@ -450,7 +450,7 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 			ID:         "pair",
 			Enabled:    true,
 			Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}},
-			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorArtistSeparator}, {Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "CREDITS", "template": "{artist} [{release_year}]"}}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorJoin}, {Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "CREDITS", "template": "{artist} [{release_year}]"}}},
 		},
 		{
 			ID:      "strip",
@@ -460,18 +460,18 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 		{
 			ID:      "year",
 			Enabled: true,
-			Actions: []outputrule.Action{{Processor: outputrule.ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
+			Actions: []outputrule.Action{outputrule.Presets()[2].Document.Actions[0]},
 		},
 		{
 			ID:         "roon",
 			Enabled:    true,
 			Conditions: []outputrule.Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
-			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "ALAC Broken", "mode": "set"}}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ROONTRACKTAG", "template": "ALAC Broken", "mode": "set"}}},
 		},
 		{
 			ID:      "orig",
 			Enabled: true,
-			Actions: []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
 		},
 	})
 	if err != nil {
@@ -569,7 +569,7 @@ func TestSeparatorMigrationPreservesTagsAndPaths(t *testing.T) {
 	p, err := outputrule.Compile([]outputrule.Rule{{
 		ID:      "sep",
 		Enabled: true,
-		Actions: []outputrule.Action{{Processor: outputrule.ProcessorArtistSeparator, Params: map[string]string{"separator": legacy.Download.ArtistSeparator}}},
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorJoin, Params: map[string]string{"separator": legacy.Download.ArtistSeparator}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -643,7 +643,7 @@ func TestAlbumRuleConsistentAcrossFoldersFilenamesAndTags(t *testing.T) {
 		ID:         "pair",
 		Enabled:    true,
 		Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}, {Field: "release_year", Op: "eq", Value: "2019"}},
-		Actions:    []outputrule.Action{{Processor: outputrule.ProcessorTemplate}},
+		Actions:    []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"template": "{album} [{release_year}]"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -669,7 +669,7 @@ func TestAlbumRuleSkipsMissingAlbumYearEvenWithTrackDate(t *testing.T) {
 	p, err := outputrule.Compile([]outputrule.Rule{{
 		ID:      "years",
 		Enabled: true,
-		Actions: []outputrule.Action{{Processor: outputrule.ProcessorTemplate, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}}},
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -705,10 +705,10 @@ func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
 		Genre: "Pop", RecordLabel: song.RecordLabel, Composer: song.ComposerName, ISRC: song.ISRC, UPC: song.UPC, Copyright: song.Copyright, Codec: "flac",
 	}}
 	doc := outputrule.Document{Version: 1, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}}, Actions: []outputrule.Action{
-		{Processor: "artist_separator", Params: map[string]string{"separator": "; "}},
+		{Processor: "join", Params: map[string]string{"separator": "; "}},
 		{Processor: "text_replace", Params: map[string]string{"pattern": " - EP"}},
-		{Processor: "template", Params: map[string]string{"template": "[{release_year}] {album}"}},
-		{Processor: "write_tag", Params: map[string]string{"tag_key": "ORIGINAL", "template": "{album_raw}"}},
+		{Processor: "set", Params: map[string]string{"template": "[{release_year}] {album}"}},
+		{Processor: "set", Params: map[string]string{"field": "tag", "tag_key": "ORIGINAL", "template": "{album_raw}"}},
 	}, Tests: []outputrule.TestCase{{Input: &in, Expect: outputrule.Expectation{Matched: new(true), PathChanged: new(true), Tags: map[string]*string{
 		"ALBUMARTIST": new("甲; 乙"), "ARTIST": new("A; B"), "GENRE": nil, "DATE": new(song.AlbumRelease), "RELEASETIME": new(song.ReleaseDate), "ORIGINAL": new(song.AlbumName),
 	}}}}}
@@ -769,7 +769,7 @@ func TestClassicTagForwardsRulesAndPaddingTogether(t *testing.T) {
 	t.Parallel()
 	doc := outputrule.Document{Version: 1,
 		Conditions: []outputrule.Condition{{Field: "codec", Op: "eq", Value: "aac-classic"}},
-		Actions:    []outputrule.Action{{Processor: "write_tag", Params: map[string]string{"tag_key": "TITLE", "template": "{title} [{codec}]"}}},
+		Actions:    []outputrule.Action{{Processor: "set", Params: map[string]string{"field": "tag", "tag_key": "TITLE", "template": "{title} [{codec}]"}}},
 		Tests:      []outputrule.TestCase{{Input: &outputrule.TestInput{Sample: outputrule.Sample{Title: "Intro", Codec: "aac-classic"}}, Expect: outputrule.Expectation{Tags: map[string]*string{"TITLE": new("Intro [aac-classic]")}}}},
 	}
 	checked, err := outputrule.CheckDocument(doc.JSON())

@@ -314,7 +314,7 @@ func TestRuleCheckThenExplicitImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := connectClient(t, c)
-	const doc = `{"version":1,"actions":[{"processor":"template","params":{"field":"album","template":"{album} [{release_year}]","apply_to":"tags"}}],"tests":[{"input":{"album":"Echo","release_date":"2025-01-01"},"expect":{"tags":{"ALBUM":"Echo [2025]"}}}]}`
+	const doc = `{"version":1,"actions":[{"processor":"set","params":{"field":"album","template":"{album} [{release_year}]","apply_to":"tags"}}],"tests":[{"input":{"album":"Echo","release_date":"2025-01-01"},"expect":{"tags":{"ALBUM":"Echo [2025]"}}}]}`
 	check := func(text string) (map[string]any, bool) {
 		return s.callRaw(t, toolCallRead, map[string]any{"tool": "check_rule", "arguments": map[string]any{"document": text}})
 	}
@@ -790,7 +790,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		{"set_rule", map[string]any{"id": "credits", "actions": []any{map[string]any{"processor": "write_tag", "params": map[string]string{"template": "{artist_raw}"}}}, "conditions": []any{}}},
+		{"set_rule", map[string]any{"id": "credits", "actions": []any{map[string]any{"processor": "set", "params": map[string]string{"field": "tag", "tag_key": "ORIGINALARTIST", "template": "{artist_raw}"}}}, "conditions": []any{}}},
 		{"list_migrations", nil},
 		{"scan_migration", map[string]any{"tool_id": "faststart-m4a-v1", "scope": "db"}},
 		{"run_migration", map[string]any{"tool_id": "alac-to-flac-v1", "scope": "db", "cover_mode": "all_jpeg"}},
@@ -806,7 +806,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		}
 	}
 	want := []string{
-		`PUT /api/v1/rules/credits {"actions":[{"params":{"template":"{artist_raw}"},"processor":"write_tag"}],"conditions":[]}`,
+		`PUT /api/v1/rules/credits {"actions":[{"params":{"field":"tag","tag_key":"ORIGINALARTIST","template":"{artist_raw}"},"processor":"set"}],"conditions":[]}`,
 		"GET /api/v1/system/upgrades",
 		`POST /api/v1/system/upgrades/faststart-m4a-v1/scan {"scope":"db"}`,
 		`POST /api/v1/system/upgrades/alac-to-flac-v1/run {"cover_mode":"all_jpeg","scope":"db"}`,

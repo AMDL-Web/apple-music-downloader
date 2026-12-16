@@ -5243,6 +5243,9 @@ components:
           type: string
         value:
           type: string
+        not:
+          type: boolean
+          description: Show when the field differs from the specified value.
     RuleField:
       type: object
       additionalProperties: false
@@ -5283,7 +5286,8 @@ components:
           enum: [cleanup, tags]
         stage:
           type: string
-          enum: [output, tags]
+          enum: [output, tags, target]
+          description: Target resolves to tags for field=tag and output for other destinations.
         fields:
           type: array
           items:
@@ -5841,7 +5845,7 @@ components:
               deprecated: true
               description: >-
                 Legacy multi-artist separator. Non-empty values migrate to an
-                artist_separator processing rule on startup. Use PUT /rules/{id}
+                multi-artist separator preset on startup. Use PUT /rules/{id}
                 to edit the rule. PUT /config rejects changes to this field.
             disabled_tags:
               type: array

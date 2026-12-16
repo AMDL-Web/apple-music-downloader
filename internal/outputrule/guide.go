@@ -34,6 +34,13 @@ func Guide() string {
 		fmt.Fprintf(&actions, "### `%s` (%s)\n\n%s\n\n", p.ID, p.Stage, p.Description)
 		for _, f := range p.Fields {
 			fmt.Fprintf(&actions, "- `%s`", f.Key)
+			if w := f.ShowWhen; w != nil {
+				relation := "="
+				if w.Not {
+					relation = "!="
+				}
+				fmt.Fprintf(&actions, " · only when `%s %s %s`", w.Key, relation, w.Value)
+			}
 			if len(f.Choices) > 0 {
 				if f.Type == FieldMultiChoice {
 					actions.WriteString(" · comma-separated choices")

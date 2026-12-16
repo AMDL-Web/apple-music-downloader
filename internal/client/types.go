@@ -441,10 +441,7 @@ type Rule = outputrule.Rule
 type RuleWrite = outputrule.RulePatch
 
 // RuleShowWhen is the RuleShowWhen schema.
-type RuleShowWhen struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
+type RuleShowWhen = outputrule.ShowWhen
 
 // RuleField is the RuleField schema.
 type RuleField struct {

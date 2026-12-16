@@ -174,8 +174,8 @@ func TestRuleEditorRoundTrip(t *testing.T) {
 		rule, err := c.PutRule(ctx, "credits", client.RuleWrite{
 			Match: "any", Conditions: []outputrule.Condition{{Field: "artist_count", Op: "gt", Value: "1"}, {Field: "genre", Op: "eq", Value: "Rock"}},
 			Actions: []outputrule.Action{
-				{Processor: "artist_separator", Params: map[string]string{"separator": "; ", "targets": "artist", "apply_to": "tags"}},
-				{Processor: "write_tag", Params: map[string]string{"tag_key": "ORIGINALARTIST", "template": "{artist_raw}"}},
+				{Processor: "join", Params: map[string]string{"separator": "; ", "targets": "artist", "apply_to": "tags"}},
+				{Processor: "set", Params: map[string]string{"field": "tag", "tag_key": "ORIGINALARTIST", "template": "{artist_raw}"}},
 			},
 		})
 		if err != nil {

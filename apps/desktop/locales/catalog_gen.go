@@ -14737,28 +14737,112 @@ func (msgs Messages) RuleUnmatched() string {
 	return Catalog.Format(msgs.locale, "ruleUnmatched", nil)
 }
 
-// RuleProcTemplate says "Format with template"
+// RuleProcSet says "Set value"
 // in the language the app shows.
-func RuleProcTemplate() string {
-	return i18n.Say(func(l string) string { return In(l).RuleProcTemplate() })
+func RuleProcSet() string {
+	return i18n.Say(func(l string) string { return In(l).RuleProcSet() })
 }
 
-// RuleProcTemplate says "Format with template"
+// RuleProcSet says "Set value"
 // in the language of msgs.
-func (msgs Messages) RuleProcTemplate() string {
-	return Catalog.Format(msgs.locale, "ruleProcTemplate", nil)
+func (msgs Messages) RuleProcSet() string {
+	return Catalog.Format(msgs.locale, "ruleProcSet", nil)
 }
 
-// RuleProcWriteTag says "Write tag"
+// RuleProcJoin says "Join list"
 // in the language the app shows.
-func RuleProcWriteTag() string {
-	return i18n.Say(func(l string) string { return In(l).RuleProcWriteTag() })
+func RuleProcJoin() string {
+	return i18n.Say(func(l string) string { return In(l).RuleProcJoin() })
 }
 
-// RuleProcWriteTag says "Write tag"
+// RuleProcJoin says "Join list"
 // in the language of msgs.
-func (msgs Messages) RuleProcWriteTag() string {
-	return Catalog.Format(msgs.locale, "ruleProcWriteTag", nil)
+func (msgs Messages) RuleProcJoin() string {
+	return Catalog.Format(msgs.locale, "ruleProcJoin", nil)
+}
+
+// RuleNamedTag says "Named tag"
+// in the language the app shows.
+func RuleNamedTag() string {
+	return i18n.Say(func(l string) string { return In(l).RuleNamedTag() })
+}
+
+// RuleNamedTag says "Named tag"
+// in the language of msgs.
+func (msgs Messages) RuleNamedTag() string {
+	return Catalog.Format(msgs.locale, "ruleNamedTag", nil)
+}
+
+// RuleInPlace says "In place"
+// in the language the app shows.
+func RuleInPlace() string {
+	return i18n.Say(func(l string) string { return In(l).RuleInPlace() })
+}
+
+// RuleInPlace says "In place"
+// in the language of msgs.
+func (msgs Messages) RuleInPlace() string {
+	return Catalog.Format(msgs.locale, "ruleInPlace", nil)
+}
+
+// RuleLists says "Lists"
+// in the language the app shows.
+func RuleLists() string {
+	return i18n.Say(func(l string) string { return In(l).RuleLists() })
+}
+
+// RuleLists says "Lists"
+// in the language of msgs.
+func (msgs Messages) RuleLists() string {
+	return Catalog.Format(msgs.locale, "ruleLists", nil)
+}
+
+// RuleList says "List"
+// in the language the app shows.
+func RuleList() string {
+	return i18n.Say(func(l string) string { return In(l).RuleList() })
+}
+
+// RuleList says "List"
+// in the language of msgs.
+func (msgs Messages) RuleList() string {
+	return Catalog.Format(msgs.locale, "ruleList", nil)
+}
+
+// RuleOnEmpty says "If tag is empty"
+// in the language the app shows.
+func RuleOnEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).RuleOnEmpty() })
+}
+
+// RuleOnEmpty says "If tag is empty"
+// in the language of msgs.
+func (msgs Messages) RuleOnEmpty() string {
+	return Catalog.Format(msgs.locale, "ruleOnEmpty", nil)
+}
+
+// RuleSkip says "Skip"
+// in the language the app shows.
+func RuleSkip() string {
+	return i18n.Say(func(l string) string { return In(l).RuleSkip() })
+}
+
+// RuleSkip says "Skip"
+// in the language of msgs.
+func (msgs Messages) RuleSkip() string {
+	return Catalog.Format(msgs.locale, "ruleSkip", nil)
+}
+
+// RuleUseOriginal says "Use original"
+// in the language the app shows.
+func RuleUseOriginal() string {
+	return i18n.Say(func(l string) string { return In(l).RuleUseOriginal() })
+}
+
+// RuleUseOriginal says "Use original"
+// in the language of msgs.
+func (msgs Messages) RuleUseOriginal() string {
+	return Catalog.Format(msgs.locale, "ruleUseOriginal", nil)
 }
 
 // RuleProcRemoveTag says "Remove tag"
@@ -15503,18 +15587,6 @@ func RuleFieldReplacement() string {
 // in the language of msgs.
 func (msgs Messages) RuleFieldReplacement() string {
 	return Catalog.Format(msgs.locale, "ruleFieldReplacement", nil)
-}
-
-// RuleFieldDateFormat says "Date format"
-// in the language the app shows.
-func RuleFieldDateFormat() string {
-	return i18n.Say(func(l string) string { return In(l).RuleFieldDateFormat() })
-}
-
-// RuleFieldDateFormat says "Date format"
-// in the language of msgs.
-func (msgs Messages) RuleFieldDateFormat() string {
-	return Catalog.Format(msgs.locale, "ruleFieldDateFormat", nil)
 }
 
 // RuleFieldTagKey says "Tag key"

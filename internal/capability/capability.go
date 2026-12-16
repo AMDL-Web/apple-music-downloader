@@ -245,7 +245,7 @@ var All = []Capability{
 		Summary: "Save a checked rule document or update a rule's conditions, ordered actions and tests",
 		Examples: []string{
 			`amdl rules set credits --document @rule.json --create-only`,
-			`amdl rules set credits --conditions '[{"field":"artist_count","op":"gt","value":"1"}]' --actions '[{"processor":"artist_separator","params":{"separator":"; ","targets":"artist","apply_to":"tags"}},{"processor":"write_tag","params":{"tag_key":"ORIGINALARTIST","template":"{artist_raw}"}}]'`,
+			`amdl rules set credits --conditions '[{"field":"artist_count","op":"gt","value":"1"}]' --actions '[{"processor":"join","params":{"separator":"; ","targets":"artist","apply_to":"tags"}},{"processor":"set","params":{"field":"tag","tag_key":"ORIGINALARTIST","template":"{artist_raw}"}}]'`,
 		}},
 	{Command: "rules reorder", Tool: "reorder_rules", Group: "system", Ops: []string{"reorderRules"}, Safety: Write,
 		Summary:  "Update the execution order of all configured processing rules",

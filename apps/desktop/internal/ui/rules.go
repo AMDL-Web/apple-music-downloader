@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -36,8 +37,8 @@ func (a *App) snapshotRules() []ruleSnap {
 	for i, r := range rs.Rules {
 		kind := "cleanup"
 		if len(r.Actions) > 0 {
-			if p, ok := a.findRuleProcessor(r.Actions[0].Processor); ok {
-				kind = p.Kind
+			if r.Actions[0].IsTag() {
+				kind = string(outputrule.KindTags)
 			}
 		}
 		r.Name = ruleDisplayName(r.Name)
@@ -91,16 +92,16 @@ func ruleProcessorLabel(id, fallback string) string {
 		return locales.RuleProcStripAlbumSuffix()
 	case outputrule.ProcessorTextReplace:
 		return locales.RuleProcTextReplace()
-	case outputrule.ProcessorFormatDateTag:
+	case "format_date_tag":
 		return locales.RuleProcFormatDateTag()
 	case "tag_on_alac_damage":
 		return locales.RuleProcTagOnALACDamage()
-	case outputrule.ProcessorArtistSeparator:
+	case "artist_separator":
 		return locales.FieldArtistSepLabel()
-	case outputrule.ProcessorTemplate:
-		return locales.RuleProcTemplate()
-	case outputrule.ProcessorWriteTag:
-		return locales.RuleProcWriteTag()
+	case outputrule.ProcessorSet:
+		return locales.RuleProcSet()
+	case outputrule.ProcessorJoin:
+		return locales.RuleProcJoin()
 	case outputrule.ProcessorRemoveTag:
 		return locales.RuleProcRemoveTag()
 	case "preserve_album":
@@ -120,7 +121,9 @@ func ruleFieldLabel(key, fallback string) string {
 	case "separator":
 		return locales.RuleFieldSeparator()
 	case "targets":
-		return locales.RuleFieldTargetField()
+		return locales.RuleLists()
+	case "source":
+		return locales.RuleList()
 	case "template":
 		return locales.RuleFieldTemplate()
 	case "apply_to":
@@ -133,8 +136,8 @@ func ruleFieldLabel(key, fallback string) string {
 		return locales.RuleFieldPattern()
 	case "replacement":
 		return locales.RuleFieldReplacement()
-	case "format":
-		return locales.RuleFieldDateFormat()
+	case "on_empty":
+		return locales.RuleOnEmpty()
 	case "tag_key":
 		return locales.RuleFieldTagKey()
 	case "value":
@@ -151,8 +154,13 @@ func ruleFieldLabel(key, fallback string) string {
 
 func ruleChoiceLabel(fieldKey, val string) string {
 	switch fieldKey {
-	case "targets":
+	case "targets", "source":
 		return ruleConditionLabel(val)
+	case "on_empty":
+		if val == "original" {
+			return locales.RuleUseOriginal()
+		}
+		return locales.RuleSkip()
 	case "apply_to":
 		switch val {
 		case outputrule.ApplyBoth:
@@ -183,10 +191,13 @@ func ruleChoiceLabel(fieldKey, val string) string {
 			return locales.RuleOverwriteEmpty()
 		}
 	case "field":
-		if val == "album_artist" {
-			return "ALBUMARTIST"
+		switch val {
+		case outputrule.FieldTag:
+			return locales.RuleNamedTag()
+		case "source":
+			return locales.RuleInPlace()
 		}
-		return strings.ToUpper(val)
+		return ruleConditionLabel(val)
 	}
 	return val
 }
@@ -203,7 +214,7 @@ func ruleSummaryLine(r client.Rule) string {
 		parts = append(parts, fmt.Sprintf("%s %d", locales.RuleActions(), len(r.Actions)))
 		for _, act := range r.Actions {
 			detail := ruleProcessorLabel(act.Processor, act.Processor)
-			if act.Processor == outputrule.ProcessorWriteTag {
+			if act.IsTag() {
 				detail = act.Params["tag_key"]
 			}
 			if !slices.Contains(parts, detail) {
@@ -220,30 +231,38 @@ func ruleSummaryLine(r client.Rule) string {
 		}
 		return proc + " · " + detail
 	}
+	params := action.Params
+	field, scope := ruleChoiceLabel("field", params["field"]), ruleChoiceLabel("apply_to", params["apply_to"])
+	if action.IsTag() {
+		field = params["tag_key"]
+		scope = ""
+	}
+	describe := func(detail string) string {
+		if scope != "" {
+			detail += " · " + scope
+		}
+		return join(detail)
+	}
 	switch action.Processor {
-	case outputrule.ProcessorArtistSeparator:
-		var targets []string
-		for _, target := range strings.Split(action.Params["targets"], ",") {
-			targets = append(targets, ruleConditionLabel(target))
+	case outputrule.ProcessorJoin:
+		targets := strings.Split(params["targets"], ",")
+		if action.IsTag() {
+			targets = []string{params["source"]}
 		}
-		return join(fmt.Sprintf("%q · %s · %s", action.Params["separator"], strings.Join(targets, ", "), ruleChoiceLabel("apply_to", action.Params["apply_to"])))
-	case outputrule.ProcessorTemplate:
-		return join(ruleChoiceLabel("field", action.Params["field"]) + " ← " + action.Params["template"] + " · " + ruleChoiceLabel("apply_to", action.Params["apply_to"]))
-	case outputrule.ProcessorWriteTag:
-		return join(action.Params["tag_key"] + " ← " + action.Params["template"])
+		for i, target := range targets {
+			targets[i] = ruleConditionLabel(target)
+		}
+		detail := strings.Join(targets, ", ")
+		if action.IsTag() {
+			detail += " → " + field
+		}
+		return describe(fmt.Sprintf("%q · %s", params["separator"], detail))
+	case outputrule.ProcessorSet:
+		return describe(field + " ← " + params["template"])
 	case outputrule.ProcessorRemoveTag:
-		return join(action.Params["tag_key"])
+		return join(field)
 	case outputrule.ProcessorTextReplace:
-		fld := ruleChoiceLabel("field", action.Params["field"])
-		scope := ruleChoiceLabel("apply_to", action.Params["apply_to"])
-		if pat := action.Params["pattern"]; pat != "" {
-			return join(fmt.Sprintf("%s %q · %s", fld, pat, scope))
-		}
-	case outputrule.ProcessorFormatDateTag:
-		if f := action.Params["format"]; f != "" {
-			return join("DATE → " + f)
-		}
-
+		return describe(fmt.Sprintf("%s %q", field, params["pattern"]))
 	}
 	return proc
 }
@@ -257,14 +276,10 @@ func (a *App) ruleCatalogList() []client.RuleProcessor {
 	for i, p := range outputrule.All {
 		fields := make([]client.RuleField, len(p.Fields))
 		for j, f := range p.Fields {
-			var sw *client.RuleShowWhen
-			if f.ShowWhen != nil {
-				sw = &client.RuleShowWhen{Key: f.ShowWhen.Key, Value: f.ShowWhen.Value}
-			}
 			fields[j] = client.RuleField{
 				Key: f.Key, Label: f.Label, Type: string(f.Type),
 				Placeholder: f.Placeholder, Default: f.Default,
-				Optional: f.Optional, Choices: f.Choices, ShowWhen: sw,
+				Optional: f.Optional, Choices: f.Choices, ShowWhen: f.ShowWhen,
 			}
 		}
 		out[i] = client.RuleProcessor{
@@ -293,23 +308,7 @@ func (a *App) ruleByID(id string) (client.Rule, bool) {
 }
 
 func ruleAffectsAlbumFolder(r client.Rule) bool {
-	if !r.Enabled {
-		return false
-	}
-	touches := func(action outputrule.Action) bool {
-		if action.Params["apply_to"] == outputrule.ApplyTags {
-			return false
-		}
-		switch action.Processor {
-		case outputrule.ProcessorArtistSeparator:
-			return multiChoiceHas(action.Params["targets"], "album_artist")
-		case outputrule.ProcessorTextReplace, outputrule.ProcessorTemplate:
-			f := action.Params["field"]
-			return f == "album" || f == "album_artist"
-		}
-		return false
-	}
-	return slices.ContainsFunc(r.Actions, touches)
+	return r.Enabled && slices.ContainsFunc(r.Actions, outputrule.Action.AffectsAlbumFolder)
 }
 
 // rulesList renders Settings -> Processing rules: no redundant master switch
@@ -499,10 +498,8 @@ func (a *App) rulePresetGrid(pickFn func(id string)) {
 			for _, p := range rulePresets() {
 				title := ruleProcessorLabel(p.ID, p.Document.Name)
 				ic, tile := ruleLook(string(outputrule.KindCleanup))
-				if len(p.Document.Actions) > 0 {
-					if proc, ok := a.findRuleProcessor(p.Document.Actions[0].Processor); ok {
-						ic, tile = ruleLook(proc.Kind)
-					}
+				if len(p.Document.Actions) > 0 && p.Document.Actions[0].IsTag() {
+					ic, tile = ruleLook(string(outputrule.KindTags))
 				}
 				b := ui.ButtonBase().Key("rule-preset-"+p.ID).Label(title).Style(
 					style.Height(40), style.Padding(0, 12), style.Gap(8), style.Radius(radiusControl), style.Align(style.Center),
@@ -585,12 +582,14 @@ func (d *ruleSheet) load(r outputrule.Rule) {
 	d.tests = r.Tests
 }
 
-func defaultRuleAction(p client.RuleProcessor) outputrule.Action {
-	act := outputrule.Action{Processor: p.ID, Params: map[string]string{}}
+// Keep both destinations' edits in the form. Only visible parameters belong
+// in the document passed to the preview, JSON editor and save path.
+func fillRuleDefaults(p client.RuleProcessor, params map[string]string) {
 	for _, f := range p.Fields {
-		act.Params[f.Key] = f.Default
+		if _, ok := params[f.Key]; !ok {
+			params[f.Key] = f.Default
+		}
 	}
-	return act
 }
 
 func (d *ruleSheet) start(id string) {
@@ -624,7 +623,17 @@ func (d *ruleSheet) draft() outputrule.Rule {
 	if name == ruleDisplayName(d.sourceName) {
 		name = d.sourceName
 	}
-	return outputrule.Rule{ID: d.editing, Name: name, Enabled: true, Match: d.match, Conditions: d.conditions, Actions: d.actions, Tests: d.tests}
+	actions := slices.Clone(d.actions)
+	for i, act := range actions {
+		p, _ := outputrule.Find(act.Processor)
+		actions[i].Params = maps.Clone(act.Params)
+		for _, f := range p.Fields {
+			if !f.ShowWhen.Visible(act.Params) {
+				delete(actions[i].Params, f.Key)
+			}
+		}
+	}
+	return outputrule.Rule{ID: d.editing, Name: name, Enabled: true, Match: d.match, Conditions: d.conditions, Actions: actions, Tests: d.tests}
 }
 
 func (a *App) freeRuleID(seed string) string {

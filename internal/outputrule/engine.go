@@ -73,6 +73,11 @@ func compileRule(r Rule) (Rule, []compiledProcessor, error) {
 	steps := make([]compiledProcessor, 0, len(out.Actions))
 	hadTags := false
 	for i, a := range out.Actions {
+		a, err = upgradeAction(a)
+		if err != nil {
+			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/params/%w", i, err)}
+		}
+		out.Actions[i] = a
 		proc, ok := Find(a.Processor)
 		if !ok {
 			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/processor: unknown processor %q", i, a.Processor)}
@@ -119,6 +124,12 @@ func normalizeParams(p Processor, params map[string]string) (map[string]string, 
 	norm := make(map[string]string, len(p.Fields))
 	for _, f := range p.Fields {
 		raw, present := params[f.Key]
+		if !f.ShowWhen.Visible(norm) {
+			if present {
+				return nil, fmt.Errorf("%s: not used for this target", f.Key)
+			}
+			continue
+		}
 		val := raw
 		if f.Type != FieldText {
 			val = strings.TrimSpace(val)
@@ -158,6 +169,12 @@ func normalizeParams(p Processor, params map[string]string) (map[string]string, 
 		case FieldText:
 			if val == "" && !f.Optional {
 				return nil, fmt.Errorf("%s: %s is required", f.Key, f.Label)
+			}
+		}
+		if f.Key == "tag_key" {
+			val = strings.TrimSpace(val)
+			if err := validateTagKey(val); err != nil {
+				return nil, fmt.Errorf("tag_key: %w", err)
 			}
 		}
 		norm[f.Key] = val
@@ -586,7 +603,7 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 		return PreviewResult{}, err
 	}
 
-	if hasProcessor(rules, ProcessorArtistSeparator) && in.Artist == "" && in.AlbumArtist == "" && in.Artists == nil && in.AlbumArtists == nil {
+	if hasProcessor(pipeline.rules, ProcessorJoin) && in.Artist == "" && in.AlbumArtist == "" && in.Artists == nil && in.AlbumArtists == nil {
 		in.Artists = []string{"Calvin Harris", "Disciples"}
 		in.AlbumArtists = in.Artists
 	}
@@ -649,7 +666,7 @@ func (pipeline *Pipeline) evaluate(in PreviewInput) PreviewResult {
 	trackDate := in.TrackReleaseDate
 	ctx := TagContext{
 		Raw: raw, Transformed: raw, BitDepth: in.BitDepth, SampleRate: in.SampleRate, Composer: in.Composer,
-		ReleaseDate: defaultIfEmpty(in.ReleaseDate, trackDate), RecordLabel: in.RecordLabel, ISRC: in.ISRC, UPC: in.UPC, Copyright: in.Copyright,
+		ReleaseDate: defaultIfEmpty(in.ReleaseDate, trackDate), TrackReleaseDate: trackDate, RecordLabel: in.RecordLabel, ISRC: in.ISRC, UPC: in.UPC, Copyright: in.Copyright,
 		Codec: in.Codec, Quality: in.Quality, ALACBroken: in.ALACBroken, ALACStatus: alacStatus, ALACFrames: alacFrames, ALACBad: alacBad, ALACFormat: alacFormat,
 	}
 	beforeTags := ctx.Tags(trackDate)

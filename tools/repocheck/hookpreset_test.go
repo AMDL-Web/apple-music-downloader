@@ -1,9 +1,11 @@
 package repocheck
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -124,88 +126,74 @@ func desktopPresetGridCols(t *testing.T, src string) func(int) int {
 	}
 }
 
-// TestOutputRuleGridBalanceAndParity keeps internal/outputrule.All aligned
-// with both consuming UI surfaces (apps/desktop and apps/console):
-//   - Both apps/desktop and apps/console use the same processor kinds and the
-//     same balanced grid-column rules for n = 0..12.
-//   - Every non-singleton processor group in outputrule.All lays out without
-//     an orphan trailing item (count%cols != 1).
+// Presets form a single grid. Each one can use either destination of
+// the same operation, so compare the actual editor round-trip and stage,
+// rather than matching a list of hardcoded processor categories.
 func TestOutputRuleGridBalanceAndParity(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Fatalf("node is needed to evaluate apps/console ruleGridCols: %v", err)
-	}
-
 	script := `import(process.argv[1]).then(m => {
-		const cols = Array.from({length: 13}, (_, i) => m.ruleGridCols(i)).join(',');
-		const kinds = m.RULE_KINDS.map(k => k.id).join(',');
-		console.log(cols + '\n' + kinds);
-	})`
+        const catalog = JSON.parse(process.argv[2]);
+        console.log(JSON.stringify({
+            cols: Array.from({length:13},(_,n)=>m.ruleGridCols(n)),
+            presets: catalog.presets.map(({document})=>{
+                const draft=m.visualDraft(document,catalog.processors);
+                return {actions:m.visualDocument(draft).actions,tags:draft.steps.map(m.tagStep)};
+            }),
+        }));
+    })`
 	jsURL := "file://" + filepath.Join(root, "apps", "console", "static", "js", "lib", "rule-presets.js")
-	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsURL).Output()
-	if err != nil {
-		t.Fatalf("node rule-presets.js: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("unexpected node output: %q", string(out))
-	}
-	var consoleCols []int
-	for _, s := range strings.Split(lines[0], ",") {
-		v, err := strconv.Atoi(s)
-		if err != nil {
-			t.Fatalf("parse console col %q: %v", s, err)
-		}
-		consoleCols = append(consoleCols, v)
-	}
-	consoleKinds := strings.Split(lines[1], ",")
-
-	desktopHooksSrc, err := os.ReadFile(filepath.Join(root, "apps", "desktop", "internal", "ui", "hooks.go"))
+	presets := outputrule.Presets()
+	encoded, err := json.Marshal(map[string]any{"presets": presets, "processors": outputrule.All})
 	if err != nil {
 		t.Fatal(err)
 	}
-	desktopRulesSrc, err := os.ReadFile(filepath.Join(root, "apps", "desktop", "internal", "ui", "rules.go"))
+	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsURL, string(encoded)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node rule-presets.js: %v %s", err, out)
+	}
+	var console struct {
+		Cols    []int
+		Presets []struct {
+			Actions []outputrule.Action
+			Tags    []bool
+		}
+	}
+	if err = json.Unmarshal(out, &console); err != nil {
+		t.Fatal(err)
+	}
+	if len(console.Presets) != len(presets) {
+		t.Fatalf("lost presets: %d / %d", len(console.Presets), len(presets))
+	}
+	for i, p := range presets {
+		got := console.Presets[i]
+		if !reflect.DeepEqual(got.Actions, p.Document.Actions) || len(got.Tags) != len(got.Actions) {
+			t.Fatalf("%s changed across editors: %+v", p.ID, got)
+		}
+		for j, a := range got.Actions {
+			if got.Tags[j] != a.IsTag() {
+				t.Errorf("different execution stage for %s action %d", p.ID, j+1)
+			}
+		}
+	}
+	hooks, err := os.ReadFile(filepath.Join(root, "apps", "desktop", "internal", "ui", "hooks.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range consoleKinds {
-		if !strings.Contains(string(desktopRulesSrc), `"`+kind+`"`) {
-			t.Errorf("apps/desktop/internal/ui/rules.go does not handle rule kind %q listed in console RULE_KINDS", kind)
+	desktopCols := desktopPresetGridCols(t, string(hooks))
+	for n, cols := range console.Cols {
+		if desktopCols(n) != cols {
+			t.Errorf("ruleGridCols(%d) desktop=%d console=%d", n, desktopCols(n), cols)
 		}
 	}
-	desktopCols := desktopPresetGridCols(t, string(desktopHooksSrc))
-	for n := range 13 {
-		if desktopCols(n) != consoleCols[n] {
-			t.Errorf("ruleGridCols(%d): desktop=%d console=%d; keep apps/desktop and apps/console balanced-grid rules identical", n, desktopCols(n), consoleCols[n])
-		}
+	n := len(presets)
+	if n >= len(console.Cols) {
+		t.Fatal("extend grid test coverage")
 	}
-
-	knownKind := map[string]bool{}
-	for _, k := range consoleKinds {
-		knownKind[k] = true
-	}
-	counts := map[string]int{}
-	for _, p := range outputrule.All {
-		kind := string(p.Kind)
-		if !knownKind[kind] {
-			t.Errorf("outputrule %q has kind %q which is missing from console RULE_KINDS %v", p.ID, kind, consoleKinds)
-		}
-		counts[kind]++
-	}
-	for kind, n := range counts {
-		if n >= len(consoleCols) {
-			t.Fatalf("rule group %q has %d items; extend parity range above %d", kind, n, len(consoleCols)-1)
-		}
-		cols := consoleCols[n]
-		if cols < 1 || cols > 3 {
-			t.Errorf("rule group %q (%d items) got cols=%d, want 1..3", kind, n, cols)
-		}
-		if n > 1 && n%cols == 1 {
-			t.Errorf("rule group %q has %d items in %d columns, leaving a lone trailing orphan item; adjust ruleGridCols in apps/desktop and apps/console", kind, n, cols)
-		}
+	if cols := console.Cols[n]; cols < 1 || cols > 3 || n > 1 && n%cols == 1 {
+		t.Errorf("%d presets do not fit %d columns", n, cols)
 	}
 }

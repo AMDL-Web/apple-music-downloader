@@ -1,25 +1,13 @@
-// Processing rules helpers: processor grouping, balanced picker grid columns,
-// choice labels, conditional visibility, summary formatting, validation and
-// optimistic list updates. Pure (no DOM), covered by jstest/rules.test.mjs.
-
-/** Processor kinds GET /api/v1/rules/catalog names, in the editor's order. */
-export const RULE_KINDS = [
-  { id: 'cleanup', label: 'Text & paths' },
-  { id: 'tags', label: 'Audio tags' },
-];
-
+// Shared rule editing and presentation helpers. The server catalog defines
+// available operations, defaults and destination-specific controls.
 const RESERVED_RULE_IDS = new Set(['catalog', 'order', 'preview', 'check']);
 
-/** Processors from GET /api/v1/rules/catalog grouped by kind, in editor order. */
-export function ruleGroups(processors) {
-  const list = Array.isArray(processors) ? processors : [];
-  const known = RULE_KINDS.map((k) => ({ ...k, processors: list.filter((p) => p.kind === k.id) }));
-  const other = list.filter((p) => !RULE_KINDS.some((k) => k.id === p.kind));
-  if (other.length) {
-    const last = known[known.length - 1];
-    known[known.length - 1] = { ...last, processors: [...last.processors, ...other] };
-  }
-  return known.filter((g) => g.processors.length > 0);
+export function tagStep(step) {
+  return step.processor.stage === 'tags' || step.params.field === 'tag';
+}
+
+export function orderRuleSteps(steps) {
+  return [...steps].sort((a, b) => Number(tagStep(a)) - Number(tagStep(b)));
 }
 
 /** Balanced column count (up to 3) matching Desktop's presetGridCols/ruleGridCols. */
@@ -32,6 +20,7 @@ export function ruleGridCols(count) {
 /** Human-readable label for a processor field choice value. */
 export function ruleChoiceLabel(fieldKey, value) {
   switch (fieldKey) {
+    case 'source':
     case 'targets':
       return value === 'album_artist' ? 'Album artists' : 'Track artists';
     case 'apply_to':
@@ -51,7 +40,11 @@ export function ruleChoiceLabel(fieldKey, value) {
       if (value === 'if_empty') return 'If empty';
       return value;
     case 'field':
-      return value.toUpperCase().replaceAll('_', '');
+      if (value === 'tag') return 'Named tag';
+      if (value === 'source') return 'In place';
+      return conditionLabel(value);
+    case 'on_empty':
+      return value === 'original' ? 'Use original' : 'Skip';
     default:
       return value;
   }
@@ -61,7 +54,7 @@ export function ruleChoiceLabel(fieldKey, value) {
 export function ruleFieldVisible(field, params) {
   if (!field || !field.show_when) return true;
   const current = params && params[field.show_when.key] !== undefined ? String(params[field.show_when.key]) : '';
-  return current === field.show_when.value;
+  return (current === field.show_when.value) !== Boolean(field.show_when.not);
 }
 
 /** Parses a comma-separated multi_choice string into trimmed tokens. */
@@ -134,8 +127,9 @@ export function actionAffectsAlbumFolder(rule) {
   const params = rule.params || {};
   const scope = params.apply_to || 'both';
   if (scope !== 'both' && scope !== 'paths') return false;
-  if (rule.processor === 'artist_separator') return !params.targets || parseMultiChoice(params.targets).includes('album_artist');
-  if (rule.processor === 'text_replace' || rule.processor === 'template') {
+  if (params.field === 'tag') return false;
+  if (rule.processor === 'join') return !params.targets || parseMultiChoice(params.targets).includes('album_artist');
+  if (rule.processor === 'text_replace' || rule.processor === 'set') {
     const field = params.field || 'album';
     return field === 'album' || field === 'album_artist';
   }
@@ -154,27 +148,21 @@ export function ruleSummaryLine(rule, processors) {
   const { processor, params: p = {} } = rule.actions[0];
   const label = processors?.find((p) => p.id === processor)?.name || processor;
   const join = (detail) => (rule.name === label ? detail : `${label} · ${detail}`);
+  const named = p.field === 'tag';
+  const target = named ? p.tag_key : ruleChoiceLabel('field', p.field || 'album');
+  const scope = named ? '' : ` · ${ruleChoiceLabel('apply_to', p.apply_to || 'both')}`;
   switch (processor) {
-    case 'artist_separator': {
-      const targets = parseMultiChoice(p.targets).map((k) => ruleChoiceLabel('targets', k));
-      return join(`${targets.join(' + ')} · “${p.separator}” · ${ruleChoiceLabel('apply_to', p.apply_to || 'both')}`);
+    case 'join': {
+      const lists = named ? [p.source] : parseMultiChoice(p.targets);
+      const subtitle = lists.map((k) => ruleChoiceLabel('targets', k)).join(' + ');
+      return join(`${subtitle}${named ? ' → ' + target : ''} · “${p.separator}”${scope}`);
     }
-    case 'template':
-      return join(`${ruleChoiceLabel('field', p.field)} = ${p.template}`);
-    case 'write_tag':
-      return join(`${p.tag_key} = ${p.template}`);
+    case 'set':
+      return join(`${target} = ${p.template}${scope}`);
     case 'remove_tag':
       return join(p.tag_key);
-    case 'text_replace': {
-      const fld = ruleChoiceLabel('field', p.field || 'album');
-      const scope = ruleChoiceLabel('apply_to', p.apply_to || 'both');
-      if (p.pattern) return join(`${fld} “${p.pattern}” · ${scope}`);
-      break;
-    }
-    case 'format_date_tag':
-      if (p.format) return join(`DATE → ${p.format}`);
-      break;
-    default:
+    case 'text_replace':
+      if (p.pattern) return join(`${target} “${p.pattern}”${scope}`);
       break;
   }
   return label;
@@ -211,7 +199,7 @@ const OP_LABELS = {
 };
 
 const FIELD_LABELS = {
-  artist: 'Track artist', artist_count: 'Track artist count', album_id: 'Album ID', isrc: 'ISRC', upc: 'UPC',
+  artist: 'Track artist', artist_count: 'Track artist count', album_id: 'Album ID', title: 'Track title', album: 'Album title', isrc: 'ISRC', upc: 'UPC',
   alac_broken: 'ALAC report', alac_status: 'ALAC status', bad_frames: 'Damaged frames',
 };
 
@@ -242,17 +230,14 @@ export function visualDraft(doc, processors) {
   return { name: doc.name || '', match: doc.match || 'all', conditions: doc.conditions || [], steps, tests: doc.tests || [] };
 }
 
-export function insertRuleStep(steps, processor, hasTrackCondition = false) {
-  const next = [...steps];
-  const firstTag = steps.findIndex((s) => s.processor.stage === 'tags');
-  const at = processor.stage === 'output' && firstTag >= 0 ? firstTag : steps.length;
+export function insertRuleStep(steps, processor, hasTrackCondition = false, tagsOnly = false) {
   const params = ruleDefaults(processor);
+  if (tagsOnly && processor.stage === 'target') params.field = 'tag';
   if (hasTrackCondition && actionAffectsAlbumFolder({ processor: processor.id, params })) {
-    if (processor.id === 'artist_separator') params.targets = 'artist';
+    if (processor.id === 'join') params.targets = 'artist';
     else params.apply_to = 'tags';
   }
-  next.splice(at, 0, { processor, params });
-  return next;
+  return orderRuleSteps([...steps, { processor, params }]);
 }
 
 /** Serialize only portable data, never identifiers, switches or write options. */
@@ -263,7 +248,12 @@ export function ruleDocument({ name, match, conditions, actions, tests }) {
 }
 
 export function visualDocument(draft) {
-  const actions = draft.steps.map(({ processor, params }) => ({ processor: processor.id, params }));
+  const actions = draft.steps.map(({ processor, params }) => ({
+    processor: processor.id,
+    params: Object.fromEntries(processor.fields
+      .filter((f) => ruleFieldVisible(f, params))
+      .map((f) => [f.key, params[f.key]])),
+  }));
   const conditions = draft.conditions.map(({ field, op, value }) =>
     op === 'empty' || op === 'not_empty' ? { field, op } : { field, op, value: value ?? '' },
   );

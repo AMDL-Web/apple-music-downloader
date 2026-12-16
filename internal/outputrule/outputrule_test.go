@@ -155,23 +155,23 @@ func TestTagsStageProcessorsAndChaining(t *testing.T) {
 		{
 			ID:      "date-year",
 			Enabled: true,
-			Actions: []Action{{Processor: ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
+			Actions: []Action{dateAction(yearPattern)},
 		},
 		{
 			ID:         "roon-alac",
 			Enabled:    true,
 			Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
-			Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "ALAC Broken ({alac_format})", "mode": "append"}}},
+			Actions:    []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ROONTRACKTAG", "template": "ALAC Broken ({alac_format})", "mode": "append"}}},
 		},
 		{
 			ID:      "preserve-raw",
 			Enabled: true,
-			Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
+			Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
 		},
 		{
 			ID:      "static-source",
 			Enabled: true,
-			Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "Apple Music", "tag_key": "SOURCE", "mode": "if_empty"}}},
+			Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "template": "Apple Music", "tag_key": "SOURCE", "mode": "if_empty"}}},
 		},
 	})
 	if err != nil {
@@ -256,7 +256,7 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 	if _, err := NormalizeRule(Rule{
 		ID:      "empty-suffix",
 		Enabled: true,
-		Actions: []Action{{Processor: ProcessorArtistSeparator, Params: map[string]string{"targets": ""}}},
+		Actions: []Action{{Processor: ProcessorJoin, Params: map[string]string{"targets": ""}}},
 	}); err == nil {
 		t.Fatal("expected explicit empty targets to fail validation")
 	}
@@ -266,7 +266,7 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 		ID:      "cjk-80",
 		Name:    strings.Repeat("日", 80),
 		Enabled: true,
-		Actions: []Action{{Processor: ProcessorFormatDateTag}},
+		Actions: []Action{dateAction(yearPattern)},
 	}); err != nil {
 		t.Fatalf("80 CJK runes should be valid, got: %v", err)
 	}
@@ -274,17 +274,17 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 		ID:      "cjk-81",
 		Name:    strings.Repeat("日", 81),
 		Enabled: true,
-		Actions: []Action{{Processor: ProcessorFormatDateTag}},
+		Actions: []Action{dateAction(yearPattern)},
 	}); err == nil {
 		t.Fatal("expected 81 CJK runes to fail validation")
 	}
 
-	// Container-managed keys must be rejected by write_tag.
+	// Container-managed keys must be rejected by tag operations.
 	for _, key := range []string{"TRACKNUMBER", "alacbroken", "DiscNumber"} {
 		if _, err := NormalizeRule(Rule{
 			ID:      "bad-key",
 			Enabled: true,
-			Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "x", "tag_key": key, "mode": "if_empty"}}},
+			Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "template": "x", "tag_key": key, "mode": "if_empty"}}},
 		}); err == nil {
 			t.Errorf("expected managed key %q to fail validation", key)
 		}
@@ -301,7 +301,7 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 	existing := []Rule{{
 		ID:      "preview-draft",
 		Enabled: true,
-		Actions: []Action{{Processor: ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
+		Actions: []Action{dateAction(yearPattern)},
 	}}
 	newDraft := Rule{
 		ID:      "",
@@ -333,7 +333,7 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 	alacDraft := Rule{
 		Enabled:    true,
 		Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
-		Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "{alac_frames}/{alac_format}", "mode": "set"}}},
+		Actions:    []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ROONTRACKTAG", "template": "{alac_frames}/{alac_format}", "mode": "set"}}},
 	}
 	resALAC, err := Preview(nil, PreviewInput{DraftRule: &alacDraft, Sample: Sample{ALACBroken: "result=damaged; noEnd=3; frames=999; format=16/44100"}})
 	if err != nil {
@@ -413,7 +413,7 @@ func TestManagerCRUDAndReorder(t *testing.T) {
 		t.Fatalf("defaults not applied: %+v", r1)
 	}
 
-	proc2 := []Action{{Processor: ProcessorFormatDateTag}}
+	proc2 := []Action{dateAction(yearPattern)}
 	if _, err := mgr.Put(ctx, "year-only", RulePatch{Actions: proc2}); err != nil {
 		t.Fatalf("Put r2: %v", err)
 	}
@@ -449,7 +449,7 @@ func TestManagerCRUDAndReorder(t *testing.T) {
 func TestValidateRejectsBadInputs(t *testing.T) {
 	t.Parallel()
 
-	if _, err := NormalizeRule(Rule{ID: "../bad", Actions: []Action{{Processor: ProcessorFormatDateTag}}}); err == nil {
+	if _, err := NormalizeRule(Rule{ID: "../bad", Actions: []Action{dateAction(yearPattern)}}); err == nil {
 		t.Errorf("expected bad id error")
 	}
 	if _, err := NormalizeRule(Rule{ID: "ok", Actions: []Action{{Processor: "unknown"}}}); err == nil {
@@ -458,13 +458,13 @@ func TestValidateRejectsBadInputs(t *testing.T) {
 	if _, err := NormalizeRule(Rule{
 		ID:         "bad-key",
 		Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
-		Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "BAD=KEY", "template": "x"}}},
+		Actions:    []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "BAD=KEY", "template": "x"}}},
 	}); err == nil {
 		t.Errorf("expected invalid tag key error")
 	}
 	if _, err := NormalizeRule(Rule{
 		ID:      "static-empty",
-		Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "FOO", "template": ""}}},
+		Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "FOO", "template": ""}}},
 	}); err == nil {
 		t.Errorf("expected template required error")
 	}

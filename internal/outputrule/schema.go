@@ -39,13 +39,34 @@ func sampleProperties() schemaObject {
 	return properties
 }
 
-func actionSchema(p Processor) schemaObject {
+func paramSchema(p Processor, tag bool) (schemaObject, bool) {
+	field := "source"
+	if tag {
+		field = FieldTag
+	}
 	fields := schemaObject{}
 	var required []string
 	for _, f := range p.Fields {
+		if !f.ShowWhen.Visible(map[string]string{"field": field}) {
+			continue
+		}
 		prop := schemaObject{"type": "string", "title": f.Label}
 		if f.Type == FieldChoice {
 			prop["enum"] = f.Choices
+		}
+		if f.Key == "field" && p.Stage == StageTarget {
+			if tag {
+				fields[f.Key] = schemaObject{"const": FieldTag}
+				required = append(required, f.Key)
+				continue
+			}
+			var choices []string
+			for _, choice := range f.Choices {
+				if choice != FieldTag {
+					choices = append(choices, choice)
+				}
+			}
+			prop["enum"] = choices
 		}
 		if f.Type == FieldMultiChoice {
 			prop["description"] = "Comma-separated selection of " + strings.Join(f.Choices, ", ")
@@ -60,13 +81,22 @@ func actionSchema(p Processor) schemaObject {
 		}
 		fields[f.Key] = prop
 	}
+	return object(fields, required...), len(required) > 0
+}
+
+func actionSchema(p Processor) schemaObject {
+	params, required := paramSchema(p, false)
+	if p.Stage == StageTarget {
+		tag, _ := paramSchema(p, true)
+		params = schemaObject{"oneOf": []schemaObject{params, tag}}
+	}
 	keys := []string{"processor"}
-	if len(required) > 0 {
+	if required {
 		keys = append(keys, "params")
 	}
 	s := object(schemaObject{
 		"processor": schemaObject{"const": p.ID},
-		"params":    object(fields, required...),
+		"params":    params,
 	}, keys...)
 	s["description"] = p.Description
 	return s

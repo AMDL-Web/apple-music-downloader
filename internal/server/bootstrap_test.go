@@ -561,11 +561,11 @@ func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
 			}
 			b.store.Close()
 			b = open()
-			if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 2 || b.outputRules[0].Actions[0].Processor != "format_date_tag" {
+			if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 2 || b.outputRules[0].Actions[0].Processor != "text_replace" || b.outputRules[0].Actions[0].Params["tag_key"] != "DATE" {
 				t.Fatalf("migration: %#v", b.outputRules)
 			}
 			rule := b.outputRules[1]
-			if !rule.Enabled || rule.ID != "artist-separator-2" || rule.Actions[0].Processor != "artist_separator" || rule.Actions[0].Params["separator"] != "; " || rule.Actions[0].Params["targets"] != "artist,album_artist" || rule.Actions[0].Params["apply_to"] != "both" {
+			if !rule.Enabled || rule.ID != "artist-separator-2" || rule.Actions[0].Processor != "join" || rule.Actions[0].Params["separator"] != "; " || rule.Actions[0].Params["targets"] != "artist,album_artist" || rule.Actions[0].Params["apply_to"] != "both" {
 				t.Fatalf("converted rule: %+v", rule)
 			}
 			b.store.Close()

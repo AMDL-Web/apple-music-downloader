@@ -25,6 +25,8 @@ const (
 	// Processors in this stage also observe audio runtime facts such as codec,
 	// quality label, and ALAC integrity diagnostics.
 	StageTags Stage = "tags"
+	// StageTarget is a catalog hint. Compilation resolves it from the destination.
+	StageTarget Stage = "target"
 )
 
 // Kind groups processors in UI pickers.
@@ -48,6 +50,7 @@ const (
 type ShowWhen struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
+	Not   bool   `json:"not,omitempty"`
 }
 
 // Field defines one configurable parameter of a built-in processor.
@@ -114,113 +117,78 @@ type Listing struct {
 	Rules []Rule `json:"rules"`
 }
 
-// Processor IDs.
+// Only primitive operations have a runtime implementation. Recipes live in Presets.
 const (
-	ProcessorTextReplace     = "text_replace"
-	ProcessorFormatDateTag   = "format_date_tag"
-	ProcessorArtistSeparator = "artist_separator"
-	ProcessorTemplate        = "template"
-	ProcessorWriteTag        = "write_tag"
-	ProcessorRemoveTag       = "remove_tag"
-)
+	ProcessorSet         = "set"
+	ProcessorTextReplace = "text_replace"
+	ProcessorJoin        = "join"
+	ProcessorRemoveTag   = "remove_tag"
 
-// Apply scopes for output-stage processors.
-const (
 	ApplyBoth  = "both"
 	ApplyTags  = "tags"
 	ApplyPaths = "paths"
+	FieldTag   = "tag"
 )
 
-// All lists every built-in processor in UI picker order.
-// Presets compose these same six operations, with no privileged actions.
+// A field projects into paths and/or the initial tags. A named tag is addressed
+// after verification, even if its spelling coincides with an output field.
+func (a Action) IsTag() bool {
+	return a.Processor == ProcessorRemoveTag || a.Params["field"] == FieldTag
+}
+
+func (a Action) AffectsAlbumFolder() bool {
+	if a.IsTag() || a.Params["apply_to"] == ApplyTags {
+		return false
+	}
+	if a.Processor == ProcessorJoin {
+		return slices.Contains(parseMultiChoice(a.Params["targets"]), "album_artist")
+	}
+	return a.Params["field"] == "album" || a.Params["field"] == "album_artist"
+}
+
+func (w *ShowWhen) Visible(params map[string]string) bool {
+	return w == nil || (params[w.Key] == w.Value) != w.Not
+}
+
+func targetFields(extra ...Field) []Field {
+	return append([]Field{
+		{Key: "field", Label: "Target", Type: FieldChoice, Choices: []string{"album", "title", "artist", "album_artist", "genre", FieldTag}, Default: "album"},
+		{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth, ShowWhen: &ShowWhen{Key: "field", Value: FieldTag, Not: true}},
+		{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "COMMENT", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+	}, extra...)
+}
+
+// All lists the four operations shared by the editor, schema and compiler.
 var All = []Processor{
 	{
-		ID:          ProcessorTextReplace,
-		Name:        "Text replace",
-		Description: "Clean or replace text in output metadata fields using literal or RE2 regex matching.",
-		Kind:        KindCleanup,
-		Stage:       StageOutput,
-		Fields: []Field{
-			{
-				Key:     "field",
-				Label:   "Field",
-				Type:    FieldChoice,
-				Choices: []string{"album", "title", "artist", "album_artist", "genre"},
-				Default: "album",
-			},
-			{
-				Key:     "apply_to",
-				Label:   "Apply to",
-				Type:    FieldChoice,
-				Choices: []string{ApplyBoth, ApplyTags, ApplyPaths},
-				Default: ApplyBoth,
-			},
-			{
-				Key:     "match_mode",
-				Label:   "Match mode",
-				Type:    FieldChoice,
-				Choices: []string{"suffix", "prefix", "literal", "regex"},
-				Default: "suffix",
-			},
-			{
-				Key:         "pattern",
-				Label:       "Pattern",
-				Type:        FieldText,
-				Placeholder: " (Deluxe Edition)",
-			},
-			{
-				Key:         "replacement",
-				Label:       "Replacement",
-				Type:        FieldText,
-				Optional:    true,
-				Placeholder: "",
-			},
-		},
-		compile: compileTextReplace,
+		ID: ProcessorSet, Name: "Set value", Description: "Assign a literal or a template result to a field or a named tag.", Kind: KindCleanup, Stage: StageTarget,
+		Fields: targetFields(
+			Field{Key: "template", Label: "Template", Type: FieldText, Placeholder: "{album} [{release_year}]"},
+			Field{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append", "if_empty"}, Default: "set", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+		), compile: compileSet,
 	},
 	{
-		ID:          ProcessorFormatDateTag,
-		Name:        "Format date tag",
-		Description: "Shorten embedded DATE tags for legacy players while preserving RELEASETIME.",
-		Kind:        KindTags,
-		Stage:       StageTags,
-		Fields: []Field{
-			{
-				Key:     "format",
-				Label:   "Date format",
-				Type:    FieldChoice,
-				Choices: []string{"YYYY", "YYYY-MM", "YYYY-MM-DD"},
-				Default: "YYYY",
-			},
-		},
-		compile: compileFormatDateTag,
+		ID: ProcessorTextReplace, Name: "Text replace", Description: "Replace matching text in one field or named tag. Regex replacement supports $1 and ${name}.", Kind: KindCleanup, Stage: StageTarget,
+		Fields: targetFields(
+			Field{Key: "match_mode", Label: "Match mode", Type: FieldChoice, Choices: []string{"suffix", "prefix", "literal", "regex"}, Default: "suffix"},
+			Field{Key: "pattern", Label: "Pattern", Type: FieldText, Placeholder: " (Deluxe Edition)"},
+			Field{Key: "replacement", Label: "Replacement", Type: FieldText, Optional: true},
+			Field{Key: "on_empty", Label: "If tag is empty", Type: FieldChoice, Choices: []string{"skip", "original"}, Default: "skip", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+		), compile: compileTextReplace,
 	},
 	{
-		ID: ProcessorArtistSeparator, Name: "Multi-artist separator", Description: "Join structured artist credits without splitting band names.", Kind: KindCleanup, Stage: StageOutput,
+		ID: ProcessorJoin, Name: "Join list", Description: "Join structured list items in place or into a named tag. Never split a display string.", Kind: KindCleanup, Stage: StageTarget,
 		Fields: []Field{
-			{Key: "targets", Label: "Artist fields", Type: FieldMultiChoice, Choices: []string{"artist", "album_artist"}, Default: "artist,album_artist"},
+			{Key: "field", Label: "Target", Type: FieldChoice, Choices: []string{"source", FieldTag}, Default: "source"},
+			{Key: "targets", Label: "Lists", Type: FieldMultiChoice, Choices: []string{"artist", "album_artist"}, Default: "artist,album_artist", ShowWhen: &ShowWhen{Key: "field", Value: "source"}},
+			{Key: "source", Label: "List", Type: FieldChoice, Choices: []string{"artist", "album_artist"}, Default: "artist", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
 			{Key: "separator", Label: "Separator", Type: FieldText, Default: "; "},
-			{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth},
-		}, compile: compileArtistSeparator,
+			{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "CREDITS", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+			{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth, ShowWhen: &ShowWhen{Key: "field", Value: "source"}},
+		}, compile: compileJoin,
 	},
 	{
-		ID: ProcessorTemplate, Name: "Format a field", Description: "Combine source and current values in a naming template.", Kind: KindCleanup, Stage: StageOutput,
-		Fields: []Field{
-			{Key: "field", Label: "Field", Type: FieldChoice, Choices: []string{"album", "title", "artist", "album_artist", "genre"}, Default: "album"},
-			{Key: "template", Label: "Template", Type: FieldText, Default: "{album} [{release_year}]"},
-			{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth},
-		}, compile: compileTemplate,
-	},
-	{
-		ID: ProcessorWriteTag, Name: "Write a tag", Description: "Write or append a value built from track and audio fields.", Kind: KindTags, Stage: StageTags,
-		Fields: []Field{
-			{Key: "tag_key", Label: "Tag key", Type: FieldText, Default: "ORIGINALALBUM"},
-			{Key: "template", Label: "Template", Type: FieldText, Default: "{album_raw}"},
-			{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append", "if_empty"}, Default: "set"},
-		}, compile: compileWriteTag,
-	},
-	{
-		ID: ProcessorRemoveTag, Name: "Remove a tag", Description: "Omit a text tag from new output files.", Kind: KindTags, Stage: StageTags,
+		ID: ProcessorRemoveTag, Name: "Remove tag", Description: "Explicitly omit a text tag from the file.", Kind: KindTags, Stage: StageTags,
 		Fields: []Field{{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "COMMENT"}}, compile: compileRemoveTag,
 	},
 }

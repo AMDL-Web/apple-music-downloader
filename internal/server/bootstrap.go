@@ -534,7 +534,7 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 		for i := 2; used[id]; i++ {
 			id = fmt.Sprintf("artist-separator-%d", i)
 		}
-		rule, err := outputrule.NormalizeRule(outputrule.Rule{ID: id, Enabled: true, Actions: []outputrule.Action{{Processor: outputrule.ProcessorArtistSeparator, Params: map[string]string{"separator": sep}}}})
+		rule, err := outputrule.NormalizeRule(outputrule.ArtistSeparatorRule(id, sep))
 		if err != nil {
 			return nil, fmt.Errorf("convert download.artist_separator: %w", err)
 		}

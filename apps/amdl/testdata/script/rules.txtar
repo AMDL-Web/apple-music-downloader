@@ -1,5 +1,5 @@
 # The default test server is unreachable. Checking JSON still works offline.
-exec amdl rules check --document '{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}]}'
+exec amdl rules check --document '{"version":1,"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"^([0-9]{4}).*$","replacement":"$1"}}]}'
 stdout '"verified":false'
 stdout '"results":\[\]'
 exec amdl rules check --document @year.json
@@ -36,6 +36,6 @@ stdout '"DATE":"2020"'
 ! stdout '1999'
 
 -- year.json --
-{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"2020"}}}]}
+{"version":1,"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"^([0-9]{4}).*$","replacement":"$1"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"2020"}}}]}
 -- mismatch.json --
-{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"1999"}}}]}
+{"version":1,"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"^([0-9]{4}).*$","replacement":"$1"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"1999"}}}]}

@@ -464,7 +464,7 @@ test('custom processing rules keep ordered actions, variables and conditions acr
   const sheet = page.getByRole('dialog');
   await sheet.getByLabel('Rule name').fill('Collaboration');
   const add = sheet.getByRole('combobox', { name: 'Add action' });
-  await add.selectOption('artist_separator');
+  await add.selectOption('join');
   await sheet.getByLabel('Separator').fill(' & ');
   await sheet.getByRole('button', { name: 'Add condition' }).click();
   await sheet.getByLabel('Condition 1 value').fill('No match');
@@ -476,7 +476,9 @@ test('custom processing rules keep ordered actions, variables and conditions acr
   await sheet.getByRole('button', { name: 'Any', exact: true }).click();
   await expect(sheet.getByText('Sample matches')).toBeVisible();
   expect(await save.boundingBox()).toEqual(before);
-  await add.selectOption('write_tag');
+  await add.selectOption('set');
+  await sheet.getByRole('group', { name: 'Action 2' }).getByLabel('Target', { exact: true }).selectOption('tag');
+  await sheet.getByLabel('Tag key').fill('ORIGINALALBUM');
   await sheet.getByLabel('Template').fill('Album ');
   await sheet.getByLabel('Insert variable').selectOption('album_raw');
   await expect(sheet.getByLabel('Template')).toHaveValue('Album {album_raw}');
@@ -515,7 +517,7 @@ test('processing rules keep independent separators and fit a phone viewport', as
   await expect(track.getByLabel('Separator')).toHaveValue('; ');
   await track.getByRole('button', { name: 'Tags only' }).click();
   await track.getByLabel('Album artists').uncheck();
-  await sheet.getByLabel('Add action').selectOption('artist_separator');
+  await sheet.getByLabel('Add action').selectOption('join');
   const album = sheet.getByRole('group', { name: 'Action 2' });
   await album.getByLabel('Track artists').uncheck();
   await album.getByLabel('Separator').fill('、');
@@ -531,6 +533,36 @@ test('processing rules keep independent separators and fit a phone viewport', as
   await sheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(sheet).toBeHidden();
   await expect(rules.getByRole('switch')).toBeChecked();
+});
+
+test('changing a list destination moves the step and sends only its active fields', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Multi-artist separator' }).click();
+  const add = sheet.getByLabel('Add action');
+  await add.selectOption('text_replace');
+  await sheet.getByLabel('Pattern').fill(' - Single');
+  const first = sheet.getByRole('group', { name: 'Action 1' });
+  const second = sheet.getByRole('group', { name: 'Action 2' });
+  await first.getByRole('button', { name: 'Named tag' }).click();
+  await expect(first.getByLabel('Pattern')).toHaveValue(' - Single');
+  await second.getByLabel('Tag key').fill('CREDITS');
+  await second.getByRole('button', { name: 'In place' }).click();
+  await expect(second.getByLabel('Tag key')).toHaveCount(0);
+  await second.getByRole('button', { name: 'Named tag' }).click();
+  await expect(second.getByLabel('Tag key')).toHaveValue('CREDITS');
+  await second.getByLabel('Separator').fill(' / ');
+  await expect(sheet.getByText('Calvin Harris / Disciples', { exact: true })).toBeVisible();
+  await sheet.getByRole('button', { name: 'JSON', exact: true }).click();
+  const actions = JSON.parse(await sheet.getByLabel('Rule JSON').inputValue()).actions;
+  expect(actions[1]).toEqual({ processor: 'join', params: { field: 'tag', source: 'artist', separator: ' / ', tag_key: 'CREDITS' } });
+  await sheet.getByRole('button', { name: 'Visual' }).click();
+  await second.getByRole('button', { name: 'In place' }).click();
+  await second.getByLabel('Separator').fill('; ');
+  await expect(second.getByLabel('Tag key')).toHaveCount(0);
+  await expect(second.getByLabel('Album artists')).toBeChecked();
+  await expect(sheet.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
 });
 
 test('JSON import checks raw and fenced text, preserves tests and never writes until confirmed', async ({ page, context }) => {
@@ -598,7 +630,8 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   await page.getByRole('menuitem', { name: 'Copy JSON' }).click();
   await expect.poll(clipboard).toContain('Collaborators');
   const portable = JSON.parse(await clipboard());
-  expect(portable).toMatchObject({ ...doc, name: 'Collaborators' });
+  // Old v1 text stays editable until the first change. Export is canonical.
+  expect(portable).toMatchObject({ ...doc, name: 'Collaborators', actions: [{ ...doc.actions[0], processor: 'join' }] });
   expect(portable).not.toHaveProperty('id');
   expect(portable).not.toHaveProperty('enabled');
   await menu.click();

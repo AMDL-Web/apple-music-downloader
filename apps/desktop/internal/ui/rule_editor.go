@@ -167,35 +167,26 @@ func ruleIcon(key, title string, ic *ui.SVG, disabled bool, fn func()) {
 func (a *App) ruleActions(d *ruleSheet) {
 	ruleSection(locales.RuleActions(), func() {
 		button(buttonPlain, locales.RuleAddAction(), icPlus).Key("rule-add-action").PopoverMenuButton(func(m *ui.Menu) {
-			after := slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return !outputrule.IsOutputField(c.Field) })
-			for _, stage := range []outputrule.Stage{outputrule.StageOutput, outputrule.StageTags} {
-				if stage == outputrule.StageTags {
-					m.Separator()
-				}
-				for _, p := range a.ruleCatalogList() {
-					if p.Stage != string(stage) {
-						continue
+			tagsOnly := slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return !outputrule.IsOutputField(c.Field) })
+			track := slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return slices.Contains(outputrule.TrackFields, c.Field) })
+			for _, p := range a.ruleCatalogList() {
+				m.Item(ruleProcessorLabel(p.ID, p.Name)).OnClick(func() {
+					initial := map[string]string{}
+					if tagsOnly && p.Stage == string(outputrule.StageTarget) {
+						initial["field"] = outputrule.FieldTag
 					}
-					m.Item(ruleProcessorLabel(p.ID, p.Name)).Disabled(after && stage == outputrule.StageOutput).OnClick(func() {
-						pos := len(d.actions)
-						if stage == outputrule.StageOutput {
-							if at := slices.IndexFunc(d.actions, func(act outputrule.Action) bool { return a.ruleTagAction(act) }); at >= 0 {
-								pos = at
-							}
+					fillRuleDefaults(p, initial)
+					act := outputrule.Action{Processor: p.ID, Params: initial}
+					if track && act.AffectsAlbumFolder() {
+						if act.Processor == outputrule.ProcessorJoin {
+							act.Params["targets"] = "artist"
+						} else {
+							act.Params["apply_to"] = outputrule.ApplyTags
 						}
-						act := defaultRuleAction(p)
-						if stage == outputrule.StageOutput && slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return slices.Contains(outputrule.TrackFields, c.Field) }) {
-							switch p.ID {
-							case outputrule.ProcessorArtistSeparator:
-								act.Params["targets"] = "artist"
-							case outputrule.ProcessorTemplate, outputrule.ProcessorTextReplace:
-								act.Params["apply_to"] = outputrule.ApplyTags
-							}
-						}
-						d.actions = slices.Insert(d.actions, pos, act)
-						a.rebuildRule(d)
-					})
-				}
+					}
+					d.actions = append(d.actions, act)
+					a.orderRuleActions(d)
+				})
 			}
 		})
 	})
@@ -209,7 +200,7 @@ func (a *App) ruleActions(d *ruleSheet) {
 				if len(d.actions) > 1 {
 					move := func(delta int, ic *ui.SVG, aria string) {
 						j := i + delta
-						blocked := j < 0 || j >= len(d.actions) || a.ruleTagAction(d.actions[j]) != a.ruleTagAction(act)
+						blocked := j < 0 || j >= len(d.actions) || d.actions[j].IsTag() != act.IsTag()
 						ruleIcon(fmt.Sprintf("%s-move-%d", key, delta), aria, ic, blocked, func() {
 							if !blocked {
 								d.actions[i], d.actions[j] = d.actions[j], d.actions[i]
@@ -226,29 +217,70 @@ func (a *App) ruleActions(d *ruleSheet) {
 				})
 			})
 			for _, f := range p.Fields {
-				show := func() { a.ruleActionField(d, key, p, f, act.Params) }
-				if sw := f.ShowWhen; sw != nil {
-					ui.Show(func() bool { _ = a.sig.revRuleForm.Get(); return act.Params[sw.Key] == sw.Value }, func() {
-						ui.Column().Style(a.revealMotion()).Children(show)
-					})
-				} else {
-					show()
+				build := func() { a.ruleActionField(d, i, key, p, f, act.Params) }
+				if f.ShowWhen == nil {
+					build()
+					continue
 				}
+				ui.Show(func() bool {
+					_ = a.sig.revRuleForm.Get()
+					return f.ShowWhen.Visible(act.Params)
+				}, build)
 			}
 		})
 	}
 }
 
-func (a *App) ruleTagAction(act outputrule.Action) bool {
-	p, ok := a.findRuleProcessor(act.Processor)
-	return ok && p.Stage == string(outputrule.StageTags)
+// Keep relative order within each stage, including when a user switches
+// between an output field and a final tag halfway through a rule.
+func (a *App) orderRuleActions(d *ruleSheet) {
+	slices.SortStableFunc(d.actions, func(left, right outputrule.Action) int {
+		if left.IsTag() == right.IsTag() {
+			return 0
+		}
+		if left.IsTag() {
+			return 1
+		}
+		return -1
+	})
+	a.rebuildRule(d)
 }
 
-func (a *App) ruleActionField(d *ruleSheet, prefix string, p client.RuleProcessor, f client.RuleField, params map[string]string) {
+func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.RuleProcessor, f client.RuleField, params map[string]string) {
 	key := prefix + "-" + f.Key
 	title := ruleFieldLabel(f.Key, f.Label)
-	update := func(v string) { params[f.Key] = v; a.ruleFormChanged(d) }
-	ui.Row().Key(key+"-row").Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+	update := func(v string) {
+		wasTag := d.actions[index].IsTag()
+		params[f.Key] = v
+		if f.Key == "field" {
+			fillRuleDefaults(p, params)
+			// Only a change of stage can move a step or change its neighbours' controls.
+			if len(d.actions) > 1 && d.actions[index].IsTag() != wasTag {
+				a.orderRuleActions(d)
+				return
+			}
+		}
+		a.ruleFormChanged(d)
+	}
+	row := ui.Row().Key(key+"-row").Style(style.Gap(10), style.Align(style.Center))
+	if f.ShowWhen != nil {
+		if f.Key == "mode" || f.Key == "on_empty" {
+			row.Style(a.revealMotion())
+		} else {
+			row.Style(style.Height(32))
+			if a.PageMotion {
+				c := ui.Current()
+				row.Style(style.Dynamic(func() style.Attr {
+					_ = a.sig.revTune.Get()
+					if c.Preferences().ReduceMotion {
+						return style.Attr{}
+					}
+					return a.scaledAttr(fadeSwapAttr, fadeSwapTransition, style.Enter(fadePresenceGone), style.Exit(fadePresenceGone))
+				}))
+			}
+		}
+	}
+	row.Children(func() {
 		ruleFieldTitle(title)
 		switch f.Type {
 		case string(outputrule.FieldMultiChoice):
@@ -266,7 +298,8 @@ func (a *App) ruleActionField(d *ruleSheet, prefix string, p client.RuleProcesso
 				for i, ch := range f.Choices {
 					labels[i] = name(ch)
 				}
-				track, _ := segmented(key, idx, labels, nil)
+				// Finish the selection in one pass with the destination rows.
+				track, _ := segmentedWithMotion(key, idx, labels, labels, nil, nil, ui.Animation{Duration: switchIn.Duration, Ease: ui.EaseOut})
 				track.OnChange(func() {
 					if i := idx.Peek(); i >= 0 && i < len(f.Choices) {
 						update(f.Choices[i])
@@ -282,13 +315,13 @@ func (a *App) ruleActionField(d *ruleSheet, prefix string, p client.RuleProcesso
 			in.Label(title)
 			in.OnChange(func() { update(v.Peek()) })
 			if f.Key == "template" {
-				ruleVariables(key, in, p.Stage == string(outputrule.StageTags))
+				ruleVariables(key, in, d.actions[index])
 			}
 		}
 	})
 }
 
-func ruleVariables(key string, in *ui.TextInputElement, tagStage bool) {
+func ruleVariables(key string, in *ui.TextInputElement, action outputrule.Action) {
 	button(buttonPlain, locales.FieldVariables(), icPlus).Key(key + "-insert").PopoverMenuButton(func(m *ui.Menu) {
 		add := func(menu *ui.Menu, name string) {
 			token := "{" + name + "}"
@@ -300,8 +333,11 @@ func ruleVariables(key string, in *ui.TextInputElement, tagStage bool) {
 		}
 		var extra []string
 		for _, k := range outputrule.TemplateFields {
+			if action.AffectsAlbumFolder() && slices.Contains(outputrule.TrackFields, strings.TrimSuffix(k, "_raw")) {
+				continue
+			}
 			if !outputrule.IsOutputField(k) {
-				if tagStage {
+				if action.IsTag() {
 					extra = append(extra, k)
 				}
 				continue

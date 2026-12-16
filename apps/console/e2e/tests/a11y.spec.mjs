@@ -22,7 +22,7 @@ const pages = [
     await sheet.getByRole('button', { name: 'Preserve album name' }).click();
     await sheet.getByRole('button', { name: 'Add condition' }).click();
     await sheet.getByLabel('Condition 1 operator').selectOption('not_empty');
-    await sheet.getByLabel('Add action').selectOption('artist_separator');
+    await sheet.getByLabel('Add action').selectOption('join');
     await expect(sheet.getByText('Sample matches')).toBeVisible();
   }],
   ['Settings: JSON checker', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Add rule' }), async (page) => {

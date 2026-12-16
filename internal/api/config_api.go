@@ -245,7 +245,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if merged.Download.ArtistSeparator != current.Download.ArtistSeparator {
-			err := errors.New("download.artist_separator moved to processing rules; edit the artist_separator rule instead")
+			err := errors.New("download.artist_separator moved to processing rules; edit the migrated Join list action")
 			reject = func(w http.ResponseWriter) {
 				writeErrorDetails(w, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable, err.Error(), map[string]any{"keys": []string{"download.artist_separator"}})
 			}

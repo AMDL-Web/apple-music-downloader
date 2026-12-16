@@ -494,7 +494,7 @@ func (a *App) savedRuleShotIDs() (map[string]string, error) {
 			}
 			ids := map[string]string{}
 			for _, rule := range rs.Rules {
-				if len(rule.Actions) == 1 && rule.Actions[0].Processor == "artist_separator" && ids["separator"] == "" {
+				if len(rule.Actions) == 1 && rule.Actions[0].Processor == "join" && !rule.Actions[0].IsTag() && ids["separator"] == "" {
 					ids["separator"] = rule.ID
 				}
 				if len(rule.Actions) > 1 && ids["custom"] == "" {

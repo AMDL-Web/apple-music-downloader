@@ -65,7 +65,7 @@ upgrade. Editing or deleting the new rule takes precedence across restarts.
 Use the rules editor or API for future changes.
 
 To use different separators, edit the migrated action to apply to **Tags only**.
-Add a second **Multi-artist separator** action, select **Paths only**, and
+Add a second **Join list** action, select **Paths only**, and
 enter the folder separator. Choose track artists, album artists or both for
 each action. Disable the rule to restore Apple's display strings on new output.
 
@@ -76,16 +76,27 @@ include literal whitespace. Prefix, suffix, contains, equality, inequality,
 regular expression, empty and nonempty checks are available. Greater and less
 than compare integers. Missing values match only the empty check.
 
-1. Output actions run before names and tags are built. They replace text
-   (`text_replace`), join credits (`artist_separator`) or format fields
-   (`template`). Path and tag edits have independent values. Only album-wide
-   inputs can control the album folder.
-2. Tag actions run after audio verification. They format a date
-   (`format_date_tag`), set or append text (`write_tag`) or omit a tag
-   (`remove_tag`). For example, the damaged ALAC preset combines a condition
-   with `write_tag` to add a player-specific label. The original diagnostic
-   and ReplayGain remain managed by the downloader. Runtime conditions
-   such as bit depth require tag actions.
+Each preset opens as an ordinary rule. The editor and JSON use the same
+four operations.
+
+| Operation | Use it to | Preset example |
+| --- | --- | --- |
+| Set value (`set`) | Assign a literal or build a value from fields | Add a year to the album name, keep ORIGINALALBUM, or mark damaged ALAC |
+| Text replace (`text_replace`) | Change just the matching text | Strip album suffixes or keep only the year in DATE |
+| Join list (`join`) | Combine structured entries with a separator | Change the display of multi-artist credits |
+| Remove tag (`remove_tag`) | Omit a specific text tag from a new file | Remove a tag only when the rule matches |
+
+The destination determines when the operation runs.
+
+1. **Output fields** feed the path template, the initial tags or both.
+   Only album-wide inputs can control album folders. Formatting an album
+   for tags also updates ALBUMSORT. In-place joins keep sort names intact.
+2. **Named tags** run after audio verification and affect only one key.
+   Choose **Named tag** and enter ALBUM to change it independently of
+   ALBUMSORT. Set value supports replace, append and fill-if-empty. Join list
+   can also write a structured credit list to a separate tag such as CREDITS.
+   Runtime conditions like bit depth require named tags. AMDL still owns
+   diagnostics and ReplayGain.
 
 The two stages each respect list order. Within a rule, put output actions
 before tag actions. The same field can be edited more than once. For example,
@@ -95,6 +106,12 @@ original. Missing template inputs skip the action. For tracks with an album ID,
 track date cannot rename the album. Values are expanded once.
 AMDL applies disabled tags last. Rules do not run commands or access external
 metadata services. Keep those integrations in [post-download hooks](../configs/hooks.example.yaml).
+
+Earlier development builds used separate actions for dates, artist
+separators, field templates and tag writes. Opening an old database leaves
+those rows untouched. Importing or exporting a v1 rule translates them
+into the same four operations. IDs, order, switches and tests stay intact
+when loading saved rules.
 
 ## API example
 

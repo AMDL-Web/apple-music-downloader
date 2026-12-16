@@ -425,7 +425,7 @@ func buildTagRuleContext(raw, transformed outputrule.OutputMetadata, song applem
 		BitDepth: rt.bitDepth, SampleRate: rt.sampleRate, Composer: song.ComposerName,
 		Raw:         raw,
 		Transformed: transformed,
-		ReleaseDate: firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
+		ReleaseDate: firstNonEmpty(song.AlbumRelease, song.ReleaseDate), TrackReleaseDate: song.ReleaseDate,
 		RecordLabel: song.RecordLabel,
 		ISRC:        song.ISRC,
 		UPC:         song.UPC,

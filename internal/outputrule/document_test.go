@@ -15,8 +15,8 @@ const ruleExample = `{
  "conditions":[{"field":"album","op":"suffix","value":" - Single"},{"field":"album","op":"suffix","value":" - EP"}],
  "actions":[
   {"processor":"text_replace","params":{"match_mode":"regex","pattern":"( - (Single|EP))+$"}},
-  {"processor":"artist_separator","params":{"separator":"; "}},
-  {"processor":"write_tag","params":{"template":"{album_raw}","tag_key":"ORIGINALALBUM"}}],
+  {"processor":"join","params":{"separator":"; "}},
+  {"processor":"set","params":{"field":"tag","template":"{album_raw}","tag_key":"ORIGINALALBUM"}}],
  "tests":[
   {"name":"Match","input":{"album":"Sky - EP","album_artist":"A & B","album_artists":["A","B"],"title":"Song","song_number":9,"album_id":"17"},
    "expect":{"matched":true,"tags":{"ALBUM":"Sky","ALBUMARTIST":"A; B","ORIGINALALBUM":"Sky - EP"},"album_folder":"A; B/Sky","collision_folder":"A; B/Sky [17]","track_file":"09. Song.m4a","path_changed":true}},
@@ -166,7 +166,7 @@ func TestCheckedImportIsAtomicAndKeepsIndependentTests(t *testing.T) {
 		t.Fatalf("snapshot leaked: %v %s", err, checked.ErrorText())
 	}
 	original := string(st.data["keep"])
-	if _, err = m.Put(ctx, "keep", RulePatch{Actions: []Action{{Processor: ProcessorWriteTag}}}); err == nil || string(st.data["keep"]) != original {
+	if _, err = m.Put(ctx, "keep", RulePatch{Actions: []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ORIGINALALBUM", "template": "{album_raw}"}}}}); err == nil || string(st.data["keep"]) != original {
 		t.Fatalf("invalidated saved tests: %v", err)
 	}
 	if _, err = m.Put(ctx, "keep", RulePatch{Actions: []Action{}}); err == nil {
