@@ -204,6 +204,27 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	seedAlbumFile(leadSingle, pSingle)
 	rel1()
 
+	// Turning off the suffix rule cannot free the single's folder. The next
+	// album still needs its ID, and missing tracks must stay with the single.
+	withoutRules := NewDownloaderFrom(config.NewStore(cfg), nil, nil, nil, nil)
+	withoutRules.SetAlbumDirChecker(st)
+	partial := leadSingle
+	partial.Tracks = append(slices.Clone(leadSingle.Tracks), applemusic.Song{ID: "s3", Name: "Outro", TrackNumber: 2})
+	afterToggle := resolvedCollection{Placements: append(albumPlacements(partial), albumPlacements(fullAlbum)...)}
+	releaseToggle, err := withoutRules.withConfig(cfg).preparePlacements(ctx, &afterToggle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{wantDir1, wantDir1, wantDir1 + " [111]"} {
+		p := afterToggle.Placements[i]
+		cover, _ := libraryPlacementCoverDirs(cfg, p)
+		track := libraryTrackPathFor(cfg, p, "alac", "")
+		if cover != want || filepath.Dir(track) != want {
+			t.Errorf("rules off, album %s track %d: cover=%q track=%q, want directory %q", p.Album.ID, p.Number, cover, track, want)
+		}
+	}
+	releaseToggle()
+
 	// 2. Full album 111 arrives later: detects collision with 222 and auto-appends [111]!
 	job2 := d.withConfig(cfg)
 	resAlbum := resolvedCollection{Placements: albumPlacements(fullAlbum)}
@@ -238,9 +259,7 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	rel3()
 
 	// 3b. Disabling rules later must STILL keep album 111's cover & tracks pinned to Midnight [111].
-	dNoRules := NewDownloaderFrom(config.NewStore(cfg), nil, nil, nil, nil)
-	dNoRules.SetAlbumDirChecker(st)
-	jobNoRules := dNoRules.withConfig(cfg)
+	jobNoRules := withoutRules.withConfig(cfg)
 	resStickyOff := resolvedCollection{Placements: albumPlacements(fullAlbum)}
 	relStickyOff, err := jobNoRules.preparePlacements(ctx, &resStickyOff)
 	if err != nil {

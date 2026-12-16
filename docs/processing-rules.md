@@ -15,9 +15,34 @@ template and disabled tags. The sample is separate from the tests in a rule.
 
 Rules change new output files. They leave the Apple catalog, stored library
 metadata and files already on disk alone. A job keeps the rules it started with.
-Tracked albums keep their existing folders. When different album IDs would
-share a folder, AMDL appends the album ID to disambiguate them. The preview
-shows a possible collision name without reserving a directory.
+
+### Paths and existing files
+
+For a folder such as `Midnight [2026]`, use `{AlbumName} [{ReleaseYear}]`
+in the library path template. This keeps the ALBUM tag as `Midnight`.
+Path rules run **before** the template. Adding the year to the album field
+for paths as well would give `Midnight [2026] [2026]`. Choose **Tags only**
+if the template already handles the folder and you also want the year in ALBUM.
+
+The library check looks up completed files at their recorded paths. It cannot
+rebuild deleted records or locate files renamed outside AMDL. When adding an
+untracked album again, skipping an existing file depends on the new target
+path matching the file on disk.
+
+When only rules change, new tracks and covers for a tracked album stay in its
+existing folder. Changing the template's fixed directory names or depth can
+send new tracks elsewhere. If a different album would use an occupied folder,
+AMDL adds its album ID, even if the rule that originally changed the folder
+has since been disabled. This check covers tracked albums and concurrent
+downloads. The preview shows a possible collision name without reserving it.
+
+### ALAC diagnostics
+
+The built-in `ALACBROKEN` setting controls the diagnostic report written to a
+damaged track. No processing rule is required. The **Tag damaged ALAC** preset
+uses the detection result to write a separate `ROONTRACKTAG` value of
+`ALAC Broken`. Either tag can be enabled independently. The editor uses a
+sample damage report for this preset.
 
 ## Share a rule or ask an agent to write one
 

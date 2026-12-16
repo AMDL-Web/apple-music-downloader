@@ -117,7 +117,7 @@ export function freeRuleID(processorId, rules) {
   return id;
 }
 
-/** Whether an enabled rule can alter the album folder segment (triggering [AlbumId] collision protection). */
+/** Show the folder collision hint when a rule can change the album directory. */
 export function ruleAffectsAlbumFolder(rule) {
   if (!rule || !rule.enabled) return false;
   return rule.actions.some(actionAffectsAlbumFolder);

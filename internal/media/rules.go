@@ -18,8 +18,8 @@ import (
 )
 
 // AlbumDirChecker queries persisted album file ownership for automatic folder
-// collision disambiguation and sticky folder resolution when output rules are
-// enabled or changed. *db.Store satisfies this interface directly.
+// collision disambiguation and sticky folder resolution across rule changes.
+// *db.Store satisfies this interface directly.
 type AlbumDirChecker interface {
 	FindAlbumDirOwner(ctx context.Context, dir, excludeAlbumID string) (string, error)
 	HasAlbumFilesInDir(ctx context.Context, albumID, dir string) (bool, error)
@@ -237,9 +237,7 @@ func (d *Downloader) preparePlacements(ctx context.Context, resolved *resolvedCo
 		return func() {}, nil
 	}
 	pipeline := d.activeRules
-	needRules := pipeline.AffectsPaths()
-	needSticky := d.albumDirChecker != nil
-	if !needRules && !needSticky {
+	if !pipeline.AffectsPaths() && d.albumDirChecker == nil {
 		return func() {}, nil
 	}
 
@@ -260,7 +258,9 @@ func (d *Downloader) preparePlacements(ctx context.Context, resolved *resolvedCo
 		}
 	}
 
-	needCollisionGuard := pipeline.AffectsAlbumPath()
+	// A previous job may have claimed the plain folder with a rule that is
+	// now disabled. Ownership outlives the rule, even across restarts.
+	needCollisionGuard := d.albumDirChecker != nil || pipeline.AffectsAlbumPath()
 
 	for i := range resolved.Placements {
 		p := &resolved.Placements[i]
