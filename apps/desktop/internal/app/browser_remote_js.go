@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	browserThemeKey      = "amdl:wasm:theme"
-	browserNotifyKey     = "amdl:wasm:notify"
-	browserWelcomeVerKey = "amdl:wasm:welcomeSeenVersion"
+	browserThemeKey       = "amdl:wasm:theme"
+	browserNotifyKey      = "amdl:wasm:notify"
+	browserWelcomeVerKey  = "amdl:wasm:welcomeSeenVersion"
+	browserPlayerPrefsKey = "amdl:wasm:playerPrefs"
 	consolePrefCookie    = "amdl_console"
 	consolePrefMaxAge    = "31536000"
 	classicConsoleRelTo  = "../console/"
@@ -123,6 +124,31 @@ func saveBrowserWASMWelcomeVersion(version string) {
 		return
 	}
 	storage.Call("setItem", browserWelcomeVerKey, v)
+}
+
+func loadBrowserPlayerPrefs() string {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return ""
+	}
+	v := storage.Call("getItem", browserPlayerPrefsKey)
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	return v.String()
+}
+
+func saveBrowserPlayerPrefs(raw string) {
+	defer func() { _ = recover() }()
+	if raw == "" {
+		return
+	}
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	storage.Call("setItem", browserPlayerPrefsKey, raw)
 }
 
 func switchToClassicConsole() {

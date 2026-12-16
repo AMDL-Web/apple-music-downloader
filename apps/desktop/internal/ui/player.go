@@ -1,5 +1,3 @@
-//go:build !js
-
 package ui
 
 import (
@@ -42,6 +40,8 @@ type Playback struct {
 	SongMotion                                         func(ctx context.Context, storefront, songID string) string
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
+	HideInstall                                        bool
+	HideOutputDevice                                   bool
 }
 
 func NewPlayback(installed bool) *Playback {

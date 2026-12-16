@@ -273,3 +273,5 @@ func (a *App) Shared() string {
 	}
 	return fmt.Sprintf("PID %d · amdl %s", a.shared.PID, a.shared.Version)
 }
+
+func (a *App) onRemoteConnected() {}

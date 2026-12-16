@@ -1,13 +1,11 @@
-//go:build !js
-
 package ui
 
 import (
-	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -20,11 +18,11 @@ var qualityWave = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg
 // so 24/48 is still Lossless even when Hi-Res is the preferred quality.
 func qualityTitle(q qualityKey, level string) string {
 	switch {
-	case q.codec == "alac" && q.rate > 48000:
+	case playeripc.IsLosslessCodec(q.codec) && q.rate > 48000:
 		return locales.PlayerHiRes()
-	case q.codec == "alac":
+	case playeripc.IsLosslessCodec(q.codec):
 		return locales.PlayerLossless()
-	case playback.IsAtmos(level):
+	case playeripc.IsAtmos(level):
 		return "Dolby Atmos"
 	case level == "high":
 		return locales.PlayerHigh()
@@ -69,7 +67,7 @@ func (a *App) qualityBadge() {
 			ui.Column().Style(s.MinWidth(200), s.Padding(22, 16, 18, 16), s.Align(s.Center), s.Radius(21),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, .23)}), a.fadeMotion(fadeExit)).
 				Material(glass.Glass{Tint: s.Hex("#28304a").Alpha(.60)}).Children(func() {
-				if b.codec == "alac" {
+				if playeripc.IsLosslessCodec(b.codec) {
 					ui.Icon(qualityWave).Style(s.Width(60), s.Height(30), s.TextColor(deckWhite))
 				} else {
 					ui.Icon(icVolume).Style(s.FontSize(30), s.TextColor(deckWhite))

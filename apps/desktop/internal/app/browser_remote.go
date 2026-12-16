@@ -21,6 +21,11 @@ func (a *App) loadBrowserRemote() {
 	}
 	savedNotify, hasSavedNotify := loadBrowserNotify()
 	a.settings.Notify = resolveBrowserNotify(shell.BrowserNotificationPermission(), savedNotify, hasSavedNotify)
+	if prefs, lyricDetail, vol, ok := decodeBrowserPlayerPrefs(loadBrowserPlayerPrefs()); ok {
+		a.settings.AudioPreferences = prefs
+		a.settings.LyricDetail = lyricDetail
+		a.setInitialPlayerVolume(vol)
+	}
 	a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())

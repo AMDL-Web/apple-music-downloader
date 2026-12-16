@@ -864,6 +864,7 @@ func (a *App) connect() {
 			return
 		}
 		a.store.Connect(c)
+		a.onRemoteConnected()
 	case mode.Standalone:
 		a.startLocal(gen, old)
 	default:

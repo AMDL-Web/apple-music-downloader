@@ -1,5 +1,3 @@
-//go:build !js
-
 package ui
 
 import (
@@ -8,12 +6,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SyngUp/amcore-hiro-go/playback"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -77,7 +75,9 @@ func (a *App) playerSettings() {
 			a.playbackCache()
 		})
 	})
-	a.playerInstallation()
+	if !p.HideInstall {
+		a.playerInstallation()
+	}
 }
 
 // Keep unrelated connection edits in the draft. Playback settings take
@@ -189,8 +189,10 @@ func (a *App) streamSettings() {
 func (a *App) playerOutputSettings() {
 	prefs := a.Settings.AudioPreferences.Normalized()
 	playbackGroup(func() {
-		a.outputDevice()
-		playbackRule()
+		if !a.Player.HideOutputDevice {
+			a.outputDevice()
+			playbackRule()
+		}
 		playbackRow(locales.PlayerTransition(), locales.PlayerTransitionHelp, func() {
 			options := []settingsChoice{{"0", locales.PlayerGapless()}}
 			for _, n := range []string{"3", "6", "9"} {
@@ -265,9 +267,8 @@ func signalLabel(st listening.Status) string {
 	} else if path.Fallback != "" {
 		label = locales.PlayerFallback()
 	}
-	if playback.IsAtmos(path.Quality) {
-		_, mix := playback.SplitAsk(path.Quality)
-		if mix == playback.AtmosHeadphones {
+	if playeripc.IsAtmos(path.Quality) {
+		if playeripc.AtmosMix(path.Quality) == "headphones" {
 			label += " · Atmos (" + locales.PlayerHeadphones() + ")"
 		} else {
 			label += " · Atmos (" + locales.PlayerSpeakers() + ")"
