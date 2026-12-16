@@ -5,6 +5,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/width"
 )
 
 const (
@@ -18,7 +22,17 @@ const (
 // canonical catalog records untouched.
 type OutputMetadata struct {
 	Artists, AlbumArtists []string
+	Genres, AudioTraits   []string
 	AlbumID, ReleaseDate  string
+	ContentRating         string
+	IsCompilation         bool
+	AppleDigitalMaster    bool
+	HasLyrics             bool
+	AlbumTrackCount       int
+	TrackNumber           int
+	TrackCount            int
+	DiscNumber            int
+	DiscCount             int
 	// Join rules change display credits only, preserving Apple sort and performer tags.
 	ArtistSort, AlbumArtistSort string
 	Title                       string
@@ -286,7 +300,7 @@ func compileValue(p map[string]string, evaluate valueFunc) (compiledProcessor, e
 		}}, nil
 }
 
-func compileSet(p map[string]string) (compiledProcessor, error) {
+func compileSet(p map[string]string, _ map[string]string) (compiledProcessor, error) {
 	target := Action{Processor: ProcessorSet, Params: p}
 	tpl, err := parseTemplate(p["template"], target)
 	if err != nil {
@@ -298,7 +312,7 @@ func compileSet(p map[string]string) (compiledProcessor, error) {
 	})
 }
 
-func compileTextReplace(p map[string]string) (compiledProcessor, error) {
+func compileTextReplace(p map[string]string, _ map[string]string) (compiledProcessor, error) {
 	mode, pattern, replacement := p["match_mode"], p["pattern"], p["replacement"]
 	if len(replacement) > 4096 {
 		return compiledProcessor{}, fmt.Errorf("replacement: must be at most 4096 bytes")
@@ -383,6 +397,125 @@ func boundedRegexReplace(re *regexp.Regexp, val, replacement string) (string, bo
 		return "", false
 	}
 	return string(append(out, val[last:]...)), true
+}
+
+func compileExtract(p map[string]string, _ map[string]string) (compiledProcessor, error) {
+	from := strings.TrimSpace(p["from"])
+	if err := validateFieldRef(from, Action{Processor: ProcessorExtract, Params: p}); err != nil {
+		return compiledProcessor{}, fmt.Errorf("from: %w", err)
+	}
+	pattern := p["pattern"]
+	if len(pattern) > maxRegexPatternBytes {
+		return compiledProcessor{}, fmt.Errorf("pattern: must be at most %d bytes", maxRegexPatternBytes)
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return compiledProcessor{}, fmt.Errorf("pattern: invalid regular expression: %w", err)
+	}
+	output := p["output"]
+	if len(output) > 4096 {
+		return compiledProcessor{}, fmt.Errorf("output: must be at most 4096 bytes")
+	}
+	return compileValue(p, func(_ string, ctx valueContext) (string, bool) {
+		src := ctx.read(from)
+		if src == "" || len(src) > maxValueBytes {
+			return "", false
+		}
+		m := re.FindStringSubmatchIndex(src)
+		if m == nil {
+			return "", false
+		}
+		expanded := re.ExpandString(nil, output, src, m)
+		if len(expanded) > maxValueBytes {
+			return "", false
+		}
+		out := strings.TrimSpace(string(expanded))
+		return out, out != ""
+	})
+}
+
+const maxMapEntries = 256
+
+func compileMap(p map[string]string, entries map[string]string) (compiledProcessor, error) {
+	if len(entries) == 0 || len(entries) > maxMapEntries {
+		return compiledProcessor{}, fmt.Errorf("entries: expected 1 to %d mapping entries", maxMapEntries)
+	}
+	caseSensitive := p["case_sensitive"] != "false"
+	lookup := make(map[string]string, len(entries))
+	for k, v := range entries {
+		if k == "" || len(k) > 4096 {
+			return compiledProcessor{}, fmt.Errorf("entries: key %q must be 1 to 4096 bytes", k)
+		}
+		if v == "" || len(v) > 4096 {
+			return compiledProcessor{}, fmt.Errorf("entries: value for %q must be 1 to 4096 bytes", k)
+		}
+		lk := k
+		if !caseSensitive {
+			lk = strings.ToLower(k)
+			if _, dup := lookup[lk]; dup {
+				return compiledProcessor{}, fmt.Errorf("entries: duplicate case-insensitive key %q", k)
+			}
+		}
+		lookup[lk] = v
+	}
+	return compileValue(p, func(val string, _ valueContext) (string, bool) {
+		if val == "" || len(val) > maxValueBytes {
+			return "", false
+		}
+		key := val
+		if !caseSensitive {
+			key = strings.ToLower(val)
+		}
+		mapped, ok := lookup[key]
+		if !ok || mapped == "" || len(mapped) > maxValueBytes {
+			return "", false
+		}
+		return mapped, true
+	})
+}
+
+func compileNormalize(p map[string]string, _ map[string]string) (compiledProcessor, error) {
+	ops := parseMultiChoice(p["ops"])
+	doNFC := slices.Contains(ops, "nfc")
+	doWidth := slices.Contains(ops, "width")
+	doSpace := slices.Contains(ops, "space")
+	return compileValue(p, func(val string, _ valueContext) (string, bool) {
+		if val == "" || len(val) > maxValueBytes {
+			return "", false
+		}
+		next := val
+		if doNFC {
+			next = norm.NFC.String(next)
+		}
+		if doWidth {
+			next = width.Fold.String(next)
+		}
+		if doSpace {
+			next = collapseWhitespace(next)
+		}
+		if next == "" || next == val || len(next) > maxValueBytes {
+			return "", false
+		}
+		return next, true
+	})
+}
+
+func collapseWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inSpace := false
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func isDigits(s string) bool {

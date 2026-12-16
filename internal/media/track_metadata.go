@@ -658,6 +658,10 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	}
 	song.ISRC = firstNonEmpty(song.ISRC, initial.ISRC)
 	song.ContentRating = firstNonEmpty(song.ContentRating, initial.ContentRating)
+	if len(song.AudioTraits) == 0 && len(initial.AudioTraits) > 0 {
+		song.AudioTraits = append([]string(nil), initial.AudioTraits...)
+	}
+	song.IsCompilation = song.IsCompilation || initial.IsCompilation
 	song.ArtworkURL = firstNonEmpty(song.ArtworkURL, initial.ArtworkURL)
 	song.ArtistArtworkURL = firstNonEmpty(song.ArtistArtworkURL, initial.ArtistArtworkURL)
 	song.EnhancedHLS = firstNonEmpty(song.EnhancedHLS, initial.EnhancedHLS)

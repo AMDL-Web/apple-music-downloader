@@ -30,6 +30,8 @@ func sampleProperties() schemaObject {
 			properties[name] = schemaObject{"type": "integer", "minimum": 0, "maximum": maxSampleNumber}
 		case reflect.String:
 			properties[name] = schemaObject{"type": "string"}
+		case reflect.Bool:
+			properties[name] = schemaObject{"type": "boolean"}
 		case reflect.Slice:
 			properties[name] = schemaObject{"type": "array", "items": schemaObject{"type": "string"}}
 		default:
@@ -56,8 +58,13 @@ func paramSchema(p Processor, tag bool) (schemaObject, bool) {
 		}
 		if f.Key == "field" && p.Stage == StageTarget {
 			if tag {
-				fields[f.Key] = schemaObject{"const": FieldTag}
-				required = append(required, f.Key)
+				tagField := schemaObject{"const": FieldTag}
+				if f.Default == FieldTag {
+					tagField["default"] = FieldTag
+				} else {
+					required = append(required, f.Key)
+				}
+				fields[f.Key] = tagField
 				continue
 			}
 			var choices []string
@@ -67,6 +74,12 @@ func paramSchema(p Processor, tag bool) (schemaObject, bool) {
 				}
 			}
 			prop["enum"] = choices
+			if f.Default == FieldTag {
+				prop["minLength"] = 1
+				required = append(required, f.Key)
+				fields[f.Key] = prop
+				continue
+			}
 		}
 		if f.Type == FieldMultiChoice {
 			prop["description"] = "Comma-separated selection of " + strings.Join(f.Choices, ", ")
@@ -90,32 +103,54 @@ func actionSchema(p Processor) schemaObject {
 		tag, _ := paramSchema(p, true)
 		params = schemaObject{"oneOf": []schemaObject{params, tag}}
 	}
+	props := schemaObject{
+		"processor": schemaObject{"const": p.ID},
+		"params":    params,
+	}
 	keys := []string{"processor"}
 	if required {
 		keys = append(keys, "params")
 	}
-	s := object(schemaObject{
-		"processor": schemaObject{"const": p.ID},
-		"params":    params,
-	}, keys...)
+	if p.HasEntries {
+		props["entries"] = schemaObject{
+			"type":                 "object",
+			"minProperties":        1,
+			"maxProperties":        maxMapEntries,
+			"additionalProperties": schemaObject{"type": "string", "minLength": 1},
+		}
+		keys = append(keys, "entries")
+	}
+	s := object(props, keys...)
 	s["description"] = p.Description
 	return s
 }
 
-// Schema describes the portable syntax. Only the compiler can validate
-// expressions, stage dependencies and the results of running assertions.
+// Schema describes the portable syntax for both a single rule document and a
+// multi-rule bundle. Only the compiler can validate expressions, stage
+// dependencies and the results of running assertions.
 func Schema() json.RawMessage {
 	actions := make([]schemaObject, 0, len(All))
 	for _, p := range All {
 		actions = append(actions, actionSchema(p))
 	}
-	condition := object(schemaObject{
-		"field": schemaObject{"enum": ConditionFields},
-		"op":    schemaObject{"enum": ConditionOps},
-		"value": schemaObject{"type": "string"},
-	}, "field", "op")
-	condition["if"] = schemaObject{"properties": schemaObject{"op": schemaObject{"enum": []string{"empty", "not_empty"}}}}
-	condition["else"] = schemaObject{"required": []string{"value"}, "properties": schemaObject{"value": schemaObject{"minLength": 1}}}
+	condition := schemaObject{
+		"oneOf": []schemaObject{
+			object(schemaObject{
+				"field": schemaObject{"enum": ConditionFields},
+				"op":    schemaObject{"enum": []string{"empty", "not_empty"}},
+			}, "field", "op"),
+			object(schemaObject{
+				"field":  schemaObject{"enum": ConditionFields},
+				"op":     schemaObject{"enum": []string{"in", "not_in"}},
+				"values": schemaObject{"type": "array", "items": schemaObject{"type": "string", "minLength": 1}, "minItems": 1, "maxItems": maxConditionValues},
+			}, "field", "op", "values"),
+			object(schemaObject{
+				"field": schemaObject{"enum": ConditionFields},
+				"op":    schemaObject{"enum": []string{"eq", "ne", "contains", "prefix", "suffix", "regex", "gt", "ge", "lt", "le"}},
+				"value": schemaObject{"type": "string", "minLength": 1},
+			}, "field", "op", "value"),
+		},
+	}
 	expect := object(schemaObject{
 		"tags":    schemaObject{"type": "object", "minProperties": 1, "additionalProperties": schemaObject{"type": []string{"string", "null"}, "minLength": 1}},
 		"matched": schemaObject{"type": "boolean"}, "path_changed": schemaObject{"type": "boolean"},
@@ -123,7 +158,7 @@ func Schema() json.RawMessage {
 	})
 	expect["minProperties"] = 1
 	test := object(schemaObject{"name": schemaObject{"type": "string"}, "input": object(sampleProperties()), "expect": expect}, "input", "expect")
-	doc := object(schemaObject{
+	ruleDoc := object(schemaObject{
 		"version":    schemaObject{"const": DocumentVersion},
 		"name":       schemaObject{"type": "string", "maxLength": 80},
 		"match":      schemaObject{"enum": []string{"all", "any"}, "default": "all"},
@@ -131,8 +166,16 @@ func Schema() json.RawMessage {
 		"actions":    schemaObject{"type": "array", "items": schemaObject{"oneOf": actions}, "minItems": 1, "maxItems": 32},
 		"tests":      schemaObject{"type": "array", "items": test, "maxItems": maxTests},
 	}, "version", "actions")
-	doc["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-	doc["title"] = "AMDL processing rule"
+	bundleDoc := object(schemaObject{
+		"version": schemaObject{"const": DocumentVersion},
+		"rules":   schemaObject{"type": "array", "items": ruleDoc, "minItems": 1, "maxItems": MaxBundleRules},
+		"tests":   schemaObject{"type": "array", "items": test, "maxItems": maxTests},
+	}, "version", "rules")
+	doc := schemaObject{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"title":   "AMDL processing rule or bundle",
+		"oneOf":   []schemaObject{ruleDoc, bundleDoc},
+	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		panic(err)

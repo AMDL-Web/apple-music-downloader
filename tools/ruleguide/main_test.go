@@ -58,6 +58,10 @@ func TestPublishedGuideAndSchema(t *testing.T) {
 	if err := validate(example); err != nil {
 		t.Fatal(err)
 	}
+	bundle := `{"version":1,"rules":[` + example + `]}`
+	if err := validate(bundle); err != nil {
+		t.Fatalf("bundle failed schema: %v", err)
+	}
 	for _, p := range outputrule.Presets() {
 		if err := validate(p.Document.JSON()); err != nil {
 			t.Errorf("preset %s: %v", p.ID, err)

@@ -90,6 +90,33 @@ Return one importable JSON rule with tests for what should change and what shoul
 	return prompt + "\n\n" + GuideURL
 }
 
+// FormatFixPrompt packages a failing rule or bundle JSON together with its
+// checker diagnostics so a user can paste it straight back to an AI assistant.
+func FormatFixPrompt(preferred, source, errorDetail string) string {
+	_, i := language.MatchStrings(promptMatcher, preferred)
+	var intro string
+	switch promptLanguages[i] {
+	case language.SimplifiedChinese:
+		intro = "下面这条 AMDL 处理规则校验未通过，请根据报错或测试差异修正规则，保留测试预期并重新校验后返回完整 JSON："
+	case language.TraditionalChinese:
+		intro = "下面這條 AMDL 處理規則驗證未通過，請根據錯誤或測試差異修正規則，保留測試預期並重新驗證後回傳完整 JSON："
+	case language.Japanese:
+		intro = "以下の AMDL 処理ルールが検証に失敗しました。エラーまたはテスト差分に基づいてルールを修正し、テストの期待値を保ったまま完全な JSON を返してください："
+	default:
+		intro = "This AMDL processing rule failed validation. Fix the rule based on the errors or test differences below without weakening expectations, and return the corrected JSON:"
+	}
+	var b strings.Builder
+	b.WriteString(intro)
+	b.WriteString("\n\nErrors:\n")
+	b.WriteString(strings.TrimSpace(errorDetail))
+	if s := strings.TrimSpace(source); s != "" {
+		b.WriteString("\n\nCurrent JSON:\n```json\n")
+		b.WriteString(s)
+		b.WriteString("\n```")
+	}
+	return b.String()
+}
+
 // Guide generates the GitHub document from the editor and schema definitions.
 func Guide() string {
 	var actions, inputs strings.Builder
@@ -117,26 +144,45 @@ func Guide() string {
 			}
 			actions.WriteByte('\n')
 		}
+		if p.HasEntries {
+			fmt.Fprintf(&actions, "- action-level `entries` · JSON object mapping non-empty input keys to non-empty output values (1–%d entries) · required\n", maxMapEntries)
+		}
 		actions.WriteByte('\n')
 	}
 	props := sampleProperties()
-	for _, kind := range []string{"string", "integer", "array"} {
+	for _, kind := range []string{"string", "integer", "boolean", "array"} {
 		var fields []string
 		for _, k := range slices.Sorted(maps.Keys(props)) {
 			if props[k].(schemaObject)["type"] == kind {
 				fields = append(fields, k)
 			}
 		}
+		if len(fields) == 0 {
+			continue
+		}
 		if kind == "array" {
 			kind = "array of strings"
 		}
 		fmt.Fprintf(&inputs, "- %s · %s\n", kind, codeList(fields))
 	}
+	fieldsOfType := func(kind string) []string {
+		var out []string
+		for _, f := range ConditionFields {
+			if ConditionFieldTypes[f] == kind {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
 	return strings.NewReplacer(
 		"@VERSION@", strconv.Itoa(DocumentVersion),
 		"@LIMIT_KIB@", strconv.Itoa(MaxDocumentBytes>>10),
+		"@BUNDLE_MAX_RULES@", strconv.Itoa(MaxBundleRules),
 		"@ACTIONS@", strings.TrimSpace(actions.String()),
 		"@CONDITION_FIELDS@", codeList(ConditionFields),
+		"@BOOL_FIELDS@", codeList(fieldsOfType("bool")),
+		"@LIST_FIELDS@", codeList(fieldsOfType("list")),
+		"@NUMBER_FIELDS@", codeList(fieldsOfType("number")),
 		"@OPS@", codeList(ConditionOps),
 		"@TRACK_FIELDS@", codeList(TrackFields),
 		"@OUTPUT_FIELDS@", codeList(OutputFields),

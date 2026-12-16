@@ -2,10 +2,8 @@ package outputrule
 
 import (
 	"encoding/json"
-	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
@@ -88,6 +86,8 @@ func cloneTests(tests []TestCase) []TestCase {
 		if in := clonePtr(tc.Input); in != nil {
 			in.Artists = slices.Clone(in.Artists)
 			in.AlbumArtists = slices.Clone(in.AlbumArtists)
+			in.Genres = slices.Clone(in.Genres)
+			in.AudioTraits = slices.Clone(in.AudioTraits)
 			in.DisabledTags = slices.Clone(in.DisabledTags)
 			tc.Input = in
 		}
@@ -151,33 +151,12 @@ func parseDocument(text string) (Document, error) {
 	if len(text) > MaxDocumentBytes {
 		return d, InvalidError{fmt.Errorf("rule exceeds %d bytes", MaxDocumentBytes)}
 	}
-	text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
-	if strings.HasPrefix(text, "```") {
-		opener, body, ok := strings.Cut(text, "\n")
-		language := strings.TrimSpace(opener[3:])
-		if !ok || (language != "" && !strings.EqualFold(language, "json")) || !strings.HasSuffix(body, "\n```") {
-			return d, InvalidError{fmt.Errorf("paste one JSON document or one complete json code block")}
-		}
-		text = strings.TrimSuffix(body, "\n```")
+	text, err := unwrapJSONFence(text)
+	if err != nil {
+		return d, err
 	}
-	// JSON null would silently become a Go zero value, e.g. a null replacement
-	// would erase matching text. Allow it only for explicit absence assertions.
-	dec := jsontext.NewDecoder(strings.NewReader(text))
-	for {
-		tok, err := dec.ReadToken()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return d, InvalidError{err}
-		}
-		if tok.Kind() == 'n' {
-			p := dec.StackPointer()
-			path := slices.Collect(p.Tokens())
-			if len(path) != 5 || path[0] != "tests" || path[2] != "expect" || path[3] != "tags" {
-				return d, InvalidError{fmt.Errorf("%s: null is only valid for an expected missing tag", p)}
-			}
-		}
+	if err := checkAllowedNulls(text, isRuleNullPath); err != nil {
+		return d, err
 	}
 	if err := jsonv2.Unmarshal([]byte(text), &d, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return d, InvalidError{err}
@@ -237,7 +216,8 @@ func (tc TestCase) validate() error {
 		value int
 	}{
 		{"song_number", in.SongNumber}, {"disc_number", in.DiscNumber}, {"disc_count", in.DiscCount},
-		{"track_number", in.TrackNumber}, {"track_count", in.TrackCount}, {"bit_depth", in.BitDepth}, {"sample_rate", in.SampleRate},
+		{"track_number", in.TrackNumber}, {"track_count", in.TrackCount}, {"album_track_count", in.AlbumTrackCount},
+		{"bit_depth", in.BitDepth}, {"sample_rate", in.SampleRate},
 	} {
 		if n.value < 0 || n.value > maxSampleNumber {
 			return fmt.Errorf("input/%s: expected 0 to %d", n.key, maxSampleNumber)

@@ -109,7 +109,38 @@ func (d *Downloader) currentRules() *outputrule.Pipeline {
 	return d.activeRules
 }
 
-func songOutputMetadata(song applemusic.Song) outputrule.OutputMetadata {
+type albumTrackCountCtxKey struct{}
+
+func withAlbumTrackCount(ctx context.Context, count int) context.Context {
+	if count <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, albumTrackCountCtxKey{}, count)
+}
+
+func albumTrackCountFromContext(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	if n, ok := ctx.Value(albumTrackCountCtxKey{}).(int); ok && n > 0 {
+		return n
+	}
+	return 0
+}
+
+func albumCompilationFlag(album applemusic.Collection) bool {
+	if len(album.Tracks) == 0 {
+		return false
+	}
+	for _, tr := range album.Tracks {
+		if !tr.IsCompilation {
+			return false
+		}
+	}
+	return true
+}
+
+func songOutputMetadata(song applemusic.Song, albumTrackCount int) outputrule.OutputMetadata {
 	// The album folder cannot use a track's own date. Keep the same input for
 	// filename and tag templates even when the album date is unavailable.
 	release := song.AlbumRelease
@@ -118,8 +149,18 @@ func songOutputMetadata(song applemusic.Song) outputrule.OutputMetadata {
 	}
 	return outputrule.OutputMetadata{
 		Artists: song.Artists, AlbumArtists: song.AlbumArtists,
+		Genres: song.GenreNames, AudioTraits: song.AudioTraits,
 		AlbumID: song.AlbumID, ReleaseDate: release,
-		ArtistSort: song.ArtistName, AlbumArtistSort: firstNonEmpty(song.AlbumArtist, song.ArtistName),
+		ContentRating:      song.ContentRating,
+		IsCompilation:      song.IsCompilation,
+		AppleDigitalMaster: song.AppleDigitalMaster,
+		HasLyrics:          song.HasLyrics,
+		AlbumTrackCount:    albumTrackCount,
+		TrackNumber:        song.TrackNumber,
+		TrackCount:         song.TrackCount,
+		DiscNumber:         song.DiscNumber,
+		DiscCount:          song.DiscCount,
+		ArtistSort:         song.ArtistName, AlbumArtistSort: firstNonEmpty(song.AlbumArtist, song.ArtistName),
 		Title:       song.Name,
 		Artist:      song.ArtistName,
 		Album:       song.AlbumName,
@@ -129,10 +170,14 @@ func songOutputMetadata(song applemusic.Song) outputrule.OutputMetadata {
 }
 
 func applyOutputToSongForPaths(pipeline *outputrule.Pipeline, song applemusic.Song) applemusic.Song {
+	return applyOutputToSongForPathsWithAlbumCount(pipeline, song, 0)
+}
+
+func applyOutputToSongForPathsWithAlbumCount(pipeline *outputrule.Pipeline, song applemusic.Song, albumTrackCount int) applemusic.Song {
 	if !pipeline.AffectsPaths() {
 		return song
 	}
-	raw := songOutputMetadata(song)
+	raw := songOutputMetadata(song, albumTrackCount)
 	out := pipeline.ApplyOutputForPaths(raw)
 
 	cp := song
@@ -158,10 +203,15 @@ func applyOutputToAlbumForPaths(pipeline *outputrule.Pipeline, album applemusic.
 		return album
 	}
 	raw := outputrule.OutputMetadata{
-		AlbumArtists: album.Artists, AlbumArtistSort: album.Artist, AlbumID: album.ID, ReleaseDate: album.ReleaseDate,
-		Album:       album.Name,
-		AlbumArtist: album.Artist,
-		Genre:       firstGenre(album.GenreNames),
+		AlbumArtists:    album.Artists,
+		AlbumArtistSort: album.Artist,
+		AlbumID:         album.ID,
+		ReleaseDate:     album.ReleaseDate,
+		IsCompilation:   albumCompilationFlag(album),
+		AlbumTrackCount: album.TrackCount,
+		Album:           album.Name,
+		AlbumArtist:     album.Artist,
+		Genre:           firstGenre(album.GenreNames),
 	}
 	out := pipeline.ApplyOutputForPaths(raw)
 
@@ -398,12 +448,13 @@ func (d *Downloader) resolveAlbumCollision(ctx context.Context, album applemusic
 // tagRuleRuntime carries per-track runtime audio metadata passed into tags-stage
 // processing rules.
 type tagRuleRuntime struct {
-	codec      string
-	quality    string
-	alacBroken string
-	alacDamage *domain.ALACDamage
-	bitDepth   int
-	sampleRate int
+	codec           string
+	quality         string
+	alacBroken      string
+	alacDamage      *domain.ALACDamage
+	bitDepth        int
+	sampleRate      int
+	albumTrackCount int
 }
 
 func buildTagRuleContext(raw, transformed outputrule.OutputMetadata, song applemusic.Song, rt tagRuleRuntime) outputrule.TagContext {
@@ -443,7 +494,7 @@ func buildTagRuleContext(raw, transformed outputrule.OutputMetadata, song applem
 // applyOutputRulesToTagSet runs output-stage (for tags) and tags-stage rules
 // on a unified TagSet before container encoding.
 func applyOutputRulesToTagSet(pipeline *outputrule.Pipeline, cfg config.DownloadConfig, song applemusic.Song, rt tagRuleRuntime) outputrule.TagSet {
-	rawMeta := songOutputMetadata(song)
+	rawMeta := songOutputMetadata(song, rt.albumTrackCount)
 	tagMeta := rawMeta
 	if pipeline.AffectsTags() {
 		tagMeta = pipeline.ApplyOutputForTags(rawMeta)

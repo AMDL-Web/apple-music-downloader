@@ -162,7 +162,7 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 	// replacement when the filename template references {AlbumName}).
 	track.AlbumName, track.AlbumArtist, track.AlbumArtists, track.AlbumID, track.AlbumRelease = p.Album.Name, p.Album.Artist, p.Album.Artists, p.Album.ID, p.Album.ReleaseDate
 	if p.PathRules.AffectsPaths() {
-		track = applyOutputToSongForPaths(p.PathRules, track)
+		track = applyOutputToSongForPathsWithAlbumCount(p.PathRules, track, p.Album.TrackCount)
 	}
 	discCount := albumDiscCount(p.Album, track)
 	if track.DiscCount < discCount {

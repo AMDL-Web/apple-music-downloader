@@ -159,7 +159,11 @@ func TestSeparatorPreservesExplicitArtistRewrite(t *testing.T) {
 func TestAbsentCreditNeedsExplicitEmptyCondition(t *testing.T) {
 	t.Parallel()
 	for _, op := range []string{"empty", "not_empty", "ne"} {
-		check, err := compileConditions("all", []Condition{{Field: "composer", Op: op, Value: "A"}})
+		val := ""
+		if op == "ne" {
+			val = "A"
+		}
+		_, check, err := compileConditions("all", []Condition{{Field: "composer", Op: op, Value: val}})
 		if err != nil {
 			t.Fatal(err)
 		}

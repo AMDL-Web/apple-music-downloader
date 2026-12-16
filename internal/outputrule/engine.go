@@ -58,11 +58,12 @@ func compileRule(r Rule) (Rule, []compiledProcessor, error) {
 	if len(r.Actions) < 1 || len(r.Actions) > 32 {
 		return Rule{}, nil, InvalidError{fmt.Errorf("/actions: expected 1 to 32 actions")}
 	}
-	match, err := compileConditions(r.Match, r.Conditions)
+	normConds, match, err := compileConditions(r.Match, r.Conditions)
 	if err != nil {
 		return Rule{}, nil, InvalidError{err}
 	}
 	out := r.Clone()
+	out.Conditions = normConds
 	if out.Match == "" {
 		out.Match = "all"
 	}
@@ -77,11 +78,18 @@ func compileRule(r Rule) (Rule, []compiledProcessor, error) {
 		if !ok {
 			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/processor: unknown processor %q", i, a.Processor)}
 		}
+		if proc.HasEntries {
+			if len(a.Entries) == 0 {
+				return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/entries: add at least one mapping entry", i)}
+			}
+		} else if len(a.Entries) > 0 {
+			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/entries: entries is only supported by %s", i, ProcessorMap)}
+		}
 		params, err := normalizeParams(proc, a.Params)
 		if err != nil {
 			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/params/%w", i, err)}
 		}
-		step, err := proc.compile(params)
+		step, err := proc.compile(params, a.Entries)
 		if err != nil {
 			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/params/%w", i, err)}
 		}
@@ -534,33 +542,40 @@ type PreviewInput struct {
 
 // Sample is the metadata shared by interactive previews and explicit test inputs.
 type Sample struct {
-	SongID           string   `json:"song_id,omitempty"`
-	ArtistID         string   `json:"artist_id,omitempty"`
-	SongNumber       int      `json:"song_number,omitempty"`
-	TrackNumber      int      `json:"track_number,omitempty"`
-	TrackCount       int      `json:"track_count,omitempty"`
-	DiscNumber       int      `json:"disc_number,omitempty"`
-	DiscCount        int      `json:"disc_count,omitempty"`
-	TrackReleaseDate string   `json:"track_release_date,omitempty"`
-	Artists          []string `json:"artists,omitempty"`
-	AlbumArtists     []string `json:"album_artists,omitempty"`
-	Composer         string   `json:"composer,omitempty"`
-	BitDepth         int      `json:"bit_depth,omitempty"`
-	SampleRate       int      `json:"sample_rate,omitempty"`
-	Title            string   `json:"title,omitempty"`
-	Artist           string   `json:"artist,omitempty"`
-	Album            string   `json:"album,omitempty"`
-	AlbumArtist      string   `json:"album_artist,omitempty"`
-	AlbumID          string   `json:"album_id,omitempty"`
-	Genre            string   `json:"genre,omitempty"`
-	ReleaseDate      string   `json:"release_date,omitempty"`
-	RecordLabel      string   `json:"record_label,omitempty"`
-	ISRC             string   `json:"isrc,omitempty"`
-	UPC              string   `json:"upc,omitempty"`
-	Copyright        string   `json:"copyright,omitempty"`
-	Codec            string   `json:"codec,omitempty"`
-	Quality          string   `json:"quality,omitempty"`
-	ALACBroken       string   `json:"alac_broken,omitempty"`
+	SongID             string   `json:"song_id,omitempty"`
+	ArtistID           string   `json:"artist_id,omitempty"`
+	SongNumber         int      `json:"song_number,omitempty"`
+	TrackNumber        int      `json:"track_number,omitempty"`
+	TrackCount         int      `json:"track_count,omitempty"`
+	AlbumTrackCount    int      `json:"album_track_count,omitempty"`
+	DiscNumber         int      `json:"disc_number,omitempty"`
+	DiscCount          int      `json:"disc_count,omitempty"`
+	TrackReleaseDate   string   `json:"track_release_date,omitempty"`
+	Artists            []string `json:"artists,omitempty"`
+	AlbumArtists       []string `json:"album_artists,omitempty"`
+	Genres             []string `json:"genres,omitempty"`
+	AudioTraits        []string `json:"audio_traits,omitempty"`
+	ContentRating      string   `json:"content_rating,omitempty"`
+	IsCompilation      bool     `json:"is_compilation,omitempty"`
+	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
+	HasLyrics          bool     `json:"has_lyrics,omitempty"`
+	Composer           string   `json:"composer,omitempty"`
+	BitDepth           int      `json:"bit_depth,omitempty"`
+	SampleRate         int      `json:"sample_rate,omitempty"`
+	Title              string   `json:"title,omitempty"`
+	Artist             string   `json:"artist,omitempty"`
+	Album              string   `json:"album,omitempty"`
+	AlbumArtist        string   `json:"album_artist,omitempty"`
+	AlbumID            string   `json:"album_id,omitempty"`
+	Genre              string   `json:"genre,omitempty"`
+	ReleaseDate        string   `json:"release_date,omitempty"`
+	RecordLabel        string   `json:"record_label,omitempty"`
+	ISRC               string   `json:"isrc,omitempty"`
+	UPC                string   `json:"upc,omitempty"`
+	Copyright          string   `json:"copyright,omitempty"`
+	Codec              string   `json:"codec,omitempty"`
+	Quality            string   `json:"quality,omitempty"`
+	ALACBroken         string   `json:"alac_broken,omitempty"`
 }
 
 // PreviewResult shows the before/after effect of a rule pipeline on sample metadata.
@@ -654,8 +669,14 @@ func (pipeline *Pipeline) evaluate(in PreviewInput) PreviewResult {
 	if in.AlbumArtist == "" {
 		in.AlbumArtist = defaultIfEmpty(strings.Join(in.AlbumArtists, " & "), in.Artist)
 	}
+	if in.Genre == "" && len(in.Genres) > 0 {
+		in.Genre = primaryGenre(in.Genres)
+	}
 	raw := OutputMetadata{
-		Artists: in.Artists, AlbumArtists: in.AlbumArtists, Artist: in.Artist, ArtistSort: in.Artist,
+		Artists: in.Artists, AlbumArtists: in.AlbumArtists, Genres: cleanList(in.Genres), AudioTraits: cleanList(in.AudioTraits),
+		ContentRating: in.ContentRating, IsCompilation: in.IsCompilation, AppleDigitalMaster: in.AppleDigitalMaster, HasLyrics: in.HasLyrics,
+		AlbumTrackCount: in.AlbumTrackCount, TrackNumber: in.TrackNumber, TrackCount: in.TrackCount, DiscNumber: in.DiscNumber, DiscCount: in.DiscCount,
+		Artist: in.Artist, ArtistSort: in.Artist,
 		AlbumArtist: in.AlbumArtist, AlbumArtistSort: in.AlbumArtist, Album: in.Album, AlbumID: in.AlbumID,
 		Title: in.Title, Genre: in.Genre, ReleaseDate: in.ReleaseDate,
 	}
@@ -801,6 +822,23 @@ func defaultIfEmpty(v, def string) string {
 		return def
 	}
 	return v
+}
+
+func primaryGenre(genres []string) string {
+	first := ""
+	for _, g := range genres {
+		g = strings.TrimSpace(g)
+		if g == "" {
+			continue
+		}
+		if first == "" {
+			first = g
+		}
+		if !strings.EqualFold(g, "Music") {
+			return g
+		}
+	}
+	return first
 }
 
 // Tags builds the common pre-container tags for downloads and dry runs.

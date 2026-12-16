@@ -72,21 +72,24 @@ type Processor struct {
 	Description string  `json:"description"`
 	Kind        Kind    `json:"kind"`
 	Stage       Stage   `json:"stage"`
+	HasEntries  bool    `json:"has_entries,omitempty"`
 	Fields      []Field `json:"fields"`
-	compile     func(params map[string]string) (compiledProcessor, error)
+	compile     func(params map[string]string, entries map[string]string) (compiledProcessor, error)
 }
 
 // Condition compares a source field before any output changes.
 type Condition struct {
-	Field string `json:"field"`
-	Op    string `json:"op"`
-	Value string `json:"value,omitempty"`
+	Field  string   `json:"field"`
+	Op     string   `json:"op"`
+	Value  string   `json:"value,omitempty"`
+	Values []string `json:"values,omitempty"`
 }
 
 // Action is one operation in execution order.
 type Action struct {
 	Processor string            `json:"processor"`
 	Params    map[string]string `json:"params,omitempty"`
+	Entries   map[string]string `json:"entries,omitempty"`
 }
 
 // Rule is one persisted processing rule in execution order.
@@ -105,9 +108,13 @@ func (r Rule) Clone() Rule {
 	cp := r
 	cp.Tests = cloneTests(r.Tests)
 	cp.Conditions = slices.Clone(r.Conditions)
+	for i := range cp.Conditions {
+		cp.Conditions[i].Values = slices.Clone(cp.Conditions[i].Values)
+	}
 	cp.Actions = slices.Clone(r.Actions)
 	for i := range cp.Actions {
 		cp.Actions[i].Params = maps.Clone(cp.Actions[i].Params)
+		cp.Actions[i].Entries = maps.Clone(cp.Actions[i].Entries)
 	}
 	return cp
 }
@@ -122,6 +129,9 @@ const (
 	ProcessorSet         = "set"
 	ProcessorTextReplace = "text_replace"
 	ProcessorJoin        = "join"
+	ProcessorExtract     = "extract"
+	ProcessorMap         = "map"
+	ProcessorNormalize   = "normalize"
 	ProcessorRemoveTag   = "remove_tag"
 
 	ApplyBoth  = "both"
@@ -151,14 +161,18 @@ func (w *ShowWhen) Visible(params map[string]string) bool {
 }
 
 func targetFields(extra ...Field) []Field {
+	return targetFieldsDefault("album", "ORIGINALALBUM", extra...)
+}
+
+func targetFieldsDefault(defaultField, tagPlaceholder string, extra ...Field) []Field {
 	return append([]Field{
-		{Key: "field", Label: "Target", Type: FieldChoice, Choices: []string{"album", "title", "artist", "album_artist", "genre", FieldTag}, Default: "album"},
+		{Key: "field", Label: "Target", Type: FieldChoice, Choices: []string{"album", "title", "artist", "album_artist", "genre", FieldTag}, Default: defaultField},
 		{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth, ShowWhen: &ShowWhen{Key: "field", Value: FieldTag, Not: true}},
-		{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "ORIGINALALBUM", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+		{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: tagPlaceholder, ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
 	}, extra...)
 }
 
-// All lists the four operations shared by the editor, schema and compiler.
+// All lists the primitive operations shared by the editor, schema and compiler.
 var All = []Processor{
 	{
 		ID: ProcessorSet, Name: "Set value", Description: "Assign a literal or a template result to a field or a named tag.", Kind: KindCleanup, Stage: StageTarget,
@@ -181,11 +195,35 @@ var All = []Processor{
 		Fields: []Field{
 			{Key: "field", Label: "Target", Type: FieldChoice, Choices: []string{"source", FieldTag}, Default: "source"},
 			{Key: "targets", Label: "Lists", Type: FieldMultiChoice, Choices: []string{"artist", "album_artist"}, Default: "artist,album_artist", ShowWhen: &ShowWhen{Key: "field", Value: "source"}},
-			{Key: "source", Label: "List", Type: FieldChoice, Choices: []string{"artist", "album_artist"}, Default: "artist", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+			{Key: "source", Label: "List", Type: FieldChoice, Choices: []string{"artist", "album_artist", "genres", "audio_traits"}, Default: "artist", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
 			{Key: "separator", Label: "Separator", Type: FieldText, Default: "; "},
+			{Key: "max_items", Label: "Max items", Type: FieldText, Placeholder: "2", Optional: true},
+			{Key: "overflow", Label: "Overflow suffix", Type: FieldText, Placeholder: " et al.", Optional: true},
 			{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "CREDITS", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
 			{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth, ShowWhen: &ShowWhen{Key: "field", Value: "source"}},
 		}, compile: compileJoin,
+	},
+	{
+		ID: ProcessorExtract, Name: "Extract text", Description: "Extract matching text from a source field or tag using a regex; skips writing when unmatched.", Kind: KindCleanup, Stage: StageTarget,
+		Fields: targetFieldsDefault(FieldTag, "FEATURED",
+			Field{Key: "from", Label: "Source", Type: FieldText, Placeholder: "title"},
+			Field{Key: "pattern", Label: "Pattern", Type: FieldText, Placeholder: `(?i)\((?:feat|ft)\. ([^)]+)\)`},
+			Field{Key: "output", Label: "Output", Type: FieldText, Default: "$1", Placeholder: "$1"},
+			Field{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append", "if_empty"}, Default: "set", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+		), compile: compileExtract,
+	},
+	{
+		ID: ProcessorMap, Name: "Map values", Description: "Replace exact matching values using a lookup table; unmatched values stay unchanged.", Kind: KindCleanup, Stage: StageTarget, HasEntries: true,
+		Fields: targetFieldsDefault("genre", "GENRE",
+			Field{Key: "case_sensitive", Label: "Case sensitive", Type: FieldChoice, Choices: []string{"true", "false"}, Default: "true"},
+			Field{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append", "if_empty"}, Default: "set", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+		), compile: compileMap,
+	},
+	{
+		ID: ProcessorNormalize, Name: "Normalize text", Description: "Apply deterministic Unicode NFC, width folding and whitespace normalization.", Kind: KindCleanup, Stage: StageTarget,
+		Fields: targetFields(
+			Field{Key: "ops", Label: "Steps", Type: FieldMultiChoice, Choices: []string{"nfc", "width", "space"}, Default: "nfc,width,space"},
+		), compile: compileNormalize,
 	},
 	{
 		ID: ProcessorRemoveTag, Name: "Remove tag", Description: "Explicitly omit a text tag from the file.", Kind: KindTags, Stage: StageTags,
@@ -206,7 +244,7 @@ func Find(id string) (Processor, bool) {
 func Catalog(acceptLanguage string) map[string]any {
 	return map[string]any{
 		"presets": Presets(), "ai_guide": AgentPrompt(acceptLanguage), "guide_url": GuideURL, "schema": Schema(),
-		"processors": All, "condition_fields": ConditionFields, "condition_ops": ConditionOps,
-		"template_fields": TemplateFields, "output_fields": OutputFields, "track_fields": TrackFields,
+		"processors": All, "condition_fields": ConditionFields, "condition_field_types": ConditionFieldTypes,
+		"condition_ops": ConditionOps, "template_fields": TemplateFields, "output_fields": OutputFields, "track_fields": TrackFields,
 	}
 }

@@ -205,6 +205,9 @@ func (r *trackRun) run(ctx context.Context) (err error) {
 	ctx = withWaitNoticeSink(ctx, func(notice *domain.WaitNotice) {
 		r.setWaitNotice(ctx, notice)
 	})
+	if r.target.placement != nil {
+		ctx = withAlbumTrackCount(ctx, r.target.placement.Album.TrackCount)
+	}
 	r.timings.startedAt = time.Now()
 	defer func() {
 		r.stopEnrich()

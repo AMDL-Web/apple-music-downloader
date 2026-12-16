@@ -863,3 +863,54 @@ func TestMP4TagContainerMappingContract(t *testing.T) {
 		t.Fatal("unexpected native ©cmt atom for freeform COMMENT key")
 	}
 }
+
+func TestTier1And2MediaConsistencyAcrossMultiDiscAndTags(t *testing.T) {
+	t.Parallel()
+	pipeline, err := outputrule.Compile([]outputrule.Rule{
+		{
+			ID:         "comp-folder",
+			Enabled:    true,
+			Conditions: []outputrule.Condition{{Field: "is_compilation", Op: "not_empty"}, {Field: "album_track_count", Op: "ge", Value: "20"}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "album", "template": "{album} [Comp]", "apply_to": "both"}}},
+		},
+		{
+			ID:      "clean-and-extract",
+			Enabled: true,
+			Actions: []outputrule.Action{
+				{Processor: outputrule.ProcessorNormalize, Params: map[string]string{"field": "title", "ops": "nfc,width,space", "apply_to": "both"}},
+				{Processor: outputrule.ProcessorMap, Params: map[string]string{"field": "genre", "apply_to": "tags", "case_sensitive": "false"}, Entries: map[string]string{"J-Pop": "日本流行"}},
+				{Processor: outputrule.ProcessorExtract, Params: map[string]string{"field": "tag", "tag_key": "GUEST", "from": "title", "pattern": `(?i)\(feat\. ([^)]+)\)`, "output": "$1"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	album := applemusic.Collection{
+		ID: "alb-20", Name: "Best Hits", Artist: "Various Artists", TrackCount: 24,
+		Tracks: []applemusic.Song{
+			{ID: "s1", AlbumID: "alb-20", Name: "Song　（feat.  Luna）", ArtistName: "A", AlbumName: "Best Hits", AlbumArtist: "Various Artists", GenreNames: []string{"Music", "J-Pop"}, TrackNumber: 1, TrackCount: 12, DiscNumber: 1, DiscCount: 2, IsCompilation: true},
+			{ID: "s2", AlbumID: "alb-20", Name: "Plain", ArtistName: "B", AlbumName: "Best Hits", AlbumArtist: "Various Artists", GenreNames: []string{"Jazz"}, TrackNumber: 1, TrackCount: 12, DiscNumber: 2, DiscCount: 2, IsCompilation: true},
+		},
+	}
+	pathAlbum := applyOutputToAlbumForPaths(pipeline, album)
+	if pathAlbum.Name != "Best Hits [Comp]" {
+		t.Fatalf("album folder projection = %q, want Best Hits [Comp]", pathAlbum.Name)
+	}
+	cfg := config.Default()
+	p1 := libraryPlacement{Album: album, Index: 1, Number: 1, PathAlbum: &pathAlbum, PathRules: pipeline}
+	p2 := libraryPlacement{Album: album, Index: 2, Number: 2, PathAlbum: &pathAlbum, PathRules: pipeline}
+	f1 := libraryTrackPathFor(cfg, p1, "alac", "")
+	f2 := libraryTrackPathFor(cfg, p2, "alac", "")
+	if filepath.Dir(f1) != filepath.Dir(f2) || !strings.Contains(f1, "Best Hits [Comp]") || !strings.HasSuffix(f1, "01. Song (feat. Luna).m4a") {
+		t.Fatalf("multi-disc paths mismatch: %q vs %q", f1, f2)
+	}
+	ts1 := applyOutputRulesToTagSet(pipeline, cfg.Download, album.Tracks[0], tagRuleRuntime{codec: "alac", albumTrackCount: album.TrackCount})
+	ts2 := applyOutputRulesToTagSet(pipeline, cfg.Download, album.Tracks[1], tagRuleRuntime{codec: "alac", albumTrackCount: album.TrackCount})
+	if ts1.Album != "Best Hits [Comp]" || ts1.Genre != "日本流行" || ts1.Get("GUEST") != "Luna" {
+		t.Fatalf("track 1 tags = %+v", ts1)
+	}
+	if ts2.Album != "Best Hits [Comp]" || ts2.Genre != "Jazz" || ts2.Get("GUEST") != "" {
+		t.Fatalf("track 2 tags = %+v", ts2)
+	}
+}

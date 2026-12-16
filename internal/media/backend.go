@@ -677,12 +677,13 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
 	return m.d.mp4.writeMetadataWithOptions(ctx, staged.path, song, lyrics, cover, staged.replayGain, tagRuleRuntime{
-		codec:      firstNonEmpty(staged.tagCodec, staged.codec),
-		quality:    firstNonEmpty(staged.tagQuality, staged.quality),
-		alacBroken: staged.alacBroken,
-		alacDamage: staged.alacDamage,
-		bitDepth:   staged.bitDepth,
-		sampleRate: staged.sampleRate,
+		codec:           firstNonEmpty(staged.tagCodec, staged.codec),
+		quality:         firstNonEmpty(staged.tagQuality, staged.quality),
+		alacBroken:      staged.alacBroken,
+		alacDamage:      staged.alacDamage,
+		bitDepth:        staged.bitDepth,
+		sampleRate:      staged.sampleRate,
+		albumTrackCount: albumTrackCountFromContext(ctx),
 	}, staged.maxFreePadding)
 }
 
@@ -692,12 +693,13 @@ func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemus
 		embedCover = nil
 	}
 	tags := buildFLACTagsWithRules(m.cfg().Download, m.d.activeRules, song, lyrics, tagRuleRuntime{
-		codec:      firstNonEmpty(staged.tagCodec, "flac"),
-		quality:    firstNonEmpty(staged.tagQuality, staged.quality),
-		alacBroken: staged.alacBroken,
-		alacDamage: staged.alacDamage,
-		bitDepth:   staged.bitDepth,
-		sampleRate: staged.sampleRate,
+		codec:           firstNonEmpty(staged.tagCodec, "flac"),
+		quality:         firstNonEmpty(staged.tagQuality, staged.quality),
+		alacBroken:      staged.alacBroken,
+		alacDamage:      staged.alacDamage,
+		bitDepth:        staged.bitDepth,
+		sampleRate:      staged.sampleRate,
+		albumTrackCount: albumTrackCountFromContext(ctx),
 	})
 	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
 		tags = append(tags, rgTags...)
@@ -723,12 +725,13 @@ func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song 
 		embedCover = nil
 	}
 	tags := buildFLACTagsWithRules(m.cfg().Download, m.d.activeRules, song, lyrics, tagRuleRuntime{
-		codec:      firstNonEmpty(staged.tagCodec, "flac"),
-		quality:    firstNonEmpty(staged.tagQuality, staged.quality),
-		alacBroken: staged.alacBroken,
-		alacDamage: staged.alacDamage,
-		bitDepth:   staged.bitDepth,
-		sampleRate: staged.sampleRate,
+		codec:           firstNonEmpty(staged.tagCodec, "flac"),
+		quality:         firstNonEmpty(staged.tagQuality, staged.quality),
+		alacBroken:      staged.alacBroken,
+		alacDamage:      staged.alacDamage,
+		bitDepth:        staged.bitDepth,
+		sampleRate:      staged.sampleRate,
+		albumTrackCount: albumTrackCountFromContext(ctx),
 	})
 	if rgTags := staged.replayGain.flacTags(); len(rgTags) > 0 {
 		tags = append(tags, rgTags...)

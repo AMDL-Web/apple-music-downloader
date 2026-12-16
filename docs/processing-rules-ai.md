@@ -4,11 +4,13 @@
 
 [JSON Schema](processing-rules.schema.json)
 
-Write **one** version 1 rule for the user's request. Return the JSON on its
-own or in one `json` code block. Omit IDs, positions and enable switches.
-Use exactly the names below. Preserve meaningful whitespace and existing tests
-when revising a rule. If the request needs unavailable metadata or an external
-lookup, explain the limitation. Never infer a release type from its title.
+Write **one** version 1 rule (or a multi-rule bundle when a request
+requires separate condition stages, using `{"version": 1, "rules": [...]}`)
+for the user's request. Return the JSON on its own or in one `json` code block.
+Omit IDs, positions and enable switches. Use exactly the names below. Preserve
+meaningful whitespace and existing tests when revising a rule. If the request
+needs unavailable metadata or an external lookup, explain the limitation. Never
+infer a release type from its title.
 
 ## Verify before handing back the rule
 
@@ -93,20 +95,38 @@ middle intact.
 
 ## Document and execution
 
-- The required fields are `version` (integer 1) and `actions` (1–32).
-  Optional fields are `name` (up to 80 characters), `match` (`all` by default
-  or `any`), `conditions` (0–32) and `tests` (0–32). Keep the document under
-  128 KiB. Keys are case sensitive. Duplicate and unknown keys are errors.
-- Each condition has `field`, `op` and a string `value`. Omit the value for
-  `empty` and `not_empty`. No conditions means always. Conditions read original
-  values. Missing fields match only `empty`, even for `ne`.
-- Condition fields · `album`, `title`, `artist`, `album_artist`, `genre`, `release_year`, `release_date`, `album_id`, `artist_count`, `album_artist_count`, `codec`, `quality`, `alac_broken`, `alac_status`, `bad_frames`, `bit_depth`, `sample_rate`, `label`, `isrc`, `upc`, `composer`
-- Operators · `eq`, `ne`, `contains`, `prefix`, `suffix`, `regex`, `empty`, `not_empty`, `gt`, `lt`
-- Text comparisons are case sensitive. `gt` and `lt` use base-10 integers.
-  Regexes use Go syntax, up to 256 bytes. Escape backslashes in JSON.
-- Use just four operations. `set` builds a whole value, `text_replace`
-  edits matching text, `join` combines a structured list, and `remove_tag`
-  explicitly omits a tag. Preset names are never processor IDs.
+- The required fields for a single rule are `version` (integer 1) and
+  `actions` (1–32). Optional fields are `name` (up to 80 characters), `match`
+  (`all` by default or `any`), `conditions` (0–32) and `tests` (0–32). Keep a
+  single rule under 128 KiB. A multi-rule bundle uses `version`,
+  `rules` (1–32 single-rule documents) and optional top-level
+  `tests` (run sequentially across the combined pipeline; omit `matched` on
+  bundle tests), up to 1 MiB total. Keys are case sensitive. Duplicate and
+  unknown keys are errors.
+- Each condition has `field`, `op`, and either a string `value` (for scalar
+  comparisons) or a `values` array of 1–64 non-empty strings (for `in` and
+  `not_in`). Omit both `value` and `values` for `empty` and `not_empty`. No
+  conditions means always. Conditions read original values. Missing or empty
+  fields match only `empty`, even for `ne` and `not_in`.
+- Condition fields · `album`, `title`, `artist`, `album_artist`, `genre`, `release_year`, `release_date`, `album_id`, `artist_count`, `album_artist_count`, `is_compilation`, `album_track_count`, `content_rating`, `apple_digital_master`, `has_lyrics`, `track_number`, `track_count`, `disc_number`, `disc_count`, `genres`, `audio_traits`, `codec`, `quality`, `alac_broken`, `alac_status`, `bad_frames`, `bit_depth`, `sample_rate`, `label`, `isrc`, `upc`, `composer`
+- Boolean fields · `is_compilation`, `apple_digital_master`, `has_lyrics` · record only `"true"` or empty (never
+  `"false"`, because unknown cannot be distinguished from false); use
+  `not_empty`, `empty`, or `eq "true"`.
+- List fields · `genres`, `audio_traits` · support only `in`, `not_in`, `empty` and
+  `not_empty`, using exact member equality so `"lossless"` never matches
+  `"hi-res-lossless"`.
+- Numeric fields · `release_year`, `artist_count`, `album_artist_count`, `album_track_count`, `track_number`, `track_count`, `disc_number`, `disc_count`, `bad_frames`, `bit_depth`, `sample_rate` · support `gt`, `ge`, `lt` and `le` with
+  base-10 integers.
+- Operators · `eq`, `ne`, `in`, `not_in`, `contains`, `prefix`, `suffix`, `regex`, `empty`, `not_empty`, `gt`, `ge`, `lt`, `le`
+- Text comparisons are case sensitive. `gt`, `ge`, `lt` and `le` use base-10
+  integers. Regexes use Go syntax, up to 256 bytes. Escape backslashes in JSON.
+- Use just seven operations. `set` builds a whole value, `text_replace`
+  edits matching text, `join` combines a structured list, `extract` pulls
+  matched regex text from another field or tag (skipping when unmatched),
+  `map` replaces exact values via an `entries` lookup table (skipping when
+  unmatched), `normalize` applies Unicode NFC / width folding / whitespace
+  cleanup, and `remove_tag` explicitly omits a tag. Preset names are never
+  processor IDs.
 - Each action has a `processor` and a string-to-string `params` object.
   Omit parameters to use the indicated defaults. Use only the keys for
   the chosen destination. In particular, omit `apply_to` for a named tag.
@@ -119,7 +139,7 @@ middle intact.
   actions run first, then all tag actions. Each stage follows list order.
   Paths and tags have separate current values.
 - Output actions can use only output fields in conditions and templates.
-  An album folder cannot depend on track fields (`artist`, `artist_count`, `title`, `genre`), including
+  An album folder cannot depend on track fields (`artist`, `artist_count`, `title`, `genre`, `genres`, `content_rating`, `apple_digital_master`, `has_lyrics`, `track_number`, `track_count`, `disc_number`, `disc_count`, `audio_traits`), including
   their raw forms. Use `apply_to: "tags"` for track-dependent album edits.
   Genre is a tag. Audio facts such as bit depth require tag actions.
 - In a template, `{album}` reads the current album and `{album_raw}` reads
@@ -137,15 +157,18 @@ middle intact.
 - Expansions are single-pass. Templates and replacement strings are limited
   to 4096 bytes. Replacements, templates and appends that would produce
   more than 64 KiB in one field leave its previous value unchanged.
-- Output template fields · `album`, `title`, `artist`, `album_artist`, `genre`, `release_year`, `release_date`, `album_id`, `artist_count`, `album_artist_count`, `album_raw`, `title_raw`, `artist_raw`, `album_artist_raw`, `genre_raw`
+- Output template fields · `album`, `title`, `artist`, `album_artist`, `genre`, `release_year`, `release_date`, `album_id`, `artist_count`, `album_artist_count`, `is_compilation`, `album_track_count`, `content_rating`, `apple_digital_master`, `has_lyrics`, `track_number`, `track_count`, `disc_number`, `disc_count`, `genres`, `audio_traits`, `album_raw`, `title_raw`, `artist_raw`, `album_artist_raw`, `genre_raw`
 - Additional tag template fields · `codec`, `quality`, `alac_broken`, `alac_status`, `bad_frames`, `bit_depth`, `sample_rate`, `label`, `isrc`, `upc`, `composer`, `alac_frames`, `alac_format`, `copyright`, `date`, `release_time`
 - `join` with `field: "source"` formats each selected display field only
   when it has multiple credits. It preserves earlier explicit rewrites,
-  sort names and multi-value tags. To write a separate credit tag, use
-  `field: "tag"`, `source: "artist"` or `"album_artist"` and `tag_key`.
-  This uses the original list, including a single credit. Never split a
-  display string. Separators are at most 32 bytes without control characters.
-  Reserved filename characters such as `/` are allowed only for named tags.
+  sort names and multi-value tags. To write a separate tag from a structured
+  list, use `field: "tag"`, `source` (`artist`, `album_artist`, `genres` or
+  `audio_traits`) and `tag_key`. This uses the original list, including a
+  single item. Never split a display string. Optional `max_items` (1–64) caps
+  the joined entries; optional `overflow` appends a literal suffix only when
+  items are truncated. Separators and overflow suffixes are at most 32 bytes
+  without control characters. Reserved filename characters such as `/` are
+  allowed only for named tags.
 - `set` on a named tag can replace it, append a distinct semicolon-separated
   value or write only if empty. `text_replace` reads the current value.
   For a named tag, `on_empty: "original"` can use its value before tag
@@ -199,10 +222,44 @@ Join structured list items in place or into a named tag. Never split a display s
 
 - `field` · `source`, `tag` · default `"source"`
 - `targets` · only when `field = source` · comma-separated choices · `artist`, `album_artist` · default `"artist,album_artist"`
-- `source` · only when `field = tag` · `artist`, `album_artist` · default `"artist"`
+- `source` · only when `field = tag` · `artist`, `album_artist`, `genres`, `audio_traits` · default `"artist"`
 - `separator` · default `"; "`
+- `max_items` · default `""`
+- `overflow` · default `""`
 - `tag_key` · only when `field = tag` · required
 - `apply_to` · only when `field = source` · `both`, `tags`, `paths` · default `"both"`
+
+### `extract` (target)
+
+Extract matching text from a source field or tag using a regex; skips writing when unmatched.
+
+- `field` · `album`, `title`, `artist`, `album_artist`, `genre`, `tag` · default `"tag"`
+- `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`
+- `tag_key` · only when `field = tag` · required
+- `from` · required
+- `pattern` · required
+- `output` · default `"$1"`
+- `mode` · only when `field = tag` · `set`, `append`, `if_empty` · default `"set"`
+
+### `map` (target)
+
+Replace exact matching values using a lookup table; unmatched values stay unchanged.
+
+- `field` · `album`, `title`, `artist`, `album_artist`, `genre`, `tag` · default `"genre"`
+- `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`
+- `tag_key` · only when `field = tag` · required
+- `case_sensitive` · `true`, `false` · default `"true"`
+- `mode` · only when `field = tag` · `set`, `append`, `if_empty` · default `"set"`
+- action-level `entries` · JSON object mapping non-empty input keys to non-empty output values (1–256 entries) · required
+
+### `normalize` (target)
+
+Apply deterministic Unicode NFC, width folding and whitespace normalization.
+
+- `field` · `album`, `title`, `artist`, `album_artist`, `genre`, `tag` · default `"album"`
+- `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`
+- `tag_key` · only when `field = tag` · required
+- `ops` · comma-separated choices · `nfc`, `width`, `space` · default `"nfc,width,space"`
 
 ### `remove_tag` (tags)
 
@@ -218,9 +275,10 @@ rules, interactive demo track or local preferences are read.
 
 **Input fields**
 
-- string · `alac_broken`, `album`, `album_artist`, `album_id`, `artist`, `artist_id`, `codec`, `composer`, `copyright`, `genre`, `isrc`, `library_path_format`, `quality`, `record_label`, `release_date`, `song_id`, `title`, `track_release_date`, `upc`
-- integer · `bit_depth`, `disc_count`, `disc_number`, `sample_rate`, `song_number`, `track_count`, `track_number`
-- array of strings · `album_artists`, `artists`, `disabled_tags`
+- string · `alac_broken`, `album`, `album_artist`, `album_id`, `artist`, `artist_id`, `codec`, `composer`, `content_rating`, `copyright`, `genre`, `isrc`, `library_path_format`, `quality`, `record_label`, `release_date`, `song_id`, `title`, `track_release_date`, `upc`
+- integer · `album_track_count`, `bit_depth`, `disc_count`, `disc_number`, `sample_rate`, `song_number`, `track_count`, `track_number`
+- boolean · `apple_digital_master`, `has_lyrics`, `is_compilation`
+- array of strings · `album_artists`, `artists`, `audio_traits`, `disabled_tags`, `genres`
 
 - Provide `artist` and `album_artist` for exact source display strings,
   `artists` and `album_artists` for the structured credits. Supply both kinds
