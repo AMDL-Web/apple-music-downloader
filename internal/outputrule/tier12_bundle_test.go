@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -342,6 +343,24 @@ func TestExtractBoundedExpansionSkipsOversizedTemplate(t *testing.T) {
 	}
 	if res.AfterTags["BIG"] != "" {
 		t.Fatalf("oversized extract unexpectedly wrote %d bytes", len(res.AfterTags["BIG"]))
+	}
+
+	// boundedExpandString must match stdlib regexp.ExpandString including Unicode
+	// identifiers ("A-$1曲") and reject malformed brace repetition before bloating.
+	re := regexp.MustCompile(`(?P<word>\w+)`)
+	src := "Summer"
+	m := re.FindStringSubmatchIndex(src)
+	for _, tpl := range []string{"A-$1曲", "A-${1}曲", "$0", "${word}", "$$1", "${unclosed", "${01}", "$99", "${}"} {
+		want := string(re.ExpandString(nil, tpl, src, m))
+		gotBytes, ok := boundedExpandString(re, tpl, src, m, maxValueBytes)
+		if !ok || string(gotBytes) != want {
+			t.Errorf("boundedExpandString(%q) = (%q, %v), want (%q, true)", tpl, string(gotBytes), ok, want)
+		}
+	}
+	bigSrc := strings.Repeat("x", maxValueBytes)
+	bigMatch := []int{0, len(bigSrc)}
+	if _, ok := boundedExpandString(regexp.MustCompile(`.+`), "${"+strings.Repeat("$0", 128), bigSrc, bigMatch, maxValueBytes); ok {
+		t.Fatal("malformed brace repetition unexpectedly succeeded past maxValueBytes")
 	}
 }
 

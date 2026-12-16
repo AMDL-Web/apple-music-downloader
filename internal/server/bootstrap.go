@@ -312,6 +312,11 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 	}()
 	res.store = store
 
+	_, sepMigrated, err := store.GetConfigMeta(ctx, db.MetaArtistSeparatorImported)
+	if err != nil {
+		return nil, fmt.Errorf("check download.artist_separator migration: %w", err)
+	}
+
 	validateCandidate := func(candidate map[string]json.RawMessage, includeFile bool) error {
 		existingDB, err := store.LoadRuntimeConfig(ctx)
 		if err != nil {
@@ -339,6 +344,9 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 		trialCfg.Server.Listen = listen
 		trialCfg.Database.Path = dbPath
 		config.ClampLimits(&trialCfg)
+		if sepMigrated {
+			trialCfg.Download.ArtistSeparator = ""
+		}
 		return trialCfg.Validate()
 	}
 
@@ -456,10 +464,6 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 	effective.Server.Listen = listen
 	effective.Database.Path = dbPath
 	config.ClampLimits(&effective)
-	_, sepMigrated, err := store.GetConfigMeta(ctx, db.MetaArtistSeparatorImported)
-	if err != nil {
-		return nil, fmt.Errorf("check download.artist_separator migration: %w", err)
-	}
 	_, hasLegacySepDB := dbEntries["download.artist_separator"]
 	hasLegacySepOverride := fileExplicit["download.artist_separator"] ||
 		envOverrides["download.artist_separator"] != nil ||
@@ -546,6 +550,17 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 	if err != nil {
 		return nil, fmt.Errorf("load processing rules from database: %w", err)
 	}
+	rules := make([]outputrule.Rule, 0, len(storedRules))
+	for _, r := range storedRules {
+		rule, err := outputrule.DecodeRule(r.RuleJSON)
+		if err != nil {
+			return nil, fmt.Errorf("decode processing rule %q from database: %w", r.ID, err)
+		}
+		if rule.ID == "" {
+			rule.ID = r.ID
+		}
+		rules = append(rules, rule)
+	}
 	// Import the effective legacy value once, including read-only overrides.
 	// Preserve all user-created rule IDs and never replace a customized rule.
 	// When an explicit empty override masks an older DB value, still record the
@@ -565,22 +580,24 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 			if err != nil {
 				return nil, fmt.Errorf("convert download.artist_separator: %w", err)
 			}
-			raw, err := outputrule.EncodeRule(rule)
-			if err != nil {
-				return nil, fmt.Errorf("encode artist separator rule: %w", err)
-			}
-			imported, err := store.ImportArtistSeparator(ctx, id, raw)
-			if err != nil {
-				return nil, fmt.Errorf("migrate download.artist_separator: %w", err)
-			}
-			if imported {
-				res.migrationNotes = append(res.migrationNotes, "moved download.artist_separator to processing rule "+id)
+			candidate := append(append([]outputrule.Rule(nil), rules...), rule)
+			if err := outputrule.CheckRuleSetBounds(candidate); err != nil {
+				res.migrationWarns = append(res.migrationWarns, fmt.Sprintf("could not migrate download.artist_separator: %v", err))
 			} else {
-				res.migrationWarns = append(res.migrationWarns, "download.artist_separator was already migrated; edit it in Processing rules")
-			}
-			storedRules, err = store.LoadOutputRules(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("reload migrated processing rules: %w", err)
+				raw, err := outputrule.EncodeRule(rule)
+				if err != nil {
+					return nil, fmt.Errorf("encode artist separator rule: %w", err)
+				}
+				imported, err := store.ImportArtistSeparator(ctx, id, raw)
+				if err != nil {
+					return nil, fmt.Errorf("migrate download.artist_separator: %w", err)
+				}
+				if imported {
+					res.migrationNotes = append(res.migrationNotes, "moved download.artist_separator to processing rule "+id)
+					rules = candidate
+				} else {
+					res.migrationWarns = append(res.migrationWarns, "download.artist_separator was already migrated; edit it in Processing rules")
+				}
 			}
 		} else {
 			if _, err := store.ImportArtistSeparator(ctx, "", nil); err != nil {
@@ -593,17 +610,6 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 		if _, err := store.ImportArtistSeparator(ctx, "", nil); err != nil {
 			return nil, fmt.Errorf("cleanup legacy download.artist_separator: %w", err)
 		}
-	}
-	rules := make([]outputrule.Rule, 0, len(storedRules))
-	for _, r := range storedRules {
-		rule, err := outputrule.DecodeRule(r.RuleJSON)
-		if err != nil {
-			return nil, fmt.Errorf("decode processing rule %q from database: %w", r.ID, err)
-		}
-		if rule.ID == "" {
-			rule.ID = r.ID
-		}
-		rules = append(rules, rule)
 	}
 	res.outputRules = rules
 

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/width"
@@ -434,8 +435,9 @@ func compileExtract(p map[string]string, _ map[string]string) (compiledProcessor
 	})
 }
 
-// boundedExpandString expands one regex submatch template while bounding peak
-// output allocation to maxBytes.
+// boundedExpandString matches regexp.ExpandString semantics while checking
+// maxBytes before every append so malformed or repetitive templates cannot
+// trigger unbounded intermediate allocations.
 func boundedExpandString(re *regexp.Regexp, template, src string, match []int, maxBytes int) ([]byte, bool) {
 	if !strings.Contains(template, "$") {
 		if len(template) > maxBytes {
@@ -443,55 +445,101 @@ func boundedExpandString(re *regexp.Regexp, template, src string, match []int, m
 		}
 		return []byte(template), true
 	}
-	// Expand one reference or literal run at a time so pathological templates
-	// like "$0$0$0..." on a large input bail out before allocating huge buffers.
 	out := make([]byte, 0, min(len(template), maxBytes))
-	for i := 0; i < len(template); {
-		j := strings.IndexByte(template[i:], '$')
-		if j < 0 {
-			lit := template[i:]
-			if len(out)+len(lit) > maxBytes {
+	appendChunk := func(s string) bool {
+		if len(s) > maxBytes-len(out) {
+			return false
+		}
+		out = append(out, s...)
+		return true
+	}
+	for len(template) > 0 {
+		i := strings.IndexByte(template, '$')
+		if i < 0 {
+			if !appendChunk(template) {
 				return nil, false
 			}
-			out = append(out, lit...)
 			break
 		}
-		if j > 0 {
-			lit := template[i : i+j]
-			if len(out)+len(lit) > maxBytes {
-				return nil, false
-			}
-			out = append(out, lit...)
-		}
-		i += j
-		// Determine the token starting at '$' using regexp.ExpandString syntax.
-		end := i + 1
-		switch {
-		case end >= len(template):
-			// Trailing lone '$' is literal.
-		case template[end] == '$':
-			end++
-		case template[end] == '{':
-			if closeIdx := strings.IndexByte(template[end+1:], '}'); closeIdx >= 0 {
-				end += closeIdx + 2
-			}
-		default:
-			for end < len(template) && isExpandIdent(template[end]) {
-				end++
-			}
-		}
-		piece := re.ExpandString(nil, template[i:end], src, match)
-		if len(out)+len(piece) > maxBytes {
+		if i > 0 && !appendChunk(template[:i]) {
 			return nil, false
 		}
-		out = append(out, piece...)
-		i = end
+		if i+1 >= len(template) {
+			if !appendChunk("$") {
+				return nil, false
+			}
+			break
+		}
+		if template[i+1] == '$' {
+			if !appendChunk("$") {
+				return nil, false
+			}
+			template = template[i+2:]
+			continue
+		}
+		name, num, rest, ok := extractExpandRef(template[i+1:])
+		if !ok {
+			if !appendChunk("$") {
+				return nil, false
+			}
+			template = template[i+1:]
+			continue
+		}
+		template = rest
+		idx := num
+		if idx < 0 {
+			idx = re.SubexpIndex(name)
+		}
+		if idx >= 0 && 2*idx+1 < len(match) && match[2*idx] >= 0 {
+			if !appendChunk(src[match[2*idx]:match[2*idx+1]]) {
+				return nil, false
+			}
+		}
 	}
 	return out, true
 }
 
-func isExpandIdent(b byte) bool {
-	return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+// extractExpandRef mirrors Go stdlib regexp.extract (Unicode letter/digit/_
+// identifiers and strict ${name} closing brace checks).
+func extractExpandRef(str string) (name string, num int, rest string, ok bool) {
+	if str == "" {
+		return "", 0, "", false
+	}
+	brace := false
+	if str[0] == '{' {
+		brace = true
+		str = str[1:]
+	}
+	i := 0
+	for i < len(str) {
+		r, size := utf8.DecodeRuneInString(str[i:])
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			break
+		}
+		i += size
+	}
+	if i == 0 {
+		return "", 0, "", false
+	}
+	name = str[:i]
+	if brace {
+		if i >= len(str) || str[i] != '}' {
+			return "", 0, "", false
+		}
+		i++
+	}
+	num = 0
+	for j := 0; j < len(name); j++ {
+		if name[j] < '0' || name[j] > '9' || num >= 1e8 {
+			num = -1
+			break
+		}
+		num = num*10 + int(name[j]-'0')
+	}
+	if name[0] == '0' && len(name) > 1 {
+		num = -1
+	}
+	return name, num, str[i:], true
 }
 
 const maxMapEntries = 256

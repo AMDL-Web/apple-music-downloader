@@ -87,8 +87,12 @@ func outputPath(cfg config.Config, song applemusic.Song, collectionType applemus
 }
 
 func outputPathWithRules(cfg config.Config, rules *outputrule.Pipeline, song applemusic.Song, collectionType applemusic.URLType, collectionIndex int, playlistName, playlistID, codec, quality string) string {
+	return outputPathWithRulesAndAlbumCount(cfg, rules, song, 0, collectionType, collectionIndex, playlistName, playlistID, codec, quality)
+}
+
+func outputPathWithRulesAndAlbumCount(cfg config.Config, rules *outputrule.Pipeline, song applemusic.Song, albumTrackCount int, collectionType applemusic.URLType, collectionIndex int, playlistName, playlistID, codec, quality string) string {
 	if rules.AffectsPaths() {
-		song = applyOutputToSongForPaths(rules, song)
+		song = applyOutputToSongForPathsWithAlbumCount(rules, song, albumTrackCount)
 	}
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
 	ctx := pathTemplateContext{

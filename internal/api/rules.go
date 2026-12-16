@@ -159,7 +159,9 @@ func (s *Server) exportRules(w http.ResponseWriter, r *http.Request) {
 	if s.rules != nil {
 		rules = s.rules.List().Rules
 	}
-	writeJSON(w, http.StatusOK, outputrule.ExportBundle(rules))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(outputrule.ExportBundle(rules).JSON() + "\n"))
 }
 
 func (s *Server) importRules(w http.ResponseWriter, r *http.Request) {

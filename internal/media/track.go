@@ -44,6 +44,9 @@ type trackTarget struct {
 	// main file, with a quality suffix (qualitySuffixedPath).
 	extra    bool
 	mainPath string
+	// albumTrackCount carries the authoritative album track total cached for
+	// playlist and station tracks after metadata resolution.
+	albumTrackCount int
 	// replace is set when the slot was done before this run: a file at the
 	// target is replaced once the new copy is complete, instead of being
 	// adopted as the slot's file.
@@ -80,7 +83,7 @@ func (t trackTarget) templatePath(cfg config.Config, song applemusic.Song, codec
 	if t.placement != nil {
 		return libraryTrackPathFor(cfg, *t.placement, codec, quality)
 	}
-	return outputPathWithRules(cfg, t.pathRules, song, t.collectionType, t.collectionIndex, t.collectionName, t.collectionID, codec, quality)
+	return outputPathWithRulesAndAlbumCount(cfg, t.pathRules, song, t.albumTrackCount, t.collectionType, t.collectionIndex, t.collectionName, t.collectionID, codec, quality)
 }
 
 func (t trackTarget) coverDirs(cfg config.Config, song applemusic.Song) (albumDir, artistDir string) {
@@ -88,7 +91,7 @@ func (t trackTarget) coverDirs(cfg config.Config, song applemusic.Song) (albumDi
 		return t.albumDir, t.artistDir
 	}
 	if t.pathRules.AffectsPaths() {
-		song = applyOutputToSongForPaths(t.pathRules, song)
+		song = applyOutputToSongForPathsWithAlbumCount(t.pathRules, song, t.albumTrackCount)
 	}
 	return libraryCoverDirs(cfg, trackAlbum(song))
 }
@@ -424,6 +427,7 @@ func (r *trackRun) process(ctx context.Context) error {
 	if albumTrackCountFromContext(ctx) == 0 && r.metadata != nil && r.song.AlbumID != "" {
 		if count := r.metadata.albumTrackCount(r.song.AlbumID); count > 0 {
 			ctx = withAlbumTrackCount(ctx, count)
+			r.target.albumTrackCount = count
 		}
 	}
 	r.timings.resolve += time.Since(resolveStart)

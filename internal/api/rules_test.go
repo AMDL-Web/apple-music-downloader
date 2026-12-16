@@ -393,6 +393,21 @@ func TestRuleBundleRoundTrip(t *testing.T) {
 		if _, err := c.Call(ctx, http.MethodPost, "/api/v1/rules/check", nil, json.RawMessage(escapedEnvelope)); err != nil {
 			t.Fatalf("HTML-escaped 1 MiB bundle failed: %v", err)
 		}
+		// Importing & exporting that '&'-heavy bundle over HTTP must return raw
+		// unescaped JSON (<= 1 MiB) that CheckText accepts verbatim.
+		if _, err := c.ImportRules(ctx, ampDoc); err != nil {
+			t.Fatalf("import '&'-heavy bundle: %v", err)
+		}
+		rawExport, err := c.Call(ctx, http.MethodGet, "/api/v1/rules/export", nil, nil)
+		if err != nil {
+			t.Fatalf("raw HTTP export: %v", err)
+		}
+		if len(rawExport) > outputrule.MaxBundleBytes {
+			t.Fatalf("HTTP export bloated past 1 MiB (%d bytes)", len(rawExport))
+		}
+		if res, err := outputrule.CheckText(string(rawExport)); err != nil || res.Kind != "bundle" || len(res.Rules) != 7 {
+			t.Fatalf("raw HTTP export failed CheckText: %+v err=%v", res, err)
+		}
 	})
 }
 

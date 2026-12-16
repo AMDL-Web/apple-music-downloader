@@ -413,6 +413,22 @@ function initEditor(start, catalog) {
   };
 }
 
+function duplicateMapEntryError(steps) {
+  for (const [i, { processor, params, entries }] of (steps || []).entries()) {
+    if (!processor?.has_entries) continue;
+    const seen = new Set();
+    const caseInsensitive = params?.case_sensitive === 'false';
+    for (const r of Array.isArray(entries) ? entries : []) {
+      const from = String(r?.from ?? '');
+      if (!from) continue;
+      const key = caseInsensitive ? from.toLowerCase() : from;
+      if (seen.has(key)) return `Action ${i + 1} has a duplicate mapping key "${from}"`;
+      seen.add(key);
+    }
+  }
+  return '';
+}
+
 function incompleteAction(steps) {
   for (const [i, { processor, params, entries }] of steps.entries()) {
     const missing = processor.fields.find((f) =>
@@ -426,17 +442,9 @@ function incompleteAction(steps) {
       if (nonEmpty.some((r) => !String(r?.from ?? '') || !String(r?.to ?? ''))) {
         return `Action ${i + 1} needs both From and To for each entry`;
       }
-      const seen = new Set();
-      const caseInsensitive = params?.case_sensitive === 'false';
-      for (const r of nonEmpty) {
-        const from = String(r.from);
-        const key = caseInsensitive ? from.toLowerCase() : from;
-        if (seen.has(key)) return `Action ${i + 1} has a duplicate mapping key "${from}"`;
-        seen.add(key);
-      }
     }
   }
-  return '';
+  return duplicateMapEntryError(steps);
 }
 
 function RuleEditor({ rules, editing, start, catalog, onSaved, onImported, onClose, phone }) {
@@ -477,6 +485,14 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onImported, onClo
   const pick = (selection) => {
     setErr('');
     setEditor(initEditor(selection, catalog));
+  };
+  const dupMapErr = !json && draft ? duplicateMapEntryError(draft.steps) : '';
+  const switchToJSON = () => {
+    if (dupMapErr) {
+      setErr(dupMapErr);
+      return;
+    }
+    change({ json: true });
   };
   // Keep pasted text (including fences) intact through mode switches until
   // a visual edit occurs. Only the Go checker parses user-supplied JSON.
@@ -526,7 +542,8 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onImported, onClo
                   <div class="seg" role="group" aria-label="Editor">
                     <button type="button" class="seg-btn" aria-pressed=${String(!json)}
                       disabled=${json && (isBundle || (editor.raw !== undefined && !check))} onClick=${switchToForm}>Visual</button>
-                    <button type="button" class="seg-btn" aria-pressed=${String(json)} onClick=${() => change({ json: true })}>JSON</button>
+                    <button type="button" class="seg-btn" aria-pressed=${String(json)}
+                      disabled=${!json && Boolean(dupMapErr)} title=${dupMapErr || undefined} onClick=${switchToJSON}>JSON</button>
                   </div>
                   <${Button} variant="ghost" icon="copy" size="sm" disabled=${!check}
                     onClick=${() => copyText(app, isBundle ? JSON.stringify(check.bundle, null, 2) : ruleJSON(check.document))}>Copy JSON</${Button}>

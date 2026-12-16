@@ -670,6 +670,74 @@ func TestBootstrapArtistSeparatorEdgeCases(t *testing.T) {
 			t.Fatalf("expected deprecation warning, got %v", b.migrationWarns)
 		}
 	})
+
+	t.Run("generated-header YAML with invalid artist_separator after migration still starts", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// Write a generated-header YAML with invalid artist_separator: "/".
+		if err := os.WriteFile(opts.ConfigPath, []byte("# Configuration example.\ndownload:\n  artist_separator: \"/\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatalf("generated-header YAML with already-migrated artist_separator blocked startup: %v", err)
+		}
+		defer b.store.Close()
+		if len(b.outputRules) != 1 || b.cfg.Download.ArtistSeparator != "" {
+			t.Fatalf("unexpected state: rules=%d sep=%q", len(b.outputRules), b.cfg.Download.ArtistSeparator)
+		}
+	})
+
+	t.Run("migration respects MaxBundleRules cap and does not write a 33rd rule", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range outputrule.MaxBundleRules {
+			id := "rule-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+			raw, err := outputrule.EncodeRule(outputrule.Rule{
+				ID: id, Name: id, Enabled: true,
+				Actions: []outputrule.Action{{Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "COMPOSER"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.store.UpsertOutputRule(t.Context(), id, raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.store.Close()
+
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		if len(b.outputRules) != outputrule.MaxBundleRules {
+			t.Fatalf("migration bypassed rule cap: got %d rules, want %d", len(b.outputRules), outputrule.MaxBundleRules)
+		}
+		if _, err := outputrule.CheckText(outputrule.ExportBundle(b.outputRules).JSON()); err != nil {
+			t.Fatalf("exported rules after capped migration failed CheckText: %v", err)
+		}
+	})
 }
 
 func TestBootstrapRuleReadsLeaveStoredRowsIntact(t *testing.T) {

@@ -313,7 +313,7 @@ func (m *Manager) ImportBundle(ctx context.Context, text string) ([]Rule, error)
 		next = append(next, r)
 	}
 
-	if err := checkRuleSetBounds(next); err != nil {
+	if err := CheckRuleSetBounds(next); err != nil {
 		return nil, err
 	}
 	compiled, err := Compile(next)
@@ -342,7 +342,10 @@ func (m *Manager) ImportBundle(ctx context.Context, text string) ([]Rule, error)
 	return out, nil
 }
 
-func checkRuleSetBounds(rules []Rule) error {
+// CheckRuleSetBounds enforces the same rule-count and total bundle size caps
+// across Put, ImportBundle, and startup migrations so ExportBundle always
+// round-trips through CheckText.
+func CheckRuleSetBounds(rules []Rule) error {
 	if len(rules) > MaxBundleRules {
 		return InvalidError{fmt.Errorf("cannot store more than %d processing rules", MaxBundleRules)}
 	}

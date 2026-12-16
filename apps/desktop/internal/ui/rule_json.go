@@ -90,6 +90,12 @@ func (a *App) ruleModeButtons(d *ruleSheet) {
 			return
 		}
 		if mode.Peek() == 1 {
+			if dupErr := d.duplicateMapEntryError(); dupErr != "" {
+				mode.Set(0)
+				d.err = dupErr
+				a.Sync()
+				return
+			}
 			d.text.Set(d.draft().Document().JSON())
 			d.jsonMode = true
 		} else {
@@ -184,6 +190,32 @@ func summarizeRuleCheck(r outputrule.TextCheckResult, err error) ruleCheckSummar
 	}
 	label := pick(r.Verified, locales.RuleTestsPassed(), locales.RuleTestsFailed())
 	return ruleCheckSummary{status: fmt.Sprintf("%s · %d/%d", label, passed, total), detail: strings.TrimSpace(r.ErrorText()), failed: !r.Verified}
+}
+
+func (d *ruleSheet) duplicateMapEntryError() string {
+	d.ensureState()
+	for i, action := range d.actions {
+		p, _ := outputrule.Find(action.Processor)
+		if !p.HasEntries {
+			continue
+		}
+		seen := make(map[string]struct{}, len(d.actionMeta[i].entries))
+		caseInsensitive := action.Params["case_sensitive"] == "false"
+		for _, row := range d.actionMeta[i].entries {
+			if row.From == "" {
+				continue
+			}
+			key := row.From
+			if caseInsensitive {
+				key = strings.ToLower(key)
+			}
+			if _, dup := seen[key]; dup {
+				return locales.RuleDuplicateEntry(fmt.Sprint(i+1), row.From)
+			}
+			seen[key] = struct{}{}
+		}
+	}
+	return ""
 }
 
 // EditRuleJSON opens an existing rule directly in the source editor.

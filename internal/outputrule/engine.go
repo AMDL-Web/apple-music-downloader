@@ -449,7 +449,7 @@ func (m *Manager) Put(ctx context.Context, id string, patch RulePatch) (Rule, er
 	} else {
 		next = append(next, norm)
 	}
-	if err := checkRuleSetBounds(next); err != nil {
+	if err := CheckRuleSetBounds(next); err != nil {
 		return Rule{}, err
 	}
 	compiled, err := Compile(next)

@@ -913,5 +913,10 @@ func TestRuleVisualLosslessListsAndDuplicateMapKeys(t *testing.T) {
 	if v := a.ruleAsk.validate(); !v.empty || v.summary.status != locales.RuleDuplicateEntry("1", "pop") {
 		t.Fatalf("duplicate map key was not blocked locally: %+v", v.summary)
 	}
+	// Switching to JSON while duplicate keys exist must be blocked so row 1 is never dropped.
+	clickRule(t, tt, "JSON")
+	if a.ruleAsk.jsonMode || a.ruleAsk.err != locales.RuleDuplicateEntry("1", "pop") || len(a.ruleAsk.actionMeta[0].entries) != 2 {
+		t.Fatalf("duplicate map key bypassed via JSON switch: json=%v err=%q rows=%+v", a.ruleAsk.jsonMode, a.ruleAsk.err, a.ruleAsk.actionMeta[0].entries)
+	}
 	clickRule(t, tt, "Cancel")
 }

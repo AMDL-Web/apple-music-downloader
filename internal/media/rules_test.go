@@ -933,4 +933,19 @@ func TestTier1And2MediaConsistencyAcrossMultiDiscAndTags(t *testing.T) {
 	if ts2.Album != "Best Hits [Comp]" || ts2.Genre != "Jazz" || ts2.Get("GUEST") != "" {
 		t.Fatalf("track 2 tags = %+v", ts2)
 	}
+
+	// Playlist and station paths must also see cached albumTrackCount when evaluating rules.
+	for _, ct := range []applemusic.URLType{applemusic.TypePlaylist, applemusic.TypeStation} {
+		target := trackTarget{
+			collectionType: ct, collectionName: "Mix", collectionID: "pl-1", collectionIndex: 1,
+			pathRules: pipeline, albumTrackCount: album.TrackCount,
+		}
+		plCfg := cfg.Clone()
+		plCfg.Download.PlaylistPathFormat = "playlists/{PlaylistName}/{SongNumber:02d}. {AlbumName} - {SongName}"
+		plCfg.Download.StationPathFormat = "stations/{PlaylistName}/{SongNumber:02d}. {AlbumName} - {SongName}"
+		gotPath := target.outputPath(plCfg, album.Tracks[0], "alac", "")
+		if !strings.Contains(gotPath, "Best Hits [Comp]") {
+			t.Fatalf("%s path omitted album_track_count rule: %q", ct, gotPath)
+		}
+	}
 }
