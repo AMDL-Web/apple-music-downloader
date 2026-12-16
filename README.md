@@ -15,7 +15,7 @@
 
 Measured live: **0.99 s** for a Dolby Atmos track, **1.3 s** for Lossless ALAC, and **4.49 s** for a **24-bit/192 kHz Hi-Res** track.
 
-Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 57 capabilities.
+Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 64 capabilities.
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon (.dmg)"></a>
@@ -69,7 +69,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
 | **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
-| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 57 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 64 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## Quick start
 
@@ -117,7 +117,7 @@ Open `http://localhost:18080/`, go to **Settings › Account**, and sign in dire
 ## Architecture & verified performance
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v14, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v15, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
 </p>
 
 AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
@@ -136,7 +136,7 @@ Measured performance summary (full methodology, hardware provenance, and histori
 
 You can omit individual M4A and FLAC tags with `download.disabled_tags` and configure `.lrc` timing and extra lines separately from embedded lyrics. [ReplayGain](docs/download-pipeline.md#replaygain) is off by default. In `album` mode, completing a partial album also updates the tags of previously downloaded stereo tracks of the same quality.
 
-Songs, albums, and artists converge into one deduplicated library under `download.downloads_dir` (`./data/downloads` in Docker), with optional multi-disc folders (`download.disc_folder_format`), [processing rules for artist separators, naming and embedded tags](docs/processing-rules.md), standalone covers, and `.lrc` / `.ttml` sidecars:
+Songs, albums, and artists converge into one deduplicated library under `download.downloads_dir` (`./data/downloads` in Docker), with optional multi-disc folders (`download.disc_folder_format`), [processing rules for names and tags](docs/processing-rules.md) with [a guide for AI agents](docs/processing-rules-ai.md), standalone covers, and `.lrc` / `.ttml` sidecars:
 
 ```text
 downloads/

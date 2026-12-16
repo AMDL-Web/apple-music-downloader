@@ -14377,18 +14377,6 @@ func (msgs Messages) RuleProcTagOnALACDamage() string {
 	return Catalog.Format(msgs.locale, "ruleProcTagOnALACDamage", nil)
 }
 
-// RuleProcMapTag says "Map tag"
-// in the language the app shows.
-func RuleProcMapTag() string {
-	return i18n.Say(func(l string) string { return In(l).RuleProcMapTag() })
-}
-
-// RuleProcMapTag says "Map tag"
-// in the language of msgs.
-func (msgs Messages) RuleProcMapTag() string {
-	return Catalog.Format(msgs.locale, "ruleProcMapTag", nil)
-}
-
 // RuleCustom says "Custom rule"
 // in the language the app shows.
 func RuleCustom() string {
@@ -14485,25 +14473,25 @@ func (msgs Messages) RuleAddAction() string {
 	return Catalog.Format(msgs.locale, "ruleAddAction", nil)
 }
 
-// RuleMatched says "Matched"
+// RuleMatched says "Sample matches"
 // in the language the app shows.
 func RuleMatched() string {
 	return i18n.Say(func(l string) string { return In(l).RuleMatched() })
 }
 
-// RuleMatched says "Matched"
+// RuleMatched says "Sample matches"
 // in the language of msgs.
 func (msgs Messages) RuleMatched() string {
 	return Catalog.Format(msgs.locale, "ruleMatched", nil)
 }
 
-// RuleUnmatched says "No match"
+// RuleUnmatched says "No match on sample"
 // in the language the app shows.
 func RuleUnmatched() string {
 	return i18n.Say(func(l string) string { return In(l).RuleUnmatched() })
 }
 
-// RuleUnmatched says "No match"
+// RuleUnmatched says "No match on sample"
 // in the language of msgs.
 func (msgs Messages) RuleUnmatched() string {
 	return Catalog.Format(msgs.locale, "ruleUnmatched", nil)
@@ -14881,6 +14869,318 @@ func (msgs Messages) RuleComposer() string {
 	return Catalog.Format(msgs.locale, "ruleComposer", nil)
 }
 
+// RuleImport says "Import JSON"
+// in the language the app shows.
+func RuleImport() string {
+	return i18n.Say(func(l string) string { return In(l).RuleImport() })
+}
+
+// RuleImport says "Import JSON"
+// in the language of msgs.
+func (msgs Messages) RuleImport() string {
+	return Catalog.Format(msgs.locale, "ruleImport", nil)
+}
+
+// RuleCopyJSON says "Copy JSON"
+// in the language the app shows.
+func RuleCopyJSON() string {
+	return i18n.Say(func(l string) string { return In(l).RuleCopyJSON() })
+}
+
+// RuleCopyJSON says "Copy JSON"
+// in the language of msgs.
+func (msgs Messages) RuleCopyJSON() string {
+	return Catalog.Format(msgs.locale, "ruleCopyJSON", nil)
+}
+
+// RuleExport says "Export JSON"
+// in the language the app shows.
+func RuleExport() string {
+	return i18n.Say(func(l string) string { return In(l).RuleExport() })
+}
+
+// RuleExport says "Export JSON"
+// in the language of msgs.
+func (msgs Messages) RuleExport() string {
+	return Catalog.Format(msgs.locale, "ruleExport", nil)
+}
+
+// RuleExported says "JSON exported"
+// in the language the app shows.
+func RuleExported() string {
+	return i18n.Say(func(l string) string { return In(l).RuleExported() })
+}
+
+// RuleExported says "JSON exported"
+// in the language of msgs.
+func (msgs Messages) RuleExported() string {
+	return Catalog.Format(msgs.locale, "ruleExported", nil)
+}
+
+// RuleDuplicate says "Duplicate rule"
+// in the language the app shows.
+func RuleDuplicate() string {
+	return i18n.Say(func(l string) string { return In(l).RuleDuplicate() })
+}
+
+// RuleDuplicate says "Duplicate rule"
+// in the language of msgs.
+func (msgs Messages) RuleDuplicate() string {
+	return Catalog.Format(msgs.locale, "ruleDuplicate", nil)
+}
+
+// RuleCopySuffix says "Copy"
+// in the language the app shows.
+func RuleCopySuffix() string {
+	return i18n.Say(func(l string) string { return In(l).RuleCopySuffix() })
+}
+
+// RuleCopySuffix says "Copy"
+// in the language of msgs.
+func (msgs Messages) RuleCopySuffix() string {
+	return Catalog.Format(msgs.locale, "ruleCopySuffix", nil)
+}
+
+// RulePreserveAlbum says "Keep original album name"
+// in the language the app shows.
+func RulePreserveAlbum() string {
+	return i18n.Say(func(l string) string { return In(l).RulePreserveAlbum() })
+}
+
+// RulePreserveAlbum says "Keep original album name"
+// in the language of msgs.
+func (msgs Messages) RulePreserveAlbum() string {
+	return Catalog.Format(msgs.locale, "rulePreserveAlbum", nil)
+}
+
+// RuleAlbumYear says "Add year to album name"
+// in the language the app shows.
+func RuleAlbumYear() string {
+	return i18n.Say(func(l string) string { return In(l).RuleAlbumYear() })
+}
+
+// RuleAlbumYear says "Add year to album name"
+// in the language of msgs.
+func (msgs Messages) RuleAlbumYear() string {
+	return Catalog.Format(msgs.locale, "ruleAlbumYear", nil)
+}
+
+// RuleVisual says "Visual"
+// in the language the app shows.
+func RuleVisual() string {
+	return i18n.Say(func(l string) string { return In(l).RuleVisual() })
+}
+
+// RuleVisual says "Visual"
+// in the language of msgs.
+func (msgs Messages) RuleVisual() string {
+	return Catalog.Format(msgs.locale, "ruleVisual", nil)
+}
+
+// RuleAI says "AI guide"
+// in the language the app shows.
+func RuleAI() string {
+	return i18n.Say(func(l string) string { return In(l).RuleAI() })
+}
+
+// RuleAI says "AI guide"
+// in the language of msgs.
+func (msgs Messages) RuleAI() string {
+	return Catalog.Format(msgs.locale, "ruleAI", nil)
+}
+
+// RuleAICopy says "Copy full instructions"
+// in the language the app shows.
+func RuleAICopy() string {
+	return i18n.Say(func(l string) string { return In(l).RuleAICopy() })
+}
+
+// RuleAICopy says "Copy full instructions"
+// in the language of msgs.
+func (msgs Messages) RuleAICopy() string {
+	return Catalog.Format(msgs.locale, "ruleAICopy", nil)
+}
+
+// RuleAIURL says "Copy GitHub guide link"
+// in the language the app shows.
+func RuleAIURL() string {
+	return i18n.Say(func(l string) string { return In(l).RuleAIURL() })
+}
+
+// RuleAIURL says "Copy GitHub guide link"
+// in the language of msgs.
+func (msgs Messages) RuleAIURL() string {
+	return Catalog.Format(msgs.locale, "ruleAIURL", nil)
+}
+
+// RuleAlways says "Always apply"
+// in the language the app shows.
+func RuleAlways() string {
+	return i18n.Say(func(l string) string { return In(l).RuleAlways() })
+}
+
+// RuleAlways says "Always apply"
+// in the language of msgs.
+func (msgs Messages) RuleAlways() string {
+	return Catalog.Format(msgs.locale, "ruleAlways", nil)
+}
+
+// RuleCurrent says "This rule"
+// in the language the app shows.
+func RuleCurrent() string {
+	return i18n.Say(func(l string) string { return In(l).RuleCurrent() })
+}
+
+// RuleCurrent says "This rule"
+// in the language of msgs.
+func (msgs Messages) RuleCurrent() string {
+	return Catalog.Format(msgs.locale, "ruleCurrent", nil)
+}
+
+// RuleCombined says "All rules"
+// in the language the app shows.
+func RuleCombined() string {
+	return i18n.Say(func(l string) string { return In(l).RuleCombined() })
+}
+
+// RuleCombined says "All rules"
+// in the language of msgs.
+func (msgs Messages) RuleCombined() string {
+	return Catalog.Format(msgs.locale, "ruleCombined", nil)
+}
+
+// RulePasteJSON says "Paste one rule or a JSON code block"
+// in the language the app shows.
+func RulePasteJSON() string {
+	return i18n.Say(func(l string) string { return In(l).RulePasteJSON() })
+}
+
+// RulePasteJSON says "Paste one rule or a JSON code block"
+// in the language of msgs.
+func (msgs Messages) RulePasteJSON() string {
+	return Catalog.Format(msgs.locale, "rulePasteJSON", nil)
+}
+
+// RuleLocalCheck says "Checks run locally before saving"
+// in the language the app shows.
+func RuleLocalCheck() string {
+	return i18n.Say(func(l string) string { return In(l).RuleLocalCheck() })
+}
+
+// RuleLocalCheck says "Checks run locally before saving"
+// in the language of msgs.
+func (msgs Messages) RuleLocalCheck() string {
+	return Catalog.Format(msgs.locale, "ruleLocalCheck", nil)
+}
+
+// RuleValidOnly says "Valid format · No tests"
+// in the language the app shows.
+func RuleValidOnly() string {
+	return i18n.Say(func(l string) string { return In(l).RuleValidOnly() })
+}
+
+// RuleValidOnly says "Valid format · No tests"
+// in the language of msgs.
+func (msgs Messages) RuleValidOnly() string {
+	return Catalog.Format(msgs.locale, "ruleValidOnly", nil)
+}
+
+// RuleTestsPassed says "Tests passed"
+// in the language the app shows.
+func RuleTestsPassed() string {
+	return i18n.Say(func(l string) string { return In(l).RuleTestsPassed() })
+}
+
+// RuleTestsPassed says "Tests passed"
+// in the language of msgs.
+func (msgs Messages) RuleTestsPassed() string {
+	return Catalog.Format(msgs.locale, "ruleTestsPassed", nil)
+}
+
+// RuleTestsFailed says "Tests failed"
+// in the language the app shows.
+func RuleTestsFailed() string {
+	return i18n.Say(func(l string) string { return In(l).RuleTestsFailed() })
+}
+
+// RuleTestsFailed says "Tests failed"
+// in the language of msgs.
+func (msgs Messages) RuleTestsFailed() string {
+	return Catalog.Format(msgs.locale, "ruleTestsFailed", nil)
+}
+
+// RuleCopyDiff says "Copy differences"
+// in the language the app shows.
+func RuleCopyDiff() string {
+	return i18n.Say(func(l string) string { return In(l).RuleCopyDiff() })
+}
+
+// RuleCopyDiff says "Copy differences"
+// in the language of msgs.
+func (msgs Messages) RuleCopyDiff() string {
+	return Catalog.Format(msgs.locale, "ruleCopyDiff", nil)
+}
+
+// RuleCopyError says "Copy error"
+// in the language the app shows.
+func RuleCopyError() string {
+	return i18n.Say(func(l string) string { return In(l).RuleCopyError() })
+}
+
+// RuleCopyError says "Copy error"
+// in the language of msgs.
+func (msgs Messages) RuleCopyError() string {
+	return Catalog.Format(msgs.locale, "ruleCopyError", nil)
+}
+
+// RuleJSONInvalid says "Invalid rule"
+// in the language the app shows.
+func RuleJSONInvalid() string {
+	return i18n.Say(func(l string) string { return In(l).RuleJSONInvalid() })
+}
+
+// RuleJSONInvalid says "Invalid rule"
+// in the language of msgs.
+func (msgs Messages) RuleJSONInvalid() string {
+	return Catalog.Format(msgs.locale, "ruleJSONInvalid", nil)
+}
+
+// RuleNoAction says "Add an action to preview"
+// in the language the app shows.
+func RuleNoAction() string {
+	return i18n.Say(func(l string) string { return In(l).RuleNoAction() })
+}
+
+// RuleNoAction says "Add an action to preview"
+// in the language of msgs.
+func (msgs Messages) RuleNoAction() string {
+	return Catalog.Format(msgs.locale, "ruleNoAction", nil)
+}
+
+// RuleEditing says "Edit rule"
+// in the language the app shows.
+func RuleEditing() string {
+	return i18n.Say(func(l string) string { return In(l).RuleEditing() })
+}
+
+// RuleEditing says "Edit rule"
+// in the language of msgs.
+func (msgs Messages) RuleEditing() string {
+	return Catalog.Format(msgs.locale, "ruleEditing", nil)
+}
+
+// RuleFixJSON says "Fix the JSON to continue"
+// in the language the app shows.
+func RuleFixJSON() string {
+	return i18n.Say(func(l string) string { return In(l).RuleFixJSON() })
+}
+
+// RuleFixJSON says "Fix the JSON to continue"
+// in the language of msgs.
+func (msgs Messages) RuleFixJSON() string {
+	return Catalog.Format(msgs.locale, "ruleFixJSON", nil)
+}
+
 // RuleName says "Rule name"
 // in the language the app shows.
 func RuleName() string {
@@ -14927,18 +15227,6 @@ func RuleScopePaths() string {
 // in the language of msgs.
 func (msgs Messages) RuleScopePaths() string {
 	return Catalog.Format(msgs.locale, "ruleScopePaths", nil)
-}
-
-// RuleFieldSuffixes says "Suffixes"
-// in the language the app shows.
-func RuleFieldSuffixes() string {
-	return i18n.Say(func(l string) string { return In(l).RuleFieldSuffixes() })
-}
-
-// RuleFieldSuffixes says "Suffixes"
-// in the language of msgs.
-func (msgs Messages) RuleFieldSuffixes() string {
-	return Catalog.Format(msgs.locale, "ruleFieldSuffixes", nil)
 }
 
 // RuleFieldApplyTo says "Apply to"
@@ -15049,54 +15337,6 @@ func (msgs Messages) RuleFieldWriteMode() string {
 	return Catalog.Format(msgs.locale, "ruleFieldWriteMode", nil)
 }
 
-// RuleFieldSource says "Source"
-// in the language the app shows.
-func RuleFieldSource() string {
-	return i18n.Say(func(l string) string { return In(l).RuleFieldSource() })
-}
-
-// RuleFieldSource says "Source"
-// in the language of msgs.
-func (msgs Messages) RuleFieldSource() string {
-	return Catalog.Format(msgs.locale, "ruleFieldSource", nil)
-}
-
-// RuleFieldStaticValue says "Static value"
-// in the language the app shows.
-func RuleFieldStaticValue() string {
-	return i18n.Say(func(l string) string { return In(l).RuleFieldStaticValue() })
-}
-
-// RuleFieldStaticValue says "Static value"
-// in the language of msgs.
-func (msgs Messages) RuleFieldStaticValue() string {
-	return Catalog.Format(msgs.locale, "ruleFieldStaticValue", nil)
-}
-
-// RuleFieldTargetKey says "Target tag key"
-// in the language the app shows.
-func RuleFieldTargetKey() string {
-	return i18n.Say(func(l string) string { return In(l).RuleFieldTargetKey() })
-}
-
-// RuleFieldTargetKey says "Target tag key"
-// in the language of msgs.
-func (msgs Messages) RuleFieldTargetKey() string {
-	return Catalog.Format(msgs.locale, "ruleFieldTargetKey", nil)
-}
-
-// RuleFieldOverwrite says "Overwrite"
-// in the language the app shows.
-func RuleFieldOverwrite() string {
-	return i18n.Say(func(l string) string { return In(l).RuleFieldOverwrite() })
-}
-
-// RuleFieldOverwrite says "Overwrite"
-// in the language of msgs.
-func (msgs Messages) RuleFieldOverwrite() string {
-	return Catalog.Format(msgs.locale, "ruleFieldOverwrite", nil)
-}
-
 // RuleModeSuffix says "Suffix"
 // in the language the app shows.
 func RuleModeSuffix() string {
@@ -15179,18 +15419,6 @@ func RuleOverwriteEmpty() string {
 // in the language of msgs.
 func (msgs Messages) RuleOverwriteEmpty() string {
 	return Catalog.Format(msgs.locale, "ruleOverwriteEmpty", nil)
-}
-
-// RuleOverwriteAlways says "Always"
-// in the language the app shows.
-func RuleOverwriteAlways() string {
-	return i18n.Say(func(l string) string { return In(l).RuleOverwriteAlways() })
-}
-
-// RuleOverwriteAlways says "Always"
-// in the language of msgs.
-func (msgs Messages) RuleOverwriteAlways() string {
-	return Catalog.Format(msgs.locale, "ruleOverwriteAlways", nil)
 }
 
 // RulePreviewHeading says "Live preview"

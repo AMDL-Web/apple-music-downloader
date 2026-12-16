@@ -1006,6 +1006,23 @@ All link types return per-track `tracks`; a song returns one element, collection
 Apple Music's original order and duplicate track occurrences. Stations use the account's
 `media-user-token`.
 
+## Processing rules
+
+[Processing rules](processing-rules.md) control new output paths and text
+tags. Each JSON document describes one shareable rule. Rule IDs, order and
+activation live on the server. See the [agent guide](processing-rules-ai.md)
+for an executable example and the [schema](processing-rules.schema.json).
+
+| Method and path under `/api/v1` | Effect |
+| --- | --- |
+| `GET /rules/catalog` | Return the six actions, field names, presets, `guide_url`, `ai_guide` and `schema`. |
+| `GET /rules` | List the saved rules in execution order. |
+| `POST /rules/check` | Pass the entire document as a string in `document`. Invalid rules return 422. Valid input returns 200 with `document`, `verified` and `results`, including any failed assertions. |
+| `POST /rules/preview` | Preview a `draft_rule` and sample metadata using current settings. Set `isolated` to true to exclude saved rules. |
+| `PUT /rules/{id}` | Save a `document` or patch individual fields. `create_only: true` rejects an existing ID with 409. Invalid rules and failed tests return 422 without changing the stored rule. |
+| `PUT /rules/order` | Supply all rule IDs in order as `ids`. |
+| `DELETE /rules/{id}` | Delete one saved rule. |
+
 ## Config and hooks
 
 ```bash

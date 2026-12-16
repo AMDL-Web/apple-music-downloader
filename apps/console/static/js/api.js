@@ -166,6 +166,8 @@ export const deleteHook = (name) => request('DELETE', `/api/v1/hooks/${encodeURI
 export const getRules = () => request('GET', '/api/v1/rules');
 /** Built-in processing rule processors and their parameter descriptors: {processors: [...]}. */
 export const getRuleCatalog = () => request('GET', '/api/v1/rules/catalog');
+/** Read-only validation and isolated tests, including fenced JSON from an AI. */
+export const checkRule = (document, { signal } = {}) => request('POST', '/api/v1/rules/check', undefined, { body: { document }, signal });
 /** Creates or updates processing rule `id`; resolves to the normalized Rule as persisted. */
 export const putRule = (id, body) => request('PUT', `/api/v1/rules/${encodeURIComponent(id)}`, undefined, { body });
 /** Removes processing rule `id` from amdl.db. */

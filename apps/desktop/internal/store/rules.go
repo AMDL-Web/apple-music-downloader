@@ -170,3 +170,6 @@ func (s *Store) ReorderRules(ids []string) {
 		})
 	}()
 }
+
+// RuleNotice shares local clipboard and export results with the main window.
+func (s *Store) RuleNotice(text string, failed bool) { s.setNotice(text, failed) }

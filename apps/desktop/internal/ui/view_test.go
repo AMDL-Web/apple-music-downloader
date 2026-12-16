@@ -21,6 +21,7 @@ type fakeActions struct {
 	revealed string
 	// exportDiagFn overrides ExportDiagnostics when set.
 	exportDiagFn func(done func(string, string))
+	exportRuleFn func(string, string, func(bool, error))
 	// clipboard is what ClipboardText returns.
 	clipboard string
 	// shown counts ShowWindow calls; onShow runs when ShowWindow is called.
@@ -44,6 +45,12 @@ func (f *fakeActions) Reveal(p string)                       { f.revealed = p }
 func (f *fakeActions) CopyText(s string)                     { f.copied = s }
 func (f *fakeActions) ClipboardText() string                 { return f.clipboard }
 func (f *fakeActions) ChooseFolder(string, func(string))     {}
+func (f *fakeActions) ExportRuleJSON(name, data string, done func(bool, error)) {
+	if f.exportRuleFn != nil {
+		f.exportRuleFn(name, data, done)
+	}
+}
+
 func (f *fakeActions) ExportDiagnostics(done func(string, string)) {
 	if f.exportDiagFn != nil {
 		f.exportDiagFn(done)

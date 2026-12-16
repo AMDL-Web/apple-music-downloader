@@ -1,0 +1,538 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Clean or replace text in output metadata fields using literal or RE2 regex matching.",
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "apply_to": {
+                    "default": "both",
+                    "enum": [
+                      "both",
+                      "tags",
+                      "paths"
+                    ],
+                    "minLength": 1,
+                    "title": "Apply to",
+                    "type": "string"
+                  },
+                  "field": {
+                    "default": "album",
+                    "enum": [
+                      "album",
+                      "title",
+                      "artist",
+                      "album_artist",
+                      "genre"
+                    ],
+                    "minLength": 1,
+                    "title": "Field",
+                    "type": "string"
+                  },
+                  "match_mode": {
+                    "default": "suffix",
+                    "enum": [
+                      "suffix",
+                      "prefix",
+                      "literal",
+                      "regex"
+                    ],
+                    "minLength": 1,
+                    "title": "Match mode",
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "minLength": 1,
+                    "title": "Pattern",
+                    "type": "string"
+                  },
+                  "replacement": {
+                    "default": "",
+                    "title": "Replacement",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              "processor": {
+                "const": "text_replace"
+              }
+            },
+            "required": [
+              "processor",
+              "params"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Shorten embedded DATE tags for legacy players while preserving RELEASETIME.",
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "format": {
+                    "default": "YYYY",
+                    "enum": [
+                      "YYYY",
+                      "YYYY-MM",
+                      "YYYY-MM-DD"
+                    ],
+                    "minLength": 1,
+                    "title": "Date format",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "processor": {
+                "const": "format_date_tag"
+              }
+            },
+            "required": [
+              "processor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Join structured artist credits without splitting band names.",
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "apply_to": {
+                    "default": "both",
+                    "enum": [
+                      "both",
+                      "tags",
+                      "paths"
+                    ],
+                    "minLength": 1,
+                    "title": "Apply to",
+                    "type": "string"
+                  },
+                  "separator": {
+                    "default": "; ",
+                    "minLength": 1,
+                    "title": "Separator",
+                    "type": "string"
+                  },
+                  "targets": {
+                    "default": "artist,album_artist",
+                    "description": "Comma-separated selection of artist, album_artist",
+                    "minLength": 1,
+                    "title": "Artist fields",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "processor": {
+                "const": "artist_separator"
+              }
+            },
+            "required": [
+              "processor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Combine source and current values in a naming template.",
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "apply_to": {
+                    "default": "both",
+                    "enum": [
+                      "both",
+                      "tags",
+                      "paths"
+                    ],
+                    "minLength": 1,
+                    "title": "Apply to",
+                    "type": "string"
+                  },
+                  "field": {
+                    "default": "album",
+                    "enum": [
+                      "album",
+                      "title",
+                      "artist",
+                      "album_artist",
+                      "genre"
+                    ],
+                    "minLength": 1,
+                    "title": "Field",
+                    "type": "string"
+                  },
+                  "template": {
+                    "default": "{album} [{release_year}]",
+                    "minLength": 1,
+                    "title": "Template",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "processor": {
+                "const": "template"
+              }
+            },
+            "required": [
+              "processor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Write or append a value built from track and audio fields.",
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "default": "set",
+                    "enum": [
+                      "set",
+                      "append",
+                      "if_empty"
+                    ],
+                    "minLength": 1,
+                    "title": "Write mode",
+                    "type": "string"
+                  },
+                  "tag_key": {
+                    "default": "ORIGINALALBUM",
+                    "minLength": 1,
+                    "title": "Tag key",
+                    "type": "string"
+                  },
+                  "template": {
+                    "default": "{album_raw}",
+                    "minLength": 1,
+                    "title": "Template",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "processor": {
+                "const": "write_tag"
+              }
+            },
+            "required": [
+              "processor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Omit a text tag from new output files.",
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "tag_key": {
+                    "minLength": 1,
+                    "title": "Tag key",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tag_key"
+                ],
+                "type": "object"
+              },
+              "processor": {
+                "const": "remove_tag"
+              }
+            },
+            "required": [
+              "processor",
+              "params"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+    },
+    "conditions": {
+      "items": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "value": {
+              "minLength": 1
+            }
+          },
+          "required": [
+            "value"
+          ]
+        },
+        "if": {
+          "properties": {
+            "op": {
+              "enum": [
+                "empty",
+                "not_empty"
+              ]
+            }
+          }
+        },
+        "properties": {
+          "field": {
+            "enum": [
+              "album",
+              "title",
+              "artist",
+              "album_artist",
+              "genre",
+              "release_year",
+              "release_date",
+              "album_id",
+              "artist_count",
+              "album_artist_count",
+              "codec",
+              "quality",
+              "alac_broken",
+              "alac_status",
+              "bad_frames",
+              "bit_depth",
+              "sample_rate",
+              "label",
+              "isrc",
+              "upc",
+              "composer"
+            ]
+          },
+          "op": {
+            "enum": [
+              "eq",
+              "ne",
+              "contains",
+              "prefix",
+              "suffix",
+              "regex",
+              "empty",
+              "not_empty",
+              "gt",
+              "lt"
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "op"
+        ],
+        "type": "object"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "match": {
+      "default": "all",
+      "enum": [
+        "all",
+        "any"
+      ]
+    },
+    "name": {
+      "maxLength": 80,
+      "type": "string"
+    },
+    "tests": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "expect": {
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "album_folder": {
+                "type": "string"
+              },
+              "collision_folder": {
+                "type": "string"
+              },
+              "matched": {
+                "type": "boolean"
+              },
+              "path_changed": {
+                "type": "boolean"
+              },
+              "tags": {
+                "additionalProperties": {
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "minProperties": 1,
+                "type": "object"
+              },
+              "track_file": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "alac_broken": {
+                "type": "string"
+              },
+              "album": {
+                "type": "string"
+              },
+              "album_artist": {
+                "type": "string"
+              },
+              "album_artists": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "album_id": {
+                "type": "string"
+              },
+              "artist": {
+                "type": "string"
+              },
+              "artist_id": {
+                "type": "string"
+              },
+              "artists": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "bit_depth": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "codec": {
+                "type": "string"
+              },
+              "composer": {
+                "type": "string"
+              },
+              "copyright": {
+                "type": "string"
+              },
+              "disabled_tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "disc_count": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "disc_number": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "genre": {
+                "type": "string"
+              },
+              "isrc": {
+                "type": "string"
+              },
+              "library_path_format": {
+                "type": "string"
+              },
+              "quality": {
+                "type": "string"
+              },
+              "record_label": {
+                "type": "string"
+              },
+              "release_date": {
+                "type": "string"
+              },
+              "sample_rate": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "song_id": {
+                "type": "string"
+              },
+              "song_number": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              },
+              "track_count": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track_number": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track_release_date": {
+                "type": "string"
+              },
+              "upc": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "expect"
+        ],
+        "type": "object"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "version",
+    "actions"
+  ],
+  "title": "AMDL processing rule",
+  "type": "object"
+}

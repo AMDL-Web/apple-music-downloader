@@ -1,7 +1,8 @@
 package demo
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 
@@ -26,13 +27,24 @@ func (b *Backend) ruleCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeDemoRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return false
+	var raw jsontext.Value
+	err := jsonv2.UnmarshalRead(http.MaxBytesReader(w, r.Body, 1<<20), &raw)
+	if err == nil && raw.Kind() != '{' {
+		err = errors.New("expected a rule request object")
 	}
-	return true
+	if err == nil {
+		err = jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true))
+	}
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", err.Error())
+	} else {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	}
+	return false
 }
 
 func (b *Backend) putRule(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +98,25 @@ func (b *Backend) reorderRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, listing)
 }
 
+func (b *Backend) checkRule(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Document *string `json:"document"`
+	}
+	if !decodeDemoRuleBody(w, r, &req) {
+		return
+	}
+	if req.Document == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "document is required")
+		return
+	}
+	result, err := outputrule.CheckDocument(*req.Document)
+	if err != nil {
+		writeDemoRuleError(w, "", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (b *Backend) previewRules(w http.ResponseWriter, r *http.Request) {
 	var req outputrule.PreviewInput
 	if !decodeDemoRuleBody(w, r, &req) {
@@ -101,7 +132,11 @@ func (b *Backend) previewRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	b.mu.Unlock()
-	res, err := outputrule.Preview(b.rules.List().Rules, req)
+	var base []outputrule.Rule
+	if !req.Isolated {
+		base = b.rules.List().Rules
+	}
+	res, err := outputrule.Preview(base, req)
 	if err != nil {
 		writeDemoRuleError(w, "", err)
 		return
@@ -112,6 +147,8 @@ func (b *Backend) previewRules(w http.ResponseWriter, r *http.Request) {
 func writeDemoRuleError(w http.ResponseWriter, id string, err error) {
 	var invalid outputrule.InvalidError
 	switch {
+	case errors.Is(err, outputrule.ErrAlreadyExists):
+		writeError(w, http.StatusConflict, "rule_already_exists", "processing rule already exists: "+id)
 	case errors.Is(err, outputrule.ErrNotFound):
 		writeError(w, http.StatusNotFound, "rule_not_found", "no processing rule has id "+id)
 	case errors.As(err, &invalid):

@@ -2,9 +2,9 @@ package ui
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -17,14 +17,13 @@ import (
 
 // ruleSnap is the comparable snapshot of one rule row reconciled into rulesStore.
 type ruleSnap struct {
-	ID        string
-	Name      string
-	Enabled   bool
-	Processor string
-	Kind      string
-	Summary   string
-	Index     int
-	Total     int
+	ID      string
+	Name    string
+	Enabled bool
+	Kind    string
+	Summary string
+	Index   int
+	Total   int
 }
 
 func (a *App) snapshotRules() []ruleSnap {
@@ -36,21 +35,20 @@ func (a *App) snapshotRules() []ruleSnap {
 	out := make([]ruleSnap, total)
 	for i, r := range rs.Rules {
 		kind := "cleanup"
-		if p, ok := a.findRuleProcessor(r.Processor); ok {
-			kind = p.Kind
-			if r.Name == p.Name {
-				r.Name = ruleProcessorLabel(p.ID, p.Name)
+		if len(r.Actions) > 0 {
+			if p, ok := a.findRuleProcessor(r.Actions[0].Processor); ok {
+				kind = p.Kind
 			}
 		}
+		r.Name = ruleDisplayName(r.Name)
 		out[i] = ruleSnap{
-			ID:        r.ID,
-			Name:      r.Name,
-			Enabled:   r.Enabled,
-			Processor: r.Processor,
-			Kind:      kind,
-			Summary:   ruleSummaryLine(r),
-			Index:     i,
-			Total:     total,
+			ID:      r.ID,
+			Name:    r.Name,
+			Enabled: r.Enabled,
+			Kind:    kind,
+			Summary: ruleSummaryLine(r),
+			Index:   i,
+			Total:   total,
 		}
 	}
 	return out
@@ -58,18 +56,26 @@ func (a *App) snapshotRules() []ruleSnap {
 
 // ruleSheet holds the state of the modal sheet that adds or edits a rule.
 type ruleSheet struct {
-	open       bool
-	editing    string
-	picking    bool
-	name       string
-	nameSig    *ui.Signal[string]
-	match      string
-	conditions []outputrule.Condition
-	actions    []outputrule.Action // Includes the first action held in processor/params on the wire.
-	layout     int
-	busy       bool
-	since      time.Time
-	err        string
+	open        bool
+	editing     string
+	copyEnabled *bool
+	picking     bool
+	name        string
+	nameSig     *ui.Signal[string]
+	match       string
+	conditions  []outputrule.Condition
+	actions     []outputrule.Action
+	tests       []outputrule.TestCase
+	seed        string
+	jsonMode    bool
+	text        *ui.Signal[string]
+	allRules    bool
+	sourceName  string
+	notice      string
+	layout      int
+	busy        bool
+	since       time.Time
+	err         string
 }
 
 func ruleLook(kind string) (*ui.SVG, style.Color) {
@@ -81,13 +87,13 @@ func ruleLook(kind string) (*ui.SVG, style.Color) {
 
 func ruleProcessorLabel(id, fallback string) string {
 	switch id {
-	case outputrule.ProcessorStripAlbumSuffix:
+	case "strip_album_suffix":
 		return locales.RuleProcStripAlbumSuffix()
 	case outputrule.ProcessorTextReplace:
 		return locales.RuleProcTextReplace()
 	case outputrule.ProcessorFormatDateTag:
 		return locales.RuleProcFormatDateTag()
-	case outputrule.ProcessorTagOnALACDamage:
+	case "tag_on_alac_damage":
 		return locales.RuleProcTagOnALACDamage()
 	case outputrule.ProcessorArtistSeparator:
 		return locales.FieldArtistSepLabel()
@@ -97,8 +103,10 @@ func ruleProcessorLabel(id, fallback string) string {
 		return locales.RuleProcWriteTag()
 	case outputrule.ProcessorRemoveTag:
 		return locales.RuleProcRemoveTag()
-	case outputrule.ProcessorMapTag:
-		return locales.RuleProcMapTag()
+	case "preserve_album":
+		return locales.RulePreserveAlbum()
+	case "album_year":
+		return locales.RuleAlbumYear()
 	default:
 		if fallback != "" {
 			return fallback
@@ -115,8 +123,6 @@ func ruleFieldLabel(key, fallback string) string {
 		return locales.RuleFieldTargetField()
 	case "template":
 		return locales.RuleFieldTemplate()
-	case "suffixes":
-		return locales.RuleFieldSuffixes()
 	case "apply_to":
 		return locales.RuleFieldApplyTo()
 	case "field":
@@ -135,14 +141,6 @@ func ruleFieldLabel(key, fallback string) string {
 		return locales.RuleFieldValue()
 	case "mode":
 		return locales.RuleFieldWriteMode()
-	case "source":
-		return locales.RuleFieldSource()
-	case "static_value":
-		return locales.RuleFieldStaticValue()
-	case "target_key":
-		return locales.RuleFieldTargetKey()
-	case "overwrite":
-		return locales.RuleFieldOverwrite()
 	default:
 		if fallback != "" {
 			return fallback
@@ -155,13 +153,6 @@ func ruleChoiceLabel(fieldKey, val string) string {
 	switch fieldKey {
 	case "targets":
 		return ruleConditionLabel(val)
-	case "suffixes":
-		switch val {
-		case "single":
-			return " - Single"
-		case "ep":
-			return " - EP"
-		}
 	case "apply_to":
 		switch val {
 		case outputrule.ApplyBoth:
@@ -191,68 +182,26 @@ func ruleChoiceLabel(fieldKey, val string) string {
 		case "if_empty":
 			return locales.RuleOverwriteEmpty()
 		}
-	case "overwrite":
-		switch val {
-		case "if_empty":
-			return locales.RuleOverwriteEmpty()
-		case "always":
-			return locales.RuleOverwriteAlways()
-		}
-	case "field", "source":
-		switch val {
-		case "album":
-			return "ALBUM"
-		case "album_raw":
-			return "ALBUM (Apple raw)"
-		case "title":
-			return "TITLE"
-		case "artist":
-			return "ARTIST"
-		case "album_artist":
+	case "field":
+		if val == "album_artist" {
 			return "ALBUMARTIST"
-		case "genre":
-			return "GENRE"
-		case "date":
-			return "DATE"
-		case "release_time":
-			return "RELEASETIME"
-		case "label":
-			return "LABEL"
-		case "isrc":
-			return "ISRC"
-		case "upc":
-			return "UPC"
-		case "copyright":
-			return "COPYRIGHT"
-		case "codec":
-			return "CODEC"
-		case "quality":
-			return "QUALITY"
-		case "alac_broken":
-			return "ALACBROKEN"
-		case "static":
-			return locales.RuleFieldStaticValue()
 		}
+		return strings.ToUpper(val)
 	}
 	return val
 }
 
 func ruleSummaryLine(r client.Rule) string {
-	proc := ruleProcessorLabel(r.Processor, r.Processor)
-	sameAsTitle := strings.EqualFold(strings.TrimSpace(r.Name), proc)
-	join := func(detail string) string {
-		if sameAsTitle {
-			return detail
-		}
-		return proc + " · " + detail
+	if len(r.Actions) == 0 {
+		return ""
 	}
-	if len(r.Actions) > 0 || len(r.Conditions) > 0 {
+	if len(r.Actions) > 1 || len(r.Conditions) > 0 {
 		parts := []string{}
 		if len(r.Conditions) > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", locales.RuleConditions(), len(r.Conditions)))
 		}
-		parts = append(parts, fmt.Sprintf("%s %d", locales.RuleActions(), 1+len(r.Actions)))
-		for _, act := range append([]outputrule.Action{{Processor: r.Processor, Params: r.Params}}, r.Actions...) {
+		parts = append(parts, fmt.Sprintf("%s %d", locales.RuleActions(), len(r.Actions)))
+		for _, act := range r.Actions {
 			detail := ruleProcessorLabel(act.Processor, act.Processor)
 			if act.Processor == outputrule.ProcessorWriteTag {
 				detail = act.Params["tag_key"]
@@ -263,49 +212,38 @@ func ruleSummaryLine(r client.Rule) string {
 		}
 		return strings.Join(parts, " · ")
 	}
-	switch r.Processor {
+	action := r.Actions[0]
+	proc := ruleProcessorLabel(action.Processor, action.Processor)
+	join := func(detail string) string {
+		if strings.EqualFold(strings.TrimSpace(r.Name), proc) {
+			return detail
+		}
+		return proc + " · " + detail
+	}
+	switch action.Processor {
 	case outputrule.ProcessorArtistSeparator:
 		var targets []string
-		for _, target := range strings.Split(r.Params["targets"], ",") {
+		for _, target := range strings.Split(action.Params["targets"], ",") {
 			targets = append(targets, ruleConditionLabel(target))
 		}
-		return join(fmt.Sprintf("%q · %s · %s", r.Params["separator"], strings.Join(targets, ", "), ruleChoiceLabel("apply_to", r.Params["apply_to"])))
+		return join(fmt.Sprintf("%q · %s · %s", action.Params["separator"], strings.Join(targets, ", "), ruleChoiceLabel("apply_to", action.Params["apply_to"])))
 	case outputrule.ProcessorTemplate:
-		return join(ruleChoiceLabel("field", r.Params["field"]) + " ← " + r.Params["template"] + " · " + ruleChoiceLabel("apply_to", r.Params["apply_to"]))
+		return join(ruleChoiceLabel("field", action.Params["field"]) + " ← " + action.Params["template"] + " · " + ruleChoiceLabel("apply_to", action.Params["apply_to"]))
 	case outputrule.ProcessorWriteTag:
-		return join(r.Params["tag_key"] + " ← " + r.Params["template"])
+		return join(action.Params["tag_key"] + " ← " + action.Params["template"])
 	case outputrule.ProcessorRemoveTag:
-		return join(r.Params["tag_key"])
-	case outputrule.ProcessorStripAlbumSuffix:
-		var parts []string
-		for _, tok := range strings.Split(r.Params["suffixes"], ",") {
-			if tok = strings.TrimSpace(tok); tok != "" {
-				parts = append(parts, strings.TrimSpace(ruleChoiceLabel("suffixes", tok)))
-			}
-		}
-		scope := ruleChoiceLabel("apply_to", r.Params["apply_to"])
-		if len(parts) > 0 && scope != "" {
-			return join(strings.Join(parts, ", ") + " · " + scope)
-		}
+		return join(action.Params["tag_key"])
 	case outputrule.ProcessorTextReplace:
-		fld := ruleChoiceLabel("field", r.Params["field"])
-		scope := ruleChoiceLabel("apply_to", r.Params["apply_to"])
-		if pat := r.Params["pattern"]; pat != "" {
+		fld := ruleChoiceLabel("field", action.Params["field"])
+		scope := ruleChoiceLabel("apply_to", action.Params["apply_to"])
+		if pat := action.Params["pattern"]; pat != "" {
 			return join(fmt.Sprintf("%s %q · %s", fld, pat, scope))
 		}
 	case outputrule.ProcessorFormatDateTag:
-		if f := r.Params["format"]; f != "" {
+		if f := action.Params["format"]; f != "" {
 			return join("DATE → " + f)
 		}
-	case outputrule.ProcessorTagOnALACDamage:
-		if k := r.Params["tag_key"]; k != "" {
-			return join(k + " = " + r.Params["value"])
-		}
-	case outputrule.ProcessorMapTag:
-		src := ruleChoiceLabel("source", r.Params["source"])
-		if tgt := r.Params["target_key"]; tgt != "" {
-			return join(src + " → " + tgt)
-		}
+
 	}
 	return proc
 }
@@ -365,19 +303,17 @@ func ruleAffectsAlbumFolder(r client.Rule) bool {
 		switch action.Processor {
 		case outputrule.ProcessorArtistSeparator:
 			return multiChoiceHas(action.Params["targets"], "album_artist")
-		case outputrule.ProcessorStripAlbumSuffix:
-			return true
 		case outputrule.ProcessorTextReplace, outputrule.ProcessorTemplate:
 			f := action.Params["field"]
 			return f == "album" || f == "album_artist"
 		}
 		return false
 	}
-	return touches(outputrule.Action{Processor: r.Processor, Params: r.Params}) || slices.ContainsFunc(r.Actions, touches)
+	return slices.ContainsFunc(r.Actions, touches)
 }
 
 // rulesList renders Settings -> Processing rules: no redundant master switch
-// (empty list means off), balanced processor picker when empty, ordered rule
+// (empty list means off), balanced preset picker when empty, ordered rule
 // cards with per-rule switches, up/down ordering, collision note, and inline
 // retry when GET /api/v1/rules fails.
 func (a *App) rulesList() {
@@ -415,11 +351,13 @@ func (a *App) rulesList() {
 					return rs == nil || len(rs.Rules) == 0
 				}, func() {
 					ui.Column().Key("rule-presets").Style(style.Padding(14, 0, 14, 0)).Children(func() {
-						a.ruleProcessorGrid(func(id string) { a.openRuleSheet(nil, id) })
+						a.rulePresetGrid(func(id string) { a.openRuleSheet(nil, id) })
 					})
 				}, func() {
 					ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center)).Children(func() {
 						ui.Text(locales.SettingsNavRules()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+						a.ruleGuideButton()
+						button(buttonPlain, locales.RuleImport(), nil).OnClick(func() { a.OpenRuleSheet(importRuleChoice) })
 						button(buttonPlain, locales.RuleAddRule(), icPlus).OnClick(func() {
 							a.openRuleSheet(nil, "")
 						})
@@ -458,9 +396,12 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 	posMemo := item.Select(func(r *ruleSnap) [2]int { return [2]int{r.Index, r.Total} })
 
 	ui.Row().Key("rule-"+ruleID).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
-		ic, tile := ruleLook(initR.Kind)
-		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
+		kind := item.Select(func(r *ruleSnap) string { return r.Kind })
+		ui.DynamicOn(kind.Get, func(k string) {
+			ic, tile := ruleLook(k)
+			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
+			})
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(120), style.Gap(3)).Children(func() {
 			ui.Text(nameMemo.Get).Style(
@@ -519,6 +460,7 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 					m.Item(locales.HookEditEllipsis()).OnClick(func() {
 						a.EditRule(ruleID)
 					})
+					a.ruleShareMenu(m, ruleID)
 					m.Separator()
 					m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
 						titleName := item.Peek().Name
@@ -556,62 +498,51 @@ func (a *App) moveRule(id string, delta int) {
 	a.Sync()
 }
 
-func (a *App) ruleProcessorGrid(pickFn func(id string)) {
-	catalog := a.ruleCatalogList()
-	groups := []struct {
-		label string
-		kind  string
-	}{
-		{locales.RuleGroupCleanup(), string(outputrule.KindCleanup)},
-		{locales.RuleGroupTags(), string(outputrule.KindTags)},
-	}
+// Documents are cloned before being opened as editable drafts.
+var rulePresets = sync.OnceValue(outputrule.Presets)
+
+func (a *App) rulePresetGrid(pickFn func(id string)) {
 	ui.Column().Style(style.Gap(14)).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text(locales.RulePresets()).Style(style.FontSize(14), style.FontWeight(650), style.Grow(1))
 			button(buttonPlain, locales.RuleCustom(), icPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
+			button(buttonPlain, locales.RuleImport(), nil).Key("rule-import").OnClick(func() { pickFn(importRuleChoice) })
+			ui.Box().Style(style.Grow(1))
+			a.ruleGuideButton()
 		})
-		for _, g := range groups {
-			var items []client.RuleProcessor
-			for _, p := range catalog {
-				if p.Kind == g.kind {
-					items = append(items, p)
-				}
-			}
-			if len(items) == 0 {
-				continue
-			}
-			ui.Column().Style(style.Gap(8)).Children(func() {
-				label(g.label)
-				cols := presetGridCols(len(items))
-				ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(8)).Children(func() {
-					for _, p := range items {
-						proc := p
-						ic, tile := ruleLook(proc.Kind)
-						title := ruleProcessorLabel(proc.ID, proc.Name)
-						b := ui.ButtonBase().Key("rule-proc-"+proc.ID).Label(title).Style(
-							style.Height(36), style.Padding(0, 12, 0, 12), style.Gap(8),
-							style.Radius(radiusControl), style.Align(style.Center),
-							style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-							style.Cursor(style.CursorPointer),
-							style.Hover(style.Background(adaptiveInk.Track)),
-						)
-						b.OnClick(func() { pickFn(proc.ID) })
-						b.Children(func() {
-							ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
-							ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-						})
+		label(locales.RulePresets())
+		ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
+			for _, p := range rulePresets() {
+				title := ruleProcessorLabel(p.ID, p.Document.Name)
+				ic, tile := ruleLook(string(outputrule.KindCleanup))
+				if len(p.Document.Actions) > 0 {
+					if proc, ok := a.findRuleProcessor(p.Document.Actions[0].Processor); ok {
+						ic, tile = ruleLook(proc.Kind)
 					}
+				}
+				b := ui.ButtonBase().Key("rule-preset-"+p.ID).Label(title).Style(
+					style.Height(40), style.Padding(0, 12), style.Gap(8), style.Radius(radiusControl), style.Align(style.Center),
+					style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)))
+				b.OnClick(func() { pickFn(p.ID) })
+				b.Children(func() {
+					ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
+					ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 				})
-			})
-		}
+			}
+		})
 	})
 }
 
-// OpenRuleSheet opens the processing-rule editor sheet for processorID (or the
-// processor picker when processorID is empty).
-func (a *App) OpenRuleSheet(processorID string) {
-	a.openRuleSheet(nil, processorID)
+func ruleDisplayName(name string) string {
+	for _, p := range rulePresets() {
+		if name == p.Document.Name {
+			return ruleProcessorLabel(p.ID, name)
+		}
+	}
+	return name
 }
+
+// OpenRuleSheet shows the preset picker, a preset or a blank editor.
+func (a *App) OpenRuleSheet(id string) { a.openRuleSheet(nil, id) }
 
 // EditRule opens a saved rule, retaining all actions and conditions.
 func (a *App) EditRule(id string) {
@@ -630,36 +561,43 @@ func (a *App) CloseRuleSheet() {
 	}
 }
 
-const customRuleChoice = "_custom"
+const (
+	customRuleChoice = "_custom"
+	importRuleChoice = "_import"
+)
 
-func (a *App) openRuleSheet(existing *client.Rule, processorID string) {
-	d := &ruleSheet{open: true, picking: true, match: "all", nameSig: ui.NewSignal("")}
+func (a *App) openRuleSheet(existing *client.Rule, id string) {
+	d := &ruleSheet{open: true, picking: true, match: "all", nameSig: ui.NewSignal(""), text: ui.NewSignal("")}
 	if existing != nil {
-		d.picking = false
-		d.editing, d.name = existing.ID, existing.Name
-		if p, ok := a.findRuleProcessor(existing.Processor); ok && d.name == p.Name {
-			d.name = ruleProcessorLabel(p.ID, p.Name)
+		d.seed = "rule"
+		d.editing = existing.ID
+		d.load(existing.Clone())
+		if existing.ID == "" {
+			d.copyEnabled = new(existing.Enabled)
 		}
-		d.nameSig.Set(d.name)
-		if existing.Match != "" {
-			d.match = existing.Match
+		if id == importRuleChoice {
+			d.jsonMode = true
+			d.text.Set(existing.Document().JSON())
 		}
-		cloned := existing.Clone()
-		d.conditions = cloned.Conditions
-		d.actions = append([]outputrule.Action{{Processor: cloned.Processor, Params: cloned.Params}}, cloned.Actions...)
-		for i := range d.actions {
-			act := &d.actions[i]
-			if p, ok := a.findRuleProcessor(act.Processor); ok {
-				params := defaultRuleAction(p).Params
-				maps.Copy(params, act.Params)
-				act.Params = params
-			}
-		}
-	} else if processorID != "" {
-		a.chooseRuleProcessor(d, processorID)
+	} else if id != "" {
+		d.start(id)
 	}
 	a.ruleAsk = d
 	a.Sync()
+}
+
+func (d *ruleSheet) load(r outputrule.Rule) {
+	d.picking = false
+	d.sourceName = r.Name
+	d.name = ruleDisplayName(r.Name)
+	d.nameSig.Set(d.name)
+	d.match = r.Match
+	if d.match == "" {
+		d.match = "all"
+	}
+	d.conditions = r.Conditions
+	d.actions = r.Actions
+	d.tests = r.Tests
 }
 
 func defaultRuleAction(p client.RuleProcessor) outputrule.Action {
@@ -670,43 +608,42 @@ func defaultRuleAction(p client.RuleProcessor) outputrule.Action {
 	return act
 }
 
-func (a *App) chooseRuleProcessor(d *ruleSheet, id string) {
-	d.actions, d.conditions, d.match = nil, nil, "all"
-	if id == customRuleChoice {
-		d.name = locales.RuleCustom()
-	} else {
-		p, ok := a.findRuleProcessor(id)
-		if !ok {
-			return
+func (d *ruleSheet) start(id string) {
+	d.seed, d.err, d.notice = id, "", ""
+	d.copyEnabled = nil
+	d.jsonMode = id == importRuleChoice
+	d.allRules = false
+	d.text.Set("")
+	switch id {
+	case customRuleChoice, importRuleChoice:
+		d.load(outputrule.Rule{Name: locales.RuleCustom()})
+		d.seed = "rule"
+	default:
+		for _, p := range rulePresets() {
+			if p.ID == id {
+				d.load(p.Document.Rule("", true))
+				break
+			}
 		}
-		d.actions = []outputrule.Action{defaultRuleAction(p)}
-		d.name = ruleProcessorLabel(p.ID, p.Name)
 	}
-	d.nameSig.Set(d.name)
-	d.picking = false
-	a.rebuildRule(d)
 }
 
 func (a *App) rebuildRule(d *ruleSheet) {
-	d.err = ""
 	d.layout++
-	a.Sync()
+	a.ruleFormChanged(d)
 }
 
-// draft makes a detached snapshot so in-flight writes cannot see later edits.
-// Explicit empty slices clear previously saved conditions and extra actions.
+// Editing localized default names should not rewrite their shared spelling.
 func (d *ruleSheet) draft() outputrule.Rule {
-	first := d.actions[0]
-	r := outputrule.Rule{ID: d.editing, Name: strings.TrimSpace(d.name), Enabled: true, Processor: first.Processor, Params: maps.Clone(first.Params),
-		Match: d.match, Conditions: append([]outputrule.Condition{}, d.conditions...), Actions: make([]outputrule.Action, 0, len(d.actions)-1)}
-	for _, act := range d.actions[1:] {
-		r.Actions = append(r.Actions, outputrule.Action{Processor: act.Processor, Params: maps.Clone(act.Params)})
+	name := d.name
+	if name == ruleDisplayName(d.sourceName) {
+		name = d.sourceName
 	}
-	return r
+	return outputrule.Rule{ID: d.editing, Name: name, Enabled: true, Match: d.match, Conditions: d.conditions, Actions: d.actions, Tests: d.tests}
 }
 
-func (a *App) freeRuleID(processorID string) string {
-	base := strings.ReplaceAll(processorID, "_", "-")
+func (a *App) freeRuleID(seed string) string {
+	base := strings.ReplaceAll(seed, "_", "-")
 	taken := func(id string) bool {
 		rs := a.Store.Server.Rules
 		return rs != nil && slices.ContainsFunc(rs.Rules, func(r client.Rule) bool { return r.ID == id })
@@ -769,7 +706,7 @@ func (a *App) ruleDialog() {
 					if d.busy {
 						return
 					}
-					d.picking, d.err = true, ""
+					d.picking, d.err, d.notice = true, "", ""
 					a.Sync()
 				})
 				b.Children(func() {
@@ -779,53 +716,84 @@ func (a *App) ruleDialog() {
 			ui.Text(func() string {
 				_ = a.sig.revRuleForm.Get()
 				if d.editing != "" {
-					return d.name
+					return locales.RuleEditing()
 				}
-				if !d.picking {
-					return locales.RuleCustom()
+				if !d.picking && d.jsonMode {
+					return locales.RuleImport()
 				}
 				return locales.RuleAddRule()
-			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1))
+			ui.Show(func() bool { return !isPicking() }, func() { a.ruleModeButtons(d) })
 		})
 
+		validation := ui.NewMemo(func() *ruleValidation {
+			_ = a.sig.revRuleForm.Get()
+			return d.validate()
+		})
 		ui.DynamicOn(isPicking, func(picking bool) {
 			if picking {
 				ui.ScrollView().Key("rule-picker-scroll").Style(style.Shrink(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-					a.ruleProcessorGrid(func(id string) { a.chooseRuleProcessor(d, id) })
+					a.rulePresetGrid(func(id string) { d.start(id); a.rebuildRule(d) })
 				})
 				return
 			}
 			ui.DynamicOn(wide, func(split bool) {
 				render := func() {
-					ui.ScrollView().Key("rule-sheet-scroll").Style(style.Shrink(1), style.MinHeight(0), style.MinWidth(0), style.Grow(1)).Children(func() {
-						ui.Column().Style(style.Padding(3, 4, 3, 3)).Children(func() { a.ruleForm(d) })
+					ui.DynamicOn(func() bool { _ = a.sig.revRuleForm.Get(); return d.jsonMode }, func(raw bool) {
+						if raw {
+							a.ruleJSONEditor(d)
+							return
+						}
+						ui.ScrollView().Key("rule-sheet-scroll").Style(style.Shrink(1), style.MinHeight(0), style.MinWidth(0), style.Grow(1)).Children(func() {
+							ui.Column().Style(style.Padding(3, 4, 3, 3)).Children(func() { a.ruleForm(d) })
+						})
 					})
-					a.ruleLivePreview(d, split)
+					a.ruleLivePreview(d, split, validation.Get)
 				}
 				if split {
 					ui.Row().Style(style.Align(style.Stretch), style.Gap(20), style.Height(542), style.MinHeight(0), style.Shrink(1)).Children(render)
 				} else {
-					render()
+					ui.Column().Style(style.Gap(16), style.Height(542), style.MinHeight(0), style.Shrink(1)).Children(render)
 				}
 			})
 		})
 
 		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+			ui.Show(func() bool { return !isPicking() }, func() {
+				ui.DynamicOn(func() bool { return validation.Get().empty }, func(empty bool) {
+					buttonOff(buttonPlain, locales.RuleCopyJSON(), nil, empty).OnClick(func() {
+						if check, err := d.check(); err == nil {
+							a.copyRuleText(check.Document.JSON())
+						} else if d.jsonMode {
+							a.copyRuleText(d.text.Peek())
+						} else {
+							a.copyRuleText(d.draft().Document().JSON())
+						}
+					})
+				})
+			})
 			ui.Text(func() string {
 				_ = a.sig.revRuleForm.Get()
-				return d.err
-			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			button(buttonPlain, locales.ActionCancel(), nil).OnClick(a.CloseRuleSheet)
-			ui.Show(func() bool { return !isPicking() && len(d.actions) > 0 }, func() {
-				slowFn := func() bool {
-					_ = a.sig.revRuleForm.Get()
-					return a.waited(d.busy, d.since)
+				if d.err != "" {
+					return d.err
 				}
-				ui.DynamicOn(slowFn, func(slow bool) {
+				return d.notice
+			}).Tooltip(func() string { _ = a.sig.revRuleForm.Get(); return d.err }).Style(style.FontSize(12), style.TextColor(func() style.Color {
+				_ = a.sig.revRuleForm.Get()
+				return pick(d.err != "", adaptiveInk.Bad, adaptiveInk.Muted)
+			}), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(a.CloseRuleSheet)
+			ui.Show(func() bool { return !isPicking() }, func() {
+				type saveState struct{ slow, disabled bool }
+				ui.DynamicOn(func() saveState {
+					v := validation.Get()
+					return saveState{a.waited(d.busy, d.since), d.busy || v.empty || v.summary.failed}
+				}, func(state saveState) {
+					slow := state.slow
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
 					saving := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 					verb := pick(slow, saving, idle)
-					buttonRooms(buttonPrimary, verb, nil, slow, idle, saving).OnClick(func() {
+					buttonRooms(buttonPrimary, verb, nil, state.disabled, idle, saving).OnClick(func() {
 						a.saveRule(d)
 					})
 				})
@@ -834,32 +802,44 @@ func (a *App) ruleDialog() {
 	})
 }
 
-func (a *App) ruleLivePreview(d *ruleSheet, split bool) {
+func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleValidation) {
 	type row struct{ key, before, after string }
+	type testRow struct {
+		name   string
+		passed bool
+	}
 	type preview struct {
-		err, match string
-		rows       []row
+		tests   []testRow
+		summary ruleCheckSummary
+		match   string
+		rows    []row
 	}
 	result := ui.NewMemoFunc(func() preview {
 		_ = a.sig.revRules.Get()
 		_ = a.sig.revRuleForm.Get()
-		if len(d.actions) == 0 {
-			return preview{}
+		v := validate()
+		out := preview{summary: v.summary}
+		if v.empty || v.summary.invalid {
+			return out
+		}
+		check := v.result
+		for _, tc := range check.Results {
+			out.tests = append(out.tests, testRow{name: tc.Name, passed: tc.Passed})
 		}
 		var base []outputrule.Rule
-		if rs := a.Store.Server.Rules; rs != nil {
-			base = rs.Rules
+		if a.Store.Server.Rules != nil {
+			base = a.Store.Server.Rules.Rules
 		}
-		draft := d.draft()
+		draft := check.Document.Rule(d.editing, true)
 		res, err := outputrule.Preview(base, outputrule.PreviewInput{
-			DraftRule: &draft, LibraryPathFormat: valueText(a.configVal("download.library_path_format")),
+			DraftRule: &draft, Isolated: !d.allRules, LibraryPathFormat: valueText(a.configVal("download.library_path_format")),
 			DisabledTags: strs(a.configVal("download.disabled_tags")),
 		})
 		if err != nil {
-			return preview{err: err.Error()}
+			out.summary = summarizeRuleCheck(check, err)
+			return out
 		}
-		var out preview
-		if len(d.conditions) > 0 && res.Matched != nil {
+		if len(draft.Conditions) > 0 && res.Matched != nil {
 			out.match = pick(*res.Matched, locales.RuleMatched(), locales.RuleUnmatched())
 		}
 		if res.BeforeAlbumFolder != res.AfterAlbumFolder {
@@ -875,7 +855,9 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool) {
 			out.rows = append(out.rows, row{k, res.BeforeTags[k], res.AfterTags[k]})
 		}
 		return out
-	}, func(a, b preview) bool { return a.err == b.err && a.match == b.match && slices.Equal(a.rows, b.rows) })
+	}, func(a, b preview) bool {
+		return a.summary == b.summary && a.match == b.match && slices.Equal(a.rows, b.rows) && slices.Equal(a.tests, b.tests)
+	})
 	pane := ui.Column().Style(style.NoShrink(true), style.BorderColor(adaptiveInk.Line), style.Gap(10))
 	if split {
 		pane.Style(style.Padding(6, 0, 0, 18), style.BorderWidth(0, 0, 0, 1), style.Width(388))
@@ -885,14 +867,37 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool) {
 	pane.Children(func() {
 		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			label(locales.RulePreviewHeading())
-			ui.Text(func() string { return result.Get().match }).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+			ui.Box().Style(style.Grow(1))
+			scope := ui.NewSignal(pick(d.allRules, 1, 0))
+			toggle, _ := segmented("rule-preview-scope", scope, []string{locales.RuleCurrent(), locales.RuleCombined()}, nil)
+			toggle.OnChange(func() { d.allRules = scope.Peek() == 1; a.Sync() })
 		})
 		ui.ScrollView().Key("rule-preview-scroll").Style(style.MinHeight(0), style.Shrink(1), style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Gap(13)).Children(func() {
 				ui.Dynamic(func() {
 					s := result.Get()
-					if s.err != "" {
-						ui.Text(s.err).Tooltip(s.err).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Row().Style(style.Height(28), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(s.summary.status).Tooltip(s.summary.status).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pick(s.summary.failed, adaptiveInk.Bad, adaptiveInk.Fg)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1))
+						if s.summary.detail != "" {
+							button(buttonPlain, pick(s.summary.invalid, locales.RuleCopyError(), locales.RuleCopyDiff()), nil).OnClick(func() { a.copyRuleText(s.summary.detail) })
+						} else if s.match != "" {
+							metaText(s.match, 12)
+						}
+					})
+					if len(s.tests) > 0 {
+						ui.Column().Style(style.Gap(5)).Children(func() {
+							for _, tc := range s.tests {
+								ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+									ui.Icon(pick(tc.passed, icCheck, icWarn)).Style(style.NoShrink(true), style.FontSize(13), style.TextColor(pick(tc.passed, adaptiveInk.OK, adaptiveInk.Bad)))
+									ui.Text(tc.name).Tooltip(tc.name).Style(style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.FontSize(12), style.TextColor(adaptiveInk.Fg))
+								})
+							}
+						})
+					}
+					if s.summary.detail != "" {
+						ui.Text(s.summary.detail).Tooltip(s.summary.detail).Style(style.FontSize(12), style.Font(MonoFont), style.TextColor(adaptiveInk.Bad))
+					}
+					if s.summary.invalid || validate().empty {
 						return
 					}
 					if len(s.rows) == 0 {
@@ -919,22 +924,26 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool) {
 }
 
 func (a *App) saveRule(d *ruleSheet) {
-	if d.busy || len(d.actions) == 0 {
+	if d.busy {
 		return
 	}
-	draft := d.draft()
+	check, err := d.check()
+	if err != nil {
+		d.err = err.Error()
+		a.Sync()
+		return
+	}
+	if len(check.Results) > 0 && !check.Verified {
+		d.err = locales.RuleTestsFailed()
+		a.Sync()
+		return
+	}
 	id := d.editing
 	if id == "" {
-		id = a.freeRuleID(draft.Processor)
+		id = a.freeRuleID(d.seed)
 	}
-	w := client.RuleWrite{Name: &draft.Name, Processor: &draft.Processor, Params: draft.Params, Match: draft.Match, Conditions: draft.Conditions, Actions: draft.Actions}
-	if d.editing == "" {
-		w.Enabled = &draft.Enabled
-	} else if original, ok := a.ruleByID(d.editing); ok {
-		if p, ok := a.findRuleProcessor(original.Processor); ok && original.Name == p.Name && draft.Name == ruleProcessorLabel(p.ID, p.Name) {
-			w.Name = nil
-		}
-	}
+	text := check.Document.JSON()
+	w := client.RuleWrite{Document: &text, CreateOnly: d.editing == "", Enabled: d.copyEnabled}
 	sheet := d
 	d.busy, d.since, d.err = true, time.Now(), ""
 	a.Sync()

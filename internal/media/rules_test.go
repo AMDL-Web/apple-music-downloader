@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,34 +28,30 @@ func TestOutputRulesEndToEndMP4AndFLACTags(t *testing.T) {
 	cfg := config.Default()
 	pipeline, err := outputrule.Compile([]outputrule.Rule{
 		{
-			ID:        "strip-suffix",
-			Enabled:   true,
-			Processor: outputrule.ProcessorStripAlbumSuffix,
-			Params:    map[string]string{"suffixes": "single,ep", "apply_to": outputrule.ApplyBoth},
+			ID:      "strip-suffix",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": outputrule.ApplyBoth}}},
 		},
 		{
-			ID:        "clean-title",
-			Enabled:   true,
-			Processor: outputrule.ProcessorTextReplace,
-			Params:    map[string]string{"field": "title", "apply_to": outputrule.ApplyTags, "match_mode": "suffix", "pattern": " (Single Version)", "replacement": ""},
+			ID:      "clean-title",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "title", "apply_to": outputrule.ApplyTags, "match_mode": "suffix", "pattern": " (Single Version)", "replacement": ""}}},
 		},
 		{
-			ID:        "date-year",
-			Enabled:   true,
-			Processor: outputrule.ProcessorFormatDateTag,
-			Params:    map[string]string{"format": "YYYY"},
+			ID:      "date-year",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
 		},
 		{
-			ID:        "roon-alac",
-			Enabled:   true,
-			Processor: outputrule.ProcessorTagOnALACDamage,
-			Params:    map[string]string{"tag_key": "ROONTRACKTAG", "value": "ALAC Broken ({format})", "mode": "set"},
+			ID:         "roon-alac",
+			Enabled:    true,
+			Conditions: []outputrule.Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "ALAC Broken ({alac_format})", "mode": "set"}}},
 		},
 		{
-			ID:        "keep-raw-album",
-			Enabled:   true,
-			Processor: outputrule.ProcessorMapTag,
-			Params:    map[string]string{"source": "album_raw", "target_key": "ORIGALBUM", "overwrite": "always"},
+			ID:      "keep-raw-album",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
 		},
 	})
 	if err != nil {
@@ -152,10 +149,9 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	cfg.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}"
 
 	mgr, err := outputrule.NewManager(nil, []outputrule.Rule{{
-		ID:        "strip",
-		Enabled:   true,
-		Processor: outputrule.ProcessorStripAlbumSuffix,
-		Params:    map[string]string{"suffixes": "single,ep", "apply_to": outputrule.ApplyBoth},
+		ID:      "strip",
+		Enabled: true,
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": outputrule.ApplyBoth}}},
 	}})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -392,8 +388,10 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	// 7. Non-idempotent text_replace (A -> AA) must run ONCE on filename {AlbumName}, not twice.
 	mgrDouble, err := outputrule.NewManager(nil, []outputrule.Rule{
 		{
-			ID: "dup", Name: "Double A", Enabled: true, Processor: outputrule.ProcessorTextReplace,
-			Params: map[string]string{"field": "album", "apply_to": "both", "match_mode": "literal", "pattern": "A", "replacement": "AA"},
+			ID:      "dup",
+			Name:    "Double A",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "album", "apply_to": "both", "match_mode": "literal", "pattern": "A", "replacement": "AA"}}},
 		},
 	})
 	if err != nil {
@@ -448,11 +446,33 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 	}
 
 	pipeline, err := outputrule.Compile([]outputrule.Rule{
-		{ID: "pair", Enabled: true, Processor: outputrule.ProcessorArtistSeparator, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}}, Actions: []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "CREDITS", "template": "{artist} [{release_year}]"}}}},
-		{ID: "strip", Enabled: true, Processor: outputrule.ProcessorStripAlbumSuffix, Params: map[string]string{"suffixes": "single,ep", "apply_to": outputrule.ApplyBoth}},
-		{ID: "year", Enabled: true, Processor: outputrule.ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}},
-		{ID: "roon", Enabled: true, Processor: outputrule.ProcessorTagOnALACDamage, Params: map[string]string{"tag_key": "ROONTRACKTAG", "value": "ALAC Broken", "mode": "set"}},
-		{ID: "orig", Enabled: true, Processor: outputrule.ProcessorMapTag, Params: map[string]string{"source": "album_raw", "target_key": "ORIGALBUM", "overwrite": "always"}},
+		{
+			ID:         "pair",
+			Enabled:    true,
+			Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorArtistSeparator}, {Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "CREDITS", "template": "{artist} [{release_year}]"}}},
+		},
+		{
+			ID:      "strip",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": outputrule.ApplyBoth}}},
+		},
+		{
+			ID:      "year",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
+		},
+		{
+			ID:         "roon",
+			Enabled:    true,
+			Conditions: []outputrule.Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+			Actions:    []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "ALAC Broken", "mode": "set"}}},
+		},
+		{
+			ID:      "orig",
+			Enabled: true,
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -546,7 +566,11 @@ func TestSeparatorMigrationPreservesTagsAndPaths(t *testing.T) {
 	legacy.Download.ArtistSeparator = "; "
 	song := applemusic.Song{ID: "101", AlbumID: "202", Name: "How Deep Is Your Love", AlbumName: "How Deep Is Your Love", ArtistName: "Calvin Harris & Disciples", Artists: []string{"Calvin Harris", "Disciples"}, AlbumArtist: "Calvin Harris & Disciples", AlbumArtists: []string{"Calvin Harris", "Disciples"}}
 	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName, Artist: song.AlbumArtist, Artists: song.AlbumArtists, Tracks: []applemusic.Song{song}}
-	p, err := outputrule.Compile([]outputrule.Rule{{ID: "sep", Enabled: true, Processor: outputrule.ProcessorArtistSeparator, Params: map[string]string{"separator": legacy.Download.ArtistSeparator}}})
+	p, err := outputrule.Compile([]outputrule.Rule{{
+		ID:      "sep",
+		Enabled: true,
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorArtistSeparator, Params: map[string]string{"separator": legacy.Download.ArtistSeparator}}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +603,11 @@ func TestRemoveExistingRuleTagsFromStagedMP4(t *testing.T) {
 	if err := writeMP4Tags(path, ammp4.TrackTags{Genre: "Pop", Custom: map[string]string{"OLDTAG": "old", "KEEP": "keep"}}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := outputrule.Compile([]outputrule.Rule{{ID: "clear", Enabled: true, Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "genre"}, Actions: []outputrule.Action{{Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "OLDTAG"}}}}})
+	p, err := outputrule.Compile([]outputrule.Rule{{
+		ID:      "clear",
+		Enabled: true,
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "genre"}}, {Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "OLDTAG"}}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +639,12 @@ func TestAlbumRuleConsistentAcrossFoldersFilenamesAndTags(t *testing.T) {
 	cfg.Download.LibraryPathFormat = "{AlbumName}/{SongNumber:02d} {AlbumName} - {SongName}"
 	song := applemusic.Song{ID: "1", Name: "Track", AlbumID: "123", AlbumName: "Live", AlbumArtist: "A & B", AlbumArtists: []string{"A", "B"}, AlbumRelease: "2019-10-03", ReleaseDate: "2018-08-02"}
 	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName, Artist: song.AlbumArtist, Artists: song.AlbumArtists, ReleaseDate: song.AlbumRelease, Tracks: []applemusic.Song{song}}
-	p, err := outputrule.Compile([]outputrule.Rule{{ID: "pair", Enabled: true, Processor: outputrule.ProcessorTemplate, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}, {Field: "release_year", Op: "eq", Value: "2019"}}}})
+	p, err := outputrule.Compile([]outputrule.Rule{{
+		ID:         "pair",
+		Enabled:    true,
+		Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}, {Field: "release_year", Op: "eq", Value: "2019"}},
+		Actions:    []outputrule.Action{{Processor: outputrule.ProcessorTemplate}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +666,11 @@ func TestAlbumRuleSkipsMissingAlbumYearEvenWithTrackDate(t *testing.T) {
 	t.Parallel()
 	song := applemusic.Song{AlbumID: "123", AlbumName: "Live", ReleaseDate: "2018-08-02"}
 	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName}
-	p, err := outputrule.Compile([]outputrule.Rule{{ID: "years", Enabled: true, Processor: outputrule.ProcessorTemplate, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}}})
+	p, err := outputrule.Compile([]outputrule.Rule{{
+		ID:      "years",
+		Enabled: true,
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorTemplate, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,5 +679,86 @@ func TestAlbumRuleSkipsMissingAlbumYearEvenWithTrackDate(t *testing.T) {
 	tags := applyOutputRulesToTagSet(p, config.Default().Download, song, tagRuleRuntime{})
 	if folder.Name != album.Name || file.AlbumName != folder.Name || tags.Album != folder.Name || tags.Date != song.ReleaseDate {
 		t.Fatalf("album year used a track date: %q, %q, %q, DATE %q", folder.Name, file.AlbumName, tags.Album, tags.Date)
+	}
+}
+
+// Exercise both sides with the same album, including tokens which only the
+// downloader used to resolve and a component that must leave room for the ID.
+func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.DiscFolderFormat = ""
+	cfg.Download.LibraryPathFormat = "{PrimaryAlbumArtist}/{AlbumArtist}/{AlbumName} {ReleaseYear}/{SongNumber:02d}. {DiscNumber}-{TrackNumber} {ArtistId} {SongId} {ArtistName} - {SongName} [{Codec}]"
+	cfg.Download.DisabledTags = []string{"GENRE"}
+	song := applemusic.Song{
+		ID: "101", ArtistID: "202", Name: "春 / 夏", ArtistName: "A & B", Artists: []string{"A", "B"},
+		AlbumID: "303", AlbumName: strings.Repeat("樂隊", 57) + " - EP", AlbumArtist: "甲 & 乙", AlbumArtists: []string{"甲", "乙"},
+		AlbumRelease: "2020-12-02", ReleaseDate: "2019-05-03", TrackNumber: 3, TrackCount: 8, DiscNumber: 2, DiscCount: 2,
+		GenreNames: []string{"Pop"}, RecordLabel: "Label", ComposerName: "Composer", ISRC: "1234", UPC: "9876", Copyright: "© Company",
+	}
+	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName, Artist: song.AlbumArtist, Artists: song.AlbumArtists, ReleaseDate: song.AlbumRelease, Tracks: []applemusic.Song{song}}
+	in := outputrule.TestInput{LibraryPathFormat: cfg.Download.LibraryPathFormat, DisabledTags: cfg.Download.DisabledTags, Sample: outputrule.Sample{
+		SongID: song.ID, ArtistID: song.ArtistID, Title: song.Name, Artist: song.ArtistName, Artists: song.Artists,
+		AlbumID: song.AlbumID, Album: song.AlbumName, AlbumArtist: song.AlbumArtist, AlbumArtists: song.AlbumArtists,
+		ReleaseDate: song.AlbumRelease, TrackReleaseDate: song.ReleaseDate, SongNumber: 7, TrackNumber: song.TrackNumber, TrackCount: song.TrackCount, DiscNumber: song.DiscNumber, DiscCount: song.DiscCount,
+		Genre: "Pop", RecordLabel: song.RecordLabel, Composer: song.ComposerName, ISRC: song.ISRC, UPC: song.UPC, Copyright: song.Copyright, Codec: "flac",
+	}}
+	doc := outputrule.Document{Version: 1, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}}, Actions: []outputrule.Action{
+		{Processor: "artist_separator", Params: map[string]string{"separator": "; "}},
+		{Processor: "text_replace", Params: map[string]string{"pattern": " - EP"}},
+		{Processor: "template", Params: map[string]string{"template": "[{release_year}] {album}"}},
+		{Processor: "write_tag", Params: map[string]string{"tag_key": "ORIGINAL", "template": "{album_raw}"}},
+	}, Tests: []outputrule.TestCase{{Input: &in, Expect: outputrule.Expectation{Matched: new(true), PathChanged: new(true), Tags: map[string]*string{
+		"ALBUMARTIST": new("甲; 乙"), "ARTIST": new("A; B"), "GENRE": nil, "DATE": new(song.AlbumRelease), "RELEASETIME": new(song.ReleaseDate), "ORIGINAL": new(song.AlbumName),
+	}}}}}
+	report, err := outputrule.CheckDocument(doc.JSON())
+	if err != nil || !report.Verified {
+		t.Fatalf("check: %v %s", err, report.ErrorText())
+	}
+	actual := report.Results[0].Actual
+	p, err := outputrule.Compile([]outputrule.Rule{report.Document.Rule("check", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	placement := albumPlacements(album)[0]
+	placement.Number = in.SongNumber
+	checkPath := func(dir, file string) {
+		t.Helper()
+		got := libraryTrackPathFor(cfg, placement, in.Codec, "")
+		if want := filepath.Join(cfg.Download.DownloadsDir, dir, file); want != got {
+			t.Fatalf("checker %q, downloader %q", want, got)
+		}
+	}
+	checkPath(actual.BeforeAlbumFolder, actual.BeforeTrackFile)
+	resolved := resolvedCollection{Placements: []libraryPlacement{placement}}
+	d := Downloader{cfg: cfg, activeRules: p}
+	release, err := d.preparePlacements(t.Context(), &resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	placement = resolved.Placements[0]
+	checkPath(actual.AfterAlbumFolder, actual.AfterTrackFile)
+	placement.AlbumFolderSuffix = " [303]"
+	checkPath(actual.CollisionFolder, actual.AfterTrackFile)
+	if !strings.HasSuffix(actual.CollisionFolder, placement.AlbumFolderSuffix) || !strings.HasPrefix(actual.AfterTrackFile, "07. 2-3 202 101 A; B") {
+		t.Fatalf("wrong collision or filename: %q %q", actual.CollisionFolder, actual.AfterTrackFile)
+	}
+	for _, pair := range []struct {
+		pipeline *outputrule.Pipeline
+		want     map[string]string
+	}{{nil, actual.BeforeTags}, {p, actual.AfterTags}} {
+		got := map[string]string{}
+		for _, tag := range buildFLACTagsWithRules(cfg.Download, pair.pipeline, song, "", tagRuleRuntime{codec: in.Codec}) {
+			switch tag.Key {
+			case "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "ARTISTS", "ALBUMARTISTS", "ITUNESALBUMID", "ITUNESARTISTID", "ITUNESCATALOGID":
+				continue // Container-managed fields are outside the text-rule projection.
+			}
+			got[tag.Key] = tag.Value
+		}
+		if !maps.Equal(got, pair.want) {
+			t.Fatalf("checker: %v\ndownloader: %v", pair.want, got)
+		}
 	}
 }

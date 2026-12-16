@@ -24,6 +24,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/outputrule"
 )
 
 // requestTimeout bounds every non-streaming call; POST /lookup is bounded
@@ -458,6 +459,14 @@ func (c *Client) ReorderRules(ctx context.Context, ids []string) (Rules, error) 
 	var r Rules
 	err := c.do(ctx, http.MethodPut, "/api/v1/rules/order", nil, map[string][]string{"ids": ids}, &r)
 	return r, err
+}
+
+// CheckRule validates a portable rule and runs its tests without saving it.
+// Failed assertions return a report. Invalid input returns an API error.
+func (c *Client) CheckRule(ctx context.Context, document string) (outputrule.CheckResult, error) {
+	var result outputrule.CheckResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/rules/check", nil, map[string]string{"document": document}, &result)
+	return result, err
 }
 
 // PreviewRules evaluates rules against sample metadata (POST /api/v1/rules/preview).

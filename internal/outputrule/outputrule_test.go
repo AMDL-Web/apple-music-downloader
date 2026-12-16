@@ -14,10 +14,9 @@ func TestStripAlbumSuffix(t *testing.T) {
 	t.Parallel()
 
 	p, err := Compile([]Rule{{
-		ID:        "strip",
-		Enabled:   true,
-		Processor: ProcessorStripAlbumSuffix,
-		Params:    map[string]string{"suffixes": "single,ep", "apply_to": ApplyBoth},
+		ID:      "strip",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}},
 	}})
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -48,10 +47,9 @@ func TestStripAlbumSuffix(t *testing.T) {
 
 	// Scope isolation: tags-only must leave paths unchanged.
 	tagsOnly, err := Compile([]Rule{{
-		ID:        "strip-tags",
-		Enabled:   true,
-		Processor: ProcessorStripAlbumSuffix,
-		Params:    map[string]string{"suffixes": "single", "apply_to": ApplyTags},
+		ID:      "strip-tags",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - Single)+$", "apply_to": ApplyTags}}},
 	}})
 	if err != nil {
 		t.Fatalf("Compile tagsOnly: %v", err)
@@ -75,28 +73,26 @@ func TestTextReplace(t *testing.T) {
 
 	p, err := Compile([]Rule{
 		{
-			ID:        "deluxe",
-			Enabled:   true,
-			Processor: ProcessorTextReplace,
-			Params: map[string]string{
+			ID:      "deluxe",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{
 				"field":       "album",
 				"apply_to":    ApplyBoth,
 				"match_mode":  "regex",
 				"pattern":     `\s*\(Deluxe(?: Edition)?\)$`,
 				"replacement": "",
-			},
+			}}},
 		},
 		{
-			ID:        "prefix",
-			Enabled:   true,
-			Processor: ProcessorTextReplace,
-			Params: map[string]string{
+			ID:      "prefix",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{
 				"field":       "title",
 				"apply_to":    ApplyTags,
 				"match_mode":  "prefix",
 				"pattern":     "[Live] ",
 				"replacement": "Live: ",
-			},
+			}}},
 		},
 	})
 	if err != nil {
@@ -115,16 +111,15 @@ func TestTextReplace(t *testing.T) {
 
 	// Empty-result guard protects required fields.
 	wipe, err := Compile([]Rule{{
-		ID:        "wipe",
-		Enabled:   true,
-		Processor: ProcessorTextReplace,
-		Params: map[string]string{
+		ID:      "wipe",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{
 			"field":       "album",
 			"apply_to":    ApplyBoth,
 			"match_mode":  "literal",
 			"pattern":     "OnlyName",
 			"replacement": "",
-		},
+		}}},
 	}})
 	if err != nil {
 		t.Fatalf("Compile wipe: %v", err)
@@ -135,15 +130,14 @@ func TestTextReplace(t *testing.T) {
 
 	// Invalid regex rejected.
 	if _, err := Compile([]Rule{{
-		ID:        "bad-re",
-		Enabled:   true,
-		Processor: ProcessorTextReplace,
-		Params: map[string]string{
+		ID:      "bad-re",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{
 			"field":      "album",
 			"apply_to":   ApplyTags,
 			"match_mode": "regex",
 			"pattern":    "[unclosed",
-		},
+		}}},
 	}}); err == nil {
 		t.Fatalf("expected invalid regex error")
 	}
@@ -154,34 +148,30 @@ func TestTagsStageProcessorsAndChaining(t *testing.T) {
 
 	p, err := Compile([]Rule{
 		{
-			ID:        "strip",
-			Enabled:   true,
-			Processor: ProcessorStripAlbumSuffix,
-			Params:    map[string]string{"suffixes": "single,ep", "apply_to": ApplyBoth},
+			ID:      "strip",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}},
 		},
 		{
-			ID:        "date-year",
-			Enabled:   true,
-			Processor: ProcessorFormatDateTag,
-			Params:    map[string]string{"format": "YYYY"},
+			ID:      "date-year",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
 		},
 		{
-			ID:        "roon-alac",
-			Enabled:   true,
-			Processor: ProcessorTagOnALACDamage,
-			Params:    map[string]string{"tag_key": "ROONTRACKTAG", "value": "ALAC Broken ({format})", "mode": "append"},
+			ID:         "roon-alac",
+			Enabled:    true,
+			Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+			Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "ALAC Broken ({alac_format})", "mode": "append"}}},
 		},
 		{
-			ID:        "preserve-raw",
-			Enabled:   true,
-			Processor: ProcessorMapTag,
-			Params:    map[string]string{"source": "album_raw", "target_key": "ORIGALBUM", "overwrite": "always"},
+			ID:      "preserve-raw",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "{album_raw}", "tag_key": "ORIGALBUM", "mode": "set"}}},
 		},
 		{
-			ID:        "static-source",
-			Enabled:   true,
-			Processor: ProcessorMapTag,
-			Params:    map[string]string{"source": "static", "static_value": "Apple Music", "target_key": "SOURCE", "overwrite": "if_empty"},
+			ID:      "static-source",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "Apple Music", "tag_key": "SOURCE", "mode": "if_empty"}}},
 		},
 	})
 	if err != nil {
@@ -237,17 +227,11 @@ func TestPreview(t *testing.T) {
 	t.Parallel()
 
 	draft := Rule{
-		ID:        "strip",
-		Enabled:   true,
-		Processor: ProcessorStripAlbumSuffix,
-		Params:    map[string]string{"suffixes": "single,ep", "apply_to": ApplyBoth},
+		ID:      "strip",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - (Single|EP))+$", "apply_to": ApplyBoth}}},
 	}
-	res, err := Preview(nil, PreviewInput{
-		Album:       "Midnight - Single",
-		AlbumArtist: "Ado",
-		AlbumID:     "123456",
-		DraftRule:   &draft,
-	})
+	res, err := Preview(nil, PreviewInput{DraftRule: &draft, Sample: Sample{Album: "Midnight - Single", AlbumArtist: "Ado", AlbumID: "123456"}})
 	if err != nil {
 		t.Fatalf("Preview: %v", err)
 	}
@@ -270,39 +254,37 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 
 	// Explicit empty multi_choice must return InvalidError rather than falling back to defaults.
 	if _, err := NormalizeRule(Rule{
-		ID:        "empty-suffix",
-		Enabled:   true,
-		Processor: ProcessorStripAlbumSuffix,
-		Params:    map[string]string{"suffixes": "", "apply_to": ApplyBoth},
+		ID:      "empty-suffix",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorArtistSeparator, Params: map[string]string{"targets": ""}}},
 	}); err == nil {
-		t.Fatal("expected explicit empty suffixes to fail validation")
+		t.Fatal("expected explicit empty targets to fail validation")
 	}
 
 	// Rule name length counts Unicode runes (80 CJK runes allowed, 81 rejected).
 	if _, err := NormalizeRule(Rule{
-		ID:        "cjk-80",
-		Name:      strings.Repeat("日", 80),
-		Enabled:   true,
-		Processor: ProcessorFormatDateTag,
+		ID:      "cjk-80",
+		Name:    strings.Repeat("日", 80),
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorFormatDateTag}},
 	}); err != nil {
 		t.Fatalf("80 CJK runes should be valid, got: %v", err)
 	}
 	if _, err := NormalizeRule(Rule{
-		ID:        "cjk-81",
-		Name:      strings.Repeat("日", 81),
-		Enabled:   true,
-		Processor: ProcessorFormatDateTag,
+		ID:      "cjk-81",
+		Name:    strings.Repeat("日", 81),
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorFormatDateTag}},
 	}); err == nil {
 		t.Fatal("expected 81 CJK runes to fail validation")
 	}
 
-	// Container-managed keys must be rejected by map_tag and tag_on_alac_damage.
+	// Container-managed keys must be rejected by write_tag.
 	for _, key := range []string{"TRACKNUMBER", "alacbroken", "DiscNumber"} {
 		if _, err := NormalizeRule(Rule{
-			ID:        "bad-key",
-			Enabled:   true,
-			Processor: ProcessorMapTag,
-			Params:    map[string]string{"source": "static", "static_value": "x", "target_key": key, "overwrite": "if_empty"},
+			ID:      "bad-key",
+			Enabled: true,
+			Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"template": "x", "tag_key": key, "mode": "if_empty"}}},
 		}); err == nil {
 			t.Errorf("expected managed key %q to fail validation", key)
 		}
@@ -317,16 +299,14 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 
 	// Unsaved draft preview (empty ID) must NOT overwrite an existing rule named "preview-draft".
 	existing := []Rule{{
-		ID:        "preview-draft",
-		Enabled:   true,
-		Processor: ProcessorFormatDateTag,
-		Params:    map[string]string{"format": "YYYY"},
+		ID:      "preview-draft",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}}},
 	}}
 	newDraft := Rule{
-		ID:        "",
-		Enabled:   true,
-		Processor: ProcessorStripAlbumSuffix,
-		Params:    map[string]string{"suffixes": "single", "apply_to": ApplyBoth},
+		ID:      "",
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "album", "match_mode": "regex", "pattern": "( - Single)+$", "apply_to": ApplyBoth}}},
 	}
 	res, err := Preview(existing, PreviewInput{DraftRule: &newDraft})
 	if err != nil {
@@ -338,9 +318,8 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 
 	// Filename-only title replacement reports PathChanged and BeforeTrackFile/AfterTrackFile.
 	titleDraft := Rule{
-		Enabled:   true,
-		Processor: ProcessorTextReplace,
-		Params:    map[string]string{"field": "title", "apply_to": ApplyPaths, "match_mode": "literal", "pattern": "Midnight", "replacement": "Night"},
+		Enabled: true,
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"field": "title", "apply_to": ApplyPaths, "match_mode": "literal", "pattern": "Midnight", "replacement": "Night"}}},
 	}
 	resFile, err := Preview(nil, PreviewInput{DraftRule: &titleDraft})
 	if err != nil {
@@ -352,14 +331,11 @@ func TestValidationAndPreviewEdgeCases(t *testing.T) {
 
 	// Custom ALACBroken diagnostic values parse dynamically in Preview, and PERFORMER is pre-seeded.
 	alacDraft := Rule{
-		Enabled:   true,
-		Processor: ProcessorTagOnALACDamage,
-		Params:    map[string]string{"tag_key": "ROONTRACKTAG", "value": "{frames}/{format}", "mode": "set"},
+		Enabled:    true,
+		Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+		Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "ROONTRACKTAG", "template": "{alac_frames}/{alac_format}", "mode": "set"}}},
 	}
-	resALAC, err := Preview(nil, PreviewInput{
-		ALACBroken: "result=damaged; noEnd=3; frames=999; format=16/44100",
-		DraftRule:  &alacDraft,
-	})
+	resALAC, err := Preview(nil, PreviewInput{DraftRule: &alacDraft, Sample: Sample{ALACBroken: "result=damaged; noEnd=3; frames=999; format=16/44100"}})
 	if err != nil {
 		t.Fatalf("Preview custom alac_broken: %v", err)
 	}
@@ -428,17 +404,17 @@ func TestManagerCRUDAndReorder(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	proc1 := ProcessorStripAlbumSuffix
-	r1, err := mgr.Put(ctx, "strip-suffix", RulePatch{Processor: &proc1})
+	proc1 := Presets()[0].Document.Actions
+	r1, err := mgr.Put(ctx, "strip-suffix", RulePatch{Actions: proc1})
 	if err != nil {
 		t.Fatalf("Put r1: %v", err)
 	}
-	if !r1.Enabled || r1.Params["apply_to"] != ApplyBoth || r1.Params["suffixes"] != "single,ep" {
+	if !r1.Enabled || r1.Actions[0].Params["apply_to"] != ApplyBoth || r1.Actions[0].Params["pattern"] != suffixPattern {
 		t.Fatalf("defaults not applied: %+v", r1)
 	}
 
-	proc2 := ProcessorFormatDateTag
-	if _, err := mgr.Put(ctx, "year-only", RulePatch{Processor: &proc2}); err != nil {
+	proc2 := []Action{{Processor: ProcessorFormatDateTag}}
+	if _, err := mgr.Put(ctx, "year-only", RulePatch{Actions: proc2}); err != nil {
 		t.Fatalf("Put r2: %v", err)
 	}
 
@@ -473,30 +449,28 @@ func TestManagerCRUDAndReorder(t *testing.T) {
 func TestValidateRejectsBadInputs(t *testing.T) {
 	t.Parallel()
 
-	if _, err := NormalizeRule(Rule{ID: "../bad", Processor: ProcessorFormatDateTag}); err == nil {
+	if _, err := NormalizeRule(Rule{ID: "../bad", Actions: []Action{{Processor: ProcessorFormatDateTag}}}); err == nil {
 		t.Errorf("expected bad id error")
 	}
-	if _, err := NormalizeRule(Rule{ID: "ok", Processor: "unknown"}); err == nil {
+	if _, err := NormalizeRule(Rule{ID: "ok", Actions: []Action{{Processor: "unknown"}}}); err == nil {
 		t.Errorf("expected unknown processor error")
 	}
 	if _, err := NormalizeRule(Rule{
-		ID:        "bad-key",
-		Processor: ProcessorTagOnALACDamage,
-		Params:    map[string]string{"tag_key": "BAD=KEY", "value": "x"},
+		ID:         "bad-key",
+		Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+		Actions:    []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "BAD=KEY", "template": "x"}}},
 	}); err == nil {
 		t.Errorf("expected invalid tag key error")
 	}
 	if _, err := NormalizeRule(Rule{
-		ID:        "static-empty",
-		Processor: ProcessorMapTag,
-		Params:    map[string]string{"source": "static", "target_key": "FOO"},
+		ID:      "static-empty",
+		Actions: []Action{{Processor: ProcessorWriteTag, Params: map[string]string{"tag_key": "FOO", "template": ""}}},
 	}); err == nil {
-		t.Errorf("expected static_value required error")
+		t.Errorf("expected template required error")
 	}
 	if _, err := NormalizeRule(Rule{
-		ID:        "long-regex",
-		Processor: ProcessorTextReplace,
-		Params:    map[string]string{"match_mode": "regex", "pattern": strings.Repeat("a", 300)},
+		ID:      "long-regex",
+		Actions: []Action{{Processor: ProcessorTextReplace, Params: map[string]string{"match_mode": "regex", "pattern": strings.Repeat("a", 300)}}},
 	}); err == nil {
 		t.Errorf("expected regex length error")
 	}

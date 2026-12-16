@@ -18,6 +18,7 @@ import (
 	"amdl/apps/amdl/skill"
 	"amdl/internal/capability"
 	"amdl/internal/client"
+	"amdl/internal/demo"
 )
 
 type session struct {
@@ -77,6 +78,12 @@ func connectTo(t *testing.T, base string) *session {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return connectClient(t, c)
+}
+
+func connectClient(t *testing.T, c *client.Client) *session {
+	t.Helper()
+	var err error
 	c.RetryMin, c.RetryMax = time.Millisecond, 5*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -297,6 +304,57 @@ func TestSafetyPartitionEnforcement(t *testing.T) {
 	suggestions, _ := e["details"].(map[string]any)["did_you_mean"].([]any)
 	if len(suggestions) < 2 || suggestions[0] != "get_stats" || suggestions[1] != "get_status" {
 		t.Errorf("did_you_mean = %v, want get_stats then get_status", suggestions)
+	}
+}
+
+func TestRuleCheckThenExplicitImport(t *testing.T) {
+	t.Parallel()
+	c, err := client.NewWith(demo.Address, demo.New(time.Now).Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := connectClient(t, c)
+	const doc = `{"version":1,"actions":[{"processor":"template","params":{"field":"album","template":"{album} [{release_year}]","apply_to":"tags"}}],"tests":[{"input":{"album":"Echo","release_date":"2025-01-01"},"expect":{"tags":{"ALBUM":"Echo [2025]"}}}]}`
+	check := func(text string) (map[string]any, bool) {
+		return s.callRaw(t, toolCallRead, map[string]any{"tool": "check_rule", "arguments": map[string]any{"document": text}})
+	}
+	if out, failed := check("@rule.json"); !failed || errorOf(t, out)["code"] != "invalid_rule" {
+		t.Fatalf("check_rule must take inline JSON: %v", out)
+	}
+	out, failed := check(strings.Replace(doc, "[2025]", "[2024]", 1))
+	if failed || out["verified"] != false {
+		t.Fatalf("check_rule mismatch: %v", out)
+	}
+	diff := out["results"].([]any)[0].(map[string]any)["differences"].([]any)[0].(map[string]any)
+	if diff["field"] != "tags/ALBUM" || diff["actual"] != "Echo [2025]" || diff["expected"] != "Echo [2024]" {
+		t.Fatalf("incorrect differences: %v", diff)
+	}
+	out, failed = check(doc)
+	if failed || out["verified"] != true {
+		t.Fatalf("check_rule: %v", out)
+	}
+	// Preview the checked actions as an unsaved draft, using different sample data.
+	draft := out["document"].(map[string]any)
+	delete(draft, "version")
+	draft["id"], draft["enabled"] = "echo", true
+	preview, failed := s.call(t, "preview_rules", map[string]any{
+		"isolated": true, "draft_rule": draft, "album": "Morning", "release_date": "2026-02-04",
+	})
+	if failed || preview["after_tags"].(map[string]any)["ALBUM"] != "Morning [2026]" {
+		t.Fatalf("preview_rules: %v", preview)
+	}
+	save := map[string]any{"tool": "set_rule", "arguments": map[string]any{"id": "echo", "document": doc, "create_only": true}}
+	if _, failed := s.callRaw(t, toolCallRead, save); !failed {
+		t.Fatal("read tier accepted set_rule")
+	}
+	if out, failed := s.call(t, "list_rules", nil); failed || len(out["rules"].([]any)) != 0 {
+		t.Fatalf("unexpected mutation: %v", out)
+	}
+	if out, failed := s.callRaw(t, toolCallWrite, save); failed || out["id"] != "echo" || len(out["tests"].([]any)) != 1 {
+		t.Fatalf("set_rule: %v", out)
+	}
+	if out, failed := s.call(t, "list_rules", nil); failed || len(out["rules"].([]any)) != 1 {
+		t.Fatalf("list_rules: %v", out)
 	}
 }
 

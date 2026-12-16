@@ -15,7 +15,7 @@
 
 实测下载一首 Dolby Atmos 单曲仅 **0.99 秒**，无损 ALAC **仅 1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 4.49 秒**。
 
-将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 57 项能力的 4 工具渐进式 MCP 服务。
+将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 64 项能力的 4 工具渐进式 MCP 服务。
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon (.dmg)"></a>
@@ -69,7 +69,7 @@
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，支持单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
 | **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`），另提供按需安装的桌面级 Beta WASM 控制台（`/wasm/`） | [部署指南](docs/deployment.md) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
-| **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 57 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 64 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## 快速开始
 
@@ -117,7 +117,7 @@ docker compose up -d
 ## 架构与实测性能
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg、零外部 wrapper 单体 Go 引擎，后端由 SQLite Schema v14、4 路自适应 Range 传输、amcore-hiro-go 进程内设备注册与 FairPlay 解密及纯 Go 渐进式 M4A 封装校验组成">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg、零外部 wrapper 单体 Go 引擎，后端由 SQLite Schema v15、4 路自适应 Range 传输、amcore-hiro-go 进程内设备注册与 FairPlay 解密及纯 Go 渐进式 M4A 封装校验组成">
 </p>
 
 AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程内原生完成 Apple Music 设备注册、FairPlay 密钥获取与硬件加速 AES-128-CBC 解密，并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
@@ -136,7 +136,7 @@ AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程
 
 可通过 `download.disabled_tags` 逐项排除不想写入 M4A 和 FLAC 的标签，也可为 `.lrc` 单独设置时间轴和附加行，不影响内嵌歌词。[ReplayGain](docs/download-pipeline.md#replaygain) 默认关闭。开启 `album` 模式后，补齐专辑时也会回写这张专辑同一音质下已有立体声曲目的标签。
 
-单曲、专辑与艺人共用 `download.downloads_dir`（Docker 默认 `./data/downloads`）下的去重资料库，支持多碟子目录（`download.disc_folder_format`）、[处理规则（多艺人分隔符、文件命名与内嵌标签）](docs/processing-rules.md)、独立封面以及 `.lrc` / `.ttml` 歌词附属文件：
+单曲、专辑与艺人共用 `download.downloads_dir`（Docker 默认 `./data/downloads`）下的去重资料库，支持多碟子目录（`download.disc_folder_format`）、[处理规则（多艺人分隔符、文件命名与内嵌标签）](docs/processing-rules.md)及[给 AI 的规则编写与验证指南](docs/processing-rules-ai.md)、独立封面以及 `.lrc` / `.ttml` 歌词附属文件：
 
 ```text
 downloads/

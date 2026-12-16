@@ -531,6 +531,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
 			}
 			assertOneLineInBox("rule-intro", locales.RuleSectionIntro(), 640, 12.5, 1.4)
+			assertOneLineInBox("rule-local-check", locales.RuleLocalCheck(), 320, 12, 1.4)
+			assertOneLineInBox("rule-valid-only", locales.RuleValidOnly(), 220, 12, 1.4)
+			assertOneLineInBox("rule-no-action", locales.RuleNoAction(), 320, 12, 1.4)
 			assertOneLineInBox("rule-collision", locales.RuleCollisionNote(), 460, 11.5, 1.4)
 		})
 	}

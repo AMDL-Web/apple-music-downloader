@@ -73,7 +73,8 @@ var liveShotNames = []string{
 	"01-queue", "02-detail", "04-light", "05-compact", "16-compact-light", "17-files-compact",
 	"03-settings", "06-new", "08-status",
 	"14-settings-account", "14-settings-quality", "14-settings-files", "14-settings-lyrics_artwork",
-	"14-settings-rules", "14-settings-rules-sheet", "14-settings-rules-separator", "14-settings-rules-custom", "14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
+	"14-settings-rules", "14-settings-rules-sheet", "14-settings-rules-picker", "14-settings-rules-import", "14-settings-rules-json",
+	"14-settings-rules-separator", "14-settings-rules-custom", "14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
 	"14-settings-server", "14-settings-appearance",
 	"10-new-light", "12-status-light", "15-files-light",
 	"42-library-apple", "43-library-apple-songs", "44-library-apple-playlists", "45-library-light",
@@ -244,21 +245,28 @@ func (a *App) captureScreens(dir string) error {
 			a.view.GoSettings(p)
 		}, 1500*time.Millisecond)
 	}
-	shot("14-settings-rules-sheet", func() {
-		a.view.Theme = a.opts.Theme
-		a.setShotSize(a.shotW, a.shotH)
-		a.view.GoSettings("rules")
-		a.view.OpenRuleSheet("strip_album_suffix")
-	}, 1500*time.Millisecond)
+	for _, entry := range []struct{ kind, preset string }{{"sheet", "strip_album_suffix"}, {"picker", ""}, {"import", "_import"}} {
+		name := "14-settings-rules-" + entry.kind
+		if !a.shotOnly.match(name) {
+			continue
+		}
+		shot(name, func() {
+			a.view.Theme = a.opts.Theme
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.GoSettings("rules")
+			a.view.OpenRuleSheet(entry.preset)
+		}, 1500*time.Millisecond)
+		a.runShotSetup(a.view.CloseRuleSheet)
+	}
 	// Opening Settings starts an asynchronous rules fetch, including when
 	// -only skips every preceding settings page.
-	if a.shotOnly.matchAny("14-settings-rules-separator", "14-settings-rules-custom") {
+	if a.shotOnly.matchAny("14-settings-rules-separator", "14-settings-rules-custom", "14-settings-rules-json") {
 		a.runShotSetup(func() { a.view.CloseRuleSheet(); a.view.GoSettings("rules") })
 		ids, err := a.savedRuleShotIDs()
 		if err != nil {
 			return err
 		}
-		for _, kind := range []string{"separator", "custom"} {
+		for _, kind := range []string{"separator", "custom", "json"} {
 			if id := ids[kind]; id != "" {
 				name := "14-settings-rules-" + kind
 				if !a.shotOnly.match(name) {
@@ -267,13 +275,15 @@ func (a *App) captureScreens(dir string) error {
 				shot(name, func() {
 					a.view.Theme = a.opts.Theme
 					a.setShotSize(a.shotW, a.shotH)
-					a.view.EditRule(id)
+					if kind == "json" {
+						a.view.EditRuleJSON(id)
+					} else {
+						a.view.EditRule(id)
+					}
 				}, 1500*time.Millisecond)
 				a.runShotSetup(a.view.CloseRuleSheet)
 			}
 		}
-	} else if a.shotOnly.match("14-settings-rules-sheet") {
-		a.runShotSetup(a.view.CloseRuleSheet)
 	}
 	shot("10-new-light", func() {
 		a.view.Theme = "light"
@@ -484,11 +494,14 @@ func (a *App) savedRuleShotIDs() (map[string]string, error) {
 			}
 			ids := map[string]string{}
 			for _, rule := range rs.Rules {
-				if rule.Processor == "artist_separator" && len(rule.Actions) == 0 && ids["separator"] == "" {
+				if len(rule.Actions) == 1 && rule.Actions[0].Processor == "artist_separator" && ids["separator"] == "" {
 					ids["separator"] = rule.ID
 				}
-				if len(rule.Actions) > 0 && ids["custom"] == "" {
+				if len(rule.Actions) > 1 && ids["custom"] == "" {
 					ids["custom"] = rule.ID
+				}
+				if len(rule.Tests) > 0 && ids["json"] == "" {
+					ids["json"] = rule.ID
 				}
 			}
 			ready <- ids

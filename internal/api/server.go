@@ -238,6 +238,7 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/rules/catalog", h(s.listRuleCatalog)},
 		{http.MethodPut, "/api/v1/rules/order", h(s.reorderRules)},
 		{http.MethodPost, "/api/v1/rules/preview", h(s.previewRules)},
+		{http.MethodPost, "/api/v1/rules/check", h(s.checkRule)},
 		{http.MethodPut, "/api/v1/rules/{id}", h(s.updateRule)},
 		{http.MethodDelete, "/api/v1/rules/{id}", h(s.deleteRule)},
 		{http.MethodGet, "/api/v1/accounts", h(s.listAccounts)},

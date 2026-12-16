@@ -8,7 +8,7 @@ export const RULE_KINDS = [
   { id: 'tags', label: 'Audio tags' },
 ];
 
-const RESERVED_RULE_IDS = new Set(['catalog', 'order', 'preview']);
+const RESERVED_RULE_IDS = new Set(['catalog', 'order', 'preview', 'check']);
 
 /** Processors from GET /api/v1/rules/catalog grouped by kind, in editor order. */
 export function ruleGroups(processors) {
@@ -34,10 +34,6 @@ export function ruleChoiceLabel(fieldKey, value) {
   switch (fieldKey) {
     case 'targets':
       return value === 'album_artist' ? 'Album artists' : 'Track artists';
-    case 'suffixes':
-      if (value === 'single') return ' - Single';
-      if (value === 'ep') return ' - EP';
-      return value;
     case 'apply_to':
       if (value === 'both') return 'Tags & paths';
       if (value === 'tags') return 'Tags only';
@@ -54,31 +50,8 @@ export function ruleChoiceLabel(fieldKey, value) {
       if (value === 'append') return 'Append';
       if (value === 'if_empty') return 'If empty';
       return value;
-    case 'overwrite':
-      if (value === 'if_empty') return 'If empty';
-      if (value === 'always') return 'Always';
-      return value;
     case 'field':
-    case 'source':
-      switch (value) {
-        case 'album': return 'ALBUM';
-        case 'album_raw': return 'ALBUM (Apple raw)';
-        case 'title': return 'TITLE';
-        case 'artist': return 'ARTIST';
-        case 'album_artist': return 'ALBUMARTIST';
-        case 'genre': return 'GENRE';
-        case 'date': return 'DATE';
-        case 'release_time': return 'RELEASETIME';
-        case 'label': return 'LABEL';
-        case 'isrc': return 'ISRC';
-        case 'upc': return 'UPC';
-        case 'copyright': return 'COPYRIGHT';
-        case 'codec': return 'CODEC';
-        case 'quality': return 'QUALITY';
-        case 'alac_broken': return 'ALACBROKEN';
-        case 'static': return 'Static value';
-        default: return value;
-      }
+      return value.toUpperCase().replaceAll('_', '');
     default:
       return value;
   }
@@ -154,14 +127,13 @@ export function freeRuleID(processorId, rules) {
 /** Whether an enabled rule can alter the album folder segment (triggering [AlbumId] collision protection). */
 export function ruleAffectsAlbumFolder(rule) {
   if (!rule || !rule.enabled) return false;
-  return [rule, ...(rule.actions || [])].some(actionAffectsAlbumFolder);
+  return rule.actions.some(actionAffectsAlbumFolder);
 }
 
 export function actionAffectsAlbumFolder(rule) {
   const params = rule.params || {};
   const scope = params.apply_to || 'both';
   if (scope !== 'both' && scope !== 'paths') return false;
-  if (rule.processor === 'strip_album_suffix') return true;
   if (rule.processor === 'artist_separator') return !params.targets || parseMultiChoice(params.targets).includes('album_artist');
   if (rule.processor === 'text_replace' || rule.processor === 'template') {
     const field = params.field || 'album';
@@ -173,25 +145,16 @@ export function actionAffectsAlbumFolder(rule) {
 /** Concise one-line summary of what a configured rule does (omits processor name when it repeats the rule title). */
 export function ruleSummaryLine(rule, processors) {
   const count = rule.conditions?.length || 0;
-  if (count || rule.actions?.length) {
+  const n = rule.actions.length;
+  if (count || n > 1) {
     const when = count ? `${rule.match === 'any' ? 'Any' : 'All'} of ${count} conditions` : 'Always';
     const summary = count === 1 ? `When ${conditionLabel(rule.conditions[0].field)} ${conditionLabel(rule.conditions[0].op)} ${rule.conditions[0].value || ''}`.trim() : when;
-    const n = 1 + (rule.actions?.length || 0);
     return `${summary} · ${n} action${n > 1 ? 's' : ''}`;
   }
-  const list = Array.isArray(processors) ? processors : [];
-  const proc = list.find((p) => p.id === rule.processor);
-  const label = (proc && proc.name) || rule.processor || 'Rule';
-  const sameAsTitle = String(rule.name || '').trim().toLowerCase() === label.toLowerCase();
-  const join = (detail) => (sameAsTitle ? detail : `${label} · ${detail}`);
-  const p = rule.params || {};
-  switch (rule.processor) {
-    case 'strip_album_suffix': {
-      const parts = parseMultiChoice(p.suffixes).map((tok) => ruleChoiceLabel('suffixes', tok).trim());
-      const scope = ruleChoiceLabel('apply_to', p.apply_to || 'both');
-      if (parts.length && scope) return join(`${parts.join(', ')} · ${scope}`);
-      break;
-    }
+  const { processor, params: p = {} } = rule.actions[0];
+  const label = processors?.find((p) => p.id === processor)?.name || processor;
+  const join = (detail) => (rule.name === label ? detail : `${label} · ${detail}`);
+  switch (processor) {
     case 'artist_separator': {
       const targets = parseMultiChoice(p.targets).map((k) => ruleChoiceLabel('targets', k));
       return join(`${targets.join(' + ')} · “${p.separator}” · ${ruleChoiceLabel('apply_to', p.apply_to || 'both')}`);
@@ -211,14 +174,6 @@ export function ruleSummaryLine(rule, processors) {
     case 'format_date_tag':
       if (p.format) return join(`DATE → ${p.format}`);
       break;
-    case 'tag_on_alac_damage':
-      if (p.tag_key) return join(`${p.tag_key} = ${p.value || ''}`);
-      break;
-    case 'map_tag': {
-      const src = ruleChoiceLabel('source', p.source || 'release_time');
-      if (p.target_key) return join(`${src} → ${p.target_key}`);
-      break;
-    }
     default:
       break;
   }
@@ -277,14 +232,14 @@ export function variableLabel(key) {
   return `${label} · {${key}}`;
 }
 
-// Keep a single ordered list in the editor. Only the wire format gives the
-// first action its own fields, so existing single-step rules open unchanged.
-export function editRuleSteps(rule, processors) {
-  return [rule, ...(rule.actions || [])].map(({ processor, params }) => {
+/** Hydrate a fresh visual draft from a server document (or a saved rule). */
+export function visualDraft(doc, processors) {
+  const steps = (doc.actions || []).map(({ processor, params }) => {
     const descriptor = processors.find((p) => p.id === processor);
     if (!descriptor) return { missing: processor };
     return { processor: descriptor, params: normalizeRuleParams(descriptor, params) };
   });
+  return { name: doc.name || '', match: doc.match || 'all', conditions: doc.conditions || [], steps, tests: doc.tests || [] };
 }
 
 export function insertRuleStep(steps, processor, hasTrackCondition = false) {
@@ -300,51 +255,55 @@ export function insertRuleStep(steps, processor, hasTrackCondition = false) {
   return next;
 }
 
-function encodeStep({ processor, params }, validate) {
-  const out = {};
-  for (const f of processor.fields || []) {
-    const raw = String(params?.[f.key] ?? '');
-    if (!ruleFieldVisible(f, params)) {
-      out[f.key] = '';
-      continue;
-    }
-    if (f.type === 'multi_choice') {
-      const tokens = parseMultiChoice(raw);
-      out[f.key] = (f.choices || []).filter((c) => tokens.includes(c)).join(',');
-    } else {
-      // Text can be entirely whitespace, e.g. an artist separator.
-      out[f.key] = f.type === 'choice' ? raw.trim() : raw;
-    }
-    if (validate && !out[f.key] && !f.optional) return { error: `${f.label} is required` };
-  }
-  return { processor: processor.id, params: out };
+/** Serialize only portable data, never identifiers, switches or write options. */
+export function ruleDocument({ name, match, conditions, actions, tests }) {
+  const doc = { version: 1, name: name || '', match: match || 'all', conditions: conditions || [], actions: actions || [] };
+  if (tests?.length) doc.tests = tests;
+  return doc;
 }
 
-function encodeRule(draft, validate) {
-  const steps = draft.steps || [draft];
-  if (!steps.length || steps.some((s) => !s.processor)) return { error: 'Choose an action' };
-  const name = (draft.name || '').trim() || steps[0].processor.name;
-  if (validate && [...name].length > 80) return { error: 'Rule name must be at most 80 characters' };
-  const encoded = steps.map((step) => encodeStep(step, validate));
-  const invalid = encoded.findIndex((s) => s.error);
-  if (invalid >= 0) return { error: `Action ${invalid + 1} · ${encoded[invalid].error}` };
-  const [first, ...actions] = encoded;
-  const conditions = (draft.conditions || []).map(({ field, op, value }) => ({
-    field, op, value: op === 'empty' || op === 'not_empty' ? '' : value,
-  }));
-  // Empty arrays explicitly remove previous conditions and actions on edit.
-  return { name, ...first, match: draft.match || 'all', conditions, actions };
+export function visualDocument(draft) {
+  const actions = draft.steps.map(({ processor, params }) => ({ processor: processor.id, params }));
+  const conditions = draft.conditions.map(({ field, op, value }) =>
+    op === 'empty' || op === 'not_empty' ? { field, op } : { field, op, value: value ?? '' },
+  );
+  return ruleDocument({ ...draft, actions, conditions });
 }
 
-export function ruleWrite(draft, rules) {
-  const body = encodeRule(draft, true);
-  if (body.error) return body;
-  const id = draft.editing || freeRuleID(body.processor, rules);
-  if (!draft.editing) body.enabled = true;
-  return { id, body };
+export function ruleJSON(doc) {
+  const portable = ruleDocument(doc);
+  const pretty = JSON.stringify(portable, null, 2);
+  // A normalized document near the API limit can exceed it after indentation.
+  return new TextEncoder().encode(pretty).length > 128 * 1024 ? JSON.stringify(portable) : pretty;
 }
 
-export function rulePreviewDraft(draft) {
-  const body = encodeRule(draft, false);
-  return body.error ? null : { ...body, id: draft.editing || '', enabled: true };
+// The checker normalizes the document. Only its output may be previewed or
+// written. Empty arrays clear deleted tests and conditions in partial edits.
+export function ruleBody({ name, match, actions, conditions, tests }) {
+  return { name: name || '', match: match || 'all', actions, conditions: conditions || [], tests: tests || [] };
+}
+
+export function ruleWrite(checked, rules, editing, enabled = true) {
+  const body = ruleBody(checked);
+  if (editing) return { id: editing.id, body };
+  const id = freeRuleID(body.actions[0].processor, rules);
+  return { id, body: { ...body, enabled, create_only: true } };
+}
+
+export function checkSummary(check) {
+  const total = check.results.length;
+  if (!total) return 'Valid format · No tests';
+  if (total === 1) return check.verified ? '1 test passed' : '1 test failed';
+  return `${check.results.filter((t) => t.passed).length} of ${total} tests passed`;
+}
+
+export function checkDifferences(check) {
+  return check.results.flatMap((test) =>
+    (test.differences || []).map((diff) => `${test.name} · ${diff.field} — expected ${JSON.stringify(diff.expected)}, got ${JSON.stringify(diff.actual)}`),
+  ).join('\n');
+}
+
+export function guideText(catalog) {
+  const { ai_guide: guide, guide_url: url } = catalog;
+  return !url || guide.includes(url) ? guide : `${guide}\n\n${url}`;
 }

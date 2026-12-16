@@ -1,0 +1,165 @@
+# AMDL processing rules for agents
+
+> Type: reference
+
+[GitHub guide](@URL@) · [JSON Schema](@SCHEMA@)
+
+Write **one** version @VERSION@ rule for the user's request. Return the JSON on its
+own or in one `json` code block. Omit IDs, positions and enable switches.
+Use exactly the names below. Preserve meaningful whitespace and existing tests
+when revising a rule. If the request needs unavailable metadata or an external
+lookup, explain the limitation. Never infer a release type from its title.
+
+## Verify before handing back the rule
+
+1. Write a positive case and a counterexample. Assert the user's expected
+   output, including fields that must stay unchanged. For a path-only change,
+   check that tags retain their values. For a tag-only change, assert
+   `"path_changed": false`. Add an edge case when relevant.
+2. Run the **exact document** with one of the read-only methods below.
+   Check `verified` and each `results[].differences` entry. Fix the rule and
+   rerun the same cases. Do not weaken the user's expectations to get a pass.
+3. Report what you ran. Zero tests means only the syntax and semantics were
+   checked. Without access to a runner, label the rule unverified and let the
+   user paste it into **Settings → Processing rules → Add rule → Import JSON**.
+   Pasting runs the tests before saving.
+4. A check never saves a rule. Only with permission, create a new rule using
+   `amdl rules set my-rule --document @rule.json --create-only` or
+   `call_write` with `set_rule`, `id`, `document` and `create_only: true`.
+   Read it back with `list_rules`. Confirm the target before editing an existing
+   rule. A document replaces its conditions, actions and tests.
+
+**Offline CLI** — `amdl rules check --document @rule.json` or pipe the JSON
+into `amdl rules check --document -`. Exit 0 means a valid document with no
+failing tests, 1 means a failed assertion and 2 means invalid input. The report
+goes to stdout. Check stderr for errors.
+
+**MCP** — use `call_read` with `{"tool":"check_rule","arguments":{"document":"…"}}`.
+Pass the entire JSON as a string. Discover the running server's guide, schema
+and presets via `call_read` with `{"tool":"list_rule_catalog"}`. The server's
+catalog takes precedence over a different version of this page.
+
+**HTTP** — `POST /api/v1/rules/check` with `{"document":"…"}`. HTTP 422
+identifies an invalid rule. HTTP 200 includes the normalized `document`,
+`verified` and `results`. An assertion mismatch also returns HTTP 200.
+Each result gives `passed`, `actual` and a list of `field`, `expected` and
+`actual` differences. The interactive `preview_rules` operation additionally
+shows how a draft interacts with saved settings and other enabled rules.
+
+## Example
+
+Strip a trailing store suffix from the album title and preserve the original
+only when a suffix is present. Keep a title containing the same words in the
+middle intact.
+
+```json
+{
+  "version": 1,
+  "name": "Clean album names and keep the original",
+  "match": "any",
+  "conditions": [
+    {"field": "album", "op": "suffix", "value": " - Single"},
+    {"field": "album", "op": "suffix", "value": " - EP"}
+  ],
+  "actions": [
+    {"processor": "text_replace", "params": {
+      "field": "album", "apply_to": "both", "match_mode": "regex",
+      "pattern": "( - (Single|EP))+$", "replacement": ""
+    }},
+    {"processor": "write_tag", "params": {
+      "tag_key": "ORIGINALALBUM", "template": "{album_raw}", "mode": "if_empty"
+    }}
+  ],
+  "tests": [
+    {
+      "name": "Suffix",
+      "input": {"album": "Midnight - EP", "album_artist": "A", "title": "Intro"},
+      "expect": {
+        "matched": true, "album_folder": "A/Midnight", "track_file": "01. Intro.m4a",
+        "tags": {"ALBUM": "Midnight", "ORIGINALALBUM": "Midnight - EP"}
+      }
+    },
+    {
+      "name": "Middle of title",
+      "input": {"album": "Midnight - EP (Live)"},
+      "expect": {
+        "matched": false, "path_changed": false,
+        "tags": {"ALBUM": "Midnight - EP (Live)", "ORIGINALALBUM": null}
+      }
+    }
+  ]
+}
+```
+
+## Document and execution
+
+- The required fields are `version` (integer @VERSION@) and `actions` (1–32).
+  Optional fields are `name` (up to 80 characters), `match` (`all` by default
+  or `any`), `conditions` (0–32) and `tests` (0–32). Keep the document under
+  128 KiB. Keys are case sensitive. Duplicate and unknown keys are errors.
+- Each condition has `field`, `op` and a string `value`. Omit the value for
+  `empty` and `not_empty`. No conditions means always. Conditions read original
+  values. Missing fields match only `empty`, even for `ne`.
+- Condition fields · @CONDITION_FIELDS@
+- Operators · @OPS@
+- Text comparisons are case sensitive. `gt` and `lt` use base-10 integers.
+  Regexes use Go syntax, up to 256 bytes. Escape backslashes in JSON.
+- Each action has a `processor` and a string-to-string `params` object. Omit
+  parameters to use the indicated defaults. Output actions must precede tag
+  actions. Across rules all output actions run first, then all tag actions.
+  Each stage follows list order. Paths and tags have separate current values.
+- Output actions can use only output fields in conditions and templates.
+  An album folder cannot depend on track fields (@TRACK_FIELDS@), including
+  their raw forms. Use `apply_to: "tags"` for track-dependent album edits.
+  Genre is a tag. Audio facts such as bit depth require tag actions.
+- In a template, `{album}` reads the current album and `{album_raw}` reads
+  the original. Missing variables skip the entire action. `{?field}` requires
+  a nonempty value without inserting it. Use `{{` and `}}` for literal braces.
+  Expansions are single-pass. Templates and replacement strings are limited
+  to 4096 bytes. Replacements, templates and appends that would produce
+  more than 64 KiB in one field leave its previous value unchanged.
+- Output template fields · @OUTPUT_FIELDS@
+- Additional tag template fields · @TAG_FIELDS@
+- Structured artist lists are authoritative. Joining them never splits a
+  band name. An explicit rewrite takes precedence over a later join.
+- `write_tag` can set, append a distinct semicolon-separated value or write
+  only if empty. Use `remove_tag` for explicit removal. Tag keys are 1–64
+  ASCII letters, digits, spaces, underscores or hyphens. The following
+  keys and `REPLAYGAIN_` names are managed by AMDL and cannot be edited
+  as text tags · @MANAGED@
+- A rule has no script execution, external lookups or direct filesystem access.
+
+## Available actions
+
+@ACTIONS@
+
+## Test cases
+
+Every test has an optional `name`, an `input` object and an `expect` object.
+Each case runs independently with only this rule enabled. No catalog, saved
+rules, interactive demo track or local preferences are read.
+
+**Input fields**
+
+@SAMPLE_FIELDS@
+
+- Provide `artist` and `album_artist` for exact source display strings,
+  `artists` and `album_artists` for the structured credits. Supply both kinds
+  to verify a join. `release_date` is the album date and `track_release_date`
+  can override the track's RELEASETIME. Use `alac_broken` only for an actual
+  damaged-ALAC example. For a clean example omit it.
+- The relative library template defaults to `@PATH@` with song and disc
+  positions starting at 1. Supply `library_path_format` to test a different
+  template. The default extension is `.m4a`, or `.flac` for codec `flac`.
+  `disabled_tags` filters the result last. Use an `album_id` when checking
+  a hypothetical collision. No directory is reserved.
+
+**Expected output**
+
+Specify at least one of `matched` (whether the conditions pass), `path_changed`
+(booleans), `album_folder`, `track_file`, `collision_folder` (exact strings),
+or `tags` (a nonempty object). Only specified tags are compared. Use string
+values for text and `null` for absence. Assertions cover the rule engine's
+text tags and relative library paths. A passing test cannot establish that an
+actual file was downloaded, that a folder is occupied or how a player will
+interpret tags.

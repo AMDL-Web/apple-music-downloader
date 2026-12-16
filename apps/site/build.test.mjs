@@ -34,6 +34,12 @@ describe('content', () => {
     const src = repo('internal', 'capability', 'capability.go');
     const declared = [...new Set([...src.matchAll(/Tool: "([a-z_]+)"/g)].map((m) => m[1]))].sort();
     assert.deepEqual(Object.values(MCP_TOOLS).flat().sort(), declared);
+    for (const lang of LANGS) {
+      const { caption, tools } = loadContent(lang.code).apps.agents;
+      for (const text of [caption, tools]) {
+        assert.ok(text.match(/\d+/g)?.includes(String(declared.length)), `${lang.code} has an outdated capability count`);
+      }
+    }
   });
 });
 

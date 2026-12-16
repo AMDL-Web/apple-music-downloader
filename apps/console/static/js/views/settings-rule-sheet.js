@@ -7,7 +7,9 @@
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import {
   conditionLabel,
-  editRuleSteps,
+  checkDifferences,
+  checkSummary,
+  guideText,
   insertRuleStep,
   fieldAvailable,
   actionAffectsAlbumFolder,
@@ -17,17 +19,21 @@ import {
   ruleFieldVisible,
   ruleGridCols,
   ruleGroups,
-  rulePreviewDraft,
+  ruleBody,
+  ruleJSON,
+  visualDocument,
+  visualDraft,
   ruleWrite,
   toggleMultiChoice,
 } from '../lib/rule-presets.js';
-import { getRuleCatalog, previewRules, putRule } from '../api.js';
-import { Button, ErrorNote, Icon, Segmented } from '../ui/components.js';
+import { checkRule, getRuleCatalog, previewRules, putRule } from '../api.js';
+import { Button, ErrorNote, Icon, Segmented, copyText, useApp } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
+import { MenuButton } from '../ui/menu.js';
 import { useMedia } from '../ui/hooks.js';
+import { refreshStatus } from '../ui/system-status.js';
 
 let catalogCache = null;
-const CUSTOM = { name: 'Custom rule' };
 
 /** GET /api/v1/rules/catalog once per tab: {processors, error, retry}. */
 export function useRuleCatalog() {
@@ -50,31 +56,36 @@ export function useRuleCatalog() {
   return { ...state, retry: () => (setState({}), setAttempt((n) => n + 1)) };
 }
 
-/** Balanced processor picker grouped by kind; `onPick(processor)`. */
-export function RuleProcessorGrid({ processors, error, onRetry, onPick, disabled, scope = 'page' }) {
-  if (error) return html`<${ErrorNote} title="Couldn't load the rule types" error=${error} onRetry=${onRetry} />`;
-  if (!processors) return null;
+function CopyGuide({ catalog }) {
+  const app = useApp();
+  return html`<${MenuButton}
+    label="AI guide" text="AI guide" heading="AI guide" size="sm" caret
+    items=${[
+      { id: 'guide', label: 'Copy full instructions' },
+      { id: 'url', label: 'Copy GitHub guide link' },
+    ]}
+    onChoose=${(id) => copyText(app, id === 'url' ? catalog.guide_url : guideText(catalog))}
+  />`;
+}
+
+export function RulePicker({ catalog, onPick, disabled }) {
+  if (catalog.error) return html`<${ErrorNote} title="Couldn't load rule presets" error=${catalog.error} onRetry=${catalog.retry} />`;
+  if (!catalog.presets) return null;
   return html`<div class="rule-presets">
-    <div>
-      <${Button} icon="plus" onClick=${() => onPick(CUSTOM)} disabled=${disabled}>Custom rule</${Button}>
+    <div class="rule-create">
+      <${Button} icon="plus" onClick=${() => onPick({ title: 'Custom rule' })} disabled=${disabled}>Custom rule</${Button}>
+      <${Button} onClick=${() => onPick({ title: 'Import JSON', json: true })} disabled=${disabled}>Import JSON</${Button}>
+      <${CopyGuide} catalog=${catalog} />
     </div>
-    ${ruleGroups(processors).map(
-      (g) => html`<div key=${g.id} class="rule-preset-group" role="group" aria-labelledby=${`rule-kind-${scope}-${g.id}`}>
-        <span class="rule-preset-label" id=${`rule-kind-${scope}-${g.id}`}>${g.label}</span>
-        <div class="rule-preset-grid" style=${{ '--cols': String(ruleGridCols(g.processors.length)) }}>
-          ${g.processors.map(
-            (p) => html`<${Button}
-              key=${p.id}
-              className="rule-preset"
-              data-processor=${p.id}
-              title=${p.description || undefined}
-              disabled=${disabled}
-              onClick=${() => onPick(p)}
-            >${p.name}</${Button}>`,
-          )}
-        </div>
-      </div>`,
-    )}
+    <div class="rule-preset-group" role="group" aria-label="Presets">
+      <span class="rule-preset-label">Start from a preset</span>
+      <div class="rule-preset-grid" style=${{ '--cols': String(ruleGridCols(catalog.presets.length)) }}>
+        ${catalog.presets.map((p) => html`<${Button}
+          key=${p.id} className="rule-preset" title=${p.description} disabled=${disabled}
+          onClick=${() => onPick({ title: p.document.name, document: p.document })}
+        >${p.document.name}</${Button}>`)}
+      </div>
+    </div>
   </div>`;
 }
 
@@ -148,7 +159,7 @@ function RuleField({ index, processor, field, value, onChange, variables }) {
   </div>`;
 }
 
-function RulePreviewBox({ preview, error, conditional, pending }) {
+function RulePreviewBox({ preview, error, conditional, pending, isolated, setIsolated }) {
   const changed = preview && Array.isArray(preview.changed_tags) ? preview.changed_tags : [];
   const beforeTags = (preview && preview.before_tags) || {};
   const afterTags = (preview && preview.after_tags) || {};
@@ -158,10 +169,14 @@ function RulePreviewBox({ preview, error, conditional, pending }) {
   );
   const hasAnyChange = Boolean(preview && (folderChanged || fileChanged || changed.length > 0 || preview.collision_folder));
 
-  return html`<section class="rule-preview" tabindex="0" aria-busy=${pending} aria-labelledby="rule-preview-heading">
-    <h3 class="rule-preview-heading" id="rule-preview-heading">Live preview
-      ${conditional && !pending && typeof preview?.matched === 'boolean' && html`<span>${preview.matched ? 'Sample matches' : 'Sample does not match'}</span>`}
-    </h3>
+  return html`<section class="rule-preview" aria-busy=${pending} aria-labelledby="rule-preview-heading">
+    <div class="rule-section-head">
+      <h3 id="rule-preview-heading">Live preview</h3>
+      <${Segmented} label="Preview scope" size="sm"
+        options=${[{ value: true, label: 'This rule' }, { value: false, label: 'All rules' }]}
+        value=${isolated} onChange=${setIsolated} />
+    </div>
+    ${conditional && !pending && typeof preview?.matched === 'boolean' && html`<p class="rule-preview-empty">${preview.matched ? 'Sample matches' : 'Sample does not match'}</p>`}
     ${error
       ? html`<p class="rule-preview-error" role="status">${error}</p>`
       : !preview
@@ -214,18 +229,13 @@ function RulePreviewBox({ preview, error, conditional, pending }) {
     ${preview?.collision_folder
       ? html`<p class="rule-preview-note">
           <${Icon} name="info" size="sm" />
-          <span>Same-name albums auto-append [AlbumId] to avoid folder collisions.</span>
+          <span>Album ID prevents folder conflicts.</span>
         </p>`
       : null}
   </section>`;
 }
 
-/**
- * Props: rules (GET /api/v1/rules's list), editing (existing Rule or undefined),
- * processor (chosen Processor when adding, or null to show picker), catalog
- * (useRuleCatalog() state), onSaved(rule), onClose().
- */
-export function RuleSheet({ rules, editing, processor: startProcessor, catalog, onSaved, onClose }) {
+export function RuleSheet({ rules, editing, start, catalog, onSaved, onClose }) {
   const phone = useMedia('(max-width: 639px)');
   if (catalog.error) return html`<${Dialog} name="rule" onClose=${onClose} labelledBy="rule-sheet-title">
     <h2 id="rule-sheet-title">Processing rules</h2>
@@ -236,160 +246,201 @@ export function RuleSheet({ rules, editing, processor: startProcessor, catalog, 
     <h2 id="rule-sheet-title">Loading rules…</h2>
     <${Button} onClick=${onClose}>Close</${Button}>
   </${Dialog}>`;
-  return html`<${RuleEditor} rules=${rules} editing=${editing} startProcessor=${startProcessor} catalog=${catalog} onSaved=${onSaved} onClose=${onClose} phone=${phone} />`;
+  return html`<${RuleEditor} rules=${rules} editing=${editing} start=${start} catalog=${catalog} onSaved=${onSaved} onClose=${onClose} phone=${phone} />`;
 }
 
-function RuleEditor({ rules, editing, startProcessor, catalog, onSaved, onClose, phone }) {
-  const [d, setD] = useState(() => initSheet(editing, startProcessor, catalog.processors));
+// A check belongs to the exact source sent to the server. Invalidate it as
+// soon as the text changes, even before the next debounced request runs.
+function useRuleCheck(source) {
+  const [last, setLast] = useState(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!source) return;
+    const ac = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const check = await checkRule(source, { signal: ac.signal });
+        if (!check?.document || !Array.isArray(check.results)) throw new Error('Incomplete check response');
+        if (!ac.signal.aborted) setLast({ source, check });
+      } catch (e) {
+        if (!ac.signal.aborted) setLast({ source, error: e.message, retryable: e.status !== 422 });
+      }
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [source, retry]);
+  return {
+    ...(source === last?.source ? last : {}),
+    retry: () => { setLast(null); setRetry((n) => n + 1); },
+  };
+}
+
+function RuleReport({ report, editing, rules, empty }) {
+  const app = useApp();
+  const { check, error } = report;
+  const [isolated, setIsolated] = useState(true);
+  const [previous, setPrevious] = useState(null);
+  const diff = error || (check && checkDifferences(check));
+  const doc = check?.document;
+  const dependencies = isolated ? null : rules;
+  useEffect(() => {
+    if (!doc) return;
+    const ac = new AbortController();
+    const draft = { ...ruleBody(doc), id: editing?.id || '', enabled: true };
+    const settle = (values) => {
+      if (!ac.signal.aborted) setPrevious({ doc, isolated, dependencies, ...values });
+    };
+    previewRules({ draft_rule: draft, isolated }, { signal: ac.signal }).then(
+      (preview) => settle({ preview }),
+      (e) => settle({ error: e.message }),
+    );
+    return () => ac.abort();
+  }, [doc, isolated, dependencies, editing?.id]);
+  const current = previous && previous.doc === doc && previous.isolated === isolated && previous.dependencies === dependencies;
+  const status = error ? 'Check failed' : check ? checkSummary(check) : empty || 'Checking…';
+  return html`<div class="rule-report" tabindex="0" role="region" aria-label="Rule results">
+    <div class="rule-section-head rule-result" data-error=${diff ? '' : undefined}>
+      <h3 aria-live="polite">${status}</h3>
+      ${report.retryable && html`<${Button} size="sm" variant="ghost" onClick=${report.retry}>Retry</${Button}>`}
+      ${diff && html`<${Button} size="sm" variant="ghost" icon="copy" onClick=${() => copyText(app, diff)}>Copy errors</${Button}>`}
+    </div>
+    ${diff && html`<pre class="rule-diff mono">${diff}</pre>`}
+    ${check?.results.length > 0 && html`<ul class="rule-cases">
+      ${check.results.map((test, i) => html`<li key=${i}>
+        <span>${test.name}</span><span data-error=${test.passed ? undefined : ''}>${test.passed ? 'Passed' : 'Failed'}</span>
+      </li>`)}
+    </ul>`}
+    ${doc && html`<${RulePreviewBox}
+      preview=${current ? previous.preview : null} error=${current && previous.error}
+      conditional=${doc.conditions?.length > 0} pending=${!current}
+      isolated=${isolated} setIsolated=${setIsolated}
+    />`}
+  </div>`;
+}
+
+function initEditor(start, catalog) {
+  if (!start) return null;
+  return {
+    title: start.title,
+    enabled: start.enabled,
+    json: Boolean(start.json),
+    raw: start.json ? '' : undefined,
+    draft: visualDraft(start.document || {}, catalog.processors),
+  };
+}
+
+function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone }) {
+  const app = useApp();
+  const initial = editing ? { title: editing.name || editing.id, document: editing } : start;
+  const [editor, setEditor] = useState(() => initEditor(initial, catalog));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const [preview, setPreview] = useState(null);
-  const [previewErr, setPreviewErr] = useState('');
-  const [settled, setSettled] = useState('');
   const body = useRef(null);
-
-  const picking = !d;
-  const missing = d?.steps.find((s) => s.missing);
+  const picking = !editor;
+  const draft = editor?.draft;
+  const json = editor?.json;
+  const missing = draft?.steps.find((s) => s.missing);
+  const visualText = draft && !missing ? ruleJSON(visualDocument(draft)) : '';
+  const source = editor?.raw ?? visualText;
+  const empty = json ? !source.trim() : !draft?.steps.length;
+  const report = useRuleCheck(empty || missing ? '' : source);
+  const { check } = report;
+  const valid = check && (!check.document.tests?.length || check.verified);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    const title = document.getElementById('rule-sheet-title');
-    if (title) title.focus({ preventScroll: true });
+    document.getElementById('rule-sheet-title')?.focus({ preventScroll: true });
     if (body.current) body.current.scrollTop = 0;
   }, [picking]);
 
-  // Debounced server-evaluated preview matching the exact Go pipeline.
-  const draftRule = d && rulePreviewDraft(d);
-  const previewKey = JSON.stringify(draftRule);
-  useEffect(() => {
-    if (!draftRule) {
-      setPreview(null);
-      setPreviewErr('');
-      return undefined;
-    }
-    const ac = new AbortController();
-    const timer = setTimeout(() => {
-      previewRules({ draft_rule: draftRule }, { signal: ac.signal }).then(
-        (res) => {
-          if (!ac.signal.aborted) {
-            setSettled(previewKey);
-            setPreview(res);
-            setPreviewErr('');
-          }
-        },
-        (e) => {
-          if (!ac.signal.aborted && (!e || e.code !== 'aborted')) {
-            setSettled(previewKey);
-            setPreview(null);
-            setPreviewErr((e && e.message) || 'Preview unavailable');
-          }
-        },
-      );
-    }, 120);
-    return () => {
-      clearTimeout(timer);
-      ac.abort();
-    };
-  }, [previewKey]);
-
-  const set = (patch) => {
+  const change = (patch) => {
     setErr('');
-    setD((x) => ({ ...x, ...patch }));
+    setEditor((e) => ({ ...e, ...patch }));
   };
-  const pick = (p) => {
+  const set = (patch) => change({ raw: undefined, draft: { ...draft, ...patch } });
+  const pick = (selection) => {
     setErr('');
-    setD(initSheet(null, p, catalog.processors));
+    setEditor(initEditor(selection, catalog));
   };
-  const back = () => {
-    setErr('');
-    setD(null);
+  // Keep pasted text (including fences) intact through mode switches until
+  // a visual edit occurs. Only the Go checker parses user-supplied JSON.
+  const switchToForm = () => {
+    if (editor.raw === undefined) change({ json: false });
+    else if (check) change({ json: false, draft: visualDraft(check.document, catalog.processors) });
   };
   const close = busy ? undefined : onClose;
-
   const save = async () => {
-    if (busy) return;
-    const w = ruleWrite(d, rules);
-    if (w.error) {
-      setErr(w.error);
-      return;
-    }
+    if (busy || !valid) return;
+    const write = ruleWrite(check.document, rules, editing, editor.enabled);
     setBusy(true);
     try {
-      const savedRule = await putRule(w.id, w.body);
-      onSaved(savedRule);
+      onSaved(await putRule(write.id, write.body));
     } catch (e) {
       setBusy(false);
-      setErr((e && e.message) || 'The server refused it');
+      if (e.status === 409) refreshStatus('rules');
+      setErr(e.message || 'Could not save the rule');
     }
   };
-
-  const title = picking ? 'Add rule' : d.title;
-  const showBack = !editing && !picking;
 
   return html`<${Dialog} name="rule" className="sheet sheet-rule" placement=${phone ? 'bottom' : 'center'} labelledBy="rule-sheet-title" onClose=${close}>
     <div class="sheet-head rule-sheet-head">
-      ${showBack ? html`<${Button} variant="ghost" size="sm" icon="chevron-left" className="rule-back" aria-label="Back" onClick=${back} />` : null}
-      <h2 id="rule-sheet-title" class="card-title rule-sheet-title" tabindex="-1" data-autofocus>${title}</h2>
+      ${!editing && !picking && html`<${Button} variant="ghost" size="sm" icon="chevron-left" aria-label="Back" onClick=${() => pick(null)} disabled=${busy} />`}
+      <h2 id="rule-sheet-title" class="card-title rule-sheet-title" tabindex="-1" data-autofocus>${editor?.title || 'Add rule'}</h2>
       <${Button} variant="ghost" size="sm" icon="x" aria-label="Close" onClick=${close} />
     </div>
     <div class="rule-sheet-body" ref=${body}>
       ${picking
-        ? html`<${RuleProcessorGrid} scope="sheet" processors=${catalog.processors} error=${catalog.error} onRetry=${catalog.retry} onPick=${pick} />`
+        ? html`<${RulePicker} catalog=${catalog} onPick=${pick} />`
         : missing
           ? html`<p class="rule-preview-error">Unknown action “${missing.missing}”. Reload to update the action list.</p>`
-          : html`<form class="rule-form" inert=${busy ? '' : undefined} onSubmit=${(e) => (e.preventDefault(), save())}>
+          : html`<div class="rule-form" inert=${busy ? '' : undefined}>
               <div class="rule-editor-fields">
-                <div class="form-row">
-                  <label class="field-label" for="rule-name">Rule name</label>
-                  <input
-                    id="rule-name"
-                    class="field-input"
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder=${d.steps[0]?.processor.name || CUSTOM.name}
-                    value=${d.name}
-                    onInput=${(e) => set({ name: e.currentTarget.value })}
-                  />
+                <div class="rule-editor-bar">
+                  <div class="seg" role="group" aria-label="Editor">
+                    <button type="button" class="seg-btn" aria-pressed=${String(!json)}
+                      disabled=${json && editor.raw !== undefined && !check} onClick=${switchToForm}>Visual</button>
+                    <button type="button" class="seg-btn" aria-pressed=${String(json)} onClick=${() => change({ json: true })}>JSON</button>
+                  </div>
+                  <${Button} variant="ghost" icon="copy" size="sm" disabled=${!check}
+                    onClick=${() => copyText(app, ruleJSON(check.document))}>Copy JSON</${Button}>
+                  <${CopyGuide} catalog=${catalog} />
                 </div>
-                <${RuleConditions} draft=${d} catalog=${catalog} set=${set} />
-                <${RuleActions} draft=${d} catalog=${catalog} set=${set} />
+                ${json ? html`<div class="form-row rule-json">
+                  <label class="field-label" for="rule-json">Rule JSON</label>
+                  <textarea id="rule-json" class="field-input mono" value=${source}
+                    autocapitalize="off" autocomplete="off" spellcheck="false"
+                    placeholder="Paste JSON with or without Markdown fences"
+                    onInput=${(e) => change({ raw: e.currentTarget.value })}></textarea>
+                </div>` : html`
+                  <div class="form-row">
+                    <label class="field-label" for="rule-name">Rule name</label>
+                    <input id="rule-name" class="field-input" autocomplete="off" spellcheck="false"
+                      placeholder=${draft.steps[0]?.processor.name || 'Custom rule'} value=${draft.name}
+                      onInput=${(e) => set({ name: e.currentTarget.value })} />
+                  </div>
+                  <${RuleConditions} draft=${draft} catalog=${catalog} set=${set} />
+                  <${RuleActions} draft=${draft} catalog=${catalog} set=${set} />
+                `}
               </div>
-              ${draftRule && html`<${RulePreviewBox} preview=${preview} error=${previewErr} conditional=${d.conditions.length > 0} pending=${settled !== previewKey} />`}
-              <button type="submit" hidden></button>
-            </form>`}
+              <${RuleReport} report=${report} editing=${editing} rules=${rules}
+                empty=${empty && (json ? 'Paste a rule to check it' : 'Add an action to preview this rule')} />
+            </div>`}
     </div>
     <div class="dialog-actions rule-sheet-actions">
       <p class="rule-sheet-error" role="alert">${err}</p>
       <${Button} className="rule-cancel" aria-disabled=${busy ? 'true' : undefined} onClick=${close}>Cancel</${Button}>
-      ${picking
-        ? null
-        : html`<${Button}
-            variant="primary"
-            className="rule-save"
-            disabled=${!draftRule}
-            room=${editing ? ['Save', 'Saving…'] : ['Add', 'Adding…']}
-            aria-disabled=${busy ? 'true' : undefined}
-            aria-busy=${busy ? 'true' : undefined}
-            onClick=${save}
-          >${busy ? (editing ? 'Saving…' : 'Adding…') : editing ? 'Save' : 'Add'}</${Button}>`}
+      ${!picking && html`<${Button}
+          variant="primary" className="rule-save" disabled=${!valid || busy}
+          room=${editing ? ['Save', 'Saving…'] : ['Add', 'Adding…']}
+          aria-busy=${busy ? 'true' : undefined} onClick=${save}
+        >${busy ? (editing ? 'Saving…' : 'Adding…') : editing ? 'Save' : 'Add'}</${Button}>`}
     </div>
   </${Dialog}>`;
-}
-
-function initSheet(editing, startProcessor, processors) {
-  if (!editing && !startProcessor) return null;
-  const title = editing ? editing.name || editing.id : startProcessor.name;
-  return {
-    title,
-    name: startProcessor === CUSTOM ? '' : title,
-    editing: editing?.id,
-    match: editing?.match || 'all',
-    conditions: editing?.conditions || [],
-    steps: editing ? editRuleSteps(editing, processors) : startProcessor === CUSTOM ? [] : insertRuleStep([], startProcessor),
-  };
 }
 
 function RuleConditions({ draft, catalog, set }) {
@@ -404,7 +455,7 @@ function RuleConditions({ draft, catalog, set }) {
       ${conditions.length > 1
         ? html`<${Segmented} label="Match conditions" size="sm" options=${[{ value: 'all', label: 'All' }, { value: 'any', label: 'Any' }]}
             value=${match} onChange=${(v) => set({ match: v })} />`
-        : html`<span class="rule-form-desc">${conditions.length ? '' : 'Always'}</span>`}
+        : !conditions.length && html`<span class="rule-form-desc">All tracks</span>`}
       <${Button} icon="plus" size="sm" variant="ghost" onClick=${add}>Add condition</${Button}>
     </div>
     ${conditions.map((c, i) => {

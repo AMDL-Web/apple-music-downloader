@@ -15,7 +15,7 @@ var (
 	ConditionFields = append(slices.Clone(outputFields), "codec", "quality", "alac_broken", "alac_status", "bad_frames", "bit_depth", "sample_rate", "label", "isrc", "upc", "composer")
 	ConditionOps    = []string{"eq", "ne", "contains", "prefix", "suffix", "regex", "empty", "not_empty", "gt", "lt"}
 	rawFields       = []string{"album_raw", "title_raw", "artist_raw", "album_artist_raw", "genre_raw"}
-	TemplateFields  = slices.Concat(ConditionFields, rawFields)
+	TemplateFields  = slices.Concat(ConditionFields, rawFields, []string{"alac_frames", "alac_format", "copyright", "date", "release_time"})
 	OutputFields    = slices.Concat(outputFields, rawFields)
 	TrackFields     = []string{"artist", "artist_count", "title", "genre"}
 )
@@ -62,7 +62,20 @@ func fieldValue(key string, current OutputMetadata, ctx TagContext) string {
 	case "alac_broken":
 		return ctx.ALACBroken
 	case "alac_status":
+		if ctx.ALACStatus == "" && ctx.ALACBroken != "" {
+			return "damaged"
+		}
 		return ctx.ALACStatus
+	case "alac_frames":
+		return ctx.ALACFrames
+	case "alac_format":
+		return ctx.ALACFormat
+	case "copyright":
+		return ctx.Copyright
+	case "date":
+		return ctx.ReleaseDate
+	case "release_time":
+		return ctx.TrackReleaseDate
 	case "bad_frames":
 		return ctx.ALACBad
 	case "bit_depth":
@@ -85,36 +98,36 @@ type predicate func(TagContext) bool
 
 func compileConditions(mode string, conditions []Condition) (predicate, error) {
 	if mode != "" && mode != "all" && mode != "any" {
-		return nil, fmt.Errorf("match must be all or any")
+		return nil, fmt.Errorf("/match: expected all or any")
 	}
 	if len(conditions) == 0 {
 		return nil, nil
 	}
 	if len(conditions) > 32 {
-		return nil, fmt.Errorf("a rule supports at most 32 conditions")
+		return nil, fmt.Errorf("/conditions: at most 32 conditions")
 	}
 	checks := make([]predicate, 0, len(conditions))
 	for i, c := range conditions {
 		if !slices.Contains(ConditionFields, c.Field) || !slices.Contains(ConditionOps, c.Op) {
-			return nil, fmt.Errorf("condition %d: unknown field or operator (%s %s)", i+1, c.Field, c.Op)
+			return nil, fmt.Errorf("/conditions/%d: unknown field or operator (%s %s)", i, c.Field, c.Op)
 		}
 		var re *regexp.Regexp
 		var n int64
 		var err error
 		if c.Op != "empty" && c.Op != "not_empty" && c.Value == "" {
-			return nil, fmt.Errorf("condition %d: enter a value", i+1)
+			return nil, fmt.Errorf("/conditions/%d/value: enter a value", i)
 		}
 		switch c.Op {
 		case "regex":
 			if len(c.Value) > maxRegexPatternBytes {
-				return nil, fmt.Errorf("condition %d: pattern exceeds %d bytes", i+1, maxRegexPatternBytes)
+				return nil, fmt.Errorf("/conditions/%d/value: pattern exceeds %d bytes", i, maxRegexPatternBytes)
 			}
 			re, err = regexp.Compile(c.Value)
 		case "gt", "lt":
 			n, err = strconv.ParseInt(c.Value, 10, 64)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("condition %d: %w", i+1, err)
+			return nil, fmt.Errorf("/conditions/%d/value: %w", i, err)
 		}
 		checks = append(checks, func(ctx TagContext) bool {
 			v := fieldValue(c.Field, ctx.Raw, ctx)
@@ -156,7 +169,10 @@ func compileConditions(mode string, conditions []Condition) (predicate, error) {
 	}, nil
 }
 
-type segment struct{ literal, field string }
+type segment struct {
+	literal, field string
+	guard          bool
+}
 type valueTemplate []segment
 
 func parseTemplate(text string, output bool) (valueTemplate, error) {
@@ -165,22 +181,32 @@ func parseTemplate(text string, output bool) (valueTemplate, error) {
 	}
 	var parts valueTemplate
 	for text != "" {
-		literal, rest, found := strings.Cut(text, "{")
-		if strings.Contains(literal, "}") {
-			return nil, fmt.Errorf("unmatched } in template")
-		}
-		if !found {
-			parts = append(parts, segment{literal: literal})
+		i := strings.IndexAny(text, "{}")
+		if i < 0 {
+			parts = append(parts, segment{literal: text})
 			break
 		}
-		key, tail, ok := strings.Cut(rest, "}")
+		if i > 0 {
+			parts = append(parts, segment{literal: text[:i]})
+			text = text[i:]
+		}
+		if strings.HasPrefix(text, "{{") || strings.HasPrefix(text, "}}") {
+			parts = append(parts, segment{literal: text[:1]})
+			text = text[2:]
+			continue
+		}
+		if text[0] == '}' {
+			return nil, fmt.Errorf("unmatched } in template")
+		}
+		key, tail, ok := strings.Cut(text[1:], "}")
+		key, guard := strings.CutPrefix(key, "?")
 		if !ok || !slices.Contains(TemplateFields, key) {
 			return nil, fmt.Errorf("unknown or unclosed template field %q", key)
 		}
 		if output && !IsOutputField(key) {
 			return nil, fmt.Errorf("{%s} is available only when writing tags", key)
 		}
-		parts = append(parts, segment{literal, key})
+		parts = append(parts, segment{field: key, guard: guard})
 		text = tail
 	}
 	return parts, nil
@@ -191,13 +217,18 @@ func parseTemplate(text string, output bool) (valueTemplate, error) {
 func (t valueTemplate) expand(current OutputMetadata, ctx TagContext) string {
 	var b strings.Builder
 	for _, part := range t {
+		if b.Len()+len(part.literal) > maxValueBytes {
+			return ""
+		}
 		b.WriteString(part.literal)
 		if part.field != "" {
 			v := fieldValue(part.field, current, ctx)
-			if v == "" || b.Len()+len(v) > 65536 {
+			if v == "" || b.Len()+len(v) > maxValueBytes {
 				return ""
 			}
-			b.WriteString(v)
+			if !part.guard {
+				b.WriteString(v)
+			}
 		}
 	}
 	return strings.TrimSpace(b.String())
@@ -206,7 +237,7 @@ func (t valueTemplate) expand(current OutputMetadata, ctx TagContext) string {
 func compileArtistSeparator(p map[string]string) (compiledProcessor, error) {
 	sep := p["separator"]
 	if len(sep) > 32 || strings.ContainsFunc(sep, func(r rune) bool { return r < 0x20 || r == 0x7f || strings.ContainsRune(`/\<>:"|?*`, r) }) {
-		return compiledProcessor{}, fmt.Errorf("separator must be at most 32 bytes without reserved filename or control characters")
+		return compiledProcessor{}, fmt.Errorf("separator: must be at most 32 bytes without reserved filename or control characters")
 	}
 	targets := parseMultiChoice(p["targets"])
 	song, album := slices.Contains(targets, "artist"), slices.Contains(targets, "album_artist")
@@ -228,18 +259,18 @@ func compileArtistSeparator(p map[string]string) (compiledProcessor, error) {
 func compileTemplate(p map[string]string) (compiledProcessor, error) {
 	tpl, err := parseTemplate(p["template"], true)
 	if err != nil {
-		return compiledProcessor{}, err
+		return compiledProcessor{}, fmt.Errorf("template: %w", err)
 	}
 	field := p["field"]
 	paths, tags := p["apply_to"] != ApplyTags && field != "genre", p["apply_to"] != ApplyPaths
 	if !paths && !tags {
-		return compiledProcessor{}, fmt.Errorf("genre is only available in tags")
+		return compiledProcessor{}, fmt.Errorf("apply_to: genre is only available in tags")
 	}
 	album := paths && (field == "album" || field == "album_artist")
 	if album {
 		for _, part := range tpl {
 			if trackOnly(strings.TrimSuffix(part.field, "_raw")) {
-				return compiledProcessor{}, fmt.Errorf("{%s} varies by track and cannot name an album folder", part.field)
+				return compiledProcessor{}, fmt.Errorf("template: {%s} varies by track and cannot name an album folder", part.field)
 			}
 		}
 	}
@@ -272,11 +303,11 @@ func trackOnly(field string) bool { return slices.Contains(TrackFields, field) }
 func compileWriteTag(p map[string]string) (compiledProcessor, error) {
 	key, mode := strings.TrimSpace(p["tag_key"]), p["mode"]
 	if err := validateTagKey(key); err != nil {
-		return compiledProcessor{}, err
+		return compiledProcessor{}, fmt.Errorf("tag_key: %w", err)
 	}
 	tpl, err := parseTemplate(p["template"], false)
 	if err != nil {
-		return compiledProcessor{}, err
+		return compiledProcessor{}, fmt.Errorf("template: %w", err)
 	}
 	return compiledProcessor{stage: StageTags, affectsTags: true, applyTags: func(tags *TagSet, ctx TagContext) {
 		existing := tags.Get(key)
@@ -284,12 +315,15 @@ func compileWriteTag(p map[string]string) (compiledProcessor, error) {
 			return
 		}
 		current := OutputMetadata{Album: tags.Album, Artist: tags.Artist, AlbumArtist: tags.AlbumArtist, Title: tags.Title, Genre: tags.Genre}
+		ctx.ReleaseDate, ctx.TrackReleaseDate = tags.Date, tags.Get("RELEASETIME")
+		ctx.Copyright = tags.Copyright
+		ctx.RecordLabel, ctx.ISRC, ctx.UPC = tags.Get("LABEL"), tags.Get("ISRC"), tags.Get("UPC")
 		val := tpl.expand(current, ctx)
 		if val == "" {
 			return
 		}
 		if mode == "append" && existing != "" {
-			if containsSemicolonToken(existing, val) {
+			if len(existing)+2+len(val) > maxValueBytes || containsSemicolonToken(existing, val) {
 				return
 			}
 			val = existing + "; " + val
@@ -297,10 +331,11 @@ func compileWriteTag(p map[string]string) (compiledProcessor, error) {
 		tags.Set(key, val)
 	}}, nil
 }
+
 func compileRemoveTag(p map[string]string) (compiledProcessor, error) {
 	key := strings.TrimSpace(p["tag_key"])
 	if err := validateTagKey(key); err != nil {
-		return compiledProcessor{}, err
+		return compiledProcessor{}, fmt.Errorf("tag_key: %w", err)
 	}
 	return compiledProcessor{stage: StageTags, affectsTags: true, applyTags: func(t *TagSet, _ TagContext) {
 		t.Set(key, "")

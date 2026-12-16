@@ -459,37 +459,10 @@ func applyOutputRulesToTagSet(pipeline *outputrule.Pipeline, cfg config.Download
 		albumArtist = tagMeta.AlbumArtist
 	}
 
-	titleSort := tagMeta.Title
-	artistSort := tagMeta.ArtistSort
-	albumSort := tagMeta.Album
-	albumArtistSort := tagMeta.AlbumArtistSort
-
-	ts := outputrule.TagSet{
-		Title:           tagMeta.Title,
-		Artist:          artist,
-		Album:           tagMeta.Album,
-		AlbumArtist:     albumArtist,
-		Composer:        song.ComposerName,
-		Genre:           tagMeta.Genre,
-		Date:            firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
-		Copyright:       song.Copyright,
-		Publisher:       song.RecordLabel,
-		TitleSort:       titleSort,
-		ArtistSort:      artistSort,
-		AlbumSort:       albumSort,
-		AlbumArtistSort: albumArtistSort,
-		ComposerSort:    song.ComposerName,
-		Custom: map[string]string{
-			"PERFORMER":   tagMeta.ArtistSort,
-			"RELEASETIME": song.ReleaseDate,
-			"ISRC":        song.ISRC,
-			"LABEL":       song.RecordLabel,
-			"UPC":         song.UPC,
-		},
-	}
-	if pipeline.AffectsTags() {
-		pipeline.ApplyTags(&ts, buildTagRuleContext(rawMeta, tagMeta, song, rt))
-	}
+	tagMeta.Artist, tagMeta.AlbumArtist = artist, albumArtist
+	ctx := buildTagRuleContext(rawMeta, tagMeta, song, rt)
+	ts := ctx.Tags(song.ReleaseDate)
+	pipeline.ApplyTags(&ts, ctx)
 	return ts
 }
 

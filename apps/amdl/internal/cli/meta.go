@@ -14,11 +14,18 @@ import (
 
 // exitCodes lists the statuses a command can end with, for amdl schema.
 func exitCodes(c capability.Capability) []int {
+	if c.Command == "rules check" {
+		return []int{exitOK, exitInternal, exitInput}
+	}
 	codes := []int{exitOK, exitInput}
 	if len(c.Ops) > 0 {
 		codes = append(codes, exitUnavailable)
 	}
 	switch {
+	case c.Command == "rules set":
+		codes = append(codes, exitConflict)
+	case c.Command == "rules delete":
+		codes = append(codes, exitNotFound)
 	case strings.HasPrefix(c.Command, "jobs ") && c.Command != "jobs list":
 		codes = append(codes, exitNotFound, exitConflict)
 	case strings.HasPrefix(c.Command, "wrapper "):

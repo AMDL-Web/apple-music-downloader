@@ -80,7 +80,7 @@ type Condition struct {
 	Value string `json:"value,omitempty"`
 }
 
-// Action is an additional operation after the original processor and params.
+// Action is one operation in execution order.
 type Action struct {
 	Processor string            `json:"processor"`
 	Params    map[string]string `json:"params,omitempty"`
@@ -88,20 +88,19 @@ type Action struct {
 
 // Rule is one persisted processing rule in execution order.
 type Rule struct {
-	Match      string            `json:"match,omitempty"`
-	Conditions []Condition       `json:"conditions,omitempty"`
-	Actions    []Action          `json:"actions,omitempty"`
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Enabled    bool              `json:"enabled"`
-	Processor  string            `json:"processor"`
-	Params     map[string]string `json:"params,omitempty"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Enabled    bool        `json:"enabled"`
+	Match      string      `json:"match,omitempty"`
+	Conditions []Condition `json:"conditions,omitempty"`
+	Actions    []Action    `json:"actions"`
+	Tests      []TestCase  `json:"tests,omitempty"`
 }
 
 // Clone returns a deep copy of r.
 func (r Rule) Clone() Rule {
 	cp := r
-	cp.Params = maps.Clone(r.Params)
+	cp.Tests = cloneTests(r.Tests)
 	cp.Conditions = slices.Clone(r.Conditions)
 	cp.Actions = slices.Clone(r.Actions)
 	for i := range cp.Actions {
@@ -117,15 +116,12 @@ type Listing struct {
 
 // Processor IDs.
 const (
-	ProcessorStripAlbumSuffix = "strip_album_suffix"
-	ProcessorTextReplace      = "text_replace"
-	ProcessorFormatDateTag    = "format_date_tag"
-	ProcessorTagOnALACDamage  = "tag_on_alac_damage"
-	ProcessorMapTag           = "map_tag"
-	ProcessorArtistSeparator  = "artist_separator"
-	ProcessorTemplate         = "template"
-	ProcessorWriteTag         = "write_tag"
-	ProcessorRemoveTag        = "remove_tag"
+	ProcessorTextReplace     = "text_replace"
+	ProcessorFormatDateTag   = "format_date_tag"
+	ProcessorArtistSeparator = "artist_separator"
+	ProcessorTemplate        = "template"
+	ProcessorWriteTag        = "write_tag"
+	ProcessorRemoveTag       = "remove_tag"
 )
 
 // Apply scopes for output-stage processors.
@@ -136,32 +132,8 @@ const (
 )
 
 // All lists every built-in processor in UI picker order.
-// Group counts stay grid-balanced (cleanup: 2, tags: 3).
+// Presets compose these same six operations, with no privileged actions.
 var All = []Processor{
-	{
-		ID:          ProcessorStripAlbumSuffix,
-		Name:        "Strip album suffix",
-		Description: "Remove Apple Music - Single and - EP suffixes from album tags or folders.",
-		Kind:        KindCleanup,
-		Stage:       StageOutput,
-		Fields: []Field{
-			{
-				Key:     "suffixes",
-				Label:   "Suffixes",
-				Type:    FieldMultiChoice,
-				Choices: []string{"single", "ep"},
-				Default: "single,ep",
-			},
-			{
-				Key:     "apply_to",
-				Label:   "Apply to",
-				Type:    FieldChoice,
-				Choices: []string{ApplyBoth, ApplyTags, ApplyPaths},
-				Default: ApplyBoth,
-			},
-		},
-		compile: compileStripAlbumSuffix,
-	},
 	{
 		ID:          ProcessorTextReplace,
 		Name:        "Text replace",
@@ -224,80 +196,6 @@ var All = []Processor{
 		compile: compileFormatDateTag,
 	},
 	{
-		ID:          ProcessorTagOnALACDamage,
-		Name:        "Tag damaged ALAC",
-		Description: "Write a player-friendly custom tag when upstream ALAC frame damage is detected.",
-		Kind:        KindTags,
-		Stage:       StageTags,
-		Fields: []Field{
-			{
-				Key:         "tag_key",
-				Label:       "Tag key",
-				Type:        FieldText,
-				Default:     "ROONTRACKTAG",
-				Placeholder: "ROONTRACKTAG",
-			},
-			{
-				Key:         "value",
-				Label:       "Value",
-				Type:        FieldText,
-				Default:     "ALAC Broken",
-				Placeholder: "ALAC Broken",
-			},
-			{
-				Key:     "mode",
-				Label:   "Write mode",
-				Type:    FieldChoice,
-				Choices: []string{"set", "append"},
-				Default: "set",
-			},
-		},
-		compile: compileTagOnALACDamage,
-	},
-	{
-		ID:          ProcessorMapTag,
-		Name:        "Map tag",
-		Description: "Copy an existing metadata field or static value into another standard or custom tag.",
-		Kind:        KindTags,
-		Stage:       StageTags,
-		Fields: []Field{
-			{
-				Key:   "source",
-				Label: "Source",
-				Type:  FieldChoice,
-				Choices: []string{
-					"release_time", "album_raw", "album", "title", "artist", "album_artist",
-					"genre", "date", "label", "isrc", "upc", "copyright",
-					"codec", "quality", "alac_broken", "static",
-				},
-				Default: "release_time",
-			},
-			{
-				Key:         "static_value",
-				Label:       "Static value",
-				Type:        FieldText,
-				Optional:    true,
-				Placeholder: "Apple Music",
-				ShowWhen:    &ShowWhen{Key: "source", Value: "static"},
-			},
-			{
-				Key:         "target_key",
-				Label:       "Target tag key",
-				Type:        FieldText,
-				Default:     "ORIGINALDATE",
-				Placeholder: "ORIGINALDATE",
-			},
-			{
-				Key:     "overwrite",
-				Label:   "Overwrite",
-				Type:    FieldChoice,
-				Choices: []string{"if_empty", "always"},
-				Default: "if_empty",
-			},
-		},
-		compile: compileMapTag,
-	},
-	{
 		ID: ProcessorArtistSeparator, Name: "Multi-artist separator", Description: "Join structured artist credits without splitting band names.", Kind: KindCleanup, Stage: StageOutput,
 		Fields: []Field{
 			{Key: "targets", Label: "Artist fields", Type: FieldMultiChoice, Choices: []string{"artist", "album_artist"}, Default: "artist,album_artist"},
@@ -339,6 +237,7 @@ func Find(id string) (Processor, bool) {
 // Catalog is shared by the server and the in-memory browser backend.
 func Catalog() map[string]any {
 	return map[string]any{
+		"presets": Presets(), "ai_guide": Guide(), "guide_url": GuideURL, "schema": Schema(),
 		"processors": All, "condition_fields": ConditionFields, "condition_ops": ConditionOps,
 		"template_fields": TemplateFields, "output_fields": OutputFields, "track_fields": TrackFields,
 	}

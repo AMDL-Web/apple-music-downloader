@@ -64,6 +64,9 @@ by meaning.
 | `system get`, `system health`, `system stats [--days]`, `hooks list` | `/system`, `/health`, `/stats`, `/hooks` | read |
 | `system restart` | `POST /system/restart` | write |
 | `hooks presets`, `hooks switch --enabled`, `hooks set <name> [--preset <id> --values <json>] [--url] [--events] [--headers <json>] [--body] ...`, `hooks test <name>`, `hooks delete <name>` | `GET /hooks/presets`, `PUT /hooks`, `PUT`/`DELETE /hooks/{name}`, `POST …/test` | read, write, write, write, destructive |
+| `rules list`, `rules catalog`, `rules preview` | `GET /rules`, `GET /rules/catalog`, `POST /rules/preview` | read |
+| `rules check --document <JSON or @file or ->` | offline, equivalent to `POST /rules/check` | read |
+| `rules set <id>`, `rules reorder --ids <ids>`, `rules delete <id>` | `PUT /rules/{id}`, `PUT /rules/order`, `DELETE /rules/{id}` | write, write, destructive |
 | `config get [key...]`, `config set <key=value>...`, `config reload` | `GET`/`PUT /config`, `…/reload` | read, write, write |
 | `wrapper status`, `wrapper login [--username <id>] [--password-stdin]`, `wrapper 2fa <login_id>`, `wrapper logout --username <id>\|--account-id <id>` | `/wrapper/*` | read, write, write, destructive |
 | `context list\|add <name> <url>\|use <name>\|remove <name>`, `version` | local, `/system` | |
@@ -250,6 +253,31 @@ Windows, closes a console window it was given alone. Either way the `amdl backen
 listening` log line carries `addr` and, unless `--no-console`, `console`, the URL to open
 (a wildcard address shows as `127.0.0.1`).
 
+## Checking processing rules
+
+Save the [agent guide's example](processing-rules-ai.md#example) to `rule.json`.
+Check it locally with either command, even when no server is running.
+
+```sh
+amdl rules check --document @rule.json
+amdl rules check --document - < rule.json
+```
+
+Read `verified` in the JSON report. It is true only if at least one test ran
+and every test passed. Exit 0 also covers a valid rule with no tests. An
+assertion failure exits 1 with `results[].differences` on stdout. Invalid
+input exits 2 with the reason on stderr. Recheck after fixing the rule.
+
+To install a checked document as a new rule on the selected server, run
+`amdl rules set album-cleanup --document @rule.json --create-only`. This
+refuses to overwrite an existing ID. Inspect `amdl rules list` to confirm.
+The [rules reference](processing-rules.md) covers editing, preview and export.
+
+MCP agents can use `call_read` with `list_rule_catalog`, `check_rule`,
+`preview_rules` and `list_rules`. Pass the full document string to `check_rule`.
+File paths and stdin are local CLI conveniences. The separate `call_write`
+operation `set_rule` accepts `id`, `document` and `create_only`.
+
 ## MCP server
 
 `amdl mcp` serves the same capabilities to an MCP client over stdio, talking to the
@@ -263,24 +291,24 @@ nor `--fields`.
 
 To keep upfront context compact (~3.1 KB for the MCP tool listing instead of dozens of flat schemas),
 `amdl mcp` exposes **4 static progressive-disclosure tools** partitioned by safety tier over
-all 57 capabilities in `internal/capability#All`:
+all 64 capabilities in `internal/capability#All`:
 
 - **`search_tools`** (`readOnlyHint: true`): searches capabilities offline by keyword, tool
   name, domain `group` (`catalog`, `jobs`, `library`, `apple`, `system`), or effective
   `safety` (`read`, `write`, `destructive`), returning each match's exact name, caller,
   description, annotations, and OpenAPI-derived `input_schema` (`include_schema` defaults to
   `true` with a `query` and `false` when browsing).
-- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 29
+- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 33
   read-only capabilities (`{tool, arguments?}`).
-- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 16
+- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 18
   non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
   `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
   `retry_library_pending`, `sync_apple_library`, `download_apple_library`, `update_account`,
-  `set_hooks_enabled`, `set_hook`, `test_hook`, `cancel_migration`, `dismiss_migration`).
+  `set_hooks_enabled`, `set_hook`, `test_hook`, `set_rule`, `reorder_rules`, `cancel_migration`, `dismiss_migration`).
 - **`call_destructive`** (`readOnlyHint: false`, `destructiveHint: true`): invokes any of
-  the 12 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
+  the 13 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
   `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,
-  `reset_library_sync`, `delete_account`, `set_config`, `delete_hook`, `run_migration`;
+  `reset_library_sync`, `delete_account`, `set_config`, `delete_hook`, `delete_rule`, `run_migration`;
   `set_config`, `cancel_job`, and `run_migration` count as destructive too,
   `apps/amdl/internal/mcpserver#alsoDestructive`).
 

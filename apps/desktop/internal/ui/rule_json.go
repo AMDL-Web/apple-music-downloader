@@ -1,0 +1,168 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
+	"amdl/internal/outputrule"
+)
+
+// check and preview operate entirely on the current draft. A malformed JSON
+// edit can never fall through to the last valid visual version.
+func (d *ruleSheet) check() (outputrule.CheckResult, error) {
+	if d.jsonMode {
+		return outputrule.CheckDocument(d.text.Peek())
+	}
+	return outputrule.Check(d.draft().Document())
+}
+
+func (a *App) ruleFeedback(d *ruleSheet, message string, err error) {
+	if d == nil || d != a.ruleAsk {
+		if err != nil {
+			message = err.Error()
+		}
+		a.Store.RuleNotice(message, err != nil)
+	} else {
+		d.err, d.notice = "", message
+		if err != nil {
+			d.err = err.Error()
+		}
+	}
+	a.Sync()
+}
+
+func (a *App) copyRuleText(s string) {
+	d := a.ruleAsk
+	ui.Current().WriteClipboardThen(s, func(err error) { a.ruleFeedback(d, locales.ActionCopied(), err) })
+}
+
+func (a *App) ruleGuideButton() {
+	button(buttonPlain, locales.RuleAI(), icChevron).Key("rule-ai").PopoverMenuButton(func(m *ui.Menu) {
+		m.Item(locales.RuleAICopy()).OnClick(func() { a.copyRuleText(outputrule.Guide()) })
+		m.Item(locales.RuleAIURL()).OnClick(func() { a.copyRuleText(outputrule.GuideURL) })
+	})
+}
+
+func (a *App) ruleShareMenu(m *ui.Menu, id string) {
+	r, ok := a.ruleByID(id)
+	if !ok {
+		return
+	}
+	m.Item(locales.RuleDuplicate()).OnClick(func() {
+		duplicate := r.Clone()
+		duplicate.ID = ""
+		suffix := " · " + locales.RuleCopySuffix()
+		name := []rune(ruleDisplayName(duplicate.Name))
+		duplicate.Name = string(name[:min(len(name), 80-utf8.RuneCountInString(suffix))]) + suffix
+		a.openRuleSheet(&duplicate, "")
+	})
+	m.Separator()
+	m.Item(locales.RuleCopyJSON()).OnClick(func() { a.copyRuleText(r.Document().JSON()) })
+	m.Item(locales.RuleExport()).OnClick(func() {
+		a.Act.ExportRuleJSON("amdl-"+r.ID+".json", r.Document().JSON(), func(saved bool, err error) {
+			if saved || err != nil {
+				a.ruleFeedback(nil, locales.RuleExported(), err)
+			}
+		})
+	})
+}
+
+func (a *App) ruleModeButtons(d *ruleSheet) {
+	mode := ui.NewSignal(pick(d.jsonMode, 1, 0))
+	control, _ := segmented("rule-mode", mode, []string{locales.RuleVisual(), "JSON"}, nil)
+	control.OnChange(func() {
+		if d.busy {
+			mode.Set(pick(d.jsonMode, 1, 0))
+			return
+		}
+		if mode.Peek() == 1 {
+			d.text.Set(d.draft().Document().JSON())
+			d.jsonMode = true
+		} else {
+			raw := d.text.Peek()
+			if (raw != "" || len(d.actions) > 0) && raw != d.draft().Document().JSON() {
+				checked, err := outputrule.CheckDocument(raw)
+				if err != nil {
+					mode.Set(1)
+					d.err = locales.RuleFixJSON()
+					a.Sync()
+					return
+				}
+				d.load(checked.Document.Rule(d.editing, true))
+			}
+			d.jsonMode = false
+		}
+		a.rebuildRule(d)
+	})
+	a.ruleGuideButton()
+}
+
+func (a *App) ruleJSONEditor(d *ruleSheet) {
+	box := ui.Column().Key("rule-json-editor").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(0), style.Padding(10), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2), style.Radius(radiusControl))
+	box.Children(func() {
+		in := ui.TextAreaBase(d.text).Placeholder(locales.RulePasteJSON()).OnChange(func() { a.ruleFormChanged(d) })
+		in.Key("rule-json-text").Label(locales.RulePasteJSON()).FocusRing(false).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Font(MonoFont), style.FontSize(12))
+		focusRingWhen(box, radiusControl, in.Focused)
+		if d.text.Peek() == "" {
+			ui.Current().Post(func() {
+				if d == a.ruleAsk && d.open && d.jsonMode && d.text.Peek() == "" {
+					in.Focus()
+				}
+			})
+		}
+	})
+}
+
+type ruleCheckSummary struct {
+	status, detail  string
+	failed, invalid bool
+}
+
+func summarizeRuleCheck(r outputrule.CheckResult, err error) ruleCheckSummary {
+	if err != nil {
+		return ruleCheckSummary{status: locales.RuleJSONInvalid(), failed: true, invalid: true, detail: err.Error()}
+	}
+	if len(r.Results) == 0 {
+		return ruleCheckSummary{status: locales.RuleValidOnly()}
+	}
+	total := len(r.Results)
+	passed := 0
+	for _, test := range r.Results {
+		if test.Passed {
+			passed++
+		}
+	}
+	label := pick(r.Verified, locales.RuleTestsPassed(), locales.RuleTestsFailed())
+	return ruleCheckSummary{status: fmt.Sprintf("%s · %d/%d", label, passed, total), detail: strings.TrimSpace(r.ErrorText()), failed: !r.Verified}
+}
+
+// EditRuleJSON opens an existing rule directly in the source editor.
+func (a *App) EditRuleJSON(id string) {
+	if r, ok := a.ruleByID(id); ok {
+		a.openRuleSheet(&r, importRuleChoice)
+	}
+}
+
+// Share the check result between the live preview and save button. Checking
+// can run many test cases, so it should only happen once per form edit.
+type ruleValidation struct {
+	result  outputrule.CheckResult
+	summary ruleCheckSummary
+	empty   bool
+}
+
+func (d *ruleSheet) validate() *ruleValidation {
+	if d.picking || (!d.jsonMode && len(d.actions) == 0) {
+		return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleNoAction()}}
+	}
+	if d.jsonMode && strings.TrimSpace(d.text.Get()) == "" {
+		return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleLocalCheck()}}
+	}
+	result, err := d.check()
+	return &ruleValidation{result: result, summary: summarizeRuleCheck(result, err)}
+}

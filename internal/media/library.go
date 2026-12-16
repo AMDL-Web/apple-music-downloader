@@ -115,7 +115,8 @@ func libraryFoldersFor(cfg config.Config, album applemusic.Collection, albumFold
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	dirSegments := segments[:len(segments)-1]
 	ctx := pathTemplateContext{song: albumTemplateSong(album), artistSeparator: cfg.Download.ArtistSeparator}
-	return pathformat.LibraryFolders(dirSegments, albumFolderSuffix, func(key string) (string, bool) { return templateValue(key, ctx) })
+	values := ctx.values()
+	return pathformat.LibraryFolders(dirSegments, albumFolderSuffix, values.Lookup)
 }
 
 // libraryAlbumDir is the folder every track of album lands in.

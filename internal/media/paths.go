@@ -3,8 +3,6 @@ package media
 import (
 	"fmt"
 	"path/filepath"
-
-	"strconv"
 	"strings"
 
 	"amdl/internal/applemusic"
@@ -141,71 +139,18 @@ func inLibrary(collectionType applemusic.URLType) bool {
 }
 
 func formatPattern(pattern string, ctx pathTemplateContext) string {
-	return pathformat.Expand(pattern, func(key string) (string, bool) { return templateValue(key, ctx) })
+	values := ctx.values()
+	return pathformat.Expand(pattern, values.Lookup)
 }
 
-func templateValue(key string, ctx pathTemplateContext) (string, bool) {
-	song := ctx.song
-	switch key {
-	case "SongId":
-		return song.ID, true
-	case "SongNumber":
-		return strconv.Itoa(max(1, ctx.collectionIndex)), true
-	case "SongName":
-		return song.Name, true
-	case "ArtistName", "UrlArtistName":
-		return formatArtistList(song.ArtistName, song.Artists, ctx.artistSeparator), true
-	case "ArtistId":
-		return song.ArtistID, true
-	case "AlbumName":
-		return song.AlbumName, true
-	case "AlbumId":
-		return song.AlbumID, true
-	case "AlbumArtist":
-		return formatArtistList(firstNonEmpty(song.AlbumArtist, song.ArtistName), song.AlbumArtists, ctx.artistSeparator), true
-	case "PrimaryAlbumArtist":
-		if len(song.AlbumArtists) > 0 && song.AlbumArtists[0] != "" {
-			return song.AlbumArtists[0], true
-		}
-		return firstNonEmpty(song.AlbumArtist, song.ArtistName), true
-	case "ReleaseDate":
-		return firstNonEmpty(song.AlbumRelease, song.ReleaseDate), true
-	case "ReleaseYear":
-		release := firstNonEmpty(song.AlbumRelease, song.ReleaseDate)
-		if len(release) >= 4 {
-			return release[:4], true
-		}
-		return "", true
-	case "UPC":
-		return song.UPC, true
-	case "Copyright":
-		return song.Copyright, true
-	case "RecordLabel":
-		return song.RecordLabel, true
-	case "DiscNumber":
-		return strconv.Itoa(max(1, song.DiscNumber)), true
-	case "DiscCount":
-		return strconv.Itoa(max(1, song.DiscCount)), true
-	case "TrackNumber":
-		return strconv.Itoa(max(1, song.TrackNumber)), true
-	case "TrackCount":
-		return strconv.Itoa(max(1, song.TrackCount)), true
-	case "PlaylistName":
-		return ctx.playlistName, true
-	case "PlaylistId":
-		return ctx.playlistID, true
-	case "StationName":
-		return ctx.playlistName, true
-	case "StationId":
-		return ctx.playlistID, true
-	case "Quality":
-		return ctx.quality, true
-	case "Codec":
-		return strings.ToUpper(ctx.codec), true
-	case "Tag":
-		return "", true
-	default:
-		return "", false
+func (ctx pathTemplateContext) values() pathformat.Values {
+	s := ctx.song
+	return pathformat.Values{
+		ID: s.ID, Name: s.Name, ArtistName: formatArtistList(s.ArtistName, s.Artists, ctx.artistSeparator), ArtistID: s.ArtistID,
+		AlbumName: s.AlbumName, AlbumID: s.AlbumID, AlbumArtist: formatArtistList(firstNonEmpty(s.AlbumArtist, s.ArtistName), s.AlbumArtists, ctx.artistSeparator), AlbumArtists: s.AlbumArtists,
+		ReleaseDate: firstNonEmpty(s.AlbumRelease, s.ReleaseDate), UPC: s.UPC, Copyright: s.Copyright, RecordLabel: s.RecordLabel,
+		SongNumber: ctx.collectionIndex, DiscNumber: s.DiscNumber, DiscCount: s.DiscCount, TrackNumber: s.TrackNumber, TrackCount: s.TrackCount,
+		PlaylistName: ctx.playlistName, PlaylistID: ctx.playlistID, Quality: ctx.quality, Codec: ctx.codec,
 	}
 }
 

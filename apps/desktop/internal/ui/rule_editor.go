@@ -94,7 +94,7 @@ func (a *App) ruleForm(d *ruleSheet) {
 }
 
 func (a *App) ruleFormChanged(d *ruleSheet) {
-	d.err = ""
+	d.err, d.notice = "", ""
 	a.Sync()
 }
 
@@ -111,6 +111,9 @@ func ruleSection(title string, build func()) {
 
 func (a *App) ruleConditions(d *ruleSheet) {
 	ruleSection(locales.RuleConditions(), func() {
+		if len(d.conditions) == 0 {
+			metaText(locales.RuleAlways(), 12)
+		}
 		if len(d.conditions) > 1 {
 			match := ui.NewSignal(pick(d.match == "any", 1, 0))
 			selector, _ := segmented("rule-match", match, []string{locales.RuleAll(), locales.RuleAny()}, nil)
@@ -185,7 +188,7 @@ func (a *App) ruleActions(d *ruleSheet) {
 							switch p.ID {
 							case outputrule.ProcessorArtistSeparator:
 								act.Params["targets"] = "artist"
-							case outputrule.ProcessorTemplate, outputrule.ProcessorTextReplace, outputrule.ProcessorStripAlbumSuffix:
+							case outputrule.ProcessorTemplate, outputrule.ProcessorTextReplace:
 								act.Params["apply_to"] = outputrule.ApplyTags
 							}
 						}

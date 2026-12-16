@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -459,12 +460,16 @@ type RuleField struct {
 
 // RuleCatalogResponse is the picker and editor schema for processing rules.
 type RuleCatalogResponse struct {
-	Processors      []RuleProcessor `json:"processors"`
-	ConditionFields []string        `json:"condition_fields"`
-	ConditionOps    []string        `json:"condition_ops"`
-	TemplateFields  []string        `json:"template_fields"`
-	OutputFields    []string        `json:"output_fields"`
-	TrackFields     []string        `json:"track_fields"`
+	Presets         []outputrule.Preset `json:"presets"`
+	AIGuide         string              `json:"ai_guide"`
+	GuideURL        string              `json:"guide_url"`
+	Schema          json.RawMessage     `json:"schema"`
+	Processors      []RuleProcessor     `json:"processors"`
+	ConditionFields []string            `json:"condition_fields"`
+	ConditionOps    []string            `json:"condition_ops"`
+	TemplateFields  []string            `json:"template_fields"`
+	OutputFields    []string            `json:"output_fields"`
+	TrackFields     []string            `json:"track_fields"`
 }
 
 // RuleProcessor is the RuleProcessor schema returned by GET /api/v1/rules/catalog.
@@ -479,26 +484,35 @@ type RuleProcessor struct {
 
 // RulePreviewRequest is the RulePreviewRequest schema for POST /api/v1/rules/preview.
 type RulePreviewRequest struct {
-	Artists      []string `json:"artists,omitempty"`
-	AlbumArtists []string `json:"album_artists,omitempty"`
-	Composer     string   `json:"composer,omitempty"`
-	BitDepth     int      `json:"bit_depth,omitempty"`
-	SampleRate   int      `json:"sample_rate,omitempty"`
-	Title        string   `json:"title,omitempty"`
-	Artist       string   `json:"artist,omitempty"`
-	Album        string   `json:"album,omitempty"`
-	AlbumArtist  string   `json:"album_artist,omitempty"`
-	AlbumID      string   `json:"album_id,omitempty"`
-	Genre        string   `json:"genre,omitempty"`
-	ReleaseDate  string   `json:"release_date,omitempty"`
-	RecordLabel  string   `json:"record_label,omitempty"`
-	ISRC         string   `json:"isrc,omitempty"`
-	UPC          string   `json:"upc,omitempty"`
-	Copyright    string   `json:"copyright,omitempty"`
-	Codec        string   `json:"codec,omitempty"`
-	Quality      string   `json:"quality,omitempty"`
-	ALACBroken   string   `json:"alac_broken,omitempty"`
-	DraftRule    *Rule    `json:"draft_rule,omitempty"`
+	SongID           string   `json:"song_id,omitempty"`
+	ArtistID         string   `json:"artist_id,omitempty"`
+	SongNumber       int      `json:"song_number,omitempty"`
+	TrackNumber      int      `json:"track_number,omitempty"`
+	TrackCount       int      `json:"track_count,omitempty"`
+	DiscNumber       int      `json:"disc_number,omitempty"`
+	DiscCount        int      `json:"disc_count,omitempty"`
+	TrackReleaseDate string   `json:"track_release_date,omitempty"`
+	Isolated         bool     `json:"isolated,omitempty"`
+	Artists          []string `json:"artists,omitempty"`
+	AlbumArtists     []string `json:"album_artists,omitempty"`
+	Composer         string   `json:"composer,omitempty"`
+	BitDepth         int      `json:"bit_depth,omitempty"`
+	SampleRate       int      `json:"sample_rate,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Artist           string   `json:"artist,omitempty"`
+	Album            string   `json:"album,omitempty"`
+	AlbumArtist      string   `json:"album_artist,omitempty"`
+	AlbumID          string   `json:"album_id,omitempty"`
+	Genre            string   `json:"genre,omitempty"`
+	ReleaseDate      string   `json:"release_date,omitempty"`
+	RecordLabel      string   `json:"record_label,omitempty"`
+	ISRC             string   `json:"isrc,omitempty"`
+	UPC              string   `json:"upc,omitempty"`
+	Copyright        string   `json:"copyright,omitempty"`
+	Codec            string   `json:"codec,omitempty"`
+	Quality          string   `json:"quality,omitempty"`
+	ALACBroken       string   `json:"alac_broken,omitempty"`
+	DraftRule        *Rule    `json:"draft_rule,omitempty"`
 }
 
 // RulePreviewResponse is the RulePreviewResponse schema.

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -41,9 +42,9 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	ui.TakeTurn(t)
 	a, tt, run := rulesApp(t)
 
-	// Empty state shows the balanced processor picker with Strip album suffix.
+	// Empty state shows the balanced preset picker with Strip album suffix.
 	if !tt.HasText("Strip album suffix") || !tt.HasText("Format date tag") {
-		t.Fatalf("empty rules view missing processor picker: %q", tt.Texts())
+		t.Fatalf("empty rules view missing preset picker: %q", tt.Texts())
 	}
 
 	// Click Strip album suffix -> sheet opens with instant before/after & collision preview.
@@ -74,6 +75,17 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 		t.Fatalf("choose Format date tag: %v", err)
 	}
 	tt.Frame()
+	if tt.HasText("Artist Name/Midnight [1440857781]") {
+		t.Fatal("saved rule unexpectedly included by default")
+	}
+	clickRule(t, tt, "All rules")
+	if !tt.HasText("Artist Name/Midnight [1440857781]") {
+		t.Fatal("combined preview omitted saved cleanup")
+	}
+	clickRule(t, tt, "This rule")
+	if tt.HasText("Artist Name/Midnight [1440857781]") {
+		t.Fatal("isolated preview retained saved cleanup")
+	}
 	if !tt.HasText("2026") {
 		t.Errorf("live preview missing YYYY date output: %q", tt.Texts())
 	}
@@ -102,7 +114,7 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	a.Sync()
 	tt.Frame()
 	r, _ := ruleByIDInStore(a, "strip-album-suffix")
-	if r.Processor != outputrule.ProcessorStripAlbumSuffix || r.Enabled {
+	if len(r.Actions) != 1 || r.Actions[0].Processor != outputrule.ProcessorTextReplace || r.Enabled {
 		t.Fatalf("expected strip-album-suffix disabled, got %+v", r)
 	}
 }
@@ -120,8 +132,12 @@ func TestProcessingRulesSmallWindowZeroJitterAndRenameLabels(t *testing.T) {
 
 	// Open Text replace in a compact 1280x560 window: Add button must remain inside
 	// the viewport and clickable, and changing pattern text must not vertically jump it.
-	if err := tt.Click("Text replace"); err != nil {
-		t.Fatalf("open Text replace: %v", err)
+	for _, label := range []string{"Custom rule", "Add action", "Text replace"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
 	}
 	tt.Frame()
 	addBefore, ok := tt.Find("Add")
@@ -148,14 +164,14 @@ func TestProcessingRulesSmallWindowZeroJitterAndRenameLabels(t *testing.T) {
 	if err := tt.Click("Add"); err != nil {
 		t.Fatalf("click Add in 1280x560: %v", err)
 	}
-	run(func() bool { _, ok := ruleByIDInStore(a, "text-replace"); return ok })
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule"); return ok })
 	tt.Frame()
 
 	// Rename the rule and verify accessibility labels update to the new name.
 	newName := "Clean Single"
-	a.Store.PutRule("text-replace", client.RuleWrite{Name: &newName}, func(string) {})
+	a.Store.PutRule("rule", client.RuleWrite{Name: &newName}, func(string) {})
 	run(func() bool {
-		r, ok := ruleByIDInStore(a, "text-replace")
+		r, ok := ruleByIDInStore(a, "rule")
 		return ok && r.Name == newName
 	})
 	a.Sync()
@@ -188,12 +204,12 @@ func TestRuleEditorCustomRoundtrip(t *testing.T) {
 	click("Add action")
 	click("Multi-artist separator")
 	click("Add action")
-	click("Strip album suffix")
-	click("Move Strip album suffix up")
+	click("Format with template")
+	click("Move Format with template up")
 	click("Add")
-	run(func() bool { _, ok := ruleByIDInStore(a, "strip-album-suffix"); return ok })
-	r, _ := ruleByIDInStore(a, "strip-album-suffix")
-	if len(r.Conditions) != 1 || r.Conditions[0].Value != "Single" || len(r.Actions) != 1 || r.Actions[0].Params["separator"] != "; " {
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule"); return ok })
+	r, _ := ruleByIDInStore(a, "rule")
+	if len(r.Conditions) != 1 || r.Conditions[0].Value != "Single" || len(r.Actions) != 2 || r.Actions[0].Processor != outputrule.ProcessorTemplate || r.Actions[1].Params["separator"] != "; " {
 		t.Fatalf("saved custom rule lost order or whitespace: %+v", r)
 	}
 	tt.Frame()
@@ -201,13 +217,13 @@ func TestRuleEditorCustomRoundtrip(t *testing.T) {
 	tt.Frame()
 	click("Remove · Conditions 1")
 	click("Remove · Multi-artist separator")
-	if len(r.Actions) != 1 || r.Actions[0].Params["separator"] != "; " || r.Conditions[0].Value != "Single" {
+	if len(r.Actions) != 2 || r.Actions[0].Processor != outputrule.ProcessorTemplate || r.Actions[1].Params["separator"] != "; " || r.Conditions[0].Value != "Single" {
 		t.Fatal("editing draft mutated saved rule")
 	}
 	click("Save")
 	run(func() bool {
-		r, ok := ruleByIDInStore(a, "strip-album-suffix")
-		return ok && len(r.Conditions) == 0 && len(r.Actions) == 0
+		r, ok := ruleByIDInStore(a, "rule")
+		return ok && len(r.Conditions) == 0 && len(r.Actions) == 1
 	})
 }
 
@@ -218,7 +234,7 @@ func TestRuleTemplateInsertionAndPreview(t *testing.T) {
 	a.Store.Config.Values["download"].(map[string]any)["library_path_format"] = "my library/{AlbumName}/{SongName}"
 	a.Sync()
 	tt.Frame()
-	for _, label := range []string{"Format with template", "Insert variable", "{release_year}"} {
+	for _, label := range []string{"Add year to album name", "Insert variable", "{release_year}"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %q: %v, menu %v", label, err, tt.Menu())
 		}
@@ -231,5 +247,172 @@ func TestRuleTemplateInsertionAndPreview(t *testing.T) {
 	}
 	if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "my library/") && strings.Count(s, "2026") == 2 }) {
 		t.Fatalf("preview did not use saved path format and current template: %v", tt.Texts())
+	}
+}
+
+func clickRule(t *testing.T, tt *ui.Tester, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q failed, menu %v: %.200v", label, tt.Menu(), err)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+	}
+}
+
+func pasteRule(t *testing.T, tt *ui.Tester, text string) {
+	t.Helper()
+	clickRule(t, tt, "Paste one rule or a JSON code block")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.SetClipboard(text)
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+}
+
+const duoRuleJSON = `{
+  "version":1,
+  "name":"Duo",
+  "actions":[{"processor":"artist_separator","params":{"separator":"; ","targets":"artist,album_artist","apply_to":"both"}}],
+  "tests":[{"name":"Duo","input":{"artist":"A & B","artists":["A","B"]},"expect":{"tags":{"ARTIST":"A; B"}}}]
+}`
+
+func TestRuleJSONImportAndCheck(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+	clickRule(t, tt, "Import JSON")
+	pasteRule(t, tt, "{")
+	clickRule(t, tt, "Visual", "Add")
+	if d := a.ruleAsk; d == nil || d.busy || !d.jsonMode || d.text.Peek() != "{" || d.err == "" {
+		t.Fatalf("invalid document lost on visual switch: %+v", d)
+	}
+	pasteRule(t, tt, strings.Replace(duoRuleJSON, "A; B", "A | B", 1))
+	if !tt.HasText("Tests failed · 0/1") {
+		t.Fatalf("missing failed result, text %q, summary %+v", a.ruleAsk.text.Peek(), summarizeRuleCheck(a.ruleAsk.check()))
+	}
+	clickRule(t, tt, "Copy differences", "Add")
+	if d := a.ruleAsk; d == nil || d.busy || len(a.Store.Server.Rules.Rules) != 0 || !strings.Contains(tt.Clipboard(), "A; B") || !strings.Contains(tt.Clipboard(), "A | B") {
+		t.Fatalf("failed test submitted or incomplete diff: %q", tt.Clipboard())
+	}
+	fenced := "```json\n" + duoRuleJSON + "\n```"
+	pasteRule(t, tt, fenced)
+	if !tt.HasText("Tests passed · 1/1") {
+		t.Fatalf("missing verified result: %+v", summarizeRuleCheck(a.ruleAsk.check()))
+	}
+	tt.FailClipboard(errors.New("clipboard blocked"))
+	clickRule(t, tt, "Copy JSON")
+	if d := a.ruleAsk; d.err != "clipboard blocked" || d.text.Peek() != fenced {
+		t.Fatalf("clipboard error did not preserve source: %+v", d)
+	}
+	tt.FailClipboard(nil)
+	clickRule(t, tt, "Copy JSON")
+	if !strings.HasPrefix(tt.Clipboard(), "{") || !strings.Contains(tt.Clipboard(), `"tests"`) {
+		t.Fatalf("copy from JSON draft retained code fence or dropped tests: %q", tt.Clipboard())
+	}
+	clickRule(t, tt, "Visual", "JSON")
+	if d := a.ruleAsk; !d.jsonMode || len(d.tests) != 1 || len(d.actions) != 1 || d.actions[0].Params["separator"] != "; " || !strings.Contains(d.text.Peek(), `"tests"`) {
+		t.Fatalf("lost test or separator on roundtrip: %+v", d)
+	}
+	clickRule(t, tt, "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule"); return ok })
+	r, _ := ruleByIDInStore(a, "rule")
+	if len(r.Tests) != 1 || r.Actions[0].Params["separator"] != "; " {
+		t.Fatalf("wrong saved rule: %+v", r)
+	}
+}
+
+func TestRuleShareAndDuplicate(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+	clickRule(t, tt, "AI guide", "Copy full instructions")
+	if tt.Clipboard() != outputrule.Guide() {
+		t.Fatal("clipboard did not receive offline guide")
+	}
+	clickRule(t, tt, "AI guide", "Copy GitHub guide link")
+	if tt.Clipboard() != outputrule.GuideURL {
+		t.Fatal("clipboard did not receive guide URL")
+	}
+	disabled := false
+	txt := duoRuleJSON
+	a.Store.PutRule("rule", client.RuleWrite{Enabled: &disabled, Document: &txt}, func(reason string) {
+		if reason != "" {
+			t.Error(reason)
+		}
+	})
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule"); return ok })
+	tt.Frame()
+	src, _ := ruleByIDInStore(a, "rule")
+	clickRule(t, tt, "More actions for Duo", "Copy JSON")
+	if tt.Clipboard() != src.Document().JSON() {
+		t.Fatalf("unexpected clipboard: %q", tt.Clipboard())
+	}
+	var filename, data string
+	a.Act.(*fakeActions).exportRuleFn = func(n, s string, done func(bool, error)) { filename, data = n, s; done(true, nil) }
+	clickRule(t, tt, "More actions for Duo", "Export JSON")
+	if filename != "amdl-rule.json" || data != tt.Clipboard() {
+		t.Fatalf("unexpected export: %q, %q", filename, data)
+	}
+	clickRule(t, tt, "More actions for Duo", "Duplicate rule")
+	if d := a.ruleAsk; d.editing != "" || len(d.tests) != 1 || len(a.Store.Server.Rules.Rules) != 1 {
+		t.Fatal("duplicate saved prematurely or lost tests")
+	}
+	clickRule(t, tt, "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule-2"); return ok })
+	tt.Frame()
+	if cloned, _ := ruleByIDInStore(a, "rule-2"); cloned.Enabled {
+		t.Error("duplicating a disabled rule must keep it disabled")
+	}
+	a.EditRuleJSON("rule")
+	tt.Frame()
+	clickRule(t, tt, "Visual")
+	if a.ruleAsk.jsonMode {
+		t.Fatal("opening JSON directly left the wrong segment selected")
+	}
+	clickRule(t, tt, "JSON")
+	pasteRule(t, tt, strings.Replace(duoRuleJSON, "Duo", "Edited", 1))
+	clickRule(t, tt, "Save")
+	run(func() bool { r, ok := ruleByIDInStore(a, "rule"); return ok && r.Name == "Edited" })
+	r, _ := ruleByIDInStore(a, "rule")
+	if r.Enabled || len(r.Tests) != 1 {
+		t.Fatalf("editing changed enabled flag or lost tests: %+v", r)
+	}
+}
+
+func TestRuleImportCompactPaste(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+	tt.Resize(1024, 570)
+	tt.Frame()
+	clickRule(t, tt, "Import JSON")
+	before, found := tt.Find("Add")
+	if !found {
+		t.Fatal("missing add button")
+	}
+	text := outputrule.Presets()[0].Document.JSON() + strings.Repeat("\n", 32)
+	tt.SetClipboard(text)
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	after, found := tt.Find("Add")
+	if !found || after.Y != before.Y || after.Y+after.H > 570 {
+		t.Fatalf("paste moved or clipped save button: %+v -> %+v", before, after)
+	}
+	if a.ruleAsk.text.Peek() != text || !tt.HasText("Valid format · No tests") || tt.HasText("Tests passed") {
+		t.Fatalf("import focus or no-test status lost: %+v", a.ruleAsk)
+	}
+	box, found := tt.Find("Paste one rule or a JSON code block")
+	end, active := tt.TextCaret()
+	if !found || !active || end.Y < box.Y-1 || end.Y+end.H > box.Y+box.H+1 {
+		t.Fatalf("editor did not reveal pasted text caret: box=%+v caret=%+v active=%t", box, end, active)
+	}
+	tt.Scroll(ui.Point{X: box.X + 20, Y: box.Y + 20}, 0, -128)
+	if caret, _ := tt.TextCaret(); caret.Y == end.Y {
+		t.Fatalf("multiline document did not scroll: %+v -> %+v", end, caret)
+	}
+	clickRule(t, tt, "Cancel")
+	if len(a.Store.Server.Rules.Rules) != 0 {
+		t.Fatal("cancelled draft was saved")
 	}
 }

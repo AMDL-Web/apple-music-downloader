@@ -602,3 +602,5 @@ func (actions) ChosenLocale() string                   { return "" }
 func (actions) SetLocale(string)                       {}
 func (actions) ClearLegacyWrapper(func(string))        {}
 func (actions) SkipLegacyWrapper()                     {}
+
+func (actions) ExportRuleJSON(string, string, func(bool, error)) {}

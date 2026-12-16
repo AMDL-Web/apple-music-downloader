@@ -1,0 +1,41 @@
+# The default test server is unreachable. Checking JSON still works offline.
+exec amdl rules check --document '{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}]}'
+stdout '"verified":false'
+stdout '"results":\[\]'
+exec amdl rules check --document @year.json
+stdout '"verified":true'
+stdin mismatch.json
+exits 1 amdl rules check --document -
+stdout '"verified":false'
+stdout '"field":"tags/DATE"'
+stdout '"expected":"1999"'
+stdout '"actual":"2020"'
+stderr '"code":"rule_test_failed"'
+exits 2 amdl rules check --document '{"version":1,"actions":[]}'
+! stdout .
+stderr '"code":"invalid_rule"'
+exits 2 amdl rules check --document @missing.json
+stderr '"code":"usage_error"'
+
+# Only the explicit save can change the demo backend.
+demo-backend
+exec amdl rules set year --document @year.json --create-only --dry-run
+stdout '"create_only":true'
+exec amdl rules list
+stdout '"rules":\[\]'
+stdin year.json
+exec amdl rules set year --document - --create-only
+stdout '"id":"year"'
+stdout '"tests":\['
+exits 4 amdl rules set year --document @year.json --create-only
+stderr '"code":"rule_already_exists"'
+exits 2 amdl rules set year --document @mismatch.json
+stderr '"code":"invalid_rule"'
+exec amdl rules list
+stdout '"DATE":"2020"'
+! stdout '1999'
+
+-- year.json --
+{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"2020"}}}]}
+-- mismatch.json --
+{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"1999"}}}]}

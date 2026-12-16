@@ -7,7 +7,11 @@ import (
 	"strings"
 )
 
-const maxRegexPatternBytes = 256
+const (
+	maxRegexPatternBytes = 256
+	// Apply the same limit to each generated value, including chained replacements.
+	maxValueBytes = 64 << 10
+)
 
 // OutputMetadata holds the text fields an output-stage processor may transform.
 // Both path expansion and tag writing derive from this projection while leaving
@@ -41,6 +45,7 @@ type TagContext struct {
 	Raw                  OutputMetadata
 	Transformed          OutputMetadata
 	ReleaseDate          string
+	TrackReleaseDate     string
 	RecordLabel          string
 	ISRC                 string
 	UPC                  string
@@ -206,64 +211,6 @@ type compiledProcessor struct {
 	applyTags    func(tags *TagSet, ctx TagContext)
 }
 
-var albumSuffixTokens = map[string]string{
-	"single": " - Single",
-	"ep":     " - EP",
-}
-
-func compileStripAlbumSuffix(params map[string]string) (compiledProcessor, error) {
-	tokens := parseMultiChoice(params["suffixes"])
-	if len(tokens) == 0 {
-		return compiledProcessor{}, fmt.Errorf("select at least one suffix")
-	}
-	suffixes := make([]string, 0, len(tokens))
-	for _, tok := range tokens {
-		lit, ok := albumSuffixTokens[tok]
-		if !ok {
-			return compiledProcessor{}, fmt.Errorf("unsupported suffix token %q", tok)
-		}
-		suffixes = append(suffixes, lit)
-	}
-	applyTo := params["apply_to"]
-	affectsPaths := applyTo == ApplyBoth || applyTo == ApplyPaths
-	affectsTags := applyTo == ApplyBoth || applyTo == ApplyTags
-	return compiledProcessor{
-		stage:        StageOutput,
-		affectsPaths: affectsPaths,
-		affectsAlbum: affectsPaths,
-		affectsTags:  affectsTags,
-		applyOutput: func(meta *OutputMetadata, _ OutputMetadata, forPaths bool) {
-			if forPaths && !affectsPaths {
-				return
-			}
-			if !forPaths && !affectsTags {
-				return
-			}
-			meta.Album = stripExactSuffixes(meta.Album, suffixes)
-		},
-	}, nil
-}
-
-func stripExactSuffixes(s string, suffixes []string) string {
-	cur := s
-	for {
-		changed := false
-		for _, suffix := range suffixes {
-			if strings.HasSuffix(cur, suffix) {
-				next := strings.TrimRight(cur[:len(cur)-len(suffix)], " \t")
-				if strings.TrimSpace(next) == "" {
-					return s
-				}
-				cur = next
-				changed = true
-			}
-		}
-		if !changed {
-			return cur
-		}
-	}
-}
-
 func compileTextReplace(params map[string]string) (compiledProcessor, error) {
 	field := params["field"]
 	applyTo := params["apply_to"]
@@ -271,26 +218,32 @@ func compileTextReplace(params map[string]string) (compiledProcessor, error) {
 	pattern := params["pattern"]
 	replacement := params["replacement"]
 
+	if len(replacement) > 4096 {
+		return compiledProcessor{}, fmt.Errorf("replacement: must be at most 4096 bytes")
+	}
 	if pattern == "" {
-		return compiledProcessor{}, fmt.Errorf("Pattern is required")
+		return compiledProcessor{}, fmt.Errorf("pattern: required")
 	}
 	var re *regexp.Regexp
 	if mode == "regex" {
 		if len(pattern) > maxRegexPatternBytes {
-			return compiledProcessor{}, fmt.Errorf("Pattern must be at most %d bytes", maxRegexPatternBytes)
+			return compiledProcessor{}, fmt.Errorf("pattern: must be at most %d bytes", maxRegexPatternBytes)
 		}
 		var err error
 		re, err = regexp.Compile(pattern)
 		if err != nil {
-			return compiledProcessor{}, fmt.Errorf("invalid regular expression: %w", err)
+			return compiledProcessor{}, fmt.Errorf("pattern: invalid regular expression: %w", err)
 		}
+	}
+	if field == "genre" && applyTo == ApplyPaths {
+		return compiledProcessor{}, fmt.Errorf("apply_to: genre is only available in tags")
 	}
 	fieldCanAffectPaths := field != "genre"
 	affectsPaths := fieldCanAffectPaths && (applyTo == ApplyBoth || applyTo == ApplyPaths)
 	affectsTags := applyTo == ApplyBoth || applyTo == ApplyTags
 
 	transform := func(val string) string {
-		if val == "" {
+		if val == "" || len(val) > maxValueBytes {
 			return val
 		}
 		var next string
@@ -306,10 +259,16 @@ func compileTextReplace(params map[string]string) (compiledProcessor, error) {
 			}
 			next = replacement + val[len(pattern):]
 		case "literal":
+			if growth := len(replacement) - len(pattern); growth > 0 && strings.Count(val, pattern) > (maxValueBytes-len(val))/growth {
+				return val
+			}
 			next = strings.ReplaceAll(val, pattern, replacement)
 		case "regex":
-			next = re.ReplaceAllString(val, replacement)
+			next = boundedRegexReplace(re, val, replacement)
 		default:
+			return val
+		}
+		if next == val || len(next) > maxValueBytes {
 			return val
 		}
 		next = strings.TrimSpace(next)
@@ -346,6 +305,34 @@ func compileTextReplace(params map[string]string) (compiledProcessor, error) {
 			}
 		},
 	}, nil
+}
+
+// Stop expanding before a series of replacements can multiply a field
+// without bound. For deletion the result cannot exceed the input size.
+func boundedRegexReplace(re *regexp.Regexp, val, replacement string) string {
+	if replacement == "" {
+		return re.ReplaceAllString(val, "")
+	}
+	var matches [][]int
+	if strings.Contains(replacement, "$") {
+		matches = re.FindAllStringSubmatchIndex(val, -1)
+	} else {
+		matches = re.FindAllStringIndex(val, -1)
+	}
+	if len(matches) == 0 {
+		return val
+	}
+	var out []byte
+	last := 0
+	for _, m := range matches {
+		out = append(out, val[last:m[0]]...)
+		out = re.ExpandString(out, replacement, val, m)
+		if len(out) > maxValueBytes {
+			return val
+		}
+		last = m[1]
+	}
+	return string(append(out, val[last:]...))
 }
 
 func compileFormatDateTag(params map[string]string) (compiledProcessor, error) {
@@ -403,55 +390,6 @@ func isDigits(s string) bool {
 	return true
 }
 
-func compileTagOnALACDamage(params map[string]string) (compiledProcessor, error) {
-	key := strings.TrimSpace(params["tag_key"])
-	if err := validateTagKey(key); err != nil {
-		return compiledProcessor{}, fmt.Errorf("Tag key: %w", err)
-	}
-	valueTpl := strings.TrimSpace(params["value"])
-	if valueTpl == "" {
-		return compiledProcessor{}, fmt.Errorf("Value is required")
-	}
-	mode := params["mode"]
-	return compiledProcessor{
-		stage:       StageTags,
-		affectsTags: true,
-		applyTags: func(tags *TagSet, ctx TagContext) {
-			if ctx.ALACStatus != "damaged" && strings.TrimSpace(ctx.ALACBroken) == "" {
-				return
-			}
-			val := expandALACValue(valueTpl, ctx)
-			if val == "" {
-				return
-			}
-			if mode == "append" {
-				if existing := strings.TrimSpace(tags.Get(key)); existing != "" {
-					if !containsSemicolonToken(existing, val) {
-						tags.Set(key, existing+"; "+val)
-					}
-					return
-				}
-			}
-			tags.Set(key, val)
-		},
-	}, nil
-}
-
-func expandALACValue(tpl string, ctx TagContext) string {
-	status := ctx.ALACStatus
-	if status == "" {
-		status = "damaged"
-	}
-	repl := strings.NewReplacer(
-		"{status}", status,
-		"{frames}", ctx.ALACFrames,
-		"{bad_frames}", ctx.ALACBad,
-		"{format}", ctx.ALACFormat,
-		"{raw}", ctx.ALACBroken,
-	)
-	return strings.TrimSpace(repl.Replace(tpl))
-}
-
 func containsSemicolonToken(existing, val string) bool {
 	for _, part := range strings.Split(existing, ";") {
 		if strings.TrimSpace(part) == val {
@@ -461,106 +399,9 @@ func containsSemicolonToken(existing, val string) bool {
 	return false
 }
 
-func compileMapTag(params map[string]string) (compiledProcessor, error) {
-	source := params["source"]
-	staticVal := strings.TrimSpace(params["static_value"])
-	targetKey := strings.TrimSpace(params["target_key"])
-	overwrite := params["overwrite"]
-
-	if err := validateTagKey(targetKey); err != nil {
-		return compiledProcessor{}, fmt.Errorf("Target tag key: %w", err)
-	}
-	if source == "static" && staticVal == "" {
-		return compiledProcessor{}, fmt.Errorf("Static value is required when source is static")
-	}
-	return compiledProcessor{
-		stage:       StageTags,
-		affectsTags: true,
-		applyTags: func(tags *TagSet, ctx TagContext) {
-			val := resolveMapSource(source, staticVal, tags, ctx)
-			if strings.TrimSpace(val) == "" {
-				return
-			}
-			if overwrite == "if_empty" && strings.TrimSpace(tags.Get(targetKey)) != "" {
-				return
-			}
-			tags.Set(targetKey, val)
-		},
-	}, nil
-}
-
-func resolveMapSource(source, staticVal string, tags *TagSet, ctx TagContext) string {
-	switch source {
-	case "static":
-		return staticVal
-	case "album_raw":
-		return ctx.Raw.Album
-	case "album":
-		if tags.Album != "" {
-			return tags.Album
-		}
-		return ctx.Transformed.Album
-	case "title":
-		if tags.Title != "" {
-			return tags.Title
-		}
-		return ctx.Transformed.Title
-	case "artist":
-		if tags.Artist != "" {
-			return tags.Artist
-		}
-		return ctx.Transformed.Artist
-	case "album_artist":
-		if tags.AlbumArtist != "" {
-			return tags.AlbumArtist
-		}
-		return ctx.Transformed.AlbumArtist
-	case "genre":
-		if tags.Genre != "" {
-			return tags.Genre
-		}
-		return ctx.Transformed.Genre
-	case "date":
-		return tags.Date
-	case "release_time":
-		if v := tags.Get("RELEASETIME"); v != "" {
-			return v
-		}
-		return ctx.ReleaseDate
-	case "label":
-		if v := tags.Get("LABEL"); v != "" {
-			return v
-		}
-		return ctx.RecordLabel
-	case "isrc":
-		if v := tags.Get("ISRC"); v != "" {
-			return v
-		}
-		return ctx.ISRC
-	case "upc":
-		if v := tags.Get("UPC"); v != "" {
-			return v
-		}
-		return ctx.UPC
-	case "copyright":
-		if tags.Copyright != "" {
-			return tags.Copyright
-		}
-		return ctx.Copyright
-	case "codec":
-		return ctx.Codec
-	case "quality":
-		return ctx.Quality
-	case "alac_broken":
-		return ctx.ALACBroken
-	default:
-		return ""
-	}
-}
-
 // managedTagKeys are container-structural, multi-valued, or diagnostic keys
 // owned directly by AMDL's MP4/FLAC writers and therefore not writable as
-// arbitrary custom string tags via map_tag or tag_on_alac_damage.
+// arbitrary custom string tags via write_tag or remove_tag.
 var managedTagKeys = map[string]bool{
 	"TRACKNUMBER":     true,
 	"TRACKTOTAL":      true,

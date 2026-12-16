@@ -40,6 +40,7 @@ const (
 	// 405
 	CodeMethodNotAllowed ErrorCode = "method_not_allowed"
 	// 409
+	CodeRuleAlreadyExists ErrorCode = "rule_already_exists"
 	CodeJobActive         ErrorCode = "job_active"
 	CodeJobNotRetryable   ErrorCode = "job_not_retryable"
 	CodeJobNotCancellable ErrorCode = "job_not_cancellable"

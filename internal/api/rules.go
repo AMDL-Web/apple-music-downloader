@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -39,6 +41,25 @@ func (s *Server) rulesEditor(w http.ResponseWriter) (RulesService, bool) {
 	return s.rules, true
 }
 
+// Keep the API's body limits and framing, then reject duplicate or misspelled
+// keys just like portable documents. In particular, never let a second
+// create_only value silently turn an import into an overwrite.
+func decodeRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	var raw json.RawMessage
+	if !decodeJSONBody(w, r, &raw, false) {
+		return false
+	}
+	if len(raw) == 0 || raw[0] != '{' {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "expected a rule request object")
+		return false
+	}
+	if err := jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return false
+	}
+	return true
+}
+
 func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 	ed, ok := s.rulesEditor(w)
 	if !ok {
@@ -50,7 +71,7 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req outputrule.RulePatch
-	if !decodeJSONBody(w, r, &req, true) {
+	if !decodeRuleBody(w, r, &req) {
 		return
 	}
 	rule, err := ed.Put(r.Context(), id, req)
@@ -88,7 +109,7 @@ func (s *Server) reorderRules(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if !decodeJSONBody(w, r, &req, true) {
+	if !decodeRuleBody(w, r, &req) {
 		return
 	}
 	if req.IDs == nil {
@@ -104,13 +125,32 @@ func (s *Server) reorderRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, listing)
 }
 
+func (s *Server) checkRule(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Document *string `json:"document"`
+	}
+	if !decodeRuleBody(w, r, &req) {
+		return
+	}
+	if req.Document == nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "document is required")
+		return
+	}
+	result, err := outputrule.CheckDocument(*req.Document)
+	if err != nil {
+		writeRuleError(w, "", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) previewRules(w http.ResponseWriter, r *http.Request) {
 	var req outputrule.PreviewInput
-	if !decodeJSONBody(w, r, &req, true) {
+	if !decodeRuleBody(w, r, &req) {
 		return
 	}
 	var base []outputrule.Rule
-	if s.rules != nil {
+	if !req.Isolated && s.rules != nil {
 		base = s.rules.List().Rules
 	}
 	cfg := s.currentConfig().Download
@@ -127,6 +167,8 @@ func (s *Server) previewRules(w http.ResponseWriter, r *http.Request) {
 func writeRuleError(w http.ResponseWriter, id string, err error) {
 	var invalid outputrule.InvalidError
 	switch {
+	case errors.Is(err, outputrule.ErrAlreadyExists):
+		writeError(w, http.StatusConflict, CodeRuleAlreadyExists, "processing rule already exists: "+id)
 	case errors.Is(err, outputrule.ErrNotFound):
 		writeError(w, http.StatusNotFound, CodeRuleNotFound, "no processing rule has id "+id)
 	case errors.As(err, &invalid):

@@ -59,6 +59,10 @@ test('processing rules support live preview, collision notice, reordering, editi
   await page.getByRole('dialog', { name: 'Add rule' }).getByRole('button', { name: 'Format date tag' }).click();
   const dateSheet = page.getByRole('dialog', { name: 'Format date tag' });
   await expect(dateSheet.getByText('2026', { exact: true })).toBeVisible();
+  await expect(dateSheet.getByRole('button', { name: 'This rule' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dateSheet.locator('[data-collision]')).toHaveCount(0);
+  await dateSheet.getByRole('button', { name: 'All rules' }).click();
+  await expect(dateSheet.locator('[data-collision]')).toBeVisible();
   await dateSheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(dateSheet).toBeHidden();
 
@@ -472,10 +476,11 @@ test('custom processing rules keep ordered actions, variables and conditions acr
   await sheet.getByLabel('Template').fill('Album ');
   await sheet.getByLabel('Insert variable').selectOption('album_raw');
   await expect(sheet.getByLabel('Template')).toHaveValue('Album {album_raw}');
-  await add.selectOption('strip_album_suffix');
-  await expect(sheet.getByRole('group', { name: 'Action 2' })).toContainText('Strip album suffix');
+  await add.selectOption('text_replace');
+  await sheet.getByLabel('Pattern').fill(' - Single');
+  await expect(sheet.getByRole('group', { name: 'Action 2' })).toContainText('Text replace');
   await sheet.getByRole('button', { name: 'Move action 2 up' }).click();
-  await expect(sheet.getByRole('group', { name: 'Action 1' })).toContainText('Strip album suffix');
+  await expect(sheet.getByRole('group', { name: 'Action 1' })).toContainText('Text replace');
   await expect(sheet.getByRole('button', { name: 'Move action 3 up' })).toBeDisabled();
   await sheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(sheet).toBeHidden();
@@ -521,4 +526,130 @@ test('processing rules keep independent separators and fit a phone viewport', as
   await sheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(sheet).toBeHidden();
   await expect(rules.getByRole('switch')).toBeChecked();
+});
+
+test('JSON import checks raw and fenced text, preserves tests and never writes until confirmed', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const writes = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/v1/rules/') && req.method() === 'PUT') writes.push(req.postDataJSON());
+  });
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'AI guide' }).click();
+  await page.getByRole('menuitem', { name: 'Copy GitHub guide link' }).click();
+  await expect.poll(clipboard).toMatch(/^https:\/\/github\.com\/AMDL-Web\/apple-music-downloader\/blob\/[^\s]+\/docs\/processing-rules-ai\.md$/);
+  await rules.getByRole('button', { name: 'Import JSON' }).click();
+  const sheet = page.getByRole('dialog');
+  const input = sheet.getByLabel('Rule JSON');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  const visual = sheet.getByRole('button', { name: 'Visual' });
+  const json = sheet.getByRole('button', { name: 'JSON', exact: true });
+  const errors = sheet.getByRole('button', { name: 'Copy errors' });
+  await sheet.getByRole('button', { name: 'AI guide' }).click();
+  await page.getByRole('menuitem', { name: 'Copy full instructions' }).click();
+  await expect.poll(clipboard).toContain('amdl rules check --document @rule.json');
+  const doc = {
+    version: 1, name: 'Credits',
+    actions: [{ processor: 'artist_separator', params: { separator: ' + ', targets: 'artist', apply_to: 'tags' } }],
+    tests: [{ name: 'Two artists', input: { artist: 'A & B', artists: ['A', 'B'] }, expect: { tags: { ARTIST: 'wrong' } } }],
+  };
+  await input.fill('{"version": 1,');
+  await expect(errors).toBeVisible();
+  await expect(visual).toBeDisabled();
+  await expect(add).toBeDisabled();
+  await input.fill(JSON.stringify(doc));
+  await expect(sheet.getByText('1 test failed')).toBeVisible();
+  await expect(add).toBeDisabled();
+  await errors.click();
+  await expect.poll(clipboard).toMatch(/Two artists.*ARTIST.*wrong.*A \+ B/);
+  doc.tests[0].expect.tags.ARTIST = 'A + B';
+  const source = '```json\n' + JSON.stringify(doc) + '\n```';
+  await input.fill(source);
+  await expect(sheet.getByText('1 test passed')).toBeVisible();
+  await visual.click();
+  await expect(sheet.getByLabel('Separator')).toHaveValue(' + ');
+  await json.click();
+  await expect(input).toHaveValue(source);
+  await visual.click();
+  await sheet.getByLabel('Rule name').fill('Collaborators');
+  await json.click();
+  await expect(input).toHaveValue(/Collaborators/);
+  await expect(sheet.getByText('1 test passed')).toBeVisible();
+  expect(writes).toHaveLength(0);
+  await add.click();
+  await expect(sheet).toBeHidden();
+  expect(writes).toHaveLength(1);
+  expect(writes[0].create_only).toBe(true);
+  expect(writes[0].tests).toMatchObject(doc.tests);
+  const menu = rules.getByRole('button', { name: 'More actions for Collaborators' });
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Copy JSON' }).click();
+  await expect.poll(clipboard).toContain('Collaborators');
+  const portable = JSON.parse(await clipboard());
+  expect(portable).toMatchObject({ ...doc, name: 'Collaborators' });
+  expect(portable).not.toHaveProperty('id');
+  expect(portable).not.toHaveProperty('enabled');
+  await menu.click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Export JSON' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/\.json$/);
+  const chunks = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual(portable);
+  await rules.getByRole('switch').uncheck();
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Duplicate…' }).click();
+  await expect(sheet.getByText('1 test passed')).toBeVisible();
+  await add.click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch')).toHaveCount(2);
+  await expect(rules.getByRole('switch').last()).not.toBeChecked();
+  await rules.getByRole('button', { name: 'More actions for Collaborators', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Edit…' }).click();
+  await json.click();
+  await input.fill(JSON.stringify({ ...portable, tests: [] }));
+  await expect(sheet.getByText('Valid format · No tests')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch').first()).not.toBeChecked();
+  expect(writes.at(-1).tests).toEqual([]);
+
+  // Leaving a duplicate draft must not carry its disabled switch into a new preset.
+  await rules.getByRole('button', { name: 'More actions for Collaborators', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Duplicate…' }).click();
+  await sheet.getByRole('button', { name: 'Back' }).click();
+  await sheet.getByRole('button', { name: /Strip album suffix/ }).click();
+  await add.click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch').last()).toBeChecked();
+});
+
+test('a late rule check cannot enable saving a newer invalid draft', async ({ page }) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let responded;
+  const received = new Promise((resolve) => { responded = resolve; });
+  await page.route('**/api/v1/rules/check', async (route) => {
+    if (route.request().postDataJSON().document.includes('Slow')) {
+      const response = await route.fetch();
+      responded();
+      await held;
+      return route.fulfill({ response });
+    }
+    return route.continue();
+  });
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Import JSON' }).click();
+  const input = page.getByLabel('Rule JSON');
+  const save = page.getByRole('button', { name: 'Add', exact: true });
+  await input.fill(JSON.stringify({ version: 1, name: 'Slow', actions: [{ processor: 'format_date_tag' }] }));
+  await received;
+  await input.fill('{');
+  await expect(page.getByRole('button', { name: 'Copy errors' })).toBeVisible();
+  release();
+  await expect(save).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Visual' })).toBeDisabled();
 });

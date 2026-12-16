@@ -14,6 +14,7 @@ import (
 	"amdl/configs"
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/outputrule"
 )
 
 func discardBootLogger() *slog.Logger {
@@ -560,11 +561,11 @@ func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
 			}
 			b.store.Close()
 			b = open()
-			if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 2 || b.outputRules[0].Processor != "format_date_tag" {
+			if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 2 || b.outputRules[0].Actions[0].Processor != "format_date_tag" {
 				t.Fatalf("migration: %#v", b.outputRules)
 			}
 			rule := b.outputRules[1]
-			if !rule.Enabled || rule.ID != "artist-separator-2" || rule.Processor != "artist_separator" || rule.Params["separator"] != "; " || rule.Params["targets"] != "artist,album_artist" || rule.Params["apply_to"] != "both" {
+			if !rule.Enabled || rule.ID != "artist-separator-2" || rule.Actions[0].Processor != "artist_separator" || rule.Actions[0].Params["separator"] != "; " || rule.Actions[0].Params["targets"] != "artist,album_artist" || rule.Actions[0].Params["apply_to"] != "both" {
 				t.Fatalf("converted rule: %+v", rule)
 			}
 			b.store.Close()
@@ -582,5 +583,37 @@ func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
 				t.Fatalf("rule resurrected: %+v", b.outputRules)
 			}
 		})
+	}
+}
+
+func TestBootstrapLegacyRuleReadsLeaveStoredRowsIntact(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+	b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"id":"cleanup","name":"My album","enabled":false,"processor":"strip_album_suffix","params":{"suffixes":"single,ep"},"actions":[{"processor":"map_tag","params":{"source":"album_raw","target_key":"RAW"}}]}`
+	if err := b.store.UpsertOutputRule(t.Context(), "cleanup", []byte(original)); err != nil {
+		t.Fatal(err)
+	}
+	b.store.Close()
+	b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.store.Close()
+	m, err := outputrule.NewManager(dbRulesStore{s: b.store}, b.outputRules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := m.List().Rules
+	if len(rules) != 1 || rules[0].Enabled || len(rules[0].Actions) != 2 || rules[0].Actions[0].Processor != "text_replace" || rules[0].Actions[1].Params["template"] != "{album_raw}" {
+		t.Fatalf("converted rules: %+v", rules)
+	}
+	saved, err := b.store.LoadOutputRules(t.Context())
+	if err != nil || len(saved) != 1 || string(saved[0].RuleJSON) != original {
+		t.Fatalf("reading changed SQLite rows: %v %+v", err, saved)
 	}
 }

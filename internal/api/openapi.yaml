@@ -979,9 +979,9 @@ paths:
   /api/v1/rules:
     get:
       tags: [System]
-      summary: List configured built-in processing rules
+      summary: List configured processing rules
       description: >-
-        Returns the ordered list of built-in synchronous processing rules
+        Returns the ordered list of synchronous processing rules
         stored in amdl.db. An empty list means no processing rules run and
         Apple Music metadata and paths are written verbatim.
       operationId: listRules
@@ -995,7 +995,7 @@ paths:
   /api/v1/rules/catalog:
     get:
       tags: [System]
-      summary: List built-in processing rule processors
+      summary: Get processing rule actions, presets, JSON schema and AI guide
       description: >-
         Returns every built-in processor supported by PUT /rules/{id},
         grouped by kind and stage with parameter metadata for panel forms.
@@ -1008,8 +1008,22 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [processors, condition_fields, condition_ops, template_fields, output_fields, track_fields]
+                required: [processors, condition_fields, condition_ops, template_fields, output_fields, track_fields, presets, schema, ai_guide, guide_url]
                 properties:
+                  presets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RulePreset'
+                  schema:
+                    type: object
+                    additionalProperties: true
+                    description: JSON Schema for portable processing rule documents.
+                  ai_guide:
+                    type: string
+                    description: Authoring guide generated from this version of the catalog.
+                  guide_url:
+                    type: string
+                    description: Public URL for the authoring guide.
                   condition_fields:
                     type: array
                     items:
@@ -1039,6 +1053,39 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RuleProcessor'
+  /api/v1/rules/check:
+    post:
+      tags: [System]
+      summary: Validate a portable rule and run its tests without saving
+      description: >-
+        Runs independently of stored rules and host preferences. Valid documents
+        return 200 even when tests fail. Check verified and results[].differences.
+      operationId: checkRule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [document]
+              properties:
+                document:
+                  type: string
+                  description: Portable rule JSON text, optionally enclosed in one Markdown JSON code block.
+      responses:
+        '200':
+          description: Normalized document and test outcomes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleCheckResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          $ref: '#/components/responses/InvalidRule'
   /api/v1/rules/order:
     put:
       tags: [System]
@@ -1123,6 +1170,12 @@ paths:
                 $ref: '#/components/schemas/Rule'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          description: rule_already_exists when create_only is true and the id is taken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
         '422':
@@ -4039,6 +4092,7 @@ components:
         - account_not_found
         - catalog_not_found
         - hook_not_found
+        - rule_already_exists
         - rule_not_found
         - resource_not_found
         - method_not_allowed
@@ -4908,10 +4962,155 @@ components:
           type: object
           additionalProperties:
             type: string
+    RuleConditions:
+      type: array
+      maxItems: 32
+      description: Conditions on the original input. An empty array matches everything.
+      items:
+        $ref: '#/components/schemas/RuleCondition'
+    RuleActions:
+      type: array
+      minItems: 1
+      maxItems: 32
+      description: Complete ordered action list. Output actions precede tag actions. Audio conditions require tag actions only.
+      items:
+        $ref: '#/components/schemas/RuleAction'
+    RuleTests:
+      type: array
+      maxItems: 32
+      description: Isolated tests to run on every save. Send an empty array to clear them.
+      items:
+        type: object
+        additionalProperties: false
+        required: [input, expect]
+        properties:
+          name:
+            type: string
+          input:
+            $ref: '#/components/schemas/RuleTestInput'
+          expect:
+            type: object
+            additionalProperties: false
+            description: Provide at least one assertion. An empty tags object makes no assertions.
+            properties:
+              matched:
+                type: boolean
+              tags:
+                type: object
+                additionalProperties:
+                  anyOf:
+                    - type: string
+                    - type: 'null'
+                description: Expected tag values. A null value asserts that the tag is absent.
+              album_folder:
+                type: string
+              track_file:
+                type: string
+              collision_folder:
+                type: string
+              path_changed:
+                type: boolean
+    RuleTestInput:
+      type: object
+      additionalProperties: false
+      description: Explicit inputs without sample defaults or server preferences.
+      properties:
+        library_path_format:
+          type: string
+          description: Optional path template for this test only.
+        disabled_tags:
+          type: array
+          items:
+            type: string
+        song_id:
+          type: string
+          description: Apple Music song id.
+        artist_id:
+          type: string
+          description: Apple Music artist id.
+        song_number:
+          type: integer
+          description: Song number for the library path.
+        track_number:
+          type: integer
+          description: Track number on the disc.
+        track_count:
+          type: integer
+          description: Number of tracks on the disc.
+        disc_number:
+          type: integer
+          description: Disc number.
+        disc_count:
+          type: integer
+          description: Number of discs.
+        track_release_date:
+          type: string
+          description: Track release date (YYYY-MM-DD).
+        artists:
+          type: array
+          items:
+            type: string
+          description: Individual artists credited on the track.
+        album_artists:
+          type: array
+          items:
+            type: string
+          description: Individual artists credited on the album.
+        composer:
+          type: string
+          description: Sample composer.
+        bit_depth:
+          type: integer
+          description: Sample bit depth in bits.
+        sample_rate:
+          type: integer
+          description: Sample rate in Hz.
+        title:
+          type: string
+          description: Sample track title.
+        artist:
+          type: string
+          description: Sample track artist.
+        album:
+          type: string
+          description: Sample album name.
+        album_artist:
+          type: string
+          description: Sample album artist.
+        album_id:
+          type: string
+          description: Sample Apple Music album id used for collision folder preview.
+        genre:
+          type: string
+          description: Sample genre.
+        release_date:
+          type: string
+          description: Sample release date (YYYY-MM-DD).
+        record_label:
+          type: string
+          description: Sample record label.
+        isrc:
+          type: string
+          description: Sample ISRC code.
+        upc:
+          type: string
+          description: Sample UPC barcode.
+        copyright:
+          type: string
+          description: Sample copyright line.
+        codec:
+          type: string
+          description: Sample output codec (e.g. alac, flac, aac).
+        quality:
+          type: string
+          description: Sample audio quality label (e.g. "24-bit/96 kHz").
+        alac_broken:
+          type: string
+          description: Optional ALAC damage diagnostic string to test damaged-ALAC rules.
     Rule:
       type: object
       additionalProperties: false
-      required: [id, name, enabled, processor]
+      required: [id, name, enabled, actions]
       properties:
         id:
           type: string
@@ -4919,72 +5118,113 @@ components:
           type: string
         enabled:
           type: boolean
-        processor:
-          type: string
-        params:
-          type: object
-          additionalProperties:
-            type: string
         match:
           type: string
           enum: [all, any]
           description: Require all or any conditions. Defaults to all for a new rule.
         conditions:
-          type: array
-          maxItems: 32
-          description: Conditions on the original input. An empty array matches everything.
-          items:
-            $ref: '#/components/schemas/RuleCondition'
+          $ref: '#/components/schemas/RuleConditions'
         actions:
-          type: array
-          maxItems: 31
-          description: >-
-            Further actions after processor and params, in order. Output actions
-            precede tag actions. Audio conditions require tag actions only.
-            Pass [] to clear further actions.
-          items:
-            $ref: '#/components/schemas/RuleAction'
+          $ref: '#/components/schemas/RuleActions'
+        tests:
+          $ref: '#/components/schemas/RuleTests'
     RuleWrite:
       type: object
       additionalProperties: false
       description: >-
-        Processor and params define the first action. Omitted fields retain
-        existing values on update. Supplied arrays replace their previous contents.
+        Create with document or actions. On update omitted fields retain their values
+        and supplied arrays replace their previous contents. Failed tests prevent saving.
       properties:
         name:
           type: string
           maxLength: 80
-          description: Display name shown in the rules list; defaults to the processor name when omitted.
+          description: Display name override for this rule.
         enabled:
           type: boolean
-          description: Whether the rule is active.
-        processor:
+          description: Whether the rule is active. Defaults to true on creation.
+        create_only:
+          type: boolean
+          description: Reject an existing id with HTTP 409 to prevent accidental overwrites on import.
+        document:
           type: string
-          description: Built-in processor id from GET /rules/catalog.
-        params:
-          type: object
-          description: Processor parameters keyed by field name.
-          additionalProperties:
-            type: string
+          description: Complete portable JSON text including tests. Replaces the rule definition. Omit match, conditions, actions and tests when supplying document.
         match:
           type: string
           enum: [all, any]
           description: Require all or any conditions. Defaults to all for a new rule.
         conditions:
-          type: array
-          maxItems: 32
-          description: Conditions on the original input. An empty array matches everything.
-          items:
-            $ref: '#/components/schemas/RuleCondition'
+          $ref: '#/components/schemas/RuleConditions'
         actions:
+          $ref: '#/components/schemas/RuleActions'
+        tests:
+          $ref: '#/components/schemas/RuleTests'
+    RuleDocument:
+      type: object
+      additionalProperties: false
+      required: [version, actions]
+      properties:
+        version:
+          type: integer
+          const: 1
+        name:
+          type: string
+        match:
+          type: string
+          enum: [all, any]
+          description: Require all or any conditions. Defaults to all for a new rule.
+        conditions:
+          $ref: '#/components/schemas/RuleConditions'
+        actions:
+          $ref: '#/components/schemas/RuleActions'
+        tests:
+          $ref: '#/components/schemas/RuleTests'
+    RulePreset:
+      type: object
+      additionalProperties: false
+      required: [id, description, document]
+      properties:
+        id:
+          type: string
+        description:
+          type: string
+        document:
+          $ref: '#/components/schemas/RuleDocument'
+    RuleCheckResult:
+      type: object
+      additionalProperties: false
+      required: [document, verified, results]
+      properties:
+        document:
+          $ref: '#/components/schemas/RuleDocument'
+        verified:
+          type: boolean
+          description: True only when at least one test ran and every test passed.
+        results:
           type: array
-          maxItems: 31
-          description: >-
-            Further actions after processor and params, in order. Output actions
-            precede tag actions. Audio conditions require tag actions only.
-            Pass [] to clear further actions.
           items:
-            $ref: '#/components/schemas/RuleAction'
+            type: object
+            additionalProperties: false
+            required: [name, passed, actual, differences]
+            properties:
+              name:
+                type: string
+              passed:
+                type: boolean
+              actual:
+                $ref: '#/components/schemas/RulePreviewResponse'
+              differences:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [field, expected, actual]
+                  properties:
+                    field:
+                      type: string
+                    expected:
+                      type: string
+                    actual:
+                      type: string
     RuleOrderWrite:
       type: object
       additionalProperties: false
@@ -5052,6 +5292,33 @@ components:
       type: object
       additionalProperties: false
       properties:
+        isolated:
+          type: boolean
+          description: Ignore all saved rules while retaining the current path format and disabled tags.
+        song_id:
+          type: string
+          description: Apple Music song id.
+        artist_id:
+          type: string
+          description: Apple Music artist id.
+        song_number:
+          type: integer
+          description: Song number for the library path.
+        track_number:
+          type: integer
+          description: Track number on the disc.
+        track_count:
+          type: integer
+          description: Number of tracks on the disc.
+        disc_number:
+          type: integer
+          description: Disc number.
+        disc_count:
+          type: integer
+          description: Number of discs.
+        track_release_date:
+          type: string
+          description: Track release date (YYYY-MM-DD).
         artists:
           type: array
           items:

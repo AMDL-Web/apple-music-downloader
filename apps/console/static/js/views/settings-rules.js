@@ -1,23 +1,42 @@
 // Settings › Processing rules: synchronous built-in output/tag transforms
 // persisted in amdl.db. No redundant master switch (an empty list is off);
-// when empty, the balanced processor picker stands in for the list.
+// when empty, the preset picker stands in for the list.
 
 import { html, useRef, useState } from '../ui/preact.js';
 import {
   reorderedRules,
   ruleAffectsAlbumFolder,
   ruleSummaryLine,
+  ruleJSON,
   withoutRule,
   withRule,
 } from '../lib/rule-presets.js';
 import { deleteRule, putRule, reorderRules } from '../api.js';
 import { primeStatus, refreshStatus } from '../ui/system-status.js';
-import { Button, Notice, useApp } from '../ui/components.js';
+import { Button, Notice, useApp, copyText } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
-import { RuleProcessorGrid, RuleSheet, useRuleCatalog } from './settings-rule-sheet.js';
+import { RulePicker, RuleSheet, useRuleCatalog } from './settings-rule-sheet.js';
 
-function RuleMenu({ label, disabled, onEdit, onDelete }) {
+function exportRule(rule) {
+  const blob = new Blob([ruleJSON(rule) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${rule.id}.json`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function RuleMenu({ rule, label, disabled, onEdit, onDuplicate, onDelete }) {
+  const app = useApp();
+  const actions = {
+    edit: onEdit,
+    duplicate: onDuplicate,
+    copy: () => copyText(app, ruleJSON(rule)),
+    export: () => exportRule(rule),
+    delete: onDelete,
+  };
   return html`<${MenuButton}
     label=${`More actions for ${label}`}
     heading=${label}
@@ -26,13 +45,16 @@ function RuleMenu({ label, disabled, onEdit, onDelete }) {
     disabled=${disabled}
     items=${[
       { id: 'edit', label: 'Edit…' },
+      { id: 'duplicate', label: 'Duplicate…' },
+      { id: 'copy', label: 'Copy JSON' },
+      { id: 'export', label: 'Export JSON' },
       { id: 'delete', label: 'Delete…' },
     ]}
-    onChoose=${(id) => (id === 'edit' ? onEdit() : onDelete())}
+    onChoose=${(id) => actions[id]()}
   />`;
 }
 
-function RuleRow({ rule, index, total, processors, offline, onMove, onSwitch, onEdit, onDelete }) {
+function RuleRow({ rule, index, total, processors, offline, onMove, onSwitch, onEdit, onDuplicate, onDelete }) {
   const label = rule.name || rule.id;
   const summary = ruleSummaryLine(rule, processors);
   return html`<li class="settings-rule" data-off=${rule.enabled ? undefined : ''}>
@@ -72,7 +94,7 @@ function RuleRow({ rule, index, total, processors, offline, onMove, onSwitch, on
           onChange=${(e) => onSwitch(e.currentTarget.checked)}
         />
       </label>
-      <${RuleMenu} label=${label} disabled=${offline} onEdit=${onEdit} onDelete=${onDelete} />
+      <${RuleMenu} rule=${rule} onDuplicate=${onDuplicate} label=${label} disabled=${offline} onEdit=${onEdit} onDelete=${onDelete} />
     </div>
   </li>`;
 }
@@ -169,19 +191,21 @@ export function RulesPanel({ rulesData, offline }) {
               onMove=${(delta) => move(i, delta)}
               onSwitch=${(on) => setOne(r, on)}
               onEdit=${() => setSheet({ editing: r })}
+              onDuplicate=${() => {
+                const name = [...r.name].slice(0, 73).join('') + ' (copy)';
+                setSheet({ start: { title: 'Duplicate rule', document: { ...r, name }, enabled: r.enabled } });
+              }}
               onDelete=${() => setConfirm({ id: r.id, label: r.name || r.id })}
             />`,
           )}
         </ul>
         <div class="rules-add-row">
-          <${Button} icon="plus" className="rules-add" disabled=${offline} onClick=${() => setSheet({ processor: null })}>Add rule</${Button}>
+          <${Button} icon="plus" className="rules-add" disabled=${offline} onClick=${() => setSheet({})}>Add rule</${Button}>
         </div>`
-      : html`<${RuleProcessorGrid}
-          processors=${catalog.processors}
-          error=${catalog.error}
-          onRetry=${catalog.retry}
+      : html`<${RulePicker}
+          catalog=${catalog}
           disabled=${offline}
-          onPick=${(p) => setSheet({ processor: p })}
+          onPick=${(start) => setSheet({ start })}
         />`}
     ${showsCollisionNotice
       ? html`<div class="rules-collision-note">
@@ -194,7 +218,7 @@ export function RulesPanel({ rulesData, offline }) {
       ? html`<${RuleSheet}
           rules=${rules}
           editing=${sheet.editing}
-          processor=${sheet.processor}
+          start=${sheet.start}
           catalog=${catalog}
           onSaved=${saved}
           onClose=${() => setSheet(null)}
