@@ -16,10 +16,6 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 )
 
-// Line retains the SDK's timing provenance (Sung) and syllables. This
-// data stays in the desktop; it never travels to the audio process.
-type Line = lyrics.ResolvedLine
-
 func readLyrics(ctx context.Context, id string, paths []string, language string, catalog func(context.Context, string) (string, error)) []Line {
 	for _, path := range paths {
 		for _, ext := range []string{".ttml", ".lrc"} {

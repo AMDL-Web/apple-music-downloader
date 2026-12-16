@@ -52,3 +52,27 @@ func (p AudioPreferences) Normalized() AudioPreferences {
 func (p AudioPreferences) CacheBytes() int64 {
 	return int64(max(0, p.Normalized().CacheMiB)) << 20
 }
+
+// IsAtmos reports whether quality names one of Apple Music's stereo Dolby Atmos
+// renderings ("atmos-binaural" or "atmos-downmix"). Kept dependency-free so
+// js/wasm UI code does not pull the heavy server-side playback package.
+func IsAtmos(quality string) bool {
+	return quality == "atmos-binaural" || quality == "atmos-downmix"
+}
+
+// AtmosMix returns "headphones" or "speakers" for an Atmos quality or ask string.
+func AtmosMix(quality string) string {
+	switch quality {
+	case "atmos-binaural", "atmos-headphones":
+		return "headphones"
+	case "atmos-downmix", "atmos-speakers":
+		return "speakers"
+	default:
+		return ""
+	}
+}
+
+// IsLosslessCodec reports whether codec is an Apple Music lossless codec.
+func IsLosslessCodec(codec string) bool {
+	return codec == "alac" || codec == "flac"
+}

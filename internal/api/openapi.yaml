@@ -142,6 +142,212 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/player/resolve:
+    post:
+      tags: [Player]
+      summary: Resolve a catalog song into a browser-playable audio stream
+      operationId: resolvePlayerTrack
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlayerResolveRequest'
+      responses:
+        '200':
+          description: Resolved audio stream and format metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerResolveResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Error'
+        '406':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/player/audio/{token}:
+    get:
+      tags: [Player]
+      summary: Stream a previously resolved audio token with byte-range support
+      operationId: streamPlayerAudio
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Full or progressive audio stream.
+          content:
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+            audio/flac:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Byte-range partial audio stream.
+          content:
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+            audio/flac:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/v1/player/songs/{song_id}/lyrics:
+    get:
+      tags: [Player]
+      summary: Read parsed lyrics for a catalog song (local sidecar first, then catalog)
+      operationId: getPlayerLyrics
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: lang
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Resolved lyrics lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lines]
+                properties:
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/player/songs/{song_id}/credits:
+    get:
+      tags: [Player]
+      summary: Resolve artist and album links for a catalog song
+      operationId: getPlayerSongCredits
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: storefront
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Resolved song credits.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artist_id:
+                    type: string
+                  album_id:
+                    type: string
+                  artist_name:
+                    type: string
+                  album_name:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/player/songs/{song_id}/motion:
+    get:
+      tags: [Player]
+      summary: Resolve animated cover HLS master URL for a catalog song
+      operationId: getPlayerSongMotion
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: storefront
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Motion artwork master URL if available.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  motion_artwork_url:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/player/activity:
+    post:
+      tags: [Player]
+      summary: Record an opt-in Apple Music listening history event
+      operationId: recordPlayerActivity
+      responses:
+        '204':
+          description: Activity event accepted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    delete:
+      tags: [Player]
+      summary: Revoke queued listening history reports when the user opts out
+      operationId: revokePlayerActivity
+      responses:
+        '204':
+          description: Pending listening history revoked.
+  /api/v1/player/cache:
+    get:
+      tags: [Player]
+      summary: Read server-side playback cache usage and limit
+      operationId: getPlayerCache
+      responses:
+        '200':
+          description: Playback cache status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerCacheStatus'
+    put:
+      tags: [Player]
+      summary: Update server-side playback cache byte limit
+      operationId: updatePlayerCache
+      responses:
+        '200':
+          description: Updated playback cache status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerCacheStatus'
+    delete:
+      tags: [Player]
+      summary: Clear server-side playback cache without touching downloads
+      operationId: clearPlayerCache
+      responses:
+        '200':
+          description: Cleared playback cache status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerCacheStatus'
   /api/v1/system/wasm:
     get:
       tags: [System]
@@ -8346,3 +8552,66 @@ components:
           description: Compressed transfer size in bytes of the installed WASM bundle when ready.
         error:
           type: string
+    PlayerResolveRequest:
+      type: object
+      required: [song_id]
+      properties:
+        song_id:
+          type: string
+        level:
+          type: string
+        policy:
+          type: string
+        atmos:
+          type: string
+        alac_supported:
+          type: boolean
+        ahead:
+          type: boolean
+        refresh:
+          type: boolean
+    PlayerResolveResponse:
+      type: object
+      required: [token, stream_url, content_type, local, complete, codec]
+      properties:
+        token:
+          type: string
+        stream_url:
+          type: string
+        content_type:
+          type: string
+        local:
+          type: boolean
+        complete:
+          type: boolean
+        codec:
+          type: string
+        bit_depth:
+          type: integer
+        sample_rate:
+          type: integer
+        bitrate:
+          type: integer
+        duration_ms:
+          type: integer
+          format: int64
+        quality:
+          type: string
+        fallback:
+          type: string
+        loudness_gain_db:
+          type: number
+        loudness_peak:
+          type: number
+        has_loudness:
+          type: boolean
+    PlayerCacheStatus:
+      type: object
+      required: [bytes, limit_bytes]
+      properties:
+        bytes:
+          type: integer
+          format: int64
+        limit_bytes:
+          type: integer
+          format: int64

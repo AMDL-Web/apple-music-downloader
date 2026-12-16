@@ -69,6 +69,8 @@ type Deps struct {
 	// Upgrades hosts optional post-backend major-upgrade migration tools
 	// (/api/v1/system/upgrades*). Optional: nil answers an empty list.
 	Upgrades UpgradeService
+	// Player serves browser Wasm playback over /api/v1/player/*. Optional.
+	Player PlayerService
 	// AccountStorefront is the default account's storefront
 	// (internal/media#Downloader.AccountStorefront): POST /lookup reads a
 	// song, album or playlist whose storefront no account serves there, as
@@ -102,8 +104,9 @@ type Server struct {
 	wasmConsole       WASMConsoleService
 	artistCache       *discographyCache
 	hooks             HooksService
-	restart           func()
-	upgrades          UpgradeService
+	restart  func()
+	upgrades UpgradeService
+	player   PlayerService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -161,8 +164,9 @@ func New(deps Deps) (*Server, error) {
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks,
-		restart:         deps.Restart,
-		upgrades:        deps.Upgrades,
+		restart:  deps.Restart,
+		upgrades: deps.Upgrades,
+		player:   deps.Player,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
 		mediaCDNAuto:    newMediaCDNAuto(),
@@ -257,6 +261,16 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/artists/{artist_id}/albums", h(s.artistAlbums)},
 		{http.MethodGet, "/api/v1/albums/{album_id}", h(s.getAlbum)},
 		{http.MethodGet, "/api/v1/playlists/{playlist_id}", h(s.getPlaylist)},
+		{http.MethodPost, "/api/v1/player/resolve", h(s.resolvePlayer)},
+		{http.MethodGet, "/api/v1/player/audio/{token}", h(s.playerAudio)},
+		{http.MethodGet, "/api/v1/player/songs/{song_id}/lyrics", h(s.playerLyrics)},
+		{http.MethodGet, "/api/v1/player/songs/{song_id}/credits", h(s.playerSongCredits)},
+		{http.MethodGet, "/api/v1/player/songs/{song_id}/motion", h(s.playerSongMotion)},
+		{http.MethodPost, "/api/v1/player/activity", h(s.recordPlayerActivity)},
+		{http.MethodDelete, "/api/v1/player/activity", h(s.revokePlayerActivity)},
+		{http.MethodGet, "/api/v1/player/cache", h(s.getPlayerCache)},
+		{http.MethodPut, "/api/v1/player/cache", h(s.updatePlayerCache)},
+		{http.MethodDelete, "/api/v1/player/cache", h(s.clearPlayerCache)},
 		// Records. The literal segments (summary, add, reset, check, pending)
 		// are more specific than {kind}.
 		{http.MethodGet, "/api/v1/library/summary", h(s.librarySummary)},

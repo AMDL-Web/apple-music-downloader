@@ -23,22 +23,6 @@ import (
 	"amdl/internal/server"
 )
 
-const DefaultVolume = 0.65
-
-type Track struct {
-	Entry                           string // local row identity, never sent to the player
-	ID, Title, Artist, Album, Cover string
-	Background, Motion              string
-	ArtistID, AlbumID, Storefront   string
-	Duration                        time.Duration
-}
-
-type (
-	Start   = playeripc.Start
-	Status  = playeripc.Status
-	Command = playeripc.Command
-)
-
 // Library is owned by one embedded backend. A backend restart revokes the
 // entire binding, including already buffered music, before closing the DB.
 type Library struct {

@@ -146,9 +146,11 @@ type Client struct {
 	health             amcore.AccountHealth
 	accountOrder       []string
 	schedulingExcluded []string
-	onSessionExpired   func(accountID string)
-	onDeviceLimit      func(accountID string)
-	onPlaybackChange   func()
+	onSessionExpired    func(accountID string)
+	onDeviceLimit       func(accountID string)
+	onPlaybackChange    func()
+	nextPlaybackSubID   int
+	playbackSubscribers map[int]func()
 
 	remoteMu           sync.RWMutex
 	remoteProbeMu      sync.Mutex
@@ -683,12 +685,43 @@ func (c *Client) SetPlaybackChangeHandler(f func()) {
 	c.stateMu.Unlock()
 }
 
+// AddPlaybackChangeHandler registers an additional listener notified after a
+// scheduling change and returns a function that unregisters it.
+func (c *Client) AddPlaybackChangeHandler(f func()) func() {
+	if c == nil || f == nil {
+		return func() {}
+	}
+	c.stateMu.Lock()
+	if c.playbackSubscribers == nil {
+		c.playbackSubscribers = map[int]func(){}
+	}
+	c.nextPlaybackSubID++
+	id := c.nextPlaybackSubID
+	c.playbackSubscribers[id] = f
+	c.stateMu.Unlock()
+	return func() {
+		c.stateMu.Lock()
+		delete(c.playbackSubscribers, id)
+		c.stateMu.Unlock()
+	}
+}
+
 func (c *Client) playbackChanged() {
 	c.stateMu.RLock()
 	f := c.onPlaybackChange
+	var subs []func()
+	if len(c.playbackSubscribers) > 0 {
+		subs = make([]func(), 0, len(c.playbackSubscribers))
+		for _, sub := range c.playbackSubscribers {
+			subs = append(subs, sub)
+		}
+	}
 	c.stateMu.RUnlock()
 	if f != nil {
 		f()
+	}
+	for _, sub := range subs {
+		sub()
 	}
 }
 
