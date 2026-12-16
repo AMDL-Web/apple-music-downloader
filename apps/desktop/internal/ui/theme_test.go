@@ -316,7 +316,7 @@ func TestScrollbarFadeDoesNotCallSetTheme(t *testing.T) {
 	tt.SetReduceMotion(true)
 	a.GoSettings("quality")
 	tt.Frame()
-	run(func() bool { return a.Store.Config.Values != nil })
+	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Config.Values != nil })
 	settleTester(tt)
 
 	appliedBefore := a.appliedThemes[a.uiCtx()]

@@ -14,15 +14,44 @@ import (
 	"amdl/internal/format"
 )
 
+var statusBoardOrder = []string{"server", "account", "quality", "files", "jobs", "library_sync", "hooks", "logging"}
+
+func statusBoardSpan(id string, cols int, narrow bool) int {
+	switch {
+	case cols == 4:
+		switch id {
+		case "server", "account", "hooks", "logging":
+			return 2
+		}
+	case narrow && (id == "server" || id == "account"):
+		// Side by side, the server's word would be cut short.
+		return 2
+	}
+	return 1
+}
+
+func statusBoardSkeletonHeight(id string) float32 {
+	switch id {
+	case "server", "account":
+		return 180
+	case "hooks", "logging":
+		return 177
+	default:
+		return 166
+	}
+}
+
 // statusBoard is Settings' first page: one tile per domain of the backend,
 // each opening its section, as the web console's board. Each card owns its own
 // domain-scoped Memo so updating one metric never rebuilds sibling cards.
 func (a *App) statusBoard(widthFn func() float32) {
+	c := ui.Current()
 	sv := &a.Store.Server
 	type boardLayoutKey struct {
-		ready  bool
-		cols   int
-		narrow bool
+		ready        bool
+		cols         int
+		narrow       bool
+		reduceMotion bool
 	}
 	ui.DynamicOn(func() boardLayoutKey {
 		_ = a.sig.revServer.Get()
@@ -32,36 +61,43 @@ func (a *App) statusBoard(widthFn func() float32) {
 		if width >= 960 {
 			cols = 4
 		}
+		ready := !sv.Read.IsZero()
 		return boardLayoutKey{
-			ready:  !sv.Read.IsZero(),
-			cols:   cols,
-			narrow: width < 780,
+			ready:        ready,
+			cols:         cols,
+			narrow:       width < 780,
+			reduceMotion: !ready && c.Preferences().ReduceMotion,
 		}
 	}, func(lk boardLayoutKey) {
 		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(14)).Children(func() {
 			if !lk.ready {
-				// Grid cells size themselves: skeleton's full width would
-				// overflow them.
-				pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				for i := range 8 {
-					ui.Box().Key(i).Style(
-						style.Height(148), style.Radius(radiusCard), style.Background(adaptiveInk.Track),
-						ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
-					)
+				// Match the real bento grid's column spans and row heights so
+				// slow WAN backends do not jump sibling sections on load.
+				var pulse *ui.Animated
+				if !lk.reduceMotion {
+					pulse = ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
+				}
+				for _, id := range statusBoardOrder {
+					attrs := []style.Attr{
+						style.Height(statusBoardSkeletonHeight(id)),
+						style.Radius(radiusCard),
+						style.Background(adaptiveInk.Track),
+					}
+					if pulse != nil {
+						attrs = append(attrs, ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }))
+					} else {
+						attrs = append(attrs, style.Opacity(0.75))
+					}
+					if span := statusBoardSpan(id, lk.cols, lk.narrow); span > 1 {
+						attrs = append(attrs, style.ColumnSpan(span))
+					}
+					ui.Box().Key("skel-" + id).Style(attrs...)
 				}
 				return
 			}
-			wide := map[string]int{"server": 2, "account": 2, "hooks": 2, "logging": 2}
-			for _, domainID := range []string{"server", "account", "quality", "files", "jobs", "library_sync", "hooks", "logging"} {
+			for _, domainID := range statusBoardOrder {
 				id := domainID
-				span := 1
-				switch {
-				case lk.cols == 4:
-					span = max(1, wide[id])
-				case lk.narrow && (id == "server" || id == "account"):
-					// Side by side, the server's word would be cut short.
-					span = 2
-				}
+				span := statusBoardSpan(id, lk.cols, lk.narrow)
 				el := a.domainCard(id, span)
 				el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Raise2))).OnClick(func() {
 					a.showSection(id)

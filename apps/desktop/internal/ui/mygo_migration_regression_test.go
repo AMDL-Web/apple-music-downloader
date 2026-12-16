@@ -693,7 +693,7 @@ func TestMyGoMigrationLiveLocaleSwitchUpdatesMountedViews(t *testing.T) {
 
 	// Mounted Settings view: en -> zh-Hans -> en.
 	a.GoSettings("quality")
-	run(func() bool { return a.Store.Config.Values != nil })
+	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Config.Values != nil })
 	setTestLocale(t, "en")
 	a.ClearTextCache()
 	tt.SetLocale("en")
