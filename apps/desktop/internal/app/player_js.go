@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ type prefetchedTrack struct {
 	displayIndex int
 	songID       string
 	stream       playeripc.Stream
+	preferRemote bool
 	res          client.PlayerResolveResponse
 }
 
@@ -50,13 +52,12 @@ type webSession struct {
 	ended           bool
 	failure         string
 	wantPlaying     bool
-	pendingSeek     float64
-	hasPendingSeek  bool
 	crossfadeSec    int
 	crossfading     bool
 	crossfadeCancel context.CancelFunc
 	trackSeq        uint64
 	trackCancel     context.CancelFunc
+	streamCancel    context.CancelFunc
 	lyricsSeq       uint64
 	lyricsCancel    context.CancelFunc
 	prefetchSeq     uint64
@@ -96,7 +97,9 @@ func (a *App) initPlayer() {
 	})
 	p := appui.NewPlayback(true)
 	p.HideInstall = true
+	p.HideCache = true
 	p.HideOutputDevice = !a.player.engine.SupportsSinkID()
+	p.RemoteSource.Set(true)
 	p.Configure = a.configurePlayer
 	p.Inspect = a.inspectPlayer
 	p.Play = a.play
@@ -162,6 +165,10 @@ func (s *webSession) close() {
 		s.trackCancel()
 		s.trackCancel = nil
 	}
+	if s.streamCancel != nil {
+		s.streamCancel()
+		s.streamCancel = nil
+	}
 	if s.lyricsCancel != nil {
 		s.lyricsCancel()
 		s.lyricsCancel = nil
@@ -181,12 +188,14 @@ func (s *webSession) close() {
 
 func (a *App) play(queue []listening.Track, start listening.Start) {
 	p := a.view.Player
-	c := a.store.Client()
-	if start.Index < 0 || start.Index >= len(queue) || c == nil || p == nil || !p.Enabled() || a.quitting || a.player.engine == nil {
+	if p == nil || !p.Enabled() || a.quitting || a.store.Client() == nil || a.player.engine == nil {
 		return
 	}
-	// Unlock Web Audio synchronously inside the user's click/key gesture before
-	// any asynchronous resolve call runs.
+	if start.Index < 0 || start.Index >= len(queue) {
+		return
+	}
+
+	// Synchronously unlock AudioContext inside the browser user-gesture call stack.
 	a.player.engine.Unlock()
 
 	if old := a.player.session; old != nil {
@@ -197,8 +206,11 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	a.player.engine.StopAll()
 
 	prefs := a.settings.AudioPreferences.Normalized()
-	start.Volume = a.playerVolume()
 	start.AudioPreferences = prefs
+	start.Volume = a.playerVolume()
+	for _, t := range queue {
+		start.IDs = append(start.IDs, t.ID)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	a.player.sequence++
@@ -208,25 +220,31 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		cancel:       cancel,
 		queue:        append([]listening.Track(nil), queue...),
 		order:        playeripc.QueueOrder{Repeat: start.Repeat},
-		activeSlot:   0,
-		wantPlaying:  true,
 		crossfadeSec: prefs.CrossfadeSeconds,
+		wantPlaying:  true,
 		tickStop:     make(chan struct{}),
 	}
-	s.order.Reorder(len(s.queue), start.Index, start.Shuffle)
+	s.order.Reorder(len(queue), start.Index, start.Shuffle)
 	s.displayIndex = s.order.IndexOf(start.Index)
+	if s.displayIndex < 0 {
+		s.displayIndex = 0
+	}
 	a.player.session = s
 
-	p.Begin(s.queue, start)
-	if a.player.off == nil {
+	p.Begin(queue, start)
+	if a.player.off == nil && a.headless == nil {
 		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
 	}
+	if a.player.off != nil {
+		updateMedia(p, listening.Status{}, p.State.Peek())
+	}
+
+	a.startWebTick(s)
 	a.pushWebPlayerStatus(true)
-	a.startSessionTicker(s)
 	a.startTrack(s, s.displayIndex, true, false)
 }
 
-func (a *App) startSessionTicker(s *webSession) {
+func (a *App) startWebTick(s *webSession) {
 	stop := s.tickStop
 	go func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
@@ -240,8 +258,10 @@ func (a *App) startSessionTicker(s *webSession) {
 					if a.player.session != s || a.quitting {
 						return
 					}
-					a.maybeStartCrossfade(s)
-					a.pushWebPlayerStatus(false)
+					if s.playing || s.loading {
+						a.maybeStartCrossfade(s)
+						a.pushWebPlayerStatus(false)
+					}
 				})
 			}
 		}
@@ -249,6 +269,9 @@ func (a *App) startSessionTicker(s *webSession) {
 }
 
 func (a *App) currentTrack(s *webSession) (listening.Track, bool) {
+	if s == nil {
+		return listening.Track{}, false
+	}
 	occ := s.order.Occurrence(s.displayIndex)
 	if occ < 0 || occ >= len(s.queue) {
 		return listening.Track{}, false
@@ -256,51 +279,72 @@ func (a *App) currentTrack(s *webSession) (listening.Track, bool) {
 	return s.queue[occ], true
 }
 
+func (a *App) usesPCMPipeline(res client.PlayerResolveResponse) bool {
+	if res.Mode == "direct" {
+		return true
+	}
+	return strings.EqualFold(res.Codec, "alac") && !a.player.engine.SupportsALAC()
+}
+
 func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh bool) {
+	if s == nil || a.player.session != s || a.quitting {
+		return
+	}
+	occ := s.order.Occurrence(displayIndex)
+	if occ < 0 || occ >= len(s.queue) {
+		return
+	}
+	track := s.queue[occ]
+
 	if s.trackCancel != nil {
 		s.trackCancel()
 		s.trackCancel = nil
 	}
-	if s.lyricsCancel != nil {
-		s.lyricsCancel()
-		s.lyricsCancel = nil
+	if s.streamCancel != nil {
+		s.streamCancel()
+		s.streamCancel = nil
 	}
 	if s.crossfadeCancel != nil {
 		s.crossfadeCancel()
 		s.crossfadeCancel = nil
+		s.crossfading = false
 	}
-	s.crossfading = false
+	a.player.engine.StopAll()
+
 	s.displayIndex = displayIndex
+	s.activeLoaded = false
+	s.activeMeta = client.PlayerResolveResponse{}
 	s.loading = true
 	s.playing = false
 	s.ended = false
 	s.failure = ""
-	s.activeLoaded = false
-	s.activeMeta = client.PlayerResolveResponse{}
-	s.hasPendingSeek = false
 	s.wantPlaying = autoplay
+	s.lastReportedPos = 0
 
-	track, ok := a.currentTrack(s)
-	if !ok {
-		a.stopPlayback()
-		return
-	}
-	a.player.engine.StopAll()
-	a.pushWebPlayerStatus(false)
-
-	// Consume matching prefetch immediately if available and settings unchanged.
 	prefs := a.settings.AudioPreferences.Normalized()
-	if !refresh && s.prefetch != nil && s.prefetch.songID == track.ID && s.prefetch.stream == prefs.Stream {
-		pf := s.prefetch
+	streamPref := prefs.Stream
+
+	// Reuse prefetched control-plane manifest + keys if they match.
+	if !refresh && s.prefetch != nil &&
+		s.prefetch.displayIndex == displayIndex &&
+		s.prefetch.songID == track.ID &&
+		s.prefetch.stream == streamPref &&
+		s.prefetch.preferRemote == prefs.PreferRemoteSource {
+		pre := s.prefetch
 		s.prefetch = nil
-		a.activateResolvedTrack(s, track, pf.res, autoplay)
+		a.activateResolved(s, pre.res, 0, autoplay)
+		a.fetchLyrics(s, track.ID)
+		a.schedulePrefetch(s)
 		return
 	}
+	s.prefetch = nil
+	a.pushWebPlayerStatus(false)
+	a.fetchLyrics(s, track.ID)
 
 	c := a.store.Client()
 	if c == nil {
 		s.loading = false
-		s.failure = "network"
+		s.failure = "play"
 		a.pushWebPlayerStatus(false)
 		return
 	}
@@ -309,12 +353,12 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	tctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
 	s.trackCancel = cancel
 	req := client.PlayerResolveRequest{
-		SongID:        track.ID,
-		Level:         prefs.Stream.Level,
-		Policy:        prefs.Stream.Policy,
-		Atmos:         prefs.Stream.Atmos,
-		ALACSupported: a.player.engine.ALACSupported(),
-		Refresh:       refresh,
+		SongID:       track.ID,
+		Level:        streamPref.Level,
+		Policy:       streamPref.Policy,
+		Atmos:        streamPref.Atmos,
+		PreferRemote: prefs.PreferRemoteSource,
+		Refresh:      refresh,
 	}
 	go func() {
 		defer cancel()
@@ -324,7 +368,7 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 				return
 			}
 			cur, ok := a.currentTrack(s)
-			if !ok || cur.ID != track.ID || s.displayIndex != displayIndex {
+			if !ok || cur.ID != track.ID {
 				return
 			}
 			if err != nil {
@@ -334,26 +378,111 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 				a.pushWebPlayerStatus(false)
 				return
 			}
-			a.activateResolvedTrack(s, track, res, s.wantPlaying)
+			a.activateResolved(s, res, 0, autoplay)
+			a.schedulePrefetch(s)
 		})
 	}()
 }
 
-func (a *App) activateResolvedTrack(s *webSession, track listening.Track, res client.PlayerResolveResponse, autoplay bool) {
+func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, startSec float64, autoplay bool) {
 	c := a.store.Client()
 	if c == nil || a.player.engine == nil {
 		return
 	}
+	if s.streamCancel != nil {
+		s.streamCancel()
+		s.streamCancel = nil
+	}
 	s.activeMeta = res
 	s.activeLoaded = true
 	s.loading = true
+	s.ended = false
 	s.failure = ""
 	gain := soundCheckLinearGain(res.LoudnessGainDB, res.LoudnessPeak, res.HasLoudness, a.settings.SoundCheck)
-	streamURL := c.PlayerStreamURL(res.StreamURL)
-	s.activeGen = a.player.engine.Load(s.activeSlot, streamURL, a.playerVolume(), gain, autoplay)
+
+	if a.usesPCMPipeline(res) {
+		slot := s.activeSlot
+		gen := a.player.engine.BeginPCM(slot, startSec, a.playerVolume(), gain, autoplay)
+		s.activeGen = gen
+		streamCtx, cancel := context.WithCancel(s.ctx)
+		s.streamCancel = cancel
+		a.launchPCMStream(s, streamCtx, slot, gen, res, startSec)
+		a.pushWebPlayerStatus(false)
+		return
+	}
+
+	u := c.PlayerStreamURL(res.StreamURL)
+	s.activeGen = a.player.engine.Load(s.activeSlot, u, a.playerVolume(), gain, autoplay)
+	if startSec > 0 {
+		a.player.engine.SeekMedia(s.activeSlot, startSec)
+	}
 	a.pushWebPlayerStatus(false)
-	a.fetchLyrics(s, track.ID)
-	a.schedulePrefetch(s)
+}
+
+func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen uint64, res client.PlayerResolveResponse, startSec float64) {
+	c := a.store.Client()
+	engine := a.player.engine
+	if c == nil || engine == nil {
+		return
+	}
+	songID := ""
+	if cur, ok := a.currentTrack(s); ok {
+		songID = cur.ID
+	}
+	prefs := a.settings.AudioPreferences.Normalized()
+	go func() {
+		var err error
+		if res.Mode == "direct" {
+			var proxyBase func(string) string
+			if res.ProxyURL != "" {
+				proxyBase = func(targetURL string) string {
+					return c.PlayerProxyURL(res.ProxyURL, targetURL)
+				}
+			}
+			err = streamDirectTrack(ctx, engine, slot, gen, res, proxyBase, startSec, directStreamCallbacks{
+				onLoudness: func(gainDB, peak float64) {
+					a.postNoSync(func() {
+						if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
+							return
+						}
+						s.activeMeta.LoudnessGainDB = gainDB
+						s.activeMeta.LoudnessPeak = peak
+						s.activeMeta.HasLoudness = true
+						g := soundCheckLinearGain(gainDB, peak, true, a.settings.SoundCheck)
+						engine.SetGain(slot, a.playerVolume(), g)
+					})
+				},
+				onRefreshKeys: func(rctx context.Context) ([]client.PlayerKeyMaterial, error) {
+					freshRes, rerr := c.ResolvePlayer(rctx, client.PlayerResolveRequest{
+						SongID:       songID,
+						Level:        prefs.Stream.Level,
+						Policy:       prefs.Stream.Policy,
+						Atmos:        prefs.Stream.Atmos,
+						PreferRemote: true,
+						Refresh:      true,
+					})
+					if rerr != nil {
+						return nil, rerr
+					}
+					return freshRes.Keys, nil
+				},
+			})
+		} else {
+			audioURL := c.PlayerStreamURL(res.StreamURL)
+			err = streamLocalALAC(ctx, engine, slot, gen, audioURL, startSec)
+		}
+		if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			a.postNoSync(func() {
+				if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
+					return
+				}
+				s.loading = false
+				s.playing = false
+				s.failure = "play"
+				a.pushWebPlayerStatus(false)
+			})
+		}
+	}()
 }
 
 func (a *App) fetchLyrics(s *webSession, songID string) {
@@ -395,7 +524,6 @@ func (a *App) schedulePrefetch(s *webSession) {
 	}
 	nextDisplay := s.order.AutoNext(s.displayIndex)
 	if nextDisplay < 0 || nextDisplay == s.displayIndex {
-		s.prefetch = nil
 		return
 	}
 	occ := s.order.Occurrence(nextDisplay)
@@ -404,8 +532,12 @@ func (a *App) schedulePrefetch(s *webSession) {
 	}
 	nextTrack := s.queue[occ]
 	prefs := a.settings.AudioPreferences.Normalized()
-	if s.prefetch != nil && s.prefetch.songID == nextTrack.ID && s.prefetch.stream == prefs.Stream {
-		s.prefetch.displayIndex = nextDisplay
+	streamPref := prefs.Stream
+	if s.prefetch != nil &&
+		s.prefetch.displayIndex == nextDisplay &&
+		s.prefetch.songID == nextTrack.ID &&
+		s.prefetch.stream == streamPref &&
+		s.prefetch.preferRemote == prefs.PreferRemoteSource {
 		return
 	}
 	c := a.store.Client()
@@ -417,12 +549,12 @@ func (a *App) schedulePrefetch(s *webSession) {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	s.prefetchCancel = cancel
 	req := client.PlayerResolveRequest{
-		SongID:        nextTrack.ID,
-		Level:         prefs.Stream.Level,
-		Policy:        prefs.Stream.Policy,
-		Atmos:         prefs.Stream.Atmos,
-		ALACSupported: a.player.engine.ALACSupported(),
-		Ahead:         true,
+		SongID:       nextTrack.ID,
+		Level:        streamPref.Level,
+		Policy:       streamPref.Policy,
+		Atmos:        streamPref.Atmos,
+		PreferRemote: prefs.PreferRemoteSource,
+		Ahead:        true,
 	}
 	go func() {
 		defer cancel()
@@ -437,7 +569,8 @@ func (a *App) schedulePrefetch(s *webSession) {
 			s.prefetch = &prefetchedTrack{
 				displayIndex: nextDisplay,
 				songID:       nextTrack.ID,
-				stream:       prefs.Stream,
+				stream:       streamPref,
+				preferRemote: prefs.PreferRemoteSource,
 				res:          res,
 			}
 		})
@@ -445,68 +578,83 @@ func (a *App) schedulePrefetch(s *webSession) {
 }
 
 func (a *App) maybeStartCrossfade(s *webSession) {
-	if s.crossfadeSec <= 0 || s.crossfading || !s.playing || s.loading || a.player.engine == nil {
+	if s == nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil {
 		return
 	}
-	if s.order.Repeat == playeripc.RepeatOne || s.prefetch == nil {
-		return
-	}
-	nextDisplay := s.order.AutoNext(s.displayIndex)
-	if nextDisplay < 0 || nextDisplay == s.displayIndex || s.prefetch.displayIndex != nextDisplay {
-		return
-	}
-	dur := a.effectiveDuration(s)
+	dur := a.effectiveDurationSec(s)
 	pos := a.player.engine.Position(s.activeSlot)
-	cf := float64(s.crossfadeSec)
-	if dur <= cf*2 || pos <= 0 || dur-pos > cf {
+	if dur <= float64(s.crossfadeSec)+1.5 || pos <= 0 {
 		return
 	}
-	c := a.store.Client()
-	if c == nil {
+	remaining := dur - pos
+	if remaining > float64(s.crossfadeSec) || remaining < 0.25 {
+		return
+	}
+	pre := s.prefetch
+	nextDisplay := s.order.AutoNext(s.displayIndex)
+	if nextDisplay != pre.displayIndex {
 		return
 	}
 	occ := s.order.Occurrence(nextDisplay)
 	if occ < 0 || occ >= len(s.queue) {
 		return
 	}
+	c := a.store.Client()
+	if c == nil {
+		return
+	}
 	nextTrack := s.queue[occ]
-	pf := s.prefetch
+	fromSlot := s.activeSlot
+	toSlot := 1 - fromSlot
 	s.prefetch = nil
-
-	oldSlot := s.activeSlot
-	newSlot := 1 - oldSlot
-	a.finishHistoryOnStop(s, 0)
-
 	s.crossfading = true
+
+	gain := soundCheckLinearGain(pre.res.LoudnessGainDB, pre.res.LoudnessPeak, pre.res.HasLoudness, a.settings.SoundCheck)
+	if s.streamCancel != nil {
+		s.streamCancel()
+		s.streamCancel = nil
+	}
+	var toGen uint64
+	if a.usesPCMPipeline(pre.res) {
+		toGen = a.player.engine.BeginPCM(toSlot, 0, 0, gain, false)
+		streamCtx, cancel := context.WithCancel(s.ctx)
+		s.streamCancel = cancel
+		a.launchPCMStream(s, streamCtx, toSlot, toGen, pre.res, 0)
+	} else {
+		u := c.PlayerStreamURL(pre.res.StreamURL)
+		toGen = a.player.engine.Load(toSlot, u, 0, gain, false)
+	}
+
+	fadeSec := remaining
+	a.player.engine.Crossfade(fromSlot, toSlot, fadeSec, a.playerVolume(), gain)
+
+	a.finishHistoryOnStop(s, 0)
 	s.displayIndex = nextDisplay
-	s.activeSlot = newSlot
-	s.activeMeta = pf.res
+	s.activeSlot = toSlot
+	s.activeGen = toGen
+	s.activeMeta = pre.res
 	s.activeLoaded = true
 	s.loading = false
 	s.playing = true
 	s.ended = false
 	s.failure = ""
 
-	gain := soundCheckLinearGain(pf.res.LoudnessGainDB, pf.res.LoudnessPeak, pf.res.HasLoudness, a.settings.SoundCheck)
-	streamURL := c.PlayerStreamURL(pf.res.StreamURL)
-	s.activeGen = a.player.engine.Load(newSlot, streamURL, a.playerVolume(), gain, false)
-	a.player.engine.Crossfade(oldSlot, newSlot, cf, a.playerVolume(), gain)
-
-	cfCtx, cfCancel := context.WithCancel(s.ctx)
-	s.crossfadeCancel = cfCancel
+	cfCtx, cancel := context.WithCancel(s.ctx)
+	s.crossfadeCancel = cancel
 	go func() {
-		timer := time.NewTimer(time.Duration(cf*float64(time.Second)) + 150*time.Millisecond)
+		defer cancel()
+		timer := time.NewTimer(time.Duration(fadeSec*float64(time.Second)) + 150*time.Millisecond)
 		defer timer.Stop()
 		select {
 		case <-cfCtx.Done():
 			return
 		case <-timer.C:
 			a.postNoSync(func() {
-				if a.player.session != s || cfCtx.Err() != nil {
+				if a.player.session != s || a.quitting {
 					return
 				}
-				if a.player.engine != nil {
-					a.player.engine.StopSlot(oldSlot)
+				if s.activeSlot != fromSlot {
+					a.player.engine.StopSlot(fromSlot)
 				}
 				s.crossfading = false
 			})
@@ -526,14 +674,6 @@ func (a *App) handleAudioEvent(ev audioEvent) {
 	}
 	switch ev.kind {
 	case audioEvtLoadedMeta:
-		if s.hasPendingSeek {
-			target := s.pendingSeek
-			s.hasPendingSeek = false
-			a.player.engine.Seek(s.activeSlot, target)
-			if s.wantPlaying {
-				a.player.engine.Resume(s.activeSlot)
-			}
-		}
 		a.pushWebPlayerStatus(false)
 	case audioEvtPlaying:
 		wasPlaying := s.playing
@@ -573,8 +713,7 @@ func (a *App) handleAudioEvent(ev audioEvent) {
 			return
 		}
 		if nextDisplay == s.displayIndex {
-			a.player.engine.Seek(s.activeSlot, 0)
-			a.player.engine.Resume(s.activeSlot)
+			a.seekSession(s, 0)
 			return
 		}
 		a.startTrack(s, nextDisplay, true, false)
@@ -616,8 +755,9 @@ func (a *App) sendPlayer(action string, value float64) {
 	case "resume":
 		s.wantPlaying = true
 		if s.ended {
-			a.player.engine.Seek(s.activeSlot, 0)
 			s.ended = false
+			a.seekSession(s, 0)
+			return
 		}
 		if !s.activeLoaded && !s.loading {
 			a.startTrack(s, s.displayIndex, true, false)
@@ -669,29 +809,11 @@ func (a *App) seekSession(s *webSession, targetSec float64) {
 		targetSec = 0
 	}
 	fromPos := time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
-	if s.activeLoaded && !s.activeMeta.Complete {
-		seekableEnd := a.player.engine.SeekableEnd(s.activeSlot)
-		if targetSec > seekableEnd+0.25 {
-			c := a.store.Client()
-			if c != nil {
-				u := c.PlayerStreamURL(s.activeMeta.StreamURL)
-				if strings.Contains(u, "?") {
-					u += "&complete=1"
-				} else {
-					u += "?complete=1"
-				}
-				s.activeMeta.Complete = true
-				s.hasPendingSeek = true
-				s.pendingSeek = targetSec
-				s.loading = true
-				gain := soundCheckLinearGain(s.activeMeta.LoudnessGainDB, s.activeMeta.LoudnessPeak, s.activeMeta.HasLoudness, a.settings.SoundCheck)
-				s.activeGen = a.player.engine.Load(s.activeSlot, u, a.playerVolume(), gain, false)
-				a.pushWebPlayerStatus(false)
-				return
-			}
-		}
+	if s.activeLoaded && a.usesPCMPipeline(s.activeMeta) {
+		a.activateResolved(s, s.activeMeta, targetSec, s.wantPlaying)
+	} else {
+		a.player.engine.SeekMedia(s.activeSlot, targetSec)
 	}
-	a.player.engine.Seek(s.activeSlot, targetSec)
 	if tr, ok := a.currentTrack(s); ok {
 		a.recordHistorySeek(s, tr, fromPos, time.Duration(targetSec*float64(time.Second)))
 	}
@@ -724,7 +846,7 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 			gain := soundCheckLinearGain(s.activeMeta.LoudnessGainDB, s.activeMeta.LoudnessPeak, s.activeMeta.HasLoudness, prefs.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, a.playerVolume(), gain)
 		}
-		if s.prefetch != nil && s.prefetch.stream != prefs.Stream {
+		if s.prefetch != nil && (s.prefetch.stream != prefs.Stream || s.prefetch.preferRemote != prefs.PreferRemoteSource) {
 			s.prefetch = nil
 			a.schedulePrefetch(s)
 		}
@@ -733,60 +855,19 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 
 func (a *App) inspectPlayer(action string) {
 	p := a.view.Player
-	c := a.store.Client()
-	if p == nil || c == nil || a.quitting {
+	if p == nil || a.quitting || a.player.engine == nil || !a.player.engine.SupportsSinkID() {
 		return
 	}
 	p.Inspecting.Set(true)
-	limitBytes := a.settings.AudioPreferences.CacheBytes()
-
-	doneCache := make(chan struct {
-		st  client.PlayerCacheStatus
-		err error
-	}, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		var (
-			st  client.PlayerCacheStatus
-			err error
-		)
-		switch action {
-		case "clear":
-			st, err = c.ClearPlayerCache(ctx)
-		case "limit":
-			st, err = c.SetPlayerCacheLimit(ctx, limitBytes)
-		default:
-			st, err = c.PlayerCache(ctx)
-		}
-		doneCache <- struct {
-			st  client.PlayerCacheStatus
-			err error
-		}{st, err}
-	}()
-
-	finish := func(devices []playeripc.Device, devErr bool) {
-		go func() {
-			res := <-doneCache
-			a.postNoSync(func() {
-				if a.quitting {
-					return
-				}
-				p.Inspecting.Set(false)
-				p.Details.Set(&playeripc.Details{
-					Devices:     devices,
-					DeviceError: devErr,
-					CacheBytes:  res.st.Bytes,
-					CacheError:  res.err != nil,
-				})
-			})
-		}()
-	}
-	if a.player.engine != nil && a.player.engine.SupportsSinkID() {
-		a.player.engine.EnumerateOutputs(finish)
-	} else {
-		finish(nil, false)
-	}
+	a.player.engine.EnumerateOutputDevices(func(devices []playeripc.Device) {
+		a.postNoSync(func() {
+			if a.quitting {
+				return
+			}
+			p.Details.Set(&playeripc.Details{Devices: devices})
+			p.Inspecting.Set(false)
+		})
+	})
 }
 
 func (a *App) webSongCredits(ctx context.Context, t listening.Track) listening.Track {
@@ -794,39 +875,46 @@ func (a *App) webSongCredits(ctx context.Context, t listening.Track) listening.T
 	if c == nil || !ampapi.IsCatalogID(t.ID) {
 		return t
 	}
-	got, err := c.PlayerSongCredits(ctx, t.Storefront, t.ID)
+	tctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	cr, err := c.PlayerSongCredits(tctx, t.Storefront, t.ID)
 	if err != nil {
 		return t
 	}
-	if !ampapi.IsCatalogID(t.ArtistID) {
-		t.ArtistID = got.ArtistID
+	if !ampapi.IsCatalogID(t.ArtistID) && ampapi.IsCatalogID(cr.ArtistID) {
+		t.ArtistID = cr.ArtistID
 	}
-	if !ampapi.IsCatalogID(t.AlbumID) {
-		t.AlbumID = got.AlbumID
+	if !ampapi.IsCatalogID(t.AlbumID) && ampapi.IsCatalogID(cr.AlbumID) {
+		t.AlbumID = cr.AlbumID
 	}
-	if t.Artist == "" {
-		t.Artist = got.ArtistName
+	if t.Artist == "" && cr.ArtistName != "" {
+		t.Artist = cr.ArtistName
 	}
-	if t.Album == "" {
-		t.Album = got.AlbumName
+	if t.Album == "" && cr.AlbumName != "" {
+		t.Album = cr.AlbumName
 	}
 	return t
 }
 
-func (a *App) webSongMotion(ctx context.Context, storefront, id string) string {
+func (a *App) webSongMotion(ctx context.Context, storefront, songID string) string {
 	c := a.store.Client()
-	if c == nil || !ampapi.IsCatalogID(id) {
+	if c == nil || !ampapi.IsCatalogID(songID) {
 		return ""
 	}
-	master, err := c.PlayerSongMotion(ctx, storefront, id)
+	tctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	master, err := c.PlayerSongMotion(tctx, storefront, songID)
 	if err != nil {
 		return ""
 	}
 	return master
 }
 
-func (a *App) effectiveDuration(s *webSession) float64 {
-	if a.player.engine != nil {
+func (a *App) effectiveDurationSec(s *webSession) float64 {
+	if s == nil {
+		return 0
+	}
+	if a.player.engine != nil && s.activeLoaded {
 		if d := a.player.engine.Duration(s.activeSlot); d > 0 {
 			return d
 		}
@@ -841,9 +929,9 @@ func (a *App) effectiveDuration(s *webSession) float64 {
 }
 
 func (a *App) pushWebPlayerStatus(includeOrder bool) {
-	p := a.view.Player
 	s := a.player.session
-	if p == nil || s == nil {
+	p := a.view.Player
+	if s == nil || p == nil {
 		return
 	}
 	tr, ok := a.currentTrack(s)
@@ -853,10 +941,12 @@ func (a *App) pushWebPlayerStatus(includeOrder bool) {
 	var pos time.Duration
 	if a.player.engine != nil && s.activeLoaded {
 		pos = time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
+		s.lastReportedPos = pos
 	}
-	dur := time.Duration(a.effectiveDuration(s) * float64(time.Second))
-	s.lastReportedPos = pos
-
+	dur := time.Duration(a.effectiveDurationSec(s) * float64(time.Second))
+	if pos > dur && dur > 0 {
+		pos = dur
+	}
 	st := listening.Status{
 		ID:                tr.ID,
 		Index:             s.displayIndex,
@@ -864,77 +954,49 @@ func (a *App) pushWebPlayerStatus(includeOrder bool) {
 		Loading:           s.loading,
 		Ended:             s.ended,
 		Failure:           s.failure,
-		Local:             s.activeMeta.Local,
-		Codec:             s.activeMeta.Codec,
-		DeviceUnavailable: a.player.deviceUnavailable,
 		Position:          pos,
 		Duration:          dur,
 		Volume:            a.playerVolume(),
 		Shuffle:           s.order.Shuffle,
 		Repeat:            s.order.Repeat,
-	}
-	if s.activeMeta.Codec != "" {
-		st.Signal = playeripc.Signal{
-			Bitrate:    s.activeMeta.Bitrate,
+		Local:             s.activeMeta.Local,
+		Codec:             s.activeMeta.Codec,
+		DeviceUnavailable: a.player.deviceUnavailable,
+		Signal: playeripc.Signal{
+			Quality:    s.activeMeta.Quality,
 			BitDepth:   s.activeMeta.BitDepth,
 			SampleRate: s.activeMeta.SampleRate,
-			Quality:    s.activeMeta.Quality,
-			Fallback:   s.activeMeta.Fallback,
-		}
+			Bitrate:    s.activeMeta.Bitrate,
+			Fallback:   s.activeMeta.FallbackReason,
+		},
 	}
 	if includeOrder {
 		st.Order = append([]int(nil), s.order.Order...)
 	}
-	before := p.State.Peek()
+	prev := p.State.Peek()
 	p.Update(st)
 	if a.player.off != nil {
-		updateMedia(p, before, st)
+		updateMedia(p, prev, p.State.Peek())
 	}
 }
 
 func (a *App) recordHistoryStart(s *webSession, tr listening.Track, pos time.Duration, resumed bool) {
-	if !a.settings.ListeningHistory {
+	if !a.settings.ListeningHistory || s == nil || s.activeMeta.Local || !ampapi.IsCatalogID(tr.ID) {
 		return
 	}
 	c := a.store.Client()
-	if c == nil || !ampapi.IsCatalogID(tr.ID) {
+	if c == nil {
 		return
 	}
 	s.historyActiveID = tr.ID
-	durMS := int64(a.effectiveDuration(s) * 1000)
 	ev := client.PlayerActivityEvent{
 		Kind:       "start",
 		SongID:     tr.ID,
 		PositionMS: pos.Milliseconds(),
-		DurationMS: durMS,
-		Repeat:     s.order.Repeat,
-		Shuffle:    s.order.Shuffle,
+		DurationMS: int64(a.effectiveDurationSec(s) * 1000),
 		Resumed:    resumed,
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.RecordPlayerActivity(ctx, ev)
-	}()
-}
-
-func (a *App) finishHistoryOnStop(s *webSession, reason int) {
-	if !a.settings.ListeningHistory || s.historyActiveID == "" {
-		s.historyActiveID = ""
-		return
-	}
-	c := a.store.Client()
-	id := s.historyActiveID
-	s.historyActiveID = ""
-	if c == nil {
-		return
-	}
-	ev := client.PlayerActivityEvent{
-		Kind:       "end",
-		SongID:     id,
-		PositionMS: s.lastReportedPos.Milliseconds(),
-		DurationMS: int64(a.effectiveDuration(s) * 1000),
-		Reason:     reason,
+		Shuffle:    s.order.Shuffle,
+		Repeat:     s.order.Repeat,
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -944,7 +1006,7 @@ func (a *App) finishHistoryOnStop(s *webSession, reason int) {
 }
 
 func (a *App) recordHistorySeek(s *webSession, tr listening.Track, from, to time.Duration) {
-	if !a.settings.ListeningHistory || s.historyActiveID != tr.ID {
+	if !a.settings.ListeningHistory || s == nil || s.activeMeta.Local || s.historyActiveID != tr.ID {
 		return
 	}
 	c := a.store.Client()
@@ -956,7 +1018,35 @@ func (a *App) recordHistorySeek(s *webSession, tr listening.Track, from, to time
 		SongID:     tr.ID,
 		FromMS:     from.Milliseconds(),
 		PositionMS: to.Milliseconds(),
-		DurationMS: int64(a.effectiveDuration(s) * 1000),
+		DurationMS: int64(a.effectiveDurationSec(s) * 1000),
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.RecordPlayerActivity(ctx, ev)
+	}()
+}
+
+func (a *App) finishHistoryOnStop(s *webSession, reason int) {
+	if !a.settings.ListeningHistory || s == nil || s.historyActiveID == "" {
+		return
+	}
+	c := a.store.Client()
+	songID := s.historyActiveID
+	s.historyActiveID = ""
+	if c == nil {
+		return
+	}
+	pos := s.lastReportedPos
+	if a.player.engine != nil && s.activeLoaded {
+		pos = time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
+	}
+	ev := client.PlayerActivityEvent{
+		Kind:       "end",
+		SongID:     songID,
+		PositionMS: pos.Milliseconds(),
+		DurationMS: int64(a.effectiveDurationSec(s) * 1000),
+		Reason:     reason,
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

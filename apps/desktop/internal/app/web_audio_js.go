@@ -4,7 +4,9 @@ package app
 
 import (
 	"math"
+	"sync"
 	"syscall/js"
+	"unsafe"
 
 	"amdl/apps/desktop/internal/playeripc"
 )
@@ -27,87 +29,288 @@ type audioEvent struct {
 	kind audioEventKind
 }
 
-type audioSlot struct {
-	el    js.Value
-	src   js.Value
-	gain  js.Value
-	gen   uint64
-	funcs []js.Func
+const amdlWorkletProcessorName = "amdl-pcm-processor"
+
+// Inline AudioWorkletProcessor: lock-free planar Float32 chunk queue with
+// fractional linear resampling (supporting 44.1/48/96/192 kHz on any
+// AudioContext clock), ~5ms de-click micro-fade, exact playback clock,
+// backpressure reporting, and clean end-of-stream draining.
+const amdlWorkletSource = `
+class AmdlPcmProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.chunks = [];
+    this.bufferedSec = 0;
+    this.phase = 0;
+    this.prevSample = [0, 0];
+    this.playing = false;
+    this.eos = false;
+    this.ended = false;
+    this.starved = false;
+    this.started = false;
+    this.fadeGain = 0;
+    this.fadeTarget = 0;
+    this.fadeStep = 1 / 256;
+    this.playedSec = 0;
+    this.reportCounter = 0;
+    this.port.onmessage = (e) => {
+      const m = e.data;
+      if (!m || !m.type) return;
+      if (m.type === "push" && m.planes && m.planes.length > 0) {
+        const len = m.planes[0].length;
+        const rate = m.srcRate > 0 ? m.srcRate : sampleRate;
+        if (len > 0) {
+          this.chunks.push({ planes: m.planes, length: len, srcRate: rate });
+          this.bufferedSec += len / rate;
+          if (this.starved && this.playing) {
+            this.starved = false;
+            this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+          }
+        }
+      } else if (m.type === "play") {
+        this.playing = true;
+        this.ended = false;
+        this.fadeTarget = 1;
+        if (this.chunks.length > 0 && !this.started) {
+          this.started = true;
+          this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+        }
+      } else if (m.type === "pause") {
+        this.fadeTarget = 0;
+      } else if (m.type === "eos") {
+        this.eos = true;
+      } else if (m.type === "reset") {
+        this.chunks = [];
+        this.bufferedSec = 0;
+        this.phase = 0;
+        this.prevSample = [0, 0];
+        this.playing = false;
+        this.eos = false;
+        this.ended = false;
+        this.starved = false;
+        this.started = false;
+        this.fadeGain = 0;
+        this.fadeTarget = 0;
+        this.playedSec = typeof m.baseSec === "number" && Number.isFinite(m.baseSec) ? Math.max(0, m.baseSec) : 0;
+      }
+    };
+  }
+
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const frames = out[0].length;
+    const outCh = out.length;
+
+    if (!this.playing && this.fadeGain <= 0.0001) {
+      for (let ch = 0; ch < outCh; ch++) out[ch].fill(0);
+      return true;
+    }
+
+    let produced = 0;
+    for (let i = 0; i < frames; i++) {
+      let head = this.chunks[0];
+      while (head && this.phase >= head.length) {
+        const lastIdx = head.length - 1;
+        for (let ch = 0; ch < outCh; ch++) {
+          const p = head.planes[Math.min(ch, head.planes.length - 1)];
+          this.prevSample[ch] = p[lastIdx] || 0;
+        }
+        this.phase -= head.length;
+        this.bufferedSec = Math.max(0, this.bufferedSec - head.length / head.srcRate);
+        this.chunks.shift();
+        head = this.chunks[0];
+      }
+      if (!head) {
+        for (let ch = 0; ch < outCh; ch++) out[ch][i] = 0;
+        continue;
+      }
+      if (!this.started) {
+        this.started = true;
+        this.port.postMessage({ type: "playing", playedSec: this.playedSec, bufferedSec: this.bufferedSec });
+      }
+      const idx = Math.floor(this.phase);
+      const frac = this.phase - idx;
+      const nextIdx = idx + 1;
+      const nextChunk = nextIdx >= head.length ? this.chunks[1] : null;
+      for (let ch = 0; ch < outCh; ch++) {
+        const p = head.planes[Math.min(ch, head.planes.length - 1)];
+        const s0 = p[idx] || 0;
+        let s1 = s0;
+        if (nextIdx < head.length) {
+          s1 = p[nextIdx] || 0;
+        } else if (nextChunk) {
+          const np = nextChunk.planes[Math.min(ch, nextChunk.planes.length - 1)];
+          s1 = np[0] || 0;
+        }
+        let v = s0 + (s1 - s0) * frac;
+        if (this.fadeGain < this.fadeTarget) {
+          this.fadeGain = Math.min(this.fadeTarget, this.fadeGain + this.fadeStep);
+        } else if (this.fadeGain > this.fadeTarget) {
+          this.fadeGain = Math.max(this.fadeTarget, this.fadeGain - this.fadeStep);
+        }
+        out[ch][i] = v * this.fadeGain;
+      }
+      const step = head.srcRate / sampleRate;
+      this.phase += step;
+      produced++;
+      if (this.fadeTarget === 0 && this.fadeGain <= 0.0001) {
+        this.playing = false;
+        for (let j = i + 1; j < frames; j++) {
+          for (let ch = 0; ch < outCh; ch++) out[ch][j] = 0;
+        }
+        break;
+      }
+    }
+
+    if (produced > 0) {
+      this.playedSec += produced / sampleRate;
+    }
+
+    if (this.chunks.length === 0 && this.playing) {
+      if (this.eos && !this.ended) {
+        this.ended = true;
+        this.playing = false;
+        this.port.postMessage({ type: "ended", playedSec: this.playedSec, bufferedSec: 0 });
+      } else if (!this.eos && !this.starved) {
+        this.starved = true;
+        this.port.postMessage({ type: "waiting", playedSec: this.playedSec, bufferedSec: 0 });
+      }
+    }
+
+    this.reportCounter++;
+    if (this.reportCounter >= 12) {
+      this.reportCounter = 0;
+      const head = this.chunks[0];
+      const remHead = head ? Math.max(0, (head.length - this.phase) / head.srcRate) : 0;
+      let totalBuf = remHead;
+      for (let k = 1; k < this.chunks.length; k++) {
+        totalBuf += this.chunks[k].length / this.chunks[k].srcRate;
+      }
+      this.bufferedSec = totalBuf;
+      this.port.postMessage({
+        type: "clock",
+        playedSec: this.playedSec,
+        bufferedSec: totalBuf,
+        playing: this.playing && !this.starved,
+      });
+    }
+    return true;
+  }
+}
+registerProcessor("` + amdlWorkletProcessorName + `", AmdlPcmProcessor);
+`
+
+type pendingPCM struct {
+	planes  []js.Value
+	srcRate int
 }
 
-// webAudioEngine drives two HTMLAudioElements routed through a shared Web
-// Audio AudioContext so browser playback supports Sound Check loudness gain,
-// crossfade transitions, de-clicked fades, and optional output routing via
-// setSinkId. When Web Audio is unavailable it falls back transparently to
-// HTMLAudioElement.volume.
+type slotMode int
+
+const (
+	slotModeMedia slotMode = iota
+	slotModePCM
+)
+
+type audioSlot struct {
+	index int
+	gen   uint64
+	mode  slotMode
+
+	// HTMLMediaElement path (local .flac / AAC .m4a / Safari native ALAC)
+	el        js.Value
+	mediaSrc  js.Value
+	mediaGain js.Value
+	listeners []js.Func
+
+	// AudioWorklet PCM path (direct Apple CDN HLS ALAC/AAC + local ALAC on non-Safari)
+	worklet      js.Value
+	workletGain  js.Value
+	workletMsgFn js.Func
+	pending      []pendingPCM
+	wantPlay     bool
+	pendingEOS   bool
+
+	// Shared live playback telemetry (protected by engine.mu for safe cross-goroutine reads)
+	playedSec   float64
+	bufferedSec float64
+	playing     bool
+	ended       bool
+}
+
+// webAudioEngine manages two Web Audio playback slots supporting both
+// HTMLMediaElement (<audio>) and AudioWorklet PCM streaming, with shared
+// GainNode Sound Check, crossfade, synchronous user-gesture unlock, and setSinkId.
 type webAudioEngine struct {
-	ctx            js.Value
-	slots          [2]*audioSlot
-	alacSupported  bool
-	supportsSinkID bool
-	sinkID         string
-	onEvent        func(audioEvent)
-	closed         bool
+	mu                 sync.Mutex
+	ctx                js.Value
+	workletReady       bool
+	workletLoading     bool
+	workletFailed      bool
+	workletBlobURL     string
+	slots              [2]*audioSlot
+	onEvent            func(audioEvent)
+	supportsALAC       bool
+	supportsSinkID     bool
+	supportsCtxSinkID  bool
+	supportsWebCodecs  bool
+	sinkID             string
+	closed             bool
+	workletReadyWaiter []func()
 }
 
 func newWebAudioEngine(onEvent func(audioEvent)) *webAudioEngine {
 	e := &webAudioEngine{onEvent: onEvent}
+	doc := js.Global().Get("document")
 	for i := range e.slots {
-		e.slots[i] = e.createSlot(i)
+		el := doc.Call("createElement", "audio")
+		el.Set("preload", "auto")
+		slot := &audioSlot{index: i, el: el}
+		e.attachMediaListeners(slot)
+		e.slots[i] = slot
 	}
-	e.alacSupported = probeBrowserALAC(e.slots[0].el)
-	e.supportsSinkID = probeBrowserSinkID(e.slots[0].el)
+	if !e.slots[0].el.IsUndefined() && !e.slots[0].el.IsNull() {
+		probe := e.slots[0].el.Call("canPlayType", `audio/mp4; codecs="alac"`).String()
+		e.supportsALAC = probe == "probably" || probe == "maybe"
+		e.supportsSinkID = e.slots[0].el.Get("setSinkId").Type() == js.TypeFunction
+	}
+	if acProto := audioContextCtor(); !acProto.IsUndefined() && !acProto.IsNull() {
+		if proto := acProto.Get("prototype"); !proto.IsUndefined() && !proto.IsNull() {
+			e.supportsCtxSinkID = proto.Get("setSinkId").Type() == js.TypeFunction
+		}
+	}
+	if e.supportsCtxSinkID {
+		e.supportsSinkID = true
+	}
+	e.supportsWebCodecs = js.Global().Get("AudioDecoder").Type() == js.TypeFunction &&
+		js.Global().Get("EncodedAudioChunk").Type() == js.TypeFunction
 	return e
 }
 
-func probeBrowserALAC(audio js.Value) bool {
-	if audio.IsUndefined() || audio.IsNull() || audio.Get("canPlayType").Type() != js.TypeFunction {
-		return false
+func audioContextCtor() js.Value {
+	ac := js.Global().Get("AudioContext")
+	if ac.IsUndefined() || ac.IsNull() {
+		ac = js.Global().Get("webkitAudioContext")
 	}
-	res := audio.Call("canPlayType", `audio/mp4; codecs="alac"`).String()
-	return res == "probably" || res == "maybe"
+	return ac
 }
 
-func probeBrowserSinkID(audio js.Value) bool {
-	if audio.IsUndefined() || audio.IsNull() || audio.Get("setSinkId").Type() != js.TypeFunction {
-		return false
-	}
-	nav := js.Global().Get("navigator")
-	if nav.IsUndefined() || nav.IsNull() {
-		return false
-	}
-	md := nav.Get("mediaDevices")
-	if md.IsUndefined() || md.IsNull() {
-		return false
-	}
-	return md.Get("enumerateDevices").Type() == js.TypeFunction
-}
+func (e *webAudioEngine) SupportsALAC() bool      { return e.supportsALAC }
+func (e *webAudioEngine) SupportsSinkID() bool    { return e.supportsSinkID }
+func (e *webAudioEngine) SupportsWebCodecs() bool { return e.supportsWebCodecs }
 
-func (e *webAudioEngine) ALACSupported() bool  { return e.alacSupported }
-func (e *webAudioEngine) SupportsSinkID() bool { return e.supportsSinkID }
-
-func (e *webAudioEngine) createSlot(idx int) *audioSlot {
-	doc := js.Global().Get("document")
-	var el js.Value
-	if !doc.IsUndefined() && !doc.IsNull() {
-		el = doc.Call("createElement", "audio")
-	} else {
-		el = js.Global().Get("Audio").New()
-	}
-	el.Set("preload", "auto")
-	el.Set("playsInline", true)
-	slot := &audioSlot{el: el}
-
+func (e *webAudioEngine) attachMediaListeners(slot *audioSlot) {
 	bind := func(name string, kind audioEventKind) {
 		fn := js.FuncOf(func(_ js.Value, _ []js.Value) any {
-			if e.closed || e.onEvent == nil {
+			if e.closed || e.onEvent == nil || slot.mode != slotModeMedia {
 				return nil
 			}
-			e.onEvent(audioEvent{slot: idx, gen: slot.gen, kind: kind})
+			e.onEvent(audioEvent{slot: slot.index, gen: slot.gen, kind: kind})
 			return nil
 		})
-		el.Call("addEventListener", name, fn)
-		slot.funcs = append(slot.funcs, fn)
+		slot.el.Call("addEventListener", name, fn)
+		slot.listeners = append(slot.listeners, fn)
 	}
 	bind("loadedmetadata", audioEvtLoadedMeta)
 	bind("playing", audioEvtPlaying)
@@ -116,69 +319,385 @@ func (e *webAudioEngine) createSlot(idx int) *audioSlot {
 	bind("timeupdate", audioEvtTimeUpdate)
 	bind("ended", audioEvtEnded)
 	bind("error", audioEvtError)
-	return slot
 }
 
-// Unlock must be called synchronously inside a user gesture handler (click or
-// keydown) so browsers grant autoplay permission and resume AudioContext.
+// Unlock synchronously creates and resumes the AudioContext inside a browser
+// user gesture, wires <audio> MediaElementSourceNodes, and kicks off
+// AudioWorklet module registration.
 func (e *webAudioEngine) Unlock() {
 	if e.closed {
 		return
 	}
-	e.ensureAudioContext()
+	if e.ctx.IsUndefined() || e.ctx.IsNull() {
+		ctor := audioContextCtor()
+		if !ctor.IsUndefined() && !ctor.IsNull() {
+			ctx := ctor.New()
+			e.ctx = ctx
+			dest := ctx.Get("destination")
+			for _, slot := range e.slots {
+				src := ctx.Call("createMediaElementSource", slot.el)
+				gain := ctx.Call("createGain")
+				src.Call("connect", gain)
+				gain.Call("connect", dest)
+				slot.mediaSrc = src
+				slot.mediaGain = gain
+
+				wGain := ctx.Call("createGain")
+				wGain.Call("connect", dest)
+				slot.workletGain = wGain
+			}
+			if e.supportsCtxSinkID && e.sinkID != "" {
+				_ = ctx.Call("setSinkId", e.sinkID)
+			}
+			e.ensureWorkletLoaded()
+		}
+	}
 	if !e.ctx.IsUndefined() && !e.ctx.IsNull() {
-		if e.ctx.Get("state").String() == "suspended" {
-			p := e.ctx.Call("resume")
-			ignorePromiseRejection(p)
+		if e.ctx.Get("state").String() != "running" {
+			_ = e.ctx.Call("resume")
 		}
 	}
 }
 
-func (e *webAudioEngine) ensureAudioContext() {
-	if !e.ctx.IsUndefined() && !e.ctx.IsNull() {
+func (e *webAudioEngine) ensureWorkletLoaded() {
+	if e.workletReady || e.workletLoading || e.workletFailed || e.ctx.IsUndefined() || e.ctx.IsNull() {
 		return
 	}
-	defer func() { _ = recover() }()
-	ctor := js.Global().Get("AudioContext")
-	if ctor.IsUndefined() {
-		ctor = js.Global().Get("webkitAudioContext")
-	}
-	if ctor.IsUndefined() {
+	aw := e.ctx.Get("audioWorklet")
+	if aw.IsUndefined() || aw.IsNull() {
+		e.workletFailed = true
 		return
 	}
-	ctx := ctor.New()
-	if ctx.IsUndefined() || ctx.IsNull() {
+	e.workletLoading = true
+	moduleURL := ""
+	if meta := js.Global().Get("document").Call("querySelector", `meta[name="amdl-pcm-worklet"]`); !meta.IsNull() && !meta.IsUndefined() {
+		if content := meta.Get("content").String(); content != "" && content != "{{WORKLET_JS_FILE}}" {
+			moduleURL = js.Global().Get("URL").New(content, js.Global().Get("location").Get("href")).Get("href").String()
+		}
+	}
+	if moduleURL == "" {
+		blobParts := js.Global().Get("Array").New(amdlWorkletSource)
+		blobOpts := js.Global().Get("Object").New()
+		blobOpts.Set("type", "application/javascript")
+		blob := js.Global().Get("Blob").New(blobParts, blobOpts)
+		moduleURL = js.Global().Get("URL").Call("createObjectURL", blob).String()
+		e.workletBlobURL = moduleURL
+	}
+
+	p := aw.Call("addModule", moduleURL)
+	var onThen, onCatch js.Func
+	onThen = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+		defer onThen.Release()
+		defer onCatch.Release()
+		if e.closed {
+			return nil
+		}
+		wnCtor := js.Global().Get("AudioWorkletNode")
+		for _, slot := range e.slots {
+			opts := js.Global().Get("Object").New()
+			opts.Set("numberOfInputs", 0)
+			opts.Set("numberOfOutputs", 1)
+			outCh := js.Global().Get("Array").New(1)
+			outCh.SetIndex(0, 2)
+			opts.Set("outputChannelCount", outCh)
+			node := wnCtor.New(e.ctx, amdlWorkletProcessorName, opts)
+			node.Call("connect", slot.workletGain)
+			slot.worklet = node
+			e.attachWorkletPort(slot)
+			if slot.mode == slotModePCM {
+				e.flushPendingPCM(slot)
+			}
+		}
+		e.workletReady = true
+		e.workletLoading = false
+		waiters := e.workletReadyWaiter
+		e.workletReadyWaiter = nil
+		for _, fn := range waiters {
+			fn()
+		}
+		return nil
+	})
+	onCatch = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+		defer onThen.Release()
+		defer onCatch.Release()
+		e.workletLoading = false
+		e.workletFailed = true
+		return nil
+	})
+	p.Call("then", onThen, onCatch)
+}
+
+func (e *webAudioEngine) attachWorkletPort(slot *audioSlot) {
+	port := slot.worklet.Get("port")
+	fn := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if e.closed || slot.mode != slotModePCM || len(args) == 0 {
+			return nil
+		}
+		data := args[0].Get("data")
+		if data.IsUndefined() || data.IsNull() {
+			return nil
+		}
+		typ := data.Get("type").String()
+		played := data.Get("playedSec").Float()
+		buffered := data.Get("bufferedSec").Float()
+
+		e.mu.Lock()
+		if !math.IsNaN(played) && !math.IsInf(played, 0) && played >= 0 {
+			slot.playedSec = played
+		}
+		if !math.IsNaN(buffered) && !math.IsInf(buffered, 0) && buffered >= 0 {
+			slot.bufferedSec = buffered
+		}
+		switch typ {
+		case "playing":
+			slot.playing = true
+			slot.ended = false
+		case "waiting":
+			slot.playing = false
+		case "ended":
+			slot.playing = false
+			slot.ended = true
+		case "clock":
+			if data.Get("playing").Type() == js.TypeBoolean {
+				slot.playing = data.Get("playing").Bool()
+			}
+		}
+		gen := slot.gen
+		e.mu.Unlock()
+
+		if e.onEvent == nil {
+			return nil
+		}
+		switch typ {
+		case "playing":
+			e.onEvent(audioEvent{slot: slot.index, gen: gen, kind: audioEvtPlaying})
+		case "waiting":
+			e.onEvent(audioEvent{slot: slot.index, gen: gen, kind: audioEvtWaiting})
+		case "ended":
+			e.onEvent(audioEvent{slot: slot.index, gen: gen, kind: audioEvtEnded})
+		case "clock":
+			e.onEvent(audioEvent{slot: slot.index, gen: gen, kind: audioEvtTimeUpdate})
+		}
+		return nil
+	})
+	slot.workletMsgFn = fn
+	port.Set("onmessage", fn)
+}
+
+func (e *webAudioEngine) flushPendingPCM(slot *audioSlot) {
+	if slot.worklet.IsUndefined() || slot.worklet.IsNull() {
 		return
 	}
-	e.ctx = ctx
-	for _, slot := range e.slots {
-		src := ctx.Call("createMediaElementSource", slot.el)
-		gain := ctx.Call("createGain")
-		src.Call("connect", gain)
-		gain.Call("connect", ctx.Get("destination"))
-		slot.src = src
-		slot.gain = gain
+	port := slot.worklet.Get("port")
+	resetMsg := js.Global().Get("Object").New()
+	resetMsg.Set("type", "reset")
+	e.mu.Lock()
+	baseSec := slot.playedSec
+	e.mu.Unlock()
+	resetMsg.Set("baseSec", baseSec)
+	port.Call("postMessage", resetMsg)
+
+	for _, item := range slot.pending {
+		e.postPCMToWorklet(port, item.planes, item.srcRate)
+	}
+	slot.pending = nil
+	if slot.pendingEOS {
+		eosMsg := js.Global().Get("Object").New()
+		eosMsg.Set("type", "eos")
+		port.Call("postMessage", eosMsg)
+	}
+	if slot.wantPlay {
+		playMsg := js.Global().Get("Object").New()
+		playMsg.Set("type", "play")
+		port.Call("postMessage", playMsg)
 	}
 }
 
-func (e *webAudioEngine) Load(idx int, url string, volume, loudnessGain float64, autoplay bool) uint64 {
+func (e *webAudioEngine) postPCMToWorklet(port js.Value, planes []js.Value, srcRate int) {
+	jsPlanes := js.Global().Get("Array").New(len(planes))
+	transfer := js.Global().Get("Array").New(len(planes))
+	for i, p := range planes {
+		jsPlanes.SetIndex(i, p)
+		transfer.SetIndex(i, p.Get("buffer"))
+	}
+	msg := js.Global().Get("Object").New()
+	msg.Set("type", "push")
+	msg.Set("planes", jsPlanes)
+	msg.Set("srcRate", srcRate)
+	port.Call("postMessage", msg, transfer)
+}
+
+// BeginPCM resets slot into AudioWorklet PCM streaming mode starting at baseSec.
+func (e *webAudioEngine) BeginPCM(idx int, baseSec, volume, loudnessGain float64, autoplay bool) uint64 {
+	e.Unlock()
 	slot := e.slots[idx]
+	// Silence media element if this slot previously played via <audio>.
+	slot.el.Call("pause")
+	if slot.el.Get("src").String() != "" {
+		slot.el.Call("removeAttribute", "src")
+		slot.el.Call("load")
+	}
+
+	e.mu.Lock()
 	slot.gen++
 	gen := slot.gen
-	e.setSlotGain(slot, volume*loudnessGain, 0)
-	slot.el.Call("pause")
-	slot.el.Set("src", url)
-	slot.el.Call("load")
-	if e.supportsSinkID && e.sinkID != "" {
-		e.applySlotSink(slot, e.sinkID, nil)
-	}
-	if autoplay {
-		e.playSlot(idx, gen)
+	slot.mode = slotModePCM
+	slot.playedSec = max(0, baseSec)
+	slot.bufferedSec = 0
+	slot.playing = false
+	slot.ended = false
+	slot.pending = nil
+	slot.wantPlay = autoplay
+	slot.pendingEOS = false
+	e.mu.Unlock()
+
+	e.setGainNode(slot.workletGain, volume*loudnessGain, 0)
+	if !slot.worklet.IsUndefined() && !slot.worklet.IsNull() {
+		port := slot.worklet.Get("port")
+		resetMsg := js.Global().Get("Object").New()
+		resetMsg.Set("type", "reset")
+		resetMsg.Set("baseSec", max(0, baseSec))
+		port.Call("postMessage", resetMsg)
+		if autoplay {
+			playMsg := js.Global().Get("Object").New()
+			playMsg.Set("type", "play")
+			port.Call("postMessage", playMsg)
+		}
 	}
 	return gen
 }
 
-func (e *webAudioEngine) playSlot(idx int, gen uint64) {
+// PushPCMPlanar copies Go float32 planar buffers into JS Float32Arrays and
+// enqueues them on slot's AudioWorkletNode.
+func (e *webAudioEngine) PushPCMPlanar(idx int, gen uint64, planes [][]float32, srcRate int) bool {
+	if len(planes) == 0 || len(planes[0]) == 0 {
+		return true
+	}
+	e.mu.Lock()
+	slot := e.slots[idx]
+	if e.closed || slot.mode != slotModePCM || slot.gen != gen {
+		e.mu.Unlock()
+		return false
+	}
+	jsPlanes := make([]js.Value, len(planes))
+	for ch, p := range planes {
+		arr := js.Global().Get("Float32Array").New(len(p))
+		// Copy Go []float32 bytes directly into the Float32Array's Uint8Array view.
+		byteSlice := unsafe.Slice((*byte)(unsafe.Pointer(&p[0])), len(p)*4)
+		u8 := js.Global().Get("Uint8Array").New(arr.Get("buffer"), arr.Get("byteOffset"), arr.Get("byteLength"))
+		js.CopyBytesToJS(u8, byteSlice)
+		jsPlanes[ch] = arr
+	}
+	slot.bufferedSec += float64(len(planes[0])) / float64(max(1, srcRate))
+	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
+	if !ready {
+		slot.pending = append(slot.pending, pendingPCM{planes: jsPlanes, srcRate: srcRate})
+	}
+	e.mu.Unlock()
+
+	if ready {
+		e.postPCMToWorklet(slot.worklet.Get("port"), jsPlanes, srcRate)
+	}
+	return true
+}
+
+// PushPCMJS enqueues already-allocated JS Float32Array planes (e.g. from
+// WebCodecs AudioDecoder) directly onto slot's AudioWorkletNode.
+func (e *webAudioEngine) PushPCMJS(idx int, gen uint64, jsPlanes []js.Value, frames, srcRate int) bool {
+	if len(jsPlanes) == 0 || frames <= 0 {
+		return true
+	}
+	e.mu.Lock()
+	slot := e.slots[idx]
+	if e.closed || slot.mode != slotModePCM || slot.gen != gen {
+		e.mu.Unlock()
+		return false
+	}
+	slot.bufferedSec += float64(frames) / float64(max(1, srcRate))
+	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
+	if !ready {
+		slot.pending = append(slot.pending, pendingPCM{planes: jsPlanes, srcRate: srcRate})
+	}
+	e.mu.Unlock()
+
+	if ready {
+		e.postPCMToWorklet(slot.worklet.Get("port"), jsPlanes, srcRate)
+	}
+	return true
+}
+
+// MarkEOS tells slot's AudioWorkletNode that all samples have been pushed.
+func (e *webAudioEngine) MarkEOS(idx int, gen uint64) {
+	e.mu.Lock()
+	slot := e.slots[idx]
+	if e.closed || slot.mode != slotModePCM || slot.gen != gen {
+		e.mu.Unlock()
+		return
+	}
+	ready := !slot.worklet.IsUndefined() && !slot.worklet.IsNull()
+	if !ready {
+		slot.pendingEOS = true
+	}
+	e.mu.Unlock()
+	if ready {
+		msg := js.Global().Get("Object").New()
+		msg.Set("type", "eos")
+		slot.worklet.Get("port").Call("postMessage", msg)
+	}
+}
+
+// BufferedSec returns the currently queued PCM duration on a PCM slot.
+func (e *webAudioEngine) BufferedSec(idx int, gen uint64) float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	slot := e.slots[idx]
+	if slot.mode != slotModePCM || slot.gen != gen {
+		return 0
+	}
+	return slot.bufferedSec
+}
+
+// Load loads a local HTTP media URL onto an <audio> HTMLMediaElement slot.
+func (e *webAudioEngine) Load(idx int, url string, volume, loudnessGain float64, autoplay bool) uint64 {
+	e.Unlock()
+	slot := e.slots[idx]
+	e.resetWorkletSlot(slot)
+
+	e.mu.Lock()
+	slot.gen++
+	gen := slot.gen
+	slot.mode = slotModeMedia
+	slot.playedSec = 0
+	slot.bufferedSec = 0
+	slot.playing = false
+	slot.ended = false
+	e.mu.Unlock()
+
+	e.setSlotGain(slot, volume*loudnessGain, 0)
+	slot.el.Set("src", url)
+	slot.el.Call("load")
+	if e.supportsSinkID && !e.supportsCtxSinkID && e.sinkID != "" {
+		e.applyMediaElementSink(slot, e.sinkID, nil)
+	}
+	if autoplay {
+		e.playMediaSlot(idx, gen)
+	}
+	return gen
+}
+
+func (e *webAudioEngine) resetWorkletSlot(slot *audioSlot) {
+	if !slot.worklet.IsUndefined() && !slot.worklet.IsNull() {
+		msg := js.Global().Get("Object").New()
+		msg.Set("type", "reset")
+		msg.Set("baseSec", 0)
+		slot.worklet.Get("port").Call("postMessage", msg)
+	}
+	slot.pending = nil
+	slot.wantPlay = false
+	slot.pendingEOS = false
+}
+
+func (e *webAudioEngine) playMediaSlot(idx int, gen uint64) {
 	slot := e.slots[idx]
 	e.Unlock()
 	p := slot.el.Call("play")
@@ -188,10 +707,9 @@ func (e *webAudioEngine) playSlot(idx int, gen uint64) {
 	var onCatch js.Func
 	onCatch = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		defer onCatch.Release()
-		if e.closed || slot.gen != gen || e.onEvent == nil {
+		if e.closed || slot.gen != gen || slot.mode != slotModeMedia || e.onEvent == nil {
 			return nil
 		}
-		// AbortError happens routinely when rapidly skipping tracks; ignore it.
 		if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
 			if args[0].Get("name").String() == "AbortError" {
 				return nil
@@ -205,19 +723,46 @@ func (e *webAudioEngine) playSlot(idx int, gen uint64) {
 
 func (e *webAudioEngine) Pause(idx int) {
 	slot := e.slots[idx]
+	if slot.mode == slotModePCM {
+		e.mu.Lock()
+		slot.wantPlay = false
+		slot.playing = false
+		e.mu.Unlock()
+		if !slot.worklet.IsUndefined() && !slot.worklet.IsNull() {
+			msg := js.Global().Get("Object").New()
+			msg.Set("type", "pause")
+			slot.worklet.Get("port").Call("postMessage", msg)
+		}
+		return
+	}
 	slot.el.Call("pause")
 }
 
 func (e *webAudioEngine) Resume(idx int) {
+	e.Unlock()
 	slot := e.slots[idx]
-	e.playSlot(idx, slot.gen)
+	if slot.mode == slotModePCM {
+		e.mu.Lock()
+		slot.wantPlay = true
+		e.mu.Unlock()
+		if !slot.worklet.IsUndefined() && !slot.worklet.IsNull() {
+			msg := js.Global().Get("Object").New()
+			msg.Set("type", "play")
+			slot.worklet.Get("port").Call("postMessage", msg)
+		}
+		return
+	}
+	e.playMediaSlot(idx, slot.gen)
 }
 
-func (e *webAudioEngine) Seek(idx int, seconds float64) {
+func (e *webAudioEngine) SeekMedia(idx int, seconds float64) {
 	if seconds < 0 || math.IsNaN(seconds) {
 		seconds = 0
 	}
 	slot := e.slots[idx]
+	if slot.mode != slotModeMedia {
+		return
+	}
 	dur := e.Duration(idx)
 	if dur > 0 && seconds > dur {
 		seconds = dur
@@ -231,53 +776,85 @@ func (e *webAudioEngine) SetGain(idx int, volume, loudnessGain float64) {
 }
 
 func (e *webAudioEngine) setSlotGain(slot *audioSlot, linear, rampSec float64) {
-	if math.IsNaN(linear) || linear < 0 {
-		linear = 0
+	if slot.mode == slotModePCM {
+		e.setGainNode(slot.workletGain, linear, rampSec)
+		return
 	}
-	if !slot.gain.IsUndefined() && !slot.gain.IsNull() && !e.ctx.IsUndefined() && !e.ctx.IsNull() {
-		now := e.ctx.Get("currentTime").Float()
-		param := slot.gain.Get("gain")
-		param.Call("cancelScheduledValues", now)
-		if rampSec > 0 {
-			param.Call("setValueAtTime", param.Get("value").Float(), now)
-			param.Call("linearRampToValueAtTime", linear, now+rampSec)
-		} else {
-			param.Call("setValueAtTime", linear, now)
-		}
+	if e.setGainNode(slot.mediaGain, linear, rampSec) {
 		slot.el.Set("volume", 1.0)
 		return
 	}
 	slot.el.Set("volume", clampUnit(linear))
 }
 
+func (e *webAudioEngine) setGainNode(node js.Value, linear, rampSec float64) bool {
+	if math.IsNaN(linear) || linear < 0 {
+		linear = 0
+	}
+	if node.IsUndefined() || node.IsNull() || e.ctx.IsUndefined() || e.ctx.IsNull() {
+		return false
+	}
+	now := e.ctx.Get("currentTime").Float()
+	param := node.Get("gain")
+	param.Call("cancelScheduledValues", now)
+	if rampSec > 0 {
+		param.Call("setValueAtTime", param.Get("value").Float(), now)
+		param.Call("linearRampToValueAtTime", linear, now+rampSec)
+	} else {
+		param.Call("setValueAtTime", linear, now)
+	}
+	return true
+}
+
 func (e *webAudioEngine) Crossfade(fromIdx, toIdx int, durationSec, volume, toLoudnessGain float64) {
 	from, to := e.slots[fromIdx], e.slots[toIdx]
 	target := volume * toLoudnessGain
-	if durationSec <= 0 || from.gain.IsUndefined() || to.gain.IsUndefined() || e.ctx.IsUndefined() {
+	fromGain := from.mediaGain
+	if from.mode == slotModePCM {
+		fromGain = from.workletGain
+	}
+	toGain := to.mediaGain
+	if to.mode == slotModePCM {
+		toGain = to.workletGain
+	}
+	if durationSec <= 0 || fromGain.IsUndefined() || toGain.IsUndefined() || e.ctx.IsUndefined() {
 		e.StopSlot(fromIdx)
 		e.setSlotGain(to, target, 0)
-		e.playSlot(toIdx, to.gen)
+		e.Resume(toIdx)
 		return
 	}
 	now := e.ctx.Get("currentTime").Float()
-	fg := from.gain.Get("gain")
+	fg := fromGain.Get("gain")
 	fg.Call("cancelScheduledValues", now)
 	fg.Call("setValueAtTime", fg.Get("value").Float(), now)
 	fg.Call("linearRampToValueAtTime", 0.0, now+durationSec)
 
-	tg := to.gain.Get("gain")
+	tg := toGain.Get("gain")
 	tg.Call("cancelScheduledValues", now)
-	tg.Call("setValueAtTime", 0.0001, now)
+	tg.Call("setValueAtTime", 0.0, now)
 	tg.Call("linearRampToValueAtTime", target, now+durationSec)
-	e.playSlot(toIdx, to.gen)
+	e.Resume(toIdx)
 }
 
 func (e *webAudioEngine) StopSlot(idx int) {
 	slot := e.slots[idx]
+	e.mu.Lock()
 	slot.gen++
+	slot.playing = false
+	slot.ended = false
+	slot.bufferedSec = 0
+	slot.playedSec = 0
+	slot.wantPlay = false
+	slot.pendingEOS = false
+	slot.pending = nil
+	e.mu.Unlock()
+
+	e.resetWorkletSlot(slot)
 	slot.el.Call("pause")
-	slot.el.Call("removeAttribute", "src")
-	slot.el.Call("load")
+	if slot.el.Get("src").String() != "" {
+		slot.el.Call("removeAttribute", "src")
+		slot.el.Call("load")
+	}
 }
 
 func (e *webAudioEngine) StopAll() {
@@ -287,7 +864,14 @@ func (e *webAudioEngine) StopAll() {
 }
 
 func (e *webAudioEngine) Position(idx int) float64 {
-	v := e.slots[idx].el.Get("currentTime").Float()
+	slot := e.slots[idx]
+	if slot.mode == slotModePCM {
+		e.mu.Lock()
+		v := slot.playedSec
+		e.mu.Unlock()
+		return v
+	}
+	v := slot.el.Get("currentTime").Float()
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return 0
 	}
@@ -295,39 +879,26 @@ func (e *webAudioEngine) Position(idx int) float64 {
 }
 
 func (e *webAudioEngine) Duration(idx int) float64 {
-	v := e.slots[idx].el.Get("duration").Float()
+	slot := e.slots[idx]
+	if slot.mode == slotModePCM {
+		return 0
+	}
+	v := slot.el.Get("duration").Float()
 	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 		return 0
 	}
 	return v
 }
 
-func (e *webAudioEngine) SeekableEnd(idx int) float64 {
-	sk := e.slots[idx].el.Get("seekable")
-	if sk.IsUndefined() || sk.IsNull() {
-		return 0
-	}
-	n := sk.Get("length").Int()
-	if n <= 0 {
-		return 0
-	}
-	v := sk.Call("end", n-1).Float()
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-		return 0
-	}
-	return v
-}
-
-func (e *webAudioEngine) Paused(idx int) bool {
-	return e.slots[idx].el.Get("paused").Bool()
-}
-
 func (e *webAudioEngine) Ended(idx int) bool {
-	return e.slots[idx].el.Get("ended").Bool()
-}
-
-func (e *webAudioEngine) ReadyState(idx int) int {
-	return e.slots[idx].el.Get("readyState").Int()
+	slot := e.slots[idx]
+	if slot.mode == slotModePCM {
+		e.mu.Lock()
+		v := slot.ended
+		e.mu.Unlock()
+		return v
+	}
+	return slot.el.Get("ended").Bool()
 }
 
 func (e *webAudioEngine) SetSinkID(deviceID string, done func(ok bool)) {
@@ -338,10 +909,38 @@ func (e *webAudioEngine) SetSinkID(deviceID string, done func(ok bool)) {
 		}
 		return
 	}
+	if e.supportsCtxSinkID && !e.ctx.IsUndefined() && !e.ctx.IsNull() {
+		p := e.ctx.Call("setSinkId", deviceID)
+		if p.IsUndefined() || p.IsNull() || p.Get("then").Type() != js.TypeFunction {
+			if done != nil {
+				done(true)
+			}
+			return
+		}
+		var onOK, onErr js.Func
+		onOK = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+			defer onOK.Release()
+			defer onErr.Release()
+			if done != nil {
+				done(true)
+			}
+			return nil
+		})
+		onErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+			defer onOK.Release()
+			defer onErr.Release()
+			if done != nil {
+				done(false)
+			}
+			return nil
+		})
+		p.Call("then", onOK, onErr)
+		return
+	}
 	remaining := len(e.slots)
 	allOK := true
 	for _, slot := range e.slots {
-		e.applySlotSink(slot, deviceID, func(ok bool) {
+		e.applyMediaElementSink(slot, deviceID, func(ok bool) {
 			if !ok {
 				allOK = false
 			}
@@ -353,7 +952,13 @@ func (e *webAudioEngine) SetSinkID(deviceID string, done func(ok bool)) {
 	}
 }
 
-func (e *webAudioEngine) applySlotSink(slot *audioSlot, deviceID string, done func(bool)) {
+func (e *webAudioEngine) applyMediaElementSink(slot *audioSlot, deviceID string, done func(bool)) {
+	if slot.el.Get("setSinkId").Type() != js.TypeFunction {
+		if done != nil {
+			done(deviceID == "")
+		}
+		return
+	}
 	p := slot.el.Call("setSinkId", deviceID)
 	if p.IsUndefined() || p.IsNull() || p.Get("then").Type() != js.TypeFunction {
 		if done != nil {
@@ -363,16 +968,16 @@ func (e *webAudioEngine) applySlotSink(slot *audioSlot, deviceID string, done fu
 	}
 	var onOK, onErr js.Func
 	onOK = js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		onOK.Release()
-		onErr.Release()
+		defer onOK.Release()
+		defer onErr.Release()
 		if done != nil {
 			done(true)
 		}
 		return nil
 	})
 	onErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		onOK.Release()
-		onErr.Release()
+		defer onOK.Release()
+		defer onErr.Release()
 		if done != nil {
 			done(false)
 		}
@@ -381,44 +986,57 @@ func (e *webAudioEngine) applySlotSink(slot *audioSlot, deviceID string, done fu
 	p.Call("then", onOK, onErr)
 }
 
-func (e *webAudioEngine) EnumerateOutputs(done func(devices []playeripc.Device, err bool)) {
+// EnumerateOutputDevices queries navigator.mediaDevices.enumerateDevices()
+// when audio output routing is available.
+func (e *webAudioEngine) EnumerateOutputDevices(done func([]playeripc.Device)) {
 	if !e.supportsSinkID {
-		done(nil, false)
+		done(nil)
 		return
 	}
 	nav := js.Global().Get("navigator")
-	p := nav.Get("mediaDevices").Call("enumerateDevices")
-	if p.IsUndefined() || p.IsNull() || p.Get("then").Type() != js.TypeFunction {
-		done(nil, true)
+	if nav.IsUndefined() || nav.IsNull() {
+		done(nil)
 		return
 	}
+	md := nav.Get("mediaDevices")
+	if md.IsUndefined() || md.IsNull() || md.Get("enumerateDevices").Type() != js.TypeFunction {
+		done(nil)
+		return
+	}
+	p := md.Call("enumerateDevices")
 	var onOK, onErr js.Func
 	onOK = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		onOK.Release()
-		onErr.Release()
-		var out []playeripc.Device
-		if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
-			n := args[0].Length()
-			for i := range n {
-				item := args[0].Index(i)
-				if item.Get("kind").String() != "audiooutput" {
-					continue
-				}
-				id := item.Get("deviceId").String()
-				name := item.Get("label").String()
-				if id == "" || id == "default" || id == "communications" || name == "" {
-					continue
-				}
-				out = append(out, playeripc.Device{ID: id, Name: name})
-			}
+		defer onOK.Release()
+		defer onErr.Release()
+		if len(args) == 0 || args[0].IsUndefined() || args[0].IsNull() {
+			done(nil)
+			return nil
 		}
-		done(out, false)
+		list := args[0]
+		n := list.Get("length").Int()
+		var out []playeripc.Device
+		for i := range n {
+			d := list.Index(i)
+			if d.Get("kind").String() != "audiooutput" {
+				continue
+			}
+			id := d.Get("deviceId").String()
+			if id == "" || id == "default" || id == "communications" {
+				continue
+			}
+			label := d.Get("label").String()
+			if label == "" {
+				label = id
+			}
+			out = append(out, playeripc.Device{ID: id, Name: label})
+		}
+		done(out)
 		return nil
 	})
 	onErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		onOK.Release()
-		onErr.Release()
-		done(nil, true)
+		defer onOK.Release()
+		defer onErr.Release()
+		done(nil)
 		return nil
 	})
 	p.Call("then", onOK, onErr)
@@ -431,25 +1049,21 @@ func (e *webAudioEngine) Close() {
 	e.closed = true
 	e.StopAll()
 	for _, slot := range e.slots {
-		for _, fn := range slot.funcs {
+		for _, fn := range slot.listeners {
 			fn.Release()
 		}
-		slot.funcs = nil
+		slot.listeners = nil
+		if !slot.worklet.IsUndefined() && !slot.worklet.IsNull() {
+			slot.worklet.Get("port").Set("onmessage", js.Null())
+			slot.workletMsgFn.Release()
+		}
+	}
+	if e.workletBlobURL != "" {
+		js.Global().Get("URL").Call("revokeObjectURL", e.workletBlobURL)
+		e.workletBlobURL = ""
 	}
 	if !e.ctx.IsUndefined() && !e.ctx.IsNull() {
-		ignorePromiseRejection(e.ctx.Call("close"))
+		_ = e.ctx.Call("close")
 		e.ctx = js.Undefined()
 	}
-}
-
-func ignorePromiseRejection(p js.Value) {
-	if p.IsUndefined() || p.IsNull() || p.Get("catch").Type() != js.TypeFunction {
-		return
-	}
-	var fn js.Func
-	fn = js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		fn.Release()
-		return nil
-	})
-	p.Call("catch", fn)
 }

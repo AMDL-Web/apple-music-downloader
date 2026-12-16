@@ -4,13 +4,14 @@ package playeripc
 // active player without resetting the queue. A missing stream level selects
 // Hi-Res Lossless. Persist false for Sound Check to remember an opt-out.
 type AudioPreferences struct {
-	SoundCheck       bool   `json:"sound_check"`
-	ListeningHistory bool   `json:"player_listening_history,omitempty"`
-	MatchRate        bool   `json:"match_rate,omitempty"`
-	Stream           Stream `json:"player_stream,omitzero"`
-	CrossfadeSeconds int    `json:"player_crossfade_seconds,omitempty"`
-	CacheMiB         int    `json:"player_cache_mib,omitempty"`
-	DeviceID         string `json:"player_device,omitempty"`
+	SoundCheck         bool   `json:"sound_check"`
+	ListeningHistory   bool   `json:"player_listening_history,omitempty"`
+	MatchRate          bool   `json:"match_rate,omitempty"`
+	PreferRemoteSource bool   `json:"player_prefer_remote,omitempty"`
+	Stream             Stream `json:"player_stream,omitzero"`
+	CrossfadeSeconds   int    `json:"player_crossfade_seconds,omitempty"`
+	CacheMiB           int    `json:"player_cache_mib,omitempty"`
+	DeviceID           string `json:"player_device,omitempty"`
 }
 
 type Stream struct {

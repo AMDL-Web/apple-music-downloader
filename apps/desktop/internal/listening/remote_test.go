@@ -1,0 +1,110 @@
+//go:build !js
+
+package listening
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/SyngUp/amcore-hiro-go/playback"
+
+	"amdl/internal/client"
+)
+
+func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
+	t.Parallel()
+	var (
+		gotPreferRemote atomic.Bool
+		directHits      atomic.Int32
+		proxyHits       atomic.Int32
+	)
+
+	// Mock Apple CDN serving a minimal fMP4 init box (loudness probe hits direct CDN).
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("ftypisom"))
+	}))
+	defer cdn.Close()
+
+	// Mock remote amdl serve control plane.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/player/resolve":
+			var req client.PlayerResolveRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode resolve req: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			gotPreferRemote.Store(req.PreferRemote)
+			_ = json.NewEncoder(w).Encode(client.PlayerResolveResponse{
+				Mode:       "direct",
+				Token:      "tok1",
+				ProxyURL:   "/api/v1/player/proxy/tok1",
+				Codec:      "alac",
+				BitDepth:   24,
+				SampleRate: 96000,
+				DurationMS: 252000,
+				Quality:    "hires",
+				MediaURL:   cdn.URL + "/track.m4a",
+				InitRange:  &client.PlayerByteRange{Offset: 0, Length: 8},
+			})
+		case "/api/v1/player/proxy/tok1":
+			proxyHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.NewWith(srv.URL, srv.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prefer atomic.Bool
+	prefer.Store(true)
+	rb := &remoteBridge{
+		allowed:      map[string]bool{"1542953977": true},
+		client:       c,
+		directHTTP:   cdn.Client(),
+		preferRemote: &prefer,
+	}
+	base, stop, err := rb.listen(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	resp, err := http.Get(base + "/resolve/1542953977?level=hires")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("resolve status = %d: %s", resp.StatusCode, string(body))
+	}
+	var st playback.Stream
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Codec != "alac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Quality != "hires" {
+		t.Fatalf("unexpected playback.Stream: %+v", st)
+	}
+	if !gotPreferRemote.Load() {
+		t.Fatal("expected prefer_remote=true to be forwarded to control plane")
+	}
+	if directHits.Load() == 0 {
+		t.Fatal("expected loudness probe to hit Apple CDN directly")
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("expected 0 fallback proxy hits on direct CDN success, got %d", proxyHits.Load())
+	}
+}

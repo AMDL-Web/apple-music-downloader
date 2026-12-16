@@ -42,6 +42,8 @@ type Playback struct {
 	Manage                                             func(remove bool)
 	HideInstall                                        bool
 	HideOutputDevice                                   bool
+	HideCache                                          bool
+	RemoteSource                                       *ui.Signal[bool]
 }
 
 func NewPlayback(installed bool) *Playback {
@@ -51,6 +53,7 @@ func NewPlayback(installed bool) *Playback {
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
+		RemoteSource: ui.NewSignal(false),
 	}
 }
 

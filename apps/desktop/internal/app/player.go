@@ -17,11 +17,13 @@ import (
 	"amdl/apps/desktop/internal/playeripc"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 type playerHost struct {
 	sequence      uint64
 	library       *listening.Library
+	detachRemote  func()
 	session       *session
 	lastDone      <-chan struct{} // stop is asynchronous, including before an uninstall
 	installCancel context.CancelFunc
@@ -64,6 +66,22 @@ func (a *App) updatePlayer() {
 	}
 }
 
+func (a *App) attachRemotePlayer(c *client.Client, showSourceChoice bool) {
+	if a.view == nil || a.view.Player == nil || a.demo != nil || c == nil {
+		return
+	}
+	if a.player.detachRemote != nil {
+		a.player.detachRemote()
+		a.player.detachRemote = nil
+	}
+	lib := &listening.Library{Log: a.log}
+	a.player.detachRemote = lib.AttachRemote(c)
+	lib.SetPreferRemote(a.settings.PreferRemoteSource)
+	a.player.library = lib
+	a.view.Player.RemoteSource.Set(showSourceChoice)
+	a.view.Player.Available.Set(true)
+}
+
 func (a *App) disconnectPlayer() {
 	if a.view == nil || a.view.Player == nil {
 		return
@@ -72,11 +90,16 @@ func (a *App) disconnectPlayer() {
 		a.player.installCancel()
 	}
 	a.view.Player.Available.Set(false)
+	a.view.Player.RemoteSource.Set(false)
 	a.stopPlayback()
 	if lib := a.player.library; a.quitting && lib != nil && a.settings.ListeningHistory {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		lib.FinishHistory(ctx, a.player.lastDone)
 		cancel()
+	}
+	if a.player.detachRemote != nil {
+		a.player.detachRemote()
+		a.player.detachRemote = nil
 	}
 	a.player.library = nil
 }

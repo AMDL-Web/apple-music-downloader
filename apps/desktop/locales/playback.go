@@ -86,6 +86,24 @@ func PlayerStreamQuality() string {
 func PlayerStreamHelp() string {
 	return pickLang("Applies from the next song. Downloads play first.", "从下一首生效，优先播放已下载的文件。", "從下一首生效，優先播放已下載的檔案。", "次の曲から適用し、ダウンロード済みの曲を優先します。")
 }
+func PlayerStreamAppliesNext() string {
+	return pickLang("Applies from the next song.", "从下一首生效。", "從下一首生效。", "次の曲から適用されます。")
+}
+func PlayerSource() string {
+	return pickLang("Playback source", "播放来源", "播放來源", "再生ソース")
+}
+func PlayerSourceLocal() string {
+	return pickLang("Server downloads", "优先服务器本地", "優先伺服器本機", "サーバー保存済み")
+}
+func PlayerSourceDirect() string {
+	return pickLang("Direct Apple stream", "优先在线直连", "優先線上直連", "Apple 直接配信")
+}
+func PlayerSourceLocalHelp() string {
+	return pickLang("Play downloaded files from the server before streaming.", "优先播放服务器已下载的文件，未下载时直连在线播放。", "優先播放伺服器已下載的檔案，未下載時直連線上播放。", "サーバー上の保存済み曲を優先し、未保存時は直接配信します。")
+}
+func PlayerSourceDirectHelp() string {
+	return pickLang("Stream directly from Apple CDN to save server bandwidth.", "优先从 Apple CDN 直连播放，节省服务器出站带宽。", "優先從 Apple CDN 直連播放，節省伺服器對外頻寬。", "Apple CDN から直接再生し、サーバーの上り帯域を節約します。")
+}
 func PlayerEfficient() string {
 	return pickLang("Data Saver", "节省流量", "節省流量", "データ節約")
 }

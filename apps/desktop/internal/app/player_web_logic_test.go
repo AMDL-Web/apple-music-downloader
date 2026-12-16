@@ -32,12 +32,13 @@ func TestSoundCheckLinearGain(t *testing.T) {
 func TestBrowserPlayerPrefsRoundTrip(t *testing.T) {
 	t.Parallel()
 	prefs := playeripc.AudioPreferences{
-		SoundCheck:       false,
-		ListeningHistory: true,
-		Stream:           playeripc.Stream{Level: "lossless", Policy: "stable", Atmos: "headphones"},
-		CrossfadeSeconds: 6,
-		CacheMiB:         1024,
-		DeviceID:         "sink-1",
+		SoundCheck:         false,
+		ListeningHistory:   true,
+		PreferRemoteSource: true,
+		Stream:             playeripc.Stream{Level: "lossless", Policy: "stable", Atmos: "headphones"},
+		CrossfadeSeconds:   6,
+		CacheMiB:           1024,
+		DeviceID:           "sink-1",
 	}
 	raw := encodeBrowserPlayerPrefs(prefs, "translation", 0.42)
 	gotPrefs, gotLyric, gotVol, ok := decodeBrowserPlayerPrefs(raw)
@@ -46,6 +47,30 @@ func TestBrowserPlayerPrefsRoundTrip(t *testing.T) {
 	}
 	if gotPrefs != prefs || gotLyric != "translation" || math.Abs(gotVol-0.42) > 1e-6 {
 		t.Fatalf("roundtrip mismatch: prefs=%+v lyric=%q vol=%v", gotPrefs, gotLyric, gotVol)
+	}
+}
+
+func TestFindSegmentForTime(t *testing.T) {
+	t.Parallel()
+	segs := []client.PlayerSegment{
+		{DurationMS: 4000},
+		{DurationMS: 4000},
+		{DurationMS: 2500},
+	}
+	idx, skip := findSegmentForTime(segs, 0)
+	if idx != 0 || skip != 0 {
+		t.Fatalf("t=0 -> (%d, %v), want (0, 0)", idx, skip)
+	}
+	idx, skip = findSegmentForTime(segs, 5.25)
+	if idx != 1 || math.Abs(skip-1.25) > 1e-6 {
+		t.Fatalf("t=5.25 -> (%d, %v), want (1, 1.25)", idx, skip)
+	}
+	idx, skip = findSegmentForTime(segs, 99.0)
+	if idx != 2 || skip != 0 {
+		t.Fatalf("t=99 -> (%d, %v), want (2, 0)", idx, skip)
+	}
+	if got := segmentByteRangeHeader(100, 50); got != "bytes=100-149" {
+		t.Fatalf("byte range header = %q, want bytes=100-149", got)
 	}
 }
 

@@ -330,6 +330,8 @@ func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
 	p := NewPlayback(true)
 	p.HideInstall = true
 	p.HideOutputDevice = true
+	p.HideCache = true
+	p.RemoteSource.Set(true)
 	p.Available.Set(true)
 	a.Player = p
 	tt := stillTester(a.View, 1280, 920)
@@ -342,6 +344,9 @@ func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerStreamQuality()); !ok {
 		t.Fatal("browser playback settings missing stream quality")
 	}
+	if _, ok := tt.Find(locales.PlayerSource()); !ok {
+		t.Fatal("browser playback settings missing remote playback source selector")
+	}
 	if _, ok := tt.Find(locales.PlayerTransition()); !ok {
 		t.Fatal("browser playback settings missing track transitions")
 	}
@@ -350,6 +355,9 @@ func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
 	}
 	if _, ok := tt.Find(locales.PlayerOutput()); ok {
 		t.Fatal("browser playback settings must hide output picker when setSinkId is unsupported")
+	}
+	if _, ok := tt.Find(locales.PlayerCache()); ok {
+		t.Fatal("browser playback settings must hide server cache row when HideCache is set")
 	}
 }
 

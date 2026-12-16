@@ -72,7 +72,9 @@ func (a *App) playerSettings() {
 		ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {
 			a.streamSettings()
 			a.playerOutputSettings()
-			a.playbackCache()
+			if !p.HideCache {
+				a.playbackCache()
+			}
 		})
 	})
 	if !p.HideInstall {
@@ -151,12 +153,38 @@ func (a *App) streamSettings() {
 			case "hires":
 				desc = "ALAC ≤ 24-bit/192 kHz"
 			}
-			return desc + " · " + locales.PlayerStreamHelp()
+			help := locales.PlayerStreamHelp()
+			if a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get() {
+				help = locales.PlayerStreamAppliesNext()
+			}
+			return desc + " · " + help
 		}, func() {
 			a.playbackChoice("quality", locales.PlayerStreamQuality(), prefs.Level, []settingsChoice{
 				{"efficient", locales.PlayerEfficient()}, {"high", locales.PlayerHigh()},
 				{"lossless", locales.PlayerLossless()}, {"hires", locales.PlayerHiRes()},
 			}, func(s *mode.Settings, v string) { s.Stream.Level = v; level.Set(v) })
+		})
+		ui.Show(func() bool { return a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get() }, func() {
+			playbackRule()
+			source := "local"
+			if a.Settings.PreferRemoteSource {
+				source = "direct"
+			}
+			sourceSig := ui.NewSignal(source)
+			playbackRow(locales.PlayerSource(), func() string {
+				if sourceSig.Get() == "direct" {
+					return locales.PlayerSourceDirectHelp()
+				}
+				return locales.PlayerSourceLocalHelp()
+			}, func() {
+				a.playbackChoice("source", locales.PlayerSource(), source, []settingsChoice{
+					{"local", locales.PlayerSourceLocal()},
+					{"direct", locales.PlayerSourceDirect()},
+				}, func(s *mode.Settings, v string) {
+					s.PreferRemoteSource = v == "direct"
+					sourceSig.Set(v)
+				})
+			})
 		})
 		playbackRule()
 		policy := ui.NewSignal(prefs.Policy)
