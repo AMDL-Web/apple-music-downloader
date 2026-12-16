@@ -110,7 +110,7 @@ func (a *App) accountSession() {
 
 	ui.Show(func() bool {
 		_ = a.sig.revServer.Get()
-		return sv.Wrapper != nil && len(sv.Accounts) > 0
+		return len(sv.Accounts) > 0
 	}, func() {
 		a.accountList(func() bool {
 			_ = a.sig.revServer.Get()

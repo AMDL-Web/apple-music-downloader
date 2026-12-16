@@ -398,6 +398,18 @@ func (a *App) tokensFor(c *ui.Context) *Tokens {
 func (a *App) Go(s Screen) { a.goScreen(s, true) }
 
 func (a *App) goScreen(s Screen, focusHome bool) {
+	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
+		if a.Settings.Mode == "" && !a.set.pinSet {
+			a.showSection("connection")
+		}
+		a.beginSettingsWarm()
+		return
+	}
+	a.cancelSettingsWarm()
+	a.enterScreenNow(s, focusHome)
+}
+
+func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
 	}
@@ -426,6 +438,7 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
+	a.cancelSettingsWarm()
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}
@@ -461,6 +474,7 @@ func (a *App) navScreen() Screen {
 // The page goes out over it showing its download, which closes once the
 // page is gone.
 func (a *App) Back() {
+	a.cancelSettingsWarm()
 	to := a.backTo()
 	if n := len(a.trail); n > 0 {
 		a.trail = a.trail[:n-1]
