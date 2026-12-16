@@ -26,12 +26,13 @@ func DecodeRule(raw json.RawMessage) (Rule, error) {
 		p := a.Params
 		switch a.Processor {
 		case "strip_album_suffix":
-			pattern := suffixPattern
+			// The old step trimmed spaces and tabs between successive suffixes.
+			pattern := `([ \t]* - (Single|EP))+$`
 			switch p["suffixes"] {
 			case "single":
-				pattern = `( - Single)+$`
+				pattern = `([ \t]* - Single)+$`
 			case "ep":
-				pattern = `( - EP)+$`
+				pattern = `([ \t]* - EP)+$`
 			case "", "single,ep", "ep,single":
 			default:
 				return Rule{}, fmt.Errorf("unknown saved album suffixes %q", p["suffixes"])
@@ -42,8 +43,14 @@ func DecodeRule(raw json.RawMessage) (Rule, error) {
 		case "map_tag":
 			source := defaultIfEmpty(p["source"], "release_time")
 			template := "{" + source + "}"
-			if source == "static" {
-				template = strings.NewReplacer("{", "{{", "}", "}}").Replace(p["static_value"])
+			switch source {
+			case "static":
+				template = strings.NewReplacer("{", "{{", "}", "}}").Replace(strings.TrimSpace(p["static_value"]))
+			case "release_time":
+				template = "{release_time|initial:DATE}"
+			case "album", "title", "artist", "album_artist", "genre", "label", "isrc", "upc", "copyright":
+				tag := strings.ToUpper(strings.ReplaceAll(source, "_", ""))
+				template = "{" + source + "|initial:" + tag + "}"
 			}
 			mode := "if_empty"
 			if p["overwrite"] == "always" {
@@ -56,8 +63,8 @@ func DecodeRule(raw json.RawMessage) (Rule, error) {
 			// Old templates substituted only these five tokens. Escape any
 			// other braces to keep user-supplied text literal.
 			template := strings.NewReplacer(
-				"{status}", "{alac_status}", "{frames}", "{alac_frames}", "{format}", "{alac_format}",
-				"{bad_frames}", "{bad_frames}", "{raw}", "{alac_broken}", "{", "{{", "}", "}}",
+				"{status}", "{alac_status}", "{frames}", "{alac_frames|}", "{format}", "{alac_format|}",
+				"{bad_frames}", "{bad_frames|}", "{raw}", "{alac_broken|}", "{", "{{", "}", "}}",
 			).Replace(defaultIfEmpty(p["value"], "ALAC Broken"))
 			if len(r.Actions) == 1 && len(r.Conditions) == 0 {
 				r.Conditions = []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}}

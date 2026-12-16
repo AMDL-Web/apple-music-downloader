@@ -173,12 +173,13 @@ func compileConditions(mode string, conditions []Condition) (predicate, error) {
 }
 
 type segment struct {
-	literal, field string
-	guard          bool
+	literal         string
+	fields          []string
+	guard, optional bool
 }
 type valueTemplate []segment
 
-func parseTemplate(text string, output bool) (valueTemplate, error) {
+func parseTemplate(text string, target Action) (valueTemplate, error) {
 	if len(text) > 4096 {
 		return nil, fmt.Errorf("template exceeds 4096 bytes")
 	}
@@ -203,36 +204,82 @@ func parseTemplate(text string, output bool) (valueTemplate, error) {
 		}
 		key, tail, ok := strings.Cut(text[1:], "}")
 		key, guard := strings.CutPrefix(key, "?")
-		if !ok || !slices.Contains(TemplateFields, key) {
-			return nil, fmt.Errorf("unknown or unclosed template field %q", key)
+		key, optional := strings.CutSuffix(key, "|")
+		if !ok || (guard && optional) {
+			return nil, fmt.Errorf("invalid or unclosed template field %q", key)
 		}
-		if output && !IsOutputField(key) {
-			return nil, fmt.Errorf("{%s} is available only when writing tags", key)
+		fields := strings.Split(key, "|")
+		for _, field := range fields {
+			if prefix, name, named := strings.Cut(field, ":"); named && (prefix == "tag" || prefix == "initial") {
+				if !target.IsTag() {
+					return nil, fmt.Errorf("{%s} is available only when writing tags", field)
+				}
+				if err := validateTagKey(name); err != nil {
+					return nil, fmt.Errorf("{%s}: %w", field, err)
+				}
+				continue
+			}
+			if !slices.Contains(TemplateFields, field) {
+				return nil, fmt.Errorf("unknown or unclosed template field %q", field)
+			}
+			if !target.IsTag() && !IsOutputField(field) {
+				return nil, fmt.Errorf("{%s} is available only when writing tags", field)
+			}
+			if target.AffectsAlbumFolder() && trackOnly(strings.TrimSuffix(field, "_raw")) {
+				return nil, fmt.Errorf("{%s} varies by track and cannot name an album folder", field)
+			}
 		}
-		parts = append(parts, segment{field: key, guard: guard})
+		parts = append(parts, segment{fields: fields, guard: guard, optional: optional})
 		text = tail
 	}
 	return parts, nil
 }
 
-// Skip the action when any input is missing. Never materialize dangling
-// punctuation, invented defaults or recursively expand metadata as a template.
-func (t valueTemplate) expand(current OutputMetadata, ctx TagContext) string {
+// A named tag reads the current set, including previous writes and removals.
+// The initial view is rebuilt from the same projection as the container writer.
+func (v valueContext) read(field string) string {
+	if v.tags != nil {
+		if name, ok := strings.CutPrefix(field, "tag:"); ok {
+			return v.tags.Get(strings.TrimSpace(name))
+		}
+		if name, ok := strings.CutPrefix(field, "initial:"); ok {
+			initial := v.source.Tags(v.source.TrackReleaseDate)
+			return initial.Get(strings.TrimSpace(name))
+		}
+		switch field {
+		case "release_time":
+			return v.tags.Get("RELEASETIME")
+		case "date", "label", "isrc", "upc", "copyright":
+			return v.tags.Get(strings.ToUpper(field))
+		}
+	}
+	return fieldValue(field, v.current, v.source)
+}
+
+// Skip on a missing required input. Only an explicit empty alternative may
+// contribute no text. Inserted metadata is never expanded recursively.
+func (t valueTemplate) expand(ctx valueContext) string {
 	var b strings.Builder
 	for _, part := range t {
-		if b.Len()+len(part.literal) > maxValueBytes {
-			return ""
-		}
-		b.WriteString(part.literal)
-		if part.field != "" {
-			v := fieldValue(part.field, current, ctx)
-			if v == "" || b.Len()+len(v) > maxValueBytes {
+		value := part.literal
+		if len(part.fields) > 0 {
+			for _, field := range part.fields {
+				value = ctx.read(field)
+				if value != "" {
+					break
+				}
+			}
+			if value == "" && !part.optional {
 				return ""
 			}
-			if !part.guard {
-				b.WriteString(v)
+			if part.guard {
+				continue
 			}
 		}
+		if b.Len()+len(value) > maxValueBytes {
+			return ""
+		}
+		b.WriteString(value)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -263,10 +310,10 @@ func compileJoin(p map[string]string) (compiledProcessor, error) {
 	}
 	if named {
 		source := p["source"]
-		return compileValue(p, func(_ string, _ OutputMetadata, ctx TagContext) (string, bool) {
-			items := ctx.Raw.Artists
+		return compileValue(p, func(_ string, ctx valueContext) (string, bool) {
+			items := ctx.source.Raw.Artists
 			if source == "album_artist" {
-				items = ctx.Raw.AlbumArtists
+				items = ctx.source.Raw.AlbumArtists
 			}
 			v := join(items)
 			return v, v != ""

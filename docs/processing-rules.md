@@ -104,6 +104,13 @@ before tag actions. The same field can be edited more than once. For example,
 original. Missing template inputs skip the action. For tracks with an album ID,
 `{release_year}` and `{release_date}` require the album date. An individual
 track date cannot rename the album. Values are expanded once.
+
+To reuse a result, join the track artists into CREDITS and set another tag to
+`{tag:CREDITS|album_artist} [{release_year}]`. The template tries CREDITS
+first, then the album artist. A missing year skips the entire write. Use
+`{initial:ALBUM}` for the album title after output edits but before named
+tag changes. These tag references are available only in a named tag template.
+
 AMDL applies disabled tags last. Rules do not run commands or access external
 metadata services. Keep those integrations in [post-download hooks](../configs/hooks.example.yaml).
 

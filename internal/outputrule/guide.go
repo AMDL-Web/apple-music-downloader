@@ -71,6 +71,7 @@ func Guide() string {
 	}
 	return strings.NewReplacer(
 		"@VERSION@", strconv.Itoa(DocumentVersion),
+		"@LIMIT_KIB@", strconv.Itoa(MaxDocumentBytes>>10),
 		"@ACTIONS@", strings.TrimSpace(actions.String()),
 		"@CONDITION_FIELDS@", codeList(ConditionFields),
 		"@OPS@", codeList(ConditionOps),

@@ -540,6 +540,16 @@ test('changing a list destination moves the step and sends only its active field
   await page.getByRole('button', { name: 'Add rule' }).click();
   const sheet = page.getByRole('dialog');
   await sheet.getByRole('button', { name: 'Multi-artist separator' }).click();
+  const separator = sheet.getByLabel('Separator');
+  const initial = await separator.boundingBox();
+  const action = sheet.getByRole('group', { name: 'Action 1' });
+  const initialAction = await action.boundingBox();
+  await sheet.getByRole('button', { name: 'Named tag' }).click();
+  await expect(sheet.getByLabel('Tag key')).toBeVisible();
+  expect(await separator.boundingBox()).toEqual(initial);
+  expect(await action.boundingBox()).toEqual(initialAction);
+  await expect(sheet.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+  await sheet.getByRole('button', { name: 'In place' }).click();
   const add = sheet.getByLabel('Add action');
   await add.selectOption('text_replace');
   await sheet.getByLabel('Pattern').fill(' - Single');

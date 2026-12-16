@@ -263,6 +263,8 @@
 
 .rule-action .form-row {
   display: grid;
+  /* Match the Music skin's taller text inputs when swapping a list or scope. */
+  min-height: max(var(--control-h), 34px);
   grid-template-columns: 120px minmax(0, 1fr);
   align-items: center;
   gap: var(--s-2);
@@ -270,6 +272,11 @@
 
 .rule-action .seg {
   justify-self: start;
+}
+
+.rule-action .check-group {
+  min-height: var(--control-h);
+  align-items: center;
 }
 
 @media (max-width: 639px) {

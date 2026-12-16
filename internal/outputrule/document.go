@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	DocumentVersion  = 1
-	MaxDocumentBytes = 128 << 10
+	DocumentVersion = 1
+	// Leave room for all 32 compact legacy steps to be exported with explicit
+	// parameters, even when the old document already occupied 128 KiB.
+	MaxDocumentBytes = 144 << 10
 	maxTests         = 32
 	maxSampleNumber  = 1<<31 - 1
 )

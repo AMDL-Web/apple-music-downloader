@@ -264,7 +264,7 @@ export function ruleJSON(doc) {
   const portable = ruleDocument(doc);
   const pretty = JSON.stringify(portable, null, 2);
   // A normalized document near the API limit can exceed it after indentation.
-  return new TextEncoder().encode(pretty).length > 128 * 1024 ? JSON.stringify(portable) : pretty;
+  return new TextEncoder().encode(pretty).length > 144 * 1024 ? JSON.stringify(portable) : pretty;
 }
 
 // The checker normalizes the document. Only its output may be previewed or

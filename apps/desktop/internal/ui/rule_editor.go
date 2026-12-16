@@ -188,7 +188,7 @@ func (a *App) ruleActions(d *ruleSheet) {
 					a.orderRuleActions(d)
 				})
 			}
-		})
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: style.End}})
 	})
 	for i, act := range d.actions {
 		p, _ := a.findRuleProcessor(act.Processor)
@@ -275,7 +275,7 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 					if c.Preferences().ReduceMotion {
 						return style.Attr{}
 					}
-					return a.scaledAttr(fadeSwapAttr, fadeSwapTransition, style.Enter(fadePresenceGone), style.Exit(fadePresenceGone))
+					return a.scaledAttr(stageBlurEnterFadeAttr, stageSwitchEnterTransition, style.Enter(fadePresenceGone), style.Exit(searchExitBlur))
 				}))
 			}
 		}
@@ -322,7 +322,7 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 }
 
 func ruleVariables(key string, in *ui.TextInputElement, action outputrule.Action) {
-	button(buttonPlain, locales.FieldVariables(), icPlus).Key(key + "-insert").PopoverMenuButton(func(m *ui.Menu) {
+	button(buttonPlain, locales.FieldVariables(), icPlus).Key(key+"-insert").PopoverMenuButton(func(m *ui.Menu) {
 		add := func(menu *ui.Menu, name string) {
 			token := "{" + name + "}"
 			menu.Item(token).OnClick(func() {
@@ -353,7 +353,7 @@ func ruleVariables(key string, in *ui.TextInputElement, action outputrule.Action
 				add(sub, k)
 			}
 		})
-	})
+	}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: style.End}})
 }
 
 func ruleSelect(key, title, value string, options []string, name func(string) string, change func(string)) ui.Element {

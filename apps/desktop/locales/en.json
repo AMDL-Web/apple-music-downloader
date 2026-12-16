@@ -3673,6 +3673,17 @@
   "ruleTestsFailed": "Tests failed",
   "ruleCopyDiff": "Copy differences",
   "ruleCopyError": "Copy error",
+  "ruleMissingParameter": "Action {step} needs a value for {field}",
+  "@ruleMissingParameter": {
+    "placeholders": {
+      "step": {
+        "type": "String"
+      },
+      "field": {
+        "type": "String"
+      }
+    }
+  },
   "ruleJSONInvalid": "Invalid rule",
   "ruleNoAction": "Add an action to preview",
   "ruleEditing": "Edit rule",

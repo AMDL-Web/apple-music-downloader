@@ -209,3 +209,41 @@ func TestProcessingRuleReplacementBoundAndUnmatchedText(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyDocumentAtOriginalByteLimitSurvivesUpgrade(t *testing.T) {
+	t.Parallel()
+	d := Document{Version: 1, Name: "Legacy", Match: "all", Conditions: []Condition{{Field: "album", Op: "eq", Value: "x"}}}
+	for range 32 {
+		d.Actions = append(d.Actions, Action{Processor: "format_date_tag", Params: map[string]string{"format": "YYYY-MM-DD"}})
+	}
+	const oldLimit = 128 << 10
+	d.Conditions[0].Value = strings.Repeat("x", oldLimit-len(d.JSON()))
+	report, err := CheckDocument(d.JSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := CheckDocument(report.Document.JSON()); err != nil || !reflect.DeepEqual(report, again) {
+		t.Fatalf("normalized document cannot be imported again: %v", err)
+	}
+	manager, err := NewManager(nil, []Rule{d.Rule("legacy", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if toggled, err := manager.Put(t.Context(), "legacy", RulePatch{Enabled: new(false)}); err != nil || toggled.Enabled {
+		t.Fatalf("toggle failed after upgrade: %v", err)
+	}
+}
+
+func TestRegexOverflowDoesNotRestoreARemovedTag(t *testing.T) {
+	t.Parallel()
+	d := Document{Version: 1, Actions: []Action{
+		{Processor: "remove_tag", Params: map[string]string{"tag_key": "TITLE"}},
+		{Processor: "text_replace", Params: map[string]string{"field": "tag", "tag_key": "TITLE", "match_mode": "regex", "pattern": "X", "replacement": strings.Repeat("Y", 4096), "on_empty": "original"}},
+	}, Tests: []TestCase{{
+		Input:  &TestInput{Sample: Sample{Title: strings.Repeat("X", 17)}},
+		Expect: Expectation{Tags: map[string]*string{"TITLE": nil}},
+	}}}
+	if got, err := Check(d); err != nil || !got.Verified {
+		t.Fatalf("overflow restored a deleted tag: %v %s", err, got.ErrorText())
+	}
+}

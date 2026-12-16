@@ -15433,6 +15433,18 @@ func (msgs Messages) RuleCopyError() string {
 	return Catalog.Format(msgs.locale, "ruleCopyError", nil)
 }
 
+// RuleMissingParameter says "Action {step} needs a value for {field}"
+// in the language the app shows.
+func RuleMissingParameter(step string, field string) string {
+	return i18n.Say(func(l string) string { return In(l).RuleMissingParameter(step, field) })
+}
+
+// RuleMissingParameter says "Action {step} needs a value for {field}"
+// in the language of msgs.
+func (msgs Messages) RuleMissingParameter(step string, field string) string {
+	return Catalog.Format(msgs.locale, "ruleMissingParameter", map[string]any{"step": step, "field": field})
+}
+
 // RuleJSONInvalid says "Invalid rule"
 // in the language the app shows.
 func RuleJSONInvalid() string {

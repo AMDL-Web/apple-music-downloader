@@ -261,6 +261,30 @@ func TestRuleSwitchTargetAndStage(t *testing.T) {
 	}
 }
 
+func TestRuleTargetKeepsSeparatorAndIncompleteDraftLocal(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+	clickRule(t, tt, "Add rule", "Multi-artist separator")
+	before, ok := tt.Find("Separator")
+	if !ok {
+		t.Fatal("separator not found")
+	}
+	clickRule(t, tt, "Named tag")
+	if after, ok := tt.Find("Separator"); !ok || before != after {
+		t.Fatalf("separator moved when switching destinations: %v -> %v", before, after)
+	}
+	v := a.ruleAsk.validate()
+	if !v.empty || v.summary.detail != "" || v.result.Verified {
+		t.Fatalf("unfinished form was submitted for checking: %+v", v.summary)
+	}
+	clickRule(t, tt, "JSON")
+	v = a.ruleAsk.validate()
+	if !v.summary.invalid || !strings.Contains(v.summary.detail, "/actions/0/params/tag_key") {
+		t.Fatalf("JSON editor lost the error position: %+v", v.summary)
+	}
+}
+
 func TestRuleTemplateInsertionAndPreview(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

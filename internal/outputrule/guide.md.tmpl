@@ -96,7 +96,7 @@ middle intact.
 - The required fields are `version` (integer @VERSION@) and `actions` (1–32).
   Optional fields are `name` (up to 80 characters), `match` (`all` by default
   or `any`), `conditions` (0–32) and `tests` (0–32). Keep the document under
-  128 KiB. Keys are case sensitive. Duplicate and unknown keys are errors.
+  @LIMIT_KIB@ KiB. Keys are case sensitive. Duplicate and unknown keys are errors.
 - Each condition has `field`, `op` and a string `value`. Omit the value for
   `empty` and `not_empty`. No conditions means always. Conditions read original
   values. Missing fields match only `empty`, even for `ne`.
@@ -123,9 +123,18 @@ middle intact.
   their raw forms. Use `apply_to: "tags"` for track-dependent album edits.
   Genre is a tag. Audio facts such as bit depth require tag actions.
 - In a template, `{album}` reads the current album and `{album_raw}` reads
-  the original. Missing variables skip the entire action. `{?field}` requires
+  the original. A missing variable skips the action. `{?field}` requires
   a nonempty value without inserting it. Use `{{` and `}}` for literal braces.
-  Expansions are single-pass. Templates and replacement strings are limited
+- Use `{album_artist|artist}` for the first nonempty value in a fixed order.
+  Only an explicit final `|` allows a missing value to insert nothing, as in
+  `Broken {alac_frames|}`. Every alternative must be available at the target
+  stage and safe for the chosen folder, even if the first one usually exists.
+- Named tag templates can read any editable text tag. `{tag:CREDITS}` sees
+  previous writes and removals. `{initial:ALBUM}` reads the value after
+  output actions and before any named tag edits. For example, use `join` to
+  write CREDITS, then `set` another tag to `{tag:CREDITS|album_artist} [{release_year}]`.
+  Managed container keys are unavailable. Disabled tags are filtered last.
+- Expansions are single-pass. Templates and replacement strings are limited
   to 4096 bytes. Replacements, templates and appends that would produce
   more than 64 KiB in one field leave its previous value unchanged.
 - Output template fields · @OUTPUT_FIELDS@

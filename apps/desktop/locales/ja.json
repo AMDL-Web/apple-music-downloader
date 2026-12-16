@@ -1284,6 +1284,7 @@
   "ruleTestsFailed": "テスト不合格",
   "ruleCopyDiff": "差分をコピー",
   "ruleCopyError": "エラーをコピー",
+  "ruleMissingParameter": "操作 {step} の「{field}」を指定してください",
   "ruleJSONInvalid": "無効なルール",
   "ruleNoAction": "操作を追加するとプレビューが表示されます",
   "ruleEditing": "ルールを編集",

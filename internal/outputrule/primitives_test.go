@@ -69,3 +69,34 @@ func TestTagReplacementNeedsAnExplicitRemoval(t *testing.T) {
 		t.Fatalf("unintended change: %v %s", err, report.ErrorText())
 	}
 }
+
+func TestTagReadsAndOrderedFallbacks(t *testing.T) {
+	t.Parallel()
+	report, err := CheckDocument(`{
+		"version":1,
+		"actions":[
+			{"processor":"join","params":{"field":"tag","source":"artist","tag_key":"CREDITS","separator":" / "}},
+			{"processor":"set","params":{"field":"tag","tag_key":"DISPLAY","template":"{tag:credits|album_artist} [{release_year}]"}},
+			{"processor":"remove_tag","params":{"tag_key":"CREDITS"}},
+			{"processor":"set","params":{"field":"tag","tag_key":"AFTER","template":"{tag:CREDITS}!"}}
+		],"tests":[
+			{"input":{"artists":["A","B"],"album_artist":"Group","release_date":"2020"},"expect":{"tags":{"DISPLAY":"A / B [2020]","CREDITS":null,"AFTER":null}}},
+			{"input":{"album_artist":"Group","release_date":"2021"},"expect":{"tags":{"DISPLAY":"Group [2021]","AFTER":null}}},
+			{"input":{"release_date":"2022"},"expect":{"tags":{"DISPLAY":null,"AFTER":null}}}
+		]}`)
+	if err != nil || !report.Verified {
+		t.Fatalf("unexpected fallback: %v %s", err, report.ErrorText())
+	}
+	for _, tc := range []struct{ field, template string }{
+		{"album", "{album|title}"}, {"album", "{album|tag:X}"}, {"title", "{initial:ALBUM}"},
+		{"tag", "{tag:ALACBROKEN}"}, {"tag", "{initial:ARTISTS}"}, {"tag", "{tag:}"}, {"tag", "{album||title}"}, {"tag", "{album|unknown}"},
+	} {
+		params := map[string]string{"field": tc.field, "template": tc.template}
+		if tc.field == "tag" {
+			params["tag_key"] = "DISPLAY"
+		}
+		if _, err := Check(Document{Version: 1, Actions: []Action{{Processor: "set", Params: params}}}); err == nil {
+			t.Errorf("accepted %q in %s", tc.template, tc.field)
+		}
+	}
+}

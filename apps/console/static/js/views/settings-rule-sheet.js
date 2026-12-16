@@ -321,6 +321,16 @@ function initEditor(start, catalog) {
   };
 }
 
+function incompleteAction(steps) {
+  for (const [i, { processor, params }] of steps.entries()) {
+    const missing = processor.fields.find((f) =>
+      !f.optional && ruleFieldVisible(f, params) && (!params[f.key] || (f.key === 'tag_key' && !params[f.key].trim())),
+    );
+    if (missing) return `Action ${i + 1} needs a value for ${missing.label}`;
+  }
+  return '';
+}
+
 function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone }) {
   const app = useApp();
   const initial = editing ? { title: editing.name || editing.id, document: editing } : start;
@@ -334,7 +344,9 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
   const missing = draft?.steps.find((s) => s.missing);
   const visualText = draft && !missing ? ruleJSON(visualDocument(draft)) : '';
   const source = editor?.raw ?? visualText;
-  const empty = json ? !source.trim() : !draft?.steps.length;
+  const empty = json
+    ? (!source.trim() && 'Paste a rule to check it')
+    : !draft?.steps.length ? 'Add an action to preview this rule' : !missing && incompleteAction(draft.steps);
   const report = useRuleCheck(empty || missing ? '' : source);
   const { check } = report;
   const valid = check && (!check.document.tests?.length || check.verified);
@@ -418,7 +430,7 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
                 `}
               </div>
               <${RuleReport} report=${report} editing=${editing} rules=${rules}
-                empty=${empty && (json ? 'Paste a rule to check it' : 'Add an action to preview this rule')} />
+                empty=${empty} />
             </div>`}
     </div>
     <div class="dialog-actions rule-sheet-actions">

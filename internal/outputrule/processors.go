@@ -211,9 +211,15 @@ type compiledProcessor struct {
 	applyTags    func(tags *TagSet, ctx TagContext)
 }
 
-// Values come from a template or a matched portion of the current text.
-// The destination alone determines the stage and the fields that are updated.
-type valueFunc func(string, OutputMetadata, TagContext) (string, bool)
+// Use separate views of the original metadata, the current output fields
+// and the live tag set. Only final tag actions have the last view.
+type valueContext struct {
+	source  TagContext
+	current OutputMetadata
+	tags    *TagSet
+}
+
+type valueFunc func(string, valueContext) (string, bool)
 
 func compileValue(p map[string]string, evaluate valueFunc) (compiledProcessor, error) {
 	field := p["field"]
@@ -230,10 +236,7 @@ func compileValue(p map[string]string, evaluate valueFunc) (compiledProcessor, e
 				existing = initial.Get(key)
 			}
 			current := OutputMetadata{Album: tags.Album, Artist: tags.Artist, AlbumArtist: tags.AlbumArtist, Title: tags.Title, Genre: tags.Genre}
-			ctx.ReleaseDate, ctx.TrackReleaseDate = tags.Date, tags.Get("RELEASETIME")
-			ctx.Copyright = tags.Copyright
-			ctx.RecordLabel, ctx.ISRC, ctx.UPC = tags.Get("LABEL"), tags.Get("ISRC"), tags.Get("UPC")
-			value, ok := evaluate(existing, current, ctx)
+			value, ok := evaluate(existing, valueContext{source: ctx, current: current, tags: tags})
 			if !ok || value == "" {
 				return
 			}
@@ -268,7 +271,7 @@ func compileValue(p map[string]string, evaluate valueFunc) (compiledProcessor, e
 			case "genre":
 				dst = &m.Genre
 			}
-			value, ok := evaluate(*dst, *m, TagContext{Raw: raw})
+			value, ok := evaluate(*dst, valueContext{source: TagContext{Raw: raw}, current: *m})
 			if !ok || (value == "" && field != "genre") {
 				return
 			}
@@ -284,19 +287,13 @@ func compileValue(p map[string]string, evaluate valueFunc) (compiledProcessor, e
 }
 
 func compileSet(p map[string]string) (compiledProcessor, error) {
-	tpl, err := parseTemplate(p["template"], p["field"] != FieldTag)
+	target := Action{Processor: ProcessorSet, Params: p}
+	tpl, err := parseTemplate(p["template"], target)
 	if err != nil {
 		return compiledProcessor{}, fmt.Errorf("template: %w", err)
 	}
-	if (Action{Processor: ProcessorSet, Params: p}).AffectsAlbumFolder() {
-		for _, part := range tpl {
-			if trackOnly(strings.TrimSuffix(part.field, "_raw")) {
-				return compiledProcessor{}, fmt.Errorf("template: {%s} varies by track and cannot name an album folder", part.field)
-			}
-		}
-	}
-	return compileValue(p, func(_ string, m OutputMetadata, ctx TagContext) (string, bool) {
-		value := tpl.expand(m, ctx)
+	return compileValue(p, func(_ string, ctx valueContext) (string, bool) {
+		value := tpl.expand(ctx)
 		return value, value != ""
 	})
 }
@@ -317,7 +314,7 @@ func compileTextReplace(p map[string]string) (compiledProcessor, error) {
 			return compiledProcessor{}, fmt.Errorf("pattern: invalid regular expression: %w", err)
 		}
 	}
-	return compileValue(p, func(val string, _ OutputMetadata, _ TagContext) (string, bool) {
+	return compileValue(p, func(val string, _ valueContext) (string, bool) {
 		if val == "" || len(val) > maxValueBytes {
 			return "", false
 		}
@@ -340,10 +337,11 @@ func compileTextReplace(p map[string]string) (compiledProcessor, error) {
 			}
 			next = strings.ReplaceAll(val, pattern, replacement)
 		case "regex":
-			if !re.MatchString(val) {
+			var matched bool
+			next, matched = boundedRegexReplace(re, val, replacement)
+			if !matched {
 				return "", false
 			}
-			next = boundedRegexReplace(re, val, replacement)
 		}
 		if len(next) > maxValueBytes {
 			return "", false
@@ -357,9 +355,10 @@ func compileTextReplace(p map[string]string) (compiledProcessor, error) {
 
 // Stop expanding before a series of replacements can multiply a field
 // without bound. For deletion the result cannot exceed the input size.
-func boundedRegexReplace(re *regexp.Regexp, val, replacement string) string {
+func boundedRegexReplace(re *regexp.Regexp, val, replacement string) (string, bool) {
 	if replacement == "" {
-		return re.ReplaceAllString(val, "")
+		next := re.ReplaceAllString(val, "")
+		return next, next != val || re.MatchString(val)
 	}
 	var matches [][]int
 	if strings.Contains(replacement, "$") {
@@ -368,7 +367,7 @@ func boundedRegexReplace(re *regexp.Regexp, val, replacement string) string {
 		matches = re.FindAllStringIndex(val, -1)
 	}
 	if len(matches) == 0 {
-		return val
+		return "", false
 	}
 	var out []byte
 	last := 0
@@ -376,11 +375,14 @@ func boundedRegexReplace(re *regexp.Regexp, val, replacement string) string {
 		out = append(out, val[last:m[0]]...)
 		out = re.ExpandString(out, replacement, val, m)
 		if len(out) > maxValueBytes {
-			return val
+			return "", false
 		}
 		last = m[1]
 	}
-	return string(append(out, val[last:]...))
+	if len(out)+len(val)-last > maxValueBytes {
+		return "", false
+	}
+	return string(append(out, val[last:]...)), true
 }
 
 func isDigits(s string) bool {

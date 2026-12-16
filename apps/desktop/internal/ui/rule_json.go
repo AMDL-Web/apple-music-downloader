@@ -162,6 +162,26 @@ func (d *ruleSheet) validate() *ruleValidation {
 	if d.jsonMode && strings.TrimSpace(d.text.Get()) == "" {
 		return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleLocalCheck()}}
 	}
+	// An incomplete form is still being filled out. Reserve the precise
+	// checker diagnostics and JSON pointers for the source editor.
+	if !d.jsonMode {
+		for i, action := range d.actions {
+			p, _ := outputrule.Find(action.Processor)
+			for _, f := range p.Fields {
+				if f.Optional || !f.ShowWhen.Visible(action.Params) {
+					continue
+				}
+				value, ok := action.Params[f.Key]
+				if !ok {
+					value = f.Default
+				}
+				if value == "" || (f.Key == "tag_key" && strings.TrimSpace(value) == "") {
+					msg := locales.RuleMissingParameter(fmt.Sprint(i+1), ruleFieldLabel(f.Key, f.Label))
+					return &ruleValidation{empty: true, summary: ruleCheckSummary{status: msg}}
+				}
+			}
+		}
+	}
 	result, err := d.check()
 	return &ruleValidation{result: result, summary: summarizeRuleCheck(result, err)}
 }

@@ -1284,6 +1284,7 @@
   "ruleTestsFailed": "自测未通过",
   "ruleCopyDiff": "复制差异",
   "ruleCopyError": "复制错误",
+  "ruleMissingParameter": "请补全操作 {step} 的「{field}」",
   "ruleJSONInvalid": "规则无效",
   "ruleNoAction": "添加操作后可预览",
   "ruleEditing": "编辑规则",

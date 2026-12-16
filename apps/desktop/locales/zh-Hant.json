@@ -1284,6 +1284,7 @@
   "ruleTestsFailed": "測試未通過",
   "ruleCopyDiff": "複製差異",
   "ruleCopyError": "複製錯誤",
+  "ruleMissingParameter": "請補全操作 {step} 的「{field}」",
   "ruleJSONInvalid": "規則無效",
   "ruleNoAction": "新增動作後可預覽",
   "ruleEditing": "編輯規則",
