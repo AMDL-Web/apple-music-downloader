@@ -25,7 +25,7 @@ func demoLegacyWrapperFixture() *mode.LegacyWrapper {
 
 func normalizeDemoScenario(raw string) string {
 	switch raw {
-	case "welcome", "v2.5", "whats-new":
+	case "welcome", "v2.5", "v2.6", "whats-new":
 		return "welcome"
 	case "welcome-only", "welcome-clean":
 		return "welcome-only"
@@ -202,6 +202,7 @@ func (a *App) preloadUpgradeTools() {
 					if a.quitting || a.store == nil || a.store.Client() == nil || a.view == nil {
 						return
 					}
+					a.store.WatchConfig()
 					a.store.LoadUpgrades(func() {
 						if a.quitting || a.store == nil || a.view == nil {
 							return

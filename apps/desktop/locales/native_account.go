@@ -661,10 +661,12 @@ func UpgradeTagNewCaption() string {
 }
 
 func UpgradeTagNotice() string {
-	return pickLang("Edit titles or lyrics without full rewrites. See Settings → Migrations.",
-		"在「设置 → 迁移工具」优化旧歌后，部分外部工具改歌名或歌词时只需读写文件头。",
-		"部分外部工具改歌名、歌詞時可免去整首重寫。可前往「設定 → 遷移工具」啟用。",
-		"タグ編集の高速化は「設定 → 移行ツール」から実行できます。")
+	return pickLang(
+		"Optimize older files in Settings › Migrations so tag edits skip full rewrites.",
+		"可在设置的「迁移工具」中优化旧歌，改歌名或歌词时只需读写文件头。",
+		"可在設定的「遷移工具」中最佳化舊歌，改歌名或歌詞時只需讀寫檔頭。",
+		"「設定 › 移行ツール」で既存曲を最適化すると、先頭だけの編集で済みます。",
+	)
 }
 
 func UpgradeTagOldBadge() string {
@@ -1090,7 +1092,15 @@ func SetupUpgradeFactReloginBody() string {
 }
 
 func UpgradeStageWelcomeLabel() string {
-	return pickLang("What's New", "更多新特性", "更多新特性", "その他の新機能")
+	return pickLang("What's New", "2.6 新特性", "2.6 新特性", "2.6 の新機能")
+}
+
+func UpgradeStageRulesLabel() string {
+	return pickLang("Rules & AI (Optional)", "处理规则与 AI（可选）", "處理規則與 AI（可選）", "処理ルールと AI（任意）")
+}
+
+func UpgradeStageChangesLabel() string {
+	return pickLang("Final Setup", "收尾确认", "收尾確認", "仕上げ")
 }
 
 func UpgradeWelcomeSkip() string {
@@ -1109,63 +1119,326 @@ func UpgradeWelcomeMoreTitle(version string) string {
 	return pickLang("What else is new", "本次还有这些更新", "本次還有這些更新", "その他の新機能")
 }
 
-func UpgradeWelcomeSubtitle() string {
+func UpgradeWelcomeFactPlayerTitle() string {
 	return pickLang(
-		"Faster downloads, clearer errors, and smoother playback ready to use.",
-		"看看这次更新有哪些变化。",
-		"除了曲庫遷移，這次更新還帶來了以下直接可感知的體驗提升。",
-		"ライブラリ移行に加え、日々の使い勝手も大きく向上しました。",
+		"Lossless playback",
+		"无损音乐播放",
+		"無損音樂播放",
+		"ロスレス音楽再生",
 	)
 }
 
-func UpgradeWelcomeFactFLACTitle() string {
-	return pickLang("Native lossless FLAC & library converter", "原生无损 FLAC 与存量转换", "原生無損 FLAC 與現有曲庫轉換", "ネイティブ FLAC とライブラリ変換")
-}
-
-func UpgradeWelcomeFactFLACBody() string {
+func UpgradeWelcomeFactPlayerBody() string {
 	return pickLang(
-		"Download .flac without FFmpeg, or convert existing ALAC in Settings.",
-		"无需 FFmpeg 直接下载 FLAC，也可在设置中将存量 ALAC 无损转换。",
-		"無需 FFmpeg 直接下載 FLAC，也可在設定中將現有 ALAC 無損轉換。",
-		"FFmpeg 不要で FLAC 直接保存、設定から既存 ALAC も無劣化変換。",
+		"Optional player core (not downloaded by default) for desktop, remote, and web.",
+		"播放核心可选且默认不下载，启用后支持桌面、远程与网页端收听。",
+		"播放核心可選且預設不下載，啟用後支援桌面、遠端與網頁端收聽。",
+		"再生コアは任意導入で既定は未ダウンロード。有効化すると各環境で聴けます。",
 	)
 }
 
-func UpgradeWelcomeFactSpeedTitle() string {
-	return pickLang("Multi-account balancing & faster downloads", "多账号跨区借力与多 IP 提速", "多帳號跨區借力與多 IP 提速", "複数アカウント分散と高速化")
-}
-
-func UpgradeWelcomeFactSpeedBody() string {
+func UpgradeWelcomeFactRulesTitle() string {
 	return pickLang(
-		"Auto-balances accounts across regions and avoids slow CDN nodes.",
-		"多账号自动均衡与跨区溢出，支持多 CDN IP 避开慢节点更稳更快。",
-		"多帳號自動均衡與跨區溢位，支援多 CDN IP 避開慢節點更穩更快。",
-		"複数アカウントの自動分散と複数 CDN IP による遅延回避に対応。",
+		"Processing rules & AI",
+		"处理规则与 AI 编排",
+		"處理規則與 AI 編排",
+		"処理ルールと AI 作成",
 	)
 }
 
-func UpgradeWelcomeFactDesktopTitle() string {
-	return pickLang("Smoother, rebuilt desktop app", "桌面端体验全面焕新", "桌面端體驗全面煥新", "デスクトップ体験を全面刷新")
-}
-
-func UpgradeWelcomeFactDesktopBody() string {
+func UpgradeWelcomeFactRulesBody() string {
 	return pickLang(
-		"Instant flicker-free themes, snappier UI, and preloaded queue art.",
-		"明暗主题瞬切零闪烁，操作更跟手，排队预载全彩封面与统一进度。",
-		"明暗主題瞬切零閃爍，操作更跟手，佇列預載全彩封面與統一進度。",
-		"テーマ瞬時切替、軽快な操作感、待機中のカバー先読みと進捗統一。",
+		"Clean tags and paths before saving using presets, live preview, and prompts.",
+		"落盘前自动清理标签与保存路径，内置常用预设、真曲库预演与提示词生成。",
+		"落盤前自動清理標籤與儲存路徑，內建常用預設、實庫預演與提示詞產生。",
+		"保存前にタグや出力パスを自動整形。プリセット・実庫確認・プロンプト出力に対応。",
 	)
 }
 
-func UpgradeWelcomeFactDiagTitle() string {
-	return pickLang("Readable errors & one-click diagnostics", "直白报错提示与一键诊断包", "直白錯誤提示與一鍵診斷包", "分かりやすいエラーと診断ログ")
+func UpgradeWelcomeFactThemesTitle() string {
+	return pickLang(
+		"Custom themes & wallpapers",
+		"自定义主题与壁纸",
+		"自訂主題與桌布",
+		"カスタムテーマと壁紙",
+	)
 }
 
-func UpgradeWelcomeFactDiagBody() string {
+func UpgradeWelcomeFactThemesBody() string {
 	return pickLang(
-		"Clear error copy for failed downloads plus redacted log ZIP export.",
-		"下载失败直接说明原因，遇问题可在设置中一键导出脱敏诊断日志。",
-		"下載失敗直接說明原因，遇問題可在設定中一鍵匯出脫敏診斷日誌。",
-		"失敗理由を分かりやすく表示し、匿名化診断 ZIP も一括出力可能。",
+		"Edit palette colors live, switch presets, or pair 16-bit cover blur backdrops.",
+		"内置多套配色方案并支持实时调色，封面背景采用 16-bit 柔和模糊。",
+		"內建多套配色方案並支援即時調色，封面背景採用 16-bit 柔和模糊。",
+		"プリセット切替やリアルタイム配色編集に加え、16-bit ぼかし背景に対応。",
 	)
+}
+
+func UpgradeWelcomeFactRoutingTitle() string {
+	return pickLang(
+		"Faster delivery & companion tools",
+		"下载加速与可选扩展",
+		"下載加速與可選擴充",
+		"配信高速化と周辺ツール",
+	)
+}
+
+func UpgradeWelcomeFactRoutingBody() string {
+	return pickLang(
+		"CDN routing, Classic AAC & CLI; optional WASM console isn’t downloaded by default.",
+		"新增 CDN 测速优选、Classic AAC 与 CLI 安装；WASM 控制台可选、默认不下载。",
+		"新增 CDN 測速優選、Classic AAC 與 CLI 安裝；WASM 控制台可選、預設不下載。",
+		"CDN 自動選定・Classic AAC・CLI 導入に対応。WASM コンソールは任意・既定未導入。",
+	)
+}
+
+func UpgradeWelcomeOpenRules() string {
+	return pickLang("Open rules", "前往处理规则", "前往處理規則", "処理ルールを開く")
+}
+
+func UpgradeWelcomeRulesTitle() string {
+	return pickLang(
+		"Try processing rules",
+		"试玩处理规则",
+		"試玩處理規則",
+		"処理ルールを試す",
+	)
+}
+
+func UpgradeWelcomeRulesSubtitle() string {
+	return pickLang(
+		"Pick a preset or edit the sample below. Demo only; never changes your config.",
+		"点选预设或改写下方文本即可看到效果，仅供体验，不会修改真实配置。",
+		"點選預設或改寫下方文字即可看到效果，僅供體驗，不會修改真實設定。",
+		"プリセット選択や入力編集で動作を確認できます。設定は一切変わりません。",
+	)
+}
+
+func UpgradeWelcomeRuleInputPlaceholder() string {
+	return pickLang("Edit sample value...", "输入示例文字试试…", "輸入範例文字試試…", "サンプルを入力…")
+}
+
+func UpgradeWelcomeRuleSepPlaceholder() string {
+	return pickLang("Separator", "分隔符", "分隔符", "区切り")
+}
+
+func UpgradeWelcomeRulePresetSuffix() string {
+	return pickLang("Strip EP/Single", "清理 EP/Single", "清理 EP/Single", "EP/Single 削除")
+}
+
+func UpgradeWelcomeRulePresetArtist() string {
+	return pickLang("Artist separator", "多艺人分隔", "多藝人分隔", "アーティスト区切り")
+}
+
+func UpgradeWelcomeRulePresetYear() string {
+	return pickLang("Year-only DATE", "仅留年份", "僅留年份", "年のみ DATE")
+}
+
+func UpgradeWelcomeRulePresetFeat() string {
+	return pickLang("Filename feat.", "文件名去 feat.", "檔名去 feat.", "ファイル名 feat.")
+}
+
+func UpgradeWelcomeRuleRowTag() string {
+	return pickLang("Tag", "音频标签", "音訊標籤", "タグ")
+}
+
+func UpgradeWelcomeRuleRowPath() string {
+	return pickLang("Save path", "保存路径", "儲存路徑", "保存パス")
+}
+
+func UpgradeWelcomeRuleUnchanged() string {
+	return pickLang("Unchanged", "保持原值", "保持原值", "変更なし")
+}
+
+func UpgradeWelcomeRuleFactVisualTitle() string {
+	return pickLang(
+		"Visual & JSON editors",
+		"可视与 JSON 双模式",
+		"視覺與 JSON 雙模式",
+		"ビジュアル・JSON 編集",
+	)
+}
+
+func UpgradeWelcomeRuleFactVisualBody() string {
+	return pickLang(
+		"Chain conditions and actions, share rule bundles, and run tests before saving.",
+		"点选条件与操作即可编排，也能导入导出整套规则包并在保存前跑自测。",
+		"點選條件與操作即可編排，也能匯入匯出整套規則包並在儲存前跑自測。",
+		"条件と操作を組むだけでなく、ルールパック共有や保存前テストにも対応。",
+	)
+}
+
+func UpgradeWelcomeRuleFactLibraryTitle() string {
+	return pickLang(
+		"Live library preview",
+		"真曲库实时预演",
+		"實庫即時預演",
+		"実ライブラリで事前確認",
+	)
+}
+
+func UpgradeWelcomeRuleFactLibraryBody() string {
+	return pickLang(
+		"Check matches against your own downloaded tracks without re-downloading.",
+		"直接拉取已下载曲目对照命中的前后变化，无需反复重下验证。",
+		"直接拉取已下載曲目對照命中的前後變化，無需反覆重下驗證。",
+		"ダウンロード済み楽曲で変換前後を照合でき、再取得なしで検証できます。",
+	)
+}
+
+func UpgradeWelcomeAITitle() string {
+	return pickLang(
+		"Draft rules with AI",
+		"用 AI 写规则",
+		"用 AI 寫規則",
+		"AI でルールを作成",
+	)
+}
+
+func UpgradeWelcomeAIStep1() string {
+	return pickLang("Copy prompt", "复制下方提示词", "複製下方提示詞", "プロンプトをコピー")
+}
+
+func UpgradeWelcomeAIStep2() string {
+	return pickLang("Describe goal to any AI", "告诉任意 AI 需求", "告訴任意 AI 需求", "AI に要望を伝える")
+}
+
+func UpgradeWelcomeAIStep3() string {
+	return pickLang("Paste JSON & verify", "导入 JSON 自测保存", "匯入 JSON 自測儲存", "JSON を貼付して検証")
+}
+
+func UpgradeWelcomeAIPromptBadge() string {
+	return pickLang(
+		"Rule authoring prompt",
+		"规则专用提示词",
+		"規則專用提示詞",
+		"ルール作成プロンプト",
+	)
+}
+
+func UpgradeWelcomeAICopy() string {
+	return pickLang("Copy AI prompt", "复制 AI 提示词", "複製 AI 提示詞", "AI プロンプトをコピー")
+}
+
+// UpgradeWelcomeAIPromptBody matches internal/outputrule.AgentPrompt verbatim
+// so users can copy and immediately test the real AI authoring prompt right
+// from the welcome screen.
+func UpgradeWelcomeAIPromptBody() string {
+	return pickLang(
+		"Help me create an AMDL rule for file paths or audio tags. Read the guide below and ask what I want to change if I haven't specified it yet.\n\nReturn one importable JSON rule with tests for what should change and what should stay the same. Run the tests and fix any failures. If you can't run them, say so.",
+		"请先阅读下面的指南，帮我写一条 AMDL 规则来整理文件路径或音频标签。如果我还没说想改什么，请先问我。\n\n请返回一条可直接导入的 JSON 规则，附上测试，验证哪些内容应该修改、哪些应该保留。请运行测试并修正问题，无法运行时请说明。",
+		"請先閱讀下方指南，幫我寫一條 AMDL 規則來整理檔案路徑或音訊標籤。如果我還沒說想改什麼，請先問我。\n\n請回傳一條可直接匯入的 JSON 規則，附上測試，驗證哪些內容應該修改、哪些應該保留。請執行測試並修正問題，若無法執行，請說明。",
+		"以下のガイドを読んで、ファイルパスや音声タグを整理する AMDL のルールを 1 つ作成してください。変更内容が不明な場合は、先に私に確認してください。\n\nそのままインポートできる JSON で、変更する内容と維持する内容を確認するテストも含めてください。テストを実行し、失敗したらルールを修正してください。実行できない場合はその旨を伝えてください。",
+	)
+}
+
+func UpgradeWelcomeAIFactTitle() string {
+	return pickLang(
+		"Error feedback & agent automation",
+		"闭环纠错与 Agent 托管",
+		"閉環糾錯與 Agent 託管",
+		"エラー修正支援と Agent 連携",
+	)
+}
+
+func UpgradeWelcomeAIFactBody() string {
+	return pickLang(
+		"Copy failed diffs back for fixes, or let amdl mcp author and save directly.",
+		"自测失败可一键复制差异让 AI 修正；连上 amdl mcp 即可直接编排并保存。",
+		"自測失敗可一鍵複製差異讓 AI 修正；連上 amdl mcp 即可直接編排並儲存。",
+		"検証失敗時は差分をコピーして再依頼でき、amdl mcp 経由の自動反映にも対応。",
+	)
+}
+
+func UpgradeWelcomeChangesTitle() string {
+	return pickLang(
+		"Settings, defaults & add-ons",
+		"设置迁移与可选组件",
+		"設定遷移與可選元件",
+		"設定の移行と追加機能",
+	)
+}
+
+func UpgradeWelcomeArtistSepTitle() string {
+	return pickLang(
+		"Artist separator moved to Processing rules",
+		"艺人分隔符已迁入处理规则",
+		"藝人分隔符已遷入處理規則",
+		"アーティスト区切りを処理ルールへ移行",
+	)
+}
+
+func UpgradeWelcomeArtistSepBody() string {
+	return pickLang(
+		"Your saved choice is now an active rule; adjust or chain more steps anytime.",
+		"原有配置已自动转为启用项，可随时调整分隔方式或叠加更多清理动作。",
+		"原有設定已自動轉為啟用項，可隨時調整分隔方式或疊加更多清理動作。",
+		"元の設定は有効な項目へ変換済み。いつでも変更や他ルールの追加ができます。",
+	)
+}
+
+func UpgradeWelcomeALACBrokenTitle() string {
+	return pickLang(
+		"ALACBROKEN marker",
+		"ALACBROKEN 标记",
+		"ALACBROKEN 標記",
+		"ALACBROKEN マーカー",
+	)
+}
+
+func UpgradeWelcomeALACBrokenBody() string {
+	return pickLang(
+		"On by default; written only for damaged Apple sources, never on clean tracks.",
+		"默认开启；仅苹果源音频损坏时写入，正常歌曲不写。",
+		"預設開啟；僅蘋果來源音訊損壞時寫入，正常歌曲不寫。",
+		"既定でオン。Apple 側の音源破損時のみ記録し、正常な曲には書き込みません。",
+	)
+}
+
+func UpgradeWelcomePlayerTitle() string {
+	return pickLang(
+		"Lossless player add-on",
+		"无损播放器组件",
+		"無損播放器元件",
+		"ロスレス再生コンポーネント",
+	)
+}
+
+func UpgradeWelcomePlayerBody() string {
+	return pickLang(
+		"Not downloaded by default; install to play local or Apple Music tracks.",
+		"默认不下载；按需安装后即可直接收听本地与 Apple Music 曲目。",
+		"預設不下載；按需安裝後即可直接收聽本機與 Apple Music 曲目。",
+		"既定では未導入。導入するとローカルや Apple Music を直接再生できます。",
+	)
+}
+
+func UpgradeWelcomePlayerInstallingBody() string {
+	return pickLang(
+		"Downloading and verifying in the background; you can enter AMDL now.",
+		"正在后台下载并校验播放器组件，无需等待可直接进入 AMDL。",
+		"正在背景下載並校驗播放器元件，無需等待可直接進入 AMDL。",
+		"バックグラウンドで導入・検証中。完了を待たずに AMDL へ入れます。",
+	)
+}
+
+func UpgradeWelcomePlayerInstalledBody() string {
+	return pickLang(
+		"Installed and ready to play from albums, playlists, and your library.",
+		"已安装就绪，可在专辑、歌单与本地曲库直接点击播放。",
+		"已安裝就緒，可在專輯、歌單與本機曲庫直接點擊播放。",
+		"導入済みです。アルバムやライブラリからすぐ再生できます。",
+	)
+}
+
+func UpgradeWelcomePlayerErrBody() string {
+	return pickLang(
+		"Download failed. Retry here or install later in Settings › Playback.",
+		"下载失败，可在此重试或稍后在设置的「播放」中安装。",
+		"下載失敗，可在此重試或稍後在設定的「播放」中安裝。",
+		"導入に失敗しました。再試行するか設定の「再生」から導入できます。",
+	)
+}
+
+func UpgradeWelcomePlayerInstalled() string {
+	return pickLang("Installed", "已安装", "已安裝", "導入済み")
 }
