@@ -13,6 +13,7 @@ const pages = [
   ['Library', '#/library', (p) => p.getByRole('button', { name: 'Sync now' })],
   ['Settings', '#/settings', (p) => p.getByRole('link', { name: /^Server, Healthy/ })],
   ['Settings: Hooks', '#/settings?section=hooks', (p) => p.getByRole('switch', { name: 'jellyfin on' })],
+  ['Settings: Processing rules', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Strip album suffix' })],
   ['Logs', '#/logs', (p) => p.getByRole('heading', { name: 'Logs', level: 1 })],
 ];
 

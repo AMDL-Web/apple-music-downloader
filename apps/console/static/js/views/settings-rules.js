@@ -1,0 +1,204 @@
+// Settings › Processing rules: synchronous built-in output/tag transforms
+// persisted in amdl.db. No redundant master switch (an empty list is off);
+// when empty, the balanced processor picker stands in for the list.
+
+import { html, useRef, useState } from '../ui/preact.js';
+import {
+  reorderedRules,
+  ruleAffectsAlbumFolder,
+  ruleSummaryLine,
+  withoutRule,
+  withRule,
+} from '../lib/rule-presets.js';
+import { deleteRule, putRule, reorderRules } from '../api.js';
+import { primeStatus, refreshStatus } from '../ui/system-status.js';
+import { Button, Notice, useApp } from '../ui/components.js';
+import { ConfirmDialog } from '../ui/dialogs.js';
+import { MenuButton } from '../ui/menu.js';
+import { RuleProcessorGrid, RuleSheet, useRuleCatalog } from './settings-rule-sheet.js';
+
+function RuleMenu({ label, disabled, onEdit, onDelete }) {
+  return html`<${MenuButton}
+    label=${`More actions for ${label}`}
+    heading=${label}
+    size="sm"
+    className="rule-more"
+    disabled=${disabled}
+    items=${[
+      { id: 'edit', label: 'Edit…' },
+      { id: 'delete', label: 'Delete…' },
+    ]}
+    onChoose=${(id) => (id === 'edit' ? onEdit() : onDelete())}
+  />`;
+}
+
+function RuleRow({ rule, index, total, processors, offline, onMove, onSwitch, onEdit, onDelete }) {
+  const label = rule.name || rule.id;
+  const summary = ruleSummaryLine(rule, processors);
+  return html`<li class="settings-rule" data-off=${rule.enabled ? undefined : ''}>
+    <div class="settings-rule-head">
+      <span class="settings-rule-name">${label}</span>
+    </div>
+    <span class="settings-rule-sub" title=${summary}>${summary}</span>
+    <div class="settings-rule-controls">
+      <${Button}
+        variant="ghost"
+        size="sm"
+        icon="chevron-up"
+        className="rule-move"
+        aria-label=${`Move ${label} up`}
+        title=${`Move ${label} up`}
+        disabled=${offline || index === 0}
+        onClick=${() => onMove(-1)}
+      />
+      <${Button}
+        variant="ghost"
+        size="sm"
+        icon="chevron-down"
+        className="rule-move"
+        aria-label=${`Move ${label} down`}
+        title=${`Move ${label} down`}
+        disabled=${offline || index === total - 1}
+        onClick=${() => onMove(1)}
+      />
+      <label class="rule-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          class="field-switch"
+          aria-label=${`${label} on`}
+          checked=${rule.enabled}
+          disabled=${offline}
+          onChange=${(e) => onSwitch(e.currentTarget.checked)}
+        />
+      </label>
+      <${RuleMenu} label=${label} disabled=${offline} onEdit=${onEdit} onDelete=${onDelete} />
+    </div>
+  </li>`;
+}
+
+/**
+ * Settings › Processing rules section body. `rulesData` is GET /api/v1/rules's
+ * payload (undefined before it answers), `offline` disables writes.
+ */
+export function RulesPanel({ rulesData, offline }) {
+  const app = useApp();
+  const catalog = useRuleCatalog();
+  const [sheet, setSheet] = useState(null);
+  const [confirm, setConfirm] = useState(null);
+  const latest = useRef(rulesData);
+  latest.current = rulesData;
+  if (!rulesData) return null;
+
+  const rules = Array.isArray(rulesData.rules) ? rulesData.rules : [];
+  const showsCollisionNotice = rules.some((r) => ruleAffectsAlbumFolder(r));
+
+  const failed = (what, err) => {
+    app.toast({ message: `${what}: ${(err && err.message) || 'the server refused it'}`, role: 'danger' });
+    refreshStatus('rules');
+  };
+
+  const setOne = async (rule, on) => {
+    primeStatus('rules', withRule(latest.current, { ...rule, enabled: on }));
+    try {
+      primeStatus('rules', withRule(latest.current, await putRule(rule.id, { enabled: on })));
+    } catch (err) {
+      failed(`${rule.name || rule.id} did not change`, err);
+    }
+  };
+
+  const move = async (index, delta) => {
+    const target = index + delta;
+    if (target < 0 || target >= rules.length) return;
+    const ids = rules.map((r) => r.id);
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    primeStatus('rules', reorderedRules(latest.current, ids));
+    try {
+      primeStatus('rules', await reorderRules(ids));
+    } catch (err) {
+      failed('Rules did not reorder', err);
+    }
+  };
+
+  const remove = async () => {
+    const { id, label } = confirm;
+    setConfirm({ id, label, busy: true });
+    try {
+      await deleteRule(id);
+      primeStatus('rules', withoutRule(latest.current, id));
+      setConfirm(null);
+      app.toast({ message: `Deleted ${label}` });
+      requestAnimationFrame(() => {
+        const focusTarget = document.querySelector('.rules-add') || document.querySelector('.rule-preset');
+        if (focusTarget) focusTarget.focus({ preventScroll: true });
+      });
+    } catch (err) {
+      setConfirm(null);
+      failed(`${label} was not deleted`, err);
+    }
+  };
+
+  const saved = (rule) => {
+    primeStatus('rules', withRule(latest.current, rule));
+    setSheet(null);
+  };
+
+  return html`<div class="rules-panel">
+    <p class="rules-intro">Transform output paths and embedded tags before files are saved.</p>
+    ${rules.length
+      ? html`<ul class="settings-rules" aria-label="Processing rules">
+          ${rules.map(
+            (r, i) => html`<${RuleRow}
+              key=${r.id}
+              rule=${r}
+              index=${i}
+              total=${rules.length}
+              processors=${catalog.processors}
+              offline=${offline}
+              onMove=${(delta) => move(i, delta)}
+              onSwitch=${(on) => setOne(r, on)}
+              onEdit=${() => setSheet({ editing: r })}
+              onDelete=${() => setConfirm({ id: r.id, label: r.name || r.id })}
+            />`,
+          )}
+        </ul>
+        <div class="rules-add-row">
+          <${Button} icon="plus" className="rules-add" disabled=${offline} onClick=${() => setSheet({ processor: null })}>Add rule</${Button}>
+        </div>`
+      : html`<${RuleProcessorGrid}
+          processors=${catalog.processors}
+          error=${catalog.error}
+          onRetry=${catalog.retry}
+          disabled=${offline}
+          onPick=${(p) => setSheet({ processor: p })}
+        />`}
+    ${showsCollisionNotice
+      ? html`<div class="rules-collision-note">
+          <${Notice} role="info" icon="info">
+            Same-name albums auto-append [AlbumId] to avoid folder collisions.
+          </${Notice}>
+        </div>`
+      : null}
+    ${sheet
+      ? html`<${RuleSheet}
+          rules=${rules}
+          editing=${sheet.editing}
+          processor=${sheet.processor}
+          catalog=${catalog}
+          onSaved=${saved}
+          onClose=${() => setSheet(null)}
+        />`
+      : null}
+    ${confirm
+      ? html`<${ConfirmDialog}
+          title=${`Delete “${confirm.label}”?`}
+          confirmLabel="Delete"
+          busyLabel="Deleting…"
+          danger
+          busy=${Boolean(confirm.busy)}
+          onConfirm=${remove}
+          onCancel=${() => setConfirm(null)}
+        >It is removed from amdl.db and stops applying to new downloads.</${ConfirmDialog}>`
+      : null}
+  </div>`;
+}

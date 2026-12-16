@@ -9,7 +9,7 @@
 // first answer.
 
 import { useEffect, useRef, useState } from './preact.js';
-import { getHealth, getSystem, getWrapperStatus, getAccounts, getLibrarySync, getHooks, getStats, getConfig, listLogs, listUpgrades } from '../api.js';
+import { getHealth, getSystem, getWrapperStatus, getAccounts, getLibrarySync, getHooks, getRules, getStats, getConfig, listLogs, listUpgrades } from '../api.js';
 import { createStatusStore } from '../lib/status-store.js';
 import { STATS_DAYS, createErrorLogsReader } from '../lib/sysdata.js';
 
@@ -22,13 +22,14 @@ export const DOMAIN_STATUS_KEYS = Object.freeze({
   wrapper: ['wrapper'],
   library_sync: ['librarySync'],
   hooks: ['hooks'],
+  rules: ['rules'],
   stats: ['stats'],
   logs: ['logs'],
   system: ['system'],
   upgrades: ['upgrades'],
 });
 
-const ALL_STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config', 'upgrades'];
+const ALL_STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'rules', 'stats', 'logs', 'config', 'upgrades'];
 
 // The error log of the last 24 hours: one read of it, then only what is
 // newer (the cursor). Resets on reconnect or when the server sequence counter
@@ -45,6 +46,7 @@ const store = createStatusStore({
     accounts: getAccounts,
     librarySync: getLibrarySync,
     hooks: getHooks,
+    rules: getRules,
     stats: () => getStats(STATS_DAYS),
     logs: readLogs,
     config: getConfig,

@@ -162,6 +162,18 @@ export const putHook = (name, body) => request('PUT', `/api/v1/hooks/${encodeURI
 export const testHook = (name) => request('POST', `/api/v1/hooks/${encodeURIComponent(name)}/test`, undefined, { timeoutMs: HOOK_TEST_TIMEOUT_MS });
 /** Removes the webhook entry `name` from hooks.yaml. */
 export const deleteHook = (name) => request('DELETE', `/api/v1/hooks/${encodeURIComponent(name)}`);
+/** Ordered built-in processing rules: {rules: [{id, name, enabled, processor, params}]}. */
+export const getRules = () => request('GET', '/api/v1/rules');
+/** Built-in processing rule processors and their parameter descriptors: {processors: [...]}. */
+export const getRuleCatalog = () => request('GET', '/api/v1/rules/catalog');
+/** Creates or updates processing rule `id`; resolves to the normalized Rule as persisted. */
+export const putRule = (id, body) => request('PUT', `/api/v1/rules/${encodeURIComponent(id)}`, undefined, { body });
+/** Removes processing rule `id` from amdl.db. */
+export const deleteRule = (id) => request('DELETE', `/api/v1/rules/${encodeURIComponent(id)}`);
+/** Sets execution order for all configured processing rules; resolves to the ordered RulesResponse. */
+export const reorderRules = (ids) => request('PUT', '/api/v1/rules/order', undefined, { body: { ids } });
+/** Previews configured rules (plus an optional draft_rule) against sample metadata without persisting. */
+export const previewRules = (body, { signal } = {}) => request('POST', '/api/v1/rules/preview', undefined, { body, signal });
 /** {enabled, interval_minutes, accounts: [{account_id, name, region, enabled, anchor_size, last_poll_at, last_error, last_submitted, total_submitted}]}. */
 export const getLibrarySync = () => request('GET', '/api/v1/library-sync');
 /** {accounts: [{id, name, region, position, default, enabled, library_sync, apple_library, state, ...}]}, default first. */

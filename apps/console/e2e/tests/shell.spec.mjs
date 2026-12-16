@@ -82,7 +82,7 @@ test('external account changes propagate immediately over SSE state_invalidated 
   const controlHits = [];
   page.on('request', (req) => {
     const p = new URL(req.url()).pathname;
-    if (/^\/api\/v1\/(health|system|wrapper\/status|accounts|library-sync|hooks|stats|logs|config|system\/upgrades)$/.test(p) && req.method() === 'GET') {
+    if (/^\/api\/v1\/(health|system|wrapper\/status|accounts|library-sync|hooks|rules|stats|logs|config|system\/upgrades)$/.test(p) && req.method() === 'GET') {
       controlHits.push(p);
     }
   });

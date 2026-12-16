@@ -13,6 +13,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'quality', label: 'Quality', icon: 'download', board: true },
   { id: 'files', label: 'Storage & files', icon: 'hard-drive', board: true },
   { id: 'lyrics_artwork', label: 'Lyrics & artwork', icon: 'disc', board: false },
+  { id: 'rules', label: 'Processing rules', icon: 'sliders', board: false },
   { id: 'jobs', label: 'Jobs', icon: 'list', board: true },
   { id: 'library_sync', label: 'Library sync', icon: 'rotate', board: true, split: true },
   { id: 'hooks', label: 'Hooks', icon: 'zap', board: true },

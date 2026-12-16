@@ -41,6 +41,56 @@ test('a hook is added from a preset, then edited', async ({ page }) => {
   await expect(hooks.getByRole('listitem').filter({ hasText: 'ntfy' })).toContainText('Finished · Failed · Cancelled');
 });
 
+test('processing rules support live preview, collision notice, reordering, editing and deletion', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Strip album suffix' }).click();
+
+  const sheet = page.getByRole('dialog', { name: 'Strip album suffix' });
+  await expect(sheet.getByText('Artist Name/Midnight', { exact: true })).toBeVisible();
+  await expect(sheet.getByText('Artist Name/Midnight [1440857781]')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Add' }).click();
+  await expect(sheet).toBeHidden();
+
+  await expect(rules.getByRole('switch', { name: 'Strip album suffix on' })).toBeChecked();
+  await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeVisible();
+
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog', { name: 'Add rule' }).getByRole('button', { name: 'Format date tag' }).click();
+  const dateSheet = page.getByRole('dialog', { name: 'Format date tag' });
+  await expect(dateSheet.getByText('2026', { exact: true })).toBeVisible();
+  await dateSheet.getByRole('button', { name: 'Add' }).click();
+  await expect(dateSheet).toBeHidden();
+
+  const items = rules.getByRole('list', { name: 'Processing rules' }).getByRole('listitem');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText('Strip album suffix');
+  await expect(items.nth(1)).toContainText('Format date tag');
+
+  await rules.getByRole('button', { name: 'Move Format date tag up' }).click();
+  await expect(items.nth(0)).toContainText('Format date tag');
+  await expect(items.nth(1)).toContainText('Strip album suffix');
+
+  // Switch Strip album suffix to Tags only and confirm the album-folder collision note clears.
+  await rules.getByRole('button', { name: 'More actions for Strip album suffix' }).click();
+  await page.getByRole('menuitem', { name: 'Edit…' }).click();
+  const editSheet = page.getByRole('dialog', { name: 'Strip album suffix' });
+  await editSheet.getByRole('button', { name: 'Tags only' }).click();
+  await editSheet.getByRole('button', { name: 'Save' }).click();
+  await expect(editSheet).toBeHidden();
+  await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeHidden();
+
+  // Delete both rules and return to the empty picker grid.
+  for (const name of ['Format date tag', 'Strip album suffix']) {
+    await rules.getByRole('button', { name: `More actions for ${name}` }).click();
+    await page.getByRole('menuitem', { name: 'Delete…' }).click();
+    const dlg = page.getByRole('alertdialog', { name: `Delete “${name}”?` });
+    await dlg.getByRole('button', { name: 'Delete' }).click();
+    await expect(dlg).toBeHidden();
+  }
+  await expect(rules.getByRole('button', { name: 'Strip album suffix', exact: true })).toBeVisible();
+});
+
 test('an account logs out, and another logs in with its two-step code', async ({ page }) => {
   await open(page, '#/settings?section=account');
   const accounts = page.getByRole('region', { name: 'Logged-in accounts' });

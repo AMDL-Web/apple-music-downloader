@@ -1,0 +1,362 @@
+/* Settings › Processing rules (views/settings-rules.js, settings-rule-sheet.js):
+   the concise intro, ordered rule rows (reorder, toggle, edit/delete menu),
+   balanced processor picker, collision note, and the add/edit sheet with live
+   sample preview. Uses only skin & neutral tokens so both themes stay crisp. */
+
+.rules-panel {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+
+.rules-intro {
+  margin: 0 0 var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+/* ---- Rows ---------------------------------------------------------- */
+
+.settings-rules {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head controls"
+    "sub controls";
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  padding: var(--s-3) 0;
+  border-top: var(--row-divider);
+}
+
+.settings-rule[data-off] .settings-rule-name {
+  color: var(--text-secondary);
+}
+
+.settings-rule-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.settings-rule-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-14);
+  line-height: var(--lh-14);
+  font-weight: var(--w-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-rule-sub {
+  grid-area: sub;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-rule-controls {
+  grid-area: controls;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-1);
+}
+
+.rule-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+@container (max-width: 519px) {
+  .settings-rule {
+    grid-template-areas:
+      "head controls"
+      "sub sub";
+  }
+}
+
+/* ---- Add rule, presets & collision notice -------------------------- */
+
+.rules-add-row {
+  padding-top: var(--s-3);
+  border-top: var(--row-divider);
+}
+
+.rules-collision-note {
+  margin-top: var(--s-4);
+}
+
+.rule-presets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.rule-preset-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.rule-preset-label {
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+  font-weight: var(--w-medium);
+}
+
+.rule-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+  gap: var(--s-2);
+}
+
+.rule-preset {
+  width: 100%;
+}
+
+.rules-panel > .rule-presets {
+  padding-top: var(--s-3);
+  border-top: var(--row-divider);
+}
+
+/* ---- Sheet --------------------------------------------------------- */
+
+.sheet-rule {
+  width: min(500px, 100%);
+  max-height: calc(94vh - var(--s-2));
+  overflow: hidden;
+}
+
+.sheet-rule > * {
+  flex-shrink: 0;
+}
+
+.sheet-rule > .rule-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.overlay-host:has(> .sheet-rule)[data-placement="center"] {
+  padding-top: 6vh;
+}
+
+.overlay-host[data-placement="bottom"] > .sheet-rule {
+  height: 100%;
+}
+
+.rule-sheet-head {
+  gap: var(--s-1);
+}
+
+.rule-sheet-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.rule-form-desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+}
+
+/* ---- Live preview -------------------------------------------------- */
+
+.rule-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-panel);
+  background: var(--bg-surface);
+}
+
+.rule-preview-heading {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+  font-weight: var(--w-semibold);
+}
+
+.rule-preview-empty {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1_5);
+  margin: 0;
+}
+
+.rule-preview-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--s-2);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-row dt {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-preview-row dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rule-preview-before {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
+
+.rule-preview-arrow {
+  color: var(--text-secondary);
+}
+
+.rule-preview-after {
+  color: var(--text-primary);
+  font-weight: var(--w-medium);
+}
+
+.rule-preview-collision {
+  color: var(--info-text);
+  font-weight: var(--w-medium);
+}
+
+.rule-preview-note {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1_5);
+  margin: var(--s-1) 0 0;
+  padding-top: var(--s-2);
+  border-top: var(--row-divider);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+}
+
+.rule-preview-note .icon {
+  flex: none;
+  color: var(--info-text);
+}
+
+/* ---- Sheet actions ------------------------------------------------- */
+
+.overlay-host > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.overlay-host > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions > .btn {
+  flex: none;
+  min-width: 96px;
+}
+
+.rule-sheet-error {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--danger);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* ---- Touch --------------------------------------------------------- */
+
+@media (max-width: 639px), (pointer: coarse) {
+  .rule-switch {
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+
+  .rule-sheet-error:empty {
+    display: none;
+  }
+
+  .rule-sheet-error {
+    flex-basis: 100%;
+  }
+
+  .rule-preview-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-0_5);
+  }
+}
+
+.overlay-host[data-placement="bottom"] > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.overlay-host[data-placement="bottom"] > .sheet.sheet-rule > .dialog-actions.rule-sheet-actions > .btn {
+  width: 100%;
+  margin: 0;
+}
+
+[data-placement="bottom"] > .sheet-rule > .rule-sheet-actions > .rule-save {
+  order: 1;
+}
+
+[data-placement="bottom"] > .sheet-rule > .rule-sheet-actions > .rule-cancel {
+  order: 2;
+}

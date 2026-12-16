@@ -50,6 +50,7 @@ const SECTION_WORDS = {
   quality: 'codec alac atmos lossless formats',
   files: 'folder path template naming disk storage space',
   lyrics_artwork: 'cover artwork lyrics lrc ttml karaoke translation romanization pronunciation motion animated',
+  rules: 'processing output rule suffix ep single replace tag metadata date alac collision',
   jobs: 'tuning workers parallel concurrency concurrent threads pool pools limits queue',
   library_sync: 'anchor poll',
   hooks: 'webhook exec notify',
