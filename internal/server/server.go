@@ -42,14 +42,23 @@ import (
 	"amdl/internal/wrapper"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
-// AttachLocal lends an in-process client the library, account pool and the
-// optional song and artwork lookups. Release runs before their dependencies close.
-// None of these playback capabilities adds a route to the HTTP service.
-type AttachLocal func(store *db.Store, pool *wrapper.Client,
-	song func(context.Context, string, string) (ampapi.Song, error),
-	songMotion func(context.Context, string, string) (string, error)) func()
+// LocalLibrary borrows the embedded backend's services. None of these
+// capabilities adds a route to the HTTP service.
+type LocalLibrary struct {
+	Store                *db.Store
+	Pool                 *wrapper.Client
+	Song                 func(context.Context, string, string) (ampapi.Song, error)
+	SongMotion           func(context.Context, string, string) (string, error)
+	Hints                *playback.HintStore
+	NewPlaybackTransport func() *cdnhttp.EdgeTransport
+}
+
+// AttachLocal returns a release function called before the backend closes.
+type AttachLocal func(LocalLibrary) func()
 
 // Options are what Run needs from its caller.
 type Options struct {
@@ -254,10 +263,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	keysDir := filepath.Join(filepath.Dir(cfg.Database.Path), "keys")
 	proxyFn := func() string { return cfgStore.Get().Catalog.Proxy }
+	var hints *playback.HintStore
+	if opts.AttachLocal != nil {
+		hints = playback.NewHintStore()
+	}
 	catalog := applemusic.NewCatalogClient(
 		cfg.Catalog,
 		logSystem.Logger.With("component", "catalog"),
 		applemusic.WithProxy(proxyFn),
+		applemusic.WithPlaybackHints(hints),
 	)
 	nativeHTTP := applemusic.NewProxyHTTPClient(max(cfg.Catalog.MaxParallelRequests, 16), proxyFn)
 	sharedAMP := ampapi.NewClient(ampapi.Config{
@@ -476,7 +490,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var detach func()
 	if opts.AttachLocal != nil {
-		detach = opts.AttachLocal(store, wrapperClient, catalog.SongMetadata, apiServer.SongMotion)
+		detach = opts.AttachLocal(LocalLibrary{
+			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
+			Hints: hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
+		})
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()

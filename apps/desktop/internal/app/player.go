@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -36,6 +37,7 @@ type session struct {
 	volume        chan float64
 	preferences   chan playeripc.AudioPreferences
 	lastVolumeLog time.Time
+	clearResolver atomic.Bool
 }
 
 func (a *App) initPlayer() {
@@ -102,6 +104,7 @@ func (a *App) managePlayer(remove bool) {
 	p.InstallError.Set(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.player.installCancel = cancel
+	lib := a.player.library
 	data, cache := a.dirs.Data, filepath.Join(a.dirs.Cache, "player")
 	go func() {
 		defer cancel()
@@ -111,6 +114,9 @@ func (a *App) managePlayer(remove bool) {
 		}
 		if remove {
 			if err = playerinstall.Remove(data); err == nil {
+				if lib != nil {
+					lib.ReleasePlayer()
+				}
 				err = os.RemoveAll(cache)
 			}
 		} else if update {
@@ -260,6 +266,12 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 				}
 			})
 		})
+		// A live clear must not invalidate the stream that is still playing.
+		if s.clearResolver.Load() {
+			if clearErr := lib.ClearResolverCache(start.Cache); clearErr != nil {
+				a.log.Warn("clear playback metadata", "reason", playerError(clearErr))
+			}
+		}
 		post(func() {
 			if errors.Is(err, context.Canceled) {
 				a.stopPlayback()

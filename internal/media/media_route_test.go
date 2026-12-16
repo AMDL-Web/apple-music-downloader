@@ -140,3 +140,37 @@ func TestMediaPlaylistTransportFailureFallsBack(t *testing.T) {
 		t.Fatalf("second attempt did not fall back to saved route: got=%q err=%v", got, err)
 	}
 }
+
+func TestPlaybackFollowsLiveRouteWithoutStartingTransfer(t *testing.T) {
+	t.Parallel()
+	d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, nil, nil)
+	var routes testMediaSelector
+	routes.selected.Store("192.0.2.1")
+	d.SetMediaCDNSelector(&routes)
+	edge := d.NewPlaybackTransport()
+	defer edge.CloseIdleConnections()
+	const host = "aod.itunes.apple.com"
+	edge.MarkBadIP(host, "192.0.2.1")
+	if !edge.IsBadIP(host, "192.0.2.1") {
+		t.Fatal("missing initial edge state")
+	}
+	// A cancelled request refreshes the route without contacting the host.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/music.m4a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pin := range []string{"192.0.2.1", "192.0.2.2"} {
+		routes.selected.Store(pin)
+		if _, err := edge.RoundTrip(req.Clone(ctx)); !errors.Is(err, context.Canceled) {
+			t.Fatalf("unexpected request: %v", err)
+		}
+		if edge.IsBadIP(host, "192.0.2.1") != (pin == "192.0.2.1") {
+			t.Fatal("a route change did not retire old connection state")
+		}
+	}
+	if routes.opened.Load() != 0 {
+		t.Fatal("playback counted as a download")
+	}
+}

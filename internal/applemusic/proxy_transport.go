@@ -6,12 +6,14 @@ import (
 	"amdl/internal/limits"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // CatalogOption configures optional runtime hooks on CatalogClient.
 type CatalogOption func(*catalogOptions)
 
 type catalogOptions struct {
+	playbackHints    *playback.HintStore
 	proxyURL         func() string
 	gate             *limits.RequestGate
 	devTokenProvider ampapi.DeveloperTokenProvider

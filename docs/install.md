@@ -182,7 +182,8 @@ system media keys to control playback and **Esc** to return to browsing.
   briefly interrupt other audio.
 - New queues use gapless playback or a 3, 6 or 9 second crossfade.
 - The streaming cache defaults to 512 MiB. Clearing it leaves downloaded
-  songs intact.
+  songs intact. If a song is playing, AMDL removes the active session’s
+  lookup files when that queue closes.
 
 The player follows the global animated artwork setting.
 
@@ -193,6 +194,10 @@ Player events omit track titles, catalog IDs, file paths and stream URLs.
 Completed ALAC and AAC M4A downloads play without signing in. If no playable copy is
 available (including FLAC or Atmos-only downloads), playback uses an eligible
 local Apple Music subscription and a separate cache for each account.
+AMDL reuses the audio information that browsing already returned. It
+starts a streaming session only when playback needs it and follows the
+same media CDN selection as downloads. Changing the active account,
+signing out or restarting the embedded backend closes the session.
 Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback.
 Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog. The player
 does not add any routes to `amdl serve` and is unavailable in remote or

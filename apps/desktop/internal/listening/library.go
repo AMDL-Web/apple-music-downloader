@@ -15,14 +15,12 @@ import (
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
-	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playeripc"
-	"amdl/internal/db"
-	"amdl/internal/wrapper"
+	"amdl/internal/server"
 )
 
 const DefaultVolume = 0.65
@@ -50,25 +48,28 @@ type Library struct {
 }
 
 type binding struct {
+	server.LocalLibrary
 	ctx    context.Context
-	store  *db.Store
-	pool   *wrapper.Client
-	song   func(context.Context, string, string) (ampapi.Song, error)
-	motion func(context.Context, string, string) (string, error)
 	users  sync.WaitGroup
+	online onlineSource
 }
 
-func (l *Library) Attach(store *db.Store, pool *wrapper.Client, song func(context.Context, string, string) (ampapi.Song, error), motion func(context.Context, string, string) (string, error)) func() {
+func (l *Library) Attach(services server.LocalLibrary) func() {
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &binding{ctx: ctx, store: store, pool: pool, song: song, motion: motion}
+	b := &binding{ctx: ctx, LocalLibrary: services}
+	b.Pool.SetPlaybackChangeHandler(b.recheck)
 	l.mu.Lock()
 	l.b = b
 	l.mu.Unlock()
 	return func() {
 		l.mu.Lock()
-		l.b = nil
+		if l.b == b {
+			l.b = nil
+		}
 		l.mu.Unlock()
 		cancel()
+		b.Pool.SetPlaybackChangeHandler(nil)
+		b.online.close()
 		b.users.Wait()
 	}
 }
@@ -90,13 +91,13 @@ func (l *Library) SongCredits(parent context.Context, t Track) Track {
 		return t
 	}
 	defer b.users.Done()
-	if b.song == nil {
+	if b.Song == nil {
 		return t
 	}
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
-	song, err := b.song(ctx, t.Storefront, t.ID)
+	song, err := b.Song(ctx, t.Storefront, t.ID)
 	if err != nil || song.ID != t.ID {
 		if l.Log != nil && !errors.Is(err, context.Canceled) {
 			l.Log.Debug("player song links unavailable", "timeout", errors.Is(err, context.DeadlineExceeded))
@@ -129,13 +130,13 @@ func (l *Library) SongMotion(parent context.Context, storefront, id string) stri
 		return ""
 	}
 	defer b.users.Done()
-	if b.motion == nil {
+	if b.SongMotion == nil {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
-	master, err := b.motion(ctx, storefront, id)
+	master, err := b.SongMotion(ctx, storefront, id)
 	if err != nil {
 		if l.Log != nil && !errors.Is(err, context.Canceled) {
 			l.Log.Debug("player motion cover unavailable", "timeout", errors.Is(err, context.DeadlineExceeded))
@@ -205,6 +206,18 @@ func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(meta)
 }
 
+// Keep a fragment's last bytes out of net/http's response buffer while
+// the in-process helper is waiting for the next fragment.
+type audioWriter struct{ http.ResponseWriter }
+
+func (w audioWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n != 0 {
+		err = http.NewResponseController(w.ResponseWriter).Flush()
+	}
+	return n, err
+}
+
 func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 	value, ok := p.streams.Load(streamKey{r.PathValue("id"), playeripc.ReadStream(r.URL.Query())})
 	if !ok {
@@ -246,7 +259,7 @@ func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(res.StatusCode)
 	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent {
-		if _, err := io.Copy(w, res.Body); err != nil {
+		if _, err := io.Copy(audioWriter{w}, res.Body); err != nil {
 			p.failure("read", err)
 			panic(http.ErrAbortHandler)
 		}
@@ -300,51 +313,22 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			allowed[id] = true
 		}
 	}
-	files, err := b.store.CompletedPaths(ctx, unique)
+	files, err := b.Store.CompletedPaths(ctx, unique)
 	if err != nil {
 		return err
 	}
 	start.Files = files
 	var workers sync.WaitGroup
 	var catalog func(context.Context, string) (string, error)
-	if id := b.pool.LocalPlaybackAccount(); id != "" {
-		mgr := b.pool.Manager()
-		account, err := mgr.BindPlayback(id)
-		if err != nil {
-			return err
-		}
-		info, err := account.Info()
-		if err != nil {
-			return err
-		}
-		defer context.AfterFunc(account.Lifetime(), cancel)()
-		scope := playback.Scope{AccountID: id, Storefront: info.Region}
-		start.Scope = scope.Key()
-		var session *amsdk.Session
-		var mu sync.Mutex
-		defer func() {
-			cancel()
-			mu.Lock()
-			defer mu.Unlock()
-			if session != nil {
-				_ = session.Close()
-			}
-		}()
+	owner, err := b.selectAccount(start)
+	if err != nil {
+		return err
+	}
+	if owner != nil {
+		defer context.AfterFunc(owner.ctx, cancel)()
+		start.Scope = owner.scope.Key()
 		p := bridge{log: l.Log, allowed: allowed, session: func() (*amsdk.Session, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if session == nil {
-				var err error
-				session, err = amsdk.NewSession(amsdk.SessionConfig{
-					Playback: playback.Config{Scope: scope, API: mgr.AMPClient()},
-					Helper:   amhelper.Config{Engine: account},
-				})
-				return session, err
-			}
-			return session, nil
+			return b.session(ctx, owner)
 		}}
 		base, closeBridge, err := p.listen(ctx)
 		if err != nil {
@@ -353,25 +337,8 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 		defer closeBridge()
 		start.Base = base
 		catalog = func(ctx context.Context, song string) (string, error) {
-			return mgr.Lyrics(amcore.WithAccount(ctx, id), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
+			return b.Pool.Manager().Lyrics(amcore.WithAccount(ctx, owner.scope.AccountID), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
-		// A disabled or demoted account can remain logged in. Revoke the
-		// queue rather than silently reusing its cache for the next login.
-		workers.Go(func() {
-			t := time.NewTicker(time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					if b.pool.LocalPlaybackAccount() != id {
-						cancel()
-						return
-					}
-				}
-			}
-		})
 	}
 	defer func() { cancel(); workers.Wait() }()
 	follow := followLyrics(ctx, &workers, files, commands.LyricLanguage, catalog, lines)

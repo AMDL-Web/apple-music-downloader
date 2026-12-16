@@ -20,6 +20,9 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 		case <-s.preferences:
 		default:
 		}
+		if prefs.CacheBytes() == 0 {
+			s.clearResolver.Store(true)
+		}
 		s.preferences <- prefs
 	}
 }
@@ -38,6 +41,9 @@ func (a *App) inspectPlayer(action string) {
 		}
 		select {
 		case s.commands <- listening.Command{Action: action}:
+			if action == "clear" {
+				s.clearResolver.Store(true)
+			}
 			p.Inspecting.Set(true)
 		default:
 			a.log.Warn("player busy", "action", action)
@@ -60,7 +66,7 @@ func (a *App) inspectPlayer(action string) {
 	a.player.lastDone = done
 	p.Inspecting.Set(true)
 	data, cache := a.dirs.Data, filepath.Join(a.dirs.Cache, "player")
-	prefs := a.settings.AudioPreferences
+	lib, prefs := a.player.library, a.settings.AudioPreferences
 	go func() {
 		defer cancel()
 		defer close(done)
@@ -74,6 +80,14 @@ func (a *App) inspectPlayer(action string) {
 		err := listening.ErrIncompatible
 		if playerinstall.Installed(data) {
 			details, err = listening.Inspect(ctx, playerinstall.Path(data), cache, action, prefs)
+			if action == "clear" || action == "limit" && prefs.CacheBytes() == 0 {
+				if clearErr := lib.ClearResolverCache(cache); clearErr != nil {
+					if details != nil {
+						details.CacheError = true
+					}
+					a.log.Warn("clear playback metadata", "reason", playerError(clearErr))
+				}
+			}
 		}
 		a.postNoSync(func() {
 			if a.quitting || a.player.lastDone != done || a.player.inspectCancel == nil {
