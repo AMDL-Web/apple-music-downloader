@@ -32,7 +32,7 @@ func (k lyricClock) position(now time.Time) time.Duration {
 	return pos
 }
 
-func (a *App) syncedLyrics() {
+func (a *App) syncedLyrics(travel *ui.Animated) {
 	p := a.Player
 	c := ui.Current()
 	pane := ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
@@ -68,12 +68,32 @@ func (a *App) syncedLyrics() {
 			if view.size.Width < 50 || view.size.Height < 50 {
 				return
 			}
-			a.lyricPage(c, p.Lines.Peek(), view.size)
+			a.lyricPage(c, p.Lines.Peek(), view.size, travel)
 		})
 	})
 }
 
-func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size) {
+// Wrap between the first layout of the cover and the reveal of the pane.
+// Reversing the motion keeps the lines already wrapped. Once open, a
+// resize or a track change lays out the whole page immediately.
+func prepareLyricFaces(lines []listening.Line, font, width float32, travel *ui.Animated) ([]lyricFace, func() bool) {
+	const start, end = .06, playerPaneStart - .1
+	faces := make([]lyricFace, len(lines))
+	done := 0
+	ready := ui.NewSignal(false)
+	ui.Watch(func() int {
+		progress := unit((travel.Get() - start) / (end - start))
+		return max(done, int(progress*float32(len(lines))))
+	}, func(n, _ int) {
+		for ; done < n; done++ {
+			faces[done] = shapeLyric(lines[done], font, width)
+		}
+		ready.Set(done == len(lines))
+	})
+	return faces, ready.Get
+}
+
+func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, travel *ui.Animated) {
 	p := a.Player
 	still := lyrics.IsStill(lines)
 	font := min(40, max(21, min(size.Width*.055, size.Height*.045)))
@@ -126,13 +146,14 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size) {
 			}
 		}, nil)
 	}
+	faces, ready := prepareLyricFaces(lines, font, width, travel)
 	offsets := make([]float32, len(lines))
 	lag := make([]*ui.Animated, len(lines))
-	list.Children(func() {
+	rows := func() {
 		ui.Box().Style(s.Height(anchor))
 		var y float32
 		for i, l := range lines {
-			face := shapeLyric(l, font, width)
+			face := faces[i]
 			rowH := face.layout.Height + 2*pad
 			offsets[i] = y
 			y += rowH
@@ -181,47 +202,73 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size) {
 					p.Send("seek", l.At.Seconds())
 				})
 			}
+			// LivePose lets a row move outside its box, so the renderer cannot
+			// discard its blurred layer. Keep the scroll geometry and seek
+			// targets, mounting the paint only as the row nears the viewport.
+			near := b.InView(ui.InViewOptions{Margin: s.Edges{Top: 2 * font, Bottom: 2 * font}})
 			b.Children(func() {
-				ui.Box().Style(s.Width(width), s.Height(face.layout.Height), ui.LiveOpacity(alpha)).
-					Blur(func() float64 { return float64(soft.Get()) }).PassThrough(true).Children(func() {
-					face.show(p, &clock, on, alpha)
+				ui.Show(func() bool { return near.Get() || on() }, func() {
+					// The current line leads. Distribute first-time glyph work
+					// over the reveal without creating another layer per row.
+					opacity := func() float32 {
+						k := travel.Get()
+						if k >= 1 {
+							return alpha.Get()
+						}
+						// Alternate above and below, starting at the sung line.
+						delta := i - max(0, active.Get())
+						order := max(2*delta, -2*delta-1)
+						start := playerPaneStart + .035*float32(min(10, order))
+						return alpha.Get() * smoothstep(start, start+.10, k)
+					}
+					ui.Box().Style(s.Width(width), s.Height(face.layout.Height), ui.LiveOpacity(opacity)).
+						Blur(func() float64 { return float64(soft.Get()) }).PassThrough(true).Children(func() {
+						face.show(p, &clock, on, alpha)
+					})
 				})
 			})
 		}
 		ui.Box().Style(s.Height(size.Height - anchor))
-	})
-	if still {
-		return
 	}
-	// Move the actual scroll offset once. Only the nearby rows need to
-	// catch up; the short stagger makes the next line lead its neighbors.
-	last := max(0, active.Peek())
-	scroll.ScrollTo(0, offsets[last])
-	ui.Watch(func() int {
-		if browse.Get() {
-			return -1
-		}
-		return max(0, active.Get())
-	}, func(i, prev int) {
-		if i < 0 {
-			return
-		}
-		delta := offsets[i] - offsets[last]
-		last = i
-		motion := a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 570 * time.Millisecond, Bounce: .08}})
-		if prev < 0 || delta < 0 || delta > size.Height*.32 || c.Preferences().ReduceMotion {
-			scroll.ScrollTo(0, offsets[i], motion)
-			return
-		}
-		scroll.ScrollTo(0, offsets[i])
-		for j, y := range offsets {
-			if y < offsets[i]-size.Height || y > offsets[i]+size.Height {
-				continue
+	follow := func() {
+		// Move the actual scroll offset once. Only the nearby rows need to
+		// catch up; the short stagger makes the next line lead its neighbors.
+		last := max(0, active.Peek())
+		scroll.ScrollTo(0, offsets[last])
+		ui.Watch(func() int {
+			if browse.Get() {
+				return -1
 			}
-			lag[j].Jump(lag[j].Peek() + delta)
-			motion.Delay = a.tune.scaleDuration(time.Duration(min(6, max(0, j-i))) * 32 * time.Millisecond)
-			lag[j].Animate(0, motion)
-		}
+			return max(0, active.Get())
+		}, func(i, prev int) {
+			if i < 0 {
+				return
+			}
+			delta := offsets[i] - offsets[last]
+			last = i
+			motion := a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 570 * time.Millisecond, Bounce: .08}})
+			if prev < 0 || delta < 0 || delta > size.Height*.32 || c.Preferences().ReduceMotion {
+				scroll.ScrollTo(0, offsets[i], motion)
+				return
+			}
+			scroll.ScrollTo(0, offsets[i])
+			for j, y := range offsets {
+				if y < offsets[i]-size.Height || y > offsets[i]+size.Height {
+					continue
+				}
+				lag[j].Jump(lag[j].Peek() + delta)
+				motion.Delay = a.tune.scaleDuration(time.Duration(min(6, max(0, j-i))) * 32 * time.Millisecond)
+				lag[j].Animate(0, motion)
+			}
+		})
+	}
+	list.Children(func() {
+		ui.Show(ready, func() {
+			rows()
+			if !still {
+				follow()
+			}
+		})
 	})
 }
 

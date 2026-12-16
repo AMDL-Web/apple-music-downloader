@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"image"
 	"testing"
 	"time"
 
@@ -719,6 +720,42 @@ func TestPlaybackCoverLeavesMiniWithoutFlashingAtDestination(t *testing.T) {
 				t.Fatalf("the cover reached the top on the click frame at %d,%d", x, y)
 			}
 		}
+	}
+}
+
+func TestPlaybackPaneFadesWithTheReturningCover(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	capture := func(pane playerPane) (*image.RGBA, *image.RGBA) {
+		a, _ := newTestApp(remoteSettings())
+		a.Screen, a.PageMotion = ScreenHome, true
+		p := NewPlayback(true)
+		a.Player = p
+		p.Available.Set(true)
+		p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
+		p.Update(listening.Status{ID: "1", Duration: time.Minute})
+		p.Lines.Set([]listening.Line{{Text: "Opening verse"}, {Text: "Next verse", At: 3 * time.Second}})
+		p.pane.Set(pane)
+		tt := ui.NewTester(a.View, 1120, 720)
+		defer tt.Close()
+		tt.SetScale(1)
+		tt.Advance(time.Second)
+		if err := tt.Click(locales.PlayerNow()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		open := tt.Image()
+		p.expanded.Set(false)
+		tt.Advance(160 * time.Millisecond)
+		return open, tt.Image()
+	}
+	words, leavingWords := capture(lyricsPane)
+	queue, leavingQueue := capture(queuePane)
+	// The two panes differ while open. Once the cover has returned
+	// halfway to the sidebar the underlying page must be equally clear.
+	middle := ui.Rect{X: 600, Y: 280, W: 460, H: 160}
+	if regionDiffPixels(words, queue, middle) == 0 || regionDiffPixels(leavingWords, leavingQueue, middle) != 0 {
+		t.Fatal("lyrics and queue should both have faded out by mid-collapse")
 	}
 }
 

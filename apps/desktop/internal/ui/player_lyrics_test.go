@@ -3,15 +3,97 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/locales"
 )
+
+func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	a.Player = p
+	lines := make([]listening.Line, 160)
+	for i := range lines {
+		lines[i] = listening.Line{Text: fmt.Sprintf("%d %s", i, strings.Repeat("歌", 4+i%5*7)), At: time.Duration(i+1) * time.Second}
+	}
+	st := listening.Status{ID: "101", Position: lines[40].At, Duration: 3 * time.Minute}
+	p.Update(st)
+	p.Lines.Set(lines)
+	var seek float64
+	p.Send = func(action string, value float64) {
+		if action == "seek" {
+			seek = value
+		}
+	}
+	var travel *ui.Animated
+	tt := ui.NewTester(func() {
+		travel = ui.NewAnimated(0, ui.Animation{})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#101218"))).Children(func() {
+			a.syncedLyrics(travel)
+		})
+	}, 490, 660)
+	defer tt.Close()
+	tt.SetScale(1)
+	peak := 0
+	// Reverse a partial opening, then seek while the lines are wrapping.
+	for _, progress := range []float32{0, .2, .1, .35, .65, 1, 1, 1} {
+		before := tt.Stats()
+		if progress == .1 {
+			st.Position = lines[83].At
+			p.Update(st)
+		}
+		travel.Jump(progress)
+		tt.Frame()
+		peak = max(peak, tt.Stats().Layers-before.Layers)
+	}
+	// A 660 DIP pane fits at most eleven single-line rows. Even allowing
+	// for overscan and effects, faraway stanzas must not allocate layers.
+	if peak > 32 {
+		t.Errorf("built %d layers for one viewport of %d lyrics", peak, len(lines))
+	}
+	if r, ok := tt.Find(lines[83].Text); !ok || abs32(r.Y-660*.37) > 3 {
+		t.Fatalf("seek during opening was lost: %v", r)
+	}
+	for _, i := range []int{84, 153, 1} {
+		st.Position = lines[i].At
+		p.Update(st)
+		tt.Advance(time.Second)
+		r, ok := tt.Find(lines[i].Text)
+		if !ok || abs32(r.Y-660*.37) > 3 {
+			t.Fatalf("line %d missed its anchor after scrolling: %v", i, r)
+		}
+		tt.ClickAt(r.Center())
+		if seek != st.Position.Seconds() {
+			t.Fatalf("clicked line %d, sought to %.2f", i, seek)
+		}
+	}
+	// Scroll far away from the timed line. That row must have actual ink
+	// as well as a hit target while the user is browsing.
+	target := lines[52]
+	far, _ := tt.Find(target.Text)
+	center := ui.Point{X: 245, Y: 330}
+	tt.Scroll(center, 0, far.Center().Y-center.Y)
+	tt.Advance(500 * time.Millisecond)
+	r, ok := tt.Find(target.Text)
+	img := tt.Image()
+	if !ok || abs32(r.Center().Y-center.Y) > 5 || regionDistinctPixels(img, r, img.RGBAAt(0, 0), 40) == 0 {
+		t.Fatalf("scrolled lyric not visible: %v", r)
+	}
+	tt.ClickAt(r.Center())
+	if seek != target.At.Seconds() {
+		t.Fatalf("manual scroll sought to %.2f", seek)
+	}
+}
 
 func TestLyricClockBetweenSamples(t *testing.T) {
 	t.Parallel()

@@ -22,6 +22,8 @@ var (
 	icWave      = icon(`<path stroke-width="1.3" d="M1 7v2m2.4-4v6m2.3-8v10M8 6v4m2.3-7v10m2.3-8v6M15 7v2"/>`)
 )
 
+const playerPaneStart = .5
+
 type playerPane uint8
 
 const (
@@ -188,16 +190,20 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				}
 			})
 			ui.Show(func() bool { return split() > 0 }, func() {
+				// Keep travel off the animated content. Otherwise fadePresence
+				// retargets every frame and the pane lingers behind the cover.
+				flight := func() float32 { return unit((travel.Get() - playerPaneStart) / (1 - playerPaneStart)) }
 				pane := ui.Column().Style(s.Position(s.Absolute), s.Left(right), s.Right(func() s.Length { return s.Px(margin()) }), s.Top(0), s.Bottom(0),
-					s.X(shift), s.Opacity(func() float32 { return smoothstep(.3, 1, split()) }))
+					ui.LivePose(func() s.Transform { return s.Transform{X: shift(), Y: (1 - flight()) * 24} }),
+					ui.LiveOpacity(func() float32 { return smoothstep(.3, 1, split()) * flight() }))
 				pane.Children(func() {
 					ui.DynamicOn(shown.Get, func(selected playerPane) {
 						content := ui.Column().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), a.fadePresence())
-						deckPart(content, travel, .58, 24).Children(func() {
+						content.Children(func() {
 							if selected == queuePane {
 								a.playerQueue()
 							} else {
-								a.syncedLyrics()
+								a.syncedLyrics(travel)
 							}
 						})
 					})
