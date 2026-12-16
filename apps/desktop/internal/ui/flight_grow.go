@@ -124,6 +124,7 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 // their own layer, and the page's light inside it.
 func (a *App) growSurface(sidebar func() bool, page func() float32) {
 	a.ensureSignals()
+	c := ui.Current()
 	f := &a.fly
 	if f.growRect.W <= 0 && f.main.W > 0 {
 		f.growRect, f.growRad = f.growBox(f.main)
@@ -168,7 +169,23 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 			}
 			return f.growRad
 		}),
-		style.Background(adaptiveInk.Ground),
+		style.Background(func() style.Color {
+			_ = a.sig.fly.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if !ThemeHasWallpaper(a.activeThemeDef()) {
+				return adaptiveInk.Ground
+			}
+			if !f.growing() {
+				return style.Transparent
+			}
+			// During grow/shrink over a wallpaper, ease a light frosted card
+			// backing cleanly to Transparent before q=1 so the landing frame
+			// matches settled Album with zero snap.
+			rk := a.rawTokens(c)
+			alpha := min(float32(0.55), rk.CardOpacity*0.75) * (1 - smoothstep(0.50, 0.98, unit(f.q)))
+			return rk.Ground.Alpha(alpha)
+		}),
 		style.Shadow(func() style.BoxShadow {
 			_ = a.sig.fly.Get()
 			t := unit(f.q)
@@ -252,6 +269,8 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
 				_ = a.sig.fly.Get()
+				_ = a.sig.revThemes.Get()
+				_ = a.sig.revThemeDraft.Get()
 				rk := a.rawTokens(c)
 				b := paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)
 				if f.growing() {
@@ -277,6 +296,21 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 func (a *App) growUnder(el ui.Element) {
 	a.ensureSignals()
 	f := &a.fly
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		if !ThemeHasWallpaper(a.activeThemeDef()) {
+			return 1
+		}
+		if f.growing() {
+			return 1 - smoothstep(0.08, 0.55, unit(f.q))
+		}
+		if f.grow && a.sig.screen.Get() == ScreenAlbum {
+			return 0
+		}
+		return 1
+	}))
 	el.Blur(func() float64 {
 		_ = a.sig.fly.Get()
 		if runtime.GOOS == "js" || !f.growing() {
@@ -295,7 +329,9 @@ func (a *App) growDim() {
 	f := &a.fly
 	ui.Show(func() bool {
 		_ = a.sig.fly.Get()
-		return f.growing()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		return f.growing() && !ThemeHasWallpaper(a.activeThemeDef())
 	}, func() {
 		ui.Box().Key("grow-dim").Style(
 			style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),

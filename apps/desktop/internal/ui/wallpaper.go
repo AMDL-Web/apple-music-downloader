@@ -36,11 +36,11 @@ type wallpaperEntry struct {
 // wallpaperCache asynchronously fetches, decodes, and caches custom background
 // image bitmaps (both backend /api/v1/themes/assets/* and direct http(s) URLs).
 type wallpaperCache struct {
-	mu      sync.Mutex
-	entries map[string]*wallpaperEntry
-	order   []string
+	mu       sync.Mutex
+	entries  map[string]*wallpaperEntry
+	order    []string
 	inflight map[string]bool
-	client  *http.Client
+	client   *http.Client
 }
 
 func newWallpaperCache() *wallpaperCache {
@@ -229,6 +229,11 @@ func (a *App) currentWallpaperCoverTpl() string {
 		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
 			return j.ArtworkURL
 		}
+		for _, j := range a.Store.Jobs {
+			if j != nil && j.ArtworkURL != "" {
+				return j.ArtworkURL
+			}
+		}
 	}
 	return ""
 }
@@ -240,109 +245,184 @@ func (a *App) wallpaperLayer() {
 	if a.wallpapers == nil {
 		a.wallpapers = newWallpaperCache()
 	}
-	type wallSpec struct {
-		active bool
-		mode   string
-		url    string
-		blur   float32
-		dim    float32
-		ground style.Color
-		rev    uint64
-	}
-	readSpec := func() wallSpec {
+	hasWallpaper := ui.NewMemo(func() bool {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		_ = a.sig.revWallpaper.Get()
-		th := a.activeThemeDef()
-		if !ThemeHasWallpaper(th) {
-			return wallSpec{}
-		}
-		dark := a.isDark(c)
-		rk := a.rawTokens(c)
-		mode := th.Background.Mode
-		u := ""
-		if mode == "image" {
-			u = a.wallpaperURLFor(th)
-		} else if mode == "album" {
-			u = a.currentWallpaperCoverTpl()
-		}
-		return wallSpec{
-			active: true,
-			mode:   mode,
-			url:    u,
-			blur:   ThemeBackgroundBlur(th),
-			dim:    ThemeBackgroundDim(th, dark),
-			ground: rk.Ground,
-			rev:    a.sig.revWallpaper.Get(),
-		}
-	}
+		return ThemeHasWallpaper(a.activeThemeDef())
+	})
 
-	ui.Show(func() bool { return readSpec().active }, func() {
+	ui.Show(hasWallpaper.Get, func() {
+		type wallTarget struct {
+			mode string
+			url  string
+		}
+		targetMemo := ui.NewMemo(func() wallTarget {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			th := a.activeThemeDef()
+			if !ThemeHasWallpaper(th) {
+				return wallTarget{}
+			}
+			mode := th.Background.Mode
+			switch mode {
+			case "image":
+				return wallTarget{mode: mode, url: a.wallpaperURLFor(th)}
+			case "album":
+				return wallTarget{mode: mode, url: a.currentWallpaperCoverTpl()}
+			default:
+				return wallTarget{}
+			}
+		})
+		blurMemo := ui.NewMemo(func() float32 {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			return ThemeBackgroundBlur(a.activeThemeDef())
+		})
+		veilMemo := ui.NewMemo(func() style.Color {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			th := a.activeThemeDef()
+			dark := a.isDark(c)
+			rk := a.rawTokens(c)
+			return rk.Ground.Alpha(ThemeBackgroundDim(th, dark))
+		})
+
+		// Keep ONE retained ui.Image and update its ImageSource reactively so
+		// slider drags, album transitions, and async artwork decodes never
+		// unmount the wallpaper or flash blank ground.
+		var (
+			heldRel    func()
+			heldSig    *ui.Signal[ui.ImageSource]
+			lastImg    ui.ImageSource
+			lastTarget wallTarget
+		)
+		heldSigRef := ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
+		imageSig := ui.NewSignal[ui.ImageSource](nil)
+
+		releaseHold := func() {
+			if heldRel != nil {
+				heldRel()
+				heldRel = nil
+			}
+			heldSig = nil
+			heldSigRef.Set(nil)
+		}
+		ui.OnCleanup(releaseHold)
+
+		syncTarget := func(t wallTarget, force bool) {
+			if !force && t == lastTarget && (t.mode != "album" || heldSig != nil || t.url == "") {
+				return
+			}
+			lastTarget = t
+			switch t.mode {
+			case "image":
+				releaseHold()
+				if t.url == "" {
+					lastImg = nil
+					imageSig.Set(nil)
+					return
+				}
+				var fetchFn func(context.Context, string) ([]byte, error)
+				if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(t.url, a.Store.Client().Base()) {
+					cl := a.Store.Client()
+					fetchFn = cl.FetchThemeAssetBytes
+				}
+				u := t.url
+				bmp, _ := a.wallpapers.get(u, fetchFn, func() {
+					c.Post(func() {
+						cur := ui.Untrack(targetMemo.Get)
+						if cur.mode == "image" && cur.url == u {
+							if ready, _ := a.wallpapers.get(u, nil, nil); ready != nil {
+								lastImg = ready
+								imageSig.Set(ready)
+							}
+						}
+						bumpSignal(a.sig.revWallpaper)
+					})
+				})
+				if bmp != nil {
+					lastImg = bmp
+					imageSig.Set(bmp)
+				}
+			case "album":
+				releaseHold()
+				if t.url == "" {
+					return
+				}
+				// Prefer any already-decoded size of this cover on frame 0 so
+				// Queue/Album transitions show artwork immediately while 600px loads.
+				for _, px := range []int{600, 480, heroCover * 2, 300, 160, 88} {
+					if src := a.peekArt(t.url, px); src != nil {
+						lastImg = src
+						imageSig.Set(src)
+						break
+					}
+				}
+				sig, rel := a.holdArt(t.url, 600)
+				heldSig, heldRel = sig, rel
+				heldSigRef.Set(sig)
+				if sig != nil {
+					if src := sig.Peek(); src != nil {
+						lastImg = src
+						imageSig.Set(src)
+					}
+				}
+			default:
+				releaseHold()
+				lastImg = nil
+				imageSig.Set(nil)
+			}
+		}
+
+		syncTarget(ui.Untrack(targetMemo.Get), true)
+		ui.Watch(func() struct {
+			t   wallTarget
+			rev uint64
+		} {
+			return struct {
+				t   wallTarget
+				rev uint64
+			}{t: targetMemo.Get(), rev: a.sig.revWallpaper.Get()}
+		}, func(next, prev struct {
+			t   wallTarget
+			rev uint64
+		}) {
+			syncTarget(next.t, next.rev != prev.rev && next.t.mode == "image")
+		})
+
+		resolvedSource := func() ui.ImageSource {
+			if hs := heldSigRef.Get(); hs != nil {
+				if src := hs.Get(); src != nil {
+					lastImg = src
+					return src
+				}
+			}
+			if src := imageSig.Get(); src != nil {
+				return src
+			}
+			return lastImg
+		}
+
 		ui.Box().Key("wallpaper-layer").Style(
 			style.Position(style.Absolute),
 			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			style.Overflow(style.Clip),
 			style.Background(adaptiveInk.Ground),
 		).PassThrough(true).Children(func() {
-			ui.DynamicOn(func() struct {
-				mode string
-				url  string
-				rev  uint64
-			} {
-				sp := readSpec()
-				return struct {
-					mode string
-					url  string
-					rev  uint64
-				}{mode: sp.mode, url: sp.url, rev: sp.rev}
-			}, func(key struct {
-				mode string
-				url  string
-				rev  uint64
-			}) {
-				var src ui.ImageSource
-				switch key.mode {
-				case "image":
-					if key.url != "" {
-						var fetchFn func(context.Context, string) ([]byte, error)
-						if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(key.url, a.Store.Client().Base()) {
-							cl := a.Store.Client()
-							fetchFn = cl.FetchThemeAssetBytes
-						}
-						if bmp, _ := a.wallpapers.get(key.url, fetchFn, func() {
-							c.Post(func() {
-								bumpSignal(a.sig.revWallpaper)
-							})
-						}); bmp != nil {
-							src = bmp
-						}
-					}
-				case "album":
-					if key.url != "" && a.Art != nil {
-						src = a.Art.Get(key.url, 600)
-					}
-				}
-				if src != nil {
-					imgSrc := src
-					// Slight overscan (negative inset by blur) avoids dark edge bleed from Gaussian blur.
-					ui.Image(func() ui.ImageSource { return imgSrc }).Fit(ui.Cover).Style(
-						style.Position(style.Absolute),
-						style.Top(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
-						style.Left(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
-						style.Right(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
-						style.Bottom(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
-						style.Blur(func() float32 { return readSpec().blur }),
-					)
-				}
-			})
+			// Slight overscan (negative inset by blur) avoids dark edge bleed from Gaussian blur.
+			ui.Image(resolvedSource).Fit(ui.Cover).Style(
+				style.Position(style.Absolute),
+				style.Top(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
+				style.Left(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
+				style.Right(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
+				style.Bottom(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
+				style.Blur(blurMemo.Get),
+			)
 			// Ground scrim veil ensures WCAG legibility over bright or busy wallpapers.
 			ui.Box().Key("wallpaper-veil").Style(
 				style.Position(style.Absolute),
 				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-				style.Background(func() style.Color {
-					sp := readSpec()
-					return sp.ground.Alpha(sp.dim)
-				}),
+				style.Background(veilMemo.Get),
 			)
 		})
 	})

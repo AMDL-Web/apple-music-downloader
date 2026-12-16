@@ -216,6 +216,27 @@ func resolveColor(c style.Color, dark bool) style.Color {
 	return lightThemeRef.Resolve(c)
 }
 
+// resolveColorFor turns a themed color (Custom/LightDark/Palette) into concrete
+// sRGB against ctx's active window theme when available, falling back to the
+// built-in reference theme when ctx is nil.
+func resolveColorFor(ctx *ui.Context, c style.Color, dark bool) style.Color {
+	if !c.Themed() {
+		return c
+	}
+	if ctx != nil {
+		if th := ui.Untrack(ctx.Theme); th != nil {
+			return th.Resolve(c)
+		}
+	}
+	return resolveColor(c, dark)
+}
+
+// mixResolvedFor interpolates a -> b at t in concrete sRGB against ctx's active
+// theme without allocating LightDark pairs or mixing Custom/Palette tokens as black.
+func mixResolvedFor(ctx *ui.Context, a, b style.Color, t float32, dark bool) style.Color {
+	return resolveColorFor(ctx, a, dark).Mix(resolveColorFor(ctx, b, dark), t)
+}
+
 // mixResolved interpolates a -> b at t in concrete sRGB without allocating
 // LightDark pairs or mixing Palette tokens as black.
 func mixResolved(a, b style.Color, t float32, dark bool) style.Color {
@@ -292,8 +313,8 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 		sidebarBg = k.Ground.Mix(k.Raise, 0.55)
 	}
 	detailGround := k.Ground.Mix(k.Ink, detailInk)
-	if k.HasWallpaper && k.CardOpacity > 0 && k.CardOpacity < 1 {
-		detailGround = detailGround.Alpha(min(float32(1), k.CardOpacity+0.10))
+	if k.HasWallpaper && k.CardOpacity > 0 && k.CardOpacity < 0.99 {
+		detailGround = detailGround.Alpha(max(float32(0.24), k.CardOpacity*0.58))
 	}
 	planetDeep := style.Hex("#05104b")
 	if k.NonDefaultCanvas {

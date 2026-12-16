@@ -35,7 +35,7 @@ var builtinThemesList = []themes.Theme{
 	{
 		Version:         themes.SchemaVersion,
 		ID:              "default",
-		Name:            "AMDL Default",
+		Name:            "AMDL Classic",
 		Backdrop:        "adaptive",
 		SidebarMaterial: "auto",
 		Dark: &themes.Colors{

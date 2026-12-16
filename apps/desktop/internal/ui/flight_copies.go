@@ -88,15 +88,15 @@ func (a *App) flightCopies() {
 					dark := a.isDark(c)
 					src, dst := f.src[partTag], f.tag
 					g := lerp(gilt(src.hi), gilt(dst.hi), t)
-					fg := mixResolved(src.color, dst.fg, t, dark)
+					fg := mixResolvedFor(c, src.color, dst.fg, t, dark)
 					if fg.A == 0 {
-						fg = resolveColor(adaptiveInk.Muted, dark)
+						fg = resolveColorFor(c, adaptiveInk.Muted, dark)
 					}
 					return g, fg
 				}
 				inkFn := func() style.Color {
 					g, fg := goldAndFg()
-					return mixResolved(fg, style.Hex("#2a2210"), g, a.isDark(c))
+					return mixResolvedFor(c, fg, style.Hex("#2a2210"), g, a.isDark(c))
 				}
 				box := ui.Row().Key("tag-copy").Style(
 					stTagBase,
@@ -151,9 +151,9 @@ func (a *App) flightCopies() {
 					fgFn := func() style.Color {
 						_ = a.sig.fly.Get()
 						dark := a.isDark(c)
-						col := mixResolved(f.src[p].color, f.pills[p].fg, f.travel(), dark)
+						col := mixResolvedFor(c, f.src[p].color, f.pills[p].fg, f.travel(), dark)
 						if col.A == 0 {
-							return resolveColor(adaptiveInk.Muted, dark)
+							return resolveColorFor(c, adaptiveInk.Muted, dark)
 						}
 						return col
 					}
@@ -428,7 +428,7 @@ func (a *App) flightCopies() {
 								}),
 								style.TextColor(func() style.Color {
 									_ = a.sig.fly.Get()
-									return mixResolved(f.src[part].color, f.texts[part].color, f.travel(), a.isDark(c))
+									return mixResolvedFor(c, f.src[part].color, f.texts[part].color, f.travel(), a.isDark(c))
 								}),
 								ui.LivePose(func() style.Transform {
 									_ = a.sig.fly.Get()

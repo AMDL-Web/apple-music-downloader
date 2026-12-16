@@ -353,42 +353,25 @@ func (a *App) themeSettingsBlock() {
 			})
 		})
 
-		// Live-rendered theme preset + custom gallery cards.
-		ui.DynamicOn(func() struct {
-			rev      uint64
-			dark     bool
-			activeID string
-			osAccent style.Color
-		} {
+		// Live-rendered theme preset + custom gallery cards. Key only on the
+		// custom theme list revision (never on dark/light or active selection)
+		// so Dark <-> Light flips and preset clicks rebuild 0 nodes.
+		ui.DynamicOn(func() string {
 			_ = a.sig.revThemes.Get()
-			_ = a.sig.revThemeDraft.Get()
-			sel := a.activeThemeSelection()
-			var rev uint64
-			if a.Store != nil {
-				rev = a.Store.Themes.Rev
+			if a.Store == nil || len(a.Store.Themes.Custom) == 0 {
+				return ""
 			}
-			return struct {
-				rev      uint64
-				dark     bool
-				activeID string
-				osAccent style.Color
-			}{
-				rev:      rev,
-				dark:     a.isDark(c),
-				activeID: sel.ThemeID,
-				osAccent: c.Preferences().Accent,
+			var b strings.Builder
+			for _, ct := range a.Store.Themes.Custom {
+				fmt.Fprintf(&b, "%s:%d;", ct.ID, ct.UpdatedAt.UnixNano())
 			}
-		}, func(state struct {
-			rev      uint64
-			dark     bool
-			activeID string
-			osAccent style.Color
-		}) {
+			return b.String()
+		}, func(_ string) {
 			list := a.allThemes()
 			ui.Row().Style(style.Wrap(true), style.Gap(10)).Children(func() {
 				for i := range list {
 					th := list[i]
-					a.themePresetCard(&th, th.ID == state.activeID, state.dark, state.osAccent, c)
+					a.themePresetCard(&th, c)
 				}
 			})
 		})
@@ -448,23 +431,35 @@ func (a *App) themeSettingsBlock() {
 	})
 }
 
-func (a *App) themePresetCard(th *themes.Theme, active bool, dark bool, osAccent style.Color, c *ui.Context) {
-	preview := PreviewTheme(th, dark, osAccent)
-	hasWall := ThemeHasWallpaper(th)
-	isCustom := !themes.IsBuiltin(th.ID)
+func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
+	themeCopy := th.Clone()
+	id := themeCopy.ID
+	hasWall := ThemeHasWallpaper(&themeCopy)
+	isCustom := !themes.IsBuiltin(id)
 
-	borderCol := adaptiveInk.Line
-	borderW := float32(1)
-	if active {
-		borderCol = adaptiveInk.Accent
-		borderW = 1.5
-	}
+	isActive := ui.NewMemo(func() bool {
+		_ = a.sig.revThemes.Get()
+		return a.activeThemeSelection().ThemeID == id
+	})
+	previewMemo := ui.NewMemo(func() *ui.Theme {
+		return PreviewTheme(&themeCopy, a.isDark(c), c.Preferences().Accent)
+	})
 
-	card := ui.ButtonBase().Key("theme-card-"+th.ID).Label(th.Name).Style(
+	card := ui.ButtonBase().Key("theme-card-"+id).Label(themeCopy.Name).Style(
 		style.Width(148),
 		style.Radius(radiusControl),
-		style.BorderWidth(borderW),
-		style.BorderColor(borderCol),
+		style.BorderWidth(func() float32 {
+			if isActive.Get() {
+				return 1.5
+			}
+			return 1
+		}),
+		style.BorderColor(func() style.Color {
+			if isActive.Get() {
+				return adaptiveInk.Accent
+			}
+			return adaptiveInk.Line
+		}),
 		style.Background(adaptiveInk.Raise),
 		style.Overflow(style.Clip),
 		style.Direction(style.Vertical),
@@ -477,13 +472,14 @@ func (a *App) themePresetCard(th *themes.Theme, active bool, dark bool, osAccent
 		}
 		if a.Store != nil {
 			sel := a.activeThemeSelection()
-			sel.ThemeID = th.ID
+			sel.ThemeID = id
 			a.Store.SetActiveTheme(sel)
 		}
 		a.Sync()
 	})
 	card.Children(func() {
-		// Real miniature AMDL preview rendered inside ui.Themed(preview).
+		// Real miniature AMDL preview rendered inside reactive ui.Themed so
+		// Dark <-> Light flips repaint in place with zero rebuilt nodes.
 		previewAttrs := []style.Attr{
 			style.Width(style.Fill),
 			style.Height(62),
@@ -493,12 +489,12 @@ func (a *App) themePresetCard(th *themes.Theme, active bool, dark bool, osAccent
 		}
 		if hasWall {
 			previewAttrs = append(previewAttrs, ui.GradientFill(ui.LinearGradient{
-				From:  preview.Resolve(adaptiveInk.Accent).Mix(preview.Resolve(adaptiveInk.Ground), 0.52),
-				To:    preview.Resolve(adaptiveInk.Skip).Mix(preview.Resolve(adaptiveInk.Ground), 0.58),
+				From:  adaptiveInk.Accent.Alpha(0.42),
+				To:    adaptiveInk.Skip.Alpha(0.36),
 				Angle: 135,
 			}))
 		}
-		ui.Themed(preview).Style(previewAttrs...).Children(func() {
+		ui.Themed(previewMemo.Get).Style(previewAttrs...).Children(func() {
 			// Mini sidebar.
 			ui.Column().Style(
 				style.Width(28),
@@ -556,15 +552,17 @@ func (a *App) themePresetCard(th *themes.Theme, active bool, dark bool, osAccent
 			style.BorderWidth(1, 0, 0, 0),
 			style.BorderColor(adaptiveInk.Line),
 		).Children(func() {
-			ui.Text(th.Name).Style(
+			ui.Text(themeCopy.Name).Style(
 				style.FontSize(12), style.FontWeight(600),
 				style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"),
 			)
-			if active {
+			ui.Show(isActive.Get, func() {
 				ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
-			} else if isCustom {
-				ui.Text(locales.SettingsThemeCustomBadge()).Style(style.FontSize(10), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-			}
+			}, func() {
+				if isCustom {
+					ui.Text(locales.SettingsThemeCustomBadge()).Style(style.FontSize(10), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
+				}
+			})
 		})
 	})
 }
@@ -901,7 +899,6 @@ func (a *App) themeStudio(c *ui.Context) {
 							ui.Slider(sig, lo, hi).Label(title).Style(style.Grow(1)).OnChange(func() {
 								apply(sig.Peek())
 								notifyDraft()
-								bumpSignal(a.sig.revWallpaper)
 							})
 							ui.Text(func() string {
 								return fmt.Sprintf("%.0f%s", math.Round(sig.Get()), unit)
