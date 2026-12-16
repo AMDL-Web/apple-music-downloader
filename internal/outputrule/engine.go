@@ -460,14 +460,14 @@ type PreviewInput struct {
 
 // PreviewResult shows the before/after effect of a rule pipeline on sample metadata.
 type PreviewResult struct {
-	BeforeAlbumFolder   string            `json:"before_album_folder"`
-	AfterAlbumFolder    string            `json:"after_album_folder"`
-	CollisionFolder     string            `json:"collision_folder,omitempty"`
-	BeforeTags          map[string]string `json:"before_tags"`
-	AfterTags           map[string]string `json:"after_tags"`
-	ChangedTags         []string          `json:"changed_tags,omitempty"`
-	PathChanged         bool              `json:"path_changed"`
-	AffectsAlbumPath    bool              `json:"affects_album_path"`
+	BeforeAlbumFolder string            `json:"before_album_folder"`
+	AfterAlbumFolder  string            `json:"after_album_folder"`
+	CollisionFolder   string            `json:"collision_folder,omitempty"`
+	BeforeTags        map[string]string `json:"before_tags"`
+	AfterTags         map[string]string `json:"after_tags"`
+	ChangedTags       []string          `json:"changed_tags,omitempty"`
+	PathChanged       bool              `json:"path_changed"`
+	AffectsAlbumPath  bool              `json:"affects_album_path"`
 }
 
 // Preview evaluates rules (optionally merging in.DraftRule in-place or at the

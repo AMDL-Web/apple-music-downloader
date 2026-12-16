@@ -174,12 +174,12 @@ func (t *TagSet) Set(key, value string) {
 }
 
 type compiledProcessor struct {
-	stage          Stage
-	affectsPaths   bool
-	affectsAlbum   bool
-	affectsTags    bool
-	applyOutput    func(meta *OutputMetadata, forPaths bool)
-	applyTags      func(tags *TagSet, ctx TagContext)
+	stage        Stage
+	affectsPaths bool
+	affectsAlbum bool
+	affectsTags  bool
+	applyOutput  func(meta *OutputMetadata, forPaths bool)
+	applyTags    func(tags *TagSet, ctx TagContext)
 }
 
 var albumSuffixTokens = map[string]string{

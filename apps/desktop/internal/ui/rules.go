@@ -740,7 +740,7 @@ func (a *App) ruleForm(d *ruleSheet) {
 		for _, pf := range p.Fields {
 			f := pf
 			renderField := func() {
-				ui.Column().Key("rf-"+f.Key).Style(style.Gap(5)).Children(func() {
+				ui.Column().Key("rf-" + f.Key).Style(style.Gap(5)).Children(func() {
 					formLabel(ruleFieldLabel(f.Key, f.Label))
 					key := "rule-" + p.ID + "-" + f.Key
 					switch f.Type {

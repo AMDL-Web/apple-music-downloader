@@ -73,7 +73,7 @@ var liveShotNames = []string{
 	"01-queue", "02-detail", "04-light", "05-compact", "16-compact-light", "17-files-compact",
 	"03-settings", "06-new", "08-status",
 	"14-settings-account", "14-settings-quality", "14-settings-files", "14-settings-lyrics_artwork",
-	"14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
+	"14-settings-rules", "14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
 	"14-settings-server", "14-settings-appearance",
 	"10-new-light", "12-status-light", "15-files-light",
 	"42-library-apple", "43-library-apple-songs", "44-library-apple-playlists", "45-library-light",
@@ -236,7 +236,7 @@ func (a *App) captureScreens(dir string) error {
 		a.store.SetOmniText("")
 		a.view.GoSettings("")
 	}, 3*time.Second)
-	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
+	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "rules", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
 		p := page
 		shot("14-settings-"+p, func() {
 			a.view.Theme = a.opts.Theme

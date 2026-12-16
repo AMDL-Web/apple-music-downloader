@@ -102,12 +102,9 @@ func albumTemplateSong(album applemusic.Collection) applemusic.Song {
 	return applemusic.Song{AlbumName: album.Name, AlbumArtist: album.Artist, AlbumArtists: album.Artists, AlbumID: album.ID, AlbumRelease: album.ReleaseDate}
 }
 
-// libraryFolders expands the folder segments of the library template for
-// album, each sanitized on its own.
-func libraryFolders(cfg config.Config, album applemusic.Collection) []string {
-	return libraryFoldersFor(cfg, album, "")
-}
-
+// libraryFoldersFor expands the folder segments of the library template for
+// album, each sanitized on its own, optionally appending albumFolderSuffix to
+// the album segment.
 func libraryFoldersFor(cfg config.Config, album applemusic.Collection, albumFolderSuffix string) []string {
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	dirSegments := segments[:len(segments)-1]

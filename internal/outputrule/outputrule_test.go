@@ -194,11 +194,11 @@ func TestTagsStageProcessorsAndChaining(t *testing.T) {
 		t.Fatalf("expected stripped album, got %q", tagOut.Album)
 	}
 	tags := TagSet{
-		Title:       tagOut.Title,
-		Album:       tagOut.Album,
-		AlbumSort:   tagOut.Album,
-		Date:        "2026-04-12",
-		Custom:      map[string]string{"RELEASETIME": "2026-04-12", "ROONTRACKTAG": "Hi-Res"},
+		Title:     tagOut.Title,
+		Album:     tagOut.Album,
+		AlbumSort: tagOut.Album,
+		Date:      "2026-04-12",
+		Custom:    map[string]string{"RELEASETIME": "2026-04-12", "ROONTRACKTAG": "Hi-Res"},
 	}
 	p.ApplyTags(&tags, TagContext{
 		Raw:         raw,
