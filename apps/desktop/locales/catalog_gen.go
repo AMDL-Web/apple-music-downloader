@@ -1861,6 +1861,18 @@ func (msgs Messages) QualityAtmos() string {
 	return Catalog.Format(msgs.locale, "qualityAtmos", nil)
 }
 
+// QualityAACClassic says "AAC Classic"
+// in the language the app shows.
+func QualityAACClassic() string {
+	return i18n.Say(func(l string) string { return In(l).QualityAACClassic() })
+}
+
+// QualityAACClassic says "AAC Classic"
+// in the language of msgs.
+func (msgs Messages) QualityAACClassic() string {
+	return Catalog.Format(msgs.locale, "qualityAACClassic", nil)
+}
+
 // QualityAACBinaural says "AAC binaural"
 // in the language the app shows.
 func QualityAACBinaural() string {
@@ -7175,6 +7187,18 @@ func FieldOptAAC() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptAAC() string {
 	return Catalog.Format(msgs.locale, "fieldOptAAC", nil)
+}
+
+// FieldOptAACClassic says "AAC Classic (M4P)"
+// in the language the app shows.
+func FieldOptAACClassic() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptAACClassic() })
+}
+
+// FieldOptAACClassic says "AAC Classic (M4P)"
+// in the language of msgs.
+func (msgs Messages) FieldOptAACClassic() string {
+	return Catalog.Format(msgs.locale, "fieldOptAACClassic", nil)
 }
 
 // FieldOptAACBinaural says "AAC binaural"

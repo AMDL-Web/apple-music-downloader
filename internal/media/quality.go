@@ -8,6 +8,9 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
+	"amdl/internal/wrapper"
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 )
@@ -154,6 +157,14 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 	limits := hls.SelectOptions{MaxSampleRate: opts.MaxSampleRate, MaxBitDepth: opts.MaxBitDepth, MaxBitRate: opts.MaxBitRate}
 	for _, spec := range qualitySpecs {
 		option := QualityOption{ID: spec.id, Label: spec.label, Codec: spec.codec}
+		if spec.id == "aac-classic" {
+			classicOpt, cerr := d.probeClassicQuality(ctx, storefront, song, option, spec.channels)
+			if cerr != nil {
+				return nil, cerr
+			}
+			qualities = append(qualities, classicOpt)
+			continue
+		}
 		selected, err := hls.SelectAudioVariant(variants, spec.id, limits)
 		if err != nil {
 			if errors.Is(err, hls.ErrCodecNotFound) {
@@ -174,6 +185,45 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 	return qualities, nil
 }
 
+func (d *Downloader) probeClassicQuality(ctx context.Context, storefront string, song applemusic.Song, option QualityOption, channels int) (QualityOption, error) {
+	if d.wrapper == nil || d.cfg.Simulate.Enabled {
+		return option, nil
+	}
+	resolver, ok := d.wrapper.(classicDispatchResolver)
+	if !ok {
+		return option, nil
+	}
+	disp, err := resolver.ClassicDispatch(amcore.WithRegion(ctx, storefront), song.ID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return option, ctx.Err()
+		}
+		if !errors.Is(err, amcore.ErrNoClassicAssets) &&
+			!errors.Is(err, amcore.ErrRegionalUnavailable) &&
+			!errors.Is(err, wrapper.ErrNoToken) &&
+			!errors.Is(err, wrapper.ErrUnavailable) &&
+			!errors.Is(err, wrapper.ErrAccountNotFound) {
+			logging.FromContext(ctx, d.logger).Debug("quality probe classic dispatch unavailable", "song_id", song.ID, "error", err)
+		}
+		return option, nil
+	}
+	if disp == nil || len(disp.Assets) == 0 {
+		return option, nil
+	}
+	ordered, err := amclassic.OrderClassicAudioAssets(disp.Assets, 0)
+	if err != nil || len(ordered) == 0 {
+		return option, nil
+	}
+	best := ordered[0]
+	option.Available = true
+	option.CodecID = classicCodecID(best)
+	option.Channels = channels
+	option.SampleRate = best.SampleRate()
+	option.Bitrate = best.BitRate()
+	option.Description = qualityDescription(option)
+	return option, nil
+}
+
 func qualitySong(song applemusic.Song) QualitySong {
 	return QualitySong{ID: song.ID, Name: song.Name, Artist: song.ArtistName, Album: song.AlbumName, HasLyrics: song.HasLyrics}
 }
@@ -187,6 +237,7 @@ type qualitySpec struct {
 
 var qualitySpecs = []qualitySpec{
 	{id: "aac", label: "AAC", codec: "AAC", channels: 2},
+	{id: "aac-classic", label: "AAC Classic", codec: "AAC", channels: 2},
 	{id: "he", label: "HE-AAC", codec: "HE-AAC", channels: 2},
 	{id: "xhe", label: "xHE-AAC", codec: "xHE-AAC", channels: 2},
 	{id: "aac-binaural", label: "AAC Binaural", codec: "AAC", channels: 2},

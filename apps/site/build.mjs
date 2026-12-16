@@ -326,7 +326,7 @@ function formats(s, ui) {
 <div class="fc-file">${cover('glass', { cls: 'fc-cover' })}<p class="fc-name">${esc(GLASS_FILE)}</p><dl class="fc-facts">${rows.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${d}</dd></div>`).join('')}</dl></div>
 <div class="fc-ladder"><p class="fc-head">${esc(s.ladder.head)}</p><p class="fc-config"><code><span class="c-k">quality_priority</span><span class="c-pu">: [</span><span class="c-s">"alac"</span><span class="c-pu">, </span><span class="c-s">"ec3"</span><span class="c-pu">, </span><span class="c-s">"aac"</span><span class="c-pu">]</span></code></p>
 <ol class="rungs">${rungs.map(([name, value, note], i) => `<li class="rung${i === 0 ? ' rung-first' : ''}${value ? '' : ' rung-floor'}"><span class="rung-n" aria-hidden="true">${value ? i + 1 : ''}</span>${i ? chev : ''}<div class="rung-card"><p class="rung-name">${name}${value ? `<code class="rung-val">${value}</code>` : ''}</p><p class="rung-note">${esc(note)}</p></div></li>`).join('')}</ol>
-<p class="fc-also"><span>${esc(s.also)}</span><code>ac3</code><code>xhe</code><code>aac-binaural</code><code>aac-downmix</code><code>he-binaural</code><code>he-downmix</code></p></div>
+<p class="fc-also"><span>${esc(s.also)}</span><code>aac-classic</code><code>ac3</code><code>xhe</code><code>aac-binaural</code><code>aac-downmix</code><code>he-binaural</code><code>he-downmix</code></p></div>
 </div>
 <p class="caption">${inline(s.caption)}</p>`;
   return section('formats', s, ui, body);

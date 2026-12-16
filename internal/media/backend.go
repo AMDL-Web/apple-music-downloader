@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -16,6 +17,7 @@ import (
 	"amdl/internal/wrapper"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
@@ -150,6 +152,7 @@ type fetchRequest struct {
 	keys    []string
 	keyWait *keyPrefetch
 	reserve headReserveSpec
+	classic *classicMediaInfo
 }
 
 // encryptedMedia is one codec attempt's still-encrypted track, held by the
@@ -264,6 +267,10 @@ type stagedFile struct {
 	tagCodec   string
 	tagQuality string
 	alacDamage *domain.ALACDamage
+	// maxFreePadding bounds excess head-slot free padding during MP4 tagging
+	// (used for Classic .m4p downloads whose upstream 512 KiB leading free box
+	// would otherwise bloat small-cover tracks and cause Mutagen to shift mdat).
+	maxFreePadding int
 }
 
 type decryptRequest struct {
@@ -276,6 +283,7 @@ type decryptRequest struct {
 	// keys are the enhanced codec's FairPlay key URIs.
 	keys    []string
 	reserve headReserveSpec
+	classic *classicMediaInfo
 }
 
 // decryptHooks let the pipeline publish the decrypt stage's transitions at
@@ -352,7 +360,7 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 	segCfg := defaultSegmentConfig(m.d.segmentPool)
 	segCfg.logger = logging.FromContext(ctx, m.d.logger)
 	var onStreamReady checkpointStreamHook
-	if !m.d.disableStreamOverlap && m.d.mp4 != nil && (len(req.keys) == 0 || m.d.wrapper != nil) {
+	if req.classic == nil && !m.d.disableStreamOverlap && m.d.mp4 != nil && (len(req.keys) == 0 || m.d.wrapper != nil) {
 		if keysDone, keysReady := req.keyWait.snapshot(req.keys); keysReady != nil {
 			onStreamReady = func(stream *checkpointStream) *liveDecryptSession {
 				return startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, req.reserve, keysDone, keysReady, stream)
@@ -423,6 +431,9 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	if hooks.ready != nil {
 		hooks.ready()
 	}
+	if req.classic != nil {
+		return m.decryptClassic(ctx, req, hooks)
+	}
 	onProgress := func(consumed uint64) {
 		if req.size > 0 && hooks.progress != nil {
 			hooks.progress(float64(consumed) / float64(req.size))
@@ -479,6 +490,80 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	}
 	if (res.appleLoudness != nil || res.pcmLoudness != nil) && hooks.loudness != nil {
 		hooks.loudness(res.appleLoudness, res.pcmLoudness)
+	}
+	return nil
+}
+
+func (m realMedia) decryptClassic(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
+	c := req.classic
+	if m.cfg().Download.CheckIntegrity {
+		if rs, ok := req.input.(io.ReadSeeker); ok {
+			ver, verr := amclassic.VerifyClassicReader(rs, c.chunks, c.md5, c.fileSize)
+			if verr != nil {
+				return fmt.Errorf("verify classic media: %w", verr)
+			}
+			if !ver.OK {
+				return fmt.Errorf("verify classic media: %s", strings.Join(ver.Errors, "; "))
+			}
+			if _, err := rs.Seek(0, io.SeekStart); err != nil {
+				return fmt.Errorf("rewind classic media: %w", err)
+			}
+		}
+	}
+
+	outFile, err := os.OpenFile(req.staged.path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("open staged classic media: %w", err)
+	}
+	defer func() {
+		if outFile != nil {
+			_ = outFile.Close()
+		}
+	}()
+
+	totalSize := req.size
+	if totalSize <= 0 {
+		totalSize = c.fileSize
+	}
+	var onProgress func(int64)
+	if totalSize > 0 && hooks.progress != nil {
+		onProgress = func(written int64) {
+			hooks.progress(float64(written) / float64(totalSize))
+		}
+	}
+	stats, err := amclassic.DecryptMP4Stream(
+		ctx,
+		req.input,
+		outFile,
+		map[string]amclassic.TrackKey{"audio": c.audioKey},
+		amclassic.DecryptStreamOptions{OnProgress: onProgress},
+	)
+	if err != nil {
+		return fmt.Errorf("decrypt classic media: %w", err)
+	}
+	if hooks.afterInput != nil {
+		hooks.afterInput()
+	}
+	var appleLoudness *ammp4.Loudness
+	if stats.TotalBytes > 0 {
+		if l, ok := ammp4.ReadLoudnessAt(outFile, int64(stats.TotalBytes)); ok {
+			appleLoudness = &l
+		}
+	}
+	if err := outFile.Close(); err != nil {
+		outFile = nil
+		return fmt.Errorf("close staged classic media: %w", err)
+	}
+	outFile = nil
+
+	if c.sampleRate > 0 && hooks.sampleRate != nil {
+		hooks.sampleRate(c.sampleRate)
+	}
+	if stats.HeadFaststart && hooks.headFaststart != nil {
+		hooks.headFaststart(true)
+	}
+	if appleLoudness != nil && hooks.loudness != nil {
+		hooks.loudness(appleLoudness, nil)
 	}
 	return nil
 }
@@ -591,14 +676,14 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 }
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
-	return m.d.mp4.writeMetadataWithRules(ctx, staged.path, song, lyrics, cover, staged.replayGain, tagRuleRuntime{
+	return m.d.mp4.writeMetadataWithOptions(ctx, staged.path, song, lyrics, cover, staged.replayGain, tagRuleRuntime{
 		codec:      firstNonEmpty(staged.tagCodec, staged.codec),
 		quality:    firstNonEmpty(staged.tagQuality, staged.quality),
 		alacBroken: staged.alacBroken,
 		alacDamage: staged.alacDamage,
 		bitDepth:   staged.bitDepth,
 		sampleRate: staged.sampleRate,
-	})
+	}, staged.maxFreePadding)
 }
 
 func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {

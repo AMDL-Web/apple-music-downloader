@@ -138,7 +138,7 @@ func parseReplayGainPeak(s string) (float64, bool) {
 // are excluded per ReplayGain / user preference while retaining container ludt.
 func isReplayGainStereoCodec(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "alac", "flac", "aac", "he", "xhe",
+	case "alac", "flac", "aac", "aac-classic", "he", "xhe",
 		"aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "mp4a":
 		return true
 	default:

@@ -579,6 +579,7 @@ const FALLBACK_CODEC_NAMES = {
   ec3: 'Dolby Atmos',
   ac3: 'Dolby Digital',
   aac: 'AAC',
+  'aac-classic': 'AAC Classic',
   he: 'HE-AAC',
   xhe: 'xHE-AAC',
   'aac-binaural': 'AAC Binaural',
@@ -603,8 +604,8 @@ export function isCodecDowngrade(requested, actual) {
   if (!req || !act || req === act) return false;
   if (act === 'aac-lc') return true;
   if (req === 'alac') return true;
-  if (req === 'ec3' || req === 'ac3') return act === 'aac' || act === 'he' || act === 'xhe' || act === 'aac-binaural' || act === 'aac-downmix' || act === 'he-binaural' || act === 'he-downmix';
-  if (req === 'aac') return act === 'he' || act === 'xhe' || act === 'he-binaural' || act === 'he-downmix';
+  if (req === 'ec3' || req === 'ac3') return act === 'aac' || act === 'aac-classic' || act === 'he' || act === 'xhe' || act === 'aac-binaural' || act === 'aac-downmix' || act === 'he-binaural' || act === 'he-downmix';
+  if (req === 'aac' || req === 'aac-classic') return act === 'he' || act === 'xhe' || act === 'he-binaural' || act === 'he-downmix';
   return false;
 }
 

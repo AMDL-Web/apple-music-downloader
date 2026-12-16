@@ -36,10 +36,10 @@ func (p *MP4Processor) writeMetadataWithReplayGain(ctx context.Context, path str
 }
 
 func (p *MP4Processor) writeMetadataWithExtras(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, alacBroken string) error {
-	return p.writeMetadataWithRules(ctx, path, song, lyrics, cover, rg, tagRuleRuntime{alacBroken: alacBroken})
+	return p.writeMetadataWithOptions(ctx, path, song, lyrics, cover, rg, tagRuleRuntime{alacBroken: alacBroken}, 0)
 }
 
-func (p *MP4Processor) writeMetadataWithRules(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, rt tagRuleRuntime) error {
+func (p *MP4Processor) writeMetadataWithOptions(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte, rg replayGainTags, rt tagRuleRuntime, maxFreePadding int) error {
 	ts := applyOutputRulesToTagSet(p.rules, p.cfg.Download, song, rt)
 	custom := make(map[string]string, len(ts.Custom)+4)
 	for k, v := range ts.Custom {
@@ -113,7 +113,7 @@ func (p *MP4Processor) writeMetadataWithRules(ctx context.Context, path string, 
 			disabled = append(disabled, key)
 		}
 	}
-	return writeMP4MetadataContext(ctx, path, tags, disabled)
+	return writeMP4MetadataContextWithPadding(ctx, path, tags, disabled, maxFreePadding)
 }
 
 // setMultiValueCustom records key as a multi-value iTunes freeform atom

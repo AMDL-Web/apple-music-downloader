@@ -79,8 +79,8 @@ func TestOutputRulesEndToEndMP4AndFLACTags(t *testing.T) {
 	if err := os.WriteFile(path, metadataTestMP4(bytes.Repeat([]byte("audio"), 128), false), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithRules(t.Context(), path, song, "", nil, replayGainTags{}, rt); err != nil {
-		t.Fatalf("writeMetadataWithRules: %v", err)
+	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithOptions(t.Context(), path, song, "", nil, replayGainTags{}, rt, 0); err != nil {
+		t.Fatalf("writeMetadataWithOptions: %v", err)
 	}
 	m4aTags, _, _, err := readMP4MetadataAsFLAC(path)
 	if err != nil {
@@ -117,7 +117,7 @@ func TestOutputRulesEndToEndMP4AndFLACTags(t *testing.T) {
 	// Verify disabled_tags still removes ALACBROKEN while preserving ROONTRACKTAG
 	// written by tag_on_alac_damage.
 	cfg.Download.DisabledTags = []string{"ALACBROKEN"}
-	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithRules(t.Context(), path, song, "", nil, replayGainTags{}, rt); err != nil {
+	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithOptions(t.Context(), path, song, "", nil, replayGainTags{}, rt, 0); err != nil {
 		t.Fatalf("writeMetadataWithRules disabled: %v", err)
 	}
 	m4aTags, _, _, err = readMP4MetadataAsFLAC(path)
@@ -493,8 +493,8 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 		bitDepth:   16,
 		sampleRate: 44100,
 	}
-	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithRules(context.Background(), m4aPath, song, "[00:00.00]Init", nil, replayGainTags{}, rt); err != nil {
-		t.Fatalf("writeMetadataWithRules: %v", err)
+	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithOptions(context.Background(), m4aPath, song, "[00:00.00]Init", nil, replayGainTags{}, rt, 0); err != nil {
+		t.Fatalf("writeMetadataWithOptions: %v", err)
 	}
 
 	// 1. ffprobe visibility + ffmpeg clean decode on M4A.
@@ -612,7 +612,7 @@ func TestRemoveExistingRuleTagsFromStagedMP4(t *testing.T) {
 		t.Fatal(err)
 	}
 	song := applemusic.Song{Name: "Title", GenreNames: []string{"Rock"}}
-	if err := newMP4ProcessorWithRules(config.Default(), p).writeMetadataWithRules(t.Context(), path, song, "", nil, replayGainTags{}, tagRuleRuntime{}); err != nil {
+	if err := newMP4ProcessorWithRules(config.Default(), p).writeMetadataWithOptions(t.Context(), path, song, "", nil, replayGainTags{}, tagRuleRuntime{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	result, _, _, err := readMP4MetadataAsFLAC(path)
@@ -760,5 +760,42 @@ func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
 		if !maps.Equal(got, pair.want) {
 			t.Fatalf("checker: %v\ndownloader: %v", pair.want, got)
 		}
+	}
+}
+
+// The Classic padding limit and rule runtime travel through the same tag
+// call. Exercise that adapter with both, including the final disabled tag pass.
+func TestClassicTagForwardsRulesAndPaddingTogether(t *testing.T) {
+	t.Parallel()
+	doc := outputrule.Document{Version: 1,
+		Conditions: []outputrule.Condition{{Field: "codec", Op: "eq", Value: "aac-classic"}},
+		Actions:    []outputrule.Action{{Processor: "write_tag", Params: map[string]string{"tag_key": "TITLE", "template": "{title} [{codec}]"}}},
+		Tests:      []outputrule.TestCase{{Input: &outputrule.TestInput{Sample: outputrule.Sample{Title: "Intro", Codec: "aac-classic"}}, Expect: outputrule.Expectation{Tags: map[string]*string{"TITLE": new("Intro [aac-classic]")}}}},
+	}
+	checked, err := outputrule.CheckDocument(doc.JSON())
+	if err != nil || !checked.Verified {
+		t.Fatalf("%v %s", err, checked.ErrorText())
+	}
+	p, err := outputrule.Compile([]outputrule.Rule{checked.Document.Rule("classic", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Download.DisabledTags = []string{"ALBUM"}
+	m := realMedia{d: &Downloader{cfg: cfg, mp4: newMP4ProcessorWithRules(cfg, p)}}
+	path := filepath.Join(t.TempDir(), "classic.m4a")
+	raw := metadataHeadSlotTestMP4(bytes.Repeat([]byte("audio"), 128), 512<<10)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.tag(t.Context(), stagedFile{path: path, tagCodec: "aac-classic", maxFreePadding: 24 << 10}, applemusic.Song{Name: "Intro", AlbumName: "Hidden"}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestMP4Tags(t, path)
+	if got.Title != checked.Results[0].Actual.AfterTags["TITLE"] || got.Album != "" {
+		t.Fatalf("title %q, album %q", got.Title, got.Album)
+	}
+	if st, err := os.Stat(path); err != nil || st.Size() >= int64(len(raw)) {
+		t.Fatalf("Classic padding limit lost at tag boundary: %v %v", st, err)
 	}
 }

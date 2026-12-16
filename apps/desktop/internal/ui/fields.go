@@ -208,6 +208,7 @@ var configFields = []configField{
 			{value: "ec3", labelFn: locales.FieldOptEC3},
 			{value: "ac3", labelFn: locales.FieldOptAC3},
 			{value: "aac", labelFn: locales.FieldOptAAC},
+			{value: "aac-classic", labelFn: locales.FieldOptAACClassic},
 			{value: "he", label: "HE-AAC"},
 			{value: "xhe", label: "xHE-AAC (USAC)"},
 			{value: "aac-binaural", labelFn: locales.FieldOptAACBinaural},

@@ -6,6 +6,7 @@ import {
   isArtworkTemplate,
   darkArtColor,
   errorSummary,
+  codecLabel,
   safeHttpUrl,
   contrastRatio,
   parseHex,
@@ -145,6 +146,11 @@ test('errorSummary translates common raw backend errors into plain words', () =>
     errorSummary('select ec3 media: codec ec3 not found in manifest; amdl quality <url> lists the codecs a track has'),
     /Atmos is not offered/,
   );
+  assert.match(
+    errorSummary('select aac-classic media: codec aac-classic not found in manifest; amdl quality <url> lists the codecs a track has'),
+    /AAC Classic is not offered/,
+  );
+  assert.equal(codecLabel({ codec: 'aac-classic' }), 'AAC Classic');
   assert.match(
     errorSummary('download attempt 1/3 failed: select alac media: Get "https://aod.itunes.apple.com/a/b/c.m3u8": EOF'),
     /Connection dropped/,

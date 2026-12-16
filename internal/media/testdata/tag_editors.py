@@ -103,7 +103,8 @@ def run(path, stage, lyrics, *flags):
         require(saved.get(lyric_key, []) == original_lyrics, f"{stage} changed lyrics")
         if stage == "taglib" and not flac:
             # pytaglib can add uppercase copies of non-uppercase iTunes freeform
-            # fields (the four lowercase ReplayGain tags and camelCase AlacBroken).
+            # fields (the four lowercase ReplayGain tags, camelCase AlacBroken,
+            # and Apple's native Classic iTunSMPB / iTunNORM gapless/loudness atoms).
             # Keep both spellings in all subsequent comparisons when values match.
             for raw_key in (
                 "replaygain_track_gain",
@@ -111,6 +112,8 @@ def run(path, stage, lyrics, *flags):
                 "replaygain_album_gain",
                 "replaygain_album_peak",
                 "AlacBroken",
+                "iTunSMPB",
+                "iTunNORM",
             ):
                 orig = prefix + raw_key
                 upper = prefix + raw_key.upper()

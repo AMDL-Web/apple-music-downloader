@@ -19,8 +19,11 @@ func writeMP4Tags(path string, tags ammp4.TrackTags) error {
 // A full write replaces the two multi-value artist credits even if they
 // shrink to one name. Explicitly disabled fields must also be removed from
 // the staged source, since WriteTags otherwise preserves unspecified atoms.
-func writeMP4MetadataContext(ctx context.Context, path string, tags ammp4.TrackTags, disabled []string) error {
-	opts := ammp4.TagWriteOptions{ReplaceCustomKeys: []string{"ARTISTS", "ALBUMARTISTS"}}
+func writeMP4MetadataContextWithPadding(ctx context.Context, path string, tags ammp4.TrackTags, disabled []string, maxFreePadding int) error {
+	opts := ammp4.TagWriteOptions{
+		ReplaceCustomKeys:   []string{"ARTISTS", "ALBUMARTISTS"},
+		MaxFreePaddingBytes: maxFreePadding,
+	}
 	for _, key := range disabled {
 		var atom string
 		switch key {
