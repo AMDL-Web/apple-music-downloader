@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"runtime"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -107,10 +108,15 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func()
 				phase += float32(dt.Seconds())
 			}
 			last = now
-			if gpu {
-				paint.AnimationFrameRate(30)
-			} else {
+			switch {
+			case !gpu:
 				paint.RepaintAfter(time.Second / 12)
+			case runtime.GOOS == "darwin":
+				// Pace just this background. Capping the window's display
+				// link delays the first frames of the next pane transition.
+				paint.RepaintAfter(time.Second / 30)
+			default:
+				paint.AnimationFrameRate(30)
 			}
 		}
 		v.Color(oldColor, from.color).Color(newColor, to.color).Float(clock, phase).Float(mix, blend.Peek())
