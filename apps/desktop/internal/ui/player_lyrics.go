@@ -112,6 +112,12 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 		initial = -1
 		anchor = size.Height * .14
 	}
+	// The layout starts at the spacer, but scroll distances start at zero.
+	// Use the same binary fractions for both sums. Even tiny differences
+	// can straddle a physical pixel on the secondary line's baseline.
+	lineStep := func(v float32) float32 { return float32(math.Round(float64(v)*64)) / 64 }
+	anchor = lineStep(anchor)
+	pitch := func(height float32) float32 { return lineStep(height + 2*pad) }
 	active := ui.NewSignal(initial)
 	browse := ui.NewSignal(still)
 	var cancelBrowse func()
@@ -197,7 +203,7 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 				return .954
 			}, a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: .1}}))
 			b := ui.ButtonBase().Key(i).Label(l.Text).FocusRing(false).OnHover(hover.Set).
-				Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(height() + 2*pad) }), s.Padding(pad), s.Origin(0, 0),
+				Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(pitch(height())) }), s.Padding(pad), s.Origin(0, 0),
 					ui.LivePose(func() s.Transform {
 						// Zoom around the original line, independent of the extra text.
 						z := zoom.Get()
@@ -252,7 +258,7 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 			var y float32
 			for i, f := range faces {
 				offsets[i] = y
-				y += f.height(value) + 2*pad
+				y += pitch(f.height(value))
 			}
 			scroll.ScrollTo(0, offsets[at]+inset)
 		})

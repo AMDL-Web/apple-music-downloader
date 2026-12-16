@@ -384,3 +384,46 @@ func TestPlaybackPaneSwitchSeparatesSharpEdges(t *testing.T) {
 		}
 	}
 }
+
+// A subpixel error in the focus row can put the secondary baseline on
+// different sides of CoreText's physical-pixel boundary from frame to frame.
+func TestNowPlayingLyricTranslationHasStableAnchor(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	p := NewPlayback(true)
+	a.Player = p
+	const current = 23
+	lines := make([]listening.Line, 74)
+	for i := range lines {
+		lines[i] = listening.Line{Text: fmt.Sprintf("Lyric %d", i), At: time.Duration(i+1) * time.Second, Translation: "Translation", Pronunciation: "Pronunciation"}
+	}
+	p.Update(listening.Status{ID: "1", Position: lines[current].At})
+	p.Lines.Set(lines)
+	detail := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.syncedLyrics(ui.NewAnimated(1, ui.Animation{}), detail.Get) })
+	}, 568, 720)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Advance(time.Second)
+	row := func() float32 {
+		t.Helper()
+		r, ok := tt.Find(lines[current].Text)
+		if !ok {
+			t.Fatal("focus row is missing")
+		}
+		return r.Y
+	}
+	top := row()
+	for _, choice := range []string{"translation", "", "pronunciation", "translation", ""} {
+		detail.Set(choice)
+		for frame := range 22 {
+			tt.Frame()
+			if y := row(); y != top {
+				t.Fatalf("choice %q frame %d: focus drifted from %.6f to %.6f DIP", choice, frame, top, y)
+			}
+		}
+	}
+}

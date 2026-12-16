@@ -53,13 +53,7 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 		Style(ui.LiveOpacity(visible), ui.LivePose(func() s.Transform { return s.Transform{X: (1 - visible()) * 8} })).Children(func() {
 		sel := ui.SelectBaseOpen(detail, open)
 		on := func() bool { return open.Get() || detail.Get() != "" && available(detail.Get()) }
-		trigger = sel.Trigger.Key("player-lyric-detail").Label(locales.PlayerLyricDetail()).Style(
-			s.Width(deckButton), s.Height(deckButton), s.Radius(deckButton/2), s.Justify(s.Center), s.Align(s.Center),
-			s.Cursor(s.CursorPointer), s.When(func() bool { return !on() }, s.Hover(s.Background(deckWash))), s.Pressed(s.Scale(.87)),
-			s.When(on, s.Background(deckWhite.Alpha(.93))), ui.Animate(deckTouch))
-		trigger.Children(func() {
-			ui.Icon(icLyricDetail).Style(s.FontSize(18), s.TextColor(deckWhite), s.When(on, s.TextColor(s.Hex("#222636"))))
-		})
+		trigger = styleDeckTool(sel.Trigger.Key("player-lyric-detail").Label(locales.PlayerLyricDetail()), icLyricDetail, on)
 		trigger.OnChange(func() {
 			next := a.Settings
 			next.LyricDetail = detail.Peek()

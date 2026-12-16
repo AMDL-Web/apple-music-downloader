@@ -56,15 +56,22 @@ func transportKey(key string, size float32, ink s.Color, click func()) ui.Elemen
 }
 
 func deckTool(key, label string, ic *ui.SVG, selected func() bool, click func()) ui.Element {
-	b := transportKey(key, deckButton, deckWhite, click).Label(label)
+	b := ui.ButtonBase().Key("player-" + key).OnClick(click).Label(label)
 	if selected != nil {
-		b.Checked(selected).Style(s.When(selected, s.Background(deckWhite.Alpha(.93))))
+		b.Checked(selected)
 	}
+	return styleDeckTool(b, ic, selected)
+}
+
+func styleDeckTool(b ui.Element, ic *ui.SVG, selected func() bool) ui.Element {
+	if selected == nil {
+		selected = func() bool { return false }
+	}
+	b.Style(s.Width(deckButton), s.Height(deckButton), s.NoShrink(true), s.Radius(deckButton/2), s.Justify(s.Center), s.Align(s.Center),
+		s.Cursor(s.CursorPointer), s.When(func() bool { return !selected() }, s.Hover(s.Background(deckWash))),
+		s.Pressed(s.Scale(.87)), s.When(selected, s.Background(deckWhite.Alpha(.93))), ui.Animate(deckTouch))
 	b.Children(func() {
-		glyph := ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckWhite))
-		if selected != nil {
-			glyph.Style(s.When(selected, s.TextColor(s.Hex("#222636"))))
-		}
+		ui.Icon(ic).Style(s.FontSize(18), s.TextColor(deckWhite), s.When(selected, s.TextColor(s.Hex("#222636"))))
 	})
 	return b
 }

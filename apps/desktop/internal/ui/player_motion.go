@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"math"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -105,10 +106,20 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 		// Only tab changes blend two sets of text in the same space.
 		// Keep the dimmer one soft, using a single layer for the pane.
 		opacity := func() float32 { return smoothstep(.22, .98, fade.Get()) }
-		blur := func() float64 { return float64(6 * (1 - smoothstep(.18, .8, fade.Get()))) }
-		ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).Blur(blur).
-			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity)).
-			Children(content)
+		blur := func() float64 {
+			// Spend more of the transition on the last pixel of blur,
+			// where a small change makes a large difference in sharpness.
+			t := float64(1 - fade.Get())
+			return 4.5*t*t*t + 1.5*math.Sqrt(t)
+		}
+		pane := ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).Blur(blur).
+			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity))
+		if kind == queuePane {
+			// Keep the same grayscale glyphs at rest as during blending.
+			// Otherwise Windows switches to ClearType on the last frame.
+			pane.Cache()
+		}
+		pane.Children(content)
 	})
 }
 

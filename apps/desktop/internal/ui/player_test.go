@@ -960,3 +960,26 @@ func TestPlaybackRevealFollowsLiveMotionPreference(t *testing.T) {
 		t.Fatalf("panel ignored the live motion preference: %v", v)
 	}
 }
+
+func TestPlaybackSelectedToolRetainsContrastUnderPointer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	selected := ui.NewSignal(false)
+	var b ui.Element
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#33264c"))).Children(func() {
+			b = deckTool("lyrics", locales.PlayerLyrics(), icWords, selected.Get, func() { selected.Set(true) })
+		})
+	}, 120, 60)
+	defer tt.Close()
+	tt.Frame()
+	pt := b.Bounds().Center()
+	tt.MoveTo(pt)
+	if err := tt.Click(locales.PlayerLyrics()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if px := tt.Image().RGBAAt(int(pt.X)-12, int(pt.Y)); px.R < 200 || px.G < 200 || px.B < 200 {
+		t.Fatalf("selected button lost its light background under the dark icon: %v", px)
+	}
+}
