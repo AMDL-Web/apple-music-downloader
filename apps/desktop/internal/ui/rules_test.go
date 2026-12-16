@@ -525,3 +525,348 @@ func TestRuleImportCompactPaste(t *testing.T) {
 		t.Fatal("cancelled draft was saved")
 	}
 }
+
+func TestRuleTypedConditionOperatorsAndListSerialization(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+
+	clickRule(t, tt, "Add rule", "Custom rule", "Add condition", "Add action", "Set value", "Tags only", "Template")
+	tt.Type("{album} · OK")
+	tt.Frame()
+
+	// Switch condition field from album (text/contains) to Compilation (bool):
+	// operator must reset to first bool op ("not_empty") and only expose bool ops.
+	clickRule(t, tt, "Field", "Compilation")
+	if got := a.ruleAsk.conditions[0]; got.Field != "is_compilation" || got.Op != "not_empty" || got.Value != "" || len(got.Values) != 0 {
+		t.Fatalf("unexpected bool condition reset: %+v", got)
+	}
+	// Open Match mode popup and verify non-bool operators are absent.
+	clickRule(t, tt, "Match mode")
+	if tt.HasText("Contains") || tt.HasText("Greater than") || tt.HasText("Is one of") {
+		t.Fatalf("bool field leaked non-bool operators: %q", tt.Texts())
+	}
+	// Choosing Equals on a bool field locks Value to read-only "true".
+	clickRule(t, tt, "Equals")
+	if got := a.ruleAsk.conditions[0]; got.Op != "eq" || got.Value != "true" {
+		t.Fatalf("bool eq did not lock true: %+v", got)
+	}
+	clickRule(t, tt, "Value")
+	tt.Type("false")
+	tt.Frame()
+	if got := a.ruleAsk.draft().Conditions[0]; got.Op != "eq" || got.Value != "true" {
+		t.Fatalf("read-only bool value was mutated: %+v", got)
+	}
+
+	// Switch to list field (Genres): op resets to "in", value clears, and
+	// semicolon-separated input trims/deduplicates while preserving trailing text.
+	clickRule(t, tt, "Field", "Genres")
+	if got := a.ruleAsk.conditions[0]; got.Field != "genres" || got.Op != "in" || got.Value != "" {
+		t.Fatalf("list field did not reset to in: %+v", got)
+	}
+	clickRule(t, tt, "Value")
+	tt.Type("Pop; J-Pop; Pop; ")
+	tt.Frame()
+	if raw := a.ruleAsk.condListText[0]; raw != "Pop; J-Pop; Pop; " {
+		t.Fatalf("raw list input lost trailing separator/space: %q", raw)
+	}
+	if got := a.ruleAsk.draft().Conditions[0]; got.Value != "" || !slices.Equal(got.Values, []string{"Pop", "J-Pop"}) {
+		t.Fatalf("list condition serialized wrong values: %+v", got)
+	}
+
+	// Switch to number field (Track number): supports ge ("At least") / le ("At most")
+	// and clears Values when leaving in/not_in.
+	clickRule(t, tt, "Field", "Track number")
+	if got := a.ruleAsk.conditions[0]; got.Field != "track_number" || got.Op != "in" || got.Value != "" {
+		t.Fatalf("number field should keep in op when valid: %+v", got)
+	}
+	clickRule(t, tt, "Match mode", "At least")
+	if got := a.ruleAsk.conditions[0]; got.Op != "ge" || len(got.Values) != 0 {
+		t.Fatalf("leaving in did not clear Values: %+v", got)
+	}
+	clickRule(t, tt, "Value")
+	tt.Type("1")
+	tt.Frame()
+	check, err := a.ruleAsk.check()
+	if err != nil {
+		t.Fatalf("number ge condition failed check: %v", err)
+	}
+	if got := check.Document.Conditions[0]; got.Field != "track_number" || got.Op != "ge" || got.Value != "1" || len(got.Values) != 0 {
+		t.Fatalf("unexpected checked number condition: %+v", got)
+	}
+	clickRule(t, tt, "Match mode", "At most")
+	if got := a.ruleAsk.draft().Conditions[0]; got.Op != "le" || got.Value != "1" {
+		t.Fatalf("switching ge -> le did not preserve value: %+v", got)
+	}
+}
+
+func TestRuleMapJoinLimitExtractNormalize(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+
+	// 1. Join starts with max_items / overflow collapsed behind "Limit items".
+	clickRule(t, tt, "Add rule", "Multi-artist separator")
+	if !tt.HasText("Limit items") || tt.HasText("Max items") || tt.HasText("Overflow suffix") {
+		t.Fatalf("join limit controls should be collapsed by default: %q", tt.Texts())
+	}
+	if params := a.ruleAsk.draft().Actions[0].Params; params["max_items"] != "" || params["overflow"] != "" {
+		t.Fatalf("draft leaked empty join limit params: %+v", params)
+	}
+	clickRule(t, tt, "Limit items")
+	if tt.HasText("Limit items") || !tt.HasText("Max items") || !tt.HasText("Overflow suffix") {
+		t.Fatalf("clicking Limit items did not expand inputs in place: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Max items")
+	tt.Type("1")
+	tt.Frame()
+	clickRule(t, tt, "Overflow suffix")
+	tt.Type(" et al.")
+	tt.Frame()
+	if !tt.HasText("Calvin Harris et al.") {
+		t.Fatalf("preview did not apply join max_items/overflow: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "artist-separator"); return ok })
+	tt.Frame()
+	if !tt.HasText("max 1") {
+		t.Fatalf("join summary missing max_items: %q", tt.Texts())
+	}
+	// Re-opening a join rule with max_items set starts expanded.
+	a.EditRule("artist-separator")
+	tt.Frame()
+	if !tt.HasText("Max items") || !tt.HasText("Overflow suffix") {
+		t.Fatalf("existing join rule with max_items did not open expanded: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Cancel")
+
+	// 2. Map values inline editor: empty/half-filled validation, live preview, save & draft isolation.
+	clickRule(t, tt, "Add rule", "Custom rule", "Add action", "Map values")
+	if v := a.ruleAsk.validate(); !v.empty || v.summary.detail != "" {
+		t.Fatalf("empty map should stay local incomplete, got %+v", v.summary)
+	}
+	clickRule(t, tt, "From")
+	tt.Type("Pop")
+	tt.Frame()
+	if v := a.ruleAsk.validate(); !v.empty || v.summary.detail != "" {
+		t.Fatalf("half-filled map entry should stay local incomplete, got %+v", v.summary)
+	}
+	clickRule(t, tt, "To")
+	tt.Type("Synthpop")
+	tt.Frame()
+	if !tt.HasText("Synthpop") {
+		t.Fatalf("map preview missing mapped value: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Add entry")
+	if len(a.ruleAsk.actionMeta[0].entries) != 2 {
+		t.Fatalf("Add entry did not append a row: %+v", a.ruleAsk.actionMeta[0].entries)
+	}
+	clickRule(t, tt, "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule"); return ok })
+	savedMap, _ := ruleByIDInStore(a, "rule")
+	if len(savedMap.Actions) != 1 || savedMap.Actions[0].Entries["Pop"] != "Synthpop" || len(savedMap.Actions[0].Entries) != 1 {
+		t.Fatalf("saved map action lost entries or kept blank row: %+v", savedMap)
+	}
+	tt.Frame()
+	if !tt.HasText("1 entry") {
+		t.Fatalf("map summary missing entry count: %q", tt.Texts())
+	}
+	// Editing a saved map rule must not mutate savedMap.Actions[0].Entries.
+	a.EditRule("rule")
+	tt.Frame()
+	a.ruleAsk.actionMeta[0].entries[0].To = "Dance"
+	_ = a.ruleAsk.draft()
+	if savedMap.Actions[0].Entries["Pop"] != "Synthpop" {
+		t.Fatal("editing map draft mutated saved rule")
+	}
+	clickRule(t, tt, "Cancel")
+
+	// 3. Extract text and Normalize text visual forms & summaries.
+	clickRule(t, tt, "Add rule", "Custom rule", "Add action", "Extract text")
+	clickRule(t, tt, "Tag key")
+	tt.Type("FEATURED")
+	tt.Frame()
+	clickRule(t, tt, "Source")
+	tt.Type("title")
+	tt.Frame()
+	clickRule(t, tt, "Pattern")
+	tt.Type(`\(feat\. ([^)]+)\)`)
+	tt.Frame()
+	if !tt.HasText("FEATURED") || !tt.HasText("Luna") {
+		t.Fatalf("extract preview missing extracted tag: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule-2"); return ok })
+	tt.Frame()
+	if !tt.HasText("title → FEATURED") {
+		t.Fatalf("extract summary missing source → target: %q", tt.Texts())
+	}
+
+	clickRule(t, tt, "Add rule", "Custom rule", "Add action", "Normalize text")
+	if !tt.HasText("Unicode NFC") || !tt.HasText("Half-width") || !tt.HasText("Collapse spaces") {
+		t.Fatalf("normalize choices missing localized labels: %q", tt.Texts())
+	}
+	clickRule(t, tt, "Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "rule-3"); return ok })
+	tt.Frame()
+	if !tt.HasText("Unicode NFC, Half-width, Collapse spaces") {
+		t.Fatalf("normalize summary missing steps: %q", tt.Texts())
+	}
+}
+
+func TestRulePreviewLibrarySampleSwitcher(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+
+	clickRule(t, tt, "Add rule", "Remove - Single / - EP from albums")
+	run(func() bool { return a.ruleAsk != nil && len(a.ruleAsk.samples) > 0 })
+	tt.Frame()
+
+	// Default sample is still the built-in example track.
+	if !tt.HasText("Artist Name/Midnight") || !tt.HasText("Sample track") {
+		t.Fatalf("default sample preview or selector missing: %q", tt.Texts())
+	}
+	firstLabel := a.ruleAsk.samples[0].Label
+	clickRule(t, tt, "Preview sample", firstLabel)
+	if !tt.HasText("Haruka/東の空") || !tt.HasText("Haruka/東の空 [81001]") {
+		t.Fatalf("preview did not update for library sample %q: %q", firstLabel, tt.Texts())
+	}
+	clickRule(t, tt, "Preview sample", "Sample track")
+	if !tt.HasText("Artist Name/Midnight") {
+		t.Fatalf("switching back to Sample track did not restore built-in preview: %q", tt.Texts())
+	}
+}
+
+const sampleBundleJSON = `{
+  "version": 1,
+  "rules": [
+    {
+      "version": 1,
+      "name": "Strip Single",
+      "actions": [{"processor": "text_replace", "params": {"field": "album", "match_mode": "suffix", "pattern": " - Single", "replacement": "", "apply_to": "both"}}],
+      "tests": [{"name": "Single", "input": {"album": "Glow - Single"}, "expect": {"tags": {"ALBUM": "Glow"}}}]
+    },
+    {
+      "version": 1,
+      "name": "Join Artists",
+      "actions": [{"processor": "join", "params": {"field": "source", "separator": "; ", "targets": "artist,album_artist", "apply_to": "both"}}],
+      "tests": [{"name": "Artists", "input": {"artist": "A & B", "artists": ["A", "B"]}, "expect": {"tags": {"ARTIST": "A; B"}}}]
+    }
+  ],
+  "tests": [
+    {
+      "name": "Combined chain",
+      "input": {"album": "Glow - Single", "artist": "A & B", "artists": ["A", "B"]},
+      "expect": {"tags": {"ALBUM": "Glow", "ARTIST": "A; B"}}
+    }
+  ]
+}`
+
+func TestRuleBundleImportAndExportAll(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+
+	// Export all stays hidden while there are no saved rules.
+	if _, found := tt.Find("Export all"); found {
+		t.Fatal("Export all should stay hidden when rule list is empty")
+	}
+
+	clickRule(t, tt, "Add rule", "Import JSON")
+	run(func() bool { return a.ruleAsk != nil && len(a.ruleAsk.samples) > 0 })
+	tt.Frame()
+
+	pasteRule(t, tt, sampleBundleJSON)
+	if !tt.HasText("2 rules · Tests passed · 3/3") || !tt.HasText("Strip Single") || !tt.HasText("Join Artists") || !tt.HasText("Chain tests") || !tt.HasText("Combined chain") {
+		t.Fatalf("bundle preview summary incomplete: %q", tt.Texts())
+	}
+	if tt.HasText("This rule") || tt.HasText("Preview sample") {
+		t.Fatalf("bundle mode should hide single-track scope and sample selector: %q", tt.Texts())
+	}
+
+	// Visual mode is blocked for bundles with a concise single-line message.
+	clickRule(t, tt, "Visual")
+	if d := a.ruleAsk; d == nil || !d.jsonMode || d.err != locales.RuleBundleJSONOnly() {
+		t.Fatalf("bundle switch to visual was not blocked cleanly: %+v", d)
+	}
+
+	// Copy JSON copies the normalized bundle JSON.
+	clickRule(t, tt, "Copy JSON")
+	if !strings.Contains(tt.Clipboard(), `"rules"`) || !strings.Contains(tt.Clipboard(), `"Strip Single"`) {
+		t.Fatalf("Copy JSON did not copy bundle: %q", tt.Clipboard())
+	}
+
+	// Add imports both rules via POST /api/v1/rules/import.
+	clickRule(t, tt, "Add")
+	run(func() bool {
+		rs := a.Store.Server.Rules
+		return rs != nil && len(rs.Rules) == 2
+	})
+	tt.Frame()
+	if a.ruleAsk != nil {
+		t.Fatal("rule sheet did not close after bundle import")
+	}
+	if a.Store.Notice.Text != "Imported 2 rules" || a.Store.Notice.Error {
+		t.Fatalf("unexpected import notice: %+v", a.Store.Notice)
+	}
+
+	// Export all now appears and exports the ordered bundle JSON.
+	var exportedName, exportedData string
+	a.Act.(*fakeActions).exportRuleFn = func(name, data string, done func(bool, error)) {
+		exportedName, exportedData = name, data
+		done(true, nil)
+	}
+	clickRule(t, tt, "Export all")
+	if exportedName != "amdl-rules-bundle.json" || exportedData != outputrule.ExportBundle(a.Store.Server.Rules.Rules).JSON() {
+		t.Fatalf("Export all produced wrong file or payload: %q, %q", exportedName, exportedData)
+	}
+
+	// Editing an existing single rule blocks saving a pasted bundle.
+	a.EditRuleJSON(a.Store.Server.Rules.Rules[0].ID)
+	tt.Frame()
+	pasteRule(t, tt, sampleBundleJSON)
+	if v := a.ruleAsk.validate(); !v.summary.failed || v.summary.status != locales.RuleBundleEditBlocked() {
+		t.Fatalf("editing an existing rule did not block bundle save: %+v", v.summary)
+	}
+	clickRule(t, tt, "Save")
+	if len(a.Store.Server.Rules.Rules) != 2 || a.ruleAsk == nil {
+		t.Fatal("editing an existing rule unexpectedly saved a bundle")
+	}
+	clickRule(t, tt, "Cancel")
+}
+
+func TestRuleCopyErrorsIncludesAIFixPrompt(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+
+	// JSON mode: Copy differences includes AI fix prompt, verbatim diff, and JSON block.
+	clickRule(t, tt, "Add rule", "Import JSON")
+	failing := strings.Replace(duoRuleJSON, "A; B", "A | B", 1)
+	pasteRule(t, tt, failing)
+	clickRule(t, tt, "Copy differences")
+	clip := tt.Clipboard()
+	if !strings.Contains(clip, "Errors:") || !strings.Contains(clip, "A; B") || !strings.Contains(clip, "A | B") || !strings.Contains(clip, "Current JSON:\n```json\n") || !strings.Contains(clip, `"processor":"join"`) {
+		t.Fatalf("Copy differences missing AI fix prompt context: %q", clip)
+	}
+
+	// JSON mode: Copy error on malformed JSON includes parse error + current source.
+	pasteRule(t, tt, "{")
+	clickRule(t, tt, "Copy error")
+	clip = tt.Clipboard()
+	if !strings.Contains(clip, "Errors:") || !strings.Contains(clip, "Current JSON:\n```json\n{\n```") {
+		t.Fatalf("Copy error missing AI fix prompt context: %q", clip)
+	}
+
+	// Visual mode: Copy error on invalid regex includes serialized draft JSON.
+	clickRule(t, tt, "Back", "Custom rule", "Add action", "Text replace", "Regex", "Pattern")
+	tt.Type("[unclosed")
+	tt.Frame()
+	clickRule(t, tt, "Copy error")
+	clip = tt.Clipboard()
+	if !strings.Contains(clip, "Errors:") || !strings.Contains(clip, "Current JSON:\n```json\n") || !strings.Contains(clip, `"[unclosed"`) {
+		t.Fatalf("visual Copy error missing serialized draft JSON: %q", clip)
+	}
+	_ = a
+}

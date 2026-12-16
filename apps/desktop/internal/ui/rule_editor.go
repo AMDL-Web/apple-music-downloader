@@ -25,6 +25,10 @@ func ruleConditionLabel(key string) string {
 		return locales.RuleFieldAlbumArtist()
 	case "genre":
 		return locales.RuleGenre()
+	case "genres":
+		return locales.RuleGenres()
+	case "audio_traits":
+		return locales.RuleAudioTraits()
 	case "release_date":
 		return locales.RuleDate()
 	case "release_year":
@@ -35,6 +39,24 @@ func ruleConditionLabel(key string) string {
 		return locales.RuleArtistCount()
 	case "album_artist_count":
 		return locales.RuleAlbumArtistCount()
+	case "is_compilation":
+		return locales.RuleCompilation()
+	case "album_track_count":
+		return locales.RuleAlbumTrackCount()
+	case "content_rating":
+		return locales.RuleContentRating()
+	case "apple_digital_master":
+		return "Apple Digital Master"
+	case "has_lyrics":
+		return locales.RuleHasLyrics()
+	case "track_number":
+		return locales.RuleTrackNumber()
+	case "track_count":
+		return locales.RuleTrackCount()
+	case "disc_number":
+		return locales.RuleDiscNumber()
+	case "disc_count":
+		return locales.RuleDiscCount()
 	case "codec":
 		return locales.RuleCodec()
 	case "quality":
@@ -57,6 +79,10 @@ func ruleConditionLabel(key string) string {
 		return locales.RuleOpEqual()
 	case "ne":
 		return locales.RuleOpNotEqual()
+	case "in":
+		return locales.RuleOpIn()
+	case "not_in":
+		return locales.RuleOpNotIn()
 	case "contains":
 		return locales.RuleOpContains()
 	case "prefix":
@@ -71,10 +97,90 @@ func ruleConditionLabel(key string) string {
 		return locales.RuleOpNotEmpty()
 	case "gt":
 		return locales.RuleOpGreater()
+	case "ge":
+		return locales.RuleOpGreaterEqual()
 	case "lt":
 		return locales.RuleOpLess()
+	case "le":
+		return locales.RuleOpLessEqual()
 	}
 	return strings.ToUpper(key)
+}
+
+var (
+	ruleBoolOps   = []string{"not_empty", "empty", "eq"}
+	ruleListOps   = []string{"in", "not_in", "not_empty", "empty"}
+	ruleNumberOps = []string{"eq", "ne", "gt", "ge", "lt", "le", "in", "not_in", "empty", "not_empty"}
+	ruleStringOps = []string{"eq", "ne", "contains", "prefix", "suffix", "regex", "in", "not_in", "empty", "not_empty"}
+)
+
+func ruleConditionOpsForField(field string) []string {
+	switch outputrule.ConditionFieldTypes[field] {
+	case "bool":
+		return ruleBoolOps
+	case "list":
+		return ruleListOps
+	case "number":
+		return ruleNumberOps
+	default:
+		return ruleStringOps
+	}
+}
+
+func isNoValueConditionOp(op string) bool {
+	return op == "empty" || op == "not_empty"
+}
+
+func isListConditionOp(op string) bool {
+	return op == "in" || op == "not_in"
+}
+
+func parseConditionValues(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ";") {
+		if s := strings.TrimSpace(part); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func formatConditionValues(values []string) string {
+	var out []string
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+func syncConditionForOp(c *outputrule.Condition, listText *string, prevType, prevOp, nextType string) {
+	switch {
+	case isNoValueConditionOp(c.Op):
+		c.Value = ""
+		c.Values = nil
+		*listText = ""
+	case nextType == "bool" && c.Op == "eq":
+		c.Value = "true"
+		c.Values = nil
+		*listText = ""
+	case isListConditionOp(c.Op):
+		c.Value = ""
+		if !isListConditionOp(prevOp) || prevType == "bool" {
+			c.Values = nil
+			*listText = ""
+		}
+	default:
+		c.Values = nil
+		*listText = ""
+		if isListConditionOp(prevOp) || prevType == "bool" {
+			c.Value = ""
+		}
+	}
 }
 
 // Editing text and updating the preview must preserve focus, selection and
@@ -110,6 +216,7 @@ func ruleSection(title string, build func()) {
 }
 
 func (a *App) ruleConditions(d *ruleSheet) {
+	d.ensureState()
 	ruleSection(locales.RuleConditions(), func() {
 		if len(d.conditions) == 0 {
 			metaText(locales.RuleAlways(), 12)
@@ -121,34 +228,74 @@ func (a *App) ruleConditions(d *ruleSheet) {
 		}
 		button(buttonPlain, locales.RuleAddCondition(), icPlus).Key("rule-add-condition").OnClick(func() {
 			d.conditions = append(d.conditions, outputrule.Condition{Field: "album", Op: "contains"})
+			d.condListText = append(d.condListText, "")
 			a.rebuildRule(d)
 		})
 	})
 	for i := range d.conditions {
 		c := &d.conditions[i]
 		key := fmt.Sprintf("rule-condition-%d", i)
+		fieldType := outputrule.ConditionFieldTypes[c.Field]
+		allowedOps := ruleConditionOpsForField(c.Field)
+		ops := allowedOps
+		if c.Op != "" && !slices.Contains(ops, c.Op) {
+			ops = append(slices.Clone(allowedOps), c.Op)
+		}
 		ui.Row().Key(key).Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ruleSelect(key+"-field", locales.RuleFieldTargetField(), c.Field, outputrule.ConditionFields, ruleConditionLabel, func(v string) {
+				prevType := outputrule.ConditionFieldTypes[c.Field]
+				nextType := outputrule.ConditionFieldTypes[v]
+				prevOp := c.Op
+				nextAllowed := ruleConditionOpsForField(v)
 				c.Field = v
-				a.ruleFormChanged(d)
-			}).Style(style.Width(205), style.NoShrink(true))
-			ruleSelect(key+"-op", locales.RuleFieldMatchMode(), c.Op, outputrule.ConditionOps, ruleConditionLabel, func(v string) {
-				c.Op = v
-				if v == "empty" || v == "not_empty" {
-					c.Value = ""
+				if !slices.Contains(nextAllowed, c.Op) {
+					c.Op = nextAllowed[0]
 				}
+				syncConditionForOp(c, &d.condListText[i], prevType, prevOp, nextType)
+				a.rebuildRule(d)
+			}).Style(style.Width(205), style.NoShrink(true))
+			ruleSelect(key+"-op", locales.RuleFieldMatchMode(), c.Op, ops, ruleConditionLabel, func(v string) {
+				prevOp := c.Op
+				c.Op = v
+				syncConditionForOp(c, &d.condListText[i], fieldType, prevOp, fieldType)
 				a.rebuildRule(d)
 			}).Style(style.Width(152), style.NoShrink(true))
-			if c.Op == "empty" || c.Op == "not_empty" {
+			switch {
+			case isNoValueConditionOp(c.Op):
 				ui.Box().Style(style.Grow(1))
-			} else {
+			case fieldType == "bool" && c.Op == "eq":
+				c.Value = "true"
+				c.Values = nil
+				val := ui.NewSignal("true")
+				box, in := fieldBox(key+"-value", val, locales.RuleFieldValue(), true)
+				box.Style(style.Shrink(1), style.MinWidth(0))
+				in.ReadOnly(true)
+				in.Style(style.TextColor(adaptiveInk.Muted))
+			case isListConditionOp(c.Op):
+				val := ui.NewSignal(d.condListText[i])
+				box, in := fieldBox(key+"-value", val, "Pop; J-Pop", true)
+				box.Style(style.Shrink(1), style.MinWidth(0))
+				in.Label(locales.RuleFieldValue())
+				in.OnChange(func() {
+					raw := val.Peek()
+					d.condListText[i] = raw
+					c.Values = parseConditionValues(raw)
+					c.Value = ""
+					a.ruleFormChanged(d)
+				})
+			default:
 				val := ui.NewSignal(c.Value)
 				box, in := fieldBox(key+"-value", val, locales.RuleFieldValue(), true)
 				box.Style(style.Shrink(1), style.MinWidth(0))
-				in.OnChange(func() { c.Value = val.Peek(); a.ruleFormChanged(d) })
+				in.OnChange(func() {
+					c.Value = val.Peek()
+					c.Values = nil
+					a.ruleFormChanged(d)
+				})
 			}
 			ruleIcon(key+"-remove", fmt.Sprintf("%s · %s %d", locales.ActionRemove(), locales.RuleConditions(), i+1), icMinus, false, func() {
 				d.conditions = slices.Delete(d.conditions, i, i+1)
+				d.condListText = slices.Delete(d.condListText, i, i+1)
 				a.rebuildRule(d)
 			})
 		})
@@ -165,6 +312,7 @@ func ruleIcon(key, title string, ic *ui.SVG, disabled bool, fn func()) {
 }
 
 func (a *App) ruleActions(d *ruleSheet) {
+	d.ensureState()
 	ruleSection(locales.RuleActions(), func() {
 		button(buttonPlain, locales.RuleAddAction(), icPlus).Key("rule-add-action").PopoverMenuButton(func(m *ui.Menu) {
 			tagsOnly := slices.ContainsFunc(d.conditions, func(c outputrule.Condition) bool { return !outputrule.IsOutputField(c.Field) })
@@ -184,7 +332,12 @@ func (a *App) ruleActions(d *ruleSheet) {
 							act.Params["apply_to"] = outputrule.ApplyTags
 						}
 					}
+					meta := ruleActionState{}
+					if p.HasEntries {
+						meta.entries = []ruleMapEntry{{}}
+					}
 					d.actions = append(d.actions, act)
+					d.actionMeta = append(d.actionMeta, meta)
 					a.orderRuleActions(d)
 				})
 			}
@@ -204,6 +357,7 @@ func (a *App) ruleActions(d *ruleSheet) {
 						ruleIcon(fmt.Sprintf("%s-move-%d", key, delta), aria, ic, blocked, func() {
 							if !blocked {
 								d.actions[i], d.actions[j] = d.actions[j], d.actions[i]
+								d.actionMeta[i], d.actionMeta[j] = d.actionMeta[j], d.actionMeta[i]
 								a.rebuildRule(d)
 							}
 						})
@@ -213,10 +367,16 @@ func (a *App) ruleActions(d *ruleSheet) {
 				}
 				ruleIcon(key+"-remove", locales.ActionRemove()+" · "+title, icMinus, false, func() {
 					d.actions = slices.Delete(d.actions, i, i+1)
+					d.actionMeta = slices.Delete(d.actionMeta, i, i+1)
 					a.rebuildRule(d)
 				})
 			})
 			for _, f := range p.Fields {
+				if act.Processor == outputrule.ProcessorJoin && (f.Key == "max_items" || f.Key == "overflow") {
+					if !d.joinLimitExpanded(i) {
+						continue
+					}
+				}
 				build := func() { a.ruleActionField(d, i, key, p, f, act.Params) }
 				if f.ShowWhen == nil {
 					build()
@@ -227,22 +387,96 @@ func (a *App) ruleActions(d *ruleSheet) {
 					return f.ShowWhen.Visible(act.Params)
 				}, build)
 			}
+			if p.HasEntries {
+				a.ruleMapEntries(d, i, key)
+			}
 		})
 	}
+}
+
+func (a *App) ruleMapEntries(d *ruleSheet, index int, prefix string) {
+	rows := d.actionMeta[index].entries
+	if len(rows) == 0 {
+		rows = []ruleMapEntry{{}}
+		d.actionMeta[index].entries = rows
+	}
+	syncEntries := func() {
+		d.actions[index].Entries = serializeMapEntries(d.actionMeta[index].entries)
+	}
+	ui.Row().Key(prefix+"-entries").Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+		ui.Box().Style(style.Padding(8, 0, 0, 0), style.NoShrink(true)).Children(func() {
+			ruleFieldTitle(ruleFieldLabel("entries", "Entries"))
+		})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8)).Children(func() {
+			for j := range rows {
+				rowKey := fmt.Sprintf("%s-entry-%d", prefix, j)
+				ui.Row().Key(rowKey).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					fromSig := ui.NewSignal(rows[j].From)
+					fromBox, fromIn := fieldBox(rowKey+"-from", fromSig, locales.RuleEntryFrom(), true)
+					fromBox.Style(style.Shrink(1), style.MinWidth(0))
+					fromIn.OnChange(func() {
+						d.actionMeta[index].entries[j].From = fromSig.Peek()
+						syncEntries()
+						a.ruleFormChanged(d)
+					})
+					toSig := ui.NewSignal(rows[j].To)
+					toBox, toIn := fieldBox(rowKey+"-to", toSig, locales.RuleEntryTo(), true)
+					toBox.Style(style.Shrink(1), style.MinWidth(0))
+					toIn.OnChange(func() {
+						d.actionMeta[index].entries[j].To = toSig.Peek()
+						syncEntries()
+						a.ruleFormChanged(d)
+					})
+					disabled := len(rows) == 1 && rows[j].From == "" && rows[j].To == ""
+					ruleIcon(rowKey+"-remove", fmt.Sprintf("%s · %s %d", locales.ActionRemove(), locales.RuleFieldEntries(), j+1), icMinus, disabled, func() {
+						if disabled {
+							return
+						}
+						next := slices.Delete(d.actionMeta[index].entries, j, j+1)
+						if len(next) == 0 {
+							next = []ruleMapEntry{{}}
+						}
+						d.actionMeta[index].entries = next
+						syncEntries()
+						a.rebuildRule(d)
+					})
+				})
+			}
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				button(buttonPlain, locales.RuleAddEntry(), icPlus).Key(prefix + "-add-entry").OnClick(func() {
+					d.actionMeta[index].entries = append(d.actionMeta[index].entries, ruleMapEntry{})
+					a.rebuildRule(d)
+				})
+			})
+		})
+	})
 }
 
 // Keep relative order within each stage, including when a user switches
 // between an output field and a final tag halfway through a rule.
 func (a *App) orderRuleActions(d *ruleSheet) {
-	slices.SortStableFunc(d.actions, func(left, right outputrule.Action) int {
-		if left.IsTag() == right.IsTag() {
+	d.ensureState()
+	type actionPair struct {
+		act  outputrule.Action
+		meta ruleActionState
+	}
+	pairs := make([]actionPair, len(d.actions))
+	for i := range d.actions {
+		pairs[i] = actionPair{act: d.actions[i], meta: d.actionMeta[i]}
+	}
+	slices.SortStableFunc(pairs, func(left, right actionPair) int {
+		if left.act.IsTag() == right.act.IsTag() {
 			return 0
 		}
-		if left.IsTag() {
+		if left.act.IsTag() {
 			return 1
 		}
 		return -1
 	})
+	for i, p := range pairs {
+		d.actions[i] = p.act
+		d.actionMeta[i] = p.meta
+	}
 	a.rebuildRule(d)
 }
 
@@ -316,6 +550,12 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 			in.OnChange(func() { update(v.Peek()) })
 			if f.Key == "template" {
 				ruleVariables(key, in, d.actions[index])
+			}
+			if p.ID == outputrule.ProcessorJoin && f.Key == "separator" && !d.joinLimitExpanded(index) {
+				button(buttonPlain, locales.RuleLimitItems(), nil).Key(prefix + "-limit-items").OnClick(func() {
+					d.actionMeta[index].joinExpanded = true
+					a.rebuildRule(d)
+				})
 			}
 		}
 	})

@@ -171,5 +171,61 @@ func (s *Store) ReorderRules(ids []string) {
 	}()
 }
 
+// RuleSamples fetches recent catalogued library tracks for live rule preview.
+func (s *Store) RuleSamples(done func([]client.RuleSample, string)) {
+	c, ctx := s.client, s.ctx
+	if c == nil || done == nil {
+		return
+	}
+	go func() {
+		res, err := c.RuleSamples(ctx, "", 20)
+		s.postIf(ctx, func() {
+			if err != nil {
+				done(nil, Reason(err))
+				return
+			}
+			done(res.Samples, "")
+		})
+	}()
+}
+
+// ImportRules appends rules from a single rule or multi-rule bundle JSON
+// document, calling done on the UI thread with the added rules or error reason.
+func (s *Store) ImportRules(document string, done func(added []client.Rule, reason string)) {
+	c, ctx := s.client, s.ctx
+	if c == nil {
+		return
+	}
+	seq := s.beginRuleWrite("__import__")
+	go func() {
+		added, err := c.ImportRules(ctx, document)
+		s.postIf(ctx, func() {
+			if !s.finishRuleWrite("__import__", seq) {
+				s.reconcileRulesAfterWrite(err != nil)
+				return
+			}
+			if err != nil {
+				if done != nil {
+					done(nil, Reason(err))
+				}
+				s.reconcileRulesAfterWrite(true)
+				return
+			}
+			rs := s.Server.Rules
+			if rs == nil {
+				rs = &client.Rules{}
+				s.Server.Rules = rs
+			}
+			s.Server.RulesErr = ""
+			rs.Rules = append(rs.Rules, added.Rules...)
+			s.markDirty(DirtyRules | DirtyServer)
+			if done != nil {
+				done(added.Rules, "")
+			}
+			s.reconcileRulesAfterWrite(false)
+		})
+	}()
+}
+
 // RuleNotice shares local clipboard and export results with the main window.
 func (s *Store) RuleNotice(text string, failed bool) { s.setNotice(text, failed) }

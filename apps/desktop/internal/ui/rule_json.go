@@ -14,11 +14,21 @@ import (
 
 // check and preview operate entirely on the current draft. A malformed JSON
 // edit can never fall through to the last valid visual version.
-func (d *ruleSheet) check() (outputrule.CheckResult, error) {
+func (d *ruleSheet) check() (outputrule.TextCheckResult, error) {
 	if d.jsonMode {
-		return outputrule.CheckDocument(d.text.Peek())
+		return outputrule.CheckText(d.text.Peek())
 	}
-	return outputrule.Check(d.draft().Document())
+	res, err := outputrule.Check(d.draft().Document())
+	if err != nil {
+		return outputrule.TextCheckResult{}, err
+	}
+	doc := res.Document
+	return outputrule.TextCheckResult{
+		Kind:     "rule",
+		Document: &doc,
+		Verified: res.Verified,
+		Results:  res.Results,
+	}, nil
 }
 
 func (a *App) ruleFeedback(d *ruleSheet, message string, err error) {
@@ -85,10 +95,16 @@ func (a *App) ruleModeButtons(d *ruleSheet) {
 		} else {
 			raw := d.text.Peek()
 			if (raw != "" || len(d.actions) > 0) && raw != d.draft().Document().JSON() {
-				checked, err := outputrule.CheckDocument(raw)
+				checked, err := outputrule.CheckText(raw)
 				if err != nil {
 					mode.Set(1)
 					d.err = locales.RuleFixJSON()
+					a.Sync()
+					return
+				}
+				if checked.Kind == "bundle" || checked.Document == nil {
+					mode.Set(1)
+					d.err = locales.RuleBundleJSONOnly()
 					a.Sync()
 					return
 				}
@@ -122,9 +138,39 @@ type ruleCheckSummary struct {
 	failed, invalid bool
 }
 
-func summarizeRuleCheck(r outputrule.CheckResult, err error) ruleCheckSummary {
+func summarizeRuleCheck(r outputrule.TextCheckResult, err error) ruleCheckSummary {
 	if err != nil {
 		return ruleCheckSummary{status: locales.RuleJSONInvalid(), failed: true, invalid: true, detail: err.Error()}
+	}
+	if r.Kind == "bundle" {
+		ruleCount := len(r.Rules)
+		if ruleCount == 0 && r.Bundle != nil {
+			ruleCount = len(r.Bundle.Rules)
+		}
+		total, passed := 0, 0
+		for _, rr := range r.Rules {
+			for _, test := range rr.Results {
+				total++
+				if test.Passed {
+					passed++
+				}
+			}
+		}
+		for _, test := range r.Results {
+			total++
+			if test.Passed {
+				passed++
+			}
+		}
+		if total == 0 {
+			return ruleCheckSummary{status: locales.RuleBundleValidOnly(ruleCount)}
+		}
+		label := pick(r.Verified, locales.RuleTestsPassed(), locales.RuleTestsFailed())
+		return ruleCheckSummary{
+			status: fmt.Sprintf("%s · %s · %d/%d", locales.RuleBundleCount(ruleCount), label, passed, total),
+			detail: strings.TrimSpace(r.ErrorText()),
+			failed: !r.Verified,
+		}
 	}
 	if len(r.Results) == 0 {
 		return ruleCheckSummary{status: locales.RuleValidOnly()}
@@ -150,7 +196,7 @@ func (a *App) EditRuleJSON(id string) {
 // Share the check result between the live preview and save button. Checking
 // can run many test cases, so it should only happen once per form edit.
 type ruleValidation struct {
-	result  outputrule.CheckResult
+	result  outputrule.TextCheckResult
 	summary ruleCheckSummary
 	empty   bool
 }
@@ -165,6 +211,7 @@ func (d *ruleSheet) validate() *ruleValidation {
 	// An incomplete form is still being filled out. Reserve the precise
 	// checker diagnostics and JSON pointers for the source editor.
 	if !d.jsonMode {
+		d.ensureState()
 		for i, action := range d.actions {
 			p, _ := outputrule.Find(action.Processor)
 			for _, f := range p.Fields {
@@ -180,8 +227,28 @@ func (d *ruleSheet) validate() *ruleValidation {
 					return &ruleValidation{empty: true, summary: ruleCheckSummary{status: msg}}
 				}
 			}
+			if p.HasEntries {
+				nonEmpty := 0
+				for _, row := range d.actionMeta[i].entries {
+					if row.From == "" && row.To == "" {
+						continue
+					}
+					nonEmpty++
+					if row.From == "" || row.To == "" {
+						return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleIncompleteEntry(fmt.Sprint(i + 1))}}
+					}
+				}
+				if nonEmpty == 0 {
+					return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleMissingEntries(fmt.Sprint(i + 1))}}
+				}
+			}
 		}
 	}
 	result, err := d.check()
-	return &ruleValidation{result: result, summary: summarizeRuleCheck(result, err)}
+	summary := summarizeRuleCheck(result, err)
+	if err == nil && result.Kind == "bundle" && d.editing != "" {
+		summary.failed = true
+		summary.status = locales.RuleBundleEditBlocked()
+	}
+	return &ruleValidation{result: result, summary: summary}
 }

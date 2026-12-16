@@ -3777,5 +3777,110 @@
         "type": "String"
       }
     }
+  },
+  "ruleProcExtract": "Extract text",
+  "ruleProcMap": "Map values",
+  "ruleProcNormalize": "Normalize text",
+  "ruleFieldFrom": "Source",
+  "ruleFieldOutput": "Output",
+  "ruleFieldMaxItems": "Max items",
+  "ruleFieldOverflow": "Overflow suffix",
+  "ruleFieldCaseSensitive": "Case sensitive",
+  "ruleFieldEntries": "Entries",
+  "ruleFieldOps": "Steps",
+  "ruleLimitItems": "Limit items",
+  "ruleEntryFrom": "From",
+  "ruleEntryTo": "To",
+  "ruleAddEntry": "Add entry",
+  "ruleMissingEntries": "Action {step} needs a mapping entry",
+  "@ruleMissingEntries": {
+    "placeholders": {
+      "step": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleIncompleteEntry": "Action {step} needs both From and To",
+  "@ruleIncompleteEntry": {
+    "placeholders": {
+      "step": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleCompilation": "Compilation",
+  "ruleAlbumTrackCount": "Album track count",
+  "ruleContentRating": "Content rating",
+  "ruleHasLyrics": "Has lyrics",
+  "ruleTrackNumber": "Track number",
+  "ruleTrackCount": "Track count",
+  "ruleDiscNumber": "Disc number",
+  "ruleDiscCount": "Disc count",
+  "ruleGenres": "Genres",
+  "ruleAudioTraits": "Audio traits",
+  "ruleOpGreaterEqual": "At least",
+  "ruleOpLessEqual": "At most",
+  "ruleOpIn": "Is one of",
+  "ruleOpNotIn": "Is not one of",
+  "ruleNormNFC": "Unicode NFC",
+  "ruleNormWidth": "Half-width",
+  "ruleNormSpace": "Collapse spaces",
+  "ruleChoiceYes": "Yes",
+  "ruleChoiceNo": "No",
+  "ruleSummaryMaxItems": "max {count}",
+  "@ruleSummaryMaxItems": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleSummaryEntries": "{count, plural, one {# entry} other {# entries}}",
+  "@ruleSummaryEntries": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rulePreviewSample": "Preview sample",
+  "ruleSampleDefault": "Sample track",
+  "rulePreviewNoChangeTrack": "No changes on this track",
+  "ruleExportAll": "Export all",
+  "ruleBundleJSONOnly": "Import rule bundles in JSON mode",
+  "ruleBundleEditBlocked": "Import bundles via Add rule",
+  "ruleBundleCount": "{count, plural, one {# rule} other {# rules}}",
+  "@ruleBundleCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleBundleValidOnly": "{count, plural, one {# rule} other {# rules}} · No tests",
+  "@ruleBundleValidOnly": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleBundleItemFallback": "Rule {index}",
+  "@ruleBundleItemFallback": {
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "ruleBundleItemValid": "Valid",
+  "ruleBundleChainTests": "Chain tests",
+  "ruleImportedCount": "Imported {count, plural, one {# rule} other {# rules}}",
+  "@ruleImportedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }
