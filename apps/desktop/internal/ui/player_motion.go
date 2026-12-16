@@ -76,7 +76,7 @@ func (a *App) deckReveal(visible func() bool, duration time.Duration, ease ui.Ea
 func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 	p := a.Player
 	visited := ui.NewSignal(false)
-	fade := ui.NewAnimated(0, a.tune.slowed(ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseInOut}))
+	fade := ui.NewAnimated(0, a.tune.slowed(ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(.32, .05, .68, .95)}))
 	first := true
 	ui.Watch(p.pane.Get, func(next, _ playerPane) {
 		if next == closedPane {
@@ -99,8 +99,12 @@ func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
 	ui.Show(visited.Get, func() {
 		off := func() bool { return p.pane.Get() != kind }
 		hidden := func() bool { return off() && (fade.Get() == 0 || split() <= paneFadeStart) }
-		ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).
-			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(fade)).
+		// Only tab changes blend two sets of text in the same space.
+		// Keep the dimmer one soft, using a single layer for the pane.
+		opacity := func() float32 { return smoothstep(.22, .98, fade.Get()) }
+		blur := func() float64 { return float64(6 * (1 - smoothstep(.18, .8, fade.Get()))) }
+		ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).Blur(blur).
+			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity)).
 			Children(content)
 	})
 }

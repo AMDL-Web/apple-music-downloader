@@ -70,4 +70,4 @@ require (
 
 tool github.com/egoist/mygo/cmd/mygo
 
-replace github.com/egoist/mygo => github.com/LYJW131/mygo v0.0.0-20261216171447-f921a2105a07
+replace github.com/egoist/mygo => github.com/LYJW131/mygo v0.0.0-20261216175054-30d72998cfbe

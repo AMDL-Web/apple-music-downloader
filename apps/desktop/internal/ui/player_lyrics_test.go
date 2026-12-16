@@ -283,3 +283,104 @@ func TestPlaybackPaneReopensAtBrowsedVerse(t *testing.T) {
 		t.Fatalf("reopening rebuilt the lyric pane and reset scrolling: %v -> %v", r, now)
 	}
 }
+
+// The layout and hit boxes can stay perfectly still while the renderer
+// rounds the scroll distance and the text origin in opposite directions.
+func TestNowPlayingLyricDetailKeepsSungPixelsStill(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	p := NewPlayback(true)
+	a.Player = p
+	const current = 23
+	lines := make([]listening.Line, 36)
+	for i := range lines {
+		lines[i] = listening.Line{Text: fmt.Sprintf("Lyric %d", i), At: time.Duration(i+1) * time.Second, Translation: "Translation"}
+	}
+	p.Update(listening.Status{ID: "1", Position: lines[current].At})
+	p.Lines.Set(lines)
+	detail := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Children(func() {
+			a.syncedLyrics(ui.NewAnimated(1, ui.Animation{}), detail.Get)
+		})
+	}, 236, 320)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	ink := func() [3]int {
+		t.Helper()
+		im := tt.Image()
+		var top [3]int
+		for i := range top {
+			r, ok := tt.Find(lines[current+i-1].Text)
+			if !ok {
+				t.Fatalf("row %d missing", i)
+			}
+			for y := int(r.Y); y < int(r.Y)+30 && top[i] == 0; y++ {
+				for x := 0; x < im.Bounds().Dx()/2; x++ {
+					if im.RGBAAt(x, y).R > 90 {
+						top[i] = y
+						break
+					}
+				}
+			}
+			if top[i] == 0 {
+				t.Fatalf("no ink for row %d at %v", i, r)
+			}
+		}
+		return top
+	}
+	prev := ink()
+	for _, choice := range []string{"translation", ""} {
+		detail.Set(choice)
+		dir := 1
+		if choice == "" {
+			dir = -1
+		}
+		for frame := range 24 {
+			tt.Frame()
+			now := ink()
+			if now[1] != prev[1] || (now[0]-prev[0])*dir > 0 || (now[2]-prev[2])*dir < 0 {
+				t.Fatalf("choice %q, frame %d: lyric pixels moved back %v -> %v", choice, frame, prev, now)
+			}
+			prev = now
+		}
+	}
+}
+
+// An edge that is sharp in one pane must be fading out of focus before
+// the matching area of the other pane becomes legible.
+func TestPlaybackPaneSwitchSeparatesSharpEdges(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Player = NewPlayback(true)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(80), s.Height(60), s.Background(s.RGB(0, 0, 0))).Children(func() {
+			for i, kind := range []playerPane{lyricsPane, queuePane} {
+				a.deckPane(kind, func() float32 { return 1 }, func() {
+					ui.Box().Style(s.Width(2), s.Height(24), s.MarginLeft(20+float32(i)*30), s.Background(deckWhite))
+				})
+			}
+		})
+	}, 80, 60)
+	defer tt.Close()
+	tt.Frame()
+	for _, kind := range []playerPane{queuePane, lyricsPane} {
+		a.Player.pane.Set(kind)
+		for frame := range 22 {
+			tt.Frame()
+			im := tt.Image()
+			edge := func(x int) int { return int(im.RGBAAt(x, 30).R) - int(im.RGBAAt(x-1, 30).R) }
+			l, r := edge(20), edge(50)
+			if min(l, r) > 50 {
+				t.Fatalf("both panes have sharp edges at frame %d (%d and %d)", frame, l, r)
+			}
+			if frame == 21 && (kind == queuePane && r < 250 || kind == lyricsPane && l < 250) {
+				t.Fatalf("pane %v never settled: %d and %d", kind, l, r)
+			}
+		}
+	}
+}

@@ -102,7 +102,7 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	width := size.Width - 2*pad
 	anchor := size.Height * .37
 	scroll := ui.NewScrollState()
-	list := ui.ScrollView().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(scroll)
+	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(scroll)
 	mask := edgeFade.NewValues()
 	mask.Float(edgeFadeTop, size.Height*.16).Float(edgeFadeBottom, size.Height*.21)
 	list.Effect(edgeFade.Effect(shader.Options{Values: mask}))
@@ -197,8 +197,12 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 				return .954
 			}, a.tune.slowed(ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: .1}}))
 			b := ui.ButtonBase().Key(i).Label(l.Text).FocusRing(false).OnHover(hover.Set).
-				Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(height() + 2*pad) }), s.Padding(pad), s.Origin(0, .5),
-					ui.LivePose(func() s.Transform { return s.Transform{Scale: zoom.Get(), Y: lag[i].Get()} }))
+				Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(height() + 2*pad) }), s.Padding(pad), s.Origin(0, 0),
+					ui.LivePose(func() s.Transform {
+						// Zoom around the original line, independent of the extra text.
+						z := zoom.Get()
+						return s.Transform{Scale: z, Y: lag[i].Get() + (1-z)*(pad+face.layout.Height/2)}
+					}))
 			if !still {
 				b.Style(s.Cursor(s.CursorPointer)).OnClick(func() {
 					if cancelBrowse != nil {
@@ -311,7 +315,7 @@ type lyricMix struct{ pronunciation, translation float32 }
 
 func (a *App) lyricDetailMix(detail func() string) *ui.Memo[lyricMix] {
 	weight := func(name string) func() float32 {
-		return a.deckReveal(func() bool { return detail() == name }, 330*time.Millisecond, ui.EaseInOut)
+		return a.deckReveal(func() bool { return detail() == name }, 300*time.Millisecond, ui.CubicBezier(.36, .18, .32, .94))
 	}
 	read, translate := weight("pronunciation"), weight("translation")
 	return ui.NewMemo(func() lyricMix { return lyricMix{read(), translate()} })
@@ -436,11 +440,13 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 	text := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(paint *ui.Painter, r ui.Rect) {
 		pos := clock.position(paint.Now())
 		drawExtra := func(layout *ui.TextLayout, weight float32) {
-			if layout == nil || weight <= .42 {
+			if layout == nil || weight <= .5 {
 				return
 			}
-			y := r.Y + f.layout.Height + f.font*(.08-.16*(1-weight))
-			paint.Text(layout, r.X, y, deckWhite.Alpha(.78*smoothstep(.42, .96, weight)))
+			// The row already moves as it reflows. Fade the second line
+			// at its final baseline so it never takes a last pixel step.
+			y := r.Y + f.layout.Height + f.font*.08
+			paint.Text(layout, r.X, y, deckWhite.Alpha(.78*(2*weight-1)))
 		}
 		m := mix.Peek()
 		drawExtra(f.pronunciation, m.pronunciation)
