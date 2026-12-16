@@ -300,6 +300,8 @@ type App struct {
 	dropSince time.Time
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
+	// ruleAsk is the processing-rule sheet that is up, or nil.
+	ruleAsk *ruleSheet
 	// nowShown is the job the sidebar's now card shows, kept while the
 	// card closes after it.
 	nowShown *store.Job

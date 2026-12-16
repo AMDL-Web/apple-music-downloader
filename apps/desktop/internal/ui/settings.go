@@ -164,7 +164,7 @@ var settingsNav = [][]settingsPage{
 	{{"", locales.SettingsNavStatus, icSystem}},
 	{
 		{"account", locales.SettingsNavAccount, icPerson}, {"quality", locales.SettingsNavQuality, icNote}, {"files", locales.SettingsNavFiles, icDisk},
-		{"lyrics_artwork", locales.SettingsNavLyricsArtwork, icLibrary}, {"jobs", locales.SettingsNavJobs, icQueue},
+		{"lyrics_artwork", locales.SettingsNavLyricsArtwork, icLibrary}, {"rules", locales.SettingsNavRules, icSliders}, {"jobs", locales.SettingsNavJobs, icQueue},
 	},
 	{
 		{"library_sync", locales.SettingsNavLibrarySync, icSync}, {"hooks", locales.SettingsNavHooks, icLink}, {"logging", locales.SettingsNavLogging, icClock},

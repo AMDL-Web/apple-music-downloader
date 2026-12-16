@@ -22,9 +22,10 @@ const (
 	DirtyConfig                            // Config (Values, Saving, Failed, Refused, Probes, Reload*, Restart*, PendingRestart, LockedKeys)
 	DirtyLogin                             // Login (LoginID, Busy, Err, Code)
 	DirtyHooks                             // HookTests, Server.Hooks
+	DirtyRules                             // Server.Rules, Server.RuleCatalog
 	DirtyNotice                            // Notice
 	DirtyActivity                          // Job.Activity log lines
-	DirtyAll       DirtyDomain = (1 << 17) - 1
+	DirtyAll       DirtyDomain = (1 << 18) - 1
 )
 
 // ItemKey identifies a single track item within a job.

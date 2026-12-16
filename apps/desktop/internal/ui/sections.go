@@ -23,6 +23,8 @@ func (a *App) backendSection(id string) {
 	switch id {
 	case "account":
 		a.accountSession()
+	case "rules":
+		a.rulesList()
 	case "hooks":
 		a.hookList()
 	}

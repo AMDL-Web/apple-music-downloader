@@ -174,6 +174,8 @@ type Store struct {
 	HookTests    map[string]HookTest
 	hookWrites   map[string]uint64
 	hookRevision uint64
+	ruleWrites   map[string]uint64
+	ruleRevision uint64
 	// Server is the backend's health, resources and settings in effect, for
 	// Settings and the tray panel.
 	Server Server
@@ -286,6 +288,7 @@ func (s *Store) reset() {
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
 	s.HookTests, s.hookWrites = nil, nil
+	s.ruleWrites = nil
 	s.AccountSubs = map[string]AccountSubState{}
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}

@@ -29,8 +29,9 @@ const (
 	DomainStats
 	DomainLibrarySync
 	DomainHooks
+	DomainRules
 
-	DomainAll   = DomainHealth | DomainSystem | DomainErrors | DomainWrapper | DomainAccounts | DomainStats | DomainLibrarySync | DomainHooks
+	DomainAll   = DomainHealth | DomainSystem | DomainErrors | DomainWrapper | DomainAccounts | DomainStats | DomainLibrarySync | DomainHooks | DomainRules
 	DomainDrift = DomainHealth | DomainSystem
 	DomainSetup = DomainWrapper | DomainAccounts | DomainSystem
 )
@@ -115,6 +116,11 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 			s.markServerDomainsDirty(DomainHooks)
 			s.markDirty(DirtyServer | DirtyHooks)
 		}
+	case domain.StateRules:
+		if !s.Server.Read.IsZero() || s.Server.Rules != nil || s.Server.readingDomains&DomainRules != 0 {
+			s.markServerDomainsDirty(DomainRules)
+			s.markDirty(DirtyServer | DirtyRules)
+		}
 	case domain.StateStats:
 		if !s.Server.Read.IsZero() || s.Server.Stats != nil || s.Server.readingDomains&DomainStats != 0 {
 			s.markServerDomainsDirty(DomainStats)
@@ -154,7 +160,7 @@ func (s *Store) invalidateControlPlane() {
 	}
 	if !s.Server.Read.IsZero() {
 		s.markServerDomainsDirty(DomainAll)
-		dirty |= DirtyServer | DirtyHooks
+		dirty |= DirtyServer | DirtyHooks | DirtyRules
 	} else {
 		var domains ServerDomain
 		if s.Server.Wrapper != nil {
@@ -169,6 +175,9 @@ func (s *Store) invalidateControlPlane() {
 			dirty |= DirtyServer
 			if domains&DomainHooks != 0 {
 				dirty |= DirtyHooks
+			}
+			if domains&DomainRules != 0 {
+				dirty |= DirtyRules
 			}
 		}
 	}
@@ -259,24 +268,28 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 	}
 	mySeq := sv.readSeq
 	hooksRev, readHooks := s.hookRevision, domains&DomainHooks != 0 && len(s.hookWrites) == 0
+	rulesRev, readRules := s.ruleRevision, domains&DomainRules != 0 && len(s.ruleWrites) == 0
 	readAccounts, accountsVer := domains&DomainAccounts != 0 && !s.accountsReading && s.accountOps == 0, s.accountsVersion
 	c, ctx := s.client, s.ctx
 	needPresets := domains&DomainHooks != 0 && sv.HookPresets == nil
+	needRuleCatalog := domains&DomainRules != 0 && sv.RuleCatalog == nil
 
 	go func() {
 		var (
-			gotHealth   *client.Health
-			gotHealthEr string
-			gotSystem   *client.SystemInfo
-			gotStartup  *Startup
-			gotErrors   *ErrorLogs
-			gotWrapper  *client.WrapperStatus
-			gotWrapErr  string
-			gotAccounts []client.Account
-			gotStats    *client.Stats
-			gotSync     *client.LibrarySync
-			gotHooks    *client.Hooks
-			gotPresets  []client.HookPreset
+			gotHealth      *client.Health
+			gotHealthEr    string
+			gotSystem      *client.SystemInfo
+			gotStartup     *Startup
+			gotErrors      *ErrorLogs
+			gotWrapper     *client.WrapperStatus
+			gotWrapErr     string
+			gotAccounts    []client.Account
+			gotStats       *client.Stats
+			gotSync        *client.LibrarySync
+			gotHooks       *client.Hooks
+			gotPresets     []client.HookPreset
+			gotRules       *client.Rules
+			gotRuleCatalog []client.RuleProcessor
 		)
 		var wg sync.WaitGroup
 		read := func(fn func(context.Context)) {
@@ -350,6 +363,20 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			read(func(ctx context.Context) {
 				if v, err := c.HookPresets(ctx); err == nil {
 					gotPresets = v
+				}
+			})
+		}
+		if readRules {
+			read(func(ctx context.Context) {
+				if v, err := c.Rules(ctx); err == nil {
+					gotRules = &v
+				}
+			})
+		}
+		if needRuleCatalog {
+			read(func(ctx context.Context) {
+				if v, err := c.RuleCatalog(ctx); err == nil {
+					gotRuleCatalog = v
 				}
 			})
 		}
@@ -437,10 +464,19 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			if needPresets && gotPresets != nil {
 				sv.HookPresets = gotPresets
 			}
+			if readRules && rulesRev == s.ruleRevision {
+				sv.Rules = gotRules
+			}
+			if needRuleCatalog && gotRuleCatalog != nil {
+				sv.RuleCatalog = gotRuleCatalog
+			}
 
 			dirty := DirtyServer
 			if domains&DomainHooks != 0 {
 				dirty |= DirtyHooks
+			}
+			if domains&DomainRules != 0 {
+				dirty |= DirtyRules
 			}
 			s.markDirty(dirty)
 			if accountsUpdated {

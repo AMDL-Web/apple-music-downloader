@@ -526,9 +526,12 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"library-reason-disabled": locales.LibraryReasonDisabled(),
 				"library-reason-notoken":  locales.LibraryReasonNoToken(),
 				"library-reason-refused":  locales.LibraryReasonTokenRefused(),
+				"rule-delete":             locales.RuleDeleteBody(),
 			} {
-				assertOneLineInBox(name, txt, 420, 12.5, 1.45)
+				assertOneLineInBox(name, txt, 428, 12.5, 1.45)
 			}
+			assertOneLineInBox("rule-intro", locales.RuleSectionIntro(), 640, 12.5, 1.4)
+			assertOneLineInBox("rule-collision", locales.RuleCollisionNote(), 460, 11.5, 1.4)
 		})
 	}
 }

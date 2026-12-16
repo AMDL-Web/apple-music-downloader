@@ -39,6 +39,10 @@ type Server struct {
 	// HookPresets are the services a webhook can be built for, read once
 	// per connection: they change only with the backend's version.
 	HookPresets []client.HookPreset
+	// Rules holds the ordered built-in processing rules configured on the server.
+	Rules *client.Rules
+	// RuleCatalog lists every built-in rule processor, read once per connection.
+	RuleCatalog []client.RuleProcessor
 	// Startup is what the backend read only when it started, from /system.
 	Startup *Startup
 	// Errors are the error logs of the last day, or nil.

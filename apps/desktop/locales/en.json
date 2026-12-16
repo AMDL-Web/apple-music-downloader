@@ -3575,5 +3575,109 @@
   "wasmWelcomeFactSizeTitle": "Higher browser resource usage",
   "wasmWelcomeFactSizeBody": "Uses more memory and GPU than classic; best on desktop browsers.",
   "wasmWelcomeFactSwitchTitle": "Switch back to classic anytime",
-  "wasmWelcomeFactSwitchBody": "Queues and settings stay synced; toggle from sidebar or Settings."
+  "wasmWelcomeFactSwitchBody": "Queues and settings stay synced; toggle from sidebar or Settings.",
+  "settingsNavRules": "Processing rules",
+  "ruleAddRule": "Add rule",
+  "ruleSectionIntro": "Transform output paths and embedded tags before files are saved.",
+  "ruleCollisionNote": "Same-name albums auto-append [AlbumId] to avoid folder collisions.",
+  "ruleGroupCleanup": "Text & paths",
+  "ruleGroupTags": "Audio tags",
+  "ruleProcStripAlbumSuffix": "Strip album suffix",
+  "ruleProcTextReplace": "Text replace",
+  "ruleProcFormatDateTag": "Format date tag",
+  "ruleProcTagOnALACDamage": "Tag damaged ALAC",
+  "ruleProcMapTag": "Map tag",
+  "ruleName": "Rule name",
+  "ruleScopeBoth": "Tags & paths",
+  "ruleScopeTags": "Tags only",
+  "ruleScopePaths": "Paths only",
+  "ruleFieldSuffixes": "Suffixes",
+  "ruleFieldApplyTo": "Apply to",
+  "ruleFieldTargetField": "Field",
+  "ruleFieldMatchMode": "Match mode",
+  "ruleFieldPattern": "Pattern",
+  "ruleFieldReplacement": "Replacement",
+  "ruleFieldDateFormat": "Date format",
+  "ruleFieldTagKey": "Tag key",
+  "ruleFieldValue": "Value",
+  "ruleFieldWriteMode": "Write mode",
+  "ruleFieldSource": "Source",
+  "ruleFieldStaticValue": "Static value",
+  "ruleFieldTargetKey": "Target tag key",
+  "ruleFieldOverwrite": "Overwrite",
+  "ruleModeSuffix": "Suffix",
+  "ruleModePrefix": "Prefix",
+  "ruleModeLiteral": "Exact",
+  "ruleModeRegex": "Regex",
+  "ruleWriteSet": "Replace",
+  "ruleWriteAppend": "Append",
+  "ruleOverwriteEmpty": "If empty",
+  "ruleOverwriteAlways": "Always",
+  "rulePreviewHeading": "Live preview",
+  "rulePreviewFolder": "Album folder",
+  "rulePreviewCollision": "If colliding",
+  "rulePreviewNoChange": "No changes on sample track",
+  "ruleMoveUp": "Move {name} up",
+  "@ruleMoveUp": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleMoveDown": "Move {name} down",
+  "@ruleMoveDown": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleToggleOn": "{name} on",
+  "@ruleToggleOn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleDeleteTitle": "Delete “{name}”?",
+  "@ruleDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleDeleteBody": "It is removed from amdl.db and stops applying to new downloads.",
+  "storeRuleDidNotChange": "Rule “{name}” did not change: {err}",
+  "@storeRuleDidNotChange": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "storeRuleNotDeleted": "Could not delete rule “{name}”: {err}",
+  "@storeRuleNotDeleted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "storeRulesDidNotReorder": "Could not reorder rules: {err}",
+  "@storeRulesDidNotReorder": {
+    "placeholders": {
+      "err": {
+        "type": "String"
+      }
+    }
+  }
 }
