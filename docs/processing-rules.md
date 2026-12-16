@@ -82,6 +82,35 @@ document against its own input. To check a particular local layout, include
 `library_path_format` and `disabled_tags` in that input. No user settings
 or interactive preview defaults are injected.
 
+## Check a bundle and preview library tracks
+
+A version 1 bundle contains `rules` in execution order and optional `tests`
+for the combined output. Each entry in `rules` is a complete version 1
+document with its own optional tests. A chain test can check tags or paths.
+Only a single-rule test can assert `matched`.
+
+```sh
+amdl rules guide
+amdl rules samples --limit 5
+amdl rules preview-library --limit 20
+amdl rules export > bundle.json
+amdl rules check --document @bundle.json
+```
+
+Use `--album-id` to narrow either library command. A preview with no draft
+counts every selected track as matched. Add `--draft-rule` to measure its
+conditions, and `--isolated` to exclude saved rules. The change count covers
+any path or tag difference. The server uses catalog and primary audio
+records from SQLite. It skips missing audio properties and never reads or
+edits files. Disc totals are omitted when tracks are withheld.
+
+Check supports 1–32 rules up to 1 MiB in total. Export includes every saved
+rule, even disabled ones, and can yield an empty list or exceed these import
+limits. Review the bundle before running `amdl rules import --document
+@bundle.json`. Import enables every appended rule with a fresh ID. It runs
+chain tests once and saves the tests belonging to each rule. Keep the source
+bundle to rerun the chain tests later.
+
 ## Upgrading a multi-artist separator
 
 On startup a nonempty legacy `download.artist_separator` becomes one enabled

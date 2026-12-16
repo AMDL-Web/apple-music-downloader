@@ -1067,26 +1067,21 @@ paths:
   /api/v1/rules/check:
     post:
       tags: [System]
-      summary: Validate a portable rule and run its tests without saving
+      summary: Validate a portable rule or bundle and run its tests without saving
       description: >-
         Runs independently of stored rules and host preferences. Valid documents
-        return 200 even when tests fail. Check verified and results[].differences.
+        return 200 even when tests fail. Inspect results for chain tests and
+        rules[].results for each rule in a bundle.
       operationId: checkRule
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [document]
-              properties:
-                document:
-                  type: string
-                  description: Portable rule JSON text, optionally enclosed in one Markdown JSON code block.
+              $ref: '#/components/schemas/RuleTextRequest'
       responses:
         '200':
-          description: Normalized document and test outcomes.
+          description: Normalized document or bundle and test outcomes.
           content:
             application/json:
               schema:
@@ -1097,6 +1092,108 @@ paths:
           $ref: '#/components/responses/JSONBodyTooLarge'
         '422':
           $ref: '#/components/responses/InvalidRule'
+  /api/v1/rules/import:
+    post:
+      tags: [System]
+      summary: Validate and append a rule or bundle
+      description: >-
+        Assigns new IDs and enables each rule. Validation or assertion failures
+        reject the entire import. Repeating the request creates additional rules.
+      operationId: importRules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleTextRequest'
+      responses:
+        '200':
+          description: Only the newly added rules in import order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RulesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          $ref: '#/components/responses/InvalidRule'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '503':
+          $ref: '#/components/responses/RulesNotEditable'
+  /api/v1/rules/export:
+    get:
+      tags: [System]
+      summary: Export all saved processing rules in execution order
+      description: Includes disabled rules. IDs, enable switches and bundle-level tests are omitted.
+      operationId: exportRules
+      responses:
+        '200':
+          description: Portable documents in execution order, possibly empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleBundle'
+  /api/v1/rules/samples:
+    get:
+      tags: [System]
+      summary: List library tracks for processing rule previews
+      description: Reads catalog records and primary audio properties from the database without inspecting files.
+      operationId: listRuleSamples
+      parameters:
+        - name: album_id
+          in: query
+          description: Restrict samples to one Apple Music album ID.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Track count, default 20 and capped at 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Recently updated albums first, then tracks in album order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleSamplesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/rules/preview/library:
+    post:
+      tags: [System]
+      summary: Preview saved rules or a draft on library tracks
+      description: Uses the same selection as GET /rules/samples and the current path and disabled tag settings.
+      operationId: previewRulesLibrary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleLibraryPreviewRequest'
+      responses:
+        '200':
+          description: Per-track previews and counts for the selected tracks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleLibraryPreviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          $ref: '#/components/responses/InvalidRule'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /api/v1/rules/order:
     put:
       tags: [System]
@@ -3691,7 +3788,7 @@ components:
       name: id
       in: path
       required: true
-      description: Unique rule identifier (letters, digits, ., _, -; max 64 chars).
+      description: Unique rule identifier (letters, digits, ., _, -; max 64 chars). Reserved names are catalog, check, order, preview, import, export and samples (case insensitive).
       schema:
         type: string
       example: strip-album-suffix
@@ -3920,7 +4017,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     JSONBodyTooLarge:
-      description: request_too_large; the JSON request body exceeds the 1 MiB limit.
+      description: request_too_large; JSON bodies are limited to 1 MiB, except rule check and import which allow 2 MiB plus 1 KiB for escaping and framing.
       content:
         application/json:
           schema:
@@ -5235,42 +5332,284 @@ components:
           type: string
         document:
           $ref: '#/components/schemas/RuleDocument'
-    RuleCheckResult:
+    RuleTextRequest:
       type: object
       additionalProperties: false
-      required: [document, verified, results]
+      required: [document]
       properties:
         document:
-          $ref: '#/components/schemas/RuleDocument'
-        verified:
-          type: boolean
-          description: True only when at least one test ran and every test passed.
-        results:
+          type: string
+          description: Rule or bundle JSON text, optionally in one Markdown JSON code block. Bundles allow 1 to 32 rules and up to 1 MiB of text.
+    RuleBundle:
+      type: object
+      additionalProperties: false
+      required: [version, rules]
+      properties:
+        version:
+          type: integer
+          const: 1
+        rules:
           type: array
           items:
-            type: object
-            additionalProperties: false
-            required: [name, passed, actual, differences]
-            properties:
-              name:
-                type: string
-              passed:
-                type: boolean
-              actual:
-                $ref: '#/components/schemas/RulePreviewResponse'
-              differences:
-                type: array
-                items:
-                  type: object
-                  additionalProperties: false
-                  required: [field, expected, actual]
-                  properties:
-                    field:
-                      type: string
-                    expected:
-                      type: string
-                    actual:
-                      type: string
+            $ref: '#/components/schemas/RuleDocument'
+        tests:
+          description: Tests of the combined pipeline. Chain tests cannot assert matched.
+          $ref: '#/components/schemas/RuleTests'
+    RuleCheckResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, document, verified, results]
+          properties:
+            kind:
+              type: string
+              const: rule
+            document:
+              $ref: '#/components/schemas/RuleDocument'
+            verified:
+              type: boolean
+              description: True when at least one test ran and all passed.
+            results:
+              $ref: '#/components/schemas/RuleTestResults'
+        - type: object
+          additionalProperties: false
+          required: [kind, bundle, verified, results, rules]
+          properties:
+            kind:
+              type: string
+              const: bundle
+            bundle:
+              $ref: '#/components/schemas/RuleBundle'
+            verified:
+              type: boolean
+              description: True when at least one chain or individual test ran and all passed.
+            results:
+              $ref: '#/components/schemas/RuleTestResults'
+            rules:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [document, verified, results]
+                properties:
+                  document:
+                    $ref: '#/components/schemas/RuleDocument'
+                  verified:
+                    type: boolean
+                  results:
+                    $ref: '#/components/schemas/RuleTestResults'
+    RuleTestResults:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [name, passed, actual, differences]
+        properties:
+          name:
+            type: string
+          passed:
+            type: boolean
+          actual:
+            $ref: '#/components/schemas/RulePreviewResponse'
+          differences:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [field, expected, actual]
+              properties:
+                field:
+                  type: string
+                expected:
+                  type: string
+                actual:
+                  type: string
+    RuleSamplesResponse:
+      type: object
+      additionalProperties: false
+      required: [samples]
+      properties:
+        samples:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleSample'
+    RuleSample:
+      type: object
+      additionalProperties: false
+      required: [label, album_id, song_id, sample]
+      properties:
+        label:
+          type: string
+        album_id:
+          type: string
+        song_id:
+          type: string
+        sample:
+          $ref: '#/components/schemas/RuleSampleMetadata'
+    RuleSampleMetadata:
+      type: object
+      additionalProperties: false
+      properties:
+        song_id:
+          type: string
+          description: Apple Music song id.
+        artist_id:
+          type: string
+          description: Apple Music artist id.
+        song_number:
+          type: integer
+          description: Song number for the library path.
+        track_number:
+          type: integer
+          description: Track number on the disc.
+        track_count:
+          type: integer
+          description: Number of tracks on the disc.
+        album_track_count:
+          type: integer
+          description: Total number of tracks on the album across all discs.
+        disc_number:
+          type: integer
+          description: Disc number.
+        disc_count:
+          type: integer
+          description: Number of discs.
+        track_release_date:
+          type: string
+          description: Track release date (YYYY-MM-DD).
+        artists:
+          type: array
+          items:
+            type: string
+          description: Individual artists credited on the track.
+        album_artists:
+          type: array
+          items:
+            type: string
+          description: Individual artists credited on the album.
+        genres:
+          type: array
+          items:
+            type: string
+          description: Structured genre list reported by Apple Music.
+        audio_traits:
+          type: array
+          items:
+            type: string
+          description: Structured audio trait identifiers (e.g. lossless, hi-res-lossless, atmos).
+        content_rating:
+          type: string
+          description: Track content rating (e.g. explicit or clean).
+        is_compilation:
+          type: boolean
+          description: Whether the album is flagged as a compilation.
+        apple_digital_master:
+          type: boolean
+          description: Whether the track is flagged as an Apple Digital Master.
+        has_lyrics:
+          type: boolean
+          description: Whether Apple Music reports lyrics for the track.
+        composer:
+          type: string
+          description: Sample composer.
+        bit_depth:
+          type: integer
+          description: Sample bit depth in bits.
+        sample_rate:
+          type: integer
+          description: Sample rate in Hz.
+        title:
+          type: string
+          description: Sample track title.
+        artist:
+          type: string
+          description: Sample track artist.
+        album:
+          type: string
+          description: Sample album name.
+        album_artist:
+          type: string
+          description: Sample album artist.
+        album_id:
+          type: string
+          description: Sample Apple Music album id used for collision folder preview.
+        genre:
+          type: string
+          description: Sample genre.
+        release_date:
+          type: string
+          description: Sample release date (YYYY-MM-DD).
+        record_label:
+          type: string
+          description: Sample record label.
+        isrc:
+          type: string
+          description: Sample ISRC code.
+        upc:
+          type: string
+          description: Sample UPC barcode.
+        copyright:
+          type: string
+          description: Sample copyright line.
+        codec:
+          type: string
+          description: Sample output codec (e.g. alac, flac, aac).
+        quality:
+          type: string
+          description: Sample audio quality label (e.g. "24-bit/96 kHz").
+        alac_broken:
+          type: string
+          description: Optional ALAC damage diagnostic string to test damaged-ALAC rules.
+    RuleLibraryPreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        album_id:
+          type: string
+          description: Restrict samples to one Apple Music album ID.
+        limit:
+          type: integer
+          description: Track count, default 20 and capped at 50.
+          minimum: 1
+          maximum: 50
+          default: 20
+        isolated:
+          type: boolean
+          description: Ignore saved rules while keeping the current path and tag preferences.
+        draft_rule:
+          description: Optional draft merged by ID or appended.
+          $ref: '#/components/schemas/Rule'
+    RuleLibraryPreviewResponse:
+      type: object
+      additionalProperties: false
+      required: [total, matched, changed, items]
+      properties:
+        total:
+          type: integer
+          description: Number of sampled tracks.
+        matched:
+          type: integer
+          description: Tracks satisfying the draft conditions. All count without a draft or conditions.
+        changed:
+          type: integer
+          description: Tracks with a path change or at least one changed tag.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleLibraryPreviewItem'
+    RuleLibraryPreviewItem:
+      type: object
+      additionalProperties: false
+      required: [label, album_id, song_id, preview]
+      properties:
+        label:
+          type: string
+        album_id:
+          type: string
+        song_id:
+          type: string
+        preview:
+          $ref: '#/components/schemas/RulePreviewResponse'
     RuleOrderWrite:
       type: object
       additionalProperties: false

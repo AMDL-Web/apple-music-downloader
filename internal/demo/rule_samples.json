@@ -1,0 +1,109 @@
+[
+  {
+    "album_id": "81001",
+    "song_id": "81101",
+    "artist_id": "810",
+    "song_number": 1,
+    "track_number": 1,
+    "track_count": 4,
+    "album_track_count": 4,
+    "disc_number": 1,
+    "disc_count": 1,
+    "title": "夜明け (feat. Luna)",
+    "album": "東の空 - EP",
+    "artist": "Haruka & Luna",
+    "artists": [
+      "Haruka",
+      "Luna"
+    ],
+    "album_artist": "Haruka",
+    "genre": "J-Pop",
+    "genres": [
+      "J-Pop",
+      "Electronic"
+    ],
+    "release_date": "2025-05-16",
+    "has_lyrics": true,
+    "apple_digital_master": true,
+    "codec": "alac",
+    "quality": "24-bit/96 kHz",
+    "bit_depth": 24,
+    "sample_rate": 96000,
+    "audio_traits": [
+      "hi-res-lossless"
+    ]
+  },
+  {
+    "album_id": "81001",
+    "song_id": "81102",
+    "artist_id": "810",
+    "song_number": 2,
+    "track_number": 2,
+    "track_count": 4,
+    "album_track_count": 4,
+    "disc_number": 1,
+    "disc_count": 1,
+    "title": "After Rain",
+    "album": "東の空 - EP",
+    "artist": "Haruka",
+    "album_artist": "Haruka",
+    "genre": "J-Pop",
+    "release_date": "2025-05-16",
+    "codec": "flac",
+    "quality": "24-bit/48 kHz",
+    "bit_depth": 24,
+    "sample_rate": 48000
+  },
+  {
+    "album_id": "82001",
+    "song_id": "82101",
+    "artist_id": "820",
+    "song_number": 9,
+    "track_number": 1,
+    "track_count": 6,
+    "album_track_count": 14,
+    "disc_number": 2,
+    "disc_count": 2,
+    "title": "Blue Hour (Live)",
+    "album": "Two Nights",
+    "artist": "River Trio",
+    "album_artist": "River Trio",
+    "genre": "Jazz",
+    "release_date": "2023-10-20",
+    "codec": "flac",
+    "quality": "24-bit/192 kHz",
+    "bit_depth": 24,
+    "sample_rate": 192000,
+    "composer": "Maya North"
+  },
+  {
+    "album_id": "83001",
+    "song_id": "83101",
+    "artist_id": "830",
+    "song_number": 1,
+    "track_number": 1,
+    "track_count": 1,
+    "album_track_count": 1,
+    "disc_number": 1,
+    "disc_count": 1,
+    "title": "Last Train",
+    "album": "Last Train - Single",
+    "artist": "Jun & Mae",
+    "album_artist": "Jun & Mae",
+    "artists": [
+      "Jun",
+      "Mae"
+    ],
+    "album_artists": [
+      "Jun",
+      "Mae"
+    ],
+    "genre": "Hip-Hop",
+    "release_date": "2024-01-05",
+    "content_rating": "explicit",
+    "has_lyrics": true,
+    "codec": "aac",
+    "quality": "256 kbps",
+    "sample_rate": 44100
+  }
+]

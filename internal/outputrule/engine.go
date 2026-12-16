@@ -39,7 +39,7 @@ func ValidateID(id string) error {
 		return InvalidError{fmt.Errorf("rule id %q must start with a letter or digit and contain only letters, digits, ., _, or - (max 64 chars)", id)}
 	}
 	switch strings.ToLower(id) {
-	case "catalog", "check", "order", "preview":
+	case "catalog", "check", "order", "preview", "import", "export", "samples":
 		return InvalidError{fmt.Errorf("rule id %q is reserved", id)}
 	}
 	return nil
@@ -596,27 +596,7 @@ type PreviewResult struct {
 // Preview evaluates rules (optionally merging in.DraftRule in-place or at the
 // end) against sample metadata without persisting anything.
 func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
-	if in.Isolated {
-		baseRules = nil
-	}
-	rules := make([]Rule, 0, len(baseRules)+1)
-	for _, r := range baseRules {
-		rules = append(rules, r.Clone())
-	}
-	if in.DraftRule != nil {
-		draft := in.DraftRule.Clone()
-		in.DraftRule = &draft
-		if draft.ID == "" {
-			// New unsaved rule: generate a fresh non-colliding temporary ID so we
-			// never overwrite a persisted rule that happens to be named "preview-draft".
-			draft.ID = uniqueTempRuleID(rules)
-			rules = append(rules, draft)
-		} else if idx := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == draft.ID }); idx >= 0 {
-			rules[idx] = draft
-		} else {
-			rules = append(rules, draft)
-		}
-	}
+	rules := previewRules(baseRules, &in)
 	pipeline, err := Compile(rules)
 	if err != nil {
 		return PreviewResult{}, err
@@ -656,6 +636,32 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 		in.ALACBroken = "result=damaged; noEnd=1; frames=2108; format=24/96000; bad=#124@11.517:noEnd; by=amdl"
 	}
 	return pipeline.evaluate(in), nil
+}
+
+// previewRules merges a cloned draft and assigns the ID used to report matches.
+func previewRules(baseRules []Rule, in *PreviewInput) []Rule {
+	if in.Isolated {
+		baseRules = nil
+	}
+	rules := make([]Rule, 0, len(baseRules)+1)
+	for _, r := range baseRules {
+		rules = append(rules, r.Clone())
+	}
+	if in.DraftRule != nil {
+		draft := in.DraftRule.Clone()
+		in.DraftRule = &draft
+		if draft.ID == "" {
+			// New unsaved rule: generate a fresh non-colliding temporary ID so we
+			// never overwrite a persisted rule that happens to be named "preview-draft".
+			draft.ID = uniqueTempRuleID(rules)
+			rules = append(rules, draft)
+		} else if idx := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == draft.ID }); idx >= 0 {
+			rules[idx] = draft
+		} else {
+			rules = append(rules, draft)
+		}
+	}
+	return rules
 }
 
 const defaultTestPath = "{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}"

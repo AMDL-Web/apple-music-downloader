@@ -17,6 +17,17 @@ stderr '"code":"invalid_rule"'
 exits 2 amdl rules check --document @missing.json
 stderr '"code":"usage_error"'
 
+exec amdl rules guide
+stdout '^# AMDL processing rules for agents'
+exec amdl rules check --document @bundle.json
+stdout '"kind":"bundle"'
+stdout '"verified":true'
+stdin bad-bundle.json
+exits 1 amdl rules check --document -
+stderr '"code":"rule_test_failed"'
+stdout '"field":"tags/GENRE"'
+exits 2 amdl rules check --document '{"version":1,"rules":[]}'
+
 # Only the explicit save can change the demo backend.
 demo-backend
 exec amdl rules set year --document @year.json --create-only --dry-run
@@ -35,6 +46,31 @@ exec amdl rules list
 stdout '"DATE":"2020"'
 ! stdout '1999'
 
+exec amdl rules samples --limit 1
+stdout '"samples":\[\{"label"'
+exec amdl rules preview-library --limit 2
+stdout '"total":2'
+exec amdl rules import --document @bundle.json --dry-run
+stdout '/rules/import'
+stdin bundle.json
+exec amdl rules import --document -
+stdout '"id":"trim"'
+stdout '"id":"clean"'
+exits 2 amdl rules import --document @bad-bundle.json
+stderr '"code":"invalid_rule"'
+exec amdl rules export
+stdout '"version":1,"rules":'
+stdout '"name":"Trim"'
+stdout '"name":"Clean"'
+! stdout '"enabled":'
+cp stdout exported.json
+exec amdl rules check --document @exported.json
+stdout '"kind":"bundle"'
+
+-- bundle.json --
+{"version":1,"rules":[{"version":1,"name":"Trim","actions":[{"processor":"remove_tag","params":{"tag_key":"GENRE"}}]},{"version":1,"name":"Clean","actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}],"tests":[{"input":{"genre":"Jazz"},"expect":{"tags":{"GENRE":null}}}]}
+-- bad-bundle.json --
+{"version":1,"rules":[{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"GENRE"}}],"tests":[{"input":{"genre":"Jazz"},"expect":{"tags":{"GENRE":"Jazz"}}}]}]}
 -- year.json --
 {"version":1,"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"^([0-9]{4}).*$","replacement":"$1"}}],"tests":[{"name":"year","input":{"release_date":"2020-03-12"},"expect":{"tags":{"DATE":"2020"}}}]}
 -- mismatch.json --

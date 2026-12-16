@@ -130,6 +130,10 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("PUT /api/v1/rules/order", b.reorderRules)
 	m.HandleFunc("POST /api/v1/rules/preview", b.previewRules)
 	m.HandleFunc("POST /api/v1/rules/check", b.checkRule)
+	m.HandleFunc("POST /api/v1/rules/import", b.importRules)
+	m.HandleFunc("GET /api/v1/rules/export", b.exportRules)
+	m.HandleFunc("POST /api/v1/rules/preview/library", b.previewRulesLibrary)
+	m.HandleFunc("GET /api/v1/rules/samples", b.listRuleSamples)
 	m.HandleFunc("PUT /api/v1/rules/{id}", b.putRule)
 	m.HandleFunc("DELETE /api/v1/rules/{id}", b.deleteRule)
 	m.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {

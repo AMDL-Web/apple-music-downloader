@@ -14,6 +14,7 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/db"
 	"amdl/internal/demo"
+	"amdl/internal/domain"
 	"amdl/internal/outputrule"
 )
 
@@ -53,6 +54,7 @@ func rulesServer(t *testing.T) http.Handler {
 		t.Fatalf("NewManager: %v", err)
 	}
 	deps.Rules = mgr
+	seedRuleSamples(t, deps.Store)
 	return newServer(t, deps).Routes()
 }
 
@@ -97,7 +99,7 @@ func TestRulesRoutesAndContract(t *testing.T) {
 	doReq(http.MethodPut, "/api/v1/rules/bad", `{"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}]}`, http.StatusUnprocessableEntity)
 	doReq(http.MethodPut, "/api/v1/rules/bad", `{"actions":[{"processor":"write_tag","params":{"tag_key":"ORIGINALALBUM","template":"{album_raw}"}}]}`, http.StatusUnprocessableEntity)
 	// Reserved ids -> 422 invalid_rule (PUT /rules/order routes to reorderRules).
-	for _, reserved := range []string{"catalog", "check", "preview"} {
+	for _, reserved := range []string{"catalog", "check", "preview", "import", "export", "samples"} {
 		doReq(http.MethodPut, "/api/v1/rules/"+reserved, `{"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}`, http.StatusUnprocessableEntity)
 	}
 
@@ -286,16 +288,16 @@ func TestRuleDocumentCheckAndImport(t *testing.T) {
 			t.Fatalf("expected a repairable mismatch: %+v, %v", failed, err)
 		}
 		checked, err := c.CheckRule(ctx, "```json\n"+doc+"\n```")
-		if err != nil || !checked.Verified || len(checked.Results) != 1 || checked.Results[0].Actual.AfterTags["DATE"] != "2020" {
+		if err != nil || checked.Kind != "rule" || checked.Document == nil || checked.Bundle != nil || !checked.Verified || len(checked.Results) != 1 || checked.Results[0].Actual.AfterTags["DATE"] != "2020" {
 			t.Fatalf("check: %+v, %v", checked, err)
 		}
 		for _, raw := range []string{bad, doc, `{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}`} {
-			local, err := outputrule.CheckDocument(raw)
+			local, err := outputrule.CheckText(raw)
 			if err != nil {
 				t.Fatal(err)
 			}
 			remote, err := c.CheckRule(ctx, raw)
-			if err != nil || !reflect.DeepEqual(local, remote) {
+			if err != nil || !reflect.DeepEqual(&local, remote) {
 				t.Fatalf("offline and served reports disagree: %v\n%+v\n%+v", err, local, remote)
 			}
 		}
@@ -329,4 +331,127 @@ func TestRuleDocumentCheckAndImport(t *testing.T) {
 			t.Fatalf("clear tests: %+v, %v", rule, err)
 		}
 	})
+}
+
+func TestRuleBundleRoundTrip(t *testing.T) {
+	t.Parallel()
+	testRuleBackends(t, func(t *testing.T, c *client.Client) {
+		ctx := t.Context()
+		const doc = `{"version":1,"name":"Import","actions":[{"processor":"remove_tag","params":{"tag_key":"GENRE"}}]}`
+		bundle := `{"version":1,"rules":[` + doc + "," + doc + `],"tests":[{"input":{"genre":"Jazz"},"expect":{"tags":{"GENRE":null}}}]}`
+		bad := strings.Replace(bundle, `"GENRE":null`, `"GENRE":"Rock"`, 1)
+		if _, err := c.ImportRules(ctx, bad); client.ErrorCode(err) != "invalid_rule" {
+			t.Fatalf("import of failed test: %v", err)
+		}
+		if _, err := c.ImportRules(ctx, `{"version":1,"rules":[]}`); client.ErrorCode(err) != "invalid_rule" {
+			t.Fatalf("empty bundle: %v", err)
+		}
+		if got, err := c.ExportRules(ctx); err != nil || got.Version != 1 || got.Rules == nil || len(got.Rules) != 0 {
+			t.Fatalf("failed imports persisted: %+v %v", got, err)
+		}
+		// The escaped request envelope exceeds 1 MiB. The decoded text fits exactly.
+		text := "```json\n" + bundle + "\n```"
+		text += strings.Repeat(" ", outputrule.MaxBundleBytes-len(text))
+		got, err := c.CheckRule(ctx, text)
+		if err != nil || got.Kind != "bundle" || got.Bundle == nil || got.Document != nil || len(got.Rules) != 2 || len(got.Results) != 1 || !got.Verified {
+			t.Fatalf("bundle check: %+v %v", got, err)
+		}
+		added, err := c.ImportRules(ctx, text)
+		if err != nil || len(added.Rules) != 2 || added.Rules[0].ID != "import-2" || added.Rules[1].ID != "import-3" || !added.Rules[0].Enabled {
+			t.Fatalf("bundle import: %+v %v", added, err)
+		}
+		single, err := c.ImportRules(ctx, doc)
+		if err != nil || len(single.Rules) != 1 || single.Rules[0].ID != "import-4" {
+			t.Fatalf("single import: %+v %v", single, err)
+		}
+		exported, err := c.ExportRules(ctx)
+		if err != nil || len(exported.Rules) != 3 || exported.Rules[0].JSON() != added.Rules[0].Document().JSON() || len(exported.Tests) != 0 {
+			t.Fatalf("export: %+v %v", exported, err)
+		}
+	})
+}
+
+func TestRuleLibraryPreview(t *testing.T) {
+	t.Parallel()
+	testRuleBackends(t, func(t *testing.T, c *client.Client) {
+		ctx := t.Context()
+		all, err := c.RuleSamples(ctx, "", 0)
+		if err != nil || all.Samples == nil || len(all.Samples) != 4 {
+			t.Fatalf("samples: %+v %v", all, err)
+		}
+		first := all.Samples[0]
+		one, err := c.RuleSamples(ctx, first.AlbumID, 1)
+		if err != nil || len(one.Samples) != 1 || !reflect.DeepEqual(one.Samples[0], first) || first.Sample.SongID != first.SongID || first.Sample.AlbumID != first.AlbumID {
+			t.Fatalf("filtered: %+v %v", one, err)
+		}
+		settings := map[string]any{"download": map[string]any{"library_path_format": "Music/{AlbumName}/{SongNumber:02d}. {SongName}", "disabled_tags": []string{"GENRE"}}}
+		if _, err := c.Call(ctx, http.MethodPut, "/api/v1/config", nil, settings); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ImportRules(ctx, `{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"TITLE"}}]}`); err != nil {
+			t.Fatal(err)
+		}
+		req := client.RuleLibraryPreviewRequest{AlbumID: first.AlbumID}
+		allRules, err := c.PreviewRulesLibrary(ctx, req)
+		if err != nil || allRules.Total != 2 || allRules.Matched != 2 || allRules.Changed != 2 || len(allRules.Items) != 2 {
+			t.Fatalf("saved preview: %+v %v", allRules, err)
+		}
+		req.Isolated = true
+		req.DraftRule = &client.Rule{
+			Enabled:    true,
+			Conditions: []outputrule.Condition{{Field: "title", Op: "eq", Value: first.Sample.Title}},
+			Actions: []outputrule.Action{{Processor: "set", Params: map[string]string{
+				"field": "title", "template": "Edited", "apply_to": "paths",
+			}}},
+		}
+		report, err := c.PreviewRulesLibrary(ctx, req)
+		if err != nil || report.Total != 2 || report.Matched != 1 || report.Changed != 1 || len(report.Items) != 2 {
+			t.Fatalf("draft preview: %+v %v", report, err)
+		}
+		item := report.Items[0]
+		if item.SongID != first.SongID || item.Label != first.Label || item.AlbumID != first.AlbumID ||
+			item.Preview.AfterAlbumFolder != "Music/"+first.Sample.Album || item.Preview.AfterTrackFile != "01. Edited.m4a" ||
+			item.Preview.AfterTags["GENRE"] != "" || item.Preview.AfterTags["TITLE"] != first.Sample.Title ||
+			item.Preview.BeforeTags["ISRC"] != "" || report.Items[1].Preview.PathChanged {
+			t.Fatalf("metadata or isolation: %+v", report)
+		}
+		req.AlbumID = "missing"
+		if empty, err := c.PreviewRulesLibrary(ctx, req); err != nil || empty.Items == nil || empty.Total != 0 {
+			t.Fatalf("empty preview: %+v %v", empty, err)
+		}
+		req.DraftRule = &client.Rule{}
+		if _, err := c.PreviewRulesLibrary(ctx, req); client.ErrorCode(err) != "invalid_rule" {
+			t.Fatalf("empty selection still validates draft: %v", err)
+		}
+	})
+}
+
+func seedRuleSamples(t *testing.T, store *db.Store) {
+	t.Helper()
+	now := time.Unix(1700000000, 0).UTC()
+	for _, id := range []string{"10", "20"} {
+		if _, err := store.AddAlbum(t.Context(), db.AlbumAdd{ID: id, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		err := store.ApplyAlbumRead(t.Context(), db.AlbumRead{
+			Album: domain.Album{ID: id, Name: "Set " + id, ArtistName: "Duo", Genre: "Rock", ReleaseTrackCount: 2}, Now: now,
+			Tracks: []domain.Track{
+				{SongID: id + "1", Name: "First", DiscNumber: 1, TrackNumber: 1, SongNumber: 1},
+				{SongID: id + "2", Name: "Second", DiscNumber: 1, TrackNumber: 2, SongNumber: 2},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRulesWithoutSampleStore(t *testing.T) {
+	t.Parallel()
+	s := &Server{}
+	rec := requestJSON(t, http.HandlerFunc(s.listRuleSamples), http.MethodGet, "/api/v1/rules/samples", "")
+	var out outputrule.LibrarySamples
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Samples == nil || len(out.Samples) != 0 {
+		t.Fatalf("missing store: %s, %v", rec.Body, err)
+	}
 }

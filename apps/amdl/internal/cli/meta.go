@@ -13,7 +13,7 @@ import (
 
 // exitCodes lists the statuses a command can end with, for amdl schema.
 func exitCodes(c capability.Capability) []int {
-	if c.Command == "rules check" {
+	if c.Command == "rules check" || c.Command == "rules guide" {
 		return []int{exitOK, exitInternal, exitInput}
 	}
 	codes := []int{exitOK, exitInput}

@@ -481,6 +481,13 @@ type RuleProcessor struct {
 	Fields      []RuleField `json:"fields"`
 }
 
+// RuleSample is one labelled catalog track from the server's library.
+type RuleSample = outputrule.LibrarySample
+type RuleSamplesResponse = outputrule.LibrarySamples
+type RuleLibraryPreviewRequest = outputrule.LibraryPreviewRequest
+type RuleLibraryPreviewResponse = outputrule.LibraryPreviewResult
+type RuleLibraryPreviewItem = outputrule.LibraryPreviewItem
+
 // RulePreviewRequest is the RulePreviewRequest schema for POST /api/v1/rules/preview.
 type RulePreviewRequest struct {
 	SongID             string   `json:"song_id,omitempty"`

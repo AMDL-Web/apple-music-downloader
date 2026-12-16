@@ -251,7 +251,7 @@ func TestDocumentAtByteLimitRoundTrips(t *testing.T) {
 
 func TestValidateIDRejectsReservedEndpoints(t *testing.T) {
 	t.Parallel()
-	for _, id := range []string{"catalog", "check", "CHECK", "order", "preview"} {
+	for _, id := range []string{"catalog", "check", "CHECK", "order", "preview", "import", "export", "samples", "SAMPLES"} {
 		if err := ValidateID(id); err == nil {
 			t.Errorf("ValidateID(%q) accepted reserved endpoint id", id)
 		}

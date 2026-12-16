@@ -823,3 +823,43 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestRuleLibraryToolsAndBundle(t *testing.T) {
+	t.Parallel()
+	c, err := client.NewWith(demo.Address, demo.New(time.Now).Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := connectClient(t, c)
+	for _, name := range []string{"import_rules", "export_rules", "list_rule_samples", "preview_rules_library"} {
+		out, failed := s.callRaw(t, toolSearch, map[string]any{"query": name})
+		hits, _ := out["tools"].([]any)
+		if failed || len(hits) == 0 || hits[0].(map[string]any)["tool"] != name {
+			t.Fatalf("discover %s: %v", name, out)
+		}
+	}
+	const bundle = `{"version":1,"rules":[{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"TITLE"}}]}]}`
+	args := map[string]any{"document": bundle}
+	if out, failed := s.call(t, "check_rule", args); failed || out["kind"] != "bundle" {
+		t.Fatalf("check_rule: %v", out)
+	}
+	write := map[string]any{"tool": "import_rules", "arguments": args}
+	if _, failed := s.callRaw(t, toolCallRead, write); !failed {
+		t.Fatal("read tier imported rules")
+	}
+	if out, failed := s.callRaw(t, toolCallWrite, write); failed || len(out["rules"].([]any)) != 1 {
+		t.Fatalf("import_rules: %v", out)
+	}
+	if out, failed := s.call(t, "export_rules", nil); failed || len(out["rules"].([]any)) != 1 || out["version"] != float64(1) {
+		t.Fatalf("export_rules: %v", out)
+	}
+	samples, failed := s.call(t, "list_rule_samples", map[string]any{"limit": 1})
+	if failed || len(samples["samples"].([]any)) != 1 {
+		t.Fatalf("list_rule_samples: %v", samples)
+	}
+	first := samples["samples"].([]any)[0].(map[string]any)
+	out, failed := s.call(t, "preview_rules_library", map[string]any{"album_id": first["album_id"], "limit": 1})
+	if failed || out["changed"] != float64(1) || out["items"].([]any)[0].(map[string]any)["song_id"] != first["song_id"] {
+		t.Fatalf("preview_rules_library: %v", out)
+	}
+}

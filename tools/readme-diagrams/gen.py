@@ -246,7 +246,7 @@ def track():
 def architecture():
     s = SVG(1260, 610,
             "amdl pure-Go architecture",
-            "Four client surfaces (Desktop App, Web Console, CLI and TUI, and MCP server with 4 progressive-disclosure tools covering 64 capabilities) "
+            "Four client surfaces (Desktop App, Web Console, CLI and TUI, and MCP server with 4 progressive-disclosure tools covering 68 capabilities) "
             "share one pure-Go amdl engine over /api/v1 REST and SSE. Inside the single CGO_ENABLED=0 amdl binary (zero external wrapper, zero QEMU, zero FFmpeg), "
             "the HTTP API feeds the job queue backed by SQLite Schema v15, dispatches 7 built-in webhook presets or exec "
             "hooks, and runs each track through adaptive 4-stream Range downloads with tail hedging, "
@@ -267,7 +267,7 @@ def architecture():
     s.node(136, 154, "Desktop App\nmacOS · Win · Linux", "start", w=196)
     s.node(136, 220, "Web Console\n/console/ · 419 KiB gz", "start", w=196)
     s.node(136, 286, "CLI & 20 Hz TUI\nJSON · interactive", "start", w=196)
-    s.node(136, 352, "MCP (4 tools / 64 ops)\n& external scripts", "start", w=196)
+    s.node(136, 352, "MCP (4 tools / 68 ops)\n& external scripts", "start", w=196)
 
     s.group(24, 456, 224, 134, "Automation targets")
     HOOK_T = s.node(136, 498, "7 Presets & Exec\nPlex · Jellyfin · Emby\nNavidrome · Telegram", "start", w=196)

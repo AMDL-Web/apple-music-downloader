@@ -19,7 +19,8 @@ infer a release type from its title.
    check that tags retain their values. For a tag-only change, assert
    `"path_changed": false`. Add an edge case when relevant.
 2. Run the **exact document** with one of the read-only methods below.
-   Check `verified` and each `results[].differences` entry. Fix the rule and
+   Check `verified`, `results[].differences` and, for bundles, each
+   `rules[].results[].differences` entry. Fix the rule and
    rerun the same cases. Do not weaken the user's expectations to get a pass.
 3. Report what you ran. Zero tests means only the syntax and semantics were
    checked. Without access to a runner, label the rule unverified and let the
@@ -30,6 +31,9 @@ infer a release type from its title.
    `call_write` with `set_rule`, `id`, `document` and `create_only: true`.
    Read it back with `list_rules`. Confirm the target before editing an existing
    rule. A document replaces its conditions, actions and tests.
+   To append a checked bundle with permission, use `amdl rules import
+   --document @bundle.json` or `call_write` with `import_rules`. Repeating
+   this creates additional enabled rules with fresh IDs.
 
 **Offline CLI** — `amdl rules check --document @rule.json` or pipe the JSON
 into `amdl rules check --document -`. Exit 0 means a valid document with no
@@ -42,11 +46,14 @@ and presets via `call_read` with `{"tool":"list_rule_catalog"}`. The server's
 catalog takes precedence over a different version of this page.
 
 **HTTP** — `POST /api/v1/rules/check` with `{"document":"…"}`. HTTP 422
-identifies an invalid rule. HTTP 200 includes the normalized `document`,
+identifies invalid input. HTTP 200 includes `kind`, the normalized `document` or `bundle`,
 `verified` and `results`. An assertion mismatch also returns HTTP 200.
 Each result gives `passed`, `actual` and a list of `field`, `expected` and
 `actual` differences. The interactive `preview_rules` operation additionally
 shows how a draft interacts with saved settings and other enabled rules.
+Use `list_rule_samples` and `preview_rules_library` to check the impact on
+library tracks without reading files. Use `export_rules` to obtain saved
+documents in execution order. Keep bundle-level tests in the original file.
 
 ## Example
 

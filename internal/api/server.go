@@ -106,6 +106,7 @@ type Server struct {
 	artistCache       *discographyCache
 	hooks             HooksService
 	rules             RulesService
+	ruleSampleStore   RuleSampleStore
 	restart           func()
 	upgrades          UpgradeService
 	// now is the clock of GET /system uptime and the GET /stats window and
@@ -160,7 +161,7 @@ func New(deps Deps) (*Server, error) {
 		}
 	}
 	s := &Server{
-		cfg: deps.Config, store: deps.Store, hub: deps.Hub, manager: deps.Manager,
+		cfg: deps.Config, store: deps.Store, ruleSampleStore: deps.Store, hub: deps.Hub, manager: deps.Manager,
 		logger: deps.Logger, logSystem: deps.Logging,
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
@@ -239,6 +240,10 @@ func (s *Server) routes() []route {
 		{http.MethodPut, "/api/v1/rules/order", h(s.reorderRules)},
 		{http.MethodPost, "/api/v1/rules/preview", h(s.previewRules)},
 		{http.MethodPost, "/api/v1/rules/check", h(s.checkRule)},
+		{http.MethodPost, "/api/v1/rules/import", h(s.importRules)},
+		{http.MethodGet, "/api/v1/rules/export", h(s.exportRules)},
+		{http.MethodPost, "/api/v1/rules/preview/library", h(s.previewRulesLibrary)},
+		{http.MethodGet, "/api/v1/rules/samples", h(s.listRuleSamples)},
 		{http.MethodPut, "/api/v1/rules/{id}", h(s.updateRule)},
 		{http.MethodDelete, "/api/v1/rules/{id}", h(s.deleteRule)},
 		{http.MethodGet, "/api/v1/accounts", h(s.listAccounts)},

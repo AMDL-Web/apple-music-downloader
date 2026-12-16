@@ -10,9 +10,7 @@ import (
 	"strings"
 )
 
-// maxJSONBodyBytes bounds every JSON request body handled by this API. The
-// largest legitimate payload is a runtime-config patch or a batch of 100
-// URLs; 1 MiB leaves ample room for both while preventing unbounded reads.
+// maxJSONBodyBytes is the default limit for JSON requests.
 const maxJSONBodyBytes int64 = 1 << 20
 
 var errTrailingJSON = errors.New("request body must contain exactly one JSON value")
@@ -23,11 +21,15 @@ var errTrailingJSON = errors.New("request body must contain exactly one JSON val
 // MaxBytesError can consistently map to 413 instead of being flattened into
 // a malformed-JSON 400.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, disallowUnknownFields bool) bool {
-	if r.ContentLength > maxJSONBodyBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, CodeRequestTooLarge, fmt.Sprintf("JSON request body exceeds %d bytes", maxJSONBodyBytes))
+	return decodeJSONBodyLimit(w, r, dst, disallowUnknownFields, maxJSONBodyBytes)
+}
+
+func decodeJSONBodyLimit(w http.ResponseWriter, r *http.Request, dst any, disallowUnknownFields bool, limit int64) bool {
+	if r.ContentLength > limit {
+		writeError(w, http.StatusRequestEntityTooLarge, CodeRequestTooLarge, fmt.Sprintf("JSON request body exceeds %d bytes", limit))
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	if disallowUnknownFields {
 		decoder.DisallowUnknownFields()

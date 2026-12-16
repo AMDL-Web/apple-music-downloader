@@ -3,7 +3,7 @@
 > Type: reference
 
 `amdl` (`apps/amdl`) is a client of the API in [api.md](api.md), written for agents and
-scripts first: every result is JSON on stdout, every error is the API's error object on
+scripts. API results are JSON on stdout, errors use the API error object on
 stderr, and the exit status says what kind of failure it was. Its commands come from one
 table, `internal/capability#All`, which the MCP server shares; the parameters of a command
 that passes a request through are read from `internal/api/openapi.yaml`, so `--help` and
@@ -65,6 +65,10 @@ by meaning.
 | `system restart` | `POST /system/restart` | write |
 | `hooks presets`, `hooks switch --enabled`, `hooks set <name> [--preset <id> --values <json>] [--url] [--events] [--headers <json>] [--body] ...`, `hooks test <name>`, `hooks delete <name>` | `GET /hooks/presets`, `PUT /hooks`, `PUT`/`DELETE /hooks/{name}`, `POST …/test` | read, write, write, write, destructive |
 | `rules list`, `rules catalog`, `rules preview` | `GET /rules`, `GET /rules/catalog`, `POST /rules/preview` | read |
+| `rules guide` | offline Markdown guide | read |
+| `rules samples`, `rules preview-library` | `GET /rules/samples`, `POST /rules/preview/library` | read |
+| `rules export` | `GET /rules/export` | read |
+| `rules import --document <JSON or @file or ->` | `POST /rules/import` | write |
 | `rules check --document <JSON or @file or ->` | offline, equivalent to `POST /rules/check` | read |
 | `rules set <id>`, `rules reorder --ids <ids>`, `rules delete <id>` | `PUT /rules/{id}`, `PUT /rules/order`, `DELETE /rules/{id}` | write, write, destructive |
 | `config get [key...]`, `config set <key=value>...`, `config reload` | `GET`/`PUT /config`, `…/reload` | read, write, write |
@@ -120,7 +124,8 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
 
 ## Output
 
-- **stdout holds one JSON value**, the API's response body as the spec describes it,
+- `rules guide` prints the complete Markdown guide offline.
+- **API commands print one JSON value to stdout**, the API's response body as the spec describes it,
   indented and coloured in a terminal and on one line in a pipe. A change with an empty
   answer prints nothing. `NO_COLOR` turns colour off. Times are RFC 3339 in UTC, as the
   API gives them; the backend's log lines use local time with its offset.
@@ -129,7 +134,7 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
   each search group). `search`, `lookup`, `artists albums`, `albums get` and `playlists get` leave out the
   artwork color palette (`artwork_bg_color`, `artwork_text_color1` to `4`) unless
   `--artwork-colors` is given.
-  Every command takes it except `mcp`.
+  It applies to JSON results.
 - **`jobs get` prints a summary by default**: the job, `album_progress`
   (`total` tracks; `finished`, every track that ended, cancelled and failed ones included;
   `done`, those with a file, saved or already on disk; `failed`; and the overall `percent`,
@@ -255,7 +260,7 @@ listening` log line carries `addr` and, unless `--no-console`, `console`, the UR
 
 ## Checking processing rules
 
-Save the [agent guide's example](processing-rules-ai.md#example) to `rule.json`.
+Run `amdl rules guide` offline or save the [agent guide's example](processing-rules-ai.md#example) to `rule.json`.
 Check it locally with either command, even when no server is running.
 
 ```sh
@@ -265,7 +270,8 @@ amdl rules check --document - < rule.json
 
 Read `verified` in the JSON report. It is true only if at least one test ran
 and every test passed. Exit 0 also covers a valid rule with no tests. An
-assertion failure exits 1 with `results[].differences` on stdout. Invalid
+assertion failure exits 1 with `results[].differences` on stdout. Bundles
+also report each rule’s `rules[].results[].differences`. Invalid
 input exits 2 with the reason on stderr. Recheck after fixing the rule.
 
 To install a checked document as a new rule on the selected server, run
@@ -273,10 +279,24 @@ To install a checked document as a new rule on the selected server, run
 refuses to overwrite an existing ID. Inspect `amdl rules list` to confirm.
 The [rules reference](processing-rules.md) covers editing, preview and export.
 
-MCP agents can use `call_read` with `list_rule_catalog`, `check_rule`,
-`preview_rules` and `list_rules`. Pass the full document string to `check_rule`.
-File paths and stdin are local CLI conveniences. The separate `call_write`
-operation `set_rule` accepts `id`, `document` and `create_only`.
+To inspect the active rules on library tracks and export a portable copy, run
+
+```sh
+amdl rules samples --limit 5
+amdl rules preview-library --album-id 123456 --limit 10
+amdl rules export > bundle.json
+amdl rules check --document @bundle.json
+```
+
+With approval, `amdl rules import --document @bundle.json` appends enabled
+rules under new IDs. It also accepts a single rule, inline JSON or stdin
+(`--document -`). Repeating the import creates duplicates.
+
+MCP agents use `call_read` with `list_rule_catalog`, `check_rule`,
+`preview_rules`, `list_rule_samples`, `preview_rules_library`, `export_rules`
+and `list_rules`. Use `call_write` for `import_rules` or `set_rule`.
+Pass the full JSON string as `document`. File paths and stdin are local CLI
+conveniences.
 
 ## MCP server
 
@@ -291,20 +311,20 @@ nor `--fields`.
 
 To keep upfront context compact (~3.1 KB for the MCP tool listing instead of dozens of flat schemas),
 `amdl mcp` exposes **4 static progressive-disclosure tools** partitioned by safety tier over
-all 64 capabilities in `internal/capability#All`:
+all 68 capabilities in `internal/capability#All`:
 
 - **`search_tools`** (`readOnlyHint: true`): searches capabilities offline by keyword, tool
   name, domain `group` (`catalog`, `jobs`, `library`, `apple`, `system`), or effective
   `safety` (`read`, `write`, `destructive`), returning each match's exact name, caller,
   description, annotations, and OpenAPI-derived `input_schema` (`include_schema` defaults to
   `true` with a `query` and `false` when browsing).
-- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 33
+- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 36
   read-only capabilities (`{tool, arguments?}`).
-- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 18
+- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 19
   non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
   `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
   `retry_library_pending`, `sync_apple_library`, `download_apple_library`, `update_account`,
-  `set_hooks_enabled`, `set_hook`, `test_hook`, `set_rule`, `reorder_rules`, `cancel_migration`, `dismiss_migration`).
+  `set_hooks_enabled`, `set_hook`, `test_hook`, `set_rule`, `import_rules`, `reorder_rules`, `cancel_migration`, `dismiss_migration`).
 - **`call_destructive`** (`readOnlyHint: false`, `destructiveHint: true`): invokes any of
   the 13 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
   `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,
