@@ -624,6 +624,9 @@ func verifyOwnedCurrentDir(curDir string) error {
 	if manifest.WASMBrotli != "" {
 		known[manifest.WASMBrotli] = true
 	}
+	if manifest.WorkletJSFile != "" {
+		known[manifest.WorkletJSFile] = true
+	}
 	if manifest.IconFile != "" {
 		known[manifest.IconFile] = true
 	}
