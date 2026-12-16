@@ -110,7 +110,7 @@ Migrations** or `amdl migrate run alac-to-flac-v1`).
 ## Retries and codec fallback
 
 - `download.quality_priority` — the ordered codec fallback chain. Supported:
-  `alac`, `aac`, `he`, `xhe`, `aac-binaural`, `aac-downmix`, `he-binaural`, `he-downmix`,
+  `alac`, `aac`, `aac-classic`, `he`, `xhe`, `aac-binaural`, `aac-downmix`, `he-binaural`, `he-downmix`,
   `ec3`, `ac3`. Default: `["alac", "aac"]`. (Legacy `"aac-lc"` entries in older
   `config.yaml` files are automatically migrated to `"aac"` on load.)
 - `download.codec_alternative` — whether to walk the remaining codecs in

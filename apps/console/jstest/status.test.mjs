@@ -12,6 +12,7 @@ import {
   OVERALL_WEIGHTS,
   activityView,
   alacDamageView,
+  isCodecDowngrade,
 } from '../static/js/lib/status.js';
 import { albumProgress } from '../static/js/lib/album-progress.js';
 
@@ -196,4 +197,13 @@ test('activityView distinguishes artist photo failures from album cover failures
   });
   assert.equal(album.role, 'warning');
   assert.equal(album.label, 'Cover failed');
+});
+
+test('isCodecDowngrade handles aac-classic parity with Go domain logic', () => {
+  assert.equal(isCodecDowngrade('alac', 'aac-classic'), true);
+  assert.equal(isCodecDowngrade('ec3', 'aac-classic'), true);
+  assert.equal(isCodecDowngrade('ac3', 'aac-classic'), true);
+  assert.equal(isCodecDowngrade('aac', 'aac-classic'), false);
+  assert.equal(isCodecDowngrade('aac-classic', 'aac'), false);
+  assert.equal(isCodecDowngrade('aac-classic', 'he'), true);
 });

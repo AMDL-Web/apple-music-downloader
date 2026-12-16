@@ -159,13 +159,13 @@ type Client struct {
 	oldRemotes         []*amwrapper.Client
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
-	localAccountsFn     func() []amcore.AccountInfo
+	localAccountsFn         func() []amcore.AccountInfo
 	nativeM3U8Fn            func(ctx context.Context, adamID string) (string, error)
 	nativeWebPlaybackFn     func(ctx context.Context, adamID string) ([]amhls.AudioVariant, error)
 	nativeClassicDispatchFn func(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error)
 	nativeKeyFn             func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
-	nativeLyricsFn      func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
-	nowFn               func() time.Time
+	nativeLyricsFn          func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
+	nowFn                   func() time.Time
 }
 
 func (c *Client) now() time.Time {

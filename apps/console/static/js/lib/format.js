@@ -274,6 +274,7 @@ const FRIENDLY_CODEC_NAMES = {
   ec3: 'Atmos',
   ac3: 'AC-3',
   aac: 'AAC',
+  'aac-classic': 'AAC Classic',
   he: 'HE-AAC',
   xhe: 'xHE-AAC',
   'aac-binaural': 'AAC Binaural',
