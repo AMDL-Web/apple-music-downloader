@@ -46,17 +46,27 @@ func run(in io.Reader, out io.Writer) error {
 		cache := player.NewCache(start.Cache, prefs.CacheBytes())
 		return enc.Encode(playeripc.Status{Details: inspect(ctx, cache, start.Inspect, prefs.CacheBytes())})
 	}
-	src := newSource(ctx, start)
+	// EOF cancels commands first. Keep the source valid through Close so
+	// the SDK can deliver the final stop before retiring this process.
+	lifetime, retire := context.WithCancel(context.Background())
+	defer retire()
+	src := newSource(lifetime, start)
 	// PrepareSong may run concurrently for the current song and a prefetch.
 	var stream atomic.Value
 	stream.Store(prefs.Stream)
-	var plan atomic.Pointer[playOrder]
+	output := &playerOutput{enc: enc, cancel: cancel}
+	var sink player.Activity
+	if start.Base != "" {
+		sink = output
+		output.setHistory(prefs.ListeningHistory)
+	}
 	p, err := player.New(src,
+		player.WithActivity(sink),
 		player.WithQualityFor(func(amsdk.Song) (string, playback.QualityPolicy) {
 			return stream.Load().(playeripc.Stream).Rendition()
 		}),
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
-		player.WithNext(func(i int, _ []amsdk.Song) int { return plan.Load().next(i) }),
+		player.WithNext(func(i int, _ []amsdk.Song) int { return output.plan.Load().next(i) }),
 		player.WithEngineOptions(player.WithAudioStore(src), player.WithFades()))
 	if err != nil {
 		return err
@@ -114,7 +124,7 @@ func run(in io.Reader, out io.Writer) error {
 	playAt := func(index int) {
 		p.Stop()
 		songs := q.rotate(start.IDs, index)
-		plan.Store(q.snapshot())
+		output.plan.Store(q.snapshot())
 		open(-1, func(ctx context.Context) error { return p.Play(ctx, songs...) })
 	}
 	playAt(q.indexOf(start.Index))
@@ -134,6 +144,7 @@ func run(in io.Reader, out io.Writer) error {
 				return nil
 			}
 			next := c.Preferences.Normalized()
+			output.setHistory(next.ListeningHistory)
 			old := prefs
 			if old.SoundCheck != next.SoundCheck || old.MatchRate != next.MatchRate {
 				p.Engine().Configure(next.SoundCheck, next.MatchRate)
@@ -178,7 +189,7 @@ func run(in io.Reader, out io.Writer) error {
 			} else {
 				q.repeat = player.RepeatMode(c.Value)
 			}
-			plan.Store(q.snapshot())
+			output.plan.Store(q.snapshot())
 			return p.SetRepeat(q.repeat) // replan the ahead slot
 		default:
 			return control(p, c)
@@ -211,7 +222,7 @@ func run(in io.Reader, out io.Writer) error {
 			st.Order = q.order
 			orderChanged = false
 		}
-		if err := enc.Encode(st); err != nil {
+		if err := output.write(st); err != nil {
 			return err
 		}
 		failure = nil

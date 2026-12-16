@@ -180,6 +180,9 @@ func (a *App) streamSettings() {
 				{"", locales.PlayerOff()}, {"headphones", locales.PlayerHeadphones()}, {"speakers", locales.PlayerSpeakers()},
 			}, func(s *mode.Settings, v string) { s.Stream.Atmos = v })
 		})
+		playbackRule()
+		a.playbackSwitch("history", locales.PlayerHistory(), locales.PlayerHistoryHelp, a.Settings.ListeningHistory,
+			func(s *mode.Settings, v bool) { s.ListeningHistory = v })
 	})
 }
 

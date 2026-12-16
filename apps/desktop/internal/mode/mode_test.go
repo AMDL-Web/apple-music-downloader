@@ -21,10 +21,11 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.AutoDownloadUpdates = true
 	s.IncludePrereleases = true
 	s.SkippedVersion = "2.2.0"
-	if !s.SoundCheck || s.Stream.Normalized().Level != "hires" {
+	if s.ListeningHistory || !s.SoundCheck || s.Stream.Normalized().Level != "hires" {
 		t.Fatalf("initial audio preferences: %+v", s.AudioPreferences)
 	}
 	s.SoundCheck = false
+	s.ListeningHistory = true
 	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "lossless", "headphones", "strict"
 	s.DeviceID, s.CrossfadeSeconds = "external", 6
 	s.CacheMiB, s.LyricDetail = -1, "translation"
@@ -55,7 +56,7 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 		t.Fatalf("upgraded settings lost update defaults: %+v", got)
 	}
 	p := got.AudioPreferences.Normalized()
-	if !p.SoundCheck || !p.MatchRate || p.Stream.Level != "hires" || p.CacheBytes() != 512<<20 || p.CrossfadeSeconds != 0 {
+	if p.ListeningHistory || !p.SoundCheck || !p.MatchRate || p.Stream.Level != "hires" || p.CacheBytes() != 512<<20 || p.CrossfadeSeconds != 0 {
 		t.Fatalf("legacy player defaults or switches changed: %+v", p)
 	}
 	if got.Notify || got.Theme != "dark" {

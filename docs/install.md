@@ -188,12 +188,19 @@ Select the artist or album below the song title to open its page while the
 music continues. Links use Apple Music catalog IDs in the song’s storefront.
 When an ID is unavailable, the name stays plain text. Use **Space** or the
 system media keys to control playback and **Esc** to return to browsing.
+The badge below the timeline shows the playing file’s bit depth and sample
+rate for ALAC, or the encoded bitrate for AAC when available. A download
+icon marks a copy from your library. A cached stream has no download icon.
 
 **Settings › Playback** separates playback preferences from download settings.
 
 - Streaming defaults to Hi-Res Lossless. Quality, fallback policy and the
   Dolby Atmos headphone or speaker mix apply from the next song. Atmos
   mixes use stereo AAC when available.
+- **Use Listening History** is off by default. Turn it on to share new plays,
+  including downloads, with the active Apple Music account for recommendations
+  and Replay. With no eligible account, playback stays private. Turning it off
+  stops new reports. AMDL never backfills plays made while it was off.
 - Sound Check is on by default. The output list refreshes whenever you
   open it. On macOS, matching the device sample rate to the song can
   briefly interrupt other audio.

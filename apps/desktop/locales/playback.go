@@ -167,6 +167,12 @@ func PlayerCrossfade() string {
 func PlayerSoundHelp() string {
 	return pickLang("Reduce loudness differences between songs.", "减小歌曲之间的音量差异。", "減少歌曲之間的音量差異。", "曲ごとの音量差を抑えます。")
 }
+func PlayerHistory() string {
+	return pickLang("Use Listening History", "使用收听历史记录", "使用聆聽記錄", "再生履歴を使用")
+}
+func PlayerHistoryHelp() string {
+	return pickLang("Share new plays with Apple Music for recommendations and Replay.", "向 Apple Music 同步播放记录，用于推荐和年度回顾。", "向 Apple Music 同步播放記錄，用於推薦和年度回顧。", "再生した曲を Apple Music のおすすめとリプレイに反映します。")
+}
 func PlayerRateTitle() string {
 	return pickLang("Match sample rate", "匹配采样率", "符合取樣率", "サンプルレートを合わせる")
 }

@@ -122,8 +122,8 @@ func (b *binding) selectAccount(start Start) (*playbackOwner, error) {
 	return s.owner, nil
 }
 
-// Only a request to the private streaming bridge needs the helper. A queue
-// served entirely from downloads does not open it or touch the network.
+// The streaming bridge and opt-in history share a session. Playing a
+// download alone never opens it.
 func (b *binding) session(ctx context.Context, a *playbackOwner) (*amsdk.Session, error) {
 	s := &b.online
 	s.Lock()

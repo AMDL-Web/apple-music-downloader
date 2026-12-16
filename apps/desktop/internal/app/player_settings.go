@@ -15,6 +15,9 @@ import (
 // Configuration is a snapshot: a slow player may skip intermediate presets
 // but must apply the last choice, without filling the transport command FIFO.
 func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
+	if lib := a.player.library; lib != nil {
+		lib.SetListeningHistory(prefs.ListeningHistory)
+	}
 	if s := a.player.session; s != nil {
 		select {
 		case <-s.preferences:

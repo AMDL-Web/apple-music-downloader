@@ -5,7 +5,7 @@ package playeripc
 import "time"
 
 // Protocol is exchanged before sending any library paths or stream access.
-const Protocol = 2
+const Protocol = 3
 
 type Start struct {
 	IDs          []string
@@ -45,8 +45,18 @@ type Signal struct {
 	Quality, Fallback                             string
 }
 
+// Activity is a discrete SDK playback event, never a progress sample.
+// Only the desktop process can associate it with a signed-in account.
+type Activity struct {
+	Kind, ID                 string
+	Position, From, Duration time.Duration
+	Reason, Repeat           int
+	Shuffle, Resumed         bool
+}
+
 type Status struct {
 	Protocol          int
+	Activity          *Activity `json:",omitempty"` // sent alone, in playback order
 	ID                string
 	Index             int
 	Order             []int `json:",omitempty"` // original queue indices, sent only on changes

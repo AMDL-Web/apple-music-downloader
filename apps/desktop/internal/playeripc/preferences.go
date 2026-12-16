@@ -5,6 +5,7 @@ package playeripc
 // Hi-Res Lossless. Persist false for Sound Check to remember an opt-out.
 type AudioPreferences struct {
 	SoundCheck       bool   `json:"sound_check"`
+	ListeningHistory bool   `json:"player_listening_history,omitempty"`
 	MatchRate        bool   `json:"match_rate,omitempty"`
 	Stream           Stream `json:"player_stream,omitzero"`
 	CrossfadeSeconds int    `json:"player_crossfade_seconds,omitempty"`

@@ -59,6 +59,17 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	click(locales.PlayerPolicy())
 	click(locales.PlayerStrict())
 	click(locales.PlayerSoundCheck())
+	if live.ListeningHistory {
+		t.Fatal("changing playback settings opted into history")
+	}
+	click(locales.PlayerHistory())
+	if !live.ListeningHistory || !a.Settings.ListeningHistory || !a.set.draft.ListeningHistory {
+		t.Fatal("history opt-in did not reach the running player and settings draft")
+	}
+	click(locales.PlayerHistory())
+	if live.ListeningHistory || a.Settings.ListeningHistory || a.set.draft.ListeningHistory {
+		t.Fatal("history opt-out did not take effect")
+	}
 	// The device arrives after opening. The menu must stay open, accept
 	// the new route and refrain from inspecting again on each response.
 	count := len(requests)

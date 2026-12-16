@@ -42,9 +42,10 @@ type (
 // Library is owned by one embedded backend. A backend restart revokes the
 // entire binding, including already buffered music, before closing the DB.
 type Library struct {
-	Log *slog.Logger
-	mu  sync.Mutex
-	b   *binding
+	Log     *slog.Logger
+	mu      sync.Mutex
+	b       *binding
+	history *playHistory
 }
 
 type binding struct {
@@ -65,6 +66,7 @@ func (l *Library) Attach(services server.LocalLibrary) func() {
 		l.mu.Lock()
 		if l.b == b {
 			l.b = nil
+			l.stopHistoryLocked()
 		}
 		l.mu.Unlock()
 		cancel()
@@ -343,6 +345,12 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 	defer func() { cancel(); workers.Wait() }()
 	follow := followLyrics(ctx, &workers, files, commands.LyricLanguage, catalog, lines)
 	return execute(ctx, path, start, commands, func(st Status) {
+		if e := st.Activity; e != nil {
+			if owner != nil && allowed[e.ID] {
+				l.record(b, owner, *e)
+			}
+			return
+		}
 		report(st)
 		if lines != nil && allowed[st.ID] {
 			follow(st)
