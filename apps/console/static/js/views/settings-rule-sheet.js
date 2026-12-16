@@ -209,7 +209,9 @@ function RulePreviewBox({ preview, error, conditional, pending, isolated, setIso
       : !preview
         ? html`<p class="rule-preview-empty">Updating preview…</p>`
         : !hasAnyChange
-          ? html`<p class="rule-preview-empty">${sampleIdx ? 'No changes on this track' : 'No changes on sample track'}</p>`
+          ? (conditional && preview.matched === false
+            ? null
+            : html`<p class="rule-preview-empty">${sampleIdx ? 'No changes on this track' : 'No changes on sample track'}</p>`)
           : html`<dl class="rule-preview-rows">
               ${folderChanged
                 ? html`<div class="rule-preview-row">
@@ -532,7 +534,7 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onImported, onClo
                 </div>
                 ${json ? html`<div class="form-row rule-json">
                   <label class="field-label" for="rule-json">Rule JSON</label>
-                  ${isBundle && html`<p class="rule-form-desc">${editing ? 'Rule bundles can only be imported when adding rules.' : 'Rule bundles are imported in JSON mode.'}</p>`}
+                  ${isBundle && editing && html`<p class="rule-form-desc">Rule bundles can only be imported when adding rules.</p>`}
                   <textarea id="rule-json" class="field-input mono" value=${source}
                     autocapitalize="off" autocomplete="off" spellcheck="false"
                     placeholder="Paste JSON with or without Markdown fences"

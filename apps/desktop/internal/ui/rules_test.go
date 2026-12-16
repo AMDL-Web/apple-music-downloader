@@ -898,6 +898,10 @@ func TestRuleVisualLosslessListsAndDuplicateMapKeys(t *testing.T) {
 	if got := a.ruleAsk.draft().Conditions[0].Values; !slices.Equal(got, []string{"A;B", "  C "}) {
 		t.Fatalf("visual roundtrip corrupted condition values: %q", got)
 	}
+	// Unmatched conditional preview must not repeat "No changes on sample track".
+	if !tt.HasText("No match on sample") || tt.HasText("No changes on sample track") {
+		t.Fatalf("unmatched preview should omit redundant no-change line: %q", tt.Texts())
+	}
 
 	// Duplicate case-insensitive map keys must be caught locally before submit.
 	a.ruleAsk.actionMeta[0].entries = []ruleMapEntry{

@@ -1059,6 +1059,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 		tests        []testRow
 		summary      ruleCheckSummary
 		match        string
+		unmatched    bool
 		rows         []row
 		customSample bool
 	}
@@ -1127,6 +1128,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 		}
 		if len(draft.Conditions) > 0 && res.Matched != nil {
 			out.match = pick(*res.Matched, locales.RuleMatched(), locales.RuleUnmatched())
+			out.unmatched = !*res.Matched
 		}
 		if res.BeforeAlbumFolder != res.AfterAlbumFolder {
 			out.rows = append(out.rows, row{locales.RulePreviewFolder(), res.BeforeAlbumFolder, res.AfterAlbumFolder})
@@ -1142,7 +1144,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 		}
 		return out
 	}, func(a, b preview) bool {
-		if a.bundle != b.bundle || a.customSample != b.customSample || a.summary != b.summary || a.match != b.match || !slices.Equal(a.rows, b.rows) || !slices.Equal(a.tests, b.tests) {
+		if a.bundle != b.bundle || a.customSample != b.customSample || a.summary != b.summary || a.match != b.match || a.unmatched != b.unmatched || !slices.Equal(a.rows, b.rows) || !slices.Equal(a.tests, b.tests) {
 			return false
 		}
 		if len(a.bundleRules) != len(b.bundleRules) {
@@ -1294,7 +1296,9 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 						return
 					}
 					if len(s.rows) == 0 {
-						metaText(pick(s.customSample, locales.RulePreviewNoChangeTrack(), locales.RulePreviewNoChange()), 12)
+						if !s.unmatched {
+							metaText(pick(s.customSample, locales.RulePreviewNoChangeTrack(), locales.RulePreviewNoChange()), 12)
+						}
 						return
 					}
 					for _, r := range s.rows {

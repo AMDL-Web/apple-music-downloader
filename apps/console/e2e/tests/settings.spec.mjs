@@ -818,7 +818,6 @@ test('Copy errors includes the JSON fix context, and bundles support check, impo
 
   await input.fill(JSON.stringify(bundle));
   await expect(sheet.getByText('2 rules · 1 of 2 tests passed')).toBeVisible();
-  await expect(sheet.getByText('Rule bundles are imported in JSON mode.')).toBeVisible();
   await expect(visual).toBeDisabled();
   await expect(add).toBeDisabled();
 
