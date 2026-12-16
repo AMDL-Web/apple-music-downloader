@@ -128,7 +128,9 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		OverlayShortcut(0, ui.KeyEscape, collapse).OverlayShortcut(0, ui.KeySpace, p.space).
 		Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.TextColor(deckWhite))
 	root.Children(func() {
-		a.playerBackdrop(func() float32 { return unit(travel.Get() / .72) })
+		// Paint behind the controls, using the cover's layout from this frame.
+		light := ui.Box().Key("player-light")
+		var artwork func() ui.Rect
 		var back, mute, volume, lyrics, queue ui.Element
 		head := ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
 			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
@@ -174,7 +176,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		}
 		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				a.deckCover(cover, travel)
+				artwork = a.deckCover(cover, travel)
 				el := ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return min(32, width()*.07) }))
 				deckPart(el, travel, .78, 26).Children(func() { p.playingDeck(width) })
 			})
@@ -202,6 +204,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				})
 			})
 		})
+		a.playerBackdrop(light, travel, split, artwork)
 		foot := ui.Row().Style(s.Height(bottom), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
 		deckPart(foot, travel, .6, 10).Children(func() {
 			glassRow().Style(s.Gap(2)).Children(func() {

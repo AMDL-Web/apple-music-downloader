@@ -6,8 +6,14 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// Custom shaders bypass MyGo's gradient paint. Match the fork's half-level
-// dither at the destination pixel, preserving premultiplied RGB and alpha.
+// MustCompileBackdrop adds finishBackdrop to a custom fragment shader.
+// Custom shaders bypass MyGo's gradient paint, so apply its half-level
+// dither once, after compositing, at the destination pixel.
+func MustCompileBackdrop(src string) *shader.Shader {
+	return shader.MustCompile(src + backdropOutput)
+}
+
+// Preserve premultiplied RGB and alpha.
 const backdropOutput = `
 func finishBackdrop(c vec4, pixel vec2) vec4 {
 	n := (fract(52.982919 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5) / 255
@@ -18,7 +24,7 @@ func finishBackdrop(c vec4, pixel vec2) vec4 {
 
 // Keep both Gaussian discs in one pass. Drawing two translucent gradients
 // separately would round the first disc before mixing in the second.
-var glow = shader.MustCompile(`package main
+var glow = MustCompileBackdrop(`package main
 
 var Ground vec4
 var Light vec4
@@ -50,7 +56,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	c = mix(c, Deep.rgb, Deep.a*cover(pos, DeepDisc))
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
-` + backdropOutput)
+`)
 
 var (
 	glowGround    = glow.Uniform("Ground")
@@ -89,7 +95,7 @@ func (b *backdropPaint) drawGlow() func(*ui.Painter, ui.Rect) {
 // GPU rounds the two sides of the blend separately. Mix with the backdrop
 // in float, then quantize. In an isolated transition layer the backdrop
 // can be transparent: leave it for the layer compositor in that case.
-var feather = shader.MustCompile(`package main
+var feather = MustCompileBackdrop(`package main
 
 var Ground vec4
 
@@ -103,7 +109,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	return finishBackdrop(mix(bg, Ground, a), dst.xy)
 }
-` + backdropOutput)
+`)
 
 // GroundFeather draws a vertical fade into an opaque ground, anchored to
 // the current box even while its height changes.

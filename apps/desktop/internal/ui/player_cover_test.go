@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"image/color"
+	"math"
 	"testing"
 	"time"
 
@@ -16,6 +17,60 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
+
+func TestPlaybackCoverShadowFadesWithoutSteps(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.NoMotion = ScreenHome, true
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Background: "#413b4c"}}, listening.Start{})
+	p.Update(listening.Status{ID: "101", Playing: true, Duration: time.Minute})
+	p.expanded.Set(true)
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	cover, ok := tt.Find(locales.AlbumArtworkLabel())
+	if !ok {
+		t.Fatal("missing artwork")
+	}
+	// Moving the cover to the center exposes the same patch of the still
+	// background. Average each column so that a dithered step is fractional.
+	profile := func() [][3]float64 {
+		img := tt.Image()
+		cols := make([][3]float64, int(cover.W/4))
+		y := int(cover.Center().Y)
+		for i := range cols {
+			x := int(cover.X) - 1 - i
+			for row := y - 32; row < y+32; row++ {
+				c := img.RGBAAt(x, row)
+				cols[i][0] += float64(c.R) / 64
+				cols[i][1] += float64(c.G) / 64
+				cols[i][2] += float64(c.B) / 64
+			}
+		}
+		return cols
+	}
+	shaded := profile()
+	p.togglePane(lyricsPane)
+	tt.Advance(time.Second)
+	bare := profile()
+	for ch := range 3 {
+		near := bare[0][ch] - shaded[0][ch]
+		peak, prev := 0.0, near
+		for i := range shaded {
+			loss := bare[i][ch] - shaded[i][ch]
+			peak = max(peak, math.Abs(loss-prev))
+			prev = loss
+		}
+		if near < 4 || math.Abs(prev) > 1 || peak > .6 {
+			t.Errorf("channel %d shadow darkening %.2f to %.2f, largest adjacent step %.2f", ch, near, prev, peak)
+		}
+	}
+}
 
 func TestPlaybackDeckShowsAlbumVideoInBothLayouts(t *testing.T) {
 	t.Parallel()

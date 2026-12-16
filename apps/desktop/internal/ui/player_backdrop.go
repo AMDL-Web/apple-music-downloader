@@ -8,18 +8,39 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
+
+	"amdl/apps/desktop/internal/widgets"
 )
 
 // A four-by-four reduction gives the light the colors of the actual cover,
 // without reading GPU pixels back, decoding the artwork twice, or revealing
 // any text on the jacket. Warp the coordinates gently as in the welcome view.
 // Keep the light within a narrow range under the white transport and lyrics.
-var albumLight = shader.MustCompile(`package main
+var albumLight = widgets.MustCompileBackdrop(`package main
 
 var Time float
 var Blend float
 var Old vec4
 var New vec4
+var View vec2
+var Shadow vec4 // offset center, half width, strength
+
+// The cover's soft box shadow, integrated along both axes before rounding
+// the light to the display's color levels. The opposite edge is at least
+// five standard deviations away. Use MyGo's approximation of erf (A&S 7.1.27).
+func coverLight(p vec2) float {
+    sigma := Shadow.z * Shadow.w / 3
+    d := abs(p-Shadow.xy) - vec2(Shadow.z)
+    if sigma <= 0 || max(d.x,d.y) > 4*sigma {
+        return 1
+    }
+    x := d * (0.70710678 / sigma)
+    a := abs(x)
+    q := 1.0 + (0.278393 + (0.230389 + 0.078108*a*a)*a)*a
+    q *= q
+    edge := 0.5 - 0.5*sign(x)*(1.0-1.0/(q*q))
+    return 1.0 - 0.45*Shadow.w*edge.x*edge.y
+}
 
 func Fragment(dst vec4, pos vec2) vec4 {
     uv := pos / rectSize()
@@ -40,10 +61,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
     shade := c / (y + 0.064)
     rgb := mix(vec3(0.85,0.95,1.13),shade,0.75) * light
     rgb = rgb / max(1.0, dot(rgb, vec3(0.26,0.61,0.13)) / 0.41)
-    // Apply a single static threshold at display resolution. The artwork
-    // samples are in texture space, but the dither stays on screen pixels.
-    n := fract(52.982919 * fract(dot(dst.xy, vec2(0.06711056, 0.00583715)))) - 0.5
-    return vec4(rgb+n/255,1)
+    // Limit saturated artwork to the display gamut before applying the shadow.
+    rgb = min(rgb, vec3(1)) * coverLight(uv * View)
+    return finishBackdrop(vec4(rgb, 1), dst.xy)
 }
 `)
 
@@ -52,7 +72,7 @@ type albumSample struct {
 	color s.Color
 }
 
-func (a *App) playerBackdrop(shown func() float32) {
+func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split func() float32, artwork func() ui.Rect) {
 	c, p := ui.Current(), a.Player
 	hidden := c.WindowHidden()
 	var last time.Time
@@ -64,9 +84,11 @@ func (a *App) playerBackdrop(shown func() float32) {
 	v := albumLight.NewValues()
 	oldColor, newColor := albumLight.Uniform("Old"), albumLight.Uniform("New")
 	clock, mix := albumLight.Uniform("Time"), albumLight.Uniform("Blend")
+	view, shadow := albumLight.Uniform("View"), albumLight.Uniform("Shadow")
 	dirty, moving := true, false
-	layer := ui.Box().Key("player-light").PassThrough(true).Style(
-		s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0), s.Opacity(shown),
+	layer.PassThrough(true).Style(
+		s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
+		s.Opacity(func() float32 { return unit(travel.Get() / .72) }),
 	).Draw(func(paint *ui.Painter, r ui.Rect) {
 		if dirty {
 			dirty = false
@@ -92,6 +114,10 @@ func (a *App) playerBackdrop(shown func() float32) {
 			}
 		}
 		v.Color(oldColor, from.color).Color(newColor, to.color).Float(clock, phase).Float(mix, blend.Peek())
+		// Match Cover.Shadow's vertical offset, blur (2 sigma) and opacity.
+		box, strength := artwork(), .6*unit(travel.Peek())
+		center := box.Center()
+		v.Vec2(view, r.W, r.H).Vec4(shadow, center.X-r.X, center.Y-r.Y+box.W*strength/8, box.W/2, strength)
 		opts := shader.Options{Values: v, Images: [4]*ui.Bitmap{prev.Bitmap(), cur.Bitmap()}}
 		if gpu {
 			albumLight.Draw(paint, r, opts)
@@ -140,6 +166,9 @@ func (a *App) playerBackdrop(shown func() float32) {
 	})
 	ui.Effect(func() {
 		_ = blend.Get()
+		// A paused player can still move its cover or switch panes.
+		_ = split()
+		_ = artwork()
 		layer.Repaint()
 	})
 	ui.Effect(func() {

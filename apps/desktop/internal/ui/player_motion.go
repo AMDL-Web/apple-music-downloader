@@ -182,7 +182,7 @@ func (a *App) deckVideo() func() *ui.VideoPlayer {
 	return ui.NewMemo(func() *ui.VideoPlayer { return a.motionPlayer(master.Get()) }).Get
 }
 
-func (a *App) deckCover(width func() float32, progress *ui.Animated) {
+func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.Rect {
 	p := a.Player
 	scale := ui.AnimateTo(func() float32 {
 		if p.Playing() {
@@ -219,8 +219,12 @@ func (a *App) deckCover(width func() float32, progress *ui.Animated) {
 		size := width()
 		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), Image: a.peekArt(t.Cover, 76), ArtKey: artKey, HoldArt: a.holdArt,
 			Video: video(), HoldVideo: a.holdMotion, VideoFadeOut: 1 - unit((progress.Get()-.2)/.7),
-			Placeholder: deckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Shadow: .6 * progress.Get(), Place: place}
+			Placeholder: deckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Place: place}
 	}).Key("player-artwork").Label(locales.AlbumArtworkLabel())
 	ready := slot.Size()
 	ui.Watch(func() bool { return ready.Get().Width > 0 && progress.Get() > 0 }, func(visible, _ bool) { p.present.Set(visible) })
+	return func() ui.Rect {
+		box, pose := slot.LayoutBounds(), place(slot)
+		return ui.Rect{X: box.X + pose.X, Y: box.Y + pose.Y, W: box.W * pose.Scale, H: box.H * pose.Scale}
+	}
 }
