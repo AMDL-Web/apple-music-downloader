@@ -278,7 +278,7 @@ func TestNowPlayingLyricChoiceFollowsSongWithoutSeeking(t *testing.T) {
 	}
 }
 
-func TestPlaybackQualityDismissKeepsContentWithGlass(t *testing.T) {
+func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
@@ -295,22 +295,27 @@ func TestPlaybackQualityDismissKeepsContentWithGlass(t *testing.T) {
 	if err := tt.Click("ALAC"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(time.Second)
+	tt.Advance(45 * time.Millisecond)
 	r, ok := tt.Find(locales.PlayerQualitySettings())
 	if !ok {
 		t.Fatal("missing quality action")
 	}
-	// Compare the button's contrast with the surrounding glass. The first
-	// closing frame should retain most of the foreground, not an empty shell.
+	// Measure the blue button against the glass above it. Its contrast
+	// should rise gradually, then stay visible as dismissal starts.
 	contrast := func() int {
 		img := tt.Image()
 		x, y := int(r.X+9), int(r.Center().Y)
 		return int(img.RGBAAt(x, y).B) - int(img.RGBAAt(x, y-21).B)
 	}
+	opening := contrast()
+	tt.Advance(time.Second)
 	before := contrast()
+	if opening <= 0 || opening >= before {
+		t.Fatalf("button appeared without fading: contrast %d -> %d", opening, before)
+	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if during := contrast(); before < 40 || during < before/2 {
+	if during := contrast(); during < before/2 {
 		t.Fatalf("button disappeared before glass: contrast %d -> %d", before, during)
 	}
 }

@@ -34,12 +34,9 @@ var (
 		ui.Animate(&revealTransition),
 	)
 
-	fadePresenceGone = style.Opacity(0)
-	fadePresenceAttr = style.Of(
-		style.Enter(fadePresenceGone),
-		style.Exit(fadePresenceGone),
-		ui.Animate(&revealTransition),
-	)
+	fadeEnter = style.Enter(style.Opacity(0))
+	fadeExit  = style.Exit(style.Opacity(0))
+	fadeBoth  = style.Of(fadeEnter, fadeExit)
 )
 
 // revealMotion returns style attributes that smoothly expand and collapse an
@@ -71,24 +68,21 @@ func (a *App) revealMotion() style.Attr {
 // fadePresence returns style attributes that softly fade an auxiliary label
 // or status hint in and out without shifting surrounding layout.
 func (a *App) fadePresence() style.Attr {
+	return a.fadeMotion(fadeBoth)
+}
+
+func (a *App) fadeMotion(phases style.Attr) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
 	c := ui.Current()
+	base := style.Of(phases, ui.Animate(&revealTransition))
 	return style.Dynamic(func() style.Attr {
 		_ = a.sig.revTune.Get()
 		if c.Preferences().ReduceMotion {
 			return style.Attr{}
 		}
-		if a.tune.slow() == 1 {
-			return fadePresenceAttr
-		}
-		tr := a.tune.slowedTransition(revealTransition)
-		return style.Of(
-			style.Enter(fadePresenceGone),
-			style.Exit(fadePresenceGone),
-			ui.Animate(&tr),
-		)
+		return a.scaledAttr(base, revealTransition, phases)
 	})
 }
 

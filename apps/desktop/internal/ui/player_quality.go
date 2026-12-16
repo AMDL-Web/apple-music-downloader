@@ -62,11 +62,12 @@ func (a *App) qualityBadge() {
 				open.Set(false)
 			}
 		})
-		ui.PopoverBase(trigger, open, func(ui.Element) {
-			// Popover roots retire direct children without an exit immediately.
-			// Keep the glass and its contents in one fading subtree.
+		ui.PopoverBase(trigger, open, func(panel ui.Element) {
+			// Only the popover root enters on first layout. On dismissal MyGo
+			// keeps just the children with an exit, so fade the whole card there.
+			panel.Style(a.fadeMotion(fadeEnter))
 			ui.Column().Style(s.MinWidth(200), s.Padding(22, 16, 18, 16), s.Align(s.Center), s.Radius(21),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, .23)}), a.fadePresence()).
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, .23)}), a.fadeMotion(fadeExit)).
 				Material(glass.Glass{Tint: s.Hex("#28304a").Alpha(.60)}).Children(func() {
 				if b.codec == "alac" {
 					ui.Icon(qualityWave).Style(s.Width(60), s.Height(30), s.TextColor(deckWhite))
