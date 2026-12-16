@@ -97,8 +97,15 @@
 /* ---- Add rule, presets & collision notice -------------------------- */
 
 .rules-add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
   padding-top: var(--s-3);
   border-top: var(--row-divider);
+}
+
+.rules-export {
+  margin-left: auto;
 }
 
 .rules-collision-note {
@@ -279,11 +286,58 @@
   align-items: center;
 }
 
+.rule-limit-toggle {
+  justify-self: start;
+  color: var(--text-secondary);
+}
+
+.rule-action .rule-entries-row {
+  align-items: start;
+}
+
+.rule-action .rule-entries-row > .field-label {
+  padding-top: var(--s-1_5);
+}
+
+.rule-entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.rule-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.rule-entry > * {
+  min-width: 0;
+}
+
+.rule-entry-add {
+  align-self: flex-start;
+}
+
 @media (max-width: 639px) {
   .rule-sheet-body .form-row {
     display: flex;
     align-items: stretch;
     gap: var(--s-1);
+  }
+
+  .rule-action .rule-entries-row > .field-label {
+    padding-top: 0;
+  }
+
+  .rule-limit-row > .field-label:empty {
+    display: none;
+  }
+
+  .rule-limit-toggle {
+    align-self: flex-start;
   }
 
   .rule-condition {
@@ -388,6 +442,77 @@
 .rule-cases li span:last-child {
   flex: none;
   font-weight: var(--w-medium);
+}
+
+.rule-bundle-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.rule-bundle-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rule-bundle-item {
+  padding-block: var(--s-2);
+  border-top: var(--row-divider);
+}
+
+.rule-bundle-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.rule-bundle-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.rule-bundle-item-head > span:first-child {
+  font-weight: var(--w-medium);
+  overflow-wrap: anywhere;
+}
+
+.rule-bundle-item-head > span:last-child {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.rule-bundle-item-head > span[data-error] {
+  color: var(--danger);
+}
+
+.rule-bundle-subcases {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.rule-bundle-chain {
+  padding-top: var(--s-2);
+  border-top: var(--row-divider);
+}
+
+.rule-bundle-subhead {
+  margin: 0 0 var(--s-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: var(--w-semibold);
+}
+
+.rule-sample-select {
+  width: 100%;
+  min-width: 0;
 }
 
 .rule-diff {

@@ -176,6 +176,13 @@ export const deleteRule = (id) => request('DELETE', `/api/v1/rules/${encodeURICo
 export const reorderRules = (ids) => request('PUT', '/api/v1/rules/order', undefined, { body: { ids } });
 /** Previews configured rules (plus an optional draft_rule) against sample metadata without persisting. */
 export const previewRules = (body, { signal } = {}) => request('POST', '/api/v1/rules/preview', undefined, { body, signal });
+/** Imports a single rule or multi-rule bundle document; resolves to {rules: [...]}. */
+export const importRules = (document, opts = {}) =>
+  request('POST', '/api/v1/rules/import', undefined, { ...opts, body: { document } });
+/** Exports all configured processing rules as a portable rule bundle. */
+export const exportRules = (opts = {}) => request('GET', '/api/v1/rules/export', undefined, opts);
+/** Lists real tracks from the local library as preview samples: {samples: [{label, album_id, song_id, sample}]}. */
+export const getRuleSamples = (params, opts = {}) => request('GET', '/api/v1/rules/samples', params, opts);
 /** {enabled, interval_minutes, accounts: [{account_id, name, region, enabled, anchor_size, last_poll_at, last_error, last_submitted, total_submitted}]}. */
 export const getLibrarySync = () => request('GET', '/api/v1/library-sync');
 /** {accounts: [{id, name, region, position, default, enabled, library_sync, apple_library, state, ...}]}, default first. */

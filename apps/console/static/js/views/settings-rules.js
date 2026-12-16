@@ -11,21 +11,25 @@ import {
   withoutRule,
   withRule,
 } from '../lib/rule-presets.js';
-import { deleteRule, putRule, reorderRules } from '../api.js';
+import { deleteRule, exportRules, putRule, reorderRules } from '../api.js';
 import { primeStatus, refreshStatus } from '../ui/system-status.js';
 import { Button, Notice, useApp, copyText } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
 import { RuleSheet, useRuleCatalog } from './settings-rule-sheet.js';
 
-function exportRule(rule) {
-  const blob = new Blob([ruleJSON(rule) + '\n'], { type: 'application/json' });
+function downloadJSON(filename, text) {
+  const blob = new Blob([text.endsWith('\n') ? text : text + '\n'], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `${rule.id}.json`;
+  anchor.download = filename;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportRule(rule) {
+  downloadJSON(`${rule.id}.json`, ruleJSON(rule));
 }
 
 function RuleMenu({ rule, label, disabled, onEdit, onDuplicate, onDelete }) {
@@ -108,6 +112,7 @@ export function RulesPanel({ rulesData, offline }) {
   const catalog = useRuleCatalog();
   const [sheet, setSheet] = useState(null);
   const [confirm, setConfirm] = useState(null);
+  const [exporting, setExporting] = useState(false);
   const latest = useRef(rulesData);
   latest.current = rulesData;
   const writeSeq = useRef(new Map());
@@ -173,6 +178,31 @@ export function RulesPanel({ rulesData, offline }) {
     setSheet(null);
   };
 
+  const imported = (added) => {
+    if (Array.isArray(added) && added.length) {
+      let next = latest.current;
+      for (const r of added) next = withRule(next, r);
+      primeStatus('rules', next);
+    }
+    refreshStatus('rules');
+    setSheet(null);
+    const n = Array.isArray(added) ? added.length : 0;
+    app.toast({ message: `Imported ${n} ${n === 1 ? 'rule' : 'rules'}` });
+  };
+
+  const exportAll = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const bundle = await exportRules();
+      downloadJSON('amdl-rules-bundle.json', JSON.stringify(bundle, null, 2));
+    } catch (err) {
+      failed('Could not export rules', err);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return html`<div class="rules-panel">
     <p class="rules-intro">Transform output paths and embedded tags before files are saved.</p>
     ${rules.length
@@ -199,6 +229,15 @@ export function RulesPanel({ rulesData, offline }) {
       : null}
     <div class="rules-add-row">
       <${Button} icon="plus" className="rules-add" disabled=${offline} onClick=${() => setSheet({})}>Add rule</${Button}>
+      ${rules.length > 0
+        ? html`<${Button}
+            variant="ghost"
+            icon="download"
+            className="rules-export"
+            disabled=${offline || exporting}
+            onClick=${exportAll}
+          >Export all</${Button}>`
+        : null}
     </div>
     ${showsCollisionNotice
       ? html`<div class="rules-collision-note">
@@ -214,6 +253,7 @@ export function RulesPanel({ rulesData, offline }) {
           start=${sheet.start}
           catalog=${catalog}
           onSaved=${saved}
+          onImported=${imported}
           onClose=${() => setSheet(null)}
         />`
       : null}

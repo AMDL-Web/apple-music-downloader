@@ -6,27 +6,35 @@
 
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import {
-  conditionLabel,
+  LIST_VALUE_OPS,
+  NO_VALUE_OPS,
+  actionAffectsAlbumFolder,
+  checkCanApply,
   checkDifferences,
   checkSummary,
-  insertRuleStep,
+  conditionLabel,
   fieldAvailable,
-  actionAffectsAlbumFolder,
-  variableLabel,
+  fieldType,
+  formatConditionValues,
+  formatRuleFixPrompt,
+  insertRuleStep,
+  opsForField,
+  orderRuleSteps,
   parseMultiChoice,
+  ruleBody,
   ruleChoiceLabel,
   ruleFieldVisible,
   ruleGridCols,
-  tagStep,
-  orderRuleSteps,
-  ruleBody,
   ruleJSON,
+  ruleWrite,
+  tagStep,
+  toggleMultiChoice,
+  updateCondition,
+  variableLabel,
   visualDocument,
   visualDraft,
-  ruleWrite,
-  toggleMultiChoice,
 } from '../lib/rule-presets.js';
-import { checkRule, getRuleCatalog, previewRules, putRule } from '../api.js';
+import { checkRule, getRuleCatalog, getRuleSamples, importRules, previewRules, putRule } from '../api.js';
 import { Button, ErrorNote, Icon, Segmented, copyText, useApp } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
 import { useMedia } from '../ui/hooks.js';
@@ -79,7 +87,11 @@ function RulePicker({ catalog, onPick }) {
   </div>`;
 }
 
-const MONO_FIELD_KEYS = new Set(['pattern', 'replacement', 'tag_key', 'target_key', 'value', 'separator', 'template']);
+const MONO_FIELD_KEYS = new Set([
+  'pattern', 'replacement', 'tag_key', 'target_key', 'value', 'separator', 'template',
+  'from', 'output', 'max_items', 'overflow',
+]);
+const JOIN_LIMIT_KEYS = new Set(['max_items', 'overflow']);
 
 function RuleField({ index, processor, field, value, onChange, variables }) {
   const id = `rule-${index}-${processor.id}-${field.key}`;
@@ -149,7 +161,22 @@ function RuleField({ index, processor, field, value, onChange, variables }) {
   </div>`;
 }
 
-function RulePreviewBox({ preview, error, conditional, pending, isolated, setIsolated }) {
+function useRuleSamples() {
+  const [samples, setSamples] = useState([]);
+  useEffect(() => {
+    const ac = new AbortController();
+    getRuleSamples({ limit: 20 }, { signal: ac.signal }).then(
+      (res) => {
+        if (!ac.signal.aborted && Array.isArray(res?.samples)) setSamples(res.samples);
+      },
+      () => {},
+    );
+    return () => ac.abort();
+  }, []);
+  return samples;
+}
+
+function RulePreviewBox({ preview, error, conditional, pending, isolated, setIsolated, samples, sampleIdx, setSampleIdx }) {
   const changed = preview && Array.isArray(preview.changed_tags) ? preview.changed_tags : [];
   const beforeTags = (preview && preview.before_tags) || {};
   const afterTags = (preview && preview.after_tags) || {};
@@ -166,13 +193,22 @@ function RulePreviewBox({ preview, error, conditional, pending, isolated, setIso
         options=${[{ value: true, label: 'This rule' }, { value: false, label: 'All rules' }]}
         value=${isolated} onChange=${setIsolated} />
     </div>
+    ${samples?.length > 0 && html`<select
+      class="select rule-sample-select"
+      aria-label="Preview sample"
+      value=${sampleIdx}
+      onChange=${(e) => setSampleIdx(e.currentTarget.value)}
+    >
+      <option value="">Sample track</option>
+      ${samples.map((s, i) => html`<option key=${s.song_id || i} value=${String(i)}>${s.label}</option>`)}
+    </select>`}
     ${conditional && !pending && typeof preview?.matched === 'boolean' && html`<p class="rule-preview-empty">${preview.matched ? 'Sample matches' : 'Sample does not match'}</p>`}
     ${error
       ? html`<p class="rule-preview-error" role="status">${error}</p>`
       : !preview
         ? html`<p class="rule-preview-empty">Updating preview…</p>`
         : !hasAnyChange
-          ? html`<p class="rule-preview-empty">No changes on sample track</p>`
+          ? html`<p class="rule-preview-empty">${sampleIdx ? 'No changes on this track' : 'No changes on sample track'}</p>`
           : html`<dl class="rule-preview-rows">
               ${folderChanged
                 ? html`<div class="rule-preview-row">
@@ -225,7 +261,7 @@ function RulePreviewBox({ preview, error, conditional, pending, isolated, setIso
   </section>`;
 }
 
-export function RuleSheet({ rules, editing, start, catalog, onSaved, onClose }) {
+export function RuleSheet({ rules, editing, start, catalog, onSaved, onImported, onClose }) {
   const phone = useMedia('(max-width: 639px)');
   if (catalog.error) return html`<${Dialog} name="rule" onClose=${onClose} labelledBy="rule-sheet-title">
     <h2 id="rule-sheet-title">Processing rules</h2>
@@ -236,7 +272,7 @@ export function RuleSheet({ rules, editing, start, catalog, onSaved, onClose }) 
     <h2 id="rule-sheet-title">Loading rules…</h2>
     <${Button} onClick=${onClose}>Close</${Button}>
   </${Dialog}>`;
-  return html`<${RuleEditor} rules=${rules} editing=${editing} start=${start} catalog=${catalog} onSaved=${onSaved} onClose=${onClose} phone=${phone} />`;
+  return html`<${RuleEditor} rules=${rules} editing=${editing} start=${start} catalog=${catalog} onSaved=${onSaved} onImported=${onImported} onClose=${onClose} phone=${phone} />`;
 }
 
 // A check belongs to the exact source sent to the server. Invalidate it as
@@ -250,7 +286,11 @@ function useRuleCheck(source) {
     const timer = setTimeout(async () => {
       try {
         const check = await checkRule(source, { signal: ac.signal });
-        if (!check?.document || !Array.isArray(check.results)) throw new Error('Incomplete check response');
+        const isBundle = check?.kind === 'bundle';
+        const ok = isBundle
+          ? Boolean(check?.bundle && Array.isArray(check.bundle.rules) && Array.isArray(check.rules))
+          : Boolean(check?.document && Array.isArray(check.results));
+        if (!ok) throw new Error('Incomplete check response');
         if (!ac.signal.aborted) setLast({ source, check });
       } catch (e) {
         if (!ac.signal.aborted) setLast({ source, error: e.message, retryable: e.status !== 422 });
@@ -267,45 +307,92 @@ function useRuleCheck(source) {
   };
 }
 
-function RuleReport({ report, editing, rules, empty }) {
+function RuleBundleCases({ check }) {
+  const ruleReports = Array.isArray(check.rules) ? check.rules : [];
+  const chainResults = Array.isArray(check.results) ? check.results : [];
+  return html`<div class="rule-bundle-summary">
+    <ul class="rule-bundle-list">
+      ${ruleReports.map((r, i) => {
+        const tests = Array.isArray(r.results) ? r.results : [];
+        const passed = tests.filter((t) => t.passed).length;
+        const failed = tests.length > 0 && passed < tests.length;
+        const label = r.document?.name || `Rule ${i + 1}`;
+        const status = !tests.length ? 'Valid' : `${passed}/${tests.length} passed`;
+        return html`<li key=${i} class="rule-bundle-item">
+          <div class="rule-bundle-item-head">
+            <span>${label}</span>
+            <span data-error=${failed ? '' : undefined}>${status}</span>
+          </div>
+          ${tests.length > 0 && html`<ul class="rule-cases rule-bundle-subcases">
+            ${tests.map((test, j) => html`<li key=${j}>
+              <span>${test.name}</span><span data-error=${test.passed ? undefined : ''}>${test.passed ? 'Passed' : 'Failed'}</span>
+            </li>`)}
+          </ul>`}
+        </li>`;
+      })}
+    </ul>
+    ${chainResults.length > 0 && html`<div class="rule-bundle-chain">
+      <h4 class="rule-bundle-subhead">Chain tests</h4>
+      <ul class="rule-cases">
+        ${chainResults.map((test, i) => html`<li key=${i}>
+          <span>${test.name}</span><span data-error=${test.passed ? undefined : ''}>${test.passed ? 'Passed' : 'Failed'}</span>
+        </li>`)}
+      </ul>
+    </div>`}
+  </div>`;
+}
+
+function RuleReport({ report, source, editing, rules, empty }) {
   const app = useApp();
   const { check, error } = report;
+  const samples = useRuleSamples();
+  const [sampleIdx, setSampleIdx] = useState('');
   const [isolated, setIsolated] = useState(true);
   const [previous, setPrevious] = useState(null);
   const diff = error || (check && checkDifferences(check));
-  const doc = check?.document;
+  const isBundle = check?.kind === 'bundle';
+  const doc = isBundle ? null : check?.document;
   const dependencies = isolated ? null : rules;
+  const selectedSample = sampleIdx !== '' ? samples[Number(sampleIdx)]?.sample || null : null;
   useEffect(() => {
     if (!doc) return;
     const ac = new AbortController();
     const draft = { ...ruleBody(doc), id: editing?.id || '', enabled: true };
+    const body = selectedSample ? { ...selectedSample, draft_rule: draft, isolated } : { draft_rule: draft, isolated };
     const settle = (values) => {
-      if (!ac.signal.aborted) setPrevious({ doc, isolated, dependencies, ...values });
+      if (!ac.signal.aborted) setPrevious({ doc, isolated, dependencies, selectedSample, ...values });
     };
-    previewRules({ draft_rule: draft, isolated }, { signal: ac.signal }).then(
+    previewRules(body, { signal: ac.signal }).then(
       (preview) => settle({ preview }),
       (e) => settle({ error: e.message }),
     );
     return () => ac.abort();
-  }, [doc, isolated, dependencies, editing?.id]);
-  const current = previous && previous.doc === doc && previous.isolated === isolated && previous.dependencies === dependencies;
+  }, [doc, isolated, dependencies, editing?.id, selectedSample]);
+  const current = previous
+    && previous.doc === doc
+    && previous.isolated === isolated
+    && previous.dependencies === dependencies
+    && previous.selectedSample === selectedSample;
   const status = error ? 'Check failed' : check ? checkSummary(check) : empty || 'Checking…';
   return html`<div class="rule-report" tabindex="0" role="region" aria-label="Rule results">
     <div class="rule-section-head rule-result" data-error=${diff ? '' : undefined}>
       <h3 aria-live="polite">${status}</h3>
       ${report.retryable && html`<${Button} size="sm" variant="ghost" onClick=${report.retry}>Retry</${Button}>`}
-      ${diff && html`<${Button} size="sm" variant="ghost" icon="copy" onClick=${() => copyText(app, diff)}>Copy errors</${Button}>`}
+      ${diff && html`<${Button} size="sm" variant="ghost" icon="copy" onClick=${() => copyText(app, formatRuleFixPrompt(source, diff))}>Copy errors</${Button}>`}
     </div>
     ${diff && html`<pre class="rule-diff mono">${diff}</pre>`}
-    ${check?.results.length > 0 && html`<ul class="rule-cases">
-      ${check.results.map((test, i) => html`<li key=${i}>
-        <span>${test.name}</span><span data-error=${test.passed ? undefined : ''}>${test.passed ? 'Passed' : 'Failed'}</span>
-      </li>`)}
-    </ul>`}
+    ${isBundle
+      ? html`<${RuleBundleCases} check=${check} />`
+      : check?.results?.length > 0 && html`<ul class="rule-cases">
+          ${check.results.map((test, i) => html`<li key=${i}>
+            <span>${test.name}</span><span data-error=${test.passed ? undefined : ''}>${test.passed ? 'Passed' : 'Failed'}</span>
+          </li>`)}
+        </ul>`}
     ${doc && html`<${RulePreviewBox}
       preview=${current ? previous.preview : null} error=${current && previous.error}
       conditional=${doc.conditions?.length > 0} pending=${!current}
       isolated=${isolated} setIsolated=${setIsolated}
+      samples=${samples} sampleIdx=${sampleIdx} setSampleIdx=${setSampleIdx}
     />`}
   </div>`;
 }
@@ -322,16 +409,24 @@ function initEditor(start, catalog) {
 }
 
 function incompleteAction(steps) {
-  for (const [i, { processor, params }] of steps.entries()) {
+  for (const [i, { processor, params, entries }] of steps.entries()) {
     const missing = processor.fields.find((f) =>
       !f.optional && ruleFieldVisible(f, params) && (!params[f.key] || (f.key === 'tag_key' && !params[f.key].trim())),
     );
     if (missing) return `Action ${i + 1} needs a value for ${missing.label}`;
+    if (processor.has_entries) {
+      const rows = Array.isArray(entries) ? entries : [];
+      const nonEmpty = rows.filter((r) => String(r?.from ?? '') !== '' || String(r?.to ?? '') !== '');
+      if (!nonEmpty.length) return `Action ${i + 1} needs at least one mapping entry`;
+      if (nonEmpty.some((r) => !String(r?.from ?? '') || !String(r?.to ?? ''))) {
+        return `Action ${i + 1} needs both From and To for each entry`;
+      }
+    }
   }
   return '';
 }
 
-function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone }) {
+function RuleEditor({ rules, editing, start, catalog, onSaved, onImported, onClose, phone }) {
   const app = useApp();
   const initial = editing ? { title: editing.name || editing.id, document: editing } : start;
   const [editor, setEditor] = useState(() => initEditor(initial, catalog));
@@ -349,7 +444,8 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
     : !draft?.steps.length ? 'Add an action to preview this rule' : !missing && incompleteAction(draft.steps);
   const report = useRuleCheck(empty || missing ? '' : source);
   const { check } = report;
-  const valid = check && (!check.document.tests?.length || check.verified);
+  const isBundle = check?.kind === 'bundle';
+  const valid = Boolean(check) && !(editing && isBundle) && checkCanApply(check);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
@@ -372,15 +468,26 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
   // Keep pasted text (including fences) intact through mode switches until
   // a visual edit occurs. Only the Go checker parses user-supplied JSON.
   const switchToForm = () => {
+    if (isBundle) return;
     if (editor.raw === undefined) change({ json: false });
-    else if (check) change({ json: false, draft: visualDraft(check.document, catalog.processors) });
+    else if (check?.document) change({ json: false, draft: visualDraft(check.document, catalog.processors) });
   };
   const close = busy ? undefined : onClose;
   const save = async () => {
     if (busy || !valid) return;
-    const write = ruleWrite(check.document, rules, editing, editor.enabled);
     setBusy(true);
     try {
+      if (isBundle) {
+        const res = await importRules(source);
+        const added = Array.isArray(res?.rules) ? res.rules : [];
+        if (onImported) onImported(added);
+        else {
+          refreshStatus('rules');
+          onClose();
+        }
+        return;
+      }
+      const write = ruleWrite(check.document, rules, editing, editor.enabled);
       onSaved(await putRule(write.id, write.body));
     } catch (e) {
       setBusy(false);
@@ -405,15 +512,16 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
                 <div class="rule-editor-bar">
                   <div class="seg" role="group" aria-label="Editor">
                     <button type="button" class="seg-btn" aria-pressed=${String(!json)}
-                      disabled=${json && editor.raw !== undefined && !check} onClick=${switchToForm}>Visual</button>
+                      disabled=${json && (isBundle || (editor.raw !== undefined && !check))} onClick=${switchToForm}>Visual</button>
                     <button type="button" class="seg-btn" aria-pressed=${String(json)} onClick=${() => change({ json: true })}>JSON</button>
                   </div>
                   <${Button} variant="ghost" icon="copy" size="sm" disabled=${!check}
-                    onClick=${() => copyText(app, ruleJSON(check.document))}>Copy JSON</${Button}>
+                    onClick=${() => copyText(app, isBundle ? JSON.stringify(check.bundle, null, 2) : ruleJSON(check.document))}>Copy JSON</${Button}>
                   <${CopyPrompt} catalog=${catalog} />
                 </div>
                 ${json ? html`<div class="form-row rule-json">
                   <label class="field-label" for="rule-json">Rule JSON</label>
+                  ${isBundle && html`<p class="rule-form-desc">${editing ? 'Rule bundles can only be imported when adding rules.' : 'Rule bundles are imported in JSON mode.'}</p>`}
                   <textarea id="rule-json" class="field-input mono" value=${source}
                     autocapitalize="off" autocomplete="off" spellcheck="false"
                     placeholder="Paste JSON with or without Markdown fences"
@@ -429,7 +537,7 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
                   <${RuleActions} draft=${draft} catalog=${catalog} set=${set} />
                 `}
               </div>
-              <${RuleReport} report=${report} editing=${editing} rules=${rules}
+              <${RuleReport} report=${report} source=${source} editing=${editing} rules=${rules}
                 empty=${empty} />
             </div>`}
     </div>
@@ -449,7 +557,9 @@ function RuleConditions({ draft, catalog, set }) {
   const { conditions, steps, match } = draft;
   const hasOutput = steps.some((s) => !tagStep(s));
   const albumFolder = steps.some((s) => actionAffectsAlbumFolder({ processor: s.processor.id, params: s.params }));
-  const change = (index, patch) => set({ conditions: conditions.map((c, i) => i === index ? { ...c, ...patch } : c) });
+  const change = (index, patch) => set({
+    conditions: conditions.map((c, i) => (i === index ? updateCondition(c, patch, catalog) : c)),
+  });
   const add = () => set({ conditions: [...conditions, { field: 'album', op: 'contains', value: '' }] });
   return html`<section class="rule-conditions" aria-label="Conditions">
     <div class="rule-section-head">
@@ -461,22 +571,102 @@ function RuleConditions({ draft, catalog, set }) {
       <${Button} icon="plus" size="sm" variant="ghost" onClick=${add}>Add condition</${Button}>
     </div>
     ${conditions.map((c, i) => {
-      const noValue = c.op === 'empty' || c.op === 'not_empty';
+      const type = fieldType(catalog, c.field);
+      const allowedOps = opsForField(catalog, c.field);
+      const ops = allowedOps.includes(c.op) ? allowedOps : [...allowedOps, c.op];
+      const noValue = NO_VALUE_OPS.has(c.op);
+      const listValue = LIST_VALUE_OPS.has(c.op);
+      const lockedBool = type === 'bool' && c.op === 'eq';
       return html`<div key=${i} class="rule-condition">
         <select class="select" aria-label=${`Condition ${i + 1} field`} value=${c.field} onChange=${(e) => change(i, { field: e.currentTarget.value })}>
           ${catalog.condition_fields.map((k) => html`<option key=${k} value=${k} disabled=${!fieldAvailable(catalog, k, hasOutput, albumFolder)}>${conditionLabel(k)}</option>`)}
         </select>
         <select class="select" aria-label=${`Condition ${i + 1} operator`} value=${c.op} onChange=${(e) => change(i, { op: e.currentTarget.value })}>
-          ${catalog.condition_ops.map((op) => html`<option key=${op} value=${op}>${conditionLabel(op)}</option>`)}
+          ${ops.map((op) => html`<option key=${op} value=${op}>${conditionLabel(op)}</option>`)}
         </select>
-        ${noValue ? html`<span></span>` : html`<input class="field-input" aria-label=${`Condition ${i + 1} value`}
-          value=${c.value || ''} placeholder="Value" autocomplete="off" spellcheck="false"
-          onInput=${(e) => change(i, { value: e.currentTarget.value })} />`}
+        ${noValue
+          ? html`<span></span>`
+          : lockedBool
+            ? html`<input class="field-input mono" aria-label=${`Condition ${i + 1} value`} value="true" readOnly />`
+            : listValue
+              ? html`<input class="field-input" aria-label=${`Condition ${i + 1} value`}
+                  value=${c.valuesText ?? formatConditionValues(c.values)} placeholder="Pop; J-Pop"
+                  autocomplete="off" spellcheck="false"
+                  onInput=${(e) => change(i, { valuesText: e.currentTarget.value })} />`
+              : html`<input class="field-input" aria-label=${`Condition ${i + 1} value`}
+                  value=${c.value || ''} placeholder="Value" autocomplete="off" spellcheck="false"
+                  onInput=${(e) => change(i, { value: e.currentTarget.value })} />`}
         <${Button} icon="x" variant="ghost" size="sm" aria-label=${`Remove condition ${i + 1}`}
           onClick=${() => set({ conditions: conditions.filter((_, j) => j !== i) })} />
       </div>`;
     })}
   </section>`;
+}
+
+function MapEntries({ index, entries, onChange }) {
+  const rows = Array.isArray(entries) && entries.length ? entries : [{ from: '', to: '' }];
+  const update = (rowIndex, key, val) =>
+    onChange(rows.map((row, i) => (i === rowIndex ? { ...row, [key]: val } : row)));
+  const remove = (rowIndex) => {
+    const next = rows.filter((_, i) => i !== rowIndex);
+    onChange(next.length ? next : [{ from: '', to: '' }]);
+  };
+  const add = () => onChange([...rows, { from: '', to: '' }]);
+  return html`<div class="form-row rule-entries-row">
+    <span class="field-label" id=${`rule-${index}-entries-label`}>Entries</span>
+    <div class="rule-entries" role="group" aria-labelledby=${`rule-${index}-entries-label`}>
+      ${rows.map((row, j) => html`<div key=${j} class="rule-entry">
+        <input class="field-input" aria-label=${`Entry ${j + 1} from`} placeholder="From"
+          value=${row.from} autocomplete="off" autocapitalize="off" spellcheck="false"
+          onInput=${(e) => update(j, 'from', e.currentTarget.value)} />
+        <input class="field-input" aria-label=${`Entry ${j + 1} to`} placeholder="To"
+          value=${row.to} autocomplete="off" autocapitalize="off" spellcheck="false"
+          onInput=${(e) => update(j, 'to', e.currentTarget.value)} />
+        <${Button} icon="x" variant="ghost" size="sm" aria-label=${`Remove entry ${j + 1}`}
+          disabled=${rows.length === 1 && !row.from && !row.to}
+          onClick=${() => remove(j)} />
+      </div>`)}
+      <${Button} icon="plus" variant="ghost" size="sm" className="rule-entry-add" onClick=${add}>Add entry</${Button}>
+    </div>
+  </div>`;
+}
+
+function RuleActionItem({ step, index, steps, catalog, onMove, onRemove, onChange, onEntriesChange }) {
+  const { processor, params, entries } = step;
+  const [showLimit, setShowLimit] = useState(false);
+  const albumFolder = actionAffectsAlbumFolder({ processor: processor.id, params });
+  const variables = catalog.template_fields.filter((v) => fieldAvailable(catalog, v, !tagStep(step), albumFolder));
+  const visibleFields = processor.fields.filter((f) => ruleFieldVisible(f, params));
+  const limitExpanded = processor.id === 'join' && (showLimit || Boolean(params.max_items || params.overflow));
+  return html`<div class="rule-action" role="group" aria-label=${`Action ${index + 1}`}>
+    <div class="rule-action-head">
+      <span class="rule-action-number">${index + 1}</span>
+      <strong>${processor.name}</strong>
+      ${steps.length > 1 && [-1, 1].map((delta) => {
+        const dir = delta < 0 ? 'up' : 'down';
+        return html`<${Button} key=${dir} icon=${'chevron-' + dir} size="sm" variant="ghost"
+          aria-label=${`Move action ${index + 1} ${dir}`} disabled=${!steps[index + delta] || tagStep(steps[index + delta]) !== tagStep(step)}
+          onClick=${() => onMove(index, index + delta)} />`;
+      })}
+      <${Button} icon="x" size="sm" variant="ghost" aria-label=${`Remove action ${index + 1}`}
+        onClick=${() => onRemove(index)} />
+    </div>
+    ${visibleFields.map((f) => {
+      if (processor.id === 'join' && JOIN_LIMIT_KEYS.has(f.key)) {
+        if (!limitExpanded) {
+          if (f.key !== 'max_items') return null;
+          return html`<div key="limit-items" class="form-row rule-limit-row">
+            <span class="field-label"></span>
+            <${Button} variant="ghost" size="sm" className="rule-limit-toggle" onClick=${() => setShowLimit(true)}>Limit items</${Button}>
+          </div>`;
+        }
+      }
+      return html`<${RuleField}
+        key=${f.key} index=${index} processor=${processor} field=${f} variables=${variables}
+        value=${params[f.key] ?? ''} onChange=${(value) => onChange(index, f.key, value)} />`;
+    })}
+    ${processor.has_entries && html`<${MapEntries} index=${index} entries=${entries} onChange=${(next) => onEntriesChange(index, next)} />`}
+  </div>`;
 }
 
 function RuleActions({ draft, catalog, set }) {
@@ -500,9 +690,13 @@ function RuleActions({ draft, catalog, set }) {
     [next[i], next[j]] = [next[j], next[i]];
     set({ steps: next });
   };
+  const remove = (i) => set({ steps: steps.filter((_, j) => j !== i) });
   const change = (index, field, value) => {
-    const next = steps.map((step, i) => i === index ? { ...step, params: { ...step.params, [field]: value } } : step);
+    const next = steps.map((step, i) => (i === index ? { ...step, params: { ...step.params, [field]: value } } : step));
     set({ steps: field === 'field' ? orderRuleSteps(next) : next });
+  };
+  const changeEntries = (index, entries) => {
+    set({ steps: steps.map((step, i) => (i === index ? { ...step, entries } : step)) });
   };
   return html`<section class="rule-actions" aria-label="Actions">
     <div class="rule-section-head">
@@ -513,26 +707,16 @@ function RuleActions({ draft, catalog, set }) {
         ${catalog.processors.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
       </select>
     </div>
-    ${steps.map(({ processor, params }, i) => {
-      const albumFolder = actionAffectsAlbumFolder({ processor: processor.id, params });
-      const variables = catalog.template_fields.filter((v) => fieldAvailable(catalog, v, !tagStep(steps[i]), albumFolder));
-      return html`<div key=${`${i}-${processor.id}`} class="rule-action" role="group" aria-label=${`Action ${i + 1}`}>
-        <div class="rule-action-head">
-          <span class="rule-action-number">${i + 1}</span>
-          <strong>${processor.name}</strong>
-          ${steps.length > 1 && [-1, 1].map((delta) => {
-            const dir = delta < 0 ? 'up' : 'down';
-            return html`<${Button} key=${dir} icon=${'chevron-' + dir} size="sm" variant="ghost"
-              aria-label=${`Move action ${i + 1} ${dir}`} disabled=${!steps[i + delta] || tagStep(steps[i + delta]) !== tagStep(steps[i])}
-              onClick=${() => move(i, i + delta)} />`;
-          })}
-          <${Button} icon="x" size="sm" variant="ghost" aria-label=${`Remove action ${i + 1}`}
-            onClick=${() => set({ steps: steps.filter((_, j) => j !== i) })} />
-        </div>
-        ${processor.fields.filter((f) => ruleFieldVisible(f, params)).map((f) => html`<${RuleField}
-          key=${f.key} index=${i} processor=${processor} field=${f} variables=${variables}
-          value=${params[f.key] ?? ''} onChange=${(value) => change(i, f.key, value)} />`)}
-      </div>`;
-    })}
+    ${steps.map((step, i) => html`<${RuleActionItem}
+      key=${`${i}-${step.processor.id}`}
+      step=${step}
+      index=${i}
+      steps=${steps}
+      catalog=${catalog}
+      onMove=${move}
+      onRemove=${remove}
+      onChange=${change}
+      onEntriesChange=${changeEntries}
+    />`)}
   </section>`;
 }

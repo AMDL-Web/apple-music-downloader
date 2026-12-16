@@ -733,3 +733,154 @@ test('a late rule check cannot enable saving a newer invalid draft', async ({ pa
   await expect(save).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Visual' })).toBeDisabled();
 });
+
+test('typed condition operators, map entries, and join item limits serialize cleanly', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Custom rule' }).click();
+  const sheet = page.getByRole('dialog');
+
+  await sheet.getByLabel('Rule name').fill('Genre cleanup');
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  const field = sheet.getByLabel('Condition 1 field');
+  const op = sheet.getByLabel('Condition 1 operator');
+  await field.selectOption('is_compilation');
+  await expect(op).toHaveValue('not_empty');
+  await op.selectOption('eq');
+  await expect(sheet.getByLabel('Condition 1 value')).toHaveValue('true');
+  await expect(sheet.getByLabel('Condition 1 value')).not.toBeEditable();
+
+  await field.selectOption('genres');
+  await expect(op).toHaveValue('in');
+  await sheet.getByLabel('Condition 1 value').fill('Pop; J-Pop; Pop');
+
+  const addAction = sheet.getByRole('combobox', { name: 'Add action' });
+  await addAction.selectOption('map');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  await expect(add).toBeDisabled();
+  await sheet.getByLabel('Entry 1 from').fill('J-Pop');
+  await sheet.getByLabel('Entry 1 to').fill('Japanese Pop');
+  await sheet.getByRole('button', { name: 'Add entry' }).click();
+  await sheet.getByLabel('Entry 2 from').fill('K-Pop');
+  await sheet.getByLabel('Entry 2 to').fill('Korean Pop');
+
+  await addAction.selectOption('join');
+  const joinAction = sheet.getByRole('group', { name: 'Action 2' });
+  await joinAction.getByRole('button', { name: 'Limit items' }).click();
+  await joinAction.getByLabel('Max items').fill('2');
+  await joinAction.getByLabel('Overflow suffix').fill(' et al.');
+
+  await sheet.getByRole('button', { name: 'JSON', exact: true }).click();
+  const doc = JSON.parse(await sheet.getByLabel('Rule JSON').inputValue());
+  expect(doc.conditions).toEqual([{ field: 'genres', op: 'in', values: ['Pop', 'J-Pop'] }]);
+  expect(doc.actions[0]).toMatchObject({
+    processor: 'map',
+    entries: { 'J-Pop': 'Japanese Pop', 'K-Pop': 'Korean Pop' },
+  });
+  expect(doc.actions[1]).toMatchObject({
+    processor: 'join',
+    params: { max_items: '2', overflow: ' et al.' },
+  });
+});
+
+test('Copy errors includes the JSON fix context, and bundles support check, import, and Export all', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await expect(rules.getByRole('button', { name: 'Export all' })).toHaveCount(0);
+
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Import JSON' }).click();
+  const input = sheet.getByLabel('Rule JSON');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  const visual = sheet.getByRole('button', { name: 'Visual' });
+
+  const bundle = {
+    version: 1,
+    rules: [
+      {
+        version: 1,
+        name: 'Strip EP',
+        actions: [{ processor: 'text_replace', params: { field: 'album', match_mode: 'suffix', pattern: ' - EP', replacement: '', apply_to: 'both' } }],
+        tests: [{ name: 'EP suffix', input: { album: 'Light - EP' }, expect: { tags: { ALBUM: 'Light' } } }],
+      },
+      {
+        version: 1,
+        name: 'Drop composer',
+        actions: [{ processor: 'remove_tag', params: { tag_key: 'COMPOSER' } }],
+      },
+    ],
+    tests: [{ name: 'Combined', input: { album: 'Light - EP', composer: 'Ada' }, expect: { tags: { ALBUM: 'Wrong', COMPOSER: null } } }],
+  };
+
+  await input.fill(JSON.stringify(bundle));
+  await expect(sheet.getByText('2 rules · 1 of 2 tests passed')).toBeVisible();
+  await expect(sheet.getByText('Rule bundles are imported in JSON mode.')).toBeVisible();
+  await expect(visual).toBeDisabled();
+  await expect(add).toBeDisabled();
+
+  await sheet.getByRole('button', { name: 'Copy errors' }).click();
+  await expect.poll(clipboard).toContain('```json');
+  const copied = await clipboard();
+  expect(copied).toMatch(/Combined.*ALBUM.*Wrong.*Light/);
+  expect(copied).toContain('"Strip EP"');
+
+  bundle.tests[0].expect.tags.ALBUM = 'Light';
+  await input.fill(JSON.stringify(bundle));
+  await expect(sheet.getByText('2 rules · 2 of 2 tests passed')).toBeVisible();
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(sheet).toBeHidden();
+
+  const items = rules.getByRole('list', { name: 'Processing rules' }).getByRole('listitem');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText('Strip EP');
+  await expect(items.nth(1)).toContainText('Drop composer');
+
+  const exportBtn = rules.getByRole('button', { name: 'Export all' });
+  await expect(exportBtn).toBeVisible();
+  const download = page.waitForEvent('download');
+  await exportBtn.click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('amdl-rules-bundle.json');
+  const chunks = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  const exported = JSON.parse(Buffer.concat(chunks).toString());
+  expect(exported.version).toBe(1);
+  expect(exported.rules.map((r) => r.name)).toEqual(['Strip EP', 'Drop composer']);
+});
+
+test('preview sample switcher forwards a selected library track to preview', async ({ page }) => {
+  const previewBodies = [];
+  await page.route('**/api/v1/rules/samples*', (route) =>
+    route.fulfill({
+      json: {
+        samples: [
+          {
+            label: 'Hikaru Utada — First Love (First Love)',
+            album_id: '1440857781',
+            song_id: '1440857782',
+            sample: { title: 'First Love', artist: 'Hikaru Utada', album: 'First Love - Single', album_artist: 'Hikaru Utada' },
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/api/v1/rules/preview', async (route) => {
+    previewBodies.push(route.request().postDataJSON());
+    return route.continue();
+  });
+
+  await open(page, '#/settings?section=rules');
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Remove - Single / - EP from albums' }).click();
+
+  const sampleSelect = sheet.getByRole('combobox', { name: 'Preview sample' });
+  await expect(sampleSelect).toBeVisible();
+  await sampleSelect.selectOption('0');
+  await expect.poll(() => previewBodies.some((b) => b.album === 'First Love - Single')).toBe(true);
+});
