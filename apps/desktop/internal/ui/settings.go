@@ -84,6 +84,11 @@ type settingsForm struct {
 	exportErr        string
 	exportCopiedPath string
 	exportCopiedAt   time.Time
+	// Desktop-bundled `amdl` CLI install state in Settings -> Appearance.
+	cliBusy       bool
+	cliBusyAction string
+	cliErr        string
+	cliCopiedAt   time.Time
 
 	// Reactive signals and mounted element references.
 	pageSig       *ui.Signal[string]

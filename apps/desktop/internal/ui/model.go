@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
@@ -92,6 +93,15 @@ type Actions interface {
 	// SkipLegacyWrapper dismisses the v2.4 upgrade guide without modifying the
 	// existing wrapper config and starts the backend as configured.
 	SkipLegacyWrapper()
+	// CLIStatus returns the current desktop-bundled `amdl` CLI install status.
+	CLIStatus() cliinstall.Status
+	// InstallCLI installs the desktop-bundled `amdl` CLI into PATH off the UI
+	// thread, calling done on the UI thread with the refreshed status and any
+	// error message (empty on success or user cancellation).
+	InstallCLI(force bool, done func(cliinstall.Status, string))
+	// UninstallCLI removes the desktop-installed `amdl` CLI off the UI thread,
+	// calling done on the UI thread with the refreshed status and any error.
+	UninstallCLI(done func(cliinstall.Status, string))
 }
 
 // App is the main window's view and the state of its screens. Use it on the
