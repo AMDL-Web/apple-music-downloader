@@ -77,7 +77,7 @@ You need an active Apple Music subscription. Pick whichever setup fits your mach
 
 ### 1. Desktop app (recommended for macOS / Windows)
 
-Playback is [an optional desktop component](docs/install.md#optional-desktop-player). In **This computer** mode, choose **Settings › Playback › Install player**. Once installed, it updates with AMDL. It plays downloaded M4A tracks first and can stream with your subscription.
+Playback is [an optional desktop component](docs/install.md#optional-desktop-player) (choose **Settings › Playback › Install player** in local or remote mode; built into the browser WASM console). Once installed, it updates with AMDL. It plays downloaded ALAC, FLAC, and AAC tracks offline and streams the rest with your subscription.
 
 Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). macOS builds (Apple Silicon and Intel) are signed with an Apple Developer ID certificate and notarized by Apple, so they open directly and stay current via Ed25519-verified in-app auto-updates (Windows installers are not signed yet; choose *More info › Run anyway* on SmartScreen). On first launch, sign straight into your Apple Music account in-app — no external wrapper, Docker, QEMU, or `ffmpeg` needed. See [docs/install.md](docs/install.md#the-desktop-app).
 

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,6 +85,60 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 	next := open()
 	if a, b := src.signal(current).Bitrate, src.signal(next).Bitrate; a != 256000 || b != 64000 {
 		t.Fatalf("next copy changed current bitrate: got %d and %d", a, b)
+	}
+}
+
+func TestPrepareDownloadedFLACOffline(t *testing.T) {
+	t.Parallel()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg required to generate a local FLAC")
+	}
+	dir := t.TempDir()
+	flacPath := filepath.Join(dir, "song.flac")
+	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi",
+		"-i", "sine=frequency=440:sample_rate=96000:duration=1", "-ac", "2",
+		"-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24",
+		"-metadata", "REPLAYGAIN_TRACK_GAIN=-7.50 dB",
+		"-metadata", "REPLAYGAIN_TRACK_PEAK=0.950000",
+		flacPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate FLAC: %v: %s", err, out)
+	}
+	badFLAC := filepath.Join(dir, "broken.flac")
+	if err := os.WriteFile(badFLAC, []byte("fLaCnot-a-valid-stream"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"", "other-login"} {
+		src := newSource(t.Context(), playeripc.Start{
+			Scope: scope, Cache: t.TempDir(),
+			Files: map[string][]string{"123": {badFLAC, flacPath}, "456": {badFLAC}},
+		})
+		engine := player.NewEngine(player.Events{}, player.WithAudioStore(src))
+		engine.SetHTTPClient(src.HTTPClient())
+		defer engine.Close()
+		req := playback.Request{ID: "123", Kind: playback.KindCatalog, Ahead: true}
+		for _, stream := range []playeripc.Stream{
+			{}, {Level: "high", Policy: "stable"}, {Level: "hires", Policy: "strict", Atmos: "speakers"},
+		} {
+			req.Quality, req.Policy = stream.Rendition()
+			h, err := engine.PrepareSong(t.Context(), t.Context(), src, "first", req)
+			if err != nil {
+				t.Fatalf("local FLAC lost precedence with %v, %q: %v", stream, scope, err)
+			}
+			if h.Format.Codec != "flac" || h.Format.SampleRate != 96000 || h.Format.BitDepth != 24 {
+				h.Close()
+				t.Fatalf("unexpected local FLAC format: %+v", h.Format)
+			}
+			if math.Abs(h.Info.Gain-(-5.50)) > 1e-6 || math.Abs(h.Info.Peak-0.95) > 1e-6 {
+				h.Close()
+				t.Fatalf("unexpected local FLAC ReplayGain->SoundCheck: gain=%v peak=%v", h.Info.Gain, h.Info.Peak)
+			}
+			h.Close()
+		}
+		req.ID = "456"
+		if _, err := engine.PrepareSong(t.Context(), t.Context(), src, "second", req); !errors.Is(err, errNoAccount) {
+			t.Fatalf("corrupt FLAC should fall through to resolver, got %v", err)
+		}
 	}
 }
 

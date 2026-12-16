@@ -18,7 +18,7 @@ func PlayerHelp() string {
 	return pickLang("Play downloads first, then stream with your subscription.", "优先播放已下载的歌曲，其余使用订阅在线播放。", "優先播放已下載的歌曲，其餘使用訂閱串流播放。", "ダウンロード済みの曲を優先し、他の曲はサブスクリプションで再生します。")
 }
 func PlayerLocalOnly() string {
-	return pickLang("Available when this app runs the local library.", "仅在桌面应用直接管理本机资料库时可用。", "只在桌面應用程式直接管理本機資料庫時可用。", "デスクトップアプリでローカルライブラリを管理する場合に利用できます。")
+	return pickLang("Connect to a library to enable playback.", "连接到资料库后即可启用播放。", "連線到資料庫後即可啟用播放。", "ライブラリに接続すると再生を利用できます。")
 }
 func PlayerSoundCheck() string {
 	return pickLang("Sound Check", "音量平衡", "音量平衡", "音量を自動調整")
