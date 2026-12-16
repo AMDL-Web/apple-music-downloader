@@ -82,3 +82,28 @@ func (c *Client) ThemeAssetURL(assetIDOrPath string) string {
 	}
 	return c.base + themes.AssetURL(s)
 }
+
+// FetchThemeAssetBytes downloads raw image bytes from rawURL using c's HTTP
+// transport (working across native in-process, remote HTTP, demo, and js/wasm).
+func (c *Client) FetchThemeAssetBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.api.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, themes.MaxAssetBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > themes.MaxAssetBytes {
+		return nil, fmt.Errorf("image exceeds %d bytes", themes.MaxAssetBytes)
+	}
+	return raw, nil
+}
