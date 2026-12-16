@@ -381,6 +381,7 @@ func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
 	}
 
 	tt := ui.NewTester(func() {
+		ui.Current().SetThemes(lightThemeRef, darkThemeRef)
 		ui.Column().Style(style.Width(720), style.Padding(16)).Children(func() {
 			ui.Column().Key("fields-Network").Style(
 				style.Width(style.Fill),

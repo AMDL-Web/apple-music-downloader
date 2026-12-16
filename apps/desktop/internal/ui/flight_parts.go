@@ -38,11 +38,20 @@ func (a *App) flyPanel(el ui.Element) {
 	el.Style(
 		style.Background(func() style.Color {
 			_ = a.sig.fly.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
 			if !f.moving || f.growing() {
 				return detailGround()
 			}
+			dark := a.isDark(c)
+			if ThemeHasWallpaper(a.activeThemeDef()) {
+				// Ease the translucent detail glass smoothly across the screen
+				// handoff so shared-stage wallpaper flights never flash opaque
+				// ground or pop a separate frosted box.
+				return resolveColorFor(c, detailGround(), dark).Alpha(smoothstep(0.15, 0.85, f.cross()))
+			}
 			shown := f.groundShown()
-			return mixResolved(adaptiveInk.Ground, detailGround(), f.light(), a.isDark(c)).Alpha(shown)
+			return mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark).Alpha(shown)
 		}),
 		style.BorderColor(func() style.Color {
 			_ = a.sig.fly.Get()

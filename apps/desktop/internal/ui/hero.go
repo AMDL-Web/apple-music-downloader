@@ -215,7 +215,7 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 								if artistHot.Get() {
 									return t
 								}
-								return mixResolved(t, metaCol(), 0.4, a.isDark(c))
+								return mixResolvedFor(c, t, metaCol(), 0.4, a.isDark(c))
 							}
 							btn := ui.ButtonBase().Key("artist-btn").Style(
 								style.Radius(radiusInner), style.Cursor(style.CursorPointer),
@@ -238,7 +238,7 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 							})
 						} else {
 							c := ui.Current()
-							artistCol := func() style.Color { return mixResolved(titleCol(), metaCol(), 0.4, a.isDark(c)) }
+							artistCol := func() style.Color { return mixResolvedFor(c, titleCol(), metaCol(), 0.4, a.isDark(c)) }
 							artistEl := ui.Text(ak.name).Key("artist:"+ak.name).Style(
 								style.FontSize(heroArtist),
 								style.TextColor(artistCol),

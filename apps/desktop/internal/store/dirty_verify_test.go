@@ -95,6 +95,7 @@ func domainFingerprints(s *Store) map[DirtyDomain]string {
 		DirtyHooks:    fmt.Sprintf("hooks=%s tests=%s", mustJSON(s.Server.Hooks), mustJSON(s.HookTests)),
 		DirtyNotice:   fmt.Sprintf("%q:%v:%d", s.Notice.Text, s.Notice.Error, s.Notice.At.UnixNano()),
 		DirtyActivity: fmt.Sprintf("total=%d", actLen),
+		DirtyThemes:   fmt.Sprintf("loaded=%v loading=%v saving=%v up=%v err=%q active=%+v custom=%d rev=%d", s.Themes.Loaded, s.Themes.Loading, s.Themes.Saving, s.Themes.Uploading, s.Themes.Err, s.Themes.Active, len(s.Themes.Custom), s.Themes.Rev),
 	}
 }
 
@@ -134,6 +135,8 @@ func domainName(d DirtyDomain) string {
 		return "DirtyNotice"
 	case DirtyActivity:
 		return "DirtyActivity"
+	case DirtyThemes:
+		return "DirtyThemes"
 	default:
 		return fmt.Sprintf("Dirty(%#x)", uint32(d))
 	}

@@ -188,6 +188,7 @@ type Store struct {
 	DeviceSlots DeviceSlotsState
 	// Upgrades holds backend-hosted major-upgrade migration tools.
 	Upgrades UpgradesState
+	Themes   ThemesState
 	// accountOps counts the account changes waiting for their answer.
 	accountOps int
 	// A poll started before a completed account change cannot publish its
@@ -289,6 +290,7 @@ func (s *Store) reset() {
 	s.AccountSubs = map[string]AccountSubState{}
 	s.DeviceSlots = DeviceSlotsState{}
 	s.Upgrades = UpgradesState{}
+	s.Themes = defaultThemesState()
 	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive = time.Time{}, false, false, 0, false
 	s.Records.reset()
 	s.Queue.reset()
@@ -360,6 +362,7 @@ func (s *Store) Connect(c *client.Client) {
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
+	s.LoadThemes()
 	go func() {
 		batcher := newSSEBatcher[decodedFeedMsg](sseCoalesceInterval, func(batch []decodedFeedMsg) {
 			s.postIf(ctx, func() {

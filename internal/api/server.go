@@ -69,6 +69,9 @@ type Deps struct {
 	// Upgrades hosts optional post-backend major-upgrade migration tools
 	// (/api/v1/system/upgrades*). Optional: nil answers an empty list.
 	Upgrades UpgradeService
+	// Themes persists synced custom themes and uploaded wallpaper assets
+	// (/api/v1/themes*). Optional: nil answers 503 feature_unavailable.
+	Themes ThemesService
 	// AccountStorefront is the default account's storefront
 	// (internal/media#Downloader.AccountStorefront): POST /lookup reads a
 	// song, album or playlist whose storefront no account serves there, as
@@ -104,6 +107,7 @@ type Server struct {
 	hooks             HooksService
 	restart           func()
 	upgrades          UpgradeService
+	themes            ThemesService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -163,6 +167,7 @@ func New(deps Deps) (*Server, error) {
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks,
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
+		themes:          deps.Themes,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
 		mediaCDNAuto:    newMediaCDNAuto(),
@@ -213,6 +218,12 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/dismiss", h(s.dismissUpgrade)},
 		{http.MethodGet, "/api/v1/system/wasm", h(s.wasmConsoleStatus)},
 		{http.MethodPost, "/api/v1/system/wasm/install", h(s.installWASMConsole)},
+		{http.MethodGet, "/api/v1/themes", h(s.listThemes)},
+		{http.MethodPut, "/api/v1/themes/active", h(s.setActiveTheme)},
+		{http.MethodPost, "/api/v1/themes/assets", h(s.uploadThemeAsset)},
+		{http.MethodGet, "/api/v1/themes/assets/{asset_id}", h(s.getThemeAsset)},
+		{http.MethodPut, "/api/v1/themes/{id}", h(s.putTheme)},
+		{http.MethodDelete, "/api/v1/themes/{id}", h(s.deleteTheme)},
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},

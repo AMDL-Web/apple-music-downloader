@@ -95,7 +95,7 @@ func (a *App) prepareQueueReturn() bool {
 		return false
 	}
 	if key != f.from {
-		f.from, f.grow = key, growsFrom(key)
+		f.from, f.grow = key, a.growsFromPage(key)
 		f.pick, f.growFrom, f.growRadius = ui.Rect{}, ui.Rect{}, 0
 		f.card = flightSrc{}
 	}

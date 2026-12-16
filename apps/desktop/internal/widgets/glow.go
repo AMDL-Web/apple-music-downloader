@@ -22,11 +22,7 @@ func finishBackdrop(c vec4, pixel vec2) vec4 {
 }
 `
 
-// Keep both Gaussian discs in one pass. Drawing two translucent gradients
-// separately would round the first disc before mixing in the second.
-var glow = MustCompileBackdrop(`package main
-
-var Ground vec4
+const glowDiscs = `
 var Light vec4
 var Deep vec4
 
@@ -49,11 +45,42 @@ func cover(p vec2, disc vec3) float {
 	}
 	return 0.5 * e
 }
+`
 
+// Keep both Gaussian discs in one pass. Drawing two translucent gradients
+// separately would round the first disc before mixing in the second.
+var glow = shader.MustCompile(`package main
+
+var Ground vec4
+` + glowDiscs + `
 func Fragment(dst vec4, pos vec2) vec4 {
+	la := Light.a * cover(pos, LightDisc)
+	da := Deep.a * cover(pos, DeepDisc)
 	c := Ground.rgb
-	c = mix(c, Light.rgb, Light.a*cover(pos, LightDisc))
-	c = mix(c, Deep.rgb, Deep.a*cover(pos, DeepDisc))
+	c = mix(c, Light.rgb, la)
+	c = mix(c, Deep.rgb, da)
+	return finishBackdrop(vec4(c, 1), dst.xy)
+}
+` + backdropOutput)
+
+// glowOverBackdrop blends the Gaussian discs directly onto the wallpaper
+// backdrop in float32 before a single dithered 8-bit quantization, preventing
+// translucent 8-bit alpha contour rings over dark or busy wallpapers.
+var glowOverBackdrop = MustCompileBackdrop(`package main
+` + glowDiscs + `
+func Fragment(dst vec4, pos vec2) vec4 {
+	la := Light.a * cover(pos, LightDisc)
+	da := Deep.a * cover(pos, DeepDisc)
+	bg := backdropAt(pos)
+	if bg.a < 1 {
+		rgb := Light.rgb * la
+		a := la
+		rgb = Deep.rgb * da + rgb * (1.0 - da)
+		a = da + a * (1.0 - da)
+		return finishBackdrop(vec4(rgb, a), dst.xy)
+	}
+	c := mix(bg.rgb, Light.rgb, la)
+	c = mix(c, Deep.rgb, da)
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
 `)
@@ -65,6 +92,12 @@ var (
 	glowLightDisc = glow.Uniform("LightDisc")
 	glowDeepDisc  = glow.Uniform("DeepDisc")
 	glowSigma     = glow.Uniform("Sigma")
+
+	glowBGLLight     = glowOverBackdrop.Uniform("Light")
+	glowBGLDeep      = glowOverBackdrop.Uniform("Deep")
+	glowBGLLightDisc = glowOverBackdrop.Uniform("LightDisc")
+	glowBGLDeepDisc  = glowOverBackdrop.Uniform("DeepDisc")
+	glowBGLSigma     = glowOverBackdrop.Uniform("Sigma")
 )
 
 // The discs, as the backdrop has always drawn them: the light one's center
@@ -88,6 +121,19 @@ func (b *backdropPaint) drawGlow() func(*ui.Painter, ui.Rect) {
 		v.Color(glowGround, b.ground).Color(glowLight, b.light).Color(glowDeep, b.deep)
 		v.Vec3(glowDeepDisc, r.W-deepRight, deepY, deepR)
 		glow.Draw(p, r, shader.Options{Values: v})
+	}
+}
+
+func (b *backdropPaint) drawGlowOverBackdrop() func(*ui.Painter, ui.Rect) {
+	v := glowOverBackdrop.NewValues()
+	v.Vec3(glowBGLLightDisc, lightX, lightY, lightR).Float(glowBGLSigma, glowSigmaDIPs)
+	return func(p *ui.Painter, r ui.Rect) {
+		if b.flat || (b.light.A == 0 && b.deep.A == 0) {
+			return
+		}
+		v.Color(glowBGLLight, b.light).Color(glowBGLDeep, b.deep)
+		v.Vec3(glowBGLDeepDisc, r.W-deepRight, deepY, deepR)
+		glowOverBackdrop.Draw(p, r, shader.Options{Values: v})
 	}
 }
 

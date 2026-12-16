@@ -577,6 +577,44 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 	})
 }
 
+// FetchBytes returns raw encoded image bytes for template at px pixels,
+// checking the disk cache first and falling back to c.download through the
+// cache's HTTP transport. Safe to call from background goroutines.
+func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte, error) {
+	if c == nil || template == "" {
+		return nil, fmt.Errorf("artwork: empty template")
+	}
+	want := bucket(px)
+	u := URL(template, want)
+	if data, ok := c.disk.get(keyOf(u)); ok && len(data) > 0 {
+		return data, nil
+	}
+	if strings.Contains(template, "{w}") {
+		for _, alt := range []int{256, 512, 128, 768} {
+			if data, ok := c.disk.get(keyOf(URL(template, alt))); ok && len(data) > 0 {
+				return data, nil
+			}
+		}
+	}
+	data, status, err := c.download(ctx, u)
+	if err != nil {
+		if refused(status) && strings.Contains(template, "{w}") {
+			for _, alt := range fallbackPx {
+				if alt >= want {
+					continue
+				}
+				if d, _, ferr := c.download(ctx, URL(template, alt)); ferr == nil && len(d) > 0 {
+					c.disk.put(keyOf(u), d)
+					return d, nil
+				}
+			}
+		}
+		return nil, err
+	}
+	c.disk.put(keyOf(u), data)
+	return data, nil
+}
+
 // loadSized loads the cover at its size, or, when the CDN refuses that size,
 // at the next smaller one that it serves.
 func (c *Cache) loadSized(ctx context.Context, template string, want int) (ui.ImageSource, int, error) {
