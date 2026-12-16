@@ -1372,5 +1372,7 @@
   "ruleBundleItemFallback": "规则 {index}",
   "ruleBundleItemValid": "有效",
   "ruleBundleChainTests": "串联测试",
-  "ruleImportedCount": "已导入 {count} 条规则"
+  "ruleImportedCount": "已导入 {count} 条规则",
+  "ruleDuplicateEntry": "操作 {index} 存在重复键：{key}",
+  "ruleListJSONOnly": "含分号或首尾空格，请在 JSON 模式编辑"
 }

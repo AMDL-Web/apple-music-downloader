@@ -386,3 +386,25 @@ test('formatRuleFixPrompt preserves verbatim diff and wraps current JSON without
   assert.equal(formatRuleFixPrompt(fenced, diff), prompt);
   assert.equal(formatRuleFixPrompt('', diff), diff);
 });
+
+test('visual roundtrip preserves lossy condition values and __proto__ map keys', () => {
+  const doc = {
+    version: 1,
+    name: 'Edge cases',
+    match: 'all',
+    conditions: [{ field: 'genre', op: 'in', values: ['A;B', '  C '] }],
+    actions: [{
+      processor: 'map',
+      params: { field: 'genre', apply_to: 'tags', case_sensitive: 'true' },
+      entries: Object.assign(Object.create(null), { ['__proto__']: 'safe', Pop: '流行' }),
+    }],
+  };
+  const draft = visualDraft(doc, catalog);
+  const out = visualDocument(draft);
+  assert.deepEqual(out.conditions, [{ field: 'genre', op: 'in', values: ['A;B', '  C '] }]);
+  assert.equal(Object.hasOwn(out.actions[0].entries, '__proto__'), true);
+  assert.equal(out.actions[0].entries['__proto__'], 'safe');
+  assert.equal(out.actions[0].entries.Pop, '流行');
+  const roundtripped = JSON.parse(JSON.stringify(out));
+  assert.equal(Object.hasOwn(roundtripped.actions[0].entries, '__proto__'), true);
+});

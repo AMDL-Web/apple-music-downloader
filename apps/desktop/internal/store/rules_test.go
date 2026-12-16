@@ -59,4 +59,25 @@ func TestStoreRuleSamplesAndImportRules(t *testing.T) {
 	if len(s.Server.Rules.Rules) != 2 {
 		t.Fatalf("Server.Rules not updated after ImportRules: %+v", s.Server.Rules.Rules)
 	}
+
+	// Concurrent imports must each invoke their callback and retain all added rules.
+	const singleA = `{"version":1,"name":"Concurrent A","actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}`
+	const singleB = `{"version":1,"name":"Concurrent B","actions":[{"processor":"remove_tag","params":{"tag_key":"PUBLISHER"}}]}`
+	callbacks := 0
+	s.ImportRules(singleA, func(rules []client.Rule, reason string) {
+		if reason != "" || len(rules) != 1 {
+			t.Errorf("concurrent import A: err=%q len=%d", reason, len(rules))
+		}
+		callbacks++
+	})
+	s.ImportRules(singleB, func(rules []client.Rule, reason string) {
+		if reason != "" || len(rules) != 1 {
+			t.Errorf("concurrent import B: err=%q len=%d", reason, len(rules))
+		}
+		callbacks++
+	})
+	th.Until(func() bool { return callbacks == 2 })
+	if len(s.Server.Rules.Rules) != 4 {
+		t.Fatalf("concurrent imports dropped rules: callbacks=%d store=%d", callbacks, len(s.Server.Rules.Rules))
+	}
 }

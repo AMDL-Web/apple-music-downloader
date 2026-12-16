@@ -148,35 +148,48 @@ func parseConditionValues(raw string) []string {
 	return out
 }
 
+func hasLossyConditionValues(values []string) bool {
+	for _, v := range values {
+		if strings.Contains(v, ";") || strings.TrimSpace(v) != v {
+			return true
+		}
+	}
+	return false
+}
+
 func formatConditionValues(values []string) string {
 	var out []string
 	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" && !slices.Contains(out, s) {
-			out = append(out, s)
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
 		}
 	}
 	return strings.Join(out, "; ")
 }
 
-func syncConditionForOp(c *outputrule.Condition, listText *string, prevType, prevOp, nextType string) {
+func syncConditionForOp(c *outputrule.Condition, listText *string, listDirty *bool, prevType, prevOp, nextType string) {
 	switch {
 	case isNoValueConditionOp(c.Op):
 		c.Value = ""
 		c.Values = nil
 		*listText = ""
+		*listDirty = false
 	case nextType == "bool" && c.Op == "eq":
 		c.Value = "true"
 		c.Values = nil
 		*listText = ""
+		*listDirty = false
 	case isListConditionOp(c.Op):
 		c.Value = ""
 		if !isListConditionOp(prevOp) || prevType == "bool" {
 			c.Values = nil
 			*listText = ""
+			*listDirty = false
 		}
 	default:
 		c.Values = nil
 		*listText = ""
+		*listDirty = false
 		if isListConditionOp(prevOp) || prevType == "bool" {
 			c.Value = ""
 		}
@@ -229,6 +242,7 @@ func (a *App) ruleConditions(d *ruleSheet) {
 		button(buttonPlain, locales.RuleAddCondition(), icPlus).Key("rule-add-condition").OnClick(func() {
 			d.conditions = append(d.conditions, outputrule.Condition{Field: "album", Op: "contains"})
 			d.condListText = append(d.condListText, "")
+			d.condListDirty = append(d.condListDirty, false)
 			a.rebuildRule(d)
 		})
 	})
@@ -251,13 +265,13 @@ func (a *App) ruleConditions(d *ruleSheet) {
 				if !slices.Contains(nextAllowed, c.Op) {
 					c.Op = nextAllowed[0]
 				}
-				syncConditionForOp(c, &d.condListText[i], prevType, prevOp, nextType)
+				syncConditionForOp(c, &d.condListText[i], &d.condListDirty[i], prevType, prevOp, nextType)
 				a.rebuildRule(d)
 			}).Style(style.Width(205), style.NoShrink(true))
 			ruleSelect(key+"-op", locales.RuleFieldMatchMode(), c.Op, ops, ruleConditionLabel, func(v string) {
 				prevOp := c.Op
 				c.Op = v
-				syncConditionForOp(c, &d.condListText[i], fieldType, prevOp, fieldType)
+				syncConditionForOp(c, &d.condListText[i], &d.condListDirty[i], fieldType, prevOp, fieldType)
 				a.rebuildRule(d)
 			}).Style(style.Width(152), style.NoShrink(true))
 			switch {
@@ -272,17 +286,25 @@ func (a *App) ruleConditions(d *ruleSheet) {
 				in.ReadOnly(true)
 				in.Style(style.TextColor(adaptiveInk.Muted))
 			case isListConditionOp(c.Op):
+				lossy := !d.condListDirty[i] && hasLossyConditionValues(c.Values)
 				val := ui.NewSignal(d.condListText[i])
 				box, in := fieldBox(key+"-value", val, "Pop; J-Pop", true)
 				box.Style(style.Shrink(1), style.MinWidth(0))
 				in.Label(locales.RuleFieldValue())
-				in.OnChange(func() {
-					raw := val.Peek()
-					d.condListText[i] = raw
-					c.Values = parseConditionValues(raw)
-					c.Value = ""
-					a.ruleFormChanged(d)
-				})
+				if lossy {
+					in.ReadOnly(true)
+					in.Style(style.TextColor(adaptiveInk.Muted))
+					box.Tooltip(locales.RuleListJSONOnly())
+				} else {
+					in.OnChange(func() {
+						raw := val.Peek()
+						d.condListText[i] = raw
+						d.condListDirty[i] = true
+						c.Values = parseConditionValues(raw)
+						c.Value = ""
+						a.ruleFormChanged(d)
+					})
+				}
 			default:
 				val := ui.NewSignal(c.Value)
 				box, in := fieldBox(key+"-value", val, locales.RuleFieldValue(), true)
@@ -296,6 +318,7 @@ func (a *App) ruleConditions(d *ruleSheet) {
 			ruleIcon(key+"-remove", fmt.Sprintf("%s · %s %d", locales.ActionRemove(), locales.RuleConditions(), i+1), icMinus, false, func() {
 				d.conditions = slices.Delete(d.conditions, i, i+1)
 				d.condListText = slices.Delete(d.condListText, i, i+1)
+				d.condListDirty = slices.Delete(d.condListDirty, i, i+1)
 				a.rebuildRule(d)
 			})
 		})

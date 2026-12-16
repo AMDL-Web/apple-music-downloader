@@ -3882,5 +3882,17 @@
         "type": "int"
       }
     }
-  }
+  },
+  "ruleDuplicateEntry": "Action {index} has a duplicate key: {key}",
+  "@ruleDuplicateEntry": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      },
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "ruleListJSONOnly": "Contains semicolons or edge spaces — edit in JSON mode"
 }

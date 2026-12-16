@@ -1372,5 +1372,7 @@
   "ruleBundleItemFallback": "ルール {index}",
   "ruleBundleItemValid": "有効",
   "ruleBundleChainTests": "連鎖テスト",
-  "ruleImportedCount": "{count} 件のルールを読み込みました"
+  "ruleImportedCount": "{count} 件のルールを読み込みました",
+  "ruleDuplicateEntry": "操作 {index} に重複キーがあります: {key}",
+  "ruleListJSONOnly": "セミコロンや前後空白を含むため JSON で編集"
 }

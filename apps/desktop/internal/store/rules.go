@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 
 	"amdl/apps/desktop/locales"
@@ -191,16 +192,18 @@ func (s *Store) RuleSamples(done func([]client.RuleSample, string)) {
 
 // ImportRules appends rules from a single rule or multi-rule bundle JSON
 // document, calling done on the UI thread with the added rules or error reason.
+// Each import gets its own write slot so concurrent imports never drop results.
 func (s *Store) ImportRules(document string, done func(added []client.Rule, reason string)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		return
 	}
-	seq := s.beginRuleWrite("__import__")
+	writeKey := fmt.Sprintf("__import__:%d", s.ruleRevision+1)
+	seq := s.beginRuleWrite(writeKey)
 	go func() {
 		added, err := c.ImportRules(ctx, document)
 		s.postIf(ctx, func() {
-			if !s.finishRuleWrite("__import__", seq) {
+			if !s.finishRuleWrite(writeKey, seq) {
 				s.reconcileRulesAfterWrite(err != nil)
 				return
 			}
@@ -217,7 +220,13 @@ func (s *Store) ImportRules(document string, done func(added []client.Rule, reas
 				s.Server.Rules = rs
 			}
 			s.Server.RulesErr = ""
-			rs.Rules = append(rs.Rules, added.Rules...)
+			for _, r := range added.Rules {
+				if i := slices.IndexFunc(rs.Rules, func(x client.Rule) bool { return x.ID == r.ID }); i >= 0 {
+					rs.Rules[i] = r
+				} else {
+					rs.Rules = append(rs.Rules, r)
+				}
+			}
 			s.markDirty(DirtyRules | DirtyServer)
 			if done != nil {
 				done(added.Rules, "")

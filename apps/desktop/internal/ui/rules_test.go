@@ -870,3 +870,44 @@ func TestRuleCopyErrorsIncludesAIFixPrompt(t *testing.T) {
 	}
 	_ = a
 }
+
+func TestRuleVisualLosslessListsAndDuplicateMapKeys(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+
+	// Opening a rule with semicolons/edge-spaced condition values in Visual mode must keep them verbatim.
+	lossy := client.Rule{
+		ID:      "lossy",
+		Name:    "Lossy list",
+		Enabled: true,
+		Match:   "all",
+		Conditions: []outputrule.Condition{
+			{Field: "genre", Op: "in", Values: []string{"A;B", "  C "}},
+		},
+		Actions: []outputrule.Action{
+			{
+				Processor: outputrule.ProcessorMap,
+				Params:    map[string]string{"field": "genre", "apply_to": outputrule.ApplyTags, "case_sensitive": "false"},
+				Entries:   map[string]string{"Pop": "流行"},
+			},
+		},
+	}
+	a.openRuleSheet(&lossy, "")
+	tt.Frame()
+	if got := a.ruleAsk.draft().Conditions[0].Values; !slices.Equal(got, []string{"A;B", "  C "}) {
+		t.Fatalf("visual roundtrip corrupted condition values: %q", got)
+	}
+
+	// Duplicate case-insensitive map keys must be caught locally before submit.
+	a.ruleAsk.actionMeta[0].entries = []ruleMapEntry{
+		{From: "Pop", To: "流行"},
+		{From: "pop", To: "流行2"},
+	}
+	a.Sync()
+	tt.Frame()
+	if v := a.ruleAsk.validate(); !v.empty || v.summary.status != locales.RuleDuplicateEntry("1", "pop") {
+		t.Fatalf("duplicate map key was not blocked locally: %+v", v.summary)
+	}
+	clickRule(t, tt, "Cancel")
+}

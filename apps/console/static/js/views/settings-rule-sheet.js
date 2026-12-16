@@ -18,6 +18,7 @@ import {
   formatConditionValues,
   formatRuleFixPrompt,
   insertRuleStep,
+  isLossyConditionValues,
   opsForField,
   orderRuleSteps,
   parseMultiChoice,
@@ -358,7 +359,9 @@ function RuleReport({ report, source, editing, rules, empty }) {
     if (!doc) return;
     const ac = new AbortController();
     const draft = { ...ruleBody(doc), id: editing?.id || '', enabled: true };
-    const body = selectedSample ? { ...selectedSample, draft_rule: draft, isolated } : { draft_rule: draft, isolated };
+    const body = selectedSample
+      ? { ...selectedSample, exact_sample: true, draft_rule: draft, isolated }
+      : { draft_rule: draft, isolated };
     const settle = (values) => {
       if (!ac.signal.aborted) setPrevious({ doc, isolated, dependencies, selectedSample, ...values });
     };
@@ -420,6 +423,14 @@ function incompleteAction(steps) {
       if (!nonEmpty.length) return `Action ${i + 1} needs at least one mapping entry`;
       if (nonEmpty.some((r) => !String(r?.from ?? '') || !String(r?.to ?? ''))) {
         return `Action ${i + 1} needs both From and To for each entry`;
+      }
+      const seen = new Set();
+      const caseInsensitive = params?.case_sensitive === 'false';
+      for (const r of nonEmpty) {
+        const from = String(r.from);
+        const key = caseInsensitive ? from.toLowerCase() : from;
+        if (seen.has(key)) return `Action ${i + 1} has a duplicate mapping key "${from}"`;
+        seen.add(key);
       }
     }
   }
@@ -576,6 +587,7 @@ function RuleConditions({ draft, catalog, set }) {
       const ops = allowedOps.includes(c.op) ? allowedOps : [...allowedOps, c.op];
       const noValue = NO_VALUE_OPS.has(c.op);
       const listValue = LIST_VALUE_OPS.has(c.op);
+      const lossyList = listValue && isLossyConditionValues(c.values);
       const lockedBool = type === 'bool' && c.op === 'eq';
       return html`<div key=${i} class="rule-condition">
         <select class="select" aria-label=${`Condition ${i + 1} field`} value=${c.field} onChange=${(e) => change(i, { field: e.currentTarget.value })}>
@@ -591,8 +603,10 @@ function RuleConditions({ draft, catalog, set }) {
             : listValue
               ? html`<input class="field-input" aria-label=${`Condition ${i + 1} value`}
                   value=${c.valuesText ?? formatConditionValues(c.values)} placeholder="Pop; J-Pop"
+                  readOnly=${lossyList}
+                  title=${lossyList ? 'Values contain ";" or surrounding spaces — edit in JSON mode' : undefined}
                   autocomplete="off" spellcheck="false"
-                  onInput=${(e) => change(i, { valuesText: e.currentTarget.value })} />`
+                  onInput=${(e) => !lossyList && change(i, { valuesText: e.currentTarget.value })} />`
               : html`<input class="field-input" aria-label=${`Condition ${i + 1} value`}
                   value=${c.value || ''} placeholder="Value" autocomplete="off" spellcheck="false"
                   onInput=${(e) => change(i, { value: e.currentTarget.value })} />`}

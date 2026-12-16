@@ -100,6 +100,24 @@ export function toggleMultiChoice(value, choice, allChoices = []) {
   return order.filter((c) => active.has(c)).join(',');
 }
 
+/** Reports whether raw condition list values contain delimiters or edge spaces that cannot round-trip via semicolon text. */
+export function isLossyConditionValues(values) {
+  return Array.isArray(values) && values.some((v) => {
+    const s = String(v ?? '');
+    return s.includes(';') || s !== s.trim();
+  });
+}
+
+function preserveConditionValues(raw) {
+  if (!Array.isArray(raw)) return parseConditionValues(raw);
+  const out = [];
+  for (const item of raw) {
+    const s = String(item ?? '');
+    if (s !== '' && !out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
 /** Parses a semicolon-separated string or array into deduplicated non-empty condition values. */
 export function parseConditionValues(raw) {
   const items = Array.isArray(raw) ? raw : raw ? String(raw).split(';') : [];
@@ -113,7 +131,7 @@ export function parseConditionValues(raw) {
 
 /** Formats condition values for the single-line editor input. */
 export function formatConditionValues(values) {
-  return parseConditionValues(values).join('; ');
+  return (Array.isArray(values) ? preserveConditionValues(values) : parseConditionValues(values)).join('; ');
 }
 
 /** Catalog type ("text" | "number" | "bool" | "list") for a condition field. */
@@ -149,10 +167,14 @@ export function updateCondition(condition, patch, catalog) {
       return { field: nextField, op: nextOp, values: parseConditionValues(patch.valuesText), valuesText: patch.valuesText };
     }
     if (patch.values !== undefined) {
-      const values = parseConditionValues(patch.values);
+      const values = preserveConditionValues(patch.values);
       return { field: nextField, op: nextOp, values, valuesText: formatConditionValues(values) };
     }
     if (LIST_VALUE_OPS.has(condition.op) && (!fieldChanged || prevType !== 'bool')) {
+      if (isLossyConditionValues(condition.values) && (condition.valuesText === undefined || condition.valuesText === formatConditionValues(condition.values))) {
+        const values = preserveConditionValues(condition.values);
+        return { field: nextField, op: nextOp, values, valuesText: formatConditionValues(values) };
+      }
       const values = parseConditionValues(condition.valuesText ?? condition.values);
       return { field: nextField, op: nextOp, values, valuesText: condition.valuesText ?? formatConditionValues(values) };
     }
@@ -348,12 +370,13 @@ function hydrateEntries(raw) {
 
 function serializeEntries(entries) {
   const out = {};
+  const put = (k, v) => Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true });
   if (Array.isArray(entries)) {
     for (const row of entries) {
       const from = String(row?.from ?? '');
       const to = String(row?.to ?? '');
       if (from === '' && to === '') continue;
-      out[from] = to;
+      put(from, to);
     }
     return out;
   }
@@ -361,7 +384,7 @@ function serializeEntries(entries) {
     for (const [k, v] of Object.entries(entries)) {
       const to = String(v ?? '');
       if (k === '' && to === '') continue;
-      out[k] = to;
+      put(k, to);
     }
   }
   return out;
@@ -370,7 +393,7 @@ function serializeEntries(entries) {
 function hydrateCondition(c) {
   if (NO_VALUE_OPS.has(c.op)) return { field: c.field, op: c.op };
   if (LIST_VALUE_OPS.has(c.op)) {
-    const values = parseConditionValues(c.values);
+    const values = preserveConditionValues(c.values);
     return { field: c.field, op: c.op, values, valuesText: formatConditionValues(values) };
   }
   return { field: c.field, op: c.op, value: c.value ?? '' };
@@ -435,9 +458,12 @@ export function visualDocument(draft) {
     const { field, op } = c;
     if (NO_VALUE_OPS.has(op)) return { field, op };
     if (LIST_VALUE_OPS.has(op)) {
+      if (isLossyConditionValues(c.values) && (c.valuesText === undefined || c.valuesText === formatConditionValues(c.values))) {
+        return { field, op, values: preserveConditionValues(c.values) };
+      }
       const values = c.valuesText !== undefined
         ? parseConditionValues(c.valuesText)
-        : parseConditionValues(c.values !== undefined ? c.values : c.value);
+        : Array.isArray(c.values) ? preserveConditionValues(c.values) : parseConditionValues(c.value);
       return { field, op, values };
     }
     return { field, op, value: c.value ?? '' };

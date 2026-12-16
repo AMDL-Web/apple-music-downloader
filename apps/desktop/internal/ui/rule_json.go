@@ -229,6 +229,8 @@ func (d *ruleSheet) validate() *ruleValidation {
 			}
 			if p.HasEntries {
 				nonEmpty := 0
+				seen := make(map[string]struct{}, len(d.actionMeta[i].entries))
+				caseInsensitive := action.Params["case_sensitive"] == "false"
 				for _, row := range d.actionMeta[i].entries {
 					if row.From == "" && row.To == "" {
 						continue
@@ -237,6 +239,14 @@ func (d *ruleSheet) validate() *ruleValidation {
 					if row.From == "" || row.To == "" {
 						return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleIncompleteEntry(fmt.Sprint(i + 1))}}
 					}
+					key := row.From
+					if caseInsensitive {
+						key = strings.ToLower(key)
+					}
+					if _, dup := seen[key]; dup {
+						return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleDuplicateEntry(fmt.Sprint(i+1), row.From)}}
+					}
+					seen[key] = struct{}{}
 				}
 				if nonEmpty == 0 {
 					return &ruleValidation{empty: true, summary: ruleCheckSummary{status: locales.RuleMissingEntries(fmt.Sprint(i + 1))}}

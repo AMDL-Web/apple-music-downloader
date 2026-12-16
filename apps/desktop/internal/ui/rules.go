@@ -68,30 +68,31 @@ type ruleActionState struct {
 
 // ruleSheet holds the state of the modal sheet that adds or edits a rule.
 type ruleSheet struct {
-	open         bool
-	editing      string
-	copyEnabled  *bool
-	picking      bool
-	name         string
-	nameSig      *ui.Signal[string]
-	match        string
-	conditions   []outputrule.Condition
-	condListText []string
-	actions      []outputrule.Action
-	actionMeta   []ruleActionState
-	tests        []outputrule.TestCase
-	samples      []client.RuleSample
-	sampleIdx    int
-	seed         string
-	jsonMode     bool
-	text         *ui.Signal[string]
-	allRules     bool
-	sourceName   string
-	notice       string
-	layout       int
-	busy         bool
-	since        time.Time
-	err          string
+	open          bool
+	editing       string
+	copyEnabled   *bool
+	picking       bool
+	name          string
+	nameSig       *ui.Signal[string]
+	match         string
+	conditions    []outputrule.Condition
+	condListText  []string
+	condListDirty []bool
+	actions       []outputrule.Action
+	actionMeta    []ruleActionState
+	tests         []outputrule.TestCase
+	samples       []client.RuleSample
+	sampleIdx     int
+	seed          string
+	jsonMode      bool
+	text          *ui.Signal[string]
+	allRules      bool
+	sourceName    string
+	notice        string
+	layout        int
+	busy          bool
+	since         time.Time
+	err           string
 }
 
 func hydrateMapEntries(raw map[string]string) []ruleMapEntry {
@@ -128,6 +129,11 @@ func (d *ruleSheet) ensureState() {
 			}
 		}
 		d.condListText = next
+	}
+	if len(d.condListDirty) != len(d.conditions) {
+		next := make([]bool, len(d.conditions))
+		copy(next, d.condListDirty)
+		d.condListDirty = next
 	}
 	if len(d.actionMeta) != len(d.actions) {
 		next := make([]ruleActionState, len(d.actions))
@@ -756,6 +762,7 @@ func (d *ruleSheet) load(r outputrule.Rule) {
 	}
 	d.conditions = r.Conditions
 	d.condListText = make([]string, len(r.Conditions))
+	d.condListDirty = make([]bool, len(r.Conditions))
 	for i, c := range r.Conditions {
 		if isListConditionOp(c.Op) {
 			d.condListText[i] = formatConditionValues(c.Values)
@@ -825,7 +832,7 @@ func (d *ruleSheet) draft() outputrule.Rule {
 			c.Values = nil
 		case isListConditionOp(c.Op):
 			c.Value = ""
-			if d.condListText[i] != "" {
+			if d.condListDirty[i] {
 				c.Values = parseConditionValues(d.condListText[i])
 			} else {
 				c.Values = slices.Clone(c.Values)
@@ -1110,6 +1117,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 		}
 		if d.sampleIdx >= 0 && d.sampleIdx < len(d.samples) {
 			in.Sample = d.samples[d.sampleIdx].Sample
+			in.ExactSample = true
 			out.customSample = true
 		}
 		res, err := outputrule.Preview(base, in)

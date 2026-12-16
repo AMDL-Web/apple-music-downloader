@@ -16500,3 +16500,27 @@ func RuleImportedCount(count int) string {
 func (msgs Messages) RuleImportedCount(count int) string {
 	return Catalog.Format(msgs.locale, "ruleImportedCount", map[string]any{"count": count})
 }
+
+// RuleDuplicateEntry says "Action {index} has a duplicate key: {key}"
+// in the language the app shows.
+func RuleDuplicateEntry(index string, key string) string {
+	return i18n.Say(func(l string) string { return In(l).RuleDuplicateEntry(index, key) })
+}
+
+// RuleDuplicateEntry says "Action {index} has a duplicate key: {key}"
+// in the language of msgs.
+func (msgs Messages) RuleDuplicateEntry(index string, key string) string {
+	return Catalog.Format(msgs.locale, "ruleDuplicateEntry", map[string]any{"index": index, "key": key})
+}
+
+// RuleListJSONOnly says "Contains semicolons or edge spaces — edit in JSON mode"
+// in the language the app shows.
+func RuleListJSONOnly() string {
+	return i18n.Say(func(l string) string { return In(l).RuleListJSONOnly() })
+}
+
+// RuleListJSONOnly says "Contains semicolons or edge spaces — edit in JSON mode"
+// in the language of msgs.
+func (msgs Messages) RuleListJSONOnly() string {
+	return Catalog.Format(msgs.locale, "ruleListJSONOnly", nil)
+}
