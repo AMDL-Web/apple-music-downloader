@@ -180,6 +180,9 @@ func normalizeParams(p Processor, params map[string]string) (map[string]string, 
 				return nil, fmt.Errorf("tag_key: %w", err)
 			}
 		}
+		if p.ID == ProcessorJoin && (f.Key == "max_items" || f.Key == "overflow") && val == "" {
+			continue
+		}
 		norm[f.Key] = val
 	}
 	return norm, nil
