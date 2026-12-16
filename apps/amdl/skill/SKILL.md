@@ -22,10 +22,10 @@ On the command line:
 
 ## Processing rules
 
-For processing rules, read list_rule_catalog and its ai_guide, include positive and negative tests, then call check_rule with the JSON text. Fix results[].differences until verified is true. Only with user approval, pass the same document to set_rule with a new id and create_only=true for imports, then read back list_rules.
+For processing rules, fetch the guide at guide_url from list_rule_catalog. Include positive and negative tests, then call check_rule with the JSON text. Fix results[].differences until verified is true. Only with user approval, pass the same document to set_rule with a new id and create_only=true for imports, then read back list_rules.
 
 - Use MCP `call_read` for discovery, checks and previews. Provide inline JSON text as `document`. Use `call_write` only for the approved save.
-- In the CLI, get `amdl rules catalog` for the schema, guide and presets. Run `amdl rules check --document @rule.json` locally. Use `-` for stdin or pass JSON directly. Exit 0 with `verified:false` means the document is valid but has no tests. Exit 1 with `rule_test_failed` includes expected and actual values on stdout. Exit 2 indicates invalid input.
+- In the CLI, get `amdl rules catalog` for the schema, guide URL and presets. Run `amdl rules check --document @rule.json` locally. Use `-` for stdin or pass JSON directly. Exit 0 with `verified:false` means the document is valid but has no tests. Exit 1 with `rule_test_failed` includes expected and actual values on stdout. Exit 2 indicates invalid input.
 - Use `amdl rules preview --isolated --draft-rule '<rule JSON>'` to preview a rule with the server's path and tag settings. A draft has `id` and `enabled` in place of the portable document's `version`. Omit `--isolated` to check interactions with saved rules.
 - After approval, `amdl rules set credits --document @rule.json --create-only` imports without overwriting an existing ID. Read it back with `amdl rules list`.
 

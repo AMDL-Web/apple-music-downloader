@@ -13,16 +13,21 @@ const pages = [
   ['Library', '#/library', (p) => p.getByRole('button', { name: 'Sync now' })],
   ['Settings', '#/settings', (p) => p.getByRole('link', { name: /^Server, Healthy/ })],
   ['Settings: Hooks', '#/settings?section=hooks', (p) => p.getByRole('switch', { name: 'jellyfin on' })],
-  ['Settings: Processing rules', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Strip album suffix' })],
-  ['Settings: Rule editor', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Preserve album name' }), async (page) => {
+  ['Settings: Processing rules', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Add rule' })],
+  ['Settings: Rule picker', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Add rule' }), async (page) => {
+    await expect(page.getByRole('dialog').getByRole('group', { name: 'Presets' })).toBeVisible();
+  }],
+  ['Settings: Rule editor', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Add rule' }), async (page) => {
     const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Preserve album name' }).click();
     await sheet.getByRole('button', { name: 'Add condition' }).click();
     await sheet.getByLabel('Condition 1 operator').selectOption('not_empty');
     await sheet.getByLabel('Add action').selectOption('artist_separator');
     await expect(sheet.getByText('Sample matches')).toBeVisible();
   }],
-  ['Settings: JSON checker', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Import JSON' }), async (page) => {
+  ['Settings: JSON checker', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Add rule' }), async (page) => {
     const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Import JSON' }).click();
     await sheet.getByLabel('Rule JSON').fill('{"version":2}');
     await expect(sheet.getByRole('button', { name: 'Copy errors' })).toBeVisible();
   }],

@@ -159,8 +159,11 @@ func TestRuleEditorRoundTrip(t *testing.T) {
 		if err != nil || !slices.Contains(catalog.ConditionFields, "artist_count") || !slices.Contains(catalog.ConditionOps, "gt") || !slices.Contains(catalog.TemplateFields, "artist_raw") {
 			t.Fatalf("incomplete editor catalog: %+v, %v", catalog, err)
 		}
-		if catalog.AIGuide == "" || catalog.GuideURL == "" || len(catalog.Schema) == 0 || len(catalog.Presets) == 0 {
+		if catalog.GuideURL == "" || len(catalog.Schema) == 0 || len(catalog.Presets) == 0 {
 			t.Fatal("missing rule document guide, schema or presets")
+		}
+		if !strings.HasSuffix(catalog.AIGuide, catalog.GuideURL) || strings.Count(catalog.AIGuide, catalog.GuideURL) != 1 || strings.Contains(catalog.AIGuide, "```") {
+			t.Fatal("catalog must return an agent prompt with one guide link, without the full manual")
 		}
 		for _, preset := range catalog.Presets {
 			report, err := c.CheckRule(ctx, preset.Document.JSON())

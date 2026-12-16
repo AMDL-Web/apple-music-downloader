@@ -42,16 +42,17 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	ui.TakeTurn(t)
 	a, tt, run := rulesApp(t)
 
-	// Empty state shows the balanced preset picker with Strip album suffix.
-	if !tt.HasText("Strip album suffix") || !tt.HasText("Format date tag") {
-		t.Fatalf("empty rules view missing preset picker: %q", tt.Texts())
+	// The same add button owns creation with zero or more saved rules.
+	checkList := func() {
+		t.Helper()
+		for _, label := range []string{"Custom rule", "Import JSON", "Copy AI prompt", "AI guide"} {
+			if _, found := tt.Find(label); found {
+				t.Fatalf("creation shortcut %q leaked onto the rules list", label)
+			}
+		}
 	}
-
-	// Click Strip album suffix -> sheet opens with instant before/after & collision preview.
-	if err := tt.Click("Strip album suffix"); err != nil {
-		t.Fatalf("open strip_album_suffix sheet: %v", err)
-	}
-	tt.Frame()
+	checkList()
+	clickRule(t, tt, "Add rule", "Strip album suffix")
 	if !tt.HasText("Artist Name/Midnight") || !tt.HasText("Artist Name/Midnight [1440857781]") {
 		t.Fatalf("live preview missing stripped folder or collision folder: %q", tt.Texts())
 	}
@@ -67,14 +68,8 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	}
 
 	// Add a second rule (Format date tag) and reorder it above the first rule.
-	if err := tt.Click("Add rule"); err != nil {
-		t.Fatalf("click Add rule: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Format date tag"); err != nil {
-		t.Fatalf("choose Format date tag: %v", err)
-	}
-	tt.Frame()
+	checkList()
+	clickRule(t, tt, "Add rule", "Format date tag")
 	if tt.HasText("Artist Name/Midnight [1440857781]") {
 		t.Fatal("saved rule unexpectedly included by default")
 	}
@@ -132,7 +127,7 @@ func TestProcessingRulesSmallWindowZeroJitterAndRenameLabels(t *testing.T) {
 
 	// Open Text replace in a compact 1280x560 window: Add button must remain inside
 	// the viewport and clickable, and changing pattern text must not vertically jump it.
-	for _, label := range []string{"Custom rule", "Add action", "Text replace"} {
+	for _, label := range []string{"Add rule", "Custom rule", "Add action", "Text replace"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
@@ -196,6 +191,7 @@ func TestRuleEditorCustomRoundtrip(t *testing.T) {
 		tt.Frame()
 		tt.Advance(300 * time.Millisecond)
 	}
+	click("Add rule")
 	click("Custom rule")
 	click("Add condition")
 	click("Value")
@@ -234,7 +230,7 @@ func TestRuleTemplateInsertionAndPreview(t *testing.T) {
 	a.Store.Config.Values["download"].(map[string]any)["library_path_format"] = "my library/{AlbumName}/{SongName}"
 	a.Sync()
 	tt.Frame()
-	for _, label := range []string{"Add year to album name", "Insert variable", "{release_year}"} {
+	for _, label := range []string{"Add rule", "Add year to album name", "Insert variable", "{release_year}"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %q: %v, menu %v", label, err, tt.Menu())
 		}
@@ -281,7 +277,7 @@ func TestRuleJSONImportAndCheck(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt, run := rulesApp(t)
-	clickRule(t, tt, "Import JSON")
+	clickRule(t, tt, "Add rule", "Import JSON")
 	pasteRule(t, tt, "{")
 	clickRule(t, tt, "Visual", "Add")
 	if d := a.ruleAsk; d == nil || d.busy || !d.jsonMode || d.text.Peek() != "{" || d.err == "" {
@@ -326,14 +322,19 @@ func TestRuleShareAndDuplicate(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt, run := rulesApp(t)
-	clickRule(t, tt, "AI guide", "Copy full instructions")
-	if tt.Clipboard() != outputrule.Guide() {
-		t.Fatal("clipboard did not receive offline guide")
+	clickRule(t, tt, "Add rule", "Copy AI prompt")
+	prompt := tt.Clipboard()
+	if !strings.HasSuffix(prompt, outputrule.GuideURL) || strings.Count(prompt, "https://") != 1 || !strings.Contains(prompt, "JSON") || strings.Contains(prompt, "```") {
+		t.Fatalf("expected a prompt with one guide link: %.150q", prompt)
 	}
-	clickRule(t, tt, "AI guide", "Copy GitHub guide link")
-	if tt.Clipboard() != outputrule.GuideURL {
-		t.Fatal("clipboard did not receive guide URL")
+	clickRule(t, tt, "Import JSON")
+	pasteRule(t, tt, duoRuleJSON)
+	tt.SetClipboard("")
+	clickRule(t, tt, "Copy AI prompt")
+	if tt.Clipboard() != prompt || a.ruleAsk.text.Peek() != duoRuleJSON {
+		t.Fatal("copying the prompt in the editor changed the draft or clipboard content")
 	}
+	clickRule(t, tt, "Cancel")
 	disabled := false
 	txt := duoRuleJSON
 	a.Store.PutRule("rule", client.RuleWrite{Enabled: &disabled, Document: &txt}, func(reason string) {
@@ -386,7 +387,7 @@ func TestRuleImportCompactPaste(t *testing.T) {
 	a, tt, _ := rulesApp(t)
 	tt.Resize(1024, 570)
 	tt.Frame()
-	clickRule(t, tt, "Import JSON")
+	clickRule(t, tt, "Add rule", "Import JSON")
 	before, found := tt.Find("Add")
 	if !found {
 		t.Fatal("missing add button")

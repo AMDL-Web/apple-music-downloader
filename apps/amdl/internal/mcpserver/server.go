@@ -35,7 +35,7 @@ var rules = []string{
 	"Find music with search_catalog (or list_artist_albums for an artist hit), pass the hits' url values to start_download, then follow each job_id with wait_for_job, calling it again while it answers done=false.",
 	"Signing in to Apple is done by a person, never by an agent: do not ask for, type, read or store an Apple ID password or two-step code.",
 	"Do not route around a refusal.",
-	"For processing rules, read list_rule_catalog and its ai_guide, include positive and negative tests, then call check_rule with the JSON text. Fix results[].differences until verified is true. Only with user approval, pass the same document to set_rule with a new id and create_only=true for imports, then read back list_rules.",
+	"For processing rules, fetch the guide at guide_url from list_rule_catalog. Include positive and negative tests, then call check_rule with the JSON text. Fix results[].differences until verified is true. Only with user approval, pass the same document to set_rule with a new id and create_only=true for imports, then read back list_rules.",
 }
 
 const (

@@ -2,7 +2,7 @@
 
 > Type: reference
 
-[GitHub guide](@URL@) · [JSON Schema](@SCHEMA@)
+[JSON Schema](processing-rules.schema.json)
 
 Write **one** version @VERSION@ rule for the user's request. Return the JSON on its
 own or in one `json` code block. Omit IDs, positions and enable switches.
@@ -35,7 +35,7 @@ failing tests, 1 means a failed assertion and 2 means invalid input. The report
 goes to stdout. Check stderr for errors.
 
 **MCP** — use `call_read` with `{"tool":"check_rule","arguments":{"document":"…"}}`.
-Pass the entire JSON as a string. Discover the running server's guide, schema
+Pass the entire JSON as a string. Discover the running server's guide URL, schema
 and presets via `call_read` with `{"tool":"list_rule_catalog"}`. The server's
 catalog takes precedence over a different version of this page.
 

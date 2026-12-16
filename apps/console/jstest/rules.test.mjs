@@ -5,7 +5,6 @@ import {
   checkSummary,
   fieldAvailable,
   freeRuleID,
-  guideText,
   insertRuleStep,
   reorderedRules,
   ruleAffectsAlbumFolder,
@@ -130,8 +129,4 @@ test('a plain format check stays distinct from passing tests; failures retain pe
   assert.match(checkSummary(result), /1 of 2/);
   assert.match(checkDifferences(result), /EP.*tags.ALBUM.*Light.*Light - EP/);
   assert.match(checkSummary({ verified: true, results: [pass] }), /1 test passed/);
-  const catalog = { ai_guide: 'Guide', guide_url: 'https://example.org/rules' };
-  const guide = guideText(catalog);
-  assert.ok(guide.includes(catalog.guide_url));
-  assert.equal(guideText({ ...catalog, ai_guide: guide }), guide);
 });

@@ -17,8 +17,17 @@ var GuideURL = "https://github.com/AMDL-Web/apple-music-downloader/blob/main/doc
 //go:embed guide.md.tmpl
 var guideTemplate string
 
-// Guide is copied from the running build. It is also published in the
-// repository, generated from the same definitions as the editor and schema.
+// AgentPrompt is shared by all UI languages and the rules catalog. Keep the
+// full specification in the linked guide so it stays out of the clipboard.
+func AgentPrompt() string {
+	return `Help me create an AMDL rule for file paths or audio tags. Read the guide below and ask what I want to change if I haven't specified it yet.
+
+Return one importable JSON rule with tests for what should change and what should stay the same. Run the tests and fix any failures. If you can't run them, say so.
+
+` + GuideURL
+}
+
+// Guide generates the GitHub document from the editor and schema definitions.
 func Guide() string {
 	var actions, inputs strings.Builder
 	for _, p := range All {
@@ -54,9 +63,7 @@ func Guide() string {
 		fmt.Fprintf(&inputs, "- %s · %s\n", kind, codeList(fields))
 	}
 	return strings.NewReplacer(
-		"@URL@", GuideURL,
 		"@VERSION@", strconv.Itoa(DocumentVersion),
-		"@SCHEMA@", strings.TrimSuffix(GuideURL, "-ai.md")+".schema.json",
 		"@ACTIONS@", strings.TrimSpace(actions.String()),
 		"@CONDITION_FIELDS@", codeList(ConditionFields),
 		"@OPS@", codeList(ConditionOps),

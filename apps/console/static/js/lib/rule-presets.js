@@ -302,8 +302,3 @@ export function checkDifferences(check) {
     (test.differences || []).map((diff) => `${test.name} · ${diff.field} — expected ${JSON.stringify(diff.expected)}, got ${JSON.stringify(diff.actual)}`),
   ).join('\n');
 }
-
-export function guideText(catalog) {
-  const { ai_guide: guide, guide_url: url } = catalog;
-  return !url || guide.includes(url) ? guide : `${guide}\n\n${url}`;
-}

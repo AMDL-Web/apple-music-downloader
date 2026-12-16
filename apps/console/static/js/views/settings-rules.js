@@ -1,6 +1,6 @@
 // Settings › Processing rules: synchronous built-in output/tag transforms
-// persisted in amdl.db. No redundant master switch (an empty list is off);
-// when empty, the preset picker stands in for the list.
+// persisted in amdl.db. The same Add rule button opens the picker for both
+// an empty list and a populated list.
 
 import { html, useRef, useState } from '../ui/preact.js';
 import {
@@ -16,7 +16,7 @@ import { primeStatus, refreshStatus } from '../ui/system-status.js';
 import { Button, Notice, useApp, copyText } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
-import { RulePicker, RuleSheet, useRuleCatalog } from './settings-rule-sheet.js';
+import { RuleSheet, useRuleCatalog } from './settings-rule-sheet.js';
 
 function exportRule(rule) {
   const blob = new Blob([ruleJSON(rule) + '\n'], { type: 'application/json' });
@@ -161,10 +161,7 @@ export function RulesPanel({ rulesData, offline }) {
       primeStatus('rules', withoutRule(latest.current, id));
       setConfirm(null);
       app.toast({ message: `Deleted ${label}` });
-      requestAnimationFrame(() => {
-        const focusTarget = document.querySelector('.rules-add') || document.querySelector('.rule-preset');
-        if (focusTarget) focusTarget.focus({ preventScroll: true });
-      });
+      requestAnimationFrame(() => document.querySelector('.rules-add')?.focus({ preventScroll: true }));
     } catch (err) {
       setConfirm(null);
       failed(`${label} was not deleted`, err);
@@ -198,15 +195,11 @@ export function RulesPanel({ rulesData, offline }) {
               onDelete=${() => setConfirm({ id: r.id, label: r.name || r.id })}
             />`,
           )}
-        </ul>
-        <div class="rules-add-row">
-          <${Button} icon="plus" className="rules-add" disabled=${offline} onClick=${() => setSheet({})}>Add rule</${Button}>
-        </div>`
-      : html`<${RulePicker}
-          catalog=${catalog}
-          disabled=${offline}
-          onPick=${(start) => setSheet({ start })}
-        />`}
+        </ul>`
+      : null}
+    <div class="rules-add-row">
+      <${Button} icon="plus" className="rules-add" disabled=${offline} onClick=${() => setSheet({})}>Add rule</${Button}>
+    </div>
     ${showsCollisionNotice
       ? html`<div class="rules-collision-note">
           <${Notice} role="neutral" icon="info">

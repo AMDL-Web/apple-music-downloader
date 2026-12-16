@@ -9,7 +9,6 @@ import {
   conditionLabel,
   checkDifferences,
   checkSummary,
-  guideText,
   insertRuleStep,
   fieldAvailable,
   actionAffectsAlbumFolder,
@@ -29,7 +28,6 @@ import {
 import { checkRule, getRuleCatalog, previewRules, putRule } from '../api.js';
 import { Button, ErrorNote, Icon, Segmented, copyText, useApp } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
-import { MenuButton } from '../ui/menu.js';
 import { useMedia } from '../ui/hooks.js';
 import { refreshStatus } from '../ui/system-status.js';
 
@@ -56,32 +54,23 @@ export function useRuleCatalog() {
   return { ...state, retry: () => (setState({}), setAttempt((n) => n + 1)) };
 }
 
-function CopyGuide({ catalog }) {
+function CopyPrompt({ catalog }) {
   const app = useApp();
-  return html`<${MenuButton}
-    label="AI guide" text="AI guide" heading="AI guide" size="sm" caret
-    items=${[
-      { id: 'guide', label: 'Copy full instructions' },
-      { id: 'url', label: 'Copy GitHub guide link' },
-    ]}
-    onChoose=${(id) => copyText(app, id === 'url' ? catalog.guide_url : guideText(catalog))}
-  />`;
+  return html`<${Button} size="sm" onClick=${() => copyText(app, catalog.ai_guide)}>Copy AI prompt</${Button}>`;
 }
 
-export function RulePicker({ catalog, onPick, disabled }) {
-  if (catalog.error) return html`<${ErrorNote} title="Couldn't load rule presets" error=${catalog.error} onRetry=${catalog.retry} />`;
-  if (!catalog.presets) return null;
+function RulePicker({ catalog, onPick }) {
   return html`<div class="rule-presets">
     <div class="rule-create">
-      <${Button} icon="plus" onClick=${() => onPick({ title: 'Custom rule' })} disabled=${disabled}>Custom rule</${Button}>
-      <${Button} onClick=${() => onPick({ title: 'Import JSON', json: true })} disabled=${disabled}>Import JSON</${Button}>
-      <${CopyGuide} catalog=${catalog} />
+      <${Button} icon="plus" onClick=${() => onPick({ title: 'Custom rule' })}>Custom rule</${Button}>
+      <${Button} onClick=${() => onPick({ title: 'Import JSON', json: true })}>Import JSON</${Button}>
+      <${CopyPrompt} catalog=${catalog} />
     </div>
     <div class="rule-preset-group" role="group" aria-label="Presets">
       <span class="rule-preset-label">Start from a preset</span>
       <div class="rule-preset-grid" style=${{ '--cols': String(ruleGridCols(catalog.presets.length)) }}>
         ${catalog.presets.map((p) => html`<${Button}
-          key=${p.id} className="rule-preset" title=${p.description} disabled=${disabled}
+          key=${p.id} className="rule-preset" title=${p.description}
           onClick=${() => onPick({ title: p.document.name, document: p.document })}
         >${p.document.name}</${Button}>`)}
       </div>
@@ -408,7 +397,7 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onClose, phone })
                   </div>
                   <${Button} variant="ghost" icon="copy" size="sm" disabled=${!check}
                     onClick=${() => copyText(app, ruleJSON(check.document))}>Copy JSON</${Button}>
-                  <${CopyGuide} catalog=${catalog} />
+                  <${CopyPrompt} catalog=${catalog} />
                 </div>
                 ${json ? html`<div class="form-row rule-json">
                   <label class="field-label" for="rule-json">Rule JSON</label>

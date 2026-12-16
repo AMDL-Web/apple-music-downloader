@@ -41,10 +41,9 @@ func (a *App) copyRuleText(s string) {
 	ui.Current().WriteClipboardThen(s, func(err error) { a.ruleFeedback(d, locales.ActionCopied(), err) })
 }
 
-func (a *App) ruleGuideButton() {
-	button(buttonPlain, locales.RuleAI(), icChevron).Key("rule-ai").PopoverMenuButton(func(m *ui.Menu) {
-		m.Item(locales.RuleAICopy()).OnClick(func() { a.copyRuleText(outputrule.Guide()) })
-		m.Item(locales.RuleAIURL()).OnClick(func() { a.copyRuleText(outputrule.GuideURL) })
+func (a *App) rulePromptButton() {
+	button(buttonPlain, locales.RuleAICopy(), nil).Key("rule-ai").OnClick(func() {
+		a.copyRuleText(outputrule.AgentPrompt())
 	})
 }
 
@@ -99,7 +98,7 @@ func (a *App) ruleModeButtons(d *ruleSheet) {
 		}
 		a.rebuildRule(d)
 	})
-	a.ruleGuideButton()
+	a.rulePromptButton()
 }
 
 func (a *App) ruleJSONEditor(d *ruleSheet) {

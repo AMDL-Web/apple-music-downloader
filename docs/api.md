@@ -1015,7 +1015,7 @@ for an executable example and the [schema](processing-rules.schema.json).
 
 | Method and path under `/api/v1` | Effect |
 | --- | --- |
-| `GET /rules/catalog` | Return the six actions, field names, presets, `guide_url`, `ai_guide` and `schema`. |
+| `GET /rules/catalog` | Return the six actions, fields, presets, `schema`, GitHub `guide_url` and a short English prompt (`ai_guide`) containing that URL. |
 | `GET /rules` | List the saved rules in execution order. |
 | `POST /rules/check` | Pass the entire document as a string in `document`. Invalid rules return 422. Valid input returns 200 with `document`, `verified` and `results`, including any failed assertions. |
 | `POST /rules/preview` | Preview a `draft_rule` and sample metadata using current settings. Set `isolated` to true to exclude saved rules. |

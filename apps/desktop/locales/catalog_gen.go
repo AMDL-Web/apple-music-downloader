@@ -15001,40 +15001,16 @@ func (msgs Messages) RuleVisual() string {
 	return Catalog.Format(msgs.locale, "ruleVisual", nil)
 }
 
-// RuleAI says "AI guide"
-// in the language the app shows.
-func RuleAI() string {
-	return i18n.Say(func(l string) string { return In(l).RuleAI() })
-}
-
-// RuleAI says "AI guide"
-// in the language of msgs.
-func (msgs Messages) RuleAI() string {
-	return Catalog.Format(msgs.locale, "ruleAI", nil)
-}
-
-// RuleAICopy says "Copy full instructions"
+// RuleAICopy says "Copy AI prompt"
 // in the language the app shows.
 func RuleAICopy() string {
 	return i18n.Say(func(l string) string { return In(l).RuleAICopy() })
 }
 
-// RuleAICopy says "Copy full instructions"
+// RuleAICopy says "Copy AI prompt"
 // in the language of msgs.
 func (msgs Messages) RuleAICopy() string {
 	return Catalog.Format(msgs.locale, "ruleAICopy", nil)
-}
-
-// RuleAIURL says "Copy GitHub guide link"
-// in the language the app shows.
-func RuleAIURL() string {
-	return i18n.Say(func(l string) string { return In(l).RuleAIURL() })
-}
-
-// RuleAIURL says "Copy GitHub guide link"
-// in the language of msgs.
-func (msgs Messages) RuleAIURL() string {
-	return Catalog.Format(msgs.locale, "ruleAIURL", nil)
 }
 
 // RuleAlways says "Always apply"

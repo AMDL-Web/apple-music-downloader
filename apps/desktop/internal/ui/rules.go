@@ -313,7 +313,7 @@ func ruleAffectsAlbumFolder(r client.Rule) bool {
 }
 
 // rulesList renders Settings -> Processing rules: no redundant master switch
-// (empty list means off), balanced preset picker when empty, ordered rule
+// (empty list means off), a single entry point for creating rules, ordered rule
 // cards with per-rule switches, up/down ordering, collision note, and inline
 // retry when GET /api/v1/rules fails.
 func (a *App) rulesList() {
@@ -344,29 +344,14 @@ func (a *App) rulesList() {
 		ui.Column().Key("rule-section").Style(style.Gap(10)).Children(func() {
 			ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4))
 			ui.Column().Key("rule-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-				ui.Show(func() bool {
-					_ = a.sig.revRules.Get()
-					_ = a.sig.revServer.Get()
-					rs := a.Store.Server.Rules
-					return rs == nil || len(rs.Rules) == 0
-				}, func() {
-					ui.Column().Key("rule-presets").Style(style.Padding(14, 0, 14, 0)).Children(func() {
-						a.rulePresetGrid(func(id string) { a.openRuleSheet(nil, id) })
-					})
-				}, func() {
-					ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center)).Children(func() {
-						ui.Text(locales.SettingsNavRules()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
-						a.ruleGuideButton()
-						button(buttonPlain, locales.RuleImport(), nil).OnClick(func() { a.OpenRuleSheet(importRuleChoice) })
-						button(buttonPlain, locales.RuleAddRule(), icPlus).OnClick(func() {
-							a.openRuleSheet(nil, "")
-						})
-					})
-					ui.ForStore(a.rulesListStore(), func(r ruleSnap) string {
-						return r.ID
-					}, func(item *ui.Store[ruleSnap]) {
-						a.ruleRow(item)
-					})
+				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center)).Children(func() {
+					ui.Text(locales.SettingsNavRules()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+					button(buttonPlain, locales.RuleAddRule(), icPlus).OnClick(func() { a.OpenRuleSheet("") })
+				})
+				ui.ForStore(a.rulesListStore(), func(r ruleSnap) string {
+					return r.ID
+				}, func(item *ui.Store[ruleSnap]) {
+					a.ruleRow(item)
 				})
 			})
 			ui.Show(func() bool {
@@ -507,7 +492,7 @@ func (a *App) rulePresetGrid(pickFn func(id string)) {
 			button(buttonPlain, locales.RuleCustom(), icPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
 			button(buttonPlain, locales.RuleImport(), nil).Key("rule-import").OnClick(func() { pickFn(importRuleChoice) })
 			ui.Box().Style(style.Grow(1))
-			a.ruleGuideButton()
+			a.rulePromptButton()
 		})
 		label(locales.RulePresets())
 		ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {

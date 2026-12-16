@@ -236,7 +236,7 @@ var All = []Capability{
 	{Command: "rules list", Tool: "list_rules", Group: "system", Ops: []string{"listRules"}, Safety: Read,
 		Summary: "List configured processing rules in execution order"},
 	{Command: "rules catalog", Tool: "list_rule_catalog", Group: "system", Ops: []string{"listRuleCatalog"}, Safety: Read,
-		Summary: "List rule presets, actions, fields, JSON schema and AI authoring guide"},
+		Summary: "List rule presets, actions, fields, JSON schema and the agent guide URL"},
 	{Command: "rules check", Tool: "check_rule", Group: "system", Ops: []string{"checkRule"}, Safety: Read,
 		Summary:     "Validate a rule document and run its tests offline without saving",
 		ToolSummary: "Validate a rule document and run its tests in isolation without saving. Check verified and results[].differences. No tests means unverified.",

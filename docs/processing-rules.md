@@ -2,8 +2,8 @@
 
 > Type: reference
 
-Open **Settings → Processing rules** in Desktop or Console. To clean up an
-album name, choose **Strip album suffix**. The preset opens as an editable
+Open **Settings → Processing rules → Add rule** in Desktop or Console.
+To clean up an album name, choose **Strip album suffix**. The preset opens as an editable
 **Text replace** action that removes trailing ` - EP` and ` - Single` from
 the album field. Choose tags, paths or both. It never assigns a release type.
 
@@ -21,12 +21,11 @@ shows a possible collision name without reserving a directory.
 
 ## Share a rule or ask an agent to write one
 
-1. Open **Add rule → Import JSON**. The AI menu lets you copy either the
-   [GitHub guide](processing-rules-ai.md) link or the full instructions for
-   an agent without web access. Describe what should change and what should
-   stay the same. Ask for a matching example and a counterexample.
-2. Paste the resulting JSON or a single JSON code block. The editor checks
-   it immediately. An invalid field is reported with its location. A failed
+1. Choose **Add rule → Copy AI prompt**. Paste the short English prompt into
+   your agent and describe the change. The prompt links to the
+   [GitHub guide](processing-rules-ai.md) and asks the agent to run its tests.
+2. Choose **Import JSON** and paste the rule or a single JSON code block.
+   The editor checks it immediately. An invalid field is reported with its location. A failed
    test shows the expected and actual values. Correct the JSON or send the
    difference back to the agent. A rule without tests is marked as untested.
 3. Switch between **Visual** and **JSON** to review the actions. Check how

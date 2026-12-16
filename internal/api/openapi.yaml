@@ -995,7 +995,7 @@ paths:
   /api/v1/rules/catalog:
     get:
       tags: [System]
-      summary: Get processing rule actions, presets, JSON schema and AI guide
+      summary: Get processing rule actions, presets, JSON schema and AI prompt
       description: >-
         Returns every built-in processor supported by PUT /rules/{id},
         grouped by kind and stage with parameter metadata for panel forms.
@@ -1020,7 +1020,7 @@ paths:
                     description: JSON Schema for portable processing rule documents.
                   ai_guide:
                     type: string
-                    description: Authoring guide generated from this version of the catalog.
+                    description: Short English prompt with a link to the GitHub authoring guide.
                   guide_url:
                     type: string
                     description: Public URL for the authoring guide.

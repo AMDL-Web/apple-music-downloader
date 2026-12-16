@@ -44,7 +44,9 @@ test('a hook is added from a preset, then edited', async ({ page }) => {
 test('processing rules support live preview, collision notice, reordering, editing and deletion', async ({ page }) => {
   await open(page, '#/settings?section=rules');
   const rules = page.getByRole('region', { name: 'Processing rules' });
-  await rules.getByRole('button', { name: 'Strip album suffix' }).click();
+  await expect(rules.getByRole('button')).toHaveCount(1);
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Strip album suffix' }).click();
 
   const sheet = page.getByRole('dialog', { name: 'Strip album suffix' });
   await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight$/)).toBeVisible();
@@ -84,7 +86,7 @@ test('processing rules support live preview, collision notice, reordering, editi
   await expect(editSheet).toBeHidden();
   await expect(rules.getByText('Same-name albums auto-append [AlbumId] to avoid folder collisions.')).toBeHidden();
 
-  // Delete both rules and return to the empty picker grid.
+  // Delete both rules and restore focus to the only entry point.
   for (const name of ['Format date tag', 'Strip album suffix']) {
     await rules.getByRole('button', { name: `More actions for ${name}` }).click();
     await page.getByRole('menuitem', { name: 'Delete…' }).click();
@@ -92,7 +94,8 @@ test('processing rules support live preview, collision notice, reordering, editi
     await dlg.getByRole('button', { name: 'Delete' }).click();
     await expect(dlg).toBeHidden();
   }
-  await expect(rules.getByRole('button', { name: 'Strip album suffix', exact: true })).toBeVisible();
+  await expect(rules.getByRole('button')).toHaveCount(1);
+  await expect(rules.getByRole('button', { name: 'Add rule' })).toBeFocused();
 });
 
 test('an account logs out, and another logs in with its two-step code', async ({ page }) => {
@@ -456,7 +459,8 @@ test('external config update while custom cover size is focused syncs on blur', 
 test('custom processing rules keep ordered actions, variables and conditions across edits', async ({ page }) => {
   await open(page, '#/settings?section=rules');
   const rules = page.getByRole('region', { name: 'Processing rules' });
-  await rules.getByRole('button', { name: 'Custom rule' }).click();
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Custom rule' }).click();
   const sheet = page.getByRole('dialog');
   await sheet.getByLabel('Rule name').fill('Collaboration');
   const add = sheet.getByRole('combobox', { name: 'Add action' });
@@ -504,7 +508,8 @@ test('processing rules keep independent separators and fit a phone viewport', as
   await page.setViewportSize({ width: 375, height: 760 });
   await open(page, '#/settings?section=rules');
   const rules = page.getByRole('region', { name: 'Processing rules' });
-  await rules.getByRole('button', { name: 'Multi-artist separator' }).click();
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Multi-artist separator' }).click();
   const sheet = page.getByRole('dialog');
   const track = sheet.getByRole('group', { name: 'Action 1' });
   await expect(track.getByLabel('Separator')).toHaveValue('; ');
@@ -537,27 +542,20 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   });
   await open(page, '#/settings?section=rules');
   const rules = page.getByRole('region', { name: 'Processing rules' });
-  await rules.getByRole('button', { name: 'AI guide' }).click();
-  await page.getByRole('menuitem', { name: 'Copy GitHub guide link' }).click();
-  await expect.poll(clipboard).toMatch(/^https:\/\/github\.com\/AMDL-Web\/apple-music-downloader\/blob\/[^\s]+\/docs\/processing-rules-ai\.md$/);
-  await rules.getByRole('button', { name: 'Import JSON' }).click();
+  await rules.getByRole('button', { name: 'Add rule' }).click();
   const sheet = page.getByRole('dialog');
+  const copyPrompt = sheet.getByRole('button', { name: 'Copy AI prompt' });
+  await copyPrompt.click();
+  await expect.poll(clipboard).toMatch(/JSON.*https:\/\/github\.com\/AMDL-Web\/apple-music-downloader\/blob\/[^\s]+\/docs\/processing-rules-ai\.md$/s);
+  const prompt = await clipboard();
+  expect(prompt.match(/https:\/\//g)).toHaveLength(1);
+  expect(prompt).not.toContain('```');
+  await sheet.getByRole('button', { name: 'Import JSON' }).click();
   const input = sheet.getByLabel('Rule JSON');
   const add = sheet.getByRole('button', { name: 'Add', exact: true });
   const visual = sheet.getByRole('button', { name: 'Visual' });
   const json = sheet.getByRole('button', { name: 'JSON', exact: true });
   const errors = sheet.getByRole('button', { name: 'Copy errors' });
-  const guide = sheet.getByRole('button', { name: 'AI guide' });
-  await guide.click();
-  const guideMenu = sheet.getByRole('menu', { name: 'AI guide' });
-  await expect(guideMenu).toBeVisible();
-  await expect.poll(async () => {
-    const button = await guide.boundingBox();
-    const panel = await guideMenu.boundingBox();
-    return Math.max(Math.abs(panel.x + panel.width - button.x - button.width), Math.abs(panel.y - button.y - button.height - 4));
-  }).toBeLessThan(2);
-  await page.getByRole('menuitem', { name: 'Copy full instructions' }).click();
-  await expect.poll(clipboard).toContain('amdl rules check --document @rule.json');
   const doc = {
     version: 1, name: 'Credits',
     actions: [{ processor: 'artist_separator', params: { separator: ' + ', targets: 'artist', apply_to: 'tags' } }],
@@ -572,6 +570,10 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   await expect(add).toBeDisabled();
   await errors.click();
   await expect.poll(clipboard).toMatch(/Two artists.*ARTIST.*wrong.*A \+ B/);
+  await copyPrompt.click();
+  await expect.poll(clipboard).toBe(prompt);
+  await expect(input).toHaveValue(JSON.stringify(doc));
+  await expect(add).toBeDisabled();
   doc.tests[0].expect.tags.ARTIST = 'A + B';
   const source = '```json\n' + JSON.stringify(doc) + '\n```';
   await input.fill(source);
@@ -650,7 +652,8 @@ test('a late rule check cannot enable saving a newer invalid draft', async ({ pa
     return route.continue();
   });
   await open(page, '#/settings?section=rules');
-  await page.getByRole('button', { name: 'Import JSON' }).click();
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Import JSON' }).click();
   const input = page.getByLabel('Rule JSON');
   const save = page.getByRole('button', { name: 'Add', exact: true });
   await input.fill(JSON.stringify({ version: 1, name: 'Slow', actions: [{ processor: 'format_date_tag' }] }));

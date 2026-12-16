@@ -13,7 +13,7 @@ import (
 	"amdl/internal/outputrule"
 )
 
-// Keep the GitHub files byte-identical to what agents receive from AMDL.
+// Keep the GitHub files in sync with the running rule engine.
 // Validate the example as pasted, including its expectations, without
 // substituting a separate test-only copy.
 func TestPublishedGuideAndSchema(t *testing.T) {
