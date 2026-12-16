@@ -105,7 +105,29 @@ func (a *App) Panel() {
 
 	ui.OnCleanup(func() { a.forgetTheme(c) })
 	a.syncTheme(c)
-	ui.Watch(a.sig.theme.Get, func(string, string) {
+	ui.Watch(func() struct {
+		mode     string
+		themes   uint64
+		draft    uint64
+		osAccent style.Color
+	} {
+		return struct {
+			mode     string
+			themes   uint64
+			draft    uint64
+			osAccent style.Color
+		}{
+			mode:     a.sig.theme.Get(),
+			themes:   a.sig.revThemes.Get(),
+			draft:    a.sig.revThemeDraft.Get(),
+			osAccent: c.Preferences().Accent,
+		}
+	}, func(_, _ struct {
+		mode     string
+		themes   uint64
+		draft    uint64
+		osAccent style.Color
+	}) {
 		a.syncTheme(c)
 	})
 	a.registerDarkMemo(c)

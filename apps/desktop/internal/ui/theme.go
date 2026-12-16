@@ -33,6 +33,16 @@ type Tokens struct {
 	Pill, PillInk style.Color
 	// Tile colors are the sidebar's icon squares.
 	TileHome, TileQueue, TileLibrary, TileSystem, TileSettings, TileDisk style.Color
+
+	// Optional theme extensions compiled from declarative custom/preset themes.
+	// Zero values fall back to default derivations for backward compatibility.
+	SidebarBg        style.Color
+	BackdropMode     string // "", "adaptive", "subtle", "off"
+	SidebarMaterial  string // "", "auto", "solid", "vibrancy"
+	HasWallpaper     bool
+	CardOpacity      float32
+	AccentIsSystem   bool
+	NonDefaultCanvas bool
 }
 
 func rgba(hex string, a float32) style.Color { return style.Hex(hex).Alpha(a) }
@@ -105,9 +115,58 @@ type Ink struct {
 	PlanetBadMid    style.Color
 }
 
+// Custom theme slot indices resolved from ui.Theme.Custom[i] via style.Custom(i).
+// Using style.Custom keeps every adaptiveInk token paint-time adaptive across
+// arbitrary built-in presets, live custom themes, and ui.Themed preview cards,
+// with zero LightDark slot allocations and zero inactive-window greying.
+const (
+	custInk = iota
+	custGround
+	custRaise
+	custRaise2
+	custLine
+	custLine2
+	custFg
+	custMuted
+	custFaint
+	custAccent
+	custAccentInk
+	custAccentSoft
+	custOK
+	custWarn
+	custBad
+	custOKSoft
+	custWarnSoft
+	custBadSoft
+	custSkip
+	custWash
+	custTrack
+	custPill
+	custPillInk
+	custTileHome
+	custTileQueue
+	custTileLibrary
+	custTileSystem
+	custTileSettings
+	custTileDisk
+	custTrackPressed
+	custSidebarBg
+	custDetailGround
+	custToastOK
+	custToastBad
+	custToastAccent
+	custCoverBorder
+	custSetupIconRim
+	custHomeShadowRest
+	custHomeShadowLift
+	custPlanetAccentMid
+	custPlanetWarnMid
+	custPlanetBadMid
+)
+
 var (
-	// adaptiveInk is the single package-level adaptive color table (~35
-	// deduplicated style.LightDark pairs out of MyGo's 224-pair cap).
+	// adaptiveInk is the single package-level adaptive color table backed by
+	// MyGo's paint-time style.Custom(i) theme slots (zero LightDark pairs used).
 	adaptiveInk = makeAdaptiveInk()
 
 	lightThemeRef = themeFromTokens(&LightTokens, 0)
@@ -115,35 +174,33 @@ var (
 )
 
 func makeAdaptiveInk() Ink {
-	l, d := &LightTokens, &DarkTokens
-	ld := style.LightDark
-	planetDeep := style.Hex("#05104b")
+	cs := style.Custom
 	return Ink{
-		Ink: ld(l.Ink, d.Ink), Ground: ld(l.Ground, d.Ground), Raise: ld(l.Raise, d.Raise), Raise2: ld(l.Raise2, d.Raise2),
-		Line: ld(l.Line, d.Line), Line2: ld(l.Line2, d.Line2),
-		Fg: ld(l.Fg, d.Fg), Muted: ld(l.Muted, d.Muted), Faint: ld(l.Faint, d.Faint),
-		Accent: ld(l.Accent, d.Accent), AccentInk: ld(l.AccentInk, d.AccentInk), AccentSoft: ld(l.AccentSoft, d.AccentSoft),
-		OK: ld(l.OK, d.OK), Warn: ld(l.Warn, d.Warn), Bad: ld(l.Bad, d.Bad),
-		OKSoft: ld(l.OKSoft, d.OKSoft), WarnSoft: ld(l.WarnSoft, d.WarnSoft), BadSoft: ld(l.BadSoft, d.BadSoft),
-		Skip: ld(l.Skip, d.Skip),
-		Wash: ld(l.Wash, d.Wash), Track: ld(l.Track, d.Track),
-		Pill: ld(l.Pill, d.Pill), PillInk: ld(l.PillInk, d.PillInk),
-		TileHome: l.TileHome, TileQueue: l.TileQueue, TileLibrary: l.TileLibrary,
-		TileSystem: l.TileSystem, TileSettings: l.TileSettings, TileDisk: l.TileDisk,
+		Ink: cs(custInk), Ground: cs(custGround), Raise: cs(custRaise), Raise2: cs(custRaise2),
+		Line: cs(custLine), Line2: cs(custLine2),
+		Fg: cs(custFg), Muted: cs(custMuted), Faint: cs(custFaint),
+		Accent: cs(custAccent), AccentInk: cs(custAccentInk), AccentSoft: cs(custAccentSoft),
+		OK: cs(custOK), Warn: cs(custWarn), Bad: cs(custBad),
+		OKSoft: cs(custOKSoft), WarnSoft: cs(custWarnSoft), BadSoft: cs(custBadSoft),
+		Skip: cs(custSkip),
+		Wash: cs(custWash), Track: cs(custTrack),
+		Pill: cs(custPill), PillInk: cs(custPillInk),
+		TileHome: cs(custTileHome), TileQueue: cs(custTileQueue), TileLibrary: cs(custTileLibrary),
+		TileSystem: cs(custTileSystem), TileSettings: cs(custTileSettings), TileDisk: cs(custTileDisk),
 
-		TrackPressed:    ld(l.Track.Mix(l.Fg, 0.08), d.Track.Mix(d.Fg, 0.08)),
-		SidebarBg:       ld(l.Ground.Mix(l.Raise, 0.55), d.Ground.Mix(d.Raise, 0.55)),
-		DetailGround:    ld(l.Ground.Mix(l.Ink, detailInk), d.Ground.Mix(d.Ink, detailInk)),
-		ToastOK:         ld(l.OK.Mix(l.PillInk, 0.2), d.OK.Mix(d.PillInk, 0.2)),
-		ToastBad:        ld(l.Bad.Mix(l.PillInk, 0.2), d.Bad.Mix(d.PillInk, 0.2)),
-		ToastAccent:     ld(l.Accent.Mix(l.PillInk, 0.2), d.Accent.Mix(d.PillInk, 0.2)),
-		CoverBorder:     ld(l.Line, style.Transparent),
-		SetupIconRim:    ld(style.RGB(0, 0, 0).Alpha(0.10), style.RGB(255, 255, 255).Alpha(0.14)),
-		HomeShadowRest:  ld(style.RGBA(20, 22, 34, 0.12), style.RGBA(0, 0, 0, 0.32)),
-		HomeShadowLift:  ld(style.RGBA(20, 22, 34, 0.18), style.RGBA(0, 0, 0, 0.45)),
-		PlanetAccentMid: ld(l.Accent.Mix(planetDeep, 0.7), d.Accent.Mix(planetDeep, 0.7)),
-		PlanetWarnMid:   ld(l.Warn.Mix(planetDeep, 0.7), d.Warn.Mix(planetDeep, 0.7)),
-		PlanetBadMid:    ld(l.Bad.Mix(planetDeep, 0.7), d.Bad.Mix(planetDeep, 0.7)),
+		TrackPressed:    cs(custTrackPressed),
+		SidebarBg:       cs(custSidebarBg),
+		DetailGround:    cs(custDetailGround),
+		ToastOK:         cs(custToastOK),
+		ToastBad:        cs(custToastBad),
+		ToastAccent:     cs(custToastAccent),
+		CoverBorder:     cs(custCoverBorder),
+		SetupIconRim:    cs(custSetupIconRim),
+		HomeShadowRest:  cs(custHomeShadowRest),
+		HomeShadowLift:  cs(custHomeShadowLift),
+		PlanetAccentMid: cs(custPlanetAccentMid),
+		PlanetWarnMid:   cs(custPlanetWarnMid),
+		PlanetBadMid:    cs(custPlanetBadMid),
 	}
 }
 
@@ -208,8 +265,8 @@ const (
 	radiusFull  = 999
 )
 
-// themeFromTokens builds a MyGo Theme carrying k's palette, scrollbar styling,
-// and typography defaults.
+// themeFromTokens builds a MyGo Theme carrying k's palette, custom adaptive
+// slots, scrollbar styling, and typography defaults.
 func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	base := ui.LightTheme()
 	if k.Dark {
@@ -217,16 +274,82 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	}
 	t := *base
 	t.Dark = k.Dark
+	t.InactiveAccent = style.Color{}
 	t.Background, t.Surface = k.Ground, k.Raise
 	t.SurfaceHover, t.SurfacePressed = k.Raise2, k.Raise2.Mix(k.Fg, 0.06)
-	t.Border = k.Line2
+	t.Border, t.BorderStrong = k.Line, k.Line2
 	t.Text, t.TextMuted = k.Fg, k.Muted
 	t.Accent, t.AccentText = k.Accent, k.AccentInk
 	t.AccentHover, t.AccentPressed = k.Accent.Mix(k.Fg, 0.12), k.Accent.Mix(k.Ink, 0.15)
 	t.Danger, t.Warning, t.Success = k.Bad, k.Warn, k.OK
 	t.Selection, t.Focus = k.AccentSoft, k.Accent
+	t.Inverse, t.InverseText = k.Pill, k.PillInk
 	t.Radius, t.FontSize = radiusControl, 13
 	t.Scrollbar, t.ScrollbarWidth = k.Fg.Alpha(scrollbarAlpha), scrollThumb
+
+	sidebarBg := k.SidebarBg
+	if !sidebarBg.IsSet() {
+		sidebarBg = k.Ground.Mix(k.Raise, 0.55)
+	}
+	detailGround := k.Ground.Mix(k.Ink, detailInk)
+	if k.HasWallpaper && k.CardOpacity > 0 && k.CardOpacity < 1 {
+		detailGround = detailGround.Alpha(min(float32(1), k.CardOpacity+0.10))
+	}
+	planetDeep := style.Hex("#05104b")
+	if k.NonDefaultCanvas {
+		planetDeep = k.Ink
+	}
+
+	t.Custom[custInk] = k.Ink
+	t.Custom[custGround] = k.Ground
+	t.Custom[custRaise] = k.Raise
+	t.Custom[custRaise2] = k.Raise2
+	t.Custom[custLine] = k.Line
+	t.Custom[custLine2] = k.Line2
+	t.Custom[custFg] = k.Fg
+	t.Custom[custMuted] = k.Muted
+	t.Custom[custFaint] = k.Faint
+	t.Custom[custAccent] = k.Accent
+	t.Custom[custAccentInk] = k.AccentInk
+	t.Custom[custAccentSoft] = k.AccentSoft
+	t.Custom[custOK] = k.OK
+	t.Custom[custWarn] = k.Warn
+	t.Custom[custBad] = k.Bad
+	t.Custom[custOKSoft] = k.OKSoft
+	t.Custom[custWarnSoft] = k.WarnSoft
+	t.Custom[custBadSoft] = k.BadSoft
+	t.Custom[custSkip] = k.Skip
+	t.Custom[custWash] = k.Wash
+	t.Custom[custTrack] = k.Track
+	t.Custom[custPill] = k.Pill
+	t.Custom[custPillInk] = k.PillInk
+	t.Custom[custTileHome] = k.TileHome
+	t.Custom[custTileQueue] = k.TileQueue
+	t.Custom[custTileLibrary] = k.TileLibrary
+	t.Custom[custTileSystem] = k.TileSystem
+	t.Custom[custTileSettings] = k.TileSettings
+	t.Custom[custTileDisk] = k.TileDisk
+
+	t.Custom[custTrackPressed] = k.Track.Mix(k.Fg, 0.08)
+	t.Custom[custSidebarBg] = sidebarBg
+	t.Custom[custDetailGround] = detailGround
+	t.Custom[custToastOK] = k.OK.Mix(k.PillInk, 0.2)
+	t.Custom[custToastBad] = k.Bad.Mix(k.PillInk, 0.2)
+	t.Custom[custToastAccent] = k.Accent.Mix(k.PillInk, 0.2)
+	if k.Dark {
+		t.Custom[custCoverBorder] = style.Transparent
+		t.Custom[custSetupIconRim] = style.RGB(255, 255, 255).Alpha(0.14)
+		t.Custom[custHomeShadowRest] = style.RGBA(0, 0, 0, 0.32)
+		t.Custom[custHomeShadowLift] = style.RGBA(0, 0, 0, 0.45)
+	} else {
+		t.Custom[custCoverBorder] = k.Line
+		t.Custom[custSetupIconRim] = style.RGB(0, 0, 0).Alpha(0.10)
+		t.Custom[custHomeShadowRest] = style.RGBA(20, 22, 34, 0.12)
+		t.Custom[custHomeShadowLift] = style.RGBA(20, 22, 34, 0.18)
+	}
+	t.Custom[custPlanetAccentMid] = k.Accent.Mix(planetDeep, 0.7)
+	t.Custom[custPlanetWarnMid] = k.Warn.Mix(planetDeep, 0.7)
+	t.Custom[custPlanetBadMid] = k.Bad.Mix(planetDeep, 0.7)
 	return &t
 }
 
@@ -252,8 +375,11 @@ func (a *App) syncTheme(c *ui.Context) {
 }
 
 type appliedTheme struct {
-	mode  string
-	alpha float32
+	mode     string
+	alpha    float32
+	themeRev uint64
+	draftRev uint64
+	osAccent style.Color
 }
 
 // forgetTheme releases the cached theme entry for c when its window view
@@ -262,16 +388,29 @@ func (a *App) forgetTheme(c *ui.Context) {
 	delete(a.appliedThemes, c)
 }
 
-// syncThemeAlpha applies the app's appearance preference with the given
-// scrollbar opacity (used by both initial mount/theme switches and scrollbar
-// fade transitions), skipping redundant SetTheme/SetThemes calls when the
-// context's theme mode and scrollbar alpha are unchanged.
+// syncThemeAlpha applies the app's appearance preference and active theme
+// palette with the given scrollbar opacity, skipping redundant SetTheme/
+// SetThemes calls when nothing relevant changed.
 func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
-	mode := a.effectiveTheme()
+	mode := a.effectiveAppearanceMode()
 	if mode != "light" && mode != "dark" {
 		mode = "system"
 	}
-	want := appliedTheme{mode: mode, alpha: scrollbarAlpha}
+	var themeRev, draftRev uint64
+	if a.Store != nil {
+		themeRev = a.Store.Themes.Rev
+	}
+	if a.sig.ready {
+		draftRev = a.sig.revThemeDraft.Peek()
+	}
+	osAccent := ui.Untrack(func() style.Color { return c.Preferences().Accent })
+	want := appliedTheme{
+		mode:     mode,
+		alpha:    scrollbarAlpha,
+		themeRev: themeRev,
+		draftRev: draftRev,
+		osAccent: osAccent,
+	}
 	if cur, ok := a.appliedThemes[c]; ok && cur == want {
 		return
 	}
@@ -279,8 +418,10 @@ func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
 		a.appliedThemes = map[*ui.Context]appliedTheme{}
 	}
 	a.appliedThemes[c] = want
-	light := themeFromTokens(&LightTokens, scrollbarAlpha)
-	dark := themeFromTokens(&DarkTokens, scrollbarAlpha)
+	lightTok := CompileTokens(a.activeThemeDefFor(false), false, osAccent)
+	darkTok := CompileTokens(a.activeThemeDefFor(true), true, osAccent)
+	light := themeFromTokens(&lightTok, scrollbarAlpha)
+	dark := themeFromTokens(&darkTok, scrollbarAlpha)
 	switch mode {
 	case "light":
 		c.SetTheme(light)
@@ -363,6 +504,13 @@ func ReadableOn(fg style.Color, k *Tokens, bgs ...style.Color) style.Color {
 		return fg
 	}
 	light, dark := DarkTokens.Fg, LightTokens.Fg
+	if k != nil && k.NonDefaultCanvas {
+		if k.Dark {
+			light = k.Fg
+		} else {
+			dark = k.Fg
+		}
+	}
 	if minContrast(light) >= minContrast(dark) {
 		return light
 	}
@@ -397,6 +545,13 @@ func backdropColors(ground, bg style.Color, strength float32, deepTarget style.C
 	if bg.A == 0 {
 		return bg, style.Color{}
 	}
+	maxDarkLum := darkBackdropMaxLum
+	minLightLum := lightBackdropMinLum
+	if gl := luminance(ground); dark && gl > 0.015 {
+		maxDarkLum = max(darkBackdropMaxLum, gl+0.032)
+	} else if !dark && gl < 0.70 {
+		minLightLum = min(lightBackdropMinLum, max(0.18, gl*0.55))
+	}
 	fits := func(c style.Color) bool {
 		d := c.Mix(deepTarget, deepMix)
 		lightBg := ground.Mix(c, strength)
@@ -407,9 +562,9 @@ func backdropColors(ground, bg style.Color, strength float32, deepTarget style.C
 			bp = luminance(lightBg.Mix(d, deepStrength))
 		}
 		if dark {
-			return lp <= darkBackdropMaxLum && dp <= darkBackdropMaxLum && bp <= darkBackdropMaxLum
+			return lp <= maxDarkLum && dp <= maxDarkLum && bp <= maxDarkLum
 		}
-		return lp >= lightBackdropMinLum && dp >= lightBackdropMinLum && bp >= lightBackdropMinLum
+		return lp >= minLightLum && dp >= minLightLum && bp >= minLightLum
 	}
 	if fits(bg) {
 		return bg, bg.Mix(deepTarget, deepMix)

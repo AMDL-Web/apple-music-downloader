@@ -118,6 +118,7 @@ type appSignals struct {
 	revHooks     *ui.Signal[uint64]
 	revNotice    *ui.Signal[uint64]
 	revActivity  *ui.Signal[uint64]
+	revThemes    *ui.Signal[uint64]
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
 	// form/drag revisions (each read only by its own feature subtree).
@@ -130,6 +131,8 @@ type appSignals struct {
 	revTune         *ui.Signal[uint64]
 	revSearchUI     *ui.Signal[uint64]
 	revLibraryUI    *ui.Signal[uint64]
+	revThemeDraft   *ui.Signal[uint64]
+	revWallpaper    *ui.Signal[uint64]
 
 	// Per-key Config value signals created via ui.NewSignalFunc with
 	// slice/map-safe deep equality (never panicking on []any values).
@@ -234,6 +237,7 @@ func (a *App) ensureSignals() {
 	a.sig.revHooks = ui.NewSignal(uint64(1))
 	a.sig.revNotice = ui.NewSignal(uint64(1))
 	a.sig.revActivity = ui.NewSignal(uint64(1))
+	a.sig.revThemes = ui.NewSignal(uint64(1))
 	a.sig.revSetup = ui.NewSignal(uint64(1))
 	a.sig.revUpdater = ui.NewSignal(uint64(1))
 	a.sig.revSettingsForm = ui.NewSignal(uint64(1))
@@ -244,6 +248,8 @@ func (a *App) ensureSignals() {
 	a.sig.revNowHandoff = ui.NewSignal(uint64(1))
 	a.sig.revSearchUI = ui.NewSignal(uint64(1))
 	a.sig.revLibraryUI = ui.NewSignal(uint64(1))
+	a.sig.revThemeDraft = ui.NewSignal(uint64(1))
+	a.sig.revWallpaper = ui.NewSignal(uint64(1))
 	a.sig.configSigs = map[string]*ui.Signal[any]{}
 	a.sig.appRuntime = ui.NewSignal(a.snapshotAppRuntime())
 	a.sig.copiedURL = ui.NewSignal(a.copiedURL)
@@ -641,6 +647,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyActivity != 0 {
 			bumpSignal(a.sig.revActivity)
+		}
+		if mask&store.DirtyThemes != 0 {
+			bumpSignal(a.sig.revThemes)
 		}
 
 		// Entity-level signals: wake only actively subscribed mutated jobs,

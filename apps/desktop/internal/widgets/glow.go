@@ -45,9 +45,18 @@ func cover(p vec2, disc vec3) float {
 }
 
 func Fragment(dst vec4, pos vec2) vec4 {
+	la := Light.a * cover(pos, LightDisc)
+	da := Deep.a * cover(pos, DeepDisc)
+	if Ground.a < 0.5 {
+		rgb := Light.rgb * la
+		a := la
+		rgb = Deep.rgb * da + rgb * (1.0 - da)
+		a = da + a * (1.0 - da)
+		return finishBackdrop(vec4(rgb, a), dst.xy)
+	}
 	c := Ground.rgb
-	c = mix(c, Light.rgb, Light.a*cover(pos, LightDisc))
-	c = mix(c, Deep.rgb, Deep.a*cover(pos, DeepDisc))
+	c = mix(c, Light.rgb, la)
+	c = mix(c, Deep.rgb, da)
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
 ` + backdropOutput)

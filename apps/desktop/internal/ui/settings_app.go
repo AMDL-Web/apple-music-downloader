@@ -293,6 +293,7 @@ func (a *App) appearanceSettings() {
 			a.Sync()
 		})
 	})
+	a.themeSettingsBlock()
 	a.languageSettingRow()
 	a.notifySettingRow()
 	ui.Show(func() bool {

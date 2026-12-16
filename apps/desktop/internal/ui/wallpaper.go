@@ -1,0 +1,349 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/internal/themes"
+)
+
+const (
+	wallpaperMaxSide   = 2560
+	wallpaperMaxBytes  = themes.MaxAssetBytes
+	wallpaperCacheKeep = 4
+)
+
+type wallpaperEntry struct {
+	bmp    *ui.Bitmap
+	err    string
+	loaded bool
+}
+
+// wallpaperCache asynchronously fetches, decodes, and caches custom background
+// image bitmaps (both backend /api/v1/themes/assets/* and direct http(s) URLs).
+type wallpaperCache struct {
+	mu      sync.Mutex
+	entries map[string]*wallpaperEntry
+	order   []string
+	inflight map[string]bool
+	client  *http.Client
+}
+
+func newWallpaperCache() *wallpaperCache {
+	return &wallpaperCache{
+		entries:  map[string]*wallpaperEntry{},
+		inflight: map[string]bool{},
+		client:   &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+func (wc *wallpaperCache) get(url string, fetchFn func(context.Context, string) ([]byte, error), onReady func()) (*ui.Bitmap, string) {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return nil, ""
+	}
+	wc.mu.Lock()
+	if ent, ok := wc.entries[url]; ok {
+		wc.mu.Unlock()
+		return ent.bmp, ent.err
+	}
+	if wc.inflight[url] {
+		wc.mu.Unlock()
+		return nil, ""
+	}
+	wc.inflight[url] = true
+	wc.mu.Unlock()
+
+	go func() {
+		bmp, errMsg := wc.fetch(url, fetchFn)
+		wc.mu.Lock()
+		delete(wc.inflight, url)
+		wc.putLocked(url, &wallpaperEntry{bmp: bmp, err: errMsg, loaded: true})
+		wc.mu.Unlock()
+		if onReady != nil {
+			onReady()
+		}
+	}()
+	return nil, ""
+}
+
+func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
+	bmp, err := decodeWallpaperBitmap(raw)
+	if err != nil {
+		return nil, err
+	}
+	wc.mu.Lock()
+	wc.putLocked(key, &wallpaperEntry{bmp: bmp, loaded: true})
+	wc.mu.Unlock()
+	return bmp, nil
+}
+
+func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
+	if _, exists := wc.entries[key]; !exists {
+		wc.order = append(wc.order, key)
+	}
+	wc.entries[key] = ent
+	for len(wc.order) > wallpaperCacheKeep {
+		old := wc.order[0]
+		wc.order = wc.order[1:]
+		delete(wc.entries, old)
+	}
+}
+
+func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error)) (*ui.Bitmap, string) {
+	if fetchFn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		raw, err := fetchFn(ctx, url)
+		cancel()
+		if err != nil {
+			return nil, err.Error()
+		}
+		bmp, err := decodeWallpaperBitmap(raw)
+		if err != nil {
+			return nil, err.Error()
+		}
+		return bmp, ""
+	}
+	resp, err := wc.client.Get(url)
+	if err != nil {
+		return nil, err.Error()
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, resp.Status
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, wallpaperMaxBytes+1))
+	if err != nil {
+		return nil, err.Error()
+	}
+	if len(raw) > wallpaperMaxBytes {
+		return nil, "image exceeds 12 MiB limit"
+	}
+	bmp, err := decodeWallpaperBitmap(raw)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return bmp, ""
+}
+
+func decodeWallpaperBitmap(raw []byte) (*ui.Bitmap, error) {
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w > wallpaperMaxSide || h > wallpaperMaxSide {
+		if w >= h {
+			h = max(1, h*wallpaperMaxSide/w)
+			w = wallpaperMaxSide
+		} else {
+			w = max(1, w*wallpaperMaxSide/h)
+			h = wallpaperMaxSide
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+		img = dst
+	}
+	return ui.NewBitmap(img), nil
+}
+
+// wallpaperURLFor resolves the image URL for th's custom image wallpaper.
+func (a *App) wallpaperURLFor(th *themes.Theme) string {
+	if th == nil || th.Background == nil || th.Background.Mode != "image" {
+		return ""
+	}
+	if id := strings.TrimSpace(th.Background.AssetID); id != "" {
+		if a.Store != nil {
+			return a.Store.ThemeAssetURL(id)
+		}
+		return themes.AssetURL(id)
+	}
+	return strings.TrimSpace(th.Background.ImageURL)
+}
+
+// currentWallpaperCoverTpl picks the best album cover template for "album" wallpaper mode.
+func (a *App) currentWallpaperCoverTpl() string {
+	if a.Store == nil {
+		return ""
+	}
+	switch a.sig.screen.Get() {
+	case ScreenAlbum:
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobStatus.Get()
+		if a.Store.Search.Album.Album.ArtworkURL != "" {
+			return a.Store.Search.Album.Album.ArtworkURL
+		}
+		if j := a.Store.Detail(); j != nil && j.ArtworkURL != "" {
+			return j.ArtworkURL
+		}
+	case ScreenQueue:
+		_ = a.sig.revJobStatus.Get()
+		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
+			return j.ArtworkURL
+		}
+	case ScreenHome:
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revJobStatus.Get()
+		if a.Store.Search.Artist.ID != "" {
+			if a.Store.Search.Artist.Artist.ArtworkURL != "" {
+				return a.Store.Search.Artist.Artist.ArtworkURL
+			}
+			for _, h := range a.Store.Search.Artist.Albums.Items {
+				if h.ArtworkURL != "" {
+					return h.ArtworkURL
+				}
+			}
+		}
+		for _, l := range a.Store.Omni.Links {
+			if l.State == store.LinkReady && l.Lookup.ArtworkURL != "" {
+				return l.Lookup.ArtworkURL
+			}
+		}
+		for _, h := range a.Store.Search.ShownHits() {
+			if h.ArtworkURL != "" {
+				return h.ArtworkURL
+			}
+		}
+		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
+			return j.ArtworkURL
+		}
+	default:
+		_ = a.sig.revJobStatus.Get()
+		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
+			return j.ArtworkURL
+		}
+	}
+	return ""
+}
+
+// wallpaperLayer paints the optional full-window custom wallpaper (or album
+// artwork backdrop) with GPU blur and ground tint veil beneath sidebar + main.
+func (a *App) wallpaperLayer() {
+	c := ui.Current()
+	if a.wallpapers == nil {
+		a.wallpapers = newWallpaperCache()
+	}
+	type wallSpec struct {
+		active bool
+		mode   string
+		url    string
+		blur   float32
+		dim    float32
+		ground style.Color
+		rev    uint64
+	}
+	readSpec := func() wallSpec {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		_ = a.sig.revWallpaper.Get()
+		th := a.activeThemeDef()
+		if !ThemeHasWallpaper(th) {
+			return wallSpec{}
+		}
+		dark := a.isDark(c)
+		rk := a.rawTokens(c)
+		mode := th.Background.Mode
+		u := ""
+		if mode == "image" {
+			u = a.wallpaperURLFor(th)
+		} else if mode == "album" {
+			u = a.currentWallpaperCoverTpl()
+		}
+		return wallSpec{
+			active: true,
+			mode:   mode,
+			url:    u,
+			blur:   ThemeBackgroundBlur(th),
+			dim:    ThemeBackgroundDim(th, dark),
+			ground: rk.Ground,
+			rev:    a.sig.revWallpaper.Get(),
+		}
+	}
+
+	ui.Show(func() bool { return readSpec().active }, func() {
+		ui.Box().Key("wallpaper-layer").Style(
+			style.Position(style.Absolute),
+			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			style.Overflow(style.Clip),
+			style.Background(adaptiveInk.Ground),
+		).PassThrough(true).Children(func() {
+			ui.DynamicOn(func() struct {
+				mode string
+				url  string
+				rev  uint64
+			} {
+				sp := readSpec()
+				return struct {
+					mode string
+					url  string
+					rev  uint64
+				}{mode: sp.mode, url: sp.url, rev: sp.rev}
+			}, func(key struct {
+				mode string
+				url  string
+				rev  uint64
+			}) {
+				var src ui.ImageSource
+				switch key.mode {
+				case "image":
+					if key.url != "" {
+						var fetchFn func(context.Context, string) ([]byte, error)
+						if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(key.url, a.Store.Client().Base()) {
+							cl := a.Store.Client()
+							fetchFn = cl.FetchThemeAssetBytes
+						}
+						if bmp, _ := a.wallpapers.get(key.url, fetchFn, func() {
+							c.Post(func() {
+								bumpSignal(a.sig.revWallpaper)
+							})
+						}); bmp != nil {
+							src = bmp
+						}
+					}
+				case "album":
+					if key.url != "" && a.Art != nil {
+						src = a.Art.Get(key.url, 600)
+					}
+				}
+				if src != nil {
+					imgSrc := src
+					// Slight overscan (negative inset by blur) avoids dark edge bleed from Gaussian blur.
+					ui.Image(func() ui.ImageSource { return imgSrc }).Fit(ui.Cover).Style(
+						style.Position(style.Absolute),
+						style.Top(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
+						style.Left(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
+						style.Right(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
+						style.Bottom(func() style.Length { return style.Px(-readSpec().blur * 1.2) }),
+						style.Blur(func() float32 { return readSpec().blur }),
+					)
+				}
+			})
+			// Ground scrim veil ensures WCAG legibility over bright or busy wallpapers.
+			ui.Box().Key("wallpaper-veil").Style(
+				style.Position(style.Absolute),
+				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				style.Background(func() style.Color {
+					sp := readSpec()
+					return sp.ground.Alpha(sp.dim)
+				}),
+			)
+		})
+	})
+}

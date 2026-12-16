@@ -8,6 +8,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -18,6 +19,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/themes"
 )
 
 // Screen is a page of the main window.
@@ -144,6 +146,9 @@ type App struct {
 	// RequestNotifyPermission triggers Notification.requestPermission inside
 	// the active user gesture and invokes done on the UI thread.
 	RequestNotifyPermission func(done func(shell.NotifyPermission))
+	// PickImageFile opens a native or browser file chooser for PNG/JPEG/WebP
+	// theme background images and invokes done on the UI thread.
+	PickImageFile func(done func(name, contentType string, data []byte, err string))
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
@@ -314,6 +319,10 @@ type App struct {
 	heroNamesW [2]float32
 	// panelH is the height the tray panel was last fitted to.
 	panelH float32
+	// wallpapers caches decoded custom background image bitmaps.
+	wallpapers *wallpaperCache
+	// themeEd holds the in-place Appearance Theme Studio live draft state.
+	themeEd *themeEditorState
 }
 
 // registerDarkMemo creates the single per-window Memo reading c.Theme().Dark
@@ -332,6 +341,55 @@ func (a *App) registerDarkMemo(c *ui.Context) *ui.Memo[bool] {
 	return m
 }
 
+func (a *App) effectiveAppearanceMode() string {
+	if a.themeEd != nil && a.themeEd.open && (a.themeEd.previewSide == "light" || a.themeEd.previewSide == "dark") {
+		return a.themeEd.previewSide
+	}
+	return a.effectiveTheme()
+}
+
+func (a *App) activeThemeSelection() themes.Selection {
+	if a.Store != nil && a.Store.Themes.Active.ThemeID != "" {
+		return a.Store.Themes.Active
+	}
+	return themes.Selection{ThemeID: "default"}
+}
+
+func (a *App) themeByID(id string) *themes.Theme {
+	if id == "" {
+		id = "default"
+	}
+	if a.Store != nil {
+		if custom := a.Store.Themes.CustomTheme(id); custom != nil {
+			cp := custom.Clone()
+			return &cp
+		}
+	}
+	if preset := BuiltinThemeByID(id); preset != nil {
+		return preset
+	}
+	return BuiltinThemeByID("default")
+}
+
+func (a *App) activeThemeDefFor(dark bool) *themes.Theme {
+	if a.themeEd != nil && a.themeEd.open {
+		cp := a.themeEd.draft.Clone()
+		return &cp
+	}
+	sel := a.activeThemeSelection()
+	id := sel.ThemeID
+	if dark && sel.DarkThemeID != "" {
+		id = sel.DarkThemeID
+	} else if !dark && sel.LightThemeID != "" {
+		id = sel.LightThemeID
+	}
+	return a.themeByID(id)
+}
+
+func (a *App) activeThemeDef() *themes.Theme {
+	return a.activeThemeDefFor(a.isDark(a.uiCtx()))
+}
+
 func (a *App) resolveDark(c *ui.Context) bool {
 	dark := true
 	if c != nil {
@@ -339,8 +397,9 @@ func (a *App) resolveDark(c *ui.Context) bool {
 	}
 	if a.sig.ready {
 		_ = a.sig.theme.Get()
+		_ = a.sig.revThemeDraft.Get()
 	}
-	switch a.effectiveTheme() {
+	switch a.effectiveAppearanceMode() {
 	case "light":
 		return false
 	case "dark":
@@ -368,10 +427,22 @@ func rawTokensFor(dark bool) *Tokens {
 	return &LightTokens
 }
 
-// rawTokens returns the concrete sRGB Tokens for c's active appearance (for
-// WCAG contrast, backdrop shaders, and per-frame flight color interpolation).
+// rawTokens returns the concrete sRGB Tokens for c's active appearance and
+// active theme (for WCAG contrast, backdrop shaders, and per-frame flight
+// color interpolation).
 func (a *App) rawTokens(c *ui.Context) *Tokens {
-	return rawTokensFor(a.isDark(c))
+	if a.sig.ready {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+	}
+	dark := a.isDark(c)
+	th := a.activeThemeDefFor(dark)
+	var osAccent style.Color
+	if c != nil {
+		osAccent = ui.Untrack(func() style.Color { return c.Preferences().Accent })
+	}
+	tok := CompileTokens(th, dark, osAccent)
+	return &tok
 }
 
 // tokens returns the concrete sRGB colors of the current appearance.

@@ -221,6 +221,7 @@ func (a *App) initView() error {
 		Settings:       a.settings,
 		Dirs:           dirs,
 		Act:            a,
+		PickImageFile:  a.pickImageFile,
 		Theme:          a.opts.Theme,
 		Demo:           a.demo != nil,
 		BrowserConsole: a.opts.BrowserConsole,

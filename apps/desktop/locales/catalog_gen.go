@@ -6301,6 +6301,618 @@ func (msgs Messages) SettingsThemeDark() string {
 	return Catalog.Format(msgs.locale, "settingsThemeDark", nil)
 }
 
+// SettingsThemePresetLabel says "Color theme"
+// in the language the app shows.
+func SettingsThemePresetLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemePresetLabel() })
+}
+
+// SettingsThemePresetLabel says "Color theme"
+// in the language of msgs.
+func (msgs Messages) SettingsThemePresetLabel() string {
+	return Catalog.Format(msgs.locale, "settingsThemePresetLabel", nil)
+}
+
+// SettingsThemeCustomize says "Customize"
+// in the language the app shows.
+func SettingsThemeCustomize() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeCustomize() })
+}
+
+// SettingsThemeCustomize says "Customize"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeCustomize() string {
+	return Catalog.Format(msgs.locale, "settingsThemeCustomize", nil)
+}
+
+// SettingsThemeNew says "New theme"
+// in the language the app shows.
+func SettingsThemeNew() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeNew() })
+}
+
+// SettingsThemeNew says "New theme"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeNew() string {
+	return Catalog.Format(msgs.locale, "settingsThemeNew", nil)
+}
+
+// SettingsThemeImportJSON says "Import JSON"
+// in the language the app shows.
+func SettingsThemeImportJSON() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeImportJSON() })
+}
+
+// SettingsThemeImportJSON says "Import JSON"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeImportJSON() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImportJSON", nil)
+}
+
+// SettingsThemeCopyJSON says "Copy JSON"
+// in the language the app shows.
+func SettingsThemeCopyJSON() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeCopyJSON() })
+}
+
+// SettingsThemeCopyJSON says "Copy JSON"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeCopyJSON() string {
+	return Catalog.Format(msgs.locale, "settingsThemeCopyJSON", nil)
+}
+
+// SettingsThemeCopied says "Copied"
+// in the language the app shows.
+func SettingsThemeCopied() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeCopied() })
+}
+
+// SettingsThemeCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeCopied() string {
+	return Catalog.Format(msgs.locale, "settingsThemeCopied", nil)
+}
+
+// SettingsThemeImported says "Theme imported"
+// in the language the app shows.
+func SettingsThemeImported() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeImported() })
+}
+
+// SettingsThemeImported says "Theme imported"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeImported() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImported", nil)
+}
+
+// SettingsThemeNamePlaceholder says "Theme name"
+// in the language the app shows.
+func SettingsThemeNamePlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeNamePlaceholder() })
+}
+
+// SettingsThemeNamePlaceholder says "Theme name"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsThemeNamePlaceholder", nil)
+}
+
+// SettingsThemeEditDark says "Dark"
+// in the language the app shows.
+func SettingsThemeEditDark() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeEditDark() })
+}
+
+// SettingsThemeEditDark says "Dark"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeEditDark() string {
+	return Catalog.Format(msgs.locale, "settingsThemeEditDark", nil)
+}
+
+// SettingsThemeEditLight says "Light"
+// in the language the app shows.
+func SettingsThemeEditLight() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeEditLight() })
+}
+
+// SettingsThemeEditLight says "Light"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeEditLight() string {
+	return Catalog.Format(msgs.locale, "settingsThemeEditLight", nil)
+}
+
+// SettingsThemeCoreColors says "Core colors"
+// in the language the app shows.
+func SettingsThemeCoreColors() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeCoreColors() })
+}
+
+// SettingsThemeCoreColors says "Core colors"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeCoreColors() string {
+	return Catalog.Format(msgs.locale, "settingsThemeCoreColors", nil)
+}
+
+// SettingsThemeAdvancedColors says "Advanced colors"
+// in the language the app shows.
+func SettingsThemeAdvancedColors() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeAdvancedColors() })
+}
+
+// SettingsThemeAdvancedColors says "Advanced colors"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeAdvancedColors() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAdvancedColors", nil)
+}
+
+// SettingsThemeColorCanvas says "Canvas"
+// in the language the app shows.
+func SettingsThemeColorCanvas() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorCanvas() })
+}
+
+// SettingsThemeColorCanvas says "Canvas"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorCanvas() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorCanvas", nil)
+}
+
+// SettingsThemeColorCards says "Cards"
+// in the language the app shows.
+func SettingsThemeColorCards() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorCards() })
+}
+
+// SettingsThemeColorCards says "Cards"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorCards() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorCards", nil)
+}
+
+// SettingsThemeColorText says "Text"
+// in the language the app shows.
+func SettingsThemeColorText() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorText() })
+}
+
+// SettingsThemeColorText says "Text"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorText() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorText", nil)
+}
+
+// SettingsThemeColorMuted says "Muted"
+// in the language the app shows.
+func SettingsThemeColorMuted() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorMuted() })
+}
+
+// SettingsThemeColorMuted says "Muted"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorMuted() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorMuted", nil)
+}
+
+// SettingsThemeColorAccent says "Accent"
+// in the language the app shows.
+func SettingsThemeColorAccent() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorAccent() })
+}
+
+// SettingsThemeColorAccent says "Accent"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorAccent() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorAccent", nil)
+}
+
+// SettingsThemeColorPill says "Action button"
+// in the language the app shows.
+func SettingsThemeColorPill() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorPill() })
+}
+
+// SettingsThemeColorPill says "Action button"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorPill() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorPill", nil)
+}
+
+// SettingsThemeFollowOSAccent says "OS"
+// in the language the app shows.
+func SettingsThemeFollowOSAccent() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeFollowOSAccent() })
+}
+
+// SettingsThemeFollowOSAccent says "OS"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeFollowOSAccent() string {
+	return Catalog.Format(msgs.locale, "settingsThemeFollowOSAccent", nil)
+}
+
+// SettingsThemeColorInk says "Deep ink"
+// in the language the app shows.
+func SettingsThemeColorInk() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorInk() })
+}
+
+// SettingsThemeColorInk says "Deep ink"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorInk() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorInk", nil)
+}
+
+// SettingsThemeColorSurfaceAlt says "Hover surface"
+// in the language the app shows.
+func SettingsThemeColorSurfaceAlt() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorSurfaceAlt() })
+}
+
+// SettingsThemeColorSurfaceAlt says "Hover surface"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorSurfaceAlt() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorSurfaceAlt", nil)
+}
+
+// SettingsThemeColorSidebar says "Sidebar"
+// in the language the app shows.
+func SettingsThemeColorSidebar() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorSidebar() })
+}
+
+// SettingsThemeColorSidebar says "Sidebar"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorSidebar() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorSidebar", nil)
+}
+
+// SettingsThemeColorLine says "Border"
+// in the language the app shows.
+func SettingsThemeColorLine() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorLine() })
+}
+
+// SettingsThemeColorLine says "Border"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorLine() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorLine", nil)
+}
+
+// SettingsThemeColorFaint says "Faint text"
+// in the language the app shows.
+func SettingsThemeColorFaint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorFaint() })
+}
+
+// SettingsThemeColorFaint says "Faint text"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorFaint() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorFaint", nil)
+}
+
+// SettingsThemeColorOK says "Success"
+// in the language the app shows.
+func SettingsThemeColorOK() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorOK() })
+}
+
+// SettingsThemeColorOK says "Success"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorOK() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorOK", nil)
+}
+
+// SettingsThemeColorWarn says "Warning"
+// in the language the app shows.
+func SettingsThemeColorWarn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorWarn() })
+}
+
+// SettingsThemeColorWarn says "Warning"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorWarn() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorWarn", nil)
+}
+
+// SettingsThemeColorBad says "Danger"
+// in the language the app shows.
+func SettingsThemeColorBad() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorBad() })
+}
+
+// SettingsThemeColorBad says "Danger"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorBad() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorBad", nil)
+}
+
+// SettingsThemeColorSkip says "Skipped"
+// in the language the app shows.
+func SettingsThemeColorSkip() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeColorSkip() })
+}
+
+// SettingsThemeColorSkip says "Skipped"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorSkip() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorSkip", nil)
+}
+
+// SettingsThemeUnifiedTiles says "Match sidebar icons to accent"
+// in the language the app shows.
+func SettingsThemeUnifiedTiles() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeUnifiedTiles() })
+}
+
+// SettingsThemeUnifiedTiles says "Match sidebar icons to accent"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeUnifiedTiles() string {
+	return Catalog.Format(msgs.locale, "settingsThemeUnifiedTiles", nil)
+}
+
+// SettingsThemeBackground says "Background"
+// in the language the app shows.
+func SettingsThemeBackground() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeBackground() })
+}
+
+// SettingsThemeBackground says "Background"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeBackground() string {
+	return Catalog.Format(msgs.locale, "settingsThemeBackground", nil)
+}
+
+// SettingsThemeBgNone says "None"
+// in the language the app shows.
+func SettingsThemeBgNone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeBgNone() })
+}
+
+// SettingsThemeBgNone says "None"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeBgNone() string {
+	return Catalog.Format(msgs.locale, "settingsThemeBgNone", nil)
+}
+
+// SettingsThemeBgImage says "Custom image"
+// in the language the app shows.
+func SettingsThemeBgImage() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeBgImage() })
+}
+
+// SettingsThemeBgImage says "Custom image"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeBgImage() string {
+	return Catalog.Format(msgs.locale, "settingsThemeBgImage", nil)
+}
+
+// SettingsThemeBgAlbum says "Album cover"
+// in the language the app shows.
+func SettingsThemeBgAlbum() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeBgAlbum() })
+}
+
+// SettingsThemeBgAlbum says "Album cover"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeBgAlbum() string {
+	return Catalog.Format(msgs.locale, "settingsThemeBgAlbum", nil)
+}
+
+// SettingsThemeChooseImage says "Choose image"
+// in the language the app shows.
+func SettingsThemeChooseImage() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeChooseImage() })
+}
+
+// SettingsThemeChooseImage says "Choose image"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeChooseImage() string {
+	return Catalog.Format(msgs.locale, "settingsThemeChooseImage", nil)
+}
+
+// SettingsThemeUploading says "Uploading…"
+// in the language the app shows.
+func SettingsThemeUploading() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeUploading() })
+}
+
+// SettingsThemeUploading says "Uploading…"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeUploading() string {
+	return Catalog.Format(msgs.locale, "settingsThemeUploading", nil)
+}
+
+// SettingsThemeClearImage says "Clear"
+// in the language the app shows.
+func SettingsThemeClearImage() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeClearImage() })
+}
+
+// SettingsThemeClearImage says "Clear"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeClearImage() string {
+	return Catalog.Format(msgs.locale, "settingsThemeClearImage", nil)
+}
+
+// SettingsThemeImageURLPlaceholder says "Or paste an image URL (https://…)"
+// in the language the app shows.
+func SettingsThemeImageURLPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeImageURLPlaceholder() })
+}
+
+// SettingsThemeImageURLPlaceholder says "Or paste an image URL (https://…)"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeImageURLPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImageURLPlaceholder", nil)
+}
+
+// SettingsThemeBlur says "Blur"
+// in the language the app shows.
+func SettingsThemeBlur() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeBlur() })
+}
+
+// SettingsThemeBlur says "Blur"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeBlur() string {
+	return Catalog.Format(msgs.locale, "settingsThemeBlur", nil)
+}
+
+// SettingsThemeDim says "Overlay dim"
+// in the language the app shows.
+func SettingsThemeDim() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeDim() })
+}
+
+// SettingsThemeDim says "Overlay dim"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeDim() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDim", nil)
+}
+
+// SettingsThemeCardOpacity says "Card opacity"
+// in the language the app shows.
+func SettingsThemeCardOpacity() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeCardOpacity() })
+}
+
+// SettingsThemeCardOpacity says "Card opacity"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeCardOpacity() string {
+	return Catalog.Format(msgs.locale, "settingsThemeCardOpacity", nil)
+}
+
+// SettingsThemeGlow says "Album ambient glow"
+// in the language the app shows.
+func SettingsThemeGlow() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeGlow() })
+}
+
+// SettingsThemeGlow says "Album ambient glow"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeGlow() string {
+	return Catalog.Format(msgs.locale, "settingsThemeGlow", nil)
+}
+
+// SettingsThemeGlowAdaptive says "Adaptive"
+// in the language the app shows.
+func SettingsThemeGlowAdaptive() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeGlowAdaptive() })
+}
+
+// SettingsThemeGlowAdaptive says "Adaptive"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeGlowAdaptive() string {
+	return Catalog.Format(msgs.locale, "settingsThemeGlowAdaptive", nil)
+}
+
+// SettingsThemeGlowSubtle says "Subtle"
+// in the language the app shows.
+func SettingsThemeGlowSubtle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeGlowSubtle() })
+}
+
+// SettingsThemeGlowSubtle says "Subtle"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeGlowSubtle() string {
+	return Catalog.Format(msgs.locale, "settingsThemeGlowSubtle", nil)
+}
+
+// SettingsThemeGlowOff says "Off"
+// in the language the app shows.
+func SettingsThemeGlowOff() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeGlowOff() })
+}
+
+// SettingsThemeGlowOff says "Off"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeGlowOff() string {
+	return Catalog.Format(msgs.locale, "settingsThemeGlowOff", nil)
+}
+
+// SettingsThemePairingTitle says "System mode pairing"
+// in the language the app shows.
+func SettingsThemePairingTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemePairingTitle() })
+}
+
+// SettingsThemePairingTitle says "System mode pairing"
+// in the language of msgs.
+func (msgs Messages) SettingsThemePairingTitle() string {
+	return Catalog.Format(msgs.locale, "settingsThemePairingTitle", nil)
+}
+
+// SettingsThemePairingLight says "Light"
+// in the language the app shows.
+func SettingsThemePairingLight() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemePairingLight() })
+}
+
+// SettingsThemePairingLight says "Light"
+// in the language of msgs.
+func (msgs Messages) SettingsThemePairingLight() string {
+	return Catalog.Format(msgs.locale, "settingsThemePairingLight", nil)
+}
+
+// SettingsThemePairingDark says "Dark"
+// in the language the app shows.
+func SettingsThemePairingDark() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemePairingDark() })
+}
+
+// SettingsThemePairingDark says "Dark"
+// in the language of msgs.
+func (msgs Messages) SettingsThemePairingDark() string {
+	return Catalog.Format(msgs.locale, "settingsThemePairingDark", nil)
+}
+
+// SettingsThemePairingFollow says "Follow selection"
+// in the language the app shows.
+func SettingsThemePairingFollow() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemePairingFollow() })
+}
+
+// SettingsThemePairingFollow says "Follow selection"
+// in the language of msgs.
+func (msgs Messages) SettingsThemePairingFollow() string {
+	return Catalog.Format(msgs.locale, "settingsThemePairingFollow", nil)
+}
+
+// SettingsThemeCustomBadge says "Custom"
+// in the language the app shows.
+func SettingsThemeCustomBadge() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeCustomBadge() })
+}
+
+// SettingsThemeCustomBadge says "Custom"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeCustomBadge() string {
+	return Catalog.Format(msgs.locale, "settingsThemeCustomBadge", nil)
+}
+
+// SettingsThemeContrastOK says "Contrast {ratio}:1"
+// in the language the app shows.
+func SettingsThemeContrastOK(ratio string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeContrastOK(ratio) })
+}
+
+// SettingsThemeContrastOK says "Contrast {ratio}:1"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeContrastOK(ratio string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeContrastOK", map[string]any{"ratio": ratio})
+}
+
+// SettingsThemeContrastLow says "Low contrast {ratio}:1"
+// in the language the app shows.
+func SettingsThemeContrastLow(ratio string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeContrastLow(ratio) })
+}
+
+// SettingsThemeContrastLow says "Low contrast {ratio}:1"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeContrastLow(ratio string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeContrastLow", map[string]any{"ratio": ratio})
+}
+
 // SettingsLanguageLabel says "Language"
 // in the language the app shows.
 func SettingsLanguageLabel() string {

@@ -30,10 +30,13 @@ var (
 var BuiltinIDs = []string{
 	"default",
 	"apple-music",
+	"album-glass",
 	"oled",
 	"warm-vinyl",
 	"nord",
 	"catppuccin",
+	"tokyo-night",
+	"rose-pine",
 	"sakura",
 	"matcha",
 }
