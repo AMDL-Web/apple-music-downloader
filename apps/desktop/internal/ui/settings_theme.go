@@ -24,7 +24,6 @@ type themeEditorState struct {
 	uploadName      string
 	statusMsg       string
 	statusErr       bool
-	copiedUntil     time.Time
 
 	ready           bool
 	nameSig         *ui.Signal[string]

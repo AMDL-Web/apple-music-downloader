@@ -237,12 +237,6 @@ func mixResolvedFor(ctx *ui.Context, a, b style.Color, t float32, dark bool) sty
 	return resolveColorFor(ctx, a, dark).Mix(resolveColorFor(ctx, b, dark), t)
 }
 
-// mixResolved interpolates a -> b at t in concrete sRGB without allocating
-// LightDark pairs or mixing Palette tokens as black.
-func mixResolved(a, b style.Color, t float32, dark bool) style.Color {
-	return resolveColor(a, dark).Mix(resolveColor(b, dark), t)
-}
-
 // Fonts. The interface and the big titles use the system font; only audio
 // facts (codec, resolution, counts) are set in the monospace face the app
 // embeds.

@@ -203,14 +203,6 @@ func (wc *wallpaperCache) entryImage(ent *wallpaperEntry) ui.ImageSource {
 	return nil
 }
 
-func (wc *wallpaperCache) get(url string, fetchFn func(context.Context, string) ([]byte, error), onReady func()) (*ui.Bitmap, string) {
-	ent, errMsg := wc.getEntry(url, fetchFn, url, true, onReady)
-	if ent == nil {
-		return nil, errMsg
-	}
-	return wc.entryBitmap(ent), errMsg
-}
-
 func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
 	ent, err := decodeWallpaperEntry(raw, true)
 	if err != nil {
@@ -939,24 +931,30 @@ func (a *App) wallpaperLayer() {
 
 		// When the user lowers blur to 0 on a lazily decoded image wallpaper,
 		// decode its full-res bitmap off-main-thread without flashing blank.
-		ui.Effect(func() {
-			blur := blurMemo.Get()
-			ent := currEntSig.Get()
-			if blur <= 0 && ent != nil && currImgSig.Peek() == nil {
-				if bmp := a.wallpapers.entryBitmap(ent); bmp != nil {
-					currImgSig.Set(bmp)
-					return
-				}
-				a.wallpapers.ensureFull(ent, func() {
-					c.Post(func() {
-						if currEntSig.Peek() == ent {
-							if bmp := a.wallpapers.entryBitmap(ent); bmp != nil {
-								currImgSig.Set(bmp)
-							}
-						}
-					})
-				})
+		type fullReq struct {
+			zeroBlur bool
+			ent      *wallpaperEntry
+		}
+		ui.Watch(func() fullReq {
+			return fullReq{zeroBlur: blurMemo.Get() <= 0, ent: currEntSig.Get()}
+		}, func(next, _ fullReq) {
+			if !next.zeroBlur || next.ent == nil || currImgSig.Peek() != nil {
+				return
 			}
+			if bmp := a.wallpapers.entryBitmap(next.ent); bmp != nil {
+				currImgSig.Set(bmp)
+				return
+			}
+			ent := next.ent
+			a.wallpapers.ensureFull(ent, func() {
+				c.Post(func() {
+					if currEntSig.Peek() == ent {
+						if bmp := a.wallpapers.entryBitmap(ent); bmp != nil {
+							currImgSig.Set(bmp)
+						}
+					}
+				})
+			})
 		})
 
 		useBlur16 := ui.NewMemo(func() bool {

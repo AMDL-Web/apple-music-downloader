@@ -387,7 +387,7 @@ func (a *App) activeThemeDefFor(dark bool) *themes.Theme {
 }
 
 func (a *App) activeThemeDef() *themes.Theme {
-	return a.activeThemeDefFor(a.isDark(a.uiCtx()))
+	return a.activeThemeDefFor(a.isDark(a.sig.ctx))
 }
 
 func (a *App) resolveDark(c *ui.Context) bool {
@@ -418,13 +418,6 @@ func (a *App) isDark(c *ui.Context) bool {
 		}
 	}
 	return a.resolveDark(c)
-}
-
-func rawTokensFor(dark bool) *Tokens {
-	if dark {
-		return &DarkTokens
-	}
-	return &LightTokens
 }
 
 // rawTokens returns the concrete sRGB Tokens for c's active appearance and
