@@ -244,6 +244,13 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 				merged.Download.EmbedCoverSize = norm
 			}
 		}
+		if merged.Download.ArtistSeparator != current.Download.ArtistSeparator {
+			err := errors.New("download.artist_separator moved to processing rules; edit the artist_separator rule instead")
+			reject = func(w http.ResponseWriter) {
+				writeErrorDetails(w, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable, err.Error(), map[string]any{"keys": []string{"download.artist_separator"}})
+			}
+			return config.Config{}, err
+		}
 		if locked := config.RuntimeLockedChanges(current, merged); len(locked) > 0 {
 			err := errors.New("fields can only be changed via startup flags, environment variables, or config.yaml and require a restart: " + strings.Join(locked, ", "))
 			reject = func(w http.ResponseWriter) {

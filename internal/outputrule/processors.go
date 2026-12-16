@@ -13,35 +13,52 @@ const maxRegexPatternBytes = 256
 // Both path expansion and tag writing derive from this projection while leaving
 // canonical catalog records untouched.
 type OutputMetadata struct {
-	Title       string
-	Artist      string
-	Album       string
-	AlbumArtist string
-	Genre       string
+	Artists, AlbumArtists []string
+	AlbumID, ReleaseDate  string
+	// Join rules change display credits only, preserving Apple sort and performer tags.
+	ArtistSort, AlbumArtistSort string
+	Title                       string
+	Artist                      string
+	Album                       string
+	AlbumArtist                 string
+	Genre                       string
+}
+
+// A rewritten credit no longer corresponds to the individual names. Drop the
+// list from this projection so a later join cannot undo the edit. Conditions
+// and multi-value tags still have the original credits.
+func rewriteCredit(display, sort *string, credits *[]string, value string) {
+	if value != *display {
+		*display, *sort, *credits = value, value, nil
+	}
 }
 
 // TagContext carries immutable source metadata and runtime audio facts for
 // tags-stage processors.
 type TagContext struct {
-	Raw         OutputMetadata
-	Transformed OutputMetadata
-	ReleaseDate string
-	RecordLabel string
-	ISRC        string
-	UPC         string
-	Copyright   string
-	Codec       string
-	Quality     string
-	ALACBroken  string
-	ALACStatus  string
-	ALACFrames  string
-	ALACBad     string
-	ALACFormat  string
+	BitDepth, SampleRate int
+	Composer             string
+	Raw                  OutputMetadata
+	Transformed          OutputMetadata
+	ReleaseDate          string
+	RecordLabel          string
+	ISRC                 string
+	UPC                  string
+	Copyright            string
+	Codec                string
+	Quality              string
+	ALACBroken           string
+	ALACStatus           string
+	ALACFrames           string
+	ALACBad              string
+	ALACFormat           string
 }
 
 // TagSet is the mutable tag view passed through tags-stage processors before
 // container encoding (MP4 or FLAC) and disabled_tags filtering.
 type TagSet struct {
+	// Removed records explicit omissions for containers that preserve unspecified tags.
+	Removed         []string
 	Title           string
 	Artist          string
 	Album           string
@@ -184,7 +201,8 @@ type compiledProcessor struct {
 	affectsPaths bool
 	affectsAlbum bool
 	affectsTags  bool
-	applyOutput  func(meta *OutputMetadata, forPaths bool)
+	match        predicate
+	applyOutput  func(meta *OutputMetadata, raw OutputMetadata, forPaths bool)
 	applyTags    func(tags *TagSet, ctx TagContext)
 }
 
@@ -214,7 +232,7 @@ func compileStripAlbumSuffix(params map[string]string) (compiledProcessor, error
 		affectsPaths: affectsPaths,
 		affectsAlbum: affectsPaths,
 		affectsTags:  affectsTags,
-		applyOutput: func(meta *OutputMetadata, forPaths bool) {
+		applyOutput: func(meta *OutputMetadata, _ OutputMetadata, forPaths bool) {
 			if forPaths && !affectsPaths {
 				return
 			}
@@ -307,7 +325,7 @@ func compileTextReplace(params map[string]string) (compiledProcessor, error) {
 		affectsPaths: affectsPaths,
 		affectsAlbum: affectsPaths && (field == "album" || field == "album_artist"),
 		affectsTags:  affectsTags,
-		applyOutput: func(meta *OutputMetadata, forPaths bool) {
+		applyOutput: func(meta *OutputMetadata, _ OutputMetadata, forPaths bool) {
 			if forPaths && !affectsPaths {
 				return
 			}
@@ -320,9 +338,9 @@ func compileTextReplace(params map[string]string) (compiledProcessor, error) {
 			case "title":
 				meta.Title = transform(meta.Title)
 			case "artist":
-				meta.Artist = transform(meta.Artist)
+				rewriteCredit(&meta.Artist, &meta.ArtistSort, &meta.Artists, transform(meta.Artist))
 			case "album_artist":
-				meta.AlbumArtist = transform(meta.AlbumArtist)
+				rewriteCredit(&meta.AlbumArtist, &meta.AlbumArtistSort, &meta.AlbumArtists, transform(meta.AlbumArtist))
 			case "genre":
 				meta.Genre = transform(meta.Genre)
 			}
@@ -399,7 +417,7 @@ func compileTagOnALACDamage(params map[string]string) (compiledProcessor, error)
 		stage:       StageTags,
 		affectsTags: true,
 		applyTags: func(tags *TagSet, ctx TagContext) {
-			if strings.TrimSpace(ctx.ALACBroken) == "" {
+			if ctx.ALACStatus != "damaged" && strings.TrimSpace(ctx.ALACBroken) == "" {
 				return
 			}
 			val := expandALACValue(valueTpl, ctx)
@@ -568,7 +586,7 @@ var managedTagKeys = map[string]bool{
 }
 
 func validateTagKey(key string) error {
-	if key == "" {
+	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("cannot be empty")
 	}
 	if len(key) > 64 {
@@ -581,7 +599,8 @@ func validateTagKey(key string) error {
 			return fmt.Errorf("contains invalid character %q; use letters, digits, spaces, _ or -", c)
 		}
 	}
-	if managedTagKeys[strings.ToUpper(strings.TrimSpace(key))] {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if managedTagKeys[upper] || strings.HasPrefix(upper, "REPLAYGAIN_") {
 		return fmt.Errorf("%q is managed directly by the container writer; use a custom key (e.g. ROONTRACKTAG or ORIGINALDATE) or a standard text tag", key)
 	}
 	return nil

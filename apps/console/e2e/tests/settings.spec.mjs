@@ -47,9 +47,9 @@ test('processing rules support live preview, collision notice, reordering, editi
   await rules.getByRole('button', { name: 'Strip album suffix' }).click();
 
   const sheet = page.getByRole('dialog', { name: 'Strip album suffix' });
-  await expect(sheet.getByText('Artist Name/Midnight', { exact: true })).toBeVisible();
-  await expect(sheet.getByText('Artist Name/Midnight [1440857781]')).toBeVisible();
-  await sheet.getByRole('button', { name: 'Add' }).click();
+  await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight$/)).toBeVisible();
+  await expect(sheet.getByText(/(?:^|\/)Artist Name\/Midnight \[1440857781\]$/)).toBeVisible();
+  await sheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(sheet).toBeHidden();
 
   await expect(rules.getByRole('switch', { name: 'Strip album suffix on' })).toBeChecked();
@@ -59,7 +59,7 @@ test('processing rules support live preview, collision notice, reordering, editi
   await page.getByRole('dialog', { name: 'Add rule' }).getByRole('button', { name: 'Format date tag' }).click();
   const dateSheet = page.getByRole('dialog', { name: 'Format date tag' });
   await expect(dateSheet.getByText('2026', { exact: true })).toBeVisible();
-  await dateSheet.getByRole('button', { name: 'Add' }).click();
+  await dateSheet.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(dateSheet).toBeHidden();
 
   const items = rules.getByRole('list', { name: 'Processing rules' }).getByRole('listitem');
@@ -447,4 +447,78 @@ test('external config update while custom cover size is focused syncs on blur', 
   await custom.press('Tab');
   await expect(custom).toBeHidden();
   await expect(size).toHaveValue('1400x1400');
+});
+
+test('custom processing rules keep ordered actions, variables and conditions across edits', async ({ page }) => {
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Custom rule' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByLabel('Rule name').fill('Collaboration');
+  const add = sheet.getByRole('combobox', { name: 'Add action' });
+  await add.selectOption('artist_separator');
+  await sheet.getByLabel('Separator').fill(' & ');
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  await sheet.getByLabel('Condition 1 value').fill('No match');
+  await expect(sheet.getByText('Sample does not match')).toBeVisible();
+  const save = sheet.getByRole('button', { name: 'Add', exact: true });
+  const before = await save.boundingBox();
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  await sheet.getByLabel('Condition 2 operator').selectOption('not_empty');
+  await sheet.getByRole('button', { name: 'Any', exact: true }).click();
+  await expect(sheet.getByText('Sample matches')).toBeVisible();
+  expect(await save.boundingBox()).toEqual(before);
+  await add.selectOption('write_tag');
+  await sheet.getByLabel('Template').fill('Album ');
+  await sheet.getByLabel('Insert variable').selectOption('album_raw');
+  await expect(sheet.getByLabel('Template')).toHaveValue('Album {album_raw}');
+  await add.selectOption('strip_album_suffix');
+  await expect(sheet.getByRole('group', { name: 'Action 2' })).toContainText('Strip album suffix');
+  await sheet.getByRole('button', { name: 'Move action 2 up' }).click();
+  await expect(sheet.getByRole('group', { name: 'Action 1' })).toContainText('Strip album suffix');
+  await expect(sheet.getByRole('button', { name: 'Move action 3 up' })).toBeDisabled();
+  await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await page.reload();
+  await rules.getByRole('button', { name: 'More actions for Collaboration' }).click();
+  await page.getByRole('menuitem', { name: 'Edit…' }).click();
+  await expect(sheet.getByLabel('Separator')).toHaveValue(' & ');
+  await expect(sheet.getByLabel('Template')).toHaveValue('Album {album_raw}');
+  await expect(sheet.getByLabel('Condition 1 value')).toHaveValue('No match');
+  await expect(sheet.getByRole('button', { name: 'Any', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await sheet.getByRole('button', { name: 'Remove condition 1' }).click();
+  await sheet.getByRole('button', { name: 'Remove condition 1' }).click();
+  await sheet.getByRole('button', { name: 'Remove action 1' }).click();
+  await sheet.getByRole('button', { name: 'Remove action 2' }).click();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByText(/“ & ”/)).toBeVisible();
+});
+
+test('processing rules keep independent separators and fit a phone viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  await open(page, '#/settings?section=rules');
+  const rules = page.getByRole('region', { name: 'Processing rules' });
+  await rules.getByRole('button', { name: 'Multi-artist separator' }).click();
+  const sheet = page.getByRole('dialog');
+  const track = sheet.getByRole('group', { name: 'Action 1' });
+  await expect(track.getByLabel('Separator')).toHaveValue('; ');
+  await track.getByRole('button', { name: 'Tags only' }).click();
+  await track.getByLabel('Album artists').uncheck();
+  await sheet.getByLabel('Add action').selectOption('artist_separator');
+  const album = sheet.getByRole('group', { name: 'Action 2' });
+  await album.getByLabel('Track artists').uncheck();
+  await album.getByLabel('Separator').fill('、');
+  await album.getByRole('button', { name: 'Paths only' }).click();
+  await sheet.getByRole('button', { name: 'Add condition' }).click();
+  await sheet.getByLabel('Condition 1 field').selectOption('album_artist_count');
+  await sheet.getByLabel('Condition 1 operator').selectOption('gt');
+  await sheet.getByLabel('Condition 1 value').fill('1');
+  await expect(sheet.getByText('Sample matches')).toBeVisible();
+  await expect(sheet.getByText('Calvin Harris; Disciples', { exact: true })).toBeVisible();
+  await expect(sheet.getByText(/Calvin Harris、Disciples\//).first()).toBeVisible();
+  expect(await sheet.locator('.rule-sheet-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(rules.getByRole('switch')).toBeChecked();
 });

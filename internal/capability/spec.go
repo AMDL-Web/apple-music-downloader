@@ -275,6 +275,12 @@ type Field struct {
 	Schema      map[string]any
 }
 
+// ObjectArray distinguishes structured JSON arrays from comma-separated lists.
+func (f Field) ObjectArray() bool {
+	items, _ := f.Schema["items"].(map[string]any)
+	return f.Schema["type"] == "array" && items["type"] == "object"
+}
+
 // Request is an HTTP call built from an operation and named values.
 type Request struct {
 	Method string         `json:"method"`

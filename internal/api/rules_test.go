@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"amdl/internal/client"
 	"amdl/internal/db"
+	"amdl/internal/demo"
 	"amdl/internal/outputrule"
 )
 
@@ -104,11 +108,78 @@ func TestRulesRoutesAndContract(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
 		t.Fatalf("decode preview: %v", err)
 	}
-	if prev.AfterAlbumFolder != "Ado/Midnight" || prev.CollisionFolder != "Ado/Midnight [999]" || prev.AfterTags["DATE"] != "2026" {
+	if prev.AfterAlbumFolder != "library/Ado/Midnight" || prev.CollisionFolder != "library/Ado/Midnight [999]" || prev.AfterTags["DATE"] != "2026" {
 		t.Fatalf("unexpected preview: %+v", prev)
 	}
 
 	// Delete + 404 on missing.
 	doReq(http.MethodDelete, "/api/v1/rules/year-only", "", http.StatusOK)
 	doReq(http.MethodDelete, "/api/v1/rules/missing", "", http.StatusNotFound)
+}
+
+func TestRuleEditorRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"server", "demo"} {
+		t.Run(backend, func(t *testing.T) {
+			t.Parallel()
+			var c *client.Client
+			var err error
+			if backend == "server" {
+				c, err = client.New(newHTTPServer(t, rulesServer(t)).URL)
+			} else {
+				c, err = client.NewWith(demo.Address, demo.New(time.Now).Transport())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			catalog, err := c.RuleCatalogDetails(ctx)
+			if err != nil || !slices.Contains(catalog.ConditionFields, "artist_count") || !slices.Contains(catalog.ConditionOps, "gt") || !slices.Contains(catalog.TemplateFields, "artist_raw") {
+				t.Fatalf("incomplete editor catalog: %+v, %v", catalog, err)
+			}
+			proc := "artist_separator"
+			rule, err := c.PutRule(ctx, "credits", client.RuleWrite{
+				Processor: &proc, Params: map[string]string{"separator": "; ", "targets": "artist", "apply_to": "tags"},
+				Match: "any", Conditions: []outputrule.Condition{{Field: "artist_count", Op: "gt", Value: "1"}, {Field: "genre", Op: "eq", Value: "Rock"}},
+				Actions: []outputrule.Action{{Processor: "write_tag", Params: map[string]string{"tag_key": "ORIGINALARTIST", "template": "{artist_raw}"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sample := client.RulePreviewRequest{Artists: []string{"A", "B"}, Artist: "A & B", Genre: "Pop", DraftRule: &rule}
+			preview, err := c.PreviewRules(ctx, sample)
+			if err != nil || preview.Matched == nil || !*preview.Matched || preview.AfterTags["ARTIST"] != "A; B" || preview.AfterTags["ORIGINALARTIST"] != "A & B" {
+				t.Fatalf("compound preview = %+v, %v", preview, err)
+			}
+			sample.Artists = []string{"A & B"}
+			preview, err = c.PreviewRules(ctx, sample)
+			if err != nil || preview.Matched == nil || *preview.Matched || len(preview.ChangedTags) > 0 {
+				t.Fatalf("nonmatch preview = %+v, %v", preview, err)
+			}
+			// Live preview uses the saved path and tag preferences in both backends.
+			settings := map[string]any{"download": map[string]any{
+				"library_path_format": "Music/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+				"disabled_tags":       []string{"GENRE"},
+			}}
+			if _, err := c.Call(ctx, http.MethodPut, "/api/v1/config", nil, settings); err != nil {
+				t.Fatal(err)
+			}
+			sample.Artists = []string{"A", "B"}
+			sample.Album = "Set"
+			sample.Title = "Song"
+			preview, err = c.PreviewRules(ctx, sample)
+			if err != nil || preview.AfterAlbumFolder != "Music/Set" || !strings.Contains(preview.AfterTrackFile, "A & B - Song") || preview.AfterTags["GENRE"] != "" {
+				t.Fatalf("preview ignored saved settings: %+v, %v", preview, err)
+			}
+			off := false
+			rule, err = c.PutRule(ctx, "credits", client.RuleWrite{Enabled: &off})
+			if err != nil || rule.Enabled || len(rule.Conditions) != 2 || len(rule.Actions) != 1 {
+				t.Fatalf("toggle lost actions or conditions: %+v, %v", rule, err)
+			}
+			rule, err = c.PutRule(ctx, "credits", client.RuleWrite{Conditions: []outputrule.Condition{}, Actions: []outputrule.Action{}})
+			if err != nil || len(rule.Conditions) != 0 || len(rule.Actions) != 0 || rule.Params["separator"] != "; " {
+				t.Fatalf("clear optional arrays: %+v, %v", rule, err)
+			}
+		})
+	}
 }

@@ -426,6 +426,7 @@ func TestBadArgumentsNameTheField(t *testing.T) {
 		{"start_download", map[string]any{"urls": []any{1}}, "urls"},
 		{"start_download", map[string]any{"urls": []string{"x"}, "bogus": true}, "bogus"},
 		{"get_status", map[string]any{"verbose": true}, ""},
+		{"set_rule", map[string]any{"id": "credits", "actions": []string{"bad"}}, "actions"},
 		{"list_jobs", map[string]any{"limit": "5"}, "limit"},
 		{"list_jobs", map[string]any{"limit": 1.5}, "limit"},
 		{"set_config", map[string]any{"changes": []string{"a"}}, "changes"},
@@ -731,6 +732,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
+		{"set_rule", map[string]any{"id": "credits", "actions": []any{map[string]any{"processor": "write_tag", "params": map[string]string{"template": "{artist_raw}"}}}, "conditions": []any{}}},
 		{"list_migrations", nil},
 		{"scan_migration", map[string]any{"tool_id": "faststart-m4a-v1", "scope": "db"}},
 		{"run_migration", map[string]any{"tool_id": "alac-to-flac-v1", "scope": "db", "cover_mode": "all_jpeg"}},
@@ -746,6 +748,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		}
 	}
 	want := []string{
+		`PUT /api/v1/rules/credits {"actions":[{"params":{"template":"{artist_raw}"},"processor":"write_tag"}],"conditions":[]}`,
 		"GET /api/v1/system/upgrades",
 		`POST /api/v1/system/upgrades/faststart-m4a-v1/scan {"scope":"db"}`,
 		`POST /api/v1/system/upgrades/alac-to-flac-v1/run {"cover_mode":"all_jpeg","scope":"db"}`,

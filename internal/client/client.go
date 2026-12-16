@@ -428,13 +428,17 @@ func (c *Client) Rules(ctx context.Context) (Rules, error) {
 	return r, err
 }
 
-// RuleCatalog reads GET /api/v1/rules/catalog.
+// RuleCatalog returns the processors for the rule picker.
 func (c *Client) RuleCatalog(ctx context.Context) ([]RuleProcessor, error) {
-	var r struct {
-		Processors []RuleProcessor `json:"processors"`
-	}
-	err := c.do(ctx, http.MethodGet, "/api/v1/rules/catalog", nil, nil, &r)
+	r, err := c.RuleCatalogDetails(ctx)
 	return r.Processors, err
+}
+
+// RuleCatalogDetails includes the condition and template vocabulary of the server.
+func (c *Client) RuleCatalogDetails(ctx context.Context) (RuleCatalogResponse, error) {
+	var r RuleCatalogResponse
+	err := c.do(ctx, http.MethodGet, "/api/v1/rules/catalog", nil, nil, &r)
+	return r, err
 }
 
 // PutRule creates or updates a processing rule (PUT /api/v1/rules/{id}).

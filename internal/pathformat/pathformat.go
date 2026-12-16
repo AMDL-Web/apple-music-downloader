@@ -128,3 +128,33 @@ func FoldPath(p string) string {
 	}
 	return strings.ToLower(strings.TrimRight(cleaned, "/"))
 }
+
+// LibraryFolders applies the same cleaning, suffix placement and byte limits
+// to the download and the rules preview.
+func LibraryFolders(dirSegments []string, albumFolderSuffix string, lookup func(string) (string, bool)) []string {
+	albumIdx := -1
+	if albumFolderSuffix != "" {
+		for i, segment := range dirSegments {
+			if References(segment, "AlbumName", "AlbumId") {
+				albumIdx = i
+			}
+		}
+		if albumIdx < 0 && len(dirSegments) > 0 {
+			albumIdx = len(dirSegments) - 1
+		}
+	}
+	folders := make([]string, 0, len(dirSegments))
+	for i, segment := range dirSegments {
+		expanded := Expand(segment, lookup)
+		if i == albumIdx && albumFolderSuffix != "" {
+			cleanSuffix := Clean(albumFolderSuffix)
+			if strings.HasPrefix(albumFolderSuffix, " ") {
+				cleanSuffix = " " + cleanSuffix
+			}
+			folders = append(folders, CleanCapped(expanded, MaxSegmentBytes-len(cleanSuffix))+cleanSuffix)
+			continue
+		}
+		folders = append(folders, Clean(expanded))
+	}
+	return folders
+}

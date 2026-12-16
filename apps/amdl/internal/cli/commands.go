@@ -124,6 +124,20 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				values[name] = n
 				return nil
 			})
+		case "object-array":
+			fs.Func(flagName(name), usage+"; a JSON array of objects", func(s string) error {
+				var list []map[string]any
+				if err := json.Unmarshal([]byte(s), &list); err != nil || list == nil {
+					return fmt.Errorf("%s must be a JSON array of objects", name)
+				}
+				for _, obj := range list {
+					if obj == nil {
+						return fmt.Errorf("%s must contain objects", name)
+					}
+				}
+				values[name] = list
+				return nil
+			})
 		case "array":
 			fs.Func(flagName(name), usage+"; comma-separated", func(s string) error {
 				values[name] = append(asStrings(values[name]), splitList(s)...)
@@ -156,6 +170,9 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 	}
 	for _, f := range op.BodyFields() {
 		typ, _ := f.Schema["type"].(string)
+		if f.ObjectArray() {
+			typ = "object-array"
+		}
 		enum, _ := f.Schema["enum"].([]any)
 		add(f.Name, typ, f.Description, enum)
 	}

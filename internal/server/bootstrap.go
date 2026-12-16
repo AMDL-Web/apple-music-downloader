@@ -523,6 +523,41 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 	if err != nil {
 		return nil, fmt.Errorf("load processing rules from database: %w", err)
 	}
+	// Import the effective legacy value once, including read-only overrides.
+	// Preserve all user-created rule IDs and never replace a customized rule.
+	if sep := effective.Download.ArtistSeparator; sep != "" {
+		used := make(map[string]bool, len(storedRules))
+		for _, row := range storedRules {
+			used[row.ID] = true
+		}
+		id := "artist-separator"
+		for i := 2; used[id]; i++ {
+			id = fmt.Sprintf("artist-separator-%d", i)
+		}
+		rule, err := outputrule.NormalizeRule(outputrule.Rule{ID: id, Enabled: true, Processor: outputrule.ProcessorArtistSeparator, Params: map[string]string{"separator": sep}})
+		if err != nil {
+			return nil, fmt.Errorf("convert download.artist_separator: %w", err)
+		}
+		raw, err := outputrule.EncodeRule(rule)
+		if err != nil {
+			return nil, fmt.Errorf("encode artist separator rule: %w", err)
+		}
+		imported, err := store.ImportArtistSeparator(ctx, id, raw)
+		if err != nil {
+			return nil, fmt.Errorf("migrate download.artist_separator: %w", err)
+		}
+		if imported {
+			res.migrationNotes = append(res.migrationNotes, "moved download.artist_separator to processing rule "+id)
+		} else {
+			res.migrationWarns = append(res.migrationWarns, "download.artist_separator was already migrated; edit it in Processing rules")
+		}
+		storedRules, err = store.LoadOutputRules(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reload migrated processing rules: %w", err)
+		}
+		res.cfg.Download.ArtistSeparator = ""
+		res.dbBaseline.Download.ArtistSeparator = ""
+	}
 	rules := make([]outputrule.Rule, 0, len(storedRules))
 	for _, r := range storedRules {
 		rule, err := outputrule.DecodeRule(r.RuleJSON)

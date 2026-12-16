@@ -435,18 +435,19 @@ func wantType(prop map[string]any, v any) string {
 	case "array":
 		items, _ := prop["items"].(map[string]any)
 		want := "an array"
-		if items["type"] == "string" {
+		switch items["type"] {
+		case "string":
 			want = "an array of strings"
+		case "object":
+			want = "an array of objects"
 		}
 		list, ok := v.([]any)
 		if !ok {
 			return want
 		}
-		if items["type"] == "string" {
-			for _, x := range list {
-				if _, ok := x.(string); !ok {
-					return want
-				}
+		for _, x := range list {
+			if wantType(items, x) != "" {
+				return want
 			}
 		}
 	}
@@ -600,7 +601,7 @@ var paramDescriptions = map[string]string{
 	"set_hook.type":                              "Hook type; only \"webhook\" can be created or edited through the API.",
 	"set_hook.enabled":                           "Set true to enable this hook or false to disable it; omit to keep the current value.",
 	"set_rule.enabled":                           "Set true to enable this processing rule or false to disable it; omit to keep the current value.",
-	"set_rule.processor":                         "Built-in processor id from list_rule_catalog (e.g. strip_album_suffix, text_replace, format_date_tag, tag_on_alac_damage, map_tag).",
+	"set_rule.processor":                         "First action's processor id from list_rule_catalog. Use actions for subsequent steps.",
 	"set_rule.params":                            "Processor parameters keyed by field name from list_rule_catalog.",
 	"reorder_rules.ids":                          "Ordered list containing every configured rule id exactly once.",
 	"preview_rules.draft_rule":                   "Optional unsaved rule merged in-place or appended for live preview.",
@@ -748,15 +749,18 @@ func (h handlers) passthrough(c capability.Capability) runner {
 }
 
 // typed converts JSON arguments to what capability.Operation.Build takes:
-// whole numbers for integer parameters and string lists for arrays.
+// whole numbers for integer parameters and string lists for simple arrays.
+// Leave arrays of objects intact, including [] used to clear an optional list.
 func typed(op capability.Operation, args map[string]any) (map[string]any, error) {
 	types := map[string]string{}
 	for _, p := range op.Params {
 		types[p.Name] = p.Type()
 	}
 	for _, f := range op.BodyFields() {
-		t, _ := f.Schema["type"].(string)
-		types[f.Name] = t
+		if !f.ObjectArray() {
+			t, _ := f.Schema["type"].(string)
+			types[f.Name] = t
+		}
 	}
 	out := make(map[string]any, len(args))
 	for k, v := range args {

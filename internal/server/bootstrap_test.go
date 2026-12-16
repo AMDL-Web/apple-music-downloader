@@ -529,3 +529,58 @@ func TestOptionalBootstrapFileOnlyDefaultsWhenAbsent(t *testing.T) {
 		t.Fatal("directory treated as missing config")
 	}
 }
+
+func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"sqlite", "yaml"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+			open := func() *bootstrapResult {
+				b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			b := open()
+			if len(b.outputRules) != 0 {
+				t.Fatal("empty default must not create a rule")
+			}
+			if err := b.store.UpsertOutputRule(t.Context(), "artist-separator", []byte(`{"id":"artist-separator","processor":"format_date_tag","enabled":true}`)); err != nil {
+				t.Fatal(err)
+			}
+			if source == "sqlite" {
+				if err := b.store.SaveRuntimeConfig(t.Context(), map[string]json.RawMessage{"download.artist_separator": json.RawMessage(`"; "`)}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			b.store.Close()
+			b = open()
+			if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 2 || b.outputRules[0].Processor != "format_date_tag" {
+				t.Fatalf("migration: %#v", b.outputRules)
+			}
+			rule := b.outputRules[1]
+			if !rule.Enabled || rule.ID != "artist-separator-2" || rule.Processor != "artist_separator" || rule.Params["separator"] != "; " || rule.Params["targets"] != "artist,album_artist" || rule.Params["apply_to"] != "both" {
+				t.Fatalf("converted rule: %+v", rule)
+			}
+			b.store.Close()
+			b = open()
+			if len(b.outputRules) != 2 || b.cfg.Download.ArtistSeparator != "" {
+				t.Fatalf("restart: %+v", b.outputRules)
+			}
+			if ok, err := b.store.DeleteOutputRule(t.Context(), rule.ID); err != nil || !ok {
+				t.Fatalf("delete: %v %v", ok, err)
+			}
+			b.store.Close()
+			b = open()
+			defer b.store.Close()
+			if len(b.outputRules) != 1 || b.cfg.Download.ArtistSeparator != "" {
+				t.Fatalf("rule resurrected: %+v", b.outputRules)
+			}
+		})
+	}
+}

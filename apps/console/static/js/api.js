@@ -162,7 +162,7 @@ export const putHook = (name, body) => request('PUT', `/api/v1/hooks/${encodeURI
 export const testHook = (name) => request('POST', `/api/v1/hooks/${encodeURIComponent(name)}/test`, undefined, { timeoutMs: HOOK_TEST_TIMEOUT_MS });
 /** Removes the webhook entry `name` from hooks.yaml. */
 export const deleteHook = (name) => request('DELETE', `/api/v1/hooks/${encodeURIComponent(name)}`);
-/** Ordered built-in processing rules: {rules: [{id, name, enabled, processor, params}]}. */
+/** Ordered processing rules, including conditions and follow-up actions. */
 export const getRules = () => request('GET', '/api/v1/rules');
 /** Built-in processing rule processors and their parameter descriptors: {processors: [...]}. */
 export const getRuleCatalog = () => request('GET', '/api/v1/rules/catalog');

@@ -456,6 +456,13 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if value, ok := body["download"]["artist_separator"]; ok {
+		download, _ := b.config["download"].(map[string]any)
+		if !reflect.DeepEqual(value, download["artist_separator"]) {
+			writeError(w, http.StatusUnprocessableEntity, "config_key_not_mutable", "download.artist_separator moved to processing rules; edit the artist_separator rule instead")
+			return
+		}
+	}
 	for section, leaves := range body {
 		m, ok := b.config[section].(map[string]any)
 		if !ok {

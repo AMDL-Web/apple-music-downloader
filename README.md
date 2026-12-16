@@ -136,7 +136,7 @@ Measured performance summary (full methodology, hardware provenance, and histori
 
 You can omit individual M4A and FLAC tags with `download.disabled_tags` and configure `.lrc` timing and extra lines separately from embedded lyrics. [ReplayGain](docs/download-pipeline.md#replaygain) is off by default. In `album` mode, completing a partial album also updates the tags of previously downloaded stereo tracks of the same quality.
 
-Songs, albums, and artists converge into one deduplicated library under `download.downloads_dir` (`./data/downloads` in Docker), with optional multi-disc folders (`download.disc_folder_format`), multi-artist separators (`download.artist_separator`), standalone covers, and `.lrc` / `.ttml` sidecars:
+Songs, albums, and artists converge into one deduplicated library under `download.downloads_dir` (`./data/downloads` in Docker), with optional multi-disc folders (`download.disc_folder_format`), [processing rules for artist separators, naming and embedded tags](docs/processing-rules.md), standalone covers, and `.lrc` / `.ttml` sidecars:
 
 ```text
 downloads/

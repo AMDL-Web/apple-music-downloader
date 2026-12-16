@@ -571,3 +571,34 @@ func (s *Store) ReorderOutputRules(ctx context.Context, ids []string) error {
 	}
 	return nil
 }
+
+// ImportArtistSeparator atomically replaces the legacy setting with an ordered
+// rule. The marker outlives deletion so a read-only YAML override cannot
+// resurrect a rule the user has removed.
+func (s *Store) ImportArtistSeparator(ctx context.Context, id string, ruleJSON json.RawMessage) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	ts := formatTime(now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO config_meta(key,value,updated_at) VALUES ('artist_separator_imported',?,?) ON CONFLICT(key) DO NOTHING`, id, ts)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO output_rules(id,position,rule_json,updated_at)
+ SELECT ?,COALESCE(MAX(position),0)+1,?,? FROM output_rules`, id, string(ruleJSON), ts); err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM runtime_config WHERE key='download.artist_separator'`); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}

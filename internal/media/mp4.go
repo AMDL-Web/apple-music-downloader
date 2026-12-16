@@ -103,7 +103,17 @@ func (p *MP4Processor) writeMetadataWithRules(ctx context.Context, path string, 
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []ammp4.TrackPicture{{Format: ammp4.ImageAuto, Data: cover}}
 	}
-	return writeMP4MetadataContext(ctx, path, tags, p.cfg.Download.DisabledTags)
+	// WriteTags preserves existing atoms that are absent from the write set.
+	// Pass explicit removals to the same deletion path as disabled tags unless
+	// a subsequent action has populated the key again.
+	disabled := p.cfg.Download.DisabledTags
+	disabled = disabled[:len(disabled):len(disabled)]
+	for _, key := range ts.Removed {
+		if ts.Get(key) == "" {
+			disabled = append(disabled, key)
+		}
+	}
+	return writeMP4MetadataContext(ctx, path, tags, disabled)
 }
 
 // setMultiValueCustom records key as a multi-value iTunes freeform atom

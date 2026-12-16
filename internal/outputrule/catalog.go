@@ -9,6 +9,7 @@
 package outputrule
 
 import (
+	"maps"
 	"slices"
 )
 
@@ -72,23 +73,39 @@ type Processor struct {
 	compile     func(params map[string]string) (compiledProcessor, error)
 }
 
-// Rule is one persisted processing rule in execution order.
-type Rule struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Enabled   bool              `json:"enabled"`
+// Condition compares a source field before any output changes.
+type Condition struct {
+	Field string `json:"field"`
+	Op    string `json:"op"`
+	Value string `json:"value,omitempty"`
+}
+
+// Action is an additional operation after the original processor and params.
+type Action struct {
 	Processor string            `json:"processor"`
 	Params    map[string]string `json:"params,omitempty"`
+}
+
+// Rule is one persisted processing rule in execution order.
+type Rule struct {
+	Match      string            `json:"match,omitempty"`
+	Conditions []Condition       `json:"conditions,omitempty"`
+	Actions    []Action          `json:"actions,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Enabled    bool              `json:"enabled"`
+	Processor  string            `json:"processor"`
+	Params     map[string]string `json:"params,omitempty"`
 }
 
 // Clone returns a deep copy of r.
 func (r Rule) Clone() Rule {
 	cp := r
-	if len(r.Params) > 0 {
-		cp.Params = make(map[string]string, len(r.Params))
-		for k, v := range r.Params {
-			cp.Params[k] = v
-		}
+	cp.Params = maps.Clone(r.Params)
+	cp.Conditions = slices.Clone(r.Conditions)
+	cp.Actions = slices.Clone(r.Actions)
+	for i := range cp.Actions {
+		cp.Actions[i].Params = maps.Clone(cp.Actions[i].Params)
 	}
 	return cp
 }
@@ -105,6 +122,10 @@ const (
 	ProcessorFormatDateTag    = "format_date_tag"
 	ProcessorTagOnALACDamage  = "tag_on_alac_damage"
 	ProcessorMapTag           = "map_tag"
+	ProcessorArtistSeparator  = "artist_separator"
+	ProcessorTemplate         = "template"
+	ProcessorWriteTag         = "write_tag"
+	ProcessorRemoveTag        = "remove_tag"
 )
 
 // Apply scopes for output-stage processors.
@@ -276,6 +297,34 @@ var All = []Processor{
 		},
 		compile: compileMapTag,
 	},
+	{
+		ID: ProcessorArtistSeparator, Name: "Multi-artist separator", Description: "Join structured artist credits without splitting band names.", Kind: KindCleanup, Stage: StageOutput,
+		Fields: []Field{
+			{Key: "targets", Label: "Artist fields", Type: FieldMultiChoice, Choices: []string{"artist", "album_artist"}, Default: "artist,album_artist"},
+			{Key: "separator", Label: "Separator", Type: FieldText, Default: "; "},
+			{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth},
+		}, compile: compileArtistSeparator,
+	},
+	{
+		ID: ProcessorTemplate, Name: "Format a field", Description: "Combine source and current values in a naming template.", Kind: KindCleanup, Stage: StageOutput,
+		Fields: []Field{
+			{Key: "field", Label: "Field", Type: FieldChoice, Choices: []string{"album", "title", "artist", "album_artist", "genre"}, Default: "album"},
+			{Key: "template", Label: "Template", Type: FieldText, Default: "{album} [{release_year}]"},
+			{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth},
+		}, compile: compileTemplate,
+	},
+	{
+		ID: ProcessorWriteTag, Name: "Write a tag", Description: "Write or append a value built from track and audio fields.", Kind: KindTags, Stage: StageTags,
+		Fields: []Field{
+			{Key: "tag_key", Label: "Tag key", Type: FieldText, Default: "ORIGINALALBUM"},
+			{Key: "template", Label: "Template", Type: FieldText, Default: "{album_raw}"},
+			{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append", "if_empty"}, Default: "set"},
+		}, compile: compileWriteTag,
+	},
+	{
+		ID: ProcessorRemoveTag, Name: "Remove a tag", Description: "Omit a text tag from new output files.", Kind: KindTags, Stage: StageTags,
+		Fields: []Field{{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "COMMENT"}}, compile: compileRemoveTag,
+	},
 }
 
 // Find returns the processor registered with id.
@@ -285,4 +334,12 @@ func Find(id string) (Processor, bool) {
 		return Processor{}, false
 	}
 	return All[i], true
+}
+
+// Catalog is shared by the server and the in-memory browser backend.
+func Catalog() map[string]any {
+	return map[string]any{
+		"processors": All, "condition_fields": ConditionFields, "condition_ops": ConditionOps,
+		"template_fields": TemplateFields, "output_fields": OutputFields, "track_fields": TrackFields,
+	}
 }

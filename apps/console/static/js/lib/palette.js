@@ -83,7 +83,6 @@ const KEY_WORDS = {
   'download.give_up_after_runs': 'retry retries give up failed runs',
   'download.overwrite_existing': 'replace force overwrite skip existing',
   'download.disc_folder_format': 'disc cd multi-disc subfolder folder',
-  'download.artist_separator': 'artist separator delimiter split multi artist',
   'download.media_cdn_auto': 'cdn automatic route edge speed benchmark dns',
   'download.media_cdn_ip': 'cdn ip edge dns aod host',
   'catalog.proxy': 'proxy warp cloudflare socks5 socks5h http metadata catalog',

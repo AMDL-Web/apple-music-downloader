@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RULE_KINDS,
+  editRuleSteps,
+  insertRuleStep,
   freeRuleID,
   normalizeRuleParams,
   parseMultiChoice,
@@ -171,4 +173,50 @@ test('ruleAffectsAlbumFolder, summaries and optimistic list helpers', () => {
   assert.deepEqual(state.rules.map((r) => r.id), ['b', 'a']);
   state = withoutRule(state, 'b');
   assert.deepEqual(state.rules.map((r) => r.id), ['a']);
+});
+
+test('multi-action edits preserve separators, promote steps, and explicitly clear removed data', () => {
+  const separator = {
+    id: 'artist_separator', name: 'Multi-artist separator', stage: 'output',
+    fields: [
+      { key: 'separator', type: 'text', default: '; ' },
+      { key: 'targets', type: 'multi_choice', choices: ['artist', 'album_artist'] },
+      { key: 'apply_to', type: 'choice', choices: ['both', 'tags', 'paths'] },
+    ],
+  };
+  const original = {
+    id: 'old', name: 'Credits', processor: separator.id, enabled: true,
+    params: { separator: ' ; ', targets: 'artist,album_artist', apply_to: 'both' },
+  };
+  const catalog = [...CATALOG, separator];
+  const steps = editRuleSteps(original, catalog);
+  const withTags = insertRuleStep(steps, CATALOG[2]);
+  const withOutput = insertRuleStep(withTags, CATALOG[0]);
+  const draft = {
+    name: original.name, editing: original.id, steps: withOutput, match: 'any',
+    conditions: [{ field: 'album', op: 'suffix', value: ' - EP' }, { field: 'title', op: 'empty', value: 'stale' }],
+  };
+  const { body } = ruleWrite(draft, []);
+  assert.deepEqual(body.params, original.params);
+  assert.deepEqual(body.actions.map((a) => a.processor), ['strip_album_suffix', 'map_tag']);
+  assert.equal(body.conditions[0].value, ' - EP');
+  assert.equal(body.conditions[1].value, '');
+  assert.equal(body.match, 'any');
+  assert.deepEqual(rulePreviewDraft(draft), { ...body, id: 'old', enabled: true });
+  const reduced = ruleWrite({ ...draft, conditions: [], steps: withOutput.slice(-1) }, []).body;
+  assert.equal(reduced.processor, 'map_tag');
+  assert.deepEqual(reduced.actions, []);
+  assert.deepEqual(reduced.conditions, []);
+  assert.equal(steps.length, 1);
+  assert.equal(ruleWrite({ ...draft, steps: [] }, []).error, 'Choose an action');
+});
+
+test('folder warning follows the album artist target and every enabled step', () => {
+  const rule = { enabled: true, processor: 'artist_separator', params: { targets: 'artist', apply_to: 'both' } };
+  assert.equal(ruleAffectsAlbumFolder(rule), false);
+  const step = { processor: 'artist_separator', params: { targets: 'album_artist', apply_to: 'tags' } };
+  assert.equal(ruleAffectsAlbumFolder({ ...rule, actions: [step] }), false);
+  step.params.apply_to = 'paths';
+  assert.equal(ruleAffectsAlbumFolder({ ...rule, actions: [step] }), true);
+  assert.equal(ruleAffectsAlbumFolder({ ...rule, enabled: false, actions: [step] }), false);
 });

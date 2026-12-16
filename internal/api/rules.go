@@ -28,7 +28,7 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listRuleCatalog(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"processors": outputrule.All})
+	writeJSON(w, http.StatusOK, outputrule.Catalog())
 }
 
 func (s *Server) rulesEditor(w http.ResponseWriter) (RulesService, bool) {
@@ -37,13 +37,6 @@ func (s *Server) rulesEditor(w http.ResponseWriter) (RulesService, bool) {
 		return nil, false
 	}
 	return s.rules, true
-}
-
-type ruleWrite struct {
-	Name      *string           `json:"name"`
-	Enabled   *bool             `json:"enabled"`
-	Processor *string           `json:"processor"`
-	Params    map[string]string `json:"params"`
 }
 
 func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
@@ -56,16 +49,11 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "rule id cannot be empty")
 		return
 	}
-	var req ruleWrite
+	var req outputrule.RulePatch
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	rule, err := ed.Put(r.Context(), id, outputrule.RulePatch{
-		Name:      req.Name,
-		Enabled:   req.Enabled,
-		Processor: req.Processor,
-		Params:    req.Params,
-	})
+	rule, err := ed.Put(r.Context(), id, req)
 	if err != nil {
 		writeRuleError(w, id, err)
 		return
@@ -125,6 +113,9 @@ func (s *Server) previewRules(w http.ResponseWriter, r *http.Request) {
 	if s.rules != nil {
 		base = s.rules.List().Rules
 	}
+	cfg := s.currentConfig().Download
+	req.LibraryPathFormat = cfg.LibraryPathFormat
+	req.DisabledTags = cfg.DisabledTags
 	res, err := outputrule.Preview(base, req)
 	if err != nil {
 		writeRuleError(w, "", err)

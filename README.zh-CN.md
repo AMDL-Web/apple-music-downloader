@@ -136,7 +136,7 @@ AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程
 
 可通过 `download.disabled_tags` 逐项排除不想写入 M4A 和 FLAC 的标签，也可为 `.lrc` 单独设置时间轴和附加行，不影响内嵌歌词。[ReplayGain](docs/download-pipeline.md#replaygain) 默认关闭。开启 `album` 模式后，补齐专辑时也会回写这张专辑同一音质下已有立体声曲目的标签。
 
-单曲、专辑与艺人共用 `download.downloads_dir`（Docker 默认 `./data/downloads`）下的去重资料库，支持多碟子目录（`download.disc_folder_format`）、多艺人分隔符（`download.artist_separator`）、独立封面以及 `.lrc` / `.ttml` 歌词附属文件：
+单曲、专辑与艺人共用 `download.downloads_dir`（Docker 默认 `./data/downloads`）下的去重资料库，支持多碟子目录（`download.disc_folder_format`）、[处理规则（多艺人分隔符、文件命名与内嵌标签）](docs/processing-rules.md)、独立封面以及 `.lrc` / `.ttml` 歌词附属文件：
 
 ```text
 downloads/

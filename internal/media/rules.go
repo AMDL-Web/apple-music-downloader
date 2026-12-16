@@ -110,7 +110,16 @@ func (d *Downloader) currentRules() *outputrule.Pipeline {
 }
 
 func songOutputMetadata(song applemusic.Song) outputrule.OutputMetadata {
+	// The album folder cannot use a track's own date. Keep the same input for
+	// filename and tag templates even when the album date is unavailable.
+	release := song.AlbumRelease
+	if song.AlbumID == "" && release == "" {
+		release = song.ReleaseDate
+	}
 	return outputrule.OutputMetadata{
+		Artists: song.Artists, AlbumArtists: song.AlbumArtists,
+		AlbumID: song.AlbumID, ReleaseDate: release,
+		ArtistSort: song.ArtistName, AlbumArtistSort: firstNonEmpty(song.AlbumArtist, song.ArtistName),
 		Title:       song.Name,
 		Artist:      song.ArtistName,
 		Album:       song.AlbumName,
@@ -125,23 +134,21 @@ func applyOutputToSongForPaths(pipeline *outputrule.Pipeline, song applemusic.So
 	}
 	raw := songOutputMetadata(song)
 	out := pipeline.ApplyOutputForPaths(raw)
-	if out == raw {
-		return song
-	}
+
 	cp := song
 	if out.Title != raw.Title {
 		cp.Name = out.Title
 	}
 	if out.Artist != raw.Artist {
 		cp.ArtistName = out.Artist
-		cp.Artists = nil
+		cp.Artists = out.Artists
 	}
 	if out.Album != raw.Album {
 		cp.AlbumName = out.Album
 	}
 	if out.AlbumArtist != raw.AlbumArtist {
 		cp.AlbumArtist = out.AlbumArtist
-		cp.AlbumArtists = nil
+		cp.AlbumArtists = out.AlbumArtists
 	}
 	return cp
 }
@@ -151,21 +158,20 @@ func applyOutputToAlbumForPaths(pipeline *outputrule.Pipeline, album applemusic.
 		return album
 	}
 	raw := outputrule.OutputMetadata{
+		AlbumArtists: album.Artists, AlbumArtistSort: album.Artist, AlbumID: album.ID, ReleaseDate: album.ReleaseDate,
 		Album:       album.Name,
 		AlbumArtist: album.Artist,
 		Genre:       firstGenre(album.GenreNames),
 	}
 	out := pipeline.ApplyOutputForPaths(raw)
-	if out == raw {
-		return album
-	}
+
 	cp := album
 	if out.Album != raw.Album {
 		cp.Name = out.Album
 	}
 	if out.AlbumArtist != raw.AlbumArtist {
 		cp.Artist = out.AlbumArtist
-		cp.Artists = nil
+		cp.Artists = out.AlbumArtists
 	}
 	return cp
 }
@@ -416,6 +422,7 @@ func buildTagRuleContext(raw, transformed outputrule.OutputMetadata, song applem
 		formatStr = fmt.Sprintf("%d/%d", rt.bitDepth, rt.sampleRate)
 	}
 	return outputrule.TagContext{
+		BitDepth: rt.bitDepth, SampleRate: rt.sampleRate, Composer: song.ComposerName,
 		Raw:         raw,
 		Transformed: transformed,
 		ReleaseDate: firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
@@ -453,9 +460,9 @@ func applyOutputRulesToTagSet(pipeline *outputrule.Pipeline, cfg config.Download
 	}
 
 	titleSort := tagMeta.Title
-	artistSort := tagMeta.Artist
+	artistSort := tagMeta.ArtistSort
 	albumSort := tagMeta.Album
-	albumArtistSort := tagMeta.AlbumArtist
+	albumArtistSort := tagMeta.AlbumArtistSort
 
 	ts := outputrule.TagSet{
 		Title:           tagMeta.Title,
@@ -473,7 +480,7 @@ func applyOutputRulesToTagSet(pipeline *outputrule.Pipeline, cfg config.Download
 		AlbumArtistSort: albumArtistSort,
 		ComposerSort:    song.ComposerName,
 		Custom: map[string]string{
-			"PERFORMER":   tagMeta.Artist,
+			"PERFORMER":   tagMeta.ArtistSort,
 			"RELEASETIME": song.ReleaseDate,
 			"ISRC":        song.ISRC,
 			"LABEL":       song.RecordLabel,

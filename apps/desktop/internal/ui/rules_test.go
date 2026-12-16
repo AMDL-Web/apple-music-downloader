@@ -2,7 +2,9 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -131,7 +133,7 @@ func TestProcessingRulesSmallWindowZeroJitterAndRenameLabels(t *testing.T) {
 	}
 
 	// Mutate pattern from non-matching to matching; fixed-height preview keeps Add Y steady.
-	a.ruleAsk.params["pattern"] = " - Single"
+	a.ruleAsk.actions[0].Params["pattern"] = " - Single"
 	a.Sync()
 	tt.Frame()
 	addAfter, ok := tt.Find("Add")
@@ -163,5 +165,71 @@ func TestProcessingRulesSmallWindowZeroJitterAndRenameLabels(t *testing.T) {
 	}
 	if _, ok := tt.Find("More actions for Clean Single"); !ok {
 		t.Errorf("more-actions accessibility label did not update after rename")
+	}
+}
+
+func TestRuleEditorCustomRoundtrip(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, run := rulesApp(t)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v, menu %v, text %v", label, err, tt.Menu(), tt.Texts())
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+	}
+	click("Custom rule")
+	click("Add condition")
+	click("Value")
+	tt.Type("Single")
+	tt.Frame()
+	click("Add action")
+	click("Multi-artist separator")
+	click("Add action")
+	click("Strip album suffix")
+	click("Move Strip album suffix up")
+	click("Add")
+	run(func() bool { _, ok := ruleByIDInStore(a, "strip-album-suffix"); return ok })
+	r, _ := ruleByIDInStore(a, "strip-album-suffix")
+	if len(r.Conditions) != 1 || r.Conditions[0].Value != "Single" || len(r.Actions) != 1 || r.Actions[0].Params["separator"] != "; " {
+		t.Fatalf("saved custom rule lost order or whitespace: %+v", r)
+	}
+	tt.Frame()
+	a.EditRule(r.ID)
+	tt.Frame()
+	click("Remove · Conditions 1")
+	click("Remove · Multi-artist separator")
+	if len(r.Actions) != 1 || r.Actions[0].Params["separator"] != "; " || r.Conditions[0].Value != "Single" {
+		t.Fatal("editing draft mutated saved rule")
+	}
+	click("Save")
+	run(func() bool {
+		r, ok := ruleByIDInStore(a, "strip-album-suffix")
+		return ok && len(r.Conditions) == 0 && len(r.Actions) == 0
+	})
+}
+
+func TestRuleTemplateInsertionAndPreview(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := rulesApp(t)
+	a.Store.Config.Values["download"].(map[string]any)["library_path_format"] = "my library/{AlbumName}/{SongName}"
+	a.Sync()
+	tt.Frame()
+	for _, label := range []string{"Format with template", "Insert variable", "{release_year}"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v, menu %v", label, err, tt.Menu())
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+	}
+	pattern := a.ruleAsk.actions[0].Params["template"]
+	if strings.Count(pattern, "{release_year}") != 2 {
+		t.Fatalf("insertion lost existing pattern: %q", pattern)
+	}
+	if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "my library/") && strings.Count(s, "2026") == 2 }) {
+		t.Fatalf("preview did not use saved path format and current template: %v", tt.Texts())
 	}
 }

@@ -14,6 +14,13 @@ const pages = [
   ['Settings', '#/settings', (p) => p.getByRole('link', { name: /^Server, Healthy/ })],
   ['Settings: Hooks', '#/settings?section=hooks', (p) => p.getByRole('switch', { name: 'jellyfin on' })],
   ['Settings: Processing rules', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Strip album suffix' })],
+  ['Settings: Rule editor', '#/settings?section=rules', (p) => p.getByRole('button', { name: 'Write a tag' }), async (page) => {
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Add condition' }).click();
+    await sheet.getByLabel('Condition 1 operator').selectOption('not_empty');
+    await sheet.getByLabel('Add action').selectOption('artist_separator');
+    await expect(sheet.getByText('Sample matches')).toBeVisible();
+  }],
   ['Logs', '#/logs', (p) => p.getByRole('heading', { name: 'Logs', level: 1 })],
 ];
 
@@ -37,7 +44,7 @@ const KNOWN = [
 const known = (id, node) => KNOWN.some((k) => k.id === id && (k.target.test(node.target.join(' ')) || k.target.test(node.html)));
 
 for (const scheme of ['light', 'dark']) {
-  for (const [name, hash, ready] of pages) {
+  for (const [name, hash, ready, openSheet] of pages) {
     test(`${name} has no serious accessibility violations (${scheme})`, async ({ page }, testInfo) => {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
       await open(page, hash);
@@ -45,6 +52,11 @@ for (const scheme of ['light', 'dark']) {
       // Wait for any held/pending page or section (including Overview behind
       // the Job drawer) to settle before running a one-shot axe scan.
       await expect(page.locator('.page[data-held], .page[data-pending], .settings-section[data-held], .page-view.is-pending')).toHaveCount(0);
+
+      if (openSheet) {
+        await ready(page).click();
+        await openSheet(page);
+      }
 
       const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']).analyze();
       await testInfo.attach('axe-violations.json', { body: JSON.stringify(results.violations, null, 2), contentType: 'application/json' });

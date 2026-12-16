@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -447,6 +448,7 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 	}
 
 	pipeline, err := outputrule.Compile([]outputrule.Rule{
+		{ID: "pair", Enabled: true, Processor: outputrule.ProcessorArtistSeparator, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}}, Actions: []outputrule.Action{{Processor: outputrule.ProcessorWriteTag, Params: map[string]string{"tag_key": "CREDITS", "template": "{artist} [{release_year}]"}}}},
 		{ID: "strip", Enabled: true, Processor: outputrule.ProcessorStripAlbumSuffix, Params: map[string]string{"suffixes": "single,ep", "apply_to": outputrule.ApplyBoth}},
 		{ID: "year", Enabled: true, Processor: outputrule.ProcessorFormatDateTag, Params: map[string]string{"format": "YYYY"}},
 		{ID: "roon", Enabled: true, Processor: outputrule.ProcessorTagOnALACDamage, Params: map[string]string{"tag_key": "ROONTRACKTAG", "value": "ALAC Broken", "mode": "set"}},
@@ -459,8 +461,8 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 	cfg := config.Default()
 	cfg.Download.EmbedCover = false
 	song := applemusic.Song{
-		ID: "77", AlbumID: "88", Name: "Midnight", ArtistName: "Ado",
-		AlbumName: "Midnight - Single", AlbumArtist: "Ado",
+		ID: "77", AlbumID: "88", Name: "Midnight", ArtistName: "A & B", Artists: []string{"A", "B"}, AlbumArtists: []string{"A", "B"},
+		AlbumName: "Midnight - Single", AlbumArtist: "A & B",
 		AlbumRelease: "2026-04-12", ReleaseDate: "2026-04-12",
 	}
 	rt := tagRuleRuntime{
@@ -481,7 +483,7 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 		t.Fatalf("ffprobe m4a: %v (%s)", err, probeOut)
 	}
 	probeStr := string(probeOut)
-	for _, want := range []string{"TAG:album=Midnight\n", "TAG:date=2026\n", "ALAC Broken", "Midnight - Single"} {
+	for _, want := range []string{"TAG:artist=A; B\n", "TAG:CREDITS=A; B [2026]\n", "TAG:album=Midnight\n", "TAG:date=2026\n", "ALAC Broken", "Midnight - Single"} {
 		if !strings.Contains(probeStr, want) {
 			t.Fatalf("ffprobe m4a missing %q:\n%s", want, probeStr)
 		}
@@ -525,7 +527,7 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 		t.Fatalf("metaflac export: %v (%s)", err, metaOut)
 	}
 	metaStr := string(metaOut)
-	for _, want := range []string{"ALBUM=Midnight\n", "ALBUMSORT=Midnight\n", "DATE=2026\n", "RELEASETIME=2026-04-12\n", "ROONTRACKTAG=ALAC Broken\n", "ORIGALBUM=Midnight - Single\n"} {
+	for _, want := range []string{"ARTIST=A; B\n", "CREDITS=A; B [2026]\n", "ALBUM=Midnight\n", "ALBUMSORT=Midnight\n", "DATE=2026\n", "RELEASETIME=2026-04-12\n", "ROONTRACKTAG=ALAC Broken\n", "ORIGALBUM=Midnight - Single\n"} {
 		if !strings.Contains(metaStr, want) {
 			t.Fatalf("metaflac tags missing %q:\n%s", want, metaStr)
 		}
@@ -535,5 +537,110 @@ func TestThirdPartyOutputRulesInterop(t *testing.T) {
 	}
 	if out, err := exec.Command(flacBin, "-t", "--silent", flacPath).CombinedOutput(); err != nil {
 		t.Fatalf("flac -t after metaflac edit: %v (%s)", err, out)
+	}
+}
+
+func TestSeparatorMigrationPreservesTagsAndPaths(t *testing.T) {
+	t.Parallel()
+	legacy := config.Default()
+	legacy.Download.ArtistSeparator = "; "
+	song := applemusic.Song{ID: "101", AlbumID: "202", Name: "How Deep Is Your Love", AlbumName: "How Deep Is Your Love", ArtistName: "Calvin Harris & Disciples", Artists: []string{"Calvin Harris", "Disciples"}, AlbumArtist: "Calvin Harris & Disciples", AlbumArtists: []string{"Calvin Harris", "Disciples"}}
+	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName, Artist: song.AlbumArtist, Artists: song.AlbumArtists, Tracks: []applemusic.Song{song}}
+	p, err := outputrule.Compile([]outputrule.Rule{{ID: "sep", Enabled: true, Processor: outputrule.ProcessorArtistSeparator, Params: map[string]string{"separator": legacy.Download.ArtistSeparator}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{"{PrimaryAlbumArtist}", "{AlbumArtist}"} {
+		legacy.Download.LibraryPathFormat = "library/" + folder + "/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}"
+		migrated := legacy.Clone()
+		migrated.Download.ArtistSeparator = ""
+		placement := albumPlacements(album)[0]
+		before := libraryTrackPath(legacy, placement)
+		transformed := applyOutputToAlbumForPaths(p, album)
+		placement.PathRules, placement.PathAlbum = p, &transformed
+		after := libraryTrackPath(migrated, placement)
+		if after != before || !strings.Contains(after, "Calvin Harris; Disciples -") {
+			t.Fatalf("path %q -> %q", before, after)
+		}
+		oldTags := buildFLACTagsWithRules(legacy.Download, nil, song, "", tagRuleRuntime{})
+		newTags := buildFLACTagsWithRules(migrated.Download, p, song, "", tagRuleRuntime{})
+		if !slices.Equal(oldTags, newTags) {
+			t.Fatalf("tags changed on upgrade:\n%v\n%v", oldTags, newTags)
+		}
+	}
+}
+
+func TestRemoveExistingRuleTagsFromStagedMP4(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "track.m4a")
+	if err := os.WriteFile(path, metadataTestMP4(bytes.Repeat([]byte("audio"), 128), false), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMP4Tags(path, ammp4.TrackTags{Genre: "Pop", Custom: map[string]string{"OLDTAG": "old", "KEEP": "keep"}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := outputrule.Compile([]outputrule.Rule{{ID: "clear", Enabled: true, Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "genre"}, Actions: []outputrule.Action{{Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "OLDTAG"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	song := applemusic.Song{Name: "Title", GenreNames: []string{"Rock"}}
+	if err := newMP4ProcessorWithRules(config.Default(), p).writeMetadataWithRules(t.Context(), path, song, "", nil, replayGainTags{}, tagRuleRuntime{}); err != nil {
+		t.Fatal(err)
+	}
+	result, _, _, err := readMP4MetadataAsFLAC(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := false
+	for _, tag := range result {
+		if tag.Key == "GENRE" || tag.Key == "OLDTAG" {
+			t.Errorf("removed tag still present: %+v", tag)
+		}
+		if tag.Key == "KEEP" {
+			keep = true
+		}
+	}
+	if !keep {
+		t.Fatal("lost unrelated metadata")
+	}
+}
+
+func TestAlbumRuleConsistentAcrossFoldersFilenamesAndTags(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.LibraryPathFormat = "{AlbumName}/{SongNumber:02d} {AlbumName} - {SongName}"
+	song := applemusic.Song{ID: "1", Name: "Track", AlbumID: "123", AlbumName: "Live", AlbumArtist: "A & B", AlbumArtists: []string{"A", "B"}, AlbumRelease: "2019-10-03", ReleaseDate: "2018-08-02"}
+	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName, Artist: song.AlbumArtist, Artists: song.AlbumArtists, ReleaseDate: song.AlbumRelease, Tracks: []applemusic.Song{song}}
+	p, err := outputrule.Compile([]outputrule.Rule{{ID: "pair", Enabled: true, Processor: outputrule.ProcessorTemplate, Conditions: []outputrule.Condition{{Field: "album_artist_count", Op: "gt", Value: "1"}, {Field: "release_year", Op: "eq", Value: "2019"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := resolvedCollection{Placements: albumPlacements(album)}
+	d := Downloader{cfg: cfg, activeRules: p}
+	release, err := d.preparePlacements(t.Context(), &resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	path := libraryTrackPath(cfg, resolved.Placements[0])
+	tags := applyOutputRulesToTagSet(p, cfg.Download, song, tagRuleRuntime{})
+	if tags.Album != "Live [2019]" || filepath.Base(filepath.Dir(path)) != tags.Album || filepath.Base(path) != "01 "+tags.Album+" - Track.m4a" {
+		t.Fatalf("inconsistent path %q and ALBUM %q", path, tags.Album)
+	}
+}
+
+func TestAlbumRuleSkipsMissingAlbumYearEvenWithTrackDate(t *testing.T) {
+	t.Parallel()
+	song := applemusic.Song{AlbumID: "123", AlbumName: "Live", ReleaseDate: "2018-08-02"}
+	album := applemusic.Collection{ID: song.AlbumID, Name: song.AlbumName}
+	p, err := outputrule.Compile([]outputrule.Rule{{ID: "years", Enabled: true, Processor: outputrule.ProcessorTemplate, Params: map[string]string{"field": "album", "template": "{album} [{release_year}]"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := applyOutputToAlbumForPaths(p, album)
+	file := applyOutputToSongForPaths(p, song)
+	tags := applyOutputRulesToTagSet(p, config.Default().Download, song, tagRuleRuntime{})
+	if folder.Name != album.Name || file.AlbumName != folder.Name || tags.Album != folder.Name || tags.Date != song.ReleaseDate {
+		t.Fatalf("album year used a track date: %q, %q, %q, DATE %q", folder.Name, file.AlbumName, tags.Album, tags.Date)
 	}
 }

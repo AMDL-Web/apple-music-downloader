@@ -22,7 +22,7 @@ func (b *Backend) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Backend) ruleCatalog(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"processors": outputrule.All})
+	writeJSON(w, http.StatusOK, outputrule.Catalog())
 }
 
 func decodeDemoRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -37,21 +37,11 @@ func decodeDemoRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 
 func (b *Backend) putRule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var req struct {
-		Name      *string           `json:"name"`
-		Enabled   *bool             `json:"enabled"`
-		Processor *string           `json:"processor"`
-		Params    map[string]string `json:"params"`
-	}
+	var req outputrule.RulePatch
 	if !decodeDemoRuleBody(w, r, &req) {
 		return
 	}
-	rule, err := b.rules.Put(r.Context(), id, outputrule.RulePatch{
-		Name:      req.Name,
-		Enabled:   req.Enabled,
-		Processor: req.Processor,
-		Params:    req.Params,
-	})
+	rule, err := b.rules.Put(r.Context(), id, req)
 	if err != nil {
 		writeDemoRuleError(w, id, err)
 		return
@@ -101,6 +91,16 @@ func (b *Backend) previewRules(w http.ResponseWriter, r *http.Request) {
 	if !decodeDemoRuleBody(w, r, &req) {
 		return
 	}
+	b.mu.Lock()
+	download, _ := b.config["download"].(map[string]any)
+	req.LibraryPathFormat, _ = download["library_path_format"].(string)
+	tags, _ := download["disabled_tags"].([]any)
+	for _, v := range tags {
+		if key, ok := v.(string); ok {
+			req.DisabledTags = append(req.DisabledTags, key)
+		}
+	}
+	b.mu.Unlock()
 	res, err := outputrule.Preview(b.rules.List().Rules, req)
 	if err != nil {
 		writeDemoRuleError(w, "", err)

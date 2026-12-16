@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"amdl/internal/pathformat"
 )
 
 var (
@@ -41,32 +43,81 @@ func ValidateID(id string) error {
 	return nil
 }
 
-// NormalizeRule validates a rule against its registered processor, fills
-// missing default field values, and rejects unknown or invalid parameters.
+// NormalizeRule validates and fills defaults for every action, even on disabled rules.
 func NormalizeRule(r Rule) (Rule, error) {
+	norm, _, err := compileRule(r)
+	return norm, err
+}
+
+func compileRule(r Rule) (Rule, []compiledProcessor, error) {
 	if err := ValidateID(r.ID); err != nil {
-		return Rule{}, err
+		return Rule{}, nil, err
 	}
-	p, ok := Find(r.Processor)
-	if !ok {
-		return Rule{}, InvalidError{fmt.Errorf("unknown processor %q", r.Processor)}
+	if len(r.Actions) >= 32 {
+		return Rule{}, nil, InvalidError{fmt.Errorf("a rule supports at most 32 actions")}
+	}
+	match, err := compileConditions(r.Match, r.Conditions)
+	if err != nil {
+		return Rule{}, nil, InvalidError{err}
 	}
 	out := r.Clone()
-	out.Name = strings.TrimSpace(out.Name)
-	if out.Name == "" {
-		out.Name = p.Name
-	}
+	out.Name = strings.TrimSpace(r.Name)
 	if utf8.RuneCountInString(out.Name) > 80 {
-		return Rule{}, InvalidError{fmt.Errorf("rule name must be at most 80 characters")}
+		return Rule{}, nil, InvalidError{fmt.Errorf("rule name must be at most 80 characters")}
 	}
-	for k := range out.Params {
+	steps := make([]compiledProcessor, 0, len(out.Actions)+1)
+	hadTags := false
+	for i, a := range append([]Action{{Processor: out.Processor, Params: out.Params}}, out.Actions...) {
+		proc, ok := Find(a.Processor)
+		if !ok {
+			return Rule{}, nil, InvalidError{fmt.Errorf("unknown processor %q", a.Processor)}
+		}
+		params, err := normalizeParams(proc, a.Params)
+		if err != nil {
+			return Rule{}, nil, InvalidError{fmt.Errorf("action %d: %w", i+1, err)}
+		}
+		step, err := proc.compile(params)
+		if err != nil {
+			return Rule{}, nil, InvalidError{fmt.Errorf("action %d: %w", i+1, err)}
+		}
+		if step.stage == StageOutput {
+			if hadTags {
+				return Rule{}, nil, InvalidError{fmt.Errorf("action %d: place output changes before tag actions", i+1)}
+			}
+			for _, c := range out.Conditions {
+				if !slices.Contains(outputFields, c.Field) {
+					return Rule{}, nil, InvalidError{fmt.Errorf("%s conditions require tag actions", c.Field)}
+				}
+				if step.affectsAlbum && trackOnly(c.Field) {
+					return Rule{}, nil, InvalidError{fmt.Errorf("%s varies by track and cannot determine an album folder", c.Field)}
+				}
+			}
+		} else {
+			hadTags = true
+		}
+		step.match = match
+		steps = append(steps, step)
+		if i == 0 {
+			out.Params = params
+			if out.Name == "" {
+				out.Name = proc.Name
+			}
+		} else {
+			out.Actions[i-1].Params = params
+		}
+	}
+	return out, steps, nil
+}
+
+func normalizeParams(p Processor, params map[string]string) (map[string]string, error) {
+	for k := range params {
 		if !slices.ContainsFunc(p.Fields, func(f Field) bool { return f.Key == k }) {
-			return Rule{}, InvalidError{fmt.Errorf("%s has no parameter %q", p.Name, k)}
+			return nil, fmt.Errorf("%s has no parameter %q", p.Name, k)
 		}
 	}
 	norm := make(map[string]string, len(p.Fields))
 	for _, f := range p.Fields {
-		raw, present := out.Params[f.Key]
+		raw, present := params[f.Key]
 		val := raw
 		if f.Type != FieldText {
 			val = strings.TrimSpace(val)
@@ -80,19 +131,19 @@ func NormalizeRule(r Rule) (Rule, error) {
 		case FieldChoice:
 			if val == "" {
 				if !f.Optional {
-					return Rule{}, InvalidError{fmt.Errorf("%s is required", f.Label)}
+					return nil, fmt.Errorf("%s is required", f.Label)
 				}
 			} else if !slices.Contains(f.Choices, val) {
-				return Rule{}, InvalidError{fmt.Errorf("%s must be one of %s", f.Label, strings.Join(f.Choices, ", "))}
+				return nil, fmt.Errorf("%s must be one of %s", f.Label, strings.Join(f.Choices, ", "))
 			}
 		case FieldMultiChoice:
 			tokens := parseMultiChoice(val)
 			if len(tokens) == 0 && !f.Optional {
-				return Rule{}, InvalidError{fmt.Errorf("select at least one value for %s", f.Label)}
+				return nil, fmt.Errorf("select at least one value for %s", f.Label)
 			}
 			for _, tok := range tokens {
 				if !slices.Contains(f.Choices, tok) {
-					return Rule{}, InvalidError{fmt.Errorf("%s contains unsupported choice %q", f.Label, tok)}
+					return nil, fmt.Errorf("%s contains unsupported choice %q", f.Label, tok)
 				}
 			}
 			// Preserve canonical catalog choice order so stored values are deterministic.
@@ -105,17 +156,12 @@ func NormalizeRule(r Rule) (Rule, error) {
 			val = strings.Join(ordered, ",")
 		case FieldText:
 			if val == "" && !f.Optional {
-				return Rule{}, InvalidError{fmt.Errorf("%s is required", f.Label)}
+				return nil, fmt.Errorf("%s is required", f.Label)
 			}
 		}
 		norm[f.Key] = val
 	}
-	// Verify processor-specific constraints (e.g. regex compilation, tag key syntax, conditional fields).
-	if _, err := p.compile(norm); err != nil {
-		return Rule{}, InvalidError{err}
-	}
-	out.Params = norm
-	return out, nil
+	return norm, nil
 }
 
 // Pipeline is an immutable, precompiled sequence of enabled processing rules.
@@ -137,7 +183,7 @@ func Compile(rules []Rule) (*Pipeline, error) {
 	var affectsPaths, affectsAlbum, affectsTags bool
 
 	for _, r := range rules {
-		norm, err := NormalizeRule(r)
+		norm, compiledSteps, err := compileRule(r)
 		if err != nil {
 			return nil, fmt.Errorf("rule %q: %w", r.ID, err)
 		}
@@ -149,20 +195,17 @@ func Compile(rules []Rule) (*Pipeline, error) {
 		if !norm.Enabled {
 			continue
 		}
-		p, _ := Find(norm.Processor)
-		compiled, err := p.compile(norm.Params)
-		if err != nil {
-			return nil, fmt.Errorf("rule %q: %w", norm.ID, InvalidError{err})
-		}
-		steps = append(steps, compiled)
-		if compiled.affectsPaths {
-			affectsPaths = true
-		}
-		if compiled.affectsAlbum {
-			affectsAlbum = true
-		}
-		if compiled.affectsTags {
-			affectsTags = true
+		for _, compiled := range compiledSteps {
+			steps = append(steps, compiled)
+			if compiled.affectsPaths {
+				affectsPaths = true
+			}
+			if compiled.affectsAlbum {
+				affectsAlbum = true
+			}
+			if compiled.affectsTags {
+				affectsTags = true
+			}
 		}
 	}
 	return &Pipeline{
@@ -208,8 +251,8 @@ func (p *Pipeline) ApplyOutputForPaths(meta OutputMetadata) OutputMetadata {
 	}
 	out := meta
 	for _, s := range p.steps {
-		if s.stage == StageOutput && s.applyOutput != nil {
-			s.applyOutput(&out, true)
+		if s.stage == StageOutput && s.applyOutput != nil && (s.match == nil || s.match(TagContext{Raw: meta})) {
+			s.applyOutput(&out, meta, true)
 		}
 	}
 	return out
@@ -222,8 +265,8 @@ func (p *Pipeline) ApplyOutputForTags(meta OutputMetadata) OutputMetadata {
 	}
 	out := meta
 	for _, s := range p.steps {
-		if s.stage == StageOutput && s.applyOutput != nil {
-			s.applyOutput(&out, false)
+		if s.stage == StageOutput && s.applyOutput != nil && (s.match == nil || s.match(TagContext{Raw: meta})) {
+			s.applyOutput(&out, meta, false)
 		}
 	}
 	return out
@@ -235,7 +278,7 @@ func (p *Pipeline) ApplyTags(tags *TagSet, ctx TagContext) {
 		return
 	}
 	for _, s := range p.steps {
-		if s.stage == StageTags && s.applyTags != nil {
+		if s.stage == StageTags && s.applyTags != nil && (s.match == nil || s.match(ctx)) {
 			s.applyTags(tags, ctx)
 		}
 	}
@@ -273,10 +316,13 @@ func DecodeRule(raw json.RawMessage) (Rule, error) {
 // RulePatch updates a rule through PUT /api/v1/rules/{id}. Nil fields preserve
 // existing values when editing an existing rule.
 type RulePatch struct {
-	Name      *string
-	Enabled   *bool
-	Processor *string
-	Params    map[string]string
+	Name       *string           `json:"name,omitempty"`
+	Enabled    *bool             `json:"enabled,omitempty"`
+	Processor  *string           `json:"processor,omitempty"`
+	Params     map[string]string `json:"params,omitzero"`
+	Match      string            `json:"match,omitempty"`
+	Conditions []Condition       `json:"conditions,omitzero"`
+	Actions    []Action          `json:"actions,omitzero"`
 }
 
 // Manager holds the live compiled Pipeline (read lock-free by the downloader)
@@ -329,6 +375,15 @@ func (m *Manager) Put(ctx context.Context, id string, patch RulePatch) (Rule, er
 		candidate = rules[idx].Clone()
 	} else {
 		candidate = Rule{ID: id, Enabled: true}
+	}
+	if patch.Conditions != nil {
+		candidate.Conditions = patch.Conditions
+	}
+	if patch.Actions != nil {
+		candidate.Actions = patch.Actions
+	}
+	if patch.Match != "" {
+		candidate.Match = patch.Match
 	}
 	if patch.Name != nil {
 		candidate.Name = *patch.Name
@@ -444,25 +499,34 @@ func (m *Manager) Reorder(ctx context.Context, ids []string) (Listing, error) {
 
 // PreviewInput holds sample metadata for live UI before/after preview.
 type PreviewInput struct {
-	Title       string `json:"title,omitempty"`
-	Artist      string `json:"artist,omitempty"`
-	Album       string `json:"album,omitempty"`
-	AlbumArtist string `json:"album_artist,omitempty"`
-	AlbumID     string `json:"album_id,omitempty"`
-	Genre       string `json:"genre,omitempty"`
-	ReleaseDate string `json:"release_date,omitempty"`
-	RecordLabel string `json:"record_label,omitempty"`
-	ISRC        string `json:"isrc,omitempty"`
-	UPC         string `json:"upc,omitempty"`
-	Copyright   string `json:"copyright,omitempty"`
-	Codec       string `json:"codec,omitempty"`
-	Quality     string `json:"quality,omitempty"`
-	ALACBroken  string `json:"alac_broken,omitempty"`
-	DraftRule   *Rule  `json:"draft_rule,omitempty"`
+	// Supplied by the host from its settings, never by the HTTP caller.
+	LibraryPathFormat string   `json:"-"`
+	DisabledTags      []string `json:"-"`
+	Artists           []string `json:"artists,omitempty"`
+	AlbumArtists      []string `json:"album_artists,omitempty"`
+	Composer          string   `json:"composer,omitempty"`
+	BitDepth          int      `json:"bit_depth,omitempty"`
+	SampleRate        int      `json:"sample_rate,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Artist            string   `json:"artist,omitempty"`
+	Album             string   `json:"album,omitempty"`
+	AlbumArtist       string   `json:"album_artist,omitempty"`
+	AlbumID           string   `json:"album_id,omitempty"`
+	Genre             string   `json:"genre,omitempty"`
+	ReleaseDate       string   `json:"release_date,omitempty"`
+	RecordLabel       string   `json:"record_label,omitempty"`
+	ISRC              string   `json:"isrc,omitempty"`
+	UPC               string   `json:"upc,omitempty"`
+	Copyright         string   `json:"copyright,omitempty"`
+	Codec             string   `json:"codec,omitempty"`
+	Quality           string   `json:"quality,omitempty"`
+	ALACBroken        string   `json:"alac_broken,omitempty"`
+	DraftRule         *Rule    `json:"draft_rule,omitempty"`
 }
 
 // PreviewResult shows the before/after effect of a rule pipeline on sample metadata.
 type PreviewResult struct {
+	Matched           *bool             `json:"matched,omitempty"`
 	BeforeAlbumFolder string            `json:"before_album_folder"`
 	AfterAlbumFolder  string            `json:"after_album_folder"`
 	BeforeTrackFile   string            `json:"before_track_file,omitempty"`
@@ -500,7 +564,18 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 		return PreviewResult{}, err
 	}
 
+	if hasProcessor(rules, ProcessorArtistSeparator) && in.Artist == "" && in.AlbumArtist == "" && in.Artists == nil && in.AlbumArtists == nil {
+		in.Artists = []string{"Calvin Harris", "Disciples"}
+		in.AlbumArtists = in.Artists
+	}
+	if in.Artist == "" {
+		in.Artist = strings.Join(in.Artists, " & ")
+	}
+	if in.AlbumArtist == "" {
+		in.AlbumArtist = strings.Join(in.AlbumArtists, " & ")
+	}
 	raw := OutputMetadata{
+		Artists: in.Artists, AlbumArtists: in.AlbumArtists,
 		Title:       defaultIfEmpty(in.Title, "Midnight"),
 		Artist:      defaultIfEmpty(in.Artist, "Artist Name"),
 		Album:       defaultIfEmpty(in.Album, "Midnight - Single"),
@@ -509,10 +584,16 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	}
 	albumID := defaultIfEmpty(in.AlbumID, "1440857781")
 	releaseDate := defaultIfEmpty(in.ReleaseDate, "2026-04-12")
+	raw.AlbumID, raw.ReleaseDate = albumID, releaseDate
+	raw.ArtistSort, raw.AlbumArtistSort = raw.Artist, raw.AlbumArtist
 	recordLabel := defaultIfEmpty(in.RecordLabel, "Example Records")
 	isrc := defaultIfEmpty(in.ISRC, "USUM72600001")
 	upc := defaultIfEmpty(in.UPC, "00602465000001")
 	copyright := defaultIfEmpty(in.Copyright, "℗ 2026 Example Records")
+	// Keep the built-in preview sample consistent with the displayed quality.
+	if in.Codec == "" && in.Quality == "" && in.SampleRate == 0 && in.BitDepth == 0 {
+		in.SampleRate, in.BitDepth = 96000, 24
+	}
 	codec := defaultIfEmpty(in.Codec, "alac")
 	quality := defaultIfEmpty(in.Quality, "24-bit/96 kHz")
 	alacBroken := in.ALACBroken
@@ -526,21 +607,10 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 
 	beforeTags := buildPreviewTagSet(raw, releaseDate, recordLabel, isrc, upc, copyright)
 	afterTags := buildPreviewTagSet(tagOut, releaseDate, recordLabel, isrc, upc, copyright)
-	// Preserve sort-tag alignment when output-stage rules transform display fields.
-	if afterTags.AlbumSort == raw.Album {
-		afterTags.AlbumSort = tagOut.Album
-	}
-	if afterTags.TitleSort == raw.Title {
-		afterTags.TitleSort = tagOut.Title
-	}
-	if afterTags.ArtistSort == raw.Artist {
-		afterTags.ArtistSort = tagOut.Artist
-	}
-	if afterTags.AlbumArtistSort == raw.AlbumArtist {
-		afterTags.AlbumArtistSort = tagOut.AlbumArtist
-	}
-
-	pipeline.ApplyTags(&afterTags, TagContext{
+	beforeTags.Composer, afterTags.Composer = in.Composer, in.Composer
+	beforeTags.ComposerSort, afterTags.ComposerSort = in.Composer, in.Composer
+	ctx := TagContext{
+		BitDepth: in.BitDepth, SampleRate: in.SampleRate, Composer: in.Composer,
 		Raw:         raw,
 		Transformed: tagOut,
 		ReleaseDate: releaseDate,
@@ -555,10 +625,15 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 		ALACFrames:  alacFrames,
 		ALACBad:     alacBad,
 		ALACFormat:  alacFormat,
-	})
+	}
+	pipeline.ApplyTags(&afterTags, ctx)
 
 	beforeMap := tagSetToMap(beforeTags)
 	afterMap := tagSetToMap(afterTags)
+	for _, key := range in.DisabledTags {
+		delete(beforeMap, key)
+		delete(afterMap, key)
+	}
 	var changed []string
 	allKeys := make(map[string]struct{}, len(beforeMap)+len(afterMap))
 	for k := range beforeMap {
@@ -578,10 +653,26 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	if strings.EqualFold(codec, "flac") {
 		ext = "flac"
 	}
-	beforeFolder := raw.AlbumArtist + "/" + raw.Album
-	afterFolder := pathOut.AlbumArtist + "/" + pathOut.Album
-	beforeFile := "01. " + raw.Title + "." + ext
-	afterFile := "01. " + pathOut.Title + "." + ext
+	pattern := defaultIfEmpty(in.LibraryPathFormat, "{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}")
+	segments := strings.Split(pattern, "/")
+	samplePath := func(m OutputMetadata, suffix string) (string, string) {
+		primary := m.AlbumArtist
+		if len(m.AlbumArtists) > 0 && m.AlbumArtists[0] != "" {
+			primary = m.AlbumArtists[0]
+		}
+		fields := map[string]string{
+			"SongName": m.Title, "AlbumName": m.Album, "AlbumId": albumID, "ArtistName": m.Artist, "UrlArtistName": m.Artist,
+			"AlbumArtist": m.AlbumArtist, "PrimaryAlbumArtist": primary, "ReleaseDate": releaseDate, "ReleaseYear": fieldValue("release_year", m, ctx),
+			"TrackNumber": "1", "TrackCount": "1", "SongNumber": "1", "DiscNumber": "1", "DiscCount": "1", "Tag": "",
+			"Codec": strings.ToUpper(codec), "Quality": quality, "UPC": upc, "Copyright": copyright, "RecordLabel": recordLabel,
+		}
+		lookup := func(k string) (string, bool) { v, ok := fields[k]; return v, ok }
+		folders := pathformat.LibraryFolders(segments[:len(segments)-1], suffix, lookup)
+		file := pathformat.Clean(pathformat.Expand(segments[len(segments)-1], lookup)) + "." + ext
+		return strings.Join(folders, "/"), file
+	}
+	beforeFolder, beforeFile := samplePath(raw, "")
+	afterFolder, afterFile := samplePath(pathOut, "")
 	res := PreviewResult{
 		BeforeAlbumFolder: beforeFolder,
 		AfterAlbumFolder:  afterFolder,
@@ -593,8 +684,16 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 		PathChanged:       beforeFolder != afterFolder || beforeFile != afterFile,
 		AffectsAlbumPath:  pipeline.AffectsAlbumPath(),
 	}
-	if res.AffectsAlbumPath {
-		res.CollisionFolder = pathOut.AlbumArtist + "/" + pathOut.Album + " [" + albumID + "]"
+	if in.DraftRule != nil {
+		check, err := compileConditions(in.DraftRule.Match, in.DraftRule.Conditions)
+		if err != nil {
+			return PreviewResult{}, err
+		}
+		matches := check == nil || check(ctx)
+		res.Matched = &matches
+	}
+	if res.AffectsAlbumPath && beforeFolder != afterFolder {
+		res.CollisionFolder, _ = samplePath(pathOut, " ["+albumID+"]")
 	}
 	return res, nil
 }
@@ -644,7 +743,7 @@ func parsePreviewALACBroken(raw string) (status, frames, bad, format string) {
 
 func hasProcessor(rules []Rule, id string) bool {
 	for _, r := range rules {
-		if r.Enabled && r.Processor == id {
+		if r.Enabled && (r.Processor == id || slices.ContainsFunc(r.Actions, func(a Action) bool { return a.Processor == id })) {
 			return true
 		}
 	}
@@ -669,11 +768,11 @@ func buildPreviewTagSet(m OutputMetadata, releaseDate, label, isrc, upc, copyrig
 		Copyright:       copyright,
 		Publisher:       label,
 		TitleSort:       m.Title,
-		ArtistSort:      m.Artist,
+		ArtistSort:      m.ArtistSort,
 		AlbumSort:       m.Album,
-		AlbumArtistSort: m.AlbumArtist,
+		AlbumArtistSort: m.AlbumArtistSort,
 		Custom: map[string]string{
-			"PERFORMER":   m.Artist,
+			"PERFORMER":   m.ArtistSort,
 			"RELEASETIME": releaseDate,
 			"LABEL":       label,
 			"ISRC":        isrc,

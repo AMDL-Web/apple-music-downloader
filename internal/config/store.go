@@ -442,6 +442,9 @@ func (s *Store) composeLocked(dbCfg, fileCfg Config, fileExplicit map[string]boo
 			return Config{}, err
 		}
 	}
+	// Startup consumed this obsolete key. Do not reapply a stale file or
+	// environment value on reload, especially after the rule was disabled.
+	out.Download.ArtistSeparator = ""
 	ClampLimits(&out)
 	return out, nil
 }

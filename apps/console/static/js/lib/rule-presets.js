@@ -32,6 +32,8 @@ export function ruleGridCols(count) {
 /** Human-readable label for a processor field choice value. */
 export function ruleChoiceLabel(fieldKey, value) {
   switch (fieldKey) {
+    case 'targets':
+      return value === 'album_artist' ? 'Album artists' : 'Track artists';
     case 'suffixes':
       if (value === 'single') return ' - Single';
       if (value === 'ep') return ' - EP';
@@ -50,6 +52,7 @@ export function ruleChoiceLabel(fieldKey, value) {
     case 'mode':
       if (value === 'set') return 'Replace';
       if (value === 'append') return 'Append';
+      if (value === 'if_empty') return 'If empty';
       return value;
     case 'overwrite':
       if (value === 'if_empty') return 'If empty';
@@ -151,11 +154,16 @@ export function freeRuleID(processorId, rules) {
 /** Whether an enabled rule can alter the album folder segment (triggering [AlbumId] collision protection). */
 export function ruleAffectsAlbumFolder(rule) {
   if (!rule || !rule.enabled) return false;
+  return [rule, ...(rule.actions || [])].some(actionAffectsAlbumFolder);
+}
+
+export function actionAffectsAlbumFolder(rule) {
   const params = rule.params || {};
   const scope = params.apply_to || 'both';
   if (scope !== 'both' && scope !== 'paths') return false;
   if (rule.processor === 'strip_album_suffix') return true;
-  if (rule.processor === 'text_replace') {
+  if (rule.processor === 'artist_separator') return !params.targets || parseMultiChoice(params.targets).includes('album_artist');
+  if (rule.processor === 'text_replace' || rule.processor === 'template') {
     const field = params.field || 'album';
     return field === 'album' || field === 'album_artist';
   }
@@ -164,6 +172,13 @@ export function ruleAffectsAlbumFolder(rule) {
 
 /** Concise one-line summary of what a configured rule does (omits processor name when it repeats the rule title). */
 export function ruleSummaryLine(rule, processors) {
+  const count = rule.conditions?.length || 0;
+  if (count || rule.actions?.length) {
+    const when = count ? `${rule.match === 'any' ? 'Any' : 'All'} of ${count} conditions` : 'Always';
+    const summary = count === 1 ? `When ${conditionLabel(rule.conditions[0].field)} ${conditionLabel(rule.conditions[0].op)} ${rule.conditions[0].value || ''}`.trim() : when;
+    const n = 1 + (rule.actions?.length || 0);
+    return `${summary} · ${n} action${n > 1 ? 's' : ''}`;
+  }
   const list = Array.isArray(processors) ? processors : [];
   const proc = list.find((p) => p.id === rule.processor);
   const label = (proc && proc.name) || rule.processor || 'Rule';
@@ -177,6 +192,16 @@ export function ruleSummaryLine(rule, processors) {
       if (parts.length && scope) return join(`${parts.join(', ')} · ${scope}`);
       break;
     }
+    case 'artist_separator': {
+      const targets = parseMultiChoice(p.targets).map((k) => ruleChoiceLabel('targets', k));
+      return join(`${targets.join(' + ')} · “${p.separator}” · ${ruleChoiceLabel('apply_to', p.apply_to || 'both')}`);
+    }
+    case 'template':
+      return join(`${ruleChoiceLabel('field', p.field)} = ${p.template}`);
+    case 'write_tag':
+      return join(`${p.tag_key} = ${p.template}`);
+    case 'remove_tag':
+      return join(p.tag_key);
     case 'text_replace': {
       const fld = ruleChoiceLabel('field', p.field || 'album');
       const scope = ruleChoiceLabel('apply_to', p.apply_to || 'both');
@@ -198,61 +223,6 @@ export function ruleSummaryLine(rule, processors) {
       break;
   }
   return label;
-}
-
-/**
- * Builds the PUT /api/v1/rules/{id} payload from sheet state, or returns {error}.
- * Preserves intentional leading/trailing whitespace in text fields (such as " (Deluxe)").
- */
-export function ruleWrite(draft, rules) {
-  const proc = draft && draft.processor;
-  if (!proc) return { error: 'Pick a rule type' };
-  const id = draft.editing || freeRuleID(proc.id, rules);
-  const name = String(draft.name || '').trim() || proc.name;
-  if (name.length > 80) return { error: 'Rule name must be at most 80 characters' };
-  const params = {};
-  for (const f of proc.fields || []) {
-    const raw = draft.params && draft.params[f.key] !== undefined && draft.params[f.key] !== null ? String(draft.params[f.key]) : '';
-    const visible = ruleFieldVisible(f, draft.params || {});
-    if (!visible) {
-      params[f.key] = '';
-      continue;
-    }
-    if (f.type === 'multi_choice') {
-      const tokens = parseMultiChoice(raw);
-      if (tokens.length === 0 && !f.optional) return { error: `Select at least one value for ${f.label}` };
-      const ordered = (f.choices || []).filter((c) => tokens.includes(c));
-      params[f.key] = ordered.join(',');
-    } else if (f.type === 'choice') {
-      const v = raw.trim();
-      if (!v && !f.optional) return { error: `${f.label} is required` };
-      params[f.key] = v;
-    } else {
-      if (!raw && !f.optional) return { error: `${f.label} is required` };
-      params[f.key] = raw;
-    }
-  }
-  const body = { name, processor: proc.id, params };
-  if (!draft.editing) body.enabled = true;
-  return { id, body };
-}
-
-/** Builds a draft rule object for POST /api/v1/rules/preview without rejecting incomplete optional fields. */
-export function rulePreviewDraft(draft) {
-  const proc = draft && draft.processor;
-  if (!proc) return null;
-  const params = {};
-  for (const f of proc.fields || []) {
-    const raw = draft.params && draft.params[f.key] !== undefined && draft.params[f.key] !== null ? String(draft.params[f.key]) : '';
-    params[f.key] = ruleFieldVisible(f, draft.params || {}) ? raw : '';
-  }
-  return {
-    id: draft.editing || '',
-    name: String(draft.name || '').trim() || proc.name,
-    enabled: true,
-    processor: proc.id,
-    params,
-  };
 }
 
 /** Optimistically inserts or replaces `rule` inside a RulesResponse. */
@@ -278,4 +248,103 @@ export function reorderedRules(res, ids) {
     if (!ids.includes(r.id)) next.push(r);
   }
   return { rules: next };
+}
+
+const OP_LABELS = {
+  eq: 'equals', ne: 'does not equal', contains: 'contains', prefix: 'starts with', suffix: 'ends with',
+  regex: 'matches regex', empty: 'is empty', not_empty: 'is not empty', gt: 'greater than', lt: 'less than',
+};
+
+const FIELD_LABELS = {
+  artist: 'Track artist', artist_count: 'Track artist count', album_id: 'Album ID', isrc: 'ISRC', upc: 'UPC',
+  alac_broken: 'ALAC report', alac_status: 'ALAC status', bad_frames: 'Damaged frames',
+};
+
+export function conditionLabel(key) {
+  return OP_LABELS[key] || FIELD_LABELS[key] || key.replaceAll('_', ' ').replace(/^./, (s) => s.toUpperCase());
+}
+
+// Conditions and templates have the same availability constraints. An album
+// folder must remain stable even when individual tracks have different data.
+export function fieldAvailable(catalog, key, output, albumFolder) {
+  const field = key.replace(/_raw$/, '');
+  if (output && !catalog.output_fields.includes(field)) return false;
+  return !albumFolder || !catalog.track_fields.includes(field);
+}
+
+export function variableLabel(key) {
+  const label = key.endsWith('_raw') ? 'Original ' + conditionLabel(key.slice(0, -4)).toLowerCase() : conditionLabel(key);
+  return `${label} · {${key}}`;
+}
+
+// Keep a single ordered list in the editor. Only the wire format gives the
+// first action its own fields, so existing single-step rules open unchanged.
+export function editRuleSteps(rule, processors) {
+  return [rule, ...(rule.actions || [])].map(({ processor, params }) => {
+    const descriptor = processors.find((p) => p.id === processor);
+    if (!descriptor) return { missing: processor };
+    return { processor: descriptor, params: normalizeRuleParams(descriptor, params) };
+  });
+}
+
+export function insertRuleStep(steps, processor, hasTrackCondition = false) {
+  const next = [...steps];
+  const firstTag = steps.findIndex((s) => s.processor.stage === 'tags');
+  const at = processor.stage === 'output' && firstTag >= 0 ? firstTag : steps.length;
+  const params = ruleDefaults(processor);
+  if (hasTrackCondition && actionAffectsAlbumFolder({ processor: processor.id, params })) {
+    if (processor.id === 'artist_separator') params.targets = 'artist';
+    else params.apply_to = 'tags';
+  }
+  next.splice(at, 0, { processor, params });
+  return next;
+}
+
+function encodeStep({ processor, params }, validate) {
+  const out = {};
+  for (const f of processor.fields || []) {
+    const raw = String(params?.[f.key] ?? '');
+    if (!ruleFieldVisible(f, params)) {
+      out[f.key] = '';
+      continue;
+    }
+    if (f.type === 'multi_choice') {
+      const tokens = parseMultiChoice(raw);
+      out[f.key] = (f.choices || []).filter((c) => tokens.includes(c)).join(',');
+    } else {
+      // Text can be entirely whitespace, e.g. an artist separator.
+      out[f.key] = f.type === 'choice' ? raw.trim() : raw;
+    }
+    if (validate && !out[f.key] && !f.optional) return { error: `${f.label} is required` };
+  }
+  return { processor: processor.id, params: out };
+}
+
+function encodeRule(draft, validate) {
+  const steps = draft.steps || [draft];
+  if (!steps.length || steps.some((s) => !s.processor)) return { error: 'Choose an action' };
+  const name = (draft.name || '').trim() || steps[0].processor.name;
+  if (validate && [...name].length > 80) return { error: 'Rule name must be at most 80 characters' };
+  const encoded = steps.map((step) => encodeStep(step, validate));
+  const invalid = encoded.findIndex((s) => s.error);
+  if (invalid >= 0) return { error: `Action ${invalid + 1} · ${encoded[invalid].error}` };
+  const [first, ...actions] = encoded;
+  const conditions = (draft.conditions || []).map(({ field, op, value }) => ({
+    field, op, value: op === 'empty' || op === 'not_empty' ? '' : value,
+  }));
+  // Empty arrays explicitly remove previous conditions and actions on edit.
+  return { name, ...first, match: draft.match || 'all', conditions, actions };
+}
+
+export function ruleWrite(draft, rules) {
+  const body = encodeRule(draft, true);
+  if (body.error) return body;
+  const id = draft.editing || freeRuleID(body.processor, rules);
+  if (!draft.editing) body.enabled = true;
+  return { id, body };
+}
+
+export function rulePreviewDraft(draft) {
+  const body = encodeRule(draft, false);
+  return body.error ? null : { ...body, id: draft.editing || '', enabled: true };
 }

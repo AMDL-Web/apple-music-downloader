@@ -277,15 +277,6 @@ export const FIELDS = [
     customPlaceholder: 'CD{DiscNumber} or Disc {DiscNumber}',
   },
   {
-    key: 'download.artist_separator',
-    section: 'files',
-    group: 'names',
-    type: 'text',
-    label: 'Multi-artist separator',
-    help: 'e.g. "; " for paths and tags; blank keeps Apple’s wording.',
-    defaultValue: '',
-  },
-  {
     key: 'download.disabled_tags',
     section: 'files',
     type: 'set',
@@ -622,6 +613,7 @@ export const FIELDS = [
  * RuntimeConfig keys the page shows no field for, each with the reason.
  */
 export const NOT_EDITED = {
+  'download.artist_separator': 'migrated to Processing rules; the legacy key is read-only',
   'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
   'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',

@@ -56,7 +56,7 @@ export const rules = {
     any: [
       /^apps\/console\//,
       /^internal\/api\/openapi\.yaml$/,
-      /^internal\/(buildinfo|client|config|demo|domain|hookpreset|outputrule|progress)\//,
+      /^internal\/(buildinfo|client|config|demo|domain|hookpreset|outputrule|pathformat|progress)\//,
       /^go\.(mod|sum)$/,
       /^\.github\/workflows\/ci\.yml$/,
       /^\.github\/scripts\/changed-paths\./,
