@@ -199,7 +199,7 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 
 	// S3a: Settings (Quality) 10× unrelated active job tick.
 	a.GoSettings("quality")
-	run(func() bool { return a.Store.Config.Values != nil })
+	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Config.Values != nil })
 	settleTester(tt)
 	tickActiveJob()
 	before = tt.Stats()
@@ -291,7 +291,7 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 
 	// S4a: Settings Dark -> Light (scroll survival + Made/Shaped/Restyled).
 	a.GoSettings("quality")
-	run(func() bool { return a.Store.Config.Values != nil })
+	run(func() bool { return !a.Store.Server.Read.IsZero() && a.Store.Config.Values != nil })
 	settleTester(tt)
 	st := a.scrollState("settings")
 	st.ScrollTo(0, 400)

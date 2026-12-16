@@ -45,11 +45,13 @@ func statusBoardSkeletonHeight(id string) float32 {
 // each opening its section, as the web console's board. Each card owns its own
 // domain-scoped Memo so updating one metric never rebuilds sibling cards.
 func (a *App) statusBoard(widthFn func() float32) {
+	c := ui.Current()
 	sv := &a.Store.Server
 	type boardLayoutKey struct {
-		ready  bool
-		cols   int
-		narrow bool
+		ready        bool
+		cols         int
+		narrow       bool
+		reduceMotion bool
 	}
 	ui.DynamicOn(func() boardLayoutKey {
 		_ = a.sig.revServer.Get()
@@ -59,23 +61,32 @@ func (a *App) statusBoard(widthFn func() float32) {
 		if width >= 960 {
 			cols = 4
 		}
+		ready := !sv.Read.IsZero()
 		return boardLayoutKey{
-			ready:  !sv.Read.IsZero(),
-			cols:   cols,
-			narrow: width < 780,
+			ready:        ready,
+			cols:         cols,
+			narrow:       width < 780,
+			reduceMotion: !ready && c.Preferences().ReduceMotion,
 		}
 	}, func(lk boardLayoutKey) {
 		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(14)).Children(func() {
 			if !lk.ready {
 				// Match the real bento grid's column spans and row heights so
 				// slow WAN backends do not jump sibling sections on load.
-				pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
+				var pulse *ui.Animated
+				if !lk.reduceMotion {
+					pulse = ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
+				}
 				for _, id := range statusBoardOrder {
 					attrs := []style.Attr{
 						style.Height(statusBoardSkeletonHeight(id)),
 						style.Radius(radiusCard),
 						style.Background(adaptiveInk.Track),
-						ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
+					}
+					if pulse != nil {
+						attrs = append(attrs, ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }))
+					} else {
+						attrs = append(attrs, style.Opacity(0.75))
 					}
 					if span := statusBoardSpan(id, lk.cols, lk.narrow); span > 1 {
 						attrs = append(attrs, style.ColumnSpan(span))
