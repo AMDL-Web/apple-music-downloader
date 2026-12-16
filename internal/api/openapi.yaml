@@ -184,6 +184,192 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/themes:
+    get:
+      tags: [System]
+      summary: Read active synced theme selection and saved custom themes
+      operationId: listThemes
+      responses:
+        '200':
+          description: Active theme selection and custom themes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThemeSnapshot'
+        '503':
+          description: Theme sync is unavailable in this process.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/themes/active:
+    put:
+      tags: [System]
+      summary: Update the active synced theme selection
+      operationId: setActiveTheme
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ThemeSelection'
+      responses:
+        '200':
+          description: Updated theme selection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThemeSelection'
+        '400':
+          description: Invalid theme selection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Referenced theme was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/themes/{id}:
+    put:
+      tags: [System]
+      summary: Save or update a custom theme
+      operationId: putTheme
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomTheme'
+      responses:
+        '200':
+          description: Saved custom theme.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomTheme'
+        '400':
+          description: Invalid theme definition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [System]
+      summary: Delete a custom theme
+      operationId: deleteTheme
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Custom theme deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string}
+        '400':
+          description: Invalid or built-in theme id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Custom theme not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/themes/assets:
+    post:
+      tags: [System]
+      summary: Upload a custom theme background image (PNG, JPEG, or WebP)
+      operationId: uploadThemeAsset
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Uploaded asset metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThemeAssetMeta'
+        '400':
+          description: Unsupported or empty image payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Uploaded image exceeds size limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/themes/assets/{asset_id}:
+    get:
+      tags: [System]
+      summary: Fetch an uploaded theme background image
+      operationId: getThemeAsset
+      parameters:
+        - name: asset_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Image bytes.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Asset not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/system/upgrades:
     get:
       tags: [System]
@@ -8890,7 +9076,7 @@ components:
         total: {type: integer, minimum: 0}
     StateDomain:
       type: string
-      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades]
+      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes]
       description: >-
         Control-plane state domain invalidated by a state_invalidated beacon on
         GET /downloads/events.
@@ -9501,3 +9687,92 @@ components:
           description: Compressed transfer size in bytes of the installed WASM bundle when ready.
         error:
           type: string
+    ThemeColors:
+      type: object
+      required: [ground, surface, fg, muted, accent]
+      properties:
+        ground: {type: string}
+        surface: {type: string}
+        fg: {type: string}
+        muted: {type: string}
+        accent: {type: string}
+        pill: {type: string}
+        ink: {type: string}
+        surface_alt: {type: string}
+        sidebar: {type: string}
+        line: {type: string}
+        faint: {type: string}
+        accent_ink: {type: string}
+        pill_ink: {type: string}
+        ok: {type: string}
+        warn: {type: string}
+        bad: {type: string}
+        skip: {type: string}
+        tile_home: {type: string}
+        tile_queue: {type: string}
+        tile_library: {type: string}
+        tile_system: {type: string}
+        tile_settings: {type: string}
+        tile_disk: {type: string}
+        unified_tiles: {type: boolean}
+    ThemeBackground:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: ['', none, image, album]
+        asset_id: {type: string}
+        image_url: {type: string}
+        blur: {type: number}
+        dim: {type: number}
+        card_opacity: {type: number}
+    CustomTheme:
+      type: object
+      required: [version, id, name]
+      properties:
+        version: {type: integer}
+        id: {type: string}
+        name: {type: string}
+        backdrop:
+          type: string
+          enum: ['', adaptive, subtle, off]
+        sidebar_material:
+          type: string
+          enum: ['', auto, solid, vibrancy]
+        dark:
+          $ref: '#/components/schemas/ThemeColors'
+        light:
+          $ref: '#/components/schemas/ThemeColors'
+        background:
+          $ref: '#/components/schemas/ThemeBackground'
+        updated_at:
+          type: string
+          format: date-time
+    ThemeSelection:
+      type: object
+      properties:
+        theme_id: {type: string}
+        light_theme_id: {type: string}
+        dark_theme_id: {type: string}
+    ThemeSnapshot:
+      type: object
+      required: [active, themes]
+      properties:
+        active:
+          $ref: '#/components/schemas/ThemeSelection'
+        themes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomTheme'
+    ThemeAssetMeta:
+      type: object
+      required: [asset_id, url, content_type, width, height, bytes]
+      properties:
+        asset_id: {type: string}
+        url: {type: string}
+        content_type: {type: string}
+        width: {type: integer}
+        height: {type: integer}
+        bytes:
+          type: integer
+          format: int64

@@ -36,6 +36,7 @@ import (
 	"amdl/internal/media"
 	"amdl/internal/outputrule"
 	"amdl/internal/sysproc"
+	"amdl/internal/themes"
 	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
 	"amdl/internal/wasmconsole"
@@ -410,6 +411,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if wasmMgr != nil {
 		wasmSvc = wasmMgr
 	}
+	themesDir := filepath.Join(filepath.Dir(cfg.Database.Path), "themes")
+	themesStore, err := themes.NewStore(themesDir)
+	if err != nil {
+		return fmt.Errorf("open themes store: %w", err)
+	}
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
@@ -419,6 +425,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor, Rules: rulesManager,
 		Upgrades:          upgradeManager,
+		Themes:            themesStore,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
 			select {

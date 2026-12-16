@@ -25,7 +25,8 @@ const (
 	DirtyRules                             // Server.Rules, Server.RuleCatalog
 	DirtyNotice                            // Notice
 	DirtyActivity                          // Job.Activity log lines
-	DirtyAll       DirtyDomain = (1 << 18) - 1
+	DirtyThemes                            // Themes (Active, Custom, Loading, Saving, Uploading, Err)
+	DirtyAll       DirtyDomain = (1 << 19) - 1
 )
 
 // ItemKey identifies a single track item within a job.

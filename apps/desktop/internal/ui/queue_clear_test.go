@@ -326,6 +326,7 @@ func TestQueueFeatherKeepsFractionalLevels(t *testing.T) {
 		}
 		bg := style.RGB(ground.R, ground.G, uint8(int(ground.B)+delta))
 		tt := stillTester(func() {
+			ui.Current().SetThemes(lightThemeRef, darkThemeRef)
 			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
 				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(widgets.GroundFeather(adaptiveInk.Ground))
 			})

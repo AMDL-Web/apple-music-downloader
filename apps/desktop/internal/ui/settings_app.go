@@ -294,6 +294,7 @@ func (a *App) appearanceSettings() {
 			a.Sync()
 		})
 	})
+	a.themeSettingsBlock()
 	a.languageSettingRow()
 	a.notifySettingRow()
 	if !a.BrowserConsole && runtime.GOOS != "js" {

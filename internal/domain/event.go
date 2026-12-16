@@ -290,6 +290,7 @@ const (
 	StateLogs        StateDomain = "logs"
 	StateSystem      StateDomain = "system"
 	StateUpgrades    StateDomain = "upgrades"
+	StateThemes      StateDomain = "themes"
 )
 
 // StateDomains is every control-plane invalidation domain the backend emits.
@@ -305,6 +306,7 @@ var StateDomains = []StateDomain{
 	StateLogs,
 	StateSystem,
 	StateUpgrades,
+	StateThemes,
 }
 
 // StateInvalidation is the payload of a state_invalidated feed message: the

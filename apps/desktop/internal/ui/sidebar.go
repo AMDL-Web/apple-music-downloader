@@ -42,7 +42,23 @@ func (a *App) sidebar(vib ui.Reader[bool], side *ui.Animated) {
 				style.Padding(0, 10, 12, 10), style.Gap(14),
 				style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 				style.Dynamic(func() style.Attr {
-					if !vib.Get() || a.sig.opaque.Get() {
+					_ = a.sig.revThemes.Get()
+					_ = a.sig.revThemeDraft.Get()
+					th := a.activeThemeDef()
+					solid := ThemeHasWallpaper(th)
+					if th != nil {
+						switch th.SidebarMaterial {
+						case "solid":
+							solid = true
+						case "vibrancy":
+							// Keep system vibrancy unless wallpaper is shown.
+						default:
+							if th.ID != "default" {
+								solid = true
+							}
+						}
+					}
+					if !vib.Get() || a.sig.opaque.Get() || solid {
 						return style.Background(adaptiveInk.SidebarBg)
 					}
 					return style.Attr{}

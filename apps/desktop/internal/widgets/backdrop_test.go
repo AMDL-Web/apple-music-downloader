@@ -78,6 +78,54 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 	}
 }
 
+// Over a wallpaper (Ground.A == 0), ShowBackdrop mixes Light and Deep directly
+// onto the live wallpaper pixel in float32 before a single dithered 8-bit
+// quantization, preventing circular alpha contour rings during Home <-> Queue.
+func TestGlowOverWallpaperShowsNoAlphaSteps(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	wall := s.Hex("#1e3340")
+	bg := s.Hex("#3a6a8c")
+	b := Backdrop{Ground: s.Transparent, Light: bg, Deep: bg.Mix(s.Hex("#05081f"), 0.65), Strength: 0.20, Height: 140}
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(wall)).Children(func() { b.Show() })
+	}, 360, 140)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.Frame()
+	img := tt.Image()
+	light, deep := b.discs()
+	rgb := func(c s.Color) [3]float64 {
+		return [3]float64{float64(c.R), float64(c.G), float64(c.B)}
+	}
+	base, first, second := rgb(wall), rgb(light), rgb(deep)
+	coverage := func(dx, dy, radius float64) float64 {
+		d := math.Hypot(dx, dy) - radius + glowSigmaDIPs*glowSigmaDIPs/(2*radius)
+		return 0.5 * math.Erfc(d/(glowSigmaDIPs*math.Sqrt2))
+	}
+	for x := 10; x < 350; x++ {
+		var sum [3]float64
+		for y := 8; y < 136; y++ {
+			px, py := float64(x)+0.5, float64(y)+0.5
+			a := float64(light.A) / 255 * coverage(px-lightX, py-lightY, lightR)
+			d := float64(deep.A) / 255 * coverage(px-(360-deepRight), py-deepY, deepR)
+			for ch := range sum {
+				want := (base[ch]*(1-a)+first[ch]*a)*(1-d) + second[ch]*d
+				diff := float64(img.Pix[img.PixOffset(x, y)+ch]) - want
+				if math.Abs(diff) > 1.001 {
+					t.Fatalf("channel %d at (%d,%d) off by %.3f levels, want %.3f", ch, x, y, diff, want)
+				}
+				sum[ch] += diff
+			}
+		}
+		for ch, total := range sum {
+			if math.Abs(total/128) > 0.1 {
+				t.Fatalf("column %d channel %d mean off by %.3f levels", x, ch, total/128)
+			}
+		}
+	}
+}
+
 // A screen in flight can render into a transparent layer. Its feather must
 // still let the album light behind that layer show through.
 func TestGroundFeatherPreservesLayerAlpha(t *testing.T) {

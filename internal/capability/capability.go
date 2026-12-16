@@ -367,6 +367,12 @@ var NotExposed = map[string]string{
 	"clearAccountToken":    "pairs with setAccountToken, which is console-only",
 	"getWASMConsoleStatus": "serves the browser console switcher banner and Settings card; not a CLI or MCP workflow",
 	"installWASMConsole":   "triggers browser-initiated on-demand download of the Beta WASM console bundle; not a CLI or MCP workflow",
+	"listThemes":           "syncs Desktop/WASM custom themes and active theme selection; not a CLI or MCP workflow",
+	"putTheme":             "saves a Desktop/WASM custom theme from the interactive Theme Studio; not a CLI or MCP workflow",
+	"deleteTheme":          "deletes a Desktop/WASM custom theme from the interactive Theme Studio; not a CLI or MCP workflow",
+	"setActiveTheme":       "updates the active Desktop/WASM theme selection across clients; not a CLI or MCP workflow",
+	"uploadThemeAsset":     "uploads a custom wallpaper image asset for Desktop/WASM themes; not a CLI or MCP workflow",
+	"getThemeAsset":        "serves an uploaded custom wallpaper image asset to Desktop/WASM clients; not a CLI or MCP workflow",
 }
 
 // Find returns the capability with a command or tool name.

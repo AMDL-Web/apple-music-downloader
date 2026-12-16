@@ -44,11 +44,17 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 	a, tt, run := rulesApp(t)
 
 	// The same add button owns creation with zero or more saved rules.
+	// Scope the check to the rules section (before the next section, Jobs) because
+	// Appearance further down the Settings page has its own "Import JSON" button.
 	checkList := func() {
 		t.Helper()
+		nextSection, ok := tt.Find("Active jobs")
+		if !ok {
+			t.Fatal(`missing following section anchor "Active jobs"`)
+		}
 		for _, label := range []string{"Custom rule", "Import JSON", "Copy AI prompt", "AI guide"} {
-			if _, found := tt.Find(label); found {
-				t.Fatalf("creation shortcut %q leaked onto the rules list", label)
+			if r, found := tt.Find(label); found && r.Y < nextSection.Y {
+				t.Fatalf("creation shortcut %q leaked onto the rules list (y=%.1f < jobs y=%.1f)", label, r.Y, nextSection.Y)
 			}
 		}
 	}

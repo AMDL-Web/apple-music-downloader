@@ -40,6 +40,7 @@ func (b *Backend) handler() http.Handler {
 		})
 	})
 	b.upgradeRoutes(m)
+	b.themeRoutes(m)
 	m.HandleFunc("GET /api/v1/wrapper/status", b.wrapperStatus)
 	m.HandleFunc("POST /api/v1/wrapper/login", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "needs_2fa", "login_id": "demo-login"})
