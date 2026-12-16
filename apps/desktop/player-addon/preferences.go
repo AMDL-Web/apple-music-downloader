@@ -44,10 +44,14 @@ func inspect(ctx context.Context, c *player.Cache, action string, limit int64) *
 	return d
 }
 
-func signal(path player.SignalPath) playeripc.Signal {
+func (src *source) signal(path player.SignalPath) playeripc.Signal {
 	s := playeripc.Signal{
 		BitDepth: path.Decoded.BitDepth, SampleRate: path.Decoded.SampleRate,
 		Quality: path.Quality, Fallback: string(path.FallbackReason),
+	}
+	if path.Decoded.Codec == "aac" {
+		rate, _ := src.bitrates.Load(streamKey{path.TrackID, path.Quality})
+		s.Bitrate, _ = rate.(int)
 	}
 	if path.Output.Active {
 		s.MixerRate, s.HardwareRate = path.Output.SampleRate, path.Output.HardwareRate

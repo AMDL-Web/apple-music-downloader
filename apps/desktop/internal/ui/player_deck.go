@@ -3,23 +3,23 @@
 package ui
 
 import (
-	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/format"
 )
 
 var (
-	deckWhite   = s.RGB(255, 255, 255)
-	deckMuted   = deckWhite.Alpha(.76)
-	deckWash    = deckWhite.Alpha(.12)
-	deckTouch   = &ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}
-	icRepeatOne = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2M7 7l1-1v4"/>`)
-	icWords     = icon(`<path d="M4 2.5h8q2 0 2 2V10q0 2-2 2H7l-3.5 2v-2Q2 12 2 10V4.5q0-2 2-2Z"/><path stroke-width="1.8" d="M6.25 6 5.5 8.2M10.5 6l-.75 2.2"/>`)
-	icWave      = icon(`<path stroke-width="1.3" d="M1 7v2m2.4-4v6m2.3-8v10M8 6v4m2.3-7v10m2.3-8v6M15 7v2"/>`)
+	deckWhite    = s.RGB(255, 255, 255)
+	deckMuted    = deckWhite.Alpha(.76)
+	deckWash     = deckWhite.Alpha(.12)
+	deckTouch    = &ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}
+	icRepeatOne  = icon(`<path d="M2 8V6a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M14 8v2a2 2 0 0 1-2 2H3m2-2-2 2 2 2M7 7l1-1v4"/>`)
+	icWords      = icon(`<path d="M4 2.5h8q2 0 2 2V10q0 2-2 2H7l-3.5 2v-2Q2 12 2 10V4.5q0-2 2-2Z"/><path stroke-width="1.8" d="M6.25 6 5.5 8.2M10.5 6l-.75 2.2"/>`)
+	icDownloaded = icon(`<circle cx="8" cy="8" r="6.4"/><path d="M8 4.7v6.4M5.3 8.5 8 11.2l2.7-2.7"/>`)
 )
 
 const playerPaneStart = .5
@@ -220,23 +220,35 @@ func (a *App) playingDeck(width func() float32) {
 	var elapsed, remaining func() string
 	ui.Row().Style(s.Width(s.Fill), s.MarginTop(12)).Children(func() { _, elapsed, remaining = p.playerSlider(fullTimeline) })
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Height(18)).Children(func() {
-		monoFn(elapsed, 12).Style(s.Width(58), s.TextColor(deckMuted))
-		ui.Spacer()
-		ui.Show(func() bool { return p.State.Get().Codec != "" }, func() {
-			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-				ui.Icon(icWave).Style(s.FontSize(15), s.TextColor(deckMuted))
-				metaTextFn(func() string {
-					st := p.State.Get()
-					from := locales.PlayerOnline()
-					if st.Local {
-						from = locales.PlayerLocal()
-					}
-					return from + " · " + strings.ToUpper(st.Codec)
-				}, 12).Style(s.TextColor(deckMuted))
-			})
-		})
-		ui.Spacer()
-		monoFn(remaining, 12).Style(s.Width(58), s.TextAlign(s.End), s.TextColor(deckMuted))
+		clock := s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.TextColor(deckMuted))
+		monoFn(elapsed, 12).Style(clock)
+		p.qualityBadge()
+		monoFn(remaining, 12).Style(clock, s.TextAlign(s.End))
 	})
 	ui.Box().Style(s.MarginTop(12), s.Width(s.Fill)).Children(func() { p.transport(true, 0) })
+}
+
+func (p *Playback) qualityBadge() {
+	type badge struct {
+		qualityKey
+		local bool
+	}
+	ui.DynamicOn(func() badge {
+		st := p.State.Get()
+		return badge{qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate}, st.Local}
+	}, func(b badge) {
+		if b.codec == "" {
+			return
+		}
+		text, gold := qualitySpec(b.codec, b.depth, b.rate)
+		if b.codec == "aac" && b.bitrate > 0 {
+			text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
+		}
+		ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			tag(text, gold, deckWhite)
+			if b.local {
+				ui.Icon(icDownloaded).Label(locales.PlayerLocal()).Style(s.FontSize(15), s.TextColor(deckMuted))
+			}
+		})
+	})
 }

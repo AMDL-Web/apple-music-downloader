@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
@@ -57,6 +58,48 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 		if _, err := engine.PrepareSong(t.Context(), t.Context(), src, "second", req); !errors.Is(err, errNoAccount) {
 			t.Fatalf("unreadable song should fall through to resolver, got %v", err)
 		}
+	}
+}
+
+func TestBitrateFollowsOpenedRenditionAcrossQueues(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+	start := playeripc.Start{Cache: t.TempDir()}
+	src := newSource(t.Context(), start)
+	path := player.SignalPath{TrackID: "123", Quality: "high", Decoded: player.Format{Codec: "aac"}}
+	key := playback.ScopedID("account", path.TrackID)
+	for _, st := range []*player.StreamInfo{
+		{URL: server.URL, Quality: "high", BitRate: 256000, Size: 5},
+		{URL: server.URL, Quality: "efficient", BitRate: 64000, Size: 5},
+	} {
+		dl := src.Download(t.Context(), key, st.Quality, st, player.DownloadOptions{})
+		defer dl.Close()
+		until := time.Now().Add(3 * time.Second)
+		for !dl.Done() && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+		}
+		if !dl.Done() || dl.Err() != nil {
+			t.Fatalf("cache fill: %v", dl.Err())
+		}
+	}
+	if got := src.signal(path).Bitrate; got != 256000 {
+		t.Fatalf("preparing a different rendition changed the current bitrate: %d", got)
+	}
+	replay := newSource(t.Context(), start)
+	if dl, _, ok := replay.Lookup(key, "high"); !ok {
+		t.Fatal("expected cache hit")
+	} else {
+		dl.Close()
+	}
+	if got := replay.signal(path).Bitrate; got != 256000 {
+		t.Fatalf("bitrate lost on cache replay: %d", got)
+	}
+	path.TrackID = "456"
+	if replay.signal(path).Bitrate != 0 {
+		t.Fatal("bitrate leaked across songs")
 	}
 }
 

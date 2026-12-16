@@ -205,7 +205,7 @@ func run(in io.Reader, out io.Writer) error {
 		}
 		path := p.Engine().SignalPath()
 		if path.TrackID == st.ID {
-			st.Local, st.Codec, st.Signal = path.Quality == localQuality, path.Decoded.Codec, signal(path)
+			st.Local, st.Codec, st.Signal = path.Quality == localQuality, path.Decoded.Codec, src.signal(path)
 		}
 		if orderChanged {
 			st.Order = q.order

@@ -93,6 +93,52 @@ func TestPlaybackSettingsPreserveConnectionDraftAndApplyToPlayer(t *testing.T) {
 	}
 }
 
+func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "1", Title: "First"}, {ID: "2", Title: "Next"}}, listening.Start{})
+	p.expanded.Set(true)
+	tt := stillTester(a.View, 820, 560)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	bar := find(locales.PlayerSeek())
+	st := listening.Status{ID: "1", Local: true, Codec: "alac", Duration: 4 * time.Minute, Position: 10 * time.Second,
+		Signal: playeripc.Signal{BitDepth: 24, SampleRate: 96000, MixerRate: 48000, HardwareRate: 44100}}
+	p.Update(st)
+	tt.Frame()
+	q := find("ALAC 24-bit · 96 kHz")
+	icon := find(locales.PlayerLocal())
+	left, right := find("0:10"), find("−3:50")
+	if q.X < left.X+left.W || icon.X <= q.X+q.W || icon.X+icon.W > right.X || icon.W > 18 {
+		t.Fatalf("quality row overlaps at minimum width: %v %v %v %v", left, q, icon, right)
+	}
+	st.ID, st.Index, st.Local, st.Codec = "2", 1, false, "aac"
+	st.Signal = playeripc.Signal{Bitrate: 256000, SampleRate: 44100, Quality: "high", Fallback: "unavailable"}
+	p.Update(st)
+	tt.Frame()
+	find("AAC 256 kbps")
+	if _, ok := tt.Find(locales.PlayerLocal()); ok || find(locales.PlayerSeek()) != bar || find("0:10").X != left.X {
+		t.Fatal("an online fallback retained the download mark or moved the controls")
+	}
+	st.Signal.Bitrate = 0
+	p.Update(st)
+	tt.Frame()
+	if _, ok := tt.Find("AAC 256 kbps"); ok {
+		t.Fatal("unknown bitrate retained a previous value")
+	}
+}
+
 func TestNowPlayingLyricChoiceFollowsSongWithoutSeeking(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

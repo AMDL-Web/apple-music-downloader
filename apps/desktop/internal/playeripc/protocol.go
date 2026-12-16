@@ -8,13 +8,14 @@ import "time"
 const Protocol = 2
 
 type Start struct {
-	IDs    []string
-	Index  int
-	Files  map[string][]string
-	Base   string // private, per-queue capability, never logged
-	Scope  string // opaque account/storefront hash
-	Cache  string
-	Volume float64
+	IDs          []string
+	Index        int
+	Files        map[string][]string
+	FileBitrates map[string]int `json:",omitempty"` // encoded bits per second, by completed file
+	Base         string         // private, per-queue capability, never logged
+	Scope        string         // opaque account/storefront hash
+	Cache        string
+	Volume       float64
 	AudioPreferences
 	Inspect string `json:",omitempty"` // one-shot settings request, no queue or library access
 	Shuffle bool
@@ -39,6 +40,7 @@ type Details struct {
 
 // Signal contains measured values only. A zero rate is unknown.
 type Signal struct {
+	Bitrate                                       int `json:",omitempty"`
 	BitDepth, SampleRate, MixerRate, HardwareRate int
 	Quality, Fallback                             string
 }

@@ -34,17 +34,20 @@ func TestCompletedPathsResolvesOnlyFinishedRenditions(t *testing.T) {
 	extra := main
 	extra.Slot = "aac-binaural"
 	must(t, store.RequestSlot(ctx, extra, now))
-	must(t, store.MarkFileDone(ctx, extra, FileOutcome{Path: path("alt.m4a"), Codec: extra.Slot, RunID: "r", Now: now.Add(time.Second)}))
+	must(t, store.MarkFileDone(ctx, extra, FileOutcome{Path: path("alt.m4a"), Codec: extra.Slot, Bitrate: 256000, RunID: "r", Now: now.Add(time.Second)}))
 	must(t, store.ClaimPath(ctx, mainSlot(domain.ResourceAlbum, "1", "12"), path("pending.m4a"), "r", now))
 	ids := append(make([]string, 499), "12", "11")
-	paths, err := store.CompletedPaths(ctx, ids)
+	paths, rates, err := store.CompletedPaths(ctx, ids)
 	must(t, err)
+	if len(rates) != 1 || rates[path("alt.m4a")] != 256000 {
+		t.Fatalf("bitrate must follow the exact copy, not the song: %v", rates)
+	}
 	if len(paths) != 1 || !slices.Equal(paths["11"], []string{path("one.m4a"), path("alt.m4a")}) {
 		t.Fatalf("completed paths across batches: %v", paths)
 	}
 	_, err = store.MarkFileMissing(ctx, main, now)
 	must(t, err)
-	paths, err = store.CompletedPaths(ctx, []string{"11"})
+	paths, _, err = store.CompletedPaths(ctx, []string{"11"})
 	must(t, err)
 	if !slices.Equal(paths["11"], []string{path("alt.m4a")}) {
 		t.Fatalf("after volume went offline: %v", paths)

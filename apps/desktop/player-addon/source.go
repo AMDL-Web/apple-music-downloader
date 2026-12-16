@@ -28,17 +28,19 @@ var errNoAccount = errors.New("no active subscription account")
 // successor probes the completed library before the online-only cache.
 type source struct {
 	*player.Cache
-	ctx     context.Context
-	scope   playback.Scope
-	files   map[string][]string
-	base    string
-	refresh sync.Map
+	ctx          context.Context
+	scope        playback.Scope
+	files        map[string][]string
+	fileBitrates map[string]int
+	bitrates     sync.Map // streamKey -> encoded bits/s, scoped to this queue
+	base         string
+	refresh      sync.Map
 }
 
 func newSource(ctx context.Context, start playeripc.Start) *source {
 	s := &source{
 		ctx: ctx, scope: playback.Scope{AccountID: start.Scope}, base: start.Base,
-		Cache: player.NewCache(start.Cache, start.CacheBytes()), files: start.Files,
+		Cache: player.NewCache(start.Cache, start.CacheBytes()), files: start.Files, fileBitrates: start.FileBitrates,
 	}
 	return s
 }
@@ -94,16 +96,32 @@ func (s *source) Resolve(ctx context.Context, req playback.Request) (*playback.S
 	return &stream, nil
 }
 
+// SignalPath identifies the active rendition but does not expose StreamInfo's
+// encoded bitrate. Keep that fact at the two AudioStore entry points. A
+// successor or a fallback can be prepared before the current track ends.
+type streamKey struct{ song, quality string }
+
+func (s *source) Download(ctx context.Context, id, ask string, info *player.StreamInfo, opts player.DownloadOptions) *player.Download {
+	song := id[strings.LastIndexByte(id, '/')+1:]
+	s.bitrates.Store(streamKey{song, info.Quality}, info.BitRate)
+	return s.Cache.Download(ctx, id, ask, info, opts)
+}
+
 func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
 	// Only streaming caches are quality- and policy-specific. A download
 	// from this queue's library takes precedence under every online policy.
 	song := id[strings.LastIndexByte(id, '/')+1:]
 	for _, path := range s.files[song] {
 		if dl, info := openLocal(path); dl != nil {
+			s.bitrates.Store(streamKey{song, localQuality}, s.fileBitrates[path])
 			return dl, info, true
 		}
 	}
-	return s.Cache.Lookup(id, ask)
+	dl, info, ok := s.Cache.Lookup(id, ask)
+	if ok && info != nil {
+		s.bitrates.Store(streamKey{song, info.Quality}, info.BitRate)
+	}
+	return dl, info, ok
 }
 
 func openLocal(path string) (*player.Download, *player.StreamInfo) {

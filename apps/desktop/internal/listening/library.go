@@ -313,11 +313,11 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			allowed[id] = true
 		}
 	}
-	files, err := b.Store.CompletedPaths(ctx, unique)
+	files, rates, err := b.Store.CompletedPaths(ctx, unique)
 	if err != nil {
 		return err
 	}
-	start.Files = files
+	start.Files, start.FileBitrates = files, rates
 	var workers sync.WaitGroup
 	var catalog func(context.Context, string) (string, error)
 	owner, err := b.selectAccount(start)

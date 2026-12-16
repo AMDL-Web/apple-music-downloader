@@ -56,11 +56,12 @@ func (s *Store) GetFile(ctx context.Context, key domain.FileKey) (domain.File, e
 	return f, err
 }
 
-// CompletedPaths finds every finished rendition of these songs, including
-// copies owned by a different record. It does not change the library's
-// missing-file state when a volume is offline.
-func (s *Store) CompletedPaths(ctx context.Context, ids []string) (map[string][]string, error) {
+// CompletedPaths finds every finished rendition, including copies owned by
+// a different record. Bitrates are keyed by path: the first copy may be
+// offline, so only the decoder knows which rendition actually played.
+func (s *Store) CompletedPaths(ctx context.Context, ids []string) (map[string][]string, map[string]int, error) {
 	out := make(map[string][]string)
+	rates := make(map[string]int)
 	dir := s.DownloadsDir()
 	for len(ids) > 0 {
 		n := min(len(ids), 500)
@@ -68,27 +69,32 @@ func (s *Store) CompletedPaths(ctx context.Context, ids []string) (map[string][]
 		for i, id := range ids[:n] {
 			args[i] = id
 		}
-		rows, err := s.readDB.QueryContext(ctx, `SELECT song_id, path FROM files
+		rows, err := s.readDB.QueryContext(ctx, `SELECT song_id, path, bitrate FROM files
 			WHERE audio_state = 'done' AND path <> '' AND song_id IN (`+placeholders(n)+`)
 			ORDER BY song_id, slot <> 'main', completed_at DESC, path`, args...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for rows.Next() {
 			var id, path string
-			if err := rows.Scan(&id, &path); err != nil {
+			var bitrate int
+			if err := rows.Scan(&id, &path, &bitrate); err != nil {
 				rows.Close()
-				return nil, err
+				return nil, nil, err
 			}
-			out[id] = append(out[id], domain.ResolveStoredPath(dir, path))
+			path = domain.ResolveStoredPath(dir, path)
+			out[id] = append(out[id], path)
+			if bitrate > 0 {
+				rates[path] = bitrate
+			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ids = ids[n:]
 	}
-	return out, nil
+	return out, rates, nil
 }
 
 // ListFiles returns a record's slots by song, main slot first.
