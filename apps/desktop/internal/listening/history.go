@@ -4,24 +4,25 @@ package listening
 
 import (
 	"context"
-	"log/slog"
+	"io"
+	"net/http"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
 
 	"amdl/apps/desktop/internal/playeripc"
 )
 
-// A nil history is an opt-out. A non-nil one acquires its account and
-// starts its worker only on the first actual play. Keep the worker across
-// queue changes so a stop cannot arrive after the next queue's start.
+// Nil means opted out. Only a real start binds the reporter to an account.
+// Keep one worker across queues so a stop cannot overtake the next start.
 type playHistory struct {
-	owner  *playbackOwner
-	cancel context.CancelFunc
-	events chan playeripc.Activity
+	owner    *playbackOwner
+	cancel   context.CancelFunc
+	events   chan playeripc.Activity
+	done     chan struct{}
+	draining bool // protected by Library.mu, still revocable during normal shutdown
 }
 
-// SetListeningHistory gates the desktop immediately, even when the component
-// is still starting or a preferences command is waiting in its pipe.
 func (l *Library) SetListeningHistory(on bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -39,74 +40,117 @@ func (l *Library) stopHistoryLocked() {
 	l.history = nil
 }
 
+// FinishHistory is for normal app exit only. Give the component time to send
+// EndExited, then drain the SDK while its account is still available. Opt-out
+// and revocation always cancel instead of draining.
+func (l *Library) FinishHistory(ctx context.Context, playerDone <-chan struct{}) {
+	if playerDone != nil {
+		select {
+		case <-playerDone:
+		case <-ctx.Done():
+			l.SetListeningHistory(false)
+			return
+		}
+	}
+	l.mu.Lock()
+	h := l.history
+	if h == nil || h.owner == nil {
+		l.mu.Unlock()
+		return
+	}
+	if !h.draining {
+		h.draining = true
+		close(h.events)
+	}
+	l.mu.Unlock()
+	select {
+	case <-h.done:
+	case <-ctx.Done():
+	}
+	h.cancel()
+	l.mu.Lock()
+	if l.history == h {
+		l.history = nil
+	}
+	l.mu.Unlock()
+}
+
 func (l *Library) record(b *binding, owner *playbackOwner, e playeripc.Activity) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.history == nil || l.b != b || owner.ctx.Err() != nil {
+	if l.history == nil || l.history.draining || l.b != b || owner.ctx.Err() != nil {
 		return
 	}
 	if l.history.owner != owner {
-		// Opting in mid-song never reconstructs a play from seeks or stops.
 		if e.Kind != "start" {
 			return
 		}
 		l.stopHistoryLocked()
-		ctx, cancel := context.WithCancel(owner.ctx)
-		events := make(chan playeripc.Activity, 32)
-		l.history = &playHistory{owner, cancel, events}
-		b.users.Go(func() {
-			runHistory(ctx, events, func() (*activity.Reporter, error) {
-				session, err := b.session(ctx, owner)
-				if err != nil {
-					return nil, err
-				}
-				return session.Reporter(func(error) { historyFailure(l.Log, "report") }), nil
-			}, l.Log)
-			// Do not retain an expired account or its discarded events.
-			l.mu.Lock()
-			if l.history != nil && l.history.events == events {
-				l.history = &playHistory{}
-			}
-			l.mu.Unlock()
-		})
+		l.startHistoryLocked(b, owner)
 	}
 	select {
 	case l.history.events <- e:
 	default:
-		// Account lookup can stall. Do not block audio status, and do not
+		// Never hold up audio status during a stalled account lookup, or
 		// pair a later stop with a start from the interrupted sequence.
 		l.stopHistoryLocked()
 		l.history = &playHistory{}
-		historyFailure(l.Log, "busy")
+		if l.Log != nil {
+			l.Log.Warn("player history unavailable", "stage", "busy")
+		}
 	}
 }
 
-func historyFailure(log *slog.Logger, stage string) {
-	if log != nil {
-		log.Warn("player history unavailable", "stage", stage)
-	}
+func (l *Library) startHistoryLocked(b *binding, owner *playbackOwner) {
+	ctx, cancel := context.WithCancel(owner.ctx)
+	h := &playHistory{owner: owner, cancel: cancel, events: make(chan playeripc.Activity, 32), done: make(chan struct{})}
+	l.history = h
+	b.users.Go(func() {
+		defer close(h.done)
+		defer cancel()
+		// Session.Reporter shares the streaming lifetime. History needs a
+		// shorter, revocable lifetime even while the same song keeps playing.
+		r := historyReporter(ctx, activity.Config{
+			MediaUserToken: func(context.Context) (string, error) {
+				token, err := owner.account.MediaUserToken(ctx, owner.scope.AccountID, false)
+				return token.MusicToken, err
+			},
+			DeveloperToken: func(context.Context) (string, error) {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				return b.Pool.Manager().AMPClient().DeveloperToken(ctx)
+			},
+			Storefront: func(context.Context) (string, error) {
+				return owner.scope.Storefront, ctx.Err()
+			},
+			OnError: func(error) {
+				if l.Log != nil && ctx.Err() == nil {
+					l.Log.Warn("player history unavailable", "stage", "report")
+				}
+			},
+		})
+		runHistory(ctx, h.events, r)
+		l.mu.Lock()
+		if l.history == h && !h.draining {
+			l.history = &playHistory{}
+		}
+		l.mu.Unlock()
+	})
 }
 
-func runHistory(ctx context.Context, events <-chan playeripc.Activity, open func() (*activity.Reporter, error), log *slog.Logger) {
-	var r *activity.Reporter
+func runHistory(ctx context.Context, events <-chan playeripc.Activity, r *activity.Reporter) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case e, ok := <-events:
-			if !ok || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			if r == nil && e.Kind == "start" {
-				var err error
-				r, err = open()
-				if err != nil {
-					historyFailure(log, "session")
-					continue
-				}
-			}
-			if r == nil || ctx.Err() != nil {
-				continue
+			if !ok {
+				r.Flush(time.Second)
+				return
 			}
 			switch e.Kind {
 			case "start":
@@ -119,4 +163,46 @@ func runHistory(ctx context.Context, events <-chan playeripc.Activity, open func
 			}
 		}
 	}
+}
+
+func historyReporter(ctx context.Context, cfg activity.Config) *activity.Reporter {
+	cfg.Enabled = func() bool { return ctx.Err() == nil }
+	cfg.HTTPClient = &http.Client{
+		Transport: historyTransport{ctx}, Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return activity.New(cfg)
+}
+
+// The SDK drains accepted events asynchronously. Check consent again at
+// dispatch and cancel pending I/O without affecting the audio transport.
+type historyTransport struct{ consent context.Context }
+
+func (t historyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := t.consent.Err(); err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(t.consent, cancel)
+	finish := func() { stop(); cancel() }
+	res, err := http.DefaultTransport.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		finish()
+		return nil, err
+	}
+	res.Body = &historyBody{res.Body, finish}
+	return res, nil
+}
+
+type historyBody struct {
+	io.ReadCloser
+	finish func()
+}
+
+func (b *historyBody) Close() error {
+	defer b.finish()
+	return b.ReadCloser.Close()
 }

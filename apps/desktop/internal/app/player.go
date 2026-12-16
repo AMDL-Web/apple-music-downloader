@@ -73,6 +73,11 @@ func (a *App) disconnectPlayer() {
 	}
 	a.view.Player.Available.Set(false)
 	a.stopPlayback()
+	if lib := a.player.library; a.quitting && lib != nil && a.settings.ListeningHistory {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		lib.FinishHistory(ctx, a.player.lastDone)
+		cancel()
+	}
 	a.player.library = nil
 }
 
