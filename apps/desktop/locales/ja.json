@@ -1190,7 +1190,7 @@
   "settingsNavRules": "処理ルール",
   "ruleAddRule": "ルールを追加",
   "ruleSectionIntro": "保存前に出力パスと埋め込みタグを変換し、元の記録は保持します。",
-  "ruleCollisionNote": "同名アルバム競合時は自動で [AlbumId] を付加して上書きを防ぎます。",
+  "ruleCollisionNote": "同名アルバム競合時は [AlbumId] を自動付与します。",
   "ruleGroupCleanup": "テキストとパス",
   "ruleGroupTags": "音声タグ",
   "ruleProcStripAlbumSuffix": "アルバム接尾辞を削除",
@@ -1233,7 +1233,7 @@
   "ruleMoveDown": "{name} を下へ移動",
   "ruleToggleOn": "{name} を有効にする",
   "ruleDeleteTitle": "「{name}」を削除しますか？",
-  "ruleDeleteBody": "amdl.db から削除され、今後のダウンロードには適用されなくなります。",
+  "ruleDeleteBody": "amdl.db から削除され、以降適用されなくなります。",
   "storeRuleDidNotChange": "ルール「{name}」を変更できませんでした: {err}",
   "storeRuleNotDeleted": "ルール「{name}」を削除できませんでした: {err}",
   "storeRulesDidNotReorder": "ルールの並び替えに失敗しました: {err}"
