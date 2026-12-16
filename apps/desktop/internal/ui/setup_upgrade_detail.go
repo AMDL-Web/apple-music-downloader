@@ -15,6 +15,8 @@ type upgradePipelineStage string
 
 const (
 	upgradeStageWelcome     upgradePipelineStage = "release-welcome"
+	upgradeStageRules       upgradePipelineStage = "release-rules"
+	upgradeStageChanges     upgradePipelineStage = "release-changes"
 	upgradeStageWASMWelcome upgradePipelineStage = "wasm-welcome"
 	upgradeStageLegacy      upgradePipelineStage = "legacy-wrapper"
 	upgradeStageFaststart   upgradePipelineStage = client.UpgradeToolFaststartM4A
@@ -23,7 +25,13 @@ const (
 
 func (s upgradePipelineStage) stepCount() int {
 	switch s {
-	case upgradeStageWelcome, upgradeStageWASMWelcome:
+	case upgradeStageWelcome:
+		return 1
+	case upgradeStageRules:
+		return 2
+	case upgradeStageChanges:
+		return 1
+	case upgradeStageWASMWelcome:
 		return 1
 	case upgradeStageLegacy:
 		return 2
@@ -40,6 +48,10 @@ func (s upgradePipelineStage) label() string {
 	switch s {
 	case upgradeStageWelcome:
 		return locales.UpgradeStageWelcomeLabel()
+	case upgradeStageRules:
+		return locales.UpgradeStageRulesLabel()
+	case upgradeStageChanges:
+		return locales.UpgradeStageChangesLabel()
 	case upgradeStageWASMWelcome:
 		return locales.WasmWelcomeEyebrow()
 	case upgradeStageLegacy:
@@ -76,10 +88,11 @@ var (
 // upgradeAiryFact is one unboxed macOS-style feature or impact row rendered
 // directly on the backdrop with generous spacing.
 type upgradeAiryFact struct {
-	Icon  *ui.SVG
-	Title string
-	Body  string
-	Tone  string // "ok", "warn", "accent", "muted"
+	Icon   *ui.SVG
+	Title  string
+	Body   string
+	Tone   string // "ok", "warn", "accent", "muted"
+	Action func()
 }
 
 func (a *App) upgradePipelineActive() bool {
@@ -170,7 +183,8 @@ func (a *App) advanceUpgradeStage() {
 		a.Sync()
 		return
 	}
-	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome {
+	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome || a.currentUpgradeStage() == upgradeStageRules || a.currentUpgradeStage() == upgradeStageChanges {
+		a.flushWelcomeALACBroken()
 		a.markReleaseWelcomeSeen()
 	}
 	if a.currentUpgradeStage() == upgradeStageWASMWelcome {
@@ -196,6 +210,10 @@ func (a *App) upgradeStageKicker() string {
 // upgradePipelineHeader renders a spacious, left-aligned macOS editorial title
 // block with pure open air above it (no floating checkout bar above the icon).
 func upgradePipelineHeader(showIcon bool, kicker, title, subtitle string) {
+	upgradePipelineHeaderWithAction(showIcon, kicker, title, subtitle, nil)
+}
+
+func upgradePipelineHeaderWithAction(showIcon bool, kicker, title, subtitle string, right func()) {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
 		if showIcon {
 			rim := adaptiveInk.SetupIconRim
@@ -220,7 +238,14 @@ func upgradePipelineHeader(showIcon bool, kicker, title, subtitle string) {
 		if kicker != "" {
 			ui.Text(kicker).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Accent))
 		}
-		display(title, 25)
+		if right != nil {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				display(title, 25).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				right()
+			})
+		} else {
+			display(title, 25)
+		}
 		if subtitle != "" {
 			ui.Text(subtitle).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
 		}
@@ -297,8 +322,19 @@ func upgradeAiryFactListCompact(facts []upgradeAiryFact, gap, padY float32) {
 				).Children(func() {
 					ui.Icon(fact.Icon).Style(style.FontSize(16), style.TextColor(fg))
 				})
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-					ui.Text(fact.Title).Style(style.FontSize(14), style.FontWeight(600), style.LineHeight(1.35))
+				colGap := float32(3)
+				if fact.Action != nil {
+					colGap = 1
+				}
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(colGap)).Children(func() {
+					if fact.Action != nil {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+							ui.Text(fact.Title).Style(style.FontSize(14), style.FontWeight(600), style.LineHeight(1.35), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							fact.Action()
+						})
+					} else {
+						ui.Text(fact.Title).Style(style.FontSize(14), style.FontWeight(600), style.LineHeight(1.35))
+					}
 					if fact.Body != "" {
 						ui.Text(fact.Body).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
 					}
@@ -691,26 +727,26 @@ func welcomeHighlightFacts() []upgradeAiryFact {
 	return []upgradeAiryFact{
 		{
 			Icon:  icNote,
-			Title: locales.UpgradeWelcomeFactFLACTitle(),
-			Body:  locales.UpgradeWelcomeFactFLACBody(),
+			Title: locales.UpgradeWelcomeFactPlayerTitle(),
+			Body:  locales.UpgradeWelcomeFactPlayerBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icLaptop,
-			Title: locales.UpgradeWelcomeFactDesktopTitle(),
-			Body:  locales.UpgradeWelcomeFactDesktopBody(),
+			Icon:  icSettings,
+			Title: locales.UpgradeWelcomeFactRulesTitle(),
+			Body:  locales.UpgradeWelcomeFactRulesBody(),
 			Tone:  "ok",
 		},
 		{
-			Icon:  icServer,
-			Title: locales.UpgradeWelcomeFactSpeedTitle(),
-			Body:  locales.UpgradeWelcomeFactSpeedBody(),
+			Icon:  icPalette,
+			Title: locales.UpgradeWelcomeFactThemesTitle(),
+			Body:  locales.UpgradeWelcomeFactThemesBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icTerminal,
-			Title: locales.UpgradeWelcomeFactDiagTitle(),
-			Body:  locales.UpgradeWelcomeFactDiagBody(),
+			Icon:  icBolt,
+			Title: locales.UpgradeWelcomeFactRoutingTitle(),
+			Body:  locales.UpgradeWelcomeFactRoutingBody(),
 			Tone:  "ok",
 		},
 	}

@@ -84,7 +84,7 @@ func storage(sv *store.Server) {
 
 var setupStages = []setupStage{
 	{name: "00-upgrade", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
-		v.AppVersion = "v2.5.0"
+		v.AppVersion = "v2.6.0"
 		v.OpenUpgrade(&mode.LegacyWrapper{
 			WrapperAddress:  "http://127.0.0.1:10020",
 			HasWrapperToken: true,
@@ -94,32 +94,44 @@ var setupStages = []setupStage{
 		})
 	}},
 	{name: "00b-welcome-1", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
-		v.AppVersion = "v2.5.0"
-		v.Store.Upgrades.Loaded = true
-		v.Store.Upgrades.Tools = []client.UpgradeTool{
-			{
-				ID:         client.UpgradeToolFaststartM4A,
-				MinVersion: "2.5.0",
-				State:      client.UpgradeStateIdle,
-				Options:    client.UpgradeOptions{Scope: client.UpgradeScopeDB, PreserveModTime: client.UpgradeBoolPtr(true)},
-				Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, EstimatedBytes: 184 * (1 << 30) / 10, Scope: client.UpgradeScopeDB},
-			},
-		}
-		v.OpenReleaseWelcome(true, true)
+		v.AppVersion = "v2.6.0"
+		v.Settings.LastSeenVersion = "2.5"
+		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
+		v.Player = appui.NewPlayback(false)
+		v.Player.Available.Set(true)
+		v.OpenReleaseWelcome(false, true)
 	}},
 	{name: "00b-welcome-2", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
-		v.AppVersion = "v2.5.0"
-		v.Store.Upgrades.Loaded = true
-		v.Store.Upgrades.Tools = []client.UpgradeTool{
-			{
-				ID:         client.UpgradeToolFaststartM4A,
-				MinVersion: "2.5.0",
-				State:      client.UpgradeStateIdle,
-				Options:    client.UpgradeOptions{Scope: client.UpgradeScopeDB, PreserveModTime: client.UpgradeBoolPtr(true)},
-				Probe:      &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, EstimatedBytes: 184 * (1 << 30) / 10, Scope: client.UpgradeScopeDB},
-			},
-		}
-		v.OpenReleaseWelcome(true, true)
+		v.AppVersion = "v2.6.0"
+		v.Settings.LastSeenVersion = "2.5"
+		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
+		v.Player = appui.NewPlayback(false)
+		v.Player.Available.Set(true)
+		v.OpenReleaseWelcome(false, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
+	}},
+	{name: "00b-welcome-3", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
+		v.AppVersion = "v2.6.0"
+		v.Settings.LastSeenVersion = "2.5"
+		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
+		v.Player = appui.NewPlayback(false)
+		v.Player.Available.Set(true)
+		v.OpenReleaseWelcome(false, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
+	}},
+	{name: "00b-welcome-4", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
+		v.AppVersion = "v2.6.0"
+		v.Settings.LastSeenVersion = "2.5"
+		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
+		v.Player = appui.NewPlayback(false)
+		v.Player.Available.Set(true)
+		v.OpenReleaseWelcome(false, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepSkipStage())
 	}},

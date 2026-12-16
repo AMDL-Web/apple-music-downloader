@@ -299,16 +299,50 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			tt.Frame()
 			assertOneLine(tt, "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
 
-			// 1c. Release Welcome highlights page (single concise stage after migrations).
-			a.AppVersion = "v2.5.0"
+			// 1c. Release Welcome three-stage pipeline (Highlights -> skippable Rules & AI -> Settings & Add-ons).
+			a.AppVersion = "v2.6.0"
 			a.Settings.DismissUpgrade(client.UpgradeToolFaststartM4A)
+			a.Player = NewPlayback(false)
+			a.Player.Available.Set(true)
 			a.OpenReleaseWelcome(false, true)
 			tt.Frame()
-			assertOneLine(tt, "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
-			assertOneLine(tt, "welcome-sub", locales.UpgradeWelcomeSubtitle(), 13.5, 1.55)
 			for _, f := range welcomeHighlightFacts() {
 				assertOneLine(tt, "welcome-fact:"+f.Title, f.Body, 13, 1.55)
 			}
+
+			a.advanceUpgradeStage()
+			tt.Frame()
+			assertOneLine(tt, "welcome-rules-sub", locales.UpgradeWelcomeRulesSubtitle(), 13.5, 1.5)
+			for _, f := range welcomeRuleHighlightFacts() {
+				assertOneLine(tt, "welcome-rules-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			a.su.upgradeStep = 1
+			a.Sync()
+			tt.Frame()
+			for _, f := range welcomeAIHighlightFacts() {
+				assertOneLine(tt, "welcome-ai-fact:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			a.advanceUpgradeStage()
+			tt.Frame()
+			assertOneLine(tt, "welcome-artist-sep", locales.UpgradeWelcomeArtistSepBody(), 13, 1.55)
+			assertOneLine(tt, "welcome-alac-broken-body", locales.UpgradeWelcomeALACBrokenBody(), 13, 1.55)
+			assertOneLine(tt, "welcome-player-default", locales.UpgradeWelcomePlayerBody(), 13, 1.55)
+			a.Player.Busy.Set(true)
+			tt.Frame()
+			assertOneLine(tt, "welcome-player-busy", locales.UpgradeWelcomePlayerInstallingBody(), 13, 1.55)
+			a.Player.Busy.Set(false)
+			a.Player.Installed.Set(true)
+			tt.Frame()
+			assertOneLine(tt, "welcome-player-installed", locales.UpgradeWelcomePlayerInstalledBody(), 13, 1.55)
+			a.Player.Installed.Set(false)
+			a.Player.InstallError.Set(true)
+			tt.Frame()
+			assertOneLine(tt, "welcome-player-err", locales.UpgradeWelcomePlayerErrBody(), 13, 1.55)
+			a.Player.InstallError.Set(false)
+			tt.Frame()
+			assertOneLine(tt, "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
 
 			// 1d. Legacy Wrapper upgrade wizard: Steps 1, 2.
 			legacy := &mode.LegacyWrapper{

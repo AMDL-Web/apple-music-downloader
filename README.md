@@ -54,7 +54,8 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 
 ## Other highlights
 
-- **Full-fidelity audio, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion (`download.lossless_format: "flac"` + opt-in library migration wizard, zero `ffmpeg`), Dolby Atmos (`ec3` / `ac3`), AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
+- **Full-fidelity audio, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion (`download.lossless_format: "flac"` + opt-in library migration wizard, zero `ffmpeg`), Dolby Atmos (`ec3` / `ac3`), Classic AAC (`aac-classic`) & AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
+- **Optional lossless player, AI-assisted processing rules & custom themes:** Opt-in playback across native desktop (`amdl-player` core, not downloaded by default), desktop remote mode, and optional `/wasm/` console (not downloaded by default; pure-Go direct Apple CDN streaming with synced lyrics); visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
 - **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
 - **Hands-free automation & diagnostics:** Automated Apple Music library sync, 7 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **Telegram**, **Bark**, **ntfy**) plus custom exec hooks, and an always-on Flight Recorder with one-click sanitized diagnostic ZIP export.
 
@@ -66,8 +67,8 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 
 | Surface | Directory | What you get | Guide |
 | --- | --- | --- | --- |
-| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
-| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` | [Deployment](docs/deployment.md) |
+| **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, optional lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
+| **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
 | **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 68 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 

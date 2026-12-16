@@ -143,7 +143,7 @@
     },
     "file": {
       "title": "Files on your disk",
-      "text": "Configurable `library/` tree, early `skip_existing`, and 7 hook presets (Plex, Jellyfin, Emby, Navidrome, Telegram, Bark, ntfy).",
+      "text": "Configurable `library/` tree, processing rules, early `skip_existing`, and 7 hook presets (Plex, Jellyfin, Emby, Navidrome, Telegram, Bark, ntfy).",
       "note": "Early skip_existing checks disk with zero upstream calls."
     },
     "label": "Folder tree under library/ where artist folder Mira Solenne contains artist.jpg and album folder Glass Weather with numbered .m4a tracks and cover.jpg.",
@@ -158,7 +158,7 @@
       "lyrics": "Lyrics",
       "lyricsValue": "Separate tag and `.lrc` timing",
       "tags": "Tags",
-      "tagsValue": "Selectable tags, optional ReplayGain",
+      "tagsValue": "Rule rewrites, tags, optional ReplayGain",
       "verify": "Verification",
       "verifyValue": "Pure-Go inline (`0` ffmpeg)"
     },
@@ -168,7 +168,7 @@
     "rows": {
       "alac": "Lossless up to 24-bit / 192 kHz (optional pure-Go FLAC output).",
       "ec3": "Dolby Atmos spatial audio; ETSI CRC-16 frame verification.",
-      "aac": "256 kbps stereo audio; AAC raw_data_block header checks.",
+      "aac": "256 kbps stereo & Classic AAC; raw_data_block header checks.",
       "he": "Efficient low-bitrate AAC fallback; explicit and reorderable."
     },
     "also": "Also available",
@@ -181,13 +181,13 @@
     "more": "Also built in:",
     "desktop": {
       "tab": "Desktop app",
-      "caption": "Native app in 4 languages with Ed25519 signed in-place auto-updates, GPU motion covers, 5-shelf artist views, and tray memory release (up to 384 MiB), standalone or remote.",
+      "caption": "Native 4-language app with Ed25519 auto-updates, opt-in lossless player, custom themes & wallpapers, processing rules, one-click CLI, and 384 MiB tray release.",
       "doc": "Read desktop guide",
       "label": "Desktop app album page showing Glass Weather mid-download with five of twelve tracks saved and the target library folder path."
     },
     "console": {
       "tab": "Web console",
-      "caption": "Served at `/console/` (`476 KiB` pre-compressed gzip), plus optional `/wasm/` Beta UI, guided migrations, account devices, and 2×2 hook presets.",
+      "caption": "Served at `/console/` (`476 KiB` gzip), plus opt-in `/wasm/` UI with pure-Go playback, processing rules with AI prompts, CDN auto-routing, and guided migrations.",
       "doc": "Read console docs",
       "label": "Web console Overview page with one failed link under Needs attention, three albums downloading as cards tinted in their cover colors, and one queued link."
     },
