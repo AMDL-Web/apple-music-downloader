@@ -11,12 +11,6 @@ import { Icon } from './components.js';
 import { Dialog } from './dialogs.js';
 import { useMedia } from './hooks.js';
 
-// The drawn heights (css/overlays.css .menu) the room below is measured
-// against; a wrong guess only picks the other side.
-const ITEM_H = 32;
-const ITEM_H_TOUCH = 44;
-const SEP_H = 9;
-const PAD = 10;
 const GAP = 4;
 const EDGE = 8;
 
@@ -24,15 +18,15 @@ let seq = 0;
 
 const itemsOf = (panel) => Array.from(panel.querySelectorAll('[role="menuitem"]'));
 
-/** Where the anchored menu goes, as a style object: under the button, or over it. */
-function placeBy(button, items) {
+// A sheet with backdrop-filter can become the containing block for fixed
+// descendants. Measure the actual overlay after mount, before first paint.
+function placeBy(button, panel) {
   const r = button.getBoundingClientRect();
-  const root = document.documentElement;
-  const item = window.matchMedia('(pointer: coarse)').matches ? ITEM_H_TOUCH : ITEM_H;
-  const h = PAD + items.reduce((n, it) => n + (it.separator ? SEP_H : item), 0);
-  const right = `${Math.max(EDGE, root.clientWidth - r.right)}px`;
-  if (r.bottom + GAP + h <= root.clientHeight - EDGE || r.top - GAP - h < EDGE) return { top: `${r.bottom + GAP}px`, right };
-  return { bottom: `${root.clientHeight - r.top + GAP}px`, right };
+  const bounds = panel.parentElement.getBoundingClientRect();
+  const h = panel.offsetHeight;
+  const below = r.bottom + GAP + h <= bounds.bottom - EDGE || r.top - GAP - h < bounds.top + EDGE;
+  const right = Math.max(EDGE, Math.min(bounds.right - r.right, bounds.width - panel.offsetWidth - EDGE));
+  return { top: `${(below ? r.bottom + GAP : r.top - GAP - h) - bounds.top}px`, right: `${right}px` };
 }
 
 /**
@@ -50,7 +44,7 @@ export function MenuButton({ label, title, heading, items, onChoose, className =
   const btn = useRef(null);
   const phone = useMedia('(max-width: 639px)');
 
-  const show = (last) => setOpen({ last, place: placeBy(btn.current, items) });
+  const show = (last) => setOpen({ last });
   const close = (refocus) => {
     setOpen(null);
     if (refocus && btn.current) btn.current.focus({ preventScroll: true });
@@ -105,7 +99,7 @@ export function MenuButton({ label, title, heading, items, onChoose, className =
         placement=${phone ? 'bottom' : 'anchor'}
         labelledBy=${phone && heading ? headId : undefined}
         label=${phone && heading ? undefined : label}
-        style=${phone ? undefined : open.place}
+        place=${phone ? undefined : (panel) => placeBy(btn.current, panel)}
         onKeyDown=${onMenuKey}
         onClose=${() => close(true)}
       >

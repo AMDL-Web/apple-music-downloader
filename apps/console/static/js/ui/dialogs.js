@@ -3,7 +3,7 @@
 // dialog panel carries data-dialog, which the app's single-key shortcuts and
 // the global paste check before they act (isDialogOpen).
 
-import { html, useEffect, useRef, useState } from './preact.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from './preact.js';
 import { Button } from './components.js';
 import { useMedia } from './hooks.js';
 
@@ -73,12 +73,20 @@ export function useDialog(ref, onClose) {
  * .scrim + .<className>[role][aria-modal][data-dialog=<name>]. Clicking the
  * scrim or pressing Escape calls onClose; without onClose the dialog can only
  * be closed by its own buttons. Label it with `labelledBy` (an id inside
- * `children`) or `label`. `style` places the panel (an anchored menu), and
+ * `children`) or `label`. `place(panel)` anchors a menu after mount, and
  * `onKeyDown` sees keys before the shared handling (Escape, Tab).
  */
-export function Dialog({ name = '', role = 'dialog', className = 'sheet', placement = 'center', label, labelledBy, describedBy, style, onKeyDown, onClose, children }) {
+export function Dialog({ name = '', role = 'dialog', className = 'sheet', placement = 'center', label, labelledBy, describedBy, place, onKeyDown, onClose, children }) {
   const ref = useRef(null);
   useDialog(ref, onClose);
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    if (!place || !panel) return undefined;
+    Object.assign(panel.style, place(panel));
+    return () => {
+      panel.style.top = panel.style.right = '';
+    };
+  }, [place]);
   return html`<div class="overlay-host" data-placement=${placement}>
     <div class="scrim" onClick=${onClose || undefined}></div>
     <div
@@ -90,7 +98,6 @@ export function Dialog({ name = '', role = 'dialog', className = 'sheet', placem
       aria-describedby=${describedBy}
       data-dialog=${name}
       tabindex="-1"
-      style=${style}
       onKeyDown=${onKeyDown}
       ref=${ref}
     >

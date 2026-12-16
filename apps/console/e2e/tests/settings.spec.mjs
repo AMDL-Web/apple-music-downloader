@@ -547,7 +547,15 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   const visual = sheet.getByRole('button', { name: 'Visual' });
   const json = sheet.getByRole('button', { name: 'JSON', exact: true });
   const errors = sheet.getByRole('button', { name: 'Copy errors' });
-  await sheet.getByRole('button', { name: 'AI guide' }).click();
+  const guide = sheet.getByRole('button', { name: 'AI guide' });
+  await guide.click();
+  const guideMenu = sheet.getByRole('menu', { name: 'AI guide' });
+  await expect(guideMenu).toBeVisible();
+  await expect.poll(async () => {
+    const button = await guide.boundingBox();
+    const panel = await guideMenu.boundingBox();
+    return Math.max(Math.abs(panel.x + panel.width - button.x - button.width), Math.abs(panel.y - button.y - button.height - 4));
+  }).toBeLessThan(2);
   await page.getByRole('menuitem', { name: 'Copy full instructions' }).click();
   await expect.poll(clipboard).toContain('amdl rules check --document @rule.json');
   const doc = {
