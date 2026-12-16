@@ -1,12 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/client"
 )
 
 // samplePlaylist is a playlist as applemusic.Playlist maps Apple's answer:
@@ -57,5 +59,32 @@ func TestPlaylistReturnsItsSongsInItsOwnOrder(t *testing.T) {
 	}
 	if want := []string{"1.1=30", "1.2=20"}; !reflect.DeepEqual(order, want) {
 		t.Fatalf("track order = %v, want %v", order, want)
+	}
+}
+
+func TestPlaylistTracksCarryTheirOwnAlbumAndArtwork(t *testing.T) {
+	t.Parallel()
+	list := samplePlaylist()
+	list.Tracks[0].AlbumName = "First album"
+	list.Tracks[0].ArtworkURL = "song-cover"
+	list.Tracks[0].ArtworkColors.BgColor = "445566"
+	list.Tracks[1].AlbumArtworkURL = "second-cover"
+	list.Tracks[1].AlbumArtworkColors.BgColor = "224466"
+	r := newPlaylistResponse("jp", list.ID, *list)
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var album client.Album
+	if err := json.Unmarshal(b, &album); err != nil {
+		t.Fatal(err)
+	}
+	if len(album.Tracks) != 2 || album.ArtworkURL != list.ArtworkURL {
+		t.Fatalf("lost the collection: %+v", album)
+	}
+	first, second := album.Tracks[0], album.Tracks[1]
+	if first.AlbumName != "First album" || first.ArtworkURL != "song-cover" || first.ArtworkBgColor != "445566" ||
+		second.AlbumName != "" || second.ArtworkURL != "second-cover" || second.ArtworkBgColor != "224466" {
+		t.Fatalf("wrong track metadata: %+v", album.Tracks)
 	}
 }

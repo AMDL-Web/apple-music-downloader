@@ -1,0 +1,253 @@
+//go:build !js
+
+package listening
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/playback"
+
+	"amdl/internal/server"
+	"amdl/internal/wrapper"
+	"amdl/internal/wrapper/wrappertest"
+)
+
+func offlineLibrary(t *testing.T) (*Library, *binding, func(), *atomic.Int32) {
+	t.Helper()
+	dir := t.TempDir()
+	wrappertest.SeedAccount(t, dir, "first", "first@example.test", "143462-1,31", "10001", "")
+	wrappertest.SeedAccount(t, dir, "second", "second@example.test", "143462-1,31", "10002", "")
+	pool, err := wrapper.Open(dir, wrapper.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	pool.SetAccountOrder([]string{"first", "second"})
+	l := &Library{}
+	var opened atomic.Int32
+	detach := sync.OnceFunc(l.Attach(server.LocalLibrary{Pool: pool, Hints: playback.NewHintStore(), NewPlaybackTransport: func() *cdnhttp.EdgeTransport {
+		opened.Add(1)
+		return cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{})
+	}}))
+	t.Cleanup(detach)
+	return l, l.b, detach, &opened
+}
+
+func TestOnlineSessionLivesAcrossQueuesButNotAccountChanges(t *testing.T) {
+	t.Parallel()
+	_, b, detach, opened := offlineLibrary(t)
+	start := Start{Cache: t.TempDir()}
+	if b.online.owner != nil {
+		t.Fatal("attach bound a login")
+	}
+	owner, err := b.selectAccount(start)
+	if err != nil || owner == nil || owner.scope.AccountID != "first" {
+		t.Fatalf("first login: %v", err)
+	}
+	if opened.Load() != 0 || owner.session != nil {
+		t.Fatal("a queue without a stream request opened the helper")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var wg sync.WaitGroup
+	// Simultaneous opens at a queue boundary must share just one helper.
+	for range 8 {
+		wg.Go(func() {
+			if _, err := b.session(ctx, owner, false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	first := owner.session
+	if first == nil || opened.Load() != 1 {
+		t.Fatalf("opened %d transports", opened.Load())
+	}
+	cancel()
+	again, err := b.selectAccount(start)
+	if err != nil || again != owner {
+		t.Fatalf("queue switch discarded the login: %v", err)
+	}
+	if got, err := b.session(t.Context(), again, false); err != nil || got != first || !got.Ready() {
+		t.Fatalf("second queue did not reuse the helper: %v", err)
+	}
+	b.Pool.SetSchedulingExcluded([]string{"first"})
+	if owner.ctx.Err() == nil || first.Ready() {
+		t.Fatal("disabled account still playing")
+	}
+	if _, err := b.session(t.Context(), owner, false); !errors.Is(err, amsdk.ErrStaleAccount) {
+		t.Fatalf("revoked queue regained access: %v", err)
+	}
+	if opened.Load() != 1 {
+		t.Fatal("rebinding started without a play request")
+	}
+	second, err := b.selectAccount(start)
+	if err != nil || second == nil || second.scope.AccountID != "second" {
+		t.Fatalf("second login: %v", err)
+	}
+	s, err := b.session(t.Context(), second, false)
+	if err != nil || s == first {
+		t.Fatalf("second login session: %v", err)
+	}
+	b.Pool.SetSchedulingExcluded(nil)
+	if second.ctx.Err() == nil || s.Ready() {
+		t.Fatal("demoted login retained its session")
+	}
+	restored, err := b.selectAccount(start)
+	if err != nil || restored == nil {
+		t.Fatal(err)
+	}
+	s, err = b.session(t.Context(), restored, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Pool.Manager().RemoveAccount("first"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-restored.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("logout kept the queue alive")
+	}
+	if s.Ready() {
+		t.Fatal("signed-out session is still ready")
+	}
+	last, err := b.selectAccount(start)
+	if err != nil || last == nil {
+		t.Fatal(err)
+	}
+	s, err = b.session(t.Context(), last, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detach()
+	if s.Ready() || last.ctx.Err() == nil {
+		t.Fatal("backend restart left session open")
+	}
+	if _, err := b.selectAccount(start); !errors.Is(err, context.Canceled) {
+		t.Fatalf("detached backend rebound: %v", err)
+	}
+}
+
+func TestOnlineSessionHonorsDiskOptOutAcrossQueues(t *testing.T) {
+	t.Parallel()
+	lib, b, _, _ := offlineLibrary(t)
+	start := Start{Cache: t.TempDir()}
+	open := func() *amsdk.Session {
+		t.Helper()
+		owner, err := b.selectAccount(start)
+		if err != nil || owner == nil {
+			t.Fatal(err)
+		}
+		s, err := b.session(t.Context(), owner, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	first := open()
+	first.NoteAudio("123", []string{"lossless"})
+	dir := filepath.Join(start.Cache, "resolver")
+	if _, err := os.Stat(first.Scope().Dir(dir)); err != nil {
+		t.Fatalf("missing account-scoped metadata: %v", err)
+	}
+	start.CacheMiB = -1
+	second := open()
+	if first.Ready() || second == first {
+		t.Fatal("cache opt-out reused a session with an active disk writer")
+	}
+	if err := lib.ClearResolverCache(start.Cache); err != nil {
+		t.Fatal(err)
+	}
+	if second.Ready() {
+		t.Fatal("clearing the cache left a writer alive")
+	}
+	open().NoteAudio("456", []string{"lossless"})
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("disk cache recreated while disabled")
+	}
+}
+
+func TestOnlineDetachFencesFirstOpen(t *testing.T) {
+	t.Parallel()
+	lib, b, detach, _ := offlineLibrary(t)
+	owner, err := b.selectAccount(Start{})
+	if err != nil || owner == nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Go(func() {
+			active := lib.acquire()
+			if active == nil {
+				return
+			}
+			defer active.users.Done()
+			<-start
+			if _, err := active.session(t.Context(), owner, false); err != nil && !errors.Is(err, amsdk.ErrStaleAccount) {
+				t.Errorf("open raced with detach: %v", err)
+			}
+		})
+	}
+	close(start)
+	detach()
+	wg.Wait()
+	if owner.ctx.Err() == nil || owner.session != nil && owner.session.Ready() {
+		t.Fatal("open published a live session after detach")
+	}
+	if active := lib.acquire(); active != nil {
+		active.users.Done()
+		t.Fatal("detached library still available")
+	}
+}
+
+func TestOnlineCacheOptOutDuringQueue(t *testing.T) {
+	t.Parallel()
+	lib, b, _, opened := offlineLibrary(t)
+	start := Start{Cache: t.TempDir()}
+	owner, err := b.selectAccount(start)
+	if err != nil || owner == nil {
+		t.Fatal(err)
+	}
+	current, err := b.session(t.Context(), owner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.NoteAudio("123", []string{"lossless"})
+	dir := filepath.Join(start.Cache, "resolver")
+	if _, err := os.Stat(current.Scope().Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the test files so any subsequent write is visible.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	next, err := b.session(t.Context(), owner, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.NoteAudio("456", []string{"lossless"})
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("next track wrote metadata after disk cache was disabled")
+	}
+	again, err := b.session(t.Context(), owner, true)
+	if err != nil || again != next || opened.Load() != 1 || !current.Ready() {
+		t.Fatalf("queue interrupted or transport recreated: %v", err)
+	}
+	if err := lib.ClearResolverCache(start.Cache); err != nil {
+		t.Fatal(err)
+	}
+	if current.Ready() || next.Ready() || owner.ctx.Err() != nil {
+		t.Fatal("cache cleanup must close both resolvers without revoking the account")
+	}
+}

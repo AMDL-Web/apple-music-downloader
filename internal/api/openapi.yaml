@@ -6854,6 +6854,15 @@ components:
         name:
           type: string
         artist_name: {type: string}
+        album_name:
+          type: string
+          description: The song's album on a playlist, when available.
+        artwork_url:
+          type: string
+          description: The song's artwork template on a playlist, falling back to its album artwork.
+        artwork_bg_color:
+          type: string
+          description: The background color supplied with the song artwork, in RGB hex.
         duration_ms:
           type: integer
         content_rating:

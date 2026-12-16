@@ -143,6 +143,7 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 			}
 		}
 	}
+	c.notePlayback(storefront, out.Songs...)
 	return out, nil
 }
 
@@ -208,6 +209,7 @@ func mapSearchSong(raw *ampapi.Resource) Song {
 		AudioTraits:        a.AudioTraits,
 		URL:                a.URL,
 	}
+	s.ExtendedAssetURLsKnown = a.ExtendedAssetURLs != nil
 	if rel := raw.Related("albums"); len(rel.Data) > 0 && rel.Data[0] != nil {
 		al := rel.Data[0]
 		aa := al.Attrs()

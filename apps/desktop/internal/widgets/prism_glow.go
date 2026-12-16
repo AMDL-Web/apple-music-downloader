@@ -13,7 +13,7 @@ import (
 // amber gold, mint emerald). A low-frequency domain warp turns the soft
 // Gaussian light pools into organic liquid folds, evaluated in floating point
 // and dithered once so dark grounds stay completely free of 8-bit banding.
-var prismGlow = shader.MustCompile(`package main
+var prismGlow = MustCompileBackdrop(`package main
 
 var Ground vec4
 var C0 vec4
@@ -79,7 +79,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
-` + backdropOutput)
+`)
 
 var (
 	prismGround = prismGlow.Uniform("Ground")

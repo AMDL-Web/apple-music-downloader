@@ -1,11 +1,39 @@
 package repocheck
 
 import (
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestDefaultProductsExcludePlayer(t *testing.T) {
+	t.Parallel()
+	for _, browser := range []bool{false, true} {
+		args := []string{"list", "-deps", "amdl/apps/desktop"}
+		if !browser {
+			args = append(args, "amdl/apps/amdl")
+		}
+		cmd := exec.CommandContext(t.Context(), "go", args...)
+		if browser {
+			cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list: %v\n%s", err, out)
+		}
+		for pkg := range strings.Lines(string(out)) {
+			if strings.HasPrefix(pkg, "github.com/SyngUp/amcore-hiro-go/player") ||
+				strings.HasPrefix(pkg, "github.com/tphakala/go-aac") ||
+				strings.HasPrefix(pkg, "github.com/tetratelabs/wazero") ||
+				browser && strings.Contains(pkg, "/internal/playerinstall") {
+				t.Errorf("default product (browser=%t) imports optional dependency %s", browser, pkg)
+				break
+			}
+		}
+	}
+}
 
 // TestPackageImportBoundaries enforces the layer rules across internal/:
 //   - internal/ never imports a product under apps/.

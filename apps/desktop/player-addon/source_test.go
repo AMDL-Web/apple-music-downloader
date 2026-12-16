@@ -1,0 +1,158 @@
+//go:build !js
+
+package main
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/player"
+
+	"amdl/apps/desktop/internal/playeripc"
+)
+
+// Exercise the SDK's actual cache probe and decoder without opening a device.
+func TestPrepareDownloadedSongOffline(t *testing.T) {
+	t.Parallel()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg required to generate a local M4A")
+	}
+	dir := t.TempDir()
+	song := filepath.Join(dir, "song.m4a")
+	aac := filepath.Join(dir, "aac.m4a")
+	backup := filepath.Join(dir, "copy.m4a")
+	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi",
+		"-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-c:a", "alac", song,
+		"-t", "1", "-c:a", "aac", "-b:a", "256k", aac,
+		"-t", "1", "-c:a", "aac", "-b:a", "64k", backup).CombinedOutput(); err != nil {
+		t.Fatalf("generate M4A: %v: %s", err, out)
+	}
+	bad := filepath.Join(dir, "broken.m4a")
+	if err := os.WriteFile(bad, []byte("not audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"", "other-login"} {
+		src := newSource(t.Context(), playeripc.Start{
+			Scope: scope, Cache: t.TempDir(),
+			Files: map[string][]string{"123": {bad, song}, "456": {bad}},
+		})
+		engine := player.NewEngine(player.Events{}, player.WithAudioStore(src))
+		engine.SetHTTPClient(src.HTTPClient())
+		defer engine.Close()
+		req := playback.Request{ID: "123", Kind: playback.KindCatalog, Ahead: true}
+		for _, stream := range []playeripc.Stream{
+			{}, {Level: "high", Policy: "stable"}, {Level: "hires", Policy: "strict", Atmos: "speakers"},
+		} {
+			req.Quality, req.Policy = stream.Rendition()
+			h, err := engine.PrepareSong(t.Context(), t.Context(), src, "first", req)
+			if err != nil {
+				t.Fatalf("local ALAC lost precedence with %v, %q: %v", stream, scope, err)
+			}
+			h.Close()
+		}
+		req.ID = "456"
+		if _, err := engine.PrepareSong(t.Context(), t.Context(), src, "second", req); !errors.Is(err, errNoAccount) {
+			t.Fatalf("unreadable song should fall through to resolver, got %v", err)
+		}
+	}
+	// Two occurrences of a song can resolve to different completed files.
+	// Keep the first handle open while the next one falls back to a copy.
+	src := newSource(t.Context(), playeripc.Start{
+		Files:        map[string][]string{"789": {bad, aac, backup}},
+		FileBitrates: map[string]int{bad: 32000, aac: 256000, backup: 64000},
+	})
+	open := func() player.SignalPath {
+		t.Helper()
+		dl, info, ok := src.Lookup("789", "high")
+		if !ok {
+			t.Fatal("local AAC was not opened")
+		}
+		t.Cleanup(func() { dl.Close() })
+		return player.SignalPath{TrackID: "789", Quality: info.Quality, Decoded: player.Format{Codec: "aac"}}
+	}
+	current := open()
+	// Simulate a drive going offline. Do not rename an open file on Windows.
+	src.files["789"][1] = filepath.Join(dir, "unmounted", "aac.m4a")
+	next := open()
+	if a, b := src.signal(current).Bitrate, src.signal(next).Bitrate; a != 256000 || b != 64000 {
+		t.Fatalf("next copy changed current bitrate: got %d and %d", a, b)
+	}
+}
+
+func TestBitrateFollowsOpenedRenditionAcrossQueues(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+	start := playeripc.Start{Cache: t.TempDir()}
+	src := newSource(t.Context(), start)
+	path := player.SignalPath{TrackID: "123", Quality: "high", Decoded: player.Format{Codec: "aac"}}
+	key := playback.ScopedID("account", path.TrackID)
+	for _, st := range []*player.StreamInfo{
+		{URL: server.URL, Quality: "high", BitRate: 256000, Size: 5},
+		{URL: server.URL, Quality: "efficient", BitRate: 64000, Size: 5},
+	} {
+		dl := src.Download(t.Context(), key, st.Quality, st, player.DownloadOptions{})
+		defer dl.Close()
+		until := time.Now().Add(3 * time.Second)
+		for !dl.Done() && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+		}
+		if !dl.Done() || dl.Err() != nil {
+			t.Fatalf("cache fill: %v", dl.Err())
+		}
+	}
+	if got := src.signal(path).Bitrate; got != 256000 {
+		t.Fatalf("preparing a different rendition changed the current bitrate: %d", got)
+	}
+	replay := newSource(t.Context(), start)
+	if dl, _, ok := replay.Lookup(key, "high"); !ok {
+		t.Fatal("expected cache hit")
+	} else {
+		dl.Close()
+	}
+	if got := replay.signal(path).Bitrate; got != 256000 {
+		t.Fatalf("bitrate lost on cache replay: %d", got)
+	}
+	path.TrackID = "456"
+	if replay.signal(path).Bitrate != 0 {
+		t.Fatal("bitrate leaked across songs")
+	}
+}
+
+func TestResolveRetriesOnlyTheStaleRendition(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("level") == "high" {
+			if q.Has("refresh") {
+				t.Error("earlier lossless retry leaked into the next song")
+			}
+			w.Write([]byte("{}"))
+			return
+		}
+		if !q.Has("refresh") || q.Get("policy") != "strict" {
+			t.Error("lost refresh or policy when retrying an unavailable tier")
+		}
+		w.WriteHeader(http.StatusNotAcceptable)
+	}))
+	defer server.Close()
+	src := newSource(t.Context(), playeripc.Start{Base: server.URL, Cache: t.TempDir()})
+	req := playback.Request{ID: "10", Quality: "hires", Policy: playback.QualityPolicy{Mode: playback.Strict}}
+	src.Invalidate(req)
+	if _, err := src.Resolve(t.Context(), playback.Request{ID: req.ID, Quality: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Resolve(t.Context(), req); !errors.Is(err, playback.ErrQualityUnavailable) || playbackFailure(err) != "quality" {
+		t.Fatalf("strict tier failure was not reported: %v", err)
+	}
+}

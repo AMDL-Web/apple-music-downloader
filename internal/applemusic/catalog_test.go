@@ -13,6 +13,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/limits"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 var enUS = config.CatalogConfig{Language: "en-US"}
@@ -979,4 +980,48 @@ func TestAlbumJoiningBatchWithSiblingTrackPage404RetriesDirectLookup(t *testing.
 			t.Fatalf("coalesced direct Album(B) calls = %d, want 1", got)
 		}
 	})
+}
+
+func TestBrowsingSharesCatalogHintsWithoutPlaybackRequests(t *testing.T) {
+	t.Parallel()
+	const song = `{"id":"101","type":"songs","attributes":{"audioTraits":["lossless"],"extendedAssetUrls":{"enhancedHls":"https://aod.itunes.apple.com/catalog/master.m3u8"}}}`
+	const collection = `{"data":[{"id":"111","type":"albums","attributes":{"name":"Record","trackCount":1},"relationships":{"tracks":{"data":[` + song + `]}}}]}`
+	const search = `{"results":{"songs":{"data":[` + song + `]}}}`
+	for _, kind := range []string{"album", "playlist", "search", "song"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			c := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+				calls.Add(1)
+				return routes(map[string]string{
+					"/v1/catalog/jp/albums/111":     collection,
+					"/v1/catalog/jp/playlists/pl.1": strings.NewReplacer("albums", "playlists", "111", "pl.1").Replace(collection),
+					"/v1/catalog/jp/search":         search,
+					"/v1/catalog/jp/songs/101":      `{"data":[` + song + `]}`,
+				})(req)
+			})
+			c.playbackHints = playback.NewHintStore()
+			var err error
+			switch kind {
+			case "album":
+				_, err = c.Album(t.Context(), "jp", "111")
+			case "playlist":
+				_, err = c.Playlist(t.Context(), "jp", "pl.1", "")
+			case "search":
+				_, err = c.Search(t.Context(), "jp", "artist", []SearchType{SearchSongs}, 2, 0, "")
+			case "song":
+				_, err = c.SongMetadata(t.Context(), "jp", "101")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, ok := c.playbackHints.Lookup("jp", "101")
+			if !ok || !h.MasterKnown || h.MasterURL != "https://aod.itunes.apple.com/catalog/master.m3u8" || !h.TraitsKnown || !reflect.DeepEqual(h.Traits, []string{"lossless"}) {
+				t.Errorf("missing catalog facts: %+v", h)
+			}
+			if _, ok := c.playbackHints.Lookup("us", "101"); ok || calls.Load() != 1 {
+				t.Fatalf("cross-region hint=%v requests=%d", ok, calls.Load())
+			}
+		})
+	}
 }

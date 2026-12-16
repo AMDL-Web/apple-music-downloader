@@ -282,3 +282,15 @@ func TestAlbumRefreshDoesNotReviveInvalidatedOrFailedReads(t *testing.T) {
 		t.Fatal("a late refresh revived an invalidated cache entry")
 	}
 }
+
+func TestLibraryPlaylistPreservesTrackArt(t *testing.T) {
+	t.Parallel()
+	a := libraryAlbum(client.SearchHit{ID: "library", ArtworkURL: "mix"}, client.AppleLibraryTracks{Items: []domain.AppleLibraryTrack{
+		{SongID: "i.one", CatalogID: "32", AlbumName: "Record", ArtworkURL: "jacket"},
+		{SongID: "i.two"},
+	}})
+	if a.ArtworkURL != "mix" || a.Tracks[0].ID != "32" || a.Tracks[0].AlbumName != "Record" ||
+		a.Tracks[0].ArtworkURL != "jacket" || a.Tracks[1].ArtworkURL != "" {
+		t.Fatalf("playlist flattened track artwork: %+v", a)
+	}
+}

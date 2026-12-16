@@ -382,6 +382,11 @@ func jobQuality(j *store.Job) string {
 // 24/48 included.
 func isHiRes(q string) bool { return strings.HasPrefix(q, "ALAC 24/") }
 
+// Share both the full label and the queue's gold treatment with Now Playing.
+func qualitySpec(codec string, depth, rate int) (string, bool) {
+	return format.LongQuality(codec, depth, rate), isHiRes(format.Quality(codec, depth, rate, 0))
+}
+
 // The window heights, in DIPs, below which the queue's top gives up room
 // so the list under it keeps three rows of jobs (65 DIPs each): under
 // heroShort the full hero, whose list starts 476 DIPs down, takes its
@@ -1081,6 +1086,7 @@ func (a *App) queueScreen(_ bool) {
 					)
 					// The list's top, which the album page's lower panel flies from.
 					a.flyEdge(top)
+					a.flyQueueToolbar(top)
 					top.Children(func() {
 						display(locales.NavQueue(), 22).Style(style.SingleLine(true))
 						// Each count keeps the room of two digits, so a count going from 9 to 10

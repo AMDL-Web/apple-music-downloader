@@ -41,6 +41,7 @@ type SearchHit struct {
 	ArtistName         string   `json:"artist_name,omitempty"`
 	ArtistID           string   `json:"artist_id,omitempty"`
 	AlbumName          string   `json:"album_name,omitempty"`
+	AlbumID            string   `json:"album_id,omitempty"`
 	ReleaseDate        string   `json:"release_date,omitempty"`
 	Genre              string   `json:"genre,omitempty"`
 	TrackCount         int      `json:"track_count,omitempty"`
@@ -189,6 +190,9 @@ type AlbumTrack struct {
 	TrackNumber        int      `json:"track_number"`
 	Name               string   `json:"name"`
 	ArtistName         string   `json:"artist_name,omitempty"`
+	AlbumName          string   `json:"album_name,omitempty"`
+	ArtworkURL         string   `json:"artwork_url,omitempty"`
+	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`
 	DurationMS         int      `json:"duration_ms,omitempty"`
 	ContentRating      string   `json:"content_rating,omitempty"`
 	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`

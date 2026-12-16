@@ -20,11 +20,10 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/logging"
+	"amdl/internal/wrapper/wrappertest"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
-	"github.com/SyngUp/amcore-hiro-go/account"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	"github.com/SyngUp/amcore-hiro-go/fairplay"
 )
 
 type noopDecrypter struct{}
@@ -273,44 +272,7 @@ func (f testRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { 
 
 func seedWrapperTestAccount(t *testing.T, stateDir, user, storefront, dsid string) {
 	t.Helper()
-	seedWrapperTestAccountWithID(t, stateDir, amcore.AccountID(user), user, storefront, dsid, "")
-}
-
-func seedWrapperTestAccountWithID(t *testing.T, stateDir, id, user, storefront, dsid, mut string) {
-	t.Helper()
-	ad := filepath.Join(stateDir, "accounts", id)
-	devID, err := fairplay.IdentityFromUsername(user)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prof := &account.DeviceProfile{
-		AndroidID:  devID.AndroidID,
-		GUID:       devID.GUID,
-		DeviceID:   devID.DeviceID,
-		Storefront: storefront,
-		State: account.StateBody{
-			Profile:       account.ProfileStore,
-			ProfileData:   make([]byte, 60),
-			Secondary:     make([]byte, 272),
-			EncryptedSeed: make([]byte, 32),
-			ExtraData:     make([]byte, 8),
-		},
-	}
-	sess := &account.StoreSession{
-		DSID:                     dsid,
-		PasswordToken:            "tok-" + dsid,
-		Storefront:               storefront,
-		GUID:                     devID.GUID,
-		Cookies:                  &account.CookieJar{},
-		MediaUserToken:           mut,
-		MediaUserTokenAcquiredAt: float64(time.Now().Unix()),
-	}
-	if err := account.SaveProfile(filepath.Join(ad, "device.json"), prof); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.SaveRunSession(filepath.Join(ad, "session.json"), sess); err != nil {
-		t.Fatal(err)
-	}
+	wrappertest.SeedAccount(t, stateDir, amcore.AccountID(user), user, storefront, dsid, "")
 }
 
 func TestOpenNativePoolCrossRegionEAFPAndObservers(t *testing.T) {
@@ -605,8 +567,8 @@ func TestWithRegionRoutingAndExclusionWithStorefrontNamedIDs(t *testing.T) {
 
 	// 4. MusicToken(WithRegion("jp"), "") when default "jp" is excluded must update health for "jp-alt", not "jp".
 	tokDir := t.TempDir()
-	seedWrapperTestAccountWithID(t, tokDir, "jp", "jp1@example.com", "143462-1,31", "20001", "MUT_JP_1")
-	seedWrapperTestAccountWithID(t, tokDir, "jp-alt", "jp2@example.com", "143462-1,31", "20002", "MUT_JP_2")
+	wrappertest.SeedAccount(t, tokDir, "jp", "jp1@example.com", "143462-1,31", "20001", "MUT_JP_1")
+	wrappertest.SeedAccount(t, tokDir, "jp-alt", "jp2@example.com", "143462-1,31", "20002", "MUT_JP_2")
 	tokClient, err := Open(tokDir, OpenOptions{KeyCacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -727,5 +689,36 @@ func TestClientClassicDispatch(t *testing.T) {
 	}
 	if _, err := c.ClassicDispatch(t.Context(), "1436643507"); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("mapped ClassicDispatch err = %v, want ErrSessionExpired", err)
+	}
+}
+
+func TestPlaybackTracksSelectionAndCooldownWithoutPolling(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	c := &Client{nowFn: func() time.Time { return now }, localAccountsFn: func() []amcore.AccountInfo {
+		return []amcore.AccountInfo{{ID: "first", Ready: true}, {ID: "second", Ready: true}}
+	}}
+	var id string
+	var retry time.Time
+	c.SetPlaybackChangeHandler(func() { id, retry = c.LocalPlaybackAccount() })
+	c.SetAccountOrder([]string{"second", "first"})
+	if id != "second" || !retry.IsZero() {
+		t.Fatalf("reorder: %q %v", id, retry)
+	}
+	c.observeError(t.Context(), "second", amcore.ErrDeviceLimitReached)
+	if id != "first" || !retry.Equal(now.Add(deviceLimitCooldown)) {
+		t.Fatalf("cooldown: %q %v", id, retry)
+	}
+	now = retry
+	if got, until := c.LocalPlaybackAccount(); got != "second" || !until.IsZero() {
+		t.Fatalf("expired cooldown: %q %v", got, until)
+	}
+	c.observeError(t.Context(), "second", amcore.ErrSessionExpired)
+	if id != "first" || !retry.IsZero() {
+		t.Fatalf("expired login: %q %v", id, retry)
+	}
+	c.SetSchedulingExcluded([]string{"first"})
+	if id != "" || !retry.IsZero() {
+		t.Fatalf("disabled: %q %v", id, retry)
 	}
 }

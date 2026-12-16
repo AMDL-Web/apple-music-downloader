@@ -56,6 +56,47 @@ func (s *Store) GetFile(ctx context.Context, key domain.FileKey) (domain.File, e
 	return f, err
 }
 
+// CompletedPaths finds every finished rendition, including copies owned by
+// a different record. Bitrates are keyed by path: the first copy may be
+// offline, so only the decoder knows which rendition actually played.
+func (s *Store) CompletedPaths(ctx context.Context, ids []string) (map[string][]string, map[string]int, error) {
+	out := make(map[string][]string)
+	rates := make(map[string]int)
+	dir := s.DownloadsDir()
+	for len(ids) > 0 {
+		n := min(len(ids), 500)
+		args := make([]any, n)
+		for i, id := range ids[:n] {
+			args[i] = id
+		}
+		rows, err := s.readDB.QueryContext(ctx, `SELECT song_id, path, bitrate FROM files
+			WHERE audio_state = 'done' AND path <> '' AND song_id IN (`+placeholders(n)+`)
+			ORDER BY song_id, slot <> 'main', completed_at DESC, path`, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var id, path string
+			var bitrate int
+			if err := rows.Scan(&id, &path, &bitrate); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			path = domain.ResolveStoredPath(dir, path)
+			out[id] = append(out[id], path)
+			if bitrate > 0 {
+				rates[path] = bitrate
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+		ids = ids[n:]
+	}
+	return out, rates, nil
+}
+
 // ListFiles returns a record's slots by song, main slot first.
 func (s *Store) ListFiles(ctx context.Context, kind domain.ResourceKind, ownerID string) ([]domain.File, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT `+fileColumns+` FROM files WHERE owner_kind = ? AND owner_id = ?

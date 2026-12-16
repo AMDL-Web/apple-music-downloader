@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -129,5 +130,69 @@ func TestQueueReturnFollowsVisibleDownload(t *testing.T) {
 				t.Fatalf("close did not finish: frames=%d q=%v detail=%q", frames, f.q, a.Store.DetailID)
 			}
 		})
+	}
+}
+
+// At the moving seam, the Queue toolbar used to peek out over the tracks,
+// disappear behind the rising panel and reappear after a blank frame.
+func TestQueueReturnRevealsToolbarOnce(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.PageMotion, a.Theme = ScreenQueue, true, "dark"
+	seedLongArtistJob(a, domain.JobCompleted, true)
+	a.Store.SeedQueue(nil)
+	a.Sync()
+	tt := ui.NewTester(a.View, 1256, 752)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.Advance(time.Second)
+	tab, ok := tt.Find(locales.QueueTabAll())
+	if !ok {
+		t.Fatal("missing queue tabs")
+	}
+	a.openingFrom(heroFrom(a.Store.Job("j-oshi")))
+	a.OpenJob("j-oshi")
+	a.Sync()
+	tt.Advance(time.Second)
+	a.Back()
+	a.Sync()
+	last := 0
+	frames := 0
+	for range 32 {
+		tt.Frame()
+		if !a.fly.moving || a.fly.q > .72 || a.fly.q < .15 {
+			continue
+		}
+		frames++
+		img := tt.Image()
+		// The selected tab brightens as it comes into view. Allow a few
+		// levels of noise from the backdrop and antialiasing.
+		light := 0
+		for y := int(tab.Y); y < int(tab.Y+tab.H); y++ {
+			for x := int(tab.X); x < int(tab.X+tab.W); x++ {
+				light += int(img.RGBAAt(x, y).G)
+			}
+		}
+		light /= max(1, int(tab.W*tab.H))
+		// Below the tabs, at least one list must still have visible ink.
+		ink := 0
+		for y := int(tab.Y + tab.H); y < int(tab.Y+tab.H)+142; y++ {
+			for x := int(tab.X) - 60; x < img.Bounds().Dx()*4/5; x++ {
+				if img.RGBAAt(x, y).G > 65 {
+					ink++
+				}
+			}
+		}
+		if light+4 < last {
+			t.Errorf("toolbar faded back out at q %.3f (%d -> %d)", a.fly.q, last, light)
+		}
+		if ink == 0 {
+			t.Errorf("blank list at q %.3f", a.fly.q)
+		}
+		last = light
+	}
+	if frames == 0 {
+		t.Fatal("did not cross the two panels")
 	}
 }

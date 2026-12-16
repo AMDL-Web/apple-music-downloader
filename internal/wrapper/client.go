@@ -148,6 +148,7 @@ type Client struct {
 	schedulingExcluded []string
 	onSessionExpired   func(accountID string)
 	onDeviceLimit      func(accountID string)
+	onPlaybackChange   func()
 
 	remoteMu           sync.RWMutex
 	remoteProbeMu      sync.Mutex
@@ -232,6 +233,7 @@ func (c *Client) SetAccountOrder(ids []string) {
 			}
 		}
 	}
+	c.playbackChanged()
 }
 
 // SetSchedulingExcluded marks the listed account IDs as opted out of pooled
@@ -263,6 +265,7 @@ func (c *Client) SetSchedulingExcluded(ids []string) {
 	if c.mgr != nil {
 		c.mgr.SetSchedulingExcluded(excluded)
 	}
+	c.playbackChanged()
 }
 
 func (c *Client) isSchedulingExcluded(id string) bool {
@@ -397,6 +400,9 @@ func (c *Client) observeError(ctx context.Context, selector string, err error) {
 	c.stateMu.RLock()
 	expired, limited := c.onSessionExpired, c.onDeviceLimit
 	c.stateMu.RUnlock()
+	if before != after {
+		c.playbackChanged()
+	}
 	if !before.SessionExpired && after.SessionExpired && expired != nil {
 		expired(id)
 	}
@@ -664,6 +670,48 @@ func (c *Client) HasReadyLocalAccount(selector string) bool {
 		}
 	}
 	return false
+}
+
+// SetPlaybackChangeHandler notifies the embedded player after a scheduling
+// change. The handler may consult the pool again, outside the state lock.
+func (c *Client) SetPlaybackChangeHandler(f func()) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.onPlaybackChange = f
+	c.stateMu.Unlock()
+}
+
+func (c *Client) playbackChanged() {
+	c.stateMu.RLock()
+	f := c.onPlaybackChange
+	c.stateMu.RUnlock()
+	if f != nil {
+		f()
+	}
+}
+
+// LocalPlaybackAccount selects the first eligible native login and returns
+// the earliest time a higher-priority account can become eligible again.
+func (c *Client) LocalPlaybackAccount() (string, time.Time) {
+	var retry time.Time
+	if c != nil {
+		now := c.now()
+		for _, a := range c.orderedLocalAccounts() {
+			if !a.Ready || c.isSchedulingExcluded(a.ID) {
+				continue
+			}
+			state := c.health.State(a.ID)
+			if !state.Degraded(now) {
+				return a.ID, retry
+			}
+			if !state.SessionExpired && (retry.IsZero() || state.DeviceLimitUntil.Before(retry)) {
+				retry = state.DeviceLimitUntil
+			}
+		}
+	}
+	return "", time.Time{}
 }
 
 func selectorFromContext(ctx context.Context) (sel string, regionOnly bool) {

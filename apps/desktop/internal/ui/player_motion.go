@@ -1,0 +1,308 @@
+//go:build !js
+
+package ui
+
+import (
+	"context"
+	"math"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
+)
+
+var deckEase = ui.CubicBezier(.31, .2, .17, 1)
+
+// Keep the modal alive on the return trip. The album and its scroll position
+// stay mounted underneath. Reversals pick up the current presentation value.
+func (a *App) playerOverlay(page ui.Element) {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	c := ui.Current()
+	// Once the player is opaque, skip painting the page behind it. Keep
+	// layout alive so the mini cover is still a valid return destination.
+	covered := ui.NewSignal(false)
+	page.Style(s.When(covered.Get, s.Opacity(0)))
+	ui.Show(func() bool { return p.active() && a.sig.screen.Get() != ScreenSetup }, func() {
+		ui.Shortcut(0, ui.KeySpace, p.space)
+		travel := ui.NewAnimated(0, ui.Animation{})
+		ui.Watch(p.expanded.Get, func(open, _ bool) {
+			target, dur, label := float32(0), 390*time.Millisecond, "Player collapse"
+			if open {
+				target, dur, label = 1, 460*time.Millisecond, "Player expand"
+			}
+			if !a.PageMotion || c.Preferences().ReduceMotion || a.NoMotion {
+				travel.Jump(target)
+				return
+			}
+			a.beginMotionCapture(label, dur)
+			travel.Animate(target, a.tune.slowed(ui.Animation{Duration: dur, Ease: deckEase}))
+		})
+		if p.expanded.Peek() {
+			travel.Jump(1)
+		}
+		ui.Show(func() bool { return p.expanded.Get() || travel.Get() > 0 }, func() {
+			ui.Watch(func() bool { return travel.Get() == 1 && p.expanded.Get() }, func(opaque, _ bool) {
+				covered.Set(opaque)
+			})
+			ui.OnCleanup(func() {
+				covered.Set(false)
+				p.present.Set(false)
+			})
+			ui.Overlay(func() { a.nowPlaying(travel) })
+		})
+	})
+}
+
+func (a *App) deckReveal(visible func() bool, duration time.Duration, ease ui.Easing) func() float32 {
+	target := func() float32 {
+		if visible() {
+			return 1
+		}
+		return 0
+	}
+	if !a.PageMotion || a.NoMotion {
+		return target
+	}
+	// AnimateTo respects the live Reduce Motion preference on each change.
+	return ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: duration, Ease: ease})).Get
+}
+
+// Mount each pane on first use. Hidden keeps the measured rows and the
+// scroll position without painting them or leaving invisible hit targets.
+// A close uses the cover's own fade; only a direct tab change crossfades.
+func (a *App) deckPane(kind playerPane, split func() float32, content func()) {
+	p := a.Player
+	visited := ui.NewSignal(false)
+	fade := ui.NewAnimated(0, a.tune.slowed(ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(.32, .05, .68, .95)}))
+	first := true
+	ui.Watch(p.pane.Get, func(next, _ playerPane) {
+		if next == closedPane {
+			return
+		}
+		var target float32
+		if next == kind {
+			visited.Set(true)
+			target = 1
+		}
+		// After centering the cover, opening the other pane should
+		// never briefly reveal the last one underneath it.
+		if first || split() <= paneFadeStart || !a.PageMotion || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+			fade.Jump(target)
+		} else {
+			fade.Set(target)
+		}
+		first = false
+	})
+	ui.Show(visited.Get, func() {
+		off := func() bool { return p.pane.Get() != kind }
+		hidden := func() bool { return off() && (fade.Get() == 0 || split() <= paneFadeStart) }
+		// Only tab changes blend two sets of text in the same space.
+		// Keep the dimmer one soft, using a single layer for the pane.
+		opacity := func() float32 { return smoothstep(.22, .98, fade.Get()) }
+		blur := func() float64 {
+			// Spend more of the transition on the last pixel of blur,
+			// where a small change makes a large difference in sharpness.
+			t := float64(1 - fade.Get())
+			return 4.5*t*t*t + 1.5*math.Sqrt(t)
+		}
+		pane := ui.Column().Hidden(hidden).IgnoreInput(off).AccessHidden(off).Blur(blur).
+			Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Justify(s.Center), ui.LiveOpacity(opacity))
+		if kind == queuePane {
+			// Keep the same grayscale glyphs at rest as during blending.
+			// Otherwise Windows switches to ClearType on the last frame.
+			pane.Cache()
+		}
+		pane.Children(content)
+	})
+}
+
+func deckPart(el ui.Element, progress *ui.Animated, start, rise float32) ui.Element {
+	shown := func() float32 { return unit((progress.Get() - start) / (1 - start)) }
+	return el.Style(s.Opacity(shown), s.Y(func() float32 { return (1 - shown()) * rise })).
+		Blur(func() float64 { return float64((1 - shown()) * 4) })
+}
+
+// Fade only the two edge rows. LiveOpacity multiplies the opening transition
+// without changing the space reserved for the cover and lyrics.
+func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui.Element) s.Attr {
+	const idle = 3 * time.Second
+	c := ui.Current()
+	active, hidden := c.WindowActive(), c.WindowHidden()
+	awake, held := ui.NewSignal(false), ui.NewSignal(false)
+	var inside bool
+	var deadline time.Time
+	var cancel func()
+	// Keep one wakeup per burst instead of allocating a timer per mouse move.
+	var expire func()
+	expire = func() {
+		if left := deadline.Sub(c.Now()); left > 0 {
+			cancel = c.After(left, expire)
+			return
+		}
+		cancel = nil
+		awake.Set(false)
+	}
+	wake := func() {
+		deadline = c.Now().Add(idle)
+		if cancel == nil {
+			cancel = c.After(idle, expire)
+		}
+		awake.Set(true)
+	}
+	sleep := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		awake.Set(false)
+	}
+	ui.OnCleanup(sleep)
+	var last ui.Point
+	root.OnHover(func(in bool) {
+		inside = in
+		if in {
+			wake()
+		} else {
+			sleep()
+		}
+	}).OnPointerMove(func(x, y float32) {
+		// MyGo also replays the current position when modifiers change.
+		at := ui.Point{X: x, Y: y}
+		if at != last {
+			last = at
+			wake()
+		}
+	})
+
+	// A press can outlive the timeout or leave the window during a volume
+	// drag. Only keyboard focus, not a previous mouse click, pins the rows.
+	shown := ui.NewMemo(func() bool {
+		if !active.Get() || hidden.Get() {
+			return false
+		}
+		if awake.Get() || held.Get() || menuOpen() || !c.Preferences().Hover() {
+			return true
+		}
+		for _, el := range controls {
+			if el.FocusVisible() {
+				return true
+			}
+		}
+		return false
+	})
+	for _, el := range controls {
+		el.PassThrough(func() bool { return !shown.Get() }).OnPress(func(down bool) {
+			held.Set(down)
+			if !down && inside {
+				wake()
+			}
+		})
+	}
+	target := func() float32 {
+		if shown.Get() {
+			return 1
+		}
+		return 0
+	}
+	if !a.PageMotion || a.NoMotion {
+		return ui.LiveOpacity(target)
+	}
+	return ui.LiveOpacity(ui.AnimateTo(target, a.tune.slowed(ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})))
+}
+
+func (a *App) miniCover(size float32) {
+	p := a.Player
+	box := ui.Box().Key("player-origin").Style(s.Width(size), s.Height(size), s.NoShrink(true), s.When(p.present.Get, s.Opacity(0)))
+	p.origin = box
+	ui.OnCleanup(func() {
+		if p.origin == box {
+			p.origin = ui.Element{}
+		}
+	})
+	box.Children(func() {
+		ui.DynamicOn(func() string { return p.Current().Cover }, func(string) { a.playerCover(p.current.Peek(), size) })
+	})
+}
+
+// Keep the still mounted while resolving a playlist song. The watch owns
+// the optional read, so changing songs or closing the deck cancels it.
+// A pending or late response can never light a different album.
+func (a *App) deckVideo() func() *ui.VideoPlayer {
+	p := a.Player
+	master := ui.NewSignal("")
+	ui.Watch(func() listening.Track {
+		if a.Motion == nil || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+			return listening.Track{}
+		}
+		// Check the global switch before using even a cached album URL.
+		if enabled, ok := a.configVal("catalog.motion_artwork_enabled").(bool); ok && !enabled {
+			return listening.Track{}
+		}
+		return p.Current()
+	}, func(t, _ listening.Track) {
+		master.Set(t.Motion)
+		resolve := p.SongMotion
+		if t.Motion != "" || resolve == nil || t.Storefront == "" || t.ID == "" {
+			return
+		}
+		read := ui.NewAsync[struct{}](nil, func(ctx context.Context, _ struct{}) (string, error) {
+			return resolve(ctx, t.Storefront, t.ID), nil
+		})
+		ui.Watch(read.Get, func(url, _ string) { master.Set(url) })
+	})
+	return ui.NewMemo(func() *ui.VideoPlayer { return a.motionPlayer(master.Get()) }).Get
+}
+
+func (a *App) deckCover(width func() float32, progress *ui.Animated) func() ui.Rect {
+	p := a.Player
+	scale := ui.AnimateTo(func() float32 {
+		if p.Playing() {
+			return 1
+		}
+		return .84
+	}, a.tune.slowed(ui.Animation{Duration: 380 * time.Millisecond, Ease: deckEase}))
+	place := func(slot ui.Element) widgets.Placement {
+		k := progress.Get()
+		size := width()
+		z := scale.Get()
+		r := widgets.Placement{X: size * (1 - z) / 2, Y: size * (1 - z) / 2, Scale: z, Radius: 14}
+		if k >= 1 || !p.origin.Valid() {
+			return r
+		}
+		from, to := p.origin.Bounds(), slot.LayoutBounds()
+		// LayoutBounds is empty until the new slot has been laid out.
+		// Keep the original mini cover for that frame.
+		if k == 0 || slot.Size().Get().Width == 0 || to.W <= 0 {
+			return widgets.Placement{}
+		}
+		if from.W <= 0 {
+			return r
+		}
+		r.X = lerp(from.X-to.X, r.X, k)
+		r.Y = lerp(from.Y-to.Y, r.Y, k)
+		r.Scale = lerp(from.W/size, z, k)
+		r.Radius = lerp(from.W/8, r.Radius, k)
+		return r
+	}
+	video := a.deckVideo()
+	slot := widgets.ShowCover(func() widgets.Cover {
+		t := p.Current()
+		size := width()
+		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), Image: a.peekArt(t.Cover, 76), ArtKey: artKey, HoldArt: a.holdArt,
+			Video: video(), HoldVideo: a.holdMotion, VideoFadeOut: 1 - unit((progress.Get()-.2)/.7),
+			Placeholder: deckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Place: place}
+	}).Key("player-artwork").Label(locales.AlbumArtworkLabel())
+	ready := slot.Size()
+	ui.Watch(func() bool { return ready.Get().Width > 0 && progress.Get() > 0 }, func(visible, _ bool) { p.present.Set(visible) })
+	return func() ui.Rect {
+		box, pose := slot.LayoutBounds(), place(slot)
+		return ui.Rect{X: box.X + pose.X, Y: box.Y + pose.Y, W: box.W * pose.Scale, H: box.H * pose.Scale}
+	}
+}

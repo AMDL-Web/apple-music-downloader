@@ -1,0 +1,157 @@
+//go:build !js
+
+package app
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playeripc"
+	appui "amdl/apps/desktop/internal/ui"
+)
+
+// This test publishes to the process-wide Now Playing module.
+func TestNowPlayingLastTrackGainsNextWithoutMoving(t *testing.T) {
+	defer mygo.NowPlaying.Clear()
+	p := appui.NewPlayback(true)
+	p.Begin([]listening.Track{{ID: "1", Title: "One"}, {ID: "2", Title: "Two"}}, listening.Start{Index: 1})
+	st := listening.Status{ID: "2", Index: 1, Duration: time.Minute, Playing: true}
+	before := p.State.Peek()
+	p.Update(st)
+	updateMedia(p, before, st)
+	if info, ok := mygo.NowPlaying.Info(); !ok || info.Commands&mygo.MediaNext != 0 {
+		t.Fatal("next must be disabled on the last track")
+	}
+	before = st
+	st.Repeat = 2
+	p.Update(st)
+	updateMedia(p, before, st)
+	if info, ok := mygo.NowPlaying.Info(); !ok || info.Commands&mygo.MediaNext == 0 {
+		t.Fatal("repeat all did not enable the system Next command")
+	}
+}
+
+func TestPlaybackCommandsSurviveDiagnosticsExport(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	path := filepath.Join(t.TempDir(), "desktop.jsonl")
+	logs := newClientLogging(path)
+	a := &App{clientLogs: logs, log: logs.Logger, view: &appui.App{Player: appui.NewPlayback(true)}}
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.player.session = &session{commands: make(chan listening.Command, 8), volume: make(chan float64, 1), cancel: cancel}
+	a.view.Player.Send = a.sendPlayer
+	a.view.Player.Begin([]listening.Track{{ID: "123456789", Title: "Private title", Cover: "https://invalid.example/private"}}, listening.Start{})
+	st := listening.Status{ID: "123456789", Playing: true, Codec: "https://invalid.example/private"}
+	a.logPlayback(listening.Status{}, st)
+	next := st
+	next.Position = time.Second
+	a.logPlayback(st, next)
+	a.mediaCommand(mygo.MediaPause, 0)
+	a.mediaCommand(mygo.MediaNext, 0)
+	a.mediaCommand(mygo.MediaSeek, 12*time.Second)
+	a.sendPlayer("volume", .43)
+	st.Failure = "/private/untrusted"
+	a.logPlayback(next, st)
+	a.sendPlayer("stop", 0)
+	if err := logs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.clientLogs = newClientLogging(path)
+	defer a.clientLogs.Close()
+	raw, err := buildLocalFallbackZip("", a.formatDesktopLog(""), "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := readZipEntries(t, raw)["desktop.log"]
+	for _, action := range []string{"pause", "seek", "next", "stop", "player remote", "player volume", "failed", "unknown"} {
+		if !strings.Contains(trace, action) {
+			t.Errorf("missing %s after restart and export: %s", action, trace)
+		}
+	}
+	if strings.Count(trace, "player state") != 2 {
+		t.Errorf("expected two transitions, no progress ticks: %s", trace)
+	}
+	for _, private := range []string{"123456789", "Private title", "invalid.example", "untrusted"} {
+		if strings.Contains(trace, private) {
+			t.Fatalf("private player data in export: %s", trace)
+		}
+	}
+}
+
+func TestPlayerVolumeDragCannotStarveTransport(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	logs := newClientLogging(filepath.Join(t.TempDir(), "desktop.jsonl"))
+	defer logs.Close()
+	p := appui.NewPlayback(true)
+	a := &App{view: &appui.App{Player: p}, log: logs.Logger}
+	s := &session{commands: make(chan listening.Command, 1), volume: make(chan float64, 1), preferences: make(chan playeripc.AudioPreferences, 1)}
+	a.player.session = s
+	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
+	for i := range 101 {
+		a.sendPlayer("volume", float64(i)/100)
+		a.configurePlayer(playeripc.AudioPreferences{SoundCheck: i == 100})
+		if i == 50 {
+			a.mediaCommand(mygo.MediaNext, 0)
+		}
+	}
+	select {
+	case c := <-s.commands:
+		if c.Action != "next" {
+			t.Fatalf("drag displaced Next with %v", c)
+		}
+	default:
+		t.Fatal("lost Next")
+	}
+	select {
+	case got := <-s.preferences:
+		if !got.SoundCheck {
+			t.Error("sent an obsolete configuration after a burst of edits")
+		}
+	default:
+		t.Fatal("lost the last configuration")
+	}
+	select {
+	case got := <-s.volume:
+		if got != 1 {
+			t.Errorf("last level %v", got)
+		}
+	default:
+		t.Fatal("lost the last volume")
+	}
+}
+
+// This test publishes to the process-wide Now Playing module.
+func TestRemoteToggleDuringLoad(t *testing.T) {
+	defer mygo.NowPlaying.Clear()
+	logs := newClientLogging(filepath.Join(t.TempDir(), "desktop.jsonl"))
+	defer logs.Close()
+	p := appui.NewPlayback(true)
+	a := &App{view: &appui.App{Player: p}, log: logs.Logger}
+	a.player.session = &session{commands: make(chan listening.Command, 2)}
+	a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
+	defer a.player.off()
+	p.Send = a.sendPlayer
+	p.Begin([]listening.Track{{ID: "1", Title: "First", Duration: time.Minute}, {ID: "2"}}, listening.Start{})
+	updateMedia(p, listening.Status{}, p.State.Peek())
+	check := func(want mygo.PlaybackState) {
+		t.Helper()
+		info, ok := mygo.NowPlaying.Info()
+		if !ok || info.State != want || info.Duration != time.Minute || info.Commands&mygo.MediaNext == 0 {
+			t.Fatalf("Now Playing while loading = %+v, want state %v with duration and Next", info, want)
+		}
+	}
+	check(mygo.PlaybackPlaying)
+	a.mediaCommand(mygo.MediaPause, 0)
+	check(mygo.PlaybackPaused)
+	a.mediaCommand(mygo.MediaPlay, 0)
+	check(mygo.PlaybackPlaying)
+}
