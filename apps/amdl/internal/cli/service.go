@@ -155,7 +155,7 @@ func serviceInstallCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				return err
 			}
 		}
-		exe, err := os.Executable()
+		exe, err := e.Executable()
 		if err != nil {
 			return err
 		}
@@ -170,7 +170,8 @@ func serviceInstallCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if specAddr == "" {
 			specAddr = "127.0.0.1:<port>"
 		}
-		spec := service.Spec{Exe: exe, Args: []string{"serve", "--local", "--background", "--listen", specAddr}, Log: dirs.LogPath()}
+		serviceArgs := append(slices.Clone(e.ExePrefixArgs), "serve", "--local", "--background", "--listen", specAddr)
+		spec := service.Spec{Exe: exe, Args: serviceArgs, Log: dirs.LogPath()}
 		if u, err := user.Current(); err == nil {
 			spec.User = u.Username
 		}

@@ -35,6 +35,13 @@ type IO struct {
 	// without one, a terminal is never asked for a password or code.
 	ReadSecret func(ctx context.Context) (string, error)
 	Getenv     func(string) string
+	// Executable resolves the command path written into service units and MCP
+	// setup snippets. When nil, os.Executable is used.
+	Executable func() (string, error)
+	// ExePrefixArgs are prepended before subcommands when Executable points at
+	// a multi-call desktop binary rather than a standalone amdl binary or amdl
+	// symlink (for example []string{"--cli"}).
+	ExePrefixArgs []string
 }
 
 // env is one command's run: its IO, the global flags and the server.
@@ -77,6 +84,9 @@ var discard io.Writer = io.Discard
 func Run(ctx context.Context, args []string, io IO) int {
 	if io.Getenv == nil {
 		io.Getenv = os.Getenv
+	}
+	if io.Executable == nil {
+		io.Executable = os.Executable
 	}
 	cmds := commands()
 	if len(args) == 0 && io.InTTY && io.OutTTY {

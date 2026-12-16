@@ -240,6 +240,18 @@ DESKTOP_PLATFORMS ?= $(shell $(GO) env GOOS)/$(shell $(GO) env GOARCH)
 DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
 
 desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine) into apps/desktop/build/
+	@rm -rf apps/desktop/resources/windows-*
+	@for p in $$(printf '%s' '$(DESKTOP_PLATFORMS)' | tr ',' ' '); do \
+		case "$$p" in \
+			windows/*) \
+				arch="$${p#windows/}"; \
+				mkdir -p "apps/desktop/resources/windows-$$arch/bin"; \
+				echo "desktop: building Windows CLI stub (windows/$$arch)"; \
+				CGO_ENABLED=0 GOOS=windows GOARCH="$$arch" $(GO) build -trimpath -ldflags "-s -w" \
+					-o "apps/desktop/resources/windows-$$arch/bin/amdl.exe" ./apps/desktop/cmd/amdl-stub || exit 1; \
+				;; \
+		esac; \
+	done
 	$(DESKTOP_MYGO) -platform $(DESKTOP_PLATFORMS)
 
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/

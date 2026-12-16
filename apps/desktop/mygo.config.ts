@@ -105,6 +105,7 @@ export function buildConfig(
       // Programs\amdl, as Windows ignores case: its installer would replace
       // amdl.exe and its uninstaller remove the folder.
       installDirName: "AMDL Desktop",
+      installerInclude: "windows/installer.nsh",
     },
   };
 }

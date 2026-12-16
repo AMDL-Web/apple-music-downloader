@@ -16,6 +16,7 @@ data/
 /dist/
 # make desktop and make desktop-web output.
 /apps/desktop/build/
+/apps/desktop/resources/
 # make tui-web output.
 /apps/amdl/build/
 # node apps/site/build.mjs output.

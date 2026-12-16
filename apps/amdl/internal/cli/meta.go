@@ -2,7 +2,6 @@ package cli
 
 import (
 	"flag"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -247,11 +246,11 @@ func cliSetupCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if len(args) > 0 {
 			return usageErr("usage: amdl cli setup [--server name|url]")
 		}
-		exe, err := os.Executable()
+		exe, err := e.Executable()
 		if err != nil {
 			exe = "amdl"
 		}
-		mcpArgs := []string{"mcp"}
+		mcpArgs := append(slices.Clone(e.ExePrefixArgs), "mcp")
 		server, hint := e.mcpServer()
 		if server != "" {
 			mcpArgs = append(mcpArgs, "--server", server)
