@@ -287,7 +287,7 @@ func (s *Server) ruleSamples(ctx context.Context, albumID string, limit int) ([]
 			AlbumTrackCount: row.AlbumTrackCount, DiscNumber: row.DiscNumber, DiscCount: row.DiscCount,
 			Title: row.Title, Artist: row.Artist, Album: row.Album, AlbumArtist: row.AlbumArtist,
 			Genre: row.Genre, ReleaseDate: row.ReleaseDate, UPC: row.UPC, ISRC: row.ISRC,
-			ContentRating: row.ContentRating, HasLyrics: row.HasLyrics, Codec: row.Codec,
+			HasLyrics: row.HasLyrics, Codec: row.Codec,
 			Quality: row.Quality, BitDepth: row.BitDepth, SampleRate: row.SampleRate,
 		}))
 	}

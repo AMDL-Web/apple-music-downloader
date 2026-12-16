@@ -37,7 +37,7 @@ func TestListRuleSamples(t *testing.T) {
 	}
 	r := rows[0]
 	if r.TrackCount != 2 || r.DiscCount != 2 || r.AlbumTrackCount != 3 ||
-		r.UPC != "0123" || !r.HasLyrics || r.ArtistID != "77" || r.ISRC != "A1" || r.ContentRating != "clean" ||
+		r.UPC != "0123" || !r.HasLyrics || r.ArtistID != "77" || r.ISRC != "A1" ||
 		r.Codec != "flac" || r.Quality != "Hi-Res" || r.BitDepth != 24 || r.SampleRate != 96000 {
 		t.Fatalf("sample: %+v", r)
 	}
