@@ -57,6 +57,8 @@ func TestCheckUsesOnlyExplicitTestInputs(t *testing.T) {
 	}
 	plain.Tests = []TestCase{
 		{Input: &TestInput{Sample: Sample{Title: "Clean"}}, Expect: Expectation{Matched: new(false), Tags: map[string]*string{"ROONTRACKTAG": nil}}},
+		{Input: &TestInput{Sample: Sample{ReleaseDate: "2020-06-12"}}, Expect: Expectation{Tags: map[string]*string{"DATE": new("2020-06-12"), "RELEASETIME": nil}}},
+		{Input: &TestInput{Sample: Sample{TrackReleaseDate: "2020-03-09"}}, Expect: Expectation{Tags: map[string]*string{"DATE": new("2020-03-09"), "RELEASETIME": new("2020-03-09")}}},
 		{Input: &TestInput{Sample: Sample{Title: "Damaged", ALACBroken: "result=damaged; frames=123"}}, Expect: Expectation{Matched: new(true), Tags: map[string]*string{"ROONTRACKTAG": new("ALAC Broken")}}},
 	}
 	r, err := Check(plain)

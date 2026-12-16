@@ -602,7 +602,9 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	in.AlbumArtist = defaultIfEmpty(in.AlbumArtist, "Artist Name")
 	in.Genre = defaultIfEmpty(in.Genre, "Pop")
 	in.AlbumID = defaultIfEmpty(in.AlbumID, "1440857781")
-	in.ReleaseDate = defaultIfEmpty(in.ReleaseDate, "2026-04-12")
+	if in.ReleaseDate == "" && in.TrackReleaseDate == "" {
+		in.ReleaseDate, in.TrackReleaseDate = "2026-04-12", "2026-04-12"
+	}
 	in.RecordLabel = defaultIfEmpty(in.RecordLabel, "Example Records")
 	in.ISRC = defaultIfEmpty(in.ISRC, "USUM72600001")
 	in.UPC = defaultIfEmpty(in.UPC, "00602465000001")
@@ -642,7 +644,9 @@ func (pipeline *Pipeline) evaluate(in PreviewInput) PreviewResult {
 	if alacFormat == "" && in.BitDepth > 0 && in.SampleRate > 0 {
 		alacFormat = fmt.Sprintf("%d/%d", in.BitDepth, in.SampleRate)
 	}
-	trackDate := defaultIfEmpty(in.TrackReleaseDate, in.ReleaseDate)
+	// As in the downloader, DATE may fall back to the track date, but
+	// RELEASETIME must never inherit a date from the album.
+	trackDate := in.TrackReleaseDate
 	ctx := TagContext{
 		Raw: raw, Transformed: raw, BitDepth: in.BitDepth, SampleRate: in.SampleRate, Composer: in.Composer,
 		ReleaseDate: defaultIfEmpty(in.ReleaseDate, trackDate), RecordLabel: in.RecordLabel, ISRC: in.ISRC, UPC: in.UPC, Copyright: in.Copyright,

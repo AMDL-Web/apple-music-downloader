@@ -25,7 +25,7 @@ func TestLegacyRowsRoundTripThroughPortableRules(t *testing.T) {
 			Sample{Artists: []string{"A", "B"}, AlbumArtists: []string{"M", "N"}, Album: "D"}, map[string]string{"ARTIST": "A; B", "ALBUMARTIST": "M N"}, "M N/D"},
 		{"if-empty", `"processor":"map_tag","params":{"source":"static","static_value":"{artist}","target_key":"LABEL","overwrite":"if_empty"}`,
 			Sample{RecordLabel: "Original"}, map[string]string{"LABEL": "Original"}, ""},
-		{"static", `"processor":"map_tag","params":{"source":"static","static_value":"{artist}","target_key":"LABEL","overwrite":"always"}`,
+		{"static", `"processor":"map_tag","params":{"source":"static","static_value":"  {artist}  ","target_key":"LABEL","overwrite":"always"}`,
 			Sample{Artist: "You", RecordLabel: "Original"}, map[string]string{"LABEL": "{artist}"}, ""},
 		{"dates", `"processor":"format_date_tag","params":{"format":"YYYY"},"actions":[{"processor":"map_tag","params":{"source":"release_time"}},{"processor":"map_tag","params":{"source":"date","target_key":"YEAR"}}]`,
 			Sample{ReleaseDate: "2020-12-14", TrackReleaseDate: "2019-04-05"}, map[string]string{"DATE": "2020", "ORIGINALDATE": "2019-04-05", "YEAR": "2020"}, ""},

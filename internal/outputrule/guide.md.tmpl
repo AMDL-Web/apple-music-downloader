@@ -145,8 +145,9 @@ rules, interactive demo track or local preferences are read.
 
 - Provide `artist` and `album_artist` for exact source display strings,
   `artists` and `album_artists` for the structured credits. Supply both kinds
-  to verify a join. `release_date` is the album date and `track_release_date`
-  can override the track's RELEASETIME. Use `alac_broken` only for an actual
+  to verify a join. DATE uses `release_date` (album) and falls back to
+  `track_release_date`. RELEASETIME uses only `track_release_date` and is
+  absent if omitted. Use `alac_broken` only for an actual
   damaged-ALAC example. For a clean example omit it.
 - The relative library template defaults to `@PATH@` with song and disc
   positions starting at 1. Supply `library_path_format` to test a different
