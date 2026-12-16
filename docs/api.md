@@ -1241,3 +1241,23 @@ rows read are cached, nothing is removed for it, the sync stays `ok` and finishe
 lists, and `last_sync.capped` names the list (`songs`, or `playlist_tracks:{library id}`).
 In search, a capped kind marks only the hits it has cached as `in_apple_library: true`; it
 never claims `false`, since a hit may sit past the cap.
+
+## Player
+
+The `/api/v1/player/*` routes form the thin playback control plane backing
+desktop **Remote server** mode and the browser Beta WASM console (`/wasm/`).
+They are registered in [`internal/api/openapi.yaml`](../internal/api/openapi.yaml)
+and intentionally omitted from CLI and MCP capabilities. When playback is not
+enabled on a server instance, every route below returns
+`503 feature_unavailable`.
+
+| Method & path | Purpose |
+| --- | --- |
+| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into either a short-lived local download token (`mode: "local"`, ALAC / FLAC / AAC with ReplayGain or Sound Check loudness) or a direct Apple Music HLS manifest + FairPlay key material (`mode: "direct"`). Respects `level`, `policy`, `atmos`, `prefer_remote`, `ahead`, and `refresh` with automatic fallback between direct streaming and local downloads. |
+| `GET /api/v1/player/audio/{token}` | Stream a resolved local audio file (`audio/mp4` or `audio/flac`) with full HTTP `Range` (`206 Partial Content`) support. Tokens expire after 30 minutes and are capped per server instance. |
+| `GET /api/v1/player/proxy/{token}?url=…` | Optional fallback proxy strictly allowlisted to URLs from the resolved manifest, used only when direct client-to-CDN fetch fails. |
+| `GET /api/v1/player/songs/{song_id}/lyrics` | Return parsed timed lyrics (`?lang=` optional), preferring adjacent local `.ttml` / `.lrc` files before falling back to the catalog. |
+| `GET /api/v1/player/songs/{song_id}/credits` | Resolve clickable catalog artist and album links for a song (`?storefront=` optional). |
+| `GET /api/v1/player/songs/{song_id}/motion` | Resolve the animated cover HLS master URL for a song (`?storefront=` optional). |
+| `POST /api/v1/player/activity` | Record an opt-in Apple Music listening history event (`kind`: `start`, `end`, or `seek`). |
+| `DELETE /api/v1/player/activity` | Revoke queued listening history reports when the user turns off listening history. |

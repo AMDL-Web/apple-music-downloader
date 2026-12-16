@@ -157,10 +157,11 @@ Windows installer where NSIS is installed.
 
 ### Optional desktop player
 
-The desktop player is optional. In **This computer** mode, choose
+The desktop player is optional. In **This computer** or **Remote server** mode, choose
 **Settings › Playback › Install player**. Once installed, the player updates
 automatically when you launch a new version of AMDL. If you leave it
-uninstalled, AMDL skips the download.
+uninstalled, AMDL skips the download. In the browser Beta WASM console (`/wasm/`),
+playback is built in and needs no separate install.
 
 AMDL verifies the player against the SHA-256 embedded in the desktop app
 before replacing or launching it. If the download fails, the old file stays
@@ -189,7 +190,7 @@ music continues. Links use Apple Music catalog IDs in the song’s storefront.
 When an ID is unavailable, the name stays plain text. Use **Space** or the
 system media keys to control playback and **Esc** to return to browsing.
 The badge below the timeline shows the playing file’s bit depth and sample
-rate for ALAC, or the encoded bitrate for AAC when available. Select the badge
+rate for ALAC and FLAC, or the encoded bitrate for AAC when available. Select the badge
 to see the quality details or open **Audio Quality Settings**. The download
 icon appears only in the details for a copy from your library.
 
@@ -206,9 +207,12 @@ icon appears only in the details for a copy from your library.
   open it. On macOS, matching the device sample rate to the song can
   briefly interrupt other audio.
 - New queues use gapless playback or a 3, 6 or 9 second crossfade.
-- The streaming cache defaults to 512 MiB. Clearing it leaves downloaded
-  songs intact. If a song is playing, AMDL removes the active session’s
-  lookup files when that queue closes.
+- In **Remote server** mode and the browser Beta WASM console, choose whether
+  playback prefers direct Apple Music streaming or downloads stored on the
+  server (with automatic fallback between the two).
+- The streaming cache defaults to 512 MiB in the native desktop player. Clearing
+  it leaves downloaded songs intact. If a song is playing, AMDL removes the
+  active session’s lookup files when that queue closes.
 
 The player follows the global animated artwork setting.
 
@@ -216,17 +220,24 @@ For troubleshooting, the desktop diagnostics export includes playback
 state changes, media commands and failure categories in `desktop.log`.
 Player events omit track titles, catalog IDs, file paths and stream URLs.
 
-Completed ALAC and AAC M4A downloads play without signing in. If no playable copy is
-available (including FLAC or Atmos-only downloads), playback uses an eligible
-local Apple Music subscription and a separate cache for each account.
+Completed ALAC, FLAC, and AAC downloads play without signing in. If no playable copy is
+available (such as Atmos-only downloads), playback uses an eligible Apple Music
+subscription and a separate cache for each account.
 AMDL reuses the audio information that browsing already returned. It
 starts a streaming session only when playback needs it and follows the
 same media CDN selection as downloads. Changing the active account,
-signing out or restarting the embedded backend closes the session.
+signing out or restarting the backend closes the session.
 Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback.
-Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog. The player
-does not add any routes to `amdl serve` and is unavailable in remote or
-shared-backend mode, the browser, CLI, and demo.
+Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog.
+
+For **Remote server** mode and the browser Beta WASM console (`/wasm/`),
+`amdl serve` exposes the `/api/v1/player/*` control-plane routes (see
+[docs/api.md](api.md#player)) for stream resolution, Range-enabled serving of
+completed local downloads, lyrics, song credits, motion artwork, and opt-in
+listening history. Online audio bytes are fetched directly from Apple’s CDN and
+decrypted on the client; `amdl serve` relays upstream audio only through an
+allowlisted fallback proxy when a direct CDN fetch fails. Playback is not
+available in the Preact `/console/`, CLI, or demo.
 
 For an isolated development build, install the component manually:
 
