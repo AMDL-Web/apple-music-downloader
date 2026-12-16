@@ -62,28 +62,35 @@ func (a *App) qualityBadge() {
 				open.Set(false)
 			}
 		})
-		ui.PopoverBase(trigger, open, func(panel ui.Element) {
-			panel.Style(s.MinWidth(200), s.Padding(22, 16, 18, 16), s.Align(s.Center), s.Radius(21),
+		ui.PopoverBase(trigger, open, func(ui.Element) {
+			// Popover roots retire direct children without an exit immediately.
+			// Keep the glass and its contents in one fading subtree.
+			ui.Column().Style(s.MinWidth(200), s.Padding(22, 16, 18, 16), s.Align(s.Center), s.Radius(21),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, .23)}), a.fadePresence()).
-				Material(glass.Glass{Tint: s.Hex("#28304a").Alpha(.60)})
-			ui.Icon(qualityWave).Style(s.Width(60), s.Height(30), s.TextColor(deckWhite))
-			ui.Text(qualityTitle(b.qualityKey, b.level)).Style(s.MarginTop(11), s.FontSize(17), s.FontWeight(700), s.TextColor(deckWhite), s.SingleLine(true))
-			ui.Row().Style(s.MarginTop(5), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(deckWhite.Alpha(.88)), s.SingleLine(true))
-				if b.local {
-					ui.Icon(icDownloaded).Label(locales.PlayerLocal()).Style(s.FontSize(15), s.TextColor(deckWhite))
+				Material(glass.Glass{Tint: s.Hex("#28304a").Alpha(.60)}).Children(func() {
+				if b.codec == "alac" {
+					ui.Icon(qualityWave).Style(s.Width(60), s.Height(30), s.TextColor(deckWhite))
+				} else {
+					ui.Icon(icVolume).Style(s.FontSize(30), s.TextColor(deckWhite))
 				}
-			})
-			label := locales.PlayerQualitySettings()
-			ui.ButtonBase().Key("player-quality-settings").Label(label).OnClick(func() {
-				open.Set(false)
-				p.expanded.Set(false)
-				a.GoSettings("playback")
-			}).Style(s.MarginTop(16), s.Height(31), s.Padding(0, 15), s.Radius(16), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(s.Hex("#0878ed")), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.96)), ui.Animate(deckTouch)).
-				Children(func() {
-					ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
+				ui.Text(qualityTitle(b.qualityKey, b.level)).Style(s.MarginTop(11), s.FontSize(17), s.FontWeight(700), s.TextColor(deckWhite), s.SingleLine(true))
+				ui.Row().Style(s.MarginTop(5), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(deckWhite.Alpha(.88)), s.SingleLine(true))
+					if b.local {
+						ui.Icon(icDownloaded).Label(locales.PlayerLocal()).Style(s.FontSize(15), s.TextColor(deckWhite))
+					}
 				})
+				label := locales.PlayerQualitySettings()
+				ui.ButtonBase().Key("player-quality-settings").Label(label).OnClick(func() {
+					open.Set(false)
+					p.expanded.Set(false)
+					a.GoSettings("playback")
+				}).Style(s.MarginTop(16), s.Height(31), s.Padding(0, 15), s.Radius(16), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.Hex("#0878ed")), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(.96)), ui.Animate(deckTouch)).
+					Children(func() {
+						ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(deckWhite), s.SingleLine(true))
+					})
+			})
 		}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 20, EdgeMargin: 12})
 	})
 }
