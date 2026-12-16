@@ -45,7 +45,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 	// 2. Allowlist rules: packages whose internal/* imports are strictly bounded.
 	allowedInternal := map[string][]string{
 		"amdl/internal/hookpreset": nil,
-		"amdl/internal/outputrule": {"amdl/internal/pathformat"},
+		"amdl/internal/outputrule": {"amdl/internal/buildinfo", "amdl/internal/pathformat"},
 		"amdl/internal/format":     nil,
 		"amdl/internal/ids":        nil,
 		"amdl/internal/buildinfo":  nil,

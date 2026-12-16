@@ -549,7 +549,7 @@ func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
 			if len(b.outputRules) != 0 {
 				t.Fatal("empty default must not create a rule")
 			}
-			if err := b.store.UpsertOutputRule(t.Context(), "artist-separator", []byte(`{"id":"artist-separator","processor":"format_date_tag","enabled":true}`)); err != nil {
+			if err := b.store.UpsertOutputRule(t.Context(), "artist-separator", []byte(`{"id":"artist-separator","enabled":true,"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"(?s)^\\s*([0-9]{4}).*$","replacement":"$1","on_empty":"original"}}]}`)); err != nil {
 				t.Fatal(err)
 			}
 			if source == "sqlite" {
@@ -586,7 +586,7 @@ func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
 	}
 }
 
-func TestBootstrapLegacyRuleReadsLeaveStoredRowsIntact(t *testing.T) {
+func TestBootstrapRuleReadsLeaveStoredRowsIntact(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
@@ -594,7 +594,7 @@ func TestBootstrapLegacyRuleReadsLeaveStoredRowsIntact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const original = `{"id":"cleanup","name":"My album","enabled":false,"processor":"strip_album_suffix","params":{"suffixes":"single,ep"},"actions":[{"processor":"map_tag","params":{"source":"album_raw","target_key":"RAW"}}]}`
+	const original = `{"id":"cleanup","name":"My album","enabled":false,"actions":[{"processor":"text_replace","params":{"field":"album","apply_to":"both","match_mode":"regex","pattern":"([ \t]* - (Single|EP))+$","replacement":""}},{"processor":"set","params":{"field":"tag","tag_key":"RAW","template":"{album_raw}","mode":"if_empty"}}]}`
 	if err := b.store.UpsertOutputRule(t.Context(), "cleanup", []byte(original)); err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +610,7 @@ func TestBootstrapLegacyRuleReadsLeaveStoredRowsIntact(t *testing.T) {
 	}
 	rules := m.List().Rules
 	if len(rules) != 1 || rules[0].Enabled || len(rules[0].Actions) != 2 || rules[0].Actions[0].Processor != "text_replace" || rules[0].Actions[1].Params["template"] != "{album_raw}" {
-		t.Fatalf("converted rules: %+v", rules)
+		t.Fatalf("loaded rules: %+v", rules)
 	}
 	saved, err := b.store.LoadOutputRules(t.Context())
 	if err != nil || len(saved) != 1 || string(saved[0].RuleJSON) != original {

@@ -731,7 +731,7 @@ func TestPortableChecksMatchLibraryPathsAndFLACTags(t *testing.T) {
 		t.Fatalf("check: %v %s", err, report.ErrorText())
 	}
 	actual := report.Results[0].Actual
-	p, err := outputrule.Compile([]outputrule.Rule{report.Document.Rule("check", true)})
+	p, err := outputrule.Compile([]outputrule.Rule{report.Document.Rule("draft", true)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,5 +814,52 @@ func TestClassicTagForwardsRulesAndPaddingTogether(t *testing.T) {
 	}
 	if st, err := os.Stat(path); err != nil || st.Size() >= int64(len(raw)) {
 		t.Fatalf("Classic padding limit lost at tag boundary: %v %v", st, err)
+	}
+}
+
+// Verify the documented M4A container boundary: standard text tags (such as
+// COMPOSER) map to native iTunes atoms and delete cleanly via remove_tag,
+// while unmodeled keys (such as ORIGINALALBUM or COMMENT) write iTunes freeform
+// atoms rather than 4CC atoms such as ©cmt.
+func TestMP4TagContainerMappingContract(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.EmbedCover = false
+
+	pipeline, err := outputrule.Compile([]outputrule.Rule{{
+		ID:      "tags",
+		Enabled: true,
+		Actions: []outputrule.Action{
+			{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ORIGINALALBUM", "template": "{album_raw}"}},
+			{Processor: outputrule.ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "COMMENT", "template": "custom-note"}},
+			{Processor: outputrule.ProcessorRemoveTag, Params: map[string]string{"tag_key": "COMPOSER"}},
+		},
+	}})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "contract.m4a")
+	raw := metadataHeadSlotTestMP4(bytes.Repeat([]byte("audio"), 128), 32<<10)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	song := applemusic.Song{Name: "Track", AlbumName: "Album - EP", ComposerName: "Bach"}
+	if err := newMP4ProcessorWithRules(cfg, pipeline).writeMetadataWithOptions(t.Context(), path, song, "", nil, replayGainTags{}, tagRuleRuntime{codec: "alac"}, 0); err != nil {
+		t.Fatalf("writeMetadataWithOptions: %v", err)
+	}
+	got := readTestMP4Tags(t, path)
+	if got.Composer != "" {
+		t.Fatalf("remove_tag did not omit native COMPOSER atom: %q", got.Composer)
+	}
+	if got.Custom["ORIGINALALBUM"] != "Album - EP" || got.Custom["COMMENT"] != "custom-note" {
+		t.Fatalf("expected freeform atoms in Custom, got %+v", got.Custom)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("\xa9cmt")) {
+		t.Fatal("unexpected native ©cmt atom for freeform COMMENT key")
 	}
 }

@@ -39,7 +39,7 @@ func ValidateID(id string) error {
 		return InvalidError{fmt.Errorf("rule id %q must start with a letter or digit and contain only letters, digits, ., _, or - (max 64 chars)", id)}
 	}
 	switch strings.ToLower(id) {
-	case "catalog", "order", "preview":
+	case "catalog", "check", "order", "preview":
 		return InvalidError{fmt.Errorf("rule id %q is reserved", id)}
 	}
 	return nil
@@ -73,11 +73,6 @@ func compileRule(r Rule) (Rule, []compiledProcessor, error) {
 	steps := make([]compiledProcessor, 0, len(out.Actions))
 	hadTags := false
 	for i, a := range out.Actions {
-		a, err = upgradeAction(a)
-		if err != nil {
-			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/params/%w", i, err)}
-		}
-		out.Actions[i] = a
 		proc, ok := Find(a.Processor)
 		if !ok {
 			return Rule{}, nil, InvalidError{fmt.Errorf("/actions/%d/processor: unknown processor %q", i, a.Processor)}
@@ -322,6 +317,15 @@ type Store interface {
 // EncodeRule serializes r to JSON for persistence.
 func EncodeRule(r Rule) (json.RawMessage, error) {
 	return json.Marshal(r)
+}
+
+// DecodeRule reads a persisted output_rules row from SQLite.
+func DecodeRule(raw json.RawMessage) (Rule, error) {
+	var r Rule
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return Rule{}, err
+	}
+	return r, nil
 }
 
 // RulePatch updates a rule through PUT /api/v1/rules/{id}. Nil fields preserve

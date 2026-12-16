@@ -653,7 +653,13 @@ func (d *ruleSheet) draft() outputrule.Rule {
 
 func (a *App) freeRuleID(seed string) string {
 	base := strings.ReplaceAll(seed, "_", "-")
+	if base == "" {
+		base = "rule"
+	}
 	taken := func(id string) bool {
+		if outputrule.ValidateID(id) != nil {
+			return true
+		}
 		rs := a.Store.Server.Rules
 		return rs != nil && slices.ContainsFunc(rs.Rules, func(r client.Rule) bool { return r.ID == id })
 	}

@@ -154,7 +154,7 @@ func targetFields(extra ...Field) []Field {
 	return append([]Field{
 		{Key: "field", Label: "Target", Type: FieldChoice, Choices: []string{"album", "title", "artist", "album_artist", "genre", FieldTag}, Default: "album"},
 		{Key: "apply_to", Label: "Apply to", Type: FieldChoice, Choices: []string{ApplyBoth, ApplyTags, ApplyPaths}, Default: ApplyBoth, ShowWhen: &ShowWhen{Key: "field", Value: FieldTag, Not: true}},
-		{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "COMMENT", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+		{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "ORIGINALALBUM", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
 	}, extra...)
 }
 
@@ -189,7 +189,7 @@ var All = []Processor{
 	},
 	{
 		ID: ProcessorRemoveTag, Name: "Remove tag", Description: "Explicitly omit a text tag from the file.", Kind: KindTags, Stage: StageTags,
-		Fields: []Field{{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "COMMENT"}}, compile: compileRemoveTag,
+		Fields: []Field{{Key: "tag_key", Label: "Tag key", Type: FieldText, Placeholder: "COMPOSER"}}, compile: compileRemoveTag,
 	},
 }
 

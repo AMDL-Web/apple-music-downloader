@@ -109,9 +109,16 @@ func TestDocumentRejectsAmbiguousInputs(t *testing.T) {
 	}
 	for _, raw := range []string{
 		ruleExample + "{}", "prefix\n" + ruleExample, "```json\n" + ruleExample + "\n```\n```json\n{}\n```", strings.Repeat(" ", MaxDocumentBytes) + ruleExample,
-		`{"version":1,"actions":[]}`, `{"version":1,"actions":[{"processor":"map_tag"}]}`,
-		`{"version":1,"actions":[{"processor":"write_tag"}],"tests":[{"input":{},"expect":{}}]}`,
-		`{"version":1,"actions":[{"processor":"write_tag"}],"tests":[{"input":{},"expect":{"tags":{"title":""}}}]}`,
+		`{"version":1,"actions":[]}`,
+		`{"version":1,"actions":[{"processor":"map_tag"}]}`,
+		`{"version":1,"actions":[{"processor":"write_tag","params":{"tag_key":"X","template":"v"}}]}`,
+		`{"version":1,"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}]}`,
+		`{"version":1,"actions":[{"processor":"artist_separator","params":{"separator":"; "}}]}`,
+		`{"version":1,"actions":[{"processor":"strip_album_suffix"}]}`,
+		`{"version":1,"actions":[{"processor":"tag_on_alac_damage"}]}`,
+		`{"version":1,"actions":[{"processor":"template","params":{"template":"{album}"}}]}`,
+		`{"version":1,"actions":[{"processor":"set","params":{"field":"tag","tag_key":"ORIGINALALBUM","template":"{album_raw}"}}],"tests":[{"input":{},"expect":{}}]}`,
+		`{"version":1,"actions":[{"processor":"set","params":{"field":"tag","tag_key":"ORIGINALALBUM","template":"{album_raw}"}}],"tests":[{"input":{},"expect":{"tags":{"title":""}}}]}`,
 	} {
 		if _, err := CheckDocument(raw); err == nil {
 			t.Errorf("accepted invalid document %.80q", raw)
@@ -121,7 +128,7 @@ func TestDocumentRejectsAmbiguousInputs(t *testing.T) {
 
 func TestCheckCannotPassMissingLowercaseTagWhenPresent(t *testing.T) {
 	t.Parallel()
-	r, err := CheckDocument(`{"version":1,"actions":[{"processor":"write_tag"}],"tests":[{"input":{"album":"A"},"expect":{"tags":{"originalalbum":null}}}]}`)
+	r, err := CheckDocument(`{"version":1,"actions":[{"processor":"set","params":{"field":"tag","tag_key":"ORIGINALALBUM","template":"{album_raw}"}}],"tests":[{"input":{"album":"A"},"expect":{"tags":{"originalalbum":null}}}]}`)
 	if err != nil || r.Verified || len(r.Results[0].Differences) != 1 {
 		t.Fatalf("case alias hid existing tag: %v %s", err, r.ErrorText())
 	}
@@ -216,14 +223,16 @@ func TestProcessingRuleReplacementBoundAndUnmatchedText(t *testing.T) {
 	}
 }
 
-func TestLegacyDocumentAtOriginalByteLimitSurvivesUpgrade(t *testing.T) {
+func TestDocumentAtByteLimitRoundTrips(t *testing.T) {
 	t.Parallel()
-	d := Document{Version: 1, Name: "Legacy", Match: "all", Conditions: []Condition{{Field: "album", Op: "eq", Value: "x"}}}
-	for range 32 {
-		d.Actions = append(d.Actions, Action{Processor: "format_date_tag", Params: map[string]string{"format": "YYYY-MM-DD"}})
+	d := Document{
+		Version:    1,
+		Name:       "MaxSize",
+		Match:      "all",
+		Conditions: []Condition{{Field: "album", Op: "eq", Value: "x"}},
+		Actions:    []Action{dateAction(yearPattern)},
 	}
-	const oldLimit = 128 << 10
-	d.Conditions[0].Value = strings.Repeat("x", oldLimit-len(d.JSON()))
+	d.Conditions[0].Value = strings.Repeat("x", MaxDocumentBytes-len(d.JSON()))
 	report, err := CheckDocument(d.JSON())
 	if err != nil {
 		t.Fatal(err)
@@ -231,12 +240,43 @@ func TestLegacyDocumentAtOriginalByteLimitSurvivesUpgrade(t *testing.T) {
 	if again, err := CheckDocument(report.Document.JSON()); err != nil || !reflect.DeepEqual(report, again) {
 		t.Fatalf("normalized document cannot be imported again: %v", err)
 	}
-	manager, err := NewManager(nil, []Rule{d.Rule("legacy", true)})
+	manager, err := NewManager(nil, []Rule{report.Document.Rule("max-size", true)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if toggled, err := manager.Put(t.Context(), "legacy", RulePatch{Enabled: new(false)}); err != nil || toggled.Enabled {
-		t.Fatalf("toggle failed after upgrade: %v", err)
+	if toggled, err := manager.Put(t.Context(), "max-size", RulePatch{Enabled: new(false)}); err != nil || toggled.Enabled {
+		t.Fatalf("toggle failed: %v", err)
+	}
+}
+
+func TestValidateIDRejectsReservedEndpoints(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"catalog", "check", "CHECK", "order", "preview"} {
+		if err := ValidateID(id); err == nil {
+			t.Errorf("ValidateID(%q) accepted reserved endpoint id", id)
+		}
+	}
+	if err := ValidateID("check-album"); err != nil {
+		t.Errorf("ValidateID(check-album) rejected valid id: %v", err)
+	}
+}
+
+func TestGuideURLForVersion(t *testing.T) {
+	t.Parallel()
+	for version, want := range map[string]string{
+		"":                        guideRawBase + "refs/heads/main" + guideDocPath,
+		"dev":                     guideRawBase + "refs/heads/main" + guideDocPath,
+		"v0.0.0-ci":               guideRawBase + "refs/heads/main" + guideDocPath,
+		"v2.4.0-dirty":            guideRawBase + "refs/heads/main" + guideDocPath,
+		"v2.4.0-15-gb2e25aed":     guideRawBase + "refs/heads/main" + guideDocPath,
+		"v2.4.0-rc.1-2-g1234abcd": guideRawBase + "refs/heads/main" + guideDocPath,
+		"v2.5.0":                  guideRawBase + "refs/tags/v2.5.0" + guideDocPath,
+		"v2.5.0-rc.1":             guideRawBase + "refs/tags/v2.5.0-rc.1" + guideDocPath,
+		"v2.5.0-beta.2":           guideRawBase + "refs/tags/v2.5.0-beta.2" + guideDocPath,
+	} {
+		if got := guideURLForVersion(version); got != want {
+			t.Errorf("guideURLForVersion(%q) = %q, want %q", version, got, want)
+		}
 	}
 }
 

@@ -96,7 +96,7 @@ middle intact.
 - The required fields are `version` (integer 1) and `actions` (1–32).
   Optional fields are `name` (up to 80 characters), `match` (`all` by default
   or `any`), `conditions` (0–32) and `tests` (0–32). Keep the document under
-  144 KiB. Keys are case sensitive. Duplicate and unknown keys are errors.
+  128 KiB. Keys are case sensitive. Duplicate and unknown keys are errors.
 - Each condition has `field`, `op` and a string `value`. Omit the value for
   `empty` and `not_empty`. No conditions means always. Conditions read original
   values. Missing fields match only `empty`, even for `ne`.
@@ -159,6 +159,14 @@ middle intact.
   ASCII letters, digits, spaces, underscores or hyphens. The following
   keys and `REPLAYGAIN_` names are managed by AMDL and cannot be edited
   as text tags · `ALACBROKEN`, `ALBUMARTISTS`, `ALBUMID`, `ARTISTID`, `ARTISTS`, `COMPILATION`, `DISCNUMBER`, `DISCTOTAL`, `EXPLICIT`, `ITUNESADVISORY`, `ITUNESALBUMID`, `ITUNESARTISTID`, `ITUNESCATALOGID`, `LYRICS`, `MEDIA_TYPE`, `SONGID`, `TOTALDISCS`, `TOTALTRACKS`, `TRACKNUMBER`, `TRACKTOTAL`, `UNSYNCEDLYRICS`
+- Standard editable text tags (`TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST`,
+  `COMPOSER`, `GENRE`, `DATE`, `COPYRIGHT`, `PUBLISHER`, `TITLESORT`,
+  `ARTISTSORT`, `ALBUMSORT`, `ALBUMARTISTSORT`, `COMPOSERSORT`) map to standard
+  iTunes atoms in M4A and Vorbis Comments in FLAC. Every other editable tag key
+  (including `ISRC`, `UPC`, `LABEL`, `RELEASETIME`, `PERFORMER`, `ORIGINALALBUM`,
+  `ROONTRACKTAG`) writes a `----:com.apple.iTunes:<key>` freeform atom in M4A
+  and an uppercase Vorbis Comment in FLAC. Unmodeled MP4 4CC atoms such as
+  `©cmt` are not mapped from `COMMENT` and are not deleted by `remove_tag`.
 - A rule has no script execution, external lookups or direct filesystem access.
 
 ## Available actions

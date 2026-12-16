@@ -349,7 +349,7 @@ func pasteRule(t *testing.T, tt *ui.Tester, text string) {
 const duoRuleJSON = `{
   "version":1,
   "name":"Duo",
-  "actions":[{"processor":"artist_separator","params":{"separator":"; ","targets":"artist,album_artist","apply_to":"both"}}],
+  "actions":[{"processor":"join","params":{"field":"source","separator":"; ","targets":"artist,album_artist","apply_to":"both"}}],
   "tests":[{"name":"Duo","input":{"artist":"A & B","artists":["A","B"]},"expect":{"tags":{"ARTIST":"A; B"}}}]
 }`
 

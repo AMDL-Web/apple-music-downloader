@@ -4,17 +4,59 @@ import (
 	_ "embed"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/text/language"
+
+	"amdl/internal/buildinfo"
 )
 
 //go:generate go run ../../tools/ruleguide -out ../../docs
 
-// GuideURL can be pinned to the corresponding commit in a preview build.
-var GuideURL = "https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/processing-rules-ai.md"
+const (
+	guideRawBase = "https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/"
+	guideDocPath = "/docs/processing-rules-ai.md"
+)
+
+var (
+	releaseTagRe     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	describeOffsetRe = regexp.MustCompile(`-[0-9]+-g[0-9a-f]+$`)
+)
+
+// GuideURL can be overridden at build time with:
+//
+//	-ldflags "-X amdl/internal/outputrule.GuideURL=https://..."
+//
+// When left unset, init derives a raw GitHub URL pinned to the release tag in
+// buildinfo.Version, falling back to main for development builds.
+var GuideURL string
+
+func init() {
+	if strings.TrimSpace(GuideURL) == "" {
+		GuideURL = guideURLForVersion(buildinfo.Version)
+	}
+}
+
+func guideURLForVersion(version string) string {
+	v := strings.TrimSpace(version)
+	if isReleaseTag(v) {
+		return guideRawBase + "refs/tags/" + v + guideDocPath
+	}
+	return guideRawBase + "refs/heads/main" + guideDocPath
+}
+
+func isReleaseTag(v string) bool {
+	if !releaseTagRe.MatchString(v) {
+		return false
+	}
+	if strings.HasSuffix(v, "-dirty") || strings.HasSuffix(v, "-ci") || describeOffsetRe.MatchString(v) {
+		return false
+	}
+	return true
+}
 
 //go:embed guide.md.tmpl
 var guideTemplate string

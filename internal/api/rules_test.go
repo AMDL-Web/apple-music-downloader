@@ -90,15 +90,19 @@ func TestRulesRoutesAndContract(t *testing.T) {
 
 	// Create two rules.
 	doReq(http.MethodPut, "/api/v1/rules/strip-suffix", `{"actions":[{"processor":"text_replace","params":{"field":"album","match_mode":"regex","pattern":"( - (Single|EP))+$","replacement":"","apply_to":"both"}}]}`, http.StatusOK)
-	doReq(http.MethodPut, "/api/v1/rules/year-only", `{"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}]}`, http.StatusOK)
+	doReq(http.MethodPut, "/api/v1/rules/year-only", `{"actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"(?s)^\\s*([0-9]{4}).*$","replacement":"$1","on_empty":"original"}}]}`, http.StatusOK)
 
-	// Invalid processor -> 422 invalid_rule.
+	// Unknown or retired pre-release processor -> 422 invalid_rule.
 	doReq(http.MethodPut, "/api/v1/rules/bad", `{"actions":[{"processor":"nope"}]}`, http.StatusUnprocessableEntity)
-	// Reserved id -> 422 invalid_rule.
-	doReq(http.MethodPut, "/api/v1/rules/catalog", `{"actions":[{"processor":"format_date_tag"}]}`, http.StatusUnprocessableEntity)
+	doReq(http.MethodPut, "/api/v1/rules/bad", `{"actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}]}`, http.StatusUnprocessableEntity)
+	doReq(http.MethodPut, "/api/v1/rules/bad", `{"actions":[{"processor":"write_tag","params":{"tag_key":"ORIGINALALBUM","template":"{album_raw}"}}]}`, http.StatusUnprocessableEntity)
+	// Reserved ids -> 422 invalid_rule (PUT /rules/order routes to reorderRules).
+	for _, reserved := range []string{"catalog", "check", "preview"} {
+		doReq(http.MethodPut, "/api/v1/rules/"+reserved, `{"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}`, http.StatusUnprocessableEntity)
+	}
 
 	// Reject old request shapes, extra keys and trailing JSON.
-	doReq(http.MethodPut, "/api/v1/rules/bad", `{"processor":"format_date_tag"}`, http.StatusBadRequest)
+	doReq(http.MethodPut, "/api/v1/rules/bad", `{"processor":"remove_tag"}`, http.StatusBadRequest)
 	for _, body := range []string{
 		`{}`, `null`, `{"document":null}`, `{"document":{}}`, `{"document":"{}","save":true}`,
 		`{"document":"{}"} {}`, `{"Document":"{}"}`, `{"document":"{}","document":"{}"}`,
@@ -245,7 +249,9 @@ func TestRuleEditorRoundTrip(t *testing.T) {
 		sample.ReleaseDate = "2024-05-01"
 		sample.DraftRule = &client.Rule{
 			Enabled: true,
-			Actions: []outputrule.Action{{Processor: "format_date_tag", Params: map[string]string{"format": "YYYY"}}},
+			Actions: []outputrule.Action{{Processor: outputrule.ProcessorTextReplace, Params: map[string]string{
+				"field": "tag", "tag_key": "DATE", "match_mode": "regex", "pattern": `(?s)^\s*([0-9]{4}).*$`, "replacement": "$1", "on_empty": "original",
+			}}},
 		}
 		preview, err = c.PreviewRules(ctx, sample)
 		if err != nil || preview.AfterAlbumFolder != "Music/Set" || preview.AfterTags["GENRE"] != "" || preview.AfterTags["DATE"] != "2024" || preview.AfterTags["ARTIST"] != "A & B" || preview.AfterTags["ORIGINALARTIST"] != "" {
@@ -270,7 +276,7 @@ func TestRuleDocumentCheckAndImport(t *testing.T) {
 	t.Parallel()
 	testRuleBackends(t, func(t *testing.T, c *client.Client) {
 		ctx := t.Context()
-		doc := `{"version":1,"name":"Year","actions":[{"processor":"format_date_tag","params":{"format":"YYYY"}}],"tests":[{"name":"year","input":{"release_date":"2020-01-01"},"expect":{"matched":true,"tags":{"DATE":"2020","COMMENT":null}}}]}`
+		doc := `{"version":1,"name":"Year","actions":[{"processor":"text_replace","params":{"field":"tag","tag_key":"DATE","match_mode":"regex","pattern":"(?s)^\\s*([0-9]{4}).*$","replacement":"$1","on_empty":"original"}}],"tests":[{"name":"year","input":{"release_date":"2020-01-01"},"expect":{"matched":true,"tags":{"DATE":"2020","ORIGINALALBUM":null}}}]}`
 		bad := strings.Replace(doc, `"DATE":"2020"`, `"DATE":"2021"`, 1)
 		if _, err := c.CheckRule(ctx, strings.Replace(doc, "expect", "expext", 1)); client.ErrorCode(err) != "invalid_rule" {
 			t.Fatalf("unknown property: %v", err)
@@ -283,7 +289,7 @@ func TestRuleDocumentCheckAndImport(t *testing.T) {
 		if err != nil || !checked.Verified || len(checked.Results) != 1 || checked.Results[0].Actual.AfterTags["DATE"] != "2020" {
 			t.Fatalf("check: %+v, %v", checked, err)
 		}
-		for _, raw := range []string{bad, doc, `{"version":1,"actions":[{"processor":"format_date_tag"}]}`} {
+		for _, raw := range []string{bad, doc, `{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}`} {
 			local, err := outputrule.CheckDocument(raw)
 			if err != nil {
 				t.Fatal(err)

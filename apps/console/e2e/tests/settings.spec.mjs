@@ -609,7 +609,7 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   const sheet = page.getByRole('dialog');
   const copyPrompt = sheet.getByRole('button', { name: 'Copy AI prompt' });
   await copyPrompt.click();
-  await expect.poll(clipboard).toMatch(/JSON.*https:\/\/github\.com\/AMDL-Web\/apple-music-downloader\/blob\/[^\s]+\/docs\/processing-rules-ai\.md$/s);
+  await expect.poll(clipboard).toMatch(/JSON.*https:\/\/raw\.githubusercontent\.com\/AMDL-Web\/apple-music-downloader\/refs\/(heads|tags)\/[^\s]+\/docs\/processing-rules-ai\.md$/s);
   const prompt = await clipboard();
   const catalogPrompt = async (locale) => {
     const res = await page.request.get('/api/v1/rules/catalog', { headers: { 'Accept-Language': locale } });
@@ -627,7 +627,7 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   const errors = sheet.getByRole('button', { name: 'Copy errors' });
   const doc = {
     version: 1, name: 'Credits',
-    actions: [{ processor: 'artist_separator', params: { separator: ' + ', targets: 'artist', apply_to: 'tags' } }],
+    actions: [{ processor: 'join', params: { field: 'source', separator: ' + ', targets: 'artist', apply_to: 'tags' } }],
     tests: [{ name: 'Two artists', input: { artist: 'A & B', artists: ['A', 'B'] }, expect: { tags: { ARTIST: 'wrong' } } }],
   };
   await input.fill('{"version": 1,');
@@ -667,8 +667,7 @@ test('JSON import checks raw and fenced text, preserves tests and never writes u
   await page.getByRole('menuitem', { name: 'Copy JSON' }).click();
   await expect.poll(clipboard).toContain('Collaborators');
   const portable = JSON.parse(await clipboard());
-  // Old v1 text stays editable until the first change. Export is canonical.
-  expect(portable).toMatchObject({ ...doc, name: 'Collaborators', actions: [{ ...doc.actions[0], processor: 'join' }] });
+  expect(portable).toMatchObject({ ...doc, name: 'Collaborators' });
   expect(portable).not.toHaveProperty('id');
   expect(portable).not.toHaveProperty('enabled');
   await menu.click();
@@ -726,7 +725,7 @@ test('a late rule check cannot enable saving a newer invalid draft', async ({ pa
   await page.getByRole('dialog').getByRole('button', { name: 'Import JSON' }).click();
   const input = page.getByLabel('Rule JSON');
   const save = page.getByRole('button', { name: 'Add', exact: true });
-  await input.fill(JSON.stringify({ version: 1, name: 'Slow', actions: [{ processor: 'format_date_tag' }] }));
+  await input.fill(JSON.stringify({ version: 1, name: 'Slow', actions: [{ processor: 'remove_tag', params: { tag_key: 'COMPOSER' } }] }));
   await received;
   await input.fill('{');
   await expect(page.getByRole('button', { name: 'Copy errors' })).toBeVisible();

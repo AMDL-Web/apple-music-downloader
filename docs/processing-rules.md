@@ -149,14 +149,13 @@ first, then the album artist. A missing year skips the entire write. Use
 `{initial:ALBUM}` for the album title after output edits but before named
 tag changes. These tag references are available only in a named tag template.
 
-AMDL applies disabled tags last. Rules do not run commands or access external
-metadata services. Keep those integrations in [post-download hooks](../configs/hooks.example.yaml).
-
-Earlier development builds used separate actions for dates, artist
-separators, field templates and tag writes. Opening an old database leaves
-those rows untouched. Importing or exporting a v1 rule translates them
-into the same four operations. IDs, order, switches and tests stay intact
-when loading saved rules.
+AMDL applies disabled tags last. Standard editable text tags (`TITLE`, `ARTIST`,
+`ALBUM`, `ALBUMARTIST`, `COMPOSER`, `GENRE`, `DATE`, `COPYRIGHT`, `PUBLISHER`,
+and the five `*SORT` keys) map to native iTunes atoms in M4A and Vorbis Comments
+in FLAC; all other editable tag keys write `----:com.apple.iTunes:<key>`
+freeform atoms in M4A and uppercase Vorbis Comments in FLAC. Rules do not run
+commands or access external metadata services. Keep those integrations in
+[post-download hooks](../configs/hooks.example.yaml).
 
 ## API example
 

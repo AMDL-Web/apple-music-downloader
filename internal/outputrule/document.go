@@ -15,10 +15,8 @@ import (
 )
 
 const (
-	DocumentVersion = 1
-	// Leave room for all 32 compact legacy steps to be exported with explicit
-	// parameters, even when the old document already occupied 128 KiB.
-	MaxDocumentBytes = 144 << 10
+	DocumentVersion  = 1
+	MaxDocumentBytes = 128 << 10
 	maxTests         = 32
 	maxSampleNumber  = 1<<31 - 1
 )
@@ -206,7 +204,7 @@ func Check(d Document) (CheckResult, error) {
 	if len(d.Tests) > maxTests {
 		return CheckResult{}, InvalidError{fmt.Errorf("/tests: at most %d tests", maxTests)}
 	}
-	p, err := Compile([]Rule{d.Rule("check", true)})
+	p, err := Compile([]Rule{d.Rule("draft", true)})
 	if err != nil {
 		return CheckResult{}, err
 	}
