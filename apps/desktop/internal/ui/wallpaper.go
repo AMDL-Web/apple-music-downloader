@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -25,43 +27,73 @@ import (
 const (
 	wallpaperMaxSide   = 2560
 	wallpaperMaxBytes  = themes.MaxAssetBytes
-	wallpaperCacheKeep = 4
+	wallpaperCacheKeep = 8
+	wallpaperSmallSide = 256
 )
 
 var (
 	// wallpaperCrossfade blends smoothly between consecutive Album Glass covers
-	// (or custom wallpapers) inside one shared blur pass (zero double-blur cost).
+	// (or custom wallpapers) in full float32.
 	wallpaperCrossfade = ui.Animation{Duration: 460 * time.Millisecond, Ease: ui.EaseInOut}
 	// wallpaperReveal gently fades in the first wallpaper bitmap after async decode.
 	wallpaperReveal = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.EaseOut}
 
-	// wallpaperVeilShader blurs the wallpaper backdrop and mixes the dim veil in
-	// a single full-float32 pass with triangular Interleaved Gradient Noise
-	// dithering, eliminating 8-bit Mach banding on large blurred dark gradients.
-	wallpaperVeilShader = shader.MustCompile(`package main
+	// wallpaperBlur16Shader reconstructs 16-bit-per-channel (65,536-level)
+	// Gaussian-blurred RGB packed across hi/lo byte textures, performs bilinear
+	// filtering (in full float32 via MyGo's software/shader exact bilinear
+	// expansion, which is affine-linear across hi and lo), prev -> curr
+	// crossfade, and dim veil blending in float32, then applies half-level
+	// Interleaved Gradient Noise dithering anchored to physical pixels. This
+	// bypasses 8-bit intermediate blur surfaces entirely and eliminates
+	// concentric Mach banding across all displays and GPUs.
+	wallpaperBlur16Shader = shader.MustCompile(`package main
 
 var Veil vec4
+var Fade float
+var HasPrev float
+var PrevMap vec4
+var CurrMap vec4
 
 func Fragment(dst vec4, pos vec2) vec4 {
-	bg := backdropSample(pos)
-	c := mix(bg.rgb, Veil.rgb, Veil.a)
-	n1 := fract(52.982919 * fract(dot(dst.xy, vec2(0.06711056, 0.00583715))))
-	n2 := fract(52.982919 * fract(dot(dst.xy + vec2(5.588238, 13.17392), vec2(0.06711056, 0.00583715))))
-	d := (n1 - n2) / 255.0
-	return vec4(clamp(c + vec3(d), vec3(0), vec3(1)), 1)
+	uc := pos*CurrMap.xy + CurrMap.zw
+	col := (image2Sample(uc).rgb*256.0 + image3Sample(uc).rgb) / 257.0
+	if HasPrev > 0.5 && Fade < 0.999 {
+		up := pos*PrevMap.xy + PrevMap.zw
+		prev := (image0Sample(up).rgb*256.0 + image1Sample(up).rgb) / 257.0
+		col = mix(prev, col, Fade)
+	} else if HasPrev < 0.5 && Fade < 0.999 {
+		col = mix(Veil.rgb, col, Fade)
+	}
+	col = mix(col, Veil.rgb, Veil.a)
+	n := (fract(52.982919*fract(dot(dst.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0
+	return vec4(clamp(col+vec3(n), vec3(0), vec3(1)), 1)
 }
 `)
-	wallpaperVeilUniform = wallpaperVeilShader.Uniform("Veil")
+	wallpaperBlur16Veil    = wallpaperBlur16Shader.Uniform("Veil")
+	wallpaperBlur16Fade    = wallpaperBlur16Shader.Uniform("Fade")
+	wallpaperBlur16HasPrev = wallpaperBlur16Shader.Uniform("HasPrev")
+	wallpaperBlur16PrevMap = wallpaperBlur16Shader.Uniform("PrevMap")
+	wallpaperBlur16CurrMap = wallpaperBlur16Shader.Uniform("CurrMap")
 )
 
+type blur16Pair struct {
+	hi *ui.Bitmap
+	lo *ui.Bitmap
+}
+
 type wallpaperEntry struct {
-	bmp    *ui.Bitmap
-	err    string
-	loaded bool
+	bmp      *ui.Bitmap
+	small    []float32 // sw * sh * 3 RGB in [0, 1]
+	sw, sh   int
+	blurred  map[int]*blur16Pair // keyed by int(math.Round(blur * 2))
+	blurKeys []int
+	err      string
+	loaded   bool
 }
 
 // wallpaperCache asynchronously fetches, decodes, and caches custom background
-// image bitmaps (both backend /api/v1/themes/assets/* and direct http(s) URLs).
+// images and Album Glass cover bitmaps along with high-precision float32
+// thumbnails for zero-banding 16-bit Gaussian blur rendering.
 type wallpaperCache struct {
 	mu       sync.Mutex
 	entries  map[string]*wallpaperEntry
@@ -78,28 +110,31 @@ func newWallpaperCache() *wallpaperCache {
 	}
 }
 
-func (wc *wallpaperCache) get(url string, fetchFn func(context.Context, string) ([]byte, error), onReady func()) (*ui.Bitmap, string) {
-	url = strings.TrimSpace(url)
-	if url == "" {
+func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, string) ([]byte, error), fetchURL string, onReady func()) (*wallpaperEntry, string) {
+	key = strings.TrimSpace(key)
+	if key == "" {
 		return nil, ""
 	}
 	wc.mu.Lock()
-	if ent, ok := wc.entries[url]; ok {
+	if ent, ok := wc.entries[key]; ok {
 		wc.mu.Unlock()
-		return ent.bmp, ent.err
+		return ent, ent.err
 	}
-	if wc.inflight[url] {
+	if wc.inflight[key] {
 		wc.mu.Unlock()
 		return nil, ""
 	}
-	wc.inflight[url] = true
+	wc.inflight[key] = true
 	wc.mu.Unlock()
 
+	if fetchURL == "" {
+		fetchURL = key
+	}
 	go func() {
-		bmp, errMsg := wc.fetch(url, fetchFn)
+		ent := wc.fetch(fetchURL, fetchFn)
 		wc.mu.Lock()
-		delete(wc.inflight, url)
-		wc.putLocked(url, &wallpaperEntry{bmp: bmp, err: errMsg, loaded: true})
+		delete(wc.inflight, key)
+		wc.putLocked(key, ent)
 		wc.mu.Unlock()
 		if onReady != nil {
 			onReady()
@@ -108,15 +143,59 @@ func (wc *wallpaperCache) get(url string, fetchFn func(context.Context, string) 
 	return nil, ""
 }
 
+func (wc *wallpaperCache) get(url string, fetchFn func(context.Context, string) ([]byte, error), onReady func()) (*ui.Bitmap, string) {
+	ent, errMsg := wc.getEntry(url, fetchFn, url, onReady)
+	if ent == nil {
+		return nil, errMsg
+	}
+	return ent.bmp, errMsg
+}
+
 func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
-	bmp, err := decodeWallpaperBitmap(raw)
+	ent, err := decodeWallpaperEntry(raw)
 	if err != nil {
 		return nil, err
 	}
 	wc.mu.Lock()
-	wc.putLocked(key, &wallpaperEntry{bmp: bmp, loaded: true})
+	wc.putLocked(key, ent)
 	wc.mu.Unlock()
-	return bmp, nil
+	return ent.bmp, nil
+}
+
+func (wc *wallpaperCache) blurPair(ent *wallpaperEntry, blur float32) *blur16Pair {
+	if ent == nil || len(ent.small) == 0 || ent.sw <= 0 || ent.sh <= 0 || blur <= 0 {
+		return nil
+	}
+	bkey := int(math.Round(float64(blur) * 2))
+	if bkey < 1 {
+		bkey = 1
+	}
+	wc.mu.Lock()
+	if p := ent.blurred[bkey]; p != nil {
+		wc.mu.Unlock()
+		return p
+	}
+	wc.mu.Unlock()
+
+	pair := buildBlur16(ent.small, ent.sw, ent.sh, float32(bkey)/2)
+
+	wc.mu.Lock()
+	if ent.blurred == nil {
+		ent.blurred = map[int]*blur16Pair{}
+	}
+	if existing := ent.blurred[bkey]; existing != nil {
+		wc.mu.Unlock()
+		return existing
+	}
+	ent.blurred[bkey] = pair
+	ent.blurKeys = append(ent.blurKeys, bkey)
+	for len(ent.blurKeys) > 4 {
+		old := ent.blurKeys[0]
+		ent.blurKeys = ent.blurKeys[1:]
+		delete(ent.blurred, old)
+	}
+	wc.mu.Unlock()
+	return pair
 }
 
 func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
@@ -131,62 +210,228 @@ func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
 	}
 }
 
-func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error)) (*ui.Bitmap, string) {
+func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error)) *wallpaperEntry {
 	if fetchFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		raw, err := fetchFn(ctx, url)
 		cancel()
 		if err != nil {
-			return nil, err.Error()
+			return &wallpaperEntry{err: err.Error(), loaded: true}
 		}
-		bmp, err := decodeWallpaperBitmap(raw)
+		ent, err := decodeWallpaperEntry(raw)
 		if err != nil {
-			return nil, err.Error()
+			return &wallpaperEntry{err: err.Error(), loaded: true}
 		}
-		return bmp, ""
+		return ent
 	}
 	resp, err := wc.client.Get(url)
 	if err != nil {
-		return nil, err.Error()
+		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.Status
+		return &wallpaperEntry{err: resp.Status, loaded: true}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, wallpaperMaxBytes+1))
 	if err != nil {
-		return nil, err.Error()
+		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
 	if len(raw) > wallpaperMaxBytes {
-		return nil, "image exceeds 12 MiB limit"
+		return &wallpaperEntry{err: "image exceeds 12 MiB limit", loaded: true}
 	}
-	bmp, err := decodeWallpaperBitmap(raw)
+	ent, err := decodeWallpaperEntry(raw)
 	if err != nil {
-		return nil, err.Error()
+		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
-	return bmp, ""
+	return ent
 }
 
-func decodeWallpaperBitmap(raw []byte) (*ui.Bitmap, error) {
+func decodeWallpaperEntry(raw []byte) (*wallpaperEntry, error) {
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
+	full := img
 	if w > wallpaperMaxSide || h > wallpaperMaxSide {
-		if w >= h {
-			h = max(1, h*wallpaperMaxSide/w)
-			w = wallpaperMaxSide
-		} else {
-			w = max(1, w*wallpaperMaxSide/h)
-			h = wallpaperMaxSide
-		}
-		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		nw, nh := fitInside(w, h, wallpaperMaxSide)
+		dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 		draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
-		img = dst
+		full = dst
 	}
-	return ui.NewBitmap(img), nil
+	sw, sh := fitInside(w, h, wallpaperSmallSide)
+	smallRGBA := image.NewRGBA(image.Rect(0, 0, sw, sh))
+	draw.CatmullRom.Scale(smallRGBA, smallRGBA.Bounds(), img, b, draw.Src, nil)
+	small := make([]float32, sw*sh*3)
+	for y := range sh {
+		row := smallRGBA.Pix[y*smallRGBA.Stride:]
+		off := y * sw * 3
+		for x := range sw {
+			p := x * 4
+			o := off + x*3
+			small[o] = float32(row[p]) / 255
+			small[o+1] = float32(row[p+1]) / 255
+			small[o+2] = float32(row[p+2]) / 255
+		}
+	}
+	return &wallpaperEntry{
+		bmp:    ui.NewBitmap(full),
+		small:  small,
+		sw:     sw,
+		sh:     sh,
+		loaded: true,
+	}, nil
+}
+
+func fitInside(w, h, maxSide int) (int, int) {
+	if w <= maxSide && h <= maxSide {
+		return max(1, w), max(1, h)
+	}
+	if w >= h {
+		return maxSide, max(1, h*maxSide/w)
+	}
+	return max(1, w*maxSide/h), maxSide
+}
+
+// coverTexMap computes the Cover-fit affine map from rect DIP pos to texel
+// coordinates for imageNSample: u = pos*xy + zw.
+func coverTexMap(r ui.Rect, bmp *ui.Bitmap) [4]float32 {
+	if bmp == nil || r.W <= 0 || r.H <= 0 {
+		return [4]float32{1, 1, 0, 0}
+	}
+	sw, sh := bmp.Size()
+	if sw <= 0 || sh <= 0 {
+		return [4]float32{1, 1, 0, 0}
+	}
+	fsw, fsh := float32(sw), float32(sh)
+	scale := max(r.W/fsw, r.H/fsh)
+	if scale <= 0 {
+		return [4]float32{1, 1, 0, 0}
+	}
+	inv := 1 / scale
+	offX := (fsw*scale - r.W) * 0.5 * inv
+	offY := (fsh*scale - r.H) * 0.5 * inv
+	return [4]float32{inv, inv, offX, offY}
+}
+
+// buildBlur16 computes a true floating-point separable Gaussian blur on src
+// and packs each RGB channel at 16-bit precision (65,536 levels) into hi/lo
+// byte bitmaps for zero-banding reconstruction in wallpaperBlur16Shader.
+func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
+	work, gw, gh := src, w, h
+	// For large blur radii (>= 10 DIPs), downsample 2× in float32 once so
+	// Gaussian convolution stays sub-millisecond with identical visual smoothness.
+	if blurDIP >= 10 && max(gw, gh) > 128 {
+		nw, nh := max(1, gw/2), max(1, gh/2)
+		down := make([]float32, nw*nh*3)
+		for y := range nh {
+			y0 := y * 2
+			y1 := min(gh-1, y0+1)
+			for x := range nw {
+				x0 := x * 2
+				x1 := min(gw-1, x0+1)
+				i00 := (y0*gw + x0) * 3
+				i10 := (y0*gw + x1) * 3
+				i01 := (y1*gw + x0) * 3
+				i11 := (y1*gw + x1) * 3
+				o := (y*nw + x) * 3
+				down[o] = 0.25 * (work[i00] + work[i10] + work[i01] + work[i11])
+				down[o+1] = 0.25 * (work[i00+1] + work[i10+1] + work[i01+1] + work[i11+1])
+				down[o+2] = 0.25 * (work[i00+2] + work[i10+2] + work[i01+2] + work[i11+2])
+			}
+		}
+		work, gw, gh = down, nw, nh
+	}
+
+	sigma := float64(blurDIP) * float64(max(gw, gh)) / 1280.0
+	if sigma < 0.35 {
+		sigma = 0.35
+	}
+	rad := int(math.Ceil(3.0 * sigma))
+	if rad < 1 {
+		rad = 1
+	}
+	if rad > 48 {
+		rad = 48
+	}
+	kernel := make([]float32, 2*rad+1)
+	var ksum float64
+	inv2s2 := 1.0 / (2.0 * sigma * sigma)
+	for i := -rad; i <= rad; i++ {
+		v := math.Exp(-float64(i*i) * inv2s2)
+		kernel[i+rad] = float32(v)
+		ksum += v
+	}
+	invSum := float32(1.0 / ksum)
+	for i := range kernel {
+		kernel[i] *= invSum
+	}
+
+	// Horizontal separable pass (edge-clamped).
+	tmp := make([]float32, gw*gh*3)
+	for y := range gh {
+		rowOff := y * gw * 3
+		for x := range gw {
+			var r, g, b float32
+			for k := -rad; k <= rad; k++ {
+				sx := x + k
+				if sx < 0 {
+					sx = 0
+				} else if sx >= gw {
+					sx = gw - 1
+				}
+				wgt := kernel[k+rad]
+				o := rowOff + sx*3
+				r += work[o] * wgt
+				g += work[o+1] * wgt
+				b += work[o+2] * wgt
+			}
+			o := rowOff + x*3
+			tmp[o], tmp[o+1], tmp[o+2] = r, g, b
+		}
+	}
+
+	// Vertical separable pass (edge-clamped) + 16-bit packing into hi/lo bitmaps.
+	hiImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+	loImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+	pack := func(v float32) (uint8, uint8) {
+		if v <= 0 {
+			return 0, 0
+		}
+		if v >= 1 {
+			return 255, 255
+		}
+		q := uint16(math.Round(float64(v) * 65535.0))
+		return uint8(q >> 8), uint8(q & 0xff)
+	}
+	for y := range gh {
+		for x := range gw {
+			var r, g, b float32
+			for k := -rad; k <= rad; k++ {
+				sy := y + k
+				if sy < 0 {
+					sy = 0
+				} else if sy >= gh {
+					sy = gh - 1
+				}
+				wgt := kernel[k+rad]
+				o := (sy*gw + x) * 3
+				r += tmp[o] * wgt
+				g += tmp[o+1] * wgt
+				b += tmp[o+2] * wgt
+			}
+			rh, rl := pack(r)
+			ghb, gl := pack(g)
+			bh, bl := pack(b)
+			hiImg.SetRGBA(x, y, color.RGBA{R: rh, G: ghb, B: bh, A: 255})
+			loImg.SetRGBA(x, y, color.RGBA{R: rl, G: gl, B: bl, A: 255})
+		}
+	}
+	return &blur16Pair{
+		hi: ui.NewBitmap(hiImg),
+		lo: ui.NewBitmap(loImg),
+	}
 }
 
 // wallpaperURLFor resolves the image URL for th's custom image wallpaper.
@@ -266,7 +511,10 @@ func (a *App) currentWallpaperCoverTpl() string {
 }
 
 // wallpaperLayer paints the optional full-window custom wallpaper (or album
-// artwork backdrop) with GPU blur and ground tint veil beneath sidebar + main.
+// artwork backdrop) beneath sidebar + main. Blurred wallpapers use a true
+// 16-bit-per-channel float Gaussian blur + single-pass dithered shader so dark
+// slow gradients never exhibit 8-bit Mach banding; sharp wallpapers (blur == 0)
+// render directly as full-resolution ui.Images.
 func (a *App) wallpaperLayer() {
 	c := ui.Current()
 	if a.wallpapers == nil {
@@ -325,9 +573,6 @@ func (a *App) wallpaperLayer() {
 			return rk.Ground.Alpha(ThemeBackgroundDim(th, dark))
 		})
 
-		// Keep retained prev/curr ui.Images inside one shared blur layer so cover
-		// switches crossfade smoothly without double-blurring or blank flashes,
-		// while same-cover resolution upgrades (peekArt -> 600px) swap in place.
 		var (
 			heldRel     func()
 			prevHeldRel func()
@@ -339,6 +584,8 @@ func (a *App) wallpaperLayer() {
 		heldSigRef := ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
 		currImgSig := ui.NewSignal[ui.ImageSource](nil)
 		prevImgSig := ui.NewSignal[ui.ImageSource](nil)
+		currEntSig := ui.NewSignal[*wallpaperEntry](nil)
+		prevEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
 
 		releasePrevHold := func() {
@@ -365,24 +612,33 @@ func (a *App) wallpaperLayer() {
 			releasePrevHold()
 		})
 
-		presentImage := func(id wallID, img ui.ImageSource, initial bool) {
-			if img == nil {
+		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+			if img == nil && ent != nil {
+				img = ent.bmp
+			}
+			if img == nil && ent == nil {
 				return
 			}
 			if id == currID {
-				if currImgSig.Peek() != img {
+				if img != nil && currImgSig.Peek() != img {
 					currImgSig.Set(img)
+				}
+				if ent != nil && currEntSig.Peek() != ent {
+					currEntSig.Set(ent)
 				}
 				return
 			}
 			oldImg := currImgSig.Peek()
+			oldEnt := currEntSig.Peek()
 			oldID := currID
 			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
-			if initial || oldImg == nil {
+			if initial || (oldImg == nil && oldEnt == nil) {
 				currID = id
 				currImgSig.Set(img)
+				currEntSig.Set(ent)
 				prevID = wallID{}
 				prevImgSig.Set(nil)
+				prevEntSig.Set(nil)
 				releasePrevHold()
 				if initial || instant {
 					fadeAnim.Jump(1)
@@ -395,29 +651,35 @@ func (a *App) wallpaperLayer() {
 			if instant {
 				currID = id
 				currImgSig.Set(img)
+				currEntSig.Set(ent)
 				prevID = wallID{}
 				prevImgSig.Set(nil)
+				prevEntSig.Set(nil)
 				releasePrevHold()
 				fadeAnim.Jump(1)
 				return
 			}
 			p := fadeAnim.Peek()
-			if prevImgSig.Peek() != nil && id == prevID && p > 0 && p < 1 {
+			if (prevImgSig.Peek() != nil || prevEntSig.Peek() != nil) && id == prevID && p > 0 && p < 1 {
 				// Pixel-continuous reversal back to the outgoing cover mid-fade.
 				prevID = oldID
 				prevImgSig.Set(oldImg)
+				prevEntSig.Set(oldEnt)
 				currID = id
 				currImgSig.Set(img)
+				currEntSig.Set(ent)
 				fadeAnim.Jump(1 - p)
 				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 				return
 			}
-			if prevImgSig.Peek() == nil || p >= 0.5 {
+			if (prevImgSig.Peek() == nil && prevEntSig.Peek() == nil) || p >= 0.5 {
 				prevID = oldID
 				prevImgSig.Set(oldImg)
+				prevEntSig.Set(oldEnt)
 			}
 			currID = id
 			currImgSig.Set(img)
+			currEntSig.Set(ent)
 			fadeAnim.Jump(0)
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 		}
@@ -425,9 +687,10 @@ func (a *App) wallpaperLayer() {
 		ui.Watch(fadeAnim.Settled, func(settled, _ bool) {
 			if settled && fadeAnim.Peek() >= 0.999 {
 				releasePrevHold()
-				if prevImgSig.Peek() != nil {
+				if prevImgSig.Peek() != nil || prevEntSig.Peek() != nil {
 					prevID = wallID{}
 					prevImgSig.Set(nil)
+					prevEntSig.Set(nil)
 				}
 			}
 		})
@@ -446,6 +709,8 @@ func (a *App) wallpaperLayer() {
 					currID, prevID = wallID{}, wallID{}
 					currImgSig.Set(nil)
 					prevImgSig.Set(nil)
+					currEntSig.Set(nil)
+					prevEntSig.Set(nil)
 					fadeAnim.Jump(1)
 					return
 				}
@@ -455,19 +720,19 @@ func (a *App) wallpaperLayer() {
 					fetchFn = cl.FetchThemeAssetBytes
 				}
 				u := t.url
-				bmp, _ := a.wallpapers.get(u, fetchFn, func() {
+				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, func() {
 					c.Post(func() {
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
-							if ready, _ := a.wallpapers.get(u, nil, nil); ready != nil {
-								presentImage(wallID{mode: cur.mode, key: cur.key}, ready, false)
+							if ready, _ := a.wallpapers.getEntry(u, nil, u, nil); ready != nil && ready.bmp != nil {
+								present(wallID{mode: cur.mode, key: cur.key}, ready.bmp, ready, false)
 							}
 						}
 						bumpSignal(a.sig.revWallpaper)
 					})
 				})
-				if bmp != nil {
-					presentImage(id, bmp, initial)
+				if ent != nil && ent.bmp != nil {
+					present(id, ent.bmp, ent, initial)
 				}
 			case "album":
 				if t.url == "" {
@@ -475,22 +740,50 @@ func (a *App) wallpaperLayer() {
 					return
 				}
 				releaseActiveHold(true)
+				// Populate the high-precision float thumbnail cache for zero-banding
+				// 16-bit Gaussian blur rendering via a.Art's disk/HTTP transport.
+				cacheKey := "album:" + t.key
+				tpl := t.url
+				artCache := a.Art
+				var albumFetch func(context.Context, string) ([]byte, error)
+				if artCache != nil {
+					albumFetch = func(ctx context.Context, _ string) ([]byte, error) {
+						return artCache.FetchBytes(ctx, tpl, 256)
+					}
+				}
+				ent, _ := a.wallpapers.getEntry(cacheKey, albumFetch, tpl, func() {
+					c.Post(func() {
+						cur := ui.Untrack(targetMemo.Get)
+						if cur.mode == "album" && cur.key == t.key {
+							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, nil); ready != nil && ready.bmp != nil {
+								present(wallID{mode: cur.mode, key: cur.key}, ready.bmp, ready, false)
+							}
+						}
+					})
+				})
+				// Also retain the 600px artwork handle for sharp (blur == 0) Album Glass.
 				sig, rel := a.holdArt(t.url, 600)
 				heldSig, heldRel = sig, rel
 				heldSigRef.Set(sig)
+				var sharp ui.ImageSource
 				if sig != nil {
-					if src := sig.Peek(); src != nil {
-						presentImage(id, src, initial)
-						return
+					sharp = sig.Peek()
+				}
+				if sharp == nil {
+					for _, px := range []int{600, 480, heroCover * 2, 300, 160, 88} {
+						if src := a.peekArt(t.url, px); src != nil {
+							sharp = src
+							break
+						}
 					}
 				}
-				// Prefer any already-decoded size of this cover on frame 0 so
-				// Queue/Album transitions start crossfading immediately while 600px loads.
-				for _, px := range []int{600, 480, heroCover * 2, 300, 160, 88} {
-					if src := a.peekArt(t.url, px); src != nil {
-						presentImage(id, src, initial)
-						break
+				if ent != nil && ent.bmp != nil {
+					if sharp == nil {
+						sharp = ent.bmp
 					}
+					present(id, sharp, ent, initial)
+				} else if sharp != nil && blurMemo.Peek() <= 0 {
+					present(id, sharp, nil, initial)
 				}
 			default:
 				releaseActiveHold(false)
@@ -498,6 +791,8 @@ func (a *App) wallpaperLayer() {
 				currID, prevID = wallID{}, wallID{}
 				currImgSig.Set(nil)
 				prevImgSig.Set(nil)
+				currEntSig.Set(nil)
+				prevEntSig.Set(nil)
 				fadeAnim.Jump(1)
 			}
 		}
@@ -526,53 +821,91 @@ func (a *App) wallpaperLayer() {
 			return hs.Get()
 		}, func(src, _ ui.ImageSource) {
 			if src != nil && lastTarget.mode == "album" {
-				presentImage(wallID{mode: lastTarget.mode, key: lastTarget.key}, src, false)
+				wk := wallID{mode: lastTarget.mode, key: lastTarget.key}
+				if wk == currID {
+					present(wk, src, currEntSig.Peek(), false)
+				} else if blurMemo.Peek() <= 0 {
+					present(wk, src, nil, false)
+				}
 			}
 		})
 
-		veilValues := wallpaperVeilShader.NewValues()
+		useBlur16 := ui.NewMemo(func() bool {
+			return blurMemo.Get() > 0 && currEntSig.Get() != nil
+		})
+		blur16Values := wallpaperBlur16Shader.NewValues()
+
 		ui.Box().Key("wallpaper-layer").Style(
 			style.Position(style.Absolute),
 			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			style.Overflow(style.Clip),
 			style.Background(adaptiveInk.Ground),
 		).PassThrough(true).Children(func() {
-			// Crossfade prev (1.0) + curr (fadeAnim) directly into the backdrop,
-			// then let wallpaper-veil blur + dim + dither in one float32 pass
-			// (BackdropBlur clamps cleanly at edges with zero dark edge bleed).
-			ui.Image(prevImgSig).Fit(ui.Cover).Key("wallpaper-prev").Style(
-				style.Position(style.Absolute),
-				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-			)
-			ui.Image(currImgSig).Fit(ui.Cover).Key("wallpaper-curr").Style(
-				style.Position(style.Absolute),
-				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-				ui.LiveOpacity(fadeAnim),
-			)
-			// Ground scrim veil ensures WCAG legibility over bright or busy
-			// wallpapers and eliminates 8-bit banding when blur > 0.
-			veilEl := ui.Box().Key("wallpaper-veil").Style(
-				style.Position(style.Absolute),
-				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-			)
-			ui.Effect(func() {
-				_ = blurMemo.Get()
-				_ = veilMemo.Get()
-				veilEl.Repaint()
-			})
-			veilEl.Draw(func(p *ui.Painter, r ui.Rect) {
-				blur := blurMemo.Peek()
-				veil := veilMemo.Peek()
-				if blur <= 0 {
-					if veil.A > 0 {
-						p.Fill(r, veil, 0)
+			// Sharp (blur == 0) path or transient fallback while float thumbnail decodes.
+			ui.Show(func() bool { return !useBlur16.Get() }, func() {
+				ui.Image(prevImgSig).Fit(ui.Cover).Key("wallpaper-prev").Style(
+					style.Position(style.Absolute),
+					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				)
+				ui.Image(currImgSig).Fit(ui.Cover).Key("wallpaper-curr").Style(
+					style.Position(style.Absolute),
+					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					ui.LiveOpacity(fadeAnim),
+				)
+				ui.Box().Key("wallpaper-veil-flat").Style(
+					style.Position(style.Absolute),
+					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Background(veilMemo.Get),
+				)
+			}, func() {
+				// True 16-bit blurred wallpaper + float32 crossfade + veil + IGN dither.
+				// Cached so static frames pay zero shader cost while repainting on every
+				// blur, veil, cover, or crossfade update.
+				canvas := ui.Box().Key("wallpaper-blur16").Style(
+					style.Position(style.Absolute),
+					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				).Cache()
+				ui.Effect(func() {
+					_ = blurMemo.Get()
+					_ = veilMemo.Get()
+					_ = currEntSig.Get()
+					_ = prevEntSig.Get()
+					_ = fadeAnim.Get()
+					// Cache() marks dirtyPaint so the cached bitmap re-renders;
+					// Repaint() alone only marks dirtyRedraw on a Cache() node.
+					canvas.Cache()
+					canvas.Repaint()
+				})
+				canvas.Draw(func(p *ui.Painter, r ui.Rect) {
+					blur := blurMemo.Peek()
+					veil := veilMemo.Peek()
+					currPair := a.wallpapers.blurPair(currEntSig.Peek(), blur)
+					if currPair == nil {
+						return
 					}
-					return
-				}
-				veilValues.Color(wallpaperVeilUniform, veil)
-				wallpaperVeilShader.Draw(p, r, shader.Options{
-					Values:       veilValues,
-					BackdropBlur: blur,
+					fade := fadeAnim.Peek()
+					var prevPair *blur16Pair
+					if pe := prevEntSig.Peek(); pe != nil && fade < 0.999 {
+						prevPair = a.wallpapers.blurPair(pe, blur)
+					}
+					hasPrev := float32(0)
+					imgs := [4]*ui.Bitmap{currPair.hi, currPair.lo, currPair.hi, currPair.lo}
+					currMap := coverTexMap(r, currPair.hi)
+					prevMap := currMap
+					if prevPair != nil {
+						hasPrev = 1
+						imgs[0], imgs[1] = prevPair.hi, prevPair.lo
+						prevMap = coverTexMap(r, prevPair.hi)
+					}
+					blur16Values.Color(wallpaperBlur16Veil, veil).
+						Float(wallpaperBlur16Fade, fade).
+						Float(wallpaperBlur16HasPrev, hasPrev).
+						Vec4(wallpaperBlur16PrevMap, prevMap[0], prevMap[1], prevMap[2], prevMap[3]).
+						Vec4(wallpaperBlur16CurrMap, currMap[0], currMap[1], currMap[2], currMap[3])
+					wallpaperBlur16Shader.Draw(p, r, shader.Options{
+						Values: blur16Values,
+						Images: imgs,
+					})
 				})
 			})
 		})

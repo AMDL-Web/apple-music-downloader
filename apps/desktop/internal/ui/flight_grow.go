@@ -36,13 +36,23 @@ const growSurfaceTighten = 0.12
 // growsFrom reports whether a page opened from from grows out of its cover.
 func growsFrom(from string) bool { return from != "" && !strings.HasPrefix(from, "hero:") }
 
+// growsFromPage reports whether opening an album page from from should use the
+// opaque expanding card surface (growSurface). Wallpaper themes share one
+// continuous full-window stage behind every screen, so opening an album from a
+// row, wall, library, or search cover uses direct shared-element cover flight
+// instead of spawning a temporary frosted card box that dissolves on landing.
+func (a *App) growsFromPage(from string) bool {
+	return growsFrom(from) && !ThemeHasWallpaper(a.activeThemeDef())
+}
+
 // growing reports whether the page grows in this frame.
 func (f *flight) growing() bool { return f.grow && f.moving && !f.still }
 
-// overSidebar reports whether the page grows from the sidebar's card, or
-// shrinks into it, in this frame: the main column then lets its surface
-// draw over the sidebar rather than cut it off at the sidebar's edge.
-func (f *flight) overSidebar() bool { return f.growing() && strings.HasPrefix(f.from, "now:") }
+// overSidebar reports whether a page flying from or back to the sidebar's card
+// should draw across the sidebar edge instead of being clipped by main.
+func (f *flight) overSidebar() bool {
+	return f.moving && !f.still && strings.HasPrefix(f.from, "now:")
+}
 
 // lateShown is how much of the page's own parts show as it grows: none
 // until q reaches the tune's Text, all of it a little after.

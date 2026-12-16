@@ -16,6 +16,7 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/themes"
+	"github.com/egoist/mygo/ui/shader"
 )
 
 func TestAllBuiltinThemesContrastAndRegistry(t *testing.T) {
@@ -340,8 +341,10 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 		}, nil
 	}))
 	drainArt := func(wait func() bool) bool {
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
+		// Wait up to 40 simulated frames (or 20s wall-clock under -race) for
+		// async artwork fetch + crossfade ticks.
+		deadline := time.Now().Add(20 * time.Second)
+		for step := 0; step < 60 && time.Now().Before(deadline); step++ {
 			drained := false
 			for {
 				select {
@@ -359,7 +362,7 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 			if wait() {
 				return true
 			}
-			tt.Advance(16 * time.Millisecond)
+			tt.Advance(32 * time.Millisecond)
 			time.Sleep(5 * time.Millisecond)
 		}
 		return false
@@ -376,9 +379,9 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	}) {
 		t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", tt.Image().RGBAAt(900, 500))
 	}
-	// Let the initial cover reveal settle completely.
-	for range 25 {
-		tt.Advance(16 * time.Millisecond)
+	// Let the initial cover crossfade settle completely.
+	for range 12 {
+		tt.Advance(48 * time.Millisecond)
 	}
 	redSettled := tt.Image().RGBAAt(900, 500)
 
@@ -395,8 +398,8 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 		t.Fatalf("Album Glass did not start crossfading to blue cover: redSettled=%v cur=%v", redSettled, tt.Image().RGBAAt(900, 500))
 	}
 	sawMidBlend := false
-	for range 32 {
-		tt.Advance(16 * time.Millisecond)
+	for range 18 {
+		tt.Advance(32 * time.Millisecond)
 		px := tt.Image().RGBAAt(900, 500)
 		if px.R > 35 && px.B > 35 {
 			diff := int(px.R) - int(px.B)
@@ -423,11 +426,83 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	if backEarly.R > backEarly.B+20 {
 		t.Fatalf("Album Glass Back snapped immediately to red on frame 1 (%v) instead of crossfading from blue (%v)", backEarly, blueSettled)
 	}
-	for range 35 {
-		tt.Advance(16 * time.Millisecond)
+	for range 16 {
+		tt.Advance(36 * time.Millisecond)
 	}
 	backSettled := tt.Image().RGBAAt(900, 500)
 	if backSettled.R <= backSettled.B+25 {
 		t.Fatalf("Album Glass Back did not settle back to red cover: %v", backSettled)
+	}
+}
+
+// TestBlurredWallpaperPreservesFractionalLevels ensures our 16-bit packed float
+// Gaussian blur + wallpaperBlur16Shader preserves fractional RGB steps across a
+// slow dark ramp compressed by a 0.56 dim veil (the exact scenario where 8-bit
+// intermediate blur passes collapse into wide concentric Mach bands).
+func TestBlurredWallpaperPreservesFractionalLevels(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Build a smooth horizontal dark ramp spanning 18 levels (30..48) across
+	// 128px; after dim=0.56 over #0e1017 the entire 400px box spans only ~8
+	// integer 8-bit levels.
+	const gw, gh = 128, 64
+	src := make([]float32, gw*gh*3)
+	for y := range gh {
+		for x := range gw {
+			tVal := float32(x) / float32(gw-1)
+			v := (30.0 + 18.0*tVal) / 255.0
+			o := (y*gw + x) * 3
+			src[o], src[o+1], src[o+2] = v*0.7, v*0.95, v
+		}
+	}
+	pair := buildBlur16(src, gw, gh, 26)
+	veil := s.Hex("#0e1017").Alpha(0.56)
+	vals := wallpaperBlur16Shader.NewValues().
+		Color(wallpaperBlur16Veil, veil).
+		Float(wallpaperBlur16Fade, 1).
+		Float(wallpaperBlur16HasPrev, 0)
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+			m := coverTexMap(r, pair.hi)
+			vals.Vec4(wallpaperBlur16PrevMap, m[0], m[1], m[2], m[3]).
+				Vec4(wallpaperBlur16CurrMap, m[0], m[1], m[2], m[3])
+			wallpaperBlur16Shader.Draw(p, r, shader.Options{
+				Values: vals,
+				Images: [4]*ui.Bitmap{pair.hi, pair.lo, pair.hi, pair.lo},
+			})
+		})
+	}, 400, 128)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.Frame()
+	img := tt.Image()
+
+	// Measure column means in the interior ramp (x = 90..310 where edge clamp
+	// influence is negligible): fractional dithering must produce smoothly
+	// advancing column means (no 40px-wide quantized integer plateaus).
+	colMeanB := func(x int) float64 {
+		var sum float64
+		for y := 8; y < 120; y++ {
+			sum += float64(img.RGBAAt(x, y).B)
+		}
+		return sum / 112.0
+	}
+	prev := colMeanB(90)
+	distinctFractional := 0
+	for x := 100; x <= 310; x += 10 {
+		cur := colMeanB(x)
+		if cur+0.08 < prev {
+			t.Fatalf("column %d blue mean regressed: %.3f < prev %.3f", x, cur, prev)
+		}
+		frac := cur - float64(int(cur))
+		if frac > 0.15 && frac < 0.85 {
+			distinctFractional++
+		}
+		prev = cur
+	}
+	if distinctFractional < 8 {
+		t.Fatalf("expected smoothly dithered fractional column means across slow dark ramp, got only %d/22 fractional columns", distinctFractional)
 	}
 }

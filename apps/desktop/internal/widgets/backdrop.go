@@ -110,6 +110,9 @@ func ShowBackdrop(read func() Backdrop) {
 	})
 
 	paint := &backdropPaint{}
+	opaqueGround := ui.NewMemo(func() bool {
+		return read().Ground.A >= 128
+	})
 	host := ui.Box().Key("backdrop").Style(
 		s.Position(s.Absolute),
 		s.Top(0),
@@ -118,9 +121,18 @@ func ShowBackdrop(read func() Backdrop) {
 		s.Overflow(s.ClipX),
 		s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
 	).PassThrough(true)
-	var layer ui.Element
+	var layerOpaque, layerWall ui.Element
 	host.Children(func() {
-		layer = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Draw(paint.drawGlow())
+		ui.Show(opaqueGround.Get, func() {
+			layerWall = ui.Element{}
+			layerOpaque = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Draw(paint.drawGlow())
+		}, func() {
+			layerOpaque = ui.Element{}
+			// Over a wallpaper, render uncached so glowOverBackdrop reads the
+			// live wallpaper pixel via backdropAt and mixes in float32 without
+			// translucent 8-bit alpha banding.
+			layerWall = ui.Box().Key("layer-wall").Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(paint.drawGlowOverBackdrop())
+		})
 	})
 	ui.Effect(func() {
 		b := read()
@@ -133,8 +145,13 @@ func ShowBackdrop(read func() Backdrop) {
 		next := backdropPaint{ground: b.Ground, light: light, deep: deep, flat: b.Flat}
 		if *paint != next {
 			*paint = next
-			layer.Cache()
-			layer.Repaint()
+			if layerOpaque.Valid() {
+				layerOpaque.Cache()
+				layerOpaque.Repaint()
+			}
+			if layerWall.Valid() {
+				layerWall.Repaint()
+			}
 		}
 	})
 }

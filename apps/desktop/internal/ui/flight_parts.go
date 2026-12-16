@@ -45,13 +45,14 @@ func (a *App) flyPanel(el ui.Element) {
 			if !f.moving || f.growing() {
 				return detailGround()
 			}
-			shown := f.groundShown()
 			dark := a.isDark(c)
 			if ThemeHasWallpaper(a.activeThemeDef()) {
-				// Fade the translucent detail glass smoothly from 0 to its
-				// settled alpha so hero flights never flash opaque ground.
-				return resolveColorFor(c, detailGround(), dark).Alpha(shown)
+				// Ease the translucent detail glass smoothly across the screen
+				// handoff so shared-stage wallpaper flights never flash opaque
+				// ground or pop a separate frosted box.
+				return resolveColorFor(c, detailGround(), dark).Alpha(smoothstep(0.15, 0.85, f.cross()))
 			}
+			shown := f.groundShown()
 			return mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark).Alpha(shown)
 		}),
 		style.BorderColor(func() style.Color {

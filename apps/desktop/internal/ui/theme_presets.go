@@ -80,7 +80,7 @@ var builtinThemesList = []themes.Theme{
 		Version:         themes.SchemaVersion,
 		ID:              "album-glass",
 		Name:            "Album Glass",
-		Backdrop:        "subtle",
+		Backdrop:        "off",
 		SidebarMaterial: "solid",
 		Dark: &themes.Colors{
 			Ground: "#0e1017", Surface: "#191c26", SurfaceAlt: "#252938", Ink: "#08090e", Sidebar: "#131620",
