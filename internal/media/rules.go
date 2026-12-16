@@ -194,6 +194,10 @@ func applyOutputToSongForPathsWithAlbumCount(pipeline *outputrule.Pipeline, song
 	if out.AlbumArtist != raw.AlbumArtist {
 		cp.AlbumArtist = out.AlbumArtist
 		cp.AlbumArtists = out.AlbumArtists
+	} else if cp.AlbumArtist == "" && out.Artist != raw.Artist {
+		// Preserve the raw display fallback for {AlbumArtist} when rules only
+		// rewrote track artist and the track has no dedicated album artist.
+		cp.AlbumArtist = raw.AlbumArtist
 	}
 	return cp
 }

@@ -16,12 +16,13 @@ import (
 
 // Well-known config_meta keys persisted in amdl.db.
 const (
-	MetaConfigInitialized  = "config_initialized"
-	MetaLegacyConfigImport = "legacy_config_imported"
-	MetaLegacyHooksImport  = "legacy_hooks_imported"
-	MetaHooksEnabled       = "hooks_enabled"
-	metaBoolTrue           = "1"
-	metaBoolFalse          = "0"
+	MetaConfigInitialized       = "config_initialized"
+	MetaLegacyConfigImport      = "legacy_config_imported"
+	MetaArtistSeparatorImported = "artist_separator_imported"
+	MetaLegacyHooksImport       = "legacy_hooks_imported"
+	MetaHooksEnabled            = "hooks_enabled"
+	metaBoolTrue                = "1"
+	metaBoolFalse               = "0"
 )
 
 // WebhookRow is one persisted webhook entry in webhook_hooks, ordered by Position.
@@ -589,8 +590,9 @@ func (s *Store) ReorderOutputRules(ctx context.Context, ids []string) error {
 }
 
 // ImportArtistSeparator atomically replaces the legacy setting with an ordered
-// rule. The marker outlives deletion so a read-only YAML override cannot
-// resurrect a rule the user has removed.
+// rule (or records completion and clears the legacy key when ruleJSON is empty).
+// The marker outlives deletion so a read-only YAML override cannot resurrect a
+// rule the user has removed.
 func (s *Store) ImportArtistSeparator(ctx context.Context, id string, ruleJSON json.RawMessage) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -598,17 +600,19 @@ func (s *Store) ImportArtistSeparator(ctx context.Context, id string, ruleJSON j
 	}
 	defer func() { _ = tx.Rollback() }()
 	ts := formatTime(now())
-	res, err := tx.ExecContext(ctx, `INSERT INTO config_meta(key,value,updated_at) VALUES ('artist_separator_imported',?,?) ON CONFLICT(key) DO NOTHING`, id, ts)
+	res, err := tx.ExecContext(ctx, `INSERT INTO config_meta(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO NOTHING`, MetaArtistSeparatorImported, id, ts)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
+	if err != nil {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO output_rules(id,position,rule_json,updated_at)
+	if n > 0 && len(ruleJSON) > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO output_rules(id,position,rule_json,updated_at)
  SELECT ?,COALESCE(MAX(position),0)+1,?,? FROM output_rules`, id, string(ruleJSON), ts); err != nil {
-		return false, err
+			return false, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM runtime_config WHERE key='download.artist_separator'`); err != nil {
 		return false, err
@@ -616,5 +620,5 @@ func (s *Store) ImportArtistSeparator(ctx context.Context, id string, ruleJSON j
 	if err = tx.Commit(); err != nil {
 		return false, err
 	}
-	return true, nil
+	return n > 0, nil
 }

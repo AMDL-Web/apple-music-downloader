@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -584,6 +585,91 @@ func TestBootstrapArtistSeparatorMovesOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBootstrapArtistSeparatorEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty YAML override clears legacy DB value and never resurrects over user rule", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.store.SaveRuntimeConfig(t.Context(), map[string]json.RawMessage{"download.artist_separator": json.RawMessage(`"; "`)}); err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// Explicitly mask the legacy DB value with artist_separator: "" in config.yaml.
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b.outputRules) != 0 {
+			t.Fatalf("masked empty override should not create rule: %+v", b.outputRules)
+		}
+		// User creates their own custom " + " rule.
+		userRule := outputrule.ArtistSeparatorRule("user-sep", " + ")
+		raw, err := outputrule.EncodeRule(userRule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.store.UpsertOutputRule(t.Context(), userRule.ID, raw); err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// Remove the deprecated YAML override and restart: old DB "; " must NOT resurrect.
+		if err := os.Remove(opts.ConfigPath); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		if len(b.outputRules) != 1 || b.outputRules[0].ID != "user-sep" || b.outputRules[0].Actions[0].Params["separator"] != " + " {
+			t.Fatalf("stale DB separator resurrected after YAML override removal: %+v", b.outputRules)
+		}
+	})
+
+	t.Run("invalid YAML artist_separator after migration warns instead of blocking startup", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		opts := Options{DatabasePath: filepath.Join(root, "amdl.db"), ConfigPath: filepath.Join(root, "config.yaml")}
+
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"; \"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		// After migration, an invalid deprecated YAML value must warn, not block startup.
+		if err := os.WriteFile(opts.ConfigPath, []byte("download:\n  artist_separator: \"/\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatalf("already-migrated artist_separator blocked startup: %v", err)
+		}
+		defer b.store.Close()
+		if b.cfg.Download.ArtistSeparator != "" || len(b.outputRules) != 1 {
+			t.Fatalf("unexpected post-migration state: sep=%q rules=%+v", b.cfg.Download.ArtistSeparator, b.outputRules)
+		}
+		if !slices.Contains(b.migrationWarns, "download.artist_separator was already migrated; edit it in Processing rules") {
+			t.Fatalf("expected deprecation warning, got %v", b.migrationWarns)
+		}
+	})
 }
 
 func TestBootstrapRuleReadsLeaveStoredRowsIntact(t *testing.T) {

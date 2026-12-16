@@ -605,6 +605,26 @@ func TestSeparatorMigrationPreservesTagsAndPaths(t *testing.T) {
 			t.Fatalf("tags changed on upgrade:\n%v\n%v", oldTags, newTags)
 		}
 	}
+
+	// When AlbumArtist and AlbumArtists are absent, {AlbumArtist} in the path
+	// template must keep falling back to the original display ArtistName rather
+	// than inheriting the rewritten {ArtistName}.
+	noAlbumArtist := applemusic.Song{
+		ID: "102", AlbumID: "203", Name: "Track", AlbumName: "Single",
+		ArtistName: "A & B", Artists: []string{"A", "B"},
+	}
+	legacy.Download.LibraryPathFormat = "library/{AlbumName}/{SongNumber:02d}. {AlbumArtist} - {ArtistName} - {SongName}"
+	migrated := legacy.Clone()
+	migrated.Download.ArtistSeparator = ""
+	albumNoAA := applemusic.Collection{ID: noAlbumArtist.AlbumID, Name: noAlbumArtist.AlbumName, Tracks: []applemusic.Song{noAlbumArtist}}
+	pl := albumPlacements(albumNoAA)[0]
+	before := libraryTrackPath(legacy, pl)
+	transformed := applyOutputToAlbumForPaths(p, albumNoAA)
+	pl.PathRules, pl.PathAlbum = p, &transformed
+	after := libraryTrackPath(migrated, pl)
+	if after != before {
+		t.Fatalf("missing AlbumArtist path changed on upgrade:\nbefore=%q\nafter =%q", before, after)
+	}
 }
 
 func TestRemoveExistingRuleTagsFromStagedMP4(t *testing.T) {
