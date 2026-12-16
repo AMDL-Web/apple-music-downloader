@@ -74,6 +74,12 @@ func PlayerAccount() string {
 func PlayerReinstall() string {
 	return pickLang("Reinstall the player in Settings", "请在设置中重新安装播放器", "請在設定中重新安裝播放器", "設定でプレーヤーを再インストール")
 }
+func PlayerAudioQuality() string {
+	return pickLang("Audio Quality", "音频质量", "音訊品質", "音質")
+}
+func PlayerQualitySettings() string {
+	return pickLang("Audio Quality Settings", "音频质量设置", "音訊品質設定", "音質設定")
+}
 func PlayerStreamQuality() string {
 	return pickLang("Streaming quality", "在线音质", "串流音質", "ストリーミング音質")
 }

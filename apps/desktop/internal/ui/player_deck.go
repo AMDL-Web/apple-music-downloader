@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
-	"amdl/internal/format"
 )
 
 var (
@@ -222,33 +221,8 @@ func (a *App) playingDeck(width func() float32) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Height(18)).Children(func() {
 		clock := s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.TextColor(deckMuted))
 		monoFn(elapsed, 12).Style(clock)
-		p.qualityBadge()
+		a.qualityBadge()
 		monoFn(remaining, 12).Style(clock, s.TextAlign(s.End))
 	})
 	ui.Box().Style(s.MarginTop(12), s.Width(s.Fill)).Children(func() { p.transport(true, 0) })
-}
-
-func (p *Playback) qualityBadge() {
-	type badge struct {
-		qualityKey
-		local bool
-	}
-	ui.DynamicOn(func() badge {
-		st := p.State.Get()
-		return badge{qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate}, st.Local}
-	}, func(b badge) {
-		if b.codec == "" {
-			return
-		}
-		text, gold := qualitySpec(b.codec, b.depth, b.rate)
-		if b.codec == "aac" && b.bitrate > 0 {
-			text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
-		}
-		ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			tag(text, gold, deckWhite)
-			if b.local {
-				ui.Icon(icDownloaded).Label(locales.PlayerLocal()).Style(s.FontSize(15), s.TextColor(deckMuted))
-			}
-		})
-	})
 }

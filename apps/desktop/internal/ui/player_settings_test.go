@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -129,10 +130,16 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 	p.Update(st)
 	tt.Frame()
 	q := find("ALAC 24-bit · 96 kHz")
-	icon := find(locales.PlayerLocal())
 	left, right := find("0:10"), find("−3:50")
-	if q.X < left.X+left.W || icon.X <= q.X+q.W || icon.X+icon.W > right.X || icon.W > 18 {
-		t.Fatalf("quality row overlaps at minimum width: %v %v %v %v", left, q, icon, right)
+	if _, ok := tt.Find(locales.PlayerLocal()); ok || q.X < left.X+left.W || q.X+q.W > right.X || math.Abs(float64(q.Center().X-bar.Center().X)) > 1 {
+		t.Fatalf("quality badge not alone and centered at minimum width: %v %v %v", left, q, right)
+	}
+	if err := tt.Click("ALAC 24-bit · 96 kHz"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if icon := find(locales.PlayerLocal()); icon.Y >= q.Y || find(locales.PlayerHiRes()).Y >= icon.Y || find(locales.PlayerSeek()) != bar {
+		t.Fatalf("download mark not in the popover above the timeline: %v", icon)
 	}
 	st.ID, st.Index, st.Local, st.Codec = "2", 1, false, "aac"
 	st.Signal = playeripc.Signal{Bitrate: 256000, SampleRate: 44100, Quality: "high", Fallback: "unavailable"}
@@ -142,11 +149,70 @@ func TestPlaybackQualityFollowsDecoderWithoutShiftingTimeline(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerLocal()); ok || find(locales.PlayerSeek()) != bar || find("0:10").X != left.X {
 		t.Fatal("an online fallback retained the download mark or moved the controls")
 	}
+	if _, ok := tt.Find(locales.PlayerHiRes()); ok {
+		t.Fatal("old popover survived a song change")
+	}
+	if err := tt.Click("AAC 256 kbps"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	find(locales.PlayerHigh())
+	if _, ok := tt.Find(locales.PlayerLocal()); ok {
+		t.Fatal("stream presented as downloaded")
+	}
+	if err := tt.Click("AAC 256 kbps"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerHigh()); ok {
+		t.Fatal("second click left the popover open")
+	}
 	st.Signal.Bitrate = 0
 	p.Update(st)
 	tt.Frame()
 	if _, ok := tt.Find("AAC 256 kbps"); ok {
 		t.Fatal("unknown bitrate retained a previous value")
+	}
+}
+
+func TestPlaybackQualityOpensSettingsWithoutStopping(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, _ := newTestApp(prefs)
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1", Playing: true, Codec: "alac", Position: time.Minute, Signal: playeripc.Signal{BitDepth: 24, SampleRate: 48000}})
+	p.Send = func(command string, _ float64) { t.Fatalf("unexpected player command %s", command) }
+	p.expanded.Set(true)
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	const quality = "ALAC 24-bit · 48 kHz"
+	click(quality)
+	if _, ok := tt.Find(locales.PlayerLossless()); !ok {
+		t.Fatal("24/48 treated as hi-res")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := tt.Find(locales.PlayerQualitySettings()); ok || !p.expanded.Peek() {
+		t.Fatal("escape should only dismiss quality details")
+	}
+	click(quality)
+	click(locales.PlayerQualitySettings())
+	tt.Advance(time.Second)
+	if a.Screen != ScreenSettings || a.set.page != "playback" || p.expanded.Peek() || !p.Playing() || p.State.Peek().Position != time.Minute {
+		t.Fatal("expected playback settings with the same active track and position")
 	}
 }
 

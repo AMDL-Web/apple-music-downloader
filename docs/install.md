@@ -189,8 +189,9 @@ music continues. Links use Apple Music catalog IDs in the song’s storefront.
 When an ID is unavailable, the name stays plain text. Use **Space** or the
 system media keys to control playback and **Esc** to return to browsing.
 The badge below the timeline shows the playing file’s bit depth and sample
-rate for ALAC, or the encoded bitrate for AAC when available. A download
-icon marks a copy from your library. A cached stream has no download icon.
+rate for ALAC, or the encoded bitrate for AAC when available. Select the badge
+to see the quality details or open **Audio Quality Settings**. The download
+icon appears only in the details for a copy from your library.
 
 **Settings › Playback** separates playback preferences from download settings.
 
