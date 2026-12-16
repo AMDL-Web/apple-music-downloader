@@ -559,10 +559,17 @@ jobs:
           for target in "${targets[@]}"; do
             os="${target%-*}"
             arch="${target#*-}"
-            player="upload/packages/amdl-player-${VERSION}-${target}"
-            if [ "$os" = windows ]; then player+=.exe; fi
-            if [ ! -s "$player" ]; then
-              echo "::error::missing standalone player $player"
+            stem="upload/packages/amdl-player-$VERSION-$target"
+            ext=
+            if [ "$os" = windows ]; then ext=.exe; fi
+            players=("$stem"-*"$ext")
+            if [ "${#players[@]}" -ne 1 ] || [ ! -s "${players[0]}" ]; then
+              echo "::error::expected one standalone player for $target"
+              exit 1
+            fi
+            digest=$(shasum -a 256 "${players[0]}")
+            if [ "${players[0]}" != "$stem-${digest%% *}$ext" ]; then
+              echo "::error::player checksum does not match the packaged asset for $target"
               exit 1
             fi
             case "$os" in

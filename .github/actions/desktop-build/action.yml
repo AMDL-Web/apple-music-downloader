@@ -258,6 +258,15 @@ runs:
         if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
         if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
 
+        # A manual rebuild checks out the requested tag after loading this
+        # action. Older tags have neither a player nor the make target.
+        if [ ! -d apps/desktop/player-addon ]; then
+          make desktop "${args[@]}"
+          mkdir -p apps/desktop/out
+          touch apps/desktop/out/legacy-no-player
+          exit 0
+        fi
+
         # Keep players outside MyGo's inputs. Pin the final bytes (after
         # codesign) in the desktop binary, covered by the signed updater.
         mkdir -p apps/desktop/out/players
@@ -270,8 +279,10 @@ runs:
             echo "::error::a default $plat binary depends on the optional player"
             exit 1
           fi
-          name="amdl-player-$VERSION-$os-$arch"
-          if [ "$os" = windows ]; then name+=.exe; fi
+          stem="amdl-player-$VERSION-$os-$arch"
+          ext=
+          if [ "$os" = windows ]; then ext=.exe; fi
+          name="$stem$ext"
           player="apps/desktop/out/players/$name"
           make desktop-player "${args[@]}" GOOS="$os" GOARCH="$arch" PLAYER_OUT="$player"
           if [ "$os" = darwin ] && [ -n "$MACOS_SIGNING_IDENTITY" ]; then
@@ -287,7 +298,11 @@ runs:
           fi
           test -s "$player"
           digest=$(shasum -a 256 "$player")
-          pins="${pins:+$pins,}$name=${digest%% *}"
+          digest=${digest%% *}
+          # Pin the final bytes by target and keep the public name immutable
+          # across rebuilds of the same tag, including new codesign timestamps.
+          mv "$player" "apps/desktop/out/players/$stem-$digest$ext"
+          pins="${pins:+$pins,}$name=$digest"
         done
         make desktop "${args[@]}" PLAYER_PINS="${pins:?missing player checksums}"
 
@@ -312,8 +327,10 @@ runs:
           echo "::error::$n packages, want $COUNT"
           exit 1
         fi
-        mv ../out/players/* ../out/packages/
-        rmdir ../out/players
+        if [ ! -f ../out/legacy-no-player ]; then
+          mv ../out/players/* ../out/packages/
+          rmdir ../out/players
+        fi
         if [ "$SIGNED_UPDATES" = "true" ]; then
           for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
             target=$(printf '%s' "$plat" | tr '/' '-')

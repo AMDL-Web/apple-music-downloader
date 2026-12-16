@@ -1,8 +1,8 @@
 //go:build !js
 
 // Package playerinstall manages the optional native player. Only Install
-// contacts the network; neither the download URL nor the checksum comes from
-// the connected backend.
+// and Update contact the network. The desktop build supplies both the
+// download URL and checksum independently of the connected backend.
 package playerinstall
 
 import (
@@ -60,11 +60,14 @@ func Path(data string) string {
 }
 
 func (r release) asset() (name, digest string) {
-	name = executable("amdl-player-" + r.tag + "-" + runtime.GOOS + "-" + runtime.GOARCH)
+	stem := "amdl-player-" + r.tag + "-" + runtime.GOOS + "-" + runtime.GOARCH
+	name = executable(stem)
 	for pin := range strings.SplitSeq(r.pins, ",") {
 		if sum, ok := strings.CutPrefix(pin, name+"="); ok {
 			if b, err := hex.DecodeString(sum); err == nil && len(b) == sha256.Size {
-				return name, sum
+				// A rebuild of one tag can have a different signing timestamp.
+				// Keep both downloads addressable by the desktops that pin them.
+				return executable(stem + "-" + sum), sum
 			}
 		}
 	}
@@ -167,16 +170,42 @@ func Install(ctx context.Context, data string) error {
 	return current.install(ctx, data, netproxy.Transport())
 }
 
+// CanUpdate is false for local development builds without a release pin.
+func CanUpdate() bool {
+	_, digest := current.asset()
+	return digest != ""
+}
+
+// Update never opts a new user in. The app calls it once at startup for a
+// mismatched installation and again only when the user requests a retry.
+func Update(ctx context.Context, data string) error {
+	return current.download(ctx, data, netproxy.Transport(), true)
+}
+
 func (r release) install(ctx context.Context, data string, transport http.RoundTripper) error {
+	return r.download(ctx, data, transport, false)
+}
+
+func (r release) download(ctx context.Context, data string, transport http.RoundTripper, update bool) error {
 	asset, digest := r.asset()
 	if digest == "" {
 		return errors.New("this build has no matching player download")
 	}
-	dir, err := openDir(data, true)
+	dir, err := openDir(data, !update)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
+	var previous os.FileInfo
+	if update {
+		previous, err = dir.Lstat(playerName)
+		if err != nil || !previous.Mode().IsRegular() {
+			return errors.New("player no longer installed")
+		}
+		if r.installed(data) {
+			return nil // another instance already updated
+		}
+	}
 	client := http.Client{
 		Transport: transport,
 		Timeout:   5 * time.Minute,
@@ -220,6 +249,13 @@ func (r release) install(ctx context.Context, data string, transport http.RoundT
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if update {
+		// Do not undo a concurrent uninstall or replace a newer installation.
+		info, err := dir.Lstat(playerName)
+		if err != nil || !os.SameFile(previous, info) {
+			return errors.New("player installation changed during update")
+		}
 	}
 	return dir.Rename(tmp, playerName)
 }

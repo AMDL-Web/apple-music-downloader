@@ -41,11 +41,23 @@ func fixture(payload string) (release, string) {
 	return release{tag, pins}, name
 }
 
+func TestRebuiltReleaseKeepsOriginalDownload(t *testing.T) {
+	t.Parallel()
+	first, _ := fixture("signed once")
+	rebuilt, _ := fixture("signed again")
+	original, _ := first.asset()
+	replacement, _ := rebuilt.asset()
+	if original == replacement {
+		t.Fatal("rebuilding this tag would replace the asset pinned by existing desktop copies")
+	}
+}
+
 func TestInstallVerifyAndRemove(t *testing.T) {
 	t.Parallel()
 	data := t.TempDir()
 	const payload = "signed release bytes"
-	r, name := fixture(payload)
+	r, _ := fixture(payload)
+	name := executable(fmt.Sprintf("amdl-player-%s-%s-%s-%x", r.tag, runtime.GOOS, runtime.GOARCH, sha256.Sum256([]byte(payload))))
 	const cdn = "https://release-assets.githubusercontent.com/asset"
 	err := r.install(t.Context(), data, roundTrip(func(req *http.Request) *http.Response {
 		switch req.URL.String() {
@@ -240,5 +252,63 @@ func TestLocalPlayerMustBeARealPrivateExecutable(t *testing.T) {
 	}
 	if dev.installed(data) {
 		t.Fatal("accepted a symlink as the player")
+	}
+}
+
+func TestUpgradeRespectsUninstallDuringDownload(t *testing.T) {
+	t.Parallel()
+	data := t.TempDir()
+	const payload = "new signed release"
+	r, _ := fixture(payload)
+	if err := r.install(t.Context(), data, roundTrip(func(*http.Request) *http.Response {
+		return response(payload)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := fixture(payload + " updated")
+	err := next.download(t.Context(), data, roundTrip(func(*http.Request) *http.Response {
+		if err := Remove(data); err != nil {
+			t.Fatal(err)
+		}
+		return response(payload + " updated")
+	}), true)
+	if err == nil || Present(data) {
+		t.Fatal("a pending upgrade put back a removed player")
+	}
+}
+
+func TestFollowDesktopReleaseOnlyForExistingOldPlayer(t *testing.T) {
+	t.Parallel()
+	data := t.TempDir()
+	r, _ := fixture("new")
+	downloads := 0
+	update := func() error {
+		return r.download(t.Context(), data, roundTrip(func(*http.Request) *http.Response {
+			downloads++
+			return response("new")
+		}), true)
+	}
+	_ = update()
+	if Present(data) || downloads != 0 {
+		t.Fatal("opted in a new user")
+	}
+	old, _ := fixture("old")
+	if err := old.install(t.Context(), data, roundTrip(func(*http.Request) *http.Response {
+		return response("old")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if err := update(); err != nil || !r.installed(data) {
+		t.Fatalf("did not upgrade to the matching player: %v", err)
+	}
+	if err := update(); err != nil || downloads != 1 {
+		t.Fatalf("downloaded a matching player again: %v (%d downloads)", err, downloads)
+	}
+	if err := Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	_ = update()
+	if Present(data) || downloads != 1 {
+		t.Fatal("reinstalled a removed player")
 	}
 }
