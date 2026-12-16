@@ -4,8 +4,8 @@ package ui
 
 import (
 	"context"
-	"runtime"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -23,6 +24,10 @@ import (
 // track lists subscribe to the selected song and play/pause, not position.
 type Playback struct {
 	Installed, Outdated, Available, Busy, InstallError *ui.Signal[bool]
+	Inspecting                                         *ui.Signal[bool]
+	Details                                            *ui.Signal[*playeripc.Details]
+	Inspect                                            func(string)
+	Configure                                          func(playeripc.AudioPreferences)
 	State                                              *ui.Signal[listening.Status]
 	Lines                                              *ui.Signal[[]listening.Line]
 	current                                            *ui.Signal[listening.Track]
@@ -33,6 +38,7 @@ type Playback struct {
 	order                                              *ui.Signal[[]listening.Track]
 	original                                           []listening.Track
 	Play                                               func([]listening.Track, listening.Start)
+	SongCredits                                        func(context.Context, listening.Track) listening.Track
 	SongMotion                                         func(ctx context.Context, storefront, songID string) string
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
@@ -41,6 +47,7 @@ type Playback struct {
 func NewPlayback(installed bool) *Playback {
 	return &Playback{
 		Installed: ui.NewSignal(installed), Outdated: ui.NewSignal(false), Available: ui.NewSignal(false), Busy: ui.NewSignal(false), InstallError: ui.NewSignal(false),
+		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playeripc.Details](nil),
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
@@ -62,6 +69,11 @@ func (p *Playback) Begin(q []listening.Track, start listening.Start) {
 }
 
 func (p *Playback) Update(st listening.Status) {
+	if st.Details != nil {
+		p.Details.Set(st.Details)
+		p.Inspecting.Set(false)
+		st.Details = nil
+	}
 	prev := p.State.Peek()
 	if st.ID != prev.ID {
 		p.Lines.Set(nil)
@@ -78,7 +90,7 @@ func (p *Playback) Update(st listening.Status) {
 	if st.Order != nil {
 		q := p.original
 		if st.Shuffle {
-			q = shuffledTracks(q, st.Order, prev.Index)
+			q = shuffledTracks(q, st.Order)
 		}
 		p.order.Set(q)
 		st.Order = nil
@@ -91,24 +103,18 @@ func (p *Playback) Update(st listening.Status) {
 	p.State.Set(st)
 }
 
-// Shuffle pins the active occurrence to slot zero. The wire order has
-// catalog IDs only, so consume remaining copies in their source order.
-func shuffledTracks(original []listening.Track, ids []string, current int) []listening.Track {
-	occurrences := make(map[string][]int, len(original))
-	if current >= 0 && current < len(original) {
-		occurrences[original[current].ID] = []int{current}
+// Keep each occurrence's source row and credits across shuffle, including
+// playlists with several copies of the same song.
+func shuffledTracks(original []listening.Track, order []int) []listening.Track {
+	if len(order) != len(original) {
+		return original
 	}
-	for i, t := range original {
-		if i != current {
-			occurrences[t.ID] = append(occurrences[t.ID], i)
+	q := make([]listening.Track, len(order))
+	for i, slot := range order {
+		if slot < 0 || slot >= len(original) {
+			return original
 		}
-	}
-	q := make([]listening.Track, len(ids))
-	for i, id := range ids {
-		if group := occurrences[id]; len(group) != 0 {
-			q[i] = original[group[0]]
-			occurrences[id] = group[1:]
-		}
+		q[i] = original[slot]
 	}
 	return q
 }
@@ -188,65 +194,6 @@ func (p *Playback) toggle() {
 	}
 }
 
-func (a *App) playerSettings() {
-	p := a.Player
-	ui.Row().Style(s.Height(38), s.Gap(12), s.Align(s.Center)).Children(func() {
-		ui.Text(func() string {
-			switch {
-			case p.InstallError.Get():
-				return locales.PlayerInstallError()
-			case !p.Available.Get():
-				return locales.PlayerLocalOnly()
-			default:
-				return locales.PlayerHelp()
-			}
-		}).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.FontSize(13),
-			s.TextColor(adaptiveInk.Muted), s.When(p.InstallError.Get, s.TextColor(adaptiveInk.Bad)))
-		ui.Show(p.Outdated.Get, func() {
-			button(buttonPlain, locales.PlayerRemove(), nil).Disabled(p.Busy.Get).OnClick(func() { p.Manage(true) })
-		})
-		type action struct{ busy, remove, update, available bool }
-		ui.DynamicOn(func() action {
-			return action{p.Busy.Get(), p.Installed.Get(), p.Outdated.Get(), p.Available.Get()}
-		}, func(act action) {
-			label := locales.PlayerInstall()
-			switch {
-			case act.busy:
-				label = locales.PlayerBusy()
-			case act.remove:
-				label = locales.PlayerRemove()
-			case act.update:
-				label = locales.PlayerUpdate()
-			}
-			buttonRooms(buttonPlain, label, nil, act.busy || !act.remove && !act.available,
-				locales.PlayerInstall(), locales.PlayerRemove(), locales.PlayerBusy(), locales.PlayerUpdate()).
-				Key("player-install").OnClick(func() { p.Manage(act.remove) })
-		})
-	})
-	ui.Show(p.Installed.Get, func() {
-		ui.Column().Style(s.Gap(10), a.revealMotion()).Children(func() {
-			check := ui.NewSignal(a.Settings.SoundCheck)
-			settingRow("player-soundcheck", check, locales.PlayerSoundCheck(), "").OnChange(func() {
-				next := a.Settings
-				next.SoundCheck = check.Peek()
-				a.set.draft.SoundCheck = next.SoundCheck
-				a.Act.ApplySettings(next)
-				p.Send("soundCheck", onValue(next.SoundCheck))
-			})
-			if runtime.GOOS == "darwin" {
-				match := ui.NewSignal(a.Settings.MatchRate)
-				settingRow("player-rate", match, locales.PlayerMatchRate(), "").OnChange(func() {
-					next := a.Settings
-					next.MatchRate = match.Peek()
-					a.set.draft.MatchRate = next.MatchRate
-					a.Act.ApplySettings(next)
-					p.Send("matchRate", onValue(next.MatchRate))
-				})
-			}
-		})
-	})
-}
-
 func onValue(on bool) float64 {
 	if on {
 		return 1
@@ -311,11 +258,12 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	}
 	album := albumOf(page)
 	bg := firstNonEmptyStr(page.Album.ArtworkBgColor, page.Hit.ArtworkBgColor)
-	var songStorefront string
+	sf := firstNonEmptyStr(page.Album.Storefront, page.Storefront, a.Store.SearchRegion())
+	albumID := firstNonEmptyStr(page.Album.ID, page.ID)
 	// A playlist's title and curator are not a song's album and artist.
 	if page.Kind() == domain.ResourcePlaylist {
 		album.title, album.artist, album.motion = "", "", ""
-		songStorefront = firstNonEmptyStr(page.Album.Storefront, page.Storefront)
+		albumID = ""
 	}
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
@@ -328,9 +276,14 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 			if art == "" {
 				art, color = album.artwork, bg
 			}
+			artistID := ""
+			if t.ArtistName == "" && albumID != "" {
+				artistID = firstNonEmptyStr(page.Album.ArtistID, page.Hit.ArtistID)
+			}
 			q = append(q, listening.Track{
-				ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
-				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion, SongStorefront: songStorefront,
+				Entry: albumEntry(page.ID, i), ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
+				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion,
+				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
 				Duration: time.Duration(t.DurationMS) * time.Millisecond,
 			})
 		}
@@ -344,11 +297,9 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 		return nil, -1
 	}
 	var q []listening.Track
-	var master, songStorefront string
+	var master, albumID string
 	if j.ResourceKind == domain.ResourceAlbum {
-		master = j.MotionArtworkURL
-	} else {
-		songStorefront = j.Storefront
+		master, albumID = j.MotionArtworkURL, j.ResourceID
 	}
 	start := -1
 	for _, t := range a.Store.JobItems(j.ID) {
@@ -363,9 +314,23 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 		if art == j.ArtworkURL {
 			bg = j.ArtworkBgColor
 		}
-		q = append(q, listening.Track{ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Motion: master, SongStorefront: songStorefront, Duration: time.Duration(t.DurationMS) * time.Millisecond})
+		q = append(q, listening.Track{Entry: t.ID, ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Motion: master,
+			Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()), AlbumID: albumID, Duration: time.Duration(t.DurationMS) * time.Millisecond})
 	}
 	return q, start
+}
+
+// Use a song’s album relationship or its own Apple album link. Never
+// borrow a playlist ID or follow an album link for a different track.
+func songAlbumID(album, song, rawURL string) string {
+	if ampapi.IsCatalogID(album) {
+		return album
+	}
+	u, err := ampapi.ParseURL(rawURL, "album")
+	if err == nil && u.Type == ampapi.TypeAlbum && ampapi.IsCatalogID(u.ID) && (u.TrackID == "" || u.TrackID == song) {
+		return u.ID
+	}
+	return ""
 }
 
 func (a *App) playerSearch(h client.SearchHit) {
@@ -373,30 +338,44 @@ func (a *App) playerSearch(h client.SearchHit) {
 		return
 	}
 	ui.Show(a.Player.Enabled, func() {
-		a.playerEntry(h.ID, false, func() {
-			a.Player.play([]listening.Track{{ID: h.ID, Title: h.Name, Artist: h.ArtistName, Album: h.AlbumName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, SongStorefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()), Duration: time.Duration(h.DurationMS) * time.Millisecond}}, 0)
+		a.playerEntry(h.ID, "", func() {
+			t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, Album: h.AlbumName,
+				Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Storefront: firstNonEmptyStr(store.LinkStorefront(h.URL), a.Store.SearchRegion()),
+				Duration: time.Duration(h.DurationMS) * time.Millisecond}
+			t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
+			a.Player.play([]listening.Track{t}, 0)
 		})
 	})
 }
 
-func (a *App) playerNumber(number ui.Element, id string, play func()) {
+func albumEntry(page string, index int) string {
+	return page + ":" + strconv.Itoa(index)
+}
+
+func (a *App) playerNumber(number ui.Element, id string, index int, item string) {
 	p := a.Player
 	if p == nil || !ampapi.IsCatalogID(id) {
 		return
 	}
+	entry := item
+	play := func() { a.playJob(item) }
+	if item == "" {
+		entry = albumEntry(a.Store.Search.Album.ID, index)
+		play = func() { a.playAlbum(index) }
+	}
 	number.Style(s.When(p.Enabled, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
-		s.When(func() bool { return p.Enabled() && p.Current().ID == id }, s.Opacity(0)))
-	ui.Show(p.Enabled, func() { a.playerEntry(id, true, play) })
+		s.When(func() bool { return p.Enabled() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
+	ui.Show(p.Enabled, func() { a.playerEntry(id, entry, play) })
 }
 
-func (a *App) playerEntry(id string, overNumber bool, play func()) {
+func (a *App) playerEntry(id, entry string, play func()) {
 	p := a.Player
-	current := func() bool { return p.Current().ID == id }
+	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
 	b := ui.ButtonBase().Key("play-"+id).Style(stMoreBtn, s.Position(s.Absolute),
 		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
 	ink, highlight := adaptiveInk.Muted, adaptiveInk.Accent
-	if overNumber {
+	if entry != "" {
 		// The number sits flush right. Center on its last digit.
 		b.Style(s.Left(trackNumber-trackControl/2), s.Top(trackPadY+(trackNamesHeight-trackControl)*.5))
 	} else {

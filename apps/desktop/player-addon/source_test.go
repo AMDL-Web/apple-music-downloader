@@ -4,6 +4,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,15 +42,48 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 		engine := player.NewEngine(player.Events{}, player.WithAudioStore(src))
 		engine.SetHTTPClient(src.HTTPClient())
 		defer engine.Close()
-		req := playback.Request{ID: "123", Quality: "lossless", Kind: playback.KindCatalog, Ahead: true}
-		h, err := engine.PrepareSong(t.Context(), t.Context(), src, "first", req)
-		if err != nil {
-			t.Fatal(err)
+		req := playback.Request{ID: "123", Kind: playback.KindCatalog, Ahead: true}
+		for _, stream := range []playeripc.Stream{
+			{}, {Level: "high", Policy: "stable"}, {Level: "hires", Policy: "strict", Atmos: "speakers"},
+		} {
+			req.Quality, req.Policy = stream.Rendition()
+			h, err := engine.PrepareSong(t.Context(), t.Context(), src, "first", req)
+			if err != nil {
+				t.Fatalf("local ALAC lost precedence with %v, %q: %v", stream, scope, err)
+			}
+			h.Close()
 		}
-		h.Close()
 		req.ID = "456"
 		if _, err := engine.PrepareSong(t.Context(), t.Context(), src, "second", req); !errors.Is(err, errNoAccount) {
 			t.Fatalf("unreadable song should fall through to resolver, got %v", err)
 		}
+	}
+}
+
+func TestResolveRetriesOnlyTheStaleRendition(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("level") == "high" {
+			if q.Has("refresh") {
+				t.Error("earlier lossless retry leaked into the next song")
+			}
+			w.Write([]byte("{}"))
+			return
+		}
+		if !q.Has("refresh") || q.Get("policy") != "strict" {
+			t.Error("lost refresh or policy when retrying an unavailable tier")
+		}
+		w.WriteHeader(http.StatusNotAcceptable)
+	}))
+	defer server.Close()
+	src := newSource(t.Context(), playeripc.Start{Base: server.URL, Cache: t.TempDir()})
+	req := playback.Request{ID: "10", Quality: "hires", Policy: playback.QualityPolicy{Mode: playback.Strict}}
+	src.Invalidate(req)
+	if _, err := src.Resolve(t.Context(), playback.Request{ID: req.ID, Quality: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Resolve(t.Context(), req); !errors.Is(err, playback.ErrQualityUnavailable) || playbackFailure(err) != "quality" {
+		t.Fatalf("strict tier failure was not reported: %v", err)
 	}
 }

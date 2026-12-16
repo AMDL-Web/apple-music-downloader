@@ -21,6 +21,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.AutoDownloadUpdates = true
 	s.IncludePrereleases = true
 	s.SkippedVersion = "2.2.0"
+	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "hires", "headphones", "strict"
+	s.DeviceID, s.Equalizer, s.CrossfadeSeconds = "external", "bass", 6
+	s.CacheMiB, s.LyricDetail, s.StillCover = -1, "translation", true
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +39,7 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 	// An older settings.json written before update preferences existed (or
 	// carrying the retired ffmpeg override) keeps update defaults and loads
 	// cleanly.
-	old := `{"mode":"remote","remote_url":"http://nas:18570","ffmpeg":"/usr/local/bin/ffmpeg","keep_awake":true,"notify":false,"theme":"dark"}`
+	old := `{"mode":"remote","remote_url":"http://nas:18570","ffmpeg":"/usr/local/bin/ffmpeg","keep_awake":true,"notify":false,"theme":"dark","match_rate":true,"sound_check":true}`
 	if err := os.WriteFile(filepath.Join(dir, settingsFile), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +49,10 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 	}
 	if !got.AutoCheckUpdates || got.AutoDownloadUpdates || got.IncludePrereleases || got.SkippedVersion != "" {
 		t.Fatalf("upgraded settings lost update defaults: %+v", got)
+	}
+	p := got.AudioPreferences.Normalized()
+	if !p.SoundCheck || !p.MatchRate || p.Stream.Level != "lossless" || p.CacheBytes() != 512<<20 || p.CrossfadeSeconds != 0 || got.StillCover {
+		t.Fatalf("legacy player defaults or switches changed: %+v", p)
 	}
 	if got.Notify || got.Theme != "dark" {
 		t.Fatalf("upgraded settings clobbered saved fields: %+v", got)

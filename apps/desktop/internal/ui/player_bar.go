@@ -118,6 +118,8 @@ func (p *Playback) failed() bool { return p.State.Get().Failure != "" }
 
 func (p *Playback) artistOrError() string {
 	switch p.State.Get().Failure {
+	case "quality":
+		return locales.PlayerUnavailable()
 	case "account":
 		return locales.PlayerAccount()
 	case "version", "component":

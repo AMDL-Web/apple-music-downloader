@@ -23,9 +23,6 @@ func PlayerLocalOnly() string {
 func PlayerSoundCheck() string {
 	return pickLang("Sound Check", "音量平衡", "音量平衡", "音量を自動調整")
 }
-func PlayerMatchRate() string {
-	return pickLang("Match the device sample rate to the music", "让设备采样率跟随歌曲", "讓裝置取樣率跟隨歌曲", "曲に合わせてデバイスのサンプルレートを変更")
-}
 func PlayerPlayAll() string {
 	return pickLang("Play all", "播放全部", "播放全部", "すべて再生")
 }
@@ -76,4 +73,145 @@ func PlayerAccount() string {
 }
 func PlayerReinstall() string {
 	return pickLang("Reinstall the player in Settings", "请在设置中重新安装播放器", "請在設定中重新安裝播放器", "設定でプレーヤーを再インストール")
+}
+func PlayerStreamQuality() string {
+	return pickLang("Streaming quality", "在线音质", "串流音質", "ストリーミング音質")
+}
+func PlayerStreamHelp() string {
+	return pickLang("Applies from the next song. Downloads play first.", "从下一首生效，优先播放已下载的文件。", "從下一首生效，優先播放已下載的檔案。", "次の曲から適用し、ダウンロード済みの曲を優先します。")
+}
+func PlayerEfficient() string {
+	return pickLang("Data Saver", "节省流量", "節省流量", "データ節約")
+}
+func PlayerHigh() string {
+	return pickLang("High Quality", "高音质", "高音質", "高音質")
+}
+func PlayerLossless() string {
+	return pickLang("Lossless", "无损", "無損", "ロスレス")
+}
+func PlayerHiRes() string {
+	return pickLang("Hi-Res Lossless", "高解析度无损", "高解析度無損", "ハイレゾロスレス")
+}
+func PlayerPolicy() string {
+	return pickLang("Streaming preference", "播放偏好", "播放偏好", "再生時の優先設定")
+}
+func PlayerPreferQuality() string {
+	return pickLang("Prefer quality", "音质优先", "音質優先", "音質優先")
+}
+func PlayerPreferStable() string {
+	return pickLang("Prefer stability", "流畅优先", "順暢優先", "安定性優先")
+}
+func PlayerStrict() string {
+	return pickLang("Selected quality only", "仅限所选音质", "僅限所選音質", "選択した音質のみ")
+}
+func PlayerQualityHelp() string {
+	return pickLang("Use another available quality when needed.", "所选音质不可用时，尝试其他可用音质。", "所選音質無法使用時，嘗試其他可用音質。", "選んだ音質がない場合は、ほかの音質で再生します。")
+}
+func PlayerStableHelp() string {
+	return pickLang("Try stereo AAC first to reduce buffering.", "优先播放立体声 AAC，减少缓冲。", "優先播放立體聲 AAC，減少緩衝。", "ステレオ AAC を優先し、読み込み待ちを減らします。")
+}
+func PlayerStrictHelp() string {
+	return pickLang("Playback stops if the requested quality is unavailable.", "歌曲没有所选音质时停止播放。", "歌曲沒有所選音質時停止播放。", "選んだ音質がない曲は再生しません。")
+}
+func PlayerUnavailable() string {
+	return pickLang("Selected quality unavailable", "所选音质不可用", "所選音質無法使用", "選んだ音質は利用できません")
+}
+func PlayerOff() string {
+	return pickLang("Off", "关闭", "關閉", "オフ")
+}
+func PlayerHeadphones() string {
+	return pickLang("Headphones", "耳机", "耳機", "ヘッドフォン")
+}
+func PlayerSpeakers() string {
+	return pickLang("Speakers", "扬声器", "揚聲器", "スピーカー")
+}
+func PlayerAtmosHelp() string {
+	return pickLang("When available, use the stereo AAC mix for your listening setup.", "开启后，支持的歌曲使用对应的立体声 AAC 混音。", "開啟後，支援的歌曲會以對應的立體聲 AAC 混音播放。", "対応する曲を、選んだ機器向けのステレオ AAC で再生します。")
+}
+func PlayerOutput() string {
+	return pickLang("Audio output", "输出设备", "輸出裝置", "出力デバイス")
+}
+func PlayerSystemOutput() string {
+	return pickLang("System default", "跟随系统", "跟隨系統", "システムデフォルト")
+}
+func PlayerOutputHelp() string {
+	return pickLang("Applies to this player only.", "仅切换播放器的输出设备。", "只切換播放器的輸出裝置。", "このプレーヤーの出力先だけを変更します。")
+}
+func PlayerOutputMissing() string {
+	return pickLang("Device unavailable", "设备不可用", "裝置無法使用", "デバイスが見つかりません")
+}
+func PlayerOutputError() string {
+	return pickLang("Couldn’t switch output. Choose another device.", "输出切换失败，请选择其他设备。", "輸出切換失敗，請選擇其他裝置。", "出力を切り替えられません。ほかの機器を選んでください。")
+}
+func PlayerOutputRefresh() string {
+	return pickLang("Refresh output devices", "刷新输出设备", "重新整理輸出裝置", "出力デバイスを再読み込み")
+}
+func PlayerOutputMix() string {
+	return pickLang("Mixer", "混音", "混音", "ミキサー")
+}
+func PlayerOutputDevice() string {
+	return pickLang("Device", "设备", "裝置", "デバイス")
+}
+func PlayerFallback() string {
+	return pickLang("Alternative quality", "已切换音质", "已切換音質", "別の音質")
+}
+func PlayerTransition() string {
+	return pickLang("Track transitions", "歌曲衔接", "歌曲銜接", "曲の切り替え")
+}
+func PlayerTransitionHelp() string {
+	return pickLang("Applies when you start a new queue.", "下次开始播放新队列时生效。", "下次開始播放新佇列時套用。", "次に新しいキューを再生するときに適用します。")
+}
+func PlayerGapless() string {
+	return pickLang("Gapless", "无缝播放", "無縫播放", "ギャップレス")
+}
+func PlayerCrossfade() string {
+	return pickLang("Crossfade", "交叉淡化", "交叉淡化", "クロスフェード")
+}
+func PlayerEqualizer() string {
+	return pickLang("Equalizer", "均衡器", "等化器", "イコライザ")
+}
+func PlayerBass() string {
+	return pickLang("Bass boost", "增强低音", "增強低音", "低音を強調")
+}
+func PlayerVocal() string {
+	return pickLang("Vocal boost", "突出人声", "突顯人聲", "ボーカルを強調")
+}
+func PlayerSoundHelp() string {
+	return pickLang("Reduce loudness differences between songs.", "减小歌曲之间的音量差异。", "減少歌曲之間的音量差異。", "曲ごとの音量差を抑えます。")
+}
+func PlayerRateTitle() string {
+	return pickLang("Match sample rate", "匹配采样率", "符合取樣率", "サンプルレートを合わせる")
+}
+func PlayerRateHelp() string {
+	return pickLang("Changing the Mac’s output rate may briefly interrupt other audio.", "让 Mac 跟随歌曲采样率，切换时其他声音可能短暂停顿。", "讓 Mac 跟隨歌曲取樣率，切換時其他聲音可能短暫中斷。", "Mac の出力を曲に合わせます。切り替え時にほかの音が一時的に途切れる場合があります。")
+}
+func PlayerLyricDetail() string {
+	return pickLang("Second lyric line", "歌词副行", "歌詞副行", "歌詞の補助表示")
+}
+func PlayerTranslation() string {
+	return pickLang("Translation", "翻译", "翻譯", "翻訳")
+}
+func PlayerPronunciation() string {
+	return pickLang("Pronunciation", "注音", "注音", "読み方")
+}
+func PlayerAnimatedCover() string {
+	return pickLang("Animated artwork", "动态封面", "動態封面", "アニメーションアートワーク")
+}
+func PlayerCache() string {
+	return pickLang("Streaming cache", "播放缓存", "播放快取", "ストリーミングキャッシュ")
+}
+func PlayerCacheHelp() string {
+	return pickLang("Clearing this cache keeps your downloads.", "清理缓存会保留已下载的歌曲。", "清除快取會保留已下載的歌曲。", "キャッシュを消去してもダウンロード済みの曲は残ります。")
+}
+func PlayerCacheError() string {
+	return pickLang("Couldn’t access the cache. Try again.", "无法读写缓存，请重试。", "無法存取快取，請再試一次。", "キャッシュにアクセスできません。もう一度お試しください。")
+}
+func PlayerFollowsApp() string {
+	return pickLang("The player updates automatically with AMDL.", "播放器随 AMDL 自动更新。", "播放器隨 AMDL 自動更新。", "プレーヤーは AMDL と一緒に自動更新されます。")
+}
+func PlayerUpdating() string {
+	return pickLang("Updating the player for this version of AMDL…", "正在更新与当前 AMDL 版本匹配的播放器…", "正在更新與目前 AMDL 版本相符的播放器…", "このバージョンの AMDL 用にプレーヤーを更新中…")
+}
+func PlayerRetryUpdate() string {
+	return pickLang("Update failed. Retry to resume playback.", "播放器更新失败，重试成功后可继续播放。", "播放器更新失敗，請重試以繼續播放。", "更新できませんでした。再生するには再試行してください。")
 }

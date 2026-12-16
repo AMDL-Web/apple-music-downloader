@@ -19,9 +19,13 @@ import (
 // Exercise the actual pipe and SDK, without an account or output device.
 func TestSkipBlockedStart(t *testing.T) {
 	t.Parallel()
-	requests := make(chan string, 16)
+	type request struct {
+		path   string
+		stream playeripc.Stream
+	}
+	requests := make(chan request, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests <- r.URL.Path
+		requests <- request{r.URL.Path, playeripc.ReadStream(r.URL.Query())}
 		<-r.Context().Done()
 	}))
 	defer server.Close()
@@ -54,22 +58,28 @@ func TestSkipBlockedStart(t *testing.T) {
 	if err := enc.Encode(playeripc.Start{IDs: []string{"11", "22", "33"}, Base: server.URL, Cache: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
-	want := func(id string) {
+	want := func(id string, stream playeripc.Stream) {
 		t.Helper()
 		select {
 		case got := <-requests:
-			if got != "/resolve/"+id {
-				t.Fatalf("got %s, want song %s", got, id)
+			if got.path != "/resolve/"+id || got.stream != stream {
+				t.Fatalf("got %+v, want song %s with %+v", got, id, stream)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("blocked waiting for song %s", id)
 		}
 	}
-	want("11")
+	want("11", playeripc.Stream{Level: "lossless"})
+	// Changing the profile must not restart the blocked selection. The
+	// very next song must carry the new tier, fallback policy and mix.
+	prefs := playeripc.AudioPreferences{Stream: playeripc.Stream{Level: "hires", Policy: "strict", Atmos: "headphones"}}
+	if err := enc.Encode(playeripc.Command{Action: "preferences", Preferences: &prefs}); err != nil {
+		t.Fatal(err)
+	}
 	if err := enc.Encode(playeripc.Command{Action: "next"}); err != nil {
 		t.Fatal(err)
 	}
-	want("22")
+	want("22", prefs.Stream)
 	// Requests for superseded selections may never reach HTTP. The reported
 	// occurrences, however, must follow the commands even in a burst.
 	for _, command := range []playeripc.Command{

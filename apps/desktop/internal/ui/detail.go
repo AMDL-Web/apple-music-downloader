@@ -553,7 +553,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			n := monoFn(func() string {
 				return fmt.Sprint(idxMemo.Get())
 			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumber), s.TextAlign(s.End))
-			a.playerNumber(n, initial.AdamID, func() { a.playJob(itemID) })
+			a.playerNumber(n, initial.AdamID, -1, itemID)
 			trackNamesColoredFn(titleMemo.Get, false, subTextMemo.Get, func() s.Color {
 				switch subColMemo.Get() {
 				case 1:

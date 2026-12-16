@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playeripc"
 	appui "amdl/apps/desktop/internal/ui"
 )
 
@@ -92,11 +93,12 @@ func TestPlayerVolumeDragCannotStarveTransport(t *testing.T) {
 	defer logs.Close()
 	p := appui.NewPlayback(true)
 	a := &App{view: &appui.App{Player: p}, log: logs.Logger}
-	s := &session{commands: make(chan listening.Command, 1), volume: make(chan float64, 1)}
+	s := &session{commands: make(chan listening.Command, 1), volume: make(chan float64, 1), preferences: make(chan playeripc.AudioPreferences, 1)}
 	a.player.session = s
 	p.Begin([]listening.Track{{ID: "1"}}, listening.Start{})
 	for i := range 101 {
 		a.sendPlayer("volume", float64(i)/100)
+		a.configurePlayer(playeripc.AudioPreferences{SoundCheck: i == 100})
 		if i == 50 {
 			a.mediaCommand(mygo.MediaNext, 0)
 		}
@@ -108,6 +110,14 @@ func TestPlayerVolumeDragCannotStarveTransport(t *testing.T) {
 		}
 	default:
 		t.Fatal("lost Next")
+	}
+	select {
+	case got := <-s.preferences:
+		if !got.SoundCheck {
+			t.Error("sent an obsolete configuration after a burst of edits")
+		}
+	default:
+		t.Fatal("lost the last configuration")
 	}
 	select {
 	case got := <-s.volume:

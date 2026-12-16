@@ -39,7 +39,7 @@ func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 	tt := ui.NewTester(func() {
 		travel = ui.NewAnimated(0, ui.Animation{})
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#101218"))).Children(func() {
-			a.syncedLyrics(travel)
+			a.syncedLyrics(travel, func() string { return "" })
 		})
 	}, 490, 660)
 	defer tt.Close()
@@ -124,7 +124,7 @@ func TestLyricSyllableSpanningWrappedRows(t *testing.T) {
 		{Text: "空と青空", Start: time.Second, End: 3 * time.Second},
 	}}
 	var face lyricFace
-	tt := ui.NewTester(func() { face = shapeLyric(line, 30, 65) }, 160, 240)
+	tt := ui.NewTester(func() { face = shapeLyric(line, 30, 65, "") }, 160, 240)
 	tt.Frame()
 	spans := face.spans
 	if len(spans) < 3 || spans[0].box.Y == spans[len(spans)-1].box.Y {
@@ -148,12 +148,13 @@ func TestNowPlayingHiDPILyricSeek(t *testing.T) {
 	for _, scale := range []float32{1.25, 1.5} {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen = ScreenHome
+		a.Settings.LyricDetail = "translation"
 		p := NewPlayback(true)
 		a.Player = p
 		p.Available.Set(true)
 		p.Begin([]listening.Track{{ID: "101", Title: "Title"}}, listening.Start{})
 		p.Update(listening.Status{ID: "101", Position: time.Second, Duration: time.Minute})
-		p.Lines.Set([]listening.Line{{Text: "First", At: time.Second}, {Text: "Second", At: 3250 * time.Millisecond}})
+		p.Lines.Set([]listening.Line{{Text: "First", At: time.Second}, {Text: "Second", Translation: "第二句", At: 3250 * time.Millisecond}})
 		var command listening.Command
 		p.Send = func(action string, value float64) {
 			command = listening.Command{Action: action, Value: value}
@@ -172,7 +173,11 @@ func TestNowPlayingHiDPILyricSeek(t *testing.T) {
 		if !ok || !found || seek.W < 450 || seek.X+seek.W >= row.X || row.H < 60 {
 			t.Fatalf("scale %.2f: deck %v, lyric %v", scale, seek, row)
 		}
-		tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
+		first, ok := tt.Find("First")
+		if !ok || row.H <= first.H {
+			t.Fatal("the translated row should grow without reserving space under other lines")
+		}
+		tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H*.75})
 		if command.Action != "seek" || command.Value != 3.25 {
 			t.Fatalf("scale %.2f: lyric seek %v", scale, command)
 		}

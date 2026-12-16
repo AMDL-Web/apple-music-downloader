@@ -483,35 +483,11 @@ func (a *App) languageSettingRow() {
 	width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
 	ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
 		ui.Text(locales.SettingsLanguageLabel()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
-		sel := ui.SelectBase(curSig)
-		trigger := sel.Trigger.Key("app-language").Label(locales.SettingsLanguageLabel()).Style(
-			style.Width(width), style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
-			style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
-			style.BorderColor(func() style.Color {
-				if sel.Open() {
-					return adaptiveInk.Accent
-				}
-				return adaptiveInk.Line2
-			}),
-			style.Align(style.Center), style.Justify(style.SpaceBetween),
-			style.Cursor(style.CursorPointer),
-		)
-		trigger.Children(func() {
-			ui.Text(curSig).Style(style.FontSize(12.5), style.SingleLine(true))
-			ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-		})
-		sel.Popup(func(panel ui.Element) {
-			panel.Style(
-				style.MinWidth(width), style.Padding(padControl), style.Gap(1),
-				style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-				style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
-			)
-			for _, choice := range choices {
-				ch := choice
-				styleSelectItem(sel.Item(ch.label), ch.label, func() bool { return curSig.Get() == ch.label })
-			}
-		})
+		items := make([]settingsChoice, len(choices))
+		for i, ch := range choices {
+			items[i] = settingsChoice{ch.label, ch.label}
+		}
+		trigger := settingsSelect("app-language", locales.SettingsLanguageLabel(), width, curSig, items)
 		trigger.OnChange(func() {
 			if a.Act == nil {
 				return
@@ -526,6 +502,50 @@ func (a *App) languageSettingRow() {
 			}
 		})
 	})
+}
+
+type settingsChoice struct{ value, label string }
+
+// Keep the visible control at a fixed width while the popup tracks stable
+// values, including device IDs whose display names may be identical.
+func settingsSelect(key, title string, width float32, curSig *ui.Signal[string], choices []settingsChoice) ui.Element {
+	sel := ui.SelectBase(curSig)
+	trigger := sel.Trigger.Key(key).Label(title).Style(
+		style.Width(width), style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
+		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
+		style.BorderColor(func() style.Color {
+			if sel.Open() {
+				return adaptiveInk.Accent
+			}
+			return adaptiveInk.Line2
+		}),
+		style.Align(style.Center), style.Justify(style.SpaceBetween),
+		style.Cursor(style.CursorPointer),
+	)
+	trigger.Children(func() {
+		ui.Text(func() string {
+			cur := curSig.Get()
+			for _, ch := range choices {
+				if cur == ch.value {
+					return ch.label
+				}
+			}
+			return cur
+		}).Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
+		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+	})
+	sel.Popup(func(panel ui.Element) {
+		panel.Style(
+			style.MinWidth(width), style.Padding(padControl), style.Gap(1),
+			style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+		)
+		for _, ch := range choices {
+			styleSelectItem(sel.Item(ch.value), ch.label, func() bool { return curSig.Get() == ch.value })
+		}
+	})
+	return trigger
 }
 
 func (a *App) aboutSettings() {

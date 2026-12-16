@@ -458,6 +458,7 @@ func (a *App) ready() {
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
 	})
+	a.updatePlayer()
 	if !a.pendingUpgrade {
 		a.connect()
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/SyngUp/amcore-hiro-go/mp4"
@@ -37,30 +38,39 @@ type source struct {
 func newSource(ctx context.Context, start playeripc.Start) *source {
 	s := &source{
 		ctx: ctx, scope: playback.Scope{AccountID: start.Scope}, base: start.Base,
-		Cache: player.NewCache(start.Cache, 512<<20), files: make(map[string][]string),
-	}
-	for id, paths := range start.Files {
-		s.files[playback.ScopedID(s.scope.Key(), id)] = paths
+		Cache: player.NewCache(start.Cache, start.CacheBytes()), files: start.Files,
 	}
 	return s
 }
 
-func (s *source) Scope() playback.Scope           { return s.scope }
-func (s *source) Done() <-chan struct{}           { return s.ctx.Done() }
-func (s *source) Ready() bool                     { return s.ctx.Err() == nil }
-func (s *source) HTTPClient() *http.Client        { return http.DefaultClient }
-func (s *source) Invalidate(req playback.Request) { s.refresh.Store(req.ID, true) }
+func (s *source) Scope() playback.Scope    { return s.scope }
+func (s *source) Done() <-chan struct{}    { return s.ctx.Done() }
+func (s *source) Ready() bool              { return s.ctx.Err() == nil }
+func (s *source) HTTPClient() *http.Client { return http.DefaultClient }
+
+// Refreshes are consumed by the same rendition, even when the user
+// changes streaming quality while a previous request is still in flight.
+type rendition struct {
+	id, quality string
+	policy      playback.QualityPolicy
+}
+
+func (s *source) Invalidate(req playback.Request) {
+	s.refresh.Store(rendition{req.ID, req.Quality, req.Policy}, true)
+}
 
 func (s *source) Resolve(ctx context.Context, req playback.Request) (*playback.Stream, error) {
 	if s.base == "" {
 		return nil, errNoAccount
 	}
-	u := s.base + "/resolve/" + url.PathEscape(req.ID)
-	if _, refresh := s.refresh.LoadAndDelete(req.ID); refresh {
-		u += "?refresh=1"
+	query := playeripc.StreamQuery(req)
+	audioURL := s.base + "/audio/" + url.PathEscape(req.ID) + "?" + query.Encode()
+	if _, refresh := s.refresh.LoadAndDelete(rendition{req.ID, req.Quality, req.Policy}); refresh {
+		query.Set("refresh", "1")
 	} else if req.Ahead {
-		u += "?ahead=1"
+		query.Set("ahead", "1")
 	}
+	u := s.base + "/resolve/" + url.PathEscape(req.ID) + "?" + query.Encode()
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -70,6 +80,9 @@ func (s *source) Resolve(ctx context.Context, req playback.Request) (*playback.S
 		return nil, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotAcceptable {
+		return nil, playback.ErrQualityUnavailable
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, playback.HTTPFailure(res)
 	}
@@ -77,12 +90,15 @@ func (s *source) Resolve(ctx context.Context, req playback.Request) (*playback.S
 	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&stream); err != nil {
 		return nil, err
 	}
-	stream.URL = s.base + "/audio/" + url.PathEscape(req.ID)
+	stream.URL = audioURL
 	return &stream, nil
 }
 
 func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
-	for _, path := range s.files[id] {
+	// Only streaming caches are quality- and policy-specific. A download
+	// from this queue's library takes precedence under every online policy.
+	song := id[strings.LastIndexByte(id, '/')+1:]
+	for _, path := range s.files[song] {
 		if dl, info := openLocal(path); dl != nil {
 			return dl, info, true
 		}

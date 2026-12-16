@@ -41,6 +41,7 @@ type SearchHit struct {
 	ArtistName         string   `json:"artist_name,omitempty"`
 	ArtistID           string   `json:"artist_id,omitempty"`
 	AlbumName          string   `json:"album_name,omitempty"`
+	AlbumID            string   `json:"album_id,omitempty"`
 	ReleaseDate        string   `json:"release_date,omitempty"`
 	Genre              string   `json:"genre,omitempty"`
 	TrackCount         int      `json:"track_count,omitempty"`

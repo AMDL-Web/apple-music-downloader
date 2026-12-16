@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"amdl/apps/desktop/internal/playeripc"
 )
 
 // Kind names a mode.
@@ -37,8 +39,9 @@ type Settings struct {
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
 	// Preferences for the separately installed native audio component.
-	SoundCheck bool `json:"sound_check,omitempty"`
-	MatchRate  bool `json:"match_rate,omitempty"`
+	playeripc.AudioPreferences
+	LyricDetail string `json:"player_lyric_detail,omitempty"`
+	StillCover  bool   `json:"player_still_cover,omitempty"`
 	// AutoCheckUpdates checks for newer desktop releases in the background.
 	AutoCheckUpdates bool `json:"auto_check_updates"`
 	// AutoDownloadUpdates downloads and installs updates found in the
@@ -244,6 +247,9 @@ func LoadSettings(dir string) (Settings, error) {
 		return s, err
 	}
 	err = json.Unmarshal(raw, &s)
+	if s.LyricDetail != "translation" && s.LyricDetail != "pronunciation" {
+		s.LyricDetail = ""
+	}
 	return s, err
 }
 

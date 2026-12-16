@@ -28,12 +28,11 @@ import (
 const DefaultVolume = 0.65
 
 type Track struct {
+	Entry                           string // local row identity, never sent to the player
 	ID, Title, Artist, Album, Cover string
 	Background, Motion              string
-	// SongStorefront is set only when playing outside an album. The
-	// expanded view can then resolve this song's own album on demand.
-	SongStorefront string
-	Duration       time.Duration
+	ArtistID, AlbumID, Storefront   string
+	Duration                        time.Duration
 }
 
 type (
@@ -54,13 +53,14 @@ type binding struct {
 	ctx    context.Context
 	store  *db.Store
 	pool   *wrapper.Client
+	song   func(context.Context, string, string) (ampapi.Song, error)
 	motion func(context.Context, string, string) (string, error)
 	users  sync.WaitGroup
 }
 
-func (l *Library) Attach(store *db.Store, pool *wrapper.Client, motion func(context.Context, string, string) (string, error)) func() {
+func (l *Library) Attach(store *db.Store, pool *wrapper.Client, song func(context.Context, string, string) (ampapi.Song, error), motion func(context.Context, string, string) (string, error)) func() {
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &binding{ctx: ctx, store: store, pool: pool, motion: motion}
+	b := &binding{ctx: ctx, store: store, pool: pool, song: song, motion: motion}
 	l.mu.Lock()
 	l.b = b
 	l.mu.Unlock()
@@ -80,6 +80,45 @@ func (l *Library) acquire() *binding {
 		l.b.users.Add(1)
 	}
 	return l.b
+}
+
+// SongCredits fills missing links from the exact song relationship. The
+// catalog coalesces this metadata read with the optional artwork lookup.
+func (l *Library) SongCredits(parent context.Context, t Track) Track {
+	b := l.acquire()
+	if b == nil {
+		return t
+	}
+	defer b.users.Done()
+	if b.song == nil {
+		return t
+	}
+	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	song, err := b.song(ctx, t.Storefront, t.ID)
+	if err != nil || song.ID != t.ID {
+		if l.Log != nil && !errors.Is(err, context.Canceled) {
+			l.Log.Debug("player song links unavailable", "timeout", errors.Is(err, context.DeadlineExceeded))
+		}
+		return t
+	}
+	if !ampapi.IsCatalogID(t.ArtistID) {
+		t.ArtistID = song.ArtistID
+		if !ampapi.IsCatalogID(t.ArtistID) {
+			t.ArtistID = ampapi.ArtistIDFromURL(song.ArtistURL)
+		}
+	}
+	if !ampapi.IsCatalogID(t.AlbumID) {
+		t.AlbumID = song.AlbumID
+	}
+	if t.Artist == "" {
+		t.Artist = song.ArtistName
+	}
+	if t.Album == "" {
+		t.Album = song.AlbumName
+	}
+	return t
 }
 
 // SongMotion shares the backend's catalog cache and cancellation scope.
@@ -109,6 +148,11 @@ func (l *Library) SongMotion(parent context.Context, storefront, id string) stri
 // A private, short-lived bridge for one queue. Neither the general amhelper
 // endpoint (which can mint tokens) nor the user's account directory is
 // passed to the child. Only the SDK sees upstream headers and stream URLs.
+type streamKey struct {
+	id     string
+	stream playeripc.Stream
+}
+
 type bridge struct {
 	log     *slog.Logger
 	allowed map[string]bool
@@ -138,17 +182,23 @@ func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	req := playback.Request{ID: id, Kind: playback.KindCatalog, Quality: "lossless", Ahead: r.URL.Query().Has("ahead")}
+	key := streamKey{id, playeripc.ReadStream(r.URL.Query())}
+	ask, policy := key.stream.Rendition()
+	req := playback.Request{ID: id, Kind: playback.KindCatalog, Quality: ask, Policy: policy, Ahead: r.URL.Query().Has("ahead")}
 	if r.URL.Query().Has("refresh") {
 		s.Invalidate(req)
 	}
 	stream, err := s.Resolve(r.Context(), req)
 	if err != nil {
 		p.failure("resolve", err)
+		if errors.Is(err, playback.ErrQualityUnavailable) {
+			w.WriteHeader(http.StatusNotAcceptable)
+			return
+		}
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
-	p.streams.Store(id, stream)
+	p.streams.Store(key, stream)
 	meta := *stream
 	meta.URL, meta.Headers, meta.CacheScope = "", nil, ""
 	w.Header().Set("Content-Type", "application/json")
@@ -156,7 +206,7 @@ func (p *bridge) resolve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *bridge) audio(w http.ResponseWriter, r *http.Request) {
-	value, ok := p.streams.Load(r.PathValue("id"))
+	value, ok := p.streams.Load(streamKey{r.PathValue("id"), playeripc.ReadStream(r.URL.Query())})
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -303,7 +353,7 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 		defer closeBridge()
 		start.Base = base
 		catalog = func(ctx context.Context, song string) (string, error) {
-			return mgr.Lyrics(amcore.WithAccount(ctx, id), song, amcore.LyricsOptions{})
+			return mgr.Lyrics(amcore.WithAccount(ctx, id), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
 		// A disabled or demoted account can remain logged in. Revoke the
 		// queue rather than silently reusing its cache for the next login.
@@ -324,7 +374,7 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 		})
 	}
 	defer func() { cancel(); workers.Wait() }()
-	follow := followLyrics(ctx, &workers, files, catalog, lines)
+	follow := followLyrics(ctx, &workers, files, commands.LyricLanguage, catalog, lines)
 	return execute(ctx, path, start, commands, func(st Status) {
 		report(st)
 		if lines != nil && allowed[st.ID] {
@@ -333,7 +383,7 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 	})
 }
 
-func followLyrics(ctx context.Context, workers *sync.WaitGroup, files map[string][]string, catalog func(context.Context, string) (string, error), lines func(string, []Line)) func(Status) {
+func followLyrics(ctx context.Context, workers *sync.WaitGroup, files map[string][]string, language string, catalog func(context.Context, string) (string, error), lines func(string, []Line)) func(Status) {
 	var current string
 	var stopLyrics context.CancelFunc
 	return func(st Status) {
@@ -351,7 +401,7 @@ func followLyrics(ctx context.Context, workers *sync.WaitGroup, files map[string
 		stopLyrics = stop
 		workers.Go(func() {
 			defer stop()
-			lyrics := readLyrics(lyricsCtx, st.ID, files[st.ID], catalog)
+			lyrics := readLyrics(lyricsCtx, st.ID, files[st.ID], language, catalog)
 			if !errors.Is(lyricsCtx.Err(), context.Canceled) {
 				if lyrics == nil {
 					lyrics = []Line{}

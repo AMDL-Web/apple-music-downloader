@@ -20,7 +20,7 @@ import (
 // data stays in the desktop; it never travels to the audio process.
 type Line = lyrics.ResolvedLine
 
-func readLyrics(ctx context.Context, id string, paths []string, catalog func(context.Context, string) (string, error)) []Line {
+func readLyrics(ctx context.Context, id string, paths []string, language string, catalog func(context.Context, string) (string, error)) []Line {
 	for _, path := range paths {
 		for _, ext := range []string{".ttml", ".lrc"} {
 			if ctx.Err() != nil {
@@ -38,7 +38,7 @@ func readLyrics(ctx context.Context, id string, paths []string, catalog func(con
 			raw, err := io.ReadAll(io.LimitReader(f, 4<<20))
 			f.Close()
 			if err == nil {
-				if lines := parseLyrics(string(raw)); len(lines) > 0 {
+				if lines := parseLyrics(string(raw), language); len(lines) > 0 {
 					return lines
 				}
 			}
@@ -46,7 +46,18 @@ func readLyrics(ctx context.Context, id string, paths []string, catalog func(con
 	}
 	if catalog != nil && ctx.Err() == nil {
 		if raw, err := catalog(ctx, id); err == nil {
-			return parseLyrics(raw)
+			if timed := parseLyrics(raw, language); len(timed) != 0 || lyrics.IsTTML(raw) {
+				return timed
+			}
+			// The catalog can also return plain text. Do not make a malformed
+			// sidecar or a metadata-only LRC file shadow catalog lyrics.
+			var plain []Line
+			for row := range strings.SplitSeq(strings.TrimPrefix(raw, "\ufeff"), "\n") {
+				if text := strings.TrimSpace(row); text != "" {
+					plain = append(plain, Line{Text: text})
+				}
+			}
+			return plain
 		}
 	}
 	return nil
@@ -54,14 +65,14 @@ func readLyrics(ctx context.Context, id string, paths []string, catalog func(con
 
 var wordStamp = regexp.MustCompile(`<\d+:\d+(?:\.\d+)?>`)
 
-func parseLyrics(raw string) []Line {
+func parseLyrics(raw, language string) []Line {
 	var out []Line
 	if lyrics.IsTTML(raw) {
 		doc, err := lyrics.ParseTTML(raw)
 		if err != nil {
 			return nil
 		}
-		return lyrics.ResolveLines(doc, "")
+		return lyrics.ResolveLines(doc, language)
 	}
 	for row := range strings.SplitSeq(strings.TrimPrefix(raw, "\ufeff"), "\n") {
 		var times []time.Duration

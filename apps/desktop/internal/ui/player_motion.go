@@ -57,7 +57,7 @@ func deckPart(el ui.Element, progress *ui.Animated, start, rise float32) ui.Elem
 
 // Fade only the two edge rows. LiveOpacity multiplies the opening transition
 // without changing the space reserved for the cover and lyrics.
-func (a *App) deckEdgeFade(root ui.Element, controls ...ui.Element) s.Attr {
+func (a *App) deckEdgeFade(root ui.Element, menuOpen func() bool, controls ...ui.Element) s.Attr {
 	const idle = 3 * time.Second
 	c := ui.Current()
 	active, hidden := c.WindowActive(), c.WindowHidden()
@@ -113,7 +113,7 @@ func (a *App) deckEdgeFade(root ui.Element, controls ...ui.Element) s.Attr {
 		if !active.Get() || hidden.Get() {
 			return false
 		}
-		if awake.Get() || held.Get() || !c.Preferences().Hover() {
+		if awake.Get() || held.Get() || menuOpen() || !c.Preferences().Hover() {
 			return true
 		}
 		for _, el := range controls {
@@ -164,18 +164,18 @@ func (a *App) deckVideo() func() *ui.VideoPlayer {
 	p := a.Player
 	master := ui.NewSignal("")
 	ui.Watch(func() listening.Track {
-		if a.Motion == nil || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+		if a.Motion == nil || a.NoMotion || a.Settings.StillCover || ui.Current().Preferences().ReduceMotion {
 			return listening.Track{}
 		}
 		return p.Current()
 	}, func(t, _ listening.Track) {
 		master.Set(t.Motion)
 		resolve := p.SongMotion
-		if t.Motion != "" || resolve == nil || t.SongStorefront == "" || t.ID == "" {
+		if t.Motion != "" || resolve == nil || t.Storefront == "" || t.ID == "" {
 			return
 		}
 		read := ui.NewAsync[struct{}](nil, func(ctx context.Context, _ struct{}) (string, error) {
-			return resolve(ctx, t.SongStorefront, t.ID), nil
+			return resolve(ctx, t.Storefront, t.ID), nil
 		})
 		ui.Watch(read.Get, func(url, _ string) { master.Set(url) })
 	})

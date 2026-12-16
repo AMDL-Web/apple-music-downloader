@@ -45,9 +45,11 @@ import (
 )
 
 // AttachLocal lends an in-process client the library, account pool and the
-// optional song artwork lookup. Release runs before their dependencies close.
+// optional song and artwork lookups. Release runs before their dependencies close.
 // None of these playback capabilities adds a route to the HTTP service.
-type AttachLocal func(store *db.Store, pool *wrapper.Client, songMotion func(ctx context.Context, storefront, songID string) (string, error)) func()
+type AttachLocal func(store *db.Store, pool *wrapper.Client,
+	song func(context.Context, string, string) (ampapi.Song, error),
+	songMotion func(context.Context, string, string) (string, error)) func()
 
 // Options are what Run needs from its caller.
 type Options struct {
@@ -474,7 +476,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var detach func()
 	if opts.AttachLocal != nil {
-		detach = opts.AttachLocal(store, wrapperClient, apiServer.SongMotion)
+		detach = opts.AttachLocal(store, wrapperClient, catalog.SongMetadata, apiServer.SongMotion)
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()

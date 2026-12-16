@@ -133,7 +133,8 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 		// Paint behind the controls, using the cover's layout from this frame.
 		light := ui.Box().Key("player-light")
 		var artwork func() ui.Rect
-		var back, mute, volume, lyrics, queue ui.Element
+		var back, mute, volume, extra, lyrics, queue ui.Element
+		detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
 		head := ui.Row().Style(s.Height(func() s.Length { return s.Px(header()) }),
 			s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
 			s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
@@ -180,7 +181,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				artwork = a.deckCover(cover, travel)
 				el := ui.Column().Style(s.Width(s.Fill), s.MarginTop(func() float32 { return min(32, width()*.07) }))
-				deckPart(el, travel, .78, 26).Children(func() { p.playingDeck(width) })
+				deckPart(el, travel, .78, 26).Children(func() { a.playingDeck(width) })
 			})
 			// Retain the outgoing pane through the slide, then unmount it.
 			shown := ui.NewSignal(p.pane.Peek())
@@ -203,7 +204,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 							if selected == queuePane {
 								a.playerQueue()
 							} else {
-								a.syncedLyrics(travel)
+								a.syncedLyrics(travel, detail.Get)
 							}
 						})
 					})
@@ -211,38 +212,30 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			})
 		})
 		a.playerBackdrop(light, travel, split, artwork)
-		foot := ui.Row().Style(s.Height(bottom), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
+		foot := ui.Row().Style(s.Height(bottom), s.Gap(8), s.PaddingEnd(20), s.Align(s.Center), s.Justify(s.End))
 		deckPart(foot, travel, .6, 10).Children(func() {
+			extra = a.lyricOptions(detail, optionsOpen)
 			glassRow().Style(s.Gap(2)).Children(func() {
 				lyrics = deckTool("lyrics", locales.PlayerLyrics(), icWords, func() bool { return p.pane.Get() == lyricsPane }, func() { p.togglePane(lyricsPane) })
 				queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
 			})
 		})
-		fade := a.deckEdgeFade(root, back, mute, volume, lyrics, queue)
+		fade := a.deckEdgeFade(root, optionsOpen.Get, back, mute, volume, extra, lyrics, queue)
 		head.Style(fade)
 		foot.Style(fade)
 	})
 }
 
-func (p *Playback) playingDeck(width func() float32) {
+func (a *App) playingDeck(width func() float32) {
+	p := a.Player
 	titleSize := func() float32 { return max(18, min(28, width()*.057)) }
 	artistSize := func() float32 { return max(14, min(20, width()*.041)) }
 	line := func(size func() float32) s.Attr {
 		return s.Of(s.FontSize(size), s.Height(func() s.Length { return s.Px(size() * 1.55) }), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
 	}
-	credit := func() string {
-		if p.failed() {
-			return p.artistOrError()
-		}
-		t := p.Current()
-		if t.Album == "" || t.Artist == "" || t.Album == t.Title {
-			return firstNonEmptyStr(t.Artist, t.Album)
-		}
-		return t.Artist + " — " + t.Album
-	}
 	title := func() string { return p.Current().Title }
 	ui.Text(title).Style(line(titleSize), s.FontWeight(700), s.TextColor(deckWhite))
-	ui.Text(credit).Style(line(artistSize), s.TextColor(deckMuted), s.When(p.failed, s.TextColor(s.Hex("#ffe2d9"))))
+	a.playerCredits(line(artistSize))
 	var elapsed, remaining func() string
 	ui.Row().Style(s.Width(s.Fill), s.MarginTop(12)).Children(func() { _, elapsed, remaining = p.playerSlider(fullTimeline) })
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Height(18)).Children(func() {

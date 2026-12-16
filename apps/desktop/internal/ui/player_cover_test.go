@@ -151,7 +151,7 @@ func TestPlaybackMotionFollowsOnlyVisibleSong(t *testing.T) {
 		<-ctx.Done()
 		return ""
 	}
-	p.Begin([]listening.Track{{ID: "101", SongStorefront: "jp"}, {ID: "102", SongStorefront: "jp"}}, listening.Start{})
+	p.Begin([]listening.Track{{ID: "101", Storefront: "jp"}, {ID: "102", Storefront: "jp"}}, listening.Start{})
 	tt := ui.NewTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Advance(time.Second)

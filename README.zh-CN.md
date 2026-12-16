@@ -77,7 +77,7 @@
 
 ### 1. 桌面应用（推荐 macOS / Windows 用户）
 
-播放器是[桌面端可选组件](docs/install.md#optional-desktop-player)，默认不安装。选择「这台电脑」后，可在「设置 › 播放」中单独安装或卸载。优先播放已下载的 M4A，其余歌曲可通过本机订阅在线播放。
+播放器是[桌面端可选组件](docs/install.md#optional-desktop-player)，默认不安装。选择「这台电脑」后，可在「设置 › 播放」中单独安装或卸载。安装后会随 AMDL 自动更新。优先播放已下载的 M4A，其余歌曲可通过本机订阅在线播放。
 
 点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。macOS 安装包（Apple Silicon / Intel）已使用 Apple Developer ID 签名并经 Apple 公证，开箱即可直接打开并支持 Ed25519 校验的应用内自动更新（Windows 安装包暂未代码签名，若触发 SmartScreen 提示请选择「更多信息 › 仍要运行」）。首次启动即可直接在应用内登录 Apple Music 账号——无需外部 wrapper、Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
 

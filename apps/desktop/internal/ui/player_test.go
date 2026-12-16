@@ -366,13 +366,14 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 	p := NewPlayback(false)
 	p.Available.Set(true)
 	a.Player = p
-	h := client.SearchHit{Type: "song", ID: "101", Name: "An unusually long song name", ArtistName: "Artist", AlbumName: "Album"}
+	h := client.SearchHit{Type: "song", ID: "101", Name: "An unusually long song name", ArtistName: "Artist", ArtistID: "223", AlbumName: "Album",
+		AlbumID: "337", URL: "https://music.apple.com/jp/song/title/101"}
 	a.Store.SetOmniText("song")
 	a.Store.WantSearch("song")
 	a.Store.Search.Result = &client.SearchResult{Songs: &client.HitGroup{Items: []client.SearchHit{h}}}
 	a.Store.Search.Status = store.SearchReady
-	var started string
-	p.Play = func(q []listening.Track, start listening.Start) { started = q[start.Index].ID }
+	var started listening.Track
+	p.Play = func(q []listening.Track, start listening.Start) { started = q[start.Index] }
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
@@ -392,8 +393,8 @@ func TestPlaybackSearchCoverPreservesSongDetails(t *testing.T) {
 		t.Errorf("cover and hover target are misaligned: %v, %v", before, btn)
 	}
 	tt.ClickAt(cover)
-	if started != h.ID {
-		t.Fatal("clicking artwork did not play the song")
+	if started.ID != h.ID || started.ArtistID != h.ArtistID || started.AlbumID != h.AlbumID || started.Storefront != "jp" {
+		t.Fatalf("search lost the song’s catalog relationships: %+v", started)
 	}
 }
 
@@ -642,6 +643,22 @@ func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
 	if err := tt.Click(locales.PlayerPlayAll()); err != nil || selected.Repeat != 2 || selected.Index != 0 {
 		t.Fatalf("Play All dropped repeat all: %+v (%v)", selected, err)
 	}
+	// Two entries share song 201. The second opens its own position,
+	// even if the first is already playing.
+	p.Begin(got, selected)
+	p.Update(listening.Status{ID: "201", Playing: true})
+	p.Send = func(command string, _ float64) { t.Fatalf("clicked another occurrence, got %s", command) }
+	tt.Frame()
+	row, ok := tt.Find("Reprise")
+	if !ok {
+		t.Fatal("missing reprise")
+	}
+	at := ui.Point{X: row.X - trackLead + trackNumber, Y: row.Y + trackNamesHeight/2}
+	tt.MoveTo(at)
+	tt.ClickAt(at)
+	if selected.Index != 2 {
+		t.Fatalf("opened the wrong occurrence: %d", selected.Index)
+	}
 	page.Album.Tracks = page.Album.Tracks[:1]
 	a.Sync()
 	tt.Frame()
@@ -660,16 +677,16 @@ func TestPlaybackPlaylistChangesArtworkWithTheSong(t *testing.T) {
 	page := &a.Store.Search.Album
 	page.Hit = client.SearchHit{Type: "playlist", Name: "Essentials", ArtistName: "Curator", ArtworkURL: "playlist", ArtworkBgColor: "101010"}
 	page.Album = client.Album{Title: page.Hit.Name, Tracks: []client.AlbumTrack{
-		{ID: "201", Name: "One", AlbumName: "Record", ArtworkURL: "album", ArtworkBgColor: "112233"},
-		{ID: "202", Name: "Two", ArtworkURL: "single"},
+		{ID: "201", Name: "One", AlbumName: "Record", URL: "https://music.apple.com/tw/album/record/207?i=201", ArtworkURL: "album", ArtworkBgColor: "112233"},
+		{ID: "202", Name: "Two", URL: "https://music.apple.com/tw/album/record/207?i=201", ArtworkURL: "single"},
 		{ID: "203", Name: "Three"},
 	}}
 	a.playAlbum(0)
-	if song := p.Current(); song.Album != "Record" || song.Cover != "album" || song.Background != "112233" {
+	if song := p.Current(); song.Album != "Record" || song.AlbumID != "207" || song.Storefront != "tw" || song.Cover != "album" || song.Background != "112233" {
 		t.Fatalf("playing the collection instead of the first track: %+v", song)
 	}
 	p.Update(listening.Status{ID: "202", Index: 1, Playing: true})
-	if song := p.Current(); song.Cover != "single" || song.Background != "" || song.Album != "" || song.Artist != "" {
+	if song := p.Current(); song.Cover != "single" || song.AlbumID != "" || song.Background != "" || song.Album != "" || song.Artist != "" {
 		t.Fatalf("carried the wrong artist, collection or palette: %+v", song)
 	}
 	p.Update(listening.Status{ID: "203", Index: 2, Playing: true})

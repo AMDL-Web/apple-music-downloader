@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 )
 
@@ -23,7 +24,7 @@ func TestLyricsResumeAfterFailedSkip(t *testing.T) {
 	t.Parallel()
 	var workers sync.WaitGroup
 	var seen []string
-	follow := followLyrics(t.Context(), &workers, nil, func(context.Context, string) (string, error) {
+	follow := followLyrics(t.Context(), &workers, nil, "", func(context.Context, string) (string, error) {
 		return "[00:01.00]line", nil
 	}, func(id string, lines []Line) {
 		if len(lines) > 0 {
@@ -84,20 +85,20 @@ func TestLocalSidecarBeforeCatalog(t *testing.T) {
 	if err := os.WriteFile(name+".lrc", []byte("[ar:artist]\n[00:02.00][00:01.25]<00:01.25>local\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLyrics(t.Context(), "123", paths, catalog); !reflect.DeepEqual(got, []Line{{At: 1250 * time.Millisecond, Text: "local"}, {At: 2 * time.Second, Text: "local"}}) {
+	if got := readLyrics(t.Context(), "123", paths, "", catalog); !reflect.DeepEqual(got, []Line{{At: 1250 * time.Millisecond, Text: "local"}, {At: 2 * time.Second, Text: "local"}}) {
 		t.Fatalf("local sidecar: %v", got)
 	}
 	if err := os.Remove(name + ".lrc"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLyrics(t.Context(), "123", paths, catalog); !reflect.DeepEqual(got, []Line{{At: 500 * time.Millisecond, Text: "online"}}) {
+	if got := readLyrics(t.Context(), "123", paths, "", catalog); !reflect.DeepEqual(got, []Line{{At: 500 * time.Millisecond, Text: "online"}}) {
 		t.Fatalf("catalog fallback: %v", got)
 	}
 }
 
 func TestEnhancedSidecarKeepsOnlyRealWordTimes(t *testing.T) {
 	t.Parallel()
-	lines := parseLyrics("[00:01.00]<00:01.00>星<00:01.27>空<00:02.10>\n[00:03.00]夜\n[00:04.00]<00:04.00>空<00:04.25>港")
+	lines := parseLyrics("[00:01.00]<00:01.00>星<00:01.27>空<00:02.10>\n[00:03.00]夜\n[00:04.00]<00:04.00>空<00:04.25>港", "")
 	if len(lines) != 3 || !lines[0].Sung || len(lines[0].Words) != 2 || lines[0].Words[1].Start != 1270*time.Millisecond || lines[0].End != 2100*time.Millisecond || lines[1].Sung || lines[2].Sung {
 		t.Fatalf("sidecar timing: %+v", lines)
 	}
@@ -121,7 +122,7 @@ func TestPlayerMotionReadStopsWithEmbeddedBackend(t *testing.T) {
 	t.Parallel()
 	var lib Library
 	entered, left := make(chan struct{}), make(chan struct{})
-	release := lib.Attach(nil, nil, func(ctx context.Context, _, _ string) (string, error) {
+	release := lib.Attach(nil, nil, nil, func(ctx context.Context, _, _ string) (string, error) {
 		close(entered)
 		<-ctx.Done()
 		close(left)
@@ -147,5 +148,42 @@ func TestPlayerMotionReadStopsWithEmbeddedBackend(t *testing.T) {
 	}
 	if lib.SongMotion(ctx, "jp", "124") != "" {
 		t.Fatal("detached library still served motion")
+	}
+}
+
+func TestPlainCatalogLyricsRemainReadableWithoutTiming(t *testing.T) {
+	t.Parallel()
+	catalog := func(context.Context, string) (string, error) {
+		return "\ufeff First line \r\n\r\n  Second line\n", nil
+	}
+	got := readLyrics(t.Context(), "123", nil, "", catalog)
+	if !reflect.DeepEqual(got, []Line{{Text: "First line"}, {Text: "Second line"}}) {
+		t.Fatalf("plain catalog lyrics: %+v", got)
+	}
+}
+
+func TestSongCreditsRequireExactTrackAndKeepKnownIDs(t *testing.T) {
+	t.Parallel()
+	var lib Library
+	original := Track{ID: "101", Storefront: "jp", Artist: "LiSA", AlbumID: "210"}
+	song := ampapi.Song{ID: "102", ArtistName: original.Artist, ArtistURL: "https://music.apple.com/jp/artist/lisa/573943518", AlbumID: "211"}
+	detach := lib.Attach(nil, nil, func(ctx context.Context, sf, id string) (ampapi.Song, error) {
+		if sf != original.Storefront || id != original.ID {
+			t.Fatalf("lookup was not scoped to the playing song: %q %q", sf, id)
+		}
+		return song, nil
+	}, nil)
+	defer detach()
+	if got := lib.SongCredits(t.Context(), original); got != original {
+		t.Fatalf("different song with the same artist name supplied links: %+v", got)
+	}
+	song.ID = original.ID
+	if got := lib.SongCredits(t.Context(), original); got.ArtistID != "573943518" || got.AlbumID != original.AlbumID {
+		t.Fatalf("missing artist or replaced the original album: %+v", got)
+	}
+	original.AlbumID = ""
+	song.ArtistID = "123"
+	if got := lib.SongCredits(t.Context(), original); got.ArtistID != song.ArtistID || got.AlbumID != song.AlbumID {
+		t.Fatalf("song relationship IDs should take priority: %+v", got)
 	}
 }

@@ -41,9 +41,21 @@ func run(in io.Reader, out io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	prefs := start.AudioPreferences.Normalized()
+	if start.Inspect != "" {
+		cache := player.NewCache(start.Cache, prefs.CacheBytes())
+		return enc.Encode(playeripc.Status{Details: inspect(ctx, cache, start.Inspect, prefs.CacheBytes())})
+	}
 	src := newSource(ctx, start)
+	// PrepareSong may run concurrently for the current song and a prefetch.
+	var stream atomic.Value
+	stream.Store(prefs.Stream)
 	var plan atomic.Pointer[playOrder]
-	p, err := player.New(src, player.WithQuality("lossless", playback.QualityPolicy{}),
+	p, err := player.New(src,
+		player.WithQualityFor(func(amsdk.Song) (string, playback.QualityPolicy) {
+			return stream.Load().(playeripc.Stream).Rendition()
+		}),
+		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
 		player.WithNext(func(i int, _ []amsdk.Song) int { return plan.Load().next(i) }),
 		player.WithEngineOptions(player.WithAudioStore(src), player.WithFades()))
 	if err != nil {
@@ -52,7 +64,11 @@ func run(in io.Reader, out io.Writer) error {
 	var starts sync.WaitGroup
 	defer starts.Wait()
 	defer p.Close()
-	p.Engine().Configure(start.SoundCheck, start.MatchRate)
+	unavailable := prefs.DeviceID != "" && !selectOutput(ctx, p.Engine(), prefs.DeviceID)
+	p.Engine().Configure(prefs.SoundCheck, prefs.MatchRate)
+	if err := p.Engine().SetDSP(equalizer(prefs.Equalizer)); err != nil {
+		return err
+	}
 	p.Engine().SetVolume(start.Volume)
 	if err := p.SetRepeat(player.RepeatMode(start.Repeat)); err != nil {
 		return err
@@ -106,6 +122,7 @@ func run(in io.Reader, out io.Writer) error {
 	}
 	playAt(q.indexOf(start.Index))
 	orderChanged := true
+	var details *playeripc.Details
 	command := func(c playeripc.Command) error {
 		s := p.State()
 		if s.Index < 0 {
@@ -113,6 +130,33 @@ func run(in io.Reader, out io.Writer) error {
 		}
 		index := q.index(s.Index)
 		switch c.Action {
+		case "inspect", "clear":
+			details = inspect(ctx, src.Cache, c.Action, prefs.CacheBytes())
+		case "preferences":
+			if c.Preferences == nil {
+				return nil
+			}
+			next := c.Preferences.Normalized()
+			old := prefs
+			if old.Equalizer != next.Equalizer {
+				if err := p.Engine().SetDSP(equalizer(next.Equalizer)); err != nil {
+					return err
+				}
+			}
+			if old.SoundCheck != next.SoundCheck || old.MatchRate != next.MatchRate {
+				p.Engine().Configure(next.SoundCheck, next.MatchRate)
+			}
+			if old.DeviceID != next.DeviceID {
+				unavailable = !selectOutput(ctx, p.Engine(), next.DeviceID)
+			}
+			if old.CacheMiB != next.CacheMiB {
+				details = inspect(ctx, src.Cache, "limit", next.CacheBytes())
+			}
+			prefs = next
+			if old.Stream != next.Stream {
+				stream.Store(next.Stream)
+				return p.SetRepeat(q.repeat) // replace the prefetch, keep current audio
+			}
 		case "playAt":
 			if i := int(c.Value); i >= 0 && i < len(q.order) {
 				playAt(i)
@@ -161,19 +205,18 @@ func run(in io.Reader, out io.Writer) error {
 			ID: s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,
 			Shuffle: q.shuffle, Repeat: int(s.Repeat),
+			Details: details, DeviceUnavailable: unavailable,
 		}
+		details = nil
 		if s.Failed || failure != nil {
 			st.Failure = playbackFailure(errors.Join(s.Err, failure))
 		}
 		path := p.Engine().SignalPath()
 		if path.TrackID == st.ID {
-			st.Local, st.Codec = path.Quality == localQuality, path.Decoded.Codec
+			st.Local, st.Codec, st.Signal = path.Quality == localQuality, path.Decoded.Codec, signal(path)
 		}
 		if orderChanged {
-			st.Order = make([]string, len(q.order))
-			for i, occurrence := range q.order {
-				st.Order[i] = start.IDs[occurrence]
-			}
+			st.Order = q.order
 			orderChanged = false
 		}
 		if err := enc.Encode(st); err != nil {
@@ -226,10 +269,6 @@ func control(p *player.Player, c playeripc.Command) error {
 		return p.Seek(time.Duration(c.Value * float64(time.Second)))
 	case "volume":
 		p.Engine().SetVolume(c.Value)
-	case "soundCheck":
-		p.Engine().SetSoundCheck(c.Value != 0)
-	case "matchRate":
-		p.Engine().Configure(p.Engine().SignalPath().SoundCheck, c.Value != 0)
 	}
 	return nil
 }

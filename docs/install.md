@@ -140,13 +140,16 @@ Windows installer where NSIS is installed.
 
 ### Optional desktop player
 
-The desktop package does **not** include an audio player. In **This computer**
-mode, when the app runs its own backend, choose **Settings › Playback › Install
-player**. Only that action downloads the matching native component from the
-same GitHub release. The app verifies its SHA-256 against a digest built into
-the desktop executable before installation and launch. If the component no
-longer matches after upgrading AMDL, choose **Update player** or **Uninstall**.
-Uninstall stops playback and clears the player cache, not your downloads.
+The desktop player is optional. In **This computer** mode, choose
+**Settings › Playback › Install player**. Once installed, the player updates
+automatically when you launch a new version of AMDL. If you leave it
+uninstalled, AMDL skips the download.
+
+AMDL verifies the player against the SHA-256 embedded in the desktop app
+before replacing or launching it. If the download fails, the old file stays
+in place and playback remains unavailable until the matching version is
+ready. Retry with **Update player** in Settings. **Uninstall** stops playback
+and clears the player cache. Your downloads stay in your library.
 
 Select the artwork on a song search result to play it. On an album,
 playlist or download job, select **Play all** to start with the first
@@ -159,9 +162,26 @@ Select the current song to expand the player. Move the pointer inside the
 window to reveal the corner controls. They fade when the pointer leaves
 the window or stays still for three seconds.
 Select **Lyrics** or **Play Queue** to show a panel, then select it again
-to center the cover and controls. The player uses the song's album artwork,
-including motion artwork when available and enabled. Use **Space** or
-the system media keys to control playback and **Esc** to return to browsing.
+to center the cover and controls. With lyrics open, use the language button
+in the lower right to choose **Off**, **Pronunciation** or **Translation**.
+The player remembers your choice and dims unavailable options for each song.
+Translations follow the app language when the lyrics include that language.
+
+Select the artist or album below the song title to open its page while the
+music continues. Links use Apple Music catalog IDs in the song’s storefront.
+When an ID is unavailable, the name stays plain text. Use **Space** or the
+system media keys to control playback and **Esc** to return to browsing.
+
+**Settings › Playback** separates playback preferences from download settings.
+
+- Streaming quality, fallback policy and the Dolby Atmos headphone or speaker
+  mix apply from the next song. Atmos mixes use stereo AAC when available.
+- Choose an output device, adjust Sound Check and select an equalizer preset
+  while listening. On macOS, matching the device sample rate to the song can
+  briefly interrupt other audio.
+- New queues use gapless playback or a 3, 6 or 9 second crossfade.
+- Toggle animated album artwork and manage the streaming cache. Its default
+  limit is 512 MiB. Clearing it leaves downloaded songs intact.
 
 For troubleshooting, the desktop diagnostics export includes playback
 state changes, media commands and failure categories in `desktop.log`.
@@ -169,7 +189,8 @@ Player events omit track titles, catalog IDs, file paths and stream URLs.
 
 Completed ALAC and AAC M4A downloads play without signing in. If no playable copy is
 available (including FLAC or Atmos-only downloads), playback uses an eligible
-local Apple Music subscription and a separate, account-scoped 512 MiB cache.
+local Apple Music subscription and a separate cache for each account.
+Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback.
 Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog. The player
 does not add any routes to `amdl serve` and is unavailable in remote or
 shared-backend mode, the browser, CLI, and demo.

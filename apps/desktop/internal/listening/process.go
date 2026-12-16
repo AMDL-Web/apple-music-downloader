@@ -16,11 +16,22 @@ import (
 
 var ErrIncompatible = errors.New("incompatible player component")
 
-// Controls separates discrete commands from the latest volume requested by
-// the UI, so a slow pipe cannot put a media key behind a whole slider drag.
+// Controls separates discrete commands from the latest volume and settings,
+// so a slow pipe cannot put a media key behind a whole slider drag.
 type Controls struct {
-	Commands <-chan Command
-	Volume   <-chan float64
+	LyricLanguage string // stays in the desktop, only used for catalog and sidecar lyrics
+	Commands      <-chan Command
+	Volume        <-chan float64
+	Preferences   <-chan playeripc.AudioPreferences
+}
+
+// Inspect starts the verified component without passing any library, account
+// or queue data. An active player handles these requests over its own pipe.
+func Inspect(ctx context.Context, path, cache, action string, prefs playeripc.AudioPreferences) (*playeripc.Details, error) {
+	var details *playeripc.Details
+	start := Start{Cache: cache, Inspect: action, AudioPreferences: prefs}
+	err := execute(ctx, path, start, Controls{}, func(st Status) { details = st.Details })
+	return details, err
 }
 
 func execute(parent context.Context, path string, start Start, commands Controls, report func(Status)) error {
@@ -56,6 +67,17 @@ func execute(parent context.Context, path string, start Start, commands Controls
 	if err := enc.Encode(start); err != nil {
 		return err
 	}
+	if start.Inspect != "" {
+		var st Status
+		if err := dec.Decode(&st); err != nil {
+			return err
+		}
+		if st.Details == nil {
+			return ErrIncompatible
+		}
+		report(st)
+		return nil
+	}
 	go func() {
 		defer cancel()
 		for {
@@ -67,7 +89,22 @@ func execute(parent context.Context, path string, start Start, commands Controls
 				if !ok {
 					return
 				}
+				// When both channels are ready, select may pick Next first.
+				// Flush at most one pending snapshot so that a skip uses the
+				// new quality even during player startup or a slow write.
+				select {
+				case prefs, ok := <-commands.Preferences:
+					if !ok || enc.Encode(Command{Action: "preferences", Preferences: &prefs}) != nil {
+						return
+					}
+				default:
+				}
 				c = cmd
+			case prefs, ok := <-commands.Preferences:
+				if !ok {
+					return
+				}
+				c = Command{Action: "preferences", Preferences: &prefs}
 			case v, ok := <-commands.Volume:
 				if !ok {
 					return
