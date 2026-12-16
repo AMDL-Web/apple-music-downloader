@@ -1151,7 +1151,7 @@ func UpgradeWelcomeFactRulesBody() string {
 		"Clean tags and paths before saving using presets, live preview, and prompts.",
 		"落盘前自动清理标签与保存路径，内置常用预设、真曲库预演与提示词生成。",
 		"落盤前自動清理標籤與儲存路徑，內建常用預設、實庫預演與提示詞產生。",
-		"保存前にタグや出力パスを自動整形。プリセット・実庫確認・プロンプト出力に対応。",
+		"保存前にタグとパスを自動整形。プリセット・実庫確認・プロンプト対応。",
 	)
 }
 
@@ -1187,7 +1187,7 @@ func UpgradeWelcomeFactRoutingBody() string {
 		"CDN routing, Classic AAC & CLI; optional WASM console isn’t downloaded by default.",
 		"新增 CDN 测速优选、Classic AAC 与 CLI 安装；WASM 控制台可选、默认不下载。",
 		"新增 CDN 測速優選、Classic AAC 與 CLI 安裝；WASM 控制台可選、預設不下載。",
-		"CDN 自動選定・Classic AAC・CLI 導入に対応。WASM コンソールは任意・既定未導入。",
+		"CDN 選定・Classic AAC・CLI。WASM コンソールは任意・既定未導入。",
 	)
 }
 
