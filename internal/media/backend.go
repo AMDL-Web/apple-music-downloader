@@ -262,6 +262,10 @@ type stagedFile struct {
 	// alacBroken holds the formatted AlacBroken / ALACBROKEN diagnostic tag
 	// when upstream Apple Music ALAC damage was detected on this track.
 	alacBroken string
+	// maxFreePadding bounds excess head-slot free padding during MP4 tagging
+	// (used for Classic .m4p downloads whose upstream 512 KiB leading free box
+	// would otherwise bloat small-cover tracks and cause Mutagen to shift mdat).
+	maxFreePadding int
 }
 
 type decryptRequest struct {
@@ -667,7 +671,7 @@ func (m realMedia) stageFile(path string, data []byte) (func() error, func(), er
 }
 
 func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
-	return m.d.mp4.writeMetadataWithExtras(ctx, staged.path, song, lyrics, cover, staged.replayGain, staged.alacBroken)
+	return m.d.mp4.writeMetadataWithOptions(ctx, staged.path, song, lyrics, cover, staged.replayGain, staged.alacBroken, staged.maxFreePadding)
 }
 
 func (m realMedia) tagFLAC(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) (int, error) {

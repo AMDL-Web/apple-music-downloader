@@ -551,6 +551,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		return fmt.Errorf("create flatten output: %w", err)
 	}
 	defer cleanupStaged()
+	if selected.info.Classic != nil {
+		staged.maxFreePadding = 24 << 10
+	}
 
 	// Wait for the keys before taking a decrypt slot, so a track counts as
 	// decrypting only while it decrypts. This usually joins the fetch the
