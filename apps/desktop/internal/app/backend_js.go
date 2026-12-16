@@ -16,12 +16,6 @@ type standaloneBackend struct{ backend *ownBackend }
 
 type ownBackend struct{}
 
-type playerHost struct{}
-
-func (a *App) initPlayer()       {}
-func (a *App) updatePlayer()     {}
-func (a *App) disconnectPlayer() {}
-
 func (a *App) startLocal(int, *ownBackend) {
 	a.startErr = "this computer's backend does not run in a browser"
 }

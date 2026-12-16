@@ -9,4 +9,9 @@ func loadBrowserNotify() (bool, bool)       { return false, false }
 func saveBrowserNotify(bool)                {}
 func loadBrowserWASMWelcomeVersion() string { return "" }
 func saveBrowserWASMWelcomeVersion(string)  {}
+func loadBrowserPlayerPrefs() string        { return "" }
+func saveBrowserPlayerPrefs(string)         {}
 func switchToClassicConsole()               {}
+func (a *App) playerVolume() float64        { return a.player.volume }
+func (a *App) setInitialPlayerVolume(float64) {
+}

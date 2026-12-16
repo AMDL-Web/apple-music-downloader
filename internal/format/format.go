@@ -78,11 +78,12 @@ func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
 	switch strings.ToLower(codec) {
 	case "":
 		return ""
-	case "alac":
+	case "alac", "flac":
+		name := strings.ToUpper(codec)
 		if bitDepth > 0 && sampleRate > 0 {
-			return fmt.Sprintf("ALAC %d/%s", bitDepth, Number(float64(sampleRate)/1000, 1))
+			return fmt.Sprintf("%s %d/%s", name, bitDepth, Number(float64(sampleRate)/1000, 1))
 		}
-		return "ALAC"
+		return name
 	case "ec3":
 		return "Atmos"
 	case "ac3":
@@ -120,8 +121,8 @@ func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
 
 // LongQuality writes the detail screen's longer label: "ALAC 24-bit · 48 kHz".
 func LongQuality(codec string, bitDepth, sampleRate int) string {
-	if strings.EqualFold(codec, "alac") && bitDepth > 0 && sampleRate > 0 {
-		return fmt.Sprintf("ALAC %d-bit · %s kHz", bitDepth, Number(float64(sampleRate)/1000, 1))
+	if (strings.EqualFold(codec, "alac") || strings.EqualFold(codec, "flac")) && bitDepth > 0 && sampleRate > 0 {
+		return fmt.Sprintf("%s %d-bit · %s kHz", strings.ToUpper(codec), bitDepth, Number(float64(sampleRate)/1000, 1))
 	}
 	return Quality(codec, bitDepth, sampleRate, 0)
 }

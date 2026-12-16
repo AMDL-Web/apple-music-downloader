@@ -169,7 +169,12 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 	// A key saved for a restart applies at once on the backend this app runs.
 	a.store.AutoRestart = own != nil
 	if a.view != nil && a.view.Player != nil {
-		a.view.Player.Available.Set(own != nil)
+		if own != nil {
+			a.view.Player.RemoteSource.Set(false)
+			a.view.Player.Available.Set(true)
+		} else {
+			a.attachRemotePlayer(c, false)
+		}
 	}
 	if own == nil {
 		go a.watchShared(gen, b, shared.URL)
@@ -272,4 +277,10 @@ func (a *App) Shared() string {
 		return ""
 	}
 	return fmt.Sprintf("PID %d · amdl %s", a.shared.PID, a.shared.Version)
+}
+
+func (a *App) onRemoteConnected() {
+	if c := a.store.Client(); c != nil {
+		a.attachRemotePlayer(c, true)
+	}
 }

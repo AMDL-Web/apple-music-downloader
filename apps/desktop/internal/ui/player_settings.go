@@ -1,5 +1,3 @@
-//go:build !js
-
 package ui
 
 import (
@@ -8,12 +6,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SyngUp/amcore-hiro-go/playback"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -74,10 +72,14 @@ func (a *App) playerSettings() {
 		ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {
 			a.streamSettings()
 			a.playerOutputSettings()
-			a.playbackCache()
+			if !p.HideCache {
+				a.playbackCache()
+			}
 		})
 	})
-	a.playerInstallation()
+	if !p.HideInstall {
+		a.playerInstallation()
+	}
 }
 
 // Keep unrelated connection edits in the draft. Playback settings take
@@ -151,12 +153,38 @@ func (a *App) streamSettings() {
 			case "hires":
 				desc = "ALAC ≤ 24-bit/192 kHz"
 			}
-			return desc + " · " + locales.PlayerStreamHelp()
+			help := locales.PlayerStreamHelp()
+			if a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get() {
+				help = locales.PlayerStreamAppliesNext()
+			}
+			return desc + " · " + help
 		}, func() {
 			a.playbackChoice("quality", locales.PlayerStreamQuality(), prefs.Level, []settingsChoice{
 				{"efficient", locales.PlayerEfficient()}, {"high", locales.PlayerHigh()},
 				{"lossless", locales.PlayerLossless()}, {"hires", locales.PlayerHiRes()},
 			}, func(s *mode.Settings, v string) { s.Stream.Level = v; level.Set(v) })
+		})
+		ui.Show(func() bool { return a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get() }, func() {
+			playbackRule()
+			source := "local"
+			if a.Settings.PreferRemoteSource {
+				source = "direct"
+			}
+			sourceSig := ui.NewSignal(source)
+			playbackRow(locales.PlayerSource(), func() string {
+				if sourceSig.Get() == "direct" {
+					return locales.PlayerSourceDirectHelp()
+				}
+				return locales.PlayerSourceLocalHelp()
+			}, func() {
+				a.playbackChoice("source", locales.PlayerSource(), source, []settingsChoice{
+					{"local", locales.PlayerSourceLocal()},
+					{"direct", locales.PlayerSourceDirect()},
+				}, func(s *mode.Settings, v string) {
+					s.PreferRemoteSource = v == "direct"
+					sourceSig.Set(v)
+				})
+			})
 		})
 		playbackRule()
 		policy := ui.NewSignal(prefs.Policy)
@@ -189,8 +217,10 @@ func (a *App) streamSettings() {
 func (a *App) playerOutputSettings() {
 	prefs := a.Settings.AudioPreferences.Normalized()
 	playbackGroup(func() {
-		a.outputDevice()
-		playbackRule()
+		if !a.Player.HideOutputDevice {
+			a.outputDevice()
+			playbackRule()
+		}
 		playbackRow(locales.PlayerTransition(), locales.PlayerTransitionHelp, func() {
 			options := []settingsChoice{{"0", locales.PlayerGapless()}}
 			for _, n := range []string{"3", "6", "9"} {
@@ -265,9 +295,8 @@ func signalLabel(st listening.Status) string {
 	} else if path.Fallback != "" {
 		label = locales.PlayerFallback()
 	}
-	if playback.IsAtmos(path.Quality) {
-		_, mix := playback.SplitAsk(path.Quality)
-		if mix == playback.AtmosHeadphones {
+	if playeripc.IsAtmos(path.Quality) {
+		if playeripc.AtmosMix(path.Quality) == "headphones" {
 			label += " · Atmos (" + locales.PlayerHeadphones() + ")"
 		} else {
 			label += " · Atmos (" + locales.PlayerSpeakers() + ")"

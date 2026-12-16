@@ -319,3 +319,58 @@ func TestPlaybackQualityFadesContentWithGlass(t *testing.T) {
 		t.Fatalf("button disappeared before glass: contrast %d -> %d", before, during)
 	}
 }
+
+func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	prefs := remoteSettings()
+	a, _ := newTestApp(prefs)
+	a.BrowserConsole = true
+	a.Screen = ScreenSettings
+	p := NewPlayback(true)
+	p.HideInstall = true
+	p.HideOutputDevice = true
+	p.HideCache = true
+	p.RemoteSource.Set(true)
+	p.Available.Set(true)
+	a.Player = p
+	tt := stillTester(a.View, 1280, 920)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Click(locales.PlayerTitle()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if _, ok := tt.Find(locales.PlayerStreamQuality()); !ok {
+		t.Fatal("browser playback settings missing stream quality")
+	}
+	if _, ok := tt.Find(locales.PlayerSource()); !ok {
+		t.Fatal("browser playback settings missing remote playback source selector")
+	}
+	if _, ok := tt.Find(locales.PlayerTransition()); !ok {
+		t.Fatal("browser playback settings missing track transitions")
+	}
+	if _, ok := tt.Find(locales.PlayerRemove()); ok {
+		t.Fatal("browser playback settings must hide desktop uninstall control")
+	}
+	if _, ok := tt.Find(locales.PlayerOutput()); ok {
+		t.Fatal("browser playback settings must hide output picker when setSinkId is unsupported")
+	}
+	if _, ok := tt.Find(locales.PlayerCache()); ok {
+		t.Fatal("browser playback settings must hide server cache row when HideCache is set")
+	}
+}
+
+func TestFLACLosslessQualityBadge(t *testing.T) {
+	t.Parallel()
+	if got := qualityTitle(qualityKey{codec: "flac", depth: 24, rate: 96000}, "local"); got != locales.PlayerHiRes() {
+		t.Fatalf("24/96 FLAC title = %q, want %q", got, locales.PlayerHiRes())
+	}
+	if got := qualityTitle(qualityKey{codec: "flac", depth: 16, rate: 44100}, "local"); got != locales.PlayerLossless() {
+		t.Fatalf("16/44.1 FLAC title = %q, want %q", got, locales.PlayerLossless())
+	}
+	label, gold := qualitySpec("flac", 24, 96000)
+	if label != "FLAC 24-bit · 96 kHz" || !gold {
+		t.Fatalf("qualitySpec(flac 24/96) = (%q, %v)", label, gold)
+	}
+}

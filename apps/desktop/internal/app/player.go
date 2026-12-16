@@ -17,11 +17,13 @@ import (
 	"amdl/apps/desktop/internal/playeripc"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 type playerHost struct {
 	sequence      uint64
 	library       *listening.Library
+	detachRemote  func()
 	session       *session
 	lastDone      <-chan struct{} // stop is asynchronous, including before an uninstall
 	installCancel context.CancelFunc
@@ -64,6 +66,22 @@ func (a *App) updatePlayer() {
 	}
 }
 
+func (a *App) attachRemotePlayer(c *client.Client, showSourceChoice bool) {
+	if a.view == nil || a.view.Player == nil || a.demo != nil || c == nil {
+		return
+	}
+	if a.player.detachRemote != nil {
+		a.player.detachRemote()
+		a.player.detachRemote = nil
+	}
+	lib := &listening.Library{Log: a.log}
+	a.player.detachRemote = lib.AttachRemote(c)
+	lib.SetPreferRemote(a.settings.PreferRemoteSource)
+	a.player.library = lib
+	a.view.Player.RemoteSource.Set(showSourceChoice)
+	a.view.Player.Available.Set(true)
+}
+
 func (a *App) disconnectPlayer() {
 	if a.view == nil || a.view.Player == nil {
 		return
@@ -72,11 +90,16 @@ func (a *App) disconnectPlayer() {
 		a.player.installCancel()
 	}
 	a.view.Player.Available.Set(false)
+	a.view.Player.RemoteSource.Set(false)
 	a.stopPlayback()
 	if lib := a.player.library; a.quitting && lib != nil && a.settings.ListeningHistory {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		lib.FinishHistory(ctx, a.player.lastDone)
 		cancel()
+	}
+	if a.player.detachRemote != nil {
+		a.player.detachRemote()
+		a.player.detachRemote = nil
 	}
 	a.player.library = nil
 }
@@ -302,66 +325,6 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	}()
 }
 
-func (a *App) mediaCommand(cmd mygo.MediaCommand, pos time.Duration) {
-	if a.quitting || a.player.session == nil {
-		return
-	}
-	p := a.view.Player
-	var action string
-	switch cmd {
-	case mygo.MediaPlay:
-		action = "resume"
-	case mygo.MediaPause:
-		action = "pause"
-	case mygo.MediaStop:
-		action = "stop"
-	case mygo.MediaNext:
-		action = "next"
-	case mygo.MediaPrevious:
-		action = "previous"
-	case mygo.MediaSeek:
-		action = "seek"
-	default:
-		return
-	}
-	a.log.Debug("player remote", "queue", a.player.sequence, "action", action)
-	switch cmd {
-	case mygo.MediaPlay:
-		p.Resume()
-	case mygo.MediaPause:
-		p.Pause()
-	case mygo.MediaSeek:
-		a.sendPlayer(action, pos.Seconds())
-	default:
-		a.sendPlayer(action, 0)
-	}
-}
-
-func updateMedia(p *appui.Playback, before, st listening.Status) {
-	if st.Failure != "" {
-		mygo.NowPlaying.Clear()
-		return
-	}
-	if before.ID == st.ID && before.Index == st.Index && before.Playing == st.Playing &&
-		before.Loading == st.Loading && before.Failure == "" && before.Ended == st.Ended &&
-		before.Repeat == st.Repeat && st.Order == nil && before.Duration == st.Duration &&
-		(before.Position-st.Position).Abs() < time.Second {
-		return
-	}
-	t := p.Current()
-	duration := st.Duration
-	if duration == 0 {
-		duration = t.Duration
-	}
-	info := mygo.NowPlayingInfo{
-		Title: t.Title, Artist: t.Artist, Album: t.Album, Position: st.Position, Duration: duration,
-		Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaPrevious | mygo.MediaSeek,
-	}
-	if p.HasNext() {
-		info.Commands |= mygo.MediaNext
-	}
-	if !p.Playing() {
-		info.State = mygo.PlaybackPaused
-	}
-	mygo.NowPlaying.Set(info)
+func (a *App) hasActivePlayerSession() bool {
+	return a.player.session != nil
 }

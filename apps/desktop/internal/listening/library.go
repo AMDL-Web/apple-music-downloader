@@ -23,28 +23,13 @@ import (
 	"amdl/internal/server"
 )
 
-const DefaultVolume = 0.65
-
-type Track struct {
-	Entry                           string // local row identity, never sent to the player
-	ID, Title, Artist, Album, Cover string
-	Background, Motion              string
-	ArtistID, AlbumID, Storefront   string
-	Duration                        time.Duration
-}
-
-type (
-	Start   = playeripc.Start
-	Status  = playeripc.Status
-	Command = playeripc.Command
-)
-
 // Library is owned by one embedded backend. A backend restart revokes the
 // entire binding, including already buffered music, before closing the DB.
 type Library struct {
 	Log     *slog.Logger
 	mu      sync.Mutex
 	b       *binding
+	remote  *remoteBinding
 	history *playHistory
 }
 
@@ -91,6 +76,10 @@ func (l *Library) acquire() *binding {
 // SongCredits fills missing links from the exact song relationship. The
 // catalog coalesces this metadata read with the optional artwork lookup.
 func (l *Library) SongCredits(parent context.Context, t Track) Track {
+	if rb := l.acquireRemote(); rb != nil {
+		defer rb.users.Done()
+		return l.songCreditsRemote(parent, rb, t)
+	}
 	b := l.acquire()
 	if b == nil {
 		return t
@@ -130,6 +119,10 @@ func (l *Library) SongCredits(parent context.Context, t Track) Track {
 // SongMotion shares the backend's catalog cache and cancellation scope.
 // An unavailable video must leave playback and the still cover untouched.
 func (l *Library) SongMotion(parent context.Context, storefront, id string) string {
+	if rb := l.acquireRemote(); rb != nil {
+		defer rb.users.Done()
+		return l.songMotionRemote(parent, rb, storefront, id)
+	}
 	b := l.acquire()
 	if b == nil {
 		return ""
@@ -300,6 +293,10 @@ func (p *bridge) listen(ctx context.Context) (string, func(), error) {
 // Play blocks off the UI thread until stop, sign-out, backend shutdown or
 // process exit. A queue of local songs needs neither a login nor a helper.
 func (l *Library) Play(parent context.Context, path string, start Start, commands Controls, report func(Status), lines func(string, []Line)) error {
+	if rb := l.acquireRemote(); rb != nil {
+		defer rb.users.Done()
+		return l.playRemote(parent, rb, path, start, commands, report, lines)
+	}
 	b := l.acquire()
 	if b == nil {
 		return errors.New("library unavailable")

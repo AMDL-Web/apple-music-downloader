@@ -40,6 +40,7 @@ import (
 	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
 	"amdl/internal/wasmconsole"
+	"amdl/internal/webplayer"
 	"amdl/internal/wrapper"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -264,10 +265,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	keysDir := filepath.Join(filepath.Dir(cfg.Database.Path), "keys")
 	proxyFn := func() string { return cfgStore.Get().Catalog.Proxy }
-	var hints *playback.HintStore
-	if opts.AttachLocal != nil {
-		hints = playback.NewHintStore()
-	}
+	hints := playback.NewHintStore()
 	catalog := applemusic.NewCatalogClient(
 		cfg.Catalog,
 		logSystem.Logger.With("component", "catalog"),
@@ -427,6 +425,22 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if wasmMgr != nil {
 		wasmSvc = wasmMgr
 	}
+	var songMotionFn func(context.Context, string, string) (string, error)
+	webPlayer := webplayer.New(webplayer.Config{
+		Store: store,
+		Pool:  wrapperClient,
+		Song:  catalog.SongMetadata,
+		SongMotion: func(ctx context.Context, storefront, id string) (string, error) {
+			if songMotionFn == nil {
+				return "", nil
+			}
+			return songMotionFn(ctx, storefront, id)
+		},
+		Hints:                hints,
+		NewPlaybackTransport: downloader.NewPlaybackTransport,
+		Logger:               logSystem.Logger.With("component", "http"),
+	})
+	defer webPlayer.Close()
 	themesDir := filepath.Join(filepath.Dir(cfg.Database.Path), "themes")
 	themesStore, err := themes.NewStore(themesDir)
 	if err != nil {
@@ -441,6 +455,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor,
 		Upgrades:          upgradeManager,
+		Player:            webPlayer,
 		Themes:            themesStore,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
@@ -453,6 +468,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("build api server: %w", err)
 	}
+	songMotionFn = apiServer.SongMotion
 	downloader.SetMediaCDNSelector(apiServer)
 	routes := apiServer.Routes()
 	httpServer := &http.Server{

@@ -25,11 +25,19 @@ type playHistory struct {
 
 func (l *Library) SetListeningHistory(on bool) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	rb := l.remote
 	if !on {
 		l.stopHistoryLocked()
 	} else if l.history == nil {
 		l.history = &playHistory{}
+	}
+	l.mu.Unlock()
+	if !on && rb != nil && rb.client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = rb.client.RevokePlayerActivity(ctx)
+		}()
 	}
 }
 

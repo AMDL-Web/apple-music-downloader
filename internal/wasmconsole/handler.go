@@ -99,6 +99,9 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		manifest.BootJSFile:  manifest.BootJSFile,
 		manifest.BootCSSFile: manifest.BootCSSFile,
 	}
+	if manifest.WorkletJSFile != "" {
+		allowed[manifest.WorkletJSFile] = manifest.WorkletJSFile
+	}
 	if manifest.IconFile != "" {
 		allowed[manifest.IconFile] = manifest.IconFile
 	}
