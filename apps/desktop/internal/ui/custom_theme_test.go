@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/store"
 	"amdl/internal/themes"
 )
 
@@ -89,13 +90,13 @@ func TestCustomThemeLiveSwitchAndWallpaperRender(t *testing.T) {
 		t.Fatalf("oled dark ground pixel = %v, want pure black", oledPx)
 	}
 
-	// Switch to Nord Frost (noticeably bluer slate #242933) and verify repaint.
-	a.Store.SetActiveTheme(themes.Selection{ThemeID: "nord"})
+	// Switch to Warm Vinyl (warm espresso #161311) and verify repaint.
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "warm-vinyl"})
 	a.SyncStore()
 	tt.Frame()
-	nordPx := sampleGround()
-	if nordPx.B <= oledPx.B+30 {
-		t.Fatalf("nord dark ground pixel = %v, expected brighter slate blue than oled %v", nordPx, oledPx)
+	vinylPx := sampleGround()
+	if vinylPx.R <= oledPx.R+12 {
+		t.Fatalf("warm-vinyl dark ground pixel = %v, expected warmer espresso than oled %v", vinylPx, oledPx)
 	}
 
 	// Open Theme Studio, upload a solid bright green PNG wallpaper, and verify
@@ -239,7 +240,20 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	}
 
 	// 2. Opening Album from a Queue row (growSurface) must preserve wallpaper once settled.
-	rowJob := a.Store.Jobs[1]
+	hero := a.heroJob()
+	if hero == nil {
+		t.Fatal("expected heroJob on demo Queue")
+	}
+	var rowJob *store.Job
+	for _, j := range a.Store.Jobs {
+		if j != nil && j.ID != hero.ID {
+			rowJob = j
+			break
+		}
+	}
+	if rowJob == nil {
+		t.Fatal("expected a non-hero job in demo Queue")
+	}
 	a.openingFrom("row:" + rowJob.ID)
 	a.OpenJob(rowJob.ID)
 	for range 45 {
@@ -266,10 +280,6 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 
 	// 3. Opening Album from Queue Hero must NEVER flash pitch-black opaque ground on lower panel
 	// during flight or on frame 0 of Back.
-	hero := a.heroJob()
-	if hero == nil {
-		t.Fatal("expected heroJob on demo Queue")
-	}
 	a.openingFrom(heroFrom(hero))
 	a.OpenJob(hero.ID)
 	var minHeroBotB uint8 = 255
@@ -298,45 +308,126 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	}
 
 	// 4. Album Glass ("album" mode) must reactively render cover artwork on Queue
-	// once decoded asynchronously through a.Art.Hold (the exact path that previously
-	// left Album Glass permanently blank).
-	var artBuf bytes.Buffer
-	artImg := image.NewRGBA(image.Rect(0, 0, 64, 64))
-	for y := range 64 {
-		for x := range 64 {
-			artImg.SetRGBA(x, y, color.RGBA{R: 250, G: 70, B: 30, A: 255})
+	// once decoded asynchronously through a.Art.Hold and smoothly crossfade when
+	// switching to another album cover (no hard cut), including mid-fade reversal.
+	encodeSolid := func(c color.RGBA) []byte {
+		var b bytes.Buffer
+		im := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		for y := range 64 {
+			for x := range 64 {
+				im.SetRGBA(x, y, c)
+			}
 		}
+		if err := png.Encode(&b, im); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
 	}
-	if err := png.Encode(&artBuf, artImg); err != nil {
-		t.Fatal(err)
-	}
-	artPNG := artBuf.Bytes()
-	artPosted := make(chan func(), 16)
+	redPNG := encodeSolid(color.RGBA{R: 250, G: 40, B: 30, A: 255})
+	bluePNG := encodeSolid(color.RGBA{R: 30, G: 90, B: 250, A: 255})
+	artPosted := make(chan func(), 32)
 	a.Art = artwork.NewWith(func(fn func()) {
 		artPosted <- fn
-	}, roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+	}, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := redPNG
+		if bytes.Contains([]byte(req.URL.Path), []byte("cover-blue")) {
+			body = bluePNG
+		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"image/png"}},
-			Body:       io.NopCloser(bytes.NewReader(artPNG)),
+			Body:       io.NopCloser(bytes.NewReader(body)),
 		}, nil
 	}))
-	hero.ArtworkURL = "https://example.test/cover/{w}x{h}bb.png"
+	drainArt := func(wait func() bool) bool {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			drained := false
+			for {
+				select {
+				case fn := <-artPosted:
+					fn()
+					drained = true
+				default:
+					goto doneDrain
+				}
+			}
+		doneDrain:
+			if drained {
+				tt.Frame()
+			}
+			if wait() {
+				return true
+			}
+			tt.Advance(16 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+
+	hero.ArtworkURL = "https://example.test/cover-red/{w}x{h}bb.png"
+	rowJob.ArtworkURL = "https://example.test/cover-blue/{w}x{h}bb.png"
 	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
 	a.SyncStore()
 	tt.Frame()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case fn := <-artPosted:
-			fn()
-			tt.Frame()
-		default:
-			time.Sleep(5 * time.Millisecond)
-		}
-		if agPx := tt.Image().RGBAAt(900, 500); agPx.R > agPx.B+20 {
-			return
+	if !drainArt(func() bool {
+		px := tt.Image().RGBAAt(900, 500)
+		return px.R > px.B+30
+	}) {
+		t.Fatalf("Album Glass on Queue did not render red cover backdrop after async decode: pixel=%v", tt.Image().RGBAAt(900, 500))
+	}
+	// Let the initial cover reveal settle completely.
+	for range 25 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	redSettled := tt.Image().RGBAAt(900, 500)
+
+	// Switch to rowJob (blue cover): verify smooth crossfade (intermediate blended
+	// frames exist rather than hard-cutting straight to blue), then full settle.
+	a.openingFrom("row:" + rowJob.ID)
+	a.OpenJob(rowJob.ID)
+	sawBlueDecode := drainArt(func() bool {
+		// Wait until blue cover decode has arrived and started shifting blue upward.
+		px := tt.Image().RGBAAt(900, 500)
+		return px.B > redSettled.B+3
+	})
+	if !sawBlueDecode {
+		t.Fatalf("Album Glass did not start crossfading to blue cover: redSettled=%v cur=%v", redSettled, tt.Image().RGBAAt(900, 500))
+	}
+	sawMidBlend := false
+	for range 32 {
+		tt.Advance(16 * time.Millisecond)
+		px := tt.Image().RGBAAt(900, 500)
+		if px.R > 35 && px.B > 35 {
+			diff := int(px.R) - int(px.B)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff < 45 {
+				sawMidBlend = true
+			}
 		}
 	}
-	t.Fatalf("Album Glass on Queue did not render cover backdrop after async decode: pixel=%v", tt.Image().RGBAAt(900, 500))
+	if !sawMidBlend {
+		t.Fatalf("Album Glass cover switch hard-cut without intermediate crossfade frames (redSettled=%v, end=%v)", redSettled, tt.Image().RGBAAt(900, 500))
+	}
+	blueSettled := tt.Image().RGBAAt(900, 500)
+	if blueSettled.B <= blueSettled.R+25 {
+		t.Fatalf("Album Glass did not settle on blue cover: %v", blueSettled)
+	}
+
+	// Navigating Back (already cached red cover) must also crossfade smoothly rather than snap.
+	a.Back()
+	tt.Advance(16 * time.Millisecond)
+	backEarly := tt.Image().RGBAAt(900, 500)
+	if backEarly.R > backEarly.B+20 {
+		t.Fatalf("Album Glass Back snapped immediately to red on frame 1 (%v) instead of crossfading from blue (%v)", backEarly, blueSettled)
+	}
+	for range 35 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	backSettled := tt.Image().RGBAAt(900, 500)
+	if backSettled.R <= backSettled.B+25 {
+		t.Fatalf("Album Glass Back did not settle back to red cover: %v", backSettled)
+	}
 }

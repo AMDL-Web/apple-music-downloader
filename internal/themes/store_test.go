@@ -34,7 +34,7 @@ func TestStoreCRUDAndPersistence(t *testing.T) {
 	if _, err := st.Put("default", Theme{Name: "Hack", Dark: &Colors{Ground: "#000", Surface: "#111", Fg: "#fff", Muted: "#888", Accent: "#09f"}}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Put built-in err = %v, want ErrInvalid", err)
 	}
-	if err := st.Delete("nord"); !errors.Is(err, ErrInvalid) {
+	if err := st.Delete("oled"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Delete built-in err = %v, want ErrInvalid", err)
 	}
 

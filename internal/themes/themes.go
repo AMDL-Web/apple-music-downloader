@@ -19,11 +19,11 @@ const MaxAssetBytes = 12 << 20
 
 // Sentinel errors returned by Store operations.
 var (
-	ErrNotFound     = errors.New("theme not found")
+	ErrNotFound      = errors.New("theme not found")
 	ErrAssetNotFound = errors.New("theme asset not found")
-	ErrInvalid      = errors.New("invalid theme")
-	ErrTooLarge     = errors.New("theme asset exceeds size limit")
-	ErrUnsupported  = errors.New("unsupported image format (want PNG, JPEG, or WebP)")
+	ErrInvalid       = errors.New("invalid theme")
+	ErrTooLarge      = errors.New("theme asset exceeds size limit")
+	ErrUnsupported   = errors.New("unsupported image format (want PNG, JPEG, or WebP)")
 )
 
 // BuiltinIDs lists the immutable built-in theme preset IDs shipped with AMDL.
@@ -33,12 +33,6 @@ var BuiltinIDs = []string{
 	"album-glass",
 	"oled",
 	"warm-vinyl",
-	"nord",
-	"catppuccin",
-	"tokyo-night",
-	"rose-pine",
-	"sakura",
-	"matcha",
 }
 
 var builtinSet = func() map[string]bool {

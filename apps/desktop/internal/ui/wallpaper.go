@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
@@ -25,6 +26,32 @@ const (
 	wallpaperMaxSide   = 2560
 	wallpaperMaxBytes  = themes.MaxAssetBytes
 	wallpaperCacheKeep = 4
+)
+
+var (
+	// wallpaperCrossfade blends smoothly between consecutive Album Glass covers
+	// (or custom wallpapers) inside one shared blur pass (zero double-blur cost).
+	wallpaperCrossfade = ui.Animation{Duration: 460 * time.Millisecond, Ease: ui.EaseInOut}
+	// wallpaperReveal gently fades in the first wallpaper bitmap after async decode.
+	wallpaperReveal = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.EaseOut}
+
+	// wallpaperVeilShader blurs the wallpaper backdrop and mixes the dim veil in
+	// a single full-float32 pass with triangular Interleaved Gradient Noise
+	// dithering, eliminating 8-bit Mach banding on large blurred dark gradients.
+	wallpaperVeilShader = shader.MustCompile(`package main
+
+var Veil vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	bg := backdropSample(pos)
+	c := mix(bg.rgb, Veil.rgb, Veil.a)
+	n1 := fract(52.982919 * fract(dot(dst.xy, vec2(0.06711056, 0.00583715))))
+	n2 := fract(52.982919 * fract(dot(dst.xy + vec2(5.588238, 13.17392), vec2(0.06711056, 0.00583715))))
+	d := (n1 - n2) / 255.0
+	return vec4(clamp(c + vec3(d), vec3(0), vec3(1)), 1)
+}
+`)
+	wallpaperVeilUniform = wallpaperVeilShader.Uniform("Veil")
 )
 
 type wallpaperEntry struct {
@@ -252,9 +279,14 @@ func (a *App) wallpaperLayer() {
 	})
 
 	ui.Show(hasWallpaper.Get, func() {
+		type wallID struct {
+			mode string
+			key  string
+		}
 		type wallTarget struct {
 			mode string
 			url  string
+			key  string
 		}
 		targetMemo := ui.NewMemo(func() wallTarget {
 			_ = a.sig.revThemes.Get()
@@ -266,9 +298,15 @@ func (a *App) wallpaperLayer() {
 			mode := th.Background.Mode
 			switch mode {
 			case "image":
-				return wallTarget{mode: mode, url: a.wallpaperURLFor(th)}
+				u := a.wallpaperURLFor(th)
+				return wallTarget{mode: mode, url: u, key: u}
 			case "album":
-				return wallTarget{mode: mode, url: a.currentWallpaperCoverTpl()}
+				u := a.currentWallpaperCoverTpl()
+				k := u
+				if norm, _ := artKey(u, 600); norm != "" {
+					k = norm
+				}
+				return wallTarget{mode: mode, url: u, key: k}
 			default:
 				return wallTarget{}
 			}
@@ -287,39 +325,128 @@ func (a *App) wallpaperLayer() {
 			return rk.Ground.Alpha(ThemeBackgroundDim(th, dark))
 		})
 
-		// Keep ONE retained ui.Image and update its ImageSource reactively so
-		// slider drags, album transitions, and async artwork decodes never
-		// unmount the wallpaper or flash blank ground.
+		// Keep retained prev/curr ui.Images inside one shared blur layer so cover
+		// switches crossfade smoothly without double-blurring or blank flashes,
+		// while same-cover resolution upgrades (peekArt -> 600px) swap in place.
 		var (
-			heldRel    func()
-			heldSig    *ui.Signal[ui.ImageSource]
-			lastImg    ui.ImageSource
-			lastTarget wallTarget
+			heldRel     func()
+			prevHeldRel func()
+			heldSig     *ui.Signal[ui.ImageSource]
+			currID      wallID
+			prevID      wallID
+			lastTarget  wallTarget
 		)
 		heldSigRef := ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
-		imageSig := ui.NewSignal[ui.ImageSource](nil)
+		currImgSig := ui.NewSignal[ui.ImageSource](nil)
+		prevImgSig := ui.NewSignal[ui.ImageSource](nil)
+		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
 
-		releaseHold := func() {
+		releasePrevHold := func() {
+			if prevHeldRel != nil {
+				prevHeldRel()
+				prevHeldRel = nil
+			}
+		}
+		releaseActiveHold := func(keepForCrossfade bool) {
 			if heldRel != nil {
-				heldRel()
+				if keepForCrossfade {
+					releasePrevHold()
+					prevHeldRel = heldRel
+				} else {
+					heldRel()
+				}
 				heldRel = nil
 			}
 			heldSig = nil
 			heldSigRef.Set(nil)
 		}
-		ui.OnCleanup(releaseHold)
+		ui.OnCleanup(func() {
+			releaseActiveHold(false)
+			releasePrevHold()
+		})
 
-		syncTarget := func(t wallTarget, force bool) {
+		presentImage := func(id wallID, img ui.ImageSource, initial bool) {
+			if img == nil {
+				return
+			}
+			if id == currID {
+				if currImgSig.Peek() != img {
+					currImgSig.Set(img)
+				}
+				return
+			}
+			oldImg := currImgSig.Peek()
+			oldID := currID
+			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
+			if initial || oldImg == nil {
+				currID = id
+				currImgSig.Set(img)
+				prevID = wallID{}
+				prevImgSig.Set(nil)
+				releasePrevHold()
+				if initial || instant {
+					fadeAnim.Jump(1)
+				} else {
+					fadeAnim.Jump(0)
+					fadeAnim.Animate(1, a.tune.slowed(wallpaperReveal))
+				}
+				return
+			}
+			if instant {
+				currID = id
+				currImgSig.Set(img)
+				prevID = wallID{}
+				prevImgSig.Set(nil)
+				releasePrevHold()
+				fadeAnim.Jump(1)
+				return
+			}
+			p := fadeAnim.Peek()
+			if prevImgSig.Peek() != nil && id == prevID && p > 0 && p < 1 {
+				// Pixel-continuous reversal back to the outgoing cover mid-fade.
+				prevID = oldID
+				prevImgSig.Set(oldImg)
+				currID = id
+				currImgSig.Set(img)
+				fadeAnim.Jump(1 - p)
+				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
+				return
+			}
+			if prevImgSig.Peek() == nil || p >= 0.5 {
+				prevID = oldID
+				prevImgSig.Set(oldImg)
+			}
+			currID = id
+			currImgSig.Set(img)
+			fadeAnim.Jump(0)
+			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
+		}
+
+		ui.Watch(fadeAnim.Settled, func(settled, _ bool) {
+			if settled && fadeAnim.Peek() >= 0.999 {
+				releasePrevHold()
+				if prevImgSig.Peek() != nil {
+					prevID = wallID{}
+					prevImgSig.Set(nil)
+				}
+			}
+		})
+
+		syncTarget := func(t wallTarget, force, initial bool) {
 			if !force && t == lastTarget && (t.mode != "album" || heldSig != nil || t.url == "") {
 				return
 			}
 			lastTarget = t
+			id := wallID{mode: t.mode, key: t.key}
 			switch t.mode {
 			case "image":
-				releaseHold()
+				releaseActiveHold(true)
 				if t.url == "" {
-					lastImg = nil
-					imageSig.Set(nil)
+					releasePrevHold()
+					currID, prevID = wallID{}, wallID{}
+					currImgSig.Set(nil)
+					prevImgSig.Set(nil)
+					fadeAnim.Jump(1)
 					return
 				}
 				var fetchFn func(context.Context, string) ([]byte, error)
@@ -333,48 +460,49 @@ func (a *App) wallpaperLayer() {
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
 							if ready, _ := a.wallpapers.get(u, nil, nil); ready != nil {
-								lastImg = ready
-								imageSig.Set(ready)
+								presentImage(wallID{mode: cur.mode, key: cur.key}, ready, false)
 							}
 						}
 						bumpSignal(a.sig.revWallpaper)
 					})
 				})
 				if bmp != nil {
-					lastImg = bmp
-					imageSig.Set(bmp)
+					presentImage(id, bmp, initial)
 				}
 			case "album":
-				releaseHold()
 				if t.url == "" {
+					releaseActiveHold(false)
 					return
 				}
-				// Prefer any already-decoded size of this cover on frame 0 so
-				// Queue/Album transitions show artwork immediately while 600px loads.
-				for _, px := range []int{600, 480, heroCover * 2, 300, 160, 88} {
-					if src := a.peekArt(t.url, px); src != nil {
-						lastImg = src
-						imageSig.Set(src)
-						break
-					}
-				}
+				releaseActiveHold(true)
 				sig, rel := a.holdArt(t.url, 600)
 				heldSig, heldRel = sig, rel
 				heldSigRef.Set(sig)
 				if sig != nil {
 					if src := sig.Peek(); src != nil {
-						lastImg = src
-						imageSig.Set(src)
+						presentImage(id, src, initial)
+						return
+					}
+				}
+				// Prefer any already-decoded size of this cover on frame 0 so
+				// Queue/Album transitions start crossfading immediately while 600px loads.
+				for _, px := range []int{600, 480, heroCover * 2, 300, 160, 88} {
+					if src := a.peekArt(t.url, px); src != nil {
+						presentImage(id, src, initial)
+						break
 					}
 				}
 			default:
-				releaseHold()
-				lastImg = nil
-				imageSig.Set(nil)
+				releaseActiveHold(false)
+				releasePrevHold()
+				currID, prevID = wallID{}, wallID{}
+				currImgSig.Set(nil)
+				prevImgSig.Set(nil)
+				fadeAnim.Jump(1)
 			}
 		}
 
-		syncTarget(ui.Untrack(targetMemo.Get), true)
+		syncTarget(ui.Untrack(targetMemo.Get), true, true)
 		ui.Watch(func() struct {
 			t   wallTarget
 			rev uint64
@@ -387,43 +515,66 @@ func (a *App) wallpaperLayer() {
 			t   wallTarget
 			rev uint64
 		}) {
-			syncTarget(next.t, next.rev != prev.rev && next.t.mode == "image")
+			syncTarget(next.t, next.rev != prev.rev && next.t.mode == "image", false)
 		})
 
-		resolvedSource := func() ui.ImageSource {
-			if hs := heldSigRef.Get(); hs != nil {
-				if src := hs.Get(); src != nil {
-					lastImg = src
-					return src
-				}
+		ui.Watch(func() ui.ImageSource {
+			hs := heldSigRef.Get()
+			if hs == nil {
+				return nil
 			}
-			if src := imageSig.Get(); src != nil {
-				return src
+			return hs.Get()
+		}, func(src, _ ui.ImageSource) {
+			if src != nil && lastTarget.mode == "album" {
+				presentImage(wallID{mode: lastTarget.mode, key: lastTarget.key}, src, false)
 			}
-			return lastImg
-		}
+		})
 
+		veilValues := wallpaperVeilShader.NewValues()
 		ui.Box().Key("wallpaper-layer").Style(
 			style.Position(style.Absolute),
 			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			style.Overflow(style.Clip),
 			style.Background(adaptiveInk.Ground),
 		).PassThrough(true).Children(func() {
-			// Slight overscan (negative inset by blur) avoids dark edge bleed from Gaussian blur.
-			ui.Image(resolvedSource).Fit(ui.Cover).Style(
-				style.Position(style.Absolute),
-				style.Top(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
-				style.Left(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
-				style.Right(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
-				style.Bottom(func() style.Length { return style.Px(-blurMemo.Get() * 1.2) }),
-				style.Blur(blurMemo.Get),
-			)
-			// Ground scrim veil ensures WCAG legibility over bright or busy wallpapers.
-			ui.Box().Key("wallpaper-veil").Style(
+			// Crossfade prev (1.0) + curr (fadeAnim) directly into the backdrop,
+			// then let wallpaper-veil blur + dim + dither in one float32 pass
+			// (BackdropBlur clamps cleanly at edges with zero dark edge bleed).
+			ui.Image(prevImgSig).Fit(ui.Cover).Key("wallpaper-prev").Style(
 				style.Position(style.Absolute),
 				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-				style.Background(veilMemo.Get),
 			)
+			ui.Image(currImgSig).Fit(ui.Cover).Key("wallpaper-curr").Style(
+				style.Position(style.Absolute),
+				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				ui.LiveOpacity(fadeAnim),
+			)
+			// Ground scrim veil ensures WCAG legibility over bright or busy
+			// wallpapers and eliminates 8-bit banding when blur > 0.
+			veilEl := ui.Box().Key("wallpaper-veil").Style(
+				style.Position(style.Absolute),
+				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			)
+			ui.Effect(func() {
+				_ = blurMemo.Get()
+				_ = veilMemo.Get()
+				veilEl.Repaint()
+			})
+			veilEl.Draw(func(p *ui.Painter, r ui.Rect) {
+				blur := blurMemo.Peek()
+				veil := veilMemo.Peek()
+				if blur <= 0 {
+					if veil.A > 0 {
+						p.Fill(r, veil, 0)
+					}
+					return
+				}
+				veilValues.Color(wallpaperVeilUniform, veil)
+				wallpaperVeilShader.Draw(p, r, shader.Options{
+					Values:       veilValues,
+					BackdropBlur: blur,
+				})
+			})
 		})
 	})
 }
