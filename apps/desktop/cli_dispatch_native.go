@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	amdlcli "amdl/apps/amdl/cli"
+	"amdl/apps/desktop/internal/cliinstall"
 )
 
 const (
@@ -23,9 +24,16 @@ const (
 	// cliModeFlag explicitly switches the desktop binary into CLI mode when
 	// invoked directly as `AMDL --cli <args...>`.
 	cliModeFlag = "--cli"
+	// uninstallCLIFlag is invoked silently by the Windows NSIS uninstaller
+	// before removing the app folder so the user's PATH entry is cleaned up.
+	uninstallCLIFlag = "--uninstall-cli"
 )
 
 func maybeRunCLI() (bool, int) {
+	if len(os.Args) == 2 && os.Args[1] == uninstallCLIFlag {
+		_, _ = cliinstall.Uninstall()
+		return true, 0
+	}
 	cliArgs, ok := detectCLIInvocation(runtime.GOOS, os.Args, os.Getenv)
 	if !ok {
 		return false, 0
