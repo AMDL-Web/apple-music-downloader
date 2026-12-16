@@ -232,7 +232,7 @@ func (l *LegacyWrapper) HasAnything() bool {
 func DefaultSettings() Settings {
 	return Settings{
 		KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true,
-		AudioPreferences: playeripc.AudioPreferences{SoundCheck: true},
+		AudioPreferences: playeripc.AudioPreferences{SoundCheck: true, PreferRemoteSource: true},
 	}
 }
 

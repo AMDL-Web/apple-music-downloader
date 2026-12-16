@@ -29,6 +29,19 @@ func TestSoundCheckLinearGain(t *testing.T) {
 	}
 }
 
+func TestBrowserSourcePreference(t *testing.T) {
+	t.Parallel()
+	prefs, _, _, ok := decodeBrowserPlayerPrefs(`{"volume":0.5}`)
+	if !ok || !prefs.PreferRemoteSource {
+		t.Fatal("missing source should default to online")
+	}
+	prefs.PreferRemoteSource = false
+	got, _, _, ok := decodeBrowserPlayerPrefs(encodeBrowserPlayerPrefs(prefs, "", 0.5))
+	if !ok || got.PreferRemoteSource {
+		t.Fatal("explicit local preference lost on reload")
+	}
+}
+
 func TestBrowserPlayerPrefsRoundTrip(t *testing.T) {
 	t.Parallel()
 	prefs := playeripc.AudioPreferences{

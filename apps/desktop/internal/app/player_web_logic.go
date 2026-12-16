@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
 )
@@ -107,7 +108,7 @@ func segmentByteRangeHeader(offset, length int64) string {
 type browserPlayerPrefsPayload struct {
 	SoundCheck         bool             `json:"sound_check"`
 	ListeningHistory   bool             `json:"listening_history,omitempty"`
-	PreferRemoteSource bool             `json:"prefer_remote_source,omitempty"`
+	PreferRemoteSource bool             `json:"prefer_remote_source"`
 	Stream             playeripc.Stream `json:"stream,omitzero"`
 	CrossfadeSeconds   int              `json:"crossfade_seconds,omitempty"`
 	CacheMiB           int              `json:"cache_mib,omitempty"`
@@ -139,7 +140,7 @@ func decodeBrowserPlayerPrefs(raw string) (playeripc.AudioPreferences, string, f
 	if strings.TrimSpace(raw) == "" {
 		return playeripc.AudioPreferences{}, "", 0, false
 	}
-	var p browserPlayerPrefsPayload
+	p := browserPlayerPrefsPayload{PreferRemoteSource: mode.DefaultSettings().PreferRemoteSource}
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return playeripc.AudioPreferences{}, "", 0, false
 	}

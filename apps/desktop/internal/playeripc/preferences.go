@@ -7,7 +7,7 @@ type AudioPreferences struct {
 	SoundCheck         bool   `json:"sound_check"`
 	ListeningHistory   bool   `json:"player_listening_history,omitempty"`
 	MatchRate          bool   `json:"match_rate,omitempty"`
-	PreferRemoteSource bool   `json:"player_prefer_remote,omitempty"`
+	PreferRemoteSource bool   `json:"player_prefer_remote"`
 	Stream             Stream `json:"player_stream,omitzero"`
 	CrossfadeSeconds   int    `json:"player_crossfade_seconds,omitempty"`
 	CacheMiB           int    `json:"player_cache_mib,omitempty"`
