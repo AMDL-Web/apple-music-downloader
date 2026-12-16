@@ -310,15 +310,22 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		initRange = &ByteRange{Offset: 0, Length: int64(chosen.Media.HeadLen)}
 	}
 
-	allowed := map[string]struct{}{}
-	if mediaURL != "" {
-		allowed[mediaURL] = struct{}{}
+	seenURLs := map[string]struct{}{}
+	var allowed []string
+	addAllowed := func(u string) {
+		if u == "" {
+			return
+		}
+		if _, ok := seenURLs[u]; ok {
+			return
+		}
+		seenURLs[u] = struct{}{}
+		allowed = append(allowed, u)
 	}
+	addAllowed(mediaURL)
 	segs := make([]Segment, 0, len(chosen.Media.Segments))
 	for _, seg := range chosen.Media.Segments {
-		if seg.URI != "" {
-			allowed[seg.URI] = struct{}{}
-		}
+		addAllowed(seg.URI)
 		item := Segment{
 			DurationMS: int64(math.Round(seg.Duration * 1000)),
 			KeyURI:     seg.KeyURI,

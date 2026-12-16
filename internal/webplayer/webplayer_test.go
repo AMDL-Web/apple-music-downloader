@@ -134,7 +134,7 @@ func TestServeProxyEnforcesTokenAllowlist(t *testing.T) {
 		owner:       &playbackOwner{ctx: t.Context(), httpClient: upstream.Client()},
 		ownerCtx:    t.Context(),
 		mediaURL:    mediaURL,
-		allowedURLs: map[string]struct{}{mediaURL: {}},
+		allowedURLs: []string{mediaURL},
 	})
 
 	// Allowed URL with Range succeeds with 206.

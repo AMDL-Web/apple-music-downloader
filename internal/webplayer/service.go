@@ -54,7 +54,7 @@ type tokenEntry struct {
 	owner       *playbackOwner
 	ownerCtx    context.Context // nil for local files; revokes online tokens on account change
 	mediaURL    string
-	allowedURLs map[string]struct{}
+	allowedURLs []string
 }
 
 // Service serves the browser Wasm player control plane over the HTTP API.
@@ -316,11 +316,19 @@ func (s *Service) ServeProxy(w http.ResponseWriter, r *http.Request, token strin
 		http.Error(w, "stream token not found", http.StatusNotFound)
 		return
 	}
-	target := strings.TrimSpace(r.URL.Query().Get("url"))
-	if target == "" {
-		target = e.mediaURL
+	requested := strings.TrimSpace(r.URL.Query().Get("url"))
+	trustedURL := ""
+	if requested == "" {
+		trustedURL = e.mediaURL
+	} else {
+		for _, candidate := range e.allowedURLs {
+			if candidate == requested {
+				trustedURL = candidate
+				break
+			}
+		}
 	}
-	if _, allowed := e.allowedURLs[target]; !allowed {
+	if trustedURL == "" {
 		http.Error(w, "proxy url not allowed", http.StatusForbidden)
 		return
 	}
@@ -332,7 +340,7 @@ func (s *Service) ServeProxy(w http.ResponseWriter, r *http.Request, token strin
 		defer stop()
 	}
 
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, trustedURL, nil)
 	if err != nil {
 		http.Error(w, "invalid target url", http.StatusBadRequest)
 		return
