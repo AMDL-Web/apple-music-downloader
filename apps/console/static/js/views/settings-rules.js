@@ -185,7 +185,7 @@ export function RulesPanel({ rulesData, offline }) {
         />`}
     ${showsCollisionNotice
       ? html`<div class="rules-collision-note">
-          <${Notice} role="info" icon="info">
+          <${Notice} role="neutral" icon="info">
             Same-name albums auto-append [AlbumId] to avoid folder collisions.
           </${Notice}>
         </div>`

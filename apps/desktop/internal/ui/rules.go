@@ -236,6 +236,13 @@ func ruleChoiceLabel(fieldKey, val string) string {
 
 func ruleSummaryLine(r client.Rule) string {
 	proc := ruleProcessorLabel(r.Processor, r.Processor)
+	sameAsTitle := strings.EqualFold(strings.TrimSpace(r.Name), proc)
+	join := func(detail string) string {
+		if sameAsTitle {
+			return detail
+		}
+		return proc + " · " + detail
+	}
 	switch r.Processor {
 	case outputrule.ProcessorStripAlbumSuffix:
 		var parts []string
@@ -246,26 +253,26 @@ func ruleSummaryLine(r client.Rule) string {
 		}
 		scope := ruleChoiceLabel("apply_to", r.Params["apply_to"])
 		if len(parts) > 0 && scope != "" {
-			return proc + " · " + strings.Join(parts, ", ") + " · " + scope
+			return join(strings.Join(parts, ", ") + " · " + scope)
 		}
 	case outputrule.ProcessorTextReplace:
 		fld := ruleChoiceLabel("field", r.Params["field"])
 		scope := ruleChoiceLabel("apply_to", r.Params["apply_to"])
 		if pat := r.Params["pattern"]; pat != "" {
-			return fmt.Sprintf("%s · %s %q · %s", proc, fld, pat, scope)
+			return join(fmt.Sprintf("%s %q · %s", fld, pat, scope))
 		}
 	case outputrule.ProcessorFormatDateTag:
 		if f := r.Params["format"]; f != "" {
-			return proc + " · DATE → " + f
+			return join("DATE → " + f)
 		}
 	case outputrule.ProcessorTagOnALACDamage:
 		if k := r.Params["tag_key"]; k != "" {
-			return proc + " · " + k + " = " + r.Params["value"]
+			return join(k + " = " + r.Params["value"])
 		}
 	case outputrule.ProcessorMapTag:
 		src := ruleChoiceLabel("source", r.Params["source"])
 		if tgt := r.Params["target_key"]; tgt != "" {
-			return proc + " · " + src + " → " + tgt
+			return join(src + " → " + tgt)
 		}
 	}
 	return proc

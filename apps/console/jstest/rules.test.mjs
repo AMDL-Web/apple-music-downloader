@@ -158,6 +158,10 @@ test('ruleAffectsAlbumFolder, summaries and optimistic list helpers', () => {
   assert.equal(ruleAffectsAlbumFolder(albumReplace), true);
 
   assert.equal(ruleSummaryLine(stripBoth, CATALOG), 'Strip album suffix · - Single, - EP · Tags & paths');
+  assert.equal(
+    ruleSummaryLine({ ...stripBoth, name: 'Strip album suffix' }, CATALOG),
+    '- Single, - EP · Tags & paths',
+  );
 
   let state = { rules: [] };
   state = withRule(state, stripBoth);

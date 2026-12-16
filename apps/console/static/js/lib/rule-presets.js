@@ -162,34 +162,36 @@ export function ruleAffectsAlbumFolder(rule) {
   return false;
 }
 
-/** Concise one-line summary of what a configured rule does. */
+/** Concise one-line summary of what a configured rule does (omits processor name when it repeats the rule title). */
 export function ruleSummaryLine(rule, processors) {
   const list = Array.isArray(processors) ? processors : [];
   const proc = list.find((p) => p.id === rule.processor);
   const label = (proc && proc.name) || rule.processor || 'Rule';
+  const sameAsTitle = String(rule.name || '').trim().toLowerCase() === label.toLowerCase();
+  const join = (detail) => (sameAsTitle ? detail : `${label} · ${detail}`);
   const p = rule.params || {};
   switch (rule.processor) {
     case 'strip_album_suffix': {
       const parts = parseMultiChoice(p.suffixes).map((tok) => ruleChoiceLabel('suffixes', tok).trim());
       const scope = ruleChoiceLabel('apply_to', p.apply_to || 'both');
-      if (parts.length && scope) return `${label} · ${parts.join(', ')} · ${scope}`;
+      if (parts.length && scope) return join(`${parts.join(', ')} · ${scope}`);
       break;
     }
     case 'text_replace': {
       const fld = ruleChoiceLabel('field', p.field || 'album');
       const scope = ruleChoiceLabel('apply_to', p.apply_to || 'both');
-      if (p.pattern) return `${label} · ${fld} “${p.pattern}” · ${scope}`;
+      if (p.pattern) return join(`${fld} “${p.pattern}” · ${scope}`);
       break;
     }
     case 'format_date_tag':
-      if (p.format) return `${label} · DATE → ${p.format}`;
+      if (p.format) return join(`DATE → ${p.format}`);
       break;
     case 'tag_on_alac_damage':
-      if (p.tag_key) return `${label} · ${p.tag_key} = ${p.value || ''}`;
+      if (p.tag_key) return join(`${p.tag_key} = ${p.value || ''}`);
       break;
     case 'map_tag': {
       const src = ruleChoiceLabel('source', p.source || 'release_time');
-      if (p.target_key) return `${label} · ${src} → ${p.target_key}`;
+      if (p.target_key) return join(`${src} → ${p.target_key}`);
       break;
     }
     default:

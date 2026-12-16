@@ -273,7 +273,7 @@
 }
 
 .rule-preview-collision {
-  color: var(--info-text);
+  color: var(--text-primary);
   font-weight: var(--w-medium);
 }
 
@@ -291,7 +291,7 @@
 
 .rule-preview-note .icon {
   flex: none;
-  color: var(--info-text);
+  color: var(--text-secondary);
 }
 
 /* ---- Sheet actions ------------------------------------------------- */
