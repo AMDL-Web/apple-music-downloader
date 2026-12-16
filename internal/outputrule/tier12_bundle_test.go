@@ -3,8 +3,11 @@ package outputrule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestTier1AuthoritativeFieldsAndOperators(t *testing.T) {
@@ -191,11 +194,18 @@ type failingRuleStore struct {
 }
 
 func (f *failingRuleStore) UpsertOutputRule(ctx context.Context, id string, raw []byte) error {
-	f.writes++
-	if f.failAfter > 0 && f.writes > f.failAfter {
-		return errors.New("simulated disk full")
+	return f.UpsertOutputRules(ctx, []StoredRule{{ID: id, RuleJSON: raw}})
+}
+
+func (f *failingRuleStore) UpsertOutputRules(ctx context.Context, entries []StoredRule) error {
+	for i := range entries {
+		f.writes++
+		if f.failAfter > 0 && f.writes > f.failAfter {
+			return errors.New("simulated disk full")
+		}
+		_ = i
 	}
-	return f.memStore.UpsertOutputRule(ctx, id, raw)
+	return f.memStore.UpsertOutputRules(ctx, entries)
 }
 
 func TestRuleBundleCheckExportAndAtomicImport(t *testing.T) {
@@ -278,5 +288,103 @@ func TestFormatFixPromptIncludesErrorsAndSource(t *testing.T) {
 		if !strings.Contains(got, `{"version":1}`) || !strings.Contains(got, `expected Sky, got Sky - EP`) {
 			t.Errorf("FormatFixPrompt(%q) missing context: %q", lang, got)
 		}
+	}
+}
+
+func TestNormalizeWidthBeforeNFCProducesCanonicalNFC(t *testing.T) {
+	t.Parallel()
+	doc := `{
+		"version": 1,
+		"name": "Halfwidth dakuten to NFC",
+		"actions": [{"processor": "normalize", "params": {"field": "title", "ops": "nfc,width,space", "apply_to": "both"}}],
+		"tests": [
+			{"name": "halfwidth ga", "input": {"title": "ｶﾞ　テスト"}, "expect": {"tags": {"TITLE": "ガ テスト"}}}
+		]
+	}`
+	res, err := CheckDocument(doc)
+	if err != nil || !res.Verified {
+		t.Fatalf("halfwidth dakuten normalize failed: %+v err=%v", res, err)
+	}
+	got := res.Results[0].Actual.AfterTags["TITLE"]
+	if !norm.NFC.IsNormalString(got) {
+		t.Fatalf("normalized title %q is not NFC", got)
+	}
+}
+
+func TestMapRejectsImpossibleIfEmptyMode(t *testing.T) {
+	t.Parallel()
+	raw := `{"version":1,"actions":[{"processor":"map","params":{"field":"tag","tag_key":"GENRE","mode":"if_empty"},"entries":{"Pop":"流行"}}]}`
+	if _, err := CheckDocument(raw); err == nil {
+		t.Fatal("accepted map with impossible mode=if_empty")
+	}
+}
+
+func TestExtractBoundedExpansionSkipsOversizedTemplate(t *testing.T) {
+	t.Parallel()
+	// 1000 copies of $0 against a 200-byte title would expand to 200 KB (> 64 KiB cap).
+	outputTpl := strings.Repeat("$0", 1000)
+	rule := Rule{
+		ID: "big-extract", Enabled: true,
+		Actions: []Action{{
+			Processor: ProcessorExtract,
+			Params: map[string]string{
+				"field": "tag", "tag_key": "BIG", "from": "title",
+				"pattern": ".+", "output": outputTpl, "mode": "set",
+			},
+		}},
+	}
+	res, err := Preview(nil, PreviewInput{
+		DraftRule: &rule, ExactSample: true,
+		Sample: Sample{Title: strings.Repeat("a", 200)},
+	})
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if res.AfterTags["BIG"] != "" {
+		t.Fatalf("oversized extract unexpectedly wrote %d bytes", len(res.AfterTags["BIG"]))
+	}
+}
+
+func TestPreviewExactSampleOmitsDemoDefaults(t *testing.T) {
+	t.Parallel()
+	draft := Rule{
+		Enabled:    true,
+		Conditions: []Condition{{Field: "alac_status", Op: "eq", Value: "damaged"}},
+		Actions:    []Action{{Processor: ProcessorSet, Params: map[string]string{"field": "tag", "tag_key": "ROONTRACKTAG", "template": "Broken", "mode": "set"}}},
+	}
+	sample := Sample{AlbumID: "1", SongID: "2", Title: "Quiet Track", Artist: "A", Album: "B", AlbumArtist: "A"}
+	exact, err := Preview(nil, PreviewInput{DraftRule: &draft, ExactSample: true, Sample: sample})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact.Matched == nil || *exact.Matched {
+		t.Fatalf("ExactSample should not synthesize alac_status=damaged: %+v", exact)
+	}
+	if exact.BeforeTags["GENRE"] != "" || exact.BeforeTags["ISRC"] != "" {
+		t.Fatalf("ExactSample backfilled demo tags: %+v", exact.BeforeTags)
+	}
+}
+
+func TestManagerEnforcesBundleCapSoExportAlwaysRoundTrips(t *testing.T) {
+	t.Parallel()
+	mgr, err := NewManager(&memStore{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"version":1,"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}`
+	for i := range MaxBundleRules {
+		if _, err := mgr.Put(t.Context(), fmt.Sprintf("r-%02d", i+1), RulePatch{Document: &doc}); err != nil {
+			t.Fatalf("Put #%d: %v", i+1, err)
+		}
+	}
+	if _, err := mgr.Put(t.Context(), "r-33", RulePatch{Document: &doc}); err == nil {
+		t.Fatal("Manager.Put accepted rule beyond MaxBundleRules")
+	}
+	if _, err := mgr.ImportBundle(t.Context(), doc); err == nil {
+		t.Fatal("Manager.ImportBundle accepted rule beyond MaxBundleRules")
+	}
+	exported := ExportBundle(mgr.List().Rules)
+	if res, err := CheckText(exported.JSON()); err != nil || len(res.Rules) != MaxBundleRules {
+		t.Fatalf("exported %d-rule bundle failed CheckText: %+v err=%v", MaxBundleRules, res, err)
 	}
 }

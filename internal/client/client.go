@@ -221,11 +221,13 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any, okStatus ...int) error {
 	var reader io.Reader
 	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(body); err != nil {
 			return err
 		}
-		reader = bytes.NewReader(raw)
+		reader = bytes.NewReader(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.url(path, query), reader)
 	if err != nil {

@@ -425,13 +425,73 @@ func compileExtract(p map[string]string, _ map[string]string) (compiledProcessor
 		if m == nil {
 			return "", false
 		}
-		expanded := re.ExpandString(nil, output, src, m)
-		if len(expanded) > maxValueBytes {
+		expanded, ok := boundedExpandString(re, output, src, m, maxValueBytes)
+		if !ok {
 			return "", false
 		}
 		out := strings.TrimSpace(string(expanded))
 		return out, out != ""
 	})
+}
+
+// boundedExpandString expands one regex submatch template while bounding peak
+// output allocation to maxBytes.
+func boundedExpandString(re *regexp.Regexp, template, src string, match []int, maxBytes int) ([]byte, bool) {
+	if !strings.Contains(template, "$") {
+		if len(template) > maxBytes {
+			return nil, false
+		}
+		return []byte(template), true
+	}
+	// Expand one reference or literal run at a time so pathological templates
+	// like "$0$0$0..." on a large input bail out before allocating huge buffers.
+	out := make([]byte, 0, min(len(template), maxBytes))
+	for i := 0; i < len(template); {
+		j := strings.IndexByte(template[i:], '$')
+		if j < 0 {
+			lit := template[i:]
+			if len(out)+len(lit) > maxBytes {
+				return nil, false
+			}
+			out = append(out, lit...)
+			break
+		}
+		if j > 0 {
+			lit := template[i : i+j]
+			if len(out)+len(lit) > maxBytes {
+				return nil, false
+			}
+			out = append(out, lit...)
+		}
+		i += j
+		// Determine the token starting at '$' using regexp.ExpandString syntax.
+		end := i + 1
+		switch {
+		case end >= len(template):
+			// Trailing lone '$' is literal.
+		case template[end] == '$':
+			end++
+		case template[end] == '{':
+			if closeIdx := strings.IndexByte(template[end+1:], '}'); closeIdx >= 0 {
+				end += closeIdx + 2
+			}
+		default:
+			for end < len(template) && isExpandIdent(template[end]) {
+				end++
+			}
+		}
+		piece := re.ExpandString(nil, template[i:end], src, match)
+		if len(out)+len(piece) > maxBytes {
+			return nil, false
+		}
+		out = append(out, piece...)
+		i = end
+	}
+	return out, true
+}
+
+func isExpandIdent(b byte) bool {
+	return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 const maxMapEntries = 256
@@ -484,11 +544,11 @@ func compileNormalize(p map[string]string, _ map[string]string) (compiledProcess
 			return "", false
 		}
 		next := val
-		if doNFC {
-			next = norm.NFC.String(next)
-		}
 		if doWidth {
 			next = width.Fold.String(next)
+		}
+		if doNFC {
+			next = norm.NFC.String(next)
 		}
 		if doSpace {
 			next = collapseWhitespace(next)

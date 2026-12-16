@@ -313,24 +313,25 @@ func (m *Manager) ImportBundle(ctx context.Context, text string) ([]Rule, error)
 		next = append(next, r)
 	}
 
+	if err := checkRuleSetBounds(next); err != nil {
+		return nil, err
+	}
 	compiled, err := Compile(next)
 	if err != nil {
 		return nil, err
 	}
 
 	if m.store != nil {
-		var written []string
+		batch := make([]StoredRule, 0, len(added))
 		for _, r := range added {
 			raw, err := EncodeRule(r)
 			if err != nil {
-				rollbackImportedRules(ctx, m.store, written)
 				return nil, err
 			}
-			if err := m.store.UpsertOutputRule(ctx, r.ID, raw); err != nil {
-				rollbackImportedRules(ctx, m.store, written)
-				return nil, err
-			}
-			written = append(written, r.ID)
+			batch = append(batch, StoredRule{ID: r.ID, RuleJSON: raw})
+		}
+		if err := m.store.UpsertOutputRules(ctx, batch); err != nil {
+			return nil, err
 		}
 	}
 	m.cur.Store(compiled)
@@ -341,10 +342,14 @@ func (m *Manager) ImportBundle(ctx context.Context, text string) ([]Rule, error)
 	return out, nil
 }
 
-func rollbackImportedRules(ctx context.Context, store Store, ids []string) {
-	for _, id := range ids {
-		_, _ = store.DeleteOutputRule(ctx, id)
+func checkRuleSetBounds(rules []Rule) error {
+	if len(rules) > MaxBundleRules {
+		return InvalidError{fmt.Errorf("cannot store more than %d processing rules", MaxBundleRules)}
 	}
+	if len(rules) > 0 && len(ExportBundle(rules).JSON()) > MaxBundleBytes {
+		return InvalidError{fmt.Errorf("total processing rules exceed %d bytes", MaxBundleBytes)}
+	}
+	return nil
 }
 
 func allocateRuleID(name string, taken map[string]bool) string {

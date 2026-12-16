@@ -256,12 +256,12 @@ Replace exact matching values using a lookup table; unmatched values stay unchan
 - `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`
 - `tag_key` · only when `field = tag` · required
 - `case_sensitive` · `true`, `false` · default `"true"`
-- `mode` · only when `field = tag` · `set`, `append`, `if_empty` · default `"set"`
+- `mode` · only when `field = tag` · `set`, `append` · default `"set"`
 - action-level `entries` · JSON object mapping non-empty input keys to non-empty output values (1–256 entries) · required
 
 ### `normalize` (target)
 
-Apply deterministic Unicode NFC, width folding and whitespace normalization.
+Apply deterministic width folding, Unicode NFC and whitespace normalization.
 
 - `field` · `album`, `title`, `artist`, `album_artist`, `genre`, `tag` · default `"album"`
 - `apply_to` · only when `field != tag` · `both`, `tags`, `paths` · default `"both"`

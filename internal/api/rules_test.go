@@ -38,6 +38,14 @@ func (a testDBRulesStore) UpsertOutputRule(ctx context.Context, id string, ruleJ
 	return a.s.UpsertOutputRule(ctx, id, ruleJSON)
 }
 
+func (a testDBRulesStore) UpsertOutputRules(ctx context.Context, entries []outputrule.StoredRule) error {
+	rows := make([]db.OutputRuleRow, len(entries))
+	for i, e := range entries {
+		rows[i] = db.OutputRuleRow{ID: e.ID, Position: e.Position, RuleJSON: e.RuleJSON}
+	}
+	return a.s.UpsertOutputRules(ctx, rows)
+}
+
 func (a testDBRulesStore) DeleteOutputRule(ctx context.Context, id string) (bool, error) {
 	return a.s.DeleteOutputRule(ctx, id)
 }
@@ -367,6 +375,23 @@ func TestRuleBundleRoundTrip(t *testing.T) {
 		exported, err := c.ExportRules(ctx)
 		if err != nil || len(exported.Rules) != 3 || exported.Rules[0].JSON() != added.Rules[0].Document().JSON() || len(exported.Tests) != 0 {
 			t.Fatalf("export: %+v %v", exported, err)
+		}
+		// A valid 4-rule bundle (~400 KiB, each rule <128 KiB) with heavy '&' content that 6x-expands under HTML-escaped JSON must not hit 413.
+		ampRule := `{"version":1,"name":"Amp","actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}],"tests":[{"name":"amp","input":{"title":"` + strings.Repeat("&", 100000) + `"},"expect":{"tags":{"COMPOSER":null}}}]}`
+		ampDoc := `{"version":1,"rules":[` + strings.Join([]string{ampRule, ampRule, ampRule, ampRule}, ",") + `]}`
+		if ampRes, err := c.CheckRule(ctx, ampDoc); err != nil || ampRes.Kind != "bundle" || !ampRes.Verified {
+			t.Fatalf("heavy-escape bundle check failed: %+v err=%v", ampRes, err)
+		}
+		// Even when a third-party JSON encoder escapes every '&' as \u0026 (~2.34 MB envelope), the server accepts it.
+		escapedEnvelope, err := json.Marshal(map[string]string{"document": ampDoc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(escapedEnvelope) <= 2*outputrule.MaxBundleBytes {
+			t.Fatalf("test setup: expected >2 MiB escaped envelope, got %d bytes", len(escapedEnvelope))
+		}
+		if _, err := c.Call(ctx, http.MethodPost, "/api/v1/rules/check", nil, json.RawMessage(escapedEnvelope)); err != nil {
+			t.Fatalf("HTML-escaped 1 MiB bundle failed: %v", err)
 		}
 	})
 }

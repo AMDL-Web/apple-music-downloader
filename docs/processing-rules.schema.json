@@ -524,8 +524,7 @@
                             "default": "set",
                             "enum": [
                               "set",
-                              "append",
-                              "if_empty"
+                              "append"
                             ],
                             "minLength": 1,
                             "title": "Write mode",
@@ -557,7 +556,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Apply deterministic Unicode NFC, width folding and whitespace normalization.",
+                "description": "Apply deterministic width folding, Unicode NFC and whitespace normalization.",
                 "properties": {
                   "params": {
                     "oneOf": [
@@ -1598,8 +1597,7 @@
                                   "default": "set",
                                   "enum": [
                                     "set",
-                                    "append",
-                                    "if_empty"
+                                    "append"
                                   ],
                                   "minLength": 1,
                                   "title": "Write mode",
@@ -1631,7 +1629,7 @@
                     },
                     {
                       "additionalProperties": false,
-                      "description": "Apply deterministic Unicode NFC, width folding and whitespace normalization.",
+                      "description": "Apply deterministic width folding, Unicode NFC and whitespace normalization.",
                       "properties": {
                         "params": {
                           "oneOf": [

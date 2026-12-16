@@ -216,11 +216,11 @@ var All = []Processor{
 		ID: ProcessorMap, Name: "Map values", Description: "Replace exact matching values using a lookup table; unmatched values stay unchanged.", Kind: KindCleanup, Stage: StageTarget, HasEntries: true,
 		Fields: targetFieldsDefault("genre", "GENRE",
 			Field{Key: "case_sensitive", Label: "Case sensitive", Type: FieldChoice, Choices: []string{"true", "false"}, Default: "true"},
-			Field{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append", "if_empty"}, Default: "set", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
+			Field{Key: "mode", Label: "Write mode", Type: FieldChoice, Choices: []string{"set", "append"}, Default: "set", ShowWhen: &ShowWhen{Key: "field", Value: FieldTag}},
 		), compile: compileMap,
 	},
 	{
-		ID: ProcessorNormalize, Name: "Normalize text", Description: "Apply deterministic Unicode NFC, width folding and whitespace normalization.", Kind: KindCleanup, Stage: StageTarget,
+		ID: ProcessorNormalize, Name: "Normalize text", Description: "Apply deterministic width folding, Unicode NFC and whitespace normalization.", Kind: KindCleanup, Stage: StageTarget,
 		Fields: targetFields(
 			Field{Key: "ops", Label: "Steps", Type: FieldMultiChoice, Choices: []string{"nfc", "width", "space"}, Default: "nfc,width,space"},
 		), compile: compileNormalize,

@@ -500,6 +500,7 @@ type RulePreviewRequest struct {
 	DiscCount          int      `json:"disc_count,omitempty"`
 	TrackReleaseDate   string   `json:"track_release_date,omitempty"`
 	Isolated           bool     `json:"isolated,omitempty"`
+	ExactSample        bool     `json:"exact_sample,omitempty"`
 	Artists            []string `json:"artists,omitempty"`
 	AlbumArtists       []string `json:"album_artists,omitempty"`
 	Genres             []string `json:"genres,omitempty"`

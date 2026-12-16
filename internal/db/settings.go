@@ -498,6 +498,17 @@ func (s *Store) LoadOutputRules(ctx context.Context) ([]OutputRuleRow, error) {
 // UpsertOutputRule inserts or replaces one rule row in output_rules. Updating
 // preserves its position; inserting appends it after the current maximum.
 func (s *Store) UpsertOutputRule(ctx context.Context, id string, ruleJSON []byte) error {
+	return s.UpsertOutputRules(ctx, []OutputRuleRow{{ID: id, RuleJSON: ruleJSON}})
+}
+
+// UpsertOutputRules inserts or replaces one or more rule rows in a single
+// SQLite transaction. Existing rows retain their position; new rows append in
+// slice order after the current maximum. Any failure or context cancellation
+// rolls back the entire batch.
+func (s *Store) UpsertOutputRules(ctx context.Context, entries []OutputRuleRow) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin output rule upsert: %w", err)
@@ -505,27 +516,32 @@ func (s *Store) UpsertOutputRule(ctx context.Context, id string, ruleJSON []byte
 	defer func() { _ = tx.Rollback() }()
 
 	ts := formatTime(now())
-	res, err := tx.ExecContext(ctx,
-		`UPDATE output_rules SET rule_json = ?, updated_at = ? WHERE id = ?`,
-		string(ruleJSON), ts, id,
-	)
-	if err != nil {
-		return fmt.Errorf("update output rule %q: %w", id, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("output rule %q rows affected: %w", id, err)
-	}
-	if n == 0 {
-		var maxPos int
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM output_rules`).Scan(&maxPos); err != nil {
-			return fmt.Errorf("read max output rule position: %w", err)
+	maxPos := -1
+	for _, entry := range entries {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE output_rules SET rule_json = ?, updated_at = ? WHERE id = ?`,
+			string(entry.RuleJSON), ts, entry.ID,
+		)
+		if err != nil {
+			return fmt.Errorf("update output rule %q: %w", entry.ID, err)
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO output_rules (id, position, rule_json, updated_at) VALUES (?, ?, ?, ?)`,
-			id, maxPos+1, string(ruleJSON), ts,
-		); err != nil {
-			return fmt.Errorf("insert output rule %q: %w", id, err)
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("output rule %q rows affected: %w", entry.ID, err)
+		}
+		if n == 0 {
+			if maxPos < 0 {
+				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM output_rules`).Scan(&maxPos); err != nil {
+					return fmt.Errorf("read max output rule position: %w", err)
+				}
+			}
+			maxPos++
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO output_rules (id, position, rule_json, updated_at) VALUES (?, ?, ?, ?)`,
+				entry.ID, maxPos, string(entry.RuleJSON), ts,
+			); err != nil {
+				return fmt.Errorf("insert output rule %q: %w", entry.ID, err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

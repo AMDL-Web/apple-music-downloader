@@ -33,7 +33,7 @@ func decodeDemoRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	var raw jsontext.Value
 	limit := int64(1 << 20)
 	if _, ok := dst.(*ruleTextRequest); ok {
-		limit = 2*outputrule.MaxBundleBytes + 1024 // JSON string escapes and framing
+		limit = 6*outputrule.MaxBundleBytes + 1024 // worst-case \uXXXX JSON string escaping and framing
 	}
 	err := jsonv2.UnmarshalRead(http.MaxBytesReader(w, r.Body, limit), &raw)
 	if err == nil && raw.Kind() != '{' {

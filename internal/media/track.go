@@ -421,6 +421,11 @@ func (r *trackRun) process(ctx context.Context) error {
 		return err
 	}
 	resolveSpan.End()
+	if albumTrackCountFromContext(ctx) == 0 && r.metadata != nil && r.song.AlbumID != "" {
+		if count := r.metadata.albumTrackCount(r.song.AlbumID); count > 0 {
+			ctx = withAlbumTrackCount(ctx, count)
+		}
+	}
 	r.timings.resolve += time.Since(resolveStart)
 	// Record runs already fetch standalone album/artist/motion covers in a
 	// background goroutine (record_run.go#runRecord); calling saveStandaloneCovers

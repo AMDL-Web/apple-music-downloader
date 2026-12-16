@@ -95,6 +95,14 @@ func (a dbRulesStore) UpsertOutputRule(ctx context.Context, id string, ruleJSON 
 	return a.s.UpsertOutputRule(ctx, id, ruleJSON)
 }
 
+func (a dbRulesStore) UpsertOutputRules(ctx context.Context, entries []outputrule.StoredRule) error {
+	rows := make([]db.OutputRuleRow, len(entries))
+	for i, e := range entries {
+		rows[i] = db.OutputRuleRow{ID: e.ID, Position: e.Position, RuleJSON: e.RuleJSON}
+	}
+	return a.s.UpsertOutputRules(ctx, rows)
+}
+
 func (a dbRulesStore) DeleteOutputRule(ctx context.Context, id string) (bool, error) {
 	return a.s.DeleteOutputRule(ctx, id)
 }

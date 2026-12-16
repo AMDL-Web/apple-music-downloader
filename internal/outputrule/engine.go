@@ -321,6 +321,7 @@ type StoredRule struct {
 type Store interface {
 	LoadOutputRules(ctx context.Context) ([]StoredRule, error)
 	UpsertOutputRule(ctx context.Context, id string, ruleJSON []byte) error
+	UpsertOutputRules(ctx context.Context, entries []StoredRule) error
 	DeleteOutputRule(ctx context.Context, id string) (bool, error)
 	ReorderOutputRules(ctx context.Context, ids []string) error
 }
@@ -448,6 +449,9 @@ func (m *Manager) Put(ctx context.Context, id string, patch RulePatch) (Rule, er
 	} else {
 		next = append(next, norm)
 	}
+	if err := checkRuleSetBounds(next); err != nil {
+		return Rule{}, err
+	}
 	compiled, err := Compile(next)
 	if err != nil {
 		return Rule{}, err
@@ -536,8 +540,9 @@ func (m *Manager) Reorder(ctx context.Context, ids []string) (Listing, error) {
 // PreviewInput holds sample metadata for live UI before/after preview.
 type PreviewInput struct {
 	Sample
-	Isolated  bool  `json:"isolated,omitempty"`
-	DraftRule *Rule `json:"draft_rule,omitempty"`
+	Isolated    bool  `json:"isolated,omitempty"`
+	ExactSample bool  `json:"exact_sample,omitempty"`
+	DraftRule   *Rule `json:"draft_rule,omitempty"`
 	// Supplied by the host from its settings, never by the HTTP caller.
 	LibraryPathFormat string   `json:"-"`
 	DisabledTags      []string `json:"-"`
@@ -603,6 +608,9 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	pipeline, err := Compile(rules)
 	if err != nil {
 		return PreviewResult{}, err
+	}
+	if in.ExactSample {
+		return pipeline.evaluate(in), nil
 	}
 
 	if hasProcessor(pipeline.rules, ProcessorJoin) && in.Artist == "" && in.AlbumArtist == "" && in.Artists == nil && in.AlbumArtists == nil {

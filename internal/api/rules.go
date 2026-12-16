@@ -57,7 +57,7 @@ func decodeRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	var raw json.RawMessage
 	limit := maxJSONBodyBytes
 	if _, ok := dst.(*ruleTextRequest); ok {
-		limit = 2*outputrule.MaxBundleBytes + 1024 // JSON string escapes and framing
+		limit = 6*outputrule.MaxBundleBytes + 1024 // worst-case \uXXXX JSON string escaping and framing
 	}
 	if !decodeJSONBodyLimit(w, r, &raw, false, limit) {
 		return false
@@ -282,11 +282,11 @@ func (s *Server) ruleSamples(ctx context.Context, albumID string, limit int) ([]
 	samples := make([]outputrule.LibrarySample, 0, len(rows))
 	for _, row := range rows {
 		samples = append(samples, outputrule.NewLibrarySample(outputrule.Sample{
-			AlbumID: row.AlbumID, SongID: row.SongID, ArtistID: row.ArtistID,
+			AlbumID: row.AlbumID, SongID: row.SongID,
 			SongNumber: row.SongNumber, TrackNumber: row.TrackNumber, TrackCount: row.TrackCount,
 			AlbumTrackCount: row.AlbumTrackCount, DiscNumber: row.DiscNumber, DiscCount: row.DiscCount,
 			Title: row.Title, Artist: row.Artist, Album: row.Album, AlbumArtist: row.AlbumArtist,
-			Genre: row.Genre, ReleaseDate: row.ReleaseDate, UPC: row.UPC, ISRC: row.ISRC,
+			ReleaseDate: row.ReleaseDate, UPC: row.UPC, ISRC: row.ISRC,
 			HasLyrics: row.HasLyrics, Codec: row.Codec,
 			Quality: row.Quality, BitDepth: row.BitDepth, SampleRate: row.SampleRate,
 		}))

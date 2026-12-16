@@ -5687,6 +5687,9 @@ components:
         isolated:
           type: boolean
           description: Ignore all saved rules while retaining the current path format and disabled tags.
+        exact_sample:
+          type: boolean
+          description: Evaluate the provided sample verbatim without backfilling interactive example defaults.
         song_id:
           type: string
           description: Apple Music song id.

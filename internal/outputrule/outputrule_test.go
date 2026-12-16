@@ -362,15 +362,21 @@ func (s *memStore) LoadOutputRules(_ context.Context) ([]StoredRule, error) {
 }
 
 func (s *memStore) UpsertOutputRule(_ context.Context, id string, ruleJSON []byte) error {
+	return s.UpsertOutputRules(context.Background(), []StoredRule{{ID: id, RuleJSON: ruleJSON}})
+}
+
+func (s *memStore) UpsertOutputRules(_ context.Context, entries []StoredRule) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data == nil {
 		s.data = map[string]json.RawMessage{}
 	}
-	if _, exists := s.data[id]; !exists {
-		s.order = append(s.order, id)
+	for _, entry := range entries {
+		if _, exists := s.data[entry.ID]; !exists {
+			s.order = append(s.order, entry.ID)
+		}
+		s.data[entry.ID] = append(json.RawMessage(nil), entry.RuleJSON...)
 	}
-	s.data[id] = append(json.RawMessage(nil), ruleJSON...)
 	return nil
 }
 

@@ -96,6 +96,34 @@ func TestTrackMetadataResolverPreservesArtistAlbumPlacement(t *testing.T) {
 	}
 }
 
+func TestTrackMetadataResolverDoesNotLeakIsCompilationAcrossAlbums(t *testing.T) {
+	t.Parallel()
+	// Direction 1: song refresh switches from compilation album A to standard album B (playlist/single song).
+	initialComp := applemusic.Song{ID: "song-1", AlbumID: "album-comp", AlbumName: "Comp A", IsCompilation: true}
+	freshStd := applemusic.Song{ID: "song-1", AlbumID: "album-std", AlbumName: "Album B", IsCompilation: false}
+	merged := mergeResolvedSong(freshStd, initialComp)
+	if merged.IsCompilation {
+		t.Fatalf("cross-album merge leaked IsCompilation=true from %s onto %s", initialComp.AlbumID, freshStd.AlbumID)
+	}
+
+	// Direction 2: album download of standard album B where SongMetadata returned compilation A.
+	catalog := fakeDownloaderCatalog{
+		calls: &callLog{},
+		songs: map[string]applemusic.Song{
+			"song-1": {ID: "song-1", Name: "Track", AlbumID: "album-comp", AlbumName: "Comp A", IsCompilation: true},
+		},
+	}
+	downloader := newTestDownloader(&Downloader{cfg: config.Default(), catalog: catalog})
+	initialStd := applemusic.Song{ID: "song-1", Name: "Track", AlbumID: "album-std", AlbumName: "Album B", IsCompilation: false}
+	got, err := newTrackMetadataResolver(downloader, "cn").song(context.Background(), initialStd, applemusic.TypeAlbum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AlbumID != "album-std" || got.IsCompilation {
+		t.Fatalf("album B download inherited compilation flag from default album: album=%q comp=%v", got.AlbumID, got.IsCompilation)
+	}
+}
+
 func TestTrackMetadataResolverCompilationClearsDefaultAlbumArtists(t *testing.T) {
 	t.Parallel()
 	calls := &callLog{}
