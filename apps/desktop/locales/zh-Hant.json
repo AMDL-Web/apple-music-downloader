@@ -1226,6 +1226,7 @@
   "ruleOverwriteAlways": "總是覆寫",
   "rulePreviewHeading": "即時預覽",
   "rulePreviewFolder": "專輯目錄",
+  "rulePreviewFile": "音軌檔案名",
   "rulePreviewCollision": "衝突時目錄",
   "rulePreviewNoChange": "對範例曲目無變更",
   "ruleMoveUp": "上移 {name}",

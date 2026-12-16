@@ -41,6 +41,9 @@ type Server struct {
 	HookPresets []client.HookPreset
 	// Rules holds the ordered built-in processing rules configured on the server.
 	Rules *client.Rules
+	// RulesErr records why GET /api/v1/rules failed, without discarding the last
+	// successfully loaded Rules snapshot.
+	RulesErr string
 	// RuleCatalog lists every built-in rule processor, read once per connection.
 	RuleCatalog []client.RuleProcessor
 	// Startup is what the backend read only when it started, from /system.

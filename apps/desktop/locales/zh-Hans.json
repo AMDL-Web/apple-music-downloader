@@ -1226,6 +1226,7 @@
   "ruleOverwriteAlways": "总是覆盖",
   "rulePreviewHeading": "实时预览",
   "rulePreviewFolder": "专辑目录",
+  "rulePreviewFile": "音轨文件名",
   "rulePreviewCollision": "冲突时目录",
   "rulePreviewNoChange": "对样例曲目无变化",
   "ruleMoveUp": "上移 {name}",

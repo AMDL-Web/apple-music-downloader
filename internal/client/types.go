@@ -438,7 +438,7 @@ type Rule struct {
 	Name      string            `json:"name"`
 	Enabled   bool              `json:"enabled"`
 	Processor string            `json:"processor"`
-	Params    map[string]string `json:"params,omitempty"`
+	Params    map[string]string `json:"params,omitzero"`
 }
 
 // RuleWrite is the RuleWrite schema for PUT /api/v1/rules/{id}.
@@ -446,7 +446,7 @@ type RuleWrite struct {
 	Name      *string           `json:"name,omitempty"`
 	Enabled   *bool             `json:"enabled,omitempty"`
 	Processor *string           `json:"processor,omitempty"`
-	Params    map[string]string `json:"params,omitempty"`
+	Params    map[string]string `json:"params,omitzero"`
 }
 
 // RuleShowWhen is the RuleShowWhen schema.
@@ -500,6 +500,8 @@ type RulePreviewRequest struct {
 type RulePreviewResponse struct {
 	BeforeAlbumFolder string            `json:"before_album_folder"`
 	AfterAlbumFolder  string            `json:"after_album_folder"`
+	BeforeTrackFile   string            `json:"before_track_file,omitempty"`
+	AfterTrackFile    string            `json:"after_track_file,omitempty"`
 	CollisionFolder   string            `json:"collision_folder,omitempty"`
 	BeforeTags        map[string]string `json:"before_tags"`
 	AfterTags         map[string]string `json:"after_tags"`

@@ -265,6 +265,112 @@ func TestPreview(t *testing.T) {
 	}
 }
 
+func TestValidationAndPreviewEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Explicit empty multi_choice must return InvalidError rather than falling back to defaults.
+	if _, err := NormalizeRule(Rule{
+		ID:        "empty-suffix",
+		Enabled:   true,
+		Processor: ProcessorStripAlbumSuffix,
+		Params:    map[string]string{"suffixes": "", "apply_to": ApplyBoth},
+	}); err == nil {
+		t.Fatal("expected explicit empty suffixes to fail validation")
+	}
+
+	// Rule name length counts Unicode runes (80 CJK runes allowed, 81 rejected).
+	if _, err := NormalizeRule(Rule{
+		ID:        "cjk-80",
+		Name:      strings.Repeat("日", 80),
+		Enabled:   true,
+		Processor: ProcessorFormatDateTag,
+	}); err != nil {
+		t.Fatalf("80 CJK runes should be valid, got: %v", err)
+	}
+	if _, err := NormalizeRule(Rule{
+		ID:        "cjk-81",
+		Name:      strings.Repeat("日", 81),
+		Enabled:   true,
+		Processor: ProcessorFormatDateTag,
+	}); err == nil {
+		t.Fatal("expected 81 CJK runes to fail validation")
+	}
+
+	// Container-managed keys must be rejected by map_tag and tag_on_alac_damage.
+	for _, key := range []string{"TRACKNUMBER", "alacbroken", "DiscNumber"} {
+		if _, err := NormalizeRule(Rule{
+			ID:        "bad-key",
+			Enabled:   true,
+			Processor: ProcessorMapTag,
+			Params:    map[string]string{"source": "static", "static_value": "x", "target_key": key, "overwrite": "if_empty"},
+		}); err == nil {
+			t.Errorf("expected managed key %q to fail validation", key)
+		}
+	}
+
+	// Standard custom keys canonicalize to uppercase.
+	ts := TagSet{}
+	ts.Set("isrc", "US123")
+	if _, ok := ts.Custom["ISRC"]; !ok {
+		t.Fatalf("expected canonical uppercase ISRC key, got %+v", ts.Custom)
+	}
+
+	// Unsaved draft preview (empty ID) must NOT overwrite an existing rule named "preview-draft".
+	existing := []Rule{{
+		ID:        "preview-draft",
+		Enabled:   true,
+		Processor: ProcessorFormatDateTag,
+		Params:    map[string]string{"format": "YYYY"},
+	}}
+	newDraft := Rule{
+		ID:        "",
+		Enabled:   true,
+		Processor: ProcessorStripAlbumSuffix,
+		Params:    map[string]string{"suffixes": "single", "apply_to": ApplyBoth},
+	}
+	res, err := Preview(existing, PreviewInput{DraftRule: &newDraft})
+	if err != nil {
+		t.Fatalf("Preview with existing preview-draft: %v", err)
+	}
+	if res.AfterTags["DATE"] != "2026" || res.AfterTags["ALBUM"] != "Midnight" {
+		t.Fatalf("unsaved draft overwrote existing preview-draft rule: %+v", res.AfterTags)
+	}
+
+	// Filename-only title replacement reports PathChanged and BeforeTrackFile/AfterTrackFile.
+	titleDraft := Rule{
+		Enabled:   true,
+		Processor: ProcessorTextReplace,
+		Params:    map[string]string{"field": "title", "apply_to": ApplyPaths, "match_mode": "literal", "pattern": "Midnight", "replacement": "Night"},
+	}
+	resFile, err := Preview(nil, PreviewInput{DraftRule: &titleDraft})
+	if err != nil {
+		t.Fatalf("Preview title path replace: %v", err)
+	}
+	if !resFile.PathChanged || resFile.BeforeTrackFile != "01. Midnight.m4a" || resFile.AfterTrackFile != "01. Night.m4a" {
+		t.Fatalf("unexpected track-file preview: %+v", resFile)
+	}
+
+	// Custom ALACBroken diagnostic values parse dynamically in Preview, and PERFORMER is pre-seeded.
+	alacDraft := Rule{
+		Enabled:   true,
+		Processor: ProcessorTagOnALACDamage,
+		Params:    map[string]string{"tag_key": "ROONTRACKTAG", "value": "{frames}/{format}", "mode": "set"},
+	}
+	resALAC, err := Preview(nil, PreviewInput{
+		ALACBroken: "result=damaged; noEnd=3; frames=999; format=16/44100",
+		DraftRule:  &alacDraft,
+	})
+	if err != nil {
+		t.Fatalf("Preview custom alac_broken: %v", err)
+	}
+	if resALAC.AfterTags["ROONTRACKTAG"] != "999/16/44100" {
+		t.Fatalf("custom ALACBroken not parsed: got %q", resALAC.AfterTags["ROONTRACKTAG"])
+	}
+	if resALAC.BeforeTags["PERFORMER"] == "" {
+		t.Fatalf("expected PERFORMER seeded in preview BeforeTags: %+v", resALAC.BeforeTags)
+	}
+}
+
 type memStore struct {
 	mu    sync.Mutex
 	order []string

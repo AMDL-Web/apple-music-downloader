@@ -334,9 +334,29 @@ func ruleAffectsAlbumFolder(r client.Rule) bool {
 }
 
 // rulesList renders Settings -> Processing rules: no redundant master switch
-// (empty list means off), balanced processor picker when empty, and ordered
-// rule cards with per-rule switches, up/down ordering, and collision note.
+// (empty list means off), balanced processor picker when empty, ordered rule
+// cards with per-rule switches, up/down ordering, collision note, and inline
+// retry when GET /api/v1/rules fails.
 func (a *App) rulesList() {
+	ui.Show(func() bool {
+		_ = a.sig.revRules.Get()
+		_ = a.sig.revServer.Get()
+		return a.Store.Server.Rules == nil && a.Store.Server.RulesErr != ""
+	}, func() {
+		ui.Row().Key("rule-load-err").Style(
+			style.Padding(12, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.Gap(12), style.Align(style.Center),
+		).Children(func() {
+			ui.Text(func() string {
+				_ = a.sig.revRules.Get()
+				_ = a.sig.revServer.Get()
+				return a.Store.Server.RulesErr
+			}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			button(buttonPlain, locales.ActionRetry(), icSync).OnClick(func() {
+				a.Store.RefreshRules()
+			})
+		})
+	})
 	ui.Show(func() bool {
 		_ = a.sig.revRules.Get()
 		_ = a.sig.revServer.Get()
@@ -414,9 +434,15 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 			})
 		})
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.DynamicOn(posMemo.Get, func(pos [2]int) {
-				idx, total := pos[0], pos[1]
-				if total <= 1 {
+			type moveKey struct {
+				idx, total int
+				name       string
+			}
+			ui.DynamicOn(func() moveKey {
+				pos := posMemo.Get()
+				return moveKey{idx: pos[0], total: pos[1], name: nameMemo.Get()}
+			}, func(mk moveKey) {
+				if mk.total <= 1 {
 					return
 				}
 				moveBtn := func(key, aria string, glyph *ui.SVG, disabled bool, delta int) {
@@ -436,34 +462,36 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 						ui.Icon(glyph).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 					})
 				}
-				moveBtn("up-"+ruleID, locales.RuleMoveUp(item.Peek().Name), icChevronUp, idx <= 0, -1)
-				moveBtn("down-"+ruleID, locales.RuleMoveDown(item.Peek().Name), icChevron, idx >= total-1, 1)
+				moveBtn("up-"+ruleID, locales.RuleMoveUp(mk.name), icChevronUp, mk.idx <= 0, -1)
+				moveBtn("down-"+ruleID, locales.RuleMoveDown(mk.name), icChevron, mk.idx >= mk.total-1, 1)
 			})
 			onSig := ui.NewSignal(initR.Enabled)
 			ui.Watch(activeMemo.Get, func(v, _ bool) { onSig.Set(v) })
-			toggle("rule-on-"+ruleID, onSig, locales.RuleToggleOn(initR.Name)).OnChange(func() {
-				a.Store.SwitchRule(ruleID, item.Peek().Name, onSig.Peek())
-				a.Sync()
-			})
-			moreIconButton("rule-more-"+ruleID, func(m *ui.Menu) {
-				m.Item(locales.HookEditEllipsis()).OnClick(func() {
-					if r, ok := a.ruleByID(ruleID); ok {
-						a.openRuleSheet(&r, "")
-					}
+			ui.DynamicOn(nameMemo.Get, func(curName string) {
+				toggle("rule-on-"+ruleID, onSig, locales.RuleToggleOn(curName)).OnChange(func() {
+					a.Store.SwitchRule(ruleID, item.Peek().Name, onSig.Peek())
+					a.Sync()
 				})
-				m.Separator()
-				m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
-					titleName := item.Peek().Name
-					a.openConfirm(&pendingChange{
-						open:   true,
-						danger: true,
-						verb:   locales.ActionDelete(),
-						title:  locales.RuleDeleteTitle(titleName),
-						body:   locales.RuleDeleteBody(),
-						apply:  func() { a.Store.DeleteRule(ruleID, titleName) },
+				moreIconButton("rule-more-"+ruleID, func(m *ui.Menu) {
+					m.Item(locales.HookEditEllipsis()).OnClick(func() {
+						if r, ok := a.ruleByID(ruleID); ok {
+							a.openRuleSheet(&r, "")
+						}
 					})
-				})
-			}).Label(locales.AccountMoreActionsFor(initR.Name))
+					m.Separator()
+					m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
+						titleName := item.Peek().Name
+						a.openConfirm(&pendingChange{
+							open:   true,
+							danger: true,
+							verb:   locales.ActionDelete(),
+							title:  locales.RuleDeleteTitle(titleName),
+							body:   locales.RuleDeleteBody(),
+							apply:  func() { a.Store.DeleteRule(ruleID, titleName) },
+						})
+					})
+				}).Label(locales.AccountMoreActionsFor(curName))
+			})
 		})
 	})
 }
@@ -532,6 +560,12 @@ func (a *App) ruleProcessorGrid(pickFn func(id string)) {
 			})
 		}
 	})
+}
+
+// OpenRuleSheet opens the processing-rule editor sheet for processorID (or the
+// processor picker when processorID is empty).
+func (a *App) OpenRuleSheet(processorID string) {
+	a.openRuleSheet(nil, processorID)
 }
 
 func (a *App) openRuleSheet(existing *client.Rule, processorID string) {
@@ -635,7 +669,8 @@ func (a *App) ruleDialog() {
 		})
 		d.ensureSignals()
 		panel.Key("rule-sheet").Style(
-			style.Width(500), style.Padding(padCard+4), style.Gap(16),
+			style.Width(500), style.MaxHeight(style.Percent(90)),
+			style.Padding(padCard+4), style.Gap(16),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
@@ -645,7 +680,7 @@ func (a *App) ruleDialog() {
 			_ = a.sig.revRuleForm.Get()
 			return d.processor == "" && d.editing == ""
 		}
-		ui.Row().Style(style.Height(28), style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Height(28), style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool {
 				return !isPicking() && d.editing == ""
 			}, func() {
@@ -656,6 +691,9 @@ func (a *App) ruleDialog() {
 					style.Hover(style.Background(adaptiveInk.Track)),
 				)
 				b.OnClick(func() {
+					if d.busy {
+						return
+					}
 					d.processor, d.err = "", ""
 					a.Sync()
 				})
@@ -680,22 +718,27 @@ func (a *App) ruleDialog() {
 			editing   string
 			processor string
 		}
-		ui.DynamicOn(func() ruleBodyKey {
-			return ruleBodyKey{picking: isPicking(), editing: d.editing, processor: d.processor}
-		}, func(bk ruleBodyKey) {
-			if bk.picking {
-				a.ruleProcessorGrid(func(id string) { a.chooseRuleProcessor(d, id) })
-			} else {
-				a.ruleForm(d)
-			}
+		ui.ScrollView().Key("rule-sheet-scroll").Style(style.Shrink(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.DynamicOn(func() ruleBodyKey {
+				return ruleBodyKey{picking: isPicking(), editing: d.editing, processor: d.processor}
+			}, func(bk ruleBodyKey) {
+				if bk.picking {
+					a.ruleProcessorGrid(func(id string) { a.chooseRuleProcessor(d, id) })
+				} else {
+					a.ruleForm(d)
+				}
+			})
 		})
 
-		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revRuleForm.Get()
 				return d.err
 			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+				if d.busy {
+					return
+				}
 				d.open = false
 				a.ruleAsk = nil
 				a.sig.ruleOpen.Set(false)
@@ -863,14 +906,16 @@ func (a *App) ruleForm(d *ruleSheet) {
 
 func (a *App) ruleLivePreview(d *ruleSheet) {
 	type previewSnap struct {
-		err       string
-		beforeDir string
-		afterDir  string
-		collDir   string
-		pathChg   bool
-		affectsAl bool
-		tagsKey   string
-		tags      [][2]string
+		err        string
+		beforeDir  string
+		afterDir   string
+		beforeFile string
+		afterFile  string
+		collDir    string
+		pathChg    bool
+		affectsAl  bool
+		tagsKey    string
+		tags       [][2]string
 	}
 	compute := func() previewSnap {
 		_ = a.sig.revRules.Get()
@@ -884,16 +929,12 @@ func (a *App) ruleLivePreview(d *ruleSheet) {
 				})
 			}
 		}
-		draftID := d.editing
-		if draftID == "" {
-			draftID = "preview-draft"
-		}
 		params := make(map[string]string, len(d.params))
 		for k, v := range d.params {
 			params[k] = v
 		}
 		draft := outputrule.Rule{
-			ID: draftID, Name: d.name, Enabled: true,
+			ID: d.editing, Name: d.name, Enabled: true,
 			Processor: d.processor, Params: params,
 		}
 		res, err := outputrule.Preview(base, outputrule.PreviewInput{DraftRule: &draft})
@@ -911,58 +952,74 @@ func (a *App) ruleLivePreview(d *ruleSheet) {
 			sb.WriteByte(';')
 		}
 		return previewSnap{
-			beforeDir: res.BeforeAlbumFolder,
-			afterDir:  res.AfterAlbumFolder,
-			collDir:   res.CollisionFolder,
-			pathChg:   res.PathChanged,
-			affectsAl: res.AffectsAlbumPath,
-			tagsKey:   sb.String(),
-			tags:      tags,
+			beforeDir:  res.BeforeAlbumFolder,
+			afterDir:   res.AfterAlbumFolder,
+			beforeFile: res.BeforeTrackFile,
+			afterFile:  res.AfterTrackFile,
+			collDir:    res.CollisionFolder,
+			pathChg:    res.PathChanged,
+			affectsAl:  res.AffectsAlbumPath,
+			tagsKey:    sb.String(),
+			tags:       tags,
 		}
 	}
 	type previewKey struct {
-		err, beforeDir, afterDir, collDir, tagsKey string
-		pathChg, affectsAl                         bool
+		err, beforeDir, afterDir, beforeFile, afterFile, collDir, tagsKey string
+		pathChg, affectsAl                                                bool
 	}
+	// Reserve a stable preview box height so typing patterns never jumps the
+	// form fields above or the action buttons below.
 	ui.Column().Style(style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), style.Gap(6)).Children(func() {
 		label(locales.RulePreviewHeading())
-		ui.DynamicOn(func() previewKey {
-			s := compute()
-			return previewKey{s.err, s.beforeDir, s.afterDir, s.collDir, s.tagsKey, s.pathChg, s.affectsAl}
-		}, func(_ previewKey) {
-			s := compute()
-			if s.err != "" {
-				ui.Text(s.err).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"))
-				return
-			}
-			if !s.pathChg && len(s.tags) == 0 && !s.affectsAl {
-				metaText(locales.RulePreviewNoChange(), 11.5)
-				return
-			}
-			if s.pathChg {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					metaText(locales.RulePreviewFolder(), 11.5).Style(style.Width(96), style.NoShrink(true))
-					mono(s.afterDir, 11.5).Style(style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		ui.ScrollView().Key("rule-preview-scroll").Style(style.Height(104), style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Gap(5)).Children(func() {
+				ui.DynamicOn(func() previewKey {
+					s := compute()
+					return previewKey{s.err, s.beforeDir, s.afterDir, s.beforeFile, s.afterFile, s.collDir, s.tagsKey, s.pathChg, s.affectsAl}
+				}, func(_ previewKey) {
+					s := compute()
+					if s.err != "" {
+						ui.Text(s.err).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"))
+						return
+					}
+					folderChg := s.beforeDir != s.afterDir
+					fileChg := s.beforeFile != "" && s.afterFile != "" && s.beforeFile != s.afterFile
+					if !folderChg && !fileChg && len(s.tags) == 0 && !s.affectsAl {
+						metaText(locales.RulePreviewNoChange(), 11.5)
+						return
+					}
+					if folderChg {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							metaText(locales.RulePreviewFolder(), 11.5).Style(style.Width(96), style.NoShrink(true))
+							mono(s.afterDir, 11.5).Style(style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						})
+					}
+					if fileChg {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							metaText(locales.RulePreviewFile(), 11.5).Style(style.Width(96), style.NoShrink(true))
+							mono(s.afterFile, 11.5).Style(style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						})
+					}
+					if s.affectsAl && s.collDir != "" {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							metaText(locales.RulePreviewCollision(), 11.5).Style(style.Width(96), style.NoShrink(true))
+							mono(s.collDir, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						})
+					}
+					for i, kv := range s.tags {
+						if i >= 4 {
+							break
+						}
+						ui.Row().Key("pt-"+kv[0]).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							mono(kv[0], 11).Style(style.Width(96), style.NoShrink(true), style.TextColor(adaptiveInk.Muted))
+							mono(kv[1], 11.5).Style(style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						})
+					}
+					if s.affectsAl {
+						ui.Text(locales.RuleCollisionNote()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+					}
 				})
-			}
-			if s.affectsAl && s.collDir != "" {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					metaText(locales.RulePreviewCollision(), 11.5).Style(style.Width(96), style.NoShrink(true))
-					mono(s.collDir, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				})
-			}
-			for i, kv := range s.tags {
-				if i >= 4 {
-					break
-				}
-				ui.Row().Key("pt-"+kv[0]).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					mono(kv[0], 11).Style(style.Width(96), style.NoShrink(true), style.TextColor(adaptiveInk.Muted))
-					mono(kv[1], 11.5).Style(style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				})
-			}
-			if s.affectsAl {
-				ui.Text(locales.RuleCollisionNote()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-			}
+			})
 		})
 	})
 }
@@ -993,16 +1050,21 @@ func (a *App) saveRule(d *ruleSheet) {
 		Processor: &proc,
 		Params:    params,
 	}
+	sheet := d
 	d.busy, d.since, d.err = true, time.Now(), ""
 	a.Sync()
 	a.Store.PutRule(id, w, func(reason string) {
-		d.busy = false
-		if reason != "" {
-			d.err = reason
+		sheet.busy = false
+		if a.ruleAsk != sheet {
 			a.Sync()
 			return
 		}
-		d.open = false
+		if reason != "" {
+			sheet.err = reason
+			a.Sync()
+			return
+		}
+		sheet.open = false
 		a.ruleAsk = nil
 		a.sig.ruleOpen.Set(false)
 		a.Sync()

@@ -18,11 +18,12 @@ import (
 )
 
 // AlbumDirChecker queries persisted album file ownership for automatic folder
-// collision disambiguation when path-modifying output rules are active.
-// *db.Store satisfies this interface directly.
+// collision disambiguation and sticky folder resolution when output rules are
+// enabled or changed. *db.Store satisfies this interface directly.
 type AlbumDirChecker interface {
 	FindAlbumDirOwner(ctx context.Context, dir, excludeAlbumID string) (string, error)
 	HasAlbumFilesInDir(ctx context.Context, albumID, dir string) (bool, error)
+	AlbumExistingFilePath(ctx context.Context, albumID string) (string, error)
 }
 
 type albumDirClaim struct {
@@ -42,11 +43,19 @@ func newAlbumDirRegistry() *albumDirRegistry {
 	return &albumDirRegistry{claims: map[string]*albumDirClaim{}}
 }
 
-func (r *albumDirRegistry) acquire(key, albumID string) func() {
+// tryClaim atomically claims key for albumID if unoccupied or already owned by
+// albumID. Returns (nil, false) when another album currently holds key so one
+// album can never increment or leak another album's reference count.
+func (r *albumDirRegistry) tryClaim(key, albumID string) (func(), bool) {
 	if r == nil || key == "" || albumID == "" {
-		return func() {}
+		return func() {}, true
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	c := r.claims[key]
+	if c != nil && c.albumID != albumID {
+		return nil, false
+	}
 	if c == nil {
 		c = &albumDirClaim{albumID: albumID}
 		r.claims[key] = c
@@ -66,7 +75,7 @@ func (r *albumDirRegistry) acquire(key, albumID string) func() {
 				delete(r.claims, key)
 			}
 		})
-	}
+	}, true
 }
 
 func normalizeAlbumDirKey(downloadsDir, dir string) string {
@@ -76,7 +85,7 @@ func normalizeAlbumDirKey(downloadsDir, dir string) string {
 			rel = r
 		}
 	}
-	return strings.ToLower(strings.TrimRight(filepath.ToSlash(filepath.Clean(rel)), "/"))
+	return pathformat.FoldPath(rel)
 }
 
 // SetRules attaches the live processing-rule manager to Downloader.
@@ -161,39 +170,91 @@ func applyOutputToAlbumForPaths(pipeline *outputrule.Pipeline, album applemusic.
 	return cp
 }
 
-func libraryFoldersReferenceAlbumID(pattern string) bool {
-	segments := strings.Split(pattern, "/")
-	if len(segments) < 2 {
-		return false
+// deriveExistingAlbumDirs recovers the album's cover, track-base, and artist
+// directories from one persisted tracked file path under DownloadsDir so
+// toggling processing rules or resetting covers/tracks never splits covers from
+// existing audio files (including multi-disc albums with disc subfolders).
+func deriveExistingAlbumDirs(cfg config.Config, existingFile string) (coverDir, trackDir, artistDir string, ok bool) {
+	if existingFile == "" || cfg.Download.DownloadsDir == "" {
+		return "", "", "", false
 	}
-	for _, seg := range segments[:len(segments)-1] {
-		if pathformat.References(seg, "AlbumId") {
-			return true
+	downloads := filepath.Clean(cfg.Download.DownloadsDir)
+	rel, err := filepath.Rel(downloads, filepath.Clean(existingFile))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", "", "", false
+	}
+	dirRel := filepath.ToSlash(filepath.Dir(rel))
+	if dirRel == "." || dirRel == "" {
+		return "", "", "", false
+	}
+	dirParts := strings.Split(dirRel, "/")
+
+	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
+	if len(segments) < 2 {
+		return "", "", "", false
+	}
+	dirSegments := segments[:len(segments)-1]
+	// Accept exact template folder depth, or +1 when a disc subfolder was appended.
+	if len(dirParts) < len(dirSegments) || len(dirParts) > len(dirSegments)+1 {
+		return "", "", "", false
+	}
+	if len(dirParts) == len(dirSegments)+1 && cfg.Download.DiscFolderFormat == "" {
+		return "", "", "", false
+	}
+	albumIdx, artistIdx := len(dirSegments)-1, -1
+	for i, seg := range dirSegments {
+		if !strings.Contains(seg, "{") && !strings.EqualFold(dirParts[i], safeName(seg)) {
+			// Static prefix changed (e.g. library/ -> music/); follow the new template.
+			return "", "", "", false
+		}
+		if pathformat.References(seg, "AlbumName", "AlbumId") {
+			albumIdx = i
+		}
+		if pathformat.References(seg, "AlbumArtist", "PrimaryAlbumArtist") {
+			artistIdx = i
 		}
 	}
-	return false
+	trackDir = filepath.Join(append([]string{downloads}, dirParts[:len(dirSegments)]...)...)
+	coverDir = filepath.Join(append([]string{downloads}, dirParts[:albumIdx+1]...)...)
+	if artistIdx >= 0 {
+		artistDir = filepath.Join(append([]string{downloads}, dirParts[:artistIdx+1]...)...)
+	}
+	return coverDir, trackDir, artistDir, true
 }
 
-// preparePlacements applies output-stage path rules and automatic [AlbumId]
-// folder collision disambiguation to every library placement in resolved.
-// Callers must invoke the returned release function when the job finishes.
-func (d *Downloader) preparePlacements(ctx context.Context, resolved *resolvedCollection) func() {
+// preparePlacements applies output-stage path rules, sticky existing-directory
+// resolution, and automatic [AlbumId] folder collision disambiguation to every
+// library placement in resolved. Callers must invoke the returned release
+// function when the job finishes.
+func (d *Downloader) preparePlacements(ctx context.Context, resolved *resolvedCollection) (func(), error) {
 	if resolved == nil || len(resolved.Placements) == 0 {
-		return func() {}
+		return func() {}, nil
 	}
 	pipeline := d.activeRules
-	if !pipeline.AffectsPaths() {
-		return func() {}
+	needRules := pipeline.AffectsPaths()
+	needSticky := d.albumDirChecker != nil
+	if !needRules && !needSticky {
+		return func() {}, nil
 	}
 
 	type resolvedAlbumPath struct {
-		album  applemusic.Collection
-		suffix string
+		album             applemusic.Collection
+		suffix            string
+		existingCoverDir  string
+		existingTrackDir  string
+		existingArtistDir string
 	}
 	byAlbum := make(map[string]resolvedAlbumPath)
 	var releases []func()
+	releaseAll := func() {
+		for _, fn := range releases {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
 
-	needCollisionGuard := pipeline.AffectsAlbumPath() && !libraryFoldersReferenceAlbumID(d.cfg.Download.LibraryPathFormat)
+	needCollisionGuard := pipeline.AffectsAlbumPath()
 
 	for i := range resolved.Placements {
 		p := &resolved.Placements[i]
@@ -206,74 +267,126 @@ func (d *Downloader) preparePlacements(ctx context.Context, resolved *resolvedCo
 		cached, ok := byAlbum[key]
 		if !ok {
 			pathAlbum := applyOutputToAlbumForPaths(pipeline, p.Album)
-			suffix := ""
-			if needCollisionGuard && albumID != "" {
-				var rel func()
-				suffix, rel = d.resolveAlbumCollision(ctx, pathAlbum)
+			entry := resolvedAlbumPath{album: pathAlbum}
+
+			// First check whether this album already has tracked files on disk
+			// under the current library template structure so covers and re-runs
+			// stay in the established directory even when rules are toggled.
+			pinned := false
+			if albumID != "" && d.albumDirChecker != nil {
+				existingFile, err := d.albumDirChecker.AlbumExistingFilePath(ctx, albumID)
+				if err != nil {
+					releaseAll()
+					return nil, fmt.Errorf("lookup existing album directory for %s: %w", albumID, err)
+				}
+				if cov, trk, art, ok := deriveExistingAlbumDirs(d.cfg, existingFile); ok {
+					entry.existingCoverDir = cov
+					entry.existingTrackDir = trk
+					entry.existingArtistDir = art
+					if d.albumDirClaims != nil {
+						covKey := normalizeAlbumDirKey(d.cfg.Download.DownloadsDir, cov)
+						if rel, claimed := d.albumDirClaims.tryClaim(covKey, albumID); claimed {
+							releases = append(releases, rel)
+						}
+					}
+					pinned = true
+				}
+			}
+
+			if !pinned && needCollisionGuard && albumID != "" {
+				suffix, rel, err := d.resolveAlbumCollision(ctx, pathAlbum)
+				if err != nil {
+					releaseAll()
+					return nil, err
+				}
+				entry.suffix = suffix
 				releases = append(releases, rel)
 			}
-			cached = resolvedAlbumPath{album: pathAlbum, suffix: suffix}
+			cached = entry
 			byAlbum[key] = cached
 		}
 		albumCopy := cached.album
 		p.PathAlbum = &albumCopy
 		p.AlbumFolderSuffix = cached.suffix
+		p.ExistingCoverDir = cached.existingCoverDir
+		p.ExistingTrackDir = cached.existingTrackDir
+		p.ExistingArtistDir = cached.existingArtistDir
 	}
 
-	return func() {
-		for _, fn := range releases {
-			if fn != nil {
-				fn()
-			}
-		}
-	}
+	return releaseAll, nil
 }
 
-// resolveAlbumCollision checks whether candidateDir for album is already owned
-// by a different Apple Music AlbumID (either in-flight in albumDirClaims or
-// persisted in SQLite files). On collision—or when album already has tracked
-// files inside the disambiguated folder—it returns " [<AlbumID>]" and acquires
-// an in-memory claim on the chosen directory.
-func (d *Downloader) resolveAlbumCollision(ctx context.Context, album applemusic.Collection) (string, func()) {
-	candidateDir := libraryAlbumDirFor(d.cfg, album, "")
-	suffix := " [" + album.ID + "]"
-	disambigDir := libraryAlbumDirFor(d.cfg, album, suffix)
-	candKey := normalizeAlbumDirKey(d.cfg.Download.DownloadsDir, candidateDir)
-	disambigKey := normalizeAlbumDirKey(d.cfg.Download.DownloadsDir, disambigDir)
-
+// resolveAlbumCollision selects a collision-free album cover directory for
+// album across both persisted SQLite files and concurrent in-flight jobs. It
+// tries the clean directory first, then appends " [<AlbumID>]" (and
+// " [<AlbumID>-2]", ... on rare secondary collisions) without holding the
+// global registry lock across SQLite queries.
+func (d *Downloader) resolveAlbumCollision(ctx context.Context, album applemusic.Collection) (string, func(), error) {
 	if d.albumDirClaims == nil {
 		d.albumDirClaims = newAlbumDirRegistry()
 	}
-	d.albumDirClaims.mu.Lock()
-	defer d.albumDirClaims.mu.Unlock()
+	const maxCollisionAttempts = 1000
+	var firstCollidedWith string
 
-	collidedWith := ""
-	if existing := d.albumDirClaims.claims[candKey]; existing != nil && existing.albumID != album.ID {
-		collidedWith = existing.albumID
-	}
-	if collidedWith == "" && d.albumDirChecker != nil {
-		owner, err := d.albumDirChecker.FindAlbumDirOwner(ctx, candidateDir, album.ID)
-		if err != nil {
-			logging.FromContext(ctx, d.logger).Warn("album folder collision lookup failed; continuing without disambiguation",
-				"album_id", album.ID, "dir", candidateDir, "error", err)
-		} else if owner != "" {
-			collidedWith = owner
+	for attempt := range maxCollisionAttempts {
+		var suffix string
+		switch attempt {
+		case 0:
+			suffix = ""
+		case 1:
+			suffix = " [" + album.ID + "]"
+		default:
+			suffix = fmt.Sprintf(" [%s-%d]", album.ID, attempt)
 		}
-	}
-	if collidedWith != "" {
-		logging.FromContext(ctx, d.logger).Info("album folder collision detected; appending album id",
-			"album_id", album.ID, "colliding_album_id", collidedWith, "dir", disambigDir)
-		return suffix, d.albumDirClaims.acquire(disambigKey, album.ID)
-	}
+		candDir, _ := libraryCoverDirsFor(d.cfg, album, suffix)
+		candKey := normalizeAlbumDirKey(d.cfg.Download.DownloadsDir, candDir)
 
-	// Keep subsequent tracks of an already-disambiguated album in the same folder
-	// even if the originally colliding album was later removed.
-	if d.albumDirChecker != nil {
-		if has, err := d.albumDirChecker.HasAlbumFilesInDir(ctx, album.ID, disambigDir); err == nil && has {
-			return suffix, d.albumDirClaims.acquire(disambigKey, album.ID)
+		if d.albumDirChecker != nil {
+			owner, err := d.albumDirChecker.FindAlbumDirOwner(ctx, candDir, album.ID)
+			if err != nil {
+				return "", nil, fmt.Errorf("check album folder collision for %s (%s): %w", album.ID, candDir, err)
+			}
+			if owner != "" {
+				if firstCollidedWith == "" {
+					firstCollidedWith = owner
+				}
+				continue
+			}
 		}
+
+		rel, claimed := d.albumDirClaims.tryClaim(candKey, album.ID)
+		if !claimed {
+			if firstCollidedWith == "" {
+				firstCollidedWith = "in-flight"
+			}
+			continue
+		}
+
+		// Re-check DB once after claiming in memory to close the window where
+		// another album released its claim and committed a file between the
+		// pre-check and tryClaim.
+		if d.albumDirChecker != nil {
+			owner, err := d.albumDirChecker.FindAlbumDirOwner(ctx, candDir, album.ID)
+			if err != nil {
+				rel()
+				return "", nil, fmt.Errorf("re-check album folder collision for %s (%s): %w", album.ID, candDir, err)
+			}
+			if owner != "" {
+				rel()
+				if firstCollidedWith == "" {
+					firstCollidedWith = owner
+				}
+				continue
+			}
+		}
+
+		if suffix != "" {
+			logging.FromContext(ctx, d.logger).Info("album folder collision detected; appending album id",
+				"album_id", album.ID, "colliding_album_id", firstCollidedWith, "dir", candDir)
+		}
+		return suffix, rel, nil
 	}
-	return "", d.albumDirClaims.acquire(candKey, album.ID)
+	return "", nil, fmt.Errorf("could not find collision-free album folder for %s after %d attempts", album.ID, maxCollisionAttempts)
 }
 
 // tagRuleRuntime carries per-track runtime audio metadata passed into tags-stage

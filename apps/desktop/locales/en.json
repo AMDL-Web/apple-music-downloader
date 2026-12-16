@@ -3615,6 +3615,7 @@
   "ruleOverwriteAlways": "Always",
   "rulePreviewHeading": "Live preview",
   "rulePreviewFolder": "Album folder",
+  "rulePreviewFile": "Track file",
   "rulePreviewCollision": "If colliding",
   "rulePreviewNoChange": "No changes on sample track",
   "ruleMoveUp": "Move {name} up",

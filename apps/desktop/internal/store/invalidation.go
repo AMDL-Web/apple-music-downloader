@@ -269,6 +269,11 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 	mySeq := sv.readSeq
 	hooksRev, readHooks := s.hookRevision, domains&DomainHooks != 0 && len(s.hookWrites) == 0
 	rulesRev, readRules := s.ruleRevision, domains&DomainRules != 0 && len(s.ruleWrites) == 0
+	if domains&DomainRules != 0 && len(s.ruleWrites) > 0 {
+		// Preserve SSE/external invalidations arriving during an in-flight write
+		// so the store reconciles once the last rule write finishes.
+		s.rulesStaleWrites = true
+	}
 	readAccounts, accountsVer := domains&DomainAccounts != 0 && !s.accountsReading && s.accountOps == 0, s.accountsVersion
 	c, ctx := s.client, s.ctx
 	needPresets := domains&DomainHooks != 0 && sv.HookPresets == nil
@@ -289,6 +294,7 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			gotHooks       *client.Hooks
 			gotPresets     []client.HookPreset
 			gotRules       *client.Rules
+			gotRulesErr    string
 			gotRuleCatalog []client.RuleProcessor
 		)
 		var wg sync.WaitGroup
@@ -370,6 +376,8 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			read(func(ctx context.Context) {
 				if v, err := c.Rules(ctx); err == nil {
 					gotRules = &v
+				} else {
+					gotRulesErr = Reason(err)
 				}
 			})
 		}
@@ -465,7 +473,13 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 				sv.HookPresets = gotPresets
 			}
 			if readRules && rulesRev == s.ruleRevision {
-				sv.Rules = gotRules
+				if gotRules != nil {
+					sv.Rules = gotRules
+					sv.RulesErr = ""
+				} else if gotRulesErr != "" {
+					// Preserve last known Rules on transient failure and surface the error.
+					sv.RulesErr = gotRulesErr
+				}
 			}
 			if needRuleCatalog && gotRuleCatalog != nil {
 				sv.RuleCatalog = gotRuleCatalog

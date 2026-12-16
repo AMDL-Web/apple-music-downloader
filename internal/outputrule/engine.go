@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 var (
@@ -55,7 +56,7 @@ func NormalizeRule(r Rule) (Rule, error) {
 	if out.Name == "" {
 		out.Name = p.Name
 	}
-	if len(out.Name) > 80 {
+	if utf8.RuneCountInString(out.Name) > 80 {
 		return Rule{}, InvalidError{fmt.Errorf("rule name must be at most 80 characters")}
 	}
 	for k := range out.Params {
@@ -70,7 +71,9 @@ func NormalizeRule(r Rule) (Rule, error) {
 		if f.Type != FieldText {
 			val = strings.TrimSpace(val)
 		}
-		if !present || (val == "" && f.Default != "" && !(f.Type == FieldText && f.Optional)) {
+		// Defaults fill omitted keys only; an explicit empty value on a required
+		// field (such as unchecking every multi_choice option) must fail 422.
+		if !present {
 			val = f.Default
 		}
 		switch f.Type {
@@ -462,6 +465,8 @@ type PreviewInput struct {
 type PreviewResult struct {
 	BeforeAlbumFolder string            `json:"before_album_folder"`
 	AfterAlbumFolder  string            `json:"after_album_folder"`
+	BeforeTrackFile   string            `json:"before_track_file,omitempty"`
+	AfterTrackFile    string            `json:"after_track_file,omitempty"`
 	CollisionFolder   string            `json:"collision_folder,omitempty"`
 	BeforeTags        map[string]string `json:"before_tags"`
 	AfterTags         map[string]string `json:"after_tags"`
@@ -480,9 +485,11 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	if in.DraftRule != nil {
 		draft := in.DraftRule.Clone()
 		if draft.ID == "" {
-			draft.ID = "preview-draft"
-		}
-		if idx := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == draft.ID }); idx >= 0 {
+			// New unsaved rule: generate a fresh non-colliding temporary ID so we
+			// never overwrite a persisted rule that happens to be named "preview-draft".
+			draft.ID = uniqueTempRuleID(rules)
+			rules = append(rules, draft)
+		} else if idx := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == draft.ID }); idx >= 0 {
 			rules[idx] = draft
 		} else {
 			rules = append(rules, draft)
@@ -512,6 +519,7 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	if alacBroken == "" && hasProcessor(rules, ProcessorTagOnALACDamage) {
 		alacBroken = "result=damaged; noEnd=1; frames=2108; format=24/96000; bad=#124@11.517:noEnd; by=amdl"
 	}
+	alacStatus, alacFrames, alacBad, alacFormat := parsePreviewALACBroken(alacBroken)
 
 	pathOut := pipeline.ApplyOutputForPaths(raw)
 	tagOut := pipeline.ApplyOutputForTags(raw)
@@ -543,10 +551,10 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 		Codec:       codec,
 		Quality:     quality,
 		ALACBroken:  alacBroken,
-		ALACStatus:  "damaged",
-		ALACFrames:  "2108",
-		ALACBad:     "1",
-		ALACFormat:  "24/96000",
+		ALACStatus:  alacStatus,
+		ALACFrames:  alacFrames,
+		ALACBad:     alacBad,
+		ALACFormat:  alacFormat,
 	})
 
 	beforeMap := tagSetToMap(beforeTags)
@@ -566,21 +574,72 @@ func Preview(baseRules []Rule, in PreviewInput) (PreviewResult, error) {
 	}
 	slices.Sort(changed)
 
+	ext := "m4a"
+	if strings.EqualFold(codec, "flac") {
+		ext = "flac"
+	}
 	beforeFolder := raw.AlbumArtist + "/" + raw.Album
 	afterFolder := pathOut.AlbumArtist + "/" + pathOut.Album
+	beforeFile := "01. " + raw.Title + "." + ext
+	afterFile := "01. " + pathOut.Title + "." + ext
 	res := PreviewResult{
 		BeforeAlbumFolder: beforeFolder,
 		AfterAlbumFolder:  afterFolder,
+		BeforeTrackFile:   beforeFile,
+		AfterTrackFile:    afterFile,
 		BeforeTags:        beforeMap,
 		AfterTags:         afterMap,
 		ChangedTags:       changed,
-		PathChanged:       beforeFolder != afterFolder,
+		PathChanged:       beforeFolder != afterFolder || beforeFile != afterFile,
 		AffectsAlbumPath:  pipeline.AffectsAlbumPath(),
 	}
 	if res.AffectsAlbumPath {
 		res.CollisionFolder = pathOut.AlbumArtist + "/" + pathOut.Album + " [" + albumID + "]"
 	}
 	return res, nil
+}
+
+func uniqueTempRuleID(existing []Rule) string {
+	taken := make(map[string]bool, len(existing))
+	for _, r := range existing {
+		taken[r.ID] = true
+	}
+	for i := 1; ; i++ {
+		cand := fmt.Sprintf("draft-preview-%d", i)
+		if !taken[cand] {
+			return cand
+		}
+	}
+}
+
+func parsePreviewALACBroken(raw string) (status, frames, bad, format string) {
+	if strings.TrimSpace(raw) == "" {
+		return "", "", "", ""
+	}
+	status = "damaged"
+	for _, part := range strings.Split(raw, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "result":
+			if v != "" {
+				status = v
+			}
+		case "frames":
+			frames = v
+		case "noEnd", "bad_frames":
+			if bad == "" {
+				bad = v
+			}
+		case "format":
+			format = v
+		}
+	}
+	return status, frames, bad, format
 }
 
 func hasProcessor(rules []Rule, id string) bool {
@@ -614,6 +673,7 @@ func buildPreviewTagSet(m OutputMetadata, releaseDate, label, isrc, upc, copyrig
 		AlbumSort:       m.Album,
 		AlbumArtistSort: m.AlbumArtist,
 		Custom: map[string]string{
+			"PERFORMER":   m.Artist,
 			"RELEASETIME": releaseDate,
 			"LABEL":       label,
 			"ISRC":        isrc,

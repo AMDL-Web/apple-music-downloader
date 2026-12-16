@@ -104,3 +104,64 @@ func TestProcessingRulesAddPreviewReorderAndToggle(t *testing.T) {
 		t.Fatalf("expected strip-album-suffix disabled, got %+v", r)
 	}
 }
+
+func TestProcessingRulesSmallWindowZeroJitterAndRenameLabels(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoApp(t)
+	a.GoSettings("rules")
+	tt := stillTester(a.View, 1280, 560)
+	run(func() bool { return a.Store.Server.Rules != nil && len(a.Store.Server.RuleCatalog) > 0 })
+	for range 4 {
+		tt.Frame()
+	}
+
+	// Open Text replace in a compact 1280x560 window: Add button must remain inside
+	// the viewport and clickable, and changing pattern text must not vertically jump it.
+	if err := tt.Click("Text replace"); err != nil {
+		t.Fatalf("open Text replace: %v", err)
+	}
+	tt.Frame()
+	addBefore, ok := tt.Find("Add")
+	if !ok {
+		t.Fatalf("Add button not found in 1280x560 sheet")
+	}
+	if addBefore.Y+addBefore.H > 560 {
+		t.Fatalf("Add button clipped outside 1280x560 viewport: rect=%+v", addBefore)
+	}
+
+	// Mutate pattern from non-matching to matching; fixed-height preview keeps Add Y steady.
+	a.ruleAsk.params["pattern"] = " - Single"
+	a.Sync()
+	tt.Frame()
+	addAfter, ok := tt.Find("Add")
+	if !ok {
+		t.Fatalf("Add button missing after preview update")
+	}
+	if addAfter.Y != addBefore.Y {
+		t.Fatalf("Add button jumped vertically on preview change: before=%.1f after=%.1f", addBefore.Y, addAfter.Y)
+	}
+
+	// Click Add cleanly in 1280x560.
+	if err := tt.Click("Add"); err != nil {
+		t.Fatalf("click Add in 1280x560: %v", err)
+	}
+	run(func() bool { _, ok := ruleByIDInStore(a, "text-replace"); return ok })
+	tt.Frame()
+
+	// Rename the rule and verify accessibility labels update to the new name.
+	newName := "Clean Single"
+	a.Store.PutRule("text-replace", client.RuleWrite{Name: &newName}, func(string) {})
+	run(func() bool {
+		r, ok := ruleByIDInStore(a, "text-replace")
+		return ok && r.Name == newName
+	})
+	a.Sync()
+	tt.Frame()
+	if _, ok := tt.Find("Clean Single on"); !ok {
+		t.Errorf("switch accessibility label did not update after rename")
+	}
+	if _, ok := tt.Find("More actions for Clean Single"); !ok {
+		t.Errorf("more-actions accessibility label did not update after rename")
+	}
+}

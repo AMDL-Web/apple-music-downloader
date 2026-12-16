@@ -4880,6 +4880,7 @@ components:
       properties:
         name:
           type: string
+          maxLength: 80
           description: Display name shown in the rules list; defaults to the processor name when omitted.
         enabled:
           type: boolean
@@ -5012,6 +5013,10 @@ components:
         before_album_folder:
           type: string
         after_album_folder:
+          type: string
+        before_track_file:
+          type: string
+        after_track_file:
           type: string
         collision_folder:
           type: string

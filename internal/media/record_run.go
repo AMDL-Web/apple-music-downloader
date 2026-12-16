@@ -95,7 +95,10 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	if err != nil {
 		return err
 	}
-	releaseClaims := d.preparePlacements(ctx, &resolved)
+	releaseClaims, err := d.preparePlacements(ctx, &resolved)
+	if err != nil {
+		return err
+	}
 	defer releaseClaims()
 	if parsed.Storefront != storefront {
 		// Found in another account's storefront (resolveRecord): the run reads

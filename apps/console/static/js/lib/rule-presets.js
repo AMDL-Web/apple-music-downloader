@@ -245,7 +245,7 @@ export function rulePreviewDraft(draft) {
     params[f.key] = ruleFieldVisible(f, draft.params || {}) ? raw : '';
   }
   return {
-    id: draft.editing || 'preview-draft',
+    id: draft.editing || '',
     name: String(draft.name || '').trim() || proc.name,
     enabled: true,
     processor: proc.id,

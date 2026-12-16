@@ -25,6 +25,12 @@ type libraryPlacement struct {
 	// AlbumFolderSuffix, when non-empty (e.g. " [123456]"), is appended to
 	// the album folder segment on same-name album directory collision.
 	AlbumFolderSuffix string
+	// ExistingCoverDir / ExistingTrackDir / ExistingArtistDir, when non-empty,
+	// pin covers and subsequent/reset tracks to the album's already-tracked
+	// folder in SQLite so toggling processing rules never splits covers from audio.
+	ExistingCoverDir  string
+	ExistingTrackDir  string
+	ExistingArtistDir string
 	// PathRules is the job's snapshotted processing rule pipeline for track
 	// filename expansion.
 	PathRules *outputrule.Pipeline
@@ -112,7 +118,7 @@ func libraryFoldersFor(cfg config.Config, album applemusic.Collection, albumFold
 	albumIdx := -1
 	if albumFolderSuffix != "" {
 		for i, segment := range dirSegments {
-			if pathformat.References(segment, "AlbumName") {
+			if pathformat.References(segment, "AlbumName", "AlbumId") {
 				albumIdx = i
 			}
 		}
@@ -174,7 +180,10 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 		track = p.Album.Tracks[p.Index-1]
 	}
 	pathAlb := p.pathAlbum()
-	track.AlbumName, track.AlbumArtist, track.AlbumArtists, track.AlbumID, track.AlbumRelease = pathAlb.Name, pathAlb.Artist, pathAlb.Artists, pathAlb.ID, pathAlb.ReleaseDate
+	// Start track filename expansion from raw album metadata so output-stage
+	// path rules run exactly once on AlbumName/AlbumArtist (avoiding double
+	// replacement when the filename template references {AlbumName}).
+	track.AlbumName, track.AlbumArtist, track.AlbumArtists, track.AlbumID, track.AlbumRelease = p.Album.Name, p.Album.Artist, p.Album.Artists, p.Album.ID, p.Album.ReleaseDate
 	if p.PathRules.AffectsPaths() {
 		track = applyOutputToSongForPaths(p.PathRules, track)
 	}
@@ -185,7 +194,10 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 	outCodec, ext := outputCodecAndExt(cfg.Download, codec)
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: outCodec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ext
-	dir := libraryAlbumDirFor(cfg, pathAlb, p.AlbumFolderSuffix)
+	dir := p.ExistingTrackDir
+	if dir == "" {
+		dir = libraryAlbumDirFor(cfg, pathAlb, p.AlbumFolderSuffix)
+	}
 	if cfg.Download.DiscFolderFormat != "" && discCount > 1 {
 		discDir := safeName(formatPattern(cfg.Download.DiscFolderFormat, pathTemplateContext{song: track}))
 		dir = filepath.Join(dir, discDir)
@@ -203,6 +215,9 @@ func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir,
 }
 
 func libraryPlacementCoverDirs(cfg config.Config, p libraryPlacement) (albumDir, artistDir string) {
+	if p.ExistingCoverDir != "" {
+		return p.ExistingCoverDir, p.ExistingArtistDir
+	}
 	return libraryCoverDirsFor(cfg, p.pathAlbum(), p.AlbumFolderSuffix)
 }
 

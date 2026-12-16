@@ -1226,6 +1226,7 @@
   "ruleOverwriteAlways": "常に上書き",
   "rulePreviewHeading": "プレビュー",
   "rulePreviewFolder": "アルバムフォルダ",
+  "rulePreviewFile": "トラック名",
   "rulePreviewCollision": "競合時",
   "rulePreviewNoChange": "サンプル曲への変更なし",
   "ruleMoveUp": "{name} を上へ移動",

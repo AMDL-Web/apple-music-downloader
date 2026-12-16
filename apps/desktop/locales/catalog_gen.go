@@ -14737,6 +14737,18 @@ func (msgs Messages) RulePreviewFolder() string {
 	return Catalog.Format(msgs.locale, "rulePreviewFolder", nil)
 }
 
+// RulePreviewFile says "Track file"
+// in the language the app shows.
+func RulePreviewFile() string {
+	return i18n.Say(func(l string) string { return In(l).RulePreviewFile() })
+}
+
+// RulePreviewFile says "Track file"
+// in the language of msgs.
+func (msgs Messages) RulePreviewFile() string {
+	return Catalog.Format(msgs.locale, "rulePreviewFile", nil)
+}
+
 // RulePreviewCollision says "If colliding"
 // in the language the app shows.
 func RulePreviewCollision() string {

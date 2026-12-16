@@ -4,6 +4,7 @@ package pathformat
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -112,4 +113,18 @@ func Expand(pattern string, lookup func(string) (string, bool)) string {
 func atoi(v string) int {
 	i, _ := strconv.Atoi(v)
 	return i
+}
+
+// FoldPath normalizes a path into a Unicode-lowercased, forward-slash-cleaned
+// key without trailing slashes so SQLite B-tree range lookups and in-memory
+// album-directory claims agree across OSes and non-ASCII characters.
+func FoldPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	cleaned := path.Clean(strings.ReplaceAll(p, "\\", "/"))
+	if cleaned == "." {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(cleaned, "/"))
 }

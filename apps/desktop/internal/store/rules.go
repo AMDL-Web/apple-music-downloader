@@ -24,6 +24,21 @@ func (s *Store) finishRuleWrite(id string, seq uint64) bool {
 	return true
 }
 
+func (s *Store) reconcileRulesAfterWrite(force bool) {
+	if force {
+		s.rulesStaleWrites = true
+	}
+	if len(s.ruleWrites) == 0 && s.rulesStaleWrites {
+		s.rulesStaleWrites = false
+		s.refreshServerDomains(DomainRules)
+	}
+}
+
+// RefreshRules triggers an immediate re-read of processing rules from the backend.
+func (s *Store) RefreshRules() {
+	s.refreshServerDomains(DomainRules)
+}
+
 // PutRule creates or updates a processing rule, calling done on the UI thread
 // with an error reason on failure or "" on success.
 func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string)) {
@@ -36,10 +51,12 @@ func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string))
 		r, err := c.PutRule(ctx, id, w)
 		s.postIf(ctx, func() {
 			if !s.finishRuleWrite(id, seq) {
+				s.reconcileRulesAfterWrite(err != nil)
 				return
 			}
 			if err != nil {
 				done(Reason(err))
+				s.reconcileRulesAfterWrite(true)
 				return
 			}
 			rs := s.Server.Rules
@@ -47,6 +64,7 @@ func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string))
 				rs = &client.Rules{}
 				s.Server.Rules = rs
 			}
+			s.Server.RulesErr = ""
 			if i := slices.IndexFunc(rs.Rules, func(x client.Rule) bool { return x.ID == id }); i >= 0 {
 				rs.Rules[i] = r
 			} else {
@@ -54,6 +72,7 @@ func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string))
 			}
 			s.markDirty(DirtyRules | DirtyServer)
 			done("")
+			s.reconcileRulesAfterWrite(false)
 		})
 	}()
 }
@@ -91,10 +110,12 @@ func (s *Store) DeleteRule(id, label string) {
 		err := c.DeleteRule(ctx, id)
 		s.postIf(ctx, func() {
 			if !s.finishRuleWrite(id, seq) {
+				s.reconcileRulesAfterWrite(err != nil)
 				return
 			}
 			if err != nil {
 				s.setNotice(locales.StoreRuleNotDeleted(label, Reason(err)), true)
+				s.reconcileRulesAfterWrite(true)
 				return
 			}
 			if rs := s.Server.Rules; rs != nil {
@@ -102,6 +123,7 @@ func (s *Store) DeleteRule(id, label string) {
 			}
 			s.markDirty(DirtyRules | DirtyServer)
 			s.setNotice(locales.StoreDeletedItem(label), false)
+			s.reconcileRulesAfterWrite(false)
 		})
 	}()
 }
@@ -133,15 +155,18 @@ func (s *Store) ReorderRules(ids []string) {
 		listing, err := c.ReorderRules(ctx, ids)
 		s.postIf(ctx, func() {
 			if !s.finishRuleWrite("__order__", seq) {
+				s.reconcileRulesAfterWrite(err != nil)
 				return
 			}
 			if err != nil {
 				s.setNotice(locales.StoreRulesDidNotReorder(Reason(err)), true)
-				s.refreshServerDomains(DomainRules)
+				s.reconcileRulesAfterWrite(true)
 				return
 			}
 			s.Server.Rules = &listing
+			s.Server.RulesErr = ""
 			s.markDirty(DirtyRules | DirtyServer)
+			s.reconcileRulesAfterWrite(false)
 		})
 	}()
 }

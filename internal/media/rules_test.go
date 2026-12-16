@@ -193,7 +193,10 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	// 1. Single lands first (no collision): library/Ado/Midnight/
 	job1 := d.withConfig(cfg)
 	resSingle := resolvedCollection{Placements: albumPlacements(leadSingle)}
-	rel1 := job1.preparePlacements(ctx, &resSingle)
+	rel1, err := job1.preparePlacements(ctx, &resSingle)
+	if err != nil {
+		t.Fatalf("preparePlacements 1: %v", err)
+	}
 	pSingle := libraryTrackPathFor(cfg, resSingle.Placements[0], "alac", "")
 	coverSingle, _ := libraryPlacementCoverDirs(cfg, resSingle.Placements[0])
 	wantDir1 := filepath.Join(downloads, "library", "Ado", "Midnight")
@@ -207,7 +210,10 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	// 2. Full album 111 arrives later: detects collision with 222 and auto-appends [111]!
 	job2 := d.withConfig(cfg)
 	resAlbum := resolvedCollection{Placements: albumPlacements(fullAlbum)}
-	rel2 := job2.preparePlacements(ctx, &resAlbum)
+	rel2, err := job2.preparePlacements(ctx, &resAlbum)
+	if err != nil {
+		t.Fatalf("preparePlacements 2: %v", err)
+	}
 	pAlbum := libraryTrackPathFor(cfg, resAlbum.Placements[0], "alac", "")
 	coverAlbum, _ := libraryPlacementCoverDirs(cfg, resAlbum.Placements[0])
 	wantDir2 := filepath.Join(downloads, "library", "Ado", "Midnight [111]")
@@ -223,12 +229,31 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 	}
 	job3 := d.withConfig(cfg)
 	resAlbumAgain := resolvedCollection{Placements: albumPlacements(fullAlbum)}
-	rel3 := job3.preparePlacements(ctx, &resAlbumAgain)
+	rel3, err := job3.preparePlacements(ctx, &resAlbumAgain)
+	if err != nil {
+		t.Fatalf("preparePlacements 3: %v", err)
+	}
 	pAlbumAgain := libraryTrackPathFor(cfg, resAlbumAgain.Placements[0], "alac", "")
-	if filepath.Dir(pAlbumAgain) != wantDir2 {
-		t.Fatalf("sticky folder: got %q, want %q", filepath.Dir(pAlbumAgain), wantDir2)
+	coverAlbumAgain, _ := libraryPlacementCoverDirs(cfg, resAlbumAgain.Placements[0])
+	if filepath.Dir(pAlbumAgain) != wantDir2 || coverAlbumAgain != wantDir2 {
+		t.Fatalf("sticky folder: track=%q cover=%q, want %q", filepath.Dir(pAlbumAgain), coverAlbumAgain, wantDir2)
 	}
 	rel3()
+
+	// 3b. Disabling rules later must STILL keep album 111's cover & tracks pinned to Midnight [111].
+	dNoRules := NewDownloaderFrom(config.NewStore(cfg), nil, nil, nil, nil)
+	dNoRules.SetAlbumDirChecker(st)
+	jobNoRules := dNoRules.withConfig(cfg)
+	resStickyOff := resolvedCollection{Placements: albumPlacements(fullAlbum)}
+	relStickyOff, err := jobNoRules.preparePlacements(ctx, &resStickyOff)
+	if err != nil {
+		t.Fatalf("preparePlacements sticky off: %v", err)
+	}
+	coverStickyOff, _ := libraryPlacementCoverDirs(cfg, resStickyOff.Placements[0])
+	if coverStickyOff != wantDir2 {
+		t.Fatalf("sticky cover after disabling rules: got %q, want %q", coverStickyOff, wantDir2)
+	}
+	relStickyOff()
 
 	// 4. Concurrent jobs (album 333 + single 444) overlapping in-flight before DB writes must never land in the same folder.
 	alb3 := applemusic.Collection{ID: "333", Name: "Dawn", Artist: "Yoasobi", Tracks: []applemusic.Song{{ID: "t3", Name: "Dawn", TrackNumber: 1}}}
@@ -246,7 +271,12 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 			<-start
 			jd := d.withConfig(cfg)
 			rc := resolvedCollection{Placements: albumPlacements(c)}
-			rel := jd.preparePlacements(ctx, &rc)
+			rel, err := jd.preparePlacements(ctx, &rc)
+			if err != nil {
+				t.Errorf("concurrent preparePlacements %d: %v", i, err)
+				prepared.Done()
+				return
+			}
 			defer rel()
 			dirs[i] = filepath.Dir(libraryTrackPathFor(cfg, rc.Placements[0], "alac", ""))
 			prepared.Done()
@@ -264,16 +294,125 @@ func TestAlbumFolderCollisionAutoDisambiguation(t *testing.T) {
 		t.Fatalf("expected one concurrent album to append [AlbumId], got %v", dirs)
 	}
 
-	// 5. Template already containing {AlbumId} must NOT double-append [AlbumId].
+	// 4b. Secondary collision (X, X [3], X - EP all overlapping in-flight) must not collide or leak claims.
+	c1 := applemusic.Collection{ID: "1", Name: "X", Artist: "Tri", Tracks: []applemusic.Song{{ID: "x1", Name: "One", TrackNumber: 1}}}
+	c2 := applemusic.Collection{ID: "2", Name: "X [3]", Artist: "Tri", Tracks: []applemusic.Song{{ID: "x2", Name: "Two", TrackNumber: 1}}}
+	c3 := applemusic.Collection{ID: "3", Name: "X - EP", Artist: "Tri", Tracks: []applemusic.Song{{ID: "x3", Name: "Three", TrackNumber: 1}}}
+	r1, r2, r3 := resolvedCollection{Placements: albumPlacements(c1)}, resolvedCollection{Placements: albumPlacements(c2)}, resolvedCollection{Placements: albumPlacements(c3)}
+	j1, j2, j3 := d.withConfig(cfg), d.withConfig(cfg), d.withConfig(cfg)
+	u1, err := j1.preparePlacements(ctx, &r1)
+	if err != nil {
+		t.Fatalf("secondary c1: %v", err)
+	}
+	u2, err := j2.preparePlacements(ctx, &r2)
+	if err != nil {
+		t.Fatalf("secondary c2: %v", err)
+	}
+	u3, err := j3.preparePlacements(ctx, &r3)
+	if err != nil {
+		t.Fatalf("secondary c3: %v", err)
+	}
+	d1 := filepath.Dir(libraryTrackPathFor(cfg, r1.Placements[0], "alac", ""))
+	d2 := filepath.Dir(libraryTrackPathFor(cfg, r2.Placements[0], "alac", ""))
+	d3 := filepath.Dir(libraryTrackPathFor(cfg, r3.Placements[0], "alac", ""))
+	if d1 == d2 || d2 == d3 || d1 == d3 {
+		t.Fatalf("secondary collision failed: d1=%q d2=%q d3=%q", d1, d2, d3)
+	}
+	u1()
+	u2()
+	u3()
+	d.albumDirClaims.mu.Lock()
+	leaked := len(d.albumDirClaims.claims)
+	d.albumDirClaims.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("albumDirClaims leaked %d claims after release", leaked)
+	}
+
+	// 5. Template with {AlbumId} must NOT double-append on short names,
+	//    AND must STILL disambiguate when a very long album name truncates {AlbumId}.
 	cfgWithID := cfg
 	cfgWithID.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName} [{AlbumId}]/{SongNumber:02d}. {SongName}"
 	jdID := d.withConfig(cfgWithID)
 	rcID := resolvedCollection{Placements: albumPlacements(leadSingle)}
-	relID := jdID.preparePlacements(ctx, &rcID)
-	defer relID()
+	relID, err := jdID.preparePlacements(ctx, &rcID)
+	if err != nil {
+		t.Fatalf("preparePlacements with id: %v", err)
+	}
 	pWithID := libraryTrackPathFor(cfgWithID, rcID.Placements[0], "alac", "")
+	relID()
 	if strings.Count(pWithID, "[222]") != 1 {
 		t.Fatalf("expected single [222] in %q", pWithID)
+	}
+
+	longBase := strings.Repeat("歌", 80)
+	longA := applemusic.Collection{ID: "901", Name: longBase, Artist: "LongArtist", Tracks: []applemusic.Song{{ID: "la1", Name: "T1", TrackNumber: 1}}}
+	longB := applemusic.Collection{ID: "902", Name: longBase + " - EP", Artist: "LongArtist", Tracks: []applemusic.Song{{ID: "lb1", Name: "T2", TrackNumber: 1}}}
+	rlA, rlB := resolvedCollection{Placements: albumPlacements(longA)}, resolvedCollection{Placements: albumPlacements(longB)}
+	jlA, jlB := d.withConfig(cfgWithID), d.withConfig(cfgWithID)
+	ulA, err := jlA.preparePlacements(ctx, &rlA)
+	if err != nil {
+		t.Fatalf("longA: %v", err)
+	}
+	defer ulA()
+	ulB, err := jlB.preparePlacements(ctx, &rlB)
+	if err != nil {
+		t.Fatalf("longB: %v", err)
+	}
+	defer ulB()
+	pLA := libraryTrackPathFor(cfgWithID, rlA.Placements[0], "alac", "")
+	pLB := libraryTrackPathFor(cfgWithID, rlB.Placements[0], "alac", "")
+	if filepath.Dir(pLA) == filepath.Dir(pLB) {
+		t.Fatalf("long album names truncated {AlbumId} and collided on %q", filepath.Dir(pLA))
+	}
+
+	// 6. Template with sub-folder after {AlbumName} must still disambiguate shared cover directory.
+	cfgNested := cfg
+	cfgNested.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName}/{ReleaseYear}/{SongNumber:02d}. {SongName}"
+	n1 := applemusic.Collection{ID: "801", Name: "Echo", Artist: "Sub", ReleaseDate: "2022-01-01", Tracks: []applemusic.Song{{ID: "ns1", Name: "T1", TrackNumber: 1}}}
+	n2 := applemusic.Collection{ID: "802", Name: "Echo - EP", Artist: "Sub", ReleaseDate: "2023-01-01", Tracks: []applemusic.Song{{ID: "ns2", Name: "T2", TrackNumber: 1}}}
+	rn1, rn2 := resolvedCollection{Placements: albumPlacements(n1)}, resolvedCollection{Placements: albumPlacements(n2)}
+	jn1, jn2 := d.withConfig(cfgNested), d.withConfig(cfgNested)
+	un1, err := jn1.preparePlacements(ctx, &rn1)
+	if err != nil {
+		t.Fatalf("nested n1: %v", err)
+	}
+	defer un1()
+	un2, err := jn2.preparePlacements(ctx, &rn2)
+	if err != nil {
+		t.Fatalf("nested n2: %v", err)
+	}
+	defer un2()
+	cov1, _ := libraryPlacementCoverDirs(cfgNested, rn1.Placements[0])
+	cov2, _ := libraryPlacementCoverDirs(cfgNested, rn2.Placements[0])
+	if cov1 == cov2 {
+		t.Fatalf("nested template cover dirs collided on %q", cov1)
+	}
+
+	// 7. Non-idempotent text_replace (A -> AA) must run ONCE on filename {AlbumName}, not twice.
+	mgrDouble, err := outputrule.NewManager(nil, []outputrule.Rule{
+		{
+			ID: "dup", Name: "Double A", Enabled: true, Processor: outputrule.ProcessorTextReplace,
+			Params: map[string]string{"field": "album", "apply_to": "both", "match_mode": "literal", "pattern": "A", "replacement": "AA"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgAlbumInFile := cfg
+	cfgAlbumInFile.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {AlbumName}"
+	dDup := NewDownloaderFrom(config.NewStore(cfgAlbumInFile), nil, nil, nil, nil)
+	dDup.SetRules(mgrDouble)
+	colA := applemusic.Collection{ID: "701", Name: "A", Artist: "Art", Tracks: []applemusic.Song{{ID: "ta1", Name: "Song", TrackNumber: 1}}}
+	rcA := resolvedCollection{Placements: albumPlacements(colA)}
+	jA := dDup.withConfig(cfgAlbumInFile)
+	uA, err := jA.preparePlacements(ctx, &rcA)
+	if err != nil {
+		t.Fatalf("double-apply test: %v", err)
+	}
+	defer uA()
+	gotFile := filepath.Base(libraryTrackPathFor(cfgAlbumInFile, rcA.Placements[0], "alac", ""))
+	if gotFile != "01. AA.m4a" {
+		t.Fatalf("filename double-applied rule: got %q, want %q", gotFile, "01. AA.m4a")
 	}
 }
 

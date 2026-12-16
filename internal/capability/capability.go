@@ -242,7 +242,7 @@ var All = []Capability{
 		Examples: []string{`amdl rules set strip-album-suffix --processor strip_album_suffix --params '{"suffixes":"single,ep","apply_to":"both"}'`}},
 	{Command: "rules reorder", Tool: "reorder_rules", Group: "system", Ops: []string{"reorderRules"}, Safety: Write,
 		Summary:  "Update the execution order of all configured processing rules",
-		Examples: []string{`amdl rules reorder --ids '["strip-album-suffix","year-only"]'`}},
+		Examples: []string{`amdl rules reorder --ids strip-album-suffix,year-only`}},
 	{Command: "rules preview", Tool: "preview_rules", Group: "system", Ops: []string{"previewRules"}, Safety: Read,
 		Summary: "Preview how active processing rules (or a draft rule) transform album folders and audio tags"},
 	{Command: "rules delete", Tool: "delete_rule", Group: "system", Ops: []string{"deleteRule"}, Safety: Destructive, Args: []string{"id"},

@@ -333,7 +333,10 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	if err != nil {
 		return err
 	}
-	releaseClaims := d.preparePlacements(ctx, &resolved)
+	releaseClaims, err := d.preparePlacements(ctx, &resolved)
+	if err != nil {
+		return err
+	}
 	defer releaseClaims()
 	tracks := resolved.Tracks
 	ctx, flushRoutes := d.attachRouteTracker(ctx, job.ID, reporter)

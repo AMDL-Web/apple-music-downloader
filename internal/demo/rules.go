@@ -25,6 +25,16 @@ func (b *Backend) ruleCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"processors": outputrule.All})
 }
 
+func decodeDemoRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return false
+	}
+	return true
+}
+
 func (b *Backend) putRule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
@@ -33,8 +43,7 @@ func (b *Backend) putRule(w http.ResponseWriter, r *http.Request) {
 		Processor *string           `json:"processor"`
 		Params    map[string]string `json:"params"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !decodeDemoRuleBody(w, r, &req) {
 		return
 	}
 	rule, err := b.rules.Put(r.Context(), id, outputrule.RulePatch{
@@ -69,8 +78,11 @@ func (b *Backend) reorderRules(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !decodeDemoRuleBody(w, r, &req) {
+		return
+	}
+	if req.IDs == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "ids is required")
 		return
 	}
 	listing, err := b.rules.Reorder(r.Context(), req.IDs)
@@ -86,8 +98,7 @@ func (b *Backend) reorderRules(w http.ResponseWriter, r *http.Request) {
 
 func (b *Backend) previewRules(w http.ResponseWriter, r *http.Request) {
 	var req outputrule.PreviewInput
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !decodeDemoRuleBody(w, r, &req) {
 		return
 	}
 	res, err := outputrule.Preview(b.rules.List().Rules, req)

@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"amdl/internal/domain"
+	"amdl/internal/pathformat"
 )
 
 // ErrFileNotFound is returned when a slot has no files row.
@@ -86,42 +86,36 @@ func (s *Store) HasFailedFile(ctx context.Context, kind domain.ResourceKind, own
 	return has, err
 }
 
-// normalizeStoredDirPrefix converts a candidate album directory into the
-// slash-separated lowercase LIKE prefix matching stored files.path entries
-// (both POSIX '/' and Windows '\' separators).
-func (s *Store) normalizeStoredDirPrefix(dir string) string {
+// dirFoldRange converts a candidate album directory into a half-open
+// [lo, hi) UTF-8 byte range on files.path_fold covering every descendant file
+// under dir (including disc subfolders) without matching sibling folders such
+// as "dir 2" or "dir [123]". Because '/' is 0x2F and '0' is 0x30, SQLite serves
+// this as a B-tree index range scan on idx_files_album_path_fold.
+func (s *Store) dirFoldRange(dir string) (lo, hi string) {
 	rel := storedPath(s.DownloadsDir(), dir)
-	slash := strings.TrimRight(filepath.ToSlash(filepath.Clean(rel)), "/")
-	if slash == "" || slash == "." {
-		return ""
+	fold := pathformat.FoldPath(rel)
+	if fold == "" {
+		return "", ""
 	}
-	var b strings.Builder
-	b.Grow(len(slash) + 4)
-	for _, r := range strings.ToLower(slash) {
-		if r == '\\' || r == '%' || r == '_' {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	b.WriteString("/%")
-	return b.String()
+	return fold + "/", fold + "0"
 }
 
 // FindAlbumDirOwner returns another album record's owner_id if any tracked
 // album file with owner_id != excludeAlbumID lives under dir (including disc
 // subfolders). Returns "" when no other album occupies dir.
 func (s *Store) FindAlbumDirOwner(ctx context.Context, dir, excludeAlbumID string) (string, error) {
-	prefix := s.normalizeStoredDirPrefix(dir)
-	if prefix == "" {
+	lo, hi := s.dirFoldRange(dir)
+	if lo == "" {
 		return "", nil
 	}
 	var ownerID string
 	err := s.readDB.QueryRowContext(ctx,
 		`SELECT owner_id FROM files
-		 WHERE owner_kind = 'album' AND owner_id <> ? AND path <> ''
-		   AND LOWER(REPLACE(path, '\', '/')) LIKE ? ESCAPE '\'
+		 WHERE owner_kind = 'album' AND path_fold <> ''
+		   AND path_fold >= ? AND path_fold < ?
+		   AND owner_id <> ?
 		 LIMIT 1`,
-		excludeAlbumID, prefix,
+		lo, hi, excludeAlbumID,
 	).Scan(&ownerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -135,18 +129,49 @@ func (s *Store) HasAlbumFilesInDir(ctx context.Context, albumID, dir string) (bo
 	if albumID == "" {
 		return false, nil
 	}
-	prefix := s.normalizeStoredDirPrefix(dir)
-	if prefix == "" {
+	lo, hi := s.dirFoldRange(dir)
+	if lo == "" {
 		return false, nil
 	}
 	var has bool
 	err := s.readDB.QueryRowContext(ctx,
 		`SELECT EXISTS(
 			SELECT 1 FROM files
-			WHERE owner_kind = 'album' AND owner_id = ? AND path <> ''
-			  AND LOWER(REPLACE(path, '\', '/')) LIKE ? ESCAPE '\'
+			WHERE owner_kind = 'album' AND owner_id = ? AND path_fold <> ''
+			  AND path_fold >= ? AND path_fold < ?
 		)`,
-		albumID, prefix,
+		albumID, lo, hi,
 	).Scan(&has)
 	return has, err
+}
+
+// AlbumExistingFilePath returns one resolved tracked file path belonging to
+// albumID (preferring completed files), or "" if the album has no stored file
+// paths yet. Used to keep covers and re-downloaded tracks pinned to an album's
+// established directory when processing rules change.
+func (s *Store) AlbumExistingFilePath(ctx context.Context, albumID string) (string, error) {
+	if albumID == "" {
+		return "", nil
+	}
+	var stored string
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT path FROM files
+		 WHERE owner_kind = 'album' AND owner_id = ? AND path <> ''
+		 ORDER BY audio_state = 'done' DESC, updated_at DESC
+		 LIMIT 1`,
+		albumID,
+	).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if stored == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(stored) || s.DownloadsDir() == "" {
+		return stored, nil
+	}
+	return filepath.Join(s.DownloadsDir(), filepath.FromSlash(stored)), nil
 }

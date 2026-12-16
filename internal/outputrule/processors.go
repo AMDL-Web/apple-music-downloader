@@ -156,6 +156,12 @@ func (t *TagSet) Set(key, value string) {
 		t.ComposerSort = value
 		return
 	}
+	// Canonicalize standard custom tag keys so disabled_tags filtering and
+	// round-tripping stay consistent across MP4 and FLAC regardless of input case.
+	switch upper {
+	case "ISRC", "UPC", "LABEL", "RELEASETIME", "PERFORMER":
+		trimmed = upper
+	}
 	if t.Custom == nil {
 		t.Custom = map[string]string{}
 	}
@@ -534,6 +540,33 @@ func resolveMapSource(source, staticVal string, tags *TagSet, ctx TagContext) st
 	}
 }
 
+// managedTagKeys are container-structural, multi-valued, or diagnostic keys
+// owned directly by AMDL's MP4/FLAC writers and therefore not writable as
+// arbitrary custom string tags via map_tag or tag_on_alac_damage.
+var managedTagKeys = map[string]bool{
+	"TRACKNUMBER":     true,
+	"TRACKTOTAL":      true,
+	"TOTALTRACKS":     true,
+	"DISCNUMBER":      true,
+	"DISCTOTAL":       true,
+	"TOTALDISCS":      true,
+	"ALACBROKEN":      true,
+	"LYRICS":          true,
+	"UNSYNCEDLYRICS":  true,
+	"ARTISTS":         true,
+	"ALBUMARTISTS":    true,
+	"MEDIA_TYPE":      true,
+	"COMPILATION":     true,
+	"EXPLICIT":        true,
+	"ITUNESADVISORY":  true,
+	"ITUNESALBUMID":   true,
+	"ITUNESARTISTID":  true,
+	"ITUNESCATALOGID": true,
+	"ALBUMID":         true,
+	"SONGID":          true,
+	"ARTISTID":        true,
+}
+
 func validateTagKey(key string) error {
 	if key == "" {
 		return fmt.Errorf("cannot be empty")
@@ -547,6 +580,9 @@ func validateTagKey(key string) error {
 		if !ok {
 			return fmt.Errorf("contains invalid character %q; use letters, digits, spaces, _ or -", c)
 		}
+	}
+	if managedTagKeys[strings.ToUpper(strings.TrimSpace(key))] {
+		return fmt.Errorf("%q is managed directly by the container writer; use a custom key (e.g. ROONTRACKTAG or ORIGINALDATE) or a standard text tag", key)
 	}
 	return nil
 }

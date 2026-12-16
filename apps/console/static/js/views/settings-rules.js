@@ -88,6 +88,8 @@ export function RulesPanel({ rulesData, offline }) {
   const [confirm, setConfirm] = useState(null);
   const latest = useRef(rulesData);
   latest.current = rulesData;
+  const writeSeq = useRef(new Map());
+  const orderSeq = useRef(0);
   if (!rulesData) return null;
 
   const rules = Array.isArray(rulesData.rules) ? rulesData.rules : [];
@@ -99,10 +101,15 @@ export function RulesPanel({ rulesData, offline }) {
   };
 
   const setOne = async (rule, on) => {
+    const seq = (writeSeq.current.get(rule.id) || 0) + 1;
+    writeSeq.current.set(rule.id, seq);
     primeStatus('rules', withRule(latest.current, { ...rule, enabled: on }));
     try {
-      primeStatus('rules', withRule(latest.current, await putRule(rule.id, { enabled: on })));
+      const updated = await putRule(rule.id, { enabled: on });
+      if (writeSeq.current.get(rule.id) !== seq) return;
+      primeStatus('rules', withRule(latest.current, updated));
     } catch (err) {
+      if (writeSeq.current.get(rule.id) !== seq) return;
       failed(`${rule.name || rule.id} did not change`, err);
     }
   };
@@ -112,10 +119,14 @@ export function RulesPanel({ rulesData, offline }) {
     if (target < 0 || target >= rules.length) return;
     const ids = rules.map((r) => r.id);
     [ids[index], ids[target]] = [ids[target], ids[index]];
+    const seq = ++orderSeq.current;
     primeStatus('rules', reorderedRules(latest.current, ids));
     try {
-      primeStatus('rules', await reorderRules(ids));
+      const updated = await reorderRules(ids);
+      if (orderSeq.current !== seq) return;
+      primeStatus('rules', updated);
     } catch (err) {
+      if (orderSeq.current !== seq) return;
       failed('Rules did not reorder', err);
     }
   };

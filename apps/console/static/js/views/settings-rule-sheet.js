@@ -127,7 +127,11 @@ function RulePreviewBox({ preview, error }) {
   const changed = preview && Array.isArray(preview.changed_tags) ? preview.changed_tags : [];
   const beforeTags = (preview && preview.before_tags) || {};
   const afterTags = (preview && preview.after_tags) || {};
-  const hasAnyChange = Boolean(preview && (preview.path_changed || changed.length > 0 || preview.collision_folder));
+  const folderChanged = Boolean(preview && preview.before_album_folder !== preview.after_album_folder);
+  const fileChanged = Boolean(
+    preview && preview.before_track_file && preview.after_track_file && preview.before_track_file !== preview.after_track_file,
+  );
+  const hasAnyChange = Boolean(preview && (folderChanged || fileChanged || changed.length > 0 || preview.collision_folder));
 
   return html`<section class="rule-preview" aria-labelledby="rule-preview-heading">
     <h3 class="rule-preview-heading" id="rule-preview-heading">Live preview</h3>
@@ -138,13 +142,23 @@ function RulePreviewBox({ preview, error }) {
         : !hasAnyChange
           ? html`<p class="rule-preview-empty">No changes on sample track</p>`
           : html`<dl class="rule-preview-rows">
-              ${preview.path_changed
+              ${folderChanged
                 ? html`<div class="rule-preview-row">
                     <dt>Album folder</dt>
                     <dd class="mono">
                       <span class="rule-preview-before">${preview.before_album_folder}</span>
                       <span class="rule-preview-arrow" aria-hidden="true">→</span>
                       <span class="rule-preview-after">${preview.after_album_folder}</span>
+                    </dd>
+                  </div>`
+                : null}
+              ${fileChanged
+                ? html`<div class="rule-preview-row">
+                    <dt>Track file</dt>
+                    <dd class="mono">
+                      <span class="rule-preview-before">${preview.before_track_file}</span>
+                      <span class="rule-preview-arrow" aria-hidden="true">→</span>
+                      <span class="rule-preview-after">${preview.after_track_file}</span>
                     </dd>
                   </div>`
                 : null}
