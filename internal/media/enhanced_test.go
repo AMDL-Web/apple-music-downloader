@@ -3,6 +3,11 @@ package media
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/md5"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -20,7 +25,9 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
@@ -465,5 +472,201 @@ func TestSelectEnhancedStreamAndQualityWebPlaybackAACFallback(t *testing.T) {
 	}
 	if !avail["aac"] || !avail["he"] || avail["alac"] {
 		t.Fatalf("unexpected quality availability: %+v", avail)
+	}
+}
+
+func makeSyntheticClassicM4PForTest(samples [][]byte, key, iv []byte) []byte {
+	box := func(typ string, payload []byte) []byte {
+		out := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+		copy(out[4:8], typ)
+		copy(out[8:], payload)
+		return out
+	}
+	var mdatPayload []byte
+	blk, _ := aes.NewCipher(key)
+	for _, s := range samples {
+		enc := bytes.Clone(s)
+		nblk := (len(enc) / aes.BlockSize) * aes.BlockSize
+		if nblk > 0 {
+			cipher.NewCBCEncrypter(blk, iv).CryptBlocks(enc[:nblk], enc[:nblk])
+		}
+		mdatPayload = append(mdatPayload, enc...)
+	}
+	ftyp := box("ftyp", []byte("M4P \x00\x00\x00\x00M4P mp42isom"))
+	hdlrP := make([]byte, 16)
+	copy(hdlrP[8:12], "soun")
+	hdlr := box("hdlr", hdlrP)
+	sinf := box("sinf", bytes.Repeat([]byte{0xbb}, 16))
+	stsdP := make([]byte, 8)
+	binary.BigEndian.PutUint32(stsdP[4:8], 1)
+	stsdP = append(stsdP, box("drms", append(make([]byte, 28), sinf...))...)
+	stsd := box("stsd", stsdP)
+	stscP := make([]byte, 20)
+	binary.BigEndian.PutUint32(stscP[4:8], 1)
+	binary.BigEndian.PutUint32(stscP[8:12], 1)
+	binary.BigEndian.PutUint32(stscP[12:16], uint32(len(samples)))
+	binary.BigEndian.PutUint32(stscP[16:20], 1)
+	stsc := box("stsc", stscP)
+	stszP := make([]byte, 12+4*len(samples))
+	binary.BigEndian.PutUint32(stszP[8:12], uint32(len(samples)))
+	for i, s := range samples {
+		binary.BigEndian.PutUint32(stszP[12+4*i:16+4*i], uint32(len(s)))
+	}
+	stsz := box("stsz", stszP)
+	tlou := box("tlou", []byte{
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00,
+		0x00, 0x00, 0x00,
+		0x00,
+		0x01,
+		0x01, 167, 0x00, // -16.00 LKFS
+	})
+	udta := box("udta", box("ludt", tlou))
+	buildMoov := func(mdatDataStart int) []byte {
+		stcoP := make([]byte, 12)
+		binary.BigEndian.PutUint32(stcoP[4:8], 1)
+		binary.BigEndian.PutUint32(stcoP[8:12], uint32(mdatDataStart))
+		stco := box("stco", stcoP)
+		stbl := box("stbl", bytes.Join([][]byte{stsd, stsc, stsz, stco}, nil))
+		mdia := box("mdia", bytes.Join([][]byte{hdlr, box("minf", stbl)}, nil))
+		return box("moov", box("trak", bytes.Join([][]byte{mdia, udta}, nil)))
+	}
+	probeMoov := buildMoov(0)
+	moov := buildMoov(len(ftyp) + len(probeMoov) + 8)
+	mdat := box("mdat", mdatPayload)
+	return bytes.Join([][]byte{ftyp, moov, mdat}, nil)
+}
+
+func TestSelectEnhancedStreamQualityAndDecryptClassicAudio(t *testing.T) {
+	t.Parallel()
+	audioKey := amclassic.TrackKey{
+		Key: bytes.Repeat([]byte{0x13}, 16),
+		IV:  bytes.Repeat([]byte{0x27}, 16),
+	}
+	plainSamples := [][]byte{
+		bytes.Repeat([]byte("AMDL-CLASSIC-1!!"), 4),
+		bytes.Repeat([]byte("AMDL-CLASSIC-2!!"), 4),
+	}
+	m4p := makeSyntheticClassicM4PForTest(plainSamples, audioKey.Key, audioKey.IV)
+	sum := md5.Sum(m4p)
+	md5Hex := hex.EncodeToString(sum[:])
+
+	disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title:     "Classic Track",
+		AccountID: "jp-1",
+		Assets: []amclassic.ClassicAsset{
+			{
+				Flavor:        "LW",
+				FileExtension: "m4p",
+				URL:           "https://cdn.example/lw.m4p",
+				FileSize:      int64(len(m4p) / 2),
+				Metadata:      map[string]any{"bitRate": 128, "sampleRate": 44100},
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+			{
+				Flavor:        "HQ",
+				FileExtension: "m4p",
+				URL:           "https://cdn.example/hq.m4p",
+				FileSize:      int64(len(m4p)),
+				MD5:           md5Hex,
+				Metadata:      map[string]any{"bitRate": 256, "sampleRate": 44100},
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			},
+		},
+		DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+			return map[string]amclassic.TrackKey{"audio": audioKey}, nil
+		},
+	})
+
+	cfg := config.Default()
+	d := newTestDownloader(&Downloader{
+		cfg: cfg,
+		wrapper: fakeDownloaderWrapper{
+			status:          readyWrapper,
+			m3u8Err:         amcore.ErrNoHLSPlaylist,
+			classicDispatch: disp,
+			calls:           &callLog{},
+		},
+	})
+	song := applemusic.Song{ID: "1436643507", Name: "Classic Track"}
+
+	// 1. Explicit aac-classic selects HQ (256k), preserves exact FileSize and audio key.
+	info, err := d.selectEnhancedStream(t.Context(), "jp", song, "aac-classic")
+	if err != nil {
+		t.Fatalf("selectEnhancedStream(aac-classic): %v", err)
+	}
+	if info.CodecID != "classic-hq" || info.Bandwidth != 256000 || info.SampleRate != 44100 || info.Classic == nil || info.Classic.fileSize != int64(len(m4p)) {
+		t.Fatalf("unexpected classic info: %+v", info)
+	}
+
+	// 2. aac rescues via Classic when Enhanced HLS & WebPlayback both miss; alac stays strict.
+	infoFallback, err := d.selectEnhancedStream(t.Context(), "jp", song, "aac")
+	if err != nil || infoFallback.Classic == nil || infoFallback.Bandwidth != 256000 {
+		t.Fatalf("aac fallback to classic = (%+v, %v)", infoFallback, err)
+	}
+	if _, err := d.selectEnhancedStream(t.Context(), "jp", song, "alac"); !errors.Is(err, applemusic.ErrNoEnhancedHLS) {
+		t.Fatalf("alac on classic-only track err = %v, want ErrNoEnhancedHLS", err)
+	}
+
+	// 3. Quality query reports aac-classic as available with authoritative bitrate/rate.
+	opts, err := d.querySongQualities(t.Context(), "jp", song)
+	if err != nil {
+		t.Fatalf("querySongQualities: %v", err)
+	}
+	var classicOpt QualityOption
+	for _, opt := range opts {
+		if opt.ID == "aac-classic" {
+			classicOpt = opt
+		}
+	}
+	if !classicOpt.Available || classicOpt.Bitrate != 256000 || classicOpt.SampleRate != 44100 || classicOpt.CodecID != "classic-hq" {
+		t.Fatalf("unexpected aac-classic quality option: %+v", classicOpt)
+	}
+
+	// 4. realMedia.decrypt verifies MD5, decrypts Classic stream, patches M4P->M4A, and extracts ludt loudness.
+	stagedPath := filepath.Join(t.TempDir(), "classic.m4a")
+	rm := realMedia{d: d}
+
+	// Corrupted bytes fail MD5 verification before writing decrypted output.
+	corrupt := bytes.Clone(m4p)
+	corrupt[len(corrupt)-1] ^= 0xff
+	if err := rm.decrypt(t.Context(), decryptRequest{
+		codec:   "aac-classic",
+		songID:  song.ID,
+		input:   bytes.NewReader(corrupt),
+		size:    int64(len(corrupt)),
+		staged:  stagedFile{path: stagedPath},
+		classic: info.Classic,
+	}, decryptHooks{}); err == nil || !strings.Contains(err.Error(), "verify classic media") {
+		t.Fatalf("corrupt classic decrypt err = %v, want verify classic media error", err)
+	}
+
+	var gotFaststart bool
+	var gotRate int
+	var gotLoudness *ammp4.Loudness
+	if err := rm.decrypt(t.Context(), decryptRequest{
+		codec:   "aac-classic",
+		songID:  song.ID,
+		input:   bytes.NewReader(m4p),
+		size:    int64(len(m4p)),
+		staged:  stagedFile{path: stagedPath},
+		classic: info.Classic,
+	}, decryptHooks{
+		headFaststart: func(ok bool) { gotFaststart = ok },
+		sampleRate:    func(sr int) { gotRate = sr },
+		loudness:      func(al *ammp4.Loudness, _ *trackLoudness) { gotLoudness = al },
+	}); err != nil {
+		t.Fatalf("realMedia.decrypt(classic): %v", err)
+	}
+	decrypted, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotFaststart || gotRate != 44100 || gotLoudness == nil || gotLoudness.LKFS != -16.0 {
+		t.Fatalf("hooks: faststart=%v rate=%d loudness=%+v", gotFaststart, gotRate, gotLoudness)
+	}
+	if bytes.Contains(decrypted, []byte("M4P ")) || !bytes.Contains(decrypted, []byte("M4A ")) || !bytes.Contains(decrypted, plainSamples[0]) {
+		t.Fatalf("decrypted classic output missing expected patches/samples")
 	}
 }

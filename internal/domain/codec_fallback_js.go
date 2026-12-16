@@ -21,8 +21,8 @@ func isCodecDowngrade(requested, actual string) bool {
 	case "flac":
 		return act != "alac"
 	case "ec3", "ac3":
-		return act == "aac" || act == "he" || act == "xhe" || act == "aac-binaural" || act == "aac-downmix" || act == "he-binaural" || act == "he-downmix"
-	case "aac":
+		return act == "aac" || act == "aac-classic" || act == "he" || act == "xhe" || act == "aac-binaural" || act == "aac-downmix" || act == "he-binaural" || act == "he-downmix"
+	case "aac", "aac-classic":
 		return act == "he" || act == "xhe" || act == "he-binaural" || act == "he-downmix"
 	default:
 		return false
@@ -43,6 +43,8 @@ func codecDisplayName(codec string) string {
 		return "Dolby Digital"
 	case "aac":
 		return "AAC"
+	case "aac-classic":
+		return "AAC Classic"
 	case "he":
 		return "HE-AAC"
 	case "xhe":

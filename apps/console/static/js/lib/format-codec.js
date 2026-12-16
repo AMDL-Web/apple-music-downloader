@@ -5,6 +5,7 @@ const codecNames = {
   alac: 'ALAC',
   flac: 'FLAC',
   aac: 'AAC',
+  'aac-classic': 'AAC Classic',
   he: 'HE-AAC',
   xhe: 'xHE-AAC',
   'aac-lc': 'AAC-LC',

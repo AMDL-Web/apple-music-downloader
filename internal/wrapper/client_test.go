@@ -699,3 +699,33 @@ func TestTrackFailuresDoNotDegradeAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestClientClassicDispatch(t *testing.T) {
+	t.Parallel()
+	var nilClient *Client
+	if _, err := nilClient.ClassicDispatch(t.Context(), "1436643507"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("nil ClassicDispatch err = %v, want ErrUnavailable", err)
+	}
+	empty := &Client{}
+	if disp, err := empty.ClassicDispatch(t.Context(), "1436643507"); err != nil || disp != nil {
+		t.Fatalf("unconfigured ClassicDispatch = (%v, %v), want (nil, nil)", disp, err)
+	}
+	wantDisp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{Title: "Classic Song", AccountID: "jp-1"})
+	var gotID string
+	c := &Client{
+		nativeClassicDispatchFn: func(_ context.Context, adamID string) (*amcore.ClassicDispatch, error) {
+			gotID = adamID
+			return wantDisp, nil
+		},
+	}
+	got, err := c.ClassicDispatch(t.Context(), "1436643507")
+	if err != nil || got == nil || got.Title != "Classic Song" || gotID != "1436643507" {
+		t.Fatalf("ClassicDispatch = (%+v, %v), id=%q", got, err, gotID)
+	}
+	c.nativeClassicDispatchFn = func(context.Context, string) (*amcore.ClassicDispatch, error) {
+		return nil, amcore.ErrSessionExpired
+	}
+	if _, err := c.ClassicDispatch(t.Context(), "1436643507"); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("mapped ClassicDispatch err = %v, want ErrSessionExpired", err)
+	}
+}

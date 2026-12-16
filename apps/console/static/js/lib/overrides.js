@@ -17,6 +17,7 @@ const settingsOptions = (key) => fieldByKey(`download.${key}`).options;
 const CODEC_HINTS = {
   alac: 'Apple Lossless, up to the sample rate and bit depth below',
   aac: 'The native Enhanced HLS AAC stream',
+  'aac-classic': 'Classic non-fragmented AAC audio (up to 256 kbps)',
   he: 'High-Efficiency AAC (low bitrate)',
   xhe: 'Extended High-Efficiency AAC (adaptive low bitrate)',
   'aac-binaural': 'Spatial audio rendered for headphones',
@@ -167,7 +168,7 @@ export function presetOverrides(defaults, preset, custom = null) {
   return buildOverrides(defaults, presetValues(defaults, preset, custom));
 }
 
-const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', he: 'HE-AAC', xhe: 'xHE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'he-binaural': 'HE-AAC binaural', 'he-downmix': 'HE-AAC downmix' };
+const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-classic': 'AAC Classic', he: 'HE-AAC', xhe: 'xHE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'he-binaural': 'HE-AAC binaural', 'he-downmix': 'HE-AAC downmix' };
 const LONG = { ...SHORT, alac: 'ALAC (lossless)' };
 
 /** A codec's short name ("Dolby Atmos"), as Settings and the record drawer say it; `long` spells ALAC as "ALAC (lossless)". */

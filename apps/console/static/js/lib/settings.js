@@ -137,6 +137,7 @@ export const FIELDS = [
       { value: 'ec3', label: 'Dolby Atmos (E-AC-3)', hint: 'Dolby Atmos in Dolby Digital Plus' },
       { value: 'ac3', label: 'Dolby Digital (AC-3)', hint: 'Dolby Digital surround' },
       { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The native Enhanced HLS AAC stream' },
+      { value: 'aac-classic', label: 'AAC Classic (M4P)', hint: 'Classic non-fragmented AAC audio (up to 256 kbps)' },
       { value: 'he', label: 'HE-AAC (Efficient)', hint: 'High-Efficiency AAC (low bitrate)' },
       { value: 'xhe', label: 'xHE-AAC (USAC)', hint: 'Extended High-Efficiency AAC (adaptive low bitrate)' },
       { value: 'aac-binaural', label: 'AAC binaural', hint: 'Spatial audio rendered for headphones' },

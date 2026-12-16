@@ -204,7 +204,7 @@ func TestComputeAlbumReplayGainLossyDurationWeighted(t *testing.T) {
 
 func TestIsReplayGainStereoCodec(t *testing.T) {
 	t.Parallel()
-	for _, stereo := range []string{"alac", "flac", "aac", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "mp4a"} {
+	for _, stereo := range []string{"alac", "flac", "aac", "aac-classic", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "mp4a"} {
 		if !isReplayGainStereoCodec(stereo) {
 			t.Errorf("expected stereo codec %q to be eligible", stereo)
 		}

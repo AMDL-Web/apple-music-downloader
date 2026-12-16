@@ -28,6 +28,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/wrapper"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 )
 
@@ -410,6 +411,8 @@ type fakeDownloaderWrapper struct {
 	webPlaybackErr         error
 	webPlaybackVariants    []amhls.AudioVariant
 	webPlaybackVariantsErr error
+	classicDispatch        *amcore.ClassicDispatch
+	classicDispatchErr     error
 	license                string
 
 	// keys, when set, answers PrefetchKeys (needed false) and PrepareKeys
@@ -468,6 +471,11 @@ func (f fakeDownloaderWrapper) WebPlayback(context.Context, string) (string, err
 func (f fakeDownloaderWrapper) WebPlaybackVariants(_ context.Context, id string) ([]amhls.AudioVariant, error) {
 	f.calls.add("wrapper webPlaybackVariants " + id)
 	return f.webPlaybackVariants, f.webPlaybackVariantsErr
+}
+
+func (f fakeDownloaderWrapper) ClassicDispatch(_ context.Context, id string) (*amcore.ClassicDispatch, error) {
+	f.calls.add("wrapper classicDispatch " + id)
+	return f.classicDispatch.Clone(), f.classicDispatchErr
 }
 
 func (f fakeDownloaderWrapper) Key(ctx context.Context, songID, keyURI string) (wrapper.SampleDecrypter, error) {
