@@ -36,13 +36,23 @@ const growSurfaceTighten = 0.12
 // growsFrom reports whether a page opened from from grows out of its cover.
 func growsFrom(from string) bool { return from != "" && !strings.HasPrefix(from, "hero:") }
 
+// growsFromPage reports whether opening an album page from from should use the
+// opaque expanding card surface (growSurface). Wallpaper themes share one
+// continuous full-window stage behind every screen, so opening an album from a
+// row, wall, library, or search cover uses direct shared-element cover flight
+// instead of spawning a temporary frosted card box that dissolves on landing.
+func (a *App) growsFromPage(from string) bool {
+	return growsFrom(from) && !ThemeHasWallpaper(a.activeThemeDef())
+}
+
 // growing reports whether the page grows in this frame.
 func (f *flight) growing() bool { return f.grow && f.moving && !f.still }
 
-// overSidebar reports whether the page grows from the sidebar's card, or
-// shrinks into it, in this frame: the main column then lets its surface
-// draw over the sidebar rather than cut it off at the sidebar's edge.
-func (f *flight) overSidebar() bool { return f.growing() && strings.HasPrefix(f.from, "now:") }
+// overSidebar reports whether a page flying from or back to the sidebar's card
+// should draw across the sidebar edge instead of being clipped by main.
+func (f *flight) overSidebar() bool {
+	return f.moving && !f.still && strings.HasPrefix(f.from, "now:")
+}
 
 // lateShown is how much of the page's own parts show as it grows: none
 // until q reaches the tune's Text, all of it a little after.
@@ -124,6 +134,7 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 // their own layer, and the page's light inside it.
 func (a *App) growSurface(sidebar func() bool, page func() float32) {
 	a.ensureSignals()
+	c := ui.Current()
 	f := &a.fly
 	if f.growRect.W <= 0 && f.main.W > 0 {
 		f.growRect, f.growRad = f.growBox(f.main)
@@ -168,7 +179,23 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 			}
 			return f.growRad
 		}),
-		style.Background(adaptiveInk.Ground),
+		style.Background(func() style.Color {
+			_ = a.sig.fly.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if !ThemeHasWallpaper(a.activeThemeDef()) {
+				return adaptiveInk.Ground
+			}
+			if !f.growing() {
+				return style.Transparent
+			}
+			// During grow/shrink over a wallpaper, ease a light frosted card
+			// backing cleanly to Transparent before q=1 so the landing frame
+			// matches settled Album with zero snap.
+			rk := a.rawTokens(c)
+			alpha := min(float32(0.55), rk.CardOpacity*0.75) * (1 - smoothstep(0.50, 0.98, unit(f.q)))
+			return rk.Ground.Alpha(alpha)
+		}),
 		style.Shadow(func() style.BoxShadow {
 			_ = a.sig.fly.Get()
 			t := unit(f.q)
@@ -252,6 +279,8 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
 				_ = a.sig.fly.Get()
+				_ = a.sig.revThemes.Get()
+				_ = a.sig.revThemeDraft.Get()
 				rk := a.rawTokens(c)
 				b := paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)
 				if f.growing() {
@@ -277,6 +306,21 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 func (a *App) growUnder(el ui.Element) {
 	a.ensureSignals()
 	f := &a.fly
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		if !ThemeHasWallpaper(a.activeThemeDef()) {
+			return 1
+		}
+		if f.growing() {
+			return 1 - smoothstep(0.08, 0.55, unit(f.q))
+		}
+		if f.grow && a.sig.screen.Get() == ScreenAlbum {
+			return 0
+		}
+		return 1
+	}))
 	el.Blur(func() float64 {
 		_ = a.sig.fly.Get()
 		if runtime.GOOS == "js" || !f.growing() {
@@ -295,7 +339,9 @@ func (a *App) growDim() {
 	f := &a.fly
 	ui.Show(func() bool {
 		_ = a.sig.fly.Get()
-		return f.growing()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		return f.growing() && !ThemeHasWallpaper(a.activeThemeDef())
 	}, func() {
 		ui.Box().Key("grow-dim").Style(
 			style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),

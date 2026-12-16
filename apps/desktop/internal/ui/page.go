@@ -81,7 +81,7 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	if a.Screen != ScreenAlbum {
 		// Setup leaves the window to the page at once.
 		f.under, f.instant = a.Screen, a.Screen == ScreenSetup
-		f.grow = growsFrom(f.from) && a.PageMotion && !f.still && !f.instant
+		f.grow = a.growsFromPage(f.from) && a.PageMotion && !f.still && !f.instant
 		f.growFrom, f.growRadius = ui.Rect{}, 0
 		a.discReveal.reset()
 		if a.PageMotion && !f.instant {

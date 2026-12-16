@@ -184,7 +184,29 @@ func (a *App) View() {
 
 	ui.OnCleanup(func() { a.forgetTheme(c) })
 	a.syncTheme(c)
-	ui.Watch(a.sig.theme.Get, func(string, string) {
+	ui.Watch(func() struct {
+		mode     string
+		themes   uint64
+		draft    uint64
+		osAccent s.Color
+	} {
+		return struct {
+			mode     string
+			themes   uint64
+			draft    uint64
+			osAccent s.Color
+		}{
+			mode:     a.sig.theme.Get(),
+			themes:   a.sig.revThemes.Get(),
+			draft:    a.sig.revThemeDraft.Get(),
+			osAccent: c.Preferences().Accent,
+		}
+	}, func(_, _ struct {
+		mode     string
+		themes   uint64
+		draft    uint64
+		osAccent s.Color
+	}) {
 		a.syncTheme(c)
 	})
 	a.registerDarkMemo(c)
@@ -193,12 +215,32 @@ func (a *App) View() {
 	shown := func() bool {
 		return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
 	}
-	side := ui.AnimateTo(func() float32 {
-		if shown() {
-			return sidebarWidth
+	type sideState struct {
+		open     bool
+		measured bool
+	}
+	readSide := func() sideState {
+		return sideState{open: shown(), measured: winSize.Get().Width > 0}
+	}
+	initSideState := ui.Untrack(readSide)
+	initSide := float32(0)
+	if initSideState.open {
+		initSide = sidebarWidth
+	}
+	side := ui.NewAnimated(initSide, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+	ui.Watch(readSide, func(next, prev sideState) {
+		target := float32(0)
+		if next.open {
+			target = sidebarWidth
 		}
-		return 0
-	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+		if !prev.measured && next.measured {
+			// Initial viewport measurement (e.g. WASM before first ResizeObserver /
+			// drawFrame) settles the sidebar at once instead of sliding in from 0.
+			side.Jump(target)
+			return
+		}
+		side.Set(target)
+	})
 
 	ui.Effect(func() {
 		_ = a.isCompact()
@@ -218,10 +260,19 @@ func (a *App) View() {
 	a.flightQ(root)
 
 	root.Children(func() {
+		a.wallpaperLayer()
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 			a.sidebar(vib, side)
 			main := ui.Box().Style(
-				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(adaptiveInk.Ground),
+				s.Grow(1), s.Shrink(1), s.MinWidth(0),
+				s.Background(func() s.Color {
+					_ = a.sig.revThemes.Get()
+					_ = a.sig.revThemeDraft.Get()
+					if ThemeHasWallpaper(a.activeThemeDef()) {
+						return s.Transparent
+					}
+					return adaptiveInk.Ground
+				}),
 				s.Overflow(func() s.OverflowMode {
 					_ = a.sig.fly.Get()
 					if !a.fly.overSidebar() {
