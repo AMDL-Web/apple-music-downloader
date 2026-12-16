@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
@@ -37,6 +38,10 @@ type fakeActions struct {
 	legacyClearCalls int
 	legacySkipCalls  int
 	clearLegacyFn    func(done func(string))
+	// cliStatus and optional hooks simulate desktop CLI PATH installation.
+	cliStatus    cliinstall.Status
+	installCLIFn func(force bool, done func(cliinstall.Status, string))
+	uninstCLIFn  func(done func(cliinstall.Status, string))
 }
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
@@ -82,6 +87,37 @@ func (f *fakeActions) ClearLegacyWrapper(done func(string)) {
 	}
 }
 func (f *fakeActions) SkipLegacyWrapper() { f.legacySkipCalls++ }
+func (f *fakeActions) CLIStatus() cliinstall.Status {
+	if f.cliStatus.State == cliinstall.StateUnavailable && f.cliStatus.Reason == "" && f.cliStatus.TargetPath == "" {
+		return cliinstall.Status{State: cliinstall.StateNotInstalled, TargetPath: "/usr/local/bin/amdl"}
+	}
+	return f.cliStatus
+}
+func (f *fakeActions) InstallCLI(force bool, done func(cliinstall.Status, string)) {
+	if f.installCLIFn != nil {
+		f.installCLIFn(force, done)
+		return
+	}
+	f.cliStatus.State = cliinstall.StateInstalled
+	if f.cliStatus.TargetPath == "" {
+		f.cliStatus.TargetPath = "/usr/local/bin/amdl"
+	}
+	f.cliStatus.ActivePath = f.cliStatus.TargetPath
+	if done != nil {
+		done(f.cliStatus, "")
+	}
+}
+func (f *fakeActions) UninstallCLI(done func(cliinstall.Status, string)) {
+	if f.uninstCLIFn != nil {
+		f.uninstCLIFn(done)
+		return
+	}
+	f.cliStatus.State = cliinstall.StateNotInstalled
+	f.cliStatus.ActivePath = ""
+	if done != nil {
+		done(f.cliStatus, "")
+	}
+}
 
 // stillTester is a Tester of view in a w×h window whose desktop asks for
 // less motion from the first frame on. A Tester renders each frame in

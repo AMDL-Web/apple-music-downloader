@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
@@ -44,6 +45,11 @@ func (shotActions) ChosenLocale() string                   { return "" }
 func (shotActions) SetLocale(string)                       {}
 func (shotActions) ClearLegacyWrapper(func(string))        {}
 func (shotActions) SkipLegacyWrapper()                     {}
+func (shotActions) CLIStatus() cliinstall.Status {
+	return cliinstall.Status{State: cliinstall.StateNotInstalled}
+}
+func (shotActions) InstallCLI(bool, func(cliinstall.Status, string)) {}
+func (shotActions) UninstallCLI(func(cliinstall.Status, string))     {}
 
 type setupStage struct {
 	name     string

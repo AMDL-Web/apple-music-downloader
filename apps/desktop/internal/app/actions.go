@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/transfer"
 
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
 	appui "amdl/apps/desktop/internal/ui"
@@ -268,4 +270,72 @@ func (a *App) SkipLegacyWrapper() {
 			a.preloadUpgradeTools()
 		}
 	}
+}
+
+// CLIStatus returns the cached status of the desktop-bundled `amdl` CLI.
+func (a *App) CLIStatus() cliinstall.Status {
+	return a.cliStatus
+}
+
+// InstallCLI installs the desktop-bundled `amdl` CLI into PATH off the UI
+// thread and invokes done on the UI thread with the refreshed status and any
+// user-visible error message.
+func (a *App) InstallCLI(force bool, done func(cliinstall.Status, string)) {
+	if a.cliBusy || a.opts.BrowserConsole || a.demo != nil || runtime.GOOS == "js" {
+		if done != nil {
+			done(a.cliStatus, "")
+		}
+		return
+	}
+	a.cliBusy = true
+	a.syncMenu()
+	go func() {
+		st, err := cliinstall.Install(force)
+		errMsg := ""
+		if err != nil && !errors.Is(err, cliinstall.ErrCanceled) {
+			errMsg = err.Error()
+		}
+		a.post(func() {
+			a.cliBusy = false
+			a.cliStatus = st
+			a.syncMenu()
+			if done != nil {
+				done(st, errMsg)
+			}
+			if a.view != nil {
+				a.view.Sync()
+			}
+		})
+	}()
+}
+
+// UninstallCLI removes the desktop-installed `amdl` CLI off the UI thread and
+// invokes done on the UI thread with the refreshed status and any error.
+func (a *App) UninstallCLI(done func(cliinstall.Status, string)) {
+	if a.cliBusy || a.opts.BrowserConsole || a.demo != nil || runtime.GOOS == "js" {
+		if done != nil {
+			done(a.cliStatus, "")
+		}
+		return
+	}
+	a.cliBusy = true
+	a.syncMenu()
+	go func() {
+		st, err := cliinstall.Uninstall()
+		errMsg := ""
+		if err != nil && !errors.Is(err, cliinstall.ErrCanceled) {
+			errMsg = err.Error()
+		}
+		a.post(func() {
+			a.cliBusy = false
+			a.cliStatus = st
+			a.syncMenu()
+			if done != nil {
+				done(st, errMsg)
+			}
+			if a.view != nil {
+				a.view.Sync()
+			}
+		})
+	}()
 }

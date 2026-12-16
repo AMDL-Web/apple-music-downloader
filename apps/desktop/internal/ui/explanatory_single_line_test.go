@@ -535,6 +535,19 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("rule-valid-only", locales.RuleValidOnly(), 220, 12, 1.4)
 			assertOneLineInBox("rule-no-action", locales.RuleNoAction(), 320, 12, 1.4)
 			assertOneLineInBox("rule-collision", locales.RuleCollisionNote(), 460, 11.5, 1.4)
+
+			// --- 7. Settings -> Appearance Command-Line Tool Copy ---
+			for name, txt := range map[string]string{
+				"cli-not-installed": locales.SettingsCLINotInstalled(),
+				"cli-installed":     locales.SettingsCLIInstalled("/usr/local/bin/amdl"),
+				"cli-needs-path":    locales.SettingsCLINeedsPath("~/.local/bin"),
+				"cli-shadowed":      locales.SettingsCLIShadowed("/opt/homebrew/bin/amdl"),
+				"cli-conflict":      locales.SettingsCLIConflict("/usr/local/bin/amdl"),
+				"cli-translocated":  locales.SettingsCLITranslocated(),
+				"cli-missing-stub":  locales.SettingsCLIMissingStub(),
+			} {
+				assertOneLineInBox(name, txt, 580, 11.5, 1.45)
+			}
 		})
 	}
 }

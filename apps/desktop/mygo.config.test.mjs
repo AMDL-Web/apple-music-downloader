@@ -64,4 +64,5 @@ test('buildConfig omits updates block when no updater key is configured and rest
   const cfg = buildConfig({ DESKTOP_VERSION: '2.5.3-rc.4' });
   assert.equal('updates' in cfg, false);
   assert.deepEqual(cfg.linux.formats, ['deb']);
+  assert.equal(cfg.windows.installerInclude, 'windows/installer.nsh');
 });

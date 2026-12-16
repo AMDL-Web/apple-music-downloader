@@ -48,6 +48,8 @@ func TestButtonRoomsSymmetricAcrossLocales(t *testing.T) {
 				{"copy-path", []string{locales.ActionCopyPath(), locales.ActionCopied()}},
 				{"cdn-opt-trigger", []string{locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()}},
 				{"cdn-opt-apply", []string{locales.CdnOptApply(), locales.CdnOptApplied()}},
+				{"cli-install", []string{locales.SettingsCLIInstall(), locales.SettingsCLIInstalling(), locales.SettingsCLIUninstall(), locales.SettingsCLIUninstalling(), locales.SettingsCLIReplace()}},
+				{"cli-copy-path", []string{locales.SettingsCLICopyPath(), locales.ActionCopied()}},
 			}
 
 			for _, p := range pairs {

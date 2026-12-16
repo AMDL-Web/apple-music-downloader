@@ -817,6 +817,222 @@ func (msgs Messages) SidebarMenuShow() string {
 	return Catalog.Format(msgs.locale, "sidebarMenuShow", nil)
 }
 
+// MenuCheckForUpdates says "Check for Updates…"
+// in the language the app shows.
+func MenuCheckForUpdates() string {
+	return i18n.Say(func(l string) string { return In(l).MenuCheckForUpdates() })
+}
+
+// MenuCheckForUpdates says "Check for Updates…"
+// in the language of msgs.
+func (msgs Messages) MenuCheckForUpdates() string {
+	return Catalog.Format(msgs.locale, "menuCheckForUpdates", nil)
+}
+
+// MenuSettings says "Settings…"
+// in the language the app shows.
+func MenuSettings() string {
+	return i18n.Say(func(l string) string { return In(l).MenuSettings() })
+}
+
+// MenuSettings says "Settings…"
+// in the language of msgs.
+func (msgs Messages) MenuSettings() string {
+	return Catalog.Format(msgs.locale, "menuSettings", nil)
+}
+
+// MenuInstallCLI says "Install Command-Line Tool…"
+// in the language the app shows.
+func MenuInstallCLI() string {
+	return i18n.Say(func(l string) string { return In(l).MenuInstallCLI() })
+}
+
+// MenuInstallCLI says "Install Command-Line Tool…"
+// in the language of msgs.
+func (msgs Messages) MenuInstallCLI() string {
+	return Catalog.Format(msgs.locale, "menuInstallCLI", nil)
+}
+
+// MenuUninstallCLI says "Uninstall Command-Line Tool…"
+// in the language the app shows.
+func MenuUninstallCLI() string {
+	return i18n.Say(func(l string) string { return In(l).MenuUninstallCLI() })
+}
+
+// MenuUninstallCLI says "Uninstall Command-Line Tool…"
+// in the language of msgs.
+func (msgs Messages) MenuUninstallCLI() string {
+	return Catalog.Format(msgs.locale, "menuUninstallCLI", nil)
+}
+
+// SettingsCLITitle says "Command-line tool"
+// in the language the app shows.
+func SettingsCLITitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLITitle() })
+}
+
+// SettingsCLITitle says "Command-line tool"
+// in the language of msgs.
+func (msgs Messages) SettingsCLITitle() string {
+	return Catalog.Format(msgs.locale, "settingsCLITitle", nil)
+}
+
+// SettingsCLINotInstalled says "Make the amdl command available in your terminal"
+// in the language the app shows.
+func SettingsCLINotInstalled() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLINotInstalled() })
+}
+
+// SettingsCLINotInstalled says "Make the amdl command available in your terminal"
+// in the language of msgs.
+func (msgs Messages) SettingsCLINotInstalled() string {
+	return Catalog.Format(msgs.locale, "settingsCLINotInstalled", nil)
+}
+
+// SettingsCLIInstalled says "Installed at {path}"
+// in the language the app shows.
+func SettingsCLIInstalled(path string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIInstalled(path) })
+}
+
+// SettingsCLIInstalled says "Installed at {path}"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIInstalled(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIInstalled", map[string]any{"path": path})
+}
+
+// SettingsCLINeedsPath says "Installed; add {dir} to PATH"
+// in the language the app shows.
+func SettingsCLINeedsPath(dir string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLINeedsPath(dir) })
+}
+
+// SettingsCLINeedsPath says "Installed; add {dir} to PATH"
+// in the language of msgs.
+func (msgs Messages) SettingsCLINeedsPath(dir string) string {
+	return Catalog.Format(msgs.locale, "settingsCLINeedsPath", map[string]any{"dir": dir})
+}
+
+// SettingsCLIShadowed says "Active amdl is {path}"
+// in the language the app shows.
+func SettingsCLIShadowed(path string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIShadowed(path) })
+}
+
+// SettingsCLIShadowed says "Active amdl is {path}"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIShadowed(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIShadowed", map[string]any{"path": path})
+}
+
+// SettingsCLIConflict says "{path} belongs to another installation"
+// in the language the app shows.
+func SettingsCLIConflict(path string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIConflict(path) })
+}
+
+// SettingsCLIConflict says "{path} belongs to another installation"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIConflict(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIConflict", map[string]any{"path": path})
+}
+
+// SettingsCLITranslocated says "Move AMDL to Applications first"
+// in the language the app shows.
+func SettingsCLITranslocated() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLITranslocated() })
+}
+
+// SettingsCLITranslocated says "Move AMDL to Applications first"
+// in the language of msgs.
+func (msgs Messages) SettingsCLITranslocated() string {
+	return Catalog.Format(msgs.locale, "settingsCLITranslocated", nil)
+}
+
+// SettingsCLIMissingStub says "Only available in packaged builds"
+// in the language the app shows.
+func SettingsCLIMissingStub() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIMissingStub() })
+}
+
+// SettingsCLIMissingStub says "Only available in packaged builds"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIMissingStub() string {
+	return Catalog.Format(msgs.locale, "settingsCLIMissingStub", nil)
+}
+
+// SettingsCLIInstall says "Install"
+// in the language the app shows.
+func SettingsCLIInstall() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIInstall() })
+}
+
+// SettingsCLIInstall says "Install"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIInstall() string {
+	return Catalog.Format(msgs.locale, "settingsCLIInstall", nil)
+}
+
+// SettingsCLIInstalling says "Installing…"
+// in the language the app shows.
+func SettingsCLIInstalling() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIInstalling() })
+}
+
+// SettingsCLIInstalling says "Installing…"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIInstalling() string {
+	return Catalog.Format(msgs.locale, "settingsCLIInstalling", nil)
+}
+
+// SettingsCLIUninstall says "Uninstall"
+// in the language the app shows.
+func SettingsCLIUninstall() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIUninstall() })
+}
+
+// SettingsCLIUninstall says "Uninstall"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIUninstall() string {
+	return Catalog.Format(msgs.locale, "settingsCLIUninstall", nil)
+}
+
+// SettingsCLIUninstalling says "Removing…"
+// in the language the app shows.
+func SettingsCLIUninstalling() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIUninstalling() })
+}
+
+// SettingsCLIUninstalling says "Removing…"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIUninstalling() string {
+	return Catalog.Format(msgs.locale, "settingsCLIUninstalling", nil)
+}
+
+// SettingsCLIReplace says "Replace"
+// in the language the app shows.
+func SettingsCLIReplace() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLIReplace() })
+}
+
+// SettingsCLIReplace says "Replace"
+// in the language of msgs.
+func (msgs Messages) SettingsCLIReplace() string {
+	return Catalog.Format(msgs.locale, "settingsCLIReplace", nil)
+}
+
+// SettingsCLICopyPath says "Copy PATH"
+// in the language the app shows.
+func SettingsCLICopyPath() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCLICopyPath() })
+}
+
+// SettingsCLICopyPath says "Copy PATH"
+// in the language of msgs.
+func (msgs Messages) SettingsCLICopyPath() string {
+	return Catalog.Format(msgs.locale, "settingsCLICopyPath", nil)
+}
+
 // SidebarThisComputer says "This computer"
 // in the language the app shows.
 func SidebarThisComputer() string {

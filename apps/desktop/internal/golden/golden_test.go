@@ -27,6 +27,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
@@ -604,3 +605,8 @@ func (actions) ClearLegacyWrapper(func(string))        {}
 func (actions) SkipLegacyWrapper()                     {}
 
 func (actions) ExportRuleJSON(string, string, func(bool, error)) {}
+func (actions) CLIStatus() cliinstall.Status {
+	return cliinstall.Status{State: cliinstall.StateNotInstalled}
+}
+func (actions) InstallCLI(bool, func(cliinstall.Status, string)) {}
+func (actions) UninstallCLI(func(cliinstall.Status, string))     {}

@@ -5,11 +5,15 @@ package main
 import (
 	"flag"
 	"log"
+	"os"
 
 	"amdl/apps/desktop/internal/app"
 )
 
 func main() {
+	if ran, code := maybeRunCLI(); ran {
+		os.Exit(code)
+	}
 	var opts app.Options
 	flag.StringVar(&opts.DataDir, "data", "", "keep settings and the embedded backend's files in this directory")
 	flag.StringVar(&opts.Remote, "remote", "", "use the amdl at this address, without saving it")
