@@ -124,6 +124,8 @@ type App struct {
 	Setup *setup.Setup
 	// Updater checks for and installs desktop app updates.
 	Updater *updater.Updater
+	// Player is nil outside native desktop, including in the browser demo.
+	Player *Playback
 	// AppVersion holds the running desktop build's version string (preferring
 	// mygo.App.Version() over buildinfo.Get().Version) for release welcome
 	// titles and last-seen persistence.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"reflect"
@@ -87,5 +88,36 @@ func TestAlbumCarriesItsAnimatedCoverWhenItCanBeRead(t *testing.T) {
 		if c.catalog.asked != c.asked {
 			t.Errorf("%s: the animated cover was asked for %d times, want %d", name, c.catalog.asked, c.asked)
 		}
+	}
+}
+
+type songCoverCatalog struct{ *fakeCatalog }
+
+func (c songCoverCatalog) MotionArtworkViaWebToken(_ context.Context, sf, album string) (applemusic.MotionArtwork, error) {
+	return applemusic.MotionArtwork{Square: "square", Tall: "tall"}, c.record("motion", sf, album)
+}
+
+func TestSongMotionUsesAlbumRelationshipAndHonorsOptOut(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	live := config.NewStore(cfg)
+	song := &applemusic.Song{ID: "103", AlbumID: "107"}
+	c := songCoverCatalog{&fakeCatalog{t: t, song: song}}
+	s := newServer(t, Deps{Config: live, Catalog: c})
+	read := func(want string) {
+		t.Helper()
+		if got, err := s.SongMotion(t.Context(), "jp", song.ID); err != nil || got != want {
+			t.Fatalf("got %q, %v, want %q", got, err, want)
+		}
+	}
+	read("square")
+	song.AlbumID = ""
+	read("")
+	cfg.Catalog.MotionArtworkEnabled = false
+	live.Set(cfg)
+	song.AlbumID = "110"
+	read("")
+	if want := []string{"song jp/103", "motion jp/107", "song jp/103"}; !reflect.DeepEqual(c.calls, want) {
+		t.Fatalf("lookups: %v, want %v", c.calls, want)
 	}
 }

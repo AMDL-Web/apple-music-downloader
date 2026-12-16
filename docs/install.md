@@ -155,6 +155,88 @@ and open the release page to upgrade through the package manager.
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
+### Optional desktop player
+
+The desktop player is optional. In **This computer** mode, choose
+**Settings › Playback › Install player**. Once installed, the player updates
+automatically when you launch a new version of AMDL. If you leave it
+uninstalled, AMDL skips the download.
+
+AMDL verifies the player against the SHA-256 embedded in the desktop app
+before replacing or launching it. If the download fails, the old file stays
+in place and playback remains unavailable until the matching version is
+ready. Retry with **Update player** in Settings. **Uninstall** stops playback
+and clears the player cache. Your downloads stay in your library.
+
+Select the artwork on a song search result to play it. On an album,
+playlist or download job, select **Play all** to start with the first
+playable track. To start further down the list, hover a track number and
+select **Play**. The controls sit at the bottom of the sidebar, or in
+the title bar when the sidebar is hidden. Drag the volume slider to adjust
+the level as you listen.
+
+Select the current song to expand the player. Move the pointer inside the
+window to reveal the corner controls. They fade when the pointer leaves
+the window or stays still for three seconds.
+Select **Lyrics** or **Play Queue** to show a panel, then select it again
+to center the cover and controls. With lyrics open, use the language button
+in the lower right to choose **Off**, **Pronunciation** or **Translation**.
+The player remembers your choice and dims unavailable options for each song.
+Translations follow the app language when the lyrics include that language.
+
+Select the artist or album below the song title to open its page while the
+music continues. Links use Apple Music catalog IDs in the song’s storefront.
+When an ID is unavailable, the name stays plain text. Use **Space** or the
+system media keys to control playback and **Esc** to return to browsing.
+The badge below the timeline shows the playing file’s bit depth and sample
+rate for ALAC, or the encoded bitrate for AAC when available. Select the badge
+to see the quality details or open **Audio Quality Settings**. The download
+icon appears only in the details for a copy from your library.
+
+**Settings › Playback** separates playback preferences from download settings.
+
+- Streaming defaults to Hi-Res Lossless. Quality, fallback policy and the
+  Dolby Atmos headphone or speaker mix apply from the next song. Atmos
+  mixes use stereo AAC when available.
+- **Use Listening History** is off by default. Turn it on to share new plays,
+  including downloads, with the active Apple Music account for recommendations
+  and Replay. With no eligible account, playback stays private. Turning it off
+  stops new reports. AMDL never backfills plays made while it was off.
+- Sound Check is on by default. The output list refreshes whenever you
+  open it. On macOS, matching the device sample rate to the song can
+  briefly interrupt other audio.
+- New queues use gapless playback or a 3, 6 or 9 second crossfade.
+- The streaming cache defaults to 512 MiB. Clearing it leaves downloaded
+  songs intact. If a song is playing, AMDL removes the active session’s
+  lookup files when that queue closes.
+
+The player follows the global animated artwork setting.
+
+For troubleshooting, the desktop diagnostics export includes playback
+state changes, media commands and failure categories in `desktop.log`.
+Player events omit track titles, catalog IDs, file paths and stream URLs.
+
+Completed ALAC and AAC M4A downloads play without signing in. If no playable copy is
+available (including FLAC or Atmos-only downloads), playback uses an eligible
+local Apple Music subscription and a separate cache for each account.
+AMDL reuses the audio information that browsing already returned. It
+starts a streaming session only when playback needs it and follows the
+same media CDN selection as downloads. Changing the active account,
+signing out or restarting the embedded backend closes the session.
+Linux requires a GStreamer AAC decoder such as the libav plugin for AAC playback.
+Lyrics prefer adjacent `.ttml` or `.lrc` files, then the catalog. The player
+does not add any routes to `amdl serve` and is unavailable in remote or
+shared-backend mode, the browser, CLI, and demo.
+
+For an isolated development build, install the component manually:
+
+```sh
+d=$(mktemp -d)
+mkdir -p -m 700 "$d/data/player"
+make desktop-player PLAYER_OUT="$d/data/player/amdl-player$(go env GOEXE)"
+go run ./apps/desktop -data "$d"
+```
+
 <a id="try-it-without-a-wrapper"></a>
 
 ## Try it without signing in (simulate mode)

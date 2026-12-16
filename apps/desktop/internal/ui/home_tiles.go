@@ -983,7 +983,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 	if withCardMotion && !inArtistLayer {
 		cardAttrs = append(cardAttrs, a.hitMotion(0))
 	}
-	card := ui.Row().Key(key).Style(cardAttrs...)
+	card := ui.Row().Key(key).Style(cardAttrs...).Group()
 	focusRingWhen(card, radiusTile, func() bool {
 		if !isSelected() {
 			return false
@@ -1040,6 +1040,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 		})
 
+		a.playerSearch(h)
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revJobStatus.Get()

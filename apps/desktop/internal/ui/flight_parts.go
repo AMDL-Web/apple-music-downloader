@@ -30,9 +30,7 @@ func (a *App) flyEdge(el ui.Element) {
 // flyPanel shows the album page's opaque lower panel as this frame of a
 // flight has it: its top, a sharp edge, flies from the top of the list
 // under the page (flyEdge), or, with none, rises with the page; its ground
-// turns opaque early, over that list, before its rows show (flyRows), and
-// turns from the screens' to its own, so that it does not show as a layer
-// of its own while it fades.
+// changes color with the page, and covers that list as the rows appear.
 func (a *App) flyPanel(el ui.Element) {
 	a.ensureSignals()
 	c := ui.Current()
@@ -78,9 +76,39 @@ func (a *App) flyPanel(el ui.Element) {
 	)
 }
 
-// groundShown is how much of the lower panel's ground shows (cross): all of
-// it once the panel is half in, as the screen under it starts to thin out.
-func (f *flight) groundShown() float32 { return unit(2 * f.cross()) }
+// The queue's filters can sit above the moving edge for part of the
+// flight. Keep them hidden until the edge passes, then reveal them once.
+// Otherwise a sliver of the selected tab flashes above the track list.
+func (a *App) flyQueueToolbar(el ui.Element) {
+	f := &a.fly
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		if f.moving && f.blendQueue() {
+			return 1 - smoothstep(.3, .6, f.cross())
+		}
+		return 1
+	}))
+}
+
+func (f *flight) blendQueue() bool {
+	return f.under == ScreenQueue && !f.still && !f.grow
+}
+
+// Crossfade the queue and track list together. Making the ground opaque
+// before the tracks start to appear leaves both lists blank at midpoint.
+func (f *flight) groundShown() float32 {
+	if f.blendQueue() {
+		return smoothstep(.18, .72, f.cross())
+	}
+	return unit(2 * f.cross())
+}
+
+func (f *flight) rowsShown() float32 {
+	if f.blendQueue() {
+		return smoothstep(.28, .82, f.cross())
+	}
+	return unit(2*f.cross() - 1)
+}
 
 // flightBlurRadius returns the blur radius for a fading flight element at
 // opacity op, collapsing sub-0.05 DIP tails to 0 so landing frames avoid an
@@ -99,9 +127,7 @@ func flightBlurRadius(op float32) float64 {
 	return float64(r)
 }
 
-// flyRows shows el, the rows in the album page's lower panel, as this frame
-// of a flight has it: fading in over the panel's ground once that is whole
-// (groundShown), so no row is drawn over the screen under the page.
+// flyRows keeps the blur and opacity of the track list in step.
 func (a *App) flyRows(el ui.Element) {
 	a.ensureSignals()
 	f := &a.fly
@@ -111,13 +137,13 @@ func (a *App) flyRows(el ui.Element) {
 			return a.lateShown()
 		}
 		if f.moving {
-			return unit(2*f.cross() - 1)
+			return f.rowsShown()
 		}
 		return 1
 	})).Blur(func() float64 {
 		_ = a.sig.fly.Get()
 		if f.moving && !f.growing() && !f.still && !f.grow {
-			return flightBlurRadius(unit(2*f.cross() - 1))
+			return flightBlurRadius(f.rowsShown())
 		}
 		return 0
 	})

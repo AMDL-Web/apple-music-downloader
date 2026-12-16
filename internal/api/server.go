@@ -72,6 +72,8 @@ type Deps struct {
 	// Upgrades hosts optional post-backend major-upgrade migration tools
 	// (/api/v1/system/upgrades*). Optional: nil answers an empty list.
 	Upgrades UpgradeService
+	// Player serves browser Wasm playback over /api/v1/player/*. Optional.
+	Player PlayerService
 	// Themes persists synced custom themes and uploaded wallpaper assets
 	// (/api/v1/themes*). Optional: nil answers 503 feature_unavailable.
 	Themes ThemesService
@@ -112,6 +114,7 @@ type Server struct {
 	ruleSampleStore   RuleSampleStore
 	restart           func()
 	upgrades          UpgradeService
+	player            PlayerService
 	themes            ThemesService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
@@ -172,6 +175,7 @@ func New(deps Deps) (*Server, error) {
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks, rules: deps.Rules,
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
+		player:          deps.Player,
 		themes:          deps.Themes,
 		storageProbeSem: make(chan struct{}, 1),
 		mediaCDNOpt:     newMediaCDNOptimizer(),
@@ -284,6 +288,14 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/artists/{artist_id}/albums", h(s.artistAlbums)},
 		{http.MethodGet, "/api/v1/albums/{album_id}", h(s.getAlbum)},
 		{http.MethodGet, "/api/v1/playlists/{playlist_id}", h(s.getPlaylist)},
+		{http.MethodPost, "/api/v1/player/resolve", h(s.resolvePlayer)},
+		{http.MethodGet, "/api/v1/player/audio/{token}", h(s.playerAudio)},
+		{http.MethodGet, "/api/v1/player/proxy/{token}", h(s.playerProxy)},
+		{http.MethodGet, "/api/v1/player/songs/{song_id}/lyrics", h(s.playerLyrics)},
+		{http.MethodGet, "/api/v1/player/songs/{song_id}/credits", h(s.playerSongCredits)},
+		{http.MethodGet, "/api/v1/player/songs/{song_id}/motion", h(s.playerSongMotion)},
+		{http.MethodPost, "/api/v1/player/activity", h(s.recordPlayerActivity)},
+		{http.MethodDelete, "/api/v1/player/activity", h(s.revokePlayerActivity)},
 		// Records. The literal segments (summary, add, reset, check, pending)
 		// are more specific than {kind}.
 		{http.MethodGet, "/api/v1/library/summary", h(s.librarySummary)},

@@ -187,7 +187,7 @@ var settingsNav = [][]settingsPage{
 		{"library_sync", locales.SettingsNavLibrarySync, icSync}, {"hooks", locales.SettingsNavHooks, icLink}, {"logging", locales.SettingsNavLogging, icClock},
 		{"server", locales.SettingsNavServer, icServer}, {"migrations", locales.SettingsNavMigrations, icBolt},
 	},
-	{{"connection", locales.SettingsNavConnection, icLaptop}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
+	{{"connection", locales.SettingsNavConnection, icLaptop}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"playback", locales.PlayerTitle, icNote}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
 }
 
 var themeNames = []string{"system", "light", "dark"}
@@ -313,7 +313,7 @@ func (a *App) settings() {
 						ui.Text(locales.SettingsNavThisApp()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Padding(0, 10, 4, 10))
 					}
 					for _, p := range group {
-						if a.BrowserConsole && p.id == "updates" {
+						if a.BrowserConsole && p.id == "updates" || p.id == "playback" && a.Player == nil {
 							continue
 						}
 						a.settingsNavItem(pageSel, p)
@@ -519,6 +519,10 @@ func (a *App) settingsSections(width func() float32) {
 				a.settingsSection(page, func() { a.connectionSettings() })
 			case "appearance":
 				a.settingsSection(page, func() { a.appearanceSettings() })
+			case "playback":
+				if a.Player != nil {
+					a.settingsSection(page, a.playerSettings)
+				}
 			case "updates":
 				if !a.BrowserConsole {
 					a.settingsSection(page, func() { a.updatesSettings() })

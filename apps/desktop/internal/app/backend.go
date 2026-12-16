@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/client"
 	"amdl/internal/local"
@@ -117,6 +118,9 @@ func startOrAttach(b local.Backend) (*ownBackend, local.Runtime, error) {
 func (a *App) startLocal(gen int, old *ownBackend) {
 	a.starting = true
 	b := a.localBackend()
+	lib := &listening.Library{Log: a.log}
+	b.AttachLocal = lib.Attach
+	a.player.library = lib
 	go func() {
 		if old != nil {
 			a.stopBackend(old)
@@ -164,6 +168,14 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 	a.store.Connect(c)
 	// A key saved for a restart applies at once on the backend this app runs.
 	a.store.AutoRestart = own != nil
+	if a.view != nil && a.view.Player != nil {
+		if own != nil {
+			a.view.Player.RemoteSource.Set(false)
+			a.view.Player.Available.Set(true)
+		} else {
+			a.attachRemotePlayer(c, false)
+		}
+	}
 	if own == nil {
 		go a.watchShared(gen, b, shared.URL)
 	}
@@ -265,4 +277,10 @@ func (a *App) Shared() string {
 		return ""
 	}
 	return fmt.Sprintf("PID %d · amdl %s", a.shared.PID, a.shared.Version)
+}
+
+func (a *App) onRemoteConnected() {
+	if c := a.store.Client(); c != nil {
+		a.attachRemotePlayer(c, true)
+	}
 }

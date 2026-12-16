@@ -611,15 +611,18 @@ func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) 
 
 // toggle is a switch in the design's look.
 func toggle(key string, on *ui.Signal[bool], name string) ui.Element {
+	// Move the thumb in paint space. Animating Left forces layout and
+	// rounds the slowing thumb to whole pixels before its final step.
+	slide := ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseInOut}
 	trackCol := ui.AnimateColorTo(func() style.Color {
 		if on.Get() {
 			return adaptiveInk.Accent
 		}
 		return adaptiveInk.Track
-	}, ui.Snappy)
+	}, slide)
 	knobX := ui.AnimateTo(func() float32 {
-		return pick[float32](on.Get(), 16, 2)
-	}, ui.Snappy)
+		return pick[float32](on.Get(), 14, 0)
+	}, slide)
 	sw := ui.SwitchBase(on).Key(key).Label(name).Style(
 		style.Width(34), style.Height(20), style.Radius(radiusFull),
 		style.Background(trackCol.Get), style.Cursor(style.CursorPointer),
@@ -629,7 +632,7 @@ func toggle(key string, on *ui.Signal[bool], name string) ui.Element {
 			style.Width(16), style.Height(16),
 			style.Radius(radiusFull), style.Background(style.RGB(255, 255, 255)),
 			style.Position(style.Absolute), style.Top(2),
-			style.Left(func() style.Length { return style.Px(knobX.Get()) }),
+			style.Left(2), style.X(knobX.Get),
 		)
 	})
 	return sw

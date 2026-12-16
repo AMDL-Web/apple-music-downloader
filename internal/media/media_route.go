@@ -33,6 +33,16 @@ func (d *Downloader) SetMediaCDNSelector(selector MediaCDNSelector) {
 	d.routes = &mediaRoutes{selector: selector}
 }
 
+// NewPlaybackTransport follows the same live route as downloads. A session
+// outlives individual transfers, so read the selection on each request.
+// Reading it neither starts a speed test nor counts a download.
+func (d *Downloader) NewPlaybackTransport() *cdnhttp.EdgeTransport {
+	if d.routes == nil || d.routes.selector == nil {
+		return nil // let the SDK use its normal transport
+	}
+	return newMediaTransport(d.cfg.Download.MaxParallelDownloads, d.routes.selector.CurrentMediaCDNRoute).edge
+}
+
 func (d *Downloader) audioPlaylistClient() *http.Client {
 	if d.routes == nil || d.cfg.Simulate.Enabled {
 		return d.http

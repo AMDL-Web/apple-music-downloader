@@ -36,6 +36,7 @@ type Manifest struct {
 	LoaderFile    string `json:"loader_file"`
 	BootJSFile    string `json:"boot_js_file"`
 	BootCSSFile   string `json:"boot_css_file"`
+	WorkletJSFile string `json:"worklet_js_file,omitempty"`
 	IconFile      string `json:"icon_file,omitempty"`
 }
 
@@ -79,6 +80,9 @@ func (m Manifest) Validate(dir string) error {
 	if m.WASMBrotli != "" && !isSafeAssetName(m.WASMBrotli) {
 		return fmt.Errorf("invalid wasm_brotli_file %q", m.WASMBrotli)
 	}
+	if m.WorkletJSFile != "" && !isSafeAssetName(m.WorkletJSFile) {
+		return fmt.Errorf("invalid worklet_js_file %q", m.WorkletJSFile)
+	}
 	if m.IconFile != "" && !isSafeAssetName(m.IconFile) {
 		return fmt.Errorf("invalid icon_file %q", m.IconFile)
 	}
@@ -86,6 +90,9 @@ func (m Manifest) Validate(dir string) error {
 		return nil
 	}
 	files := []string{"index.html", m.WASMGzipFile, m.LoaderFile, m.BootJSFile, m.BootCSSFile}
+	if m.WorkletJSFile != "" {
+		files = append(files, m.WorkletJSFile)
+	}
 	if m.WASMBrotli != "" {
 		files = append(files, m.WASMBrotli)
 	}

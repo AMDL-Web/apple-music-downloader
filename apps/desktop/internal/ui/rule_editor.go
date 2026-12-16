@@ -532,7 +532,7 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 					if c.Preferences().ReduceMotion {
 						return style.Attr{}
 					}
-					return a.scaledAttr(stageBlurEnterFadeAttr, stageSwitchEnterTransition, style.Enter(fadePresenceGone), style.Exit(searchExitBlur))
+					return a.scaledAttr(stageBlurEnterFadeAttr, stageSwitchEnterTransition, fadeEnter, style.Exit(searchExitBlur))
 				}))
 			}
 		}

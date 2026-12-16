@@ -253,7 +253,7 @@ func (a *App) View() {
 		return max(0, winSize.Get().Width-sw)
 	}
 
-	root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
 	a.linkTarget(root)
 	a.bindOrderRoot(root)
 	a.bindQueueRoot(root)
@@ -261,7 +261,8 @@ func (a *App) View() {
 
 	root.Children(func() {
 		a.wallpaperLayer()
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		page := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Align(s.Stretch))
+		page.Children(func() {
 			a.sidebar(vib, side)
 			main := ui.Box().Style(
 				s.Grow(1), s.Shrink(1), s.MinWidth(0),
@@ -337,6 +338,7 @@ func (a *App) View() {
 		})
 		a.codecDragGhost()
 		a.queueDragGhost()
+		a.playerOverlay(page)
 	})
 	a.deleteDialog()
 	a.removeDialog()
@@ -386,7 +388,7 @@ func (a *App) shortcuts() {
 	ui.Shortcut(ui.Cmd, ui.Key3, k.library)
 	ui.Shortcut(ui.Cmd, ui.KeyComma, k.settings)
 	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM, k.tune)
-	ui.Show(func() bool { return a.sig.screen.Get() == ScreenAlbum }, func() {
+	ui.Show(func() bool { return a.sig.screen.Get() == ScreenAlbum && !a.playerExpanded() }, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
 			if a.tune.rec.viewing {
 				a.exitMotionPlayback()
@@ -395,7 +397,7 @@ func (a *App) shortcuts() {
 			a.Back()
 		})
 	})
-	ui.Show(func() bool { return a.sig.screen.Get() == ScreenHome }, func() {
+	ui.Show(func() bool { return a.sig.screen.Get() == ScreenHome && !a.playerExpanded() }, func() {
 		a.homeKeys()
 	})
 }
@@ -437,13 +439,11 @@ func (a *App) titleBar(sidebar, page func() bool) {
 	).DragWindow().Children(func() {
 		// Back and the page's buttons come and go with the page, Back
 		// naming where it went.
-		ui.Show(func() bool {
+		album := func() bool {
 			_ = a.sig.fly.Get()
-			if !page() {
-				return false
-			}
-			return a.sig.screen.Get() == ScreenAlbum || a.fly.moving
-		}, func() {
+			return page() && (a.sig.screen.Get() == ScreenAlbum || a.fly.moving)
+		}
+		ui.Show(album, func() {
 			type backKey struct {
 				in   bool
 				text string
@@ -465,7 +465,11 @@ func (a *App) titleBar(sidebar, page func() bool) {
 					}
 				})
 			})
-			ui.Spacer()
+		})
+		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.Center)).Children(func() {
+			a.playerTitleSlot(sidebar, page)
+		})
+		ui.Show(album, func() {
 			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
 			a.flyFadeClear(acts)
 			acts.Children(func() {

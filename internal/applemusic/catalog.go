@@ -15,7 +15,9 @@ import (
 	"amdl/internal/limits"
 	"amdl/internal/usertoken"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 const (
@@ -51,7 +53,24 @@ type CatalogClient struct {
 
 	// cache deduplicates and bounds process-wide catalog metadata reads
 	// (songs, albums, artists, motion artwork, search, ISRC).
-	cache *catalogCache
+	cache         *catalogCache
+	playbackHints *playback.HintStore
+}
+
+// WithPlaybackHints shares only the public catalog facts already in a
+// response with the embedded player. It never resolves or prepares a song.
+func WithPlaybackHints(hints *playback.HintStore) CatalogOption {
+	return func(o *catalogOptions) { o.playbackHints = hints }
+}
+
+func (c *CatalogClient) notePlayback(storefront string, songs ...Song) {
+	if c.playbackHints == nil {
+		return
+	}
+	for i := range songs {
+		s := amsdk.CatalogSong(songs[i])
+		c.playbackHints.Note(storefront, s.CatalogID, s.Hints)
+	}
 }
 
 // NewCatalogClient builds the client. It does no I/O; run RunTokenRefresher for
@@ -87,6 +106,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		gate:             gate,
 		retryDelay:       defaultRetryDelay,
 		cache:            newCatalogCache(),
+		playbackHints:    options.playbackHints,
 	}
 	c.api = ampapi.NewClient(ampapi.Config{
 		HTTPClient: &http.Client{
@@ -232,6 +252,7 @@ func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string)
 			if err != nil {
 				return Song{}, cleanAMPAPIError(err)
 			}
+			c.notePlayback(storefront, song)
 			return song, nil
 		})
 	}
@@ -265,6 +286,7 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 				chunkErr = cleanAMPAPIError(err)
 				return fetched, wrapBatchError(chunkErr)
 			}
+			c.notePlayback(storefront, songs...)
 			for _, song := range songs {
 				fetched[c.catalogKey("song", storefront, song.ID)] = song
 			}
@@ -296,6 +318,7 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 			if err != nil {
 				return Collection{}, cleanAMPAPIError(err)
 			}
+			c.notePlayback(storefront, col.Tracks...)
 			return col, nil
 		})
 	}
@@ -319,6 +342,7 @@ func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids 
 		albums, err := c.api.AlbumsBatch(fetchCtx, storefront, catalogIDs(missing))
 		fetched := make(map[catalogCacheKey]any, len(albums))
 		for id, album := range albums {
+			c.notePlayback(storefront, album.Tracks...)
 			fetched[c.catalogKey("album", storefront, id)] = album
 		}
 		return fetched, wrapBatchError(cleanAMPAPIError(err))
@@ -360,6 +384,7 @@ func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserT
 	if err != nil {
 		return Collection{}, cleanAMPAPIError(err)
 	}
+	c.notePlayback(storefront, col.Tracks...)
 	return col, nil
 }
 

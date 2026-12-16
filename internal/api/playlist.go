@@ -61,9 +61,11 @@ func newPlaylistResponse(storefront, id string, playlist applemusic.Collection) 
 		resp.DiscCount = 1
 	}
 	for i, song := range playlist.Tracks {
+		art, colors := song.DisplayArtwork()
 		resp.Tracks = append(resp.Tracks, albumTrack{
 			ID: song.ID, URL: hitURL(applemusic.TypeSong, storefront, song.ID, song.URL),
 			DiscNumber: 1, TrackNumber: i + 1, Name: song.Name, ArtistName: song.ArtistName,
+			AlbumName: song.AlbumName, ArtworkURL: art, ArtworkBgColor: colors.BgColor,
 			DurationMS: song.DurationInMillis, ContentRating: song.ContentRating,
 			AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits, HasLyrics: song.HasLyrics,
 		})

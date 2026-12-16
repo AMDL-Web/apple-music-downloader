@@ -1,0 +1,124 @@
+//go:build !js
+
+package ui
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+)
+
+func TestNowPlayingCreditsOpenExactCatalogPagesInSongStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var searches atomic.Int32
+	check := func(r *http.Request) {
+		if sf := r.URL.Query().Get("storefront"); sf != "jp" {
+			t.Errorf("%s opened in %q", r.URL.Path, sf)
+		}
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/search": func(w http.ResponseWriter, r *http.Request) {
+			searches.Add(1)
+			testkit.Reply(w, http.StatusOK, client.SearchResult{})
+		},
+		"GET /api/v1/artists/573943518/albums": func(w http.ResponseWriter, r *http.Request) {
+			check(r)
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{Storefront: "jp", Artist: client.SearchHit{ID: "573943518", Name: "LiSA", Type: "artist"}})
+		},
+		"GET /api/v1/albums/1538286722": func(w http.ResponseWriter, r *http.Request) {
+			check(r)
+			testkit.Reply(w, http.StatusOK, client.Album{Storefront: "jp", ID: "1538286722", Title: "LEO-NiNE"})
+		},
+	})
+	a.Store.Search.Term = "previous search"
+	p := NewPlayback(true)
+	p.Available.Set(true)
+	a.Player = p
+	// The same name belongs to more than one artist. Never reuse the last search hit.
+	a.Store.Search.Artist.Artist = client.SearchHit{ID: "1102652880", Type: "artist", Name: "LiSA"}
+	track := listening.Track{ID: "101", Title: "Track", Artist: "LiSA", Album: "LEO-NiNE", ArtistID: "573943518", AlbumID: "1538286722", Storefront: "jp"}
+	p.Begin([]listening.Track{track}, listening.Start{})
+	p.Update(listening.Status{ID: track.ID, Playing: true, Position: 12 * time.Second})
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	open := func(label string) {
+		t.Helper()
+		if err := tt.Click(locales.PlayerNow()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if p.expanded.Peek() || !p.Playing() || p.State.Peek().Position != 12*time.Second {
+			t.Fatalf("link interrupted playback: %+v", p.State.Peek())
+		}
+	}
+	open(track.Artist)
+	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != track.ArtistID {
+		t.Fatalf("wrong artist %s", a.Store.Search.Artist.ID)
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	tt.Frame()
+	open(track.Album)
+	if a.Screen != ScreenAlbum || a.Store.Search.Album.ID != track.AlbumID {
+		t.Fatalf("wrong album %s", a.Store.Search.Album.ID)
+	}
+	run(func() bool { return a.Store.Search.Album.Status == store.SearchReady })
+	if searches.Load() != 0 || a.Store.Search.Term != "previous search" {
+		t.Fatal("player navigation replaced the existing search")
+	}
+}
+
+func TestNowPlayingRejectsLateSongCredits(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	p.Available.Set(true)
+	a.Player = p
+	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"motion_artwork_enabled": false}}
+	started := make(chan context.Context, 1)
+	p.SongCredits = func(ctx context.Context, track listening.Track) listening.Track {
+		started <- ctx
+		<-ctx.Done()
+		track.AlbumID = "444"
+		return track
+	}
+	p.Begin([]listening.Track{{ID: "101", Title: "First", Album: "No ID", Storefront: "jp"}, {ID: "102", Title: "Second", Album: "New", Artist: "New artist", ArtistID: "200", AlbumID: "333", Storefront: "us"}}, listening.Start{})
+	p.expanded.Set(true)
+	tt := stillTester(a.View, 1100, 720)
+	defer tt.Close()
+	tt.Frame()
+	var first context.Context
+	select {
+	case first = <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cover opt-out suppressed link lookup")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleLink, "No ID"); ok {
+		t.Fatal("unknown album linked by name")
+	}
+	p.Update(listening.Status{Index: 1, ID: "102"})
+	tt.Frame()
+	if first.Err() == nil {
+		t.Fatal("skip did not cancel the old song lookup")
+	}
+	tt.Advance(time.Second)
+	if _, ok := tt.AccessByRole(ui.RoleLink, "New"); !ok {
+		t.Fatal("a late response replaced the current album")
+	}
+}

@@ -279,7 +279,7 @@ func libraryAlbum(h client.SearchHit, t client.AppleLibraryTracks) client.Album 
 	}
 	for i, it := range t.Items {
 		a.Tracks = append(a.Tracks, client.AlbumTrack{ID: cmp.Or(it.CatalogID, it.SongID), URL: it.URL, DiscNumber: 1, TrackNumber: i + 1,
-			Name: it.Name, ArtistName: it.ArtistName, DurationMS: it.DurationMS})
+			Name: it.Name, ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS})
 	}
 	return a
 }

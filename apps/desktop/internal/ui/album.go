@@ -894,7 +894,7 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 			style.When(hoverableMemo.Get, style.Hover(style.Background(adaptiveInk.Fg.Alpha(0.055)))),
 		).Group()
 		row.Children(func() {
-			mono(strconv.Itoa(initial.TrackNumber), 12).Style(
+			n := mono(strconv.Itoa(initial.TrackNumber), 12).Style(
 				style.TextColor(func() style.Color {
 					if doneNumMemo.Get() {
 						return adaptiveInk.Muted
@@ -903,6 +903,7 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				}),
 				style.Width(trackNumber), style.TextAlign(style.End),
 			)
+			a.playerNumber(n, initial.ID, trackIdx, "")
 			trackNamesColoredFn(titleMemo.Get, initial.ContentRating == "explicit", subTextMemo.Get, func() style.Color {
 				switch subColMemo.Get() {
 				case 1:

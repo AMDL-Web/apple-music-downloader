@@ -267,8 +267,6 @@ func (a *App) albumScreen(_ float32) {
 	).Label(locales.AlbumTracksLabel())
 	a.flyPanel(lower)
 	lower.Children(func() {
-		// The rows come and go once the panel's ground is whole
-		// (flyRows), so it never stands empty over the screen under it.
 		rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
 		a.flyRows(rows)
 		rows.Children(func() {
@@ -567,7 +565,7 @@ func (a *App) pageHead(l heroLayout, p *store.AlbumPage, j *store.Job, pal Palet
 		it = firstWithSpec(j)
 	}
 	if it != nil {
-		h.quality, h.hi = format.LongQuality(it.Codec, it.BitDepth, it.SampleRate), isHiRes(format.Quality(it.Codec, it.BitDepth, it.SampleRate, 0))
+		h.quality, h.hi = qualitySpec(it.Codec, it.BitDepth, it.SampleRate)
 	} else if hints := qualityHints(f.traits); len(hints) > 0 {
 		h.quality, h.hi, h.hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
@@ -939,6 +937,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 			})
 		})
 	}
+	a.playerCollection(live)
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := p.ID != "" && a.waited(starting, since)

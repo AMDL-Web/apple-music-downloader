@@ -97,6 +97,7 @@ type App struct {
 	shell      *shell.Shell
 	updater    *updater.Updater
 	view       *appui.App
+	player     playerHost
 
 	// panelH is the height in DIPs the panel last fitted its content to,
 	// which the next one opens at, or 0 before the first.
@@ -255,6 +256,7 @@ func (a *App) initView() error {
 		motionDir = filepath.Join(dirs.Cache, "motion")
 	}
 	a.view.Motion = motion.New(a.postNoSync, motionDir, a.log)
+	a.initPlayer()
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	deps := setup.SystemDeps()
 	deps.Diagnose = func(ctx context.Context, address string) setup.Server {
@@ -466,6 +468,7 @@ func (a *App) ready() {
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
 	})
+	a.updatePlayer()
 	if !a.pendingUpgrade {
 		a.connect()
 	}
@@ -843,6 +846,7 @@ func (a *App) showWindow() {
 // connect follows the backend the settings name, starting the embedded one
 // in standalone mode.
 func (a *App) connect() {
+	a.disconnectPlayer()
 	a.gen++
 	gen := a.gen
 	a.startErr = ""
@@ -861,6 +865,7 @@ func (a *App) connect() {
 			return
 		}
 		a.store.Connect(c)
+		a.onRemoteConnected()
 	case mode.Standalone:
 		a.startLocal(gen, old)
 	default:
@@ -875,6 +880,7 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	a.disconnectPlayer()
 	if a.quitCh != nil {
 		close(a.quitCh)
 	}

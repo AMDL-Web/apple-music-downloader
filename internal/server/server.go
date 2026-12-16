@@ -27,6 +27,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
+	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -40,10 +41,27 @@ import (
 	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
 	"amdl/internal/wasmconsole"
+	"amdl/internal/webplayer"
 	"amdl/internal/wrapper"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
+
+// LocalLibrary borrows the embedded backend's services. None of these
+// capabilities adds a route to the HTTP service.
+type LocalLibrary struct {
+	Store                *db.Store
+	Pool                 *wrapper.Client
+	Song                 func(context.Context, string, string) (ampapi.Song, error)
+	SongMotion           func(context.Context, string, string) (string, error)
+	Hints                *playback.HintStore
+	NewPlaybackTransport func() *cdnhttp.EdgeTransport
+}
+
+// AttachLocal returns a release function called before the backend closes.
+type AttachLocal func(LocalLibrary) func()
 
 // Options are what Run needs from its caller.
 type Options struct {
@@ -94,7 +112,8 @@ type Options struct {
 	// is ready to serve and nil as soon as shutdown starts (before HTTP drain).
 	// Requests sent to that handler share the server's base context, EndStreams
 	// hook, and graceful drain budget with TCP requests.
-	OnHandler func(http.Handler)
+	OnHandler   func(http.Handler)
+	AttachLocal AttachLocal
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -247,10 +266,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	keysDir := filepath.Join(filepath.Dir(cfg.Database.Path), "keys")
 	proxyFn := func() string { return cfgStore.Get().Catalog.Proxy }
+	hints := playback.NewHintStore()
 	catalog := applemusic.NewCatalogClient(
 		cfg.Catalog,
 		logSystem.Logger.With("component", "catalog"),
 		applemusic.WithProxy(proxyFn),
+		applemusic.WithPlaybackHints(hints),
 	)
 	nativeHTTP := applemusic.NewProxyHTTPClient(max(cfg.Catalog.MaxParallelRequests, 16), proxyFn)
 	sharedAMP := ampapi.NewClient(ampapi.Config{
@@ -411,6 +432,22 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if wasmMgr != nil {
 		wasmSvc = wasmMgr
 	}
+	var songMotionFn func(context.Context, string, string) (string, error)
+	webPlayer := webplayer.New(webplayer.Config{
+		Store: store,
+		Pool:  wrapperClient,
+		Song:  catalog.SongMetadata,
+		SongMotion: func(ctx context.Context, storefront, id string) (string, error) {
+			if songMotionFn == nil {
+				return "", nil
+			}
+			return songMotionFn(ctx, storefront, id)
+		},
+		Hints:                hints,
+		NewPlaybackTransport: downloader.NewPlaybackTransport,
+		Logger:               logSystem.Logger.With("component", "http"),
+	})
+	defer webPlayer.Close()
 	themesDir := filepath.Join(filepath.Dir(cfg.Database.Path), "themes")
 	themesStore, err := themes.NewStore(themesDir)
 	if err != nil {
@@ -425,6 +462,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor, Rules: rulesManager,
 		Upgrades:          upgradeManager,
+		Player:            webPlayer,
 		Themes:            themesStore,
 		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
@@ -437,6 +475,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("build api server: %w", err)
 	}
+	songMotionFn = apiServer.SongMotion
 	downloader.SetMediaCDNSelector(apiServer)
 	routes := apiServer.Routes()
 	httpServer := &http.Server{
@@ -479,6 +518,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		opts.OnHandler(inproc)
 	}
+	var detach func()
+	if opts.AttachLocal != nil {
+		detach = opts.AttachLocal(LocalLibrary{
+			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
+			Hints: hints, NewPlaybackTransport: downloader.NewPlaybackTransport,
+		})
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	// Warm the scraped web-player JWT asynchronously after the HTTP listener is
@@ -505,6 +551,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		runErr = fmt.Errorf("http server: %w", err)
 	}
 
+	if detach != nil {
+		detach()
+	}
 	var httpShutdown interface {
 		Shutdown(context.Context) error
 	} = httpServer
