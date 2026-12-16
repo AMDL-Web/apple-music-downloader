@@ -87,6 +87,11 @@ func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
 		return "Atmos"
 	case "ac3":
 		return "Dolby Digital"
+	case "aac-classic":
+		if bitrate > 0 {
+			return fmt.Sprintf("AAC Classic %d", bitrate/1000)
+		}
+		return "AAC Classic"
 	case "he":
 		if bitrate > 0 {
 			return fmt.Sprintf("HE-AAC %d", bitrate/1000)

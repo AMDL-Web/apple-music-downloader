@@ -17,14 +17,26 @@ import (
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
-// selectedMediaInfo is the subset of playback.EnhancedSelection the AMDL
-// transfer and tagging stages consume.
+// classicMediaInfo carries the verified Classic .m4p asset metadata and
+// account-derived AES-128 audio key for non-fragmented Classic downloads.
+type classicMediaInfo struct {
+	flavor     string
+	fileSize   int64
+	md5        string
+	chunks     *amclassic.ChunksInfo
+	audioKey   amclassic.TrackKey
+	sampleRate int
+}
+
+// selectedMediaInfo is the subset of playback.EnhancedSelection (or a Classic
+// .m4p selection) that AMDL's transfer and tagging stages consume.
 type selectedMediaInfo struct {
 	MediaURI   string
 	Keys       []string
@@ -32,6 +44,7 @@ type selectedMediaInfo struct {
 	BitDepth   int
 	SampleRate int
 	Bandwidth  int
+	Classic    *classicMediaInfo
 }
 
 type codecNotFoundError struct {
@@ -74,7 +87,11 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 		"attempt": item.Attempt, "max_attempts": item.MaxAttempts,
 	})})
 
-	return selectedDownloadMedia{info: info, songID: song.ID, estimatedBytes: estimatedMediaBytes(song.DurationInMillis, info.Bandwidth)}, nil
+	estimated := estimatedMediaBytes(song.DurationInMillis, info.Bandwidth)
+	if info.Classic != nil && info.Classic.fileSize > 0 {
+		estimated = info.Classic.fileSize
+	}
+	return selectedDownloadMedia{info: info, songID: song.ID, estimatedBytes: estimated}, nil
 }
 
 // Inventory and downloads share the same request gate, configured ceilings
@@ -110,6 +127,12 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 }
 
 func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
+	if codec == "aac-classic" {
+		if d.cfg.Simulate.Enabled {
+			return selectedMediaInfo{CodecID: "classic-hq", Bandwidth: 256_000, SampleRate: 44100}, nil
+		}
+		return d.selectClassicAudioStream(ctx, storefront, song, codec)
+	}
 	opts := d.enhancedOptions(storefront, song, codec)
 	if d.cfg.Simulate.Enabled {
 		// Simulation reads real playlists but never needs WebPlayback or a
@@ -132,6 +155,14 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 			}
 			err = playback.ErrNoEnhancedHLS
 		}
+		if codec == "aac" && !d.cfg.Simulate.Enabled && d.wrapper != nil &&
+			(errors.Is(err, amhls.ErrCodecNotFound) || errors.Is(err, playback.ErrNoEnhancedHLS)) {
+			if classicInfo, cerr := d.selectClassicAudioStream(ctx, storefront, song, codec); cerr == nil {
+				return classicInfo, nil
+			} else if !isClassicUnavailableFallbackErr(cerr) {
+				return selectedMediaInfo{}, cerr
+			}
+		}
 		if errors.Is(err, amhls.ErrCodecNotFound) {
 			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
 		}
@@ -152,6 +183,92 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 
 type webPlaybackVariantResolver interface {
 	WebPlaybackVariants(context.Context, string) ([]amhls.AudioVariant, error)
+}
+
+type classicDispatchResolver interface {
+	ClassicDispatch(context.Context, string) (*amcore.ClassicDispatch, error)
+}
+
+func classicCodecID(asset amclassic.ClassicAsset) string {
+	flavor := strings.ToLower(strings.TrimSpace(asset.Flavor))
+	if flavor == "" {
+		return "classic-aac"
+	}
+	return "classic-" + flavor
+}
+
+func isClassicUnavailableFallbackErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var nf codecNotFoundError
+	return errors.As(err, &nf) ||
+		errors.Is(err, amcore.ErrNoClassicAssets) ||
+		errors.Is(err, amclassic.ErrNoAudioAssets) ||
+		errors.Is(err, wrapper.ErrNoToken) ||
+		errors.Is(err, wrapper.ErrUnavailable) ||
+		errors.Is(err, wrapper.ErrAccountNotFound)
+}
+
+func (d *Downloader) selectClassicAudioStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
+	if d.wrapper == nil {
+		return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
+	}
+	resolver, ok := d.wrapper.(classicDispatchResolver)
+	if !ok {
+		return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
+	}
+	disp, err := resolver.ClassicDispatch(amcore.WithRegion(ctx, storefront), song.ID)
+	if err != nil {
+		if errors.Is(err, amcore.ErrNoClassicAssets) {
+			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
+		}
+		return selectedMediaInfo{}, err
+	}
+	if disp == nil || len(disp.Assets) == 0 {
+		return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
+	}
+	ordered, err := amclassic.OrderClassicAudioAssets(disp.Assets, 0)
+	if err != nil {
+		if errors.Is(err, amclassic.ErrNoAudioAssets) {
+			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
+		}
+		return selectedMediaInfo{}, err
+	}
+	var lastErr error
+	for _, asset := range ordered {
+		if err := ctx.Err(); err != nil {
+			return selectedMediaInfo{}, err
+		}
+		keys, kerr := disp.DeriveKeys(asset, false)
+		if kerr != nil {
+			lastErr = kerr
+			continue
+		}
+		audioKey, hasAudio := keys["audio"]
+		if !hasAudio {
+			lastErr = errors.New("classic asset missing audio track key")
+			continue
+		}
+		return selectedMediaInfo{
+			MediaURI:   asset.URL,
+			CodecID:    classicCodecID(asset),
+			SampleRate: asset.SampleRate(),
+			Bandwidth:  asset.BitRate(),
+			Classic: &classicMediaInfo{
+				flavor:     asset.Flavor,
+				fileSize:   asset.FileSize,
+				md5:        asset.MD5,
+				chunks:     asset.Chunks,
+				audioKey:   audioKey,
+				sampleRate: asset.SampleRate(),
+			},
+		}, nil
+	}
+	if lastErr != nil {
+		return selectedMediaInfo{}, fmt.Errorf("derive %s key: %w", codec, lastErr)
+	}
+	return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
 }
 
 // acquirePermitSpan takes a permit from sem, calling onWait and emitting a
@@ -236,11 +353,14 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
 			estimatedBytes: selected.estimatedBytes,
 			songID:         selected.songID, keys: selected.info.Keys, keyWait: keys,
-			reserve: selected.reserve,
+			reserve: selected.reserve, classic: selected.info.Classic,
 		}, onProgress)
 	}()
 	if err != nil {
 		dlSpan.End("err", err.Error())
+		if ctx.Err() == nil && selected.info.Classic != nil && d.wrapper != nil {
+			d.wrapper.InvalidateM3U8(amcore.WithRegion(ctx, d.storefront), selected.songID)
+		}
 		pressure.returnPermits(releaseDownload, releaseInFlight)
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
 	}
@@ -468,7 +588,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		defer releaseDecrypt()
 		return backend.decrypt(ctx, decryptRequest{
 			codec: codec, songID: song.ID, input: input, size: inputSize, staged: staged, keys: selected.info.Keys,
-			reserve: selected.reserve,
+			reserve: selected.reserve, classic: selected.info.Classic,
 		}, decryptHooks{
 			ready: func() { set(domain.ItemDecrypting, "decrypting", nil) },
 			// The decrypt meter tracks encrypted bytes consumed; the total

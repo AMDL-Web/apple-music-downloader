@@ -160,9 +160,10 @@ type Client struct {
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
 	localAccountsFn     func() []amcore.AccountInfo
-	nativeM3U8Fn        func(ctx context.Context, adamID string) (string, error)
-	nativeWebPlaybackFn func(ctx context.Context, adamID string) ([]amhls.AudioVariant, error)
-	nativeKeyFn         func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
+	nativeM3U8Fn            func(ctx context.Context, adamID string) (string, error)
+	nativeWebPlaybackFn     func(ctx context.Context, adamID string) ([]amhls.AudioVariant, error)
+	nativeClassicDispatchFn func(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error)
+	nativeKeyFn             func(ctx context.Context, adamID, keyURI string) (SampleDecrypter, error)
 	nativeLyricsFn      func(ctx context.Context, adamID string, opts amcore.LyricsOptions) (string, error)
 	nowFn               func() time.Time
 }
@@ -1436,6 +1437,36 @@ func (c *Client) WebPlaybackVariants(ctx context.Context, adamID string) ([]amhl
 		return nil, mapError(err)
 	}
 	return variants, nil
+}
+
+// ClassicDispatch resolves Classic non-fragmented assets (.m4p/.m4v) and their
+// account-bound key derivation context for adamID via the local native manager.
+// Remote-only wrapper routes return nil, nil without masking local account errors.
+func (c *Client) ClassicDispatch(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error) {
+	if c == nil {
+		return nil, ErrUnavailable
+	}
+	if c.nativeClassicDispatchFn == nil && c.mgr == nil {
+		return nil, nil
+	}
+	if c.nativeClassicDispatchFn == nil {
+		if _, ok := c.routeRemote(ctx); ok {
+			return nil, nil
+		}
+	}
+	var (
+		disp *amcore.ClassicDispatch
+		err  error
+	)
+	if c.nativeClassicDispatchFn != nil {
+		disp, err = c.nativeClassicDispatchFn(ctx, adamID)
+	} else {
+		disp, err = c.mgr.ClassicDispatch(ctx, adamID)
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return disp, nil
 }
 
 // InvalidateM3U8 evicts cached master HLS playlist URLs for adamID.
