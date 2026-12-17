@@ -870,6 +870,7 @@ func (a *App) connect() {
 		}
 		a.store.Connect(c)
 		a.onRemoteConnected()
+		a.onFontPackConnected()
 	case mode.Standalone:
 		a.startLocal(gen, old)
 	default:
