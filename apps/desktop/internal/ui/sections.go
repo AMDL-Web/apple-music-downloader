@@ -105,13 +105,13 @@ func (a *App) sectionFields(id string) {
 				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad))
 				return
 			}
-			card().Style(style.Gap(12)).Children(func() {
-				pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
+			skeletonCard().Style(style.Gap(12)).Children(func() {
+				pulse := skeletonPulse()
 				for i := range min(len(fields), 6) {
 					ui.Box().Key(i).Style(
 						style.Height(14), style.Width(style.Percent(float32(40+9*(i%3)))),
 						style.Radius(radiusInner), style.Background(adaptiveInk.Track),
-						ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
+						pulse,
 					)
 				}
 			})

@@ -37,22 +37,42 @@ func (a *App) flyPanel(el ui.Element) {
 	c := ui.Current()
 	f := &a.fly
 	el.Style(
-		style.Background(func() style.Color {
+		style.Dynamic(func() style.Attr {
 			_ = a.sig.fly.Get()
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			if !f.moving || f.growing() {
-				return detailGround()
+				return style.Background(detailGround())
 			}
 			dark := a.isDark(c)
 			if ThemeHasWallpaper(a.activeThemeDef()) {
-				// Ease the translucent detail glass smoothly across the screen
-				// handoff so shared-stage wallpaper flights never flash opaque
-				// ground or pop a separate frosted box.
-				return resolveColorFor(c, detailGround(), dark).Alpha(smoothstep(0.15, 0.85, f.cross()))
+				panelOp := f.wallpaperPanelShown()
+				if panelOp <= 0.001 {
+					return style.Background(style.Transparent)
+				}
+				dg := resolveColorFor(c, detailGround(), dark)
+				if panelOp >= 0.999 || f.still {
+					return style.Background(dg.Alpha(panelOp))
+				}
+				// Soften the translucent glass top edge with a collapsing mist
+				// gradient during flight so no razor-sharp horizontal cut slices
+				// across the wallpaper or flying cover (works identically on
+				// native and Wasm with zero offscreen blur vignette).
+				topOp := panelOp * panelOp * panelOp
+				featherEnd := (1 - panelOp) * 0.28
+				return style.Of(
+					style.Background(style.Transparent),
+					ui.GradientFill(ui.LinearGradient{
+						From:  dg.Alpha(topOp),
+						To:    dg.Alpha(panelOp),
+						Angle: 180,
+						Start: 0,
+						End:   featherEnd,
+					}),
+				)
 			}
 			shown := f.groundShown(false)
-			return mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark).Alpha(shown)
+			return style.Background(mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark).Alpha(shown))
 		}),
 		style.BorderColor(func() style.Color {
 			_ = a.sig.fly.Get()
@@ -61,7 +81,10 @@ func (a *App) flyPanel(el ui.Element) {
 			if !f.moving || f.growing() {
 				return adaptiveInk.Line
 			}
-			shown := f.groundShown(ThemeHasWallpaper(a.activeThemeDef()))
+			if ThemeHasWallpaper(a.activeThemeDef()) {
+				return adaptiveInk.Line.Alpha(smoothstep(0.60, 0.98, f.wallpaperPanelShown()))
+			}
+			shown := f.groundShown(false)
 			return adaptiveInk.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined)))
 		}),
 		ui.LivePose(func() style.Transform {
@@ -124,7 +147,28 @@ func (f *flight) groundShown(wallpaper bool) float32 {
 	return unit(2 * f.cross())
 }
 
+// wallpaperPanelShown eases the album lower glass panel cohesively with the
+// album hero over a shared wallpaper stage:
+//   - Opening: blooms across q in [0.24, 0.92] (~175 ms, strictly after the
+//     outgoing screen clears at cross=0.5 / q=0.225) instead of slamming in
+//     while the cover is still crossing the seam.
+//   - Closing: dissolves immediately from q=0.98 alongside the hero and
+//     finishes by q=0.42 (before the returning screen fades in at q=0.41)
+//     instead of hanging frozen after the hero disappears.
+func (f *flight) wallpaperPanelShown() float32 {
+	if f.out {
+		return smoothstep(0.42, 0.98, f.q)
+	}
+	return smoothstep(0.24, 0.92, f.q)
+}
+
 func (f *flight) rowsShown(wallpaper bool) float32 {
+	if wallpaper {
+		if f.out {
+			return smoothstep(0.56, 0.98, f.q)
+		}
+		return smoothstep(0.32, 0.95, f.q)
+	}
 	if f.blendQueue(wallpaper) {
 		return smoothstep(.28, .82, f.cross())
 	}
