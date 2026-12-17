@@ -56,10 +56,10 @@ type WSDialer func(ctx context.Context, url string, onMessage func([]byte), onCl
 // Wisp v1 WebSocket connection, reconnecting automatically on URL change or
 // transport closure.
 type WispClient struct {
-	urlFn      func() string
-	dialWS     WSDialer
-	idleDelay  time.Duration
-	hsTimeout  time.Duration
+	urlFn     func() string
+	dialWS    WSDialer
+	idleDelay time.Duration
+	hsTimeout time.Duration
 
 	mu      sync.Mutex
 	session *wispSession
