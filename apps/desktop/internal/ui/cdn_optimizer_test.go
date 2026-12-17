@@ -29,7 +29,7 @@ func TestMediaCDNAutoStatusPreservesManualField(t *testing.T) {
 	}
 	tt := stillTester(func() {
 		ui.Column().Style(style.Width(680)).Children(func() {
-			for _, f := range fieldsOf("jobs") {
+			for _, f := range fieldsOf("network") {
 				if f.key == mediaCDNAutoKey || f.key == mediaCDNConfigKey {
 					a.fieldRow(f)
 				}
@@ -371,7 +371,7 @@ func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
 	}
 
 	var networkFields []*configField
-	for _, f := range fieldsOf("jobs") {
+	for _, f := range fieldsOf("network") {
 		if f.key == mediaCDNConfigKey || f.key == "catalog.proxy" {
 			networkFields = append(networkFields, f)
 		}

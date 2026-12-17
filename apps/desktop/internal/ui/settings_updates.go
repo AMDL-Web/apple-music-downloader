@@ -17,7 +17,6 @@ import (
 // install controls, and the user's automatic update preferences.
 func (a *App) updatesSettings() {
 	c := ui.Current()
-	u := a.Updater
 	type updateCardKey struct {
 		hasUpdater bool
 		version    string
@@ -35,7 +34,7 @@ func (a *App) updatesSettings() {
 		installed  string
 		errMsg     string
 	}
-	ui.Column().Key("update-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Background(adaptiveInk.Raise)).Children(func() {
+	settingsCard().Key("update-row").Style(style.Padding(0), style.Gap(0)).Children(func() {
 		ui.DynamicOn(func() updateCardKey {
 			_ = a.sig.revUpdater.Get()
 			_ = a.sig.appRuntime.Get()
@@ -121,8 +120,8 @@ func (a *App) updatesSettings() {
 	ui.Show(func() bool { return skippedVer() != "" }, func() {
 		lastSkipped := ui.Untrack(skippedVer)
 		ui.Row().Key("update-skipped").Style(
-			style.Padding(10, 16), style.Gap(12), style.Radius(radiusControl),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
+			style.Padding(10, padCard), style.Gap(12), style.Radius(radiusTile),
+			style.Background(adaptiveInk.Raise), style.Align(style.Center),
 			a.revealMotion(),
 		).Children(func() {
 			ui.Text(func() string {
@@ -141,6 +140,11 @@ func (a *App) updatesSettings() {
 		})
 	})
 
+	settingsGroup("update-preferences", a.updatePreferences)
+}
+
+func (a *App) updatePreferences() {
+	u := a.Updater
 	autoCheckSig := ui.NewSignal(a.Settings.AutoCheckUpdates)
 	ui.Watch(func() bool {
 		_ = a.sig.appRuntime.Get()
@@ -148,7 +152,7 @@ func (a *App) updatesSettings() {
 	}, func(v, _ bool) {
 		autoCheckSig.Set(v)
 	})
-	settingRow("auto-check-updates", autoCheckSig,
+	settingsSwitch("auto-check-updates", autoCheckSig,
 		locales.UpdatesAutoCheckTitle(),
 		locales.UpdatesAutoCheckHelp()).OnChange(func() {
 		on := autoCheckSig.Peek()
@@ -175,7 +179,7 @@ func (a *App) updatesSettings() {
 	if u != nil && !u.CanInstall && !u.Demo {
 		downloadHelp = locales.UpdatesAutoDownloadUnavailableHelp()
 	}
-	settingRowDisabled("auto-download-updates", autoDownloadSig,
+	settingsSwitchDisabled("auto-download-updates", autoDownloadSig,
 		locales.UpdatesAutoDownloadTitle(), downloadHelp, downloadOff).OnChange(func() {
 		on := autoDownloadSig.Peek()
 		next := a.Settings
@@ -192,7 +196,7 @@ func (a *App) updatesSettings() {
 	}, func(v, _ bool) {
 		preSig.Set(v)
 	})
-	settingRow("include-prereleases", preSig,
+	settingsSwitch("include-prereleases", preSig,
 		locales.UpdatesPrereleasesTitle(),
 		locales.UpdatesPrereleasesHelp()).OnChange(func() {
 		on := preSig.Peek()

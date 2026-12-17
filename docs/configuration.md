@@ -187,8 +187,9 @@ and a `PUT` sending that redacted URL back keeps the saved credentials.
 
 ### Media CDN auto-pick
 
-Enable **Auto-select media CDN** in **Settings → Jobs → Network** to let the
-backend choose a route for new audio transfers. The runtime setting
+Enable **Auto-select media CDN** in **Settings → Network** in the desktop app
+or its WebAssembly version. In the classic Console, use **Settings → Jobs →
+Network**. The backend chooses a route for new audio transfers. The runtime setting
 `download.media_cdn_auto` defaults to `false`. In the Console, click **Save**
 to start. The backend also tests once at startup if the switch is on. A
 full test can use **hundreds of MiB**. Simulation suspends automatic tests.

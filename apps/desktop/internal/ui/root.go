@@ -284,6 +284,12 @@ func (a *App) View() {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
 					if ThemeHasWallpaper(a.activeThemeDef()) {
+						// Settings places its headings and index directly over
+						// the artwork. Tint the entire pane, including the title
+						// bar, so there's no seam above the scroll area.
+						if a.sig.screen.Get() == ScreenSettings {
+							return adaptiveInk.Ground.Alpha(0.48)
+						}
 						return s.Transparent
 					}
 					return adaptiveInk.Ground

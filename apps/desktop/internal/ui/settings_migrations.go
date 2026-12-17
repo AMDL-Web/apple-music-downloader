@@ -23,10 +23,7 @@ func (a *App) migrationsSettings() {
 	ui.Column().Style(style.Gap(12)).Children(func() {
 		ui.Text(locales.SettingsMigrationsSub()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 
-		card().Key("settings-migrations-card").Style(
-			style.Padding(0), style.Gap(0), style.Overflow(style.Clip),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-		).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+		settingsGroup("settings-migrations-card", func() {
 			a.migrationSettingsRow(client.UpgradeToolFaststartM4A)
 			a.migrationSettingsRow(client.UpgradeToolALACToFLAC)
 		})
@@ -42,7 +39,7 @@ func (a *App) migrationSettingsRow(toolID string) {
 	}
 
 	ui.Row().Key("settings-migration-"+toolID).Style(
-		style.MinHeight(68), style.Padding(14, 16), style.Gap(14), style.Align(style.Center),
+		style.MinHeight(60), style.Padding(10, 0), style.Gap(14), style.Align(style.Center),
 	).Children(func() {
 		ui.DynamicOn(func() string {
 			_ = a.sig.revServer.Get()

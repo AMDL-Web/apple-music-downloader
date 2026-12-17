@@ -16,6 +16,7 @@ import (
 
 type themeEditorState struct {
 	open            bool
+	creating        bool // opened from New instead of Customize
 	editingExisting bool
 	draft           themes.Theme
 	previewSide     string // "dark" or "light"
@@ -217,16 +218,17 @@ func (a *App) openThemeEditor(base *themes.Theme, asNew bool, c *ui.Context) {
 	if asNew || themes.IsBuiltin(src.ID) {
 		ed.editingExisting = false
 		src.ID = a.nextCustomThemeID(src.ID)
-		if themes.IsBuiltin(base.ID) && !asNew {
-			src.Name = src.Name + " Custom"
-		} else if asNew {
-			src.Name = "My Theme"
+		if asNew {
+			src.Name = locales.SettingsThemeNew()
+		} else {
+			src.Name += " · " + locales.SettingsThemeCustomBadge()
 		}
 	} else {
 		ed.editingExisting = true
 	}
 	ed.draft = src
 	ed.open = true
+	ed.creating = asNew
 	ed.showAdvanced = false
 	ed.statusMsg = ""
 	ed.statusErr = false
@@ -305,14 +307,26 @@ func slugifyThemeID(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// themeSettingsBlock renders the theme preset gallery, system day/night
-// pairing, JSON share/import actions, and the in-place live Theme Studio.
+// Selection changes only update the highlights and picker values. Keep
+// focus and menus mounted until the list of available themes changes.
+func (a *App) themeListKey() string {
+	_ = a.sig.revThemes.Get()
+	if a.Store == nil || len(a.Store.Themes.Custom) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, ct := range a.Store.Themes.Custom {
+		fmt.Fprintf(&b, "%s:%d;", ct.ID, ct.UpdatedAt.UnixNano())
+	}
+	return b.String()
+}
+
 func (a *App) themeSettingsBlock() {
 	c := ui.Current()
 	ed := a.ensureThemeEditor()
 
 	// Header row: label + compact right-aligned status feedback (zero height jump).
-	ui.Column().Style(style.Gap(10)).Children(func() {
+	ui.Column().Style(style.Gap(10), style.Padding(12, 0)).Children(func() {
 		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Text(locales.SettingsThemePresetLabel()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
 			ui.DynamicOn(func() struct {
@@ -348,26 +362,22 @@ func (a *App) themeSettingsBlock() {
 				if st.err {
 					col = adaptiveInk.Bad
 				}
-				ui.Text(st.msg).Style(style.FontSize(11.5), style.TextColor(col), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(st.msg).Tooltip(st.msg).Style(style.FontSize(12), style.TextColor(col), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 			})
 		})
 
 		// Live-rendered theme preset + custom gallery cards. Key only on the
 		// custom theme list revision (never on dark/light or active selection)
 		// so Dark <-> Light flips and preset clicks rebuild 0 nodes.
-		ui.DynamicOn(func() string {
-			_ = a.sig.revThemes.Get()
-			if a.Store == nil || len(a.Store.Themes.Custom) == 0 {
-				return ""
-			}
-			var b strings.Builder
-			for _, ct := range a.Store.Themes.Custom {
-				fmt.Fprintf(&b, "%s:%d;", ct.ID, ct.UpdatedAt.UnixNano())
-			}
-			return b.String()
-		}, func(_ string) {
+		ui.DynamicOn(a.themeListKey, func(_ string) {
 			list := a.allThemes()
-			ui.Row().Style(style.Wrap(true), style.Gap(10)).Children(func() {
+			// Balance rows so a narrow window does not strand one preset.
+			const gap = 10
+			ui.Box().Style(style.Columns(func() style.TrackList {
+				fit := max(1, int(a.settingsWidth()-2*padCard+gap)/(134+gap))
+				rows := (len(list) + fit - 1) / fit
+				return style.Repeat((len(list)+rows-1)/rows, style.Fr(1))
+			}), style.Gap(gap)).Children(func() {
 				for i := range list {
 					th := list[i]
 					a.themePresetCard(&th, c)
@@ -377,17 +387,34 @@ func (a *App) themeSettingsBlock() {
 
 		// Weak action strip merged onto one clean row below the gallery.
 		ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
-			button(buttonPlain, locales.SettingsThemeCustomize(), icPalette).OnClick(func() {
-				if ed.open {
-					a.closeThemeEditor()
-					return
-				}
-				sel := a.activeThemeSelection()
-				a.openThemeEditor(a.themeByID(sel.ThemeID), false, c)
-			})
-			button(buttonPlain, locales.SettingsThemeNew(), icPlus).OnClick(func() {
-				a.openThemeEditor(BuiltinThemeByID("default"), true, c)
-			})
+			// Preserve both hit targets while the active action becomes
+			// Cancel. The other action must not silently replace this draft.
+			open := func() bool {
+				_ = a.sig.revThemeDraft.Get()
+				return ed.open
+			}
+			editorButton := func(label string, icon *ui.SVG, create bool) {
+				ui.DynamicOn(open, func(editing bool) {
+					text, glyph := label, icon
+					cancel := editing && ed.creating == create
+					if cancel {
+						text, glyph = locales.ActionCancel(), icCross
+					}
+					buttonRooms(buttonPlain, text, glyph, editing && !cancel, label, locales.ActionCancel()).OnClick(func() {
+						if cancel {
+							a.closeThemeEditor()
+							return
+						}
+						base := BuiltinThemeByID("default")
+						if !create {
+							base = a.themeByID(a.activeThemeSelection().ThemeID)
+						}
+						a.openThemeEditor(base, create, c)
+					})
+				})
+			}
+			editorButton(locales.SettingsThemeCustomize(), icPalette, false)
+			editorButton(locales.SettingsThemeNew(), icPlus, true)
 			button(buttonGhost, locales.SettingsThemeCopyJSON(), icCopy).OnClick(func() {
 				th := a.activeThemeDef()
 				if th == nil {
@@ -404,28 +431,32 @@ func (a *App) themeSettingsBlock() {
 				ed.statusErr = false
 				bumpSignal(a.sig.revThemeDraft)
 			})
-			button(buttonGhost, locales.SettingsThemeImportJSON(), icLink).OnClick(func() {
+			button(buttonGhost, locales.SettingsThemeImportJSON(), icLink).Disabled(open).OnClick(func() {
 				a.importThemeFromClipboard(c)
 			})
 		})
 
-		// Optional Day/Night pairing when Appearance == System.
-		ui.Show(func() bool {
-			_ = a.sig.revSettingsForm.Get()
-			_ = a.sig.appRuntime.Get()
-			return a.effectiveTheme() == "" || a.effectiveTheme() == "system"
-		}, func() {
-			a.themePairingRow()
-		})
+	})
+	// Optional Day/Night pairing when Appearance == System.
+	ui.Show(func() bool {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.effectiveTheme() == "" || a.effectiveTheme() == "system"
+	}, func() {
+		ui.Column().Style(a.revealMotion()).Children(a.themePairingRow)
+	})
+}
 
-		// In-place live Theme Studio editor.
-		ui.Show(func() bool {
-			_ = a.sig.revThemeDraft.Get()
-			return ed.open
-		}, func() {
-			ui.Column().Style(a.revealMotion()).Children(func() {
-				a.themeStudio(c)
-			})
+func (a *App) themeEditorSection() {
+	c := ui.Current()
+	ed := a.ensureThemeEditor()
+	// In-place live Theme Studio editor.
+	ui.Show(func() bool {
+		_ = a.sig.revThemeDraft.Get()
+		return ed.open
+	}, func() {
+		ui.Column().Style(a.revealMotion()).Children(func() {
+			a.themeStudio(c)
 		})
 	})
 }
@@ -444,15 +475,10 @@ func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 		return PreviewTheme(&themeCopy, a.isDark(c), c.Preferences().Accent)
 	})
 
-	card := ui.ButtonBase().Key("theme-card-"+id).Label(themeCopy.Name).Style(
-		style.Width(148),
+	card := ui.ButtonBase().Key("theme-card-"+id).Label(themeCopy.Name).Tooltip(themeCopy.Name).Checked(isActive.Get).Style(
+		style.MinWidth(0),
 		style.Radius(radiusControl),
-		style.BorderWidth(func() float32 {
-			if isActive.Get() {
-				return 1.5
-			}
-			return 1
-		}),
+		style.BorderWidth(1.5),
 		style.BorderColor(func() style.Color {
 			if isActive.Get() {
 				return adaptiveInk.Accent
@@ -551,9 +577,9 @@ func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 			style.BorderWidth(1, 0, 0, 0),
 			style.BorderColor(adaptiveInk.Line),
 		).Children(func() {
-			ui.Text(themeCopy.Name).Style(
+			ui.Text(themeCopy.Name).TooltipTruncated().Style(
 				style.FontSize(12), style.FontWeight(600),
-				style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"),
+				style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"),
 			)
 			ui.Show(isActive.Get, func() {
 				ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
@@ -567,106 +593,54 @@ func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 }
 
 func (a *App) themePairingRow() {
-	ui.DynamicOn(func() struct {
-		rev     uint64
-		lightID string
-		darkID  string
-	} {
-		_ = a.sig.revThemes.Get()
-		sel := a.activeThemeSelection()
-		var rev uint64
-		if a.Store != nil {
-			rev = a.Store.Themes.Rev
-		}
-		return struct {
-			rev     uint64
-			lightID string
-			darkID  string
-		}{rev: rev, lightID: sel.LightThemeID, darkID: sel.DarkThemeID}
-	}, func(st struct {
-		rev     uint64
-		lightID string
-		darkID  string
-	}) {
+	ui.DynamicOn(a.themeListKey, func(_ string) {
 		list := a.allThemes()
-		type opt struct {
-			id    string
-			label string
+		names := map[string]int{}
+		for _, th := range list {
+			names[th.Name]++
 		}
-		opts := make([]opt, 0, len(list)+1)
-		opts = append(opts, opt{id: "", label: locales.SettingsThemePairingFollow()})
-		for _, t := range list {
-			opts = append(opts, opt{id: t.ID, label: t.Name})
-		}
-		labelFor := func(id string) string {
-			for _, o := range opts {
-				if o.id == id {
-					return o.label
-				}
+		opts := []settingsChoice{{"", locales.SettingsThemePairingFollow()}}
+		for _, th := range list {
+			name := th.Name
+			if names[name] > 1 {
+				name += " · " + th.ID
 			}
-			return locales.SettingsThemePairingFollow()
+			opts = append(opts, settingsChoice{th.ID, name})
 		}
-		picker := func(key, title, curID string, onPick func(id string)) {
-			curSig := ui.NewSignal(labelFor(curID))
+		picker := func(key, title string, dark bool) {
+			read := func() string {
+				_ = a.sig.revThemes.Get()
+				sel := a.activeThemeSelection()
+				return pick(dark, sel.DarkThemeID, sel.LightThemeID)
+			}
+			cur := ui.NewSignal(ui.Untrack(read))
+			ui.Watch(read, func(v, _ string) { cur.Set(v) })
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-				sel := ui.SelectBase(curSig)
-				trigger := sel.Trigger.Key(key).Label(title).Style(
-					style.Width(156), style.Height(30), style.Padding(0, 10), style.Gap(6),
-					style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
-					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-					style.Align(style.Center), style.Justify(style.SpaceBetween),
-					style.Cursor(style.CursorPointer),
-				)
-				trigger.Children(func() {
-					ui.Text(curSig).Style(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-					ui.Icon(icChevron).Style(style.FontSize(11), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-				})
-				sel.Popup(func(panel ui.Element) {
-					panel.Style(
-						style.MinWidth(164), style.Padding(padControl), style.Gap(1),
-						style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
-						style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-						style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
-					)
-					for _, o := range opts {
-						item := o
-						styleSelectItem(sel.Item(item.label), item.label, func() bool { return curSig.Get() == item.label })
+				settingsSelect(key, title, settingsChoiceWidth, cur, opts).OnChange(func() {
+					if a.Store == nil {
+						return
 					}
-				})
-				trigger.OnChange(func() {
-					chosen := curSig.Peek()
-					for _, o := range opts {
-						if o.label == chosen {
-							onPick(o.id)
-							break
-						}
+					next := a.activeThemeSelection()
+					if dark {
+						next.DarkThemeID = cur.Peek()
+					} else {
+						next.LightThemeID = cur.Peek()
 					}
+					a.Store.SetActiveTheme(next)
 				})
 			})
 		}
-
-		ui.Row().Style(
-			style.Padding(10, 14), style.Gap(14), style.Wrap(true),
-			style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-			style.Align(style.Center), style.Justify(style.SpaceBetween),
-		).Children(func() {
-			ui.Text(locales.SettingsThemePairingTitle()).Style(style.FontSize(12.5), style.FontWeight(600))
-			ui.Row().Style(style.Gap(14), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				picker("pair-light", locales.SettingsThemePairingLight(), st.lightID, func(id string) {
-					if a.Store != nil {
-						next := a.activeThemeSelection()
-						next.LightThemeID = id
-						a.Store.SetActiveTheme(next)
-					}
-				})
-				picker("pair-dark", locales.SettingsThemePairingDark(), st.darkID, func(id string) {
-					if a.Store != nil {
-						next := a.activeThemeSelection()
-						next.DarkThemeID = id
-						a.Store.SetActiveTheme(next)
-					}
-				})
+		ui.Box().Style(style.Padding(8, 0), style.Gap(12), style.Align(style.Center), style.Columns(func() style.TrackList {
+			if a.settingsWidth() < 704 {
+				return style.Tracks(style.Fr(1))
+			}
+			return style.Tracks(style.Fr(1), style.FitContent())
+		})).Children(func() {
+			ui.Text(locales.SettingsThemePairingTitle()).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
+			ui.Row().Style(style.Gap(16), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				picker("pair-light", locales.SettingsThemePairingLight(), false)
+				picker("pair-dark", locales.SettingsThemePairingDark(), true)
 			})
 		})
 	})
@@ -679,11 +653,7 @@ func (a *App) themeStudio(c *ui.Context) {
 		bumpSignal(a.sig.revThemeDraft)
 	}
 
-	ui.Column().Style(
-		style.Padding(padCard), style.Gap(14),
-		style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-	).Children(func() {
+	settingsCard().Style(style.Gap(14)).Children(func() {
 		// Studio Header: Name input + Dark/Light editing switch + live WCAG contrast + Save/Cancel.
 		ui.Row().Style(style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			nameIn := field("theme-studio-name", ed.nameSig, locales.SettingsThemeNamePlaceholder(), false)
@@ -692,10 +662,10 @@ func (a *App) themeStudio(c *ui.Context) {
 				ed.draft.Name = ed.nameSig.Peek()
 			})
 
-			sideTrack, _ := segmented("theme-studio-side", ed.sideSig, []string{
+			sideTrack := settingsSegments("theme-studio-side", ed.sideSig, []string{
 				locales.SettingsThemeEditDark(),
 				locales.SettingsThemeEditLight(),
-			}, nil)
+			})
 			sideTrack.OnChange(func() {
 				if ed.sideSig.Peek() == 1 {
 					ed.previewSide = "light"
@@ -728,78 +698,51 @@ func (a *App) themeStudio(c *ui.Context) {
 			}))
 		})
 
-		// Core 6 colors section.
-		ui.Column().Style(style.Gap(8)).Children(func() {
-			label(locales.SettingsThemeCoreColors())
-			ui.Row().Style(style.Wrap(true), style.Gap(10)).Children(func() {
-				colorRow := func(key, title string, sig *ui.Signal[style.Color], apply func(hex string)) {
-					ui.Row().Key(key).Style(
-						style.MinWidth(210), style.Grow(1), style.Basis(210),
-						style.Padding(6, 10), style.Gap(8),
-						style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-						style.Align(style.Center),
-					).Children(func() {
-						ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(500), style.Grow(1), style.SingleLine(true))
-						ui.Text(func() string { return FormatHex(sig.Get()) }).Style(monoStyle(11), style.TextColor(adaptiveInk.Faint))
-						ui.ColorWell(sig).Label(title).OnChange(func() {
-							apply(FormatHex(sig.Peek()))
-							notifyDraft()
-						})
-					})
-				}
-
+		// Basic and advanced colors use the same grid. A change of window
+		// width only changes its tracks; open wells keep their identity.
+		colorGrid := func(rows func()) {
+			ui.Box().Style(style.Columns(func() style.TrackList {
+				cols := min(3, max(1, int(a.settingsWidth()-2*padCard+24)/244))
+				return style.Repeat(cols, style.Fr(1))
+			}), style.GapX(24), style.GapY(8)).Children(rows)
+		}
+		colorRow := func(key, title string, sig *ui.Signal[style.Color], apply func(hex string)) {
+			ui.Row().Key(key).Style(style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(title).TooltipTruncated().Style(style.FontSize(12.5), style.FontWeight(500), style.Grow(1),
+					style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(func() string { return FormatHex(sig.Get()) }).Style(monoStyle(11), style.TextColor(adaptiveInk.Muted))
+				ui.ColorWell(sig).Label(title).OnChange(func() {
+					apply(FormatHex(sig.Peek()))
+					notifyDraft()
+				})
+			})
+		}
+		ui.Column().Style(style.Gap(10)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				settingsHeading(locales.SettingsThemeCoreColors()).Style(style.Grow(1))
+				title := locales.SettingsThemeFollowOSAccent()
+				ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+				toggle("theme-system-accent", ed.osAccentSig, title).OnChange(func() {
+					if ed.osAccentSig.Peek() {
+						ed.activeColors().Accent = "system"
+						if acc := ui.Untrack(func() style.Color { return c.Preferences().Accent }); acc.IsSet() {
+							ed.colAccent.Set(acc.Alpha(1))
+						}
+					} else {
+						ed.activeColors().Accent = FormatHex(ed.colAccent.Peek())
+					}
+					notifyDraft()
+				})
+			})
+			colorGrid(func() {
 				colorRow("c-ground", locales.SettingsThemeColorCanvas(), ed.colGround, func(h string) { ed.activeColors().Ground = h })
 				colorRow("c-surface", locales.SettingsThemeColorCards(), ed.colSurface, func(h string) { ed.activeColors().Surface = h })
 				colorRow("c-fg", locales.SettingsThemeColorText(), ed.colFg, func(h string) { ed.activeColors().Fg = h })
 				colorRow("c-muted", locales.SettingsThemeColorMuted(), ed.colMuted, func(h string) { ed.activeColors().Muted = h })
-
-				// Accent row with optional "Follow OS" chip.
-				ui.Row().Key("c-accent").Style(
-					style.MinWidth(210), style.Grow(1), style.Basis(210),
-					style.Padding(6, 10), style.Gap(6),
-					style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-					style.Align(style.Center),
-				).Children(func() {
-					ui.Text(locales.SettingsThemeColorAccent()).Style(style.FontSize(12.5), style.FontWeight(500), style.Grow(1), style.SingleLine(true))
-					osBtn := ui.ButtonBase().Key("accent-os-chip").Label(locales.SettingsThemeFollowOSAccent()).Style(
-						style.Height(22), style.Padding(0, 7), style.Radius(radiusInner),
-						style.Align(style.Center), style.Justify(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.Background(func() style.Color {
-							if ed.osAccentSig.Get() {
-								return adaptiveInk.Accent
-							}
-							return adaptiveInk.Track
-						}),
-					)
-					osBtn.OnClick(func() {
-						next := !ed.osAccentSig.Peek()
-						ed.osAccentSig.Set(next)
-						if next {
-							ed.activeColors().Accent = "system"
-							if acc := ui.Untrack(func() style.Color { return c.Preferences().Accent }); acc.IsSet() {
-								ed.colAccent.Set(acc.Alpha(1))
-							}
-						} else {
-							ed.activeColors().Accent = FormatHex(ed.colAccent.Peek())
-						}
-						notifyDraft()
-					})
-					osBtn.Children(func() {
-						ui.Text(locales.SettingsThemeFollowOSAccent()).Style(style.FontSize(10.5), style.FontWeight(600), style.SingleLine(true), style.TextColor(func() style.Color {
-							if ed.osAccentSig.Get() {
-								return adaptiveInk.AccentInk
-							}
-							return adaptiveInk.Muted
-						}))
-					})
-					ui.ColorWell(ed.colAccent).Label(locales.SettingsThemeColorAccent()).OnChange(func() {
-						ed.osAccentSig.Set(false)
-						ed.activeColors().Accent = FormatHex(ed.colAccent.Peek())
-						notifyDraft()
-					})
+				colorRow("c-accent", locales.SettingsThemeColorAccent(), ed.colAccent, func(h string) {
+					ed.osAccentSig.Set(false)
+					ed.activeColors().Accent = h
 				})
-
 				colorRow("c-pill", locales.SettingsThemeColorPill(), ed.colPill, func(h string) { ed.activeColors().Pill = h })
 			})
 		})
@@ -808,12 +751,12 @@ func (a *App) themeStudio(c *ui.Context) {
 		ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line))
 		ui.Column().Style(style.Gap(10)).Children(func() {
 			ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				ui.Text(locales.SettingsThemeBackground()).Style(style.FontSize(12.5), style.FontWeight(600), style.Grow(1))
-				bgTrack, _ := segmented("theme-bg-mode", ed.bgModeSig, []string{
+				ui.Text(locales.SettingsThemeBackground()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+				bgTrack := settingsSegments("theme-bg-mode", ed.bgModeSig, []string{
 					locales.SettingsThemeBgNone(),
 					locales.SettingsThemeBgImage(),
 					locales.SettingsThemeBgAlbum(),
-				}, nil)
+				})
 				bgTrack.OnChange(func() {
 					bg := ed.ensureBackground()
 					switch ed.bgModeSig.Peek() {
@@ -921,12 +864,12 @@ func (a *App) themeStudio(c *ui.Context) {
 
 			// Album ambient glow mode.
 			ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				ui.Text(locales.SettingsThemeGlow()).Style(style.FontSize(12.5), style.FontWeight(600), style.Grow(1))
-				glowTrack, _ := segmented("theme-glow-mode", ed.glowSig, []string{
+				ui.Text(locales.SettingsThemeGlow()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+				glowTrack := settingsSegments("theme-glow-mode", ed.glowSig, []string{
 					locales.SettingsThemeGlowAdaptive(),
 					locales.SettingsThemeGlowSubtle(),
 					locales.SettingsThemeGlowOff(),
-				}, nil)
+				})
 				glowTrack.OnChange(func() {
 					switch ed.glowSig.Peek() {
 					case 1:
@@ -943,59 +886,42 @@ func (a *App) themeStudio(c *ui.Context) {
 
 		// Advanced colors collapsible toggle.
 		ui.Box().Style(style.Height(1), style.Background(adaptiveInk.Line))
-		advBtn := ui.ButtonBase().Key("theme-adv-toggle").Label(locales.SettingsThemeAdvancedColors()).Style(
-			style.Padding(4, 0), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
+		advanced := func() bool {
+			_ = a.sig.revThemeDraft.Get()
+			return ed.showAdvanced
+		}
+		advBtn := ui.ButtonBase().Key("theme-adv-toggle").Label(locales.SettingsThemeAdvancedColors()).Expanded(advanced).Style(
+			style.Padding(4, 0), style.Gap(6), style.Justify(style.Start), style.Align(style.Center), style.Cursor(style.CursorPointer),
 		)
 		advBtn.OnClick(func() {
 			ed.showAdvanced = !ed.showAdvanced
 			notifyDraft()
 		})
 		advBtn.Children(func() {
-			ui.DynamicOn(func() bool {
-				_ = a.sig.revThemeDraft.Get()
-				return ed.showAdvanced
-			}, func(open bool) {
+			ui.DynamicOn(advanced, func(open bool) {
 				ic := icChevron
 				if open {
 					ic = icChevronUp
 				}
 				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
 			})
-			ui.Text(locales.SettingsThemeAdvancedColors()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
+			ui.Text(locales.SettingsThemeAdvancedColors()).Style(style.FontSize(13), style.FontWeight(600))
 		})
 
-		ui.Show(func() bool {
-			_ = a.sig.revThemeDraft.Get()
-			return ed.showAdvanced
-		}, func() {
+		ui.Show(advanced, func() {
 			ui.Column().Style(style.Gap(10), a.revealMotion()).Children(func() {
-				ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-					advColor := func(key, title string, sig *ui.Signal[style.Color], apply func(hex string)) {
-						ui.Row().Key(key).Style(
-							style.MinWidth(196), style.Grow(1), style.Basis(196),
-							style.Padding(5, 9), style.Gap(8),
-							style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-							style.Align(style.Center),
-						).Children(func() {
-							ui.Text(title).Style(style.FontSize(12), style.Grow(1), style.SingleLine(true))
-							ui.Text(func() string { return FormatHex(sig.Get()) }).Style(monoStyle(10.5), style.TextColor(adaptiveInk.Faint))
-							ui.ColorWell(sig).Label(title).OnChange(func() {
-								apply(FormatHex(sig.Peek()))
-								notifyDraft()
-							})
-						})
-					}
-					advColor("c-ink", locales.SettingsThemeColorInk(), ed.colInk, func(h string) { ed.activeColors().Ink = h })
-					advColor("c-surf-alt", locales.SettingsThemeColorSurfaceAlt(), ed.colSurfaceAlt, func(h string) { ed.activeColors().SurfaceAlt = h })
-					advColor("c-sidebar", locales.SettingsThemeColorSidebar(), ed.colSidebar, func(h string) { ed.activeColors().Sidebar = h })
-					advColor("c-line", locales.SettingsThemeColorLine(), ed.colLine, func(h string) { ed.activeColors().Line = h })
-					advColor("c-faint", locales.SettingsThemeColorFaint(), ed.colFaint, func(h string) { ed.activeColors().Faint = h })
-					advColor("c-ok", locales.SettingsThemeColorOK(), ed.colOK, func(h string) { ed.activeColors().OK = h })
-					advColor("c-warn", locales.SettingsThemeColorWarn(), ed.colWarn, func(h string) { ed.activeColors().Warn = h })
-					advColor("c-bad", locales.SettingsThemeColorBad(), ed.colBad, func(h string) { ed.activeColors().Bad = h })
-					advColor("c-skip", locales.SettingsThemeColorSkip(), ed.colSkip, func(h string) { ed.activeColors().Skip = h })
+				colorGrid(func() {
+					colorRow("c-ink", locales.SettingsThemeColorInk(), ed.colInk, func(h string) { ed.activeColors().Ink = h })
+					colorRow("c-surf-alt", locales.SettingsThemeColorSurfaceAlt(), ed.colSurfaceAlt, func(h string) { ed.activeColors().SurfaceAlt = h })
+					colorRow("c-sidebar", locales.SettingsThemeColorSidebar(), ed.colSidebar, func(h string) { ed.activeColors().Sidebar = h })
+					colorRow("c-line", locales.SettingsThemeColorLine(), ed.colLine, func(h string) { ed.activeColors().Line = h })
+					colorRow("c-faint", locales.SettingsThemeColorFaint(), ed.colFaint, func(h string) { ed.activeColors().Faint = h })
+					colorRow("c-ok", locales.SettingsThemeColorOK(), ed.colOK, func(h string) { ed.activeColors().OK = h })
+					colorRow("c-warn", locales.SettingsThemeColorWarn(), ed.colWarn, func(h string) { ed.activeColors().Warn = h })
+					colorRow("c-bad", locales.SettingsThemeColorBad(), ed.colBad, func(h string) { ed.activeColors().Bad = h })
+					colorRow("c-skip", locales.SettingsThemeColorSkip(), ed.colSkip, func(h string) { ed.activeColors().Skip = h })
 				})
-				settingRow("theme-unified-tiles", ed.unifiedTilesSig, locales.SettingsThemeUnifiedTiles(), "").OnChange(func() {
+				settingsSwitch("theme-unified-tiles", ed.unifiedTilesSig, locales.SettingsThemeUnifiedTiles(), "").OnChange(func() {
 					ed.activeColors().UnifiedTiles = ed.unifiedTilesSig.Peek()
 					notifyDraft()
 				})
@@ -1084,7 +1010,7 @@ func (a *App) saveThemeEditorDraft() {
 	draft.Version = themes.SchemaVersion
 	draft.Name = strings.TrimSpace(draft.Name)
 	if draft.Name == "" {
-		draft.Name = "Custom Theme"
+		draft.Name = locales.SettingsThemeNew()
 	}
 	if !ed.editingExisting {
 		draft.ID = a.nextCustomThemeID(draft.Name)
@@ -1117,20 +1043,20 @@ func (a *App) importThemeFromClipboard(c *ui.Context) {
 	}
 	raw := strings.TrimSpace(a.Act.ClipboardText())
 	if raw == "" {
-		ed.statusMsg = "Clipboard is empty"
+		ed.statusMsg = locales.SettingsThemeClipboardEmpty()
 		ed.statusErr = true
 		bumpSignal(a.sig.revThemeDraft)
 		return
 	}
 	var parsed themes.Theme
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		ed.statusMsg = "Invalid theme JSON"
+		ed.statusMsg = locales.SettingsThemeInvalidJSON()
 		ed.statusErr = true
 		bumpSignal(a.sig.revThemeDraft)
 		return
 	}
 	if parsed.Name == "" {
-		parsed.Name = "Imported Theme"
+		parsed.Name = locales.SettingsThemeImportedName()
 	}
 	if parsed.ID == "" || themes.IsBuiltin(parsed.ID) {
 		parsed.ID = a.nextCustomThemeID(parsed.Name)

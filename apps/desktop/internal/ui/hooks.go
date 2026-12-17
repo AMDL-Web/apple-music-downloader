@@ -127,7 +127,7 @@ func (a *App) hookList() {
 		})
 		// The master switch is the card's first row, as a section's own switch
 		// is among its fields (fieldRow).
-		ui.Column().Key("hook-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+		settingsGroup("hook-list", func() {
 			// Built from the right, so the switch, not its title, is what
 			// "Run hooks" names first.
 			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.MinHeight(54), style.Align(style.Center)).Children(func() {
@@ -680,7 +680,7 @@ func (a *App) hookForm(d *hookSheet) {
 					case len(f.Choices) > 0:
 						chSig := d.choiceSigs[f.Key]
 						ui.Row().Children(func() {
-							track, _ := segmented(key, chSig, f.Choices, nil)
+							track := settingsSegments(key, chSig, f.Choices)
 							track.OnChange(func() {
 								*d.choice[f.Key] = chSig.Peek()
 								a.Sync()

@@ -46,7 +46,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	}
 	sections := map[string]bool{}
 	for _, group := range settingsNav {
-		for _, p := range group {
+		for _, p := range group.pages {
 			sections[p.id] = true
 		}
 	}

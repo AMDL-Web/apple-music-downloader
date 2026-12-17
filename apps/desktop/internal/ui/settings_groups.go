@@ -1,9 +1,10 @@
 package ui
 
 import (
-	"amdl/apps/desktop/locales"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
 )
 
 func (a *App) controlOff(f *configField) func() bool {
@@ -15,8 +16,8 @@ func (a *App) controlOff(f *configField) func() bool {
 
 func (a *App) groupHeading(title string, fields []*configField) {
 	c := ui.Current()
-	ui.Row().Style(style.Gap(12), style.Padding(6, 0, 0, 0), style.Align(style.Center)).Children(func() {
-		label(title).Style(style.Grow(1))
+	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		settingsHeading(title).Style(style.Grow(1))
 		ui.Show(func() bool {
 			_ = a.sig.revConfig.Get()
 			for _, field := range fields {
@@ -42,67 +43,77 @@ func (a *App) outputSettings(group string, fields []*configField) {
 	if group == "Artwork" {
 		left, right = locales.FieldCoverSize(), locales.FieldCoverFormat()
 	}
-	const gap = 14
-	ui.DynamicOn(func() bool {
-		return a.pageWidth()-settingsNavWidth-2*settingsPad < 540
-	}, func(compact bool) {
-		width := pick[float32](compact, 136, 172)
+	const gap = 12
+	ui.DynamicOn(func() bool { return a.settingsWidth() < 640 }, func(compact bool) {
 		heading := func(s string) ui.Element {
 			return ui.Text(s).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
 		}
 		row := func(f *configField, format, title string, first, second *configField) {
-			source := func() {
-				ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Grow(1)).Children(func() {
-					if f != nil {
-						if format != "" {
-							a.lyricsSwitch(f, format, title)
-						} else {
-							a.fieldControl(f, a.controlOff(f))
-						}
+			name := func() {
+				ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			}
+			enable := func() {
+				switch {
+				case f == nil:
+					// Defaults apply to both outputs and have no switch.
+					if !compact {
+						ui.Box().Style(style.Width(switchWidth))
 					}
-					ui.Text(title).Style(style.FontSize(13), style.FontWeight(600))
-				})
+				case format != "":
+					a.lyricsSwitch(f, format, title)
+				default:
+					a.fieldControl(f, a.controlOff(f))
+				}
 			}
 			controls := func() {
 				if first == nil {
-					ui.Text(locales.FieldLyricsOriginal()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.Width(2*width+gap))
+					hint := ui.Text(locales.FieldLyricsOriginal()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+					if !compact {
+						hint.Style(style.Width(2*settingsChoiceWidth + gap))
+					}
 					return
 				}
 				column := func(field *configField, name string) {
 					disabled := a.controlOff(field)
-					ui.Column().Key(field.key).Style(style.Gap(4), ui.LiveOpacity(func() float32 {
-						if disabled() {
-							return 0.45
-						}
-						return 1
-					})).Children(func() {
+					col := ui.Column().Key(field.key).Style(style.Gap(4))
+					if compact {
+						col.Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+					}
+					col.Children(func() {
 						if compact {
 							heading(name)
+							a.selectField(field, disabled, -1)
+						} else {
+							a.selectField(field, disabled, settingsChoiceWidth)
 						}
-						a.selectField(field, disabled, width)
 					})
 				}
 				column(first, left)
 				column(second, right)
 			}
-			ui.Column().Key(title).Style(style.Padding(11, 0), style.Gap(8)).Children(func() {
+			ui.Column().Key(title).Style(style.Padding(8, 0), style.Gap(8)).Children(func() {
 				if compact {
-					source()
+					ui.Row().Style(style.Gap(gap), style.Align(style.Center)).Children(func() {
+						name()
+						enable()
+					})
+					ui.Row().Style(style.Gap(gap)).Children(controls)
+					return
 				}
 				ui.Row().Style(style.Gap(gap), style.Align(style.Center), style.MinHeight(32)).Children(func() {
-					if !compact {
-						source()
-					}
+					name()
 					controls()
+					enable()
 				})
 			})
 		}
-		ui.Column().Key("fields-"+group).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+		settingsGroup("fields-"+group, func() {
 			if !compact {
-				ui.Row().Style(style.Padding(9, 0), style.Gap(gap), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Padding(8, 0), style.Gap(gap), style.Align(style.Center)).Children(func() {
 					heading(locales.FieldLyricsOutput()).Style(style.Grow(1))
-					heading(left).Style(style.Width(width))
-					heading(right).Style(style.Width(width))
+					heading(left).Style(style.Width(settingsChoiceWidth))
+					heading(right).Style(style.Width(settingsChoiceWidth))
+					heading(locales.FieldOutputEnabled()).Style(style.Width(switchWidth), style.TextAlign(style.End))
 				})
 			}
 			if group == "Artwork" {
@@ -129,7 +140,7 @@ func (a *App) groupFieldStatus(fields []*configField) {
 			return a.Store.Config.LockedBy(f.key)
 		}, func(src string) {
 			if src != "" {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), a.revealMotion()).Children(func() {
 					ui.Text(f.Label()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted))
 					lockChip(src)
 				})
@@ -169,61 +180,60 @@ func (a *App) codecSettings(fields []*configField) {
 
 // Keep peer values in equal columns, reverting to normal rows on small windows.
 func (a *App) settingsColumns(group string, fields []*configField) {
-	ui.Column().Key("fields-"+group).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
-		ui.DynamicOn(func() bool { return a.pageWidth()-settingsNavWidth-2*settingsPad < 620 }, func(compact bool) {
+	settingsGroup("fields-"+group, func() {
+		ui.DynamicOn(func() bool { return a.settingsWidth() < 640 }, func(compact bool) {
 			if compact {
+				if group == "Library" {
+					ui.Column().Style(style.Padding(8, 0)).Children(func() { groupHelp(locales.FieldGroupSyncHint()) })
+				}
 				for _, f := range fields {
 					a.fieldRow(f)
 				}
 			} else {
-				ui.Row().Style(style.Gap(20), style.Padding(12, 0), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Padding(10, 0), style.Gap(8)).Children(func() {
+					if group == "Library" {
+						groupHelp(locales.FieldGroupSyncHint())
+					}
 					for _, f := range fields {
-						off := a.controlOff(f)
-						cell := ui.Column().Key(f.key).Style(style.Grow(1), style.Basis(0), style.Gap(8), ui.LiveOpacity(func() float32 {
-							if off() {
-								return .45
-							}
-							return 1
-						}))
-						if f.kind != fieldSelect {
-							cell.Style(style.Direction(style.Horizontal), style.Align(style.Center))
-						} else {
-							cell.Style(style.Align(style.Stretch))
+						if help := f.Help(); help != "" {
+							groupHelp(help)
 						}
-						cell.Children(func() {
-							if f.kind == fieldSwitch {
-								a.fieldControl(f, off)
-							}
-							lbl := ui.Text(f.Label()).Style(style.FontSize(12.5), style.FontWeight(600))
+					}
+					row := ui.Row().Style(style.Gap(32), style.MinHeight(28), style.Align(style.Center))
+					if group != "Lossless" {
+						row.Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line})
+					}
+					row.Children(func() {
+						for _, f := range fields {
+							off := a.controlOff(f)
+							cell := ui.Column().Key(f.key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8))
 							if f.kind != fieldSelect {
-								lbl.Style(style.Grow(1))
+								cell.Style(style.Direction(style.Horizontal), style.Align(style.Center))
 							}
-							if f.kind == fieldSelect {
-								a.selectField(f, off, -1)
-							} else if f.kind != fieldSwitch {
-								a.fieldControl(f, off)
-							}
-						})
+							cell.Children(func() {
+								lbl := ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), settingsLabelOpacity(off))
+								if f.kind == fieldSelect {
+									a.selectField(f, off, -1)
+								} else {
+									lbl.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0))
+									a.fieldControl(f, off)
+								}
+							})
+						}
+					})
+					for _, f := range fields {
+						if f.key == "download.lossless_format" {
+							a.flacPNGWarningBanner(f.key)
+							a.flacMigrationPromptBanner(f)
+						}
 					}
+					a.groupFieldStatus(fields)
 				})
-				for _, f := range fields {
-					if help := f.Help(); help != "" {
-						groupHelp(help)
-					}
-					if f.key == "download.lossless_format" {
-						a.flacPNGWarningBanner(f.key)
-						a.flacMigrationPromptBanner(f)
-					}
-				}
-				a.groupFieldStatus(fields)
-			}
-			if group == "Library" {
-				groupHelp(locales.FieldGroupSyncHint())
 			}
 		})
 	})
 }
 
 func groupHelp(help string) {
-	ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.Padding(0, 0, 8, 0))
+	ui.Text(help).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 }

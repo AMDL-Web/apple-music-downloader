@@ -220,13 +220,7 @@ func (a *App) fieldRow(f *configField) {
 	off := a.controlOff(f)
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldText || f.kind == fieldToken || f.kind == fieldList
 	row := ui.Column().Key(f.key).Style(
-		style.Gap(10), style.Padding(12, 0, 12, 0),
-		ui.LiveOpacity(func() float32 {
-			if off() {
-				return 0.45
-			}
-			return 1
-		}),
+		style.Gap(10), style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Justify(style.Center),
 	)
 	row.Children(func() {
 		var header ui.Element
@@ -239,8 +233,8 @@ func (a *App) fieldRow(f *configField) {
 		} else {
 			header = ui.Row()
 		}
-		header.Style(style.Gap(16), style.Align(style.Center)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
+		header.Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
 				help := f.Help()
 				renderProbe := func() {
 					type probeRowKey struct {
@@ -315,14 +309,13 @@ func (a *App) fieldRow(f *configField) {
 					a.folderState(f.key)
 				} else if f.key == mediaCDNAutoKey {
 					ui.Text(a.mediaCDNAutoHelp).Tooltip(a.mediaCDNAutoHelp).Style(
-						style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45),
+						style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45),
 						style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				} else if f.helpValFn != nil {
-					ui.Text(func() string {
-						return f.helpValFn(a.configVal(f.key))
-					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
+					helpFn := func() string { return f.helpValFn(a.configVal(f.key)) }
+					settingsHelp(helpFn)
 				} else if help != "" {
-					ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
+					settingsHelp(func() string { return help })
 				}
 			})
 			if expanded != nil {
@@ -648,100 +641,59 @@ func (o option) matches(v any) bool {
 // selectField chooses among the options; a custom one also takes any other
 // value matching its pattern through a box under it.
 func (a *App) selectField(f *configField, off func() bool, columnWidth float32) {
-	customLabel := locales.FieldCustom()
+	// Keep the saved option independent of its translated label, including
+	// unordered sets and the local-only custom editor.
+	const custom = "custom"
+	choices := make([]settingsChoice, 0, len(f.options)+1)
+	for _, o := range f.options {
+		choices = append(choices, settingsChoice{valueText(o.value), o.Label()})
+	}
+	if f.custom {
+		choices = append(choices, settingsChoice{custom, locales.FieldCustom()})
+	}
 	e := &a.set.edit
-	computeCur := func() (cur string, showCustom bool) {
+	computeCur := func() string {
+		_ = a.sig.revSettingsForm.Get()
 		v := a.configVal(f.key)
+		if f.custom && e.custom[f.key] {
+			return custom
+		}
 		for _, o := range f.options {
 			if o.matches(v) {
-				cur = o.Label()
+				return valueText(o.value)
 			}
 		}
-		showCustom = f.custom && (e.custom[f.key] || (cur == "" && v != nil))
-		if showCustom {
-			cur = customLabel
+		if f.custom && v != nil {
+			return custom
 		}
-		return cur, showCustom
+		return ""
 	}
-	fill := columnWidth < 0
 	width := columnWidth
-	if width <= 0 {
-		// Standalone controls fit their longest option; fill columns still use
-		// this width as the popup minimum so options never truncate.
-		width = 0
-		for _, o := range f.options {
-			width = max(width, ui.ShapeText(o.Label(), style.FontSize(12.5), 0).Width)
+	if width == 0 {
+		width = settingsChoiceWidth
+		for _, ch := range choices {
+			labelW := ui.ShapeText(ch.label, style.FontSize(12.5), 0).Width
+			width = max(width, float32(math.Ceil(float64(labelW)))+2*fieldPadX+8+12+2)
 		}
-		if f.custom {
-			width = max(width, ui.ShapeText(customLabel, style.FontSize(12.5), 0).Width)
-		}
-		width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
 	}
-	initCur := ui.Untrack(func() string {
-		cur, _ := computeCur()
-		return cur
-	})
-	curSig := ui.NewSignal(initCur)
-	ui.Watch(func() string {
-		_ = a.sig.revSettingsForm.Get()
-		cur, _ := computeCur()
-		return cur
-	}, func(v, _ string) {
-		curSig.Set(v)
-	})
+	curSig := ui.NewSignal(ui.Untrack(computeCur))
+	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
 	colAttrs := []style.Attr{style.Gap(8), style.Align(style.End)}
-	widthAttr := style.Width(width)
-	if fill {
+	if columnWidth < 0 {
 		colAttrs = []style.Attr{style.Gap(8), style.Width(style.Fill), style.Align(style.Stretch)}
-		widthAttr = style.Width(style.Fill)
 	}
 	ui.Column().Style(colAttrs...).Children(func() {
-		sel := ui.SelectBase(curSig)
-		trigger := sel.Trigger.Key(f.key).Label(f.Label()).Disabled(off).Style(
-			widthAttr, style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
-			style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
-			style.BorderColor(func() style.Color {
-				if sel.Open() {
-					return adaptiveInk.Accent
-				}
-				return adaptiveInk.Line2
-			}),
-			style.Align(style.Center), style.Justify(style.SpaceBetween),
-			style.Cursor(style.CursorPointer),
-		)
-		trigger.Children(func() {
-			ui.Text(curSig).Style(style.FontSize(12.5), style.SingleLine(true))
-			ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-		})
-		sel.Popup(func(panel ui.Element) {
-			panel.Style(
-				style.MinWidth(width), style.Padding(padControl), style.Gap(1),
-				style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-				style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
-			)
-			labels := make([]string, 0, len(f.options)+1)
-			for _, o := range f.options {
-				labels = append(labels, o.Label())
-			}
-			if f.custom {
-				labels = append(labels, customLabel)
-			}
-			for _, lbl := range labels {
-				l := lbl
-				styleSelectItem(sel.Item(l), l, func() bool { return curSig.Get() == l })
-			}
-		})
+		trigger := settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
 			prevVal := valueText(a.Store.Config.Value(f.key))
 			delete(e.custom, f.key)
 			delete(e.errs, f.key)
-			if chosen == customLabel {
+			if chosen == custom {
 				e.custom[f.key] = true
 			}
 			for _, o := range f.options {
-				if o.Label() == chosen {
+				if valueText(o.value) == chosen {
 					a.Store.SetConfig(f.key, o.value)
 					if f.key == "download.lossless_format" {
 						a.set.flacPNGWarnDismissed = false
@@ -763,15 +715,13 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 			a.Sync()
 		})
 		ui.Show(func() bool {
-			_ = a.sig.revSettingsForm.Get()
-			cur, showCustom := computeCur()
-			return showCustom || cur == customLabel
+			return f.custom && computeCur() == custom
 		}, func() {
 			hint := f.Hint()
 			savedFn := func() string {
 				_ = a.sig.revSettingsForm.Get()
 				saved := valueText(a.configVal(f.key))
-				if curSig.Peek() == customLabel && e.custom[f.key] && slices.ContainsFunc(f.options, func(o option) bool { return valueText(o.value) == saved }) {
+				if curSig.Peek() == custom && e.custom[f.key] && slices.ContainsFunc(f.options, func(o option) bool { return valueText(o.value) == saved }) {
 					return ""
 				}
 				if f.formatCustom != nil {
@@ -779,12 +729,7 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 				}
 				return saved
 			}
-			customWidth := float32(220)
-			if columnWidth > 0 {
-				customWidth = columnWidth
-			} else if fill {
-				customWidth = 0
-			}
+			customWidth := max(width, 0)
 			in := a.textField(f, savedFn, customWidth, off, func(s string) {
 				val := s
 				valid := true

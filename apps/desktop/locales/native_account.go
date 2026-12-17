@@ -341,7 +341,7 @@ func SetupStartAccountHint() string {
 }
 
 func FieldGroupRemoteWrapper() string {
-	return pickLang("Remote wrapper (decryption backend)", "远程 Wrapper（解密后端）", "遠端 Wrapper（解密後端）", "リモート Wrapper（復号バックエンド）")
+	return pickLang("Remote decryption", "远程解密", "遠端解密", "リモート復号")
 }
 
 func FieldWrapperEnabledLabel() string {

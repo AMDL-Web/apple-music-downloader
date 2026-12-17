@@ -105,7 +105,7 @@ func (a *App) sectionFields(id string) {
 				}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad))
 				return
 			}
-			skeletonCard().Style(style.Gap(12)).Children(func() {
+			skeletonCard().Style(style.Radius(radiusTile), style.Gap(12)).Children(func() {
 				pulse := skeletonPulse()
 				for i := range min(len(fields), 6) {
 					ui.Box().Key(i).Style(
@@ -134,41 +134,42 @@ func (a *App) sectionFields(id string) {
 				continue
 			}
 			a.set.edit.init()
-			switch g {
-			case "Artwork", "Lyrics", "CoverFiles", "Lossless", "Parallel", "Library":
-				a.groupHeading(fieldGroupLabel(g), in)
-			case "", "Tags":
-			default:
-				label(fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
-			}
-			switch g {
-			case "Artwork", "Lyrics":
-				a.outputSettings(g, in)
-			case "CoverFiles", "Lossless", "Parallel", "Library":
-				a.settingsColumns(g, in)
-			case "Remote wrapper":
-				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
-					a.remoteWrapperStatusRow()
-					ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-						for _, f := range in {
-							if f.key == "wrapper.enabled" {
-								continue
+			ui.Column().Key("group-" + g).Style(style.Gap(8)).Children(func() {
+				switch g {
+				case "Artwork", "Lyrics", "CoverFiles", "Lossless", "Parallel", "Library":
+					a.groupHeading(fieldGroupLabel(g), in)
+				case "", "Tags":
+				default:
+					settingsHeading(fieldGroupLabel(g))
+				}
+				switch g {
+				case "Artwork", "Lyrics":
+					a.outputSettings(g, in)
+				case "CoverFiles", "Lossless", "Parallel", "Library":
+					a.settingsColumns(g, in)
+				case "Remote wrapper":
+					settingsCard().Key("fields-"+g).Style(style.Padding(4, padCard), style.Gap(0)).Children(func() {
+						a.remoteWrapperStatusRow()
+						ui.Column().Style(style.Width(style.Fill), style.Gap(1)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+							for _, f := range in {
+								if f.key != "wrapper.enabled" {
+									a.fieldRow(f)
+								}
 							}
+						})
+					})
+				default:
+					settingsGroup("fields-"+g, func() {
+						if id == "quality" && g == "" {
+							a.codecSettings(in)
+							return
+						}
+						for _, f := range in {
 							a.fieldRow(f)
 						}
 					})
-				})
-			default:
-				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
-					if id == "quality" && g == "" {
-						a.codecSettings(in)
-						return
-					}
-					for _, f := range in {
-						a.fieldRow(f)
-					}
-				})
-			}
+				}
+			})
 			if g == "AutoDownload" {
 				a.syncAccounts()
 			}
@@ -489,7 +490,7 @@ func (a *App) facts(id string) {
 		if fk.n == 0 {
 			return
 		}
-		ui.Column().Key("facts").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+		settingsGroup("facts", func() {
 			for _, f := range fk.items[:fk.n] {
 				ui.Row().Key(f.label).Style(style.Height(40), style.Gap(12), style.Align(style.Center)).Children(func() {
 					// The value takes the room the label leaves, so a long path
@@ -747,16 +748,6 @@ func (a *App) storageAdviceCard() {
 	})
 }
 
-// actionRow is an action that is not a setting, beside what it does.
-func actionRow(what, verb string, do func()) {
-	ui.Row().Style(style.Padding(padCard), style.Gap(12), style.Radius(radiusCard), style.Background(adaptiveInk.Raise), style.Align(style.Center)).Children(func() {
-		ui.Text(what).Style(style.FontSize(13), style.Grow(1), style.Shrink(1))
-		button(buttonPlain, verb, nil).OnClick(func() {
-			do()
-		})
-	})
-}
-
 // logExportRow renders the one-click sanitized diagnostic bundle export card
 // below logging.level in Settings -> Logs.
 func (a *App) logExportRow() {
@@ -782,7 +773,7 @@ func (a *App) logExportRow() {
 			canReveal: !a.Demo && f.exportPath != "",
 		}
 	}, func(ek exportKey) {
-		ui.Column().Key("log-export").Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
+		settingsCard().Key("log-export").Children(func() {
 			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsExportLogsTitle()).Style(style.FontSize(13), style.FontWeight(600))
@@ -904,34 +895,36 @@ func (a *App) configFile() {
 		if !ck.hasValues {
 			return
 		}
-		label(locales.SettingsConfigFile()).Style(style.Padding(6, 0, 0, 0))
-		ui.Column().Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
-			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
-					ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
-					switch {
-					case !ck.persisted:
-						ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
-					case ck.configPath != "":
-						ui.Text(locales.SettingsSavedInDB()+" · "+ck.configPath).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
-					default:
-						ui.Text(locales.SettingsSavedInDB()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			settingsHeading(locales.SettingsConfigFile())
+			settingsCard().Children(func() {
+				ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
+						ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
+						switch {
+						case !ck.persisted:
+							ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+						case ck.configPath != "":
+							ui.Text(locales.SettingsSavedInDB()+" · "+ck.configPath).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+						default:
+							ui.Text(locales.SettingsSavedInDB()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+						}
+					})
+					text := locales.ActionReload()
+					if ck.wait {
+						text = locales.ActionReloading()
 					}
+					buttonRooms(buttonPlain, text, nil, ck.wait, locales.ActionReload(), locales.ActionReloading()).OnClick(func() {
+						if !cf.Reloading {
+							a.Store.ReloadConfig()
+							a.Sync()
+						}
+					})
 				})
-				text := locales.ActionReload()
-				if ck.wait {
-					text = locales.ActionReloading()
+				if ck.reloadErr != "" {
+					ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 				}
-				buttonRooms(buttonPlain, text, nil, ck.wait, locales.ActionReload(), locales.ActionReloading()).OnClick(func() {
-					if !cf.Reloading {
-						a.Store.ReloadConfig()
-						a.Sync()
-					}
-				})
 			})
-			if ck.reloadErr != "" {
-				ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
-			}
 		})
 	})
 }
@@ -980,13 +973,13 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 		}
 		return ""
 	})
-	return moleCardLive("logs", span, adaptiveInk.TileSettings, icClock, locales.SettingsNavLogging(), style.Color{}, func() {
+	return statusCard("logs", span, icClock, locales.SettingsNavLogging(), func() {
 		chip(locales.SettingsLogs24h(), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 	}, func() {
 		ui.DynamicOn(modeMemo.Get, func(mode int) {
 			switch mode {
 			case 0:
-				bigValue("—", "", 34)
+				bigValue("—", "", 30)
 				ui.Box().Style(style.Height(barsHeight))
 				cardFoot(locales.SettingsLogsNoSay())
 			case 1:
@@ -996,21 +989,21 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 			default:
 				ui.Show(hasErrMemo.Get, func() {
 					ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
-						ui.Textf("%d%s", countMemo, plusMemo).Style(displayStyle(34), style.SingleLine(true))
-						ui.Text(locales.SettingsLogsErrorsUnit()).Style(style.FontSize(34*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+						ui.Textf("%d%s", countMemo, plusMemo).Style(displayStyle(30), style.SingleLine(true))
+						ui.Text(func() string { return locales.SettingsLogsErrorsUnit(countMemo.Get()) }).Style(style.FontSize(30*0.44), style.FontWeight(600), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+					})
+					barsLive(24, adaptiveInk.Bad, func(slot int) (float64, bool) {
+						ls := lm.Get()
+						return float64(ls.per[slot]) / float64(max(ls.top, 1)), true
+					})
+					cardFootFn(func() string {
+						if last := lm.Get().last; last != "" {
+							return locales.SettingsLogsLastError(last)
+						}
+						return ""
 					})
 				}, func() {
-					bigValue(locales.SettingsLogsNoErrors(), "", 34)
-				})
-				barsLive(24, adaptiveInk.Bad, func(slot int) (float64, bool) {
-					ls := lm.Get()
-					return float64(ls.per[slot]) / float64(max(ls.top, 1)), true
-				})
-				cardFootFn(func() string {
-					if last := lm.Get().last; last != "" {
-						return locales.SettingsLogsLastError(last)
-					}
-					return locales.SettingsLogsNothingWrong()
+					display(locales.SettingsLogsNoErrors(), 26)
 				})
 			}
 		})

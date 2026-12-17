@@ -10,8 +10,8 @@ import (
 )
 
 // The backend's runtime configuration in Settings: one field per key of GET
-// /api/v1/config, in the web console's sections and words
-// (apps/console/static/js/lib/settings.js FIELDS). A switch, a choice or a
+// /api/v1/config. The classic console maps the same keys in
+// apps/console/static/js/lib/settings.js (FIELDS). A switch, a choice or a
 // list applies at once, a number or a folder on Return or when it loses the
 // keyboard; the downloads folder and the file name templates, which make
 // libraries download again, ask first.
@@ -131,8 +131,6 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupParallel()
 	case "Failure":
 		return locales.FieldGroupFailure()
-	case "Network":
-		return locales.FieldGroupNetwork()
 	case "AutoDownload":
 		return locales.FieldGroupAutoDownload()
 	case "Library":
@@ -364,11 +362,11 @@ var configFields = []configField{
 		min: 1, max: 10},
 	{key: "download.give_up_after_runs", section: "jobs", group: "Failure", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
 		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
-	{key: mediaCDNAutoKey, section: "jobs", group: "Network", kind: fieldSwitch,
+	{key: mediaCDNAutoKey, section: "network", kind: fieldSwitch,
 		labelFn: locales.FieldMediaCDNAutoLabel, helpFn: locales.FieldMediaCDNAutoHelp},
-	{key: "download.media_cdn_ip", section: "jobs", group: "Network", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
+	{key: "download.media_cdn_ip", section: "network", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
 		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134, 17.253.85.138", probeTarget: "media_cdn_ip"},
-	{key: "catalog.proxy", section: "jobs", group: "Network", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
+	{key: "catalog.proxy", section: "network", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
 		helpFn: locales.FieldCatalogProxyHelp, placeholder: "socks5://127.0.0.1:40000", probeTarget: "catalog_proxy"},
 
 	{key: "library_sync.enabled", section: "library_sync", group: "AutoDownload", kind: fieldSwitch, labelFn: locales.FieldLibrarySyncEnabledLabel,

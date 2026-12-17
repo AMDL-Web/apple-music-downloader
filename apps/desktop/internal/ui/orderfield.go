@@ -281,8 +281,6 @@ func (a *App) orderField(f *configField, locked func() bool) {
 	}
 
 	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
-	onH := ui.AnimateTo(func() float32 { return blocks().onH }, orderMotion)
-	offH := ui.AnimateTo(func() float32 { return blocks().offH }, orderMotion)
 
 	box := ui.Box().Key(f.key + "-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
 		s.Height(func() s.Length { return s.Px(snapAnimatedHeight(c, boxH.Get(), boxH.Target())) }),
@@ -334,33 +332,25 @@ func (a *App) orderField(f *configField, locked func() bool) {
 	})
 
 	box.Children(func() {
-		ui.Box().Key("in-use").Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
-			s.Height(func() s.Length { return s.Px(onH.Get()) }),
-			s.Radius(radiusMenu), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
-		)
 		ui.Text(locales.FieldNotUsed()).Key("not-used").Style(
-			s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
+			s.FontSize(12), s.FontWeight(600), s.TextColor(adaptiveInk.Muted),
 			s.Position(s.Absolute),
 			s.Top(func() s.Length { return s.Px(blocks().onH + 9) }),
 			s.Left(0),
 			ui.Animate(orderSlide),
 		)
-		ui.Box().Key("unused").Style(
-			s.Position(s.Absolute),
-			s.Top(func() s.Length { return s.Px(blocks().offTop) }),
-			s.Left(0), s.Right(0),
-			s.Height(func() s.Length { return s.Px(offH.Get()) }),
-			s.Radius(radiusMenu), s.BorderWidth(1.5), s.BorderStyle(s.Dashed),
-			s.BorderColor(func() s.Color {
-				_, off := curLists()
-				if d.item != "" && slices.Contains(off, d.item) {
-					return adaptiveInk.Accent
-				}
-				return adaptiveInk.Line2
-			}),
-			ui.Animate(orderSlide),
-		)
+		// The rows and the animated insertion slot already distinguish
+		// the two lists. Keep a drop target when the unused list is empty.
+		ui.Show(func() bool {
+			_, off := curLists()
+			return len(off) == 0
+		}, func() {
+			ui.Box().Key("unused").Style(
+				s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(blocks().offTop + padControl) }),
+				s.Left(padControl), s.Right(padControl), s.Height(orderRow),
+				s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(adaptiveInk.Line2),
+			).PassThrough(true)
+		})
 		// Each option stays mounted for the life of the field so drags and
 		// keyboard focus stay intact across reorders.
 		for _, opt := range f.options {
@@ -468,9 +458,13 @@ func (a *App) codecRow(
 			s.Position(s.Absolute),
 			s.Top(func() s.Length { return s.Px(targetTop()) }),
 			s.Left(padControl), s.Right(padControl), s.Height(orderRow),
-			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
-			s.Align(s.Center), s.Background(adaptiveInk.Raise2),
-			s.BorderWidth(1), s.BorderColor(adaptiveInk.Line),
+			s.Padding(0, 13), s.Gap(10), s.Radius(radiusControl),
+			s.Align(s.Center), s.Background(func() s.Color {
+				if use, _, _, _ := pos(); use {
+					return adaptiveInk.Raise2
+				}
+				return s.Transparent
+			}),
 			s.Cursor(s.CursorGrab),
 			s.ZIndex(func() int {
 				_ = a.sig.revConfig.Get()
@@ -496,7 +490,7 @@ func (a *App) codecRow(
 				_ = a.sig.revConfig.Get()
 				_ = a.sig.revOrderDrag.Get()
 				if d.item == "" {
-					return s.Hover(s.BorderColor(adaptiveInk.Line2))
+					return s.Hover(s.Background(adaptiveInk.Track))
 				}
 				return s.Of()
 			}),
@@ -581,7 +575,7 @@ func (a *App) codecRow(
 		}).Style(
 			s.Font(MonoFont), s.FontSize(11.5), s.FontWeight(500),
 			s.FontFeatures("tnum"), s.SingleLine(true),
-			s.TextColor(adaptiveInk.Faint), s.Width(14),
+			s.TextColor(adaptiveInk.Accent), s.Width(14),
 		)
 		ui.Text(label).Style(
 			s.FontSize(12.5),
@@ -599,7 +593,7 @@ func (a *App) codecRow(
 			return use && len(on) > 1
 		}, func() {
 			moveBtn := func(key, lbl string, ic *ui.SVG, by int, disabledFn func() bool) {
-				b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Disabled(disabledFn).Style(
+				b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Disabled(disabledFn).DimDisabled(false).Style(
 					s.Width(22), s.Height(22), s.Radius(radiusInner),
 					s.Align(s.Center), s.Justify(s.Center),
 					ui.LiveOpacity(func() float32 {
@@ -649,7 +643,7 @@ func (a *App) codecRow(
 			}
 			return locales.FieldOrderEnable(label)
 		}
-		tog := ui.ButtonBase().Key("toggle-"+v).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).Style(
+		tog := ui.ButtonBase().Key("toggle-"+v).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).DimDisabled(false).Style(
 			s.Width(22), s.Height(22), s.Radius(radiusInner),
 			s.Align(s.Center), s.Justify(s.Center),
 			ui.LiveOpacity(func() float32 {
@@ -770,7 +764,7 @@ func (a *App) codecDragGhost() {
 			}).Style(
 				s.Font(MonoFont), s.FontSize(11.5), s.FontWeight(500),
 				s.FontFeatures("tnum"), s.SingleLine(true),
-				s.TextColor(adaptiveInk.Faint), s.Width(14),
+				s.TextColor(adaptiveInk.Accent), s.Width(14),
 			)
 			ui.Text(labelOf).Style(
 				s.FontSize(12.5),

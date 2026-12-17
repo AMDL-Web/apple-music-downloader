@@ -565,18 +565,6 @@ func (msgs Messages) ActionCheckSetup() string {
 	return Catalog.Format(msgs.locale, "actionCheckSetup", nil)
 }
 
-// ActionCheckSetupEllipsis says "Check setup…"
-// in the language the app shows.
-func ActionCheckSetupEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).ActionCheckSetupEllipsis() })
-}
-
-// ActionCheckSetupEllipsis says "Check setup…"
-// in the language of msgs.
-func (msgs Messages) ActionCheckSetupEllipsis() string {
-	return Catalog.Format(msgs.locale, "actionCheckSetupEllipsis", nil)
-}
-
 // ActionTestConnection says "Test connection"
 // in the language the app shows.
 func ActionTestConnection() string {
@@ -5641,6 +5629,66 @@ func (msgs Messages) SettingsNavStatus() string {
 	return Catalog.Format(msgs.locale, "settingsNavStatus", nil)
 }
 
+// SettingsNavMusic says "Apple Music"
+// in the language the app shows.
+func SettingsNavMusic() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavMusic() })
+}
+
+// SettingsNavMusic says "Apple Music"
+// in the language of msgs.
+func (msgs Messages) SettingsNavMusic() string {
+	return Catalog.Format(msgs.locale, "settingsNavMusic", nil)
+}
+
+// SettingsNavDownloads says "Downloads"
+// in the language the app shows.
+func SettingsNavDownloads() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavDownloads() })
+}
+
+// SettingsNavDownloads says "Downloads"
+// in the language of msgs.
+func (msgs Messages) SettingsNavDownloads() string {
+	return Catalog.Format(msgs.locale, "settingsNavDownloads", nil)
+}
+
+// SettingsNavMaintenance says "Server & maintenance"
+// in the language the app shows.
+func SettingsNavMaintenance() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavMaintenance() })
+}
+
+// SettingsNavMaintenance says "Server & maintenance"
+// in the language of msgs.
+func (msgs Messages) SettingsNavMaintenance() string {
+	return Catalog.Format(msgs.locale, "settingsNavMaintenance", nil)
+}
+
+// SettingsPlaybackStream says "Streaming"
+// in the language the app shows.
+func SettingsPlaybackStream() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPlaybackStream() })
+}
+
+// SettingsPlaybackStream says "Streaming"
+// in the language of msgs.
+func (msgs Messages) SettingsPlaybackStream() string {
+	return Catalog.Format(msgs.locale, "settingsPlaybackStream", nil)
+}
+
+// SettingsPlaybackOutput says "Sound & transitions"
+// in the language the app shows.
+func SettingsPlaybackOutput() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPlaybackOutput() })
+}
+
+// SettingsPlaybackOutput says "Sound & transitions"
+// in the language of msgs.
+func (msgs Messages) SettingsPlaybackOutput() string {
+	return Catalog.Format(msgs.locale, "settingsPlaybackOutput", nil)
+}
+
 // SettingsNavAccount says "Account"
 // in the language the app shows.
 func SettingsNavAccount() string {
@@ -6349,16 +6397,28 @@ func (msgs Messages) SettingsLogsNoErrors() string {
 	return Catalog.Format(msgs.locale, "settingsLogsNoErrors", nil)
 }
 
-// SettingsLogsErrorsUnit says "errors"
+// SettingsTracksUnit says "{count, plural, one {track} other {tracks}}"
 // in the language the app shows.
-func SettingsLogsErrorsUnit() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsLogsErrorsUnit() })
+func SettingsTracksUnit(count int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsTracksUnit(count) })
 }
 
-// SettingsLogsErrorsUnit says "errors"
+// SettingsTracksUnit says "{count, plural, one {track} other {tracks}}"
 // in the language of msgs.
-func (msgs Messages) SettingsLogsErrorsUnit() string {
-	return Catalog.Format(msgs.locale, "settingsLogsErrorsUnit", nil)
+func (msgs Messages) SettingsTracksUnit(count int) string {
+	return Catalog.Format(msgs.locale, "settingsTracksUnit", map[string]any{"count": count})
+}
+
+// SettingsLogsErrorsUnit says "{count, plural, one {error} other {errors}}"
+// in the language the app shows.
+func SettingsLogsErrorsUnit(count int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsLogsErrorsUnit(count) })
+}
+
+// SettingsLogsErrorsUnit says "{count, plural, one {error} other {errors}}"
+// in the language of msgs.
+func (msgs Messages) SettingsLogsErrorsUnit(count int) string {
+	return Catalog.Format(msgs.locale, "settingsLogsErrorsUnit", map[string]any{"count": count})
 }
 
 // SettingsLogsLastError says "Last: {msg}"
@@ -6371,18 +6431,6 @@ func SettingsLogsLastError(msg string) string {
 // in the language of msgs.
 func (msgs Messages) SettingsLogsLastError(msg string) string {
 	return Catalog.Format(msgs.locale, "settingsLogsLastError", map[string]any{"msg": msg})
-}
-
-// SettingsLogsNothingWrong says "Nothing went wrong in the last day"
-// in the language the app shows.
-func SettingsLogsNothingWrong() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsLogsNothingWrong() })
-}
-
-// SettingsLogsNothingWrong says "Nothing went wrong in the last day"
-// in the language of msgs.
-func (msgs Messages) SettingsLogsNothingWrong() string {
-	return Catalog.Format(msgs.locale, "settingsLogsNothingWrong", nil)
 }
 
 // SettingsModeRemote says "A server on my network"
@@ -6613,6 +6661,42 @@ func (msgs Messages) SettingsThemeImported() string {
 	return Catalog.Format(msgs.locale, "settingsThemeImported", nil)
 }
 
+// SettingsThemeClipboardEmpty says "Clipboard is empty"
+// in the language the app shows.
+func SettingsThemeClipboardEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeClipboardEmpty() })
+}
+
+// SettingsThemeClipboardEmpty says "Clipboard is empty"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeClipboardEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsThemeClipboardEmpty", nil)
+}
+
+// SettingsThemeInvalidJSON says "Invalid theme JSON"
+// in the language the app shows.
+func SettingsThemeInvalidJSON() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeInvalidJSON() })
+}
+
+// SettingsThemeInvalidJSON says "Invalid theme JSON"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeInvalidJSON() string {
+	return Catalog.Format(msgs.locale, "settingsThemeInvalidJSON", nil)
+}
+
+// SettingsThemeImportedName says "Imported theme"
+// in the language the app shows.
+func SettingsThemeImportedName() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeImportedName() })
+}
+
+// SettingsThemeImportedName says "Imported theme"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeImportedName() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImportedName", nil)
+}
+
 // SettingsThemeNamePlaceholder says "Theme name"
 // in the language the app shows.
 func SettingsThemeNamePlaceholder() string {
@@ -6745,13 +6829,13 @@ func (msgs Messages) SettingsThemeColorPill() string {
 	return Catalog.Format(msgs.locale, "settingsThemeColorPill", nil)
 }
 
-// SettingsThemeFollowOSAccent says "OS"
+// SettingsThemeFollowOSAccent says "Use system accent"
 // in the language the app shows.
 func SettingsThemeFollowOSAccent() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsThemeFollowOSAccent() })
 }
 
-// SettingsThemeFollowOSAccent says "OS"
+// SettingsThemeFollowOSAccent says "Use system accent"
 // in the language of msgs.
 func (msgs Messages) SettingsThemeFollowOSAccent() string {
 	return Catalog.Format(msgs.locale, "settingsThemeFollowOSAccent", nil)
@@ -8807,6 +8891,18 @@ func FieldOptBothLyricsExtras() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptBothLyricsExtras() string {
 	return Catalog.Format(msgs.locale, "fieldOptBothLyricsExtras", nil)
+}
+
+// FieldOutputEnabled says "Use"
+// in the language the app shows.
+func FieldOutputEnabled() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOutputEnabled() })
+}
+
+// FieldOutputEnabled says "Use"
+// in the language of msgs.
+func (msgs Messages) FieldOutputEnabled() string {
+	return Catalog.Format(msgs.locale, "fieldOutputEnabled", nil)
 }
 
 // FieldLyricsOutput says "Output"
@@ -12179,18 +12275,6 @@ func StatusNoHooks() string {
 // in the language of msgs.
 func (msgs Messages) StatusNoHooks() string {
 	return Catalog.Format(msgs.locale, "statusNoHooks", nil)
-}
-
-// StatusHooksOff says "Hooks are switched off"
-// in the language the app shows.
-func StatusHooksOff() string {
-	return i18n.Say(func(l string) string { return In(l).StatusHooksOff() })
-}
-
-// StatusHooksOff says "Hooks are switched off"
-// in the language of msgs.
-func (msgs Messages) StatusHooksOff() string {
-	return Catalog.Format(msgs.locale, "statusHooksOff", nil)
 }
 
 // StatusRanCount says "{count} ran"

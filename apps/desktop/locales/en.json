@@ -45,7 +45,6 @@
   "actionReleaseNotes": "Release notes",
   "actionOpenRelease": "Open release",
   "actionCheckSetup": "Check setup",
-  "actionCheckSetupEllipsis": "Check setup…",
   "actionTestConnection": "Test connection",
   "actionTesting": "Testing…",
   "actionTest": "Test",
@@ -1513,6 +1512,11 @@
   "stateNewDownload": "New download",
   "stateSetUpAMDL": "Set up AMDL",
   "settingsNavStatus": "Status",
+  "settingsNavMusic": "Apple Music",
+  "settingsNavDownloads": "Downloads",
+  "settingsNavMaintenance": "Server & maintenance",
+  "settingsPlaybackStream": "Streaming",
+  "settingsPlaybackOutput": "Sound & transitions",
   "settingsNavAccount": "Account",
   "settingsNavQuality": "Quality",
   "settingsNavFiles": "Storage & files",
@@ -1633,7 +1637,22 @@
   "settingsLogsOff": "Off",
   "settingsLogsBufferZero": "logging.buffer_size is 0",
   "settingsLogsNoErrors": "No errors",
-  "settingsLogsErrorsUnit": "errors",
+  "settingsTracksUnit": "{count, plural, one {track} other {tracks}}",
+  "@settingsTracksUnit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsLogsErrorsUnit": "{count, plural, one {error} other {errors}}",
+  "@settingsLogsErrorsUnit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "settingsLogsLastError": "Last: {msg}",
   "@settingsLogsLastError": {
     "placeholders": {
@@ -1642,7 +1661,6 @@
       }
     }
   },
-  "settingsLogsNothingWrong": "Nothing went wrong in the last day",
   "settingsModeRemote": "A server on my network",
   "settingsSetupChecks": "Setup checks",
   "settingsUsingSharedTitle": "Using the backend already running on this computer",
@@ -1669,6 +1687,9 @@
   "settingsThemeCopyJSON": "Copy JSON",
   "settingsThemeCopied": "Copied",
   "settingsThemeImported": "Theme imported",
+  "settingsThemeClipboardEmpty": "Clipboard is empty",
+  "settingsThemeInvalidJSON": "Invalid theme JSON",
+  "settingsThemeImportedName": "Imported theme",
   "settingsThemeNamePlaceholder": "Theme name",
   "settingsThemeEditDark": "Dark",
   "settingsThemeEditLight": "Light",
@@ -1680,7 +1701,7 @@
   "settingsThemeColorMuted": "Muted",
   "settingsThemeColorAccent": "Accent",
   "settingsThemeColorPill": "Action button",
-  "settingsThemeFollowOSAccent": "OS",
+  "settingsThemeFollowOSAccent": "Use system accent",
   "settingsThemeColorInk": "Deep ink",
   "settingsThemeColorSurfaceAlt": "Hover surface",
   "settingsThemeColorSidebar": "Sidebar",
@@ -1945,6 +1966,7 @@
   "fieldLyricsFileExtrasLabel": "LRC file extra lines",
   "fieldOptFollowLyrics": "Match embedded",
   "fieldOptBothLyricsExtras": "Both",
+  "fieldOutputEnabled": "Use",
   "fieldLyricsOutput": "Output",
   "fieldLyricsTiming": "Timing",
   "fieldLyricsExtras": "Extra lines",
@@ -2574,7 +2596,6 @@
   "statusOff": "Off",
   "statusNone": "None",
   "statusNoHooks": "No hooks",
-  "statusHooksOff": "Hooks are switched off",
   "statusRanCount": "{count} ran",
   "@statusRanCount": {
     "placeholders": {
