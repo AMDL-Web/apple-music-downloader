@@ -38,9 +38,9 @@ type Settings struct {
 	Theme string `json:"theme,omitempty"`
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
-	// ReleaseDateYearOnly shows only the four-digit year in the album screen's
-	// Released figure instead of the dot-separated full date (YYYY.MM.DD).
-	ReleaseDateYearOnly bool `json:"release_date_year_only,omitempty"`
+	// ReleaseDateFull expands the album screen's Released figure from the
+	// default four-digit year (YYYY) to the dot-separated full date (YYYY.MM.DD).
+	ReleaseDateFull bool `json:"release_date_full,omitempty"`
 	// Preferences for the separately installed native audio component.
 	playeripc.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`

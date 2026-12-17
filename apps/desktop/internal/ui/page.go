@@ -965,13 +965,14 @@ func (a *App) pageRegion(p *store.AlbumPage, j *store.Job) string {
 }
 
 // ToggleReleaseDateFormat switches the album screen's Released figure between
-// dot-separated full dates (YYYY.MM.DD) and four-digit years (YYYY), persisting
-// the preference without disturbing pending Settings form drafts.
+// the default four-digit year (YYYY) and the dot-separated full date
+// (YYYY.MM.DD), persisting the preference without disturbing pending Settings
+// form drafts.
 func (a *App) ToggleReleaseDateFormat() {
 	next := a.Settings
-	next.ReleaseDateYearOnly = !next.ReleaseDateYearOnly
+	next.ReleaseDateFull = !next.ReleaseDateFull
 	a.Settings = next
-	a.set.draft.ReleaseDateYearOnly = next.ReleaseDateYearOnly
+	a.set.draft.ReleaseDateFull = next.ReleaseDateFull
 	if a.PageMotion {
 		a.beginMotionCapture("Release date", max(260*time.Millisecond, a.tune.scaleDuration(statSuffixTransitionSpec.Animation.Duration)+80*time.Millisecond))
 	}
@@ -981,12 +982,12 @@ func (a *App) ToggleReleaseDateFormat() {
 	a.Sync()
 }
 
-// releaseFigure formats an album's release date as dot-separated YYYY.MM.DD (or
-// YYYY.MM when day is absent) when it fits the column and the user has not
-// toggled to year-only, degrading cleanly to YYYY without an ellipsis when the
-// column is too narrow. Only dates carrying month/day detail that fit the
-// current column act as toggles; narrow fallbacks expose the full date via a
-// hover tooltip.
+// releaseFigure formats an album's release date as its four-digit year (YYYY)
+// by default, expanding to dot-separated YYYY.MM.DD (or YYYY.MM when day is
+// absent) once toggled on while it fits the column. Only dates carrying
+// month/day detail that fit the current column act as toggles: collapsed years
+// show the full date directly on hover, expanded dates prompt to show year
+// only, and narrow fallbacks degrade cleanly to YYYY with a full-date tooltip.
 func (a *App) releaseFigure(l heroLayout, raw string) figure {
 	full, year := releaseDateForms(raw)
 	if year == "" {
@@ -1009,20 +1010,20 @@ func (a *App) releaseFigure(l heroLayout, raw string) figure {
 	if colW <= 0 || fullW > colW {
 		return figure{name: locales.AlbumFigureReleased(), value: year, tooltip: full}
 	}
-	if a.Settings.ReleaseDateYearOnly {
+	if a.Settings.ReleaseDateFull {
 		return figure{
 			name:    locales.AlbumFigureReleased(),
 			value:   year,
+			suffix:  suffix,
 			toggle:  true,
-			tooltip: locales.AlbumReleaseDateShowFull(),
+			tooltip: locales.AlbumReleaseDateShowYear(),
 		}
 	}
 	return figure{
 		name:    locales.AlbumFigureReleased(),
 		value:   year,
-		suffix:  suffix,
 		toggle:  true,
-		tooltip: locales.AlbumReleaseDateShowYear(),
+		tooltip: full,
 	}
 }
 

@@ -26,7 +26,7 @@ func (a *App) loadBrowserRemote() {
 		a.settings.LyricDetail = lyricDetail
 		a.setInitialPlayerVolume(vol)
 	}
-	a.settings.ReleaseDateYearOnly = loadBrowserReleaseDateYearOnly()
+	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
 	a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())

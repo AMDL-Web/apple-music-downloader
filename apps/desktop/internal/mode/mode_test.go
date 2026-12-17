@@ -29,7 +29,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.Stream.Level, s.Stream.Atmos, s.Stream.Policy = "lossless", "headphones", "strict"
 	s.DeviceID, s.CrossfadeSeconds = "external", 6
 	s.CacheMiB, s.LyricDetail = -1, "translation"
-	s.ReleaseDateYearOnly = true
+	s.ReleaseDateFull = true
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
 	}

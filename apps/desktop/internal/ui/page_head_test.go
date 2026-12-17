@@ -828,58 +828,61 @@ func TestReleaseDateFormatToggleAndPersistence(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
-		t.Fatalf("default Released value = %q, want 2023.05.10", got)
+	// Default is four-digit year (YYYY); hovering reveals the full dot-separated
+	// date directly in the tooltip when expandable.
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
+		t.Fatalf("default Released value = %q, want 2023", got)
 	}
-	if node, ok := tt.AccessNamed("2023.05.10"); !ok || node.Role != ui.RoleButton {
-		t.Fatalf("expected interactive button for 2023.05.10, got ok=%v node=%+v", ok, node)
+	if node, ok := tt.AccessNamed("2023"); !ok || node.Role != ui.RoleButton {
+		t.Fatalf("expected interactive button for 2023, got ok=%v node=%+v", ok, node)
 	}
-	fullRect, _ := tt.Find("2023.05.10")
+	tt.Hover("2023")
+	tt.Advance(700 * time.Millisecond)
+	if !tt.HasExactText("2023.05.10") {
+		t.Fatalf("collapsed year hover did not show full date tooltip 2023.05.10: %q", tt.Texts())
+	}
+	yearRect, _ := tt.Find("2023")
 	genreBefore, _ := tt.Find("Anime")
 
-	// Clicking toggles to year-only, persists via ApplySettings, and keeps unrelated draft edits intact.
-	if err := tt.Click("2023.05.10"); err != nil {
-		t.Fatalf("click 2023.05.10: %v", err)
+	// Clicking expands to YYYY.MM.DD, persists ReleaseDateFull via ApplySettings,
+	// switches the hover tooltip to "Show year only", and keeps unrelated draft edits intact.
+	if err := tt.Click("2023"); err != nil {
+		t.Fatalf("click 2023: %v", err)
 	}
 	tt.Frame()
-	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
-		t.Fatalf("toggled Released value = %q, want 2023", got)
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
+		t.Fatalf("expanded Released value = %q, want 2023.05.10", got)
 	}
-	if !a.Settings.ReleaseDateYearOnly || !a.set.draft.ReleaseDateYearOnly || act.applied == nil || !act.applied.ReleaseDateYearOnly {
-		t.Fatalf("year-only preference not persisted: settings=%v draft=%v applied=%+v", a.Settings.ReleaseDateYearOnly, a.set.draft.ReleaseDateYearOnly, act.applied)
+	if !a.Settings.ReleaseDateFull || !a.set.draft.ReleaseDateFull || act.applied == nil || !act.applied.ReleaseDateFull {
+		t.Fatalf("full-date preference not persisted: settings=%v draft=%v applied=%+v", a.Settings.ReleaseDateFull, a.set.draft.ReleaseDateFull, act.applied)
 	}
 	if a.set.draft.RemoteURL != "http://pending.invalid" {
 		t.Fatalf("toggle clobbered unrelated pending draft: %q", a.set.draft.RemoteURL)
 	}
-	if node, ok := tt.AccessNamed("2023"); !ok || node.Role != ui.RoleButton {
-		t.Fatalf("expected interactive button for 2023 after switch, got ok=%v node=%+v", ok, node)
+	if node, ok := tt.AccessNamed("2023.05.10"); !ok || node.Role != ui.RoleButton {
+		t.Fatalf("expected interactive button for 2023.05.10 after expand, got ok=%v node=%+v", ok, node)
 	}
-	yearRect, _ := tt.Find("2023")
+	// Move pointer off and back onto the expanded date to verify its tooltip shows "Show year only".
+	tt.Hover("Anime")
+	tt.Hover("2023.05.10")
+	tt.Advance(700 * time.Millisecond)
+	if !tt.HasExactText("Show year only") {
+		t.Fatalf("expanded date hover did not show 'Show year only' tooltip: %q", tt.Texts())
+	}
+	fullRect, _ := tt.Find("2023.05.10")
 	genreAfter, _ := tt.Find("Anime")
-	if yearRect.X != fullRect.X || yearRect.Y != fullRect.Y || yearRect.H != fullRect.H {
-		t.Errorf("Released geometry shifted on toggle: full=%+v year=%+v", fullRect, yearRect)
+	if fullRect.X != yearRect.X || fullRect.Y != yearRect.Y || fullRect.H != yearRect.H {
+		t.Errorf("Released geometry shifted on toggle: year=%+v full=%+v", yearRect, fullRect)
 	}
 	if genreAfter != genreBefore {
 		t.Errorf("sibling GENRE shifted on toggle: before=%+v after=%+v", genreBefore, genreAfter)
 	}
 
-	// Opening another album remembers the year-only preference.
+	// Opening another album remembers the expanded full-date preference.
 	openAlbumWithDate("alb-next", "2025-11-04")
 	tt.Frame()
-	if got := valueUnder(t, tt, "RELEASED"); got != "2025" {
-		t.Fatalf("next album did not remember year-only preference: got %q, want 2025", got)
-	}
-
-	// Clicking again restores YYYY.MM.DD and persists false.
-	if err := tt.Click("2025"); err != nil {
-		t.Fatalf("click 2025: %v", err)
-	}
-	tt.Frame()
 	if got := valueUnder(t, tt, "RELEASED"); got != "2025.11.04" {
-		t.Fatalf("restored Released value = %q, want 2025.11.04", got)
-	}
-	if a.Settings.ReleaseDateYearOnly || a.set.draft.ReleaseDateYearOnly || act.applied.ReleaseDateYearOnly {
-		t.Fatalf("full-date preference not persisted: settings=%v draft=%v applied=%+v", a.Settings.ReleaseDateYearOnly, a.set.draft.ReleaseDateYearOnly, act.applied)
+		t.Fatalf("next album did not remember full-date preference: got %q, want 2025.11.04", got)
 	}
 
 	// Narrow window with sidebar open degrades cleanly to YYYY without ellipsis and disables toggling.
@@ -902,7 +905,21 @@ func TestReleaseDateFormatToggleAndPersistence(t *testing.T) {
 		t.Fatalf("widened Released value = %q, want 2025.11.04", got)
 	}
 
-	// Edge formats: timestamped ISO date, year-month, year-only (non-interactive), and empty.
+	// Clicking again collapses back to YYYY and persists false.
+	if err := tt.Click("2025.11.04"); err != nil {
+		t.Fatalf("click 2025.11.04: %v", err)
+	}
+	tt.Frame()
+	if got := valueUnder(t, tt, "RELEASED"); got != "2025" {
+		t.Fatalf("collapsed Released value = %q, want 2025", got)
+	}
+	if a.Settings.ReleaseDateFull || a.set.draft.ReleaseDateFull || act.applied.ReleaseDateFull {
+		t.Fatalf("year-only preference not persisted: settings=%v draft=%v applied=%+v", a.Settings.ReleaseDateFull, a.set.draft.ReleaseDateFull, act.applied)
+	}
+
+	// Edge formats (with ReleaseDateFull=true so full forms are shown): timestamped ISO date, year-month, year-only (non-interactive), and empty.
+	a.Settings.ReleaseDateFull = true
+	a.Sync()
 	for _, tc := range []struct {
 		id, raw, want string
 		canToggle     bool
@@ -956,17 +973,13 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 	relLabel0, ok1 := tt.Find("RELEASED")
 	genre0, ok2 := tt.Find("Anime")
 	yearRect, ok3 := tt.Find("2023")
-	suffixRect, ok4 := tt.Find(".05.10")
-	if !ok1 || !ok2 || !ok3 || !ok4 {
-		t.Fatalf("missing RELEASED, Anime, 2023, or .05.10: %q", tt.Texts())
-	}
-	if yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H {
-		t.Errorf("year and suffix misaligned: year=%+v suffix=%+v", yearRect, suffixRect)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("missing RELEASED, Anime, or default 2023: %q", tt.Texts())
 	}
 
 	// Place pointer on the shared "2023" prefix so hover stays constant across
 	// both toggle directions and verify "2023" pixels never blink or shift
-	// while ".05.10" fades out and back in smoothly.
+	// while ".05.10" fades in and back out smoothly.
 	diffRect2x := func(a, b *image.RGBA, r ui.Rect) int {
 		x0, y0 := max(int(r.X*2), a.Rect.Min.X), max(int(r.Y*2), a.Rect.Min.Y)
 		x1, y1 := min(int((r.X+r.W)*2), a.Rect.Max.X), min(int((r.Y+r.H)*2), a.Rect.Max.Y)
@@ -983,8 +996,47 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 	clickPt := yearRect.Center()
 	tt.Hover("2023")
 	tt.Advance(200 * time.Millisecond)
-	fullImg := tt.Image()
+	yearImg := tt.Image()
 
+	// Default YYYY -> click expands to YYYY.MM.DD.
+	tt.ClickAt(clickPt)
+	var inMidImg, inSettledImg *image.RGBA
+	for f := 1; f <= 20; f++ {
+		tt.Frame()
+		img := tt.Image()
+		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
+			t.Fatalf("frame %d (to-full): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
+		}
+		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
+			t.Fatalf("frame %d (to-full): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
+		}
+		if diff := diffRect2x(yearImg, img, yearRect); diff != 0 {
+			t.Fatalf("frame %d (to-full): shared 2023 prefix changed %d pixels (want 0)", f, diff)
+		}
+		if f == 4 {
+			inMidImg = img
+		}
+		if f == 20 {
+			inSettledImg = img
+		}
+	}
+	suffixRect, okS := tt.Find(".05.10")
+	if !okS {
+		t.Fatalf("missing expanded suffix .05.10: %q", tt.Texts())
+	}
+	if yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H {
+		t.Errorf("year and suffix misaligned: year=%+v suffix=%+v", yearRect, suffixRect)
+	}
+	if diffRect2x(yearImg, inMidImg, suffixRect) == 0 || diffRect2x(inMidImg, inSettledImg, suffixRect) == 0 {
+		t.Errorf("suffix .05.10 did not fade in progressively: start->mid=%d mid->settled=%d",
+			diffRect2x(yearImg, inMidImg, suffixRect), diffRect2x(inMidImg, inSettledImg, suffixRect))
+	}
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
+		t.Fatalf("settled Released after to-full motion = %q, want 2023.05.10", got)
+	}
+
+	// Expanded YYYY.MM.DD -> click collapses back to YYYY.
+	fullImg := inSettledImg
 	tt.ClickAt(clickPt)
 	var outMidImg, outSettledImg *image.RGBA
 	for f := 1; f <= 20; f++ {
@@ -1013,37 +1065,7 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
 		t.Fatalf("settled Released after to-year motion = %q, want 2023", got)
 	}
-
-	yearImg := outSettledImg
-	tt.ClickAt(clickPt)
-	var inMidImg, inSettledImg *image.RGBA
-	for f := 1; f <= 20; f++ {
-		tt.Frame()
-		img := tt.Image()
-		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
-			t.Fatalf("frame %d (to-full): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
-		}
-		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
-			t.Fatalf("frame %d (to-full): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
-		}
-		if diff := diffRect2x(yearImg, img, yearRect); diff != 0 {
-			t.Fatalf("frame %d (to-full): shared 2023 prefix changed %d pixels (want 0)", f, diff)
-		}
-		if f == 4 {
-			inMidImg = img
-		}
-		if f == 20 {
-			inSettledImg = img
-		}
-	}
-	if diffRect2x(yearImg, inMidImg, suffixRect) == 0 || diffRect2x(inMidImg, inSettledImg, suffixRect) == 0 {
-		t.Errorf("suffix .05.10 did not fade in progressively: start->mid=%d mid->settled=%d",
-			diffRect2x(yearImg, inMidImg, suffixRect), diffRect2x(inMidImg, inSettledImg, suffixRect))
-	}
-	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
-		t.Fatalf("settled Released after to-full motion = %q, want 2023.05.10", got)
-	}
-	if diff := diffRect2x(fullImg, inSettledImg, suffixRect); diff != 0 {
-		t.Errorf("suffix .05.10 did not settle back to full opacity: %d differing pixels", diff)
+	if diff := diffRect2x(yearImg, outSettledImg, suffixRect); diff != 0 {
+		t.Errorf("suffix .05.10 did not settle back to empty: %d differing pixels", diff)
 	}
 }
