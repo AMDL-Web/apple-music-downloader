@@ -378,7 +378,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 				regions["tracklist"] = r
 			}
 			if tc.checkStats {
-				for _, txt := range []string{"2010", "Anime"} {
+				for _, txt := range []string{"2010.02.24", "Anime"} {
 					if r, ok := tt.Find(txt); !ok {
 						t.Fatalf("missing stat %q after SearchReady: %q", txt, tt.Texts())
 					} else {

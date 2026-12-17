@@ -54,6 +54,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail {
 			saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(s.AudioPreferences, s.LyricDetail, a.playerVolume()))
 		}
+		if s.ReleaseDateYearOnly != prev.ReleaseDateYearOnly {
+			saveBrowserReleaseDateYearOnly(s.ReleaseDateYearOnly)
+		}
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||

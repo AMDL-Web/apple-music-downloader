@@ -4225,6 +4225,30 @@ func (msgs Messages) AlbumFigureReleased() string {
 	return Catalog.Format(msgs.locale, "albumFigureReleased", nil)
 }
 
+// AlbumReleaseDateShowYear says "Show year only"
+// in the language the app shows.
+func AlbumReleaseDateShowYear() string {
+	return i18n.Say(func(l string) string { return In(l).AlbumReleaseDateShowYear() })
+}
+
+// AlbumReleaseDateShowYear says "Show year only"
+// in the language of msgs.
+func (msgs Messages) AlbumReleaseDateShowYear() string {
+	return Catalog.Format(msgs.locale, "albumReleaseDateShowYear", nil)
+}
+
+// AlbumReleaseDateShowFull says "Show full date"
+// in the language the app shows.
+func AlbumReleaseDateShowFull() string {
+	return i18n.Say(func(l string) string { return In(l).AlbumReleaseDateShowFull() })
+}
+
+// AlbumReleaseDateShowFull says "Show full date"
+// in the language of msgs.
+func (msgs Messages) AlbumReleaseDateShowFull() string {
+	return Catalog.Format(msgs.locale, "albumReleaseDateShowFull", nil)
+}
+
 // AlbumFigureGenre says "Genre"
 // in the language the app shows.
 func AlbumFigureGenre() string {

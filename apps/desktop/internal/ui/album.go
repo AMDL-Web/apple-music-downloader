@@ -12,6 +12,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/config"
 	"amdl/internal/domain"
 )
 
@@ -630,11 +631,11 @@ func (a *App) albumTrackLive(live *albumLiveCache, t client.AlbumTrack, trackIdx
 // albumFacts are what the album screen shows of an album: the album once
 // read, else the hit it opened from.
 type albumFacts struct {
-	title, artist, artwork, genre, year string
-	traits                              []string
-	explicit                            bool
-	tracks                              int
-	length                              time.Duration
+	title, artist, artwork, genre, year, releaseDate string
+	traits                                           []string
+	explicit                                         bool
+	tracks                                           int
+	length                                           time.Duration
 	// artists counts a playlist's artists once it is read, 0 for an album.
 	artists int
 	pal     Palette
@@ -699,11 +700,19 @@ func albumOf(p *store.AlbumPage) albumFacts {
 			f.motionPal = ParsePalette(al.MotionArtworkBgColor, al.MotionArtworkTextColor1, al.MotionArtworkTextColor2, al.MotionArtworkTextColor3, al.MotionArtworkTextColor4)
 		}
 	}
-	if len(date) >= 4 {
-		f.year = date[:4]
-	}
+	f.releaseDate = date
+	_, f.year = releaseDateForms(date)
 	f.title = firstNonEmptyStr(f.title, locales.KindAlbum())
 	return f
+}
+
+// releaseDateForms formats an ISO-8601 release date into its dot-separated
+// calendar representation (YYYY.MM.DD, YYYY.MM, or YYYY) and its four-digit year
+// without any timezone conversion.
+func releaseDateForms(raw string) (full, year string) {
+	full, _ = config.FormatReleaseDate(raw, "YYYY.MM.DD")
+	year, _ = config.FormatReleaseDate(raw, "YYYY")
+	return full, year
 }
 
 // trackMark is a song's mark and, while a job of its album holds it, the
