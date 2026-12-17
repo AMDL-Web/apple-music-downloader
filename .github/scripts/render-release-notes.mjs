@@ -227,14 +227,13 @@ function findTopLevelHeadings(lines) {
 
 function sectionInsertIndex(lines, headingPos, headings) {
   const nextHeading = headings[headingPos + 1];
-  let end = nextHeading ? nextHeading.index : lines.length;
+  const end = nextHeading ? nextHeading.index : lines.length;
   // Walk back past blank lines and an optional `---` divider before the next H2.
   let cursor = end - 1;
   while (cursor > headings[headingPos].index && lines[cursor].trim() === '') {
     cursor--;
   }
   if (nextHeading && /^---+\s*$/.test(lines[cursor])) {
-    end = cursor;
     cursor--;
     while (cursor > headings[headingPos].index && lines[cursor].trim() === '') {
       cursor--;
