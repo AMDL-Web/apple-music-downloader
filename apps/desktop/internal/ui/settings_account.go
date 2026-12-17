@@ -154,7 +154,7 @@ func (a *App) accountSession() {
 		if m == loginCardNone {
 			return
 		}
-		card().Key("account-login").Style(style.Gap(12)).Children(func() {
+		settingsCard().Key("account-login").Style(style.Gap(12)).Children(func() {
 			switch m {
 			case loginCardCode:
 				a.codeStep()

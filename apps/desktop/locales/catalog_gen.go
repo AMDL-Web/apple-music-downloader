@@ -565,18 +565,6 @@ func (msgs Messages) ActionCheckSetup() string {
 	return Catalog.Format(msgs.locale, "actionCheckSetup", nil)
 }
 
-// ActionCheckSetupEllipsis says "Check setup…"
-// in the language the app shows.
-func ActionCheckSetupEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).ActionCheckSetupEllipsis() })
-}
-
-// ActionCheckSetupEllipsis says "Check setup…"
-// in the language of msgs.
-func (msgs Messages) ActionCheckSetupEllipsis() string {
-	return Catalog.Format(msgs.locale, "actionCheckSetupEllipsis", nil)
-}
-
 // ActionTestConnection says "Test connection"
 // in the language the app shows.
 func ActionTestConnection() string {
@@ -5641,6 +5629,66 @@ func (msgs Messages) SettingsNavStatus() string {
 	return Catalog.Format(msgs.locale, "settingsNavStatus", nil)
 }
 
+// SettingsNavMusic says "Apple Music"
+// in the language the app shows.
+func SettingsNavMusic() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavMusic() })
+}
+
+// SettingsNavMusic says "Apple Music"
+// in the language of msgs.
+func (msgs Messages) SettingsNavMusic() string {
+	return Catalog.Format(msgs.locale, "settingsNavMusic", nil)
+}
+
+// SettingsNavDownloads says "Downloads"
+// in the language the app shows.
+func SettingsNavDownloads() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavDownloads() })
+}
+
+// SettingsNavDownloads says "Downloads"
+// in the language of msgs.
+func (msgs Messages) SettingsNavDownloads() string {
+	return Catalog.Format(msgs.locale, "settingsNavDownloads", nil)
+}
+
+// SettingsNavMaintenance says "Server & maintenance"
+// in the language the app shows.
+func SettingsNavMaintenance() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavMaintenance() })
+}
+
+// SettingsNavMaintenance says "Server & maintenance"
+// in the language of msgs.
+func (msgs Messages) SettingsNavMaintenance() string {
+	return Catalog.Format(msgs.locale, "settingsNavMaintenance", nil)
+}
+
+// SettingsPlaybackStream says "Streaming"
+// in the language the app shows.
+func SettingsPlaybackStream() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPlaybackStream() })
+}
+
+// SettingsPlaybackStream says "Streaming"
+// in the language of msgs.
+func (msgs Messages) SettingsPlaybackStream() string {
+	return Catalog.Format(msgs.locale, "settingsPlaybackStream", nil)
+}
+
+// SettingsPlaybackOutput says "Sound & transitions"
+// in the language the app shows.
+func SettingsPlaybackOutput() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPlaybackOutput() })
+}
+
+// SettingsPlaybackOutput says "Sound & transitions"
+// in the language of msgs.
+func (msgs Messages) SettingsPlaybackOutput() string {
+	return Catalog.Format(msgs.locale, "settingsPlaybackOutput", nil)
+}
+
 // SettingsNavAccount says "Account"
 // in the language the app shows.
 func SettingsNavAccount() string {
@@ -6349,16 +6397,28 @@ func (msgs Messages) SettingsLogsNoErrors() string {
 	return Catalog.Format(msgs.locale, "settingsLogsNoErrors", nil)
 }
 
-// SettingsLogsErrorsUnit says "errors"
+// SettingsTracksUnit says "{count, plural, one {track} other {tracks}}"
 // in the language the app shows.
-func SettingsLogsErrorsUnit() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsLogsErrorsUnit() })
+func SettingsTracksUnit(count int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsTracksUnit(count) })
 }
 
-// SettingsLogsErrorsUnit says "errors"
+// SettingsTracksUnit says "{count, plural, one {track} other {tracks}}"
 // in the language of msgs.
-func (msgs Messages) SettingsLogsErrorsUnit() string {
-	return Catalog.Format(msgs.locale, "settingsLogsErrorsUnit", nil)
+func (msgs Messages) SettingsTracksUnit(count int) string {
+	return Catalog.Format(msgs.locale, "settingsTracksUnit", map[string]any{"count": count})
+}
+
+// SettingsLogsErrorsUnit says "{count, plural, one {error} other {errors}}"
+// in the language the app shows.
+func SettingsLogsErrorsUnit(count int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsLogsErrorsUnit(count) })
+}
+
+// SettingsLogsErrorsUnit says "{count, plural, one {error} other {errors}}"
+// in the language of msgs.
+func (msgs Messages) SettingsLogsErrorsUnit(count int) string {
+	return Catalog.Format(msgs.locale, "settingsLogsErrorsUnit", map[string]any{"count": count})
 }
 
 // SettingsLogsLastError says "Last: {msg}"
@@ -6371,18 +6431,6 @@ func SettingsLogsLastError(msg string) string {
 // in the language of msgs.
 func (msgs Messages) SettingsLogsLastError(msg string) string {
 	return Catalog.Format(msgs.locale, "settingsLogsLastError", map[string]any{"msg": msg})
-}
-
-// SettingsLogsNothingWrong says "Nothing went wrong in the last day"
-// in the language the app shows.
-func SettingsLogsNothingWrong() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsLogsNothingWrong() })
-}
-
-// SettingsLogsNothingWrong says "Nothing went wrong in the last day"
-// in the language of msgs.
-func (msgs Messages) SettingsLogsNothingWrong() string {
-	return Catalog.Format(msgs.locale, "settingsLogsNothingWrong", nil)
 }
 
 // SettingsModeRemote says "A server on my network"
@@ -6613,6 +6661,42 @@ func (msgs Messages) SettingsThemeImported() string {
 	return Catalog.Format(msgs.locale, "settingsThemeImported", nil)
 }
 
+// SettingsThemeClipboardEmpty says "Clipboard is empty"
+// in the language the app shows.
+func SettingsThemeClipboardEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeClipboardEmpty() })
+}
+
+// SettingsThemeClipboardEmpty says "Clipboard is empty"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeClipboardEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsThemeClipboardEmpty", nil)
+}
+
+// SettingsThemeInvalidJSON says "Invalid theme JSON"
+// in the language the app shows.
+func SettingsThemeInvalidJSON() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeInvalidJSON() })
+}
+
+// SettingsThemeInvalidJSON says "Invalid theme JSON"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeInvalidJSON() string {
+	return Catalog.Format(msgs.locale, "settingsThemeInvalidJSON", nil)
+}
+
+// SettingsThemeImportedName says "Imported theme"
+// in the language the app shows.
+func SettingsThemeImportedName() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeImportedName() })
+}
+
+// SettingsThemeImportedName says "Imported theme"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeImportedName() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImportedName", nil)
+}
+
 // SettingsThemeNamePlaceholder says "Theme name"
 // in the language the app shows.
 func SettingsThemeNamePlaceholder() string {
@@ -6745,13 +6829,13 @@ func (msgs Messages) SettingsThemeColorPill() string {
 	return Catalog.Format(msgs.locale, "settingsThemeColorPill", nil)
 }
 
-// SettingsThemeFollowOSAccent says "OS"
+// SettingsThemeFollowOSAccent says "Use system accent"
 // in the language the app shows.
 func SettingsThemeFollowOSAccent() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsThemeFollowOSAccent() })
 }
 
-// SettingsThemeFollowOSAccent says "OS"
+// SettingsThemeFollowOSAccent says "Use system accent"
 // in the language of msgs.
 func (msgs Messages) SettingsThemeFollowOSAccent() string {
 	return Catalog.Format(msgs.locale, "settingsThemeFollowOSAccent", nil)
@@ -6925,6 +7009,18 @@ func (msgs Messages) SettingsThemeBgAlbum() string {
 	return Catalog.Format(msgs.locale, "settingsThemeBgAlbum", nil)
 }
 
+// SettingsThemeImageSource says "Image source"
+// in the language the app shows.
+func SettingsThemeImageSource() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsThemeImageSource() })
+}
+
+// SettingsThemeImageSource says "Image source"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeImageSource() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImageSource", nil)
+}
+
 // SettingsThemeChooseImage says "Choose image"
 // in the language the app shows.
 func SettingsThemeChooseImage() string {
@@ -6961,13 +7057,13 @@ func (msgs Messages) SettingsThemeClearImage() string {
 	return Catalog.Format(msgs.locale, "settingsThemeClearImage", nil)
 }
 
-// SettingsThemeImageURLPlaceholder says "Or paste an image URL (https://…)"
+// SettingsThemeImageURLPlaceholder says "Paste image URL"
 // in the language the app shows.
 func SettingsThemeImageURLPlaceholder() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsThemeImageURLPlaceholder() })
 }
 
-// SettingsThemeImageURLPlaceholder says "Or paste an image URL (https://…)"
+// SettingsThemeImageURLPlaceholder says "Paste image URL"
 // in the language of msgs.
 func (msgs Messages) SettingsThemeImageURLPlaceholder() string {
 	return Catalog.Format(msgs.locale, "settingsThemeImageURLPlaceholder", nil)
@@ -7055,18 +7151,6 @@ func SettingsThemeGlowOff() string {
 // in the language of msgs.
 func (msgs Messages) SettingsThemeGlowOff() string {
 	return Catalog.Format(msgs.locale, "settingsThemeGlowOff", nil)
-}
-
-// SettingsThemePairingTitle says "System mode pairing"
-// in the language the app shows.
-func SettingsThemePairingTitle() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsThemePairingTitle() })
-}
-
-// SettingsThemePairingTitle says "System mode pairing"
-// in the language of msgs.
-func (msgs Messages) SettingsThemePairingTitle() string {
-	return Catalog.Format(msgs.locale, "settingsThemePairingTitle", nil)
 }
 
 // SettingsThemePairingLight says "Light"
@@ -7669,25 +7753,37 @@ func (msgs Messages) FieldGroupCatalog() string {
 	return Catalog.Format(msgs.locale, "fieldGroupCatalog", nil)
 }
 
-// FieldGroupArtwork says "Static covers"
+// FieldGroupAppearance says "Appearance"
+// in the language the app shows.
+func FieldGroupAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupAppearance() })
+}
+
+// FieldGroupAppearance says "Appearance"
+// in the language of msgs.
+func (msgs Messages) FieldGroupAppearance() string {
+	return Catalog.Format(msgs.locale, "fieldGroupAppearance", nil)
+}
+
+// FieldGroupArtwork says "Cover images"
 // in the language the app shows.
 func FieldGroupArtwork() string {
 	return i18n.Say(func(l string) string { return In(l).FieldGroupArtwork() })
 }
 
-// FieldGroupArtwork says "Static covers"
+// FieldGroupArtwork says "Cover images"
 // in the language of msgs.
 func (msgs Messages) FieldGroupArtwork() string {
 	return Catalog.Format(msgs.locale, "fieldGroupArtwork", nil)
 }
 
-// FieldGroupCoverFiles says "Save separate files"
+// FieldGroupCoverFiles says "Save separate images"
 // in the language the app shows.
 func FieldGroupCoverFiles() string {
 	return i18n.Say(func(l string) string { return In(l).FieldGroupCoverFiles() })
 }
 
-// FieldGroupCoverFiles says "Save separate files"
+// FieldGroupCoverFiles says "Save separate images"
 // in the language of msgs.
 func (msgs Messages) FieldGroupCoverFiles() string {
 	return Catalog.Format(msgs.locale, "fieldGroupCoverFiles", nil)
@@ -7811,42 +7907,6 @@ func FieldGroupLibrary() string {
 // in the language of msgs.
 func (msgs Messages) FieldGroupLibrary() string {
 	return Catalog.Format(msgs.locale, "fieldGroupLibrary", nil)
-}
-
-// FieldCoverDefault says "Default cover"
-// in the language the app shows.
-func FieldCoverDefault() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverDefault() })
-}
-
-// FieldCoverDefault says "Default cover"
-// in the language of msgs.
-func (msgs Messages) FieldCoverDefault() string {
-	return Catalog.Format(msgs.locale, "fieldCoverDefault", nil)
-}
-
-// FieldCoverSize says "Size"
-// in the language the app shows.
-func FieldCoverSize() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverSize() })
-}
-
-// FieldCoverSize says "Size"
-// in the language of msgs.
-func (msgs Messages) FieldCoverSize() string {
-	return Catalog.Format(msgs.locale, "fieldCoverSize", nil)
-}
-
-// FieldCoverFormat says "Format"
-// in the language the app shows.
-func FieldCoverFormat() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverFormat() })
-}
-
-// FieldCoverFormat says "Format"
-// in the language of msgs.
-func (msgs Messages) FieldCoverFormat() string {
-	return Catalog.Format(msgs.locale, "fieldCoverFormat", nil)
 }
 
 // FieldRadioDuration says "Live radio recording length"
@@ -8003,18 +8063,6 @@ func FieldCatalogLangLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldCatalogLangLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangLabel", nil)
-}
-
-// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
-// in the language the app shows.
-func FieldCatalogLangHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCatalogLangHelp() })
-}
-
-// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
-// in the language of msgs.
-func (msgs Messages) FieldCatalogLangHelp() string {
-	return Catalog.Format(msgs.locale, "fieldCatalogLangHelp", nil)
 }
 
 // FieldCatalogLangHint says "A language tag, as ko-KR"
@@ -8377,18 +8425,6 @@ func (msgs Messages) FieldDiscFolderLabel() string {
 	return Catalog.Format(msgs.locale, "fieldDiscFolderLabel", nil)
 }
 
-// FieldDiscFolderHelp says "Skipped for single-disc albums."
-// in the language the app shows.
-func FieldDiscFolderHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldDiscFolderHelp() })
-}
-
-// FieldDiscFolderHelp says "Skipped for single-disc albums."
-// in the language of msgs.
-func (msgs Messages) FieldDiscFolderHelp() string {
-	return Catalog.Format(msgs.locale, "fieldDiscFolderHelp", nil)
-}
-
 // FieldDiscFolderHint says "CD'{DiscNumber}' or Disc '{DiscNumber}'"
 // in the language the app shows.
 func FieldDiscFolderHint() string {
@@ -8437,13 +8473,13 @@ func (msgs Messages) FieldArtistSepLabel() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepLabel", nil)
 }
 
-// FieldCoverSizeLabel says "Cover size"
+// FieldCoverSizeLabel says "Image size"
 // in the language the app shows.
 func FieldCoverSizeLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCoverSizeLabel() })
 }
 
-// FieldCoverSizeLabel says "Cover size"
+// FieldCoverSizeLabel says "Image size"
 // in the language of msgs.
 func (msgs Messages) FieldCoverSizeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeLabel", nil)
@@ -8461,49 +8497,49 @@ func (msgs Messages) FieldCoverSizeHint() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeHint", nil)
 }
 
-// FieldCoverFormatLabel says "Cover format"
+// FieldCoverFormatLabel says "Image format"
 // in the language the app shows.
 func FieldCoverFormatLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCoverFormatLabel() })
 }
 
-// FieldCoverFormatLabel says "Cover format"
+// FieldCoverFormatLabel says "Image format"
 // in the language of msgs.
 func (msgs Messages) FieldCoverFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverFormatLabel", nil)
 }
 
-// FieldEmbedCoverLabel says "Embedded cover"
+// FieldEmbedCoverLabel says "Embed in audio files"
 // in the language the app shows.
 func FieldEmbedCoverLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverLabel() })
 }
 
-// FieldEmbedCoverLabel says "Embedded cover"
+// FieldEmbedCoverLabel says "Embed in audio files"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverLabel", nil)
 }
 
-// FieldEmbedCoverSizeLabel says "Embedded cover size"
+// FieldEmbedCoverSizeLabel says "Embedded size"
 // in the language the app shows.
 func FieldEmbedCoverSizeLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverSizeLabel() })
 }
 
-// FieldEmbedCoverSizeLabel says "Embedded cover size"
+// FieldEmbedCoverSizeLabel says "Embedded size"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverSizeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverSizeLabel", nil)
 }
 
-// FieldEmbedCoverFormatLabel says "Embedded cover format"
+// FieldEmbedCoverFormatLabel says "Embedded format"
 // in the language the app shows.
 func FieldEmbedCoverFormatLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverFormatLabel() })
 }
 
-// FieldEmbedCoverFormatLabel says "Embedded cover format"
+// FieldEmbedCoverFormatLabel says "Embedded format"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverFormatLabel", nil)
@@ -8617,18 +8653,6 @@ func (msgs Messages) FieldMotionCoverQualityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityLabel", nil)
 }
 
-// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
-// in the language the app shows.
-func FieldMotionCoverQualityHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverQualityHelp() })
-}
-
-// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
-// in the language of msgs.
-func (msgs Messages) FieldMotionCoverQualityHelp() string {
-	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityHelp", nil)
-}
-
 // FieldOptMotionHEVC says "HEVC (up to 4K)"
 // in the language the app shows.
 func FieldOptMotionHEVC() string {
@@ -8689,13 +8713,13 @@ func (msgs Messages) FieldLyricsFilesLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsFilesLabel", nil)
 }
 
-// FieldLyricsTimingLabel says "Embedded timing"
+// FieldLyricsTimingLabel says "Default timing"
 // in the language the app shows.
 func FieldLyricsTimingLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsTimingLabel() })
 }
 
-// FieldLyricsTimingLabel says "Embedded timing"
+// FieldLyricsTimingLabel says "Default timing"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsTimingLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsTimingLabel", nil)
@@ -8725,13 +8749,13 @@ func (msgs Messages) FieldOptWordByWord() string {
 	return Catalog.Format(msgs.locale, "fieldOptWordByWord", nil)
 }
 
-// FieldLyricsExtrasLabel says "Embedded extra lines"
+// FieldLyricsExtrasLabel says "Default extra lines"
 // in the language the app shows.
 func FieldLyricsExtrasLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsExtrasLabel() })
 }
 
-// FieldLyricsExtrasLabel says "Embedded extra lines"
+// FieldLyricsExtrasLabel says "Default extra lines"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsExtrasLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsExtrasLabel", nil)
@@ -8761,37 +8785,13 @@ func (msgs Messages) FieldOptRomanization() string {
 	return Catalog.Format(msgs.locale, "fieldOptRomanization", nil)
 }
 
-// FieldLyricsFileTimingLabel says "LRC file timing"
-// in the language the app shows.
-func FieldLyricsFileTimingLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLyricsFileTimingLabel() })
-}
-
-// FieldLyricsFileTimingLabel says "LRC file timing"
-// in the language of msgs.
-func (msgs Messages) FieldLyricsFileTimingLabel() string {
-	return Catalog.Format(msgs.locale, "fieldLyricsFileTimingLabel", nil)
-}
-
-// FieldLyricsFileExtrasLabel says "LRC file extra lines"
-// in the language the app shows.
-func FieldLyricsFileExtrasLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLyricsFileExtrasLabel() })
-}
-
-// FieldLyricsFileExtrasLabel says "LRC file extra lines"
-// in the language of msgs.
-func (msgs Messages) FieldLyricsFileExtrasLabel() string {
-	return Catalog.Format(msgs.locale, "fieldLyricsFileExtrasLabel", nil)
-}
-
-// FieldOptFollowLyrics says "Match embedded"
+// FieldOptFollowLyrics says "Use default"
 // in the language the app shows.
 func FieldOptFollowLyrics() string {
 	return i18n.Say(func(l string) string { return In(l).FieldOptFollowLyrics() })
 }
 
-// FieldOptFollowLyrics says "Match embedded"
+// FieldOptFollowLyrics says "Use default"
 // in the language of msgs.
 func (msgs Messages) FieldOptFollowLyrics() string {
 	return Catalog.Format(msgs.locale, "fieldOptFollowLyrics", nil)
@@ -8807,18 +8807,6 @@ func FieldOptBothLyricsExtras() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptBothLyricsExtras() string {
 	return Catalog.Format(msgs.locale, "fieldOptBothLyricsExtras", nil)
-}
-
-// FieldLyricsOutput says "Output"
-// in the language the app shows.
-func FieldLyricsOutput() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLyricsOutput() })
-}
-
-// FieldLyricsOutput says "Output"
-// in the language of msgs.
-func (msgs Messages) FieldLyricsOutput() string {
-	return Catalog.Format(msgs.locale, "fieldLyricsOutput", nil)
 }
 
 // FieldLyricsTiming says "Timing"
@@ -8845,40 +8833,28 @@ func (msgs Messages) FieldLyricsExtras() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsExtras", nil)
 }
 
-// FieldLyricsLRC says "LRC file"
+// FieldLyricsLRC says "Save LRC file"
 // in the language the app shows.
 func FieldLyricsLRC() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsLRC() })
 }
 
-// FieldLyricsLRC says "LRC file"
+// FieldLyricsLRC says "Save LRC file"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsLRC() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsLRC", nil)
 }
 
-// FieldLyricsTTML says "TTML file"
+// FieldLyricsTTML says "Save TTML file"
 // in the language the app shows.
 func FieldLyricsTTML() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLyricsTTML() })
 }
 
-// FieldLyricsTTML says "TTML file"
+// FieldLyricsTTML says "Save TTML file"
 // in the language of msgs.
 func (msgs Messages) FieldLyricsTTML() string {
 	return Catalog.Format(msgs.locale, "fieldLyricsTTML", nil)
-}
-
-// FieldLyricsOriginal says "Keep Apple Music’s original timing and text."
-// in the language the app shows.
-func FieldLyricsOriginal() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLyricsOriginal() })
-}
-
-// FieldLyricsOriginal says "Keep Apple Music’s original timing and text."
-// in the language of msgs.
-func (msgs Messages) FieldLyricsOriginal() string {
-	return Catalog.Format(msgs.locale, "fieldLyricsOriginal", nil)
 }
 
 // FieldMaxJobsLabel says "Active jobs"
@@ -8987,6 +8963,18 @@ func FieldCheckIntegrityHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
+}
+
+// FieldALACBrokenLabel says "Mark files with damaged source audio"
+// in the language the app shows.
+func FieldALACBrokenLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACBrokenLabel() })
+}
+
+// FieldALACBrokenLabel says "Mark files with damaged source audio"
+// in the language of msgs.
+func (msgs Messages) FieldALACBrokenLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACBrokenLabel", nil)
 }
 
 // FieldALACEscapeRepairLabel says "ALAC frame repair"
@@ -9157,6 +9145,18 @@ func (msgs Messages) FieldMediaCDNAutoLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNAutoLabel", nil)
 }
 
+// FieldMediaCDNStatus says "Speed test status"
+// in the language the app shows.
+func FieldMediaCDNStatus() string {
+	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNStatus() })
+}
+
+// FieldMediaCDNStatus says "Speed test status"
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNStatus() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNStatus", nil)
+}
+
 // FieldMediaCDNAutoHelp says "Tests when idle. Each run can use hundreds of MB."
 // in the language the app shows.
 func FieldMediaCDNAutoHelp() string {
@@ -9265,13 +9265,13 @@ func (msgs Messages) FieldMediaCDNIPLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
 }
 
-// FieldMediaCDNIPHelp says "Manual IPs, separated by commas. Leave blank for DNS."
+// FieldMediaCDNIPHelp says "Separate IPs with commas. Leave blank for DNS."
 // in the language the app shows.
 func FieldMediaCDNIPHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMediaCDNIPHelp() })
 }
 
-// FieldMediaCDNIPHelp says "Manual IPs, separated by commas. Leave blank for DNS."
+// FieldMediaCDNIPHelp says "Separate IPs with commas. Leave blank for DNS."
 // in the language of msgs.
 func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
@@ -10033,13 +10033,13 @@ func (msgs Messages) FieldCatalogProxyLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyLabel", nil)
 }
 
-// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for Apple Music API & account requests (e.g. WARP); media downloads stay direct."
+// FieldCatalogProxyHelp says "Proxy metadata, artwork and sign-in. Audio stays direct."
 // in the language the app shows.
 func FieldCatalogProxyHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCatalogProxyHelp() })
 }
 
-// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for Apple Music API & account requests (e.g. WARP); media downloads stay direct."
+// FieldCatalogProxyHelp says "Proxy metadata, artwork and sign-in. Audio stays direct."
 // in the language of msgs.
 func (msgs Messages) FieldCatalogProxyHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
@@ -10079,18 +10079,6 @@ func FieldLibrarySyncIntervalLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldLibrarySyncIntervalLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncIntervalLabel", nil)
-}
-
-// FieldLibrarySyncIntervalHelp says "A check is usually one Apple request."
-// in the language the app shows.
-func FieldLibrarySyncIntervalHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLibrarySyncIntervalHelp() })
-}
-
-// FieldLibrarySyncIntervalHelp says "A check is usually one Apple request."
-// in the language of msgs.
-func (msgs Messages) FieldLibrarySyncIntervalHelp() string {
-	return Catalog.Format(msgs.locale, "fieldLibrarySyncIntervalHelp", nil)
 }
 
 // FieldAppleSyncIntervalLabel says "Incremental update"
@@ -12181,18 +12169,6 @@ func (msgs Messages) StatusNoHooks() string {
 	return Catalog.Format(msgs.locale, "statusNoHooks", nil)
 }
 
-// StatusHooksOff says "Hooks are switched off"
-// in the language the app shows.
-func StatusHooksOff() string {
-	return i18n.Say(func(l string) string { return In(l).StatusHooksOff() })
-}
-
-// StatusHooksOff says "Hooks are switched off"
-// in the language of msgs.
-func (msgs Messages) StatusHooksOff() string {
-	return Catalog.Format(msgs.locale, "statusHooksOff", nil)
-}
-
 // StatusRanCount says "{count} ran"
 // in the language the app shows.
 func StatusRanCount(count int) string {
@@ -14185,13 +14161,13 @@ func (msgs Messages) FieldLosslessFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLosslessFormatLabel", nil)
 }
 
-// FieldLosslessFormatHelp says "ALAC only; AAC and Dolby Atmos stay .m4a."
+// FieldLosslessFormatHelp says "Only ALAC is converted. AAC and Dolby Atmos stay in .m4a."
 // in the language the app shows.
 func FieldLosslessFormatHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLosslessFormatHelp() })
 }
 
-// FieldLosslessFormatHelp says "ALAC only; AAC and Dolby Atmos stay .m4a."
+// FieldLosslessFormatHelp says "Only ALAC is converted. AAC and Dolby Atmos stay in .m4a."
 // in the language of msgs.
 func (msgs Messages) FieldLosslessFormatHelp() string {
 	return Catalog.Format(msgs.locale, "fieldLosslessFormatHelp", nil)

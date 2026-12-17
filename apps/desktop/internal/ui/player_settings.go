@@ -18,7 +18,7 @@ import (
 
 func (a *App) playerInstallation() {
 	p := a.Player
-	ui.Row().Style(s.Height(38), s.Gap(12), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Height(settingsRowHeight), s.Gap(12), s.Align(s.Center)).Children(func() {
 		ui.Text(func() string {
 			switch {
 			case p.Outdated.Get() && p.Busy.Get():
@@ -59,8 +59,6 @@ func (a *App) playerInstallation() {
 	})
 }
 
-const audioChoiceWidth = 191
-
 func (a *App) playerSettings() {
 	p := a.Player
 	ui.Show(p.Installed.Get, func() {
@@ -70,15 +68,21 @@ func (a *App) playerSettings() {
 			}
 		})
 		ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {
-			a.streamSettings()
-			a.playerOutputSettings()
+			ui.Column().Style(s.Gap(8)).Children(func() {
+				settingsHeading(locales.SettingsPlaybackStream())
+				a.streamSettings()
+			})
+			ui.Column().Style(s.Gap(8)).Children(func() {
+				settingsHeading(locales.SettingsPlaybackOutput())
+				a.playerOutputSettings()
+			})
 			if !p.HideCache {
 				a.playbackCache()
 			}
 		})
 	})
 	if !p.HideInstall {
-		a.playerInstallation()
+		settingsGroup("player-installation", a.playerInstallation)
 	}
 }
 
@@ -99,39 +103,15 @@ func (a *App) changePlayback(edit func(*mode.Settings)) {
 	}
 }
 
-func playbackGroup(build func()) {
-	ui.Column().Style(s.Padding(0, 16), s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line)).Children(build)
-}
-
-func playbackRow(title string, help func() string, control func()) {
-	height := float32(46)
-	if help != nil {
-		height = 57
-	}
-	ui.Row().Style(s.Height(height), s.Gap(12), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Shrink(1), s.Gap(2)).Children(func() {
-			ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"))
-			if help != nil {
-				ui.Text(help).Style(s.FontSize(12), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"))
-			}
-		})
-		control()
-	})
-}
-
-func playbackRule() {
-	ui.Box().Style(s.Height(1), s.Background(adaptiveInk.Line))
-}
-
 func (a *App) playbackChoice(key, title, current string, choices []settingsChoice, edit func(*mode.Settings, string)) {
 	value := ui.NewSignal(current)
-	settingsSelect("player-"+key, title, audioChoiceWidth, value, choices).OnChange(func() {
+	settingsSelect("player-"+key, title, settingsChoiceWidth, value, choices).OnChange(func() {
 		a.changePlayback(func(next *mode.Settings) { edit(next, value.Peek()) })
 	})
 }
 
 func (a *App) playbackSwitch(key, title string, help func() string, initial bool, edit func(*mode.Settings, bool)) {
-	playbackRow(title, help, func() {
+	settingsRow(title, help, func() {
 		on := ui.NewSignal(initial)
 		toggle("player-"+key, on, title).OnChange(func() {
 			a.changePlayback(func(next *mode.Settings) { edit(next, on.Peek()) })
@@ -141,9 +121,9 @@ func (a *App) playbackSwitch(key, title string, help func() string, initial bool
 
 func (a *App) streamSettings() {
 	prefs := a.Settings.Stream.Normalized()
-	playbackGroup(func() {
+	settingsGroup("playback-stream", func() {
 		level := ui.NewSignal(prefs.Level)
-		playbackRow(locales.PlayerStreamQuality(), func() string {
+		settingsRow(locales.PlayerStreamQuality(), func() string {
 			desc := "ALAC ≤ 24-bit/48 kHz"
 			switch level.Get() {
 			case "efficient":
@@ -165,13 +145,12 @@ func (a *App) streamSettings() {
 			}, func(s *mode.Settings, v string) { s.Stream.Level = v; level.Set(v) })
 		})
 		ui.Show(func() bool { return a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get() }, func() {
-			playbackRule()
 			source := "local"
 			if a.Settings.PreferRemoteSource {
 				source = "direct"
 			}
 			sourceSig := ui.NewSignal(source)
-			playbackRow(locales.PlayerSource(), func() string {
+			settingsRow(locales.PlayerSource(), func() string {
 				if sourceSig.Get() == "direct" {
 					return locales.PlayerSourceDirectHelp()
 				}
@@ -186,9 +165,8 @@ func (a *App) streamSettings() {
 				})
 			})
 		})
-		playbackRule()
 		policy := ui.NewSignal(prefs.Policy)
-		playbackRow(locales.PlayerPolicy(), func() string {
+		settingsRow(locales.PlayerPolicy(), func() string {
 			switch policy.Get() {
 			case "stable":
 				return locales.PlayerStableHelp()
@@ -202,13 +180,11 @@ func (a *App) streamSettings() {
 				{"", locales.PlayerPreferQuality()}, {"stable", locales.PlayerPreferStable()}, {"strict", locales.PlayerStrict()},
 			}, func(s *mode.Settings, v string) { s.Stream.Policy = v; policy.Set(v) })
 		})
-		playbackRule()
-		playbackRow("Dolby Atmos", locales.PlayerAtmosHelp, func() {
+		settingsRow("Dolby Atmos", locales.PlayerAtmosHelp, func() {
 			a.playbackChoice("atmos", "Dolby Atmos", prefs.Atmos, []settingsChoice{
 				{"", locales.PlayerOff()}, {"headphones", locales.PlayerHeadphones()}, {"speakers", locales.PlayerSpeakers()},
 			}, func(s *mode.Settings, v string) { s.Stream.Atmos = v })
 		})
-		playbackRule()
 		a.playbackSwitch("history", locales.PlayerHistory(), locales.PlayerHistoryHelp, a.Settings.ListeningHistory,
 			func(s *mode.Settings, v bool) { s.ListeningHistory = v })
 	})
@@ -216,12 +192,11 @@ func (a *App) streamSettings() {
 
 func (a *App) playerOutputSettings() {
 	prefs := a.Settings.AudioPreferences.Normalized()
-	playbackGroup(func() {
+	settingsGroup("playback-output", func() {
 		if !a.Player.HideOutputDevice {
 			a.outputDevice()
-			playbackRule()
 		}
-		playbackRow(locales.PlayerTransition(), locales.PlayerTransitionHelp, func() {
+		settingsRow(locales.PlayerTransition(), locales.PlayerTransitionHelp, func() {
 			options := []settingsChoice{{"0", locales.PlayerGapless()}}
 			for _, n := range []string{"3", "6", "9"} {
 				options = append(options, settingsChoice{n, locales.PlayerCrossfade() + " · " + n + " s"})
@@ -229,11 +204,9 @@ func (a *App) playerOutputSettings() {
 			a.playbackChoice("transition", locales.PlayerTransition(), strconv.Itoa(prefs.CrossfadeSeconds), options,
 				func(s *mode.Settings, v string) { s.CrossfadeSeconds, _ = strconv.Atoi(v) })
 		})
-		playbackRule()
 		a.playbackSwitch("soundcheck", locales.PlayerSoundCheck(), locales.PlayerSoundHelp, prefs.SoundCheck,
 			func(s *mode.Settings, v bool) { s.SoundCheck = v })
 		if runtime.GOOS == "darwin" {
-			playbackRule()
 			a.playbackSwitch("rate", locales.PlayerRateTitle(), locales.PlayerRateHelp, prefs.MatchRate,
 				func(s *mode.Settings, v bool) { s.MatchRate = v })
 		}
@@ -242,7 +215,7 @@ func (a *App) playerOutputSettings() {
 
 func (a *App) outputDevice() {
 	p := a.Player
-	playbackRow(locales.PlayerOutput(), func() string {
+	settingsRow(locales.PlayerOutput(), func() string {
 		st := p.State.Get()
 		if st.DeviceUnavailable {
 			return locales.PlayerOutputError()
@@ -276,7 +249,7 @@ func (a *App) outputDevice() {
 			}
 			return options
 		}
-		settingsSelectOptions("player-output", locales.PlayerOutput(), audioChoiceWidth, chosen, sel, choices).OnChange(func() {
+		settingsSelectOptions("player-output", locales.PlayerOutput(), settingsChoiceWidth, chosen, sel, choices).OnChange(func() {
 			a.changePlayback(func(next *mode.Settings) { next.DeviceID = chosen.Peek() })
 		})
 	})
@@ -321,8 +294,8 @@ func signalLabel(st listening.Status) string {
 
 func (a *App) playbackCache() {
 	p := a.Player
-	playbackGroup(func() {
-		playbackRow(locales.PlayerCache(), func() string {
+	settingsGroup("playback-cache", func() {
+		settingsRow(locales.PlayerCache(), func() string {
 			d := p.Details.Get()
 			switch {
 			case d == nil:

@@ -14,7 +14,6 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
-	"amdl/internal/config"
 )
 
 // upgradeDisplayVersion extracts "major.minor" (e.g. "2.5") from clean release
@@ -201,7 +200,7 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 		welcomeRulePreset: 0,
 		welcomeRuleInput:  welcomeRuleDefaults[0].input,
 		welcomeRuleSep:    "; ",
-		welcomeALACBroken: !slices.Contains(strs(a.Store.Config.Value("download.disabled_tags")), "ALACBROKEN"),
+		welcomeALACBroken: !slices.Contains(strs(a.Store.Config.Value(disabledTagsConfigKey)), alacBrokenTagName),
 	}
 	if legacy != nil && legacy.HasAnything() && a.Setup != nil {
 		a.Setup.ForgetServer()
@@ -264,38 +263,6 @@ func (a *App) setupUpgradePipeline() {
 			a.setupToolPipelineStage(client.UpgradeToolALACToFLAC)
 		}
 	})
-}
-
-const (
-	disabledTagsConfigKey = "download.disabled_tags"
-	alacBrokenTagName     = "ALACBROKEN"
-)
-
-func withDisabledTag(items []string, tag string, disabled bool) []string {
-	known := config.EmbeddedTagNames()
-	next := make([]string, 0, len(items)+1)
-	seen := false
-	for _, k := range known {
-		if k == tag {
-			seen = true
-			if disabled {
-				next = append(next, k)
-			}
-			continue
-		}
-		if slices.Contains(items, k) {
-			next = append(next, k)
-		}
-	}
-	for _, item := range items {
-		if item != tag && !slices.Contains(known, item) && !slices.Contains(next, item) {
-			next = append(next, item)
-		}
-	}
-	if !seen && disabled {
-		next = append(next, tag)
-	}
-	return next
 }
 
 func (a *App) welcomeALACBrokenEnabled() bool {

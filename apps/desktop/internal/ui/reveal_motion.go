@@ -22,17 +22,11 @@ var (
 	revealEase = ui.CubicBezier(0.25, 0.1, 0.25, 1)
 	revealGone = style.Of(style.Opacity(0), style.Collapse(true))
 
-	revealTransition = ui.Transition{
-		Animation:    ui.Animation{Duration: revealInDuration, Ease: revealEase},
-		Opacity:      true,
-		ExitDuration: revealOutDuration,
-		ExitEase:     revealEase,
-	}
-	revealMotionAttr = style.Of(
-		style.Enter(revealGone),
-		style.Exit(revealGone),
-		ui.Animate(&revealTransition),
-	)
+	revealPhases     = style.Of(style.Enter(revealGone), style.Exit(revealGone))
+	revealTransition = inlineTransition(revealEase)
+	// Several dependent controls can open together. Keep enough velocity at
+	// the end for the rows below to settle without a pause on the last pixel.
+	settingsRevealTransition = inlineTransition(ui.CubicBezier(0.25, 0.1, 0.55, 0.92))
 
 	fadeEnter = style.Enter(style.Opacity(0))
 	fadeExit  = style.Exit(style.Opacity(0))
@@ -46,30 +40,25 @@ var (
 	}
 )
 
+func inlineTransition(ease ui.Easing) ui.Transition {
+	return ui.Transition{
+		Animation:    ui.Animation{Duration: revealInDuration, Ease: ease},
+		Opacity:      true,
+		ExitDuration: revealOutDuration,
+		ExitEase:     ease,
+	}
+}
+
+func (a *App) settingsReveal() style.Attr {
+	return a.presenceMotion(revealPhases, &settingsRevealTransition)
+}
+
 // revealMotion returns style attributes that smoothly expand and collapse an
 // in-flow banner along its parent's main axis while fading opacity in sync so
 // borders and backgrounds retire with the layout space. Under ReduceMotion or
 // PageMotion=false (unit tests), changes apply immediately with zero ghosts.
 func (a *App) revealMotion() style.Attr {
-	if !a.PageMotion {
-		return style.Attr{}
-	}
-	c := ui.Current()
-	return style.Dynamic(func() style.Attr {
-		_ = a.sig.revTune.Get()
-		if c.Preferences().ReduceMotion {
-			return style.Attr{}
-		}
-		if a.tune.slow() == 1 {
-			return revealMotionAttr
-		}
-		tr := a.tune.slowedTransition(revealTransition)
-		return style.Of(
-			style.Enter(revealGone),
-			style.Exit(revealGone),
-			ui.Animate(&tr),
-		)
-	})
+	return a.presenceMotion(revealPhases, &revealTransition)
 }
 
 // fadePresence returns style attributes that softly fade an auxiliary label
@@ -82,32 +71,25 @@ func (a *App) fadePresence() style.Attr {
 // place as the sidebar opens or closes: exiting briskly before the sidebar
 // finishes sliding in and entering smoothly once it closes.
 func (a *App) playerTitleFade() style.Attr {
-	if !a.PageMotion {
-		return style.Attr{}
-	}
-	c := ui.Current()
-	base := style.Of(fadeBoth, ui.Animate(&playerTitleTransition))
-	return style.Dynamic(func() style.Attr {
-		_ = a.sig.revTune.Get()
-		if c.Preferences().ReduceMotion {
-			return style.Attr{}
-		}
-		return a.scaledAttr(base, playerTitleTransition, fadeBoth)
-	})
+	return a.presenceMotion(fadeBoth, &playerTitleTransition)
 }
 
 func (a *App) fadeMotion(phases style.Attr) style.Attr {
+	return a.presenceMotion(phases, &revealTransition)
+}
+
+func (a *App) presenceMotion(phases style.Attr, tr *ui.Transition) style.Attr {
 	if !a.PageMotion {
 		return style.Attr{}
 	}
 	c := ui.Current()
-	base := style.Of(phases, ui.Animate(&revealTransition))
+	base := style.Of(phases, ui.Animate(tr))
 	return style.Dynamic(func() style.Attr {
 		_ = a.sig.revTune.Get()
 		if c.Preferences().ReduceMotion {
 			return style.Attr{}
 		}
-		return a.scaledAttr(base, revealTransition, phases)
+		return a.scaledAttr(base, *tr, phases)
 	})
 }
 

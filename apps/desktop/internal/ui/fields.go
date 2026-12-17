@@ -9,12 +9,12 @@ import (
 	"amdl/internal/config"
 )
 
-// The backend's runtime configuration in Settings: one field per key of GET
-// /api/v1/config, in the web console's sections and words
-// (apps/console/static/js/lib/settings.js FIELDS). A switch, a choice or a
-// list applies at once, a number or a folder on Return or when it loses the
-// keyboard; the downloads folder and the file name templates, which make
-// libraries download again, ask first.
+// Settings edit the runtime keys of GET /api/v1/config. Embedded tags and
+// the ALAC diagnostic switch share one exclusion list. The classic console
+// maps the same keys in apps/console/static/js/lib/settings.js (FIELDS).
+// Switches, choices and lists apply immediately. Numbers and paths commit
+// on Return or blur. Changing the downloads folder or naming templates
+// requires confirmation because it can cause repeated downloads.
 
 // fieldKind is how a key is edited.
 type fieldKind int
@@ -34,6 +34,7 @@ const (
 	fieldSet
 	// fieldTags shows enabled tags and stores the exclusions.
 	fieldTags
+	fieldALACBroken
 )
 
 // option is a value a select, list or set offers. Numbers are float64, as
@@ -64,7 +65,7 @@ type configField struct {
 	unitFn    func() string
 	// custom lets a select take any other value that pattern (or normalize)
 	// accepts; formatCustom optionally formats the saved custom value for
-	// display inside the custom text box.
+	// editing without the unit or a translated preset label.
 	custom       bool
 	pattern      *regexp.Regexp
 	normalize    func(string) (string, bool)
@@ -119,6 +120,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupIntegrity()
 	case "Loudness":
 		return locales.FieldGroupLoudness()
+	case "Appearance":
+		return locales.FieldGroupAppearance()
 	case "Artwork":
 		return locales.FieldGroupArtwork()
 	case "CoverFiles":
@@ -131,8 +134,6 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupParallel()
 	case "Failure":
 		return locales.FieldGroupFailure()
-	case "Network":
-		return locales.FieldGroupNetwork()
 	case "AutoDownload":
 		return locales.FieldGroupAutoDownload()
 	case "Library":
@@ -149,6 +150,9 @@ func fieldGroupLabel(g string) string {
 func tagOptions() []option {
 	var options []option
 	for _, key := range config.EmbeddedTagNames() {
+		if key == alacBrokenTagName {
+			continue // This diagnostic belongs with the integrity controls.
+		}
 		options = append(options, option{value: key, label: key})
 	}
 	return options
@@ -186,9 +190,8 @@ var configFields = []configField{
 			storefrontOption("hk"),
 			storefrontOption("tw"),
 		},
-		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint},
+		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint, placeholder: "de"},
 	{key: "catalog.language", section: "account", group: "Catalog", kind: fieldSelect, labelFn: locales.FieldCatalogLangLabel,
-		helpFn: locales.FieldCatalogLangHelp,
 		options: []option{
 			{value: "", labelFn: locales.FieldCatalogLangFollowStorefront},
 			{value: "zh-Hans_CN", labelFn: locales.FieldCatalogLangZhHans},
@@ -196,7 +199,7 @@ var configFields = []configField{
 			{value: "ja-JP", labelFn: locales.FieldCatalogLangJaJP},
 			{value: "zh-Hant_TW", labelFn: locales.FieldCatalogLangZhHant},
 		},
-		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint},
+		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint, placeholder: "ko-KR"},
 	{key: "wrapper.enabled", section: "account", group: "Remote wrapper", kind: fieldSwitch, labelFn: locales.FieldWrapperEnabledLabel},
 	{key: "wrapper.address", section: "account", group: "Remote wrapper", kind: fieldText, labelFn: locales.FieldWrapperAddressLabel,
 		placeholder: "https://wrapper.example.com", probeTarget: "remote_wrapper"},
@@ -225,7 +228,6 @@ var configFields = []configField{
 	{key: "download.alac_max_bit_depth", section: "quality", group: "Lossless", kind: fieldSelect, labelFn: locales.FieldALACDepthLabel,
 		options: []option{{value: 16.0, label: "16-bit"}, {value: 24.0, label: "24-bit"}}},
 	{key: "download.lossless_format", section: "quality", group: "Lossless", kind: fieldSelect, labelFn: locales.FieldLosslessFormatLabel,
-		helpFn: locales.FieldLosslessFormatHelp,
 		options: []option{
 			{value: "alac", labelFn: locales.FieldOptLosslessALAC},
 			{value: "flac", labelFn: locales.FieldOptLosslessFLAC},
@@ -248,6 +250,8 @@ var configFields = []configField{
 			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
 			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
 		}},
+	{key: disabledTagsConfigKey, section: "quality", group: "Integrity", kind: fieldALACBroken,
+		labelFn: locales.FieldALACBrokenLabel},
 	{key: "download.replaygain", section: "quality", group: "Loudness", kind: fieldSelect, labelFn: locales.FieldReplayGainLabel,
 		helpValFn: func(v any) string {
 			switch valueText(v) {
@@ -275,20 +279,20 @@ var configFields = []configField{
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldStationPathLabel,
 		helpFn: locales.FieldStationPathHelp},
 	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, labelFn: locales.FieldDiscFolderLabel,
-		helpFn: locales.FieldDiscFolderHelp, options: []option{
+		options: []option{
 			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},
 			{value: "CD{DiscNumber:02d}", label: "CD01"}, {value: "Disc {DiscNumber:02d}", label: "Disc 01"},
-		}, custom: true, hintFn: locales.FieldDiscFolderHint},
+		}, custom: true, hintFn: locales.FieldDiscFolderHint, placeholder: "CD{DiscNumber}"},
 
-	{key: "download.disabled_tags", section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
+	{key: disabledTagsConfigKey, section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
 		helpFn: locales.FieldTagsHelp, options: tagOptions()},
 
 	{key: "download.cover_size", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverSizeLabel,
 		options: []option{
 			{value: "5000x5000", label: "5000 px"}, {value: "3000x3000", label: "3000 px"}, {value: "1400x1400", label: "1400 px"},
 			{value: "600x600", label: "600 px"}, {value: "300x300", label: "300 px"},
-		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize,
-		hintFn: locales.FieldCoverSizeHint},
+		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize, unit: "px",
+		hintFn: locales.FieldCoverSizeHint, placeholder: "2000 / 1200×800"},
 	{key: "download.cover_format", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverFormatLabel,
 		options: []option{{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"}}},
 	{key: "download.embed_cover", section: "lyrics_artwork", group: "Artwork", kind: fieldSwitch, labelFn: locales.FieldEmbedCoverLabel},
@@ -297,8 +301,8 @@ var configFields = []configField{
 			{value: "", labelFn: locales.FieldOptSameAsCover},
 			{value: "5000x5000", label: "5000 px"}, {value: "3000x3000", label: "3000 px"}, {value: "1400x1400", label: "1400 px"},
 			{value: "600x600", label: "600 px"}, {value: "300x300", label: "300 px"},
-		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize,
-		hintFn: locales.FieldCoverSizeHint},
+		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize, unit: "px",
+		hintFn: locales.FieldCoverSizeHint, placeholder: "2000 / 1200×800"},
 	{key: "download.embed_cover_format", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldEmbedCoverFormatLabel,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptSameAsCover},
@@ -307,14 +311,13 @@ var configFields = []configField{
 	{key: "download.save_album_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
 	{key: "download.save_artist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel},
 	{key: "download.save_playlist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},
-	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", group: "Motion", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
+	{key: "catalog.motion_artwork_enabled", section: "appearance", group: "Appearance", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
 	{key: "download.motion_cover_files", section: "lyrics_artwork", group: "Motion", kind: fieldSet, labelFn: locales.FieldMotionCoverFilesLabel,
 		options: []option{
 			{value: "square", labelFn: locales.FieldOptMotionSquare},
 			{value: "tall", labelFn: locales.FieldOptMotionTall},
 		}},
 	{key: "download.motion_cover_quality", section: "lyrics_artwork", group: "Motion", kind: fieldSelect, labelFn: locales.FieldMotionCoverQualityLabel,
-		helpFn: locales.FieldMotionCoverQualityHelp,
 		options: []option{
 			{value: "hevc", labelFn: locales.FieldOptMotionHEVC},
 			{value: "h264", labelFn: locales.FieldOptMotionH264},
@@ -332,13 +335,13 @@ var configFields = []configField{
 		}},
 	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsFilesLabel,
 		options: []option{{value: "lrc", labelFn: locales.FieldLyricsLRC}, {value: "ttml", labelFn: locales.FieldLyricsTTML}}},
-	{key: "download.lyrics_file_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileTimingLabel,
+	{key: "download.lyrics_file_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsTiming,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptFollowLyrics},
 			{value: "line", labelFn: locales.FieldOptLineByLine},
 			{value: "word", labelFn: locales.FieldOptWordByWord},
 		}},
-	{key: "download.lyrics_file_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileExtrasLabel,
+	{key: "download.lyrics_file_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsExtras,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptFollowLyrics},
 			{value: "none", labelFn: locales.StatusNone},
@@ -364,17 +367,17 @@ var configFields = []configField{
 		min: 1, max: 10},
 	{key: "download.give_up_after_runs", section: "jobs", group: "Failure", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
 		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
-	{key: mediaCDNAutoKey, section: "jobs", group: "Network", kind: fieldSwitch,
+	{key: mediaCDNAutoKey, section: "network", kind: fieldSwitch,
 		labelFn: locales.FieldMediaCDNAutoLabel, helpFn: locales.FieldMediaCDNAutoHelp},
-	{key: "download.media_cdn_ip", section: "jobs", group: "Network", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
-		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134, 17.253.85.138", probeTarget: "media_cdn_ip"},
-	{key: "catalog.proxy", section: "jobs", group: "Network", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
+	{key: "download.media_cdn_ip", section: "network", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
+		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
+	{key: "catalog.proxy", section: "network", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
 		helpFn: locales.FieldCatalogProxyHelp, placeholder: "socks5://127.0.0.1:40000", probeTarget: "catalog_proxy"},
 
 	{key: "library_sync.enabled", section: "library_sync", group: "AutoDownload", kind: fieldSwitch, labelFn: locales.FieldLibrarySyncEnabledLabel,
 		helpFn: locales.FieldLibrarySyncEnabledHelp},
 	{key: "library_sync.interval_minutes", section: "library_sync", group: "AutoDownload", kind: fieldNumber, labelFn: locales.FieldLibrarySyncIntervalLabel,
-		helpFn: locales.FieldLibrarySyncIntervalHelp, min: 1, max: 1440, unitFn: locales.FieldUnitMin},
+		min: 1, max: 1440, unitFn: locales.FieldUnitMin},
 	{key: "apple_library.sync_interval_minutes", section: "library_sync", group: "Library", kind: fieldNumber, labelFn: locales.FieldAppleSyncIntervalLabel,
 		min: 0, max: 1440, unitFn: locales.FieldUnitMin},
 	{key: "apple_library.full_sync_hours", section: "library_sync", group: "Library", kind: fieldNumber, labelFn: locales.FieldAppleFullSyncLabel,

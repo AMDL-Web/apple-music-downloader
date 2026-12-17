@@ -29,8 +29,10 @@ func TestMediaCDNAutoStatusPreservesManualField(t *testing.T) {
 	}
 	tt := stillTester(func() {
 		ui.Column().Style(style.Width(680)).Children(func() {
-			for _, f := range fieldsOf("jobs") {
-				if f.key == mediaCDNAutoKey || f.key == mediaCDNConfigKey {
+			for _, f := range fieldsOf("network") {
+				if f.key == mediaCDNAutoKey {
+					a.mediaCDNAutoRow(f)
+				} else if f.key == mediaCDNConfigKey {
 					a.fieldRow(f)
 				}
 			}
@@ -53,9 +55,18 @@ func TestMediaCDNAutoStatusPreservesManualField(t *testing.T) {
 		if after, ok := tt.Find(locales.CdnOptTrigger()); !ok || after != before {
 			t.Errorf("manual control moved during %s: %v -> %v", state, before, after)
 		}
+		if !tt.HasText(locales.FieldMediaCDNStatus()) {
+			t.Fatalf("missing status while %s", state)
+		}
 		if a.currentMediaCDNValue() != draft {
 			t.Fatalf("%s overwrote a manual draft", state)
 		}
+	}
+	a.Store.Config.Values["download"].(map[string]any)["media_cdn_auto"] = false
+	a.Sync()
+	tt.Frame()
+	if tt.HasText(locales.FieldMediaCDNStatus()) || !tt.HasText(locales.CdnOptTrigger()) || a.currentMediaCDNValue() != draft {
+		t.Fatal("disabling automatic selection must hide only its status and keep the manual draft")
 	}
 }
 
@@ -371,7 +382,7 @@ func TestMediaCDNOptimizerCollapseLockstepAtHiDPI(t *testing.T) {
 	}
 
 	var networkFields []*configField
-	for _, f := range fieldsOf("jobs") {
+	for _, f := range fieldsOf("network") {
 		if f.key == mediaCDNConfigKey || f.key == "catalog.proxy" {
 			networkFields = append(networkFields, f)
 		}

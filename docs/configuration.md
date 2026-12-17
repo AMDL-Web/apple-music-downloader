@@ -158,7 +158,8 @@ with LRU eviction; `download.alac_max_sample_rate` and `download.alac_max_bit_de
 pick from whichever playlist was read.
 
 `catalog.motion_artwork_enabled` (default `true`) controls the lookup of Apple's animated
-album covers. When on, one extra `amp-api` request per album runs out of band on a context
+album covers. In the desktop app and the Wasm console, the switch is in **General →
+Appearance**. When on, one extra `amp-api` request per album runs out of band on a context
 detached from the job — it can never block or fail a download, and the fields arrive a
 moment later via the `motion_artwork_resolved` event. Turn it off if nothing you use
 renders animated covers and you would rather not generate undocumented-endpoint traffic.
@@ -166,7 +167,8 @@ Saving animated cover files to disk (`download.motion_cover_files`, default `[]`
 `square` / `tall`; `download.motion_cover_quality`, default `"hevc"`, values `hevc` / `h264` /
 `balanced`) is independent of this key: when non-empty, downloads look up `editorialVideo`
 for albums, library single songs, and Apple curated playlists even if UI animated-cover
-lookups are off.
+lookups are off. In **Lyrics & artwork**, turning off embedded artwork or deselecting both
+video shapes hides the corresponding options and keeps their saved values.
 
 `catalog.proxy` (default empty) routes Apple Music control-plane HTTP requests —
 `music.apple.com` web-token scraping, `amp-api.music.apple.com` metadata/search/lyrics/library
@@ -187,8 +189,9 @@ and a `PUT` sending that redacted URL back keeps the saved credentials.
 
 ### Media CDN auto-pick
 
-Enable **Auto-select media CDN** in **Settings → Jobs → Network** to let the
-backend choose a route for new audio transfers. The runtime setting
+Enable **Auto-select media CDN** in **Settings → Network** in the desktop app
+or its WebAssembly version. In the classic Console, use **Settings → Jobs →
+Network**. The backend chooses a route for new audio transfers. The runtime setting
 `download.media_cdn_auto` defaults to `false`. In the Console, click **Save**
 to start. The backend also tests once at startup if the switch is on. A
 full test can use **hundreds of MiB**. Simulation suspends automatic tests.

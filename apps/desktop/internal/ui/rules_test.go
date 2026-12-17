@@ -126,12 +126,26 @@ func TestRuleFilenamePresetKeepsTagScopeOptIn(t *testing.T) {
 	ui.TakeTurn(t)
 	a, tt, run := rulesApp(t)
 	clickRule(t, tt, "Add rule", "Remove (feat. …) from filenames")
-	if !tt.HasText("01. Midnight (feat. Luna).m4a") || !tt.HasText("01. Midnight.m4a") || tt.HasText("TITLE") {
-		t.Fatalf("expected only a filename change: %q", tt.Texts())
+	// The settings behind the sheet also contain TITLE in the tag grid.
+	previewRows := func() []string {
+		t.Helper()
+		texts := tt.Texts()
+		start := slices.IndexFunc(texts, func(s string) bool {
+			return strings.EqualFold(s, locales.RulePreviewHeading())
+		})
+		if start < 0 {
+			t.Fatal("missing live preview")
+		}
+		return texts[start+1:]
+	}
+	rows := previewRows()
+	if !slices.Contains(rows, "01. Midnight (feat. Luna).m4a") || !slices.Contains(rows, "01. Midnight.m4a") || slices.Contains(rows, "TITLE") {
+		t.Fatalf("expected only a filename change: %q", rows)
 	}
 	clickRule(t, tt, "Tags only")
-	if !tt.HasText("TITLE") || tt.HasText("01. Midnight.m4a") {
-		t.Fatalf("editing scope did not update the preview: %q", tt.Texts())
+	rows = previewRows()
+	if !slices.Contains(rows, "TITLE") || slices.Contains(rows, "01. Midnight.m4a") {
+		t.Fatalf("editing scope did not update the preview: %q", rows)
 	}
 	clickRule(t, tt, "Back", "Remove (feat. …) from filenames", "Add")
 	run(func() bool { _, ok := ruleByIDInStore(a, "hide-featured-artist"); return ok })

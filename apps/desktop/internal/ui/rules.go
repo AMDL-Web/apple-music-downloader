@@ -453,7 +453,7 @@ func (a *App) rulesList() {
 		return a.Store.Server.Rules == nil && a.Store.Server.RulesErr != ""
 	}, func() {
 		ui.Row().Key("rule-load-err").Style(
-			style.Padding(12, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
+			style.Padding(12, padCard), style.Radius(radiusTile), style.Background(adaptiveInk.Raise), a.revealMotion(),
 			style.Gap(12), style.Align(style.Center),
 		).Children(func() {
 			ui.Text(func() string {
@@ -472,10 +472,10 @@ func (a *App) rulesList() {
 		return a.Store.Server.Rules != nil
 	}, func() {
 		ui.Column().Key("rule-section").Style(style.Gap(10)).Children(func() {
-			ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4))
-			ui.Column().Key("rule-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+
+			settingsGroup("rule-list", func() {
 				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center)).Children(func() {
-					ui.Text(locales.SettingsNavRules()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+					ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
 					ui.Show(func() bool {
 						_ = a.sig.revRules.Get()
 						_ = a.sig.revServer.Get()
@@ -1208,7 +1208,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 			ui.Box().Style(style.Grow(1))
 			ui.Show(func() bool { return validate().result.Kind != "bundle" }, func() {
 				scope := ui.NewSignal(pick(d.allRules, 1, 0))
-				toggle, _ := segmented("rule-preview-scope", scope, []string{locales.RuleCurrent(), locales.RuleCombined()}, nil)
+				toggle := settingsSegments("rule-preview-scope", scope, []string{locales.RuleCurrent(), locales.RuleCombined()})
 				toggle.OnChange(func() { d.allRules = scope.Peek() == 1; a.Sync() })
 			})
 		})

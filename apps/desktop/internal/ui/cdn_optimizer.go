@@ -19,11 +19,23 @@ import (
 const mediaCDNConfigKey = "download.media_cdn_ip"
 const mediaCDNAutoKey = "download.media_cdn_auto"
 
-func (a *App) mediaCDNAutoHelp() string {
+func (a *App) mediaCDNAutoRow(f *configField) {
+	ui.Column().Children(func() {
+		a.fieldRow(f)
+		a.settingsChildren(func() bool { return a.configVal(f.key) == true }, func() {
+			ui.Row().Style(style.Height(settingsRowHeight), style.Align(style.Center), style.Gap(12)).Children(func() {
+				ui.Text(locales.FieldMediaCDNStatus()).Style(childLabel(), style.NoShrink(true))
+				settingsHelp(a.mediaCDNAutoStatus).Style(style.Grow(1), style.MinWidth(0), style.TextAlign(style.End))
+			})
+		})
+	})
+}
+
+func (a *App) mediaCDNAutoStatus() string {
 	_ = a.sig.revConfig.Get()
 	status := a.Store.Config.MediaCDNStatus
-	if a.configVal(mediaCDNAutoKey) != true || status.State == "" {
-		return locales.FieldMediaCDNAutoHelp()
+	if status.State == "" {
+		return locales.StatusNone()
 	}
 	route := status.EffectiveValue
 	if route == "" {

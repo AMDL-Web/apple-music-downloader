@@ -46,7 +46,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	}
 	sections := map[string]bool{}
 	for _, group := range settingsNav {
-		for _, p := range group {
+		for _, p := range group.pages {
 			sections[p.id] = true
 		}
 	}
@@ -275,21 +275,22 @@ func TestCatalogLanguageDefaultShowsFollowStorefront(t *testing.T) {
 	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	tt.Frame()
-	if !tt.HasText("Follow storefront") || tt.HasText("Custom…") {
-		t.Fatalf("default empty catalog.language should render Follow storefront without Custom…: %q", tt.Texts())
+	if got := comboPart(t, tt, ui.RoleComboBox, locales.FieldCatalogLangLabel()); got.Value != locales.FieldCatalogLangFollowStorefront() {
+		t.Fatalf("empty catalog language shows %q", got.Value)
 	}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": "ko-KR"}}
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Custom…") || tt.HasText("Follow storefront") {
-		t.Fatalf("custom catalog.language should switch to Custom…: %q", tt.Texts())
+	if got := comboPart(t, tt, ui.RoleComboBox, locales.FieldCatalogLangLabel()); got.Value != "ko-KR" {
+		t.Fatalf("custom catalog.language should display the tag, got %q", got.Value)
 	}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Follow storefront") || tt.HasText("Custom…") {
-		t.Fatalf("clearing catalog.language should return to Follow storefront: %q", tt.Texts())
+	if got := comboPart(t, tt, ui.RoleComboBox, locales.FieldCatalogLangLabel()); got.Value != locales.FieldCatalogLangFollowStorefront() {
+		t.Fatalf("cleared catalog language shows %q", got.Value)
 	}
 }
 
@@ -743,21 +744,35 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("remote-only mode should not show local Apple ID login/logout: %q", tt.Texts())
 	}
 
-	// Clicking the token eye button toggles password masking off (Show -> Hide)
-	// while the input carries the real saved token rather than "...".
-	if err := tt.Click(locales.ActionShow()); err != nil {
-		t.Fatalf("click token eye: %v", err)
+	// Both visibility states must keep the same input width and action column.
+	test, ok := tt.AccessByRole(ui.RoleButton, locales.ActionTest())
+	if !ok || test.Offscreen {
+		t.Fatal("missing remote wrapper test action")
 	}
-	tt.Frame()
-	if !tt.HasText(locales.ActionHide()) {
-		t.Fatalf("token eye button did not flip to Hide: %q", tt.Texts())
+	var initial ui.Rect
+	for i, label := range []string{locales.ActionShow(), locales.ActionHide(), locales.ActionShow()} {
+		action, found := tt.AccessByRole(ui.RoleButton, label)
+		input, present := tt.AccessByRole(ui.RoleTextField, locales.FieldRemoteWrapperTokenLabel())
+		if !found || !present || input.Password != (i != 1) {
+			t.Fatalf("%s: action=%v input=%v masked=%v", label, found, present, input.Password)
+		}
+		if i == 0 {
+			initial = input.Bounds
+		}
+		b, ref := action.Bounds, test.Bounds
+		if b.X != ref.X || b.W != ref.W || b.H != ref.H || b.Y <= ref.Y || input.Bounds != initial {
+			t.Fatalf("%s misaligned: test=%v action=%v input=%v (was %v)", label, ref, b, input.Bounds, initial)
+		}
+		if i < 2 {
+			tt.ClickAt(action.Bounds.Center())
+			tt.Frame()
+		}
 	}
 	if got := valueText(a.configVal("wrapper.token")); got != "tok_9xK2pL7vQ4mR8nT3" {
 		t.Fatalf("wrapper.token value = %q, want real token", got)
 	}
 
-	// Pausing via the status-row switch preserves address/token and keeps the
-	// fields below locked at the exact same Y coordinate (0px vertical jitter).
+	// Pausing hides both inputs without losing the saved connection.
 	beforeAddr, ok := tt.Find(locales.FieldWrapperAddressLabel())
 	if !ok {
 		t.Fatalf("wrapper address label not found")
@@ -778,12 +793,35 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("pausing must preserve address and token: addr=%q tok=%q",
 			valueText(a.configVal("wrapper.address")), valueText(a.configVal("wrapper.token")))
 	}
-	afterAddr, ok := tt.Find(locales.FieldWrapperAddressLabel())
-	if !ok {
-		t.Fatalf("wrapper address label missing after pause")
+	if tt.HasText(locales.FieldWrapperAddressLabel()) || tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
+		t.Fatal("paused connection still shows its fields")
 	}
-	if diff := afterAddr.Y - beforeAddr.Y; diff < -0.5 || diff > 0.5 {
-		t.Fatalf("wrapper address shifted vertically on pause: beforeY=%.1f afterY=%.1f", beforeAddr.Y, afterAddr.Y)
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = true
+	a.Sync()
+	tt.Frame()
+	if after, ok := tt.Find(locales.FieldWrapperAddressLabel()); !ok || after != beforeAddr {
+		t.Fatalf("wrapper address not restored: %v -> %v", beforeAddr, after)
+	}
+	a.Store.Server.Wrapper.Remote = nil
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = false
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.FieldWrapperAddressLabel()) || !tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
+		t.Fatal("cannot configure first remote connection")
+	}
+	// The server can report the connection while the user is already typing
+	// the token. Adding the status row must not recreate the inputs.
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = true
+	a.Sync()
+	tt.Frame()
+	token, _ := tt.AccessByRole(ui.RoleTextField, locales.FieldRemoteWrapperTokenLabel())
+	tt.ClickAt(token.Bounds.Center())
+	tt.Type("z")
+	a.Store.Server.Wrapper.Remote = &client.RemoteWrapperStatus{Configured: true}
+	a.Sync()
+	tt.Frame()
+	if !tt.Focused(locales.FieldRemoteWrapperTokenLabel()) {
+		t.Fatal("new wrapper status stole focus from token input")
 	}
 }
 
@@ -814,8 +852,14 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 		tool.Probe = &client.UpgradeProbeSummary{Scanned: 120, Actionable: 42, Compliant: 78}
 	}
 	a.Sync()
-	tt.Frame()
+	for range 6 {
+		tt.Frame()
+	}
 
+	format, ok := tt.AccessByRole(ui.RolePopUpButton, locales.FieldLosslessFormatLabel())
+	if !ok || format.Offscreen || tt.HasText(locales.FieldLosslessFormatHelp()) {
+		t.Fatal("ALAC should show the format selector without a conversion note")
+	}
 	if tt.HasText("Use JPEG") || tt.HasText("Open migration guide") {
 		t.Fatalf("unexpected FLAC banners while set to ALAC: %q", tt.Texts())
 	}
@@ -835,6 +879,11 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 	})
 	tt.Frame()
 
+	note, shown := tt.Find(locales.FieldLosslessFormatHelp())
+	after, ok := tt.AccessByRole(ui.RolePopUpButton, locales.FieldLosslessFormatLabel())
+	if !shown || !ok || after.Bounds != format.Bounds || note.Y < after.Bounds.Y+after.Bounds.H {
+		t.Fatalf("FLAC note should follow the stationary selector: before=%v after=%v note=%v", format.Bounds, after.Bounds, note)
+	}
 	if !tt.HasText("Use JPEG") {
 		t.Fatalf("expected Use JPEG quick-switch button after switching to FLAC with PNG cover: %q", tt.Texts())
 	}
@@ -872,6 +921,9 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 			valueText(a.Store.Config.Value("download.lossless_format")) == "alac"
 	})
 	tt.Frame()
+	if tt.HasText(locales.FieldLosslessFormatHelp()) {
+		t.Fatal("conversion note remained after returning to ALAC")
+	}
 	if err := tt.Click("ALAC (.m4a)"); err != nil {
 		t.Fatalf("re-open ALAC trigger: %v", err)
 	}
@@ -1078,47 +1130,65 @@ func TestSettingsLyricsFileOverrides(t *testing.T) {
 		})
 		tt.Frame()
 	}
-	positions := func() []ui.Rect {
+	positions := func(expanded bool) []ui.Rect {
 		t.Helper()
 		var boxes []ui.Rect
-		for _, label := range []string{"Embedded timing", "Embedded extra lines", "LRC file timing", "LRC file extra lines", "TTML file"} {
-			box, ok := tt.Find(label)
-			if !ok {
+		for i, label := range []string{locales.FieldLyricsTimingLabel(), locales.FieldLyricsExtrasLabel(), locales.FieldEmbedLyricsLabel(), locales.FieldLyricsTTML(), locales.FieldLyricsLRC(), locales.FieldLyricsTiming(), locales.FieldLyricsExtras()} {
+			role := ui.RolePopUpButton
+			if i >= 2 && i <= 4 {
+				role = ui.RoleSwitch
+			}
+			n, ok := tt.AccessByRole(role, label)
+			if i >= 5 && !expanded {
+				if ok {
+					t.Errorf("%s still visible", label)
+				}
+				continue
+			}
+			if !ok || n.Offscreen {
 				t.Fatalf("cannot find %s", label)
 			}
-			boxes = append(boxes, box)
+			b := n.Bounds
+			if i > 0 && (b.Y < boxes[i-1].Y+boxes[i-1].H || b.X+b.W != boxes[0].X+boxes[0].W) {
+				t.Fatalf("lyrics controls out of order or misaligned at %s: %v after %v", label, b, boxes)
+			}
+			boxes = append(boxes, b)
 		}
 		return boxes
 	}
-	before := positions()
-	if before[0].X != before[2].X || before[1].X != before[3].X || before[0].Y != before[1].Y || before[2].Y != before[3].Y {
-		t.Fatalf("lyrics controls do not align: %v", before)
-	}
-	click("TTML file")
+	before := positions(false)
+	click(locales.FieldLyricsTTML())
 	saved("lyrics_files", "[ttml]")
-	click("LRC file")
+	positions(false)
+	click(locales.FieldLyricsLRC())
 	saved("lyrics_files", "[lrc ttml]")
-	click("TTML file")
+	click(locales.FieldLyricsTTML())
 	saved("lyrics_files", "[lrc]")
-	click("Embedded extra lines")
+	click(locales.FieldLyricsExtrasLabel())
 	click("Both")
 	saved("lyrics_extras", "[translation pronunciation]")
-	click("LRC file timing")
+	click(locales.FieldLyricsTiming())
 	click("Word by word")
 	saved("lyrics_file_timing", "word")
-	click("LRC file extra lines")
+	click(locales.FieldLyricsExtras())
 	click("None")
 	saved("lyrics_file_extras", "none")
 	if a.Store.Config.Value("download.lyrics_timing") != "line" || len(strs(a.Store.Config.Value("download.lyrics_extras"))) != 2 {
-		t.Fatal("changing the file changed the embedded lyrics settings")
+		t.Fatal("changing the file changed the defaults")
 	}
-	for i, box := range positions() {
-		if box != before[i] {
-			t.Fatalf("lyrics control %d moved on change: %v -> %v", i, before[i], box)
-		}
+	if after := positions(true); !slices.Equal(before, after[:len(before)]) {
+		t.Fatalf("opening LRC moved other rows: %v -> %v", before, after)
 	}
-	click("LRC file timing")
-	click("Match embedded")
+	click(locales.FieldLyricsLRC())
+	saved("lyrics_files", "[]")
+	positions(false)
+	click(locales.FieldLyricsLRC())
+	saved("lyrics_files", "[lrc]")
+	if a.Store.Config.Value("download.lyrics_file_timing") != "word" {
+		t.Fatal("hiding overrides lost the LRC timing")
+	}
+	click(locales.FieldLyricsTiming())
+	click(locales.FieldOptFollowLyrics())
 	saved("lyrics_file_timing", "")
 	if a.Store.Config.Value("download.lyrics_file_extras") != "none" {
 		t.Fatal("resetting file timing reset extra lines too")
@@ -1175,21 +1245,17 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 		tt.Frame()
 	}
 	const key = "download.disabled_tags"
-	toggle := func() {
-		t.Helper()
-		if err := tt.Click(locales.FieldTagsLabel()); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		tt.Advance(300 * time.Millisecond)
+	if h, found := tt.AccessByRole(ui.RoleHeading, locales.FieldTagsLabel()); !found || h.Offscreen {
+		t.Fatal("embedded tags need a section heading")
 	}
-	if tt.HasText("TITLESORT") {
-		t.Fatal("tag list starts expanded")
+	_, disclosure := tt.AccessByRole(ui.RoleButton, locales.FieldTagsLabel())
+	_, diagnostic := tt.AccessByRole(ui.RoleButton, alacBrokenTagName)
+	if disclosure || diagnostic {
+		t.Fatal("the tag grid should have neither a disclosure button nor a diagnostic checkbox")
 	}
-	toggle()
 	before, ok := tt.Find("TITLESORT")
 	if !ok {
-		t.Fatal("missing title sort control")
+		t.Fatal("missing title sort control on initial render")
 	}
 	click := func(name string, want ...string) {
 		t.Helper()
@@ -1197,24 +1263,59 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		until(func() bool { return !a.Store.Config.Saving[key] })
+		until(func() bool { return len(a.Store.Config.Saving) == 0 })
 		tt.Frame()
 		if got := strs(a.Store.Config.Value(key)); !slices.Equal(got, want) {
 			t.Fatalf("after %s: disabled %v, want %v", name, got, want)
 		}
-		if after, ok := tt.Find("TITLESORT"); !ok || after != before {
-			t.Fatalf("checkbox moved from %v to %v", before, after)
+	}
+	visit := func(section string) {
+		t.Helper()
+		a.GoSettings(section)
+		for range 6 {
+			tt.Frame()
 		}
 	}
 	click("ARTISTSORT", "ARTISTSORT")
-	toggle()
-	if tt.HasText("TITLESORT") || !tt.HasText("29 / 30") {
-		t.Fatal("collapsed list did not retain the enabled tag count")
+	if after, ok := tt.Find("TITLESORT"); !ok || after != before {
+		t.Fatalf("checkbox moved from %v to %v", before, after)
 	}
-	toggle()
-	click("TITLESORT", "TITLESORT", "ARTISTSORT")
-	click("ARTISTSORT", "TITLESORT")
+	visit("quality")
+	marker := locales.FieldALACBrokenLabel()
+	check, found := tt.AccessByRole(ui.RoleSwitch, locales.FieldCheckIntegrityLabel())
+	sw, ok := tt.AccessByRole(ui.RoleSwitch, marker)
+	if !found || !ok || sw.Offscreen || !sw.Checked || sw.Disabled || sw.Bounds.X != check.Bounds.X || sw.Bounds.Y <= check.Bounds.Y {
+		t.Fatalf("missing or misaligned diagnostic switch: check=%+v marker=%+v", check, sw)
+	}
+	click(marker, "ARTISTSORT", alacBrokenTagName)
+	visit("files")
+	if !tt.HasText("28 / 29") {
+		t.Fatal("diagnostic tag affected the regular tag count")
+	}
+	click("TITLESORT", "TITLESORT", "ARTISTSORT", alacBrokenTagName)
+	click("ARTISTSORT", "TITLESORT", alacBrokenTagName)
+	visit("quality")
+	click(marker, "TITLESORT")
+	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, marker); ok {
+		t.Fatal("disabling verification left the marker accessible")
+	}
+	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, marker); !ok || !sw.Checked || sw.Disabled {
+		t.Fatal("re-enabling verification lost the marker preference")
+	}
+	visit("files")
 	click("TITLESORT")
+	a.Store.Config.LockedKeys = map[string]string{key: "env"}
+	a.Sync()
+	tt.Frame()
+	if tag, ok := tt.AccessByRole(ui.RoleButton, "TITLESORT"); !ok || !tag.Disabled {
+		t.Fatal("the backend lock did not disable the grid")
+	}
+	visit("quality")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, marker); !ok || !sw.Disabled {
+		t.Fatal("the backend lock did not disable the diagnostic marker")
+	}
 }
 
 func TestSettingsLogExportCopyPath(t *testing.T) {
@@ -1356,61 +1457,94 @@ func TestSettingsCoverSizePresetsAndSingleNumberCustom(t *testing.T) {
 		tt.Frame()
 	}
 
-	// Preset label uses unified "5000 px" format (no "×" separator).
-	texts := tt.Texts()
-	if !slices.Contains(texts, "5000 px") || slices.Contains(texts, "5000 × 5000 px") {
-		t.Fatalf("expected unified preset label 5000 px without × in %q", texts)
+	label := locales.FieldCoverSizeLabel()
+	key := "download.cover_size"
+	value := func() string { return valueText(a.Store.Config.Value(key)) }
+	nextRow := func() ui.Rect { return comboPart(t, tt, ui.RolePopUpButton, locales.FieldCoverFormatLabel()).Bounds }
+	before := nextRow()
+	edit := func() ui.AccessInfo { return comboPart(t, tt, ui.RoleComboBox, label) }
+	menu := func(choice string) {
+		t.Helper()
+		tt.ClickAt(comboPart(t, tt, ui.RolePopUpButton, label).Bounds.Center())
+		if err := tt.Click(choice); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Select Custom… for Cover size, type single-number "2000", and submit:
-	// stores canonical "2000x2000" and formats square display as "2000".
-	if err := tt.Click("5000 px"); err != nil {
-		t.Fatalf("open cover_size select: %v", err)
+	submit := func(raw, want string) {
+		t.Helper()
+		tt.Type(raw)
+		tt.Key(0, ui.KeyEnter)
+		if got := value(); got != want {
+			t.Fatalf("submitting %q saved %q, want %q (editor %q)", raw, got, want, edit().Value)
+		}
+		until(func() bool { return len(a.Store.Config.Saving) == 0 })
+		tt.Frame()
+		if value() != want || nextRow() != before {
+			t.Fatalf("after saving %q: value %q, next row moved from %v to %v", raw, value(), before, nextRow())
+		}
 	}
-	tt.Frame()
-	if err := tt.Click(locales.FieldCustom()); err != nil {
-		t.Fatalf("choose Custom: %v", err)
+	if got := edit().Value; got != "5000" {
+		t.Fatalf("square preset shows %q", got)
 	}
-	tt.Frame()
-	clickFieldOf(t, tt, locales.FieldCustom())
-	tt.Type("2000")
+	menu(locales.FieldCustom())
+	if !edit().Focused || nextRow() != before {
+		t.Fatalf("custom did not focus in place: %+v, next row %v -> %v", edit(), before, nextRow())
+	}
+	submit("2000", "2000x2000")
+	if got := edit().Value; got != "2000" {
+		t.Fatalf("custom square shows %q", got)
+	}
+	// Choosing Custom again also selects the existing number for replacement.
+	menu(locales.FieldCustom())
+	submit("1200x800", "1200x800")
+	tt.ClickAt(edit().Bounds.Center())
+	tt.Type("0")
 	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	until(func() bool {
-		return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download.cover_size")) == "2000x2000"
-	})
-	tt.Frame()
-	if got := formatCustomCoverSize("2000x2000"); got != "2000" {
-		t.Fatalf("formatCustomCoverSize(2000x2000) = %q, want 2000", got)
+	if a.set.edit.errs[key] == "" || value() != "1200x800" {
+		t.Fatalf("invalid size: %q, errors %v", value(), a.set.edit.errs)
 	}
-	if got := formatCustomCoverSize("1200x800"); got != "1200x800" {
-		t.Fatalf("formatCustomCoverSize(1200x800) = %q, want 1200x800", got)
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(350 * time.Millisecond)
+	if edit().Value != "1200x800" || a.set.edit.errs[key] != "" || value() != "1200x800" {
+		t.Fatalf("Escape kept invalid edit: %+v", edit())
 	}
+	tt.ClickAt(edit().Bounds.Center())
+	submit("1400 × 1400", "1400x1400")
+	// Switching to the menu while editing must not save an intermediate
+	// value and race the preset write.
+	tt.ClickAt(edit().Bounds.Center())
+	tt.Type("1450")
+	tt.ClickAt(comboPart(t, tt, ui.RolePopUpButton, label).Bounds.Center())
+	if got := value(); got != "1400x1400" {
+		t.Fatalf("opening presets saved the draft %q", got)
+	}
+	if err := tt.Click("600 px"); err != nil {
+		t.Fatal(err)
+	}
+	if got := value(); got != "600x600" {
+		t.Fatalf("preset saved %q", got)
+	}
+	until(func() bool { return len(a.Store.Config.Saving) == 0 })
+	tt.Frame()
+	if edit().Value != "600" || edit().Focused || nextRow() != before {
+		t.Fatalf("preset did not return to the same row: %+v", edit())
+	}
+	tt.ClickAt(edit().Bounds.Center())
+	tt.Type("1350")
+	tt.ClickAt(ui.Point{X: before.X - 48, Y: before.Center().Y})
+	if got := value(); got != "1350x1350" || nextRow() != before {
+		t.Fatalf("blur left %q, next row %v", got, nextRow())
+	}
+	until(func() bool { return len(a.Store.Config.Saving) == 0 })
+}
 
-	// Submitting invalid "0" sets an inline error without overwriting "2000x2000".
-	a.set.edit.text["download.cover_size"] = "0"
-	clickFieldOf(t, tt, locales.FieldCustom())
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if a.set.edit.errs["download.cover_size"] == "" {
-		t.Fatalf("expected validation error for cover_size=0")
+func comboPart(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) ui.AccessInfo {
+	t.Helper()
+	n, ok := tt.AccessByRole(role, label)
+	if !ok || n.Offscreen {
+		t.Fatalf("no visible %v control for %q", role, label)
 	}
-	if got := valueText(a.Store.Config.Value("download.cover_size")); got != "2000x2000" {
-		t.Fatalf("invalid input overwrote cover_size to %q", got)
-	}
-
-	// Submitting "1400 × 1400" normalizes to "1400x1400" and aligns to preset "1400 px".
-	a.set.edit.text["download.cover_size"] = "1400 × 1400"
-	clickFieldOf(t, tt, locales.FieldCustom())
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	until(func() bool {
-		return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download.cover_size")) == "1400x1400"
-	})
-	tt.Frame()
-	if !slices.Contains(tt.Texts(), "1400 px") {
-		t.Fatalf("expected 1400 × 1400 to align to preset 1400 px in %q", tt.Texts())
-	}
+	return n
 }
 
 type applyingActions struct {
@@ -1546,5 +1680,161 @@ func TestBrowserConsoleNotificationSettings(t *testing.T) {
 			t.Fatalf("perm %v geometry jitter: got (y=%.1f,h=%.1f), want (y=%.1f,h=%.1f)",
 				tc.p, r.Y, r.H, helpPromptRect.Y, helpPromptRect.H)
 		}
+	}
+}
+
+func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, until := demoApp(t)
+	a.GoSettings("lyrics_artwork")
+	tt := stillTester(a.View, 1280, 1400)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool { return a.Store.Config.Values != nil })
+	settle := func() {
+		t.Helper()
+		for range 6 {
+			tt.Frame()
+		}
+	}
+	settle()
+	control := func(role ui.AccessRole, name string) ui.Rect {
+		t.Helper()
+		el, ok := tt.AccessByRole(role, name)
+		if !ok || el.Offscreen || el.Disabled {
+			t.Fatalf("missing active %s control: %v", name, el.Bounds)
+		}
+		return el.Bounds
+	}
+	change := func(label, key, want string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		until(func() bool { return !a.Store.Config.Saving[key] && valueText(a.Store.Config.Value(key)) == want })
+		settle()
+	}
+	// The editor and chevron share a one-pixel border. Measure both hit
+	// targets to recover the outline, which must match the format menu.
+	comboBounds := func(name string) ui.Rect {
+		t.Helper()
+		input := control(ui.RoleComboBox, name)
+		button := control(ui.RolePopUpButton, name)
+		if input.Y != button.Y || input.H != button.H || input.X+input.W > button.X {
+			t.Fatalf("%s: editor %v and arrow %v must be side by side", name, input, button)
+		}
+		return ui.Rect{X: input.X - 1, Y: input.Y - 1, W: button.X + button.W - input.X + 2, H: input.H + 2}
+	}
+	size := comboBounds(locales.FieldCoverSizeLabel())
+	format := control(ui.RolePopUpButton, locales.FieldCoverFormatLabel())
+	embed := control(ui.RoleSwitch, locales.FieldEmbedCoverLabel())
+	child := comboBounds(locales.FieldEmbedCoverSizeLabel())
+	if size.Y >= format.Y || format.Y >= embed.Y || embed.Y >= child.Y || size.X != format.X || size.X != child.X || size.W != format.W || size.H != format.H || child.W != size.W || child.H != size.H {
+		t.Fatalf("cover fields are not a vertical list: size=%v format=%v embed=%v override=%v", size, format, embed, child)
+	}
+	// A menu that stops one pixel inside the control exposes a sliver
+	// of the switch below it. Check both a split and an ordinary trigger.
+	for _, label := range []string{locales.FieldCoverSizeLabel(), locales.FieldCoverFormatLabel()} {
+		tt.ClickAt(control(ui.RolePopUpButton, label).Center())
+		panel := control(ui.RoleList, "")
+		if panel.X >= size.X || panel.X+panel.W <= embed.X+embed.W || panel.Y >= embed.Y || panel.Y+panel.H <= embed.Y+embed.H {
+			t.Errorf("%s menu %v should overhang field %v and cover switch %v", label, panel, size, embed)
+		}
+		tt.Key(0, ui.KeyEscape)
+	}
+	last := embed
+	for _, label := range []string{locales.FieldSaveAlbumCoverLabel(), locales.FieldSaveArtistCoverLabel(), locales.FieldSavePlaylistCoverLabel()} {
+		sw := control(ui.RoleSwitch, label)
+		if sw.X != embed.X || sw.Y <= last.Y {
+			t.Fatalf("%s not in the same action column: %v after %v", label, sw, last)
+		}
+		last = sw
+	}
+	if err := tt.Click(locales.FieldEmbedCoverFormatLabel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	change("PNG (.png)", "download.embed_cover_format", "png")
+	change(locales.FieldEmbedCoverLabel(), "download.embed_cover", "false")
+	for _, label := range []string{locales.FieldEmbedCoverSizeLabel(), locales.FieldEmbedCoverFormatLabel()} {
+		if _, ok := tt.AccessByRole(ui.RolePopUpButton, label); ok {
+			t.Errorf("%s remains accessible with embedding off", label)
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleComboBox, locales.FieldEmbedCoverSizeLabel()); ok {
+		t.Error("embedded size is still editable with embedding off")
+	}
+	if after := control(ui.RoleSwitch, locales.FieldEmbedCoverLabel()); after != embed {
+		t.Fatalf("embedding switch moved: %v -> %v", embed, after)
+	}
+	change(locales.FieldEmbedCoverLabel(), "download.embed_cover", "true")
+	control(ui.RolePopUpButton, locales.FieldEmbedCoverFormatLabel())
+	if got := valueText(a.Store.Config.Value("download.embed_cover_format")); got != "png" {
+		t.Fatalf("hiding embedding controls lost the override: %q", got)
+	}
+	quality := func(want bool) {
+		t.Helper()
+		_, visible := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMotionCoverQualityLabel())
+		if visible != want {
+			t.Errorf("quality control should be visible=%v for %v", want, a.Store.Config.Value("download.motion_cover_files"))
+		}
+	}
+	quality(false)
+	change(locales.FieldOptMotionSquare(), "download.motion_cover_files", "[square]")
+	quality(true)
+	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[square tall]")
+	change(locales.FieldOptMotionSquare(), "download.motion_cover_files", "[tall]")
+	quality(true)
+	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[]")
+	quality(false)
+	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[tall]")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.FieldMotionArtworkLabel()); ok && !sw.Offscreen {
+		t.Fatal("in-app display is still grouped with video downloads")
+	}
+	a.GoSettings("appearance")
+	settle()
+	control(ui.RoleHeading, locales.FieldGroupAppearance())
+	control(ui.RoleSwitch, locales.FieldMotionArtworkLabel())
+	change(locales.FieldMotionArtworkLabel(), "catalog.motion_artwork_enabled", "false")
+	if !slices.Equal(strs(a.Store.Config.Value("download.motion_cover_files")), []string{"tall"}) {
+		t.Fatal("in-app display changed the saved video selection")
+	}
+}
+
+func TestSettingsEditablePresetRestoresLabelAndDraft(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Config.Values = map[string]any{
+		"catalog":  map[string]any{"default_storefront": "jp", "language": "ja-JP"},
+		"download": map[string]any{"disc_folder_format": "CD{DiscNumber:02d}", "embed_cover": true, "embed_cover_size": ""},
+	}
+	for _, tc := range []struct{ section, key, raw, draft string }{
+		{"account", "catalog.default_storefront", "jp", "de"},
+		{"account", "catalog.language", "ja-JP", "ko-KR"},
+		{"files", "download.disc_folder_format", "CD{DiscNumber:02d}", "Disc-{DiscNumber}"},
+		{"lyrics_artwork", "download.embed_cover_size", "", "1250"},
+	} {
+		f := fieldsByKey(fieldsOf(tc.section))[tc.key]
+		tt := stillTester(func() { a.fieldRow(f) }, 680, 360)
+		control := func() ui.AccessInfo { return comboPart(t, tt, ui.RoleComboBox, f.Label()) }
+		original := control()
+		tt.ClickAt(original.Bounds.Center())
+		if got := control().Value; got != tc.raw {
+			t.Fatalf("%s: editing %q instead of %q", tc.key, got, tc.raw)
+		}
+		tt.Type(tc.draft)
+		a.Sync()
+		tt.Frame()
+		if got := control().Value; got != tc.draft {
+			t.Fatalf("%s: draft after refresh is %q", tc.key, got)
+		}
+		tt.Key(0, ui.KeyEscape)
+		if got := control(); got.Value != original.Value || got.Bounds != original.Bounds || got.Focused {
+			t.Fatalf("%s: Escape did not restore %q in place: %+v", tc.key, original.Value, got)
+		}
+		tt.Close()
 	}
 }

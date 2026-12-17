@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"math"
 	"runtime"
 	"time"
 
@@ -26,20 +25,14 @@ import (
 
 func (a *App) connectionSettings() {
 	if a.BrowserConsole {
-		ui.Column().Style(style.Gap(10)).Children(func() {
-			ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
-				ui.Text(locales.SettingsModeRemote()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
-				metaText(hostOf(a.Settings.RemoteURL), 12).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+		settingsGroup("browser-connection", func() {
+			settingsRow(locales.SettingsModeRemote(), nil, func() {
+				host := hostOf(a.Settings.RemoteURL)
+				metaText(host, 12).TooltipTruncated().Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1))
 			})
 			if a.SwitchToClassicConsole != nil {
-				ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
-						ui.Text(locales.SettingsWebConsoleTitle()).Style(style.FontSize(13), style.FontWeight(600))
-						ui.Text(locales.SettingsWebConsoleBetaHelp()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45))
-					})
-					button(buttonPlain, locales.ActionSwitchClassicConsole(), nil).Style(style.NoShrink(true)).OnClick(func() {
-						a.SwitchToClassicConsole()
-					})
+				settingsRow(locales.SettingsWebConsoleTitle(), locales.SettingsWebConsoleBetaHelp, func() {
+					button(buttonPlain, locales.ActionSwitchClassicConsole(), nil).OnClick(a.SwitchToClassicConsole)
 				})
 			}
 		})
@@ -71,47 +64,43 @@ func (a *App) connectionSettings() {
 		return d.Mode
 	}))
 
-	ui.Column().Style(style.Gap(10)).Children(func() {
-		ui.Row().Style(style.Gap(14)).Children(func() {
-			modeCard := func(m mode.Kind, ic *ui.SVG, title string) {
-				off := a.Demo && m == mode.Standalone
-				isOn := func() bool {
-					return modeSel.Is(m)
-				}
-				attrs := []style.Attr{
-					style.Grow(1), style.Basis(0), style.Padding(padCard), style.Gap(8),
-					style.Radius(radiusCard), style.BorderWidth(1), style.Background(adaptiveInk.Raise),
-					style.Direction(style.Vertical), style.Align(style.Start), style.Justify(style.Start),
-					style.BorderColor(adaptiveInk.Line2),
-					style.When(isOn, style.BorderColor(adaptiveInk.Accent)),
-				}
-				if off {
-					attrs = append(attrs, style.Opacity(0.5))
-				} else {
-					attrs = append(attrs, style.Cursor(style.CursorPointer))
-				}
-				cardEl := ui.ButtonBase().Key(string(m)).Disabled(off).Label(title).Style(attrs...)
-				cardEl.OnClick(func() {
-					if d.Mode != m {
-						a.OpenSetup(m)
-					}
-				})
-				cardEl.Children(func() {
-					ui.Icon(ic).Style(style.AlignSelf(style.Start), style.FontSize(22), style.TextColor(func() style.Color {
-						if isOn() {
-							return adaptiveInk.Accent
-						}
-						return adaptiveInk.Muted
-					}))
-					ui.Text(title).Style(style.FontSize(14), style.FontWeight(650))
-					if off {
-						ui.Text(locales.SetupDemoNoLocal()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-					}
-				})
+	ui.Row().Style(style.Gap(14)).Children(func() {
+		modeCard := func(m mode.Kind, ic *ui.SVG, title string) {
+			off := a.Demo && m == mode.Standalone
+			isOn := func() bool {
+				return modeSel.Is(m)
 			}
-			modeCard(mode.Remote, icServer, locales.SettingsModeRemote())
-			modeCard(mode.Standalone, icLaptop, locales.SidebarThisComputer())
-		})
+			attrs := []style.Attr{
+				style.Grow(1), style.Basis(0), style.Padding(padCard), style.Gap(8),
+				style.Radius(radiusTile), style.BorderWidth(1.5), style.Background(adaptiveInk.Raise),
+				style.Direction(style.Vertical), style.Align(style.Start), style.Justify(style.Start),
+				style.BorderColor(style.Transparent),
+				style.When(isOn, style.BorderColor(adaptiveInk.Accent)),
+			}
+			if !off {
+				attrs = append(attrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Raise2)))
+			}
+			cardEl := ui.ButtonBase().Key(string(m)).Disabled(off).Label(title).Checked(isOn).Style(attrs...)
+			cardEl.OnClick(func() {
+				if d.Mode != m {
+					a.OpenSetup(m)
+				}
+			})
+			cardEl.Children(func() {
+				ui.Icon(ic).Style(style.AlignSelf(style.Start), style.FontSize(22), style.TextColor(func() style.Color {
+					if isOn() {
+						return adaptiveInk.Accent
+					}
+					return adaptiveInk.Muted
+				}))
+				ui.Text(title).Style(style.FontSize(14), style.FontWeight(650))
+				if off {
+					ui.Text(locales.SetupDemoNoLocal()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+				}
+			})
+		}
+		modeCard(mode.Remote, icServer, locales.SettingsModeRemote())
+		modeCard(mode.Standalone, icLaptop, locales.SidebarThisComputer())
 	})
 
 	ui.Show(func() bool {
@@ -119,8 +108,6 @@ func (a *App) connectionSettings() {
 		_ = a.sig.appRuntime.Get()
 		return d.Mode != ""
 	}, func() {
-		actionRow(locales.SettingsSetupChecks(), locales.ActionCheckSetupEllipsis(), func() { a.OpenSetup(a.Settings.Mode) })
-
 		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
 			_ = a.sig.appRuntime.Get()
@@ -152,30 +139,46 @@ func (a *App) connectionSettings() {
 			_ = a.sig.appRuntime.Get()
 			return d.Mode == mode.Remote
 		}, func() {
-			card().Style(style.Gap(14)).Children(func() {
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Text(locales.SettingsServerAddress()).Style(style.FontSize(12), style.FontWeight(600))
-					ui.Row().Style(style.Gap(8)).Children(func() {
-						in := field("addr-remote", f.remoteURLSig, "http://192.168.3.5:18570", true)
-						in.OnChange(func() {
-							d.RemoteURL = f.remoteURLSig.Peek()
-							f.checks = nil
-							a.Sync()
-						})
-						ui.DynamicOn(slowFn, func(slow bool) {
-							text := locales.ActionTestConnection()
-							if slow {
-								text = locales.ActionTesting()
+			changed := func() bool {
+				_ = a.sig.revSettingsForm.Get()
+				_ = a.sig.appRuntime.Get()
+				return f.remoteURLSig.Get() != a.Settings.RemoteURL
+			}
+			settingsCard().Children(func() {
+				ui.Column().Style(style.Gap(3)).Children(func() {
+					ui.Text(locales.SettingsServerAddress()).Style(style.FontSize(13), style.FontWeight(600))
+					ui.Text(locales.SettingsApplyNote()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+				})
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					in := field("addr-remote", f.remoteURLSig, "https://amdl.example.com", true)
+					in.Label(locales.SettingsServerAddress())
+					in.OnChange(func() {
+						d.RemoteURL = f.remoteURLSig.Peek()
+						f.checks = nil
+						a.Sync()
+					})
+					ui.DynamicOn(slowFn, func(slow bool) {
+						text := locales.ActionTestConnection()
+						if slow {
+							text = locales.ActionTesting()
+						}
+						buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
+							return slowFn() || f.remoteURLSig.Get() == ""
+						}).OnClick(func() {
+							addr := f.remoteURLSig.Peek()
+							if !f.testing && addr != "" {
+								a.runTest(addr, c.Now())
 							}
-							buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
-								return slowFn() || f.remoteURLSig.Get() == ""
-							}).OnClick(func() {
-								addr := f.remoteURLSig.Peek()
-								if !f.testing && addr != "" {
-									a.runTest(addr, c.Now())
-								}
-							})
 						})
+					})
+					button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
+						return !changed()
+					}).OnClick(func() {
+						d.RemoteURL = f.remoteURLSig.Peek()
+						next := a.Settings
+						next.RemoteURL = d.RemoteURL
+						a.Act.ApplySettings(next)
+						a.Sync()
 					})
 				})
 				ui.Show(func() bool {
@@ -197,25 +200,6 @@ func (a *App) connectionSettings() {
 							}
 						})
 					})
-				})
-			})
-			changedFn := func() bool {
-				_ = a.sig.revSettingsForm.Get()
-				_ = a.sig.appRuntime.Get()
-				return f.remoteURLSig.Get() != a.Settings.RemoteURL
-			}
-			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-				button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
-					return !changedFn()
-				}).OnClick(func() {
-					d.RemoteURL = f.remoteURLSig.Peek()
-					next := a.Settings
-					next.RemoteURL = d.RemoteURL
-					a.Act.ApplySettings(next)
-					a.Sync()
-				})
-				ui.Show(changedFn, func() {
-					ui.Text(locales.SettingsApplyNote()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
 				})
 			})
 		})
@@ -282,45 +266,54 @@ func (a *App) appearanceSettings() {
 		f.theme = idx
 		f.themeSig.Set(idx)
 	})
-	ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
-		ui.Text(locales.SettingsThemeLabel()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
-		track, _ := segmented("theme", f.themeSig, []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()}, nil)
-		track.OnChange(func() {
-			idx := f.themeSig.Peek()
-			f.theme = idx
-			next := a.Settings
-			next.Theme = themeNames[idx]
-			f.draft.Theme = next.Theme
-			a.Act.ApplySettings(next)
-			a.Sync()
+	settingsGroup("themes", func() {
+		ui.Column().Children(func() {
+			settingsRow(locales.SettingsThemeLabel(), nil, func() {
+				track := settingsSegments("theme", f.themeSig, []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()})
+				track.OnChange(func() {
+					idx := f.themeSig.Peek()
+					f.theme = idx
+					next := a.Settings
+					next.Theme = themeNames[idx]
+					f.draft.Theme = next.Theme
+					a.Act.ApplySettings(next)
+					a.Sync()
+				})
+			})
+			a.settingsChildren(a.showThemePairing, a.themePairingRow)
 		})
+		a.themeSettingsBlock()
 	})
-	a.themeSettingsBlock()
-	a.languageSettingRow()
-	a.fontSettingRow()
-	a.notifySettingRow()
-	if !a.BrowserConsole && runtime.GOOS != "js" {
-		a.cliSettingRow()
-	}
-	ui.Show(func() bool {
-		_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
-		return a.Settings.Mode == mode.Standalone
-	}, func() {
-		awakeSig := ui.NewSignal(a.Settings.KeepAwake)
-		ui.Watch(func() bool {
+	a.themeEditorSection()
+	// Animated artwork lookups belong to the connected server.
+	ui.Show(a.settingsBackendAvailable, func() { a.sectionFields("appearance") })
+	settingsGroup("preferences", func() {
+		a.languageSettingRow()
+		a.fontSettingRow()
+		a.notifySettingRow()
+		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
 			_ = a.sig.appRuntime.Get()
-			return a.Settings.KeepAwake
-		}, func(v, _ bool) {
-			awakeSig.Set(v)
+			return a.Settings.Mode == mode.Standalone
+		}, func() {
+			awakeSig := ui.NewSignal(a.Settings.KeepAwake)
+			ui.Watch(func() bool {
+				_ = a.sig.revSettingsForm.Get()
+				_ = a.sig.appRuntime.Get()
+				return a.Settings.KeepAwake
+			}, func(v, _ bool) {
+				awakeSig.Set(v)
+			})
+			settingsSwitch("awake", awakeSig, locales.SettingsKeepAwakeTitle(), locales.SettingsKeepAwakeHelp()).OnChange(func() {
+				next := a.Settings
+				next.KeepAwake = awakeSig.Peek()
+				a.Act.ApplySettings(next)
+				a.Sync()
+			})
 		})
-		settingRow("awake", awakeSig, locales.SettingsKeepAwakeTitle(), locales.SettingsKeepAwakeHelp()).OnChange(func() {
-			next := a.Settings
-			next.KeepAwake = awakeSig.Peek()
-			a.Act.ApplySettings(next)
-			a.Sync()
-		})
+		if !a.BrowserConsole && runtime.GOOS != "js" {
+			a.cliSettingRow()
+		}
 	})
 }
 
@@ -407,18 +400,14 @@ func (a *App) fontSettingRow() {
 			fontSig.Set(idx)
 		})
 
-		ui.Column().Key("ui-font-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
-			ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-					ui.Text(locales.SettingsFontLabel()).Style(style.FontSize(13), style.FontWeight(600))
-					ui.Text(func() string {
-						return fontPackHelpCopy(readStatus())
-					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
-				})
+		ui.Column().Key("ui-font-row").Children(func() {
+			settingsRow(locales.SettingsFontLabel(), func() string {
+				return fontPackHelpCopy(readStatus())
+			}, func() {
 				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					ui.DynamicOn(readKey, func(k fontRowKey) {
 						if k.state == fontpack.StateReady {
-							track, _ := segmented("ui-font", fontSig, []string{locales.SettingsFontSystem(), locales.SettingsFontPlex()}, nil)
+							track := settingsSegments("ui-font", fontSig, []string{locales.SettingsFontSystem(), locales.SettingsFontPlex()})
 							track.OnChange(func() {
 								idx := fontSig.Peek()
 								next := a.Settings
@@ -464,10 +453,10 @@ func (a *App) fontSettingRow() {
 				st := readStatus()
 				return st.State == fontpack.StateError && st.Error != ""
 			}, func() {
-				ui.Row().Style(style.Padding(0, 16, 12, 16), a.revealMotion()).Children(func() {
+				ui.Row().Style(style.Padding(0, 0, 8, 0), a.revealMotion()).Children(func() {
 					ui.Text(func() string {
 						return readStatus().Error
-					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), style.SingleLine(true), style.Ellipsis("…"))
+					}).TooltipTruncated().Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			})
 		})
@@ -492,7 +481,7 @@ func (a *App) notifySettingRow() {
 		})
 		disabledFn := func() bool { return !readPerm().Available() }
 		helpFn := func() string { return webNotifyHelp(readPerm()) }
-		settingRowDynamic("notify", notifySig, locales.SettingsNotifyTitle(), helpFn, disabledFn).OnChange(func() {
+		settingsSwitchDynamic("notify", notifySig, locales.SettingsNotifyTitle(), helpFn, disabledFn).OnChange(func() {
 			on := notifySig.Peek()
 			if !on {
 				next := a.Settings
@@ -545,7 +534,7 @@ func (a *App) notifySettingRow() {
 	if runtime.GOOS == "darwin" {
 		notifyHelp = locales.SettingsNotifyMacHelp()
 	}
-	settingRow("notify", notifySig, locales.SettingsNotifyTitle(), notifyHelp).OnChange(func() {
+	settingsSwitch("notify", notifySig, locales.SettingsNotifyTitle(), notifyHelp).OnChange(func() {
 		on := notifySig.Peek()
 		next := a.Settings
 		next.Notify = on
@@ -570,142 +559,37 @@ func webNotifyHelp(perm shell.NotifyPermission) string {
 	}
 }
 
-type languageChoice struct {
-	tag   string
-	label string
-}
-
-func languageChoices() []languageChoice {
-	return []languageChoice{
-		{tag: "", label: locales.SettingsLanguageSystem()},
-		{tag: "en", label: "English"},
-		{tag: "zh-Hans", label: "简体中文"},
-		{tag: "zh-Hant", label: "繁體中文"},
-		{tag: "ja", label: "日本語"},
-	}
-}
-
 func (a *App) languageSettingRow() {
-	choices := languageChoices()
-	resolveLabel := func() string {
-		chosen := ""
-		if a.Act != nil {
-			chosen = a.Act.ChosenLocale()
-		}
-		cur := choices[0].label
-		if chosen != "" {
-			if i18n.IsPseudo(chosen) {
-				cur = chosen
-			} else {
-				tag := chosen
-				matched := false
-				for _, ch := range choices {
-					if ch.tag == tag {
-						cur = ch.label
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					if resolved := i18n.Match([]string{tag}, locales.Supported); resolved != "" {
-						for _, ch := range choices {
-							if ch.tag == resolved {
-								cur = ch.label
-								break
-							}
-						}
-					}
-				}
-			}
-		}
-		return cur
+	choices := []settingsChoice{
+		{"", locales.SettingsLanguageSystem()},
+		{"en", "English"},
+		{"zh-Hans", "简体中文"},
+		{"zh-Hant", "繁體中文"},
+		{"ja", "日本語"},
 	}
-	initCur := resolveLabel()
-	curSig := ui.NewSignal(initCur)
-	ui.Watch(func() string {
+	current := func() string {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
-		return resolveLabel()
-	}, func(v, _ string) {
-		curSig.Set(v)
-	})
-	width := float32(0)
-	for _, ch := range choices {
-		w := ui.ShapeText(ch.label, style.FontSize(12.5), 0).Width
-		width = max(width, w)
-	}
-	if w := ui.ShapeText(initCur, style.FontSize(12.5), 0).Width; w > width {
-		width = w
-	}
-	width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
-	ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center)).Children(func() {
-		ui.Text(locales.SettingsLanguageLabel()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
-		items := make([]settingsChoice, len(choices))
-		for i, ch := range choices {
-			items[i] = settingsChoice{ch.label, ch.label}
+		if a.Act == nil {
+			return ""
 		}
-		trigger := settingsSelect("app-language", locales.SettingsLanguageLabel(), width, curSig, items)
-		trigger.OnChange(func() {
-			if a.Act == nil {
-				return
-			}
-			chosen := curSig.Peek()
-			for _, ch := range choices {
-				if ch.label == chosen {
-					a.Act.SetLocale(ch.tag)
-					a.Sync()
-					break
-				}
+		tag := a.Act.ChosenLocale()
+		if tag == "" || i18n.IsPseudo(tag) {
+			return tag
+		}
+		return i18n.Match([]string{tag}, locales.Supported)
+	}
+	cur := ui.NewSignal(ui.Untrack(current))
+	ui.Watch(current, func(v, _ string) { cur.Set(v) })
+	title := locales.SettingsLanguageLabel()
+	settingsRow(title, nil, func() {
+		settingsSelect("app-language", title, settingsChoiceWidth, cur, choices).OnChange(func() {
+			if a.Act != nil {
+				a.Act.SetLocale(cur.Peek())
+				a.Sync()
 			}
 		})
 	})
-}
-
-type settingsChoice struct{ value, label string }
-
-// Keep the visible control at a fixed width while the popup tracks stable
-// values, including device IDs whose display names may be identical.
-func settingsSelect(key, title string, width float32, curSig *ui.Signal[string], choices []settingsChoice) ui.Element {
-	return settingsSelectOptions(key, title, width, curSig, ui.SelectBase(curSig), func() []settingsChoice { return choices })
-}
-
-func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsChoice) ui.Element {
-	trigger := sel.Trigger.Key(key).Label(title).Style(
-		style.Width(width), style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
-		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
-		style.BorderColor(func() style.Color {
-			if sel.Open() {
-				return adaptiveInk.Accent
-			}
-			return adaptiveInk.Line2
-		}),
-		style.Align(style.Center), style.Justify(style.SpaceBetween),
-		style.Cursor(style.CursorPointer),
-	)
-	trigger.Children(func() {
-		ui.Text(func() string {
-			cur := curSig.Get()
-			for _, ch := range choices() {
-				if cur == ch.value {
-					return ch.label
-				}
-			}
-			return cur
-		}).Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
-		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-	})
-	sel.Popup(func(panel ui.Element) {
-		panel.Style(
-			style.MinWidth(width), style.Padding(padControl), style.Gap(1),
-			style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
-		)
-		ui.For(choices, func(ch settingsChoice) settingsChoice { return ch }, func(ch settingsChoice) {
-			styleSelectItem(sel.Item(ch.value), ch.label, func() bool { return curSig.Get() == ch.value })
-		})
-	})
-	return trigger
 }
 
 func (a *App) cliSettingRow() {
@@ -743,17 +627,17 @@ func (a *App) cliSettingRow() {
 		}
 	}
 
-	ui.Column().Key("cli-install-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+	ui.Column().Key("cli-install-row").Children(func() {
 		ui.DynamicOn(readKey, func(k cliRowKey) {
 			helpText, warnTone := cliStatusCopy(k.state, k.reason, k.target, k.active, k.pathDir)
-			ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsCLITitle()).Style(style.FontSize(13), style.FontWeight(600))
-					helpColor := adaptiveInk.Faint
+					helpColor := adaptiveInk.Muted
 					if warnTone {
 						helpColor = adaptiveInk.Warn
 					}
-					ui.Text(helpText).Style(style.FontSize(11.5), style.TextColor(helpColor), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Text(helpText).Tooltip(helpText).Style(style.FontSize(12), style.TextColor(helpColor), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
 				})
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					if k.state == cliinstall.StateNeedsPath && k.pathDir != "" {
@@ -832,7 +716,7 @@ func (a *App) cliSettingRow() {
 			_ = a.sig.revSettingsForm.Get()
 			return f.cliErr != ""
 		}, func() {
-			ui.Row().Style(style.Padding(0, 16, 12, 16), a.revealMotion()).Children(func() {
+			ui.Row().Style(style.Padding(0, 0, 12, 0), a.revealMotion()).Children(func() {
 				ui.Text(func() string {
 					_ = a.sig.revSettingsForm.Get()
 					return f.cliErr
@@ -875,21 +759,21 @@ func (a *App) aboutSettings() {
 	if commit := shortCommit(info.Commit); commit != "" {
 		ver += " (" + commit + ")"
 	}
-	ui.Column().Style(style.Gap(6)).Children(func() {
+	settingsCard().Style(style.Gap(6)).Children(func() {
 		display("AMDL", 28)
 		mono(ver, 12).Style(style.TextColor(adaptiveInk.Muted))
 		ui.Text(locales.AboutDesc()).Style(style.TextColor(adaptiveInk.Muted))
-		ui.Text(locales.AboutLicenses()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
-		ui.Text(locales.AboutFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+		ui.Text(locales.AboutLicenses()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+		ui.Text(locales.AboutFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 		ui.Show(func() bool {
 			_ = a.sig.revSettingsForm.Get()
 			_ = a.sig.appRuntime.Get()
 			return a.Act != nil && a.Act.FontPackStatus().State == fontpack.StateReady
 		}, func() {
-			ui.Text(locales.AboutPlexFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+			ui.Text(locales.AboutPlexFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 		})
 		if a.Dirs.Data != "" {
-			metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Faint))
+			metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Muted))
 		}
 		ui.Text(func() string {
 			_ = a.sig.revSettingsForm.Get()
@@ -897,9 +781,9 @@ func (a *App) aboutSettings() {
 			return locales.AboutWebConsole(a.consoleURL())
 		}).Style(func() style.Attr {
 			if isCJK() {
-				return style.Of(style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Faint))
+				return style.Of(style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
 			}
-			return style.Of(style.Font(MonoFont), style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Faint))
+			return style.Of(style.Font(MonoFont), style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
 		}())
 	})
 }

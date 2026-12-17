@@ -17,7 +17,6 @@ import (
 // install controls, and the user's automatic update preferences.
 func (a *App) updatesSettings() {
 	c := ui.Current()
-	u := a.Updater
 	type updateCardKey struct {
 		hasUpdater bool
 		version    string
@@ -35,7 +34,7 @@ func (a *App) updatesSettings() {
 		installed  string
 		errMsg     string
 	}
-	ui.Column().Key("update-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Background(adaptiveInk.Raise)).Children(func() {
+	settingsCard().Key("update-row").Style(style.Padding(0), style.Gap(0)).Children(func() {
 		ui.DynamicOn(func() updateCardKey {
 			_ = a.sig.revUpdater.Get()
 			_ = a.sig.appRuntime.Get()
@@ -121,8 +120,8 @@ func (a *App) updatesSettings() {
 	ui.Show(func() bool { return skippedVer() != "" }, func() {
 		lastSkipped := ui.Untrack(skippedVer)
 		ui.Row().Key("update-skipped").Style(
-			style.Padding(10, 16), style.Gap(12), style.Radius(radiusControl),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
+			style.Padding(10, padCard), style.Gap(12), style.Radius(radiusTile),
+			style.Background(adaptiveInk.Raise), style.Align(style.Center),
 			a.revealMotion(),
 		).Children(func() {
 			ui.Text(func() string {
@@ -141,6 +140,11 @@ func (a *App) updatesSettings() {
 		})
 	})
 
+	settingsGroup("update-preferences", a.updatePreferences)
+}
+
+func (a *App) updatePreferences() {
+	u := a.Updater
 	autoCheckSig := ui.NewSignal(a.Settings.AutoCheckUpdates)
 	ui.Watch(func() bool {
 		_ = a.sig.appRuntime.Get()
@@ -148,43 +152,59 @@ func (a *App) updatesSettings() {
 	}, func(v, _ bool) {
 		autoCheckSig.Set(v)
 	})
-	settingRow("auto-check-updates", autoCheckSig,
-		locales.UpdatesAutoCheckTitle(),
-		locales.UpdatesAutoCheckHelp()).OnChange(func() {
-		on := autoCheckSig.Peek()
-		next := a.Settings
-		next.AutoCheckUpdates = on
-		a.set.draft.AutoCheckUpdates = on
-		a.Act.ApplySettings(next)
-		a.Sync()
-	})
+	ui.Column().Children(func() {
+		settingsSwitch("auto-check-updates", autoCheckSig,
+			locales.UpdatesAutoCheckTitle(),
+			locales.UpdatesAutoCheckHelp()).OnChange(func() {
+			on := autoCheckSig.Peek()
+			// When Updates cannot reach the top, keep the switch under the
+			// pointer as the list grows instead of chasing the new end.
+			if f := &a.set; on && f.pinSet && f.pin == "updates" {
+				f.pinOff = f.laidY - f.tops[f.pin]
+			}
+			next := a.Settings
+			next.AutoCheckUpdates = on
+			a.set.draft.AutoCheckUpdates = on
+			a.Act.ApplySettings(next)
+			a.Sync()
+		})
 
-	autoDownloadSig := ui.NewSignal(a.Settings.AutoDownloadUpdates)
-	ui.Watch(func() bool {
-		_ = a.sig.appRuntime.Get()
-		return a.Settings.AutoDownloadUpdates
-	}, func(v, _ bool) {
-		autoDownloadSig.Set(v)
+		autoDownloadSig := ui.NewSignal(a.Settings.AutoDownloadUpdates)
+		ui.Watch(func() bool {
+			_ = a.sig.appRuntime.Get()
+			return a.Settings.AutoDownloadUpdates
+		}, func(v, _ bool) {
+			autoDownloadSig.Set(v)
+		})
+		downloadOff := func() bool {
+			_ = a.sig.appRuntime.Get()
+			_ = a.sig.revUpdater.Get()
+			return !a.Settings.AutoCheckUpdates || (u != nil && !u.CanInstall)
+		}
+		downloadHelp := locales.UpdatesAutoDownloadHelp()
+		if u != nil && !u.CanInstall && !u.Demo {
+			downloadHelp = locales.UpdatesAutoDownloadUnavailableHelp()
+		}
+		// At the end of the scroll view the row and scroll offset change
+		// together. Snap the single help row and its divider to pixels so
+		// the prerelease label below it stays on its original baseline.
+		c := ui.Current()
+		const height = settingsHelpHeight + 1
+		tr := inlineTransition(func(t float32) float32 {
+			return snapAnimatedHeight(c, height*settingsRevealTransition.Animation.Ease(t), 0) / height
+		})
+		settingsChildRows(autoCheckSig.Get, a.presenceMotion(revealPhases, &tr), func() {
+			settingsSwitchDisabled("auto-download-updates", autoDownloadSig,
+				locales.UpdatesAutoDownloadTitle(), downloadHelp, downloadOff).OnChange(func() {
+				on := autoDownloadSig.Peek()
+				next := a.Settings
+				next.AutoDownloadUpdates = on
+				a.set.draft.AutoDownloadUpdates = on
+				a.Act.ApplySettings(next)
+				a.Sync()
+			})
+		})
 	})
-	downloadOff := func() bool {
-		_ = a.sig.appRuntime.Get()
-		_ = a.sig.revUpdater.Get()
-		return !a.Settings.AutoCheckUpdates || (u != nil && !u.CanInstall)
-	}
-	downloadHelp := locales.UpdatesAutoDownloadHelp()
-	if u != nil && !u.CanInstall && !u.Demo {
-		downloadHelp = locales.UpdatesAutoDownloadUnavailableHelp()
-	}
-	settingRowDisabled("auto-download-updates", autoDownloadSig,
-		locales.UpdatesAutoDownloadTitle(), downloadHelp, downloadOff).OnChange(func() {
-		on := autoDownloadSig.Peek()
-		next := a.Settings
-		next.AutoDownloadUpdates = on
-		a.set.draft.AutoDownloadUpdates = on
-		a.Act.ApplySettings(next)
-		a.Sync()
-	})
-
 	preSig := ui.NewSignal(a.Settings.IncludePrereleases)
 	ui.Watch(func() bool {
 		_ = a.sig.appRuntime.Get()
@@ -192,7 +212,7 @@ func (a *App) updatesSettings() {
 	}, func(v, _ bool) {
 		preSig.Set(v)
 	})
-	settingRow("include-prereleases", preSig,
+	settingsSwitch("include-prereleases", preSig,
 		locales.UpdatesPrereleasesTitle(),
 		locales.UpdatesPrereleasesHelp()).OnChange(func() {
 		on := preSig.Peek()

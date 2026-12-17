@@ -45,6 +45,8 @@ var (
 	icCheck     = icon(`<path d="M3.5 8.3 6.6 11.4 12.5 4.8"/>`)
 	icCross     = icon(`<path d="M5 5l6 6M11 5l-6 6"/>`)
 	icWarn      = icon(`<path d="M8 4v4.7M8 11.2h.01"/>`)
+	icGlobe     = icon(`<circle cx="8" cy="8" r="5.8"/><ellipse cx="8" cy="8" rx="2.6" ry="5.8"/><path d="M2.2 8h11.6"/>`)
+	icHeadset   = icon(`<path d="M2.5 10V7.8a5.5 5.5 0 0 1 11 0V10"/><rect x="2.5" y="8.6" width="3" height="4.7" rx="1.3"/><rect x="10.5" y="8.6" width="3" height="4.7" rx="1.3"/>`)
 	icServer    = icon(`<rect x="2" y="2.7" width="12" height="4" rx="1"/><rect x="2" y="9.3" width="12" height="4" rx="1"/><path d="M4.7 4.7h.01M4.7 11.3h.01"/>`)
 	icLaptop    = icon(`<rect x="2" y="2.7" width="12" height="8" rx="1"/><path d="M5.3 13.3h5.4M8 10.7v2.6"/>`)
 	icPlus      = icon(`<path d="M8 3v10M3 8h10"/>`)

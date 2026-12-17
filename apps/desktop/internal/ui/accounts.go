@@ -135,7 +135,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 		}
 	})
 
-	ui.Column().Key("account-list").Style(style.Padding(4, 0), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
+	settingsCard().Key("account-list").Style(style.Padding(4, 0), style.Gap(0)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, padCard)).Children(func() {
 			ui.Column().Key("account-rows").Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 				ui.Row().Key("account-head").Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
@@ -629,7 +629,7 @@ func (a *App) syncAccounts() {
 		if len(shown) == 0 {
 			return
 		}
-		ui.Column().Key("sync-accounts").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+		settingsGroup("sync-accounts", func() {
 			for _, entry := range shown {
 				e := entry
 				ui.Row().Key("sync-"+e.AccountID).Style(style.Height(48), style.Gap(12), style.Align(style.Center)).Children(func() {

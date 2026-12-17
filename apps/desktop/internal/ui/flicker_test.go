@@ -318,12 +318,6 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 		for range 6 {
 			tt.Frame()
 		}
-		if err := tt.Click(locales.FieldTagsLabel()); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		tt.Advance(300 * time.Millisecond)
-
 		const key = "download.disabled_tags"
 		for _, want := range []string{"[ALBUMARTISTSORT]", "[]"} {
 			noFlash(t, tt, "ALBUMARTISTSORT", func() {
@@ -407,7 +401,7 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 // local/Wasm backend answers: hovering a sidebar entry prefetches Settings in
 // the background, hover-less entry (Cmd+, / fast click) holds the previous
 // screen up to settingsWarmCap until Server/Config land, and slow backends fall
-// through to an isomorphic 3-row skeleton with minimal vertical shift.
+// through to a skeleton matching the responsive grid without vertical shift.
 func TestFirstEntryToSettingsDoesNotFlash(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -480,21 +474,28 @@ func TestFirstEntryToSettingsDoesNotFlash(t *testing.T) {
 		if a.Screen != ScreenSettings || a.set.warming {
 			t.Fatalf("warm gate did not fall through after settingsWarmCap: screen=%v warming=%v", a.Screen, a.set.warming)
 		}
-		skelH := a.set.secEls[""].Bounds().H
+		// The board can have one, two, or four columns. Empty and full
+		// cards must reserve the same space at every breakpoint.
+		heights := func() map[int]float32 {
+			out := make(map[int]float32)
+			for _, width := range []int{860, 1080, 1280, 1460} {
+				tt.Resize(float32(width), 860)
+				tt.Frame()
+				out[width] = a.set.secEls[""].Bounds().H
+			}
+			return out
+		}
+		skeleton := heights()
 		// Already-loaded accounts from root.go must render immediately even before Wrapper arrives.
 		if len(a.Store.Server.Accounts) > 0 && !tt.HasText(locales.AccountLibrarySync()) {
 			t.Fatalf("expected preloaded account list while server status is still loading: %q", tt.Texts())
 		}
 
-		// Now let WatchServer finish and confirm minimal vertical shift on the status board.
 		run(func() bool { return !a.Store.Server.Read.IsZero() })
-		tt.Frame()
-		realH := a.set.secEls[""].Bounds().H
-		if skelH <= 0 || realH <= 0 {
-			t.Fatalf("invalid status board heights: skel=%v real=%v", skelH, realH)
-		}
-		if diff := abs32(realH - skelH); diff > 32 {
-			t.Fatalf("status board height jumped by %.1f DIPs from skeleton (%.1f) to real cards (%.1f)", diff, skelH, realH)
+		for width, realH := range heights() {
+			if skelH := skeleton[width]; realH <= 0 || realH != skelH {
+				t.Errorf("status height at width %d changed from %.1f to %.1f when the backend replied", width, skelH, realH)
+			}
 		}
 	})
 

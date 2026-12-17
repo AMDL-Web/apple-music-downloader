@@ -18,7 +18,7 @@ import (
 // settingsForm is the Settings screen's state between frames.
 type settingsForm struct {
 	// page is the section the navigation marks: "" for the status board, a
-	// section id of the web console's, or one of the app's own. The
+	// section of the backend, or one of the app's own. The
 	// sections run as one page; page follows its scroll.
 	page string
 	// tops are the sections' tops in the window, and areaTop the scroll
@@ -174,20 +174,41 @@ type settingsPage struct {
 	icon  *ui.SVG
 }
 
-// settingsNav lists the pages in groups: the status board, the backend's
-// nine sections in the web console's order and ids
-// (apps/console/static/js/lib/settings-sections.js), then the app's own.
-var settingsNav = [][]settingsPage{
-	{{"", locales.SettingsNavStatus, icSystem}},
-	{
-		{"account", locales.SettingsNavAccount, icPerson}, {"quality", locales.SettingsNavQuality, icNote}, {"files", locales.SettingsNavFiles, icDisk},
-		{"lyrics_artwork", locales.SettingsNavLyricsArtwork, icLibrary}, {"rules", locales.SettingsNavRules, icSliders}, {"jobs", locales.SettingsNavJobs, icQueue},
-	},
-	{
-		{"library_sync", locales.SettingsNavLibrarySync, icSync}, {"hooks", locales.SettingsNavHooks, icLink}, {"logging", locales.SettingsNavLogging, icClock},
-		{"server", locales.SettingsNavServer, icServer}, {"migrations", locales.SettingsNavMigrations, icBolt},
-	},
-	{{"connection", locales.SettingsNavConnection, icLaptop}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"playback", locales.PlayerTitle, icNote}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
+// Navigation, reading order and scroll tracking all use this list. Keep
+// section IDs stable: menus and status tiles open them directly.
+type settingsNavGroup struct {
+	title   func() string
+	backend bool
+	pages   []settingsPage
+}
+
+var settingsNav = []settingsNavGroup{
+	{pages: []settingsPage{{"", locales.SettingsNavStatus, icSystem}}},
+	{title: locales.SettingsNavMusic, backend: true, pages: []settingsPage{
+		{"account", locales.SettingsNavAccount, icPerson},
+		{"library_sync", locales.SettingsNavLibrarySync, icSync},
+	}},
+	{title: locales.SettingsNavDownloads, backend: true, pages: []settingsPage{
+		{"quality", locales.SettingsNavQuality, icNote},
+		{"files", locales.SettingsNavFiles, icDisk},
+		{"lyrics_artwork", locales.SettingsNavLyricsArtwork, icLibrary},
+		{"jobs", locales.SettingsNavJobs, icQueue},
+		{"rules", locales.SettingsNavRules, icSliders},
+		{"hooks", locales.SettingsNavHooks, icLink},
+	}},
+	{title: locales.SettingsNavMaintenance, backend: true, pages: []settingsPage{
+		{"network", locales.FieldGroupNetwork, icGlobe},
+		{"server", locales.SettingsNavServer, icServer},
+		{"logging", locales.SettingsNavLogging, icClock},
+		{"migrations", locales.SettingsNavMigrations, icBolt},
+	}},
+	{title: locales.SettingsNavThisApp, pages: []settingsPage{
+		{"connection", locales.SettingsNavConnection, icLaptop},
+		{"appearance", locales.SettingsNavAppearance, icSettings},
+		{"playback", locales.PlayerTitle, icHeadset},
+		{"updates", locales.SettingsNavUpdates, icDown},
+		{"about", locales.SettingsNavAbout, icInfo},
+	}},
 }
 
 var themeNames = []string{"system", "light", "dark"}
@@ -269,8 +290,11 @@ func (a *App) isUnreachable() bool {
 	return a.Act.StartErr() != "" || s.Client() == nil || s.Conn.Phase == client.Offline
 }
 
+func (a *App) settingsWidth() float32 {
+	return min(max(a.pageWidth()-settingsNavWidth-2*settingsPad, 320), settingsMaxWidth)
+}
+
 func (a *App) settings() {
-	c := ui.Current()
 	a.ensureSignals()
 	f := &a.set
 	f.edit.init()
@@ -285,51 +309,18 @@ func (a *App) settings() {
 	}
 	f.ensureSignals()
 
-	size := c.Size()
-	width := func() float32 {
-		w := size.Get().Width
-		if a.sig.sidebar.Get() {
-			w -= sidebarWidth
-		}
-		return min(max(w-settingsNavWidth-2*settingsPad, 320), settingsMaxWidth)
-	}
-
-	ui.Row().Style(style.Padding(0, 18), style.Height(44), style.Align(style.Center)).Children(func() {
-		ui.Text(locales.NavSettings()).Style(style.FontSize(15), style.FontWeight(600))
-	})
+	width := a.settingsWidth
+	available := ui.NewMemo(a.settingsBackendAvailable)
 	var area, contentEl ui.Element
 	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-		navSt := a.scrollState("settings-nav")
-		pageSel := ui.NewSelector(f.pageSig)
-		navScroll := ui.ScrollView().Key("settings-nav").Style(style.Width(196), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).TrackScroll(navSt)
-		a.bindScrollbar(navScroll)
-		navScroll.Children(func() {
-			ui.Column().Style(style.Padding(10, 10, 16, 10), style.Gap(2)).Children(func() {
-				for g, group := range settingsNav {
-					if g > 0 {
-						ui.Box().Key(g).Style(style.Height(1), style.Background(adaptiveInk.Line), style.Margin(8, 6))
-					}
-					if g == len(settingsNav)-1 {
-						ui.Text(locales.SettingsNavThisApp()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(adaptiveInk.Faint), style.Padding(0, 10, 4, 10))
-					}
-					for _, p := range group {
-						if a.BrowserConsole && p.id == "updates" || p.id == "playback" && a.Player == nil {
-							continue
-						}
-						a.settingsNavItem(pageSel, p)
-					}
-				}
-			})
-		})
-		a.watchScroll("settings-nav", navSt)
-
+		a.settingsNavigation(available.Get)
 		area = a.scrollArea("settings", 0, func() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, 64, settingsPad)).Children(func() {
 				contentEl = ui.Column().Style(
 					style.Width(func() style.Length { return style.Px(width()) }),
-					style.Gap(40),
+					style.Gap(34),
 				)
-				contentEl.Children(func() { a.settingsSections(width) })
+				contentEl.Children(func() { a.settingsSections(width, available.Get) })
 			})
 		}).Style(style.Grow(1))
 		a.restartBar(width)
@@ -337,6 +328,68 @@ func (a *App) settings() {
 	a.followSections(area, contentEl)
 	a.confirmDialog()
 	a.syncGuideDialog()
+}
+
+func (a *App) settingsBackendAvailable() bool {
+	_ = a.sig.revServer.Get()
+	_ = a.sig.revConn.Get()
+	_ = a.sig.revSettingsForm.Get()
+	_ = a.sig.appRuntime.Get()
+	return !a.Store.Server.Read.IsZero() || !a.isUnreachable()
+}
+
+// The pane and the index must agree while connecting and reconnecting.
+// Leave the local controls mounted so a pending address survives both.
+func settingsGroups(available func() bool, build func(settingsNavGroup)) {
+	for _, group := range settingsNav {
+		if group.backend {
+			ui.Show(available, func() { build(group) })
+		} else {
+			build(group)
+		}
+	}
+}
+
+func (a *App) showSettingsPage(p settingsPage) bool {
+	return !(a.BrowserConsole && p.id == "updates" || p.id == "playback" && a.Player == nil)
+}
+
+func (a *App) settingsNavigation(available func() bool) {
+	navSt := a.scrollState("settings-nav")
+	// The extent changes on resize and when a connection adds sections.
+	// Isolate it from the scroll offset so users can still browse the index.
+	navExtent := ui.NewMemo(navSt.MaxY)
+	pageSel := ui.NewSelector(a.set.pageSig)
+	// These labels sit directly over the wallpaper. Strengthen just their
+	// ink instead of covering the page with a second dimming layer.
+	idle := ui.NewMemo(func() style.Color {
+		if a.tokens().HasWallpaper {
+			return adaptiveInk.Fg.Alpha(0.9)
+		}
+		return adaptiveInk.Muted
+	})
+	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
+		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
+		nav := ui.ScrollView().Key("settings-nav").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(navSt)
+		a.bindScrollbar(nav)
+		nav.Children(func() {
+			ui.Column().Style(style.Padding(4, 10, 12, 10), style.Gap(2)).Children(func() {
+				settingsGroups(available, func(group settingsNavGroup) {
+					if group.title != nil {
+						ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
+							style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
+							style.SingleLine(true), style.Padding(12, 10, 3, 10))
+					}
+					for _, p := range group.pages {
+						if a.showSettingsPage(p) {
+							a.settingsNavItem(pageSel, navExtent, idle.Get, p)
+						}
+					}
+				})
+			})
+		})
+	})
+	a.watchScroll("settings-nav", navSt)
 }
 
 // Settings' page, in DIPs: the navigation's width, the room either side of
@@ -402,7 +455,7 @@ func (a *App) restartBar(width func() float32) {
 // settingsSections are Settings' sections, one after another in the
 // navigation's order: the status board, the backend's, then the app's. A
 // backend that cannot be read says so once, in place of its sections.
-func (a *App) settingsSections(width func() float32) {
+func (a *App) settingsSections(width func() float32, available func() bool) {
 	c := ui.Current()
 	s := a.Store
 	hidden := c.WindowHidden()
@@ -476,74 +529,60 @@ func (a *App) settingsSections(width func() float32) {
 		}
 	})
 
-	down := func() bool {
-		_ = a.sig.revServer.Get()
+	settingsGroups(available, func(group settingsNavGroup) {
+		for _, page := range group.pages {
+			if !a.showSettingsPage(page) {
+				continue
+			}
+			a.settingsSection(page, func() {
+				switch page.id {
+				case "":
+					ui.Show(available, func() { a.statusBoard(width) }, a.settingsUnavailable)
+				case "connection":
+					a.connectionSettings()
+				case "appearance":
+					a.appearanceSettings()
+				case "playback":
+					a.playerSettings()
+				case "updates":
+					a.updatesSettings()
+				case "about":
+					a.aboutSettings()
+				case "migrations":
+					a.migrationsSettings()
+				default:
+					a.backendSection(page.id)
+				}
+			})
+		}
+	})
+}
+
+func (a *App) settingsUnavailable() {
+	s := a.Store
+	type downKey struct {
+		mode     mode.Kind
+		remote   string
+		starting bool
+		startErr string
+		noClient bool
+		phase    client.Phase
+	}
+	ui.DynamicOn(func() downKey {
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
-		return s.Server.Read.IsZero() && a.isUnreachable()
-	}
-	ui.Show(down, func() {
-		type downKey struct {
-			mode     mode.Kind
-			remote   string
-			starting bool
-			startErr string
-			noClient bool
-			phase    client.Phase
+		return downKey{
+			mode:     a.Settings.Mode,
+			remote:   a.Settings.RemoteURL,
+			starting: a.Act.Starting(),
+			startErr: a.Act.StartErr(),
+			noClient: s.Client() == nil,
+			phase:    s.Conn.Phase,
 		}
-		ui.DynamicOn(func() downKey {
-			_ = a.sig.revConn.Get()
-			_ = a.sig.revSettingsForm.Get()
-			_ = a.sig.appRuntime.Get()
-			return downKey{
-				mode:     a.Settings.Mode,
-				remote:   a.Settings.RemoteURL,
-				starting: a.Act.Starting(),
-				startErr: a.Act.StartErr(),
-				noClient: s.Client() == nil,
-				phase:    s.Conn.Phase,
-			}
-		}, func(_ downKey) {
-			a.unreachable()
-		})
+	}, func(_ downKey) {
+		a.unreachable()
 	})
-	for g, group := range settingsNav {
-		if g == len(settingsNav)-1 {
-			label(locales.SettingsNavThisApp()).Style(style.Margin(8, 0, -24, 0))
-		}
-		for _, p := range group {
-			page := p
-			switch page.id {
-			case "connection":
-				a.settingsSection(page, func() { a.connectionSettings() })
-			case "appearance":
-				a.settingsSection(page, func() { a.appearanceSettings() })
-			case "playback":
-				if a.Player != nil {
-					a.settingsSection(page, a.playerSettings)
-				}
-			case "updates":
-				if !a.BrowserConsole {
-					a.settingsSection(page, func() { a.updatesSettings() })
-				}
-			case "about":
-				a.settingsSection(page, func() { a.aboutSettings() })
-			case "migrations":
-				ui.Show(func() bool { return !down() }, func() {
-					a.settingsSection(page, func() { a.migrationsSettings() })
-				})
-			case "":
-				ui.Show(func() bool { return !down() }, func() {
-					a.settingsSection(page, func() { a.statusBoard(width) })
-				})
-			default:
-				ui.Show(func() bool { return !down() }, func() {
-					a.settingsSection(page, func() { a.backendSection(page.id) })
-				})
-			}
-		}
-	}
 }
 
 // settingsSection is one section of Settings' page: its name over its
@@ -564,7 +603,16 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 	sec.Children(func() {
 		ui.Row().Style(style.Height(28), style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-			display(p.label(), 20).Style(style.SingleLine(true))
+			display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
+			if p.id == "connection" && !a.BrowserConsole {
+				ui.Show(func() bool {
+					_ = a.sig.appRuntime.Get()
+					return a.Settings.Mode != ""
+				}, func() {
+					ui.Box().Style(style.Grow(1))
+					button(buttonGhost, locales.SettingsSetupChecks(), nil).OnClick(func() { a.OpenSetup(a.Settings.Mode) })
+				})
+			}
 		})
 		body()
 	})
@@ -591,6 +639,10 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 		}
 	}
 }
+
+// A long jump across sections should finish on its last moving frame.
+// A spring can sit on the penultimate pixel before settling on the target.
+var settingsGlide = ui.Animation{Duration: 360 * time.Millisecond, Ease: revealEase}
 
 // followSections keeps a pinned section at the top until the user scrolls,
 // and else marks in the navigation the section at the top of the page.
@@ -647,27 +699,16 @@ func (a *App) followSections(area, contentEl ui.Element) {
 				if f.gliding {
 					if scrolling {
 						f.glidePending = false
-						// The sections above may grow while it glides: it glides
-						// to where the section is now.
-						if y-f.glideTo > 1 || f.glideTo-y > 1 {
-							st.ScrollTo(0, y, ui.Smooth)
+					}
+					if scrolling || f.glidePending && math.Abs(float64(y-yNow)) > 0.5 {
+						// Retarget when sections above the destination grow.
+						if math.Abs(float64(y-f.glideTo)) > 1 {
+							st.ScrollTo(0, y, a.tune.slowed(settingsGlide))
 							f.glideTo = y
 						}
 						return
 					}
-					if f.glidePending {
-						if math.Abs(float64(y-yNow)) <= 0.5 {
-							f.gliding, f.glidePending = false, false
-						} else {
-							if y-f.glideTo > 1 || f.glideTo-y > 1 {
-								st.ScrollTo(0, y, ui.Smooth)
-								f.glideTo = y
-							}
-							return
-						}
-					} else {
-						f.gliding = false
-					}
+					f.gliding, f.glidePending = false, false
 				}
 				if math.Abs(float64(y-yNow)) > 0.5 {
 					st.ScrollTo(0, y)
@@ -683,7 +724,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 		}
 		cur := ""
 		for _, group := range settingsNav {
-			for _, p := range group {
+			for _, p := range group.pages {
 				if top, ok := f.tops[p.id]; ok && top+settingsPinRoom-yNow <= 96 {
 					cur = p.id
 				}
@@ -699,7 +740,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	}, nil)
 }
 
-func (a *App) settingsNavItem(pageSel *ui.Selector[string], p settingsPage) {
+func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
@@ -709,9 +750,20 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], p settingsPage) {
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
-		style.When(active, style.Background(adaptiveInk.Raise2)),
-		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Raise))),
+		style.When(active, style.Background(adaptiveInk.Raise)),
+		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Track))),
 	)
+	// A deep link or a scroll of the main pane can select a row well
+	// outside a short navigation pane. Leave manual nav scrolling alone.
+	ui.Effect(func() {
+		if active() {
+			_ = navExtent.Get()
+			it.Current(ui.CurrentLocation)
+			it.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		} else {
+			it.Current(ui.CurrentNone)
+		}
+	})
 	it.OnClick(func() {
 		f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff = p.id, p.id, true, -1, false, 0
 		f.pageSig.Set(p.id)
@@ -720,7 +772,7 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], p settingsPage) {
 				target := max(0, min(top, st.MaxY()))
 				if a.PageMotion {
 					f.gliding, f.glidePending, f.glideTo = true, true, target
-					st.ScrollTo(0, target, ui.Smooth)
+					st.ScrollTo(0, target, a.tune.slowed(settingsGlide))
 				} else {
 					f.gliding, f.glidePending = false, false
 					st.ScrollTo(0, target)
@@ -732,7 +784,7 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], p settingsPage) {
 		if active() {
 			return adaptiveInk.Fg
 		}
-		return adaptiveInk.Muted
+		return idle()
 	}
 	weight := func() style.Weight {
 		if active() {
@@ -741,19 +793,13 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], p settingsPage) {
 		return 500
 	}
 	it.Children(func() {
-		ui.Icon(p.icon).Style(style.FontSize(14), style.TextColor(col))
+		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(idle), style.When(active, style.TextColor(adaptiveInk.Accent)))
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
 		type navMarkKey struct {
 			ic  *ui.SVG
 			col style.Color
 		}
 		ui.DynamicOn(func() navMarkKey {
-			_ = a.sig.revServer.Get()
-			_ = a.sig.revConfig.Get()
-			_ = a.sig.revConn.Get()
-			_ = a.sig.revUpdater.Get()
-			_ = a.sig.revSettingsForm.Get()
-			_ = a.sig.appRuntime.Get()
 			ic, mark := a.navMark(p.id)
 			return navMarkKey{ic: ic, col: mark}
 		}, func(mk navMarkKey) {
@@ -767,9 +813,13 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], p settingsPage) {
 // navMark is a page's mark in the navigation: the board and the section
 // heads carry the values, so the navigation shows only what needs a look.
 func (a *App) navMark(page string) (*ui.SVG, style.Color) {
-	if page == "updates" && a.Updater != nil && a.Updater.HasPrompt() {
-		return icDown, adaptiveInk.Accent
+	if page == "updates" {
+		_ = a.sig.revUpdater.Get()
+		if a.Updater != nil && a.Updater.HasPrompt() {
+			return icDown, adaptiveInk.Accent
+		}
 	}
+	_ = a.sig.revConfig.Get()
 	for key := range a.Store.Config.Failed {
 		for i := range configFields {
 			if configFields[i].key == key && configFields[i].section == page {
@@ -777,6 +827,10 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 			}
 		}
 	}
+	if page != "account" && page != "server" {
+		return nil, style.Color{}
+	}
+	_ = a.sig.revServer.Get()
 	sv := &a.Store.Server
 	if sv.Read.IsZero() {
 		return nil, style.Color{}
@@ -880,53 +934,4 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 func field(key string, value *ui.Signal[string], placeholder string, monoFace bool) *ui.TextInputElement {
 	_, in := fieldBox(key, value, placeholder, monoFace)
 	return in
-}
-
-// settingRow is a switch with its title and, where it has one, a fact the
-// title does not say.
-func settingRow(key string, on *ui.Signal[bool], title, help string) ui.Element {
-	return settingRowDisabled(key, on, title, help, nil)
-}
-
-func settingRowDisabled(key string, on *ui.Signal[bool], title, help string, disabled func() bool) ui.Element {
-	var helpFn func() string
-	if help != "" {
-		helpFn = func() string { return help }
-	}
-	return settingRowDynamic(key, on, title, helpFn, disabled)
-}
-
-func settingRowDynamic(key string, on *ui.Signal[bool], title string, help func() string, disabled func() bool) ui.Element {
-	var sw ui.Element
-	attrs := []style.Attr{
-		style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
-	}
-	if disabled != nil {
-		attrs = append(attrs, ui.LiveOpacity(func() float32 {
-			if disabled() {
-				return 0.5
-			}
-			return 1
-		}))
-	}
-	row := ui.Row().Style(attrs...)
-	row.Children(func() {
-		sw = toggle(key, on, title)
-		if disabled != nil {
-			sw.Disabled(disabled).Style(style.Cursor(func() style.CursorShape {
-				if disabled() {
-					return style.CursorDefault
-				}
-				return style.CursorPointer
-			}))
-		}
-		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13), style.FontWeight(600))
-			if help != nil {
-				ui.Text(help).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint))
-			}
-		})
-	})
-	return sw
 }
