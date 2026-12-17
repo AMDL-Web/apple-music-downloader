@@ -7753,25 +7753,37 @@ func (msgs Messages) FieldGroupCatalog() string {
 	return Catalog.Format(msgs.locale, "fieldGroupCatalog", nil)
 }
 
-// FieldGroupArtwork says "Static covers"
+// FieldGroupAppearance says "Appearance"
+// in the language the app shows.
+func FieldGroupAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).FieldGroupAppearance() })
+}
+
+// FieldGroupAppearance says "Appearance"
+// in the language of msgs.
+func (msgs Messages) FieldGroupAppearance() string {
+	return Catalog.Format(msgs.locale, "fieldGroupAppearance", nil)
+}
+
+// FieldGroupArtwork says "Cover images"
 // in the language the app shows.
 func FieldGroupArtwork() string {
 	return i18n.Say(func(l string) string { return In(l).FieldGroupArtwork() })
 }
 
-// FieldGroupArtwork says "Static covers"
+// FieldGroupArtwork says "Cover images"
 // in the language of msgs.
 func (msgs Messages) FieldGroupArtwork() string {
 	return Catalog.Format(msgs.locale, "fieldGroupArtwork", nil)
 }
 
-// FieldGroupCoverFiles says "Save separate files"
+// FieldGroupCoverFiles says "Save separate images"
 // in the language the app shows.
 func FieldGroupCoverFiles() string {
 	return i18n.Say(func(l string) string { return In(l).FieldGroupCoverFiles() })
 }
 
-// FieldGroupCoverFiles says "Save separate files"
+// FieldGroupCoverFiles says "Save separate images"
 // in the language of msgs.
 func (msgs Messages) FieldGroupCoverFiles() string {
 	return Catalog.Format(msgs.locale, "fieldGroupCoverFiles", nil)
@@ -7895,42 +7907,6 @@ func FieldGroupLibrary() string {
 // in the language of msgs.
 func (msgs Messages) FieldGroupLibrary() string {
 	return Catalog.Format(msgs.locale, "fieldGroupLibrary", nil)
-}
-
-// FieldCoverDefault says "Default cover"
-// in the language the app shows.
-func FieldCoverDefault() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverDefault() })
-}
-
-// FieldCoverDefault says "Default cover"
-// in the language of msgs.
-func (msgs Messages) FieldCoverDefault() string {
-	return Catalog.Format(msgs.locale, "fieldCoverDefault", nil)
-}
-
-// FieldCoverSize says "Size"
-// in the language the app shows.
-func FieldCoverSize() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverSize() })
-}
-
-// FieldCoverSize says "Size"
-// in the language of msgs.
-func (msgs Messages) FieldCoverSize() string {
-	return Catalog.Format(msgs.locale, "fieldCoverSize", nil)
-}
-
-// FieldCoverFormat says "Format"
-// in the language the app shows.
-func FieldCoverFormat() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverFormat() })
-}
-
-// FieldCoverFormat says "Format"
-// in the language of msgs.
-func (msgs Messages) FieldCoverFormat() string {
-	return Catalog.Format(msgs.locale, "fieldCoverFormat", nil)
 }
 
 // FieldRadioDuration says "Live radio recording length"
@@ -8521,13 +8497,13 @@ func (msgs Messages) FieldArtistSepLabel() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepLabel", nil)
 }
 
-// FieldCoverSizeLabel says "Cover size"
+// FieldCoverSizeLabel says "Image size"
 // in the language the app shows.
 func FieldCoverSizeLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCoverSizeLabel() })
 }
 
-// FieldCoverSizeLabel says "Cover size"
+// FieldCoverSizeLabel says "Image size"
 // in the language of msgs.
 func (msgs Messages) FieldCoverSizeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeLabel", nil)
@@ -8545,49 +8521,49 @@ func (msgs Messages) FieldCoverSizeHint() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeHint", nil)
 }
 
-// FieldCoverFormatLabel says "Cover format"
+// FieldCoverFormatLabel says "Image format"
 // in the language the app shows.
 func FieldCoverFormatLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCoverFormatLabel() })
 }
 
-// FieldCoverFormatLabel says "Cover format"
+// FieldCoverFormatLabel says "Image format"
 // in the language of msgs.
 func (msgs Messages) FieldCoverFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverFormatLabel", nil)
 }
 
-// FieldEmbedCoverLabel says "Embedded cover"
+// FieldEmbedCoverLabel says "Embed in audio files"
 // in the language the app shows.
 func FieldEmbedCoverLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverLabel() })
 }
 
-// FieldEmbedCoverLabel says "Embedded cover"
+// FieldEmbedCoverLabel says "Embed in audio files"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverLabel", nil)
 }
 
-// FieldEmbedCoverSizeLabel says "Embedded cover size"
+// FieldEmbedCoverSizeLabel says "Embedded size"
 // in the language the app shows.
 func FieldEmbedCoverSizeLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverSizeLabel() })
 }
 
-// FieldEmbedCoverSizeLabel says "Embedded cover size"
+// FieldEmbedCoverSizeLabel says "Embedded size"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverSizeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverSizeLabel", nil)
 }
 
-// FieldEmbedCoverFormatLabel says "Embedded cover format"
+// FieldEmbedCoverFormatLabel says "Embedded format"
 // in the language the app shows.
 func FieldEmbedCoverFormatLabel() string {
 	return i18n.Say(func(l string) string { return In(l).FieldEmbedCoverFormatLabel() })
 }
 
-// FieldEmbedCoverFormatLabel says "Embedded cover format"
+// FieldEmbedCoverFormatLabel says "Embedded format"
 // in the language of msgs.
 func (msgs Messages) FieldEmbedCoverFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldEmbedCoverFormatLabel", nil)
@@ -8701,13 +8677,13 @@ func (msgs Messages) FieldMotionCoverQualityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityLabel", nil)
 }
 
-// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
+// FieldMotionCoverQualityHelp says "HEVC offers higher quality. H.264 works on more devices."
 // in the language the app shows.
 func FieldMotionCoverQualityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverQualityHelp() })
 }
 
-// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
+// FieldMotionCoverQualityHelp says "HEVC offers higher quality. H.264 works on more devices."
 // in the language of msgs.
 func (msgs Messages) FieldMotionCoverQualityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityHelp", nil)
@@ -9083,6 +9059,30 @@ func FieldCheckIntegrityHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
+}
+
+// FieldALACBrokenLabel says "Write ALAC damage marker"
+// in the language the app shows.
+func FieldALACBrokenLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACBrokenLabel() })
+}
+
+// FieldALACBrokenLabel says "Write ALAC damage marker"
+// in the language of msgs.
+func (msgs Messages) FieldALACBrokenLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACBrokenLabel", nil)
+}
+
+// FieldALACBrokenHelp says "Adds the ALACBROKEN diagnostic tag only to damaged tracks."
+// in the language the app shows.
+func FieldALACBrokenHelp() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACBrokenHelp() })
+}
+
+// FieldALACBrokenHelp says "Adds the ALACBROKEN diagnostic tag only to damaged tracks."
+// in the language of msgs.
+func (msgs Messages) FieldALACBrokenHelp() string {
+	return Catalog.Format(msgs.locale, "fieldALACBrokenHelp", nil)
 }
 
 // FieldALACEscapeRepairLabel says "ALAC frame repair"
@@ -14269,13 +14269,13 @@ func (msgs Messages) FieldLosslessFormatLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLosslessFormatLabel", nil)
 }
 
-// FieldLosslessFormatHelp says "ALAC only; AAC and Dolby Atmos stay .m4a."
+// FieldLosslessFormatHelp says "Only ALAC is converted. AAC and Dolby Atmos stay in .m4a."
 // in the language the app shows.
 func FieldLosslessFormatHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLosslessFormatHelp() })
 }
 
-// FieldLosslessFormatHelp says "ALAC only; AAC and Dolby Atmos stay .m4a."
+// FieldLosslessFormatHelp says "Only ALAC is converted. AAC and Dolby Atmos stay in .m4a."
 // in the language of msgs.
 func (msgs Messages) FieldLosslessFormatHelp() string {
 	return Catalog.Format(msgs.locale, "fieldLosslessFormatHelp", nil)

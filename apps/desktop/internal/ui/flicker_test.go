@@ -318,12 +318,6 @@ func TestSettingsMultiControlKeysDoNotFlashWhileSaving(t *testing.T) {
 		for range 6 {
 			tt.Frame()
 		}
-		if err := tt.Click(locales.FieldTagsLabel()); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		tt.Advance(300 * time.Millisecond)
-
 		const key = "download.disabled_tags"
 		for _, want := range []string{"[ALBUMARTISTSORT]", "[]"} {
 			noFlash(t, tt, "ALBUMARTISTSORT", func() {

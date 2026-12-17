@@ -9,12 +9,12 @@ import (
 	"amdl/internal/config"
 )
 
-// The backend's runtime configuration in Settings: one field per key of GET
-// /api/v1/config. The classic console maps the same keys in
-// apps/console/static/js/lib/settings.js (FIELDS). A switch, a choice or a
-// list applies at once, a number or a folder on Return or when it loses the
-// keyboard; the downloads folder and the file name templates, which make
-// libraries download again, ask first.
+// Settings edit the runtime keys of GET /api/v1/config. Embedded tags and
+// the ALAC diagnostic switch share one exclusion list. The classic console
+// maps the same keys in apps/console/static/js/lib/settings.js (FIELDS).
+// Switches, choices and lists apply immediately. Numbers and paths commit
+// on Return or blur. Changing the downloads folder or naming templates
+// requires confirmation because it can cause repeated downloads.
 
 // fieldKind is how a key is edited.
 type fieldKind int
@@ -34,6 +34,7 @@ const (
 	fieldSet
 	// fieldTags shows enabled tags and stores the exclusions.
 	fieldTags
+	fieldALACBroken
 )
 
 // option is a value a select, list or set offers. Numbers are float64, as
@@ -119,6 +120,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupIntegrity()
 	case "Loudness":
 		return locales.FieldGroupLoudness()
+	case "Appearance":
+		return locales.FieldGroupAppearance()
 	case "Artwork":
 		return locales.FieldGroupArtwork()
 	case "CoverFiles":
@@ -147,6 +150,9 @@ func fieldGroupLabel(g string) string {
 func tagOptions() []option {
 	var options []option
 	for _, key := range config.EmbeddedTagNames() {
+		if key == alacBrokenTagName {
+			continue // This diagnostic belongs with the integrity controls.
+		}
 		options = append(options, option{value: key, label: key})
 	}
 	return options
@@ -223,7 +229,6 @@ var configFields = []configField{
 	{key: "download.alac_max_bit_depth", section: "quality", group: "Lossless", kind: fieldSelect, labelFn: locales.FieldALACDepthLabel,
 		options: []option{{value: 16.0, label: "16-bit"}, {value: 24.0, label: "24-bit"}}},
 	{key: "download.lossless_format", section: "quality", group: "Lossless", kind: fieldSelect, labelFn: locales.FieldLosslessFormatLabel,
-		helpFn: locales.FieldLosslessFormatHelp,
 		options: []option{
 			{value: "alac", labelFn: locales.FieldOptLosslessALAC},
 			{value: "flac", labelFn: locales.FieldOptLosslessFLAC},
@@ -246,6 +251,8 @@ var configFields = []configField{
 			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
 			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
 		}},
+	{key: disabledTagsConfigKey, section: "quality", group: "Integrity", kind: fieldALACBroken,
+		labelFn: locales.FieldALACBrokenLabel, helpFn: locales.FieldALACBrokenHelp},
 	{key: "download.replaygain", section: "quality", group: "Loudness", kind: fieldSelect, labelFn: locales.FieldReplayGainLabel,
 		helpValFn: func(v any) string {
 			switch valueText(v) {
@@ -278,7 +285,7 @@ var configFields = []configField{
 			{value: "CD{DiscNumber:02d}", label: "CD01"}, {value: "Disc {DiscNumber:02d}", label: "Disc 01"},
 		}, custom: true, hintFn: locales.FieldDiscFolderHint},
 
-	{key: "download.disabled_tags", section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
+	{key: disabledTagsConfigKey, section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
 		helpFn: locales.FieldTagsHelp, options: tagOptions()},
 
 	{key: "download.cover_size", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverSizeLabel,
@@ -305,7 +312,7 @@ var configFields = []configField{
 	{key: "download.save_album_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
 	{key: "download.save_artist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel},
 	{key: "download.save_playlist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},
-	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", group: "Motion", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
+	{key: "catalog.motion_artwork_enabled", section: "appearance", group: "Appearance", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
 	{key: "download.motion_cover_files", section: "lyrics_artwork", group: "Motion", kind: fieldSet, labelFn: locales.FieldMotionCoverFilesLabel,
 		options: []option{
 			{value: "square", labelFn: locales.FieldOptMotionSquare},

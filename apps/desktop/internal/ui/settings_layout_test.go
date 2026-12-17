@@ -351,3 +351,49 @@ func TestSettingsNavigationOnReconnect(t *testing.T) {
 		t.Errorf("manual navigation scroll returned to %.1f", nav.Y())
 	}
 }
+
+// The note and the migration prompt expand together. A fractional last
+// layout step used to move the verification card again after a still frame.
+func TestSettingsFLACNotesSettleWithVerification(t *testing.T) {
+	// The CJK font metrics put the final line on a pixel boundary.
+	// SetLocale controls the process-wide locale used by the catalogs.
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	download := map[string]any{"quality_priority": []any{"alac"}, "lossless_format": "alac", "check_integrity": true}
+	a.Store.Config.Values = map[string]any{"download": download}
+	a.PageMotion = true
+	a.GoSettings("quality")
+	tt := ui.NewTester(a.View, 1280, 1200)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetLocale("zh-Hans")
+	defer tt.SetLocale("")
+	tt.Advance(time.Second)
+	heading, ok := tt.Find(locales.FieldGroupIntegrity())
+	if !ok || heading.Y <= 0 || heading.Y+230 > 1200 {
+		t.Fatalf("verification card not visible: %v", heading)
+	}
+	area := ui.Rect{X: heading.X, Y: heading.Y + 90, W: heading.W, H: 130}
+	download["lossless_format"] = "flac"
+	a.set.flacMigratePrompt = true
+	a.Sync()
+	last := cloneRGBAForTest(tt.Image())
+	moving, settled := false, false
+	for frame := range 20 {
+		tt.Advance(time.Second/60 - 16*time.Millisecond)
+		cur := tt.Image()
+		if regionDiffPixels(last, cur, area) == 0 {
+			settled = moving
+		} else {
+			if settled {
+				t.Fatalf("verification card moved again at frame %d", frame)
+			}
+			moving = true
+		}
+		copy(last.Pix, cur.Pix)
+	}
+	if !settled {
+		t.Fatal("verification card did not move and settle")
+	}
+}

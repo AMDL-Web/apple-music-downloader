@@ -32,17 +32,47 @@ func (a *App) groupHeading(title string, fields []*configField) {
 	})
 }
 
-// Covers and lyrics share one layout. The first row defines the defaults,
-// which remain editable even if only the other destination uses them.
-func (a *App) outputSettings(group string, fields []*configField) {
+// The destinations share default artwork. Hiding an override must never
+// reset its saved value, or hide the defaults when embedding is disabled.
+func (a *App) coverSettings(group string, fields []*configField) {
+	byKey := fieldsByKey(fields)
+	settingsGroup("fields-"+group, func() {
+		if group == "Motion" {
+			a.fieldRow(byKey["download.motion_cover_files"])
+			quality := byKey["download.motion_cover_quality"]
+			ui.Show(func() bool { return !a.fieldOff(quality) }, func() {
+				a.fieldRow(quality).Style(a.settingsReveal())
+			})
+			return
+		}
+		a.fieldRow(byKey["download.cover_size"]).Style(style.Padding(8, 0))
+		a.fieldRow(byKey["download.cover_format"]).Style(style.Padding(8, 0))
+		a.fieldRow(byKey["download.embed_cover"])
+		size, format := byKey["download.embed_cover_size"], byKey["download.embed_cover_format"]
+		ui.Show(func() bool { return !a.fieldOff(size) }, func() {
+			ui.Column().Key("embedded-cover").Style(style.Padding(0, 0, 0, 22), a.settingsReveal()).Children(func() {
+				ui.Box().Style(style.Position(style.Absolute), style.Left(4), style.Top(12), style.Bottom(18), style.Width(10),
+					style.BorderWidth(0, 0, 1, 1), style.BorderColor(adaptiveInk.Line2), style.Radius(0, 0, 0, 4))
+				settingsRows(func() {
+					a.fieldRow(size).Style(style.Padding(8, 0))
+					a.fieldRow(format).Style(style.Padding(8, 0))
+				})
+			})
+		})
+	})
+}
+
+func fieldsByKey(fields []*configField) map[string]*configField {
 	byKey := make(map[string]*configField, len(fields))
 	for _, f := range fields {
 		byKey[f.key] = f
 	}
+	return byKey
+}
+
+func (a *App) lyricsSettings(fields []*configField) {
+	byKey := fieldsByKey(fields)
 	left, right := locales.FieldLyricsTiming(), locales.FieldLyricsExtras()
-	if group == "Artwork" {
-		left, right = locales.FieldCoverSize(), locales.FieldCoverFormat()
-	}
 	const gap = 12
 	ui.DynamicOn(func() bool { return a.settingsWidth() < 640 }, func(compact bool) {
 		heading := func(s string) ui.Element {
@@ -107,7 +137,7 @@ func (a *App) outputSettings(group string, fields []*configField) {
 				})
 			})
 		}
-		settingsGroup("fields-"+group, func() {
+		settingsGroup("fields-Lyrics", func() {
 			if !compact {
 				ui.Row().Style(style.Padding(8, 0), style.Gap(gap), style.Align(style.Center)).Children(func() {
 					heading(locales.FieldLyricsOutput()).Style(style.Grow(1))
@@ -115,13 +145,6 @@ func (a *App) outputSettings(group string, fields []*configField) {
 					heading(right).Style(style.Width(settingsChoiceWidth))
 					heading(locales.FieldOutputEnabled()).Style(style.Width(switchWidth), style.TextAlign(style.End))
 				})
-			}
-			if group == "Artwork" {
-				row(nil, "", locales.FieldCoverDefault(), byKey["download.cover_size"], byKey["download.cover_format"])
-				embed := byKey["download.embed_cover"]
-				row(embed, "", embed.Label(), byKey["download.embed_cover_size"], byKey["download.embed_cover_format"])
-				a.flacPNGWarningBanner("download.embed_cover_format")
-				return
 			}
 			embed, files := byKey["download.embed_lyrics"], byKey["download.lyrics_files"]
 			row(embed, "", embed.Label(), byKey["download.lyrics_timing"], byKey["download.lyrics_extras"])
@@ -223,8 +246,7 @@ func (a *App) settingsColumns(group string, fields []*configField) {
 					})
 					for _, f := range fields {
 						if f.key == "download.lossless_format" {
-							a.flacPNGWarningBanner(f.key)
-							a.flacMigrationPromptBanner(f)
+							a.losslessFormatNotes(f)
 						}
 					}
 					a.groupFieldStatus(fields)

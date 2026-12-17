@@ -13,8 +13,12 @@ func settingsCard() ui.Element {
 
 func settingsGroup(key string, rows func()) {
 	settingsCard().Key(key).Style(style.Padding(4, padCard)).Children(func() {
-		ui.Column().Style(style.Gap(1)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(rows)
+		settingsRows(rows)
 	})
+}
+
+func settingsRows(rows func()) {
+	ui.Column().Style(style.Gap(1)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(rows)
 }
 
 func settingsHeading(title string) ui.Element {
@@ -40,8 +44,8 @@ func settingsLabelOpacity(disabled func() bool) style.Attr {
 	})
 }
 
-func settingsHelp(help func() string) {
-	ui.Text(help).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+func settingsHelp(help func() string) ui.Element {
+	return ui.Text(help).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 }
 
 // Reserve the help line even when its contents depend on device, browser

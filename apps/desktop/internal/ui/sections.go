@@ -135,22 +135,29 @@ func (a *App) sectionFields(id string) {
 			}
 			a.set.edit.init()
 			ui.Column().Key("group-" + g).Style(style.Gap(8)).Children(func() {
+				if len(in) == 1 && in[0].kind == fieldTags {
+					a.groupHeading(in[0].Label(), in)
+					a.tagSettings(in[0])
+					return
+				}
 				switch g {
-				case "Artwork", "Lyrics", "CoverFiles", "Lossless", "Parallel", "Library":
+				case "Lyrics", "Lossless", "Parallel", "Library":
 					a.groupHeading(fieldGroupLabel(g), in)
-				case "", "Tags":
+				case "":
 				default:
 					settingsHeading(fieldGroupLabel(g))
 				}
 				switch g {
-				case "Artwork", "Lyrics":
-					a.outputSettings(g, in)
-				case "CoverFiles", "Lossless", "Parallel", "Library":
+				case "Lyrics":
+					a.lyricsSettings(in)
+				case "Artwork", "Motion":
+					a.coverSettings(g, in)
+				case "Lossless", "Parallel", "Library":
 					a.settingsColumns(g, in)
 				case "Remote wrapper":
 					settingsCard().Key("fields-"+g).Style(style.Padding(4, padCard), style.Gap(0)).Children(func() {
 						a.remoteWrapperStatusRow()
-						ui.Column().Style(style.Width(style.Fill), style.Gap(1)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
+						settingsRows(func() {
 							for _, f := range in {
 								if f.key != "wrapper.enabled" {
 									a.fieldRow(f)

@@ -743,14 +743,29 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("remote-only mode should not show local Apple ID login/logout: %q", tt.Texts())
 	}
 
-	// Clicking the token eye button toggles password masking off (Show -> Hide)
-	// while the input carries the real saved token rather than "...".
-	if err := tt.Click(locales.ActionShow()); err != nil {
-		t.Fatalf("click token eye: %v", err)
+	// Both visibility states must keep the same input width and action column.
+	test, ok := tt.AccessByRole(ui.RoleButton, locales.ActionTest())
+	if !ok || test.Offscreen {
+		t.Fatal("missing remote wrapper test action")
 	}
-	tt.Frame()
-	if !tt.HasText(locales.ActionHide()) {
-		t.Fatalf("token eye button did not flip to Hide: %q", tt.Texts())
+	var initial ui.Rect
+	for i, label := range []string{locales.ActionShow(), locales.ActionHide(), locales.ActionShow()} {
+		action, found := tt.AccessByRole(ui.RoleButton, label)
+		input, present := tt.AccessByRole(ui.RoleTextField, locales.FieldRemoteWrapperTokenLabel())
+		if !found || !present || input.Password != (i != 1) {
+			t.Fatalf("%s: action=%v input=%v masked=%v", label, found, present, input.Password)
+		}
+		if i == 0 {
+			initial = input.Bounds
+		}
+		b, ref := action.Bounds, test.Bounds
+		if b.X != ref.X || b.W != ref.W || b.H != ref.H || b.Y <= ref.Y || input.Bounds != initial {
+			t.Fatalf("%s misaligned: test=%v action=%v input=%v (was %v)", label, ref, b, input.Bounds, initial)
+		}
+		if i < 2 {
+			tt.ClickAt(action.Bounds.Center())
+			tt.Frame()
+		}
 	}
 	if got := valueText(a.configVal("wrapper.token")); got != "tok_9xK2pL7vQ4mR8nT3" {
 		t.Fatalf("wrapper.token value = %q, want real token", got)
@@ -814,8 +829,14 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 		tool.Probe = &client.UpgradeProbeSummary{Scanned: 120, Actionable: 42, Compliant: 78}
 	}
 	a.Sync()
-	tt.Frame()
+	for range 6 {
+		tt.Frame()
+	}
 
+	format, ok := tt.AccessByRole(ui.RolePopUpButton, locales.FieldLosslessFormatLabel())
+	if !ok || format.Offscreen || tt.HasText(locales.FieldLosslessFormatHelp()) {
+		t.Fatal("ALAC should show the format selector without a conversion note")
+	}
 	if tt.HasText("Use JPEG") || tt.HasText("Open migration guide") {
 		t.Fatalf("unexpected FLAC banners while set to ALAC: %q", tt.Texts())
 	}
@@ -835,6 +856,11 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 	})
 	tt.Frame()
 
+	note, shown := tt.Find(locales.FieldLosslessFormatHelp())
+	after, ok := tt.AccessByRole(ui.RolePopUpButton, locales.FieldLosslessFormatLabel())
+	if !shown || !ok || after.Bounds != format.Bounds || note.Y < after.Bounds.Y+after.Bounds.H {
+		t.Fatalf("FLAC note should follow the stationary selector: before=%v after=%v note=%v", format.Bounds, after.Bounds, note)
+	}
 	if !tt.HasText("Use JPEG") {
 		t.Fatalf("expected Use JPEG quick-switch button after switching to FLAC with PNG cover: %q", tt.Texts())
 	}
@@ -872,6 +898,9 @@ func TestSettingsFLACMigrationPromptAndCoverSwitch(t *testing.T) {
 			valueText(a.Store.Config.Value("download.lossless_format")) == "alac"
 	})
 	tt.Frame()
+	if tt.HasText(locales.FieldLosslessFormatHelp()) {
+		t.Fatal("conversion note remained after returning to ALAC")
+	}
 	if err := tt.Click("ALAC (.m4a)"); err != nil {
 		t.Fatalf("re-open ALAC trigger: %v", err)
 	}
@@ -1175,21 +1204,17 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 		tt.Frame()
 	}
 	const key = "download.disabled_tags"
-	toggle := func() {
-		t.Helper()
-		if err := tt.Click(locales.FieldTagsLabel()); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		tt.Advance(300 * time.Millisecond)
+	if h, found := tt.AccessByRole(ui.RoleHeading, locales.FieldTagsLabel()); !found || h.Offscreen {
+		t.Fatal("embedded tags need a section heading")
 	}
-	if tt.HasText("TITLESORT") {
-		t.Fatal("tag list starts expanded")
+	_, disclosure := tt.AccessByRole(ui.RoleButton, locales.FieldTagsLabel())
+	_, diagnostic := tt.AccessByRole(ui.RoleButton, alacBrokenTagName)
+	if disclosure || diagnostic {
+		t.Fatal("the tag grid should have neither a disclosure button nor a diagnostic checkbox")
 	}
-	toggle()
 	before, ok := tt.Find("TITLESORT")
 	if !ok {
-		t.Fatal("missing title sort control")
+		t.Fatal("missing title sort control on initial render")
 	}
 	click := func(name string, want ...string) {
 		t.Helper()
@@ -1202,19 +1227,51 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 		if got := strs(a.Store.Config.Value(key)); !slices.Equal(got, want) {
 			t.Fatalf("after %s: disabled %v, want %v", name, got, want)
 		}
-		if after, ok := tt.Find("TITLESORT"); !ok || after != before {
-			t.Fatalf("checkbox moved from %v to %v", before, after)
+	}
+	visit := func(section string) {
+		t.Helper()
+		a.GoSettings(section)
+		for range 6 {
+			tt.Frame()
 		}
 	}
 	click("ARTISTSORT", "ARTISTSORT")
-	toggle()
-	if tt.HasText("TITLESORT") || !tt.HasText("29 / 30") {
-		t.Fatal("collapsed list did not retain the enabled tag count")
+	if after, ok := tt.Find("TITLESORT"); !ok || after != before {
+		t.Fatalf("checkbox moved from %v to %v", before, after)
 	}
-	toggle()
-	click("TITLESORT", "TITLESORT", "ARTISTSORT")
-	click("ARTISTSORT", "TITLESORT")
+	visit("quality")
+	marker := locales.FieldALACBrokenLabel()
+	check, found := tt.AccessByRole(ui.RoleSwitch, locales.FieldCheckIntegrityLabel())
+	sw, ok := tt.AccessByRole(ui.RoleSwitch, marker)
+	if !found || !ok || sw.Offscreen || !sw.Checked || sw.Disabled || sw.Bounds.X != check.Bounds.X || sw.Bounds.Y <= check.Bounds.Y {
+		t.Fatalf("missing or misaligned diagnostic switch: check=%+v marker=%+v", check, sw)
+	}
+	click(marker, "ARTISTSORT", alacBrokenTagName)
+	visit("files")
+	if !tt.HasText("28 / 29") {
+		t.Fatal("diagnostic tag affected the regular tag count")
+	}
+	click("TITLESORT", "TITLESORT", "ARTISTSORT", alacBrokenTagName)
+	click("ARTISTSORT", "TITLESORT", alacBrokenTagName)
+	visit("quality")
+	click(marker, "TITLESORT")
+	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, marker); !ok || !sw.Disabled || !sw.Checked {
+		t.Fatal("turning off verification must disable the marker without changing its preference")
+	}
+	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
+	visit("files")
 	click("TITLESORT")
+	a.Store.Config.LockedKeys = map[string]string{key: "env"}
+	a.Sync()
+	tt.Frame()
+	if tag, ok := tt.AccessByRole(ui.RoleButton, "TITLESORT"); !ok || !tag.Disabled {
+		t.Fatal("the backend lock did not disable the grid")
+	}
+	visit("quality")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, marker); !ok || !sw.Disabled {
+		t.Fatal("the backend lock did not disable the diagnostic marker")
+	}
 }
 
 func TestSettingsLogExportCopyPath(t *testing.T) {
@@ -1546,5 +1603,101 @@ func TestBrowserConsoleNotificationSettings(t *testing.T) {
 			t.Fatalf("perm %v geometry jitter: got (y=%.1f,h=%.1f), want (y=%.1f,h=%.1f)",
 				tc.p, r.Y, r.H, helpPromptRect.Y, helpPromptRect.H)
 		}
+	}
+}
+
+func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, until := demoApp(t)
+	a.GoSettings("lyrics_artwork")
+	tt := stillTester(a.View, 1280, 1400)
+	defer tt.Close()
+	tt.Frame()
+	until(func() bool { return a.Store.Config.Values != nil })
+	settle := func() {
+		t.Helper()
+		for range 6 {
+			tt.Frame()
+		}
+	}
+	settle()
+	control := func(role ui.AccessRole, name string) ui.Rect {
+		t.Helper()
+		el, ok := tt.AccessByRole(role, name)
+		if !ok || el.Offscreen || el.Disabled {
+			t.Fatalf("missing active %s control: %v", name, el.Bounds)
+		}
+		return el.Bounds
+	}
+	change := func(label, key, want string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		until(func() bool { return !a.Store.Config.Saving[key] && valueText(a.Store.Config.Value(key)) == want })
+		settle()
+	}
+	size := control(ui.RolePopUpButton, locales.FieldCoverSizeLabel())
+	format := control(ui.RolePopUpButton, locales.FieldCoverFormatLabel())
+	embed := control(ui.RoleSwitch, locales.FieldEmbedCoverLabel())
+	child := control(ui.RolePopUpButton, locales.FieldEmbedCoverSizeLabel())
+	if size.Y >= format.Y || format.Y >= embed.Y || embed.Y >= child.Y || size.X != format.X || size.X != child.X {
+		t.Fatalf("cover fields are not a vertical list: size=%v format=%v embed=%v override=%v", size, format, embed, child)
+	}
+	last := embed
+	for _, label := range []string{locales.FieldSaveAlbumCoverLabel(), locales.FieldSaveArtistCoverLabel(), locales.FieldSavePlaylistCoverLabel()} {
+		sw := control(ui.RoleSwitch, label)
+		if sw.X != embed.X || sw.Y <= last.Y {
+			t.Fatalf("%s not in the same action column: %v after %v", label, sw, last)
+		}
+		last = sw
+	}
+	if err := tt.Click(locales.FieldEmbedCoverFormatLabel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	change("PNG (.png)", "download.embed_cover_format", "png")
+	change(locales.FieldEmbedCoverLabel(), "download.embed_cover", "false")
+	for _, label := range []string{locales.FieldEmbedCoverSizeLabel(), locales.FieldEmbedCoverFormatLabel()} {
+		if _, ok := tt.AccessByRole(ui.RolePopUpButton, label); ok {
+			t.Errorf("%s remains accessible with embedding off", label)
+		}
+	}
+	if after := control(ui.RoleSwitch, locales.FieldEmbedCoverLabel()); after != embed {
+		t.Fatalf("embedding switch moved: %v -> %v", embed, after)
+	}
+	change(locales.FieldEmbedCoverLabel(), "download.embed_cover", "true")
+	control(ui.RolePopUpButton, locales.FieldEmbedCoverFormatLabel())
+	if got := valueText(a.Store.Config.Value("download.embed_cover_format")); got != "png" {
+		t.Fatalf("hiding embedding controls lost the override: %q", got)
+	}
+	quality := func(want bool) {
+		t.Helper()
+		_, visible := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMotionCoverQualityLabel())
+		if visible != want || tt.HasText(locales.FieldMotionCoverQualityHelp()) != want {
+			t.Errorf("quality control and hint should be visible=%v for %v", want, a.Store.Config.Value("download.motion_cover_files"))
+		}
+	}
+	quality(false)
+	change(locales.FieldOptMotionSquare(), "download.motion_cover_files", "[square]")
+	quality(true)
+	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[square tall]")
+	change(locales.FieldOptMotionSquare(), "download.motion_cover_files", "[tall]")
+	quality(true)
+	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[]")
+	quality(false)
+	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[tall]")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.FieldMotionArtworkLabel()); ok && !sw.Offscreen {
+		t.Fatal("in-app display is still grouped with video downloads")
+	}
+	a.GoSettings("appearance")
+	settle()
+	control(ui.RoleHeading, locales.FieldGroupAppearance())
+	control(ui.RoleSwitch, locales.FieldMotionArtworkLabel())
+	change(locales.FieldMotionArtworkLabel(), "catalog.motion_artwork_enabled", "false")
+	if !slices.Equal(strs(a.Store.Config.Value("download.motion_cover_files")), []string{"tall"}) {
+		t.Fatal("in-app display changed the saved video selection")
 	}
 }

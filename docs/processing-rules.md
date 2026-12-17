@@ -49,8 +49,9 @@ downloads. The preview shows a possible collision name without reserving it.
 
 ### ALAC diagnostics
 
-The built-in `ALACBROKEN` setting controls the diagnostic report written to a
-damaged track. No processing rule is required. For a separate Roon marker,
+**Quality → File verification → Write ALAC damage marker** controls the
+`ALACBROKEN` diagnostic report on damaged tracks. No processing rule is
+required. For a separate Roon marker,
 create a custom rule with the condition **ALAC status** equals `damaged`.
 Choose **Set value → Named tag**, enter `ROONTRACKTAG` and set the value to
 `ALAC Broken`. This rule works independently of the diagnostic tag.

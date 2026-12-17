@@ -128,12 +128,13 @@ func strs(v any) []string {
 // fieldOff reports a field that applies only while another value allows
 // it: shown dimmed, never hidden, so the section keeps its height.
 func (a *App) fieldOff(f *configField) bool {
+	if f.kind == fieldALACBroken || f.key == "download.alac_escape_repair" {
+		on, _ := a.configVal("download.check_integrity").(bool)
+		return !on
+	}
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":
 		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac")
-	case "download.alac_escape_repair":
-		on, _ := a.configVal("download.check_integrity").(bool)
-		return !on
 	case "download.embed_cover_size", "download.embed_cover_format":
 		on, _ := a.configVal("download.embed_cover").(bool)
 		return !on
@@ -208,7 +209,7 @@ func lockChip(src string) {
 
 // fieldRow is one field: its label, and its help where it has one, on the
 // left, the control on the right, or under them for the wide ones.
-func (a *App) fieldRow(f *configField) {
+func (a *App) fieldRow(f *configField) ui.Element {
 	c := ui.Current()
 	a.ensureSignals()
 	a.set.edit.init()
@@ -223,17 +224,7 @@ func (a *App) fieldRow(f *configField) {
 		style.Gap(10), style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Justify(style.Center),
 	)
 	row.Children(func() {
-		var header ui.Element
-		var expanded *ui.Signal[bool]
-		if f.kind == fieldTags {
-			expanded = ui.NewSignal(false)
-			header = ui.ButtonBase().Label(f.Label()).Checked(expanded.Get).OnClick(func() {
-				expanded.Set(!expanded.Peek())
-			}).Style(style.Cursor(style.CursorPointer), style.Width(style.Fill))
-		} else {
-			header = ui.Row()
-		}
-		header.Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
 				help := f.Help()
 				renderProbe := func() {
@@ -283,7 +274,10 @@ func (a *App) fieldRow(f *configField) {
 					})
 				}
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
+					label := ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
+					if f.key == "download.embed_cover_size" || f.key == "download.embed_cover_format" {
+						label.Style(style.TextColor(adaptiveInk.Muted), style.FontWeight(500))
+					}
 					ui.DynamicOn(lockedBy, func(src string) {
 						if src != "" {
 							lockChip(src)
@@ -318,23 +312,11 @@ func (a *App) fieldRow(f *configField) {
 					settingsHelp(func() string { return help })
 				}
 			})
-			if expanded != nil {
-				ui.Text(func() string {
-					total := len(f.options)
-					return fmt.Sprintf("%d / %d", total-len(strs(a.configVal(f.key))), total)
-				}).Style(monoStyle(12), style.TextColor(adaptiveInk.Muted))
-				ui.DynamicOn(expanded.Get, func(open bool) {
-					ui.Icon(pick(open, icChevronUp, icChevron)).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
-				})
-			} else if !wide {
+			if !wide {
 				a.fieldControl(f, off)
 			}
 		})
-		if expanded != nil {
-			ui.Show(expanded.Get, func() {
-				ui.Column().Style(a.revealMotion()).Children(func() { a.tagField(f, off) })
-			})
-		} else if wide {
+		if wide {
 			a.fieldControl(f, off)
 		}
 		if f.kind == fieldTemplate {
@@ -351,13 +333,29 @@ func (a *App) fieldRow(f *configField) {
 		ui.Show(func() bool { return errMsg() != "" }, func() {
 			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 		})
-		if f.key == "download.lossless_format" || f.key == "download.embed_cover_format" {
+		switch f.key {
+		case "download.lossless_format":
+			a.losslessFormatNotes(f)
+		case "download.embed_cover_format":
 			a.flacPNGWarningBanner(f.key)
 		}
-		if f.key == "download.lossless_format" {
-			a.flacMigrationPromptBanner(f)
-		}
 	})
+	return row
+}
+
+func (a *App) flacSelected() bool {
+	return strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac")
+}
+
+// Place conversion guidance below its selector in both row and column layouts.
+func (a *App) losslessFormatNotes(f *configField) {
+	ui.Show(a.flacSelected, func() {
+		ui.Row().Style(style.Justify(style.End), a.settingsReveal()).Children(func() {
+			settingsHelp(locales.FieldLosslessFormatHelp)
+		})
+	})
+	a.flacPNGWarningBanner(f.key)
+	a.flacMigrationPromptBanner(f)
 }
 
 func (a *App) flacPNGWarningBanner(fieldKey string) {
@@ -367,7 +365,7 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		if a.set.flacPNGWarnDismissed {
 			return false
 		}
-		if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
+		if !a.flacSelected() {
 			return false
 		}
 		effectiveFmt := valueText(a.configVal("download.embed_cover_format"))
@@ -385,7 +383,7 @@ func (a *App) flacPNGWarningBanner(fieldKey string) {
 		ui.Row().Key("flac-png-warn-"+fieldKey).Style(
 			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.WarnSoft),
 			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
-			a.revealMotion(),
+			a.settingsReveal(),
 		).Children(func() {
 			ui.Icon(icWarn).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
 			ui.Text(locales.FieldFLACPNGWarning()).Style(
@@ -422,7 +420,7 @@ func (a *App) flacMigrationPromptBanner(f *configField) {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revSettingsForm.Get()
-		if !strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac") {
+		if !a.flacSelected() {
 			return false
 		}
 		if a.fieldOff(f) {
@@ -444,7 +442,7 @@ func (a *App) flacMigrationPromptBanner(f *configField) {
 		ui.Row().Key("flac-migrate-prompt").Style(
 			style.Width(style.Fill), style.Radius(8), style.Background(adaptiveInk.AccentSoft),
 			style.Padding(7, 10, 7, 11), style.Gap(10), style.Align(style.Center),
-			a.revealMotion(),
+			a.settingsReveal(),
 		).Children(func() {
 			ui.Icon(icBolt).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
 			ui.Text(func() string {
@@ -498,6 +496,13 @@ func (a *App) flacMigrationPromptBanner(f *configField) {
 func (a *App) fieldControl(f *configField, off func() bool) {
 	cf := &a.Store.Config
 	switch f.kind {
+	case fieldALACBroken:
+		enabled := func() bool { return !slices.Contains(strs(a.configVal(f.key)), alacBrokenTagName) }
+		on := ui.NewSignal(ui.Untrack(enabled))
+		ui.Watch(enabled, func(v, _ bool) { on.Set(v) })
+		toggle(alacBrokenTagName, on, f.Label()).Disabled(off).OnChange(func() {
+			a.setEmbeddedTag(alacBrokenTagName, on.Peek())
+		})
 	case fieldSwitch:
 		initOn, _ := cf.Value(f.key).(bool)
 		sig := ui.NewSignal(initOn)
@@ -831,11 +836,14 @@ func (a *App) pathField(f *configField, off func() bool) {
 				if f.key == mediaCDNConfigKey {
 					verb = locales.CdnOptTestLatency()
 				}
-				room := locales.ActionTesting()
-				if bk.testing {
-					verb, room = room, verb
+				rooms := []string{verb, locales.ActionTesting()}
+				if f.probeTarget == "remote_wrapper" {
+					rooms = wrapperActionLabels()
 				}
-				buttonRoom(buttonPlain, verb, room, nil, bk.isOff || bk.testing).Style(style.Height(32)).OnClick(func() {
+				if bk.testing {
+					verb = locales.ActionTesting()
+				}
+				buttonRooms(buttonPlain, verb, nil, bk.isOff || bk.testing, rooms...).Style(style.Height(32)).OnClick(func() {
 					if !cf.Probes[f.key].Testing {
 						curVal := valueText(cf.Value(f.key))
 						if draft, edited := e.text[f.key]; edited {
@@ -903,8 +911,12 @@ func (a *App) pathField(f *configField, off func() bool) {
 	}
 }
 
-// tokenField is an editable one-line input masked by default with an inline eye
-// button to reveal or hide the value. Commits on Return or blur like textField.
+// Both wrapper rows reserve the same action column, even during a probe.
+func wrapperActionLabels() []string {
+	return []string{locales.ActionTest(), locales.ActionTesting(), locales.ActionShow(), locales.ActionHide()}
+}
+
+// The token stays masked until revealed and commits on Return or blur.
 func (a *App) tokenField(f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
@@ -941,7 +953,8 @@ func (a *App) tokenField(f *configField, off func() bool) {
 		}
 	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		_, in := fieldBoxSecret(f.key, sig, shown, locales.FieldPasteKey(), true)
+		_, in := fieldBox(f.key, sig, locales.FieldPasteKey(), true)
+		in.Password(func() bool { return !shown.Get() })
 		in.OnChange(func() {
 			e.text[f.key] = sig.Peek()
 			delete(e.errs, f.key)
@@ -970,6 +983,12 @@ func (a *App) tokenField(f *configField, off func() bool) {
 				a.Sync()
 			})
 		})
+		ui.DynamicOn(shown.Get, func(visible bool) {
+			label := pick(visible, locales.ActionHide(), locales.ActionShow())
+			buttonRooms(buttonPlain, label, nil, false, wrapperActionLabels()...).Key(f.key + "-visibility").Style(style.Height(32)).OnClick(func() {
+				shown.Set(!shown.Peek())
+			})
+		})
 	})
 }
 
@@ -984,40 +1003,6 @@ func (f *configField) withOption(items []string, value string, enabled bool) []s
 		}
 	}
 	return next
-}
-
-// tagField keeps every tag in a stable cell, including when unchecked.
-// The on-disk list stores exclusions so new tags are enabled by default.
-func (a *App) tagField(f *configField, off func() bool) {
-	ui.DynamicOn(func() int {
-		width := a.pageWidth() - settingsNavWidth - 2*(settingsPad+padCard)
-		return max(1, min(5, int(width/148)))
-	}, func(cols int) {
-		ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(4)).Children(func() {
-			for _, opt := range f.options {
-				key := valueText(opt.value)
-				on := func() bool { return !slices.Contains(strs(a.configVal(f.key)), key) }
-				b := ui.ButtonBase().Key(key).Label(key).Checked(on).Disabled(off).Style(style.Height(27), style.Justify(style.Start), style.Align(style.Center), style.Gap(7), style.Cursor(style.CursorPointer))
-				b.OnClick(func() {
-					items := strs(a.Store.Config.Value(f.key))
-					a.Store.SetConfig(f.key, f.withOption(items, key, !slices.Contains(items, key)))
-					a.Sync()
-				})
-				b.Children(func() {
-					ui.Box().Style(style.Width(15), style.Height(15), style.Radius(4), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-						style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.Accent), ui.LiveOpacity(func() float32 {
-							if on() {
-								return 1
-							}
-							return 0
-						}))
-					})
-					mono(key, 11.5)
-				})
-			}
-		})
-	})
 }
 
 // setField is a row of options to switch on and off; each change applies at
