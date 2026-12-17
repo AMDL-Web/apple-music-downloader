@@ -123,8 +123,8 @@ func strs(v any) []string {
 	return out
 }
 
-// fieldOff reports a field that applies only while another value allows
-// it: shown dimmed, never hidden, so the section keeps its height.
+// fieldOff reports when a prerequisite is missing. A dependent group hides
+// its children together, while standalone controls stay visible and dim.
 func (a *App) fieldOff(f *configField) bool {
 	if f.kind == fieldALACBroken || f.key == "download.alac_escape_repair" {
 		on, _ := a.configVal("download.check_integrity").(bool)
@@ -207,7 +207,10 @@ func lockChip(src string) {
 
 // fieldRow is one field: its label, and its help where it has one, on the
 // left, the control on the right, or under them for the wide ones.
-func (a *App) fieldRow(f *configField) ui.Element {
+func (a *App) fieldRow(f *configField)      { a.settingsFieldRow(f, false) }
+func (a *App) childFieldRow(f *configField) { a.settingsFieldRow(f, true) }
+
+func (a *App) settingsFieldRow(f *configField, child bool) {
 	c := ui.Current()
 	a.ensureSignals()
 	a.set.edit.init()
@@ -217,12 +220,19 @@ func (a *App) fieldRow(f *configField) ui.Element {
 		return cf.LockedBy(f.key)
 	}
 	off := a.controlOff(f)
-	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldText || f.kind == fieldToken || f.kind == fieldList
+	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldList
 	row := ui.Column().Key(f.key).Style(
 		style.Gap(10), style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Justify(style.Center),
 	)
+	if f.kind == fieldSelect || f.kind == fieldNumber || f.kind == fieldText || f.kind == fieldToken {
+		row.Style(style.Padding(8, 0))
+	}
 	row.Children(func() {
-		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		line := ui.Row().Style(style.Gap(12), style.Align(style.Center))
+		if f.kind == fieldText || f.kind == fieldToken {
+			line.Style(a.settingsInputColumns())
+		}
+		line.Children(func() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
 				help := f.Help()
 				renderProbe := func() {
@@ -273,8 +283,8 @@ func (a *App) fieldRow(f *configField) ui.Element {
 				}
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					label := ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
-					if f.key == "download.embed_cover_size" || f.key == "download.embed_cover_format" {
-						label.Style(style.TextColor(adaptiveInk.Muted), style.FontWeight(500))
+					if child {
+						label.Style(childLabel())
 					}
 					ui.DynamicOn(lockedBy, func(src string) {
 						if src != "" {
@@ -299,10 +309,6 @@ func (a *App) fieldRow(f *configField) ui.Element {
 				})
 				if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 					a.folderState(f.key)
-				} else if f.key == mediaCDNAutoKey {
-					ui.Text(a.mediaCDNAutoHelp).Tooltip(a.mediaCDNAutoHelp).Style(
-						style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45),
-						style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				} else if f.helpValFn != nil {
 					helpFn := func() string { return f.helpValFn(a.configVal(f.key)) }
 					settingsHelp(helpFn)
@@ -316,6 +322,9 @@ func (a *App) fieldRow(f *configField) ui.Element {
 		})
 		if wide {
 			a.fieldControl(f, off)
+		}
+		if f.key == mediaCDNConfigKey {
+			a.mediaCDNOptimizerDrawer(off)
 		}
 		if f.kind == fieldTemplate {
 			a.templateExample(f)
@@ -338,14 +347,13 @@ func (a *App) fieldRow(f *configField) ui.Element {
 			a.flacPNGWarningBanner(f.key)
 		}
 	})
-	return row
 }
 
 func (a *App) flacSelected() bool {
 	return strings.EqualFold(valueText(a.configVal("download.lossless_format")), "flac")
 }
 
-// Place conversion guidance below its selector in both row and column layouts.
+// Place conversion guidance below its selector when FLAC is selected.
 func (a *App) losslessFormatNotes(f *configField) {
 	ui.Show(a.flacSelected, func() {
 		ui.Row().Style(style.Justify(style.End), a.settingsReveal()).Children(func() {
@@ -524,7 +532,7 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 			a.Sync()
 		})
 	case fieldSelect:
-		a.selectField(f, off, 0)
+		a.selectField(f, off)
 	case fieldNumber:
 		a.textField(f, func() string {
 			return valueText(a.configVal(f.key))
@@ -561,6 +569,9 @@ func numberWidth(f *configField) float32 {
 	if unit := f.Unit(); unit != "" {
 		u := ui.ShapeText(unit, style.FontSize(12), 0).Width
 		w += fieldUnitGap + u
+	}
+	if f.section == "library_sync" {
+		w = max(w, 110)
 	}
 	return float32(math.Ceil(float64(w)))
 }
@@ -643,7 +654,7 @@ func (o option) matches(v any) bool {
 
 // selectField keeps fixed choices and editable presets distinct. Only a field
 // explicitly accepting custom values may send text to the backend.
-func (a *App) selectField(f *configField, off func() bool, columnWidth float32) {
+func (a *App) selectField(f *configField, off func() bool) {
 	if f.custom {
 		a.editableSelect(f, off)
 		return
@@ -661,21 +672,14 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 		}
 		return ""
 	}
-	width := columnWidth
-	if width == 0 {
-		width = settingsChoiceWidth
-		for _, ch := range choices {
-			labelW := ui.ShapeText(ch.label, style.FontSize(12.5), 0).Width
-			width = max(width, float32(math.Ceil(float64(labelW)))+2*fieldPadX+8+12+2)
-		}
+	width := float32(settingsChoiceWidth)
+	for _, ch := range choices {
+		labelW := ui.ShapeText(ch.label, style.FontSize(12.5), 0).Width
+		width = max(width, float32(math.Ceil(float64(labelW)))+2*fieldPadX+8+12+2)
 	}
 	curSig := ui.NewSignal(ui.Untrack(computeCur))
 	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
-	colAttrs := []style.Attr{style.Gap(8), style.Align(style.End)}
-	if columnWidth < 0 {
-		colAttrs = []style.Attr{style.Gap(8), style.Width(style.Fill), style.Align(style.Stretch)}
-	}
-	ui.Column().Style(colAttrs...).Children(func() {
+	ui.Column().Style(style.Align(style.End)).Children(func() {
 		trigger := settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
@@ -852,9 +856,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 	if f.key == "download.temp_dir" {
 		a.storageAdviceCard()
 	}
-	if f.key == mediaCDNConfigKey {
-		a.mediaCDNOptimizerDrawer(off)
-	}
+
 }
 
 // Both wrapper rows reserve the same action column, even during a probe.

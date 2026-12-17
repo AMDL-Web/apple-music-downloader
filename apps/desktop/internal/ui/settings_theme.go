@@ -435,7 +435,6 @@ func (a *App) themeSettingsBlock() {
 				a.importThemeFromClipboard(c)
 			})
 		})
-
 	})
 }
 
@@ -614,8 +613,8 @@ func (a *App) themePairingRow() {
 			}
 			cur := ui.NewSignal(ui.Untrack(read))
 			ui.Watch(read, func(v, _ string) { cur.Set(v) })
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+			ui.Row().Style(style.Height(settingsRowHeight), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(title).Style(childLabel(), style.Grow(1))
 				settingsSelect(key, title, settingsChoiceWidth, cur, opts).OnChange(func() {
 					if a.Store == nil {
 						return
@@ -630,18 +629,8 @@ func (a *App) themePairingRow() {
 				})
 			})
 		}
-		ui.Box().Style(style.Padding(8, 0), style.Gap(12), style.Align(style.Center), style.Columns(func() style.TrackList {
-			if a.settingsWidth() < 704 {
-				return style.Tracks(style.Fr(1))
-			}
-			return style.Tracks(style.Fr(1), style.FitContent())
-		})).Children(func() {
-			ui.Text(locales.SettingsThemePairingTitle()).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
-			ui.Row().Style(style.Gap(16), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				picker("pair-light", locales.SettingsThemePairingLight(), false)
-				picker("pair-dark", locales.SettingsThemePairingDark(), true)
-			})
-		})
+		picker("pair-light", locales.SettingsThemePairingLight(), false)
+		picker("pair-dark", locales.SettingsThemePairingDark(), true)
 	})
 }
 
@@ -771,93 +760,93 @@ func (a *App) themeStudio(c *ui.Context) {
 				})
 			})
 
-			// Custom image upload + URL input.
-			ui.Show(func() bool { return ed.bgModeSig.Get() == 1 }, func() {
-				ui.Column().Style(style.Gap(8), a.revealMotion()).Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.DynamicOn(func() bool {
-							_ = a.sig.revThemeDraft.Get()
-							return ed.uploading
-						}, func(up bool) {
-							txt := locales.SettingsThemeChooseImage()
-							if up {
-								txt = locales.SettingsThemeUploading()
-							}
-							buttonRooms(buttonPlain, txt, icImage, up || a.PickImageFile == nil,
-								locales.SettingsThemeChooseImage(), locales.SettingsThemeUploading(),
-							).OnClick(func() {
-								a.chooseAndUploadWallpaper(c)
+			a.settingsChildren(func() bool { return ed.bgModeSig.Get() != 0 }, func() {
+				// Custom image upload + URL input.
+				ui.Show(func() bool { return ed.bgModeSig.Get() == 1 }, func() {
+					ui.Box().Style(a.settingsInputColumns(), style.Align(style.Center), style.Gap(8), style.Padding(8, 0), a.settingsReveal()).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Height(32), style.Align(style.Center)).Children(func() {
+							ui.Text(locales.SettingsThemeImageSource()).Style(childLabel(), style.NoShrink(true))
+							ui.Show(func() bool {
+								_ = a.sig.revThemeDraft.Get()
+								bg := ed.draft.Background
+								return bg != nil && (bg.AssetID != "" || bg.ImageURL != "")
+							}, func() {
+								button(buttonGhost, locales.SettingsThemeClearImage(), icCross).OnClick(func() {
+									bg := ed.ensureBackground()
+									bg.AssetID = ""
+									bg.ImageURL = ""
+									ed.uploadName = ""
+									ed.bgURLSig.Set("")
+									notifyDraft()
+									bumpSignal(a.sig.revWallpaper)
+								})
 							})
+							ui.Text(func() string {
+								_ = a.sig.revThemeDraft.Get()
+								if ed.uploadName != "" {
+									return ed.uploadName
+								}
+								if ed.draft.Background != nil && ed.draft.Background.AssetID != "" {
+									return ed.draft.Background.AssetID[:12] + "…"
+								}
+								return ""
+							}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 						})
-						ui.Show(func() bool {
-							_ = a.sig.revThemeDraft.Get()
-							bg := ed.draft.Background
-							return bg != nil && (bg.AssetID != "" || bg.ImageURL != "")
-						}, func() {
-							button(buttonGhost, locales.SettingsThemeClearImage(), icCross).OnClick(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							urlIn := field("theme-bg-url", ed.bgURLSig, locales.SettingsThemeImageURLPlaceholder(), true)
+							urlIn.OnChange(func() {
 								bg := ed.ensureBackground()
-								bg.AssetID = ""
-								bg.ImageURL = ""
-								ed.uploadName = ""
-								ed.bgURLSig.Set("")
+								u := strings.TrimSpace(ed.bgURLSig.Peek())
+								bg.ImageURL = u
+								if u != "" {
+									bg.AssetID = ""
+									ed.uploadName = ""
+								}
 								notifyDraft()
 								bumpSignal(a.sig.revWallpaper)
 							})
+							ui.DynamicOn(func() bool {
+								_ = a.sig.revThemeDraft.Get()
+								return ed.uploading
+							}, func(up bool) {
+								txt := locales.SettingsThemeChooseImage()
+								if up {
+									txt = locales.SettingsThemeUploading()
+								}
+								buttonRooms(buttonPlain, txt, icImage, up || a.PickImageFile == nil,
+									locales.SettingsThemeChooseImage(), locales.SettingsThemeUploading(),
+								).OnClick(func() {
+									a.chooseAndUploadWallpaper(c)
+								})
+							})
 						})
-						ui.Text(func() string {
-							_ = a.sig.revThemeDraft.Get()
-							if ed.uploadName != "" {
-								return ed.uploadName
-							}
-							if ed.draft.Background != nil && ed.draft.Background.AssetID != "" {
-								return ed.draft.Background.AssetID[:12] + "…"
-							}
-							return ""
-						}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-					})
-
-					urlIn := field("theme-bg-url", ed.bgURLSig, locales.SettingsThemeImageURLPlaceholder(), true)
-					urlIn.OnChange(func() {
-						bg := ed.ensureBackground()
-						u := strings.TrimSpace(ed.bgURLSig.Peek())
-						bg.ImageURL = u
-						if u != "" {
-							bg.AssetID = ""
-							ed.uploadName = ""
-						}
-						notifyDraft()
-						bumpSignal(a.sig.revWallpaper)
 					})
 				})
-			})
 
-			// Wallpaper sliders (Blur, Overlay Dim, Card Opacity).
-			ui.Show(func() bool { return ed.bgModeSig.Get() != 0 }, func() {
-				ui.Column().Style(style.Gap(8), a.revealMotion()).Children(func() {
-					sliderRow := func(key, title string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
-						ui.Row().Key(key).Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-							ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Width(104), style.SingleLine(true))
-							ui.Slider(sig, lo, hi).Label(title).Style(style.Grow(1)).OnChange(func() {
-								apply(sig.Peek())
-								notifyDraft()
-							})
-							ui.Text(func() string {
-								return fmt.Sprintf("%.0f%s", math.Round(sig.Get()), unit)
-							}).Style(monoStyle(11.5), style.TextColor(adaptiveInk.Muted), style.Width(42), style.TextAlign(style.End))
+				// Wallpaper sliders (Blur, Overlay Dim, Card Opacity).
+				sliderRow := func(key, title string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
+					ui.Row().Key(key).Style(style.Height(settingsRowHeight), style.Gap(12), style.Align(style.Center)).Children(func() {
+						ui.Text(title).Style(childLabel(), style.Grow(1), style.SingleLine(true))
+						ui.Slider(sig, lo, hi).Label(title).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
+							apply(sig.Peek())
+							notifyDraft()
 						})
-					}
-					sliderRow("bg-blur", locales.SettingsThemeBlur(), ed.blurSig, 0, 48, " px", func(v float64) {
-						f := float32(math.Round(v))
-						ed.ensureBackground().Blur = &f
+						ui.Text(func() string {
+							return fmt.Sprintf("%.0f%s", math.Round(sig.Get()), unit)
+						}).Style(monoStyle(11.5), style.TextColor(adaptiveInk.Muted), style.Width(42), style.TextAlign(style.End))
 					})
-					sliderRow("bg-dim", locales.SettingsThemeDim(), ed.dimSig, 15, 90, "%", func(v float64) {
-						f := float32(math.Round(v)) / 100
-						ed.ensureBackground().Dim = &f
-					})
-					sliderRow("bg-card-op", locales.SettingsThemeCardOpacity(), ed.cardOpSig, 55, 100, "%", func(v float64) {
-						f := float32(math.Round(v)) / 100
-						ed.ensureBackground().CardOpacity = &f
-					})
+				}
+				sliderRow("bg-blur", locales.SettingsThemeBlur(), ed.blurSig, 0, 48, " px", func(v float64) {
+					f := float32(math.Round(v))
+					ed.ensureBackground().Blur = &f
+				})
+				sliderRow("bg-dim", locales.SettingsThemeDim(), ed.dimSig, 15, 90, "%", func(v float64) {
+					f := float32(math.Round(v)) / 100
+					ed.ensureBackground().Dim = &f
+				})
+				sliderRow("bg-card-op", locales.SettingsThemeCardOpacity(), ed.cardOpSig, 55, 100, "%", func(v float64) {
+					f := float32(math.Round(v)) / 100
+					ed.ensureBackground().CardOpacity = &f
 				})
 			})
 

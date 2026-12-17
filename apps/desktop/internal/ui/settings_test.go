@@ -772,8 +772,7 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("wrapper.token value = %q, want real token", got)
 	}
 
-	// Pausing via the status-row switch preserves address/token and keeps the
-	// fields below locked at the exact same Y coordinate (0px vertical jitter).
+	// Pausing hides both inputs without losing the saved connection.
 	beforeAddr, ok := tt.Find(locales.FieldWrapperAddressLabel())
 	if !ok {
 		t.Fatalf("wrapper address label not found")
@@ -794,12 +793,35 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 		t.Fatalf("pausing must preserve address and token: addr=%q tok=%q",
 			valueText(a.configVal("wrapper.address")), valueText(a.configVal("wrapper.token")))
 	}
-	afterAddr, ok := tt.Find(locales.FieldWrapperAddressLabel())
-	if !ok {
-		t.Fatalf("wrapper address label missing after pause")
+	if tt.HasText(locales.FieldWrapperAddressLabel()) || tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
+		t.Fatal("paused connection still shows its fields")
 	}
-	if diff := afterAddr.Y - beforeAddr.Y; diff < -0.5 || diff > 0.5 {
-		t.Fatalf("wrapper address shifted vertically on pause: beforeY=%.1f afterY=%.1f", beforeAddr.Y, afterAddr.Y)
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = true
+	a.Sync()
+	tt.Frame()
+	if after, ok := tt.Find(locales.FieldWrapperAddressLabel()); !ok || after != beforeAddr {
+		t.Fatalf("wrapper address not restored: %v -> %v", beforeAddr, after)
+	}
+	a.Store.Server.Wrapper.Remote = nil
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = false
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.FieldWrapperAddressLabel()) || !tt.HasText(locales.FieldRemoteWrapperTokenLabel()) {
+		t.Fatal("cannot configure first remote connection")
+	}
+	// The server can report the connection while the user is already typing
+	// the token. Adding the status row must not recreate the inputs.
+	a.Store.Config.Values["wrapper"].(map[string]any)["enabled"] = true
+	a.Sync()
+	tt.Frame()
+	token, _ := tt.AccessByRole(ui.RoleTextField, locales.FieldRemoteWrapperTokenLabel())
+	tt.ClickAt(token.Bounds.Center())
+	tt.Type("z")
+	a.Store.Server.Wrapper.Remote = &client.RemoteWrapperStatus{Configured: true}
+	a.Sync()
+	tt.Frame()
+	if !tt.Focused(locales.FieldRemoteWrapperTokenLabel()) {
+		t.Fatal("new wrapper status stole focus from token input")
 	}
 }
 
@@ -1108,47 +1130,65 @@ func TestSettingsLyricsFileOverrides(t *testing.T) {
 		})
 		tt.Frame()
 	}
-	positions := func() []ui.Rect {
+	positions := func(expanded bool) []ui.Rect {
 		t.Helper()
 		var boxes []ui.Rect
-		for _, label := range []string{"Embedded timing", "Embedded extra lines", "LRC file timing", "LRC file extra lines", "TTML file"} {
-			box, ok := tt.Find(label)
-			if !ok {
+		for i, label := range []string{locales.FieldLyricsTimingLabel(), locales.FieldLyricsExtrasLabel(), locales.FieldEmbedLyricsLabel(), locales.FieldLyricsTTML(), locales.FieldLyricsLRC(), locales.FieldLyricsTiming(), locales.FieldLyricsExtras()} {
+			role := ui.RolePopUpButton
+			if i >= 2 && i <= 4 {
+				role = ui.RoleSwitch
+			}
+			n, ok := tt.AccessByRole(role, label)
+			if i >= 5 && !expanded {
+				if ok {
+					t.Errorf("%s still visible", label)
+				}
+				continue
+			}
+			if !ok || n.Offscreen {
 				t.Fatalf("cannot find %s", label)
 			}
-			boxes = append(boxes, box)
+			b := n.Bounds
+			if i > 0 && (b.Y < boxes[i-1].Y+boxes[i-1].H || b.X+b.W != boxes[0].X+boxes[0].W) {
+				t.Fatalf("lyrics controls out of order or misaligned at %s: %v after %v", label, b, boxes)
+			}
+			boxes = append(boxes, b)
 		}
 		return boxes
 	}
-	before := positions()
-	if before[0].X != before[2].X || before[1].X != before[3].X || before[0].Y != before[1].Y || before[2].Y != before[3].Y {
-		t.Fatalf("lyrics controls do not align: %v", before)
-	}
-	click("TTML file")
+	before := positions(false)
+	click(locales.FieldLyricsTTML())
 	saved("lyrics_files", "[ttml]")
-	click("LRC file")
+	positions(false)
+	click(locales.FieldLyricsLRC())
 	saved("lyrics_files", "[lrc ttml]")
-	click("TTML file")
+	click(locales.FieldLyricsTTML())
 	saved("lyrics_files", "[lrc]")
-	click("Embedded extra lines")
+	click(locales.FieldLyricsExtrasLabel())
 	click("Both")
 	saved("lyrics_extras", "[translation pronunciation]")
-	click("LRC file timing")
+	click(locales.FieldLyricsTiming())
 	click("Word by word")
 	saved("lyrics_file_timing", "word")
-	click("LRC file extra lines")
+	click(locales.FieldLyricsExtras())
 	click("None")
 	saved("lyrics_file_extras", "none")
 	if a.Store.Config.Value("download.lyrics_timing") != "line" || len(strs(a.Store.Config.Value("download.lyrics_extras"))) != 2 {
-		t.Fatal("changing the file changed the embedded lyrics settings")
+		t.Fatal("changing the file changed the defaults")
 	}
-	for i, box := range positions() {
-		if box != before[i] {
-			t.Fatalf("lyrics control %d moved on change: %v -> %v", i, before[i], box)
-		}
+	if after := positions(true); !slices.Equal(before, after[:len(before)]) {
+		t.Fatalf("opening LRC moved other rows: %v -> %v", before, after)
 	}
-	click("LRC file timing")
-	click("Match embedded")
+	click(locales.FieldLyricsLRC())
+	saved("lyrics_files", "[]")
+	positions(false)
+	click(locales.FieldLyricsLRC())
+	saved("lyrics_files", "[lrc]")
+	if a.Store.Config.Value("download.lyrics_file_timing") != "word" {
+		t.Fatal("hiding overrides lost the LRC timing")
+	}
+	click(locales.FieldLyricsTiming())
+	click(locales.FieldOptFollowLyrics())
 	saved("lyrics_file_timing", "")
 	if a.Store.Config.Value("download.lyrics_file_extras") != "none" {
 		t.Fatal("resetting file timing reset extra lines too")
@@ -1223,7 +1263,7 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		until(func() bool { return !a.Store.Config.Saving[key] })
+		until(func() bool { return len(a.Store.Config.Saving) == 0 })
 		tt.Frame()
 		if got := strs(a.Store.Config.Value(key)); !slices.Equal(got, want) {
 			t.Fatalf("after %s: disabled %v, want %v", name, got, want)
@@ -1257,10 +1297,13 @@ func TestSettingsEmbeddedTags(t *testing.T) {
 	visit("quality")
 	click(marker, "TITLESORT")
 	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
-	if sw, ok := tt.AccessByRole(ui.RoleSwitch, marker); !ok || !sw.Disabled || !sw.Checked {
-		t.Fatal("turning off verification must disable the marker without changing its preference")
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, marker); ok {
+		t.Fatal("disabling verification left the marker accessible")
 	}
 	click(locales.FieldCheckIntegrityLabel(), "TITLESORT")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, marker); !ok || !sw.Checked || sw.Disabled {
+		t.Fatal("re-enabling verification lost the marker preference")
+	}
 	visit("files")
 	click("TITLESORT")
 	a.Store.Config.LockedKeys = map[string]string{key: "env"}
@@ -1734,8 +1777,8 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 	quality := func(want bool) {
 		t.Helper()
 		_, visible := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMotionCoverQualityLabel())
-		if visible != want || tt.HasText(locales.FieldMotionCoverQualityHelp()) != want {
-			t.Errorf("quality control and hint should be visible=%v for %v", want, a.Store.Config.Value("download.motion_cover_files"))
+		if visible != want {
+			t.Errorf("quality control should be visible=%v for %v", want, a.Store.Config.Value("download.motion_cover_files"))
 		}
 	}
 	quality(false)

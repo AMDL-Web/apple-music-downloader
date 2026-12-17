@@ -289,8 +289,7 @@ func TestSettingsThemeEditorCanBeCancelledInPlace(t *testing.T) {
 	}
 }
 
-// The two pickers used to squeeze the pairing title down to an ellipsis,
-// even with room available directly below it.
+// Both system theme selectors stay under their parent at every width.
 func TestSettingsThemePairingReflowsOnResize(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -302,15 +301,14 @@ func TestSettingsThemePairingReflowsOnResize(t *testing.T) {
 	for _, width := range []float32{860, 1280} {
 		tt.Resize(width, 1100)
 		tt.Frame()
-		heading, ok := tt.Find(locales.SettingsThemePairingTitle())
+		heading, ok := tt.Find(locales.SettingsThemeLabel())
 		left, found := tt.AccessByRole(ui.RolePopUpButton, locales.SettingsThemePairingLight())
 		right, seen := tt.AccessByRole(ui.RolePopUpButton, locales.SettingsThemePairingDark())
 		light, dark := left.Bounds, right.Bounds
 		if !ok || !found || !seen {
 			t.Fatalf("missing pairing controls at %.0f: %v %v %v", width, heading, light, dark)
 		}
-		if width == 860 && light.Y < heading.Y+heading.H || width == 1280 && light.Y >= heading.Y+heading.H ||
-			dark.Y != light.Y || dark.X <= light.X+light.W || dark.X+dark.W > width {
+		if light.Y < heading.Y+heading.H || dark.Y < light.Y+light.H || dark.X != light.X || dark.X+dark.W > width {
 			t.Errorf("pairing layout at %.0f: title=%v light=%v dark=%v", width, heading, light, dark)
 		}
 	}
@@ -440,5 +438,183 @@ func TestSettingsDependentDividerFadesWithRows(t *testing.T) {
 	tt.Advance(revealOutDuration / 3)
 	if cur := tt.Image(); regionDiffPixels(cur, closed, strip) == 0 || regionDiffPixels(cur, open, strip) == 0 {
 		t.Fatal("divider did not fade out with the controls")
+	}
+}
+
+func TestSettingsIndependentFieldsStackAtAllWidths(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{"download": map[string]any{"quality_priority": []any{"alac"}}}
+	a.GoSettings("quality")
+	tt := stillTester(a.View, 1280, 1360)
+	defer tt.Close()
+	for _, width := range []float32{1280, 860} {
+		tt.Resize(width, 1360)
+		for _, g := range []struct {
+			section string
+			role    ui.AccessRole
+			labels  []string
+		}{
+			{"quality", ui.RolePopUpButton, []string{locales.FieldALACRateLabel(), locales.FieldALACDepthLabel(), locales.FieldLosslessFormatLabel()}},
+			{"jobs", ui.RoleTextField, []string{locales.FieldMaxJobsLabel(), locales.FieldMaxParallelDownloadsLabel(), locales.FieldMaxParallelRequestsLabel()}},
+			{"library_sync", ui.RoleTextField, []string{locales.FieldAppleSyncIntervalLabel(), locales.FieldAppleFullSyncLabel()}},
+		} {
+			a.GoSettings(g.section)
+			for range 4 {
+				tt.Frame()
+			}
+			var prev ui.Rect
+			for i, name := range g.labels {
+				n, ok := tt.AccessByRole(g.role, name)
+				if !ok || n.Offscreen {
+					t.Fatalf("%s unavailable at %.0f", name, width)
+				}
+				if i > 0 && (n.Bounds.Y < prev.Y+prev.H || n.Bounds.X != prev.X) {
+					t.Errorf("%s at %.0f: expected aligned, separate rows, got %v and %v", name, width, prev, n.Bounds)
+				}
+				prev = n.Bounds
+			}
+		}
+	}
+}
+
+func TestSettingsDependentFieldsPreserveValues(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	download := map[string]any{"check_integrity": true, "alac_escape_repair": "end_only", "disabled_tags": []any{alacBrokenTagName}}
+	syncSettings := map[string]any{"enabled": true, "interval_minutes": 45}
+	a.Store.Config.Values = map[string]any{"download": download, "library_sync": syncSettings}
+	a.GoSettings("quality")
+	tt := stillTester(a.View, 1280, 1400)
+	defer tt.Close()
+	for _, on := range []bool{true, false, true} {
+		download["check_integrity"] = on
+		syncSettings["enabled"] = on
+		a.Sync()
+		for range 4 {
+			tt.Frame()
+		}
+		marker, hasMarker := tt.AccessByRole(ui.RoleSwitch, locales.FieldALACBrokenLabel())
+		_, hasRepair := tt.AccessByRole(ui.RolePopUpButton, locales.FieldALACEscapeRepairLabel())
+		_, hasInterval := tt.AccessByRole(ui.RoleTextField, locales.FieldLibrarySyncIntervalLabel())
+		_, hasRefresh := tt.AccessByRole(ui.RoleTextField, locales.FieldAppleSyncIntervalLabel())
+		if hasMarker != on || hasRepair != on || hasInterval != on || !hasRefresh || marker.Checked {
+			t.Errorf("enabled=%t: marker=%t repair=%t interval=%t independent update=%t checked=%t", on, hasMarker, hasRepair, hasInterval, hasRefresh, marker.Checked)
+		}
+	}
+}
+
+func TestSettingsWallpaperInputKeepsItsBoundsAndDraft(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("appearance")
+	tt := stillTester(a.View, 1280, 1540)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Click(locales.SettingsThemeCustomize()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	ed := a.themeEd
+	changeMode := func(title string) {
+		t.Helper()
+		r, ok := tt.Find(title)
+		if !ok || r.Y < 0 {
+			t.Fatalf("missing background option %s", title)
+		}
+		tt.ClickAt(r.Center())
+		tt.Frame()
+	}
+	changeMode(locales.SettingsThemeBgImage())
+	input := func() ui.Rect {
+		t.Helper()
+		n, ok := tt.AccessByRole(ui.RoleTextField, locales.SettingsThemeImageURLPlaceholder())
+		if !ok || n.Offscreen {
+			t.Fatal("missing background URL field")
+		}
+		return n.Bounds
+	}
+	for _, width := range []float32{1280, 860} {
+		tt.Resize(width, 1640)
+		tt.Frame()
+		before := input()
+		tt.ClickAt(before.Center())
+		tt.Type("art")
+		tt.Frame()
+		if after := input(); before != after {
+			t.Errorf("typing changed the image input at %.0f: %v -> %v", width, before, after)
+		}
+		changeMode(locales.SettingsThemeBgAlbum())
+		if tt.HasText(locales.SettingsThemeImageSource()) || !tt.HasText(locales.SettingsThemeBlur()) {
+			t.Fatal("album mode should only retain the wallpaper controls")
+		}
+		changeMode(locales.SettingsThemeBgNone())
+		if tt.HasText(locales.SettingsThemeBlur()) {
+			t.Fatal("no wallpaper should hide the sliders")
+		}
+		changeMode(locales.SettingsThemeBgImage())
+		if input() != before || ed.bgURLSig.Peek() != "art" {
+			t.Error("switching background mode changed the image source or geometry")
+		}
+		if err := tt.Click(locales.SettingsThemeClearImage()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+}
+
+func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, act := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Settings.AutoCheckUpdates = true
+	a.PageMotion = true
+	a.GoSettings("updates")
+	tt := ui.NewTester(a.View, 1280, 1020)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	toggle := func() {
+		t.Helper()
+		if err := tt.Click(locales.UpdatesAutoCheckTitle()); err != nil {
+			t.Fatal(err)
+		}
+		a.Settings = *act.applied
+		a.Sync()
+		tt.Frame()
+	}
+	// Closing at the scroll limit moves the switch down. The row below
+	// it should remain on exactly the same pixels.
+	label, ok := tt.Find(locales.UpdatesPrereleasesTitle())
+	if !ok || label.Y > 1020 || label.Y < 0 {
+		t.Fatalf("prereleases not in view: %v", label)
+	}
+	before := cloneRGBAForTest(tt.Image())
+	toggle()
+	for i := range 19 {
+		tt.Advance(time.Second / 60)
+		if n := regionDiffPixels(before, tt.Image(), label); n != 0 {
+			t.Fatalf("closing frame %d: prerelease label changed by %d pixels", i, n)
+		}
+	}
+	// Reopening should push that row down without pulling it back up.
+	toggle()
+	last := label.Y
+	for i := range 19 {
+		tt.Advance(time.Second / 60)
+		next, found := tt.Find(locales.UpdatesPrereleasesTitle())
+		if !found || next.Y < last {
+			t.Fatalf("reopening frame %d: prerelease label reversed from %v to %v", i, last, next.Y)
+		}
+		last = next.Y
+	}
+	if last == label.Y {
+		t.Fatal("download option did not expand below the switch")
 	}
 }

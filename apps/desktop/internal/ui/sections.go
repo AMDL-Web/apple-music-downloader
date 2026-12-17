@@ -140,39 +140,40 @@ func (a *App) sectionFields(id string) {
 					a.tagSettings(in[0])
 					return
 				}
-				switch g {
-				case "Lyrics", "Lossless", "Parallel", "Library":
-					a.groupHeading(fieldGroupLabel(g), in)
-				case "":
-				default:
+				if g != "" && g != "Lyrics" {
 					settingsHeading(fieldGroupLabel(g))
 				}
 				switch g {
 				case "Lyrics":
 					a.lyricsSettings(in)
-				case "Artwork", "Motion":
-					a.coverSettings(g, in)
-				case "Lossless", "Parallel", "Library":
-					a.settingsColumns(g, in)
+				case "Artwork":
+					a.dependentFields(g, in, "download.embed_cover_size")
+				case "Motion":
+					a.dependentFields(g, in, "download.motion_cover_quality")
+				case "Integrity":
+					a.dependentFields(g, in, "download.alac_escape_repair")
+				case "AutoDownload":
+					a.dependentFields(g, in, "library_sync.interval_minutes")
 				case "Remote wrapper":
-					settingsCard().Key("fields-"+g).Style(style.Padding(4, padCard), style.Gap(0)).Children(func() {
+					settingsGroupCard("fields-" + g).Children(func() {
 						a.remoteWrapperStatusRow()
-						settingsRows(func() {
-							for _, f := range in {
-								if f.key != "wrapper.enabled" {
-									a.fieldRow(f)
-								}
-							}
-						})
+						a.remoteWrapperFields(in)
 					})
 				default:
+					if g == "Library" {
+						settingsHelp(locales.FieldGroupSyncHint)
+					}
 					settingsGroup("fields-"+g, func() {
 						if id == "quality" && g == "" {
 							a.codecSettings(in)
 							return
 						}
 						for _, f := range in {
-							a.fieldRow(f)
+							if f.key == mediaCDNAutoKey {
+								a.mediaCDNAutoRow(f)
+							} else {
+								a.fieldRow(f)
+							}
 						}
 					})
 				}
@@ -189,6 +190,32 @@ func (a *App) remoteWrapperEnabled() bool {
 		return v
 	}
 	return true
+}
+
+// A new connection has no status switch yet. Keep both inputs reachable
+// until the server reports a configured wrapper.
+func (a *App) remoteWrapperFields(fields []*configField) {
+	configured := ui.NewMemo(func() bool {
+		_ = a.sig.revServer.Get()
+		w := a.Store.Server.Wrapper
+		return w != nil && w.Remote != nil && w.Remote.Configured
+	}).Get
+	// Only the guide depends on the first status reply. Recreating the fields
+	// here would steal focus from someone entering a token after the URL.
+	ui.Show(func() bool { return !configured() || a.remoteWrapperEnabled() }, func() {
+		ui.Column().Style(a.settingsReveal(), style.PaddingLeft(func() float32 {
+			return pick(configured(), float32(settingsChildInset), float32(0))
+		})).Children(func() {
+			ui.Show(configured, settingsChildGuide)
+			settingsRows(func() {
+				for _, f := range fields {
+					if f.key != "wrapper.enabled" {
+						a.fieldRow(f)
+					}
+				}
+			})
+		})
+	})
 }
 
 func (a *App) remoteWrapperStatusRow() {
@@ -417,14 +444,6 @@ func (a *App) remoteWrapperStatusRow() {
 						})
 					})
 				})
-				ui.Box().Key("remote-wrapper-status-divider").Style(
-					style.Width(style.Fill),
-					style.Height(1),
-					style.Background(adaptiveInk.Line),
-					ui.LiveOpacity(func() float32 {
-						return smoothstep(0.12, 0.55, drawerProg.Get())
-					}),
-				)
 			})
 		})
 	})

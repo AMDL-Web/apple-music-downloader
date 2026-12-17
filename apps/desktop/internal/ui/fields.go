@@ -251,7 +251,7 @@ var configFields = []configField{
 			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
 		}},
 	{key: disabledTagsConfigKey, section: "quality", group: "Integrity", kind: fieldALACBroken,
-		labelFn: locales.FieldALACBrokenLabel, helpFn: locales.FieldALACBrokenHelp},
+		labelFn: locales.FieldALACBrokenLabel},
 	{key: "download.replaygain", section: "quality", group: "Loudness", kind: fieldSelect, labelFn: locales.FieldReplayGainLabel,
 		helpValFn: func(v any) string {
 			switch valueText(v) {
@@ -318,7 +318,6 @@ var configFields = []configField{
 			{value: "tall", labelFn: locales.FieldOptMotionTall},
 		}},
 	{key: "download.motion_cover_quality", section: "lyrics_artwork", group: "Motion", kind: fieldSelect, labelFn: locales.FieldMotionCoverQualityLabel,
-		helpFn: locales.FieldMotionCoverQualityHelp,
 		options: []option{
 			{value: "hevc", labelFn: locales.FieldOptMotionHEVC},
 			{value: "h264", labelFn: locales.FieldOptMotionH264},
@@ -336,13 +335,13 @@ var configFields = []configField{
 		}},
 	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsFilesLabel,
 		options: []option{{value: "lrc", labelFn: locales.FieldLyricsLRC}, {value: "ttml", labelFn: locales.FieldLyricsTTML}}},
-	{key: "download.lyrics_file_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileTimingLabel,
+	{key: "download.lyrics_file_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsTiming,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptFollowLyrics},
 			{value: "line", labelFn: locales.FieldOptLineByLine},
 			{value: "word", labelFn: locales.FieldOptWordByWord},
 		}},
-	{key: "download.lyrics_file_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsFileExtrasLabel,
+	{key: "download.lyrics_file_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsExtras,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptFollowLyrics},
 			{value: "none", labelFn: locales.StatusNone},
@@ -371,14 +370,14 @@ var configFields = []configField{
 	{key: mediaCDNAutoKey, section: "network", kind: fieldSwitch,
 		labelFn: locales.FieldMediaCDNAutoLabel, helpFn: locales.FieldMediaCDNAutoHelp},
 	{key: "download.media_cdn_ip", section: "network", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
-		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134, 17.253.85.138", probeTarget: "media_cdn_ip"},
+		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
 	{key: "catalog.proxy", section: "network", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
 		helpFn: locales.FieldCatalogProxyHelp, placeholder: "socks5://127.0.0.1:40000", probeTarget: "catalog_proxy"},
 
 	{key: "library_sync.enabled", section: "library_sync", group: "AutoDownload", kind: fieldSwitch, labelFn: locales.FieldLibrarySyncEnabledLabel,
 		helpFn: locales.FieldLibrarySyncEnabledHelp},
 	{key: "library_sync.interval_minutes", section: "library_sync", group: "AutoDownload", kind: fieldNumber, labelFn: locales.FieldLibrarySyncIntervalLabel,
-		helpFn: locales.FieldLibrarySyncIntervalHelp, min: 1, max: 1440, unitFn: locales.FieldUnitMin},
+		min: 1, max: 1440, unitFn: locales.FieldUnitMin},
 	{key: "apple_library.sync_interval_minutes", section: "library_sync", group: "Library", kind: fieldNumber, labelFn: locales.FieldAppleSyncIntervalLabel,
 		min: 0, max: 1440, unitFn: locales.FieldUnitMin},
 	{key: "apple_library.full_sync_hours", section: "library_sync", group: "Library", kind: fieldNumber, labelFn: locales.FieldAppleFullSyncLabel,

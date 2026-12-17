@@ -266,21 +266,24 @@ func (a *App) appearanceSettings() {
 		f.theme = idx
 		f.themeSig.Set(idx)
 	})
-	a.settingsDetailGroup("themes", func() {
-		settingsRow(locales.SettingsThemeLabel(), nil, func() {
-			track := settingsSegments("theme", f.themeSig, []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()})
-			track.OnChange(func() {
-				idx := f.themeSig.Peek()
-				f.theme = idx
-				next := a.Settings
-				next.Theme = themeNames[idx]
-				f.draft.Theme = next.Theme
-				a.Act.ApplySettings(next)
-				a.Sync()
+	settingsGroup("themes", func() {
+		ui.Column().Children(func() {
+			settingsRow(locales.SettingsThemeLabel(), nil, func() {
+				track := settingsSegments("theme", f.themeSig, []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()})
+				track.OnChange(func() {
+					idx := f.themeSig.Peek()
+					f.theme = idx
+					next := a.Settings
+					next.Theme = themeNames[idx]
+					f.draft.Theme = next.Theme
+					a.Act.ApplySettings(next)
+					a.Sync()
+				})
 			})
+			a.settingsChildren(a.showThemePairing, a.themePairingRow)
 		})
 		a.themeSettingsBlock()
-	}, a.showThemePairing, a.themePairingRow)
+	})
 	a.themeEditorSection()
 	// Animated artwork lookups belong to the connected server.
 	ui.Show(a.settingsBackendAvailable, func() { a.sectionFields("appearance") })

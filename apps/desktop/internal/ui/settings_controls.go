@@ -21,18 +21,41 @@ func settingsGroup(key string, rows func()) {
 	})
 }
 
-// MyGo skips partially collapsed children when drawing a parent's dividers.
-// Keep the last rule inside the detail so both enter and leave together.
-func (a *App) settingsDetailGroup(key string, rows func(), visible func() bool, detail func()) {
-	settingsGroupCard(key).Children(func() {
-		settingsRows(rows)
-		ui.Show(visible, func() {
-			ui.Column().Style(a.settingsReveal()).Children(func() {
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-				detail()
-			})
+const settingsChildInset = 22
+
+// Put the rule and guide inside the animated subtree. MyGo skips partially
+// collapsed children when drawing dividers on their parent.
+func (a *App) settingsChildren(visible func() bool, rows func()) {
+	settingsChildRows(visible, a.settingsReveal(), rows)
+}
+
+func settingsChildRows(visible func() bool, reveal style.Attr, rows func()) {
+	ui.Show(visible, func() {
+		ui.Column().Style(style.PaddingLeft(settingsChildInset), reveal).Children(func() {
+			settingsChildGuide()
+			settingsRows(rows)
 		})
 	})
+}
+
+func settingsChildGuide() {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(4), style.Top(13), style.Bottom(24), style.Width(10),
+		style.BorderWidth(0, 0, 1, 1), style.BorderColor(adaptiveInk.Line2), style.Radius(0, 0, 0, 4))
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+}
+
+// Reflow long inputs without remounting them or losing keyboard focus.
+func (a *App) settingsInputColumns() style.Attr {
+	return style.Columns(func() style.TrackList {
+		if a.settingsWidth() < 720 {
+			return style.Tracks(style.Fr(1))
+		}
+		return style.Tracks(style.Fr(1), style.Fixed(360))
+	})
+}
+
+func childLabel() style.Attr {
+	return style.Of(style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Muted))
 }
 
 func settingsRows(rows func()) {

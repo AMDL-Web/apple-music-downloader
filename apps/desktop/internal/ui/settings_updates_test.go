@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 )
 
 func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
@@ -196,6 +197,12 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	}
 	if act.applied.AutoCheckUpdates {
 		t.Fatalf("Check for updates automatically did not toggle off: %+v", act.applied)
+	}
+	a.Settings = *act.applied
+	a.Sync()
+	tt.Frame()
+	if tt.HasText(locales.UpdatesAutoDownloadTitle()) || !tt.HasText(locales.UpdatesPrereleasesTitle()) || !a.Settings.AutoDownloadUpdates {
+		t.Fatal("turning off automatic checks must only hide the download option and retain preferences")
 	}
 }
 
