@@ -26,10 +26,12 @@ const (
 	trackRowHeight = 56
 	// trackControl is the round control at a row's end.
 	trackControl = 28
-	// trackNumber is the number's column, and trackLead a row's room before
-	// its title: its padding, number and gap.
+	// trackPadX is a track row's horizontal inset, trackNumber is the number's
+	// column, and trackLead is a row's room before its title: padding, number
+	// and gap.
+	trackPadX   = 4
 	trackNumber = 28
-	trackLead   = 4 + trackNumber + 16
+	trackLead   = trackPadX + trackNumber + 16
 	// trackLength is the length's column.
 	trackLength = 44
 	// trackNamesHeight is a title over the line under it: 17 for the title,
@@ -255,7 +257,7 @@ func (a *App) trackSkeletonRow(i int) {
 			style.BorderWidth(0, 0, 1, 0),
 		).Children(func() {
 			ui.Row().Style(stTrackRow).Children(func() {
-				ui.Row().Style(style.Width(trackNumber), style.Justify(style.End)).Children(func() {
+				ui.Row().Style(style.Width(trackNumber), style.Justify(style.Center)).Children(func() {
 					skeleton(18, 10)
 				})
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Justify(style.Center)).Children(func() {
@@ -910,7 +912,7 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 					}
 					return adaptiveInk.Faint
 				}),
-				style.Width(trackNumber), style.TextAlign(style.End),
+				style.Width(trackNumber), style.TextAlign(style.Center),
 			)
 			a.playerNumber(n, initial.ID, trackIdx, "")
 			trackNamesColoredFn(titleMemo.Get, initial.ContentRating == "explicit", subTextMemo.Get, func() style.Color {

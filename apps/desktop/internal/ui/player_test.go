@@ -3,7 +3,9 @@
 package ui
 
 import (
+	"fmt"
 	"image"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -656,7 +658,7 @@ func TestPlaybackPlayAllUsesVisibleTrackOrder(t *testing.T) {
 	if !ok {
 		t.Fatal("missing reprise")
 	}
-	at := ui.Point{X: row.X - trackLead + trackNumber, Y: row.Y + trackNamesHeight/2}
+	at := ui.Point{X: row.X - trackLead + trackPadX + trackNumber/2, Y: row.Y + trackNamesHeight/2}
 	tt.MoveTo(at)
 	tt.ClickAt(at)
 	if selected.Index != 2 {
@@ -1360,5 +1362,94 @@ func TestPlaybackQueueOriginsMatchRingo(t *testing.T) {
 		if got := jobOrigin(&tc.job); got != tc.want {
 			t.Errorf("%s: jobOrigin = %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestTrackPlayButtonCenteredWithoutBox(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, albums := searchApp(t)
+	a.Theme = "dark"
+	p := NewPlayback(true)
+	p.Available.Set(true)
+	a.Player = p
+	playedIdx := -1
+	p.Play = func(_ []listening.Track, start listening.Start) {
+		playedIdx = start.Index
+	}
+	tracks := make([]client.AlbumTrack, 12)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{
+			ID:          fmt.Sprint(1000 + i),
+			DiscNumber:  1,
+			TrackNumber: i + 1,
+			Name:        fmt.Sprintf("Track %d", i+1),
+			DurationMS:  200_000,
+		}
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	a.OpenAlbum(albums[0])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{ID: albums[0].ID, Title: albums[0].Name, TrackCount: len(tracks), DiscCount: 1, Tracks: tracks}
+	a.Sync()
+	for range 45 {
+		tt.Frame()
+	}
+	// Scroll until track 11 is visible so both single- and double-digit numbers are on screen.
+	r1, ok := tt.Find("Track 1")
+	if !ok {
+		t.Fatalf("missing Track 1: %v", tt.Texts())
+	}
+	for range 20 {
+		tt.Scroll(ui.Point{X: r1.X + 80, Y: r1.Y + 40}, 0, 48)
+		tt.Frame()
+		if r11, ok := tt.Find("Track 11"); ok && r11.Y < 720 {
+			break
+		}
+	}
+	n9, ok9 := tt.Find("9")
+	n10, ok10 := tt.Find("10")
+	n11, ok11 := tt.Find("11")
+	if !ok9 || !ok10 || !ok11 {
+		t.Fatalf("missing track numbers 9..11: ok=%v,%v,%v", ok9, ok10, ok11)
+	}
+	playBtn, okBtn := tt.Find(locales.PlayerPlay())
+	if !okBtn {
+		t.Fatal("missing track play button")
+	}
+	btnCenterX := float64(playBtn.X + playBtn.W/2)
+	for _, tc := range []struct {
+		label string
+		rect  ui.Rect
+	}{{"9", n9}, {"10", n10}, {"11", n11}} {
+		numCenterX := float64(tc.rect.X + tc.rect.W/2)
+		if math.Abs(btnCenterX-numCenterX) > 0.5 {
+			t.Fatalf("play button center X (%.2f) misaligned with track %s column center X (%.2f)", btnCenterX, tc.label, numCenterX)
+		}
+	}
+	// Hover directly on track 10's play button and verify no boxed pill background is painted around the bare icon.
+	target := ui.Point{X: playBtn.X + playBtn.W/2, Y: n10.Y + n10.H/2}
+	tt.MoveTo(target)
+	tt.Frame()
+	img := tt.Image()
+	// Sample a corner pixel inside the 28x28 play hit box (far from the centered 14px icon)
+	// and compare it with the row hover background in the gap right before the title.
+	cornerX := int(math.Round(float64(playBtn.X + 2)))
+	cornerY := int(math.Round(float64(target.Y - trackControl/2 + 2)))
+	gapX := int(math.Round(float64(n10.X + n10.W + 6)))
+	gapY := int(math.Round(float64(target.Y)))
+	cCorner := img.RGBAAt(cornerX, cornerY)
+	cGap := img.RGBAAt(gapX, gapY)
+	if cCorner != cGap {
+		t.Fatalf("play button corner (%d,%d)=%v differs from row hover bg (%d,%d)=%v; unexpected box background",
+			cornerX, cornerY, cCorner, gapX, gapY, cGap)
+	}
+	// Clicking the transparent hit area still plays track 10 (index 9).
+	tt.ClickAt(target)
+	if playedIdx != 9 {
+		t.Fatalf("clicked track 10 play button -> played index %d, want 9", playedIdx)
 	}
 }

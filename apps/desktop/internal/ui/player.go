@@ -430,19 +430,24 @@ func (a *App) playerEntry(id, entry string, play func()) {
 	p := a.Player
 	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
 	playing := func() bool { return current() && p.playing.Get() }
-	b := ui.ButtonBase().Key("play-"+id).Style(stMoreBtn, s.Position(s.Absolute),
+	b := ui.ButtonBase().Key("play-"+id).Style(s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(current, s.Opacity(1)))
-	ink, highlight := adaptiveInk.Muted, adaptiveInk.Accent
+	var hovered *ui.Signal[bool]
+	iconSize := float32(17)
 	if entry != "" {
-		// The number sits flush right. Center on its last digit.
-		b.Style(s.Left(trackNumber-trackControl/2), s.Top(trackPadY+(trackNamesHeight-trackControl)*.5))
+		hovered = ui.NewSignal(false)
+		b.OnHover(hovered.Set)
+		// Center the transparent hit box directly over the track-number column
+		// so single- and multi-digit indices share the exact same icon axis
+		// without drawing a box-inside-box frame on top of the row highlight.
+		b.Style(s.Width(trackControl), s.Height(trackControl),
+			s.Left(trackPadX+(trackNumber-trackControl)*.5), s.Top(trackPadY+(trackNamesHeight-trackControl)*.5))
+		iconSize = 14
 	} else {
 		const size = songHeight - 2*padTile
 		// The row centers the cover vertically inside its one-DIP border.
 		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl),
 			s.Background(s.RGBA(0, 0, 0, .48)), s.Hover(s.Background(s.RGBA(0, 0, 0, .60))))
-		ink = s.RGB(255, 255, 255)
-		highlight = ink
 	}
 	label := func() string {
 		if playing() {
@@ -457,12 +462,24 @@ func (a *App) playerEntry(id, entry string, play func()) {
 			play()
 		}
 	})
+	iconColor := func() s.Color {
+		if entry == "" {
+			return s.RGB(255, 255, 255)
+		}
+		if current() {
+			return adaptiveInk.Accent
+		}
+		if hovered.Get() {
+			return adaptiveInk.Fg
+		}
+		return adaptiveInk.Muted
+	}
 	b.Children(func() {
 		ui.Icon(func() *ui.SVG {
 			if playing() {
 				return icPlayerPause
 			}
 			return icPlayerPlay
-		}).Style(s.FontSize(17), s.TextColor(ink), s.When(current, s.TextColor(highlight)))
+		}).Style(s.FontSize(iconSize), s.TextColor(iconColor))
 	})
 }
