@@ -4,10 +4,12 @@
 //   1. Uses .github/release-notes/<version>.md when present and non-empty,
 //      else uses an explicit --notes override when provided,
 //      else falls back to generate-changelog.js for the commit range.
-//   2. Appends a concise bilingual Packages & Install footer (skipped if
-//      already present). When --docker false is passed (for example RC
-//      fast-track releases that skip Docker publishing), the Docker image
-//      reference is omitted.
+//   2. Injects cleanly separated English and Simplified Chinese Packages &
+//      Install sections (skipped if already present): inside `## English` and
+//      `## 简体中文` when both headings exist, or appended as standalone
+//      sections at the bottom otherwise. When --docker false is passed (for
+//      example RC fast-track releases that skip Docker publishing), the Docker
+//      image row is omitted.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,46 +82,188 @@ function parseArgs(args) {
 function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
   if (body.includes(FOOTER_MARKER)) return true;
   if (!checkLegacyHeadings) return false;
-  return /^## (?:Desktop app|Packages & Install(?:\s*·.*)?)\s*$/m.test(body);
+  return /^#{2,3} (?:Desktop app|Packages & Install(?:\s*·.*)?|安装包与说明)\s*$/m.test(body);
 }
 
-function renderDownloadsFooter({ version, prerelease, docker = true, fullDesktopMatrix = !prerelease, repo }) {
+function renderDownloadsSection(locale, {
+  version,
+  prerelease,
+  docker = true,
+  fullDesktopMatrix = !prerelease,
+  repo,
+  headingLevel = 2,
+}) {
+  const hashes = '#'.repeat(headingLevel);
   const dockerTag = version.replace(/^v/, '');
   const installDoc = `https://github.com/${repo}/blob/${version}/docs/install.md#the-desktop-app`;
   const imageRef = `ghcr.io/${repo.toLowerCase()}:${dockerTag}`;
+  const installCmd = `curl -fsSL https://raw.githubusercontent.com/${repo}/main/deploy/install/install.sh | sh -s -- --version ${version}`;
+  const narrowRc = prerelease && !fullDesktopMatrix;
 
-  const cliParts = [
-    `\`amdl_${version}_*\` archives with \`SHA256SUMS\`, \`amdl.rb\`, and \`amdl.json\``,
+  if (locale === 'zh-Hans') {
+    const macArch = narrowRc ? 'Apple Silicon `arm64`' : 'Apple Silicon `arm64` / Intel `amd64`';
+    const winLinuxArch = narrowRc ? '`amd64`' : '`amd64` / `arm64`';
+    const rows = [
+      `| **macOS** | \`amdl-desktop-*.dmg\`（${macArch}） | 已通过 Apple Developer ID 签名与公证，拖入「应用程序」直接打开，支持 Ed25519 应用内更新 |`,
+      `| **Windows** | \`amdl-desktop-setup-*.exe\`、便携版 \`.tar.gz\`（${winLinuxArch}） | 暂未代码签名，SmartScreen 提示时点击「更多信息 › 仍要运行」 |`,
+      `| **Linux** | \`amdl-desktop_*.deb\`、\`.tar.gz\`（${winLinuxArch}） | 需要 GTK 4.14+ |`,
+      `| **命令行与服务端** | \`amdl_${version}_*\`、\`SHA256SUMS\`、\`amdl.rb\`、\`amdl.json\` | 独立 CLI、TUI、MCP 与 HTTP/SSE 服务端 |`,
+    ];
+    if (docker) {
+      rows.push(`| **Docker** | \`${imageRef}\` | 多架构（\`amd64\` / \`arm64\`）服务端镜像 |`);
+    }
+
+    const notes = [
+      '- **可选播放器：** 桌面端默认不带播放器，请在「设置」中按需安装 `amdl-player-*`，无需单独运行。',
+    ];
+    if (narrowRc) {
+      notes.push('- **RC 范围：** Intel macOS（`amd64`）以及 Windows / Linux `arm64` 桌面安装包仅在正式版提供。');
+    }
+    if (prerelease) {
+      notes.push(
+        '- **预发布安装脚本**（不会覆盖正式版 `latest` 标签）：',
+        '  ```sh',
+        `  ${installCmd}`,
+        '  ```',
+      );
+    }
+
+    return [
+      `${hashes} 安装包与说明`,
+      '',
+      `无需安装 FFmpeg 等外部依赖，完整步骤见[安装文档](${installDoc})。`,
+      '',
+      '| 平台 / 组件 | 安装包 | 说明 |',
+      '| --- | --- | --- |',
+      ...rows,
+      '',
+      ...notes,
+    ].join('\n');
+  }
+
+  const macArch = narrowRc ? 'Apple Silicon `arm64`' : 'Apple Silicon `arm64` / Intel `amd64`';
+  const winLinuxArch = narrowRc ? '`amd64`' : '`amd64` / `arm64`';
+  const rows = [
+    `| **macOS** | \`amdl-desktop-*.dmg\` (${macArch}) | Apple Developer ID signed & notarized — drag **AMDL** to Applications; Ed25519 in-app updates |`,
+    `| **Windows** | \`amdl-desktop-setup-*.exe\`, portable \`.tar.gz\` (${winLinuxArch}) | Not code-signed yet — click *More info › Run anyway* on SmartScreen |`,
+    `| **Linux** | \`amdl-desktop_*.deb\`, \`.tar.gz\` (${winLinuxArch}) | Requires GTK 4.14+ |`,
+    `| **CLI & Server** | \`amdl_${version}_*\`, \`SHA256SUMS\`, \`amdl.rb\`, \`amdl.json\` | Standalone CLI, TUI, MCP, and HTTP/SSE server |`,
   ];
   if (docker) {
-    cliParts.push(`Docker: \`${imageRef}\``);
+    rows.push(`| **Docker** | \`${imageRef}\` | Multi-arch (\`amd64\` / \`arm64\`) server image |`);
   }
-  cliParts.push(`[Install guide / 安装文档](${installDoc})`);
 
-  const desktopLine = prerelease && !fullDesktopMatrix
-    ? '- **Desktop app / 桌面端 (RC)**: `amdl-desktop-*` for macOS (`.dmg`, Apple Silicon `arm64`), Windows (`-setup-*.exe`, portable `.tar.gz`, `amd64`), and Linux (`.deb`, `.tar.gz`, `amd64`, requires GTK 4.14+). Intel macOS (`amd64`) and `arm64` Windows/Linux desktop packages are built for stable releases. No external runtime tools (such as FFmpeg) are required:'
-    : '- **Desktop app / 桌面端**: `amdl-desktop-*` for macOS (`.dmg`, Apple Silicon `arm64` / Intel `amd64`), Windows (`-setup-*.exe`, portable `.tar.gz`, `amd64` / `arm64`), and Linux (`.deb`, `.tar.gz`, `amd64` / `arm64`, requires GTK 4.14+). No external runtime tools (such as FFmpeg) are required:';
-
-  const lines = [
-    FOOTER_MARKER,
-    '---',
-    '',
-    '## Packages & Install · 安装包与说明',
-    '',
-    desktopLine,
-    '  - **macOS**: signed with an Apple Developer ID certificate and notarized by Apple — drag **AMDL** to Applications and open directly, with Ed25519-verified in-app auto-updates.（已通过 Apple Developer ID 签名与公证，拖入「应用程序」即可直接打开，支持 Ed25519 校验应用内自动更新。）',
-    '  - **Windows**: installers are not code-signed yet; click *More info › Run anyway* when SmartScreen prompts.（Windows 安装包暂未代码签名，SmartScreen 提示时点「更多信息 › 仍要运行」。）',
-    '  - **Optional player / 可选播放器**: Install `amdl-player-*` from desktop Settings, not by running it directly.（桌面端默认不带播放器，请在「设置」中按需安装，无需单独运行。）',
-    `- **CLI & Server / 命令行与服务端**: ${cliParts.join(' · ')}`,
+  const notes = [
+    '- **Optional player:** Desktop does not bundle a player; install `amdl-player-*` from **Settings** (do not run it directly).',
   ];
-
+  if (narrowRc) {
+    notes.push('- **RC scope:** Intel macOS (`amd64`) and `arm64` Windows/Linux desktop packages are built for stable releases only.');
+  }
   if (prerelease) {
-    lines.push(
-      `- **Prerelease install / 预发布安装**: \`curl -fsSL https://raw.githubusercontent.com/${repo}/main/deploy/install/install.sh | sh -s -- --version ${version}\` (does not move \`latest\` / 不会覆盖正式版 \`latest\` 标签).`,
+    notes.push(
+      '- **Prerelease CLI install** (does not move `latest`):',
+      '  ```sh',
+      `  ${installCmd}`,
+      '  ```',
     );
   }
 
-  return lines.join('\n') + '\n';
+  return [
+    `${hashes} Packages & Install`,
+    '',
+    `No external runtime tools (such as FFmpeg) are required. See the [Install Guide](${installDoc}) for details.`,
+    '',
+    '| Target | Packages | Notes |',
+    '| --- | --- | --- |',
+    ...rows,
+    '',
+    ...notes,
+  ].join('\n');
+}
+
+function renderDownloadsFooter({ version, prerelease, docker = true, fullDesktopMatrix = !prerelease, repo }) {
+  const opts = { version, prerelease, docker, fullDesktopMatrix, repo, headingLevel: 2 };
+  const en = renderDownloadsSection('en', opts);
+  const zh = renderDownloadsSection('zh-Hans', opts);
+  return [
+    FOOTER_MARKER,
+    '---',
+    '',
+    en,
+    '',
+    '---',
+    '',
+    zh,
+    '',
+  ].join('\n');
+}
+
+function findTopLevelHeadings(lines) {
+  const headings = [];
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const rest = fenceMatch[2];
+      if (!fence) {
+        if (!(marker[0] === '`' && rest.includes('`'))) {
+          fence = { char: marker[0], len: marker.length };
+        }
+      } else if (marker[0] === fence.char && marker.length >= fence.len && /^\s*$/.test(rest)) {
+        fence = null;
+      }
+      continue;
+    }
+    if (fence) continue;
+    const h2Match = line.match(/^## (.+?)\s*$/);
+    if (h2Match) {
+      headings.push({ index: i, title: h2Match[1] });
+    }
+  }
+  return headings;
+}
+
+function sectionInsertIndex(lines, headingPos, headings) {
+  const nextHeading = headings[headingPos + 1];
+  const end = nextHeading ? nextHeading.index : lines.length;
+  // Walk back past blank lines and an optional `---` divider before the next H2.
+  let cursor = end - 1;
+  while (cursor > headings[headingPos].index && lines[cursor].trim() === '') {
+    cursor--;
+  }
+  if (nextHeading && /^---+\s*$/.test(lines[cursor])) {
+    cursor--;
+    while (cursor > headings[headingPos].index && lines[cursor].trim() === '') {
+      cursor--;
+    }
+  }
+  return cursor + 1;
+}
+
+function injectBilingualDownloads(body, footerOpts) {
+  const lines = body.split('\n');
+  const headings = findTopLevelHeadings(lines);
+  const enPos = headings.findIndex((h) => h.title === 'English');
+  const zhPos = headings.findIndex((h) => h.title === '简体中文');
+  if (enPos === -1 || zhPos === -1) {
+    return null;
+  }
+
+  const enSection = `${FOOTER_MARKER}\n${renderDownloadsSection('en', { ...footerOpts, headingLevel: 3 })}`;
+  const zhSection = renderDownloadsSection('zh-Hans', { ...footerOpts, headingLevel: 3 });
+
+  const insertions = [
+    { at: sectionInsertIndex(lines, enPos, headings), lines: ['', ...enSection.split('\n')] },
+    { at: sectionInsertIndex(lines, zhPos, headings), lines: ['', ...zhSection.split('\n')] },
+  ].sort((a, b) => b.at - a.at);
+
+  const out = [...lines];
+  for (const ins of insertions) {
+    out.splice(ins.at, 0, ...ins.lines);
+  }
+  return out.join('\n').trimEnd() + '\n';
 }
 
 function renderReleaseNotes({
@@ -155,7 +299,13 @@ function renderReleaseNotes({
     return body + '\n';
   }
 
-  const footer = renderDownloadsFooter({ version, prerelease, docker, fullDesktopMatrix, repo });
+  const footerOpts = { version, prerelease, docker, fullDesktopMatrix, repo };
+  const injected = injectBilingualDownloads(body, footerOpts);
+  if (injected) {
+    return injected;
+  }
+
+  const footer = renderDownloadsFooter(footerOpts);
   return `${body}\n\n${footer}`;
 }
 
@@ -186,5 +336,6 @@ export {
   hasDownloadsFooter,
   parseArgs,
   renderDownloadsFooter,
+  renderDownloadsSection,
   renderReleaseNotes,
 };

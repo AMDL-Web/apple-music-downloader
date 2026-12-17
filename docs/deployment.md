@@ -522,9 +522,7 @@ first:
 missing or empty, the workflow uses an optional `notes` dispatch input or falls
 back to generating a changelog from commits via
 `.github/scripts/generate-changelog.js`. In every case,
-`render-release-notes.mjs` appends the bilingual packages and install
-footer (omitting the Docker image
-reference when `publish_docker` is disabled).
+`render-release-notes.mjs` injects cleanly separated English and Simplified Chinese packages & install sections (inside `## English` / `## 简体中文` for curated bilingual notes, or at the bottom otherwise, omitting the Docker image row when `publish_docker` is disabled).
 
 `Docker Publish` builds linux/amd64 + linux/arm64 for `deploy/server/Dockerfile` and pushes
 to `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
