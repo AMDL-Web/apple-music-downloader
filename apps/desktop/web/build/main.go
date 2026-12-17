@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"amdl/internal/browsernet"
 	"amdl/internal/wasmconsole"
 )
 
@@ -33,6 +34,8 @@ var pageAssets embed.FS
 
 func main() {
 	out := flag.String("out", "", "directory to write the WASM bundle into (required)")
+	mode := flag.String("mode", "console", "bundle mode: console (remote /wasm/ console) or app (standalone full browser app)")
+	wispURL := flag.String("wisp", browsernet.DefaultWispURL, "default Wisp v1 relay URL baked into -mode app")
 	archive := flag.String("archive", "", "optional .tar.gz path to package the bundle into")
 	version := flag.String("version", "dev", "version stamped into manifest.json and buildinfo")
 	commit := flag.String("commit", "", "short commit SHA stamped into manifest.json and buildinfo")
@@ -41,17 +44,18 @@ func main() {
 	withBrotli := flag.Bool("brotli", false, "also emit a brotli-compressed .wasm.br sibling if brotli CLI is installed")
 	flag.Parse()
 
-	if *out == "" || flag.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: go run ./apps/desktop/web/build -out <dir> [-archive <file.tar.gz>] [-version <ver>] [-commit <sha>] [-build-date <date>] [-ldflags <flags>] [-brotli]")
+	if *out == "" || flag.NArg() > 0 || (*mode != "console" && *mode != "app") {
+		fmt.Fprintln(os.Stderr, "usage: go run ./apps/desktop/web/build -out <dir> [-mode console|app] [-wisp <url>] [-archive <file.tar.gz>] [-version <ver>] [-commit <sha>] [-build-date <date>] [-ldflags <flags>] [-brotli]")
 		os.Exit(2)
 	}
-	if err := run(*out, *archive, *version, *commit, *buildDate, *extraLDFlags, *withBrotli); err != nil {
+	if err := run(*out, *mode, *wispURL, *archive, *version, *commit, *buildDate, *extraLDFlags, *withBrotli); err != nil {
 		fmt.Fprintln(os.Stderr, "desktop wasm build:", err)
 		os.Exit(1)
 	}
 }
 
-func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, withBrotli bool) error {
+func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLDFlags string, withBrotli bool) error {
+	standaloneApp := mode == "app"
 	root, err := goEnv("GOMOD")
 	if err != nil {
 		return err
@@ -80,9 +84,13 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		ldflags += " " + extra
 	}
 
+	buildTags := "mygo_nodownload,mygo_noinspector,amdl_wasm_nodemo"
+	if standaloneApp {
+		buildTags += ",amdl_browser_app"
+	}
 	cmd := exec.Command("go", "build",
 		"-trimpath",
-		"-tags", "mygo_nodownload,mygo_noinspector,amdl_wasm_nodemo",
+		"-tags", buildTags,
 		"-ldflags", ldflags,
 		"-o", rawWASMPath,
 		"./apps/desktop",
@@ -101,7 +109,11 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 	}
 	wasmSum := sha256.Sum256(rawWASM)
 	wasmSumHex := hex.EncodeToString(wasmSum[:])
-	wasmFile := "amdl-desktop." + wasmSumHex[:12] + ".wasm"
+	wasmPrefix := "amdl-desktop"
+	if standaloneApp {
+		wasmPrefix = "amdl-app"
+	}
+	wasmFile := wasmPrefix + "." + wasmSumHex[:12] + ".wasm"
 	wasmGzipFile := wasmFile + ".gz"
 
 	var gzBuf bytes.Buffer
@@ -142,11 +154,27 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 	}
 	loaderFile := hashedName("wasm_exec", ".js", loaderBytes)
 
-	bootJSBytes, err := pageAssets.ReadFile("page/boot.js")
+	bootSrc := "page/boot.js"
+	indexSrc := "page/index.html"
+	if standaloneApp {
+		bootSrc = "page/app-boot.js"
+		indexSrc = "page/app.html"
+	}
+	bootJSBytes, err := pageAssets.ReadFile(bootSrc)
 	if err != nil {
 		return err
 	}
 	bootJSFile := hashedName("boot", ".js", bootJSBytes)
+
+	var browserFSBytes []byte
+	var browserFSFile string
+	if standaloneApp {
+		browserFSBytes, err = pageAssets.ReadFile("page/browser-fs.js")
+		if err != nil {
+			return err
+		}
+		browserFSFile = hashedName("browser-fs", ".js", browserFSBytes)
+	}
 
 	bootCSSBytes, err := pageAssets.ReadFile("page/boot.css")
 	if err != nil {
@@ -166,7 +194,7 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 	}
 	iconFile := hashedName("icon", ".png", iconBytes)
 
-	indexTmpl, err := pageAssets.ReadFile("page/index.html")
+	indexTmpl, err := pageAssets.ReadFile(indexSrc)
 	if err != nil {
 		return err
 	}
@@ -177,7 +205,9 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		"{{BOOT_CSS_FILE}}", bootCSSFile,
 		"{{LOADER_FILE}}", loaderFile,
 		"{{BOOT_JS_FILE}}", bootJSFile,
+		"{{BROWSER_FS_FILE}}", browserFSFile,
 		"{{WORKLET_JS_FILE}}", workletJSFile,
+		"{{WISP_URL}}", strings.TrimSpace(wispURL),
 	)
 	indexBytes := []byte(repl.Replace(string(indexTmpl)))
 
@@ -195,6 +225,7 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		LoaderFile:    loaderFile,
 		BootJSFile:    bootJSFile,
 		BootCSSFile:   bootCSSFile,
+		BrowserFSFile: browserFSFile,
 		WorkletJSFile: workletJSFile,
 		IconFile:      iconFile,
 	}
@@ -213,6 +244,12 @@ func run(outDir, archivePath, version, commit, buildDate, extraLDFlags string, w
 		bootCSSFile:              bootCSSBytes,
 		workletJSFile:            workletJSBytes,
 		iconFile:                 iconBytes,
+	}
+	if standaloneApp {
+		// Standalone static hosts (e.g. website / Pages / python http.server)
+		// serve the raw .wasm directly with on-the-fly CDN compression.
+		files[wasmFile] = rawWASM
+		files[browserFSFile] = browserFSBytes
 	}
 	if brFile != "" {
 		files[brFile] = brBytes
@@ -290,6 +327,9 @@ func verifyOwnedOutputDir(outDir string) error {
 	}
 	if manifest.WASMBrotli != "" {
 		known[manifest.WASMBrotli] = true
+	}
+	if manifest.BrowserFSFile != "" {
+		known[manifest.BrowserFSFile] = true
 	}
 	if manifest.WorkletJSFile != "" {
 		known[manifest.WorkletJSFile] = true

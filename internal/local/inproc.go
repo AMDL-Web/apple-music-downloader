@@ -16,14 +16,22 @@ type tryHandler interface {
 	TryServeHTTP(http.ResponseWriter, *http.Request) bool
 }
 
-// inprocTransport is an http.RoundTripper that dispatches requests straight to
+// InProcTransport is an http.RoundTripper that dispatches requests straight to
 // an in-process http.Handler without touching the OS TCP stack. Its handler
 // slot can be swapped atomically across POST /api/v1/system/restart cycles.
-type inprocTransport struct {
+type InProcTransport struct {
 	slot atomic.Pointer[http.Handler]
 }
 
-func (t *inprocTransport) set(h http.Handler) {
+type inprocTransport = InProcTransport
+
+// NewInProcTransport returns a new in-process HTTP transport.
+func NewInProcTransport() *InProcTransport { return &InProcTransport{} }
+
+// Set swaps the active in-process handler atomically.
+func (t *InProcTransport) Set(h http.Handler) { t.set(h) }
+
+func (t *InProcTransport) set(h http.Handler) {
 	if h == nil {
 		t.slot.Store(nil)
 		return
@@ -31,7 +39,7 @@ func (t *inprocTransport) set(h http.Handler) {
 	t.slot.Store(&h)
 }
 
-func (t *inprocTransport) load() http.Handler {
+func (t *InProcTransport) load() http.Handler {
 	p := t.slot.Load()
 	if p == nil {
 		return nil
@@ -39,7 +47,7 @@ func (t *inprocTransport) load() http.Handler {
 	return *p
 }
 
-func (t *inprocTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (t *InProcTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := r.Context().Err(); err != nil {
 		if r.Body != nil {
 			_ = r.Body.Close()

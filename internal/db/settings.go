@@ -48,7 +48,7 @@ func readOnlySQLiteURI(path string) (string, error) {
 }
 
 func readOnlySQLiteURIFromSlash(slashPath string) string {
-	return sqliteFileURI(slashPath, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)")
+	return sqliteFileURI(slashPath, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)"+extraWriterDSNParams)
 }
 
 func sqliteFileURI(slashPath, params string) string {

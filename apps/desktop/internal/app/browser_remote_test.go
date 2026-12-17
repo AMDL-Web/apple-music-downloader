@@ -117,6 +117,22 @@ func TestResolveBrowserOptions(t *testing.T) {
 			t.Fatalf("called=%v got=%+v, want untouched", called, got)
 		}
 	})
+
+	t.Run("standalone browser build defaults to in-process backend", func(t *testing.T) {
+		t.Parallel()
+		got := resolveBrowserOptionsWithStandalone(Options{}, "js", func() string { return "" }, true, func() bool { return false })
+		if !got.BrowserStandalone || got.Demo || got.Remote != "" {
+			t.Fatalf("got %+v, want BrowserStandalone=true Demo=false Remote=\"\"", got)
+		}
+	})
+
+	t.Run("standalone browser build honors explicit demo query", func(t *testing.T) {
+		t.Parallel()
+		got := resolveBrowserOptionsWithStandalone(Options{}, "js", func() string { return "" }, true, func() bool { return true })
+		if got.BrowserStandalone || !got.Demo {
+			t.Fatalf("got %+v, want BrowserStandalone=false Demo=true", got)
+		}
+	})
 }
 
 func TestLoadBrowserRemoteSkipsDiskAndWelcome(t *testing.T) {

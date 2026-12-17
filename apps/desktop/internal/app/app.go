@@ -91,6 +91,9 @@ type Options struct {
 	// BrowserConsole marks a production /wasm/ browser session hosted by amdl
 	// serve (as opposed to the desktop app or standalone browser demo).
 	BrowserConsole bool
+	// BrowserStandalone runs the full AMDL backend in-process inside js/wasm
+	// using the Wisp v1 relay and the browser virtual filesystem.
+	BrowserStandalone bool
 	// fastShaders skips CPU-interpreted backdrop and edge-fade shaders in unit
 	// tests so `-race` runs stay fast; production `-headless` runs keep real
 	// shaders enabled.

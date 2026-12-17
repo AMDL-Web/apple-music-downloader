@@ -30,7 +30,17 @@ func (a *App) loadBrowserRemote() {
 		a.setInitialPlayerVolume(vol)
 	}
 	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
-	a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
+	if a.opts.BrowserStandalone {
+		a.dirs = mode.Dirs{
+			Data:  "/amdl/data",
+			Cache: "/amdl/cache",
+			Music: "/amdl/music",
+			Logs:  "/amdl/logs",
+		}
+		a.settings.Mode, a.settings.RemoteURL = mode.Standalone, ""
+	} else {
+		a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
+	}
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
 }
@@ -105,14 +115,18 @@ func shouldShowWASMWelcome(browserConsole, demo bool, shots, seenVersion, curren
 //     and enables BrowserConsole mode;
 //   - otherwise the browser build falls back to the in-memory demo.
 func ResolveBrowserOptions(opts Options) Options {
-	opts = resolveBrowserOptions(opts, runtime.GOOS, browserRemoteURL)
-	if runtime.GOOS == "js" && !opts.Demo && os.Getenv("AMDL_WASM_CONSOLE") == "1" {
+	opts = resolveBrowserOptionsWithStandalone(opts, runtime.GOOS, browserRemoteURL, browserStandaloneBuilt, browserDemoRequested)
+	if runtime.GOOS == "js" && !opts.Demo && !opts.BrowserStandalone && os.Getenv("AMDL_WASM_CONSOLE") == "1" {
 		opts.BrowserConsole = true
 	}
 	return opts
 }
 
 func resolveBrowserOptions(opts Options, goos string, readRemote func() string) Options {
+	return resolveBrowserOptionsWithStandalone(opts, goos, readRemote, false, nil)
+}
+
+func resolveBrowserOptionsWithStandalone(opts Options, goos string, readRemote func() string, standaloneBuilt bool, demoRequested func() bool) Options {
 	if goos != "js" || opts.Demo || opts.Remote != "" {
 		return opts
 	}
@@ -121,6 +135,10 @@ func resolveBrowserOptions(opts Options, goos string, readRemote func() string) 
 			opts.Remote = remote
 			return opts
 		}
+	}
+	if standaloneBuilt && (demoRequested == nil || !demoRequested()) {
+		opts.BrowserStandalone = true
+		return opts
 	}
 	opts.Demo = true
 	return opts

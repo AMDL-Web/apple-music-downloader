@@ -46,7 +46,7 @@ type Options struct {
 func Open(path string) (*Store, error) { return OpenWith(path, Options{}) }
 
 func writerDSN(path string) (dsn, backupPath string, err error) {
-	const baseParams = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)"
+	const baseParams = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)" + extraWriterDSNParams
 	if path == "" {
 		return "file:?" + baseParams, "", nil
 	}
@@ -58,11 +58,15 @@ func writerDSN(path string) (dsn, backupPath string, err error) {
 		return sqliteFileURI(filepath.ToSlash(abs), baseParams), path, nil
 	}
 	file, params, hasQuery := strings.Cut(path, "?")
+	backupPath = file
+	if !supportsWALReaders && !strings.HasPrefix(file, "file:") && file != ":memory:" {
+		file = "file:" + filepath.ToSlash(file)
+	}
 	dsn = file + "?" + baseParams
 	if hasQuery && params != "" {
 		dsn += "&" + params
 	}
-	return dsn, file, nil
+	return dsn, backupPath, nil
 }
 
 // OpenWith opens (creating if needed) the database at path and applies every

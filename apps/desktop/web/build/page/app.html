@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <meta name="referrer" content="no-referrer">
+    <meta name="amdl-wasm" content="{{WASM_FILE}}">
+    <meta name="amdl-wasm-size" content="{{WASM_GZIP_BYTES}}">
+    <meta name="amdl-pcm-worklet" content="{{WORKLET_JS_FILE}}">
+    <meta name="amdl-wisp-url" content="{{WISP_URL}}">
+    <title>AMDL — Browser App</title>
+    <link rel="icon" href="{{ICON_FILE}}">
+    <link rel="stylesheet" href="{{BOOT_CSS_FILE}}">
+    <style>
+      .fs-dock {
+        position: fixed;
+        top: 12px;
+        right: 16px;
+        z-index: 2147483640;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 999px;
+        background: color-mix(in srgb, canvas 84%, transparent);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid color-mix(in srgb, canvastext 14%, transparent);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+        font: 500 12px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: canvastext;
+      }
+      .fs-dock[hidden] { display: none; }
+      .fs-dock button {
+        appearance: none;
+        border: 0;
+        border-radius: 999px;
+        padding: 6px 10px;
+        background: color-mix(in srgb, canvastext 8%, transparent);
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .fs-dock button:hover {
+        background: color-mix(in srgb, canvastext 14%, transparent);
+      }
+      .fs-dock button[data-primary="1"] {
+        background: #fa233b;
+        color: #fff;
+      }
+      .fs-dock button[data-primary="1"]:hover {
+        background: #e11d34;
+      }
+      .fs-dock-status {
+        padding: 0 6px;
+        opacity: 0.78;
+        max-width: 180px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="boot" class="boot" role="status" aria-live="polite">
+      <svg class="spinner" viewBox="0 0 24 24" aria-hidden="true">
+        <g transform="translate(12 12)">
+          <line y1="-5.5" y2="-10" opacity="1.00" transform="rotate(0)" />
+          <line y1="-5.5" y2="-10" opacity="0.92" transform="rotate(-30)" />
+          <line y1="-5.5" y2="-10" opacity="0.84" transform="rotate(-60)" />
+          <line y1="-5.5" y2="-10" opacity="0.76" transform="rotate(-90)" />
+          <line y1="-5.5" y2="-10" opacity="0.68" transform="rotate(-120)" />
+          <line y1="-5.5" y2="-10" opacity="0.60" transform="rotate(-150)" />
+          <line y1="-5.5" y2="-10" opacity="0.52" transform="rotate(-180)" />
+          <line y1="-5.5" y2="-10" opacity="0.44" transform="rotate(-210)" />
+          <line y1="-5.5" y2="-10" opacity="0.36" transform="rotate(-240)" />
+          <line y1="-5.5" y2="-10" opacity="0.28" transform="rotate(-270)" />
+          <line y1="-5.5" y2="-10" opacity="0.20" transform="rotate(-300)" />
+          <line y1="-5.5" y2="-10" opacity="0.20" transform="rotate(-330)" />
+        </g>
+      </svg>
+      <p id="boot-title" class="boot-title">Loading AMDL</p>
+      <div id="boot-track" class="boot-track" aria-hidden="true">
+        <div id="boot-fill" class="boot-fill"></div>
+      </div>
+      <p id="boot-detail" class="boot-detail"></p>
+      <p id="boot-error" class="boot-error" hidden></p>
+    </div>
+    <div id="fs-dock" class="fs-dock" hidden>
+      <span id="fs-status" class="fs-dock-status"></span>
+      <button id="fs-pick" type="button" hidden>Music folder…</button>
+      <button id="fs-export" type="button" data-primary="1" hidden>Save files</button>
+    </div>
+    <script src="{{BROWSER_FS_FILE}}"></script>
+    <script src="{{LOADER_FILE}}"></script>
+    <script src="{{BOOT_JS_FILE}}"></script>
+  </body>
+</html>

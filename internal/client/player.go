@@ -2,8 +2,11 @@ package client
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
@@ -105,6 +108,56 @@ func (c *Client) ResolvePlayer(ctx context.Context, req PlayerResolveRequest) (P
 	var out PlayerResolveResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/player/resolve", nil, req, &out, http.StatusOK)
 	return out, err
+}
+
+// BaseURL returns the normalized base URL configured for this client.
+func (c *Client) BaseURL() string {
+	return c.base
+}
+
+// FetchPlayerBytes reads a player audio or proxy endpoint using the client's
+// underlying HTTP transport (including in-process browser transports), returning
+// the response body, total resource length (when reported via Content-Range or
+// Content-Length), and Content-Type.
+func (c *Client) FetchPlayerBytes(ctx context.Context, rawURL, rangeHeader string) ([]byte, int64, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.PlayerStreamURL(rawURL), nil)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	hc := c.stream
+	if hc == nil {
+		hc = c.api
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, 0, "", fmt.Errorf("http %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	var total int64
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		if _, after, ok := strings.Cut(cr, "/"); ok {
+			total, _ = strconv.ParseInt(strings.TrimSpace(after), 10, 64)
+		}
+	}
+	if total <= 0 {
+		if cl := resp.Header.Get("Content-Length"); cl != "" {
+			total, _ = strconv.ParseInt(strings.TrimSpace(cl), 10, 64)
+		}
+	}
+	if total <= 0 {
+		total = int64(len(data))
+	}
+	return data, total, resp.Header.Get("Content-Type"), nil
 }
 
 // PlayerStreamURL turns a server-returned stream or proxy path into a full URL

@@ -13,6 +13,7 @@ import (
 const DriverName = "sqlite"
 
 const supportsWALReaders = true
+const extraWriterDSNParams = ""
 
 func isUniqueConstraintErr(err error) bool {
 	var sqliteErr *sqlite.Error

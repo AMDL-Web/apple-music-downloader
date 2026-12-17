@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"syscall/js"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
@@ -32,6 +33,7 @@ type playerHost struct {
 	session           *webSession
 	off               func()
 	deviceUnavailable bool
+	blobURLs          [2]string
 	historyCancel     context.CancelFunc
 	historyCh         chan webActivityItem
 }
@@ -156,6 +158,7 @@ func (a *App) stopPlayback() {
 	if a.player.engine != nil {
 		a.player.engine.StopAll()
 	}
+	a.revokeAllPlayerBlobURLs()
 	if a.player.off != nil {
 		a.player.off()
 		a.player.off = nil
@@ -394,6 +397,38 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	}()
 }
 
+func isInProcClient(c *client.Client) bool {
+	return c != nil && strings.HasPrefix(c.BaseURL(), "http://amdl.browser")
+}
+
+func (a *App) setPlayerBlobURL(slot int, url string) {
+	if slot < 0 || slot >= len(a.player.blobURLs) {
+		return
+	}
+	if old := a.player.blobURLs[slot]; old != "" {
+		js.Global().Get("URL").Call("revokeObjectURL", old)
+	}
+	a.player.blobURLs[slot] = url
+}
+
+func (a *App) revokeAllPlayerBlobURLs() {
+	for i := range a.player.blobURLs {
+		a.setPlayerBlobURL(i, "")
+	}
+}
+
+func createBrowserBlobURL(data []byte, contentType string) string {
+	u8 := js.Global().Get("Uint8Array").New(len(data))
+	js.CopyBytesToJS(u8, data)
+	parts := js.Global().Get("Array").New(u8)
+	opts := js.Global().Get("Object").New()
+	if contentType != "" {
+		opts.Set("type", contentType)
+	}
+	blob := js.Global().Get("Blob").New(parts, opts)
+	return js.Global().Get("URL").Call("createObjectURL", blob).String()
+}
+
 func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, startSec float64, autoplay bool) {
 	c := a.store.Client()
 	if c == nil || a.player.engine == nil {
@@ -421,6 +456,47 @@ func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, 
 		return
 	}
 
+	if isInProcClient(c) {
+		slot := s.activeSlot
+		streamCtx, cancel := context.WithCancel(s.ctx)
+		s.streamCancel = cancel
+		vol := a.playerVolume()
+		go func() {
+			data, _, ct, err := c.FetchPlayerBytes(streamCtx, res.StreamURL, "")
+			if err != nil {
+				if streamCtx.Err() == nil {
+					a.postNoSync(func() {
+						if a.player.session != s || s.activeSlot != slot || a.quitting {
+							return
+						}
+						s.loading = false
+						s.playing = false
+						s.failure = "play"
+						a.pushWebPlayerStatus(false)
+					})
+				}
+				return
+			}
+			if ct == "" {
+				ct = res.ContentType
+			}
+			a.postNoSync(func() {
+				if a.player.session != s || s.activeSlot != slot || streamCtx.Err() != nil || a.quitting {
+					return
+				}
+				blobURL := createBrowserBlobURL(data, ct)
+				a.setPlayerBlobURL(slot, blobURL)
+				s.activeGen = a.player.engine.Load(slot, blobURL, vol, gain, autoplay)
+				if startSec > 0 {
+					a.player.engine.SeekMedia(slot, startSec)
+				}
+				a.pushWebPlayerStatus(false)
+			})
+		}()
+		a.pushWebPlayerStatus(false)
+		return
+	}
+
 	u := c.PlayerStreamURL(res.StreamURL)
 	s.activeGen = a.player.engine.Load(s.activeSlot, u, a.playerVolume(), gain, autoplay)
 	if startSec > 0 {
@@ -443,13 +519,20 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 	go func() {
 		var err error
 		if res.Mode == "direct" {
-			var proxyBase func(string) string
+			var fallbackFetch fallbackBytesFetcher
 			if res.ProxyURL != "" {
-				proxyBase = func(targetURL string) string {
-					return c.PlayerProxyURL(res.ProxyURL, targetURL)
+				if isInProcClient(c) {
+					fallbackFetch = func(fctx context.Context, targetURL, rangeHeader string) ([]byte, error) {
+						data, _, _, ferr := c.FetchPlayerBytes(fctx, c.PlayerProxyURL(res.ProxyURL, targetURL), rangeHeader)
+						return data, ferr
+					}
+				} else {
+					fallbackFetch = func(fctx context.Context, targetURL, rangeHeader string) ([]byte, error) {
+						return doSingleFetch(fctx, c.PlayerProxyURL(res.ProxyURL, targetURL), rangeHeader, false)
+					}
 				}
 			}
-			err = streamDirectTrack(ctx, engine, slot, gen, res, proxyBase, startSec, directStreamCallbacks{
+			err = streamDirectTrack(ctx, engine, slot, gen, res, fallbackFetch, startSec, directStreamCallbacks{
 				onLoudness: func(gainDB, peak float64) {
 					a.postNoSync(func() {
 						if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
@@ -478,8 +561,12 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 				},
 			})
 		} else {
-			audioURL := c.PlayerStreamURL(res.StreamURL)
-			err = streamLocalALAC(ctx, engine, slot, gen, audioURL, startSec)
+			if isInProcClient(c) {
+				err = streamLocalALACWithFetcher(ctx, engine, slot, gen, res.StreamURL, startSec, c.FetchPlayerBytes)
+			} else {
+				audioURL := c.PlayerStreamURL(res.StreamURL)
+				err = streamLocalALAC(ctx, engine, slot, gen, audioURL, startSec)
+			}
 		}
 		if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			a.postNoSync(func() {

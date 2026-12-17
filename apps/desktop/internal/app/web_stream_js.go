@@ -28,15 +28,19 @@ const (
 	pcmBackpressurePoll   = 50 * time.Millisecond
 )
 
+type fallbackBytesFetcher func(ctx context.Context, targetURL, rangeHeader string) ([]byte, error)
+
+type rangeBytesFetcher func(ctx context.Context, rawURL, rangeHeader string) ([]byte, int64, string, error)
+
 // fetchBrowserBytes fetches a byte range (or full URL) directly from the
-// browser via fetch(). When fallbackURL is non-empty and the direct CORS fetch
-// fails, it falls back transparently to the server's allowlisted proxy URL.
-func fetchBrowserBytes(ctx context.Context, rawURL, rangeHeader, fallbackURL string) ([]byte, error) {
+// browser via fetch(). When fallback is non-nil and the direct CORS fetch
+// fails, it falls back transparently to the server's allowlisted proxy.
+func fetchBrowserBytes(ctx context.Context, rawURL, rangeHeader string, fallback fallbackBytesFetcher) ([]byte, error) {
 	data, err := doSingleFetch(ctx, rawURL, rangeHeader, true)
-	if err == nil || ctx.Err() != nil || fallbackURL == "" {
+	if err == nil || ctx.Err() != nil || fallback == nil {
 		return data, err
 	}
-	return doSingleFetch(ctx, fallbackURL, rangeHeader, false)
+	return fallback(ctx, rawURL, rangeHeader)
 }
 
 func doSingleFetch(ctx context.Context, rawURL, rangeHeader string, directCORS bool) ([]byte, error) {
@@ -139,7 +143,7 @@ func doSingleFetch(ctx context.Context, rawURL, rangeHeader string, directCORS b
 type directSegmentReader struct {
 	ctx       context.Context
 	res       client.PlayerResolveResponse
-	proxyBase func(targetURL string) string
+	fallback  fallbackBytesFetcher
 	initBytes []byte
 	nextSeg   int
 	cur       []byte
@@ -172,11 +176,7 @@ func (r *directSegmentReader) Read(p []byte) (int, error) {
 			segURL = r.res.MediaURL
 		}
 		rng := segmentByteRangeHeader(seg.Offset, seg.Length)
-		fallback := ""
-		if r.proxyBase != nil && r.res.ProxyURL != "" {
-			fallback = r.proxyBase(segURL)
-		}
-		data, err := fetchBrowserBytes(r.ctx, segURL, rng, fallback)
+		data, err := fetchBrowserBytes(r.ctx, segURL, rng, r.fallback)
 		if err != nil {
 			return 0, err
 		}
@@ -202,7 +202,7 @@ func streamDirectTrack(
 	slot int,
 	gen uint64,
 	res client.PlayerResolveResponse,
-	proxyBase func(targetURL string) string,
+	fallback fallbackBytesFetcher,
 	startSec float64,
 	cb directStreamCallbacks,
 ) error {
@@ -219,11 +219,7 @@ func streamDirectTrack(
 	if res.InitRange != nil && res.InitRange.Length > 0 {
 		initRange = segmentByteRangeHeader(res.InitRange.Offset, res.InitRange.Length)
 	}
-	fallbackInit := ""
-	if proxyBase != nil && res.ProxyURL != "" {
-		fallbackInit = proxyBase(initURL)
-	}
-	initBytes, err := fetchBrowserBytes(ctx, initURL, initRange, fallbackInit)
+	initBytes, err := fetchBrowserBytes(ctx, initURL, initRange, fallback)
 	if err != nil {
 		return err
 	}
@@ -310,7 +306,7 @@ func streamDirectTrack(
 	segReader := &directSegmentReader{
 		ctx:       ctx,
 		res:       res,
-		proxyBase: proxyBase,
+		fallback:  fallback,
 		initBytes: initBytes,
 		nextSeg:   startSegIdx,
 		onPause:   waitBackpressure,
@@ -720,12 +716,27 @@ func aacCodecInfoFromEntry(entry *mp4ff.AudioSampleEntryBox) (desc []byte, codec
 // using chunked read-ahead so mp4ff can parse local M4A moov/stbl and stream
 // ALAC samples on non-Safari browsers without server-side transcoding.
 type httpRangeReadSeeker struct {
-	ctx    context.Context
-	url    string
-	size   int64
-	pos    int64
-	bufOff int64
-	buf    []byte
+	ctx     context.Context
+	url     string
+	fetcher rangeBytesFetcher
+	size    int64
+	pos     int64
+	bufOff  int64
+	buf     []byte
+}
+
+func newHTTPRangeReadSeekerWithFetcher(ctx context.Context, rawURL string, fetcher rangeBytesFetcher) (*httpRangeReadSeeker, error) {
+	if fetcher != nil {
+		data, total, _, err := fetcher(ctx, rawURL, "bytes=0-65535")
+		if err != nil {
+			return nil, err
+		}
+		if total <= 0 {
+			total = int64(len(data))
+		}
+		return &httpRangeReadSeeker{ctx: ctx, url: rawURL, fetcher: fetcher, size: total, bufOff: 0, buf: data}, nil
+	}
+	return newHTTPRangeReadSeeker(ctx, rawURL)
 }
 
 func newHTTPRangeReadSeeker(ctx context.Context, rawURL string) (*httpRangeReadSeeker, error) {
@@ -842,7 +853,15 @@ func (r *httpRangeReadSeeker) Read(p []byte) (int, error) {
 		const chunkSize = 256 << 10
 		end := min(r.size-1, r.pos+chunkSize-1)
 		rng := fmt.Sprintf("bytes=%d-%d", r.pos, end)
-		data, err := doSingleFetch(r.ctx, r.url, rng, false)
+		var (
+			data []byte
+			err  error
+		)
+		if r.fetcher != nil {
+			data, _, _, err = r.fetcher(r.ctx, r.url, rng)
+		} else {
+			data, err = doSingleFetch(r.ctx, r.url, rng, false)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -861,7 +880,11 @@ func (r *httpRangeReadSeeker) Read(p []byte) (int, error) {
 // browsers by reading sample tables and packets via HTTP 206 Range and decoding
 // ALAC directly in Go Wasm via amcore-hiro-go/mp4.ALACDecoder.
 func streamLocalALAC(ctx context.Context, engine *webAudioEngine, slot int, gen uint64, audioURL string, startSec float64) error {
-	rs, err := newHTTPRangeReadSeeker(ctx, audioURL)
+	return streamLocalALACWithFetcher(ctx, engine, slot, gen, audioURL, startSec, nil)
+}
+
+func streamLocalALACWithFetcher(ctx context.Context, engine *webAudioEngine, slot int, gen uint64, audioURL string, startSec float64, fetcher rangeBytesFetcher) error {
+	rs, err := newHTTPRangeReadSeekerWithFetcher(ctx, audioURL, fetcher)
 	if err != nil {
 		return err
 	}
