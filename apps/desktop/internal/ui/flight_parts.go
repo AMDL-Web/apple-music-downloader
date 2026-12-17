@@ -2,6 +2,7 @@ package ui
 
 import (
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -68,7 +69,7 @@ func (a *App) flyPanel(el ui.Element) {
 			}
 			t := f.travel()
 			y := flightRise * (1 - t)
-			if dst := el.LayoutBounds(); f.edgeOK && dst.H > 0 {
+			if dst := el.LayoutBounds(); dst.H > 0 && f.tracksEdge(dst.Y) {
 				y = lerp(f.edge, dst.Y, t) - dst.Y
 			}
 			return style.Transform{Y: y}
@@ -90,6 +91,13 @@ func (a *App) flyQueueToolbar(el ui.Element) {
 	}))
 }
 
+func (f *flight) tracksEdge(dstY float32) bool {
+	if f.under != ScreenQueue || !f.edgeOK {
+		return false
+	}
+	return strings.HasPrefix(f.from, "hero:") || f.edge >= dstY-48
+}
+
 func (f *flight) blendQueue() bool {
 	return f.under == ScreenQueue && !f.still && !f.grow
 }
@@ -107,7 +115,7 @@ func (f *flight) rowsShown() float32 {
 	if f.blendQueue() {
 		return smoothstep(.28, .82, f.cross())
 	}
-	return unit(2*f.cross() - 1)
+	return smoothstep(.5, 1, f.cross())
 }
 
 // flightBlurRadius returns the blur radius for a fading flight element at
