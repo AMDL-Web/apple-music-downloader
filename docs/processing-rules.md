@@ -75,8 +75,9 @@ Choose **Set value → Named tag**, enter `ROONTRACKTAG` and set the value to
    for private metadata before sharing a file.
 
 The [agent guide](processing-rules-ai.md) lists all field names and includes
-a working example. Use the [JSON Schema](processing-rules.schema.json) for
-editor hints. Use [`amdl rules check`](cli.md#checking-processing-rules) for
+a working example; see [processing-rules-examples.md](processing-rules-examples.md)
+for additional verified single-rule and multi-rule bundle recipes. Use the
+[JSON Schema](processing-rules.schema.json) for editor hints. Use [`amdl rules check`](cli.md#checking-processing-rules) for
 offline validation and executable assertions. Each test runs only the
 document against its own input. To check a particular local layout, include
 `library_path_format` and `disabled_tags` in that input. No user settings
