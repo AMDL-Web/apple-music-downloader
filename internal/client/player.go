@@ -77,17 +77,27 @@ type PlayerSongCredits struct {
 	AlbumName  string `json:"album_name,omitempty"`
 }
 
+// PlayerActivityContainer identifies the Apple Music container a song is played
+// from (album, playlist, station, or artist).
+type PlayerActivityContainer struct {
+	Kind      string `json:"kind"`
+	ID        string `json:"id,omitempty"`
+	CatalogID string `json:"catalog_id,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
 // PlayerActivityEvent is a discrete playback history event reported when opted in.
 type PlayerActivityEvent struct {
-	Kind       string `json:"kind"`
-	SongID     string `json:"song_id"`
-	PositionMS int64  `json:"position_ms,omitempty"`
-	FromMS     int64  `json:"from_ms,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitempty"`
-	Reason     int    `json:"reason,omitempty"`
-	Repeat     int    `json:"repeat,omitempty"`
-	Shuffle    bool   `json:"shuffle,omitempty"`
-	Resumed    bool   `json:"resumed,omitempty"`
+	Kind       string                   `json:"kind"`
+	SongID     string                   `json:"song_id"`
+	PositionMS int64                    `json:"position_ms,omitempty"`
+	FromMS     int64                    `json:"from_ms,omitempty"`
+	DurationMS int64                    `json:"duration_ms,omitempty"`
+	Reason     int                      `json:"reason,omitempty"`
+	Repeat     int                      `json:"repeat,omitempty"`
+	Shuffle    bool                     `json:"shuffle,omitempty"`
+	Resumed    bool                     `json:"resumed,omitempty"`
+	Container  *PlayerActivityContainer `json:"container,omitempty"`
 }
 
 // ResolvePlayer resolves a song via the server control plane.

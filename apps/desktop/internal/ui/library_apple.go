@@ -1054,7 +1054,7 @@ func (a *App) openApplePlaylist(it domain.AppleLibraryItem) {
 	if !ok {
 		h = client.SearchHit{Type: "playlist", ID: it.ID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, TrackCount: it.TrackCount}
 	}
-	a.openAlbumFrom(h, store.PageSource{Playlist: it.ID, Account: a.Store.Library.AppleAccount})
+	a.openAlbumFrom(h, store.PageSource{Playlist: it.ID, Account: a.Store.Library.AppleAccount, Version: it.VersionHash})
 }
 
 // appleHit is the search hit an Apple album or playlist with a catalog page

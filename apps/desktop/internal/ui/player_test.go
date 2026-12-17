@@ -983,3 +983,106 @@ func TestPlaybackSelectedToolRetainsContrastUnderPointer(t *testing.T) {
 		t.Fatalf("selected button lost its light background under the dark icon: %v", px)
 	}
 }
+
+func TestPlaybackQueueOriginsMatchRingo(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := searchApp(t)
+	p := NewPlayback(true)
+	p.Available.Set(true)
+	a.Player = p
+	var gotQ []listening.Track
+	var gotStart listening.Start
+	p.Play = func(q []listening.Track, s listening.Start) {
+		gotQ, gotStart = q, s
+		p.Begin(q, s)
+	}
+
+	// 1. Catalog album page.
+	page := &a.Store.Search.Album
+	page.ID = "1858184006"
+	page.Hit = client.SearchHit{Type: "album", ID: "1858184006", Name: "Moonshot"}
+	page.From = store.PageSource{}
+	page.Album = client.Album{ID: "1858184006", Title: "Moonshot", Tracks: []client.AlbumTrack{
+		{ID: "1858184301", Name: "Track 1"},
+		{ID: "1858184309", Name: "Track 2"},
+	}}
+	a.playAlbum(1)
+	wantAlbum := listening.Origin{Kind: listening.OriginAlbum, ID: "1858184006"}
+	if gotStart.Origin != wantAlbum || len(gotQ) != 2 || gotQ[0].Origin != wantAlbum || gotQ[1].Origin != wantAlbum {
+		t.Fatalf("catalog album origin = start:%+v q:%+v, want %+v", gotStart.Origin, gotQ, wantAlbum)
+	}
+
+	// Retry after an account failure keeps the container origin.
+	p.Update(listening.Status{ID: "1858184309", Index: 1, Failure: "account"})
+	gotStart = listening.Start{}
+	p.Resume()
+	if gotStart.Origin != wantAlbum || gotStart.Index != 1 {
+		t.Fatalf("retry lost origin: %+v", gotStart)
+	}
+
+	// 2. Catalog playlist page.
+	page.ID = "pl.123"
+	page.Hit = client.SearchHit{Type: "playlist", ID: "pl.123", Name: "Essentials"}
+	page.From = store.PageSource{}
+	page.Album = client.Album{ID: "pl.123", Title: "Essentials", Tracks: []client.AlbumTrack{{ID: "201", Name: "One"}}}
+	a.playAlbum(0)
+	wantCatPL := listening.Origin{Kind: listening.OriginPlaylist, ID: "pl.123"}
+	if gotStart.Origin != wantCatPL {
+		t.Fatalf("catalog playlist origin = %+v, want %+v", gotStart.Origin, wantCatPL)
+	}
+
+	// 3. Apple library playlist paired with a catalog playlist and version hash.
+	page.ID = "pl.123"
+	page.Hit = client.SearchHit{Type: "playlist", ID: "pl.123", Name: "Subscribed"}
+	page.From = store.PageSource{Playlist: "p.lib1", Version: "vh1"}
+	page.Album = client.Album{ID: "pl.123", Title: "Subscribed", Tracks: []client.AlbumTrack{{ID: "201", Name: "One"}}}
+	a.playAlbum(0)
+	wantPairedPL := listening.Origin{Kind: listening.OriginPlaylist, ID: "p.lib1", CatalogID: "pl.123", Version: "vh1"}
+	if gotStart.Origin != wantPairedPL {
+		t.Fatalf("paired library playlist origin = %+v, want %+v", gotStart.Origin, wantPairedPL)
+	}
+
+	// 4. Library-only playlist (page.ID == page.From.Playlist).
+	page.ID = "p.own1"
+	page.Hit = client.SearchHit{Type: "playlist", ID: "p.own1", Name: "My Mix"}
+	page.From = store.PageSource{Playlist: "p.own1"}
+	page.Album = client.Album{ID: "p.own1", Title: "My Mix", Tracks: []client.AlbumTrack{{ID: "201", Name: "One"}}}
+	a.playAlbum(0)
+	wantOwnPL := listening.Origin{Kind: listening.OriginPlaylist, ID: "p.own1"}
+	if gotStart.Origin != wantOwnPL {
+		t.Fatalf("library-only playlist origin = %+v, want %+v", gotStart.Origin, wantOwnPL)
+	}
+
+	// 5. Job detail origins: album, playlist, station, and single-song.
+	for _, tc := range []struct {
+		name string
+		job  store.Job
+		want listening.Origin
+	}{
+		{
+			name: "album job",
+			job:  store.Job{Job: domain.Job{ID: "j-alb", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "1858184006"}},
+			want: listening.Origin{Kind: listening.OriginAlbum, ID: "1858184006"},
+		},
+		{
+			name: "playlist job",
+			job:  store.Job{Job: domain.Job{ID: "j-pl", Type: "playlist", ResourceKind: domain.ResourcePlaylist, ResourceID: "pl.999"}},
+			want: listening.Origin{Kind: listening.OriginPlaylist, ID: "pl.999"},
+		},
+		{
+			name: "station job",
+			job:  store.Job{Job: domain.Job{ID: "j-st", Type: "station", Input: "https://music.apple.com/us/station/chill/ra.985484166"}},
+			want: listening.Origin{Kind: listening.OriginStation, ID: "ra.985484166"},
+		},
+		{
+			name: "single song job",
+			job:  store.Job{Job: domain.Job{ID: "j-song", Type: "song", ResourceKind: domain.ResourceAlbum, ResourceID: "1858184006"}},
+			want: listening.Origin{},
+		},
+	} {
+		if got := jobOrigin(&tc.job); got != tc.want {
+			t.Errorf("%s: jobOrigin = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}

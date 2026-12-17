@@ -7,11 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
+	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
 )
 
@@ -184,5 +188,81 @@ func TestRemoteBridgeNormalizesLocalFLACStreamType(t *testing.T) {
 	}
 	if audioResp.StatusCode != http.StatusOK || string(body) != fakeFLAC || audioResp.Header.Get("Content-Type") != "audio/flac" {
 		t.Fatalf("unexpected remote FLAC audio stream: status=%d ct=%q body=%q", audioResp.StatusCode, audioResp.Header.Get("Content-Type"), string(body))
+	}
+}
+
+func TestRemoteActivityForwardsContainerInOrderAndDrainsOnExit(t *testing.T) {
+	t.Parallel()
+	var (
+		mu     sync.Mutex
+		posted []client.PlayerActivityEvent
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/player/activity":
+			if r.Method == http.MethodPost {
+				var ev client.PlayerActivityEvent
+				if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+					t.Errorf("decode activity: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				posted = append(posted, ev)
+				mu.Unlock()
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.NewWith(srv.URL, srv.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l Library
+	detach := l.AttachRemote(c)
+	defer detach()
+	l.SetListeningHistory(true)
+
+	l.mu.Lock()
+	rb := l.remote
+	l.mu.Unlock()
+
+	// Orphan seek before any start is ignored.
+	l.recordRemoteActivity(rb, playeripc.Activity{Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second})
+	l.recordRemoteActivity(rb, playeripc.Activity{
+		Kind: "start", ID: "123", Duration: time.Minute,
+		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
+	})
+	l.recordRemoteActivity(rb, playeripc.Activity{
+		Kind: "seek", ID: "123", From: time.Second, Position: 5 * time.Second, Duration: time.Minute,
+		Origin: Origin{Kind: OriginAlbum, ID: "1858184006"},
+	})
+	playerDone := make(chan struct{})
+	go func() {
+		defer close(playerDone)
+		l.recordRemoteActivity(rb, playeripc.Activity{
+			Kind: "end", ID: "123", Position: 10 * time.Second, Duration: time.Minute, Reason: activity.EndExited,
+		})
+	}()
+	l.FinishHistory(t.Context(), playerDone)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posted) != 3 {
+		t.Fatalf("posted %d events, want 3: %+v", len(posted), posted)
+	}
+	if posted[0].Kind != "start" || posted[1].Kind != "seek" || posted[2].Kind != "end" {
+		t.Fatalf("unexpected remote activity order: %+v", posted)
+	}
+	wantC := client.PlayerActivityContainer{Kind: "album", ID: "1858184006"}
+	if posted[0].Container == nil || *posted[0].Container != wantC {
+		t.Fatalf("start container = %+v, want %+v", posted[0].Container, wantC)
+	}
+	if posted[1].Container != nil || posted[2].Container != nil {
+		t.Fatalf("non-start events should omit container: %+v", posted)
 	}
 }
