@@ -59,6 +59,9 @@ type Deps struct {
 	Console http.Handler
 	// WASMConsole manages and serves the optional Beta WASM console under /wasm/.
 	WASMConsole WASMConsoleService
+	// FontPack manages and serves the optional same-origin WOFF2 UI font pack
+	// under /wasm/fonts/.
+	FontPack FontPackService
 	// Hooks writes hooks.yaml for the hook routes that change it; nil
 	// answers them 503 feature_unavailable.
 	Hooks HooksService
@@ -108,6 +111,7 @@ type Server struct {
 	tokens            *usertoken.Provider
 	console           http.Handler
 	wasmConsole       WASMConsoleService
+	fontPack          FontPackService
 	artistCache       *discographyCache
 	hooks             HooksService
 	rules             RulesService
@@ -172,7 +176,7 @@ func New(deps Deps) (*Server, error) {
 		logger: deps.Logger, logSystem: deps.Logging,
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
-		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, hooks: deps.Hooks, rules: deps.Rules,
+		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, fontPack: deps.FontPack, hooks: deps.Hooks, rules: deps.Rules,
 		restart:         deps.Restart,
 		upgrades:        deps.Upgrades,
 		player:          deps.Player,
@@ -227,6 +231,9 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/system/upgrades/{tool_id}/dismiss", h(s.dismissUpgrade)},
 		{http.MethodGet, "/api/v1/system/wasm", h(s.wasmConsoleStatus)},
 		{http.MethodPost, "/api/v1/system/wasm/install", h(s.installWASMConsole)},
+		{http.MethodGet, "/api/v1/system/fonts", h(s.fontPackStatus)},
+		{http.MethodPost, "/api/v1/system/fonts/install", h(s.installFontPack)},
+		{http.MethodDelete, "/api/v1/system/fonts", h(s.uninstallFontPack)},
 		{http.MethodGet, "/api/v1/themes", h(s.listThemes)},
 		{http.MethodPut, "/api/v1/themes/active", h(s.setActiveTheme)},
 		{http.MethodPost, "/api/v1/themes/assets", h(s.uploadThemeAsset)},
@@ -341,6 +348,11 @@ func (s *Server) routes() []route {
 		table = append(table,
 			route{http.MethodGet, "/wasm", h(redirectWASMRoot)},
 			route{http.MethodGet, "/wasm/", http.StripPrefix("/wasm", s.wasmConsole.Handler())},
+		)
+	}
+	if s.fontPack != nil {
+		table = append(table,
+			route{http.MethodGet, "/wasm/fonts/", http.StripPrefix("/wasm/fonts", s.fontPack.Handler())},
 		)
 	}
 	return table
