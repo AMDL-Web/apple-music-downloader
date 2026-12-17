@@ -62,63 +62,53 @@ func (l heroLayout) titleFor(title string) float32 {
 // titleHeightBudget returns the vertical room available for the title inside
 // l.cover after accounting for the platform's actual shaped heights of the
 // kicker, artist/tag row, stats band, and album progress bar.
-func (l heroLayout) titleHeightBudget(artist string) float32 {
-	kickerH := ui.ShapeText("ALBUM", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Height
+func (l heroLayout) titleHeightBudget(c *ui.Context, artist string) float32 {
+	kickerH := c.ShapeText("ALBUM", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Height
 	artistSample := artist
 	if artistSample == "" {
 		artistSample = "A"
 	}
-	artistH := max(float32(24), ui.ShapeText(artistSample, style.Of(style.FontSize(heroArtist), style.SingleLine(true)), 0).Height)
+	artistH := max(float32(24), c.ShapeText(artistSample, style.Of(style.FontSize(heroArtist), style.SingleLine(true)), 0).Height)
 	statSize := float32(22)
 	if l.compact {
 		statSize = 18
 	}
-	statValH := ui.ShapeText("0:05", style.Of(metaStyle(statSize), style.FontWeight(600), style.SingleLine(true)), 0).Height
-	progTextH := ui.ShapeText("40 / 40", style.Of(metaStyle(12), style.SingleLine(true)), 0).Height
+	statValH := c.ShapeText("0:05", style.Of(metaStyle(statSize), style.FontWeight(600), style.SingleLine(true)), 0).Height
+	progTextH := c.ShapeText("40 / 40", style.Of(metaStyle(12), style.SingleLine(true)), 0).Height
 	bandH := (kickerH + 2 + statValH) + 12 + (8 + 5 + progTextH)
 	fixedH := kickerH + heroTopGap + heroTopGap + artistH + heroColGap + bandH
 	return l.cover - fixedH
 }
 
-// fitTitleHeight scales s down only when the platform's actual shaped height
-// for title (up to 2 lines) would push the hero column taller than l.cover.
-func (l heroLayout) fitTitleHeight(title, artist string, s float32) float32 {
-	budget := l.titleHeightBudget(artist)
-	if budget <= 0 || l.width <= 0 {
-		return s
+// titleSize measures in the same window and font as the painted title.
+// Reuse the final wrap instead of shaping it again on the click that
+// opens this page. Only shrink to fit the actual two-line height budget.
+func (l heroLayout) titleSize(c *ui.Context, title, artist string) (float32, string) {
+	size := l.titleFor(title)
+	if c.ShapeText(title, displayStyleFor(title, size), 0).Width > l.width {
+		size = min(size, l.title2)
 	}
+	budget := l.titleHeightBudget(c, artist)
 	minSize := float32(20)
 	if l.compact {
 		minSize = 16
 	}
-	for range 4 {
-		wrapped := titleBreak(title, s, l.width)
-		h := ui.ShapeRichText(
-			[]ui.Span{displaySpan(wrapped, s)},
-			style.Of(displayStyleFor(title, s), style.MaxLines(2), style.Ellipsis("…")),
-			l.width,
-		).Height
-		if h <= budget || s <= minSize {
-			break
+	for i := 0; ; i++ {
+		wrapped := titleBreakWith(c, title, size, l.width)
+		if budget <= 0 || l.width <= 0 || size <= minSize || i == 4 {
+			return size, wrapped
 		}
-		next := max(minSize, s*(budget/h)-0.5)
-		if next >= s-0.25 {
-			next = max(minSize, s-0.5)
+		st := style.Of(displayStyleFor(title, size), style.MaxLines(2), style.Ellipsis("…"))
+		h := c.ShapeText(wrapped, st, l.width).Height
+		if h <= budget {
+			return size, wrapped
 		}
-		s = next
+		next := max(minSize, size*(budget/h)-0.5)
+		if next >= size-0.25 {
+			next = max(minSize, size-0.5)
+		}
+		size = next
 	}
-	return s
-}
-
-// titleSize is the title's size: titleFor's while the title fits one line
-// beside the cover, else title2's, bounded by the platform's actual two-line
-// height budget so the band stays flush with the cover's bottom edge.
-func (l heroLayout) titleSize(title, artist string) float32 {
-	s := l.titleFor(title)
-	if ui.ShapeRichText([]ui.Span{displaySpan(title, s)}, style.Attr{}, 0).Width <= l.width {
-		return l.fitTitleHeight(title, artist, s)
-	}
-	return l.fitTitleHeight(title, artist, min(s, l.title2))
 }
 
 // heroSpec is what one page puts in the head: the cover drawn at the
@@ -193,8 +183,8 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 				ui.DynamicOn(func() titleKey {
 					h := spec()
 					l := layoutFn()
-					size := l.titleSize(h.title, h.artist)
-					return titleKey{raw: h.title, wrapped: titleBreakWith(a.uiCtx(), h.title, size, l.width), size: size}
+					size, wrapped := l.titleSize(a.uiCtx(), h.title, h.artist)
+					return titleKey{raw: h.title, wrapped: wrapped, size: size}
 				}, func(tk titleKey) {
 					titleEl := display(tk.wrapped, tk.size).Key("title:"+tk.raw).Style(style.TextColor(titleCol), style.MaxLines(2), style.Ellipsis("…"))
 					a.restFadeTransition(titleEl)

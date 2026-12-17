@@ -166,6 +166,13 @@ func (a *App) backdrop() {
 			_ = a.sig.revAlbum.Get()
 		}
 		rk := a.rawTokens(c)
+		// A click can land before the first GPU frame. Show the content
+		// at once and let ShowBackdrop ease the light in just as it does
+		// when the album palette arrives late. The feather below only
+		// has work to do once there is light over the ground.
+		if c.PreparingGPU() {
+			return paletteBackdrop(rk, Palette{}, sc == ScreenHome)
+		}
 		b := a.screenBackdrop(rk, sc)
 		if f := &a.fly; f.moving {
 			under := a.Screen
@@ -1018,7 +1025,7 @@ func (a *App) queueScreen(_ bool) {
 			ui.Show(func() bool {
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
-				return !ThemeHasWallpaper(a.activeThemeDef())
+				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef())
 			}, func() {
 				ui.Box().Key("header-ground-feather").Style(
 					style.Position(style.Absolute),
@@ -1676,7 +1683,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 		_ = a.sig.revJobStatus.Get()
 		return curJob().Name()
 	})
-	paintRowHoverFn(row, adaptiveInk.Track.Alpha(0.5), func() float32 {
+	a.paintRowHover(row, adaptiveInk.Track.Alpha(0.5), func() float32 {
 		_ = a.sig.revJobStatus.Get()
 		if curJob().Status == domain.JobRunning {
 			return 3

@@ -463,3 +463,39 @@ func TestQueueFilterCapsulePreservesScrollAcrossEmptyAndAllSwitches(t *testing.T
 		t.Fatalf("Done -> All -> Done lost scroll position: got %.1f, want %.1f", got, doneY)
 	}
 }
+
+// ClickAt moves and presses in the same frame, as touch or a quick pointer
+// can. The page guard takes the pointer next frame. A row that was dark at
+// rest must not be highlighted for just the intervening paint.
+func TestQueueRowDoesNotFlashOnOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _, _ := queueMotionFixture(t)
+	r := queueRowBounds(t, a, "rec:album:alb-done-1")
+	before := cloneRGBAForTest(tt.Image())
+	tt.ClickAt(ui.Point{X: r.X + 41, Y: r.Y + r.H/2})
+	if a.Screen != ScreenAlbum || !a.fly.grow {
+		t.Fatal("did not open the queue row")
+	}
+	x, y := int(r.X+r.W*.47), int(r.Y)
+	if mad, _ := regionMAD(before, tt.Image(), x, x+60, y+5, y+35); mad > 1 {
+		t.Fatalf("the click lit a previously dark row: mean channel change %.2f", mad)
+	}
+}
+
+// The activity log and the queue occupy the same space. Check the amount
+// of text actually visible after the lower panel has covered the queue.
+func TestQueueAndActivityDoNotReadThroughEachOther(t *testing.T) {
+	t.Parallel()
+	for _, out := range []bool{false, true} {
+		f := flight{under: ScreenQueue, out: out}
+		for n := range 101 {
+			f.q = float32(n) / 100
+			queue := f.underShown() * (1 - f.groundShown(false))
+			detail := f.rowsShown(false)
+			if min(queue, detail) > .19 || queue+detail < .19 {
+				t.Fatalf("closing=%v q=%.2f queue=%.2f activity=%.2f", out, f.q, queue, detail)
+			}
+		}
+	}
+}

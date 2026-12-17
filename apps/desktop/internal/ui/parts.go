@@ -566,36 +566,23 @@ func paintHoverBg(el ui.Element, rest, hover, down style.Color, radius float32) 
 	el.Style(attrs...)
 }
 
-// paintRowHover paints a list row's translucent hover highlight in the paint
-// pass, inset past its bottom divider and optional left accent stripe.
-func paintRowHover(row ui.Element, col style.Color, leftInset float32) {
-	hovered := false
-	row.OnHover(func(in bool) {
-		if hovered != in {
-			hovered = in
-			row.Repaint()
-		}
-	})
-	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		if hovered {
-			p.Fill(ui.Rect{X: r.X + leftInset, Y: r.Y, W: max(0, r.W-leftInset), H: max(0, r.H-1)}, col, 0)
-		}
-	})
-}
-
-// paintRowHoverFn is paintRowHover whose left inset tracks reactive state.
-func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) {
-	hovered := false
-	inset := ui.Untrack(leftInset)
-	ui.Effect(func() {
-		next := leftInset()
-		if next != inset {
-			inset = next
-			if hovered {
-				row.Repaint()
+// Keep the last painted hover while the page takes the pointer. A quick
+// tap delivers enter, press and release in one frame. Lighting the row on
+// that enter would flash a stripe just before the page guard clears it.
+func (a *App) paintRowHover(row ui.Element, col style.Color, leftInset func() float32) {
+	var hovered, lit bool
+	var inset float32
+	if leftInset != nil {
+		ui.Effect(func() {
+			next := leftInset()
+			if next != inset {
+				inset = next
+				if lit {
+					row.Repaint()
+				}
 			}
-		}
-	})
+		})
+	}
 	row.OnHover(func(in bool) {
 		if hovered != in {
 			hovered = in
@@ -603,7 +590,10 @@ func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) 
 		}
 	})
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		if hovered {
+		if a.Screen == ScreenQueue && !a.fly.moving {
+			lit = hovered
+		}
+		if lit {
 			p.Fill(ui.Rect{X: r.X + inset, Y: r.Y, W: max(0, r.W-inset), H: max(0, r.H-1)}, col, 0)
 		}
 	})

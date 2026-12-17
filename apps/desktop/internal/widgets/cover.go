@@ -62,9 +62,8 @@ type Cover struct {
 
 // Placement is where a placed cover's picture shows (Cover's Place): X and
 // Y DIPs from its slot's top left corner, at Scale of the slot's size and
-// with corners of Radius, drawn by Effect when that is set. The picture is
-// laid out there rather than moved and scaled, which would make it a
-// transformed drawing (face).
+// with corners of Radius in the final picture. A zero Scale hides the
+// picture until the slot has bounds. Effect sees the unscaled slot.
 type Placement struct {
 	X, Y, Scale, Radius float32
 	Effect              ui.ElementEffect
@@ -349,14 +348,27 @@ func ShowCover(read func() Cover) ui.Element {
 			}
 			return cv.Place(slot)
 		}
+		// Keep the bitmap in a stable slot. Laying it out at its moving
+		// size rounds both edges on every frame, freezing the end of a
+		// spring until the last pixel changes. The uniform pose preserves
+		// fractional motion. The radius is specified in screen DIPs.
 		face := showCoverFace(read, func() (float32, float32) {
 			cv := read()
 			p := place()
-			return cv.Size * p.Scale, p.Radius
+			if p.Scale <= 0 {
+				return 0, 0
+			}
+			return cv.Size, p.Radius / p.Scale
 		}).Style(
 			s.Position(s.Absolute),
-			s.Left(func() s.Length { return s.Offset(place().X) }),
-			s.Top(func() s.Length { return s.Offset(place().Y) }),
+			s.Left(0), s.Top(0),
+			ui.LivePose(func() s.Transform {
+				p := place()
+				if p.Scale <= 0 || p.Scale == 1 && p.X == 0 && p.Y == 0 {
+					return s.Transform{}
+				}
+				return s.Transform{X: p.X, Y: p.Y, Scale: p.Scale, OriginX: s.Frac(0), OriginY: s.Frac(0)}
+			}),
 		)
 		ui.Effect(func() {
 			p := place()
@@ -366,12 +378,6 @@ func ShowCover(read func() Cover) ui.Element {
 	return slot
 }
 
-// showCoverFace builds the cover's picture, sized and rounded by dims.
-// It takes no clip it does not need: a clip around a transformed drawing, or
-// under a transform, is a mask MyGo's GPU renderer rasterizes on the CPU and
-// uploads again in every frame that changes it, which at a window's size costs
-// more than all the rest of a frame. Its stills round their own corners, as its
-// ground does; only a video, which draws square, takes the clip.
 type coverState struct {
 	videoTarget float32
 	player      *ui.VideoPlayer
@@ -386,6 +392,9 @@ type artIdentity struct {
 	hasArt bool
 }
 
+// Stills round their own corners to avoid an extra mask. Only the video,
+// whose frames are square, needs a clip. MyGo can fold a uniform scale
+// into the clip's rectangle and corner radii.
 func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Element {
 	c := ui.Current()
 	videoAlive := func(p *ui.VideoPlayer) bool {

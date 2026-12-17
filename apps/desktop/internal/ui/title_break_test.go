@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -46,5 +47,29 @@ func TestALongTitleBreaksBeforeItsQualifiers(t *testing.T) {
 	}
 	if !strings.Contains(even, "\n") || evenA > room+1 || evenB > room+1 || min(evenA, evenB) < max(evenA, evenB)/2 {
 		t.Errorf("a title with nothing to break before is not in two even lines: %q (%.0f and %.0f in %.0f)", even, evenA, evenB, room)
+	}
+}
+
+// The old exhaustive search re-shaped both halves at every CJK character
+// on the event that opens a detail. Count calls to the shaper rather than
+// depending on font installation, machine speed or actual wall-clock time.
+func TestLongTitleBalancesWithoutShapingEverySplit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ left, sep, right string }{
+		{strings.Repeat("光", 256), "", strings.Repeat("月", 256)},
+		{"A long title", " ", "with numbers"},
+		{"歌と星", "", "夜の空"},
+	} {
+		calls := 0
+		value := breakMeasuredTitle(tc.left+tc.sep+tc.right, float32(utf8.RuneCountInString(tc.left)), func(s string) float32 {
+			calls++
+			return float32(utf8.RuneCountInString(s))
+		})
+		if want := tc.left + "\n" + tc.right; value != want {
+			t.Errorf("balanced title mismatch: %.40q, want %.40q", value, want)
+		}
+		if calls > 32 {
+			t.Errorf("measured %d strings for %d characters", calls, utf8.RuneCountInString(tc.left+tc.right))
+		}
 	}
 }

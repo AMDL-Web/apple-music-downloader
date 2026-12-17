@@ -191,6 +191,32 @@ func wordMorphWith(c *ui.Context, src flightSrc, span ui.Span, dst ui.Rect) (*wo
 	return &wordFlight{src: mSrc, dst: mDst}, true
 }
 
+func (w *wordFlight) joinsLine() bool {
+	return w != nil && len(w.src) == 2 && w.src[1].line == 1 && w.dst[1].line == 0
+}
+
+// Keep the shared first run in motion. The rest changes line at the
+// midpoint, when its ink is transparent. Anchor each layout to the same
+// moving baseline, preserving the shaper's offsets in ems. Interpolating
+// individual x/y pairs would send a second line through other controls.
+func (w *wordFlight) position(i int, src flightSrc, dst flightText, t float32) (x, baseline, size float32) {
+	x = lerp(src.box.X+w.src[0].x, dst.box.X+w.dst[0].x, t)
+	baseline = lerp(src.box.Y+w.src[0].baseline, dst.box.Y+w.dst[0].baseline, t)
+	size = lerp(src.size, dst.size, t)
+	if i == 0 {
+		return
+	}
+	runs, em := w.src, src.size
+	if t >= .5 {
+		runs, em = w.dst, dst.size
+	}
+	if em > 0 {
+		x += (runs[i].x - runs[0].x) * size / em
+		baseline += (runs[i].baseline - runs[0].baseline) * size / em
+	}
+	return
+}
+
 // drawWords mounts two retained sets of chunk elements for a title morphing
 // across line breaks—one shaped natively at initSrc.size (anchored at the
 // source box) and one shaped natively at initDst.size (anchored at the
@@ -261,44 +287,33 @@ func drawWords(
 				}),
 				style.TextColor(func() style.Color {
 					_, src, dst, _, t := stateFn()
-					return mixResolvedFor(c, src.color, dst.color, t, darkFn())
+					ink := mixResolvedFor(c, src.color, dst.color, t, darkFn())
+					if idx == 0 {
+						return ink
+					}
+					if t < .5 {
+						return ink.Alpha(1 - smoothstep(.02, .5, t))
+					}
+					return ink.Alpha(smoothstep(.5, .91, t))
 				}),
 				ui.LivePose(func() style.Transform {
 					w, src, dst, _, t := stateFn()
 					if w == nil || idx >= len(w.src) || idx >= len(w.dst) {
 						return style.Transform{}
 					}
-					s, d := w.src[idx], w.dst[idx]
-					if useDst {
-						if t >= 1 {
-							return style.Transform{}
-						}
-						srcScale := float32(1)
-						if baseSize > 0 && src.size > 0 {
-							srcScale = src.size / baseSize
-						}
-						sx, sy := src.box.X+s.x, src.box.Y+s.baseline-chunkBase*srcScale
-						dx, dy := dst.box.X+d.x, dst.box.Y+d.baseline-chunkBase
-						sc := float32(1)
-						if baseSize > 0 {
-							sc = lerp(src.size, dst.size, t) / baseSize
-						}
-						return textFlightPose(c, (1-t)*(sx-dx), (1-t)*(sy-dy), sc, span)
-					}
-					if t <= 0 {
+					if useDst && t >= 1 || !useDst && t <= 0 {
 						return style.Transform{}
 					}
-					dstScale := float32(1)
-					if baseSize > 0 && dst.size > 0 {
-						dstScale = dst.size / baseSize
+					chunk, box := w.src[idx], src.box
+					if useDst {
+						chunk, box = w.dst[idx], dst.box
 					}
-					sx, sy := src.box.X+s.x, src.box.Y+s.baseline-chunkBase
-					dx, dy := dst.box.X+d.x, dst.box.Y+d.baseline-chunkBase*dstScale
+					x, y, size := w.position(idx, src, dst, t)
 					sc := float32(1)
 					if baseSize > 0 {
-						sc = lerp(src.size, dst.size, t) / baseSize
+						sc = size / baseSize
 					}
-					return textFlightPose(c, t*(dx-sx), t*(dy-sy), sc, span)
+					return textFlightPose(c, x-(box.X+chunk.x), y-(box.Y+chunk.baseline)+chunkBase*(1-sc), sc, span)
 				}),
 			)
 		}

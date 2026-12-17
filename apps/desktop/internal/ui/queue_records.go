@@ -102,7 +102,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		_ = a.sig.revJobStatus.Get()
 		return recordName(*curRecord())
 	})
-	paintRowHover(row, adaptiveInk.Track.Alpha(0.5), 0)
+	a.paintRowHover(row, adaptiveInk.Track.Alpha(0.5), nil)
 	row.OnClick(func() {
 		r := curRecord()
 		a.showDetails(r, nil, from)

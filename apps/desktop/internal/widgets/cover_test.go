@@ -503,3 +503,52 @@ func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
 		t.Fatalf("fade restored to 0 pixel = %v, want full red video again", c)
 	}
 }
+
+// A fractional size change near the end of a flight must still resample
+// the artwork. Snapping layout edges instead leaves several identical
+// frames followed by a full-pixel jump across the entire image.
+func TestPlacedCoverKeepsMovingWithinOnePixel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	bitmap := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for y := range 128 {
+		for x := range 128 {
+			if x%4 < 2 {
+				bitmap.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
+			} else {
+				bitmap.SetRGBA(x, y, color.RGBA{B: 255, A: 255})
+			}
+		}
+	}
+	art := ui.NewSignal[ui.ImageSource](ui.NewBitmap(bitmap))
+	scale := ui.NewSignal[float32](1)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{Size: 64, Color: 1, ArtTemplate: "test", ArtPx: 128,
+				HoldArt: func(string, int) (*ui.Signal[ui.ImageSource], func()) { return art, func() {} },
+				Place:   func(ui.Element) Placement { return Placement{Scale: scale.Get(), Radius: 8} },
+			}
+		})
+	}, 96, 96)
+	tt.SetScale(2)
+	sample := func(w float32) uint32 {
+		scale.Set(w / 128)
+		tt.Frame()
+		img := tt.Image()
+		var sum uint32
+		for x := 65; x < 115; x += 4 {
+			sum += uint32(img.RGBAAt(x, 64).B)
+		}
+		return sum
+	}
+	// The mini player returns a zero Placement until its new slot has
+	// bounds. A default transform there would reveal a full-size duplicate.
+	sample(0)
+	if p := tt.Image().RGBAAt(65, 64); p.R > 180 && p.G < 40 {
+		t.Errorf("zero placement shows a full-size cover: %v", p)
+	}
+	a, b, c := sample(127.58), sample(127.79), sample(128)
+	if !(a > b && b > c) {
+		t.Fatalf("texture stopped before reaching its slot: blue next to each red stripe = %d, %d, %d", a, b, c)
+	}
+}

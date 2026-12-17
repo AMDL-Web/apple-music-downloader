@@ -111,3 +111,43 @@ func TestMarkLookCopyDoneCheckSkipsUnderlyingGlyph(t *testing.T) {
 		}
 	}
 }
+
+// At 60Hz the spring's last live progress sample can be .9991. For a
+// partially scrolled tile at 2x the remaining distance still rounds to a
+// pixel on the frame that removes the moving surface.
+func TestClippedCoverSettlesBeforeHandoff(t *testing.T) {
+	t.Parallel()
+	f := flight{grow: true, moving: true, views: []ui.Rect{{X: 232, Y: 427, W: 1048, H: 373}}}
+	src := flightSrc{ok: true, box: ui.Rect{X: 260, Y: 409, W: 44, H: 44}, size: 4}
+	dst := ui.Rect{X: 264, Y: 78, W: 248, H: 248}
+	var last float32
+	for n := range 1001 {
+		f.q = .97 + .03*float32(n)/1000
+		p := f.growCover(src, dst, 16)
+		if p.Scale < last || p.Scale > 1 || p.Y < 0 {
+			t.Fatalf("reversal at %.6f: %+v", f.q, p)
+		}
+		last = p.Scale
+	}
+	f.q = .9991017
+	p := f.growCover(src, dst, 16)
+	if p.Y*2 > .1 || (1-p.Scale)*dst.H*2 > .1 || 16-p.Radius > .01 {
+		t.Fatalf("cover still moving at the handoff: %+v", p)
+	}
+}
+
+// A clip even a fraction of a DIP inside the top edge still cuts off the
+// entire outer shadow. Removing it on the resting frame flashes a band.
+func TestCoverClipReleasesShadowWhileMoving(t *testing.T) {
+	t.Parallel()
+	f := flight{views: []ui.Rect{{X: 0, Y: 100, W: 900, H: 600}}}
+	for _, y := range []float32{75, 680} {
+		src := ui.Rect{X: 80, Y: y, W: 50, H: 50}
+		if f.clipCover(src, 0, .2) == nil {
+			t.Fatal("partially visible tile must start clipped")
+		}
+		if f.clipCover(src, .99, .992) != nil {
+			t.Fatal("shadow still clipped within the last percent of travel")
+		}
+	}
+}

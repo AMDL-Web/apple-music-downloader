@@ -95,7 +95,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 		if compact {
 			return
 		}
-		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true)).Children(func() {
+		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true), a.heroSideOpacity(heroFrom(initial))).Children(func() {
 			ui.Show(func() bool {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revQueue.Get()

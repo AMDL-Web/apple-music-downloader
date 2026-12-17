@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -155,7 +156,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 				_ = a.sig.revJobStatus.Get()
 				return curJob().Percent()
 			})
-			ui.Column().Style(s.Align(s.End), s.Gap(10), s.Justify(s.SpaceBetween), s.NoShrink(true)).Children(func() {
+			ui.Column().Style(s.Align(s.End), s.Gap(10), s.Justify(s.SpaceBetween), s.NoShrink(true), a.heroSideOpacity(heroFrom(initial))).Children(func() {
 				// The number keeps the room of three digits, so reaching 100
 				// takes nothing from the title beside it.
 				ui.Box().Children(func() {
@@ -217,11 +218,37 @@ const (
 // (openingFrom).
 func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 
+// The progress/size column has no counterpart in the detail header.
+// A title unwrapping into that space has to clear it in both directions,
+// even on return when the queue is revealed earlier in the crossfade.
+func (a *App) heroSideOpacity(from string) s.Attr {
+	return ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		f := &a.fly
+		if !f.moving || f.still || f.from != from || !f.words[partTitle].joinsLine() {
+			return 1
+		}
+		return 1 - smoothstep(0, crossover+.10, f.q)
+	})
+}
+
 // heroNames are the queue hero's label, if it has one, title, artists and
 // tags, which fly to the album page's as it opens from the hero
 // (flySource); the title breaks at width (titleBreak).
 func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
 	from := heroFrom(curJob())
+	if a.PageMotion {
+		// The same title usually opens in a different size. Warm just
+		// that layout once the queue has painted, off the click path.
+		// A quick navigation cancels this with the hero's lifetime.
+		c := a.uiCtx()
+		ui.OnCleanup(c.After(175*time.Millisecond, func() {
+			if a.Screen == ScreenQueue && !a.fly.moving && !c.WindowHidden().Peek() {
+				j := curJob()
+				pageHero(a.pageWidth(), compact).titleSize(c, j.Name(), j.By())
+			}
+		}))
+	}
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		return kickerFn() != ""
