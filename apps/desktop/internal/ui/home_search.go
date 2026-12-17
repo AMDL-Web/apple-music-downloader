@@ -196,7 +196,6 @@ func (a *App) searchStage(width, bottom func() float32) {
 		style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip),
 		a.dockMotion(),
 	)
-	a.flyEdge(stage)
 	a.artistFlightQ(stage)
 	stage.Children(func() {
 		grid := ui.Box().Key("grid-focus").Style(

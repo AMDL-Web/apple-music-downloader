@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -25,10 +26,11 @@ import (
 )
 
 const (
-	wallpaperMaxSide   = 2560
-	wallpaperMaxBytes  = themes.MaxAssetBytes
-	wallpaperCacheKeep = 8
-	wallpaperSmallSide = 256
+	wallpaperMaxSide      = 2560
+	wallpaperMaxBytes     = themes.MaxAssetBytes
+	wallpaperCacheKeep    = 16
+	wallpaperSmallSide    = 256
+	wallpaperSyncRawLimit = 256 << 10
 )
 
 var (
@@ -156,6 +158,64 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		}
 	}()
 	return nil, ""
+}
+
+func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull, syncDecode bool, onReady func()) *wallpaperEntry {
+	key = strings.TrimSpace(key)
+	if key == "" || len(raw) == 0 {
+		return nil
+	}
+	wc.mu.Lock()
+	if ent, ok := wc.entries[key]; ok && wc.hasImageLocked(ent) {
+		wc.mu.Unlock()
+		if needFull && ent.bmp == nil && len(ent.raw) > 0 {
+			wc.ensureFull(ent, onReady)
+		}
+		return ent
+	}
+	if wc.inflight[key] {
+		wc.mu.Unlock()
+		return nil
+	}
+	if syncDecode {
+		wc.mu.Unlock()
+		ent, err := decodeWallpaperEntry(raw, needFull)
+		if err != nil {
+			return nil
+		}
+		wc.mu.Lock()
+		if existing, ok := wc.entries[key]; ok && wc.hasImageLocked(existing) {
+			wc.mu.Unlock()
+			return existing
+		}
+		wc.putLocked(key, ent)
+		wc.mu.Unlock()
+		return ent
+	}
+	wc.inflight[key] = true
+	wc.mu.Unlock()
+
+	go func() {
+		ent, err := decodeWallpaperEntry(raw, needFull)
+		if err != nil {
+			ent = &wallpaperEntry{err: err.Error(), loaded: true}
+		}
+		wc.mu.Lock()
+		delete(wc.inflight, key)
+		wc.putLocked(key, ent)
+		wc.mu.Unlock()
+		if onReady != nil {
+			onReady()
+		}
+	}()
+	return nil
+}
+
+func (wc *wallpaperCache) hasImageLocked(ent *wallpaperEntry) bool {
+	if ent == nil {
+		return false
+	}
+	return (len(ent.small) > 0 && ent.sw > 0 && ent.sh > 0) || ent.bmp != nil
 }
 
 func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
@@ -558,6 +618,9 @@ func (a *App) currentWallpaperCoverTpl() string {
 		if a.Store.Search.Album.Album.ArtworkURL != "" {
 			return a.Store.Search.Album.Album.ArtworkURL
 		}
+		if a.Store.Search.Album.Hit.ArtworkURL != "" {
+			return a.Store.Search.Album.Hit.ArtworkURL
+		}
 		if j := a.Store.Detail(); j != nil && j.ArtworkURL != "" {
 			return j.ArtworkURL
 		}
@@ -794,7 +857,8 @@ func (a *App) wallpaperLayer() {
 		})
 
 		syncTarget := func(t wallTarget, force, initial bool) {
-			if !force && t == lastTarget && (t.mode != "album" || heldSig != nil || t.url == "") {
+			needSharp := blurMemo.Peek() <= 0
+			if !force && t == lastTarget && (t.mode != "album" || !needSharp || heldSig != nil || t.url == "") {
 				return
 			}
 			lastTarget = t
@@ -840,17 +904,13 @@ func (a *App) wallpaperLayer() {
 				}
 				releaseActiveHold(true)
 				// Populate the high-precision float thumbnail cache for zero-banding
-				// 16-bit Gaussian blur rendering via a.Art's disk/HTTP transport.
+				// 16-bit Gaussian blur rendering. Prefer already-fetched cover bytes
+				// in a.Art's RAM cache so opening an album from Search/Queue/Library
+				// starts crossfading immediately without a redundant HTTP fetch.
 				cacheKey := "album:" + t.key
 				tpl := t.url
 				artCache := a.Art
-				var albumFetch func(context.Context, string) ([]byte, error)
-				if artCache != nil {
-					albumFetch = func(ctx context.Context, _ string) ([]byte, error) {
-						return artCache.FetchBytes(ctx, tpl, 256)
-					}
-				}
-				ent, _ := a.wallpapers.getEntry(cacheKey, albumFetch, tpl, false, func() {
+				onAlbumReady := func() {
 					c.Post(func() {
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "album" && cur.key == t.key {
@@ -859,20 +919,43 @@ func (a *App) wallpaperLayer() {
 							}
 						}
 					})
-				})
-				// Also retain the 600px artwork handle for sharp (blur == 0) Album Glass.
-				sig, rel := a.holdArt(t.url, 600)
-				heldSig, heldRel = sig, rel
-				heldSigRef.Set(sig)
-				var sharp ui.ImageSource
-				if sig != nil {
-					sharp = sig.Peek()
 				}
-				if sharp == nil {
-					for _, px := range []int{600, 480, heroCover * 2, 300, 160, 88} {
-						if src := a.peekArt(t.url, px); src != nil {
-							sharp = src
-							break
+				var ent *wallpaperEntry
+				decodedFromRaw := false
+				if artCache != nil {
+					if raw, ok := artCache.PeekBytes(tpl); ok {
+						syncDecode := runtime.GOOS != "js" && len(raw) <= wallpaperSyncRawLimit
+						ent = a.wallpapers.getEntryFromBytes(cacheKey, raw, false, syncDecode, onAlbumReady)
+						if ent != nil || !syncDecode {
+							decodedFromRaw = true
+						}
+					}
+				}
+				if !decodedFromRaw {
+					var albumFetch func(context.Context, string) ([]byte, error)
+					if artCache != nil {
+						albumFetch = func(ctx context.Context, _ string) ([]byte, error) {
+							return artCache.FetchBytes(ctx, tpl, 256)
+						}
+					}
+					ent, _ = a.wallpapers.getEntry(cacheKey, albumFetch, tpl, false, onAlbumReady)
+				}
+				// Only hold the 600px sharp bitmap when blur == 0; blurred Album Glass
+				// renders directly from the 16-bit float thumbnail without needing 600px.
+				var sharp ui.ImageSource
+				if needSharp {
+					sig, rel := a.holdArt(t.url, 600)
+					heldSig, heldRel = sig, rel
+					heldSigRef.Set(sig)
+					if sig != nil {
+						sharp = sig.Peek()
+					}
+					if sharp == nil {
+						for _, px := range []int{1200, 768, 512, 256, 128, 64} {
+							if src := a.peekArt(t.url, px); src != nil {
+								sharp = src
+								break
+							}
 						}
 					}
 				}
@@ -881,7 +964,7 @@ func (a *App) wallpaperLayer() {
 						sharp = a.wallpapers.entryImage(ent)
 					}
 					present(id, sharp, ent, initial)
-				} else if sharp != nil && blurMemo.Peek() <= 0 {
+				} else if sharp != nil && needSharp {
 					present(id, sharp, nil, initial)
 				}
 			default:
@@ -938,7 +1021,14 @@ func (a *App) wallpaperLayer() {
 		ui.Watch(func() fullReq {
 			return fullReq{zeroBlur: blurMemo.Get() <= 0, ent: currEntSig.Get()}
 		}, func(next, _ fullReq) {
-			if !next.zeroBlur || next.ent == nil || currImgSig.Peek() != nil {
+			if !next.zeroBlur {
+				return
+			}
+			if lastTarget.mode == "album" && heldSig == nil && lastTarget.url != "" {
+				syncTarget(lastTarget, true, false)
+				return
+			}
+			if next.ent == nil || currImgSig.Peek() != nil {
 				return
 			}
 			if bmp := a.wallpapers.entryBitmap(next.ent); bmp != nil {

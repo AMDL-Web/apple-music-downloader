@@ -233,7 +233,7 @@ func (a *App) home(page func() float32) {
 					return
 				case homeBodyLinks:
 					a.artistFly.reset()
-					results := a.scrollArea("home-body", 0, func() {
+					a.scrollArea("home-body", 0, func() {
 						ui.Column().Style(
 							style.Width(style.Fill), style.Align(style.Center),
 							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
@@ -241,10 +241,9 @@ func (a *App) home(page func() float32) {
 							a.linkCards(fieldWidth)
 						})
 					}).Style(style.Grow(1), style.Width(style.Fill))
-					a.flyEdge(results)
 				case homeBodyTooLong:
 					a.artistFly.reset()
-					results := a.scrollArea("home-body", 0, func() {
+					a.scrollArea("home-body", 0, func() {
 						ui.Column().Style(
 							style.Width(style.Fill), style.Align(style.Center),
 							style.Padding(func() style.Edges { return style.Pad(32, 0, bottomPad(), 0) }),
@@ -252,7 +251,6 @@ func (a *App) home(page func() float32) {
 							searchMessage(icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
 						})
 					}).Style(style.Grow(1), style.Width(style.Fill))
-					a.flyEdge(results)
 				case homeBodySearch:
 					a.searchStage(contentWidth, bottomPad)
 				}

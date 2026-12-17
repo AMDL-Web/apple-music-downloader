@@ -2,6 +2,7 @@ package artwork
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/png"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -453,5 +455,66 @@ func TestOffscreenCoversReleaseCPUPixelsOnSweep(t *testing.T) {
 	}
 	if c.entries[curKey].pixelsReleased {
 		t.Errorf("currently visible cover released CPU pixels prematurely")
+	}
+}
+
+// A cover already loaded into RAM via Get/Hold can be reused immediately by
+// PeekBytes and FetchBytes with zero additional HTTP requests, even without a
+// disk cache (as on js/wasm), and is cleared on ReleaseDecoded.
+func TestPeekBytesAndFetchBytesReuseMemoryCache(t *testing.T) {
+	t.Parallel()
+	img := pngBytes(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write(img)
+	}))
+	t.Cleanup(srv.Close)
+
+	posted := make(chan func(), 16)
+	c := NewWith(func(fn func()) { posted <- fn }, http.DefaultTransport)
+	tpl := srv.URL + "/mem/{w}x{h}bb.jpg"
+
+	if got, ok := c.PeekBytes(tpl); ok || len(got) != 0 {
+		t.Fatalf("expected empty PeekBytes before fetch, got ok=%v len=%d", ok, len(got))
+	}
+
+	getOnce(t, c, posted, tpl, 160)
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP fetch for tile load, got %d", got)
+	}
+
+	raw, ok := c.PeekBytes(tpl)
+	if !ok || !bytes.Equal(raw, img) {
+		t.Fatalf("PeekBytes did not return cached cover bytes: ok=%v len=%d", ok, len(raw))
+	}
+
+	fetched, err := c.FetchBytes(context.Background(), tpl, 256)
+	if err != nil || !bytes.Equal(fetched, img) {
+		t.Fatalf("FetchBytes failed to reuse RAM bytes: err=%v len=%d", err, len(fetched))
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("FetchBytes triggered redundant HTTP fetch (hits=%d, want 1)", got)
+	}
+
+	// Concurrent PeekBytes + FetchBytes stays race-free.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if b, ok := c.PeekBytes(tpl); !ok || len(b) == 0 {
+				t.Errorf("concurrent PeekBytes missed cached cover")
+			}
+			if b, err := c.FetchBytes(context.Background(), tpl, 256); err != nil || len(b) == 0 {
+				t.Errorf("concurrent FetchBytes failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	c.ReleaseDecoded()
+	if _, ok := c.PeekBytes(tpl); ok {
+		t.Fatal("expected ReleaseDecoded to clear raw cover bytes cache")
 	}
 }
