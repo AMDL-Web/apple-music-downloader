@@ -20,6 +20,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/fontpack"
 	"amdl/internal/themes"
 )
 
@@ -106,6 +107,14 @@ type Actions interface {
 	// UninstallCLI removes the desktop-installed `amdl` CLI off the UI thread,
 	// calling done on the UI thread with the refreshed status and any error.
 	UninstallCLI(done func(cliinstall.Status, string))
+	// FontPackStatus returns the optional IBM Plex Sans SC/JP pack status.
+	FontPackStatus() fontpack.Status
+	// InstallFontPack downloads and verifies the optional IBM Plex Sans SC/JP pack.
+	InstallFontPack()
+	// UninstallFontPack removes the managed font pack cache.
+	UninstallFontPack()
+	// PlexFontsReady reports whether IBM Plex Sans SC/JP faces are loaded.
+	PlexFontsReady() bool
 }
 
 // App is the main window's view and the state of its screens. Use it on the

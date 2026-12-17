@@ -10,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
+	"amdl/internal/fontpack"
 )
 
 type fakeActions struct {
@@ -42,6 +43,13 @@ type fakeActions struct {
 	cliStatus    cliinstall.Status
 	installCLIFn func(force bool, done func(cliinstall.Status, string))
 	uninstCLIFn  func(done func(cliinstall.Status, string))
+	// fontPackStatus and hooks simulate on-demand IBM Plex Sans SC/JP pack.
+	fontPackStatus   fontpack.Status
+	plexReady        bool
+	installFontCalls int
+	uninstFontCalls  int
+	installFontFn    func()
+	uninstFontFn     func()
 }
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
@@ -117,6 +125,27 @@ func (f *fakeActions) UninstallCLI(done func(cliinstall.Status, string)) {
 	if done != nil {
 		done(f.cliStatus, "")
 	}
+}
+func (f *fakeActions) FontPackStatus() fontpack.Status {
+	if f.fontPackStatus.State == "" {
+		return fontpack.Status{State: fontpack.StateUnavailable}
+	}
+	return f.fontPackStatus
+}
+func (f *fakeActions) InstallFontPack() {
+	f.installFontCalls++
+	if f.installFontFn != nil {
+		f.installFontFn()
+	}
+}
+func (f *fakeActions) UninstallFontPack() {
+	f.uninstFontCalls++
+	if f.uninstFontFn != nil {
+		f.uninstFontFn()
+	}
+}
+func (f *fakeActions) PlexFontsReady() bool {
+	return f.plexReady
 }
 
 // stillTester is a Tester of view in a w×h window whose desktop asks for

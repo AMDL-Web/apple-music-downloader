@@ -121,6 +121,7 @@ func (a *App) initPlayer() {
 func (a *App) updatePlayer() {}
 
 func (a *App) onRemoteConnected() {
+	a.onFontPackConnected()
 	if a.view != nil && a.view.Player != nil {
 		a.view.Player.Available.Set(a.demo == nil && a.store.Client() != nil)
 	}

@@ -5,6 +5,9 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
+	"amdl/internal/fontpack"
 )
 
 // Tokens are the design's colors ("liner notes in the dark": a near-black
@@ -389,12 +392,32 @@ func (a *App) syncTheme(c *ui.Context) {
 	a.syncThemeAlpha(c, alpha)
 }
 
+// uiFontFamily returns the MyGo Theme.Font family chain for pref and locale.
+// Empty string leaves MyGo on the platform's system UI font.
+func uiFontFamily(pref, locale string, plexReady bool) string {
+	if pref != "plex" || !plexReady {
+		return ""
+	}
+	if locale == "ja" {
+		return fontpack.FamilyJP + ", " + fontpack.FamilySC + ", system-ui"
+	}
+	return fontpack.FamilySC + ", " + fontpack.FamilyJP + ", system-ui"
+}
+
+func (a *App) effectiveUIFont() string {
+	ready := a.Act != nil && a.Act.PlexFontsReady()
+	return uiFontFamily(a.Settings.Font, locales.Current(), ready)
+}
+
+var activeUIFont string
+
 type appliedTheme struct {
 	mode     string
 	alpha    float32
 	themeRev uint64
 	draftRev uint64
 	osAccent style.Color
+	font     string
 }
 
 // forgetTheme releases the cached theme entry for c when its window view
@@ -419,12 +442,15 @@ func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
 		draftRev = a.sig.revThemeDraft.Peek()
 	}
 	osAccent := ui.Untrack(func() style.Color { return c.Preferences().Accent })
+	uiFont := a.effectiveUIFont()
+	activeUIFont = uiFont
 	want := appliedTheme{
 		mode:     mode,
 		alpha:    scrollbarAlpha,
 		themeRev: themeRev,
 		draftRev: draftRev,
 		osAccent: osAccent,
+		font:     uiFont,
 	}
 	if cur, ok := a.appliedThemes[c]; ok && cur == want {
 		return
@@ -437,6 +463,8 @@ func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
 	darkTok := CompileTokens(a.activeThemeDefFor(true), true, osAccent)
 	light := themeFromTokens(&lightTok, scrollbarAlpha)
 	dark := themeFromTokens(&darkTok, scrollbarAlpha)
+	light.Font = uiFont
+	dark.Font = uiFont
 	switch mode {
 	case "light":
 		c.SetTheme(light)

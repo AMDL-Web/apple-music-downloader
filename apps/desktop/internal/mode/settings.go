@@ -36,6 +36,10 @@ type Settings struct {
 	Notify bool `json:"notify"`
 	// Theme is "system", "light" or "dark".
 	Theme string `json:"theme,omitempty"`
+	// Font selects the interface font: "" / "system" follows the platform UI
+	// font, while "plex" enables the optional IBM Plex Sans SC / JP pack on
+	// Linux, Windows, and /wasm/ browser console sessions.
+	Font string `json:"font,omitempty"`
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
 	// ReleaseDateFull expands the album screen's Released figure from the

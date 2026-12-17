@@ -48,6 +48,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if s.Theme != prev.Theme {
 			saveBrowserTheme(s.Theme)
 		}
+		if s.Font != prev.Font {
+			saveBrowserFont(s.Font)
+		}
 		if shouldPersistBrowserNotify(prev.Notify, s.Notify, shell.BrowserNotificationPermission()) {
 			saveBrowserNotify(s.Notify)
 		}
@@ -63,6 +66,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		s.IncludePrereleases != prev.IncludePrereleases ||
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
+	}
+	if s.Font != prev.Font {
+		a.onFontSettingChanged(s.Font)
 	}
 	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL {
 		a.connect()

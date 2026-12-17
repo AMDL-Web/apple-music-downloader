@@ -352,10 +352,14 @@ func lyricExtra(line listening.Line, detail string) string {
 }
 
 func shapeLyric(line listening.Line, font, width float32) lyricFace {
-	layout := ui.ShapeText(line.Text, s.Of(s.FontSize(font), s.FontWeight(750), s.LineHeight(1.32)), width)
+	fontAttr := s.Attr{}
+	if activeUIFont != "" {
+		fontAttr = s.Font(activeUIFont)
+	}
+	layout := ui.ShapeText(line.Text, s.Of(fontAttr, s.FontSize(font), s.FontWeight(750), s.LineHeight(1.32)), width)
 	extra := func(name string) *ui.TextLayout {
 		if text := lyricExtra(line, name); text != "" {
-			return ui.ShapeText(text, s.Of(s.FontSize(font*.55), s.FontWeight(600), s.LineHeight(1.34)), width)
+			return ui.ShapeText(text, s.Of(fontAttr, s.FontSize(font*.55), s.FontWeight(600), s.LineHeight(1.34)), width)
 		}
 		return nil
 	}

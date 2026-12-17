@@ -19,6 +19,9 @@ func (a *App) loadBrowserRemote() {
 	if savedTheme := loadBrowserTheme(); savedTheme != "" {
 		a.settings.Theme = savedTheme
 	}
+	if savedFont := loadBrowserFont(); savedFont != "" {
+		a.settings.Font = savedFont
+	}
 	savedNotify, hasSavedNotify := loadBrowserNotify()
 	a.settings.Notify = resolveBrowserNotify(shell.BrowserNotificationPermission(), savedNotify, hasSavedNotify)
 	if prefs, lyricDetail, vol, ok := decodeBrowserPlayerPrefs(loadBrowserPlayerPrefs()); ok {
