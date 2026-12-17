@@ -601,8 +601,26 @@ func (a *App) settingsMount(available func() bool) func(settingsPage, func()) {
 			}
 		}
 	}
-	count := ui.NewSignal(1)
+	// Building every visible section in its own layout pass is expensive
+	// on a tall display. Use the board's row count to start with the first
+	// two or three sections together. The marker below still measures the
+	// actual fold, including accounts, errors and shorter loading states.
 	size := c.Size().Peek()
+	w := ui.Untrack(a.settingsWidth)
+	cols := statusColumns(w)
+	cells := 0
+	for _, id := range statusBoardOrder {
+		cells += statusBoardSpan(id, cols, w < 780)
+	}
+	rows := (cells + cols - 1) / cols
+	const heading = settingsHeadingHeight + settingsBodyGap
+	cards := float32(rows)*(statusCardHeight+statusCardGap) - statusCardGap
+	board := settingsPinRoom + heading + cards + settingsSectionGap
+	// Exclude the title bar and the next heading. Even a couple of
+	// visible pixels of that heading need no editors beneath it.
+	room := max(0, size.Height-max(52, c.TitleBar().Peek().Height)-heading)
+	count := ui.NewSignal(min(3, 1+int(room/board)))
+
 	firstFrame := true
 	ui.OnFrame(func(ui.Frame) bool {
 		// OnFrame also runs on the frame that builds the board.

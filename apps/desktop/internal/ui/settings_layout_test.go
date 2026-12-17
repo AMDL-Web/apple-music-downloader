@@ -746,3 +746,24 @@ func TestSettingsInitialViewportAtLargeSizes(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// Depending on the width, the status cards occupy three, four or five
+// rows. Seeing the next heading at the fold does not require the inputs
+// below it, even if they would fit without the window's title bar.
+func TestSettingsFirstFrameStopsAtHeading(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, size := range [][2]float32{{1100, 916}, {1280, 800}, {1500, 658}} {
+		a, _ := newTestApp(remoteSettings())
+		a.Store.Server.Read = time.Now()
+		a.Store.Config.Values = map[string]any{}
+		a.PageMotion, a.BrowserConsole = true, true
+		a.GoSettings("")
+		tt := ui.NewTester(a.View, size[0], size[1])
+		heading := a.set.secEls["account"].LayoutBounds()
+		if heading.Y+settingsHeadingHeight+settingsBodyGap >= size[1] && a.set.secEls["library_sync"].Valid() {
+			t.Errorf("at %v the account body below the viewport was built with its heading %v", size, heading)
+		}
+		tt.Close()
+	}
+}
