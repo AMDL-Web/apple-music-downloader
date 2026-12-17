@@ -36,6 +36,8 @@ const (
 	wispCloseBlocked     byte = 0x47
 
 	wispMaxChunkBytes   = 16 << 10
+	wispMaxFramePayload = wispMaxChunkBytes
+	wispMaxHostBytes    = 253
 	wispDefaultCredits  = 128
 	wispIdleCloseDelay  = 30 * time.Second
 	wispHandshakeTimout = 15 * time.Second
@@ -110,6 +112,9 @@ func (c *WispClient) DialContext(ctx context.Context, network, addr string) (net
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil, fmt.Errorf("wisp: empty host in %q", addr)
+	}
+	if len(host) > wispMaxHostBytes {
+		return nil, fmt.Errorf("wisp: host too long in %q", addr)
 	}
 
 	s, err := c.acquireSession(ctx)
@@ -293,6 +298,9 @@ func (s *wispSession) scheduleIdleCloseLocked() {
 }
 
 func (s *wispSession) sendFrame(typ byte, streamID uint32, payload []byte) error {
+	if len(payload) > wispMaxFramePayload {
+		return fmt.Errorf("wisp: frame payload too large (%d bytes)", len(payload))
+	}
 	frame := make([]byte, 5+len(payload))
 	frame[0] = typ
 	binary.LittleEndian.PutUint32(frame[1:5], streamID)
@@ -313,6 +321,9 @@ func (s *wispSession) sendFrame(typ byte, streamID uint32, payload []byte) error
 func (s *wispSession) openStream(ctx context.Context, host string, port uint16) (*wispStream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if len(host) > wispMaxHostBytes {
+		return nil, fmt.Errorf("wisp: host too long (%d bytes)", len(host))
 	}
 	id := s.nextID.Add(1)
 	if id == 0 {

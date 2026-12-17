@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -171,5 +172,26 @@ func TestWispClientBlockedCloseReturnsError(t *testing.T) {
 	var buf [16]byte
 	if _, err := conn.Read(buf[:]); err == nil || err == io.EOF {
 		t.Fatalf("Read err = %v, want non-EOF blocked error", err)
+	}
+}
+
+func TestWispBoundsRejectOversizedHostAndPayload(t *testing.T) {
+	t.Parallel()
+
+	client := NewWispClient(
+		func() string { return "wss://wisp.test/wisp/" },
+		func(_ context.Context, _ string, _ func([]byte), _ func(error)) (WSConn, error) {
+			t.Fatal("dialWS should not be called for invalid oversized host")
+			return nil, nil
+		},
+	)
+	longHost := strings.Repeat("a", wispMaxHostBytes+1)
+	if _, err := client.DialContext(context.Background(), "tcp", longHost+":443"); err == nil {
+		t.Fatal("DialContext accepted oversized host, want error")
+	}
+
+	s := &wispSession{ws: &fakeWispServer{}}
+	if err := s.sendFrame(wispPacketData, 1, make([]byte, wispMaxFramePayload+1)); err == nil {
+		t.Fatal("sendFrame accepted oversized payload, want error")
 	}
 }
