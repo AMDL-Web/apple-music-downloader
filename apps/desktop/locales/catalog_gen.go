@@ -7165,6 +7165,114 @@ func (msgs Messages) SettingsLanguageSystem() string {
 	return Catalog.Format(msgs.locale, "settingsLanguageSystem", nil)
 }
 
+// SettingsFontLabel says "Interface font"
+// in the language the app shows.
+func SettingsFontLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontLabel() })
+}
+
+// SettingsFontLabel says "Interface font"
+// in the language of msgs.
+func (msgs Messages) SettingsFontLabel() string {
+	return Catalog.Format(msgs.locale, "settingsFontLabel", nil)
+}
+
+// SettingsFontSystem says "System"
+// in the language the app shows.
+func SettingsFontSystem() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontSystem() })
+}
+
+// SettingsFontSystem says "System"
+// in the language of msgs.
+func (msgs Messages) SettingsFontSystem() string {
+	return Catalog.Format(msgs.locale, "settingsFontSystem", nil)
+}
+
+// SettingsFontPlex says "IBM Plex"
+// in the language the app shows.
+func SettingsFontPlex() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontPlex() })
+}
+
+// SettingsFontPlex says "IBM Plex"
+// in the language of msgs.
+func (msgs Messages) SettingsFontPlex() string {
+	return Catalog.Format(msgs.locale, "settingsFontPlex", nil)
+}
+
+// SettingsFontDownloadHelp says "IBM Plex Sans SC & JP ({size} download)."
+// in the language the app shows.
+func SettingsFontDownloadHelp(size string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontDownloadHelp(size) })
+}
+
+// SettingsFontDownloadHelp says "IBM Plex Sans SC & JP ({size} download)."
+// in the language of msgs.
+func (msgs Messages) SettingsFontDownloadHelp(size string) string {
+	return Catalog.Format(msgs.locale, "settingsFontDownloadHelp", map[string]any{"size": size})
+}
+
+// SettingsFontDownloading says "Downloading…"
+// in the language the app shows.
+func SettingsFontDownloading() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontDownloading() })
+}
+
+// SettingsFontDownloading says "Downloading…"
+// in the language of msgs.
+func (msgs Messages) SettingsFontDownloading() string {
+	return Catalog.Format(msgs.locale, "settingsFontDownloading", nil)
+}
+
+// SettingsFontDownloadingHelp says "Downloading IBM Plex Sans… {downloaded} / {total}"
+// in the language the app shows.
+func SettingsFontDownloadingHelp(downloaded string, total string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontDownloadingHelp(downloaded, total) })
+}
+
+// SettingsFontDownloadingHelp says "Downloading IBM Plex Sans… {downloaded} / {total}"
+// in the language of msgs.
+func (msgs Messages) SettingsFontDownloadingHelp(downloaded string, total string) string {
+	return Catalog.Format(msgs.locale, "settingsFontDownloadingHelp", map[string]any{"downloaded": downloaded, "total": total})
+}
+
+// SettingsFontLoadingHelp says "Loading IBM Plex Sans…"
+// in the language the app shows.
+func SettingsFontLoadingHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontLoadingHelp() })
+}
+
+// SettingsFontLoadingHelp says "Loading IBM Plex Sans…"
+// in the language of msgs.
+func (msgs Messages) SettingsFontLoadingHelp() string {
+	return Catalog.Format(msgs.locale, "settingsFontLoadingHelp", nil)
+}
+
+// SettingsFontInstalledHelp says "IBM Plex Sans SC & JP installed ({size})."
+// in the language the app shows.
+func SettingsFontInstalledHelp(size string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontInstalledHelp(size) })
+}
+
+// SettingsFontInstalledHelp says "IBM Plex Sans SC & JP installed ({size})."
+// in the language of msgs.
+func (msgs Messages) SettingsFontInstalledHelp(size string) string {
+	return Catalog.Format(msgs.locale, "settingsFontInstalledHelp", map[string]any{"size": size})
+}
+
+// SettingsFontSystemDetectedHelp says "IBM Plex Sans SC & JP found on this system."
+// in the language the app shows.
+func SettingsFontSystemDetectedHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsFontSystemDetectedHelp() })
+}
+
+// SettingsFontSystemDetectedHelp says "IBM Plex Sans SC & JP found on this system."
+// in the language of msgs.
+func (msgs Messages) SettingsFontSystemDetectedHelp() string {
+	return Catalog.Format(msgs.locale, "settingsFontSystemDetectedHelp", nil)
+}
+
 // SettingsNotifyTitle says "Notify when downloads finish or fail"
 // in the language the app shows.
 func SettingsNotifyTitle() string {
@@ -7283,6 +7391,18 @@ func AboutFontLicense() string {
 // in the language of msgs.
 func (msgs Messages) AboutFontLicense() string {
 	return Catalog.Format(msgs.locale, "aboutFontLicense", nil)
+}
+
+// AboutPlexFontLicense says "IBM Plex Sans SC/JP © 2017 IBM Corp., under the SIL Open Font License 1.1."
+// in the language the app shows.
+func AboutPlexFontLicense() string {
+	return i18n.Say(func(l string) string { return In(l).AboutPlexFontLicense() })
+}
+
+// AboutPlexFontLicense says "IBM Plex Sans SC/JP © 2017 IBM Corp., under the SIL Open Font License 1.1."
+// in the language of msgs.
+func (msgs Messages) AboutPlexFontLicense() string {
+	return Catalog.Format(msgs.locale, "aboutPlexFontLicense", nil)
 }
 
 // AboutDataDir says "Data: {path}"

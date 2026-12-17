@@ -15,6 +15,7 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/fontpack"
 )
 
 // The setup screen's shots: staged states rendered offscreen in both themes.
@@ -50,6 +51,12 @@ func (shotActions) CLIStatus() cliinstall.Status {
 }
 func (shotActions) InstallCLI(bool, func(cliinstall.Status, string)) {}
 func (shotActions) UninstallCLI(func(cliinstall.Status, string))     {}
+func (shotActions) FontPackStatus() fontpack.Status {
+	return fontpack.Status{State: fontpack.StateUnavailable}
+}
+func (shotActions) InstallFontPack()     {}
+func (shotActions) UninstallFontPack()   {}
+func (shotActions) PlexFontsReady() bool { return false }
 
 type setupStage struct {
 	name     string

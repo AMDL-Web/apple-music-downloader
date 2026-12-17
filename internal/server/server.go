@@ -30,6 +30,7 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
+	"amdl/internal/fontpack"
 	"amdl/internal/hooks"
 	"amdl/internal/jobs"
 	"amdl/internal/librarysync"
@@ -402,28 +403,40 @@ func Run(ctx context.Context, opts Options) (err error) {
 		hub.Invalidate(domain.StateUpgrades)
 	})
 	var wasmMgr *wasmconsole.Manager
+	var fontMgr *fontpack.Manager
 	if opts.Console != nil {
 		managedWASMDir := ""
+		managedFontsDir := ""
 		if dbDir := filepath.Dir(cfg.Database.Path); dbDir != "" && dbDir != "." {
 			managedWASMDir = filepath.Join(dbDir, "wasm")
+			managedFontsDir = filepath.Join(dbDir, "fonts")
 		} else {
 			managedWASMDir = "wasm"
+			managedFontsDir = "fonts"
+		}
+		proxyFn := func() *url.URL {
+			pu, err := config.ParseCatalogProxy(cfgStore.Get().Catalog.Proxy)
+			if err != nil {
+				return nil
+			}
+			return pu
 		}
 		wasmMgr = wasmconsole.NewManager(wasmconsole.Options{
 			Version:    buildinfo.Get().Version,
 			CustomDir:  opts.WASMDir,
 			ManagedDir: managedWASMDir,
 			BaseURL:    opts.WASMBaseURL,
-			ProxyURL: func() *url.URL {
-				pu, err := config.ParseCatalogProxy(cfgStore.Get().Catalog.Proxy)
-				if err != nil {
-					return nil
-				}
-				return pu
-			},
-			Logger: logSystem.Logger.With("component", "http"),
+			ProxyURL:   proxyFn,
+			Logger:     logSystem.Logger.With("component", "http"),
 		})
 		defer wasmMgr.Close()
+		fontMgr = fontpack.NewManager(fontpack.Options{
+			Format:     fontpack.FormatWOFF2,
+			ManagedDir: managedFontsDir,
+			ProxyURL:   proxyFn,
+			Logger:     logSystem.Logger.With("component", "http"),
+		})
+		defer fontMgr.Close()
 	}
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
@@ -431,6 +444,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var wasmSvc api.WASMConsoleService
 	if wasmMgr != nil {
 		wasmSvc = wasmMgr
+	}
+	var fontSvc api.FontPackService
+	if fontMgr != nil {
+		fontSvc = fontMgr
 	}
 	var songMotionFn func(context.Context, string, string) (string, error)
 	webPlayer := webplayer.New(webplayer.Config{
@@ -460,7 +477,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return api.RuntimePressure{Pressure: downloader.PressureSnapshot(), Catalog: catalog.PressureSnapshot()}
 		},
 		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
-		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, Hooks: hooksEditor, Rules: rulesManager,
+		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, WASMConsole: wasmSvc, FontPack: fontSvc, Hooks: hooksEditor, Rules: rulesManager,
 		Upgrades:          upgradeManager,
 		Player:            webPlayer,
 		Themes:            themesStore,

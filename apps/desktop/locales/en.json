@@ -1715,6 +1715,39 @@
   "settingsThemeContrastLow": "Low contrast {ratio}:1",
   "settingsLanguageLabel": "Language",
   "settingsLanguageSystem": "Follow system",
+  "settingsFontLabel": "Interface font",
+  "settingsFontSystem": "System",
+  "settingsFontPlex": "IBM Plex",
+  "settingsFontDownloadHelp": "IBM Plex Sans SC & JP ({size} download).",
+  "@settingsFontDownloadHelp": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsFontDownloading": "Downloading…",
+  "settingsFontDownloadingHelp": "Downloading IBM Plex Sans… {downloaded} / {total}",
+  "@settingsFontDownloadingHelp": {
+    "placeholders": {
+      "downloaded": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsFontLoadingHelp": "Loading IBM Plex Sans…",
+  "settingsFontInstalledHelp": "IBM Plex Sans SC & JP installed ({size}).",
+  "@settingsFontInstalledHelp": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsFontSystemDetectedHelp": "IBM Plex Sans SC & JP found on this system.",
   "settingsNotifyTitle": "Notify when downloads finish or fail",
   "settingsNotifyMacHelp": "On macOS, only in the packaged app.",
   "settingsNotifyWebGrantedHelp": "Browser notifications are allowed.",
@@ -1725,6 +1758,7 @@
   "aboutDesc": "Downloads music from Apple Music. Free software under the GNU AGPL 3.0.",
   "aboutLicenses": "Built with MyGo (MIT).",
   "aboutFontLicense": "JetBrains Mono © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1.",
+  "aboutPlexFontLicense": "IBM Plex Sans SC/JP © 2017 IBM Corp., under the SIL Open Font License 1.1.",
   "aboutDataDir": "Data: {path}",
   "@aboutDataDir": {
     "placeholders": {

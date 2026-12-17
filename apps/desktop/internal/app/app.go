@@ -126,6 +126,9 @@ type App struct {
 	// cliStatus is the cached desktop-bundled `amdl` CLI install status.
 	cliStatus cliinstall.Status
 	cliBusy   bool
+	// fontPack manages the optional IBM Plex Sans SC/JP pack on Linux/Windows
+	// and /wasm/ browser console sessions.
+	fontPack fontPackHost
 	// appearance is the theme source last handed to MyGo (syncAppearance).
 	appearance mygo.ThemeSource
 }
@@ -257,6 +260,7 @@ func (a *App) initView() error {
 	}
 	a.view.Motion = motion.New(a.postNoSync, motionDir, a.log)
 	a.initPlayer()
+	a.initFontPack()
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	deps := setup.SystemDeps()
 	deps.Diagnose = func(ctx context.Context, address string) setup.Server {
@@ -866,6 +870,7 @@ func (a *App) connect() {
 		}
 		a.store.Connect(c)
 		a.onRemoteConnected()
+		a.onFontPackConnected()
 	case mode.Standalone:
 		a.startLocal(gen, old)
 	default:
@@ -881,6 +886,7 @@ func (a *App) quit() {
 	}
 	a.quitting = true
 	a.disconnectPlayer()
+	a.closeFontPack()
 	if a.quitCh != nil {
 		close(a.quitCh)
 	}

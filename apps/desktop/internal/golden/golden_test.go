@@ -34,6 +34,7 @@ import (
 	"amdl/apps/desktop/internal/testkit"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
+	"amdl/internal/fontpack"
 )
 
 var update = flag.Bool("update", false, "write the stills the screens draw now to testdata")
@@ -610,3 +611,9 @@ func (actions) CLIStatus() cliinstall.Status {
 }
 func (actions) InstallCLI(bool, func(cliinstall.Status, string)) {}
 func (actions) UninstallCLI(func(cliinstall.Status, string))     {}
+func (actions) FontPackStatus() fontpack.Status {
+	return fontpack.Status{State: fontpack.StateUnavailable}
+}
+func (actions) InstallFontPack()     {}
+func (actions) UninstallFontPack()   {}
+func (actions) PlexFontsReady() bool { return false }

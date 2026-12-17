@@ -110,23 +110,30 @@ func (a *App) Panel() {
 		themes   uint64
 		draft    uint64
 		osAccent style.Color
+		font     string
 	} {
+		_ = c.Locale()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		return struct {
 			mode     string
 			themes   uint64
 			draft    uint64
 			osAccent style.Color
+			font     string
 		}{
 			mode:     a.sig.theme.Get(),
 			themes:   a.sig.revThemes.Get(),
 			draft:    a.sig.revThemeDraft.Get(),
 			osAccent: c.Preferences().Accent,
+			font:     a.effectiveUIFont(),
 		}
 	}, func(_, _ struct {
 		mode     string
 		themes   uint64
 		draft    uint64
 		osAccent style.Color
+		font     string
 	}) {
 		a.syncTheme(c)
 	})

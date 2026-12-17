@@ -18,6 +18,7 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/fontpack"
 )
 
 // keepalive spaces the comments a quiet stream sends, as the real streams
@@ -37,6 +38,14 @@ func (b *Backend) handler() http.Handler {
 			"version":     "demo",
 			"can_install": false,
 			"source":      "none",
+		})
+	})
+	m.HandleFunc("GET /api/v1/system/fonts", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, fontpack.Status{
+			State:   fontpack.StateUnavailable,
+			PackID:  fontpack.PackID,
+			Version: fontpack.PackVersion,
+			Format:  fontpack.FormatWOFF2,
 		})
 	})
 	b.upgradeRoutes(m)

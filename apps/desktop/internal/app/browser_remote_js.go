@@ -10,6 +10,7 @@ import (
 
 const (
 	browserThemeKey           = "amdl:wasm:theme"
+	browserFontKey            = "amdl:wasm:font"
 	browserNotifyKey          = "amdl:wasm:notify"
 	browserWelcomeVerKey      = "amdl:wasm:welcomeSeenVersion"
 	browserPlayerPrefsKey     = "amdl:wasm:playerPrefs"
@@ -172,6 +173,148 @@ func saveBrowserReleaseDateFull(full bool) {
 		storage.Call("setItem", browserReleaseDateFullKey, "1")
 	} else {
 		storage.Call("setItem", browserReleaseDateFullKey, "0")
+	}
+}
+
+func loadBrowserFont() string {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return ""
+	}
+	v := storage.Call("getItem", browserFontKey)
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	switch v.String() {
+	case "system", "plex":
+		return v.String()
+	default:
+		return ""
+	}
+}
+
+func saveBrowserFont(font string) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	switch font {
+	case "system", "plex":
+		storage.Call("setItem", browserFontKey, font)
+	default:
+		storage.Call("removeItem", browserFontKey)
+	}
+}
+
+// loadBrowserPlexFonts attaches the same-origin /wasm/fonts/plex-fonts.css
+// stylesheet and waits for the browser to load the four weights of IBM Plex
+// Sans SC and JP so Canvas 2D renders them without a flash of fallback glyphs.
+func loadBrowserPlexFonts(done func(err string)) {
+	doc := js.Global().Get("document")
+	if doc.IsUndefined() || doc.IsNull() {
+		if done != nil {
+			done("document unavailable")
+		}
+		return
+	}
+	finish := func(errMsg string) {
+		if done != nil {
+			done(errMsg)
+		}
+	}
+	loadFaces := func() {
+		fonts := doc.Get("fonts")
+		if fonts.IsUndefined() || fonts.IsNull() || fonts.Get("load").Type() != js.TypeFunction {
+			finish("")
+			return
+		}
+		specs := []string{
+			`400 14px "IBM Plex Sans"`,
+			`500 14px "IBM Plex Sans"`,
+			`600 14px "IBM Plex Sans"`,
+			`700 14px "IBM Plex Sans"`,
+			`400 14px "IBM Plex Sans SC"`,
+			`500 14px "IBM Plex Sans SC"`,
+			`600 14px "IBM Plex Sans SC"`,
+			`700 14px "IBM Plex Sans SC"`,
+			`400 14px "IBM Plex Sans JP"`,
+			`500 14px "IBM Plex Sans JP"`,
+			`600 14px "IBM Plex Sans JP"`,
+			`700 14px "IBM Plex Sans JP"`,
+		}
+		promises := make([]any, 0, len(specs))
+		for _, spec := range specs {
+			promises = append(promises, fonts.Call("load", spec, "中文日本語Aa"))
+		}
+		arr := js.Global().Get("Array").New(promises...)
+		var okFn, errFn js.Func
+		okFn = js.FuncOf(func(js.Value, []js.Value) any {
+			okFn.Release()
+			errFn.Release()
+			finish("")
+			return nil
+		})
+		errFn = js.FuncOf(func(_ js.Value, args []js.Value) any {
+			okFn.Release()
+			errFn.Release()
+			msg := "failed to load browser fonts"
+			if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
+				msg = args[0].Call("toString").String()
+			}
+			finish(msg)
+			return nil
+		})
+		js.Global().Get("Promise").Call("all", arr).Call("then", okFn, errFn)
+	}
+
+	existing := doc.Call("querySelector", `link[data-amdl-plex="1"]`)
+	if !existing.IsUndefined() && !existing.IsNull() {
+		loadFaces()
+		return
+	}
+	head := doc.Get("head")
+	if head.IsUndefined() || head.IsNull() {
+		finish("document head unavailable")
+		return
+	}
+	link := doc.Call("createElement", "link")
+	link.Set("rel", "stylesheet")
+	link.Set("href", "fonts/plex-fonts.css")
+	link.Call("setAttribute", "data-amdl-plex", "1")
+	var onLoad, onErr js.Func
+	onLoad = js.FuncOf(func(js.Value, []js.Value) any {
+		onLoad.Release()
+		onErr.Release()
+		loadFaces()
+		return nil
+	})
+	onErr = js.FuncOf(func(js.Value, []js.Value) any {
+		onLoad.Release()
+		onErr.Release()
+		if !link.Get("parentNode").IsNull() && !link.Get("parentNode").IsUndefined() {
+			link.Get("parentNode").Call("removeChild", link)
+		}
+		finish("failed to load same-origin font stylesheet")
+		return nil
+	})
+	link.Call("addEventListener", "load", onLoad)
+	link.Call("addEventListener", "error", onErr)
+	head.Call("appendChild", link)
+}
+
+func resetBrowserPlexFonts() {
+	defer func() { _ = recover() }()
+	doc := js.Global().Get("document")
+	if doc.IsUndefined() || doc.IsNull() {
+		return
+	}
+	existing := doc.Call("querySelector", `link[data-amdl-plex="1"]`)
+	if !existing.IsUndefined() && !existing.IsNull() {
+		if parent := existing.Get("parentNode"); !parent.IsUndefined() && !parent.IsNull() {
+			parent.Call("removeChild", existing)
+		}
 	}
 }
 

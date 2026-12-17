@@ -438,6 +438,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/fonts:
+    get:
+      tags: [System]
+      summary: Read optional same-origin UI font pack availability and install progress
+      operationId: getFontPackStatus
+      responses:
+        '200':
+          description: Current font pack status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FontPackStatus'
+    delete:
+      tags: [System]
+      summary: Remove the cached same-origin UI font pack from the server
+      operationId: uninstallFontPack
+      responses:
+        '200':
+          description: Font pack removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FontPackStatus'
+        '409':
+          description: Font pack cannot be removed while downloading or unmanaged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Font pack management is not enabled on this server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/fonts/install:
+    post:
+      tags: [System]
+      summary: Download and verify the optional same-origin WOFF2 UI font pack
+      operationId: installFontPack
+      responses:
+        '200':
+          description: Font pack is already installed and ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FontPackStatus'
+        '202':
+          description: On-demand download started or already in progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FontPackStatus'
+        '409':
+          description: On-demand installation is not available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Font pack installation is not enabled on this server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/themes:
     get:
       tags: [System]
@@ -9951,6 +10016,39 @@ components:
           type: integer
           format: int64
           description: Compressed transfer size in bytes of the installed WASM bundle when ready.
+        error:
+          type: string
+    FontPackStatus:
+      type: object
+      required: [state, pack_id, version, can_install]
+      properties:
+        state:
+          type: string
+          enum: [not_installed, downloading, ready, unavailable, error]
+        pack_id:
+          type: string
+        version:
+          type: string
+        format:
+          type: string
+          enum: [otf, woff2]
+        can_install:
+          type: boolean
+        system_installed:
+          type: boolean
+        files_ready:
+          type: integer
+        files_total:
+          type: integer
+        downloaded_bytes:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+        installed_bytes:
+          type: integer
+          format: int64
         error:
           type: string
     PlayerResolveRequest:
