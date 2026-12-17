@@ -28,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console test test-short cover race lint vuln node-test verify check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -165,6 +165,16 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 
 # The quick local gate: what to run before a commit.
 verify: fmt-check vet i18n-check lint test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
+
+# Change-scoped local gate for ordinary edits: inspects changed files against
+# VERIFY_BASE (default: origin/main) plus the working tree and runs only the
+# affected vet/staticcheck/Go/Node targets (falling back to `make verify` for
+# dependency/build-system changes).
+VERIFY_BASE ?=
+verify-changed: ## Run only the verify checks affected by changes relative to origin/main
+	@command -v node >/dev/null 2>&1 || { echo "verify-changed: node is not installed; run make verify instead" >&2; exit 1; }
+	GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
+		node .github/scripts/verify-changed.mjs $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
 check: fmt-check build vet i18n-check lint tui-web test race vuln node-test ## The CI gate: everything above, in CI's order (CI runs test and race as parallel jobs)
 
