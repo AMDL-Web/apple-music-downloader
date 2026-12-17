@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -391,6 +392,16 @@ var (
 		style.Exit(barGone),
 		ui.Animate(&barTransition),
 	)
+	statSuffixTransitionSpec = ui.Transition{
+		Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: revealEase},
+		Opacity:      true,
+		ExitDuration: 120 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
+	statSuffixAttr = style.Of(
+		fadeBoth,
+		ui.Animate(&statSuffixTransitionSpec),
+	)
 )
 
 // qualityTag is the head's quality tag, keyed by what it says: when that
@@ -507,6 +518,29 @@ func (a *App) restFadeTransition(el ui.Element) {
 				fadeSwapTransition,
 				style.Enter(style.Opacity(0)),
 				style.Exit(style.Opacity(0)),
+			)
+		}
+		return ui.Animate(nil)
+	}))
+}
+
+// statSuffixTransition fades an optional inline stat suffix (such as .MM.DD
+// next to YYYY on Released) in and out in place with zero delay while the
+// shared base figure stays mounted and steady.
+func (a *App) statSuffixTransition(el ui.Element) {
+	if !a.PageMotion {
+		return
+	}
+	c := ui.Current()
+	el.Style(style.Dynamic(func() style.Attr {
+		_ = a.sig.fly.Get()
+		_ = a.sig.screen.Get()
+		_ = a.sig.revTune.Get()
+		if a.pageCanSwapFade() && !c.Preferences().ReduceMotion {
+			return a.scaledAttr(
+				statSuffixAttr,
+				statSuffixTransitionSpec,
+				fadeBoth,
 			)
 		}
 		return ui.Animate(nil)
