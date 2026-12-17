@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
@@ -438,5 +439,104 @@ func TestQueueEmptyTabBelowHeroHasNoBackdropCutSeam(t *testing.T) {
 				y, barBottom, prev.R, prev.G, prev.B, cur.R, cur.G, cur.B)
 		}
 		prev = cur
+	}
+}
+
+// TestQueueClearMatchesOnArtGlassSurface verifies that the Queue toolbar Clear
+// button shares stBtnOnArt's adaptive fg-tinted translucent glass surface with
+// the hero Details button in both dark and light themes (rather than dropping
+// to an opaque Raise card fill in dark mode or vanishing as hardcoded white in
+// light mode).
+func TestQueueClearMatchesOnArtGlassSurface(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	tmpDir := t.TempDir()
+
+	for _, dark := range []bool{true, false} {
+		modeName := "light"
+		if dark {
+			modeName = "dark"
+		}
+		a, _ := newTestApp(mode.Settings{Mode: mode.Standalone})
+		a.Theme = modeName
+		a.PageMotion = false
+		a.FlatBackdrop = true
+		a.Screen = ScreenQueue
+		a.Tab = int(store.TabAll)
+
+		now := time.Now()
+		j := domain.Job{
+			ID: "j1", Type: "album", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "a1",
+			Title: "Album One", ArtistName: "Artist", Storefront: "jp",
+			ArtworkBgColor: "406878", TotalItems: 8, CompletedItems: 8,
+			CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
+		}
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+			Downloads:    []domain.Job{j},
+		})
+		a.Store.Job("j1").Items = []domain.JobItem{{
+			ID: "t1", Title: "Song 1", Status: domain.ItemCompleted,
+			OutputPath: tmpDir + "/song1.m4a",
+		}}
+		rec := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "a1"}, Name: "Album One", By: "Artist", ResolvedAt: true, ActivityAt: now}
+		rec.State, rec.TracksDone, rec.TracksWanted = domain.RecordComplete, 8, 8
+		a.Store.SeedQueue([]store.Record{rec})
+		a.Sync()
+
+		tt := stillTester(a.View, 1280, 800)
+		tt.SetScale(1)
+		tt.SetDark(dark)
+		for range 12 {
+			tt.Advance(25 * time.Millisecond)
+		}
+
+		details, ok := tt.Find(locales.ActionDetails())
+		if !ok {
+			tt.Close()
+			t.Fatalf("%s: expected hero Details button; texts=%q", modeName, tt.Texts())
+		}
+		clearBtn, ok := tt.Find(locales.ActionClear())
+		if !ok {
+			tt.Close()
+			t.Fatalf("%s: expected Queue Clear button; texts=%q", modeName, tt.Texts())
+		}
+		img := tt.Image()
+		tt.Close()
+
+		// Sample an interior background pixel inside each button's left padding
+		// and compare it against the open backdrop cleanly above the 30px button.
+		// tt.Find on Details returns its inner text box, so offset relative to
+		// the vertical center of each found rect.
+		sampleDelta := func(r ui.Rect, dx int) (inside, outside [3]int) {
+			midY := r.Y + r.H/2
+			ix := int(math.Round(float64(r.X))) + dx
+			iy := int(math.Round(float64(midY - 11)))
+			oy := int(math.Round(float64(midY - 20)))
+			in := img.RGBAAt(ix, iy)
+			out := img.RGBAAt(ix, oy)
+			return [3]int{int(in.R), int(in.G), int(in.B)}, [3]int{int(out.R), int(out.G), int(out.B)}
+		}
+		detIn, detOut := sampleDelta(details, 0)
+		clrIn, clrOut := sampleDelta(clearBtn, 6)
+		detShift := (detIn[0] - detOut[0]) + (detIn[1] - detOut[1]) + (detIn[2] - detOut[2])
+		clrShift := (clrIn[0] - clrOut[0]) + (clrIn[1] - clrOut[1]) + (clrIn[2] - clrOut[2])
+
+		if dark {
+			// Over a dark backdrop, adaptive fg-tinted glass lifts luminance (> 0)
+			// for both Details and Clear instead of sinking Clear to dark Raise.
+			if detShift < 25 || clrShift < 25 {
+				t.Fatalf("dark: expected positive fg-glass tint for Details (shift=%d, in=%v out=%v) and Clear (shift=%d, in=%v out=%v)",
+					detShift, detIn, detOut, clrShift, clrIn, clrOut)
+			}
+		} else {
+			// Over a light backdrop, adaptive fg-tinted glass darkens slightly (< 0)
+			// so both Details and Clear stay clearly visible instead of white-on-light.
+			if detShift > -25 || clrShift > -25 {
+				t.Fatalf("light: expected visible dark fg-glass tint for Details (shift=%d, in=%v out=%v) and Clear (shift=%d, in=%v out=%v)",
+					detShift, detIn, detOut, clrShift, clrIn, clrOut)
+			}
+		}
 	}
 }

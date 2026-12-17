@@ -135,26 +135,12 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 						a.OpenJob(jobID)
 					}
 					if dir == "" {
-						b := ui.ButtonBase().Style(
-							s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
-						).OnClick(openDetails)
-						b.Children(func() {
-							ui.Text(locales.ActionDetails()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
-						})
+						artButtonFn(locales.ActionDetails(), hcLive.title.Get, hcLive.ink.Get).OnClick(openDetails)
 						return
 					}
 					button(buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
-					b := ui.ButtonBase().Style(
-						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
+					artButtonFn(revealLabel(), hcLive.title.Get, hcLive.ink.Get).OnClick(func() {
 						a.Act.Reveal(dir)
-					})
-					b.Children(func() {
-						ui.Text(revealLabel()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
 					})
 				})
 			})

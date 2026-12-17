@@ -110,8 +110,8 @@ var (
 	)
 	stBtnOnArt = style.Of(
 		stBtnBase,
-		style.Background(style.RGBA(255, 255, 255, 0.08)),
-		style.BorderWidth(1), style.BorderColor(style.RGBA(247, 235, 246, 0.16)),
+		style.Background(adaptiveInk.Fg.Alpha(0.10)),
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.Fg.Alpha(0.18)),
 		style.Hover(style.Opacity(0.92)),
 	)
 	stArtBtnBase = style.Of(

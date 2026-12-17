@@ -623,7 +623,7 @@ func (a *App) missingBar() {
 		sum := s.Queue.Summary
 		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0
 	}, func() {
-		button(buttonPlain, locales.RecordDownloadMissing(), icDown).OnClick(func() {
+		button(buttonOnArt, locales.RecordDownloadMissing(), icDown).OnClick(func() {
 			s.ResetFlagged(store.FilterMissing)
 			a.Sync()
 		})

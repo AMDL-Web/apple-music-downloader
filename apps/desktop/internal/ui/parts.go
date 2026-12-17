@@ -280,7 +280,7 @@ const (
 	buttonGhost
 	// buttonPill is Mole's big white pill, the one action of a bar.
 	buttonPill
-	// buttonOnArt sits on an album-colored hero: translucent white.
+	// buttonOnArt sits on an album-colored hero or queue backdrop: translucent fg-tinted glass.
 	buttonOnArt
 )
 

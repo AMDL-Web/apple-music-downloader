@@ -75,10 +75,7 @@ func (a *App) clearMenuButton(compact func() bool) {
 			}
 		}
 		b := ui.ButtonBase().Key("queue-clear").Style(
-			s.Height(30), s.Padding(0, 10, 0, 10), s.Gap(5), s.Radius(radiusControl),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
-			s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
+			stBtnOnArt, s.Padding(0, 10, 0, 10), s.Gap(5),
 		).Label(locales.ActionClear())
 		b.PopoverMenuButton(menu)
 		b.Children(func() {
