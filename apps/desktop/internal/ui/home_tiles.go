@@ -1379,7 +1379,7 @@ func (a *App) skeletonSongCard(slot int, cwFn func() float32) {
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(cwFn()) }),
 		mygostyle.Height(songHeight), mygostyle.Padding(padTile),
 		mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
-		mygostyle.Background(adaptiveInk.Raise), mygostyle.BorderWidth(1), mygostyle.BorderColor(adaptiveInk.Line),
+		mygostyle.Background(adaptiveInk.Wash),
 	}
 	ui.Row().Key(slot).Style(cardAttrs...).Children(func() {
 		skeleton(songHeight-2*padTile, songHeight-2*padTile).Style(mygostyle.Radius(radiusControl))

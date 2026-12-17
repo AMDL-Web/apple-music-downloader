@@ -262,7 +262,6 @@ func (a *App) albumScreen(_ float32) {
 		style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
 		style.Left(0), style.Right(0), style.Bottom(0),
 		style.Align(style.Stretch),
-		style.Background(detailGround()),
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
 	).Label(locales.AlbumTracksLabel())
 	a.flyPanel(lower)

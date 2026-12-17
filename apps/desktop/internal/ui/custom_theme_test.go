@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/themes"
@@ -929,5 +931,294 @@ func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
 	afterPx := tt.Image().RGBAAt(sampleX, sampleY)
 	if afterPx.B <= afterPx.R+20 {
 		t.Fatalf("Album Glass backdrop did not update promptly from Hit.ArtworkURL while SearchLoading: before=%v after=%v", beforePx, afterPx)
+	}
+}
+
+// TestWallpaperSkeletonPlaceholdersStayTranslucent verifies that song skeleton
+// cards and Settings loading cards use translucent foreground-alpha washes
+// rather than opaque Raise slabs, preserving the underlying wallpaper hue and
+// staying visually cohesive with album skeleton tiles.
+func TestWallpaperSkeletonPlaceholdersStayTranslucent(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	encodeSolid := func(r, g, b uint8) []byte {
+		im := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		for y := range 64 {
+			for x := range 64 {
+				im.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, im); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	redPNG := encodeSolid(230, 50, 50)
+	assetID := "red-wall-skel"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(redPNG)
+	}))
+	defer srv.Close()
+
+	for _, dark := range []bool{true, false} {
+		name := "dark"
+		if !dark {
+			name = "light"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			if dark {
+				a.Theme = "dark"
+			} else {
+				a.Theme = "light"
+			}
+			a.FlatBackdrop = true
+			a.EdgeFades = false
+			a.Screen = ScreenHome
+
+			blur0 := float32(0)
+			dim30 := float32(0.30)
+			card85 := float32(0.85)
+			th := themes.Theme{
+				Version: themes.SchemaVersion, ID: "custom-red-skel-" + name, Name: "Red Wall",
+				Backdrop: "off", SidebarMaterial: "solid",
+				Dark:  &themes.Colors{Ground: "#0e1017", Surface: "#191c26", Fg: "#f4f6fc", Muted: "#b4bacd", Accent: "#9bb0ff"},
+				Light: &themes.Colors{Ground: "#f4f6fb", Surface: "#ffffff", Fg: "#151722", Muted: "#4e5468", Accent: "#3d58e0"},
+				Background: &themes.Background{
+					Mode: "image", ImageURL: srv.URL + "/" + assetID + ".png",
+					Blur: &blur0, Dim: &dim30, CardOpacity: &card85,
+				},
+			}
+			s := a.Store
+			s.Themes.Custom = []themes.Theme{th}
+			s.SetActiveTheme(themes.Selection{ThemeID: th.ID})
+			s.SetOmniText("suisei")
+			s.WantSearch("suisei")
+			s.Search.Term = "suisei"
+			s.Search.Status = store.SearchLoading
+			s.Search.Result = nil
+			a.SyncStore()
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.SetScale(1)
+			tt.SetDark(dark)
+
+			// Wait for the custom red wallpaper to decode and paint.
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				tt.Advance(40 * time.Millisecond)
+				px := tt.Image().RGBAAt(260, 40)
+				if int(px.R)-int(px.B) > 60 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			tt.Advance(200 * time.Millisecond)
+			img := tt.Image()
+			wallPx := img.RGBAAt(260, 40)
+			wallChroma := int(wallPx.R) - int(wallPx.B)
+			if wallChroma <= 60 {
+				t.Fatalf("red wallpaper failed to load: px=%v", wallPx)
+			}
+
+			// Song skeleton card background area (below album skeletons, right of
+			// the 48px cover slot, in the empty right portion of the 1st song card
+			// at x~540, y~600). With opaque/85% Raise, wallChroma would collapse to
+			// < 20% of wallPx; with translucent Wash it stays > 75%.
+			songCardPx := img.RGBAAt(540, 600)
+			songChroma := int(songCardPx.R) - int(songCardPx.B)
+			if songChroma*100 < wallChroma*70 {
+				t.Fatalf("song skeleton card crushed wallpaper chroma (%s): wall=%v (R-B=%d), songCard=%v (R-B=%d)",
+					name, wallPx, wallChroma, songCardPx, songChroma)
+			}
+
+			// Verify Settings section loading card also preserves wallpaper chroma.
+			s.Server.Read = time.Now()
+			s.Config.Values = nil
+			s.Config.Err = ""
+			a.GoSettings("quality")
+			a.Sync()
+			tt.Advance(200 * time.Millisecond)
+			setImg := tt.Image()
+			// Right side inside the first Settings loading card (empty padding area).
+			setCardPx := setImg.RGBAAt(980, 220)
+			setChroma := int(setCardPx.R) - int(setCardPx.B)
+			if setChroma*100 < wallChroma*70 {
+				t.Fatalf("settings loading card crushed wallpaper chroma (%s): wall=%v (R-B=%d), setCard=%v (R-B=%d)",
+					name, wallPx, wallChroma, setCardPx, setChroma)
+			}
+		})
+	}
+}
+
+// TestWallpaperLowerPanelCohesiveOpenCloseCurves verifies that in wallpaper
+// mode the album lower glass panel and track rows:
+//  1. Never slam in before the outgoing screen clears on open (q <= 0.225).
+//  2. Begin dissolving immediately on close (not hanging at 1.0 past q=0.72)
+//     and finish before the returning screen fades back in (q=0.41).
+//  3. Feather the top edge of the glass softly during flight and land uniformly
+//     at settlement with zero residual gradient.
+func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Open curve assertions.
+	if got := (&flight{out: false, q: 0.22}).wallpaperPanelShown(); got != 0 {
+		t.Fatalf("open wallpaperPanelShown(0.22) = %.3f, want 0 while outgoing screen is visible", got)
+	}
+	if got := (&flight{out: false, q: 0.22}).rowsShown(true); got != 0 {
+		t.Fatalf("open rowsShown(0.22) = %.3f, want 0 while outgoing screen is visible", got)
+	}
+	if got := (&flight{out: false, q: 0.38}).wallpaperPanelShown(); got >= 0.40 {
+		t.Fatalf("open wallpaperPanelShown(0.38) = %.3f, expected gradual bloom rather than early slam", got)
+	}
+	if got := (&flight{out: false, q: 0.95}).wallpaperPanelShown(); got != 1 {
+		t.Fatalf("open wallpaperPanelShown(0.95) = %.3f, want 1 before settlement", got)
+	}
+
+	// Close curve assertions.
+	if got := (&flight{out: true, q: 0.72}).wallpaperPanelShown(); got >= 0.65 {
+		t.Fatalf("close wallpaperPanelShown(0.72) = %.3f, must dissolve alongside hero instead of hanging at full opacity", got)
+	}
+	if got := (&flight{out: true, q: 0.72}).rowsShown(true); got >= 0.45 {
+		t.Fatalf("close rowsShown(0.72) = %.3f, must dissolve alongside hero", got)
+	}
+	if got := (&flight{out: true, q: 0.41}).wallpaperPanelShown(); got != 0 {
+		t.Fatalf("close wallpaperPanelShown(0.41) = %.3f, want 0 before returning screen fades in", got)
+	}
+	if got := (&flight{out: true, q: 0.41}).rowsShown(true); got != 0 {
+		t.Fatalf("close rowsShown(0.41) = %.3f, want 0 before returning screen fades in", got)
+	}
+
+	// End-to-end feathered-edge verification over a bright wallpaper in dark mode.
+	encodeSolid := func(r, g, b uint8) []byte {
+		im := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		for y := range 64 {
+			for x := range 64 {
+				im.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, im); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	brightPNG := encodeSolid(200, 210, 235)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(brightPNG)
+	}))
+	defer srv.Close()
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+
+	blur0 := float32(0)
+	dim25 := float32(0.25)
+	card85 := float32(0.85)
+	th := themes.Theme{
+		Version: themes.SchemaVersion, ID: "custom-feather-test", Name: "Feather Test",
+		Backdrop: "off", SidebarMaterial: "solid",
+		Dark: &themes.Colors{Ground: "#0e1017", Surface: "#191c26", Fg: "#f4f6fc", Muted: "#b4bacd", Accent: "#9bb0ff"},
+		Background: &themes.Background{
+			Mode: "image", ImageURL: srv.URL + "/bright.png",
+			Blur: &blur0, Dim: &dim25, CardOpacity: &card85,
+		},
+	}
+	s := a.Store
+	s.Themes.Custom = []themes.Theme{th}
+	s.SetActiveTheme(themes.Selection{ThemeID: th.ID})
+	hit := client.SearchHit{
+		Type: "album", ID: "alb-feather-1", Name: "Feather Album", ArtistName: "Artist",
+		URL: "https://music.apple.com/jp/album/f/alb-feather-1", TrackCount: 1,
+	}
+	s.SetOmniText("artist")
+	s.WantSearch("artist")
+	s.Search.Term = "artist"
+	s.Search.Focus = "albums"
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{Albums: &client.HitGroup{Items: []client.SearchHit{hit}}}
+	a.SyncStore()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetDark(true)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Advance(40 * time.Millisecond)
+		if tt.Image().RGBAAt(260, 40).B > 120 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Advance(200 * time.Millisecond)
+
+	a.openingFrom("hit:" + store.HitKey(hit))
+	a.OpenAlbum(hit)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: hit.ID, Title: hit.Name, ArtistName: hit.ArtistName, DiscCount: 1, TrackCount: 1,
+		Tracks: []client.AlbumTrack{{ID: "t1", DiscNumber: 1, TrackNumber: 1, Name: "Track One", DurationMS: 200_000}},
+	}
+	a.Sync()
+
+	// Sample mid-open where wallpaperPanelShown is around 0.40..0.70: the top edge
+	// of lower must be strictly lighter (more transparent mist) than deep inside
+	// the dark translucent panel body.
+	sawFeathered := false
+	for range 25 {
+		tt.Advance(16 * time.Millisecond)
+		if !a.fly.moving || !a.fly.ready {
+			continue
+		}
+		op := a.fly.wallpaperPanelShown()
+		if op < 0.35 || op > 0.70 {
+			continue
+		}
+		lr, ok := tt.Find(locales.AlbumTracksLabel())
+		if !ok || lr.H < 250 {
+			continue
+		}
+		im := tt.Image()
+		// Sample empty right side x=1100 near top of lower vs deep inside body.
+		topPx := im.RGBAAt(1100, int(lr.Y)+4)
+		bodyPx := im.RGBAAt(1100, int(lr.Y)+220)
+		if int(topPx.B) > int(bodyPx.B)+4 {
+			sawFeathered = true
+			break
+		}
+	}
+	if !sawFeathered {
+		t.Fatalf("expected feathered top mist gradient on lower glass panel during mid-open flight")
+	}
+
+	// Settle fully and confirm top & body pixels match uniformly (no leftover gradient).
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	lr, ok := tt.Find(locales.AlbumTracksLabel())
+	if !ok {
+		t.Fatalf("settled lower panel not found")
+	}
+	settled := tt.Image()
+	topSettled := settled.RGBAAt(1100, int(lr.Y)+6)
+	bodySettled := settled.RGBAAt(1100, int(lr.Y)+220)
+	diff := int(topSettled.B) - int(bodySettled.B)
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 2 {
+		t.Fatalf("settled lower panel should be uniform, got top=%v body=%v", topSettled, bodySettled)
 	}
 }

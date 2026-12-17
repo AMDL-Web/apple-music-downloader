@@ -13,16 +13,36 @@ import (
 	"amdl/internal/format"
 )
 
-// skeleton is a shimmering placeholder bar.
+// skeletonPulse returns a shared breathing opacity attribute for skeleton
+// placeholders, falling back to a steady opacity under ReduceMotion.
+func skeletonPulse() style.Attr {
+	if c := ui.Current(); c != nil && ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
+		return style.Opacity(0.75)
+	}
+	pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
+	return ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() })
+}
+
+// skeleton is a translucent, shimmering placeholder bar. All skeleton shapes
+// derive from foreground-alpha ink (Wash / Track) rather than opaque surface
+// tokens (Raise) so they blend uniformly over both solid and wallpaper themes.
 func skeleton(w, h float32) ui.Element {
 	widthAttr := style.Width(style.Fill)
 	if w > 0 {
 		widthAttr = style.Width(w)
 	}
-	pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 	return ui.Box().Style(
 		widthAttr, style.Height(h), style.Radius(radiusInner), style.Background(adaptiveInk.Track),
-		ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() }),
+		skeletonPulse(),
+	)
+}
+
+// skeletonCard is a translucent card-shaped skeleton container matching card()'s
+// padding and radius without using opaque adaptiveInk.Raise.
+func skeletonCard() ui.Element {
+	return ui.Column().Style(
+		style.Padding(padCard), style.Gap(10), style.Radius(radiusCard),
+		style.Background(adaptiveInk.Wash),
 	)
 }
 
