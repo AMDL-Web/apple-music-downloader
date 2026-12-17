@@ -11,6 +11,8 @@ func loadBrowserWASMWelcomeVersion() string { return "" }
 func saveBrowserWASMWelcomeVersion(string)  {}
 func loadBrowserPlayerPrefs() string        { return "" }
 func saveBrowserPlayerPrefs(string)         {}
+func loadBrowserReleaseDateYearOnly() bool  { return false }
+func saveBrowserReleaseDateYearOnly(bool)   {}
 func switchToClassicConsole()               {}
 func (a *App) playerVolume() float64        { return a.player.volume }
 func (a *App) setInitialPlayerVolume(float64) {

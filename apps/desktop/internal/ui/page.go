@@ -396,6 +396,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.etaTick.Get()
+		_ = a.sig.appRuntime.Get()
 		p, j := &s.Search.Album, s.Detail()
 		if j != nil {
 			_ = a.jobRev(j.ID)
@@ -448,6 +449,51 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 				}
 				return bf.figs[i].value
 			})
+			toggleMemo := ui.NewMemo(func() bool {
+				bf := figsMemo.Get()
+				if i >= bf.n {
+					return false
+				}
+				return bf.figs[i].toggle
+			})
+			tooltipMemo := ui.NewMemo(func() string {
+				bf := figsMemo.Get()
+				if i >= bf.n {
+					return ""
+				}
+				return bf.figs[i].tooltip
+			})
+			renderVal := func(fg func() style.Color, fillWidth bool) {
+				boxAttrs := []style.Attr{style.MaxWidth(style.Fill)}
+				if fillWidth {
+					boxAttrs = []style.Attr{style.Width(style.Fill)}
+				}
+				box := ui.Box().Key("val").Style(boxAttrs...)
+				if fillWidth {
+					box.Tooltip(tooltipMemo.Get)
+				}
+				box.Children(func() {
+					ui.DynamicOn(valKeyMemo.Get, func(vk statValKey) {
+						if vk.key == "" {
+							return
+						}
+						row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
+						a.restFadeTransition(row)
+						row.Children(func() {
+							if vk.key == "live" {
+								ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+							} else {
+								metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+							}
+							if vk.unit != "" {
+								metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
+									return hcLive.meta.Get().Alpha(0.8)
+								}))
+							}
+						})
+					})
+				})
+			}
 			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.DynamicOn(nameMemo.Get, func(name string) {
 					if name == "" {
@@ -458,25 +504,30 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 					}))
 					a.restFadeTransition(lbl)
 				})
-				ui.Box().Key("val").Style(style.Width(style.Fill)).Children(func() {
-					ui.DynamicOn(valKeyMemo.Get, func(vk statValKey) {
-						if vk.key == "" {
-							return
+				ui.DynamicOn(toggleMemo.Get, func(toggle bool) {
+					if !toggle {
+						renderVal(hcLive.title.Get, true)
+						return
+					}
+					hot := ui.NewSignal(false)
+					fg := func() style.Color {
+						col := hcLive.title.Get()
+						if hot.Get() {
+							return col.Alpha(0.76)
 						}
-						row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
-						a.restFadeTransition(row)
-						row.Children(func() {
-							if vk.key == "live" {
-								ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-							} else {
-								metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-							}
-							if vk.unit != "" {
-								metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
-									return hcLive.meta.Get().Alpha(0.8)
-								}))
-							}
-						})
+						return col
+					}
+					btn := ui.ButtonBase().Key("val-toggle").Style(
+						style.Radius(radiusInner),
+						style.Cursor(style.CursorPointer),
+						style.AlignSelf(style.Start),
+						style.MaxWidth(style.Fill),
+						style.Pressed(style.Opacity(0.65)),
+					).Tooltip(tooltipMemo.Get)
+					btn.OnHover(func(in bool) { hot.Set(in) })
+					btn.OnClick(a.ToggleReleaseDateFormat)
+					btn.Children(func() {
+						renderVal(fg, false)
 					})
 				})
 			})
@@ -582,8 +633,13 @@ const (
 	heroGap  = 12
 )
 
-// figure is one figure of the head's band: its name, value and unit.
-type figure struct{ name, value, unit string }
+// figure is one figure of the head's band: its name, value, unit, and optional
+// inline toggle metadata (used by Released to switch YYYY.MM.DD <-> YYYY).
+type figure struct {
+	name, value, unit string
+	toggle            bool
+	tooltip           string
+}
 
 // pageFigures are the four figures under the head's title, in four equal
 // columns whatever the state: the fourth is always the tracks. The record
@@ -597,40 +653,40 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 	s := a.Store
 	size := func(n int64) figure {
 		if n <= 0 {
-			return figure{locales.AlbumFigureSize(), "—", ""}
+			return figure{name: locales.AlbumFigureSize(), value: "—"}
 		}
 		num, unit, _ := strings.Cut(format.Bytes(n), " ")
-		return figure{locales.AlbumFigureSize(), num, " " + unit}
+		return figure{name: locales.AlbumFigureSize(), value: num, unit: " " + unit}
 	}
 	took := func(d time.Duration) figure {
 		if d <= 0 {
-			return figure{locales.AlbumFigureTotalTime(), "—", ""}
+			return figure{name: locales.AlbumFigureTotalTime(), value: "—"}
 		}
-		return figure{locales.AlbumFigureTotalTime(), format.Duration(d), ""}
+		return figure{name: locales.AlbumFigureTotalTime(), value: format.Duration(d)}
 	}
 	where := a.regionFigure(l, a.pageRegion(p, j))
 	count := func(done, total int) figure {
 		if total <= 0 {
 			if done > 0 {
-				return figure{locales.AlbumFigureTracks(), fmt.Sprintf("%d / —", done), ""}
+				return figure{name: locales.AlbumFigureTracks(), value: fmt.Sprintf("%d / —", done)}
 			}
-			return figure{locales.AlbumFigureTracks(), "—", ""}
+			return figure{name: locales.AlbumFigureTracks(), value: "—"}
 		}
 		if done >= total {
-			return figure{locales.AlbumFigureTracks(), strconv.Itoa(total), ""}
+			return figure{name: locales.AlbumFigureTracks(), value: strconv.Itoa(total)}
 		}
-		return figure{locales.AlbumFigureTracks(), fmt.Sprintf("%d / %d", done, max(total, done)), ""}
+		return figure{name: locales.AlbumFigureTracks(), value: fmt.Sprintf("%d / %d", done, max(total, done))}
 	}
 	switch {
 	case j != nil && !j.Status.IsTerminal():
 		b := j.Transferred()
-		out := []figure{size(b), {locales.AlbumFigureSpeed(), "—", ""}, {locales.AlbumFigureLeft(), "—", ""}}
+		out := []figure{size(b), {name: locales.AlbumFigureSpeed(), value: "—"}, {name: locales.AlbumFigureLeft(), value: "—"}}
 		if sp := j.ShownSpeed(c.Now()); sp > 0 {
 			v, u := format.Scale(sp)
-			out[1] = figure{locales.AlbumFigureSpeed(), format.Number(v, 1), " " + u + "/s"}
+			out[1] = figure{name: locales.AlbumFigureSpeed(), value: format.Number(v, 1), unit: " " + u + "/s"}
 		}
 		if r := locales.FormatRemaining(j.RemainingAt(c.Now())); r != "" {
-			out[2] = figure{locales.AlbumFigureLeft(), r, ""}
+			out[2] = figure{name: locales.AlbumFigureLeft(), value: r}
 		}
 		done, total := jobTracks(j)
 		return append(out, count(done, total))
@@ -672,7 +728,7 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 	if total > 0 {
 		tracksVal = strconv.Itoa(total)
 	}
-	n := figure{locales.AlbumFigureTracks(), tracksVal, ""}
+	n := figure{name: locales.AlbumFigureTracks(), value: tracksVal}
 	if mark == store.MarkPartial && r != nil {
 		partialTotal := store.MarkTotal(r, hit.TrackCount)
 		if unknownAlbumTotal {
@@ -680,18 +736,18 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 		}
 		n = count(r.TracksDone, partialTotal)
 	}
-	length := figure{locales.AlbumFigureLength(), "—", ""}
+	length := figure{name: locales.AlbumFigureLength(), value: "—"}
 	if m := int(f.length.Round(time.Minute) / time.Minute); m > 0 {
-		length = figure{locales.AlbumFigureLength(), strconv.Itoa(m), locales.AlbumFigureMinUnit()}
+		length = figure{name: locales.AlbumFigureLength(), value: strconv.Itoa(m), unit: locales.AlbumFigureMinUnit()}
 	}
 	if p.Kind() == domain.ResourcePlaylist {
 		artists := "—"
 		if f.artists > 0 {
 			artists = strconv.Itoa(f.artists)
 		}
-		return []figure{{locales.AlbumFigureArtists(), artists, ""}, length, where, n}
+		return []figure{{name: locales.AlbumFigureArtists(), value: artists}, length, where, n}
 	}
-	return []figure{{locales.AlbumFigureReleased(), firstNonEmptyStr(f.year, "—"), ""}, {locales.AlbumFigureGenre(), firstNonEmptyStr(f.genre, "—"), ""}, length, n}
+	return []figure{a.releaseFigure(l, f.releaseDate), {name: locales.AlbumFigureGenre(), value: firstNonEmptyStr(f.genre, "—")}, length, n}
 }
 
 // jobTracks is how many of a run's tracks are on disk and how many it
@@ -866,12 +922,69 @@ func (a *App) pageRegion(p *store.AlbumPage, j *store.Job) string {
 	return sf
 }
 
+// ToggleReleaseDateFormat switches the album screen's Released figure between
+// dot-separated full dates (YYYY.MM.DD) and four-digit years (YYYY), persisting
+// the preference without disturbing pending Settings form drafts.
+func (a *App) ToggleReleaseDateFormat() {
+	next := a.Settings
+	next.ReleaseDateYearOnly = !next.ReleaseDateYearOnly
+	a.Settings = next
+	a.set.draft.ReleaseDateYearOnly = next.ReleaseDateYearOnly
+	if a.PageMotion {
+		a.beginMotionCapture("Release date", max(320*time.Millisecond, a.tune.scaleDuration(switchIn.Delay+switchIn.Duration)+80*time.Millisecond))
+	}
+	if a.Act != nil {
+		a.Act.ApplySettings(next)
+	}
+	a.Sync()
+}
+
+// releaseFigure formats an album's release date as dot-separated YYYY.MM.DD (or
+// YYYY.MM when day is absent) when it fits the column and the user has not
+// toggled to year-only, degrading cleanly to YYYY without an ellipsis when the
+// column is too narrow. Only dates carrying month/day detail that fit the
+// current column act as toggles; narrow fallbacks expose the full date via a
+// hover tooltip.
+func (a *App) releaseFigure(l heroLayout, raw string) figure {
+	full, year := releaseDateForms(raw)
+	if year == "" {
+		return figure{name: locales.AlbumFigureReleased(), value: "—"}
+	}
+	hasDetail := full != "" && full != year
+	if !hasDetail {
+		return figure{name: locales.AlbumFigureReleased(), value: year}
+	}
+	size, band := float32(22), min(float32(heroBand), l.width)
+	if l.compact {
+		size = 18
+	}
+	colW := (band - 3*heroGap) / 4
+	st := style.Of(metaStyle(size), style.FontWeight(600), style.SingleLine(true))
+	if colW <= 0 || ui.ShapeText(full, st, 0).Width > colW {
+		return figure{name: locales.AlbumFigureReleased(), value: year, tooltip: full}
+	}
+	if a.Settings.ReleaseDateYearOnly {
+		return figure{
+			name:    locales.AlbumFigureReleased(),
+			value:   year,
+			toggle:  true,
+			tooltip: locales.AlbumReleaseDateShowFull(),
+		}
+	}
+	return figure{
+		name:    locales.AlbumFigureReleased(),
+		value:   full,
+		toggle:  true,
+		tooltip: locales.AlbumReleaseDateShowYear(),
+	}
+}
+
 // regionFigure is the Region figure for storefront sf: its name where the
 // name fits its column at the figure's size, else its code in capitals, and
 // "—" for none; never an ellipsis.
 func (a *App) regionFigure(l heroLayout, sf string) figure {
 	if sf == "" {
-		return figure{locales.AlbumFigureRegion(), "—", ""}
+		return figure{name: locales.AlbumFigureRegion(), value: "—"}
 	}
 	size, band := float32(22), min(float32(heroBand), l.width)
 	if l.compact {
@@ -885,7 +998,7 @@ func (a *App) regionFigure(l heroLayout, sf string) figure {
 	if ui.ShapeText(name, st, 0).Width > (band-3*heroGap)/4 {
 		name = strings.ToUpper(sf)
 	}
-	return figure{locales.AlbumFigureRegion(), name, ""}
+	return figure{name: locales.AlbumFigureRegion(), value: name}
 }
 
 // pageActions are what the record's state lets be done, at the title bar's

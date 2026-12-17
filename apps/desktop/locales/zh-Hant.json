@@ -350,6 +350,8 @@
   "albumFigureMinUnit": " 分鐘",
   "albumFigureArtists": "藝人",
   "albumFigureReleased": "發行日期",
+  "albumReleaseDateShowYear": "僅顯示年份",
+  "albumReleaseDateShowFull": "顯示完整日期",
   "albumFigureGenre": "類型",
   "albumFigureRegion": "商店區域",
   "albumDownloadRest": "下載其餘曲目",

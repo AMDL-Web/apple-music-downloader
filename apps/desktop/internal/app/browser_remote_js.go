@@ -9,13 +9,14 @@ import (
 )
 
 const (
-	browserThemeKey       = "amdl:wasm:theme"
-	browserNotifyKey      = "amdl:wasm:notify"
-	browserWelcomeVerKey  = "amdl:wasm:welcomeSeenVersion"
-	browserPlayerPrefsKey = "amdl:wasm:playerPrefs"
-	consolePrefCookie     = "amdl_console"
-	consolePrefMaxAge     = "31536000"
-	classicConsoleRelTo   = "../console/"
+	browserThemeKey               = "amdl:wasm:theme"
+	browserNotifyKey              = "amdl:wasm:notify"
+	browserWelcomeVerKey          = "amdl:wasm:welcomeSeenVersion"
+	browserPlayerPrefsKey         = "amdl:wasm:playerPrefs"
+	browserReleaseDateYearOnlyKey = "amdl:wasm:releaseDateYearOnly"
+	consolePrefCookie             = "amdl_console"
+	consolePrefMaxAge             = "31536000"
+	classicConsoleRelTo           = "../console/"
 )
 
 // browserRemoteURL computes the backend URL for js/wasm builds. When hosted
@@ -149,6 +150,29 @@ func saveBrowserPlayerPrefs(raw string) {
 		return
 	}
 	storage.Call("setItem", browserPlayerPrefsKey, raw)
+}
+
+func loadBrowserReleaseDateYearOnly() bool {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return false
+	}
+	v := storage.Call("getItem", browserReleaseDateYearOnlyKey)
+	return v.Type() == js.TypeString && v.String() == "1"
+}
+
+func saveBrowserReleaseDateYearOnly(yearOnly bool) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	if yearOnly {
+		storage.Call("setItem", browserReleaseDateYearOnlyKey, "1")
+	} else {
+		storage.Call("setItem", browserReleaseDateYearOnlyKey, "0")
+	}
 }
 
 func switchToClassicConsole() {

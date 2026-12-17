@@ -500,8 +500,14 @@ func (a *App) restFadeTransition(el ui.Element) {
 	el.Style(style.Dynamic(func() style.Attr {
 		_ = a.sig.fly.Get()
 		_ = a.sig.screen.Get()
+		_ = a.sig.revTune.Get()
 		if a.pageCanSwapFade() {
-			return fadeSwapAttr
+			return a.scaledAttr(
+				fadeSwapAttr,
+				fadeSwapTransition,
+				style.Enter(style.Opacity(0)),
+				style.Exit(style.Opacity(0)),
+			)
 		}
 		return ui.Animate(nil)
 	}))

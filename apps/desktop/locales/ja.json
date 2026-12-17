@@ -350,6 +350,8 @@
   "albumFigureMinUnit": " 分",
   "albumFigureArtists": "アーティスト",
   "albumFigureReleased": "リリース",
+  "albumReleaseDateShowYear": "年のみ表示",
+  "albumReleaseDateShowFull": "年月日を表示",
   "albumFigureGenre": "ジャンル",
   "albumFigureRegion": "地域",
   "albumDownloadRest": "残りをダウンロード",

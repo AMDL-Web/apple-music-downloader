@@ -782,3 +782,180 @@ func TestHeroTwoLineCJKTitleStaysFlushWithCoverBottom(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseDateFormatToggleAndPersistence(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	cfg := mode.DefaultSettings()
+	cfg.Mode = mode.Standalone
+	a, act := newTestApp(cfg)
+	a.set.draft.RemoteURL = "http://pending.invalid"
+
+	openAlbumWithDate := func(id, releaseDate string) {
+		h := client.SearchHit{
+			Type: "album", ID: id, Name: "Hitoshizuku", ArtistName: "MyGO!!!!!",
+			ReleaseDate: releaseDate, Genre: "Anime",
+			URL: "https://music.apple.com/jp/album/hitoshizuku/" + id, TrackCount: 1,
+		}
+		a.OpenAlbum(h)
+		a.Store.Search.Album.Status = store.SearchReady
+		a.Store.Search.Album.Album = client.Album{
+			ID: id, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: releaseDate, Genre: "Anime",
+			TrackCount: 1, DiscCount: 1,
+			Tracks: []client.AlbumTrack{{ID: "t-1", TrackNumber: 1, DiscNumber: 1, Name: "Hitoshizuku", DurationMS: 180_000}},
+		}
+		a.Sync()
+	}
+
+	openAlbumWithDate("alb-full", "2023-05-10")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
+		t.Fatalf("default Released value = %q, want 2023.05.10", got)
+	}
+	if node, ok := tt.AccessNamed("2023.05.10"); !ok || node.Role != ui.RoleButton {
+		t.Fatalf("expected interactive button for 2023.05.10, got ok=%v node=%+v", ok, node)
+	}
+	fullRect, _ := tt.Find("2023.05.10")
+	genreBefore, _ := tt.Find("Anime")
+
+	// Clicking toggles to year-only, persists via ApplySettings, and keeps unrelated draft edits intact.
+	if err := tt.Click("2023.05.10"); err != nil {
+		t.Fatalf("click 2023.05.10: %v", err)
+	}
+	tt.Frame()
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
+		t.Fatalf("toggled Released value = %q, want 2023", got)
+	}
+	if !a.Settings.ReleaseDateYearOnly || !a.set.draft.ReleaseDateYearOnly || act.applied == nil || !act.applied.ReleaseDateYearOnly {
+		t.Fatalf("year-only preference not persisted: settings=%v draft=%v applied=%+v", a.Settings.ReleaseDateYearOnly, a.set.draft.ReleaseDateYearOnly, act.applied)
+	}
+	if a.set.draft.RemoteURL != "http://pending.invalid" {
+		t.Fatalf("toggle clobbered unrelated pending draft: %q", a.set.draft.RemoteURL)
+	}
+	if node, ok := tt.AccessNamed("2023"); !ok || node.Role != ui.RoleButton {
+		t.Fatalf("expected interactive button for 2023 after switch, got ok=%v node=%+v", ok, node)
+	}
+	yearRect, _ := tt.Find("2023")
+	genreAfter, _ := tt.Find("Anime")
+	if yearRect.X != fullRect.X || yearRect.Y != fullRect.Y || yearRect.H != fullRect.H {
+		t.Errorf("Released geometry shifted on toggle: full=%+v year=%+v", fullRect, yearRect)
+	}
+	if genreAfter != genreBefore {
+		t.Errorf("sibling GENRE shifted on toggle: before=%+v after=%+v", genreBefore, genreAfter)
+	}
+
+	// Opening another album remembers the year-only preference.
+	openAlbumWithDate("alb-next", "2025-11-04")
+	tt.Frame()
+	if got := valueUnder(t, tt, "RELEASED"); got != "2025" {
+		t.Fatalf("next album did not remember year-only preference: got %q, want 2025", got)
+	}
+
+	// Clicking again restores YYYY.MM.DD and persists false.
+	if err := tt.Click("2025"); err != nil {
+		t.Fatalf("click 2025: %v", err)
+	}
+	tt.Frame()
+	if got := valueUnder(t, tt, "RELEASED"); got != "2025.11.04" {
+		t.Fatalf("restored Released value = %q, want 2025.11.04", got)
+	}
+	if a.Settings.ReleaseDateYearOnly || a.set.draft.ReleaseDateYearOnly || act.applied.ReleaseDateYearOnly {
+		t.Fatalf("full-date preference not persisted: settings=%v draft=%v applied=%+v", a.Settings.ReleaseDateYearOnly, a.set.draft.ReleaseDateYearOnly, act.applied)
+	}
+
+	// Narrow window with sidebar open degrades cleanly to YYYY without ellipsis and disables toggling.
+	tt.Resize(820, 560)
+	if !a.SidebarShown() {
+		a.ToggleSidebar()
+	}
+	tt.Frame()
+	if got := valueUnder(t, tt, "RELEASED"); got != "2025" {
+		t.Fatalf("narrow Released fallback = %q, want 2025", got)
+	}
+	if node, ok := tt.AccessNamed("2025"); ok && node.Role == ui.RoleButton {
+		t.Errorf("narrow fallback should not be an interactive button: %+v", node)
+	}
+
+	// Restoring standard width brings back YYYY.MM.DD and toggle interactivity.
+	tt.Resize(1280, 800)
+	tt.Frame()
+	if got := valueUnder(t, tt, "RELEASED"); got != "2025.11.04" {
+		t.Fatalf("widened Released value = %q, want 2025.11.04", got)
+	}
+
+	// Edge formats: timestamped ISO date, year-month, year-only (non-interactive), and empty.
+	for _, tc := range []struct {
+		id, raw, want string
+		canToggle     bool
+	}{
+		{"alb-ts", "2023-05-10T00:00:00Z", "2023.05.10", true},
+		{"alb-ym", "2024-08", "2024.08", true},
+		{"alb-y", "2023", "2023", false},
+		{"alb-empty", "", "—", false},
+	} {
+		openAlbumWithDate(tc.id, tc.raw)
+		tt.Frame()
+		if got := valueUnder(t, tt, "RELEASED"); got != tc.want {
+			t.Errorf("raw=%q -> Released=%q, want %q", tc.raw, got, tc.want)
+		}
+		node, ok := tt.AccessNamed(tc.want)
+		isBtn := ok && node.Role == ui.RoleButton
+		if isBtn != tc.canToggle {
+			t.Errorf("raw=%q toggleable=%v (node=%+v), want %v", tc.raw, isBtn, node, tc.canToggle)
+		}
+	}
+}
+
+func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	cfg := mode.DefaultSettings()
+	cfg.Mode = mode.Standalone
+	a, _ := newTestApp(cfg)
+	a.PageMotion = true
+
+	h := client.SearchHit{
+		Type: "album", ID: "alb-motion", Name: "Hitoshizuku", ArtistName: "MyGO!!!!!",
+		ReleaseDate: "2023-05-10", Genre: "Anime",
+		URL: "https://music.apple.com/jp/album/hitoshizuku/alb-motion", TrackCount: 1,
+	}
+	a.OpenAlbum(h)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2023-05-10", Genre: "Anime",
+		TrackCount: 1, DiscCount: 1,
+		Tracks: []client.AlbumTrack{{ID: "t-1", TrackNumber: 1, DiscNumber: 1, Name: "Hitoshizuku", DurationMS: 180_000}},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+
+	relLabel0, ok1 := tt.Find("RELEASED")
+	genre0, ok2 := tt.Find("Anime")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing RELEASED or Anime: %q", tt.Texts())
+	}
+
+	if err := tt.Click("2023.05.10"); err != nil {
+		t.Fatalf("click 2023.05.10: %v", err)
+	}
+	for range 24 {
+		tt.Advance(16 * time.Millisecond)
+		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
+			t.Fatalf("RELEASED label moved mid-transition: got %+v, want %+v", r, relLabel0)
+		}
+		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
+			t.Fatalf("sibling GENRE moved mid-transition: got %+v, want %+v", g, genre0)
+		}
+	}
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
+		t.Fatalf("settled Released after motion = %q, want 2023", got)
+	}
+}

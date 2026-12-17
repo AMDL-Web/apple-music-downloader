@@ -350,6 +350,8 @@
   "albumFigureMinUnit": " 分钟",
   "albumFigureArtists": "艺人",
   "albumFigureReleased": "发行日期",
+  "albumReleaseDateShowYear": "仅显示年份",
+  "albumReleaseDateShowFull": "显示完整日期",
   "albumFigureGenre": "流派",
   "albumFigureRegion": "商店区域",
   "albumDownloadRest": "下载其余曲目",
