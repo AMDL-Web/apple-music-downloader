@@ -37,6 +37,13 @@ var (
 	fadeEnter = style.Enter(style.Opacity(0))
 	fadeExit  = style.Exit(style.Opacity(0))
 	fadeBoth  = style.Of(fadeEnter, fadeExit)
+
+	playerTitleTransition = ui.Transition{
+		Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: revealEase},
+		Opacity:      true,
+		ExitDuration: 120 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
 )
 
 // revealMotion returns style attributes that smoothly expand and collapse an
@@ -69,6 +76,24 @@ func (a *App) revealMotion() style.Attr {
 // or status hint in and out without shifting surrounding layout.
 func (a *App) fadePresence() style.Attr {
 	return a.fadeMotion(fadeBoth)
+}
+
+// playerTitleFade fades the window-level title-bar mini player cleanly in
+// place as the sidebar opens or closes: exiting briskly before the sidebar
+// finishes sliding in and entering smoothly once it closes.
+func (a *App) playerTitleFade() style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	c := ui.Current()
+	base := style.Of(fadeBoth, ui.Animate(&playerTitleTransition))
+	return style.Dynamic(func() style.Attr {
+		_ = a.sig.revTune.Get()
+		if c.Preferences().ReduceMotion {
+			return style.Attr{}
+		}
+		return a.scaledAttr(base, playerTitleTransition, fadeBoth)
+	})
 }
 
 func (a *App) fadeMotion(phases style.Attr) style.Attr {

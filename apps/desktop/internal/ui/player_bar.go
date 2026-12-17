@@ -82,17 +82,117 @@ func (a *App) playerSlot() {
 	})
 }
 
-// With the sidebar closed, use only the flexible space between Back and
-// the page actions. A floating bar would cover the last row of the page.
-func (a *App) playerTitleSlot(sidebar, page func() bool) {
+const (
+	titlePlayerMaxW   = float32(296)
+	titlePlayerHeight = float32(38)
+	titlePlayerGap    = float32(10)
+)
+
+// titleAlbumChromeVisible reports whether the album title-bar controls (Back
+// and page actions) are still visible and need clearance from the centered
+// title-bar mini player.
+func (a *App) titleAlbumChromeVisible() bool {
+	_ = a.sig.fly.Get()
+	if a.sig.screen.Get() == ScreenAlbum {
+		return true
+	}
+	f := &a.fly
+	if !f.moving {
+		return false
+	}
+	if f.growing() {
+		return a.lateShown() > 0
+	}
+	return f.q > f.partsFrom()
+}
+
+// With the sidebar closed, anchor the mini player to the window's top strip
+// (sibling of sidebarToggle, outside growSurface) centered in the window so
+// entering or leaving Album pages never jumps it sideways, and only yielding
+// smoothly when narrow windows would otherwise collide with Back or actions.
+func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 	p := a.Player
 	if p == nil {
 		return
 	}
-	ui.Show(func() bool { return p.active() && !sidebar() && page() }, func() {
-		ui.Row().Key("player-title").OnShortcut(0, ui.KeySpace, p.space).Style(a.fadePresence(), s.Width(296), s.Shrink(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
-			a.playerIdentity(32)
-			p.transport(false, 2)
+	c := ui.Current()
+	bar := c.TitleBar()
+	winSize := c.Size()
+
+	type slotTarget struct {
+		winW float32
+		x, w float32
+	}
+	target := ui.NewMemo(func() slotTarget {
+		winW := winSize.Get().Width
+		if winW <= 0 {
+			return slotTarget{}
+		}
+		tb := bar.Get()
+		left := toggleRight(tb) + titlePlayerGap
+		rightPad := float32(18)
+		if tb.Right > 0 {
+			rightPad = tb.Right + captionGap
+		}
+		right := max(left, winW-rightPad)
+		if tc != nil && a.titleAlbumChromeVisible() {
+			if lw := tc.leftW.Get(); lw > 0 {
+				left += lw + titlePlayerGap
+			}
+			if rw := tc.rightW.Get(); rw > 0 {
+				right = max(left, right-rw-titlePlayerGap)
+			}
+		}
+		avail := max(0, right-left)
+		w := min(titlePlayerMaxW, avail)
+		x := (winW - w) / 2
+		if x < left {
+			x = left
+		}
+		if x+w > right {
+			x = max(left, right-w)
+		}
+		return slotTarget{winW: winW, x: x, w: w}
+	})
+
+	ui.Box().Key("player-title-band").Style(
+		s.Position(s.Absolute),
+		s.Top(0), s.Left(0), s.Right(0),
+		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
+	).PassThrough(true).Children(func() {
+		ui.Show(func() bool { return p.active() && !sidebar() }, func() {
+			init := ui.Untrack(target.Get)
+			animX := ui.NewAnimated(init.x, ui.Animation{})
+			animW := ui.NewAnimated(init.w, ui.Animation{})
+			ui.Watch(target.Get, func(next, prev slotTarget) {
+				if next.winW <= 0 {
+					return
+				}
+				if prev.winW <= 0 || prev.winW != next.winW || !a.PageMotion || a.NoMotion || c.Preferences().ReduceMotion {
+					animX.Jump(next.x)
+					animW.Jump(next.w)
+					return
+				}
+				if next.x == prev.x && next.w == prev.w {
+					return
+				}
+				anim := a.tune.slowed(ui.Animation{Duration: revealOutDuration, Ease: revealEase})
+				animX.Animate(next.x, anim)
+				animW.Animate(next.w, anim)
+			})
+			ui.Row().Key("player-title").OnShortcut(0, ui.KeySpace, p.space).Style(
+				s.Position(s.Absolute),
+				s.Top(func() s.Length { return s.Px((max(52, bar.Get().Height) - titlePlayerHeight) / 2) }),
+				s.Left(func() s.Length { return s.Px(snapAnimatedHeight(c, animX.Get(), target.Get().x)) }),
+				s.Width(func() s.Length { return s.Px(snapAnimatedHeight(c, animW.Get(), target.Get().w)) }),
+				s.Height(titlePlayerHeight),
+				s.Overflow(s.Clip),
+				s.Gap(8), s.Align(s.Center),
+				a.playerTitleFade(),
+			).Children(func() {
+				a.playerIdentity(32)
+				p.transport(false, 2)
+			})
 		})
 	})
 }

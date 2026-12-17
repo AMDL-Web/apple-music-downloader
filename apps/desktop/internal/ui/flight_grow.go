@@ -132,7 +132,7 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 // growSurface builds the album page as the surface it grows on: over the
 // main column, which is main in the window, its title bar and page in
 // their own layer, and the page's light inside it.
-func (a *App) growSurface(sidebar func() bool, page func() float32) {
+func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *titleClearance) {
 	a.ensureSignals()
 	c := ui.Current()
 	f := &a.fly
@@ -291,7 +291,7 @@ func (a *App) growSurface(sidebar func() bool, page func() float32) {
 				return b
 			})
 			ui.Column().Key("content").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-				a.titleBar(sidebar, func() bool { return true })
+				a.titleBar(sideWidth, func() bool { return true }, tc)
 				ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 					ui.Column().Key(screenLayer(ScreenAlbum)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
 						Children(func() { a.albumScreen(ui.Untrack(page)) })
