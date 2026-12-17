@@ -155,14 +155,6 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 			}
 			err = playback.ErrNoEnhancedHLS
 		}
-		if codec == "aac" && !d.cfg.Simulate.Enabled && d.wrapper != nil &&
-			(errors.Is(err, amhls.ErrCodecNotFound) || errors.Is(err, playback.ErrNoEnhancedHLS)) {
-			if classicInfo, cerr := d.selectClassicAudioStream(ctx, storefront, song, codec); cerr == nil {
-				return classicInfo, nil
-			} else if !isClassicUnavailableFallbackErr(cerr) {
-				return selectedMediaInfo{}, cerr
-			}
-		}
 		if errors.Is(err, amhls.ErrCodecNotFound) {
 			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
 		}
@@ -195,19 +187,6 @@ func classicCodecID(asset amclassic.ClassicAsset) string {
 		return "classic-aac"
 	}
 	return "classic-" + flavor
-}
-
-func isClassicUnavailableFallbackErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	var nf codecNotFoundError
-	return errors.As(err, &nf) ||
-		errors.Is(err, amcore.ErrNoClassicAssets) ||
-		errors.Is(err, amclassic.ErrNoAudioAssets) ||
-		errors.Is(err, wrapper.ErrNoToken) ||
-		errors.Is(err, wrapper.ErrUnavailable) ||
-		errors.Is(err, wrapper.ErrAccountNotFound)
 }
 
 func (d *Downloader) selectClassicAudioStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
