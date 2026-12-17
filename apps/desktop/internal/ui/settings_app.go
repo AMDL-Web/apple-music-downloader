@@ -16,6 +16,7 @@ import (
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
+	"amdl/internal/fontpack"
 )
 
 // The app's own settings: where downloads run, and how the app looks and
@@ -296,6 +297,7 @@ func (a *App) appearanceSettings() {
 	})
 	a.themeSettingsBlock()
 	a.languageSettingRow()
+	a.fontSettingRow()
 	a.notifySettingRow()
 	if !a.BrowserConsole && runtime.GOOS != "js" {
 		a.cliSettingRow()
@@ -318,6 +320,156 @@ func (a *App) appearanceSettings() {
 			next.KeepAwake = awakeSig.Peek()
 			a.Act.ApplySettings(next)
 			a.Sync()
+		})
+	})
+}
+
+func formatFontMB(bytes int64) string {
+	if bytes <= 0 {
+		return "0 MB"
+	}
+	mb := float64(bytes) / (1 << 20)
+	if mb >= 10 {
+		return fmt.Sprintf("%.0f MB", mb)
+	}
+	return fmt.Sprintf("%.1f MB", mb)
+}
+
+func fontPackHelpCopy(st fontpack.Status) string {
+	total := st.TotalBytes
+	if total <= 0 {
+		total = fontpack.TotalSize(st.Format)
+	}
+	switch st.State {
+	case fontpack.StateDownloading:
+		if total > 0 && st.DownloadedBytes > 0 && st.DownloadedBytes < total {
+			return locales.SettingsFontDownloadingHelp(formatFontMB(st.DownloadedBytes), formatFontMB(total))
+		}
+		if total > 0 && st.DownloadedBytes >= total {
+			return locales.SettingsFontLoadingHelp()
+		}
+		return locales.SettingsFontDownloading()
+	case fontpack.StateReady:
+		if st.SystemInstalled {
+			return locales.SettingsFontSystemDetectedHelp()
+		}
+		size := st.InstalledBytes
+		if size <= 0 {
+			size = total
+		}
+		return locales.SettingsFontInstalledHelp(formatFontMB(size))
+	default:
+		return locales.SettingsFontDownloadHelp(formatFontMB(total))
+	}
+}
+
+func (a *App) fontSettingRow() {
+	type fontRowKey struct {
+		state           fontpack.State
+		format          fontpack.Format
+		systemInstalled bool
+		totalBytes      int64
+		installedBytes  int64
+		fontPref        string
+	}
+	readStatus := func() fontpack.Status {
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
+		if a.Act == nil {
+			return fontpack.Status{State: fontpack.StateUnavailable}
+		}
+		return a.Act.FontPackStatus()
+	}
+	readKey := func() fontRowKey {
+		st := readStatus()
+		return fontRowKey{
+			state:           st.State,
+			format:          st.Format,
+			systemInstalled: st.SystemInstalled,
+			totalBytes:      st.TotalBytes,
+			installedBytes:  st.InstalledBytes,
+			fontPref:        a.Settings.Font,
+		}
+	}
+
+	ui.Show(func() bool {
+		return readStatus().State != fontpack.StateUnavailable
+	}, func() {
+		fontSig := ui.NewSignal(0)
+		ui.Watch(func() int {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.appRuntime.Get()
+			if a.Settings.Font == "plex" {
+				return 1
+			}
+			return 0
+		}, func(idx, _ int) {
+			fontSig.Set(idx)
+		})
+
+		ui.Column().Key("ui-font-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.Padding(12, 16), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(locales.SettingsFontLabel()).Style(style.FontSize(13), style.FontWeight(600))
+					ui.Text(func() string {
+						return fontPackHelpCopy(readStatus())
+					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+				})
+				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.DynamicOn(readKey, func(k fontRowKey) {
+						if k.state == fontpack.StateReady {
+							track, _ := segmented("ui-font", fontSig, []string{locales.SettingsFontSystem(), locales.SettingsFontPlex()}, nil)
+							track.OnChange(func() {
+								idx := fontSig.Peek()
+								next := a.Settings
+								if idx == 1 {
+									next.Font = "plex"
+								} else {
+									next.Font = ""
+								}
+								a.Act.ApplySettings(next)
+								a.Sync()
+							})
+							if !k.systemInstalled {
+								button(buttonPlain, locales.ActionRemove(), nil).OnClick(func() {
+									if a.Act != nil {
+										a.Act.UninstallFontPack()
+									}
+								})
+							}
+							return
+						}
+						downloading := k.state == fontpack.StateDownloading
+						btnLabel := locales.ActionDownload()
+						switch k.state {
+						case fontpack.StateDownloading:
+							btnLabel = locales.SettingsFontDownloading()
+						case fontpack.StateError:
+							btnLabel = locales.ActionRetry()
+						}
+						buttonRooms(
+							buttonPlain, btnLabel, nil, downloading,
+							locales.ActionDownload(),
+							locales.SettingsFontDownloading(),
+							locales.ActionRetry(),
+						).Disabled(downloading).OnClick(func() {
+							if a.Act != nil && !downloading {
+								a.Act.InstallFontPack()
+							}
+						})
+					})
+				})
+			})
+			ui.Show(func() bool {
+				st := readStatus()
+				return st.State == fontpack.StateError && st.Error != ""
+			}, func() {
+				ui.Row().Style(style.Padding(0, 16, 12, 16), a.revealMotion()).Children(func() {
+					ui.Text(func() string {
+						return readStatus().Error
+					}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4), style.SingleLine(true), style.Ellipsis("…"))
+				})
+			})
 		})
 	})
 }
@@ -729,6 +881,13 @@ func (a *App) aboutSettings() {
 		ui.Text(locales.AboutDesc()).Style(style.TextColor(adaptiveInk.Muted))
 		ui.Text(locales.AboutLicenses()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 		ui.Text(locales.AboutFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+		ui.Show(func() bool {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.appRuntime.Get()
+			return a.Act != nil && a.Act.FontPackStatus().State == fontpack.StateReady
+		}, func() {
+			ui.Text(locales.AboutPlexFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+		})
 		if a.Dirs.Data != "" {
 			metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Faint))
 		}

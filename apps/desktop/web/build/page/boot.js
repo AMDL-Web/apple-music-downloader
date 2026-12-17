@@ -30,6 +30,21 @@
   // Remember the user's preference for the WASM console once loaded.
   setConsolePref("wasm");
 
+  // Optimistically warm the same-origin IBM Plex stylesheet while WASM downloads
+  // when this browser previously enabled it; ignore misses silently if removed.
+  try {
+    if (window.localStorage && window.localStorage.getItem("amdl:wasm:font") === "plex") {
+      var plexLink = document.createElement("link");
+      plexLink.rel = "stylesheet";
+      plexLink.href = "fonts/plex-fonts.css";
+      plexLink.setAttribute("data-amdl-plex", "1");
+      plexLink.addEventListener("error", function () {
+        if (plexLink.parentNode) plexLink.parentNode.removeChild(plexLink);
+      });
+      if (document.head) document.head.appendChild(plexLink);
+    }
+  } catch (_) {}
+
   if (classicLink) {
     classicLink.addEventListener("click", function () {
       setConsolePref("console");
