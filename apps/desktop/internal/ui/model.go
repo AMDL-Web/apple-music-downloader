@@ -80,9 +80,10 @@ type Actions interface {
 	ChooseFile(title string, done func(path string))
 	// ExportRuleJSON saves a rule on the client. Cancellation returns false, nil.
 	ExportRuleJSON(filename, data string, done func(saved bool, err error))
-	// ExportDiagnostics opens the native save dialog and writes a sanitized
-	// troubleshooting .zip bundle off the UI thread, calling done on the UI
-	// thread with the saved path or an error message (both empty if cancelled).
+	// ExportDiagnostics exports a sanitized troubleshooting .zip bundle off the
+	// UI thread (native save dialog on desktop, browser file download on
+	// js/wasm), calling done on the UI thread with the saved path or filename,
+	// or an error message (both empty if cancelled).
 	ExportDiagnostics(done func(path, err string))
 	// OpenURL opens a web page in the browser.
 	OpenURL(url string)
