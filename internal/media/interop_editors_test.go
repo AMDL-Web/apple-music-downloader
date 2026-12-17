@@ -2,11 +2,15 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -21,10 +25,14 @@ func TestThirdPartyTagEditors(t *testing.T) {
 	if os.Getenv("AMDL_MEDIA_INTEROP") != "1" {
 		t.Skip("use make media-interop with the external tools installed")
 	}
-	for _, tool := range []string{"ffmpeg", "ffprobe", "flac", "metaflac", "python3"} {
+	for _, tool := range []string{"ffmpeg", "ffprobe", "flac", "metaflac"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatal(err)
 		}
+	}
+	pyBin, pyPrefix, err := resolveInteropPython(t.Context(), exec.LookPath, probeInteropPython)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// Noise keeps the file large enough that neither editor shrinks the
@@ -58,7 +66,7 @@ func TestThirdPartyTagEditors(t *testing.T) {
 		t.Fatal("ALAC and FLAC decoded to different PCM")
 	}
 	for _, path := range []string{m4a, flac} {
-		t.Run(filepath.Base(path), func(t *testing.T) { checkTagEditors(t, path, true) })
+		t.Run(filepath.Base(path), func(t *testing.T) { checkTagEditors(t, path, true, pyBin, pyPrefix) })
 	}
 	t.Run("large-padding", func(t *testing.T) {
 		// More than two 24-bit block lengths of slack after a real edit.
@@ -85,7 +93,7 @@ func TestThirdPartyTagEditors(t *testing.T) {
 		t.Fatal("AMDL_MEDIA_SAMPLES must be an absolute directory")
 	}
 	count := 0
-	err := filepath.WalkDir(root, func(src string, entry os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(src string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -99,7 +107,7 @@ func TestThirdPartyTagEditors(t *testing.T) {
 			if err := copyIntoPlace(src, path); err != nil {
 				t.Fatal(err)
 			}
-			checkTagEditors(t, path, false)
+			checkTagEditors(t, path, false, pyBin, pyPrefix)
 		})
 		return nil
 	})
@@ -173,7 +181,109 @@ func interopAudio(t *testing.T, path string) (int64, [sha256.Size]byte) {
 	return start, [sha256.Size]byte(h.Sum(nil))
 }
 
-func checkTagEditors(t *testing.T, path string, fixture bool) {
+func probeInteropPython(ctx context.Context, bin string) error {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, "-c", "import taglib, mutagen")
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("%s: %w (%s)", bin, err, msg)
+		}
+		return fmt.Errorf("%s: %w", bin, err)
+	}
+	return nil
+}
+
+// resolveInteropPython prefers python3 when pytaglib and mutagen are already
+// importable, and falls back to an isolated uv environment when uv is on PATH.
+func resolveInteropPython(
+	ctx context.Context,
+	lookPath func(string) (string, error),
+	probe func(context.Context, string) error,
+) (string, []string, error) {
+	var pyErr error
+	if pyBin, err := lookPath("python3"); err == nil {
+		if err := probe(ctx, pyBin); err == nil {
+			return "python3", nil, nil
+		} else {
+			pyErr = err
+		}
+	} else {
+		pyErr = err
+	}
+	if _, err := lookPath("uv"); err == nil {
+		return "uv", []string{"run", "-q", "--no-project", "--with", "pytaglib", "--with", "mutagen", "python3"}, nil
+	}
+	return "", nil, fmt.Errorf("python3 lacks pytaglib/mutagen (%w) and uv is not installed; install pytaglib and mutagen in a venv or install uv", pyErr)
+}
+
+func TestResolveInteropPython(t *testing.T) {
+	t.Parallel()
+	notFound := errors.New("not found")
+	missingMod := errors.New("No module named 'taglib'")
+	wantUV := []string{"run", "-q", "--no-project", "--with", "pytaglib", "--with", "mutagen", "python3"}
+
+	t.Run("system python with packages", func(t *testing.T) {
+		bin, prefix, err := resolveInteropPython(t.Context(),
+			func(name string) (string, error) {
+				if name == "python3" {
+					return "/usr/bin/python3", nil
+				}
+				return "", notFound
+			},
+			func(context.Context, string) error { return nil },
+		)
+		if err != nil || bin != "python3" || len(prefix) != 0 {
+			t.Fatalf("got (%q, %v, %v), want (python3, nil, nil)", bin, prefix, err)
+		}
+	})
+
+	t.Run("fallback to uv when modules missing", func(t *testing.T) {
+		bin, prefix, err := resolveInteropPython(t.Context(),
+			func(name string) (string, error) { return "/usr/bin/" + name, nil },
+			func(context.Context, string) error { return missingMod },
+		)
+		if err != nil || bin != "uv" || !reflect.DeepEqual(prefix, wantUV) {
+			t.Fatalf("got (%q, %v, %v), want (uv, %v, nil)", bin, prefix, err, wantUV)
+		}
+	})
+
+	t.Run("fallback to uv when python3 missing", func(t *testing.T) {
+		bin, prefix, err := resolveInteropPython(t.Context(),
+			func(name string) (string, error) {
+				if name == "uv" {
+					return "/usr/bin/uv", nil
+				}
+				return "", notFound
+			},
+			func(context.Context, string) error {
+				t.Fatal("probe should not run when python3 is absent")
+				return nil
+			},
+		)
+		if err != nil || bin != "uv" || !reflect.DeepEqual(prefix, wantUV) {
+			t.Fatalf("got (%q, %v, %v), want (uv, %v, nil)", bin, prefix, err, wantUV)
+		}
+	})
+
+	t.Run("error when both python modules and uv unavailable", func(t *testing.T) {
+		_, _, err := resolveInteropPython(t.Context(),
+			func(name string) (string, error) {
+				if name == "python3" {
+					return "/usr/bin/python3", nil
+				}
+				return "", notFound
+			},
+			func(context.Context, string) error { return missingMod },
+		)
+		if err == nil || !strings.Contains(err.Error(), "uv is not installed") {
+			t.Fatalf("got err=%v, want missing uv guidance", err)
+		}
+	})
+}
+
+func checkTagEditors(t *testing.T, path string, fixture bool, pyBin string, pyPrefix []string) {
 	t.Helper()
 	offset, audio := interopAudio(t, path)
 	pcm := interopPCM(t, path)
@@ -186,11 +296,13 @@ func checkTagEditors(t *testing.T, path string, fixture bool) {
 	}
 	edit := func(stage, lyrics string) string {
 		t.Helper()
-		args := []string{"testdata/tag_editors.py", path, stage, lyrics}
+		args := make([]string, 0, len(pyPrefix)+5)
+		args = append(args, pyPrefix...)
+		args = append(args, "testdata/tag_editors.py", path, stage, lyrics)
 		if fixture {
 			args = append(args, "--fixture")
 		}
-		return interopCommand(t, "python3", args...)
+		return interopCommand(t, pyBin, args...)
 	}
 	// Each editor reads the previous writer's additions. Compare independent
 	// snapshots of the untargeted tags and the embedded image bytes.
