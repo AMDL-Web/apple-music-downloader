@@ -239,18 +239,25 @@ func (a *App) View() {
 			side.Jump(target)
 			return
 		}
-		side.Set(target)
+		side.Animate(target, a.tune.slowed(ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut}))
 	})
 
 	ui.Effect(func() {
 		_ = a.isCompact()
 	})
-	pageWidth := func() float32 {
+	sideWidth := func() float32 {
 		sw := side.Get()
 		if sw < 0.5 {
-			sw = 0
+			return 0
 		}
-		return max(0, winSize.Get().Width-sw)
+		return sw
+	}
+	pageWidth := func() float32 {
+		return max(0, winSize.Get().Width-sideWidth())
+	}
+	titleClear := &titleClearance{
+		leftW:  ui.NewSignal(float32(0)),
+		rightW: ui.NewSignal(float32(0)),
 	}
 
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -303,10 +310,10 @@ func (a *App) View() {
 					ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
 						a.setupScreen()
 					}, func() {
-						a.titleBar(shown, func() bool {
+						a.titleBar(sideWidth, func() bool {
 							_ = a.sig.fly.Get()
 							return !a.fly.grow
-						})
+						}, titleClear)
 						ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(pageWidth) })
 					})
 				})
@@ -316,7 +323,7 @@ func (a *App) View() {
 					return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
 				}, func() {
 					a.growDim()
-					a.growSurface(shown, pageWidth)
+					a.growSurface(sideWidth, pageWidth, titleClear)
 					ui.Show(func() bool {
 						_ = a.sig.fly.Get()
 						return a.fly.moving
@@ -335,6 +342,7 @@ func (a *App) View() {
 		})
 		ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
 			a.sidebarToggle()
+			a.playerTitleSlot(shown, titleClear)
 		})
 		a.codecDragGhost()
 		a.queueDragGhost()
@@ -415,19 +423,26 @@ func captionGapFor(goos string) float32 {
 	return 8
 }
 
+// titleClearance tracks the active album title bar's leading (Back) and
+// trailing (actions) widths so the centered title-bar mini player can stay
+// fixed at window center whenever space permits and yield cleanly only when
+// narrow windows would otherwise collide with the buttons.
+type titleClearance struct {
+	leftOwner, rightOwner ui.Element
+	leftW, rightW         *ui.Signal[float32]
+}
+
 // titleBar is the content's top strip, which drags the window, clear of
 // the window controls; with the sidebar closed it keeps the traffic lights
-// and the sidebar button (sidebarToggle) on the content's own ground.
-func (a *App) titleBar(sidebar, page func() bool) {
+// and the sidebar button (sidebarToggle) on the content's own ground, and
+// smoothly follows the animated sidebar width as it opens or closes.
+func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClearance) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	ui.Row().Style(
 		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
 		s.PaddingStart(func() float32 {
-			if !sidebar() {
-				return toggleRight(bar.Get()) + 10
-			}
-			return 18
+			return max(18, toggleRight(bar.Get())+10-sideWidth())
 		}),
 		s.PaddingEnd(func() float32 {
 			if r := bar.Get().Right; r > 0 {
@@ -444,33 +459,64 @@ func (a *App) titleBar(sidebar, page func() bool) {
 			return page() && (a.sig.screen.Get() == ScreenAlbum || a.fly.moving)
 		}
 		ui.Show(album, func() {
-			type backKey struct {
-				in   bool
-				text string
-			}
-			ui.DynamicOn(func() backKey {
-				_ = a.sig.revSearch.Get()
-				_ = a.sig.revArtist.Get()
-				in := a.sig.screen.Get() == ScreenAlbum
-				if in {
-					a.fly.back = a.backLabel()
-				}
-				return backKey{in: in, text: a.fly.back}
-			}, func(bk backKey) {
-				b := button(buttonGhost, bk.text, icBack)
-				a.flyFade(b)
-				b.OnClick(func() {
-					if a.Screen == ScreenAlbum {
-						a.Back()
+			backWrap := ui.Row().Style(s.Align(s.Center))
+			if tc != nil {
+				tc.leftOwner = backWrap
+				backSize := backWrap.Size()
+				ui.Watch(backSize.Get, func(sz, _ ui.Size) {
+					if tc.leftOwner == backWrap {
+						tc.leftW.Set(sz.Width)
 					}
+				})
+				ui.OnCleanup(func() {
+					if tc.leftOwner == backWrap {
+						tc.leftOwner = ui.Element{}
+						tc.leftW.Set(0)
+					}
+				})
+			}
+			backWrap.Children(func() {
+				type backKey struct {
+					in   bool
+					text string
+				}
+				ui.DynamicOn(func() backKey {
+					_ = a.sig.revSearch.Get()
+					_ = a.sig.revArtist.Get()
+					in := a.sig.screen.Get() == ScreenAlbum
+					if in {
+						a.fly.back = a.backLabel()
+					}
+					return backKey{in: in, text: a.fly.back}
+				}, func(bk backKey) {
+					b := button(buttonGhost, bk.text, icBack)
+					a.flyFade(b)
+					b.OnClick(func() {
+						if a.Screen == ScreenAlbum {
+							a.Back()
+						}
+					})
 				})
 			})
 		})
-		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.Center)).Children(func() {
-			a.playerTitleSlot(sidebar, page)
-		})
+		ui.Spacer()
 		ui.Show(album, func() {
 			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
+			if tc != nil {
+				tc.rightOwner = acts
+				actsSize := acts.Size()
+				ui.Watch(actsSize.Get, func(sz, _ ui.Size) {
+					if tc.rightOwner == acts {
+						tc.rightW.Set(sz.Width)
+					}
+				})
+				ui.OnCleanup(func() {
+					if tc.rightOwner == acts {
+						tc.rightOwner = ui.Element{}
+						tc.rightW.Set(0)
+					}
+				})
+			}
 			a.flyFadeClear(acts)
 			acts.Children(func() {
 				a.titleActionsBar(func() bool { return a.sig.screen.Get() == ScreenAlbum })

@@ -4,6 +4,7 @@ package ui
 
 import (
 	"image"
+	"os"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -981,6 +983,280 @@ func TestPlaybackSelectedToolRetainsContrastUnderPointer(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 	if px := tt.Image().RGBAAt(int(pt.X)-12, int(pt.Y)); px.R < 200 || px.G < 200 || px.B < 200 {
 		t.Fatalf("selected button lost its light background under the dark icon: %v", px)
+	}
+}
+
+func TestTitleBarPlayerStaysCenteredAcrossAlbumTransitions(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.Settings{Mode: mode.Standalone})
+	a.PageMotion = true
+	a.Settings.HideSidebar = true
+	a.Screen = ScreenQueue
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	var action string
+	p.Send = func(cmd string, _ float64) { action = cmd }
+
+	now := time.Now()
+	revealDir := t.TempDir()
+	trackPath := revealDir + "/01.m4a"
+	if err := os.WriteFile(trackPath, []byte("m4a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	job1 := domain.Job{
+		ID: "job-1", Type: "album", Status: domain.JobCompleted,
+		Title: "First Album", ArtistName: "Hoshimachi Suisei", Storefront: "jp",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1858184006",
+		Input:      "https://music.apple.com/jp/album/1858184006",
+		TotalItems: 1, CompletedItems: 1,
+		CreatedAt: now.Add(-2 * time.Minute), FinishedAt: &now,
+	}
+	job2 := domain.Job{
+		ID: "job-2", Type: "album", Status: domain.JobCompleted,
+		Title: "Second Album", ArtistName: "Hoshimachi Suisei", Storefront: "jp",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1857845141",
+		Input:      "https://music.apple.com/jp/album/1857845141",
+		TotalItems: 1, CompletedItems: 1,
+		CreatedAt: now.Add(-10 * time.Minute), FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    []domain.Job{job1, job2},
+	})
+	a.Store.Job("job-1").Items = []domain.JobItem{
+		{ID: "i1", JobID: "job-1", Index: 1, Title: "Track One", AdamID: "1001", Status: domain.ItemCompleted, DurationMS: 200000, OutputPath: trackPath},
+	}
+	a.Store.Job("job-2").Items = []domain.JobItem{
+		{ID: "i2", JobID: "job-2", Index: 1, Title: "Track Two", AdamID: "1002", Status: domain.ItemCompleted, DurationMS: 200000, OutputPath: trackPath},
+	}
+	p.Begin([]listening.Track{{ID: "1001", Title: "Datte Boku wa", Artist: "Hoshimachi Suisei"}}, listening.Start{})
+	p.Update(listening.Status{ID: "1001", Playing: true, Duration: 3 * time.Minute})
+
+	tt := ui.NewTester(a.View, 1392, 912)
+	defer tt.Close()
+	bar := ui.TitleBar{Height: 52, Left: 78}
+	tt.SetTitleBar(bar)
+	tt.Advance(400 * time.Millisecond)
+
+	baseRect, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatal("missing title-bar mini player on queue")
+	}
+	// Empty regions beside the mini player must keep window-drag hit testing.
+	if !tt.DragRegionAt(ui.Point{X: 300, Y: 26}) || !tt.DragRegionAt(ui.Point{X: 1050, Y: 26}) {
+		t.Fatal("title bar lost DragWindow outside player-title")
+	}
+	if err := tt.Click(locales.PlayerPause()); err != nil || action != "pause" {
+		t.Fatalf("player transport click failed: err=%v action=%q", err, action)
+	}
+
+	// 1. Direct flight (Queue hero -> Album -> Back): 0px shift on every frame.
+	if err := tt.Click(locales.LinkOpen("First Album")); err != nil {
+		t.Fatalf("open hero album: %v", err)
+	}
+	a.Store.Search.Album.ID = "1858184006"
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Hit = client.SearchHit{Type: "album", ID: "1858184006", Name: "First Album", ArtistName: "Hoshimachi Suisei", URL: job1.Input}
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1858184006", Title: "First Album", ArtistName: "Hoshimachi Suisei", URL: job1.Input, Storefront: "jp", TrackCount: 1,
+		Tracks: []client.AlbumTrack{{ID: "1001", TrackNumber: 1, Name: "Track One", DurationMS: 200000}},
+	}
+	a.Sync()
+	for step := range 36 {
+		tt.Advance(16 * time.Millisecond)
+		got, ok := tt.Find(locales.PlayerNow())
+		if !ok || got != baseRect {
+			t.Fatalf("direct open step %d shifted title player: got=%v ok=%v, want=%v", step, got, ok, baseRect)
+		}
+	}
+	if err := tt.Click(locales.NavQueue()); err != nil {
+		t.Fatalf("click back from hero album: %v", err)
+	}
+	for step := range 36 {
+		tt.Advance(16 * time.Millisecond)
+		got, ok := tt.Find(locales.PlayerNow())
+		if !ok || got != baseRect {
+			t.Fatalf("direct close step %d shifted title player: got=%v ok=%v, want=%v", step, got, ok, baseRect)
+		}
+	}
+
+	// 2. growSurface flight (Queue 2nd row -> Album -> Back): stays mounted and pinned at 0px shift.
+	row2, ok := tt.Find("Second Album")
+	if !ok {
+		t.Fatal("missing second album row in queue")
+	}
+	tt.ClickAt(row2.Center())
+	for step := range 36 {
+		tt.Advance(16 * time.Millisecond)
+		got, ok := tt.Find(locales.PlayerNow())
+		if !ok || got != baseRect {
+			t.Fatalf("growSurface open step %d shifted title player: got=%v ok=%v, want=%v", step, got, ok, baseRect)
+		}
+	}
+	if err := tt.Click(locales.NavQueue()); err != nil {
+		t.Fatalf("click back from growSurface album: %v", err)
+	}
+	for step := range 36 {
+		tt.Advance(16 * time.Millisecond)
+		got, ok := tt.Find(locales.PlayerNow())
+		if !ok || got != baseRect {
+			t.Fatalf("growSurface close step %d shifted title player: got=%v ok=%v, want=%v", step, got, ok, baseRect)
+		}
+	}
+
+	// 3. Narrow minimum window (820x560): yields cleanly without overlapping Back or actions, then recenters on Back.
+	tt.Resize(820, 560)
+	tt.Frame()
+	narrowQueueRect, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatal("missing title player at 820")
+	}
+	if err := tt.Click(locales.LinkOpen("First Album")); err != nil {
+		t.Fatalf("open hero album at 820: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	backRect, ok := tt.Find(locales.NavQueue())
+	if !ok {
+		t.Fatal("missing Back at 820")
+	}
+	copyRect, ok := tt.Find(locales.ActionCopyLink())
+	if !ok {
+		t.Fatal("missing Copy Link action at 820")
+	}
+	narrowAlbumRect, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatal("missing title player on album at 820")
+	}
+	nextRect, ok := tt.Find(locales.PlayerNext())
+	if !ok {
+		t.Fatal("missing player transport on album at 820")
+	}
+	if narrowAlbumRect.X < backRect.X+backRect.W {
+		t.Fatalf("820 title player (%v) overlapped Back (%v)", narrowAlbumRect, backRect)
+	}
+	if nextRect.X+nextRect.W > copyRect.X {
+		t.Fatalf("820 title player transport (%v) overlapped actions (%v)", nextRect, copyRect)
+	}
+	if err := tt.Click(locales.NavQueue()); err != nil {
+		t.Fatalf("back at 820: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	if afterBack, ok := tt.Find(locales.PlayerNow()); !ok || afterBack != narrowQueueRect {
+		t.Fatalf("820 title player failed to recenter after Back: got=%v ok=%v, want=%v", afterBack, ok, narrowQueueRect)
+	}
+}
+
+func TestTitleBarSidebarToggleKeepsBackClearAndPlayerLevel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Settings.HideSidebar = true
+	a.Screen = ScreenAlbum
+	a.trail = []Screen{ScreenHome}
+	a.Store.Search.Artist.ID = "art-suisei"
+	a.Store.Search.Artist.Status = store.SearchReady
+	a.Store.Search.Artist.Artist.ID = "art-suisei"
+	a.Store.Search.Artist.Artist.Name = "Hoshimachi Suisei"
+	a.Store.Search.Album.ID = "1857845141"
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Hit = client.SearchHit{Type: "album", ID: "1857845141", Name: "Suisei", ArtistName: "Hoshimachi Suisei", URL: "https://music.apple.com/jp/album/1857845141"}
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1857845141", Title: "Suisei", ArtistName: "Hoshimachi Suisei", Storefront: "jp", TrackCount: 1,
+		Tracks: []client.AlbumTrack{{ID: "1857845142", TrackNumber: 1, Name: "Suisei", DurationMS: 225000}},
+	}
+	p := NewPlayback(true)
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "t1", Title: "Chatter Chatter", Artist: "Houshou Marine & Hoshimachi Suisei"}}, listening.Start{})
+	p.Update(listening.Status{ID: "t1", Playing: true, Duration: 3 * time.Minute})
+
+	tt := ui.NewTester(a.View, 1392, 912)
+	defer tt.Close()
+	bar := ui.TitleBar{Height: 52, Left: 78}
+	tt.SetTitleBar(bar)
+	tt.Advance(400 * time.Millisecond)
+
+	closedBack, ok := tt.Find("Hoshimachi Suisei")
+	if !ok {
+		t.Fatal("missing Back button")
+	}
+	closedPlayer, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatal("missing title player")
+	}
+	minClearX := toggleRight(bar) + 10
+	if closedBack.X < minClearX-0.5 {
+		t.Fatalf("closed Back button too close to sidebar toggle: X=%.1f < %.1f", closedBack.X, minClearX)
+	}
+	baseImg := cloneRGBAForTest(tt.Image())
+
+	// Open sidebar: Back must never jump left onto the sidebar toggle, must move
+	// monotonically right, and exiting player-title must never drop below its Y band.
+	if err := tt.Click(locales.SidebarShow()); err != nil {
+		t.Fatalf("open sidebar: %v", err)
+	}
+	prevX := closedBack.X
+	for step := range 20 {
+		tt.Advance(16 * time.Millisecond)
+		b, ok := tt.Find("Hoshimachi Suisei")
+		if !ok {
+			t.Fatalf("step %d: missing Back button during sidebar open", step)
+		}
+		if b.X < minClearX-0.5 {
+			t.Fatalf("open step %d: Back collided with sidebar toggle: X=%.1f < %.1f", step, b.X, minClearX)
+		}
+		if b.X < prevX-0.5 {
+			t.Fatalf("open step %d: Back jumped left from %.1f to %.1f", step, prevX, b.X)
+		}
+		prevX = b.X
+		// If the exiting player-title drops downward (previously +19px to Y=26..64),
+		// its cover/text would paint into Y=47..51 beneath closedPlayer.
+		curImg := tt.Image()
+		diff := func(a, b uint8) int {
+			if a > b {
+				return int(a - b)
+			}
+			return int(b - a)
+		}
+		for y := int(closedPlayer.Y + closedPlayer.H + 2); y <= 51; y++ {
+			for x := int(closedPlayer.X); x < int(closedPlayer.X+closedPlayer.W); x += 4 {
+				c0, c1 := baseImg.RGBAAt(x, y), curImg.RGBAAt(x, y)
+				if diff(c0.R, c1.R) > 16 || diff(c0.G, c1.G) > 16 || diff(c0.B, c1.B) > 16 {
+					t.Fatalf("open step %d: exiting title player dropped into (%d,%d): %v -> %v", step, x, y, c0, c1)
+				}
+			}
+		}
+	}
+	if prevX < sidebarWidth {
+		t.Fatalf("opened Back did not clear open sidebar: X=%.1f < %.1f", prevX, float32(sidebarWidth))
+	}
+
+	// Close sidebar: Back must move monotonically left (no initial jump right) and title player must enter at settled coords.
+	if err := tt.Click(locales.SidebarHide()); err != nil {
+		t.Fatalf("close sidebar: %v", err)
+	}
+	for step := range 20 {
+		tt.Advance(16 * time.Millisecond)
+		b, ok := tt.Find("Hoshimachi Suisei")
+		if !ok {
+			t.Fatalf("step %d: missing Back button during sidebar close", step)
+		}
+		if b.X > prevX+0.5 {
+			t.Fatalf("close step %d: Back jumped right from %.1f to %.1f", step, prevX, b.X)
+		}
+		if b.X < minClearX-0.5 {
+			t.Fatalf("close step %d: Back crossed into sidebar toggle: X=%.1f < %.1f", step, b.X, minClearX)
+		}
+		prevX = b.X
+		if pr, ok := tt.Find(locales.PlayerNow()); ok && pr.Y < 52 && pr != closedPlayer {
+			t.Fatalf("close step %d: title player entered off-target: got=%v, want=%v", step, pr, closedPlayer)
+		}
+	}
+	if got, ok := tt.Find(locales.PlayerNow()); !ok || got != closedPlayer {
+		t.Fatalf("settled title player after sidebar close = %v (ok=%v), want %v", got, ok, closedPlayer)
 	}
 }
 
