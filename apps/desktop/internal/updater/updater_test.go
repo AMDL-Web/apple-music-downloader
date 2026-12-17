@@ -233,6 +233,185 @@ func TestGitHubUpdateSourceFiltersPrereleaseManifestsByTarget(t *testing.T) {
 	}
 }
 
+func TestGitHubUpdateSourcePrereleaseUsesAtomWithoutAPI(t *testing.T) {
+	t.Parallel()
+	var apiHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/app/releases":
+			apiHits.Add(1)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for 203.0.113.1"}`)
+		case "/org/app/releases.atom":
+			w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v2.5.4</id>
+    <updated>2026-12-17T10:15:00Z</updated>
+    <link rel="alternate" type="text/html" href="%s/org/app/releases/tag/v2.5.4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v2.6.1-rc.1</id>
+    <updated>2026-12-17T10:13:40Z</updated>
+    <link rel="alternate" type="text/html" href="%s/org/app/releases/tag/v2.6.1-rc.1"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/nightly</id>
+    <updated>2026-12-17T10:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="%s/org/app/releases/tag/nightly"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v2.6.0</id>
+    <updated>2026-12-16T23:34:37Z</updated>
+  </entry>
+</feed>`, srv.URL, srv.URL, srv.URL)
+		case "/org/app/releases/download/v2.6.1-rc.1/update-darwin-arm64.json":
+			fmt.Fprint(w, `{"version":"2.6.1-rc.1"}`)
+		case "/org/app/releases/download/v2.6.0/update-linux-arm64.json":
+			fmt.Fprint(w, `{"version":"2.6.0"}`)
+		case "/org/app/releases/latest/download/update-windows-arm64.json":
+			fmt.Fprint(w, `{"version":"2.5.3"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Supported RC target picks the highest semver RC even when out of order in the feed.
+	macSrc := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "darwin", "arm64", srv.Client().Transport)
+	rc, err := macSrc.Manifest(context.Background(), true)
+	if err != nil {
+		t.Fatalf("darwin/arm64 manifest: %v", err)
+	}
+	body, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), `"2.6.1-rc.1"`) {
+		t.Fatalf("darwin/arm64 body = %q, err=%v", string(body), err)
+	}
+
+	// Unsupported RC target skips 404 on v2.6.1-rc.1 and resolves v2.6.0 (parsed from <id>).
+	linuxArmSrc := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "linux", "arm64", srv.Client().Transport)
+	rc, err = linuxArmSrc.Manifest(context.Background(), true)
+	if err != nil {
+		t.Fatalf("linux/arm64 manifest: %v", err)
+	}
+	body, err = io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), `"2.6.0"`) {
+		t.Fatalf("linux/arm64 body = %q, err=%v", string(body), err)
+	}
+
+	// When all Atom candidates 404 for the target, falls back to /releases/latest/download without calling the API.
+	winArmSrc := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "windows", "arm64", srv.Client().Transport)
+	rc, err = winArmSrc.Manifest(context.Background(), true)
+	if err != nil {
+		t.Fatalf("windows/arm64 fallback manifest: %v", err)
+	}
+	body, err = io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), `"2.5.3"`) {
+		t.Fatalf("windows/arm64 body = %q, err=%v", string(body), err)
+	}
+
+	if hits := apiHits.Load(); hits != 0 {
+		t.Fatalf("api.github.com was called %d times, want 0", hits)
+	}
+}
+
+func TestGitHubUpdateSourceAPIFallbackSurfaces403RateLimit(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/org/app/releases.atom":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/repos/org/app/releases":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for 203.0.113.1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	src := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "darwin", "arm64", srv.Client().Transport)
+	_, err := src.Manifest(context.Background(), true)
+	if err == nil {
+		t.Fatal("expected error when both Atom and API fail")
+	}
+	if !errors.Is(err, errGitHubRateLimit) {
+		t.Fatalf("err = %v, want errGitHubRateLimit", err)
+	}
+	msg := formatUpdateError(err, stageCheck, "v2.6.0", true)
+	if !strings.Contains(strings.ToLower(msg), "rate limit") && !strings.Contains(msg, "频率限制") {
+		t.Fatalf("formatUpdateError(%v) = %q, want rate limit message", err, msg)
+	}
+}
+
+func TestCheckGitHubReleaseFallsBackToWebOnRateLimit(t *testing.T) {
+	t.Parallel()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/app/releases/latest", "/repos/org/app/releases":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for 203.0.113.1"}`)
+		case "/org/app/releases/latest":
+			http.Redirect(w, r, srv.URL+"/org/app/releases/tag/v2.6.0", http.StatusFound)
+		case "/org/app/releases.atom":
+			w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v2.6.1-rc.1</id>
+    <updated>2026-12-17T10:13:40Z</updated>
+    <link rel="alternate" href="%s/org/app/releases/tag/v2.6.1-rc.1"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v2.6.0</id>
+    <updated>2026-12-16T23:34:37Z</updated>
+    <link rel="alternate" href="%s/org/app/releases/tag/v2.6.0"/>
+  </entry>
+</feed>`, srv.URL, srv.URL)
+		case "/org/app/releases/download/v2.6.1-rc.1/update-darwin-arm64.json":
+			http.Redirect(w, r, "https://release-assets.githubusercontent.com/asset", http.StatusFound)
+		case "/org/app/releases/download/v2.6.0/update-linux-arm64.json":
+			http.Redirect(w, r, "https://release-assets.githubusercontent.com/asset", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Stable fallback resolves v2.6.0 via /releases/latest redirect.
+	rel, err := checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", false, "linux", "arm64")
+	if err != nil || rel == nil || rel.Version != "2.6.0" {
+		t.Fatalf("stable web fallback = %+v, %v; want 2.6.0", rel, err)
+	}
+
+	// Prerelease fallback picks v2.6.1-rc.1 for darwin/arm64.
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", true, "darwin", "arm64")
+	if err != nil || rel == nil || rel.Version != "2.6.1-rc.1" {
+		t.Fatalf("darwin/arm64 prerelease web fallback = %+v, %v; want 2.6.1-rc.1", rel, err)
+	}
+
+	// Prerelease fallback skips narrowed RC for linux/arm64 and resolves v2.6.0.
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", true, "linux", "arm64")
+	if err != nil || rel == nil || rel.Version != "2.6.0" {
+		t.Fatalf("linux/arm64 prerelease web fallback = %+v, %v; want 2.6.0", rel, err)
+	}
+
+	// Already on v2.6.0 for linux/arm64 reports up-to-date.
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", true, "linux", "arm64")
+	if err != nil || rel != nil {
+		t.Fatalf("linux/arm64 up-to-date web fallback = %+v, %v; want nil", rel, err)
+	}
+}
+
 // harness serializes UI-thread posts like the desktop window loop does.
 type harness struct {
 	mu   sync.Mutex
