@@ -22,10 +22,10 @@ func TestUIFontFamilyLocaleSelection(t *testing.T) {
 		{"", "zh-Hans", true, ""},
 		{"system", "zh-Hans", true, ""},
 		{"plex", "zh-Hans", false, ""},
-		{"plex", "en", true, "IBM Plex Sans SC, IBM Plex Sans JP, system-ui"},
-		{"plex", "zh-Hans", true, "IBM Plex Sans SC, IBM Plex Sans JP, system-ui"},
-		{"plex", "zh-Hant", true, "IBM Plex Sans SC, IBM Plex Sans JP, system-ui"},
-		{"plex", "ja", true, "IBM Plex Sans JP, IBM Plex Sans SC, system-ui"},
+		{"plex", "en", true, "IBM Plex Sans, IBM Plex Sans SC, IBM Plex Sans JP, system-ui"},
+		{"plex", "zh-Hans", true, "IBM Plex Sans, IBM Plex Sans SC, IBM Plex Sans JP, system-ui"},
+		{"plex", "zh-Hant", true, "IBM Plex Sans, IBM Plex Sans SC, IBM Plex Sans JP, system-ui"},
+		{"plex", "ja", true, "IBM Plex Sans, IBM Plex Sans JP, IBM Plex Sans SC, system-ui"},
 	}
 	for _, tc := range cases {
 		if got := uiFontFamily(tc.pref, tc.locale, tc.ready); got != tc.want {

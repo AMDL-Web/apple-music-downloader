@@ -231,6 +231,10 @@ func loadBrowserPlexFonts(done func(err string)) {
 			return
 		}
 		specs := []string{
+			`400 14px "IBM Plex Sans"`,
+			`500 14px "IBM Plex Sans"`,
+			`600 14px "IBM Plex Sans"`,
+			`700 14px "IBM Plex Sans"`,
 			`400 14px "IBM Plex Sans SC"`,
 			`500 14px "IBM Plex Sans SC"`,
 			`600 14px "IBM Plex Sans SC"`,

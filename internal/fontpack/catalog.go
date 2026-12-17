@@ -15,12 +15,16 @@ import (
 const (
 	// PackID identifies the managed font pack on disk and in API responses.
 	PackID = "ibm-plex-sans-cjk"
-	// PackVersion pins the exact upstream IBM Plex SC/JP release pair.
-	PackVersion = "sc-1.1.0_jp-3.0.0"
+	// PackVersion pins the exact upstream IBM Plex Latin/SC/JP release trio.
+	PackVersion = "sans-1.3.6_sc-1.1.0_jp-3.0.0"
 
-	// FamilySC and FamilyJP are the registered family names used in Theme.Font.
-	FamilySC = "IBM Plex Sans SC"
-	FamilyJP = "IBM Plex Sans JP"
+	// FamilyLatin, FamilySC, and FamilyJP are the registered family names used
+	// in Theme.Font. FamilyLatin leads the stack so its standard 1.30em vertical
+	// metrics (lineGap=0) govern line boxes instead of the 2.00em lineGap baked
+	// into IBM Plex Sans SC/JP.
+	FamilyLatin = "IBM Plex Sans"
+	FamilySC    = "IBM Plex Sans SC"
+	FamilyJP    = "IBM Plex Sans JP"
 
 	// StylesheetName is the generated CSS file served under /wasm/fonts/.
 	StylesheetName = "plex-fonts.css"
@@ -98,6 +102,42 @@ var licenseAsset = Asset{
 
 var otfAssets = []Asset{
 	{
+		Name:        "IBMPlexSans-Regular.otf",
+		Family:      FamilyLatin,
+		WeightRange: "100 450",
+		Size:        141380,
+		SHA256:      "ddbbb4cf24c2d4297cb9ba36dd00c27cea3e9065bfb1777809c49ae18809da93",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/otf/IBMPlexSans-Regular.otf",
+	},
+	{
+		Name:        "IBMPlexSans-Medium.otf",
+		Family:      FamilyLatin,
+		WeightRange: "451 560",
+		Size:        147804,
+		SHA256:      "4ecb017078a66f7e5f9a3ae76e2112ecc78a95ea7c505bc2a8feb688a86e2a29",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/otf/IBMPlexSans-Medium.otf",
+	},
+	{
+		Name:        "IBMPlexSans-SemiBold.otf",
+		Family:      FamilyLatin,
+		WeightRange: "561 660",
+		Size:        148460,
+		SHA256:      "fd84d59cdcd3139e0ab3cf477b0abd3ba9f4aae2b58d10ca6b1bfa64abad046f",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/otf/IBMPlexSans-SemiBold.otf",
+	},
+	{
+		Name:        "IBMPlexSans-Bold.otf",
+		Family:      FamilyLatin,
+		WeightRange: "661 900",
+		Size:        144852,
+		SHA256:      "ccc611754dfd57859d66e75cd530e3d23aa94bba1a6ce34913ee6d98818b4899",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/otf/IBMPlexSans-Bold.otf",
+	},
+	{
 		Name:        "IBMPlexSansSC-Regular.otf",
 		Family:      FamilySC,
 		WeightRange: "100 450",
@@ -173,6 +213,42 @@ var otfAssets = []Asset{
 }
 
 var woff2Assets = []Asset{
+	{
+		Name:        "IBMPlexSans-Regular.woff2",
+		Family:      FamilyLatin,
+		WeightRange: "100 450",
+		Size:        65080,
+		SHA256:      "78efbe80177406a1b80d5925e706e3366290bf0d5309d7b0bd2d7f0d607f3c4c",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/woff2/IBMPlexSans-Regular.woff2",
+	},
+	{
+		Name:        "IBMPlexSans-Medium.woff2",
+		Family:      FamilyLatin,
+		WeightRange: "451 560",
+		Size:        69148,
+		SHA256:      "0497fab52b9c10f9efbec00be509b16d449a1e277098f03af929ef1e7cbddb54",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/woff2/IBMPlexSans-Medium.woff2",
+	},
+	{
+		Name:        "IBMPlexSans-SemiBold.woff2",
+		Family:      FamilyLatin,
+		WeightRange: "561 660",
+		Size:        69388,
+		SHA256:      "0fe2655c3c88b0b4c578b0046333fde7fb60d18419b9d07b4a1e115ac893e7f6",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/woff2/IBMPlexSans-SemiBold.woff2",
+	},
+	{
+		Name:        "IBMPlexSans-Bold.woff2",
+		Family:      FamilyLatin,
+		WeightRange: "661 900",
+		Size:        65012,
+		SHA256:      "0ee7512b5d3b040fe7c0b874df0965b357777d3929f627dfea202ff63834d05d",
+		Tag:         "@ibm/plex-sans@1.3.6",
+		RepoPath:    "packages/plex-sans/fonts/complete/woff2/IBMPlexSans-Bold.woff2",
+	},
 	{
 		Name:        "IBMPlexSansSC-Regular.woff2",
 		Family:      FamilySC,
@@ -275,11 +351,18 @@ func TotalSize(format Format) int64 {
 
 // Stylesheet returns the CSS @font-face rules for the same-origin WOFF2 pack.
 // URLs are relative to /wasm/fonts/ so reverse-proxy subpaths keep working.
+// CJK faces override vertical metrics to match IBM Plex Sans Latin (1.30em,
+// lineGap=0) instead of their upstream 2.00em hhea lineGap.
 func Stylesheet(assets []Asset) string {
 	var b strings.Builder
-	b.WriteString("/* IBM Plex Sans SC / JP (SIL Open Font License 1.1) */\n")
+	b.WriteString("/* IBM Plex Sans + SC / JP (SIL Open Font License 1.1) */\n")
 	for _, a := range assets {
 		if a.Family == "" || !strings.HasSuffix(a.Name, ".woff2") {
+			continue
+		}
+		if a.Family == FamilySC || a.Family == FamilyJP {
+			fmt.Fprintf(&b, "@font-face {\n  font-family: %q;\n  src: url(%q) format(\"woff2\");\n  font-weight: %s;\n  font-style: normal;\n  font-display: swap;\n  ascent-override: 102.5%%;\n  descent-override: 27.5%%;\n  line-gap-override: 0%%;\n}\n",
+				a.Family, a.Name, a.WeightRange)
 			continue
 		}
 		fmt.Fprintf(&b, "@font-face {\n  font-family: %q;\n  src: url(%q) format(\"woff2\");\n  font-weight: %s;\n  font-style: normal;\n  font-display: swap;\n}\n",

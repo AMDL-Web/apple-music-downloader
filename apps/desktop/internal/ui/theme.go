@@ -393,15 +393,17 @@ func (a *App) syncTheme(c *ui.Context) {
 }
 
 // uiFontFamily returns the MyGo Theme.Font family chain for pref and locale.
-// Empty string leaves MyGo on the platform's system UI font.
+// Empty string leaves MyGo on the platform's system UI font. IBM Plex Sans
+// (Latin) leads the stack so its standard 1.30em metrics (lineGap=0) govern
+// line spacing rather than the 2.00em hhea lineGap inside IBM Plex Sans SC/JP.
 func uiFontFamily(pref, locale string, plexReady bool) string {
 	if pref != "plex" || !plexReady {
 		return ""
 	}
 	if locale == "ja" {
-		return fontpack.FamilyJP + ", " + fontpack.FamilySC + ", system-ui"
+		return fontpack.FamilyLatin + ", " + fontpack.FamilyJP + ", " + fontpack.FamilySC + ", system-ui"
 	}
-	return fontpack.FamilySC + ", " + fontpack.FamilyJP + ", system-ui"
+	return fontpack.FamilyLatin + ", " + fontpack.FamilySC + ", " + fontpack.FamilyJP + ", system-ui"
 }
 
 func (a *App) effectiveUIFont() string {

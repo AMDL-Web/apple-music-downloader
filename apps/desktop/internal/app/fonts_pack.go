@@ -73,20 +73,25 @@ func (a *App) initFontPack() {
 			a.log.Warn("cached font pack unreadable", "error", err)
 		}
 	}
-	// Detect already-installed system IBM Plex Sans SC/JP off the UI thread so
+	// Detect already-installed system IBM Plex Sans + SC/JP off the UI thread so
 	// startup never blocks on OS font enumeration.
 	if a.opts.Shots == "" {
 		go func() {
-			hasSC, hasJP := false, false
+			hasLatin, hasSC, hasJP := false, false, false
 			for _, f := range ui.FontFamilies() {
-				if strings.EqualFold(f.Name, fontpack.FamilySC) && !f.Registered {
-					hasSC = true
+				if f.Registered {
+					continue
 				}
-				if strings.EqualFold(f.Name, fontpack.FamilyJP) && !f.Registered {
+				switch {
+				case strings.EqualFold(f.Name, fontpack.FamilyLatin):
+					hasLatin = true
+				case strings.EqualFold(f.Name, fontpack.FamilySC):
+					hasSC = true
+				case strings.EqualFold(f.Name, fontpack.FamilyJP):
 					hasJP = true
 				}
 			}
-			if !hasSC || !hasJP {
+			if !hasLatin || !hasSC || !hasJP {
 				return
 			}
 			a.post(func() {

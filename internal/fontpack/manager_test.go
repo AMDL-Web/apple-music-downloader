@@ -115,10 +115,10 @@ func TestInstallServeAndUninstall(t *testing.T) {
 		t.Fatalf("LoadFaces = %+v", faces)
 	}
 
-	// Stylesheet and WOFF2 asset serving + immutable headers.
+	// Stylesheet and WOFF2 asset serving + immutable headers + CJK metric overrides.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wasm/fonts/"+StylesheetName, nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), FamilySC) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), FamilySC) || !strings.Contains(rec.Body.String(), "line-gap-override: 0%") {
 		t.Fatalf("GET stylesheet = %d body=%q", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
