@@ -23,8 +23,6 @@ type fieldEdit struct {
 	focus map[string]bool
 	// errs is why a value was not sent, by key.
 	errs map[string]string
-	// custom names the selects showing their Custom… box.
-	custom map[string]bool
 	// confirm is the change its dialog asks about, or nil.
 	confirm    *pendingChange
 	confirmSig *ui.Signal[bool]
@@ -91,7 +89,7 @@ func (a *App) confirmMoveTempDir(target string) {
 
 func (e *fieldEdit) init() {
 	if e.text == nil {
-		e.text, e.focus, e.errs, e.custom = map[string]string{}, map[string]bool{}, map[string]string{}, map[string]bool{}
+		e.text, e.focus, e.errs = map[string]string{}, map[string]bool{}, map[string]string{}
 	}
 	if e.confirmSig == nil {
 		e.confirmSig = ui.NewSignal(e.confirm != nil && e.confirm.open)
@@ -643,33 +641,23 @@ func (o option) matches(v any) bool {
 	return valueText(o.value) == valueText(v)
 }
 
-// selectField chooses among the options; a custom one also takes any other
-// value matching its pattern through a box under it.
+// selectField keeps fixed choices and editable presets distinct. Only a field
+// explicitly accepting custom values may send text to the backend.
 func (a *App) selectField(f *configField, off func() bool, columnWidth float32) {
-	// Keep the saved option independent of its translated label, including
-	// unordered sets and the local-only custom editor.
-	const custom = "custom"
-	choices := make([]settingsChoice, 0, len(f.options)+1)
+	if f.custom {
+		a.editableSelect(f, off)
+		return
+	}
+	choices := make([]settingsChoice, 0, len(f.options))
 	for _, o := range f.options {
 		choices = append(choices, settingsChoice{valueText(o.value), o.Label()})
 	}
-	if f.custom {
-		choices = append(choices, settingsChoice{custom, locales.FieldCustom()})
-	}
-	e := &a.set.edit
 	computeCur := func() string {
-		_ = a.sig.revSettingsForm.Get()
 		v := a.configVal(f.key)
-		if f.custom && e.custom[f.key] {
-			return custom
-		}
 		for _, o := range f.options {
 			if o.matches(v) {
 				return valueText(o.value)
 			}
-		}
-		if f.custom && v != nil {
-			return custom
 		}
 		return ""
 	}
@@ -692,11 +680,6 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
 			prevVal := valueText(a.Store.Config.Value(f.key))
-			delete(e.custom, f.key)
-			delete(e.errs, f.key)
-			if chosen == custom {
-				e.custom[f.key] = true
-			}
 			for _, o := range f.options {
 				if valueText(o.value) == chosen {
 					a.Store.SetConfig(f.key, o.value)
@@ -718,43 +701,6 @@ func (a *App) selectField(f *configField, off func() bool, columnWidth float32) 
 				}
 			}
 			a.Sync()
-		})
-		ui.Show(func() bool {
-			return f.custom && computeCur() == custom
-		}, func() {
-			hint := f.Hint()
-			savedFn := func() string {
-				_ = a.sig.revSettingsForm.Get()
-				saved := valueText(a.configVal(f.key))
-				if curSig.Peek() == custom && e.custom[f.key] && slices.ContainsFunc(f.options, func(o option) bool { return valueText(o.value) == saved }) {
-					return ""
-				}
-				if f.formatCustom != nil {
-					return f.formatCustom(saved)
-				}
-				return saved
-			}
-			customWidth := max(width, 0)
-			in := a.textField(f, savedFn, customWidth, off, func(s string) {
-				val := s
-				valid := true
-				if f.normalize != nil {
-					val, valid = f.normalize(s)
-				} else if f.pattern != nil {
-					valid = f.pattern.MatchString(s)
-				}
-				if !valid {
-					if locales.IsCJK(locales.Current()) {
-						e.errs[f.key] = hint + "。"
-					} else {
-						e.errs[f.key] = hint + "."
-					}
-					return
-				}
-				delete(e.custom, f.key)
-				a.Store.SetConfig(f.key, val)
-			})
-			in.Placeholder(hint)
 		})
 	})
 }

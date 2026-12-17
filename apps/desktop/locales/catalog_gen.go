@@ -8065,18 +8065,6 @@ func (msgs Messages) FieldCatalogLangLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangLabel", nil)
 }
 
-// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
-// in the language the app shows.
-func FieldCatalogLangHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCatalogLangHelp() })
-}
-
-// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
-// in the language of msgs.
-func (msgs Messages) FieldCatalogLangHelp() string {
-	return Catalog.Format(msgs.locale, "fieldCatalogLangHelp", nil)
-}
-
 // FieldCatalogLangHint says "A language tag, as ko-KR"
 // in the language the app shows.
 func FieldCatalogLangHint() string {
@@ -8435,18 +8423,6 @@ func FieldDiscFolderLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldDiscFolderLabel() string {
 	return Catalog.Format(msgs.locale, "fieldDiscFolderLabel", nil)
-}
-
-// FieldDiscFolderHelp says "Skipped for single-disc albums."
-// in the language the app shows.
-func FieldDiscFolderHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldDiscFolderHelp() })
-}
-
-// FieldDiscFolderHelp says "Skipped for single-disc albums."
-// in the language of msgs.
-func (msgs Messages) FieldDiscFolderHelp() string {
-	return Catalog.Format(msgs.locale, "fieldDiscFolderHelp", nil)
 }
 
 // FieldDiscFolderHint says "CD'{DiscNumber}' or Disc '{DiscNumber}'"

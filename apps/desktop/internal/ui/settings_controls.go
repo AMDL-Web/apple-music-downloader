@@ -162,15 +162,27 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(
-			style.MinWidth(max(0, width)), style.Padding(padControl), style.Gap(1),
-			style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
-		)
+		settingsSelectPanel(panel, width)
 		ui.For(choices, func(ch settingsChoice) settingsChoice { return ch }, func(ch settingsChoice) {
 			styleSelectItem(sel.Item(ch.value), ch.label, func() bool { return curSig.Get() == ch.value })
 		})
 	})
 	return trigger
+}
+
+func settingsSelectPanel(panel ui.Element, width float32) {
+	// Wallpaper themes use translucent fields. A menu floats above other
+	// text and switches, so keep the same tint but block what is beneath.
+	ctx := ui.Current()
+	surface := func() style.Color {
+		color := ctx.Theme().Resolve(adaptiveInk.Raise2)
+		color.A = 255
+		return color
+	}
+	panel.Style(
+		style.MinWidth(max(0, width)), style.Padding(padControl), style.Gap(1),
+		style.Radius(radiusMenu), style.Background(surface),
+		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+	)
 }

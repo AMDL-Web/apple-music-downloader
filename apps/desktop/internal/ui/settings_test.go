@@ -275,21 +275,22 @@ func TestCatalogLanguageDefaultShowsFollowStorefront(t *testing.T) {
 	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
 	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
 	tt.Frame()
-	if !tt.HasText("Follow storefront") || tt.HasText("Custom…") {
-		t.Fatalf("default empty catalog.language should render Follow storefront without Custom…: %q", tt.Texts())
+	if got := comboPart(t, tt, ui.RoleComboBox, locales.FieldCatalogLangLabel()); got.Value != locales.FieldCatalogLangFollowStorefront() {
+		t.Fatalf("empty catalog language shows %q", got.Value)
 	}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": "ko-KR"}}
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Custom…") || tt.HasText("Follow storefront") {
-		t.Fatalf("custom catalog.language should switch to Custom…: %q", tt.Texts())
+	if got := comboPart(t, tt, ui.RoleComboBox, locales.FieldCatalogLangLabel()); got.Value != "ko-KR" {
+		t.Fatalf("custom catalog.language should display the tag, got %q", got.Value)
 	}
 	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Follow storefront") || tt.HasText("Custom…") {
-		t.Fatalf("clearing catalog.language should return to Follow storefront: %q", tt.Texts())
+	if got := comboPart(t, tt, ui.RoleComboBox, locales.FieldCatalogLangLabel()); got.Value != locales.FieldCatalogLangFollowStorefront() {
+		t.Fatalf("cleared catalog language shows %q", got.Value)
 	}
 }
 
@@ -1413,61 +1414,94 @@ func TestSettingsCoverSizePresetsAndSingleNumberCustom(t *testing.T) {
 		tt.Frame()
 	}
 
-	// Preset label uses unified "5000 px" format (no "×" separator).
-	texts := tt.Texts()
-	if !slices.Contains(texts, "5000 px") || slices.Contains(texts, "5000 × 5000 px") {
-		t.Fatalf("expected unified preset label 5000 px without × in %q", texts)
+	label := locales.FieldCoverSizeLabel()
+	key := "download.cover_size"
+	value := func() string { return valueText(a.Store.Config.Value(key)) }
+	nextRow := func() ui.Rect { return comboPart(t, tt, ui.RolePopUpButton, locales.FieldCoverFormatLabel()).Bounds }
+	before := nextRow()
+	edit := func() ui.AccessInfo { return comboPart(t, tt, ui.RoleComboBox, label) }
+	menu := func(choice string) {
+		t.Helper()
+		tt.ClickAt(comboPart(t, tt, ui.RolePopUpButton, label).Bounds.Center())
+		if err := tt.Click(choice); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Select Custom… for Cover size, type single-number "2000", and submit:
-	// stores canonical "2000x2000" and formats square display as "2000".
-	if err := tt.Click("5000 px"); err != nil {
-		t.Fatalf("open cover_size select: %v", err)
+	submit := func(raw, want string) {
+		t.Helper()
+		tt.Type(raw)
+		tt.Key(0, ui.KeyEnter)
+		if got := value(); got != want {
+			t.Fatalf("submitting %q saved %q, want %q (editor %q)", raw, got, want, edit().Value)
+		}
+		until(func() bool { return len(a.Store.Config.Saving) == 0 })
+		tt.Frame()
+		if value() != want || nextRow() != before {
+			t.Fatalf("after saving %q: value %q, next row moved from %v to %v", raw, value(), before, nextRow())
+		}
 	}
-	tt.Frame()
-	if err := tt.Click(locales.FieldCustom()); err != nil {
-		t.Fatalf("choose Custom: %v", err)
+	if got := edit().Value; got != "5000" {
+		t.Fatalf("square preset shows %q", got)
 	}
-	tt.Frame()
-	clickFieldOf(t, tt, locales.FieldCustom())
-	tt.Type("2000")
+	menu(locales.FieldCustom())
+	if !edit().Focused || nextRow() != before {
+		t.Fatalf("custom did not focus in place: %+v, next row %v -> %v", edit(), before, nextRow())
+	}
+	submit("2000", "2000x2000")
+	if got := edit().Value; got != "2000" {
+		t.Fatalf("custom square shows %q", got)
+	}
+	// Choosing Custom again also selects the existing number for replacement.
+	menu(locales.FieldCustom())
+	submit("1200x800", "1200x800")
+	tt.ClickAt(edit().Bounds.Center())
+	tt.Type("0")
 	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	until(func() bool {
-		return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download.cover_size")) == "2000x2000"
-	})
-	tt.Frame()
-	if got := formatCustomCoverSize("2000x2000"); got != "2000" {
-		t.Fatalf("formatCustomCoverSize(2000x2000) = %q, want 2000", got)
+	if a.set.edit.errs[key] == "" || value() != "1200x800" {
+		t.Fatalf("invalid size: %q, errors %v", value(), a.set.edit.errs)
 	}
-	if got := formatCustomCoverSize("1200x800"); got != "1200x800" {
-		t.Fatalf("formatCustomCoverSize(1200x800) = %q, want 1200x800", got)
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(350 * time.Millisecond)
+	if edit().Value != "1200x800" || a.set.edit.errs[key] != "" || value() != "1200x800" {
+		t.Fatalf("Escape kept invalid edit: %+v", edit())
 	}
+	tt.ClickAt(edit().Bounds.Center())
+	submit("1400 × 1400", "1400x1400")
+	// Switching to the menu while editing must not save an intermediate
+	// value and race the preset write.
+	tt.ClickAt(edit().Bounds.Center())
+	tt.Type("1450")
+	tt.ClickAt(comboPart(t, tt, ui.RolePopUpButton, label).Bounds.Center())
+	if got := value(); got != "1400x1400" {
+		t.Fatalf("opening presets saved the draft %q", got)
+	}
+	if err := tt.Click("600 px"); err != nil {
+		t.Fatal(err)
+	}
+	if got := value(); got != "600x600" {
+		t.Fatalf("preset saved %q", got)
+	}
+	until(func() bool { return len(a.Store.Config.Saving) == 0 })
+	tt.Frame()
+	if edit().Value != "600" || edit().Focused || nextRow() != before {
+		t.Fatalf("preset did not return to the same row: %+v", edit())
+	}
+	tt.ClickAt(edit().Bounds.Center())
+	tt.Type("1350")
+	tt.ClickAt(ui.Point{X: before.X - 48, Y: before.Center().Y})
+	if got := value(); got != "1350x1350" || nextRow() != before {
+		t.Fatalf("blur left %q, next row %v", got, nextRow())
+	}
+	until(func() bool { return len(a.Store.Config.Saving) == 0 })
+}
 
-	// Submitting invalid "0" sets an inline error without overwriting "2000x2000".
-	a.set.edit.text["download.cover_size"] = "0"
-	clickFieldOf(t, tt, locales.FieldCustom())
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if a.set.edit.errs["download.cover_size"] == "" {
-		t.Fatalf("expected validation error for cover_size=0")
+func comboPart(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) ui.AccessInfo {
+	t.Helper()
+	n, ok := tt.AccessByRole(role, label)
+	if !ok || n.Offscreen {
+		t.Fatalf("no visible %v control for %q", role, label)
 	}
-	if got := valueText(a.Store.Config.Value("download.cover_size")); got != "2000x2000" {
-		t.Fatalf("invalid input overwrote cover_size to %q", got)
-	}
-
-	// Submitting "1400 × 1400" normalizes to "1400x1400" and aligns to preset "1400 px".
-	a.set.edit.text["download.cover_size"] = "1400 × 1400"
-	clickFieldOf(t, tt, locales.FieldCustom())
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	until(func() bool {
-		return len(a.Store.Config.Saving) == 0 && valueText(a.Store.Config.Value("download.cover_size")) == "1400x1400"
-	})
-	tt.Frame()
-	if !slices.Contains(tt.Texts(), "1400 px") {
-		t.Fatalf("expected 1400 × 1400 to align to preset 1400 px in %q", tt.Texts())
-	}
+	return n
 }
 
 type applyingActions struct {
@@ -1639,11 +1673,22 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 		until(func() bool { return !a.Store.Config.Saving[key] && valueText(a.Store.Config.Value(key)) == want })
 		settle()
 	}
-	size := control(ui.RolePopUpButton, locales.FieldCoverSizeLabel())
+	// The editor and chevron share a one-pixel border. Measure both hit
+	// targets to recover the outline, which must match the format menu.
+	comboBounds := func(name string) ui.Rect {
+		t.Helper()
+		input := control(ui.RoleComboBox, name)
+		button := control(ui.RolePopUpButton, name)
+		if input.Y != button.Y || input.H != button.H || input.X+input.W > button.X {
+			t.Fatalf("%s: editor %v and arrow %v must be side by side", name, input, button)
+		}
+		return ui.Rect{X: input.X - 1, Y: input.Y - 1, W: button.X + button.W - input.X + 2, H: input.H + 2}
+	}
+	size := comboBounds(locales.FieldCoverSizeLabel())
 	format := control(ui.RolePopUpButton, locales.FieldCoverFormatLabel())
 	embed := control(ui.RoleSwitch, locales.FieldEmbedCoverLabel())
-	child := control(ui.RolePopUpButton, locales.FieldEmbedCoverSizeLabel())
-	if size.Y >= format.Y || format.Y >= embed.Y || embed.Y >= child.Y || size.X != format.X || size.X != child.X {
+	child := comboBounds(locales.FieldEmbedCoverSizeLabel())
+	if size.Y >= format.Y || format.Y >= embed.Y || embed.Y >= child.Y || size.X != format.X || size.X != child.X || size.W != format.W || size.H != format.H || child.W != size.W || child.H != size.H {
 		t.Fatalf("cover fields are not a vertical list: size=%v format=%v embed=%v override=%v", size, format, embed, child)
 	}
 	last := embed
@@ -1664,6 +1709,9 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 		if _, ok := tt.AccessByRole(ui.RolePopUpButton, label); ok {
 			t.Errorf("%s remains accessible with embedding off", label)
 		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleComboBox, locales.FieldEmbedCoverSizeLabel()); ok {
+		t.Error("embedded size is still editable with embedding off")
 	}
 	if after := control(ui.RoleSwitch, locales.FieldEmbedCoverLabel()); after != embed {
 		t.Fatalf("embedding switch moved: %v -> %v", embed, after)
@@ -1699,5 +1747,41 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 	change(locales.FieldMotionArtworkLabel(), "catalog.motion_artwork_enabled", "false")
 	if !slices.Equal(strs(a.Store.Config.Value("download.motion_cover_files")), []string{"tall"}) {
 		t.Fatal("in-app display changed the saved video selection")
+	}
+}
+
+func TestSettingsEditablePresetRestoresLabelAndDraft(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Config.Values = map[string]any{
+		"catalog":  map[string]any{"default_storefront": "jp", "language": "ja-JP"},
+		"download": map[string]any{"disc_folder_format": "CD{DiscNumber:02d}", "embed_cover": true, "embed_cover_size": ""},
+	}
+	for _, tc := range []struct{ section, key, raw, draft string }{
+		{"account", "catalog.default_storefront", "jp", "de"},
+		{"account", "catalog.language", "ja-JP", "ko-KR"},
+		{"files", "download.disc_folder_format", "CD{DiscNumber:02d}", "Disc-{DiscNumber}"},
+		{"lyrics_artwork", "download.embed_cover_size", "", "1250"},
+	} {
+		f := fieldsByKey(fieldsOf(tc.section))[tc.key]
+		tt := stillTester(func() { a.fieldRow(f) }, 680, 360)
+		control := func() ui.AccessInfo { return comboPart(t, tt, ui.RoleComboBox, f.Label()) }
+		original := control()
+		tt.ClickAt(original.Bounds.Center())
+		if got := control().Value; got != tc.raw {
+			t.Fatalf("%s: editing %q instead of %q", tc.key, got, tc.raw)
+		}
+		tt.Type(tc.draft)
+		a.Sync()
+		tt.Frame()
+		if got := control().Value; got != tc.draft {
+			t.Fatalf("%s: draft after refresh is %q", tc.key, got)
+		}
+		tt.Key(0, ui.KeyEscape)
+		if got := control(); got.Value != original.Value || got.Bounds != original.Bounds || got.Focused {
+			t.Fatalf("%s: Escape did not restore %q in place: %+v", tc.key, original.Value, got)
+		}
+		tt.Close()
 	}
 }

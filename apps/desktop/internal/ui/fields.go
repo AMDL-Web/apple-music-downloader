@@ -65,7 +65,7 @@ type configField struct {
 	unitFn    func() string
 	// custom lets a select take any other value that pattern (or normalize)
 	// accepts; formatCustom optionally formats the saved custom value for
-	// display inside the custom text box.
+	// editing without the unit or a translated preset label.
 	custom       bool
 	pattern      *regexp.Regexp
 	normalize    func(string) (string, bool)
@@ -190,9 +190,8 @@ var configFields = []configField{
 			storefrontOption("hk"),
 			storefrontOption("tw"),
 		},
-		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint},
+		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint, placeholder: "de"},
 	{key: "catalog.language", section: "account", group: "Catalog", kind: fieldSelect, labelFn: locales.FieldCatalogLangLabel,
-		helpFn: locales.FieldCatalogLangHelp,
 		options: []option{
 			{value: "", labelFn: locales.FieldCatalogLangFollowStorefront},
 			{value: "zh-Hans_CN", labelFn: locales.FieldCatalogLangZhHans},
@@ -200,7 +199,7 @@ var configFields = []configField{
 			{value: "ja-JP", labelFn: locales.FieldCatalogLangJaJP},
 			{value: "zh-Hant_TW", labelFn: locales.FieldCatalogLangZhHant},
 		},
-		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint},
+		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint, placeholder: "ko-KR"},
 	{key: "wrapper.enabled", section: "account", group: "Remote wrapper", kind: fieldSwitch, labelFn: locales.FieldWrapperEnabledLabel},
 	{key: "wrapper.address", section: "account", group: "Remote wrapper", kind: fieldText, labelFn: locales.FieldWrapperAddressLabel,
 		placeholder: "https://wrapper.example.com", probeTarget: "remote_wrapper"},
@@ -280,10 +279,10 @@ var configFields = []configField{
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldStationPathLabel,
 		helpFn: locales.FieldStationPathHelp},
 	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, labelFn: locales.FieldDiscFolderLabel,
-		helpFn: locales.FieldDiscFolderHelp, options: []option{
+		options: []option{
 			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},
 			{value: "CD{DiscNumber:02d}", label: "CD01"}, {value: "Disc {DiscNumber:02d}", label: "Disc 01"},
-		}, custom: true, hintFn: locales.FieldDiscFolderHint},
+		}, custom: true, hintFn: locales.FieldDiscFolderHint, placeholder: "CD{DiscNumber}"},
 
 	{key: disabledTagsConfigKey, section: "files", group: "Tags", kind: fieldTags, labelFn: locales.FieldTagsLabel,
 		helpFn: locales.FieldTagsHelp, options: tagOptions()},
@@ -292,8 +291,8 @@ var configFields = []configField{
 		options: []option{
 			{value: "5000x5000", label: "5000 px"}, {value: "3000x3000", label: "3000 px"}, {value: "1400x1400", label: "1400 px"},
 			{value: "600x600", label: "600 px"}, {value: "300x300", label: "300 px"},
-		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize,
-		hintFn: locales.FieldCoverSizeHint},
+		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize, unit: "px",
+		hintFn: locales.FieldCoverSizeHint, placeholder: "2000 / 1200×800"},
 	{key: "download.cover_format", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldCoverFormatLabel,
 		options: []option{{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"}}},
 	{key: "download.embed_cover", section: "lyrics_artwork", group: "Artwork", kind: fieldSwitch, labelFn: locales.FieldEmbedCoverLabel},
@@ -302,8 +301,8 @@ var configFields = []configField{
 			{value: "", labelFn: locales.FieldOptSameAsCover},
 			{value: "5000x5000", label: "5000 px"}, {value: "3000x3000", label: "3000 px"}, {value: "1400x1400", label: "1400 px"},
 			{value: "600x600", label: "600 px"}, {value: "300x300", label: "300 px"},
-		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize,
-		hintFn: locales.FieldCoverSizeHint},
+		}, custom: true, normalize: config.NormalizeCoverSize, formatCustom: formatCustomCoverSize, unit: "px",
+		hintFn: locales.FieldCoverSizeHint, placeholder: "2000 / 1200×800"},
 	{key: "download.embed_cover_format", section: "lyrics_artwork", group: "Artwork", kind: fieldSelect, labelFn: locales.FieldEmbedCoverFormatLabel,
 		options: []option{
 			{value: "", labelFn: locales.FieldOptSameAsCover},
