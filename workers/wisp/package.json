@@ -2,6 +2,7 @@
   "name": "amdl-wisp-relay",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.14.0",
   "scripts": {
     "dev": "wrangler dev",
     "build": "wrangler deploy --dry-run",
