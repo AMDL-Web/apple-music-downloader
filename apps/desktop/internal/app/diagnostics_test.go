@@ -4,11 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"amdl/internal/client"
 )
 
 func readZipEntries(t *testing.T, raw []byte) map[string]string {
@@ -103,5 +107,78 @@ func TestFirstExistingDir(t *testing.T) {
 	}
 	if empty := firstExistingDir("", filepath.Join(root, "missing"), notADir); empty != "" {
 		t.Fatalf("firstExistingDir(missing) = %q, want empty", empty)
+	}
+}
+
+func TestBuildDiagnosticBundleMergesBackendAndClientLogs(t *testing.T) {
+	t.Parallel()
+	var backendBuf bytes.Buffer
+	zw := zip.NewWriter(&backendBuf)
+	fw, err := zw.Create("summary.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("server summary"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/logs/export" || r.URL.Query().Get("format") != "zip" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(backendBuf.Bytes())
+	}))
+	defer srv.Close()
+
+	sys := newClientLogging("")
+	defer sys.Close()
+	a := &App{clientLogs: sys, log: sys.Logger}
+	a.log.Info("browser boot complete")
+
+	cli, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := a.buildDiagnosticBundle(cli, "", "", false, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("buildDiagnosticBundle: %v", err)
+	}
+	files := readZipEntries(t, raw)
+	if files["summary.txt"] != "server summary" {
+		t.Fatalf("summary.txt = %q, want server summary", files["summary.txt"])
+	}
+	if !strings.Contains(files["desktop.log"], "browser boot complete") {
+		t.Fatalf("desktop.log missing client log: %q", files["desktop.log"])
+	}
+}
+
+func TestBuildDiagnosticBundleFallsBackOnBackendError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	sys := newClientLogging("")
+	defer sys.Close()
+	a := &App{clientLogs: sys, log: sys.Logger}
+
+	cli, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := a.buildDiagnosticBundle(cli, "", "", false, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("buildDiagnosticBundle fallback: %v", err)
+	}
+	files := readZipEntries(t, raw)
+	if !strings.Contains(files["summary.txt"], "Local Fallback") {
+		t.Fatalf("summary.txt missing Local Fallback header: %q", files["summary.txt"])
+	}
+	if !strings.Contains(files["desktop.log"], "backend diagnostic export failed") {
+		t.Fatalf("desktop.log should record backend export error: %q", files["desktop.log"])
 	}
 }

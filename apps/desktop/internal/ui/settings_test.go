@@ -1444,6 +1444,52 @@ func TestSettingsLogExportCopyPath(t *testing.T) {
 	}
 }
 
+func TestLogExportBrowserConsoleHidesLocalFileActions(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, act := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	a.ensureSignals()
+
+	const wantName = "amdl-diagnostics-20261217-150405.zip"
+	called := 0
+	act.exportDiagFn = func(done func(string, string)) {
+		called++
+		done(wantName, "")
+	}
+
+	tt := ui.NewTester(func() {
+		a.attachCtx(ui.Current())
+		ui.Column().Style(style.Width(640)).Children(func() {
+			a.logExportRow()
+		})
+	}, 720, 240)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText(locales.SettingsExportLogsTitle()) {
+		t.Fatalf("diagnostic export card hidden in BrowserConsole mode: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionExportLogs()); err != nil {
+		t.Fatalf("click Export: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	if called != 1 {
+		t.Fatalf("ExportDiagnostics called %d times, want 1", called)
+	}
+	if !tt.HasText(locales.SettingsExportLogsSaved(wantName)) {
+		t.Fatalf("missing saved filename text: %q", tt.Texts())
+	}
+	if tt.HasText(locales.ActionCopyPath()) {
+		t.Fatalf("Copy path button should be hidden in BrowserConsole mode: %q", tt.Texts())
+	}
+	if tt.HasText(revealLabel()) {
+		t.Fatalf("Reveal button should be hidden in BrowserConsole mode: %q", tt.Texts())
+	}
+}
+
 func TestSettingsCoverSizePresetsAndSingleNumberCustom(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
