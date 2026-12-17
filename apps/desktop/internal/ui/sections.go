@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -760,26 +761,26 @@ func actionRow(what, verb string, do func()) {
 // logExportRow renders the one-click sanitized diagnostic bundle export card
 // below logging.level in Settings -> Logs.
 func (a *App) logExportRow() {
-	if a.BrowserConsole {
-		return
-	}
 	f := &a.set
 	type exportKey struct {
 		wait      bool
 		exporting bool
 		savedPath string
 		errText   string
+		canCopy   bool
 		canReveal bool
 	}
 	ui.DynamicOn(func() exportKey {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
+		isBrowser := a.BrowserConsole || runtime.GOOS == "js"
 		return exportKey{
 			wait:      a.waited(f.exporting, f.exportSince),
 			exporting: f.exporting,
 			savedPath: f.exportPath,
 			errText:   f.exportErr,
-			canReveal: !a.Demo && f.exportPath != "",
+			canCopy:   !isBrowser && f.exportPath != "",
+			canReveal: !isBrowser && !a.Demo && f.exportPath != "",
 		}
 	}, func(ek exportKey) {
 		ui.Column().Key("log-export").Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(adaptiveInk.Raise)).Children(func() {
@@ -823,48 +824,52 @@ func (a *App) logExportRow() {
 						style.FontSize(11.5), style.TextColor(adaptiveInk.Muted),
 						style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
 					)
-					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						// Keep copy feedback in its own DynamicOn so toggling
-						// "Copy path" / "Copied" never remounts the saved row's
-						// revealMotion wrapper.
-						ui.DynamicOn(func() bool {
-							_ = a.sig.revSettingsForm.Get()
-							return f.exportCopiedPath == savedPath &&
-								!f.exportCopiedAt.IsZero() &&
-								a.uiCtx().Now().Sub(f.exportCopiedAt) < 1500*time.Millisecond
-						}, func(copied bool) {
-							copyVerb := locales.ActionCopyPath()
-							if copied {
-								copyVerb = locales.ActionCopied()
-							}
-							buttonRooms(buttonGhost, copyVerb, nil, false, locales.ActionCopyPath(), locales.ActionCopied()).
-								Style(style.Height(26), style.NoShrink(true)).
-								Tooltip(savedPath).
-								OnClick(func() {
-									if a.Act == nil || savedPath == "" {
-										return
+					if ek.canCopy || ek.canReveal {
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							if ek.canCopy {
+								// Keep copy feedback in its own DynamicOn so toggling
+								// "Copy path" / "Copied" never remounts the saved row's
+								// revealMotion wrapper.
+								ui.DynamicOn(func() bool {
+									_ = a.sig.revSettingsForm.Get()
+									return f.exportCopiedPath == savedPath &&
+										!f.exportCopiedAt.IsZero() &&
+										a.uiCtx().Now().Sub(f.exportCopiedAt) < 1500*time.Millisecond
+								}, func(copied bool) {
+									copyVerb := locales.ActionCopyPath()
+									if copied {
+										copyVerb = locales.ActionCopied()
 									}
-									c := a.uiCtx()
-									a.Act.CopyText(savedPath)
-									now := c.Now()
-									f.exportCopiedPath = savedPath
-									f.exportCopiedAt = now
-									a.Sync()
-									c.After(1500*time.Millisecond, func() {
-										if f.exportCopiedPath == savedPath && f.exportCopiedAt.Equal(now) {
-											f.exportCopiedPath = ""
-											f.exportCopiedAt = time.Time{}
+									buttonRooms(buttonGhost, copyVerb, nil, false, locales.ActionCopyPath(), locales.ActionCopied()).
+										Style(style.Height(26), style.NoShrink(true)).
+										Tooltip(savedPath).
+										OnClick(func() {
+											if a.Act == nil || savedPath == "" {
+												return
+											}
+											c := a.uiCtx()
+											a.Act.CopyText(savedPath)
+											now := c.Now()
+											f.exportCopiedPath = savedPath
+											f.exportCopiedAt = now
 											a.Sync()
-										}
-									})
+											c.After(1500*time.Millisecond, func() {
+												if f.exportCopiedPath == savedPath && f.exportCopiedAt.Equal(now) {
+													f.exportCopiedPath = ""
+													f.exportCopiedAt = time.Time{}
+													a.Sync()
+												}
+											})
+										})
 								})
+							}
+							if ek.canReveal {
+								button(buttonGhost, revealLabel(), nil).Style(style.Height(26), style.NoShrink(true)).OnClick(func() {
+									a.Act.Reveal(savedPath)
+								})
+							}
 						})
-						if ek.canReveal {
-							button(buttonGhost, revealLabel(), nil).Style(style.Height(26), style.NoShrink(true)).OnClick(func() {
-								a.Act.Reveal(savedPath)
-							})
-						}
-					})
+					}
 				})
 			}
 		})

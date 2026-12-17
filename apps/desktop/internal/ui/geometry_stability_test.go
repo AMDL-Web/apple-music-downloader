@@ -46,6 +46,7 @@ func TestButtonRoomsSymmetricAcrossLocales(t *testing.T) {
 				{"check-updates", []string{locales.UpdatesCheckNow(), locales.UpdatesCheckingShort()}},
 				{"flac-migrate-guide", []string{locales.FieldFLACMigrateOpenGuide(), locales.SettingsMigrationsViewProgress()}},
 				{"copy-path", []string{locales.ActionCopyPath(), locales.ActionCopied()}},
+				{"export-logs", []string{locales.ActionExportLogs(), locales.ActionExporting()}},
 				{"cdn-opt-trigger", []string{locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()}},
 				{"cdn-opt-apply", []string{locales.CdnOptApply(), locales.CdnOptApplied()}},
 				{"cli-install", []string{locales.SettingsCLIInstall(), locales.SettingsCLIInstalling(), locales.SettingsCLIUninstall(), locales.SettingsCLIUninstalling(), locales.SettingsCLIReplace()}},

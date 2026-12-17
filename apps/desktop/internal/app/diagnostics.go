@@ -14,10 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-
-	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
+	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/logging"
 )
@@ -58,74 +56,39 @@ func (a *App) formatDesktopLog(homeDir string) string {
 	return b.String()
 }
 
-// ExportDiagnostics opens the native save dialog and writes a sanitized
-// troubleshooting .zip bundle (backend flight-recorder bundle + desktop client
-// log, with local disk fallback if the backend is unreachable).
-func (a *App) ExportDiagnostics(done func(path, err string)) {
-	now := time.Now().UTC()
-	defaultName := fmt.Sprintf("amdl-diagnostics-%s.zip", now.Format("20060102-150405"))
-	cli := a.store.Client()
-	startErr := a.startErr
-	dataDir := a.dirs.Data
-	isDemo := a.demo != nil
+// buildDiagnosticBundle fetches the backend flight-recorder .zip bundle (when
+// reachable) and merges desktop.log, falling back to a local sanitized bundle
+// if the backend cannot be reached.
+func (a *App) buildDiagnosticBundle(cli *client.Client, startErr, dataDir string, isDemo bool, now time.Time) ([]byte, error) {
+	homeDir := logging.DefaultHomeDir()
 
-	go func() {
-		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      a.win,
-			Title:       locales.DialogExportLogs(),
-			DefaultPath: defaultDiagnosticsExportPath(defaultName),
-			Filters: []mygo.FileFilter{
-				{Name: "ZIP Archive", Extensions: []string{"zip"}},
-			},
-		})
+	var backendZip []byte
+	if cli != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		raw, _, _, expErr := cli.ExportLogs(ctx, url.Values{"format": {"zip"}})
+		cancel()
+		if expErr == nil && len(raw) > 0 {
+			backendZip = raw
+		} else if expErr != nil {
+			a.log.Warn("backend diagnostic export failed; falling back to local logs", "error", expErr)
+		}
+	}
+
+	desktopLog := a.formatDesktopLog(homeDir)
+	if len(backendZip) > 0 {
+		bundle, err := mergeDesktopLogIntoZip(backendZip, desktopLog, now)
 		if err != nil {
-			a.log.Warn("export diagnostics dialog failed", "error", err)
-			a.post(func() { done("", err.Error()) })
-			return
+			a.log.Warn("failed to merge desktop.log into backend bundle", "error", err)
+			return backendZip, nil
 		}
-		if dest == "" {
-			a.post(func() { done("", "") })
-			return
-		}
+		return bundle, nil
+	}
 
-		homeDir := logging.DefaultHomeDir()
-		desktopLog := a.formatDesktopLog(homeDir)
-
-		var bundle []byte
-		if cli != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			backendZip, _, _, expErr := cli.ExportLogs(ctx, url.Values{"format": {"zip"}})
-			cancel()
-			if expErr == nil && len(backendZip) > 0 {
-				bundle, err = mergeDesktopLogIntoZip(backendZip, desktopLog, now)
-				if err != nil {
-					a.log.Warn("failed to merge desktop.log into backend bundle", "error", err)
-					bundle = backendZip
-				}
-			} else if expErr != nil {
-				a.log.Warn("backend diagnostic export failed; falling back to local logs", "error", expErr)
-			}
-		}
-		if len(bundle) == 0 {
-			localDir := dataDir
-			if isDemo {
-				localDir = ""
-			}
-			bundle, err = buildLocalFallbackZip(startErr, desktopLog, localDir, homeDir, now)
-			if err != nil {
-				a.post(func() { done("", err.Error()) })
-				return
-			}
-		}
-
-		if err := os.WriteFile(dest, bundle, 0o600); err != nil {
-			a.log.Error("write diagnostic bundle failed", "error", err)
-			a.post(func() { done("", err.Error()) })
-			return
-		}
-		a.log.Info("exported diagnostic bundle", "bytes", len(bundle))
-		a.post(func() { done(dest, "") })
-	}()
+	localDir := dataDir
+	if isDemo {
+		localDir = ""
+	}
+	return buildLocalFallbackZip(startErr, desktopLog, localDir, homeDir, now)
 }
 
 // mergeDesktopLogIntoZip copies every entry from backendZip into a fresh zip
