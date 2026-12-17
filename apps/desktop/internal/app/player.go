@@ -245,7 +245,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		"quality", start.Stream.Level, "policy", start.Stream.Policy, "atmos", start.Stream.Atmos, "crossfade", start.CrossfadeSeconds)
 	language := locales.Current()
 	data := a.dirs.Data
-	if a.player.off == nil && a.headless == nil {
+	if a.player.off == nil && a.headless == nil && a.preview == nil {
 		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
 	}
 	if a.player.off != nil {

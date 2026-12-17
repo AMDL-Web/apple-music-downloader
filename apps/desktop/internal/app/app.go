@@ -67,6 +67,27 @@ type Options struct {
 	Demo bool
 	// Tune opens the motion debugger overlay automatically on launch.
 	Tune bool
+	// Preview records deterministic 60fps UI preview frame sequences and
+	// motion-player/motion-lint metadata into this directory via MyGo's
+	// plugins/render (headless GPU by default), then quits.
+	Preview string
+	// PreviewScenes selects comma-separated scene IDs (or "all" / "list").
+	PreviewScenes string
+	// PreviewFPS is the capture frame rate for -preview (default 60).
+	PreviewFPS float64
+	// PreviewFrames is the number of output frames per scene (default 50).
+	PreviewFrames int
+	// PreviewTrigger is the 0-based trigger frame index within each scene (default 4).
+	PreviewTrigger int
+	// PreviewFormat is the output frame image format ("png" or "jpg", default "png").
+	PreviewFormat string
+	// PreviewRenderer selects the render backend ("auto", "gpu", or "cpu").
+	PreviewRenderer string
+	// PreviewThemePreset optionally overrides the active built-in theme preset ID
+	// (for example "default" or "album-glass") without persisting settings.
+	PreviewThemePreset string
+	// PreviewQuery sets the catalog search query for search/album preview scenes.
+	PreviewQuery string
 	// BrowserConsole marks a production /wasm/ browser session hosted by amdl
 	// serve (as opposed to the desktop app or standalone browser demo).
 	BrowserConsole bool
@@ -84,6 +105,7 @@ type App struct {
 	shotScale  float32
 	shotOnly   shotFilter
 	headless   *headlessLoop
+	preview    *previewQueue
 	clientLogs *logging.System
 	log        *slog.Logger
 	dirs       mode.Dirs
@@ -157,7 +179,14 @@ func Run(opts Options) error {
 		}
 		_ = os.Setenv("MYGO_LOCALE", tag)
 	}
-	if opts.Headless {
+	if opts.Preview != "" {
+		if opts.Shots != "" || opts.Headless {
+			return errors.New("-preview cannot be combined with -shots or -headless")
+		}
+		if runtime.GOOS == "js" {
+			return errors.New("-preview is not supported in the browser build")
+		}
+	} else if opts.Headless {
 		if opts.Shots == "" {
 			return errors.New("-headless requires -shots")
 		}
@@ -186,6 +215,9 @@ func Run(opts Options) error {
 		mygo.App.SetPath(mygo.PathUserData, filepath.Join(opts.DataDir, "data"))
 		mygo.App.SetPath(mygo.PathCache, filepath.Join(opts.DataDir, "cache"))
 		mygo.App.SetPath(mygo.PathLogs, filepath.Join(opts.DataDir, "logs"))
+	}
+	if opts.Preview != "" {
+		return a.runPreview()
 	}
 	if opts.Headless {
 		return a.runHeadless()
@@ -272,7 +304,7 @@ func (a *App) initView() error {
 	}
 	a.view.Setup = setup.New(a.postSetup, deps)
 	upDeps := updater.SystemDeps()
-	if a.demo != nil || a.opts.Shots != "" || runtime.GOOS == "js" {
+	if a.demo != nil || a.opts.Shots != "" || a.opts.Preview != "" || runtime.GOOS == "js" {
 		upDeps = updater.DemoDeps("")
 	} else {
 		origRelaunch := upDeps.Relaunch
@@ -313,7 +345,7 @@ func (a *App) applyInitialScreen() {
 	switch {
 	case a.settings.Mode == "":
 		a.view.OpenSetup("")
-		if a.demo == nil && a.opts.Shots == "" {
+		if a.demo == nil && a.opts.Shots == "" && a.opts.Preview == "" {
 			// Default first launch straight into local Standalone mode so the
 			// embedded backend starts immediately and lands on Apple ID sign-in
 			// without an extra "Start" click. OpenSetup("") already recorded
@@ -572,7 +604,7 @@ func vibrancy() mygo.Vibrancy {
 // window's material: the desktop asks for opaque surfaces, or the run
 // captures screens, which Window.CapturePage renders without the material.
 func (a *App) opaque() bool {
-	return a.opts.Shots != "" || mygo.Theme.Preferences().ReduceTransparency
+	return a.opts.Shots != "" || a.opts.Preview != "" || mygo.Theme.Preferences().ReduceTransparency
 }
 
 // syncAppearance has the window's own appearance, which its material and
@@ -613,6 +645,10 @@ func (a *App) post(fn func()) {
 // without calling a.view.Sync() or refreshing the tray shell. Used by
 // retained caches (artwork, motion) that update per-entry reactive signals.
 func (a *App) postNoSync(fn func()) {
+	if a.preview != nil {
+		_ = a.preview.tryPostNoSync(fn)
+		return
+	}
 	if a.headless != nil {
 		_ = a.headless.tryPostNoSync(fn)
 		return
@@ -628,6 +664,9 @@ func (a *App) postNoSync(fn func()) {
 // redraws the window. In headless mode it returns false once the UI loop has
 // exited.
 func (a *App) tryPost(fn func()) bool {
+	if a.preview != nil {
+		return a.preview.tryPost(fn)
+	}
 	if a.headless != nil {
 		return a.headless.tryPost(fn)
 	}
@@ -641,6 +680,9 @@ func (a *App) tryPost(fn func()) bool {
 // runOnMain runs fn on the UI thread without requesting a window redraw.
 // It reports false once the UI loop has shut down.
 func (a *App) runOnMain(fn func()) bool {
+	if a.preview != nil {
+		return a.preview.do(fn)
+	}
 	if a.headless != nil {
 		return a.headless.do(fn)
 	}
@@ -655,6 +697,14 @@ func (a *App) runOnMain(fn func()) bool {
 // postStore runs a store callback on the UI thread, waking only dirty store
 // domains in the view and refreshing the tray shell.
 func (a *App) postStore(fn func()) {
+	if a.preview != nil {
+		_ = a.preview.tryPostWith(fn, func() {
+			if a.view != nil {
+				a.view.SyncStore()
+			}
+		})
+		return
+	}
 	if a.headless != nil {
 		_ = a.headless.tryPostWith(fn, func() {
 			if a.view != nil {
@@ -679,6 +729,14 @@ func (a *App) postStore(fn func()) {
 // postStoreMaybe runs a store callback on the UI thread and wakes dirty store
 // domains + tray shell only when fn reports a visible state change.
 func (a *App) postStoreMaybe(fn func() bool) {
+	if a.preview != nil {
+		_ = a.preview.tryPostNoSync(func() {
+			if fn() && a.view != nil {
+				a.view.SyncStore()
+			}
+		})
+		return
+	}
 	if a.headless != nil {
 		_ = a.headless.tryPostNoSync(func() {
 			if fn() && a.view != nil {
@@ -696,6 +754,14 @@ func (a *App) postStoreMaybe(fn func() bool) {
 
 // postSetup runs a setup callback on the UI thread and wakes only setup views.
 func (a *App) postSetup(fn func()) {
+	if a.preview != nil {
+		_ = a.preview.tryPostWith(fn, func() {
+			if a.view != nil {
+				a.view.SyncSetup()
+			}
+		})
+		return
+	}
 	if a.headless != nil {
 		_ = a.headless.tryPostWith(fn, func() {
 			if a.view != nil {
@@ -723,6 +789,14 @@ func (a *App) postSetup(fn func()) {
 
 // postUpdater runs an updater callback on the UI thread and wakes only updater views.
 func (a *App) postUpdater(fn func()) {
+	if a.preview != nil {
+		_ = a.preview.tryPostWith(fn, func() {
+			if a.view != nil {
+				a.view.SyncUpdater()
+			}
+		})
+		return
+	}
 	if a.headless != nil {
 		_ = a.headless.tryPostWith(fn, func() {
 			if a.view != nil {
@@ -767,6 +841,9 @@ func (a *App) afterStoreChange() {
 }
 
 func (a *App) stopCh() <-chan struct{} {
+	if a.preview != nil {
+		return a.preview.done
+	}
 	if a.headless != nil {
 		return a.headless.done
 	}
