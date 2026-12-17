@@ -2,7 +2,6 @@ package ui
 
 import (
 	"runtime"
-	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -100,15 +99,15 @@ func (a *App) flyQueueToolbar(el ui.Element) {
 
 // tracksEdge reports whether the lower panel should slide from f.edge instead
 // of settling gently with flightRise. Wallpaper themes render Queue's list
-// transparent over the full-window backdrop (no opaque seam to connect to), so
-// lifting the translucent lower panel up to a higher Queue toolbar would both
-// collide with the album hero progress bar and expose a horizontal cutoff band
-// at the bottom of the window.
+// transparent over the full-window backdrop (no opaque seam to connect to), and
+// on solid themes a much higher Queue toolbar (such as a single-job latestHero
+// without a recent wall) would pull the lower panel upward across the hero
+// progress bar and lift its bottom edge off the window.
 func (f *flight) tracksEdge(dstY float32, wallpaper bool) bool {
 	if wallpaper || f.under != ScreenQueue || !f.edgeOK {
 		return false
 	}
-	return strings.HasPrefix(f.from, "hero:") || f.edge >= dstY-48
+	return f.edge >= dstY-48
 }
 
 func (f *flight) blendQueue(wallpaper bool) bool {
