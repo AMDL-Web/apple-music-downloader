@@ -51,25 +51,30 @@ func (a *App) flyPanel(el ui.Element) {
 				// ground or pop a separate frosted box.
 				return resolveColorFor(c, detailGround(), dark).Alpha(smoothstep(0.15, 0.85, f.cross()))
 			}
-			shown := f.groundShown()
+			shown := f.groundShown(false)
 			return mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark).Alpha(shown)
 		}),
 		style.BorderColor(func() style.Color {
 			_ = a.sig.fly.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
 			if !f.moving || f.growing() {
 				return adaptiveInk.Line
 			}
-			shown := f.groundShown()
+			shown := f.groundShown(ThemeHasWallpaper(a.activeThemeDef()))
 			return adaptiveInk.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined)))
 		}),
 		ui.LivePose(func() style.Transform {
 			_ = a.sig.fly.Get()
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
 			if !f.moving || f.growing() || f.still {
 				return style.Transform{}
 			}
 			t := f.travel()
 			y := flightRise * (1 - t)
-			if dst := el.LayoutBounds(); dst.H > 0 && f.tracksEdge(dst.Y) {
+			wallpaper := ThemeHasWallpaper(a.activeThemeDef())
+			if dst := el.LayoutBounds(); dst.H > 0 && f.tracksEdge(dst.Y, wallpaper) {
 				y = lerp(f.edge, dst.Y, t) - dst.Y
 			}
 			return style.Transform{Y: y}
@@ -84,35 +89,43 @@ func (a *App) flyQueueToolbar(el ui.Element) {
 	f := &a.fly
 	el.Style(ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
-		if f.moving && f.blendQueue() {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		if f.moving && f.blendQueue(ThemeHasWallpaper(a.activeThemeDef())) {
 			return 1 - smoothstep(.3, .6, f.cross())
 		}
 		return 1
 	}))
 }
 
-func (f *flight) tracksEdge(dstY float32) bool {
-	if f.under != ScreenQueue || !f.edgeOK {
+// tracksEdge reports whether the lower panel should slide from f.edge instead
+// of settling gently with flightRise. Wallpaper themes render Queue's list
+// transparent over the full-window backdrop (no opaque seam to connect to), so
+// lifting the translucent lower panel up to a higher Queue toolbar would both
+// collide with the album hero progress bar and expose a horizontal cutoff band
+// at the bottom of the window.
+func (f *flight) tracksEdge(dstY float32, wallpaper bool) bool {
+	if wallpaper || f.under != ScreenQueue || !f.edgeOK {
 		return false
 	}
 	return strings.HasPrefix(f.from, "hero:") || f.edge >= dstY-48
 }
 
-func (f *flight) blendQueue() bool {
-	return f.under == ScreenQueue && !f.still && !f.grow
+func (f *flight) blendQueue(wallpaper bool) bool {
+	return !wallpaper && f.under == ScreenQueue && !f.still && !f.grow
 }
 
 // Crossfade the queue and track list together. Making the ground opaque
 // before the tracks start to appear leaves both lists blank at midpoint.
-func (f *flight) groundShown() float32 {
-	if f.blendQueue() {
+func (f *flight) groundShown(wallpaper bool) float32 {
+	if f.blendQueue(wallpaper) {
 		return smoothstep(.18, .72, f.cross())
 	}
 	return unit(2 * f.cross())
 }
 
-func (f *flight) rowsShown() float32 {
-	if f.blendQueue() {
+func (f *flight) rowsShown(wallpaper bool) float32 {
+	if f.blendQueue(wallpaper) {
 		return smoothstep(.28, .82, f.cross())
 	}
 	return smoothstep(.5, 1, f.cross())
@@ -141,17 +154,21 @@ func (a *App) flyRows(el ui.Element) {
 	f := &a.fly
 	el.Style(ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
 		if f.growing() {
 			return a.lateShown()
 		}
 		if f.moving {
-			return f.rowsShown()
+			return f.rowsShown(ThemeHasWallpaper(a.activeThemeDef()))
 		}
 		return 1
 	})).Blur(func() float64 {
 		_ = a.sig.fly.Get()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
 		if f.moving && !f.growing() && !f.still && !f.grow {
-			return flightBlurRadius(f.rowsShown())
+			return flightBlurRadius(f.rowsShown(ThemeHasWallpaper(a.activeThemeDef())))
 		}
 		return 0
 	})

@@ -20,6 +20,7 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 	"amdl/internal/themes"
 )
 
@@ -617,18 +618,24 @@ func TestWallpaperSearchToAlbumLowerPanelDoesNotDropAcrossHero(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	// Unit-check edge tracking guard across screens and hero-less Queue states.
-	if (&flight{under: ScreenHome, edgeOK: true, edge: 140, from: "hit:album:1"}).tracksEdge(340) {
+	// Unit-check edge tracking guard across solid vs wallpaper themes and Queue states.
+	if (&flight{under: ScreenHome, edgeOK: true, edge: 140, from: "hit:album:1"}).tracksEdge(340, false) {
 		t.Fatal("ScreenHome flight must never track flyEdge")
 	}
-	if (&flight{under: ScreenQueue, edgeOK: true, edge: 52, from: "row:j1"}).tracksEdge(340) {
+	if (&flight{under: ScreenQueue, edgeOK: true, edge: 52, from: "row:j1"}).tracksEdge(340, false) {
 		t.Fatal("hero-less Queue row flight must not pull lower panel down from top of window")
 	}
-	if !(&flight{under: ScreenQueue, edgeOK: true, edge: 330, from: "row:j1"}).tracksEdge(340) {
-		t.Fatal("Queue row flight with nearby hero seam should preserve smooth seam tracking")
+	if !(&flight{under: ScreenQueue, edgeOK: true, edge: 330, from: "row:j1"}).tracksEdge(340, false) {
+		t.Fatal("solid-theme Queue row flight with nearby hero seam should preserve smooth seam tracking")
 	}
-	if !(&flight{under: ScreenQueue, edgeOK: true, edge: 320, from: "hero:j1"}).tracksEdge(340) {
-		t.Fatal("Queue hero flight must preserve hero seam tracking")
+	if !(&flight{under: ScreenQueue, edgeOK: true, edge: 320, from: "hero:j1"}).tracksEdge(340, false) {
+		t.Fatal("solid-theme Queue hero flight must preserve hero seam tracking")
+	}
+	if (&flight{under: ScreenQueue, edgeOK: true, edge: 225, from: "hero:j1"}).tracksEdge(340, true) {
+		t.Fatal("wallpaper-theme Queue hero flight must never track flyEdge")
+	}
+	if (&flight{under: ScreenQueue, edgeOK: true, edge: 330, from: "row:j1"}).tracksEdge(340, true) {
+		t.Fatal("wallpaper-theme Queue row flight must never track flyEdge")
 	}
 
 	a, _ := newTestApp(remoteSettings())
@@ -694,6 +701,100 @@ func TestWallpaperSearchToAlbumLowerPanelDoesNotDropAcrossHero(t *testing.T) {
 	}
 	if minTrackY < settled.Y-2 {
 		t.Fatalf("track row dropped down from above its resting slot during Search -> Album flight: minY=%.1f settledY=%.1f", minTrackY, settled.Y)
+	}
+}
+
+// TestWallpaperQueueHeroLowerPanelDoesNotDropAcrossHero ensures opening and
+// closing a single-job Queue latestHero in a wallpaper theme (where Queue's
+// toolbar sits ~90 DIPs higher than Album's lower panel) never pulls the
+// translucent tracklist panel upward across the progress bar or lifts its
+// bottom edge off the window.
+func TestWallpaperQueueHeroLowerPanelDoesNotDropAcrossHero(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenQueue
+
+	s := a.Store
+	s.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	now := time.Now()
+	j := domain.Job{
+		ID: "j-single", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-single",
+		Title: "Meisekiha", ArtistName: "MyGO!!!!!", Storefront: "jp",
+		Status: domain.JobCompleted, TotalItems: 1, CompletedItems: 1,
+		CreatedAt: now.Add(-7 * time.Second), UpdatedAt: now, FinishedAt: &now,
+	}
+	s.ApplySnapshot(client.DownloadList{
+		Downloads:    []domain.Job{j},
+		StatusCounts: domain.JobStatusCounts{Total: 1, Completed: 1},
+	})
+	a.SyncStore()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+
+	a.openingFrom(heroFrom(s.Job(j.ID)))
+	a.OpenJob(j.ID)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: j.ResourceID, Title: j.Title, ArtistName: j.ArtistName, DiscCount: 1, TrackCount: 2,
+		Tracks: []client.AlbumTrack{
+			{ID: "t1", DiscNumber: 1, TrackNumber: 1, Name: "Mayoiuta", DurationMS: 211_000},
+			{ID: "t2", DiscNumber: 1, TrackNumber: 2, Name: "Hitoshizuku", DurationMS: 190_000},
+		},
+	}
+	a.Sync()
+
+	var minOpenY float32 = 1e9
+	sawOpen := false
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving && a.fly.ready {
+			sawOpen = true
+			if r, ok := tt.Find("Mayoiuta"); ok && r.Y < minOpenY {
+				minOpenY = r.Y
+			}
+		}
+	}
+	if !sawOpen {
+		t.Fatal("expected Queue hero open flight to animate")
+	}
+	settled, ok := tt.Find("Mayoiuta")
+	if !ok {
+		t.Fatalf("settled track row not found in %q", tt.Texts())
+	}
+	if minOpenY < settled.Y-2 {
+		t.Fatalf("Queue hero open pulled track row above its resting slot: minY=%.1f settledY=%.1f", minOpenY, settled.Y)
+	}
+
+	// Verify Back return also never pulls the tracklist upward across the hero.
+	a.Back()
+	a.Sync()
+	var minBackY float32 = 1e9
+	sawBack := false
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving {
+			sawBack = true
+			if r, ok := tt.Find("Mayoiuta"); ok && r.Y < minBackY {
+				minBackY = r.Y
+			}
+		}
+	}
+	if !sawBack {
+		t.Fatal("expected Queue hero back flight to animate")
+	}
+	if minBackY < settled.Y-2 {
+		t.Fatalf("Queue hero back pulled track row above its resting slot: minY=%.1f settledY=%.1f", minBackY, settled.Y)
 	}
 }
 
