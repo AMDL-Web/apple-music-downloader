@@ -1062,3 +1062,78 @@ func TestBrowserTileTracksDisplayAndZoom(t *testing.T) {
 	tt.SetZoom(1)
 	check(384)
 }
+
+// Only a cold read of a wide grid needs to spread Canvas text work out.
+// Switching away during that work must cancel it, and a ready page must
+// come back in the same frame without a second loading state.
+func TestColdBrowserGridYieldsWithoutDelayingReturns(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	a.PageMotion = true
+	for i := range 200 {
+		a.Store.Library.Apple.Items = append(a.Store.Library.Apple.Items, domain.AppleLibraryItem{
+			ID: strconv.Itoa(i), Name: fmt.Sprintf("作品 %03d", i), ArtistName: "Artist",
+		})
+	}
+	reading := appleStageKey{account: "one", kind: "albums", state: "reading"}
+	grid := appleStageKey{account: "one", kind: "albums", state: "list"}
+	songs := appleStageKey{account: "one", kind: "songs", state: "list"}
+	stage := ui.NewSignal(reading)
+	var shown func() appleStageKey
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		shown = a.appleGridStage(stage.Get, func() string { return "" })
+	}, 2560, 1440)
+	defer tt.Close()
+	stage.Set(grid)
+	tt.Frame()
+	if shown() != reading {
+		t.Fatal("cold grid ran in a single frame")
+	}
+	stage.Set(songs)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if shown() != songs {
+		t.Fatal("cancelled grid replaced the current page")
+	}
+	stage.Set(reading)
+	tt.Frame()
+	stage.Set(grid)
+	tt.Advance(time.Second)
+	if shown() != grid {
+		t.Fatal("first grid never appeared")
+	}
+	stage.Set(songs)
+	tt.Frame()
+	stage.Set(grid)
+	tt.Frame()
+	if shown() != grid {
+		t.Fatal("returning to a ready page re-entered loading")
+	}
+}
+
+// A mounted row can outlive a sort or a refresh. Its action must still
+// resolve the same item, even when its old position has been recycled.
+func TestAppleItemReaderTracksReorder(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.ensureSignals()
+	page := &a.Store.Library.Apple
+	page.Items = []domain.AppleLibraryItem{{ID: "a"}, {ID: "b", Name: "first"}}
+	read := a.appleItemReader("b")
+	page.Items = []domain.AppleLibraryItem{{ID: "b", Name: "second"}, {ID: "a"}}
+	if got := read(); got.ID != "b" || got.Name != "second" {
+		t.Fatalf("after reorder: %+v", got)
+	}
+	page.Items = nil
+	if got := read(); got.ID != "b" || got.Name != "second" {
+		t.Fatalf("pending refresh: %+v", got)
+	}
+	page.Items = []domain.AppleLibraryItem{{ID: "a"}, {ID: "b", Name: "third"}}
+	if got := read(); got.ID != "b" || got.Name != "third" {
+		t.Fatalf("after refresh: %+v", got)
+	}
+}
