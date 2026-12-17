@@ -442,6 +442,21 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 				}
 				return statValKey{key: f.value, unit: f.unit}
 			})
+			suffixMemo := ui.NewMemo(func() string {
+				bf := figsMemo.Get()
+				if i >= bf.n || bf.live {
+					return ""
+				}
+				return bf.figs[i].suffix
+			})
+			fullTextMemo := ui.NewMemo(func() string {
+				bf := figsMemo.Get()
+				if i >= bf.n {
+					return ""
+				}
+				f := bf.figs[i]
+				return f.value + f.suffix + f.unit
+			})
 			liveValMemo := ui.NewMemo(func() string {
 				bf := figsMemo.Get()
 				if i >= bf.n {
@@ -484,6 +499,18 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 								ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 							} else {
 								metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+								ui.DynamicOn(suffixMemo.Get, func(suffix string) {
+									if suffix == "" {
+										return
+									}
+									el := metaText(suffix, statSize).Key("sfx:"+suffix).Style(
+										style.FontWeight(600),
+										style.TextColor(fg),
+										style.SingleLine(true),
+										style.NoShrink(true),
+									)
+									a.statSuffixTransition(el)
+								})
 							}
 							if vk.unit != "" {
 								metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
@@ -510,10 +537,25 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 						return
 					}
 					hot := ui.NewSignal(false)
+					var hotFade *ui.Animated
+					if a.PageMotion {
+						hotFade = ui.AnimateTo(func() float32 {
+							if hot.Get() {
+								return 1
+							}
+							return 0
+						}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+					}
 					fg := func() style.Color {
 						col := hcLive.title.Get()
-						if hot.Get() {
-							return col.Alpha(0.76)
+						var t float32
+						if hotFade != nil {
+							t = hotFade.Get()
+						} else if hot.Get() {
+							t = 1
+						}
+						if t > 0 {
+							return col.Alpha(1 - 0.24*t)
 						}
 						return col
 					}
@@ -522,8 +564,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 						style.Cursor(style.CursorPointer),
 						style.AlignSelf(style.Start),
 						style.MaxWidth(style.Fill),
-						style.Pressed(style.Opacity(0.65)),
-					).Tooltip(tooltipMemo.Get)
+					).Label(fullTextMemo.Get).Tooltip(tooltipMemo.Get)
 					btn.OnHover(func(in bool) { hot.Set(in) })
 					btn.OnClick(a.ToggleReleaseDateFormat)
 					btn.Children(func() {
@@ -633,12 +674,13 @@ const (
 	heroGap  = 12
 )
 
-// figure is one figure of the head's band: its name, value, unit, and optional
-// inline toggle metadata (used by Released to switch YYYY.MM.DD <-> YYYY).
+// figure is one figure of the head's band: its name, value, optional animated
+// suffix (such as .MM.DD beside YYYY), unit, and optional inline toggle
+// metadata (used by Released to switch YYYY.MM.DD <-> YYYY).
 type figure struct {
-	name, value, unit string
-	toggle            bool
-	tooltip           string
+	name, value, suffix, unit string
+	toggle                    bool
+	tooltip                   string
 }
 
 // pageFigures are the four figures under the head's title, in four equal
@@ -931,7 +973,7 @@ func (a *App) ToggleReleaseDateFormat() {
 	a.Settings = next
 	a.set.draft.ReleaseDateYearOnly = next.ReleaseDateYearOnly
 	if a.PageMotion {
-		a.beginMotionCapture("Release date", max(320*time.Millisecond, a.tune.scaleDuration(switchIn.Delay+switchIn.Duration)+80*time.Millisecond))
+		a.beginMotionCapture("Release date", max(260*time.Millisecond, a.tune.scaleDuration(statSuffixTransitionSpec.Animation.Duration)+80*time.Millisecond))
 	}
 	if a.Act != nil {
 		a.Act.ApplySettings(next)
@@ -950,8 +992,8 @@ func (a *App) releaseFigure(l heroLayout, raw string) figure {
 	if year == "" {
 		return figure{name: locales.AlbumFigureReleased(), value: "—"}
 	}
-	hasDetail := full != "" && full != year
-	if !hasDetail {
+	suffix, hasDetail := strings.CutPrefix(full, year)
+	if !hasDetail || suffix == "" {
 		return figure{name: locales.AlbumFigureReleased(), value: year}
 	}
 	size, band := float32(22), min(float32(heroBand), l.width)
@@ -960,7 +1002,11 @@ func (a *App) releaseFigure(l heroLayout, raw string) figure {
 	}
 	colW := (band - 3*heroGap) / 4
 	st := style.Of(metaStyle(size), style.FontWeight(600), style.SingleLine(true))
-	if colW <= 0 || ui.ShapeText(full, st, 0).Width > colW {
+	fullW := max(
+		ui.ShapeText(full, st, 0).Width,
+		ui.ShapeText(year, st, 0).Width+ui.ShapeText(suffix, st, 0).Width,
+	)
+	if colW <= 0 || fullW > colW {
 		return figure{name: locales.AlbumFigureReleased(), value: year, tooltip: full}
 	}
 	if a.Settings.ReleaseDateYearOnly {
@@ -973,7 +1019,8 @@ func (a *App) releaseFigure(l heroLayout, raw string) figure {
 	}
 	return figure{
 		name:    locales.AlbumFigureReleased(),
-		value:   full,
+		value:   year,
+		suffix:  suffix,
 		toggle:  true,
 		tooltip: locales.AlbumReleaseDateShowYear(),
 	}

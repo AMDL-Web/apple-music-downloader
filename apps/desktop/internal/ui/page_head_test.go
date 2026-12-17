@@ -75,17 +75,33 @@ func TestAWholeRecordWithoutARunReadsItsSizeAndTime(t *testing.T) {
 	}
 }
 
-// valueUnder is the text under the figure named name, in its column.
+// valueUnder is the text under the figure named name, in its column (joining
+// any contiguous inline suffix segment on the same baseline, such as YYYY +
+// .MM.DD).
 func valueUnder(t *testing.T, tt *ui.Tester, name string) string {
 	t.Helper()
 	label, ok := tt.Find(name)
 	if !ok {
 		t.Fatalf("no figure %q in %q", name, tt.Texts())
 	}
-	for _, text := range tt.Texts() {
-		if r, ok := tt.Find(text); ok && r.X == label.X && r.Y > label.Y && r.Y < label.Y+40 {
-			return text
+	texts := tt.Texts()
+	for i, text := range texts {
+		r, ok := tt.Find(text)
+		if !ok || r.X != label.X || r.Y <= label.Y || r.Y >= label.Y+40 {
+			continue
 		}
+		var b strings.Builder
+		b.WriteString(text)
+		right := r.X + r.W
+		for _, next := range texts[i+1:] {
+			nr, ok := tt.Find(next)
+			if !ok || nr.X < right-1 || nr.X > right+2 || nr.Y < r.Y-10 || nr.Y > r.Y+10 {
+				break
+			}
+			b.WriteString(next)
+			right = nr.X + nr.W
+		}
+		return b.String()
 	}
 	t.Fatalf("nothing under %q", name)
 	return ""
@@ -939,23 +955,95 @@ func TestReleaseDateToggleMotionSteadyGeometry(t *testing.T) {
 
 	relLabel0, ok1 := tt.Find("RELEASED")
 	genre0, ok2 := tt.Find("Anime")
-	if !ok1 || !ok2 {
-		t.Fatalf("missing RELEASED or Anime: %q", tt.Texts())
+	yearRect, ok3 := tt.Find("2023")
+	suffixRect, ok4 := tt.Find(".05.10")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("missing RELEASED, Anime, 2023, or .05.10: %q", tt.Texts())
+	}
+	if yearRect.Y != suffixRect.Y || yearRect.H != suffixRect.H {
+		t.Errorf("year and suffix misaligned: year=%+v suffix=%+v", yearRect, suffixRect)
 	}
 
-	if err := tt.Click("2023.05.10"); err != nil {
-		t.Fatalf("click 2023.05.10: %v", err)
+	// Place pointer on the shared "2023" prefix so hover stays constant across
+	// both toggle directions and verify "2023" pixels never blink or shift
+	// while ".05.10" fades out and back in smoothly.
+	diffRect2x := func(a, b *image.RGBA, r ui.Rect) int {
+		x0, y0 := max(int(r.X*2), a.Rect.Min.X), max(int(r.Y*2), a.Rect.Min.Y)
+		x1, y1 := min(int((r.X+r.W)*2), a.Rect.Max.X), min(int((r.Y+r.H)*2), a.Rect.Max.Y)
+		diffs := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+					diffs++
+				}
+			}
+		}
+		return diffs
 	}
-	for range 24 {
-		tt.Advance(16 * time.Millisecond)
+	clickPt := yearRect.Center()
+	tt.Hover("2023")
+	tt.Advance(200 * time.Millisecond)
+	fullImg := tt.Image()
+
+	tt.ClickAt(clickPt)
+	var outMidImg, outSettledImg *image.RGBA
+	for f := 1; f <= 20; f++ {
+		tt.Frame()
+		img := tt.Image()
 		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
-			t.Fatalf("RELEASED label moved mid-transition: got %+v, want %+v", r, relLabel0)
+			t.Fatalf("frame %d (to-year): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
 		}
 		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
-			t.Fatalf("sibling GENRE moved mid-transition: got %+v, want %+v", g, genre0)
+			t.Fatalf("frame %d (to-year): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
+		}
+		if diff := diffRect2x(fullImg, img, yearRect); diff != 0 {
+			t.Fatalf("frame %d (to-year): shared 2023 prefix changed %d pixels (want 0)", f, diff)
+		}
+		if f == 2 {
+			outMidImg = img
+		}
+		if f == 20 {
+			outSettledImg = img
 		}
 	}
+	if diffRect2x(fullImg, outMidImg, suffixRect) == 0 || diffRect2x(outMidImg, outSettledImg, suffixRect) == 0 {
+		t.Errorf("suffix .05.10 did not fade out progressively: start->mid=%d mid->settled=%d",
+			diffRect2x(fullImg, outMidImg, suffixRect), diffRect2x(outMidImg, outSettledImg, suffixRect))
+	}
 	if got := valueUnder(t, tt, "RELEASED"); got != "2023" {
-		t.Fatalf("settled Released after motion = %q, want 2023", got)
+		t.Fatalf("settled Released after to-year motion = %q, want 2023", got)
+	}
+
+	yearImg := outSettledImg
+	tt.ClickAt(clickPt)
+	var inMidImg, inSettledImg *image.RGBA
+	for f := 1; f <= 20; f++ {
+		tt.Frame()
+		img := tt.Image()
+		if r, ok := tt.Find("RELEASED"); !ok || r != relLabel0 {
+			t.Fatalf("frame %d (to-full): RELEASED label moved: got %+v, want %+v", f, r, relLabel0)
+		}
+		if g, ok := tt.Find("Anime"); !ok || g != genre0 {
+			t.Fatalf("frame %d (to-full): sibling GENRE moved: got %+v, want %+v", f, g, genre0)
+		}
+		if diff := diffRect2x(yearImg, img, yearRect); diff != 0 {
+			t.Fatalf("frame %d (to-full): shared 2023 prefix changed %d pixels (want 0)", f, diff)
+		}
+		if f == 4 {
+			inMidImg = img
+		}
+		if f == 20 {
+			inSettledImg = img
+		}
+	}
+	if diffRect2x(yearImg, inMidImg, suffixRect) == 0 || diffRect2x(inMidImg, inSettledImg, suffixRect) == 0 {
+		t.Errorf("suffix .05.10 did not fade in progressively: start->mid=%d mid->settled=%d",
+			diffRect2x(yearImg, inMidImg, suffixRect), diffRect2x(inMidImg, inSettledImg, suffixRect))
+	}
+	if got := valueUnder(t, tt, "RELEASED"); got != "2023.05.10" {
+		t.Fatalf("settled Released after to-full motion = %q, want 2023.05.10", got)
+	}
+	if diff := diffRect2x(fullImg, inSettledImg, suffixRect); diff != 0 {
+		t.Errorf("suffix .05.10 did not settle back to full opacity: %d differing pixels", diff)
 	}
 }
