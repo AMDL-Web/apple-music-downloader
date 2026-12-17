@@ -22,6 +22,7 @@ import (
 	_ "golang.org/x/image/webp"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/internal/themes"
 )
 
@@ -48,7 +49,7 @@ var (
 	// Interleaved Gradient Noise dithering anchored to physical pixels. This
 	// bypasses 8-bit intermediate blur surfaces entirely and eliminates
 	// concentric Mach banding across all displays and GPUs.
-	wallpaperBlur16Shader = shader.MustCompile(`package main
+	wallpaperBlur16Shader = widgets.MustPrepareShader(`package main
 
 var Veil vec4
 var Fade float

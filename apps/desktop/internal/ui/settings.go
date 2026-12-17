@@ -318,7 +318,7 @@ func (a *App) settings() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, 64, settingsPad)).Children(func() {
 				contentEl = ui.Column().Style(
 					style.Width(func() style.Length { return style.Px(width()) }),
-					style.Gap(34),
+					style.Gap(settingsSectionGap),
 				)
 				contentEl.Children(func() { a.settingsSections(width, available.Get) })
 			})
@@ -400,6 +400,8 @@ const settingsNavWidth, settingsPad, settingsMaxWidth = 196, 28, 1160
 // brings up stops, and where the first one sits: clear of the band the top
 // edge fades in (scrollFade), so its title shows whole.
 const settingsPinRoom = scrollFade
+
+const settingsHeadingHeight, settingsBodyGap, settingsSectionGap = 28, 14, 34
 
 // restartBarWidth is the widest the restart bar grows; restartBarBottom
 // keeps it inside the 64 DIPs the sections leave below themselves.
@@ -529,12 +531,13 @@ func (a *App) settingsSections(width func() float32, available func() bool) {
 		}
 	})
 
+	mount := a.settingsMount(available)
 	settingsGroups(available, func(group settingsNavGroup) {
 		for _, page := range group.pages {
 			if !a.showSettingsPage(page) {
 				continue
 			}
-			a.settingsSection(page, func() {
+			mount(page, func() {
 				switch page.id {
 				case "":
 					ui.Show(available, func() { a.statusBoard(width) }, a.settingsUnavailable)
@@ -556,6 +559,67 @@ func (a *App) settingsSections(width func() float32, available func() bool) {
 			})
 		}
 	})
+}
+
+// settingsMount keeps the first frame of Status from shaping hundreds of
+// offscreen labels. Keep a stable order across reconnects and only extend
+// the mounted prefix: returning to Status must not tear down any editors.
+func (a *App) settingsMount(available func() bool) func(settingsPage, func()) {
+	c, f, st := ui.Current(), &a.set, a.scrollState("settings")
+	if !a.PageMotion || f.page != "" || ui.Untrack(st.Y) != 0 || !ui.Untrack(available) || a.ScrollbarsAlways {
+		return a.settingsSection
+	}
+	order := make(map[string]int)
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if a.showSettingsPage(p) {
+				order[p.id] = len(order)
+			}
+		}
+	}
+	// Reserve the first heading below the board, which can be partially
+	// visible. Even an empty section takes a heading and the section gap.
+	h := c.Size().Peek().Height - max(52, c.TitleBar().Peek().Height) - settingsPinRoom
+	const heading = settingsHeadingHeight + settingsBodyGap
+	h -= heading + statusBoardHeight(ui.Untrack(a.settingsWidth)) + settingsSectionGap + heading
+	first := 1
+	for ; h > 0; h -= settingsHeadingHeight + settingsSectionGap {
+		first++
+	}
+	if first >= len(order) {
+		return a.settingsSection
+	}
+	count := ui.NewSignal(first)
+	size := c.Size().Peek()
+	firstFrame := true
+	ui.OnFrame(func(ui.Frame) bool {
+		// OnFrame also runs on the frame that builds the board.
+		if firstFrame {
+			firstFrame = false
+			return true
+		}
+		n := count.Peek() + 1
+		if f.gliding {
+			// Stay ahead of a long trip through the index.
+			n++
+		}
+		if !available() || c.Size().Peek() != size {
+			n = len(order)
+		}
+		count.Set(n)
+		return n < len(order)
+	})
+	return func(p settingsPage, body func()) {
+		i := order[p.id]
+		switch {
+		case i < count.Peek():
+			a.settingsSection(p, body)
+		case i == count.Peek():
+			a.settingsSection(p, func() { ui.Show(func() bool { return i < count.Get() }, body) })
+		default:
+			ui.Show(func() bool { return i < count.Get() }, func() { a.settingsSection(p, body) })
+		}
+	}
 }
 
 func (a *App) settingsUnavailable() {
@@ -590,7 +654,7 @@ func (a *App) settingsUnavailable() {
 func (a *App) settingsSection(p settingsPage, body func()) {
 	f := &a.set
 	f.ensureSignals()
-	sec := ui.Column().Key("section-" + p.id).Style(style.Gap(14))
+	sec := ui.Column().Key("section-" + p.id).Style(style.Gap(settingsBodyGap))
 	f.secEls[p.id] = sec
 	f.secSizes[p.id] = sec.Size()
 	ui.OnCleanup(func() {
@@ -601,7 +665,7 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 		}
 	})
 	sec.Children(func() {
-		ui.Row().Style(style.Height(28), style.Gap(10), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
 			display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
 			if p.id == "connection" && !a.BrowserConsole {
@@ -681,10 +745,19 @@ func (a *App) followSections(area, contentEl ui.Element) {
 
 		if f.pinSet {
 			top, ok := f.tops[f.pin]
+			if !ok && f.gliding && !down && maxY > 0 {
+				// The requested section is below the mounted prefix. Start moving
+				// now and extend the glide as each new section is measured.
+				top, ok = maxY, true
+			}
 			if f.pinPending && math.Abs(float64(yNow-f.pinY)) < 0.5 {
 				f.pinPending = false
 			}
 			switch {
+			case f.gliding && !f.glidePending && !scrolling && math.Abs(float64(yNow-min(f.glideTo, maxY))) > 1:
+				// The wheel or a drag interrupted ScrollTo before its target.
+				// A later layout must not take control back from the user.
+				f.pin, f.pinSet, f.gliding = "", false, false
 			case !f.pinPending && f.pinY >= 0 && math.Abs(float64(yNow-f.pinY)) > 0.5 && maxY == f.pinMax:
 				// The user scrolled: the pin lets go.
 				f.pin, f.pinSet = "", false
@@ -777,6 +850,9 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 					f.gliding, f.glidePending = false, false
 					st.ScrollTo(0, target)
 				}
+			} else if a.PageMotion {
+				// followSections will advance toward the unmounted section.
+				f.gliding, f.glidePending, f.glideTo = true, true, -1
 			}
 		}
 	})

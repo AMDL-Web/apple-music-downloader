@@ -59,6 +59,9 @@ func (a *App) View() {
 	hidden := c.WindowHidden()
 
 	a.shortcuts()
+	if a.PageMotion && a.Screen != ScreenSetup {
+		a.primePageText(c)
+	}
 
 	ui.Effect(func() {
 		_ = c.Locale()
@@ -637,4 +640,60 @@ func jobPalette(j *store.Job, motion bool) Palette {
 		return ParsePalette(j.MotionArtworkBgColor, j.MotionArtworkTextColor1, j.MotionArtworkTextColor2, j.MotionArtworkTextColor3, j.MotionArtworkTextColor4)
 	}
 	return ParsePalette(j.ArtworkBgColor, j.ArtworkTextColor1, j.ArtworkTextColor2, j.ArtworkTextColor3, j.ArtworkTextColor4)
+}
+
+// primePageText resolves the common localized heading and navigation faces
+// one per frame, starting after first paint. A cold fallback font match can
+// be more expensive than laying out the rest of a page. Stop if a page
+// switch starts: the destination needs that frame's budget for itself.
+func (a *App) primePageText(c *ui.Context) {
+	face := func(size float32, weight s.Weight) s.Attr { return s.Of(s.FontSize(size), s.FontWeight(weight)) }
+	type sample struct {
+		text  string
+		attrs s.Attr
+	}
+	samples := []sample{
+		{locales.NavLibrary(), displayStyle(22)},
+		{locales.SettingsNavAccount(), face(13, 500)},
+		{locales.SettingsNavStatus(), face(13, 600)},
+		{locales.QueueNewestFirst(), face(12, 400)},
+		{locales.NavLibrary(), face(11.5, 500)},
+		{locales.NavSettings(), face(16, 650)},
+		{locales.SettingsNavThisApp(), face(11.5, 600)},
+		{locales.SettingsNavStatus(), displayStyle(20)},
+		{locales.StatusAllGood(), displayStyle(30)},
+		{locales.StatusOff(), displayStyle(26)},
+		{locales.ActionDetails(), face(12.5, 650)},
+		{locales.NavQueue(), displayStyle(heroTitle)},
+		{locales.NavQueue(), face(10, 600)},
+		{locales.QueueNewestFirst(), face(13.5, 600)},
+	}
+	// Linux font fallback and the first glyph of each numeric face can
+	// otherwise land together on the frame opening the status board.
+	const digits = "0123456789"
+	if runtime.GOOS == "linux" {
+		samples = append(samples,
+			sample{locales.SettingsTracksUnit(0), face(30*0.44, 600)},
+			sample{digits, displayStyle(30)},
+			sample{digits, s.Of(face(12, 400), s.FontFeatures("tnum"))},
+			sample{locales.QueueNewestFirst(), face(11, 600)},
+			sample{digits, displayStyle(heroTitle)},
+			sample{digits, face(15, 400)},
+		)
+	}
+	start, i := a.Screen, -1
+	ui.OnFrame(func(ui.Frame) bool {
+		if a.Screen != start || c.WindowHidden().Peek() {
+			return false
+		}
+		if i >= 0 {
+			q := samples[i]
+			l := c.ShapeText(q.text, q.attrs, 0)
+			if runtime.GOOS == "linux" && q.text == digits {
+				c.PrepareText(l, adaptiveInk.Fg)
+			}
+		}
+		i++
+		return i < len(samples)
+	})
 }

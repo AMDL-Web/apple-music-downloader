@@ -109,7 +109,7 @@ func faded(pos vec2, color vec4) vec4 {
 }
 `
 
-var edgeFade = shader.MustCompile(edgeFadeSource + `
+var edgeFade = widgets.MustPrepareShader(edgeFadeSource + `
 func ColorEffect(pos vec2, color vec4) vec4 {
 	return faded(pos, color)
 }
@@ -167,6 +167,8 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 }
 
 func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
+	c := ui.Current()
+	var masked bool
 	var glass func() bool
 	if settings {
 		glass = ui.NewMemo(func() bool {
@@ -195,6 +197,21 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
 				fx = edgeFade
 			}
 		}
+		// During device preparation the CPU would interpret ColorEffect
+		// across the entire viewport. Fade only the edges with a vertical
+		// mask, then restore the usual compositing on the first GPU frame.
+		if fx != nil && c.PreparingGPU() {
+			if h := sc.Size().Get().Height; h > 0 && (top > 0 || bottom > 0) {
+				sc.Mask(scrollEdgeMask(h, top, bottom))
+				masked = true
+				return
+			}
+			fx = nil
+		}
+		if masked {
+			sc.Mask()
+			masked = false
+		}
 		if fx == active && top == lastTop && bottom == lastBottom {
 			return
 		}
@@ -217,6 +234,26 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
 			sc.Repaint()
 		}
 	})
+}
+
+// scrollEdgeMask samples the same smoothstep as faded in edgeFadeSource.
+// Only the first and last few DIPs fall outside the fully opaque span.
+func scrollEdgeMask(height, top, bottom float32) ui.Mask {
+	var stops []ui.GradientStop
+	add := func(at, t float32) {
+		stops = append(stops, ui.GradientStop{At: at, Color: s.RGBA(255, 255, 255, t*t*(3-2*t))})
+	}
+	span := max(height, top+bottom)
+	const steps = 8
+	for i := 0; top > 0 && i <= steps; i++ {
+		t := float32(i) / steps
+		add(t*top/span, t)
+	}
+	for i := steps; bottom > 0 && i >= 0; i-- {
+		t := float32(i) / steps
+		add(1-t*bottom/span, t)
+	}
+	return ui.Mask{Image: ui.LinearGradient{Angle: 180, Stops: stops}}
 }
 
 // noteView notes sc, a scroll container of a screen the album page flies

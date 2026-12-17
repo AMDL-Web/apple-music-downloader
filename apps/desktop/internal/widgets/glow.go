@@ -1,16 +1,30 @@
 package widgets
 
 import (
+	"context"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
+
+	"amdl/internal/browserturn"
 )
+
+// MustPrepareShader compiles a package-level shader and hints that the
+// first window needs it. Give the browser a chance to paint its loader
+// between the initial compilations, before Go opens that window.
+func MustPrepareShader(src string) *shader.Shader {
+	browserturn.Yield(context.Background())
+	fx := shader.MustCompile(src)
+	fx.Prepare()
+	return fx
+}
 
 // MustCompileBackdrop adds finishBackdrop to a custom fragment shader.
 // Custom shaders bypass MyGo's gradient paint, so apply its half-level
 // dither once, after compositing, at the destination pixel.
 func MustCompileBackdrop(src string) *shader.Shader {
-	return shader.MustCompile(src + backdropOutput)
+	return MustPrepareShader(src + backdropOutput)
 }
 
 // Preserve premultiplied RGB and alpha.
@@ -49,7 +63,7 @@ func cover(p vec2, disc vec3) float {
 
 // Keep both Gaussian discs in one pass. Drawing two translucent gradients
 // separately would round the first disc before mixing in the second.
-var glow = shader.MustCompile(`package main
+var glow = MustPrepareShader(`package main
 
 var Ground vec4
 ` + glowDiscs + `

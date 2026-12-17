@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -483,7 +484,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha *u
 
 // The highlight has a soft leading edge. Only the syllable being sung
 // needs a gradient; already sung and upcoming runs are plain text.
-var syllableLight = shader.MustCompile(`package main
+var syllableLight = widgets.MustPrepareShader(`package main
 var Frontier float
 var Feather float
 var Rest float
