@@ -8,16 +8,19 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/store"
+	"amdl/internal/client"
 	"amdl/internal/themes"
-	"github.com/egoist/mygo/ui/shader"
 )
 
 func TestAllBuiltinThemesContrastAndRegistry(t *testing.T) {
@@ -603,5 +606,224 @@ func TestWallpaperLazyFullDecodeOnZeroBlur(t *testing.T) {
 	wc.mu.Unlock()
 	if !rawCleared {
 		t.Fatal("expected raw bytes to be released after full-res decode")
+	}
+}
+
+// TestWallpaperSearchToAlbumLowerPanelDoesNotDropAcrossHero ensures opening an
+// album from Search under a wallpaper theme settles the tracklist panel subtly
+// from below (like Queue -> Task Detail) instead of sliding down across the
+// hero from the search bar's top edge.
+func TestWallpaperSearchToAlbumLowerPanelDoesNotDropAcrossHero(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Unit-check edge tracking guard across screens and hero-less Queue states.
+	if (&flight{under: ScreenHome, edgeOK: true, edge: 140, from: "hit:album:1"}).tracksEdge(340) {
+		t.Fatal("ScreenHome flight must never track flyEdge")
+	}
+	if (&flight{under: ScreenQueue, edgeOK: true, edge: 52, from: "row:j1"}).tracksEdge(340) {
+		t.Fatal("hero-less Queue row flight must not pull lower panel down from top of window")
+	}
+	if !(&flight{under: ScreenQueue, edgeOK: true, edge: 330, from: "row:j1"}).tracksEdge(340) {
+		t.Fatal("Queue row flight with nearby hero seam should preserve smooth seam tracking")
+	}
+	if !(&flight{under: ScreenQueue, edgeOK: true, edge: 320, from: "hero:j1"}).tracksEdge(340) {
+		t.Fatal("Queue hero flight must preserve hero seam tracking")
+	}
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+
+	s := a.Store
+	s.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	hit := client.SearchHit{
+		Type: "album", ID: "alb-search-1", Name: "Meisekiha", ArtistName: "MyGO!!!!!",
+		URL: "https://music.apple.com/jp/album/m/alb-search-1", TrackCount: 2,
+	}
+	s.SetOmniText("mygo")
+	s.WantSearch("mygo")
+	s.Search.Term = "mygo"
+	s.Search.Focus = "albums"
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{Albums: &client.HitGroup{Items: []client.SearchHit{hit}}}
+	a.SyncStore()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+
+	a.openingFrom("hit:" + store.HitKey(hit))
+	a.OpenAlbum(hit)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: hit.ID, Title: hit.Name, ArtistName: hit.ArtistName, DiscCount: 1, TrackCount: 2,
+		Tracks: []client.AlbumTrack{
+			{ID: "t1", DiscNumber: 1, TrackNumber: 1, Name: "Mayoiuta", DurationMS: 211_000},
+			{ID: "t2", DiscNumber: 1, TrackNumber: 2, Name: "Hitoshizuku", DurationMS: 190_000},
+		},
+	}
+	a.Sync()
+
+	var minTrackY float32 = 1e9
+	sawMoving := false
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving && a.fly.ready {
+			sawMoving = true
+			if a.fly.edgeOK {
+				t.Fatalf("Search -> Album flight should not register ScreenHome flyEdge (edge=%.1f)", a.fly.edge)
+			}
+			if r, ok := tt.Find("Mayoiuta"); ok && r.Y < minTrackY {
+				minTrackY = r.Y
+			}
+		}
+	}
+	if !sawMoving {
+		t.Fatal("expected opening flight to animate")
+	}
+	settled, ok := tt.Find("Mayoiuta")
+	if !ok {
+		t.Fatalf("settled track row not found in %q", tt.Texts())
+	}
+	if minTrackY < settled.Y-2 {
+		t.Fatalf("track row dropped down from above its resting slot during Search -> Album flight: minY=%.1f settledY=%.1f", minTrackY, settled.Y)
+	}
+}
+
+// TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately verifies that clicking
+// an album whose full detail API and 600px cover are not yet cached still
+// updates the Album Glass wallpaper immediately using Hit.ArtworkURL and the
+// cover bytes already cached in RAM by the Search tile (0 extra HTTP fetches).
+func TestAlbumGlassUncachedAlbumUpdatesBackdropImmediately(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	encodeSolid := func(r, g, b uint8) []byte {
+		im := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		for y := range 64 {
+			for x := range 64 {
+				im.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, im); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	redPNG := encodeSolid(220, 45, 45)
+	bluePNG := encodeSolid(40, 100, 235)
+
+	var blockFetches atomic.Bool
+	var redundant256 atomic.Int32
+	artPosted := make(chan func(), 128)
+	drainArt := func() {
+		for {
+			select {
+			case fn := <-artPosted:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.PageMotion = true
+	a.FlatBackdrop = false
+	a.EdgeFades = false
+	a.Screen = ScreenHome
+	a.Art = artwork.NewWith(func(fn func()) { artPosted <- fn }, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if blockFetches.Load() && strings.Contains(req.URL.Path, "256x256") {
+			redundant256.Add(1)
+		}
+		body := redPNG
+		if strings.Contains(req.URL.Path, "cover-blue") {
+			body = bluePNG
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		}, nil
+	}))
+
+	hitRed := client.SearchHit{
+		Type: "album", ID: "alb-red", Name: "Red Album", ArtistName: "Band",
+		URL:        "https://music.apple.com/jp/album/red/alb-red",
+		ArtworkURL: "https://example.test/cover-red/{w}x{h}bb.png",
+	}
+	hitBlue := client.SearchHit{
+		Type: "album", ID: "alb-blue", Name: "Blue Album", ArtistName: "Band",
+		URL:        "https://music.apple.com/jp/album/blue/alb-blue",
+		ArtworkURL: "https://example.test/cover-blue/{w}x{h}bb.png",
+	}
+
+	s := a.Store
+	s.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	s.SetOmniText("band")
+	s.WantSearch("band")
+	s.Search.Term = "band"
+	s.Search.Focus = "albums"
+	s.Search.Status = store.SearchReady
+	s.Search.Result = &client.SearchResult{Albums: &client.HitGroup{Items: []client.SearchHit{hitRed, hitBlue}}}
+	a.SyncStore()
+
+	tt := ui.NewTester(a.View, 480, 300)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.SetDark(true)
+
+	// Wait until both search tile covers are cached in artwork.Cache RAM and
+	// the initial red Album Glass backdrop settles.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		drainArt()
+		_, okR := a.Art.PeekBytes(hitRed.ArtworkURL)
+		_, okB := a.Art.PeekBytes(hitBlue.ArtworkURL)
+		if okR && okB {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for range 8 {
+		drainArt()
+		tt.Advance(80 * time.Millisecond)
+	}
+	const sampleX, sampleY = 340, 24
+	beforePx := tt.Image().RGBAAt(sampleX, sampleY)
+	if beforePx.R <= beforePx.B+20 {
+		t.Fatalf("expected red Search backdrop before clicking blue album, got %v", beforePx)
+	}
+
+	// Open the blue album while Album API is still SearchLoading (Album.ArtworkURL == "")
+	// and large 600px artwork is uncached.
+	blockFetches.Store(true)
+	a.openingFrom("hit:" + store.HitKey(hitBlue))
+	a.OpenAlbum(hitBlue)
+	s.Search.Album.Status = store.SearchLoading
+	s.Search.Album.Album = client.Album{}
+	a.Sync()
+
+	// Crossfade must start immediately and settle to blue while Album is STILL SearchLoading.
+	for range 8 {
+		drainArt()
+		tt.Advance(80 * time.Millisecond)
+	}
+	if got := redundant256.Load(); got != 0 {
+		t.Fatalf("expected 0 redundant 256px HTTP fetches when tile cover is in RAM, got %d", got)
+	}
+	afterPx := tt.Image().RGBAAt(sampleX, sampleY)
+	if afterPx.B <= afterPx.R+20 {
+		t.Fatalf("Album Glass backdrop did not update promptly from Hit.ArtworkURL while SearchLoading: before=%v after=%v", beforePx, afterPx)
 	}
 }

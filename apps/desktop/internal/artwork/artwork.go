@@ -41,6 +41,8 @@ import (
 const (
 	keepBytes     = 384 << 20
 	keepBytesJS   = 64 << 20
+	rawKeepBytes  = 8 << 20
+	rawMaxBytes   = 512 << 10
 	shownLately   = 5 * time.Second
 	lastFrame     = 250 * time.Millisecond
 	failedRelease = 2 * time.Minute
@@ -121,6 +123,13 @@ type Cache struct {
 	partMu    sync.Mutex
 	parts     map[string]part
 	partBytes int
+	// raw retains recently fetched compressed cover bytes in RAM keyed by
+	// normalized template key so blurred wallpapers can reuse already-loaded
+	// covers immediately without hitting disk or re-downloading from the CDN.
+	rawMu    sync.Mutex
+	raw      map[string]rawCover
+	rawOrder []string
+	rawBytes int
 	// bytes is what the decoded covers of entries take, and keep its bound:
 	// keepBytes but in tests.
 	bytes, keep int
@@ -139,6 +148,11 @@ type Cache struct {
 type coverKey struct {
 	template string
 	px       int
+}
+
+type rawCover struct {
+	data []byte
+	px   int
 }
 
 type entry struct {
@@ -577,21 +591,86 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 	})
 }
 
+// PeekBytes returns already-fetched compressed cover bytes in RAM for template
+// (at any previously loaded size bucket) without touching disk or the network.
+// Safe to call from any goroutine or the UI thread.
+func (c *Cache) PeekBytes(template string) ([]byte, bool) {
+	if c == nil || template == "" {
+		return nil, false
+	}
+	k, _ := Key(template, 256)
+	if k == "" {
+		return nil, false
+	}
+	c.rawMu.Lock()
+	rc, ok := c.raw[k]
+	c.rawMu.Unlock()
+	if !ok || len(rc.data) == 0 {
+		return nil, false
+	}
+	return rc.data, true
+}
+
+func (c *Cache) putRaw(template string, px int, data []byte) {
+	if c == nil || template == "" || len(data) == 0 || len(data) > rawMaxBytes {
+		return
+	}
+	k, _ := Key(template, px)
+	if k == "" {
+		return
+	}
+	c.rawMu.Lock()
+	defer c.rawMu.Unlock()
+	if c.raw == nil {
+		c.raw = map[string]rawCover{}
+	}
+	if prev, ok := c.raw[k]; ok {
+		// Move key to the tail of LRU order.
+		if idx := slices.Index(c.rawOrder, k); idx >= 0 {
+			c.rawOrder = append(slices.Delete(c.rawOrder, idx, idx+1), k)
+		}
+		// Keep existing bytes if they already cover wallpaper thumbnail resolution
+		// and are at least as large as the incoming bucket.
+		if prev.px == 0 || (prev.px >= px && prev.px >= 256) {
+			return
+		}
+		c.rawBytes -= len(prev.data)
+	} else {
+		c.rawOrder = append(c.rawOrder, k)
+	}
+	c.raw[k] = rawCover{data: data, px: px}
+	c.rawBytes += len(data)
+	for c.rawBytes > rawKeepBytes && len(c.rawOrder) > 0 {
+		old := c.rawOrder[0]
+		c.rawOrder = c.rawOrder[1:]
+		if rem, exists := c.raw[old]; exists {
+			c.rawBytes -= len(rem.data)
+			delete(c.raw, old)
+		}
+	}
+}
+
 // FetchBytes returns raw encoded image bytes for template at px pixels,
-// checking the disk cache first and falling back to c.download through the
-// cache's HTTP transport. Safe to call from background goroutines.
+// checking the in-memory raw cache first, then the disk cache, and falling
+// back to c.download through the cache's HTTP transport. Safe to call from
+// background goroutines.
 func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte, error) {
 	if c == nil || template == "" {
 		return nil, fmt.Errorf("artwork: empty template")
 	}
+	if data, ok := c.PeekBytes(template); ok {
+		return data, nil
+	}
 	want := bucket(px)
 	u := URL(template, want)
 	if data, ok := c.disk.get(keyOf(u)); ok && len(data) > 0 {
+		c.putRaw(template, want, data)
 		return data, nil
 	}
 	if strings.Contains(template, "{w}") {
-		for _, alt := range []int{256, 512, 128, 768} {
+		for _, alt := range []int{256, 512, 128, 768, 1200, 64} {
 			if data, ok := c.disk.get(keyOf(URL(template, alt))); ok && len(data) > 0 {
+				c.putRaw(template, alt, data)
 				return data, nil
 			}
 		}
@@ -605,6 +684,7 @@ func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte
 				}
 				if d, _, ferr := c.download(ctx, URL(template, alt)); ferr == nil && len(d) > 0 {
 					c.disk.put(keyOf(u), d)
+					c.putRaw(template, alt, d)
 					return d, nil
 				}
 			}
@@ -612,13 +692,14 @@ func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte
 		return nil, err
 	}
 	c.disk.put(keyOf(u), data)
+	c.putRaw(template, want, data)
 	return data, nil
 }
 
 // loadSized loads the cover at its size, or, when the CDN refuses that size,
 // at the next smaller one that it serves.
 func (c *Cache) loadSized(ctx context.Context, template string, want int) (ui.ImageSource, int, error) {
-	img, status, err := c.load(ctx, URL(template, want))
+	img, status, err := c.load(ctx, template, want, URL(template, want))
 	if err == nil || !refused(status) || !strings.Contains(template, "{w}") {
 		return img, status, err
 	}
@@ -626,7 +707,7 @@ func (c *Cache) loadSized(ctx context.Context, template string, want int) (ui.Im
 		if px >= want {
 			continue
 		}
-		if smaller, _, ferr := c.load(ctx, URL(template, px)); ferr == nil {
+		if smaller, _, ferr := c.load(ctx, template, px, URL(template, px)); ferr == nil {
 			// The disk keeps it under the refused size's URL too, so a later
 			// load of that size finds it without asking the CDN again.
 			if data, ok := c.disk.get(keyOf(URL(template, px))); ok {
@@ -653,9 +734,10 @@ func refused(status int) bool { return status == http.StatusForbidden || status 
 
 // load reads and decodes the cover at url, from the disk cache when it holds
 // it, with the HTTP status it came with: 200 from the disk, 0 when none came.
-func (c *Cache) load(ctx context.Context, url string) (ui.ImageSource, int, error) {
+func (c *Cache) load(ctx context.Context, template string, px int, url string) (ui.ImageSource, int, error) {
 	if data, ok := c.disk.get(keyOf(url)); ok {
 		if img, err := decode(data); err == nil {
+			c.putRaw(template, px, data)
 			return img, http.StatusOK, nil
 		}
 	}
@@ -672,8 +754,10 @@ func (c *Cache) load(ctx context.Context, url string) (ui.ImageSource, int, erro
 	}
 	if len(resized) > 0 {
 		c.disk.put(keyOf(url), resized)
+		c.putRaw(template, px, resized)
 	} else {
 		c.disk.put(keyOf(url), data)
+		c.putRaw(template, px, data)
 	}
 	return img, status, nil
 }
@@ -924,6 +1008,11 @@ func (c *Cache) ReleaseDecoded() {
 		delete(c.entries, k)
 	}
 	c.bytes = 0
+	c.rawMu.Lock()
+	clear(c.raw)
+	c.rawOrder = nil
+	c.rawBytes = 0
+	c.rawMu.Unlock()
 }
 
 // decodedBytes is what img takes decoded: four bytes a pixel, and a third
