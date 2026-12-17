@@ -5,6 +5,9 @@
 .DEFAULT_GOAL := help
 
 GO ?= go
+# -trimpath lets build, vet, and pure-memory test cache entries stay portable
+# across separate git worktrees on the same machine.
+GO_BUILD_FLAGS ?= -trimpath
 # ci.yml runs `make vuln` and `make lint`, so these are the only version pins.
 GOVULNCHECK_VERSION ?= v1.9.0
 STATICCHECK_VERSION ?= v0.8.2
@@ -25,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console test test-short cover race lint vuln node-test verify check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -63,11 +66,19 @@ fmt-check: ## Fail if any Go file is not gofmt-formatted
 	fi
 
 vet: ## go vet every package, cross-OS (windows/darwin) backend packages, the desktop browser build, and MyGo vet
-	$(GO) vet ./...
-	GOOS=windows $(GO) vet ./internal/... ./apps/amdl/...
-	GOOS=darwin $(GO) vet ./internal/... ./apps/amdl/...
-	GOOS=js GOARCH=wasm $(GO) vet ./apps/desktop/...
-	$(GO) tool mygo vet ./apps/desktop
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	($(GO) vet $(GO_BUILD_FLAGS) ./... >"$$tmp/1.log" 2>&1) & p1=$$!; \
+	(GOOS=windows $(GO) vet $(GO_BUILD_FLAGS) ./internal/... ./apps/amdl/... >"$$tmp/2.log" 2>&1) & p2=$$!; \
+	(GOOS=darwin $(GO) vet $(GO_BUILD_FLAGS) ./internal/... ./apps/amdl/... >"$$tmp/3.log" 2>&1) & p3=$$!; \
+	(GOOS=js GOARCH=wasm $(GO) vet $(GO_BUILD_FLAGS) ./apps/desktop/... >"$$tmp/4.log" 2>&1) & p4=$$!; \
+	($(GO) tool mygo vet ./apps/desktop >"$$tmp/5.log" 2>&1) & p5=$$!; \
+	rc=0; \
+	for i in 1 2 3 4 5; do \
+		eval "pid=\$$p$$i"; \
+		if ! wait "$$pid"; then rc=1; fi; \
+		if [ -s "$$tmp/$$i.log" ]; then cat "$$tmp/$$i.log" >&2; fi; \
+	done; \
+	exit $$rc
 
 tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web/
 	$(GO) run ./apps/amdl/web/build -out apps/amdl/build/web -ldflags "-s -w $(LDFLAGS)"
@@ -77,14 +88,14 @@ tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web
 # under -short; the end-to-end scripts in apps/amdl/testdata/script drive the
 # real amdl binary through testscript and run with the rest.
 test: ## Run every Go test: unit, integration and the amdl end-to-end scripts
-	$(GO) test ./...
+	$(GO) test $(GO_BUILD_FLAGS) ./...
 
 .PHONY: media-interop
 media-interop: ## Exercise real M4A/FLAC editors and decoders (see docs/media-compatibility.md)
 	AMDL_MEDIA_INTEROP=1 $(GO) test -count=1 -v -run '^TestThirdParty' ./internal/media
 
 test-short: ## Run the Go tests without the slow integration ones (-short)
-	$(GO) test -short ./...
+	$(GO) test $(GO_BUILD_FLAGS) -short ./...
 
 # `make cover` counts every package's statements across every test package,
 # so tests in internal/media/integration count for internal/media and the
@@ -154,6 +165,16 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 
 # The quick local gate: what to run before a commit.
 verify: fmt-check vet i18n-check lint test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
+
+# Change-scoped local gate for ordinary edits: inspects changed files against
+# VERIFY_BASE (default: origin/main) plus the working tree and runs only the
+# affected vet/staticcheck/Go/Node targets (falling back to `make verify` for
+# dependency/build-system changes).
+VERIFY_BASE ?=
+verify-changed: ## Run only the verify checks affected by changes relative to origin/main
+	@command -v node >/dev/null 2>&1 || { echo "verify-changed: node is not installed; run make verify instead" >&2; exit 1; }
+	GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \
+		node .github/scripts/verify-changed.mjs $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
 check: fmt-check build vet i18n-check lint tui-web test race vuln node-test ## The CI gate: everything above, in CI's order (CI runs test and race as parallel jobs)
 

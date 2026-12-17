@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buildPackageGraph,
+  parseGoListJson,
+  planVerification,
+} from './verify-changed.mjs';
+
+const SAMPLE_GRAPH = buildPackageGraph([
+  { ImportPath: 'amdl/internal/media', Imports: [], TestGoFiles: ['enhanced_test.go'] },
+  { ImportPath: 'amdl/internal/server', Imports: ['amdl/internal/media'], TestGoFiles: ['server_test.go'] },
+  { ImportPath: 'amdl/internal/capability', Imports: [], TestGoFiles: ['capability_test.go'] },
+  { ImportPath: 'amdl/internal/themes', Imports: [], TestGoFiles: ['themes_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/updater', Imports: [], TestGoFiles: ['updater_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/listening', Imports: ['amdl/internal/server'], TestGoFiles: ['listening_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/ui', Imports: ['amdl/apps/desktop/internal/listening', 'amdl/apps/desktop/internal/updater', 'amdl/internal/themes'], TestGoFiles: ['ui_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/golden', Imports: ['amdl/apps/desktop/internal/ui'], TestGoFiles: ['golden_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/app', Imports: ['amdl/apps/desktop/internal/ui'], TestGoFiles: ['app_test.go'] },
+  { ImportPath: 'amdl/apps/desktop', Imports: ['amdl/apps/desktop/internal/app'], TestGoFiles: ['main_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/locales', Imports: [], TestGoFiles: ['locales_test.go'] },
+  { ImportPath: 'amdl/tools/repocheck', Imports: [], TestGoFiles: ['arch_test.go'] },
+]);
+
+const FAKE_GLOBS = {
+  '.github/scripts/issue-intake/*.test.mjs': ['.github/scripts/issue-intake/issue-intake.test.mjs'],
+  '.github/scripts/*.test.mjs': ['.github/scripts/changed-paths.test.mjs', '.github/scripts/verify-changed.test.mjs'],
+  '.claude/hooks/*.test.mjs': ['.claude/hooks/guard-commands.test.mjs'],
+  'apps/desktop/*.test.mjs': ['apps/desktop/mygo.config.test.mjs'],
+  'apps/console/jstest/*.test.mjs': ['apps/console/jstest/route.test.mjs'],
+  'apps/site/*.test.mjs': ['apps/site/build.test.mjs'],
+  'deploy/install/*.test.mjs': ['deploy/install/install.test.mjs'],
+  'deploy/packaging/*.test.mjs': ['deploy/packaging/render.test.mjs'],
+};
+
+const resolveGlob = (pattern) => FAKE_GLOBS[pattern] || [];
+
+test('parseGoListJson decodes concatenated JSON objects with braces inside strings', () => {
+  const raw = '{"ImportPath":"amdl/a","Doc":"a { b }"}\n{"ImportPath":"amdl/b"}\n';
+  assert.deepEqual(
+    parseGoListJson(raw).map((p) => p.ImportPath),
+    ['amdl/a', 'amdl/b'],
+  );
+});
+
+test('light-only docs or site edits skip Go vet/lint and run only repocheck + matching Node suites', () => {
+  const docsPlan = planVerification(['docs/guide.md'], SAMPLE_GRAPH, { resolveGlob });
+  assert.equal(docsPlan.mode, 'light');
+  assert.deepEqual(docsPlan.testRunPkgs, ['./tools/repocheck']);
+  assert.deepEqual(docsPlan.nodeTestFiles, []);
+  assert.equal(docsPlan.vetCrossOS, false);
+
+  const intakePlan = planVerification(['.github/scripts/issue-intake/publish.mjs'], SAMPLE_GRAPH, { resolveGlob });
+  assert.equal(intakePlan.mode, 'light');
+  assert.deepEqual(intakePlan.nodeTestFiles, ['.github/scripts/issue-intake/issue-intake.test.mjs']);
+  assert.equal(intakePlan.nodeTestEnv.AMDL_SANDBOX_BWRAP_TEST, '1');
+});
+
+test('backend edits skip executing heavy desktop UI/golden tests while still compile-checking them', () => {
+  const plan = planVerification(['internal/media/enhanced.go'], SAMPLE_GRAPH, { resolveGlob });
+  assert.equal(plan.mode, 'scoped');
+  assert.equal(plan.vetCrossOS, true);
+  assert.equal(plan.vetWasm, true);
+  assert.ok(plan.testRunPkgs.includes('./internal/media'));
+  assert.ok(plan.testRunPkgs.includes('./internal/server'));
+  assert.ok(plan.testRunPkgs.includes('./tools/repocheck'));
+  assert.ok(!plan.testRunPkgs.includes('./apps/desktop/internal/ui'));
+  assert.ok(!plan.testRunPkgs.includes('./apps/desktop/internal/golden'));
+  assert.deepEqual(plan.testCompileOnlyPkgs, ['./apps/desktop/internal/golden', './apps/desktop/internal/ui']);
+  assert.deepEqual(plan.nodeTestFiles, []);
+});
+
+test('desktop non-UI edits (updater) skip executing ui/golden while keeping desktop vet and compile-only checks', () => {
+  const plan = planVerification(['apps/desktop/internal/updater/github.go'], SAMPLE_GRAPH, { resolveGlob });
+  assert.equal(plan.mode, 'scoped');
+  assert.equal(plan.vetCrossOS, false);
+  assert.equal(plan.vetWasm, true);
+  assert.equal(plan.mygoVet, true);
+  assert.equal(plan.i18nCheck, true);
+  assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/updater'));
+  assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/app'));
+  assert.deepEqual(plan.testCompileOnlyPkgs, ['./apps/desktop/internal/golden', './apps/desktop/internal/ui']);
+});
+
+test('desktop UI, theme, and locale edits execute heavy UI/golden tests and skip backend cross-OS vet', () => {
+  for (const file of [
+    'apps/desktop/internal/ui/flight_parts.go',
+    'apps/desktop/locales/en.json',
+    'internal/themes/palette.go',
+  ]) {
+    const plan = planVerification([file], SAMPLE_GRAPH, { resolveGlob });
+    assert.equal(plan.mode, 'scoped', file);
+    assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/ui'), file);
+    assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/golden'), file);
+    assert.deepEqual(plan.testCompileOnlyPkgs, [], file);
+  }
+});
+
+test('capability edits also run apps/site tests because site validates MCP tools against capability.go', () => {
+  const plan = planVerification(['internal/capability/capability.go'], SAMPLE_GRAPH, { resolveGlob });
+  assert.equal(plan.mode, 'scoped');
+  assert.deepEqual(plan.nodeTestFiles, ['apps/site/build.test.mjs']);
+});
+
+test('global build/gate files and unknown change sets fall back to full make verify', () => {
+  assert.equal(planVerification(['go.mod'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
+  assert.equal(planVerification(['Makefile'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
+  assert.equal(planVerification(['.github/scripts/verify-changed.mjs'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
+  assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob, unknownChanges: true }).mode, 'full');
+  assert.equal(planVerification(['docs/guide.md'], SAMPLE_GRAPH, { resolveGlob, forceFull: true }).mode, 'full');
+  assert.equal(planVerification([], SAMPLE_GRAPH, { resolveGlob }).mode, 'noop');
+});

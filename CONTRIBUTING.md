@@ -62,8 +62,9 @@ make check
 ```
 
 It runs, in order: `gofmt` check, build, vet, staticcheck, `i18n-check`, `tui-web`,
-tests, the race detector, `govulncheck` and the Node script tests. `make verify` is the quicker subset to run
-before a commit. CI runs the tests with a coverage summary (`make cover`) and the race
+tests, the race detector, `govulncheck` and the Node script tests. `make verify-changed` is the fast
+change-scoped subset to run for routine edits before committing (`make verify` runs the full local
+subset when upgrading dependencies or changing build/CI gates). CI runs the tests with a coverage summary (`make cover`) and the race
 detector (`make race`) as parallel jobs, and the console's browser tests
 (`make console-e2e`) as a job of their own. `make help` lists the narrower targets, and
 `make dev` starts the API in simulate mode on `127.0.0.1:18080`, which needs no wrapper.

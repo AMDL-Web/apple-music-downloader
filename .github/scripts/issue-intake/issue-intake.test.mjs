@@ -311,6 +311,14 @@ test('sandbox-guard: real offline bwrap -overlay repro enforces RO repo, zero se
   });
   assert.equal(missingPkg.status, 'rejected');
 
+  // The real bubblewrap + cold `go test` compile cases burn ~15s on Linux hosts
+  // with bwrap installed. Always run them in CI or when opted in (e.g. via
+  // AMDL_SANDBOX_BWRAP_TEST=1 or when verify-changed sees issue-intake edits).
+  if (process.env.CI !== 'true' && process.env.AMDL_SANDBOX_BWRAP_TEST !== '1') {
+    t.skip('real bwrap compile tests run in CI or with AMDL_SANDBOX_BWRAP_TEST=1');
+    return;
+  }
+
   // 1. Passing repro verifies loopback works, repo is read-only, .git is masked, host env is stripped, and external net fails
   const passCode = [
     'package buildinfo',
@@ -3234,6 +3242,7 @@ test('org auto-block: enforces multi-factor gate, dry-run/off/enforce modes, imm
     liveComments: [versionedComment],
     token: 'tok',
     fetchImpl: async () => new Response('outage', { status: 500 }),
+    sleepImpl: async () => {},
   });
   assert.equal(minFailHide.minimized.length, 0);
   assert.equal(minFailHide.blockCandidates.length, 0);
