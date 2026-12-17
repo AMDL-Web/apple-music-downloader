@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"amdl/internal/browsernet"
 	"amdl/internal/config"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
@@ -17,8 +18,9 @@ const mediaBadIPTTL = cdnhttp.DefaultBadIPTTL
 // download.media_cdn_ip config string, preserving fail-closed validation on
 // invalid IP entries for Apple media CDN hosts.
 type mediaTransport struct {
-	edge  *cdnhttp.EdgeTransport
-	cdnIP func() string
+	edge      *cdnhttp.EdgeTransport
+	browserRT http.RoundTripper
+	cdnIP     func() string
 }
 
 func newMediaTransport(maxParallel int, cdnIP func() string) *mediaTransport {
@@ -52,8 +54,9 @@ func newMediaTransportWithOptions(opts cdnhttp.EdgeTransportOptions, cdnIP func(
 		opts.PinnedHosts = cdnhttp.DefaultMediaCDNHosts()
 	}
 	return &mediaTransport{
-		edge:  cdnhttp.NewEdgeTransport(opts),
-		cdnIP: cdnIP,
+		edge:      cdnhttp.NewEdgeTransport(opts),
+		browserRT: browsernet.MediaRoundTripper(),
+		cdnIP:     cdnIP,
 	}
 }
 
@@ -65,6 +68,9 @@ func (mt *mediaTransport) CloseIdleConnections() {
 }
 
 func (mt *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if mt.browserRT != nil {
+		return mt.browserRT.RoundTrip(req)
+	}
 	if mt.cdnIP != nil && req != nil && req.URL != nil && isAppleMediaCDNHost(req.URL.Hostname()) {
 		if raw := strings.TrimSpace(mt.cdnIP()); raw != "" {
 			if _, err := config.ParseMediaCDNIPs(raw); err != nil {

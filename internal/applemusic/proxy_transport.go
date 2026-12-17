@@ -3,6 +3,7 @@ package applemusic
 import (
 	"net/http"
 
+	"amdl/internal/browsernet"
 	"amdl/internal/limits"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
@@ -49,11 +50,15 @@ func withDeveloperTokenProvider(provider ampapi.DeveloperTokenProvider) CatalogO
 // (gsa.apple.com / gsas.apple.com); all other hosts use the system trust store.
 func NewProxyHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
 	return cdnhttp.NewProxyHTTPClient(proxyURL, cdnhttp.ProxyOptions{
-		MaxParallel: maxParallel,
+		MaxParallel:   maxParallel,
+		BaseTransport: browsernet.ControlTransport(maxParallel),
 	})
 }
 
 func newCatalogTransport(base *http.Transport, proxyURL func() string) *cdnhttp.ProxyTransport {
+	if ct := browsernet.ControlTransport(0); ct != nil {
+		base = ct
+	}
 	return cdnhttp.NewProxyTransport(proxyURL, cdnhttp.ProxyOptions{
 		BaseTransport:        base,
 		DisableAppleGSARoots: true,

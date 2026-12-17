@@ -311,7 +311,7 @@ func readLegacyAccountsReadOnly(dbPath string) []LegacyAccount {
 	if !fileExists(dbPath) {
 		return nil
 	}
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := sql.Open(db.DriverName, dbPath)
 	if err != nil {
 		return nil
 	}

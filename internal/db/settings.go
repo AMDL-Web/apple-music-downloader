@@ -79,7 +79,7 @@ func InspectRuntimeConfig(ctx context.Context, path string) (initialized bool, e
 	if err != nil {
 		return false, nil, err
 	}
-	database, err := sql.Open("sqlite", dsn)
+	database, err := sql.Open(DriverName, dsn)
 	if err != nil {
 		return false, nil, err
 	}

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -113,7 +114,10 @@ type Options struct {
 	// is ready to serve and nil as soon as shutdown starts (before HTTP drain).
 	// Requests sent to that handler share the server's base context, EndStreams
 	// hook, and graceful drain budget with TCP requests.
-	OnHandler   func(http.Handler)
+	OnHandler func(http.Handler)
+	// InProcOnly skips opening a TCP listener and serves requests exclusively
+	// through OnHandler (used by the standalone browser Wasm app).
+	InProcOnly  bool
 	AttachLocal AttachLocal
 }
 
@@ -341,15 +345,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 		hub.Invalidate(domain.StateLogs)
 	})
 
-	listener := opts.Listener
-	if listener == nil {
-		if listener, err = net.Listen("tcp", cfg.Server.Listen); err != nil {
-			return fmt.Errorf("listen on %s: %w", cfg.Server.Listen, err)
+	var listener net.Listener
+	if !(opts.InProcOnly && opts.OnHandler != nil) {
+		listener = opts.Listener
+		if listener == nil {
+			if listener, err = net.Listen("tcp", cfg.Server.Listen); err != nil {
+				return fmt.Errorf("listen on %s: %w", cfg.Server.Listen, err)
+			}
 		}
+		// Serve owns the listener once it runs; this close covers the returns
+		// before that, and a second Close only reports it was already closed.
+		defer func() { _ = listener.Close() }()
 	}
-	// Serve owns the listener once it runs; this close covers the returns
-	// before that, and a second Close only reports it was already closed.
-	defer func() { _ = listener.Close() }()
 
 	// Startup store work runs to completion even if a signal has already
 	// arrived; the wait loop below then goes straight to shutdown.
@@ -522,7 +529,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// Keeps the scraped music.apple.com web token warm, so requests never pay
 	// the inline scrape.
 	background.Go(func() { catalog.RunTokenRefresher(backgroundCtx) })
-	background.Go(func() { apiServer.RunMediaCDNAuto(backgroundCtx) })
+	if runtime.GOOS != "js" {
+		background.Go(func() { apiServer.RunMediaCDNAuto(backgroundCtx) })
+	}
 	background.Go(func() { libraryWatcher.Run(backgroundCtx) })
 	background.Go(func() { appleLibrary.Run(backgroundCtx) })
 	background.Go(func() { accountService.Run(backgroundCtx) })
@@ -543,7 +552,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		})
 	}
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpServer.Serve(listener) }()
+	if listener != nil {
+		go func() { serveErr <- httpServer.Serve(listener) }()
+	}
 	// Warm the scraped web-player JWT asynchronously after the HTTP listener is
 	// serving, so the first catalog/search request does not block on scraping
 	// music.apple.com. Skip in simulate mode and `go test` binaries so offline
@@ -551,7 +562,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if !cfg.Simulate.Enabled && !testing.Testing() {
 		background.Go(func() { catalog.WarmWebToken(backgroundCtx) })
 	}
-	if opts.Console != nil {
+	if listener == nil {
+		logger.Info("amdl backend serving in-process only")
+	} else if opts.Console != nil {
 		logger.Info("amdl backend listening", "addr", listener.Addr().String(), "console", consoleURL(listener.Addr().String()))
 	} else {
 		logger.Info("amdl backend listening", "addr", listener.Addr().String())

@@ -16,6 +16,8 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+
+	"amdl/internal/browsernet"
 )
 
 const (
@@ -115,7 +117,9 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 	ctx, cancel := context.WithCancel(account.Lifetime())
 	var edge *cdnhttp.EdgeTransport
 	hc := &http.Client{Timeout: 30 * time.Second}
-	if s.cfg.NewPlaybackTransport != nil {
+	if ct := browsernet.ControlTransport(8); ct != nil {
+		hc.Transport = ct
+	} else if s.cfg.NewPlaybackTransport != nil {
 		edge = s.cfg.NewPlaybackTransport()
 		hc.Transport = edge
 	}
