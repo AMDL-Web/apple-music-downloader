@@ -129,7 +129,10 @@ test('a version without its v names the v tag', () => {
   assert.match(first.stderr, /would install amdl v9\.9\.9 \(linux\/amd64\) from file:\/\/\/nonexistent\/amdl_v9\.9\.9_linux_amd64\.tar\.gz/);
 });
 
-const has = (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).error === undefined;
+const has = (cmd) => {
+  const r = spawnSync(cmd, ['--version'], { stdio: 'ignore' });
+  return r.error === undefined && r.status === 0;
+};
 
 test('shellcheck finds nothing in install.sh', { skip: !has('shellcheck') && 'shellcheck is not installed' }, () => {
   const r = spawnSync('shellcheck', ['-s', 'sh', script], { encoding: 'utf8' });

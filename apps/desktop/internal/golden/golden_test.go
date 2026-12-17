@@ -156,25 +156,30 @@ func TestLiveThemeSwitchWithGlowBackdropMatchesFreshMount(t *testing.T) {
 	}
 	warmUp()
 	openQueue := func(a *appui.App) { a.Go(appui.ScreenQueue) }
-	for _, tc := range []struct{ from, to string }{
-		{"dark", "light"},
-		{"light", "dark"},
-	} {
-		t.Run("queue-glow-"+tc.from+"-to-"+tc.to, func(t *testing.T) {
-			var switched, fresh *image.RGBA
-			var made int
-			synctest.Test(t, func(t *testing.T) {
-				switched, made = drawLiveSwitch(t, tc.from, tc.to, false, openQueue)
-			})
-			if made != 0 {
-				t.Errorf("queue glow live theme switch %s -> %s rebuilt %d nodes (want 0)", tc.from, tc.to, made)
-			}
-			synctest.Test(t, func(t *testing.T) {
-				fresh = drawOpts(t, tc.to, false, openQueue)
-			})
-			compareImages(t, "queue-glow-"+tc.from+"-to-"+tc.to, fresh, switched)
-		})
-	}
+	// Each direction renders its initial theme (exercising the real shader
+	// before switching) and then switches live to the opposite theme, so the
+	// two directions symmetrically provide each other's fresh-mount reference
+	// without rasterising redundant Kage frames under GOMAXPROCS(1).
+	var freshDark, switchedLight, freshLight, switchedDark *image.RGBA
+	var madeLight, madeDark int
+	synctest.Test(t, func(t *testing.T) {
+		freshDark, switchedLight, madeLight = drawGlowLiveSwitch(t, "dark", "light", openQueue)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		freshLight, switchedDark, madeDark = drawGlowLiveSwitch(t, "light", "dark", openQueue)
+	})
+	t.Run("queue-glow-dark-to-light", func(t *testing.T) {
+		if madeLight != 0 {
+			t.Errorf("queue glow live theme switch dark -> light rebuilt %d nodes (want 0)", madeLight)
+		}
+		compareImages(t, "queue-glow-dark-to-light", freshLight, switchedLight)
+	})
+	t.Run("queue-glow-light-to-dark", func(t *testing.T) {
+		if madeDark != 0 {
+			t.Errorf("queue glow live theme switch light -> dark rebuilt %d nodes (want 0)", madeDark)
+		}
+		compareImages(t, "queue-glow-light-to-dark", freshDark, switchedDark)
+	})
 }
 
 // TestFastPathScreensMatchGoldenStills drives all main screens exclusively
@@ -226,22 +231,28 @@ func TestLiveThemeSwitchPanelAndSetupPrismGlow(t *testing.T) {
 			})
 			compareImages(t, "panel-"+tc.from+"-to-"+tc.to, fresh, switched)
 		})
-		t.Run("setup-prism-"+tc.from+"-to-"+tc.to, func(t *testing.T) {
-			openSetup := func(a *appui.App) { a.Go(appui.ScreenSetup) }
-			var switched, fresh *image.RGBA
-			var made int
-			synctest.Test(t, func(t *testing.T) {
-				switched, made = drawLiveSwitch(t, tc.from, tc.to, false, openSetup)
-			})
-			if made != 0 {
-				t.Errorf("setup prism live theme switch %s -> %s rebuilt %d nodes (want 0)", tc.from, tc.to, made)
-			}
-			synctest.Test(t, func(t *testing.T) {
-				fresh = drawOpts(t, tc.to, false, openSetup)
-			})
-			compareImages(t, "setup-prism-"+tc.from+"-to-"+tc.to, fresh, switched)
-		})
 	}
+	openSetup := func(a *appui.App) { a.Go(appui.ScreenSetup) }
+	var freshDark, switchedLight, freshLight, switchedDark *image.RGBA
+	var madeLight, madeDark int
+	synctest.Test(t, func(t *testing.T) {
+		freshDark, switchedLight, madeLight = drawGlowLiveSwitch(t, "dark", "light", openSetup)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		freshLight, switchedDark, madeDark = drawGlowLiveSwitch(t, "light", "dark", openSetup)
+	})
+	t.Run("setup-prism-dark-to-light", func(t *testing.T) {
+		if madeLight != 0 {
+			t.Errorf("setup prism live theme switch dark -> light rebuilt %d nodes (want 0)", madeLight)
+		}
+		compareImages(t, "setup-prism-dark-to-light", freshLight, switchedLight)
+	})
+	t.Run("setup-prism-light-to-dark", func(t *testing.T) {
+		if madeDark != 0 {
+			t.Errorf("setup prism live theme switch light -> dark rebuilt %d nodes (want 0)", madeDark)
+		}
+		compareImages(t, "setup-prism-light-to-dark", freshDark, switchedDark)
+	})
 }
 
 // TestInactiveWindowKeepsAMDLAccent verifies that losing window focus (as when
@@ -458,6 +469,41 @@ func drawLiveSwitch(t *testing.T, from, to string, flatBackdrop bool, open func(
 	tt.SetDark(to == "dark")
 	img := settleGolden(t, a, th, tt)
 	return img, tt.Stats().Made - before.Made
+}
+
+// settleFrames advances async Store/Artwork/layout state without software-
+// rasterising intermediate Kage shader frames.
+func settleFrames(a *appui.App, th *testkit.Thread, tt *ui.Tester, n int) {
+	for range n {
+		tt.Frame()
+		synctest.Wait()
+		th.Drain()
+		a.Sync()
+		tt.Advance(100 * time.Millisecond)
+	}
+}
+
+// drawGlowLiveSwitch mounts `from` with FlatBackdrop=false, captures its
+// settled fresh-mount image (forcing the real Kage shader to render before
+// switching), switches live to `to` without rebuilding nodes, and captures the
+// switched image.
+func drawGlowLiveSwitch(t *testing.T, from, to string, open func(a *appui.App)) (freshFrom, switchedTo *image.RGBA, made int) {
+	t.Helper()
+	a, th, tt := newGoldenApp(t, from, false, open)
+	settleFrames(a, th, tt, 4)
+	freshImg := tt.Image()
+	freshFrom = image.NewRGBA(freshImg.Bounds())
+	copy(freshFrom.Pix, freshImg.Pix)
+
+	before := tt.Stats()
+	a.Theme = to
+	a.Sync()
+	tt.SetDark(to == "dark")
+	settleFrames(a, th, tt, 4)
+	switchedImg := tt.Image()
+	switchedTo = image.NewRGBA(switchedImg.Bounds())
+	copy(switchedTo.Pix, switchedImg.Pix)
+	return freshFrom, switchedTo, tt.Stats().Made - before.Made
 }
 
 func drawActiveAndInactive(t *testing.T, theme string, open func(a *appui.App)) (*image.RGBA, *image.RGBA) {
