@@ -565,7 +565,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			"More in AMDL 2.6",
 			"Lossless playback",
 			"Processing rules & AI",
-			"Custom themes & wallpapers",
+			"Refreshed settings & appearance",
 			"Faster delivery & companion tools",
 			"Back",
 			"Continue",
@@ -903,7 +903,7 @@ func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
 		"Welcome to AMDL 2.6",
 		"Lossless playback",
 		"Processing rules & AI",
-		"Custom themes & wallpapers",
+		"Refreshed settings & appearance",
 		"Faster delivery & companion tools",
 		"Continue",
 	} {
@@ -1026,7 +1026,7 @@ func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
 	if !a.welcomeALACBrokenEnabled() {
 		t.Fatal("ALACBROKEN tag writing should default to enabled")
 	}
-	bodyBefore, ok := tt.Find("On by default; written only for damaged Apple sources, never on clean tracks.")
+	bodyBefore, ok := tt.Find("Only marks damaged Apple sources; change anytime under Quality › File verification.")
 	if !ok {
 		t.Fatalf("missing ALACBROKEN body before toggle: %q", tt.Texts())
 	}
@@ -1044,7 +1044,7 @@ func TestWelcome26ChangesAndALACBrokenToggle(t *testing.T) {
 	if a.welcomeALACBrokenEnabled() {
 		t.Fatal("expected ALACBROKEN to report disabled after toggling off")
 	}
-	if bodyAfter, ok := tt.Find("On by default; written only for damaged Apple sources, never on clean tracks."); !ok || bodyAfter != bodyBefore {
+	if bodyAfter, ok := tt.Find("Only marks damaged Apple sources; change anytime under Quality › File verification."); !ok || bodyAfter != bodyBefore {
 		t.Fatalf("ALACBROKEN toggle shifted layout geometry: before=%+v after=%+v", bodyBefore, bodyAfter)
 	}
 

@@ -1157,19 +1157,19 @@ func UpgradeWelcomeFactRulesBody() string {
 
 func UpgradeWelcomeFactThemesTitle() string {
 	return pickLang(
-		"Custom themes & wallpapers",
-		"自定义主题与壁纸",
-		"自訂主題與桌布",
-		"カスタムテーマと壁紙",
+		"Refreshed settings & appearance",
+		"全新设置布局与外观",
+		"全新設定版面與外觀",
+		"刷新された設定と外観",
 	)
 }
 
 func UpgradeWelcomeFactThemesBody() string {
 	return pickLang(
-		"Edit palette colors live, switch presets, or pair 16-bit cover blur backdrops.",
-		"内置多套配色方案并支持实时调色，封面背景采用 16-bit 柔和模糊。",
-		"內建多套配色方案並支援即時調色，封面背景採用 16-bit 柔和模糊。",
-		"プリセット切替やリアルタイム配色編集に加え、16-bit ぼかし背景に対応。",
+		"Task-grouped settings, live themes, 16-bit blur backdrops, and CJK fonts.",
+		"设置按任务重排，支持实时调色、16-bit 模糊背景与按需中文字体。",
+		"設定按任務重排，支援即時調色、16-bit 模糊背景與按需中文字型。",
+		"用途別に整理した設定、配色編集、16-bit ぼかし背景と任意フォント。",
 	)
 }
 
@@ -1387,10 +1387,10 @@ func UpgradeWelcomeALACBrokenTitle() string {
 
 func UpgradeWelcomeALACBrokenBody() string {
 	return pickLang(
-		"On by default; written only for damaged Apple sources, never on clean tracks.",
-		"默认开启；仅苹果源音频损坏时写入，正常歌曲不写。",
-		"預設開啟；僅蘋果來源音訊損壞時寫入，正常歌曲不寫。",
-		"既定でオン。Apple 側の音源破損時のみ記録し、正常な曲には書き込みません。",
+		"Only marks damaged Apple sources; change anytime under Quality › File verification.",
+		"仅苹果源音频损坏时写入，正常歌曲不写；可在「音质 › 文件校验」随时调整。",
+		"僅蘋果來源音訊損壞時寫入，正常歌曲不寫；可在「音質 › 檔案驗證」隨時調整。",
+		"破損音源のみ記録。後から「音質 › ファイル検証」で変更できます。",
 	)
 }
 
