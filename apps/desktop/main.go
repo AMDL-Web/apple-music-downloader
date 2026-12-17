@@ -35,6 +35,7 @@ func main() {
 	flag.StringVar(&opts.PreviewFormat, "preview-format", "png", "with -preview, frame image format: png or jpg (default png)")
 	flag.StringVar(&opts.PreviewRenderer, "preview-renderer", "auto", "with -preview, render backend: auto, gpu, or cpu (default auto)")
 	flag.StringVar(&opts.PreviewThemePreset, "preview-theme-preset", "", "with -preview, built-in theme preset ID override (e.g. default, album-glass)")
+	flag.StringVar(&opts.PreviewQuery, "preview-query", "", "with -preview, catalog search query for search/album scenes (default: 迷跡波)")
 	flag.Parse()
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "scale" {

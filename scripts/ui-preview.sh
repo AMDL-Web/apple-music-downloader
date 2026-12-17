@@ -17,6 +17,7 @@ BEFORE_DIR=""
 SCENES="queue-hero-to-detail,detail-to-queue-hero"
 THEME="dark"
 THEME_PRESET=""
+QUERY=""
 LANG_TAG="zh-Hans"
 SIZE="1280x800"
 SCALE="1"
@@ -61,6 +62,7 @@ Capture options:
                            Pass "list" to inspect registered scenes, or "all" for every scene.
   --theme <dark|light>     Appearance theme (default: dark)
   --theme-preset <id>      Built-in theme preset ID (e.g. default, album-glass)
+  --query <term>           Catalog search query for search/album scenes (default: 迷跡波)
   --lang <bcp47>           UI language tag (default: zh-Hans)
   --size <WxH>             Logical DIP size (default: 1280x800)
   --scale <float>          Pixel scale factor (default: 1; pass 2 for 2x HiDPI inspection)
@@ -95,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --scenes) SCENES="$2"; shift 2 ;;
     --theme) THEME="$2"; shift 2 ;;
     --theme-preset) THEME_PRESET="$2"; shift 2 ;;
+    --query) QUERY="$2"; shift 2 ;;
     --lang) LANG_TAG="$2"; shift 2 ;;
     --size) SIZE="$2"; shift 2 ;;
     --scale) SCALE="$2"; shift 2 ;;
@@ -180,6 +183,7 @@ COMMON_FLAGS=(
 [[ "$DEMO" == "true" ]] && COMMON_FLAGS+=(-demo)
 [[ -n "$THEME" ]] && COMMON_FLAGS+=(-theme "$THEME")
 [[ -n "$THEME_PRESET" ]] && COMMON_FLAGS+=(-preview-theme-preset "$THEME_PRESET")
+[[ -n "$QUERY" ]] && COMMON_FLAGS+=(-preview-query "$QUERY")
 [[ -n "$LANG_TAG" ]] && COMMON_FLAGS+=(-lang "$LANG_TAG")
 [[ -n "$SUBMIT_URL" ]] && COMMON_FLAGS+=(-submit "$SUBMIT_URL")
 

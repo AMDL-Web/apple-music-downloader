@@ -86,6 +86,8 @@ type Options struct {
 	// PreviewThemePreset optionally overrides the active built-in theme preset ID
 	// (for example "default" or "album-glass") without persisting settings.
 	PreviewThemePreset string
+	// PreviewQuery sets the catalog search query for search/album preview scenes.
+	PreviewQuery string
 	// BrowserConsole marks a production /wasm/ browser session hosted by amdl
 	// serve (as opposed to the desktop app or standalone browser demo).
 	BrowserConsole bool

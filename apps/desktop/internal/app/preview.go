@@ -17,8 +17,10 @@ import (
 	"github.com/egoist/mygo/plugins/render"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/themes"
 )
 
@@ -27,6 +29,7 @@ const (
 	defaultPreviewFrames  = 50
 	defaultPreviewTrigger = 4
 	defaultPreviewScenes  = "queue-hero-to-detail,detail-to-queue-hero"
+	defaultPreviewQuery   = "迷跡波"
 )
 
 // previewQueue buffers async store/artwork/setup callbacks during -preview and
@@ -114,14 +117,22 @@ func (q *previewQueue) close() {
 	q.mu.Unlock()
 }
 
+type previewTriggerResult struct {
+	Click    ui.Point
+	HasClick bool
+	ZoomDIP  *ui.Rect
+}
+
 type previewScene struct {
 	ID           string
 	Label        string
 	Description  string
 	WarmupFrames int
+	NeedsSearch  bool
+	NeedsAlbum   bool
 	Init         func(a *App) error
 	WarmupStep   func(a *App, frame int, rec *ui.Recorder) error
-	Trigger      func(a *App, rec *ui.Recorder) (pt ui.Point, hasClick bool, err error)
+	Trigger      func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
 }
 
 var previewSceneRegistry = []previewScene{
@@ -138,12 +149,12 @@ var previewSceneRegistry = []previewScene{
 			a.view.Go(appui.ScreenQueue)
 			return nil
 		},
-		Trigger: func(_ *App, rec *ui.Recorder) (ui.Point, bool, error) {
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
 			pt, err := rec.Click(locales.ActionDetails())
 			if err != nil {
-				return ui.Point{}, false, fmt.Errorf("click Details button (%q): %w", locales.ActionDetails(), err)
+				return previewTriggerResult{}, fmt.Errorf("click Details button (%q): %w", locales.ActionDetails(), err)
 			}
-			return pt, true, nil
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
 		},
 	},
 	{
@@ -167,26 +178,94 @@ var previewSceneRegistry = []previewScene{
 			}
 			return nil
 		},
-		Trigger: func(_ *App, rec *ui.Recorder) (ui.Point, bool, error) {
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
 			// The topbar Back button shows the previous screen's name (NavQueue),
 			// which also appears in the sidebar; pick the topbar instance (Y < 80).
 			for _, rect := range rec.FindAll(locales.NavQueue()) {
 				if rect.W > 0 && rect.H > 0 && rect.Y < 80 {
 					pt := rect.Center()
 					rec.ClickAt(pt)
-					return pt, true, nil
+					return previewTriggerResult{Click: pt, HasClick: true}, nil
 				}
 			}
 			pt, err := rec.Click(locales.ActionBack())
 			if err != nil {
-				return ui.Point{}, false, fmt.Errorf("click topbar back button (%q / %q): %w", locales.NavQueue(), locales.ActionBack(), err)
+				return previewTriggerResult{}, fmt.Errorf("click topbar back button (%q / %q): %w", locales.NavQueue(), locales.ActionBack(), err)
 			}
-			return pt, true, nil
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
+		ID:           "search-to-album",
+		Label:        "3. 搜索结果 → 专辑详情",
+		Description:  "Search Apple Music on Home, then click the first real album result card into Album Detail",
+		WarmupFrames: 60,
+		NeedsSearch:  true,
+		Init: func(a *App) error {
+			if _, ok := firstSearchAlbumHit(a); !ok {
+				return errors.New("search-to-album requires at least one album search result")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenHome)
+			return nil
+		},
+		Trigger: func(a *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			hit, ok := firstSearchAlbumHit(a)
+			if !ok {
+				return previewTriggerResult{}, errors.New("no album hit in search results")
+			}
+			// Pick the result card below the omni search input (Y > 150) so we
+			// never click the search text box itself when query == album name.
+			for _, rect := range rec.FindAll(hit.Name) {
+				if rect.W > 0 && rect.H > 0 && rect.Y > 150 {
+					pt := rect.Center()
+					rec.ClickAt(pt)
+					return previewTriggerResult{Click: pt, HasClick: true}, nil
+				}
+			}
+			pt, err := rec.Click(hit.Name)
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click search album %q: %w", hit.Name, err)
+			}
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
+		ID:           "release-date-toggle",
+		Label:        "4. 发行日期切换（年份 ↔ 完整日期）",
+		Description:  "Open an album page and click the Released stat to capture year-prefix stability vs suffix fade",
+		WarmupFrames: 60,
+		NeedsSearch:  true,
+		NeedsAlbum:   true,
+		Init: func(a *App) error {
+			hit, ok := firstSearchAlbumHit(a)
+			if !ok {
+				return errors.New("release-date-toggle requires at least one album search result")
+			}
+			a.view.OpenAlbum(hit)
+			return nil
+		},
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			label, rect, ok := findReleaseDateButton(rec)
+			if !ok {
+				return previewTriggerResult{}, fmt.Errorf("release date button not found among texts %q", rec.Texts())
+			}
+			pt, err := rec.Click(label)
+			if err != nil {
+				return previewTriggerResult{}, fmt.Errorf("click release date %q: %w", label, err)
+			}
+			zoom := ui.Rect{
+				X: max(0, rect.X-40),
+				Y: max(0, rect.Y-36),
+				W: max(220, rect.W+120),
+				H: max(96, rect.H+64),
+			}
+			return previewTriggerResult{Click: pt, HasClick: true, ZoomDIP: &zoom}, nil
 		},
 	},
 	{
 		ID:           "theme-switch",
-		Label:        "3. 深浅主题切换",
+		Label:        "5. 深浅主题切换",
 		Description:  "Switch live between Dark and Light appearance on Queue",
 		WarmupFrames: 2,
 		Init: func(a *App) error {
@@ -194,7 +273,7 @@ var previewSceneRegistry = []previewScene{
 			a.view.Go(appui.ScreenQueue)
 			return nil
 		},
-		Trigger: func(a *App, rec *ui.Recorder) (ui.Point, bool, error) {
+		Trigger: func(a *App, rec *ui.Recorder) (previewTriggerResult, error) {
 			nextDark := !a.headlessDark()
 			if nextDark {
 				a.view.Theme = "dark"
@@ -203,29 +282,29 @@ var previewSceneRegistry = []previewScene{
 			}
 			a.view.Sync()
 			rec.SetDark(nextDark)
-			return ui.Point{}, false, nil
+			return previewTriggerResult{}, nil
 		},
 	},
 	{
 		ID:           "settings-tabs",
-		Label:        "4. 设置页切签",
+		Label:        "6. 设置页切签",
 		Description:  "Switch from Quality to Files inside Settings",
 		WarmupFrames: 2,
 		Init: func(a *App) error {
 			a.view.GoSettings("quality")
 			return nil
 		},
-		Trigger: func(_ *App, rec *ui.Recorder) (ui.Point, bool, error) {
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
 			pt, err := rec.Click(locales.SettingsNavFiles())
 			if err != nil {
-				return ui.Point{}, false, fmt.Errorf("click Settings Files tab (%q): %w", locales.SettingsNavFiles(), err)
+				return previewTriggerResult{}, fmt.Errorf("click Settings Files tab (%q): %w", locales.SettingsNavFiles(), err)
 			}
-			return pt, true, nil
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
 		},
 	},
 	{
 		ID:           "home-to-queue",
-		Label:        "5. 首页 → 队列",
+		Label:        "7. 首页 → 队列",
 		Description:  "Navigate from Home to Queue via the sidebar",
 		WarmupFrames: 2,
 		Init: func(a *App) error {
@@ -233,12 +312,12 @@ var previewSceneRegistry = []previewScene{
 			a.view.Go(appui.ScreenHome)
 			return nil
 		},
-		Trigger: func(_ *App, rec *ui.Recorder) (ui.Point, bool, error) {
+		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
 			pt, err := rec.Click(locales.NavQueue())
 			if err != nil {
-				return ui.Point{}, false, fmt.Errorf("click sidebar Queue (%q): %w", locales.NavQueue(), err)
+				return previewTriggerResult{}, fmt.Errorf("click sidebar Queue (%q): %w", locales.NavQueue(), err)
 			}
-			return pt, true, nil
+			return previewTriggerResult{Click: pt, HasClick: true}, nil
 		},
 	},
 }
@@ -323,6 +402,7 @@ type previewSceneMeta struct {
 	TriggerFrame int      `json:"trigger_frame"`
 	ClickX       *float64 `json:"click_x,omitempty"`
 	ClickY       *float64 `json:"click_y,omitempty"`
+	ZoomROI      string   `json:"zoom_roi,omitempty"`
 	Width        int      `json:"width"`
 	Height       int      `json:"height"`
 	Scale        float32  `json:"scale"`
@@ -349,6 +429,7 @@ type previewManifestScene struct {
 	FPS          float64  `json:"fps"`
 	ClickX       *float64 `json:"clickX,omitempty"`
 	ClickY       *float64 `json:"clickY,omitempty"`
+	ZoomROI      string   `json:"zoomROI,omitempty"`
 }
 
 func (a *App) runPreview() error {
@@ -436,7 +517,7 @@ func (a *App) runPreview() error {
 
 	pxW := int(math.Round(float64(a.shotW) * float64(a.shotScale)))
 	pxH := int(math.Round(float64(a.shotH) * float64(a.shotScale)))
-	if err := a.warmPreviewData(pxW, pxH); err != nil {
+	if err := a.warmPreviewData(scenes, pxW, pxH); err != nil {
 		return err
 	}
 
@@ -462,6 +543,7 @@ func (a *App) runPreview() error {
 			FPS:          meta.FPS,
 			ClickX:       meta.ClickX,
 			ClickY:       meta.ClickY,
+			ZoomROI:      meta.ZoomROI,
 		})
 		clickDesc := "none"
 		if meta.ClickX != nil && meta.ClickY != nil {
@@ -497,15 +579,67 @@ func (a *App) waitPreviewLoaded() error {
 	return errors.New("timed out waiting for backend store to load")
 }
 
+func firstSearchAlbumHit(a *App) (client.SearchHit, bool) {
+	for _, h := range a.store.Search.ShownHits() {
+		if h.Type == "album" {
+			return h, true
+		}
+	}
+	return client.SearchHit{}, false
+}
+
+func isReleaseDateText(s string) bool {
+	if len(s) != 4 && len(s) != 7 && len(s) != 10 {
+		return false
+	}
+	for i := range len(s) {
+		if i == 4 || i == 7 {
+			if s[i] != '.' {
+				return false
+			}
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s[0] == '1' || s[0] == '2'
+}
+
+func findReleaseDateButton(rec *ui.Recorder) (string, ui.Rect, bool) {
+	for _, txt := range rec.Texts() {
+		if !isReleaseDateText(txt) {
+			continue
+		}
+		if rect, ok := rec.Find(txt); ok && rect.W > 0 && rect.H > 0 {
+			return txt, rect, true
+		}
+	}
+	return "", ui.Rect{}, false
+}
+
 // warmPreviewData runs a layout-only Recorder pass (zero rasterization) so
-// lazy artwork covers and the hero job's track detail finish loading before
-// deterministic 60fps capture begins.
-func (a *App) warmPreviewData(pxW, pxH int) error {
+// lazy artwork covers, job details, and optional catalog search results finish
+// loading before deterministic 60fps capture begins.
+func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
+	needsSearch, needsAlbum := false, false
+	for _, sc := range scenes {
+		needsSearch = needsSearch || sc.NeedsSearch
+		needsAlbum = needsAlbum || sc.NeedsAlbum
+	}
 	a.view.Go(appui.ScreenQueue)
 	var detailID string
 	if len(a.store.Jobs) > 0 {
 		detailID = a.store.Jobs[0].ID
 		a.store.OpenDetail(detailID)
+	}
+	if needsSearch {
+		query := strings.TrimSpace(a.opts.PreviewQuery)
+		if query == "" {
+			query = defaultPreviewQuery
+		}
+		a.view.Go(appui.ScreenHome)
+		a.store.SetOmniText(query)
 	}
 	rec := ui.NewRecorder(a.view.View, ui.RecorderOptions{
 		Width:     pxW,
@@ -517,32 +651,50 @@ func (a *App) warmPreviewData(pxW, pxH int) error {
 	})
 	defer rec.Close()
 
-	maxWait := 5 * time.Second
-	quietNeeded := 400 * time.Millisecond
+	maxWait := 6 * time.Second
+	quietNeeded := 450 * time.Millisecond
 	if a.demo != nil {
 		maxWait = 1200 * time.Millisecond
 		quietNeeded = 120 * time.Millisecond
 	}
 	start := time.Now()
 	lastActivity := start
+	albumOpened := false
 	var elapsed time.Duration
 	for time.Since(start) < maxWait {
 		var ran int
 		rec.Do(func() {
 			ran = a.preview.drain(a)
+			if needsAlbum && !albumOpened {
+				if hit, ok := firstSearchAlbumHit(a); ok {
+					a.view.OpenAlbum(hit)
+					albumOpened = true
+					ran++
+				}
+			}
 		})
 		rec.Frame(elapsed, nil)
 		elapsed += time.Second / 60
 		if ran > 0 {
 			lastActivity = time.Now()
 		}
-		tracksReady := true
+		ready := true
 		if detailID != "" {
 			if j := a.store.Detail(); j != nil && j.Items == nil {
-				tracksReady = false
+				ready = false
 			}
 		}
-		if tracksReady && time.Since(lastActivity) >= quietNeeded {
+		if needsSearch {
+			if _, ok := firstSearchAlbumHit(a); !ok {
+				ready = false
+			}
+		}
+		if needsAlbum {
+			if !albumOpened || a.store.Search.Album.Status != store.SearchReady {
+				ready = false
+			}
+		}
+		if ready && time.Since(lastActivity) >= quietNeeded {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -587,8 +739,7 @@ func (a *App) recordPreviewScene(
 	startDark := a.headlessDark()
 
 	var (
-		hasClick     bool
-		clickPt      ui.Point
+		triggerRes   previewTriggerResult
 		rendererName string
 	)
 
@@ -618,11 +769,11 @@ func (a *App) recordPreviewScene(
 				}
 			}
 			if frame == targetTrigger && sc.Trigger != nil {
-				pt, clicked, err := sc.Trigger(a, rec)
+				res, err := sc.Trigger(a, rec)
 				if err != nil {
 					return err
 				}
-				clickPt, hasClick = pt, clicked
+				triggerRes = res
 			}
 			return nil
 		},
@@ -678,11 +829,18 @@ func (a *App) recordPreviewScene(
 		Renderer:     rendererName,
 		ElapsedMS:    elapsed.Milliseconds(),
 	}
-	if hasClick {
-		cx := math.Round(float64(clickPt.X)*float64(a.shotScale)*10) / 10
-		cy := math.Round(float64(clickPt.Y)*float64(a.shotScale)*10) / 10
+	if triggerRes.HasClick {
+		cx := math.Round(float64(triggerRes.Click.X)*float64(a.shotScale)*10) / 10
+		cy := math.Round(float64(triggerRes.Click.Y)*float64(a.shotScale)*10) / 10
 		meta.ClickX = &cx
 		meta.ClickY = &cy
+	}
+	if triggerRes.ZoomDIP != nil {
+		zx := max(0, int(math.Round(float64(triggerRes.ZoomDIP.X)*float64(a.shotScale))))
+		zy := max(0, int(math.Round(float64(triggerRes.ZoomDIP.Y)*float64(a.shotScale))))
+		zw := min(pxW-zx, max(1, int(math.Round(float64(triggerRes.ZoomDIP.W)*float64(a.shotScale)))))
+		zh := min(pxH-zy, max(1, int(math.Round(float64(triggerRes.ZoomDIP.H)*float64(a.shotScale)))))
+		meta.ZoomROI = fmt.Sprintf("%d,%d,%d,%d", zx, zy, zw, zh)
 	}
 
 	rawMeta, err := json.MarshalIndent(meta, "", "  ")
