@@ -179,12 +179,14 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 	})
 	sel.Popup(func(panel ui.Element) {
 		settingsSelectPanel(panel, settingsChoiceWidth)
+		// The menu anchors to the arrow inside the one-pixel field border.
+		panel.Style(style.Translate(settingsMenuInset+1, 0))
 		for i, o := range f.options {
 			item := sel.Item(i).OnClick(func() {
 				apply(valueText(o.value))
 				leave()
 			})
-			styleSelectItem(item, o.Label(), func() bool { return selected.Get() == i })
+			settingsSelectItem(item, o.Label(), func() bool { return selected.Get() == i })
 		}
 		// OnClick also fires when the existing value is already custom.
 		item := sel.Item(-1).OnClick(func() {
@@ -194,6 +196,6 @@ func (a *App) editableSelect(f *configField, off func() bool) {
 				in.SetTextSelection(0, math.MaxInt)
 			})
 		})
-		styleSelectItem(item, locales.FieldCustom(), func() bool { return selected.Get() < 0 })
-	}, ui.Placement{Align: style.End, Offset: 5})
+		settingsSelectItem(item, locales.FieldCustom(), func() bool { return selected.Get() < 0 })
+	}, ui.Placement{Align: style.End, Offset: 5, EdgeMargin: settingsMenuInset + 1 + 4})
 }

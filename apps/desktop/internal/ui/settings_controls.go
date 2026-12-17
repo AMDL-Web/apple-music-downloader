@@ -162,12 +162,21 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
 	})
 	sel.Popup(func(panel ui.Element) {
-		settingsSelectPanel(panel, width)
+		settingsSelectPanel(panel, trigger.LayoutBounds().W)
 		ui.For(choices, func(ch settingsChoice) settingsChoice { return ch }, func(ch settingsChoice) {
-			styleSelectItem(sel.Item(ch.value), ch.label, func() bool { return curSig.Get() == ch.value })
+			settingsSelectItem(sel.Item(ch.value), ch.label, func() bool { return curSig.Get() == ch.value })
 		})
-	})
+	}, ui.Placement{Align: style.Center, Offset: 4})
 	return trigger
+}
+
+// Let the list extend past both edges of the field. The highlighted option
+// lines up with the field itself and covers the controls in the rows below.
+const settingsMenuInset = 6
+
+func settingsSelectItem(item ui.Element, label string, checked func() bool) {
+	styleSelectItem(item, label, checked)
+	item.Style(style.Height(30))
 }
 
 func settingsSelectPanel(panel ui.Element, width float32) {
@@ -180,8 +189,8 @@ func settingsSelectPanel(panel ui.Element, width float32) {
 		return color
 	}
 	panel.Style(
-		style.MinWidth(max(0, width)), style.Padding(padControl), style.Gap(1),
-		style.Radius(radiusMenu), style.Background(surface),
+		style.MinWidth(width+2*settingsMenuInset), style.Padding(settingsMenuInset-1), style.Gap(1),
+		style.Radius(radiusControl+settingsMenuInset), style.Background(surface),
 		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 	)

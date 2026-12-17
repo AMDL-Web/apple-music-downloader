@@ -1691,6 +1691,16 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 	if size.Y >= format.Y || format.Y >= embed.Y || embed.Y >= child.Y || size.X != format.X || size.X != child.X || size.W != format.W || size.H != format.H || child.W != size.W || child.H != size.H {
 		t.Fatalf("cover fields are not a vertical list: size=%v format=%v embed=%v override=%v", size, format, embed, child)
 	}
+	// A menu that stops one pixel inside the control exposes a sliver
+	// of the switch below it. Check both a split and an ordinary trigger.
+	for _, label := range []string{locales.FieldCoverSizeLabel(), locales.FieldCoverFormatLabel()} {
+		tt.ClickAt(control(ui.RolePopUpButton, label).Center())
+		panel := control(ui.RoleList, "")
+		if panel.X >= size.X || panel.X+panel.W <= embed.X+embed.W || panel.Y >= embed.Y || panel.Y+panel.H <= embed.Y+embed.H {
+			t.Errorf("%s menu %v should overhang field %v and cover switch %v", label, panel, size, embed)
+		}
+		tt.Key(0, ui.KeyEscape)
+	}
 	last := embed
 	for _, label := range []string{locales.FieldSaveAlbumCoverLabel(), locales.FieldSaveArtistCoverLabel(), locales.FieldSavePlaylistCoverLabel()} {
 		sw := control(ui.RoleSwitch, label)
