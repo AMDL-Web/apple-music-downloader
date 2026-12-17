@@ -600,10 +600,9 @@ func TestSelectEnhancedStreamQualityAndDecryptClassicAudio(t *testing.T) {
 		t.Fatalf("unexpected classic info: %+v", info)
 	}
 
-	// 2. aac rescues via Classic when Enhanced HLS & WebPlayback both miss; alac stays strict.
-	infoFallback, err := d.selectEnhancedStream(t.Context(), "jp", song, "aac")
-	if err != nil || infoFallback.Classic == nil || infoFallback.Bandwidth != 256000 {
-		t.Fatalf("aac fallback to classic = (%+v, %v)", infoFallback, err)
+	// 2. aac and alac stay strict on Classic-only tracks; Classic .m4p is selected only via explicit aac-classic.
+	if _, err := d.selectEnhancedStream(t.Context(), "jp", song, "aac"); !errors.Is(err, applemusic.ErrNoEnhancedHLS) {
+		t.Fatalf("aac on classic-only track err = %v, want ErrNoEnhancedHLS", err)
 	}
 	if _, err := d.selectEnhancedStream(t.Context(), "jp", song, "alac"); !errors.Is(err, applemusic.ErrNoEnhancedHLS) {
 		t.Fatalf("alac on classic-only track err = %v, want ErrNoEnhancedHLS", err)
