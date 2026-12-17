@@ -31,8 +31,9 @@ type AppleLibraryItem struct {
 	// and songs).
 	Resource *ResourceMark `json:"resource,omitempty"`
 	// VersionHash is Apple's playParams.versionHash of a playlist the user
-	// does not own; the sync re-reads the track list when it changes.
-	VersionHash string `json:"-"`
+	// does not own; sync uses it to detect changes and playback forwards it in
+	// listening history containers.
+	VersionHash string `json:"version_hash,omitempty"`
 	// AddOrder sorts by add time: higher is newer. Apple gives songs no add
 	// time, only a dependable newest-first order, so the sync numbers items
 	// by their place in it.

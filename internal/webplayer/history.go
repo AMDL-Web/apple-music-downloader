@@ -95,32 +95,68 @@ func (s *Service) startHistoryLocked(owner *playbackOwner) {
 				}
 			},
 		})
-		for {
-			select {
-			case <-ctx.Done():
+		runHistory(ctx, h.events, r)
+	}()
+}
+
+func runHistory(ctx context.Context, events <-chan ActivityEvent, r *activity.Reporter) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e, ok := <-events:
+			if ctx.Err() != nil {
 				return
-			case e, ok := <-h.events:
-				if ctx.Err() != nil {
-					return
+			}
+			if !ok {
+				r.Flush(time.Second)
+				return
+			}
+			pos := time.Duration(e.PositionMS) * time.Millisecond
+			dur := time.Duration(e.DurationMS) * time.Millisecond
+			switch e.Kind {
+			case "start":
+				song := activity.Song{
+					ID:        e.SongID,
+					Duration:  dur,
+					Container: activityContainer(e.Container),
+					Mode:      activity.Mode{Shuffle: e.Shuffle, Repeat: e.Repeat},
 				}
-				if !ok {
-					r.Flush(time.Second)
-					return
-				}
-				pos := time.Duration(e.PositionMS) * time.Millisecond
-				dur := time.Duration(e.DurationMS) * time.Millisecond
-				switch e.Kind {
-				case "start":
-					song := activity.Song{ID: e.SongID, Duration: dur, Mode: activity.Mode{Shuffle: e.Shuffle, Repeat: e.Repeat}}
-					r.Start(song, pos, e.Resumed)
-				case "end":
-					r.End(e.SongID, pos, e.Reason, dur)
-				case "seek":
-					r.Seek(e.SongID, time.Duration(e.FromMS)*time.Millisecond, pos, dur)
-				}
+				r.Start(song, pos, e.Resumed)
+			case "end":
+				r.End(e.SongID, pos, e.Reason, dur)
+			case "seek":
+				r.Seek(e.SongID, time.Duration(e.FromMS)*time.Millisecond, pos, dur)
 			}
 		}
-	}()
+	}
+}
+
+func activityContainer(c *ActivityContainer) activity.Container {
+	if c == nil {
+		return activity.Container{}
+	}
+	switch c.Kind {
+	case "album":
+		if c.ID == "" {
+			return activity.Container{}
+		}
+		return activity.AlbumContainer(c.ID)
+	case "playlist":
+		if c.ID == "" && c.CatalogID == "" {
+			return activity.Container{}
+		}
+		return activity.PlaylistContainer(c.ID, c.CatalogID, c.Version)
+	case "station":
+		if c.ID == "" {
+			return activity.Container{}
+		}
+		return activity.StationContainer(c.ID)
+	case "artist":
+		return activity.Container{Type: activity.ContainerArtist}
+	default:
+		return activity.Container{}
+	}
 }
 
 func historyReporter(ctx context.Context, cfg activity.Config) *activity.Reporter {
