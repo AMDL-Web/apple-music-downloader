@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -25,10 +27,13 @@ const (
 	DefaultGitHubBase = "https://github.com"
 
 	maxAPIResponseSize = 4 << 20
+	maxErrorBodySize   = 4 << 10
 	releaseUserAgent   = "amdl-desktop"
 	mygoUserAgent      = "mygo-updater"
 	defaultStallWindow = 60 * time.Second
 )
+
+var errGitHubRateLimit = errors.New("GitHub API rate limit exceeded")
 
 // ReleaseURL returns the GitHub release page for version, or the repository's
 // releases index when version is empty.
@@ -234,6 +239,14 @@ func CheckGitHubRelease(ctx context.Context, hc *http.Client, apiBase, repo, cur
 // for goos/goarch (for example narrowed RC builds) are skipped so they neither
 // produce broken upgrade prompts nor mask newer compatible stable releases.
 func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, repo, current string, prereleases bool, goos, goarch string) (*Release, error) {
+	downloadBase := ""
+	if apiBase == "" || strings.TrimSuffix(apiBase, "/") == DefaultGitHubAPI {
+		downloadBase = DefaultGitHubBase
+	}
+	return checkGitHubReleaseForTarget(ctx, hc, apiBase, downloadBase, repo, current, prereleases, goos, goarch)
+}
+
+func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, downloadBase, repo, current string, prereleases bool, goos, goarch string) (*Release, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: checkTimeout}
 	}
@@ -250,6 +263,7 @@ func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 		goarch = runtime.GOARCH
 	}
 	apiBase = strings.TrimSuffix(apiBase, "/")
+	downloadBase = strings.TrimSuffix(downloadBase, "/")
 
 	compatible := func(r *githubRelease) bool {
 		if len(r.Assets) == 0 {
@@ -263,6 +277,9 @@ func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 		u := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
 		var r githubRelease
 		if err := getGitHubJSON(ctx, hc, u, &r); err != nil {
+			if errors.Is(err, errGitHubRateLimit) && downloadBase != "" {
+				return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, false, goos, goarch)
+			}
 			return nil, err
 		}
 		if !r.Draft && !r.Prerelease && r.TagName != "" && compatible(&r) {
@@ -272,6 +289,9 @@ func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 		u := fmt.Sprintf("%s/repos/%s/releases?per_page=100", apiBase, repo)
 		var list []githubRelease
 		if err := getGitHubJSON(ctx, hc, u, &list); err != nil {
+			if errors.Is(err, errGitHubRateLimit) && downloadBase != "" {
+				return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, true, goos, goarch)
+			}
 			return nil, err
 		}
 		for i := range list {
@@ -287,6 +307,9 @@ func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 			latestURL := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
 			var r githubRelease
 			if err := getGitHubJSON(ctx, hc, latestURL, &r); err != nil {
+				if errors.Is(err, errGitHubRateLimit) && downloadBase != "" {
+					return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, false, goos, goarch)
+				}
 				return nil, err
 			}
 			if !r.Draft && !r.Prerelease && r.TagName != "" && compatible(&r) {
@@ -313,10 +336,79 @@ func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 	}, nil
 }
 
+// checkGitHubReleaseFromWeb resolves releases through github.com web endpoints
+// (releases.atom and /releases/latest redirects), which are not subject to the
+// 60 req/hr unauthenticated api.github.com IP quota.
+func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBase, repo, current string, prereleases bool, goos, goarch string) (*Release, error) {
+	manifestName := manifestAssetName(goos, goarch)
+	webClient := *hc
+	webClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return requireHTTPSOrLoopback(req.URL)
+	}
+	noRedirectClient := *hc
+	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	if prereleases {
+		atomURL := fmt.Sprintf("%s/%s/releases.atom", downloadBase, repo)
+		entries, err := fetchReleasesAtom(ctx, &webClient, atomURL)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			ver := strings.TrimPrefix(strings.TrimSpace(entry.Tag), "v")
+			if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
+				break
+			}
+			manifestURL := tagAssetURL(downloadBase, repo, entry.Tag, manifestName)
+			exists, err := assetExists(ctx, &noRedirectClient, manifestURL)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				continue
+			}
+			relURL := entry.Link
+			if relURL == "" {
+				relURL = ReleaseURL(repo, ver)
+			}
+			return &Release{
+				Version:    ver,
+				Date:       entry.Updated,
+				ReleaseURL: relURL,
+			}, nil
+		}
+	}
+
+	latestTag, err := resolveLatestTagFromWeb(ctx, &noRedirectClient, downloadBase, repo)
+	if err != nil || latestTag == "" || IsDevVersion(latestTag) {
+		return nil, err
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(latestTag), "v")
+	if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
+		return nil, nil
+	}
+	exists, err := assetExists(ctx, &noRedirectClient, tagAssetURL(downloadBase, repo, latestTag, manifestName))
+	if err != nil || !exists {
+		return nil, err
+	}
+	return &Release{
+		Version:    ver,
+		ReleaseURL: ReleaseURL(repo, ver),
+	}, nil
+}
+
 // githubUpdateSource implements mygo.UpdateSource so signed prerelease checks
 // select the highest-version GitHub Release that actually ships
 // update-<goos>-<goarch>.json instead of failing with HTTP 404 when a newer RC
-// omits the running architecture.
+// omits the running architecture. Prerelease checks read github.com's public
+// releases.atom feed first to avoid unauthenticated api.github.com IP rate
+// limits (60 req/hr), falling back to the REST API only if the Atom feed is
+// unavailable.
 type githubUpdateSource struct {
 	client       *http.Client
 	apiClient    *http.Client
@@ -369,12 +461,38 @@ func (s *githubUpdateSource) latestManifestURL(manifestName string) string {
 	return fmt.Sprintf("%s/%s/releases/latest/download/%s", s.downloadBase, s.repo, url.PathEscape(manifestName))
 }
 
+func (s *githubUpdateSource) releasesAtomURL() string {
+	return fmt.Sprintf("%s/%s/releases.atom", s.downloadBase, s.repo)
+}
+
 func (s *githubUpdateSource) Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
 	manifestName := manifestAssetName(s.goos, s.goarch)
 	if !prereleases {
 		return s.Open(ctx, s.latestManifestURL(manifestName))
 	}
 
+	entries, err := fetchReleasesAtom(ctx, s.apiClient, s.releasesAtomURL())
+	if err == nil && len(entries) > 0 {
+		for _, entry := range entries {
+			manifestURL := tagAssetURL(s.downloadBase, s.repo, entry.Tag, manifestName)
+			rc, ok, openErr := s.open(ctx, manifestURL, true)
+			if openErr != nil {
+				return nil, openErr
+			}
+			if ok {
+				return rc, nil
+			}
+		}
+		return s.Open(ctx, s.latestManifestURL(manifestName))
+	}
+	if err != nil && !shouldFallbackFromAtom(err) {
+		return nil, err
+	}
+
+	return s.manifestFromAPI(ctx, manifestName)
+}
+
+func (s *githubUpdateSource) manifestFromAPI(ctx context.Context, manifestName string) (io.ReadCloser, error) {
 	u := fmt.Sprintf("%s/repos/%s/releases?per_page=100", s.apiBase, s.repo)
 	var list []githubRelease
 	if err := getGitHubJSON(ctx, s.apiClient, u, &list); err != nil {
@@ -399,8 +517,7 @@ func (s *githubUpdateSource) Manifest(ctx context.Context, prereleases bool) (io
 			if assetURL != "" {
 				bestURL = assetURL
 			} else {
-				bestURL = fmt.Sprintf("%s/%s/releases/download/%s/%s",
-					s.downloadBase, s.repo, url.PathEscape(r.TagName), url.PathEscape(manifestName))
+				bestURL = tagAssetURL(s.downloadBase, s.repo, r.TagName, manifestName)
 			}
 		}
 	}
@@ -411,6 +528,99 @@ func (s *githubUpdateSource) Manifest(ctx context.Context, prereleases bool) (io
 }
 
 func (s *githubUpdateSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	rc, _, err := s.open(ctx, rawURL, false)
+	return rc, err
+}
+
+func (s *githubUpdateSource) open(ctx context.Context, rawURL string, allowNotFound bool) (io.ReadCloser, bool, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := requireHTTPSOrLoopback(u); err != nil {
+		return nil, false, err
+	}
+	reqCtx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		cancel()
+		return nil, false, err
+	}
+	req.Header.Set("User-Agent", mygoUserAgent)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		cancel()
+		return nil, false, err
+	}
+	if allowNotFound && resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		cancel()
+		return nil, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		cancel()
+		return nil, false, fmt.Errorf("GET %s: %s", rawURL, resp.Status)
+	}
+	return newStalledBody(resp.Body, cancel, s.stallTimeout), true, nil
+}
+
+func tagAssetURL(downloadBase, repo, tag, assetName string) string {
+	return fmt.Sprintf("%s/%s/releases/download/%s/%s", downloadBase, repo, escapeTagPath(tag), url.PathEscape(assetName))
+}
+
+func escapeTagPath(tag string) string {
+	parts := strings.Split(tag, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+type atomRelease struct {
+	Tag     string
+	Link    string
+	Updated time.Time
+}
+
+type atomFeed struct {
+	Entries []atomEntry `xml:"entry"`
+}
+
+type atomEntry struct {
+	ID      string     `xml:"id"`
+	Updated string     `xml:"updated"`
+	Links   []atomLink `xml:"link"`
+}
+
+type atomLink struct {
+	Rel  string `xml:"rel,attr"`
+	Href string `xml:"href,attr"`
+}
+
+type httpStatusError struct {
+	statusCode int
+	status     string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("GitHub returned %s", e.status)
+}
+
+type atomDecodeError struct {
+	err error
+}
+
+func (e *atomDecodeError) Error() string { return e.err.Error() }
+func (e *atomDecodeError) Unwrap() error { return e.err }
+
+func shouldFallbackFromAtom(err error) bool {
+	var statusErr *httpStatusError
+	var decodeErr *atomDecodeError
+	return errors.As(err, &statusErr) || errors.As(err, &decodeErr)
+}
+
+func fetchReleasesAtom(ctx context.Context, hc *http.Client, rawURL string) ([]atomRelease, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -418,24 +628,165 @@ func (s *githubUpdateSource) Open(ctx context.Context, rawURL string) (io.ReadCl
 	if err := requireHTTPSOrLoopback(u); err != nil {
 		return nil, err
 	}
-	reqCtx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	req.Header.Set("User-Agent", mygoUserAgent)
-	resp, err := s.client.Do(req)
+	req.Header.Set("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.8")
+	req.Header.Set("User-Agent", releaseUserAgent)
+	resp, err := hc.Do(req)
 	if err != nil {
-		cancel()
 		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &httpStatusError{statusCode: resp.StatusCode, status: resp.Status}
+	}
+	entries, err := parseReleasesAtom(io.LimitReader(resp.Body, maxAPIResponseSize))
+	if err != nil {
+		return nil, &atomDecodeError{err: err}
+	}
+	return entries, nil
+}
+
+func parseReleasesAtom(r io.Reader) ([]atomRelease, error) {
+	var feed atomFeed
+	if err := xml.NewDecoder(r).Decode(&feed); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(feed.Entries))
+	out := make([]atomRelease, 0, len(feed.Entries))
+	for _, entry := range feed.Entries {
+		tag, link := extractAtomTagAndLink(entry)
+		if tag == "" || IsDevVersion(tag) {
+			continue
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		var updated time.Time
+		if ts := strings.TrimSpace(entry.Updated); ts != "" {
+			if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
+				updated = parsed
+			}
+		}
+		out = append(out, atomRelease{
+			Tag:     tag,
+			Link:    link,
+			Updated: updated,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return CompareVersions(out[i].Tag, out[j].Tag) > 0
+	})
+	return out, nil
+}
+
+func extractAtomTagAndLink(e atomEntry) (string, string) {
+	var fallbackLink string
+	for _, l := range e.Links {
+		href := strings.TrimSpace(l.Href)
+		if href == "" {
+			continue
+		}
+		if l.Rel != "" && l.Rel != "alternate" {
+			continue
+		}
+		if fallbackLink == "" {
+			fallbackLink = href
+		}
+		if tag := extractTagFromReleaseURL(href); tag != "" {
+			return tag, href
+		}
+	}
+	if _, afterRepo, ok := strings.Cut(strings.TrimSpace(e.ID), ":Repository/"); ok {
+		if _, tag, ok := strings.Cut(afterRepo, "/"); ok {
+			tag = strings.TrimSpace(tag)
+			if tag != "" {
+				return tag, fallbackLink
+			}
+		}
+	}
+	return "", fallbackLink
+}
+
+func extractTagFromReleaseURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	_, rest, ok := strings.Cut(u.EscapedPath(), "/releases/tag/")
+	if !ok {
+		return ""
+	}
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
+		return ""
+	}
+	tag, err := url.PathUnescape(rest)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(tag)
+}
+
+func resolveLatestTagFromWeb(ctx context.Context, noRedirectClient *http.Client, downloadBase, repo string) (string, error) {
+	rawURL := fmt.Sprintf("%s/%s/releases/latest", downloadBase, repo)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if err := requireHTTPSOrLoopback(u); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", releaseUserAgent)
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", nil
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return extractTagFromReleaseURL(resp.Header.Get("Location")), nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		cancel()
-		return nil, fmt.Errorf("GET %s: %s", rawURL, resp.Status)
+		return "", fmt.Errorf("GitHub returned %s", resp.Status)
 	}
-	return newStalledBody(resp.Body, cancel, s.stallTimeout), nil
+	return extractTagFromReleaseURL(resp.Request.URL.String()), nil
+}
+
+func assetExists(ctx context.Context, noRedirectClient *http.Client, rawURL string) (bool, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false, err
+	}
+	if err := requireHTTPSOrLoopback(u); err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("User-Agent", mygoUserAgent)
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode == http.StatusOK || (resp.StatusCode >= 300 && resp.StatusCode < 400) {
+		return true, nil
+	}
+	return false, fmt.Errorf("HEAD %s: %s", rawURL, resp.Status)
 }
 
 func requireHTTPSOrLoopback(u *url.URL) error {
@@ -511,7 +862,31 @@ func getGitHubJSON(ctx context.Context, hc *http.Client, u string, dst any) erro
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub returned %s", resp.Status)
+		return githubAPIError(resp)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, maxAPIResponseSize)).Decode(dst)
+}
+
+func githubAPIError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodySize))
+	if isGitHubRateLimit(resp, body) {
+		return fmt.Errorf("%w (%s)", errGitHubRateLimit, resp.Status)
+	}
+	return fmt.Errorf("GitHub returned %s", resp.Status)
+}
+
+func isGitHubRateLimit(resp *http.Response, body []byte) bool {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	if strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0" {
+		return true
+	}
+	if strings.TrimSpace(resp.Header.Get("Retry-After")) != "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(string(body)), "rate limit")
 }

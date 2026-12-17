@@ -107,6 +107,21 @@ func TestFormatUpdateError(t *testing.T) {
 			forbid:  []string{"writable folder"},
 		},
 		{
+			name:    "github 403 rate limit maps to rate limit",
+			err:     fmt.Errorf("%w (403 Forbidden)", errGitHubRateLimit),
+			stage:   stageCheck,
+			current: "v2.6.0",
+			wantSub: "rate limit",
+			forbid:  []string{"HTTP 403"},
+		},
+		{
+			name:    "plain 403 maps to refused",
+			err:     errors.New("GitHub returned 403 Forbidden"),
+			stage:   stageCheck,
+			current: "v2.6.0",
+			wantSub: "HTTP 403",
+		},
+		{
 			name:    "unknown error strips mygo prefix and url",
 			err:     errors.New("mygo: checking for updates: GET https://github.com/AMDL-Web/apple-music-downloader/releases/latest/download/update-darwin-arm64.json: unexpected response"),
 			stage:   stageCheck,
