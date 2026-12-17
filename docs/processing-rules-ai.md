@@ -22,14 +22,18 @@ meaningful whitespace and existing tests when revising a rule.
 - **Every condition `value` and action `params` entry is a JSON string**: quote
   numbers and booleans (`"op": "ge", "value": "24"`, `"max_items": "3"`,
   `"case_sensitive": "false"`). Numeric operators are `gt`, `ge`, `lt`, `le`
-  (never `gte`/`lte`).
+  (never `gte`/`lte`). By contrast, integer fields inside `tests[].input` (such
+  as `track_number`, `bit_depth`, `sample_rate`) are JSON integers (`1`, `24`).
 - **Damaged ALAC checks**: match damaged tracks with
   `{"field": "alac_status", "op": "eq", "value": "damaged"}` (never
   `alac_broken == "true"`; `alac_broken` holds a diagnostic string such as
   `"result=damaged; frames=10"`).
-- **Exact lookup tables**: prefer the `map` processor (with an action-level
-  `"entries": {"in": "out"}` object alongside `processor` and `params`, plus
-  optional `"case_sensitive": "false"`) over chained `text_replace` regexes.
+- **Action syntax gotchas**: for `map`, put `"entries": {"in": "out"}` at the
+  action level alongside `processor` and `params` (prefer `map` with optional
+  `"case_sensitive": "false"` over chained `text_replace` regexes). For
+  `extract`, `field` is the **destination** (default `"tag"` + `tag_key`) and
+  `from` is the **source** field (e.g. `"field": "tag", "tag_key": "VERSION",
+  "from": "album"`).
 - **Strict test `input` whitelist**: test `input` rejects unknown keys (exit 2).
   Never put `release_year` in `input` (pass `release_date` instead; `release_year`
   is derived from it), and never put custom tag keys, `tags`, or `custom_tags`
@@ -235,7 +239,9 @@ middle intact.
 
 Every value inside `params` must be a JSON string (including `"max_items": "3"`
 and `"case_sensitive": "false"`). For `map`, `entries` is a sibling of
-`processor` and `params`, not nested inside `params`.
+`processor` and `params`, not nested inside `params`. For `extract`, `field` is
+the destination (default `"tag"` with `tag_key`) and `from` is the source field
+or tag.
 
 ### `set` (target)
 
@@ -343,15 +349,19 @@ rules, interactive demo track or local preferences are read.
   `alac_broken`.
 - The relative library template defaults to `{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}` with song and disc
   positions starting at 1. Supply `library_path_format` to test a different
-  template: folder segments may use only `{AlbumArtist}`, `{PrimaryAlbumArtist}`,
+  template using **PascalCase** placeholders (never lowercase rule fields like
+  `{album_artist}` or `{artist}`): folder segments must include `{AlbumName}` or
+  `{AlbumId}` and may use only `{AlbumArtist}`, `{PrimaryAlbumArtist}`,
   `{AlbumName}`, `{AlbumId}`, `{ReleaseDate}`, and `{ReleaseYear}`; the
   filename segment may also use `{ArtistName}` (never `{Artist}`),
   `{SongNumber:02d}`, `{TrackNumber:02d}`, `{DiscNumber}`, `{SongName}`,
-  `{Codec}`, and `{Quality}`. Path sanitization trims trailing dots (`.`) and
-  spaces from each segment (for example, `" et al."` at the end of a folder
-  segment becomes `" et al"`). The default extension is `.m4a`, or `.flac` for
-  codec `flac`. `disabled_tags` filters the result last. Use an `album_id` when
-  checking a hypothetical collision. No directory is reserved.
+  `{Codec}`, and `{Quality}` (e.g.
+  `{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}`). Path
+  sanitization trims trailing dots (`.`) and spaces from each segment (for
+  example, `" et al."` at the end of a folder segment becomes `" et al"`). The
+  default extension is `.m4a`, or `.flac` for codec `flac`. `disabled_tags`
+  filters the result last. Use an `album_id` when checking a hypothetical
+  collision. No directory is reserved.
 
 **Expected output**
 
