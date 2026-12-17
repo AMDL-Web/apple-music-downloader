@@ -8,9 +8,36 @@ Write **one** version @VERSION@ rule (or a multi-rule bundle when a request
 requires separate condition stages, using `{"version": @VERSION@, "rules": [...]}`)
 for the user's request. Return the JSON on its own or in one `json` code block.
 Omit IDs, positions and enable switches. Use exactly the names below. Preserve
-meaningful whitespace and existing tests when revising a rule. If the request
-needs unavailable metadata or an external lookup, explain the limitation. Never
-infer a release type from its title.
+meaningful whitespace and existing tests when revising a rule.
+
+**Hard constraints and common pitfalls (read first)**
+
+- **Never infer a release type from a title**: do not set `RELEASETYPE` (or any
+  release/album type tag) from title suffixes like ` - EP` or ` - Single`. If
+  the user asks for that, explicitly refuse that part and explain why.
+- **No scripts or external lookups**: rules cannot execute commands, access the
+  filesystem, or call external APIs (such as MusicBrainz or Discogs). Explain
+  that external lookups belong in post-download `exec` hooks and omit impossible
+  parts.
+- **Every condition `value` and action `params` entry is a JSON string**: quote
+  numbers and booleans (`"op": "ge", "value": "24"`, `"max_items": "3"`,
+  `"case_sensitive": "false"`). Numeric operators are `gt`, `ge`, `lt`, `le`
+  (never `gte`/`lte`). By contrast, integer fields inside `tests[].input` (such
+  as `track_number`, `bit_depth`, `sample_rate`) are JSON integers (`1`, `24`).
+- **Damaged ALAC checks**: match damaged tracks with
+  `{"field": "alac_status", "op": "eq", "value": "damaged"}` (never
+  `alac_broken == "true"`; `alac_broken` holds a diagnostic string such as
+  `"result=damaged; frames=10"`).
+- **Action syntax gotchas**: for `map`, put `"entries": {"in": "out"}` at the
+  action level alongside `processor` and `params` (prefer `map` with optional
+  `"case_sensitive": "false"` over chained `text_replace` regexes). For
+  `extract`, `field` is the **destination** (default `"tag"` + `tag_key`) and
+  `from` is the **source** field (e.g. `"field": "tag", "tag_key": "VERSION",
+  "from": "album"`).
+- **Strict test `input` whitelist**: test `input` rejects unknown keys (exit 2).
+  Never put `release_year` in `input` (pass `release_date` instead; `release_year`
+  is derived from it), and never put custom tag keys, `tags`, or `custom_tags`
+  in `input`.
 
 ## Verify before handing back the rule
 
@@ -122,8 +149,13 @@ middle intact.
 - List fields · @LIST_FIELDS@ · support only `in`, `not_in`, `empty` and
   `not_empty`, using exact member equality so `"lossless"` never matches
   `"hi-res-lossless"`.
-- Numeric fields · @NUMBER_FIELDS@ · support `gt`, `ge`, `lt` and `le` with
-  base-10 integers.
+- Numeric fields · @NUMBER_FIELDS@ · support `gt`, `ge`, `lt` and `le` (never
+  `gte`/`lte`) with base-10 integer strings (e.g. `"value": "24"`, never JSON
+  numbers).
+- ALAC diagnostics · `alac_status` is `"damaged"` when ALAC damage was detected
+  and empty otherwise; `alac_broken` holds the raw diagnostic report string
+  (e.g. `"result=damaged; frames=10"`), never `"true"`. Always match damaged
+  tracks with `alac_status` `eq` `"damaged"` (or `alac_broken` `not_empty`).
 - Operators · @OPS@
 - Text comparisons are case sensitive. `gt`, `ge`, `lt` and `le` use base-10
   integers. Regexes use Go syntax, up to 256 bytes. Escape backslashes in JSON.
@@ -171,16 +203,20 @@ middle intact.
   sort names and multi-value tags. To write a separate tag from a structured
   list, use `field: "tag"`, `source` (`artist`, `album_artist`, `genres` or
   `audio_traits`) and `tag_key`. This uses the original list, including a
-  single item. Never split a display string. Optional `max_items` (1–64) caps
-  the joined entries; optional `overflow` appends a literal suffix only when
-  items are truncated. Separators and overflow suffixes are at most 32 bytes
-  without control characters. Reserved filename characters such as `/` are
-  allowed only for named tags.
-- `set` on a named tag can replace it, append a distinct semicolon-separated
-  value or write only if empty. `text_replace` reads the current value.
-  For a named tag, `on_empty: "original"` can use its value before tag
+  single item. Never split a display string. Optional `max_items` (string `"1"`–`"64"`,
+  never a JSON number) caps the joined entries; optional `overflow` appends a
+  literal suffix only when items are truncated. Separators and overflow suffixes
+  are at most 32 bytes without control characters. Reserved filename characters
+  such as `/` are allowed only for named tags.
+- `set` on a named tag can replace it (`mode: "set"`), append a distinct value
+  joined with `"; "` (`mode: "append"`, e.g. `"A; B"`, never space-separated),
+  or write only if empty (`mode: "if_empty"`). `text_replace` reads the current
+  value. For a named tag, `on_empty: "original"` can use its value before tag
   actions if it is now empty. A missing match or empty result leaves the
   tag alone. Use `remove_tag` for explicit removal.
+- Prefer `map` (with action-level `entries`, sibling of `processor` and `params`,
+  and optional `params.case_sensitive: "false"`) for exact value lookup tables
+  instead of repeating `text_replace` regexes.
 - For a year-only DATE, use `text_replace` with `field: "tag"`,
   `tag_key: "DATE"`, `match_mode: "regex"`, `pattern: "(?s)^\\s*([0-9]{4}).*$"`
   and `replacement: "$1"`. This preserves RELEASETIME. To keep up to a month
@@ -201,6 +237,12 @@ middle intact.
 
 ## Available actions
 
+Every value inside `params` must be a JSON string (including `"max_items": "3"`
+and `"case_sensitive": "false"`). For `map`, `entries` is a sibling of
+`processor` and `params`, not nested inside `params`. For `extract`, `field` is
+the destination (default `"tag"` with `tag_key`) and `from` is the source field
+or tag.
+
 @ACTIONS@
 
 ## Test cases
@@ -213,17 +255,39 @@ rules, interactive demo track or local preferences are read.
 
 @SAMPLE_FIELDS@
 
+- `input` uses a strict decoder: any key not listed above is a syntax error
+  (exit 2).
+  - Do **not** pass `release_year` in `input` — pass `release_date` (e.g.
+    `"2026-04-12"`), which automatically populates `release_year`, `release_date`,
+    and `DATE`. Keep using `release_year` / `{release_year}` in the rule itself.
+  - Do **not** pass arbitrary tag names, `tags`, or `custom_tags` in `input`
+    (such as `ROONTRACKTAG`, `VERSION`, or `PUBLISHER`). Custom tags start empty
+    in a single-rule test; to verify `mode: "append"` (joined with `"; "`) or
+    `mode: "if_empty"`, chain two actions/rules in a bundle test or note that
+    preserving a pre-existing custom tag is guaranteed structurally.
 - Provide `artist` and `album_artist` for exact source display strings,
   `artists` and `album_artists` for the structured credits. Supply both kinds
   to verify a join. DATE uses `release_date` (album) and falls back to
   `track_release_date`. RELEASETIME uses only `track_release_date` and is
-  absent if omitted. Use `alac_broken` only for an actual
-  damaged-ALAC example. For a clean example omit it.
+  absent if omitted. For a damaged-ALAC example, set `alac_broken` to a
+  diagnostic string such as `"result=damaged; frames=10"` (which sets
+  `alac_status` to `"damaged"`), never `"true"`. For a clean example, omit
+  `alac_broken`.
 - The relative library template defaults to `@PATH@` with song and disc
   positions starting at 1. Supply `library_path_format` to test a different
-  template. The default extension is `.m4a`, or `.flac` for codec `flac`.
-  `disabled_tags` filters the result last. Use an `album_id` when checking
-  a hypothetical collision. No directory is reserved.
+  template using **PascalCase** placeholders (never lowercase rule fields like
+  `{album_artist}` or `{artist}`): folder segments must include `{AlbumName}` or
+  `{AlbumId}` and may use only `{AlbumArtist}`, `{PrimaryAlbumArtist}`,
+  `{AlbumName}`, `{AlbumId}`, `{ReleaseDate}`, and `{ReleaseYear}`; the
+  filename segment may also use `{ArtistName}` (never `{Artist}`),
+  `{SongNumber:02d}`, `{TrackNumber:02d}`, `{DiscNumber}`, `{SongName}`,
+  `{Codec}`, and `{Quality}` (e.g.
+  `{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}`). Path
+  sanitization trims trailing dots (`.`) and spaces from each segment (for
+  example, `" et al."` at the end of a folder segment becomes `" et al"`). The
+  default extension is `.m4a`, or `.flac` for codec `flac`. `disabled_tags`
+  filters the result last. Use an `album_id` when checking a hypothetical
+  collision. No directory is reserved.
 
 **Expected output**
 
