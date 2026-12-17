@@ -77,10 +77,31 @@ type ownBackend struct {
 // read runs SQLite and encodes its result. Starting a Go goroutine alone
 // would run all that work inside the same input or animation callback.
 // Writes, streams and the remote client keep their normal scheduling.
-type browserTransport struct{ *local.InProcTransport }
+type browserTransport struct {
+	*local.InProcTransport
+	pageSlot chan struct{}
+}
+
+func newBrowserTransport(t *local.InProcTransport) browserTransport {
+	return browserTransport{InProcTransport: t, pageSlot: make(chan struct{}, 1)}
+}
 
 func (b browserTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodGet && r.Header.Get("Accept") == "application/json" {
+		// A batch of SQLite pages can schedule all its timers together and
+		// run back to back before the next paint. Schedule the next page
+		// after the previous one has reached response headers. Keep first
+		// pages, status reads and network-backed searches independent.
+		path := r.URL.Path
+		library := strings.HasPrefix(path, "/api/v1/apple-library/") || strings.HasPrefix(path, "/api/v1/library/")
+		if library && r.URL.Query().Has("offset") {
+			select {
+			case b.pageSlot <- struct{}{}:
+				defer func() { <-b.pageSlot }()
+			case <-r.Context().Done():
+				return b.InProcTransport.RoundTrip(r)
+			}
+		}
 		browserturn.Yield(r.Context())
 	}
 	// InProcTransport checks cancellation and closes the body before
@@ -142,7 +163,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 				return
 			}
 			a.backend, a.startErr = own, ""
-			c, cerr := client.NewWith(own.base, browserTransport{own.transport})
+			c, cerr := client.NewWith(own.base, newBrowserTransport(own.transport))
 			if cerr != nil {
 				a.startErr = cerr.Error()
 				return
