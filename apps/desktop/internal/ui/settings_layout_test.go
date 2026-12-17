@@ -696,3 +696,53 @@ func TestSettingsWheelTakesOverEarlyNavigation(t *testing.T) {
 		t.Errorf("wheel failed to take over: %g -> %g -> %g", before, after, st.Y())
 	}
 }
+
+// A taller screen used to schedule the whole form on the first frame,
+// even though Status and the first few settings filled the pane. Compare
+// the visible first layout with the one after all editors are ready.
+func TestSettingsInitialViewportAtLargeSizes(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, h := range []int{900, 1080, 1440, 2160, 3000, 3600} {
+		a, _ := newTestApp(remoteSettings())
+		a.Store.Server.Read = time.Now()
+		a.PageMotion, a.BrowserConsole = true, true
+		a.GoSettings("")
+		// Short loading and error rows can fit many more sections.
+		switch h {
+		case 3000:
+			a.Store.Config.Values = nil
+		case 3600:
+			a.Store.Config.Values = nil
+			a.Store.Config.Err = "unavailable"
+		default:
+			a.Store.Config.Values = map[string]any{}
+		}
+		tt := ui.NewTester(a.View, 2560, float32(h))
+		initial := map[string]ui.Rect{}
+		for k, el := range a.set.secEls {
+			initial[k] = el.LayoutBounds()
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Errorf("height %d ownership: %v", h, w)
+		}
+		if _, ok := initial["hooks"]; ok && h <= 2160 {
+			t.Errorf("height %d built the end of the form before first paint", h)
+		}
+		tt.Advance(time.Second)
+		if _, ok := a.set.secEls["hooks"]; !ok {
+			t.Errorf("height %d never finished mounting the form", h)
+		}
+		for k, el := range a.set.secEls {
+			b := el.LayoutBounds()
+			if b.Y >= float32(h) {
+				continue
+			}
+			got, ok := initial[k]
+			if !ok || got.Y != b.Y || min(got.Y+got.H, float32(h)) != min(b.Y+b.H, float32(h)) {
+				t.Errorf("height %d, in view %q: initial %+v, settled %+v", h, k, got, b)
+			}
+		}
+		tt.Close()
+	}
+}

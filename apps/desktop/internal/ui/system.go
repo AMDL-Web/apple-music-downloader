@@ -44,22 +44,6 @@ func statusColumns(width float32) int {
 	return 2
 }
 
-// statusBoardHeight is independent of whether the metrics have arrived.
-// Packing tiles in reading order must agree with the grid's column spans.
-func statusBoardHeight(width float32) float32 {
-	cols := statusColumns(width)
-	rows, free := 0, 0
-	for _, id := range statusBoardOrder {
-		span := statusBoardSpan(id, cols, width < 780)
-		if span > free {
-			rows++
-			free = cols
-		}
-		free -= span
-	}
-	return float32(rows*(statusCardHeight+statusCardGap) - statusCardGap)
-}
-
 // statusBoard is Settings' first page: one tile per domain of the backend,
 // each opening its section, as the web console's board. Each card owns its own
 // domain-scoped Memo so updating one metric never rebuilds sibling cards.

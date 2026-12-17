@@ -561,6 +561,30 @@ func (a *App) settingsSections(width func() float32, available func() bool) {
 	})
 }
 
+// A settingsFold stands at the start of the next unbuilt body. MyGo
+// places it with the real viewport and the measured sections above it.
+// If visible, extend the form during layout, before this frame paints.
+type settingsFold struct {
+	el        ui.Element
+	count     *ui.Signal[int]
+	at, total int
+}
+
+func (*settingsFold) ContentSize() (float32, float32) { return 1, 1 }
+
+func (m *settingsFold) Place(_, _ float32) {
+	if m.count.Peek() == m.at && !m.el.Shown().Empty() {
+		// A tall window full of short loading or error rows can
+		// exhaust the layout passes for this frame. Finish in bulk
+		// once this many sections fit on screen.
+		n := m.at + 1
+		if m.at >= 7 {
+			n = m.total
+		}
+		m.count.Set(n)
+	}
+}
+
 // settingsMount keeps the first frame of Status from shaping hundreds of
 // offscreen labels. Keep a stable order across reconnects and only extend
 // the mounted prefix: returning to Status must not tear down any editors.
@@ -577,19 +601,7 @@ func (a *App) settingsMount(available func() bool) func(settingsPage, func()) {
 			}
 		}
 	}
-	// Reserve the first heading below the board, which can be partially
-	// visible. Even an empty section takes a heading and the section gap.
-	h := c.Size().Peek().Height - max(52, c.TitleBar().Peek().Height) - settingsPinRoom
-	const heading = settingsHeadingHeight + settingsBodyGap
-	h -= heading + statusBoardHeight(ui.Untrack(a.settingsWidth)) + settingsSectionGap + heading
-	first := 1
-	for ; h > 0; h -= settingsHeadingHeight + settingsSectionGap {
-		first++
-	}
-	if first >= len(order) {
-		return a.settingsSection
-	}
-	count := ui.NewSignal(first)
+	count := ui.NewSignal(1)
 	size := c.Size().Peek()
 	firstFrame := true
 	ui.OnFrame(func(ui.Frame) bool {
@@ -611,14 +623,18 @@ func (a *App) settingsMount(available func() bool) func(settingsPage, func()) {
 	})
 	return func(p settingsPage, body func()) {
 		i := order[p.id]
-		switch {
-		case i < count.Peek():
+		if i == 0 {
 			a.settingsSection(p, body)
-		case i == count.Peek():
-			a.settingsSection(p, func() { ui.Show(func() bool { return i < count.Get() }, body) })
-		default:
-			ui.Show(func() bool { return i < count.Get() }, func() { a.settingsSection(p, body) })
+			return
 		}
+		ui.Show(func() bool { return i <= count.Get() }, func() {
+			a.settingsSection(p, func() {
+				ui.Show(func() bool { return i < count.Get() }, body, func() {
+					m := &settingsFold{at: i, total: len(order), count: count}
+					m.el = ui.Box().Placer(m)
+				})
+			})
+		})
 	}
 }
 
