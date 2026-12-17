@@ -242,7 +242,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	a.player.session = s
 
 	p.Begin(queue, start)
-	if a.player.off == nil && a.headless == nil {
+	if a.player.off == nil && a.headless == nil && a.preview == nil {
 		a.player.off = mygo.NowPlaying.OnCommand(a.mediaCommand)
 	}
 	if a.player.off != nil {

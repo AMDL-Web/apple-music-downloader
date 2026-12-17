@@ -93,7 +93,7 @@ func (a *App) CopyText(s string) { mygo.Clipboard.WriteText(s) }
 
 // ClipboardText returns the plain text or URLs currently on the clipboard.
 func (a *App) ClipboardText() string {
-	if a.headless != nil {
+	if a.headless != nil || a.preview != nil {
 		return ""
 	}
 	if d, err := mygo.Clipboard.Read(transfer.URIList, transfer.Text); err == nil {
@@ -198,7 +198,7 @@ func (a *App) FitPanel(height float32) {
 // ChosenLocale returns the language explicitly chosen by the user, or "" while
 // following the system language.
 func (a *App) ChosenLocale() string {
-	if a.headless != nil {
+	if a.headless != nil || a.preview != nil {
 		return i18n.Normalize(os.Getenv("MYGO_LOCALE"))
 	}
 	return mygo.App.ChosenLocale()
@@ -206,7 +206,7 @@ func (a *App) ChosenLocale() string {
 
 // SetLocale switches the app's UI language at once ("" follows the system).
 func (a *App) SetLocale(tag string) {
-	if a.headless != nil {
+	if a.headless != nil || a.preview != nil {
 		return
 	}
 	mygo.App.SetLocale(tag)
