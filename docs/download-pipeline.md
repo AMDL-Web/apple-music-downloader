@@ -335,7 +335,7 @@ whose media-user-token it carries.
 Everything else is derived from that one document:
 
 - `download.embed_lyrics` — write LRC into the audio tag.
-- `download.lyrics_files` — sidecars next to the audio: `lrc` (uses the tag settings by default)
+- `download.lyrics_files` — sidecars next to the audio: `lrc` (inherits the shared lyric defaults)
   and `ttml` (Apple's document unchanged, which keeps word timing, the translation, the
   romanization, background vocals and duet voices). A song with only plain-text lyrics
   gets no `.ttml`, even when Apple wraps it in a TTML document marked
@@ -428,7 +428,7 @@ track list (`internal/media#libraryTrackPath`).
   names for both containers, e.g. `[ARTISTSORT, TITLESORT]`. The default empty
   list writes all available tags. Lyrics, artwork, naming, lyrics refreshes and
   existing files are independent. ALAC-to-FLAC migration preserves existing tags.
-- **Quality → File verification → Write ALAC damage marker** controls the
+- **Quality → File verification → Mark files with damaged source audio** controls the
   diagnostic tag independently of the regular tag grid. When
   `download.check_integrity` detects damaged Apple Music ALAC frames, AMDL
   embeds a semicolon-delimited report

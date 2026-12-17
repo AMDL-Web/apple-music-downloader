@@ -49,7 +49,7 @@ downloads. The preview shows a possible collision name without reserving it.
 
 ### ALAC diagnostics
 
-**Quality → File verification → Write ALAC damage marker** controls the
+**Quality → File verification → Mark files with damaged source audio** controls the
 `ALACBROKEN` diagnostic report on damaged tracks. No processing rule is
 required. For a separate Roon marker,
 create a custom rule with the condition **ALAC status** equals `damaged`.
