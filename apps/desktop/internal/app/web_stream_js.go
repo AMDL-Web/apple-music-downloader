@@ -3,14 +3,12 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall/js"
@@ -28,22 +26,9 @@ const (
 	pcmBackpressurePoll   = 50 * time.Millisecond
 )
 
-type fallbackBytesFetcher func(ctx context.Context, targetURL, rangeHeader string) ([]byte, error)
-
-type rangeBytesFetcher func(ctx context.Context, rawURL, rangeHeader string) ([]byte, int64, string, error)
-
 // fetchBrowserBytes fetches a byte range (or full URL) directly from the
-// browser via fetch(). When fallback is non-nil and the direct CORS fetch
-// fails, it falls back transparently to the server's allowlisted proxy.
-func fetchBrowserBytes(ctx context.Context, rawURL, rangeHeader string, fallback fallbackBytesFetcher) ([]byte, error) {
-	data, err := doSingleFetch(ctx, rawURL, rangeHeader, true)
-	if err == nil || ctx.Err() != nil || fallback == nil {
-		return data, err
-	}
-	return fallback(ctx, rawURL, rangeHeader)
-}
-
-func doSingleFetch(ctx context.Context, rawURL, rangeHeader string, directCORS bool) ([]byte, error) {
+// browser via CORS fetch() with zero server or relay fallback.
+func fetchBrowserBytes(ctx context.Context, rawURL, rangeHeader string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -57,13 +42,8 @@ func doSingleFetch(ctx context.Context, rawURL, rangeHeader string, directCORS b
 	opts := js.Global().Get("Object").New()
 	opts.Set("method", "GET")
 	opts.Set("signal", ac.Get("signal"))
-	if directCORS {
-		opts.Set("mode", "cors")
-		opts.Set("credentials", "omit")
-	} else {
-		opts.Set("mode", "same-origin")
-		opts.Set("credentials", "same-origin")
-	}
+	opts.Set("mode", "cors")
+	opts.Set("credentials", "omit")
 	if rangeHeader != "" {
 		hdrs := js.Global().Get("Object").New()
 		hdrs.Set("Range", rangeHeader)
@@ -143,7 +123,6 @@ func doSingleFetch(ctx context.Context, rawURL, rangeHeader string, directCORS b
 type directSegmentReader struct {
 	ctx       context.Context
 	res       client.PlayerResolveResponse
-	fallback  fallbackBytesFetcher
 	initBytes []byte
 	nextSeg   int
 	cur       []byte
@@ -176,7 +155,7 @@ func (r *directSegmentReader) Read(p []byte) (int, error) {
 			segURL = r.res.MediaURL
 		}
 		rng := segmentByteRangeHeader(seg.Offset, seg.Length)
-		data, err := fetchBrowserBytes(r.ctx, segURL, rng, r.fallback)
+		data, err := fetchBrowserBytes(r.ctx, segURL, rng)
 		if err != nil {
 			return 0, err
 		}
@@ -202,7 +181,6 @@ func streamDirectTrack(
 	slot int,
 	gen uint64,
 	res client.PlayerResolveResponse,
-	fallback fallbackBytesFetcher,
 	startSec float64,
 	cb directStreamCallbacks,
 ) error {
@@ -219,7 +197,7 @@ func streamDirectTrack(
 	if res.InitRange != nil && res.InitRange.Length > 0 {
 		initRange = segmentByteRangeHeader(res.InitRange.Offset, res.InitRange.Length)
 	}
-	initBytes, err := fetchBrowserBytes(ctx, initURL, initRange, fallback)
+	initBytes, err := fetchBrowserBytes(ctx, initURL, initRange)
 	if err != nil {
 		return err
 	}
@@ -306,7 +284,6 @@ func streamDirectTrack(
 	segReader := &directSegmentReader{
 		ctx:       ctx,
 		res:       res,
-		fallback:  fallback,
 		initBytes: initBytes,
 		nextSeg:   startSegIdx,
 		onPause:   waitBackpressure,
@@ -710,306 +687,4 @@ func aacCodecInfoFromEntry(entry *mp4ff.AudioSampleEntryBox) (desc []byte, codec
 		}
 	}
 	return desc, codec, channels
-}
-
-// httpRangeReadSeeker implements io.ReadSeeker over an HTTP 206 Range endpoint
-// using chunked read-ahead so mp4ff can parse local M4A moov/stbl and stream
-// ALAC samples on non-Safari browsers without server-side transcoding.
-type httpRangeReadSeeker struct {
-	ctx     context.Context
-	url     string
-	fetcher rangeBytesFetcher
-	size    int64
-	pos     int64
-	bufOff  int64
-	buf     []byte
-}
-
-func newHTTPRangeReadSeekerWithFetcher(ctx context.Context, rawURL string, fetcher rangeBytesFetcher) (*httpRangeReadSeeker, error) {
-	if fetcher != nil {
-		data, total, _, err := fetcher(ctx, rawURL, "bytes=0-65535")
-		if err != nil {
-			return nil, err
-		}
-		if total <= 0 {
-			total = int64(len(data))
-		}
-		return &httpRangeReadSeeker{ctx: ctx, url: rawURL, fetcher: fetcher, size: total, bufOff: 0, buf: data}, nil
-	}
-	return newHTTPRangeReadSeeker(ctx, rawURL)
-}
-
-func newHTTPRangeReadSeeker(ctx context.Context, rawURL string) (*httpRangeReadSeeker, error) {
-	// Probe size with a 1-byte Range request (Content-Range: bytes 0-0/<total>).
-	ac := js.Global().Get("AbortController").New()
-	stopAbort := context.AfterFunc(ctx, func() {
-		defer func() { _ = recover() }()
-		ac.Call("abort")
-	})
-	defer stopAbort()
-
-	opts := js.Global().Get("Object").New()
-	opts.Set("method", "GET")
-	opts.Set("signal", ac.Get("signal"))
-	opts.Set("mode", "same-origin")
-	opts.Set("credentials", "same-origin")
-	hdrs := js.Global().Get("Object").New()
-	hdrs.Set("Range", "bytes=0-65535")
-	opts.Set("headers", hdrs)
-
-	type probeRes struct {
-		size int64
-		buf  []byte
-		err  error
-	}
-	ch := make(chan probeRes, 1)
-	p := js.Global().Call("fetch", rawURL, opts)
-	var onResp, onRespErr, onBuf, onBufErr js.Func
-	onResp = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		defer onResp.Release()
-		defer onRespErr.Release()
-		resp := args[0]
-		status := resp.Get("status").Int()
-		if status < 200 || status >= 300 {
-			ch <- probeRes{err: fmt.Errorf("http %d", status)}
-			return nil
-		}
-		var total int64
-		if cr := resp.Get("headers").Call("get", "content-range"); !cr.IsNull() && !cr.IsUndefined() {
-			if _, after, ok := strings.Cut(cr.String(), "/"); ok {
-				total, _ = strconv.ParseInt(strings.TrimSpace(after), 10, 64)
-			}
-		}
-		if total <= 0 {
-			if cl := resp.Get("headers").Call("get", "content-length"); !cl.IsNull() && !cl.IsUndefined() {
-				total, _ = strconv.ParseInt(strings.TrimSpace(cl.String()), 10, 64)
-			}
-		}
-		ab := resp.Call("arrayBuffer")
-		onBuf = js.FuncOf(func(_ js.Value, bargs []js.Value) any {
-			defer onBuf.Release()
-			defer onBufErr.Release()
-			u8 := js.Global().Get("Uint8Array").New(bargs[0])
-			buf := make([]byte, u8.Get("byteLength").Int())
-			js.CopyBytesToGo(buf, u8)
-			if total <= 0 {
-				total = int64(len(buf))
-			}
-			ch <- probeRes{size: total, buf: buf}
-			return nil
-		})
-		onBufErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
-			defer onBuf.Release()
-			defer onBufErr.Release()
-			ch <- probeRes{err: errors.New("probe read failed")}
-			return nil
-		})
-		ab.Call("then", onBuf, onBufErr)
-		return nil
-	})
-	onRespErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		defer onResp.Release()
-		defer onRespErr.Release()
-		ch <- probeRes{err: errors.New("probe fetch failed")}
-		return nil
-	})
-	p.Call("then", onResp, onRespErr)
-
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.err != nil {
-			return nil, res.err
-		}
-		return &httpRangeReadSeeker{ctx: ctx, url: rawURL, size: res.size, bufOff: 0, buf: res.buf}, nil
-	}
-}
-
-func (r *httpRangeReadSeeker) Seek(offset int64, whence int) (int64, error) {
-	var next int64
-	switch whence {
-	case io.SeekStart:
-		next = offset
-	case io.SeekCurrent:
-		next = r.pos + offset
-	case io.SeekEnd:
-		next = r.size + offset
-	default:
-		return 0, errors.New("invalid whence")
-	}
-	if next < 0 {
-		return 0, errors.New("negative seek position")
-	}
-	r.pos = next
-	return r.pos, nil
-}
-
-func (r *httpRangeReadSeeker) Read(p []byte) (int, error) {
-	if r.pos >= r.size {
-		return 0, io.EOF
-	}
-	if r.pos < r.bufOff || r.pos >= r.bufOff+int64(len(r.buf)) {
-		const chunkSize = 256 << 10
-		end := min(r.size-1, r.pos+chunkSize-1)
-		rng := fmt.Sprintf("bytes=%d-%d", r.pos, end)
-		var (
-			data []byte
-			err  error
-		)
-		if r.fetcher != nil {
-			data, _, _, err = r.fetcher(r.ctx, r.url, rng)
-		} else {
-			data, err = doSingleFetch(r.ctx, r.url, rng, false)
-		}
-		if err != nil {
-			return 0, err
-		}
-		if len(data) == 0 {
-			return 0, io.EOF
-		}
-		r.bufOff = r.pos
-		r.buf = data
-	}
-	n := copy(p, r.buf[r.pos-r.bufOff:])
-	r.pos += int64(n)
-	return n, nil
-}
-
-// streamLocalALAC plays a server-stored local ALAC .m4a file in non-Safari
-// browsers by reading sample tables and packets via HTTP 206 Range and decoding
-// ALAC directly in Go Wasm via amcore-hiro-go/mp4.ALACDecoder.
-func streamLocalALAC(ctx context.Context, engine *webAudioEngine, slot int, gen uint64, audioURL string, startSec float64) error {
-	return streamLocalALACWithFetcher(ctx, engine, slot, gen, audioURL, startSec, nil)
-}
-
-func streamLocalALACWithFetcher(ctx context.Context, engine *webAudioEngine, slot int, gen uint64, audioURL string, startSec float64, fetcher rangeBytesFetcher) error {
-	rs, err := newHTTPRangeReadSeekerWithFetcher(ctx, audioURL, fetcher)
-	if err != nil {
-		return err
-	}
-	f, err := mp4ff.DecodeFile(rs, mp4ff.WithDecodeMode(mp4ff.DecModeLazyMdat))
-	if err != nil {
-		return err
-	}
-	if f.Moov == nil {
-		return errors.New("local M4A missing moov")
-	}
-	var audioTrak *mp4ff.TrakBox
-	var alacBox *mp4ff.AlacBox
-	for _, trak := range f.Moov.Traks {
-		if trak.Mdia == nil || trak.Mdia.Minf == nil || trak.Mdia.Minf.Stbl == nil || trak.Mdia.Minf.Stbl.Stsd == nil {
-			continue
-		}
-		for _, child := range trak.Mdia.Minf.Stbl.Stsd.Children {
-			if ase, ok := child.(*mp4ff.AudioSampleEntryBox); ok && ase.Alac != nil {
-				audioTrak = trak
-				alacBox = ase.Alac
-				break
-			}
-		}
-		if audioTrak != nil {
-			break
-		}
-	}
-	if audioTrak == nil || alacBox == nil {
-		return errors.New("local M4A has no ALAC track")
-	}
-	params := alacParamsFromBox(alacBox)
-	dec, err := ammp4.NewALACDecoder(params)
-	if err != nil {
-		return err
-	}
-	sampleRate := int(params.SampleRate)
-	if sampleRate <= 0 && audioTrak.Mdia.Mdhd != nil {
-		sampleRate = int(audioTrak.Mdia.Mdhd.Timescale)
-	}
-	if sampleRate <= 0 {
-		sampleRate = 44100
-	}
-	timescale := uint32(sampleRate)
-	if audioTrak.Mdia.Mdhd != nil && audioTrak.Mdia.Mdhd.Timescale > 0 {
-		timescale = audioTrak.Mdia.Mdhd.Timescale
-	}
-	stbl := audioTrak.Mdia.Minf.Stbl
-	if stbl.Stsz == nil || stbl.Stsc == nil || (stbl.Stco == nil && stbl.Co64 == nil) {
-		return errors.New("local M4A missing sample table")
-	}
-	totalSamples := int(stbl.Stsz.SampleNumber)
-	startSample := 1 // 1-based in mp4ff
-	if startSec > 0 && stbl.Stts != nil {
-		targetTick := uint64(math.Round(startSec * float64(timescale)))
-		if nr, err := stbl.Stts.GetSampleNrAtTime(targetTick); err == nil && nr > 0 {
-			startSample = int(nr)
-		}
-	}
-
-	scale := float32(1.0 / math.Ldexp(1, int(params.SampleSize)-1))
-	var pcmScratch [][]float32
-	var pktBuf bytes.Buffer
-	for sampleNr := startSample; sampleNr <= totalSamples; sampleNr++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		for engine.BufferedSec(slot, gen) > pcmBackpressureMaxSec {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pcmBackpressurePoll):
-			}
-		}
-		chunkNr, firstSampleInChunk, err := stbl.Stsc.ChunkNrFromSampleNr(sampleNr)
-		if err != nil {
-			return err
-		}
-		var chunkOff uint64
-		if stbl.Stco != nil {
-			chunkOff = uint64(stbl.Stco.ChunkOffset[chunkNr-1])
-		} else {
-			chunkOff = stbl.Co64.ChunkOffset[chunkNr-1]
-		}
-		off := chunkOff
-		for s := firstSampleInChunk; s < sampleNr; s++ {
-			off += uint64(stbl.Stsz.GetSampleSize(s))
-		}
-		sz := int(stbl.Stsz.GetSampleSize(sampleNr))
-		if sz <= 0 {
-			continue
-		}
-		if _, err := rs.Seek(int64(off), io.SeekStart); err != nil {
-			return err
-		}
-		pktBuf.Reset()
-		pktBuf.Grow(sz)
-		raw := make([]byte, sz)
-		if _, err := io.ReadFull(rs, raw); err != nil {
-			return err
-		}
-		chans, n, err := dec.DecodePacket(raw)
-		if err != nil {
-			return err
-		}
-		if n <= 0 || len(chans) == 0 {
-			continue
-		}
-		outCh := min(len(chans), 2)
-		if len(pcmScratch) != outCh {
-			pcmScratch = make([][]float32, outCh)
-		}
-		for ch := range outCh {
-			if cap(pcmScratch[ch]) < n {
-				pcmScratch[ch] = make([]float32, n)
-			}
-			dst := pcmScratch[ch][:n]
-			for j, v := range chans[ch][:n] {
-				dst[j] = float32(v) * scale
-			}
-			pcmScratch[ch] = dst
-		}
-		if !engine.PushPCMPlanar(slot, gen, pcmScratch, sampleRate) {
-			return context.Canceled
-		}
-	}
-	engine.MarkEOS(slot, gen)
-	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 
+	"amdl/internal/browsernet"
 	"amdl/internal/config"
 	"amdl/internal/logging"
 )
@@ -171,6 +172,9 @@ func (c *CatalogClient) coverTransportAndClient() (*cdnhttp.EdgeTransport, *http
 			cp.Timeout = 0
 			return nil, &cp
 		}
+	}
+	if mrt := browsernet.MediaRoundTripper(); mrt != nil {
+		return nil, &http.Client{Transport: mrt}
 	}
 	if c.artworkEdge != nil {
 		return c.artworkEdge, nil

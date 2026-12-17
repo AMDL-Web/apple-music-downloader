@@ -144,27 +144,6 @@ func (a *App) streamSettings() {
 				{"lossless", locales.PlayerLossless()}, {"hires", locales.PlayerHiRes()},
 			}, func(s *mode.Settings, v string) { s.Stream.Level = v; level.Set(v) })
 		})
-		ui.Show(func() bool { return a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get() }, func() {
-			source := "local"
-			if a.Settings.PreferRemoteSource {
-				source = "direct"
-			}
-			sourceSig := ui.NewSignal(source)
-			settingsRow(locales.PlayerSource(), func() string {
-				if sourceSig.Get() == "direct" {
-					return locales.PlayerSourceDirectHelp()
-				}
-				return locales.PlayerSourceLocalHelp()
-			}, func() {
-				a.playbackChoice("source", locales.PlayerSource(), source, []settingsChoice{
-					{"local", locales.PlayerSourceLocal()},
-					{"direct", locales.PlayerSourceDirect()},
-				}, func(s *mode.Settings, v string) {
-					s.PreferRemoteSource = v == "direct"
-					sourceSig.Set(v)
-				})
-			})
-		})
 		policy := ui.NewSignal(prefs.Policy)
 		settingsRow(locales.PlayerPolicy(), func() string {
 			switch policy.Get() {

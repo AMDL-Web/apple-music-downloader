@@ -101,35 +101,27 @@ func ControlOrDefaultRoundTripper() http.RoundTripper {
 	return sharedCtrl
 }
 
-// MediaRoundTripper returns a browser-optimized media transport that fetches
-// unauthenticated Apple CDN assets directly via CORS fetch() (hardware TLS,
-// zero relay bandwidth) and transparently falls back to the Wisp relay on
-// CORS/network errors. Returns nil when disabled.
+// MediaRoundTripper returns a strict direct-only browser media transport that
+// fetches unauthenticated Apple CDN assets (audio/video/artwork) directly via
+// CORS fetch() (hardware TLS, zero relay bandwidth). It never falls back to the
+// Wisp control-plane relay. Returns nil when disabled.
 func MediaRoundTripper() http.RoundTripper {
 	if !Enabled() {
 		return nil
 	}
-	return &browserMediaRT{fallback: ControlOrDefaultRoundTripper()}
+	return &browserMediaRT{}
 }
 
-type browserMediaRT struct {
-	fallback http.RoundTripper
-}
+type browserMediaRT struct{}
 
 func (rt *browserMediaRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, errors.New("browsernet: nil request")
 	}
-	if canDirectCORSFetch(req) {
-		resp, err := directBrowserFetch(req)
-		if err == nil {
-			return resp, nil
-		}
-		if req.Context().Err() != nil {
-			return nil, req.Context().Err()
-		}
+	if !canDirectCORSFetch(req) {
+		return nil, fmt.Errorf("browsernet: direct media fetch refuses authenticated or non-GET/HEAD request (%s %s)", req.Method, req.URL.Redacted())
 	}
-	return rt.fallback.RoundTrip(req)
+	return directBrowserFetch(req)
 }
 
 func canDirectCORSFetch(req *http.Request) bool {

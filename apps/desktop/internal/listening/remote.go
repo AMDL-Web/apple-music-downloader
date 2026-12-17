@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -28,19 +27,18 @@ import (
 )
 
 type remoteBinding struct {
-	client       *client.Client
-	ctx          context.Context
-	cancel       context.CancelFunc
-	users        sync.WaitGroup
-	directHTTP   *http.Client
-	preferRemote atomic.Bool
+	client     *client.Client
+	ctx        context.Context
+	cancel     context.CancelFunc
+	users      sync.WaitGroup
+	directHTTP *http.Client
 }
 
 // AttachRemote binds Library to a remote amdl serve HTTP API so native desktop
 // Remote Mode (and shared local backend mode) can use the full native
-// amdl-player add-on. The remote server acts strictly as control plane
-// (manifest + FairPlay keys + local files); online audio bytes are fetched
-// directly from Apple CDN and decrypted locally in-process.
+// amdl-player add-on. The remote server acts strictly as a stateless control
+// plane (manifest + FairPlay keys); audio bytes are always fetched directly
+// from Apple CDN and decrypted locally in-process.
 func (l *Library) AttachRemote(c *client.Client) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	rb := &remoteBinding{
@@ -62,20 +60,6 @@ func (l *Library) AttachRemote(c *client.Client) func() {
 		l.mu.Unlock()
 		cancel()
 		rb.users.Wait()
-	}
-}
-
-// SetPreferRemote updates whether remote playback tries direct Apple CDN
-// streaming before server-side downloaded files.
-func (l *Library) SetPreferRemote(prefer bool) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	rb := l.remote
-	l.mu.Unlock()
-	if rb != nil {
-		rb.preferRemote.Store(prefer)
 	}
 }
 
@@ -143,14 +127,11 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 		}
 		allowed[id] = true
 	}
-	rb.preferRemote.Store(start.PreferRemoteSource)
-
 	p := &remoteBridge{
-		log:          l.Log,
-		allowed:      allowed,
-		client:       rb.client,
-		directHTTP:   rb.directHTTP,
-		preferRemote: &rb.preferRemote,
+		log:        l.Log,
+		allowed:    allowed,
+		client:     rb.client,
+		directHTTP: rb.directHTTP,
 	}
 	base, closeBridge, err := p.listen(ctx)
 	if err != nil {
@@ -159,7 +140,7 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	defer closeBridge()
 
 	start.Base = base
-	start.Scope = "remote:" + rb.client.PlayerStreamURL("/")
+	start.Scope = "remote:" + strings.TrimRight(rb.client.BaseURL(), "/") + "/"
 	start.Files = nil
 	start.FileBitrates = nil
 
@@ -285,12 +266,11 @@ func followRemoteLyrics(ctx context.Context, workers *sync.WaitGroup, c *client.
 // manifests from remote amdl serve into direct Apple CDN fetches decrypted
 // locally with amcore-hiro-go/mp4 + fairplay.
 type remoteBridge struct {
-	log          *slog.Logger
-	allowed      map[string]bool
-	client       *client.Client
-	directHTTP   *http.Client
-	preferRemote *atomic.Bool
-	streams      sync.Map // streamKey -> client.PlayerResolveResponse
+	log        *slog.Logger
+	allowed    map[string]bool
+	client     *client.Client
+	directHTTP *http.Client
+	streams    sync.Map // streamKey -> client.PlayerResolveResponse
 }
 
 func (p *remoteBridge) listen(ctx context.Context) (string, func(), error) {
@@ -325,13 +305,12 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 	stPref := playeripc.ReadStream(r.URL.Query())
 	key := streamKey{id, stPref}
 	req := client.PlayerResolveRequest{
-		SongID:       id,
-		Level:        stPref.Level,
-		Policy:       stPref.Policy,
-		Atmos:        stPref.Atmos,
-		PreferRemote: p.preferRemote != nil && p.preferRemote.Load(),
-		Ahead:        r.URL.Query().Has("ahead"),
-		Refresh:      r.URL.Query().Has("refresh"),
+		SongID:  id,
+		Level:   stPref.Level,
+		Policy:  stPref.Policy,
+		Atmos:   stPref.Atmos,
+		Ahead:   r.URL.Query().Has("ahead"),
+		Refresh: r.URL.Query().Has("refresh"),
 	}
 	res, err := p.client.ResolvePlayer(r.Context(), req)
 	if err != nil {
@@ -348,24 +327,15 @@ func (p *remoteBridge) resolve(w http.ResponseWriter, r *http.Request) {
 
 	// Probe Apple loudness directly from Apple CDN init bytes for native Sound Check.
 	var loudness *ammp4.Loudness
-	if res.HasLoudness {
-		loudness = &ammp4.Loudness{
-			LKFS: ammp4.SoundCheckTargetLKFS - res.LoudnessGainDB,
-			Peak: res.LoudnessPeak,
-		}
-	} else if res.Mode == "direct" && res.MediaURL != "" {
+	if res.MediaURL != "" {
 		if l, ok := p.probeDirectLoudness(r.Context(), res); ok {
 			loudness = &l
 		}
 	}
 
 	p.streams.Store(key, res)
-	streamType := "m4a"
-	if strings.EqualFold(res.Codec, "flac") || strings.EqualFold(res.ContentType, "audio/flac") {
-		streamType = "flac"
-	}
 	meta := playback.Stream{
-		Type:             streamType,
+		Type:             "m4a",
 		Codec:            res.Codec,
 		SampleRate:       res.SampleRate,
 		BitDepth:         res.BitDepth,
@@ -393,7 +363,7 @@ func (p *remoteBridge) probeDirectLoudness(ctx context.Context, res client.Playe
 		start = res.InitRange.Offset
 	}
 	rng := fmt.Sprintf("bytes=%d-%d", start, end)
-	resp, err := p.openUpstream(probeCtx, res.MediaURL, rng, res.ProxyURL)
+	resp, err := p.openUpstream(probeCtx, res.MediaURL, rng)
 	if err != nil {
 		return ammp4.Loudness{}, false
 	}
@@ -408,31 +378,23 @@ func (p *remoteBridge) probeDirectLoudness(ctx context.Context, res client.Playe
 	return ammp4.ReadLoudness(head)
 }
 
-func (p *remoteBridge) openUpstream(ctx context.Context, targetURL, rangeHeader, proxyPath string) (*http.Response, error) {
-	doGet := func(rawURL string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		if rangeHeader != "" {
-			req.Header.Set("Range", rangeHeader)
-		}
-		return p.directHTTP.Do(req)
-	}
-	resp, err := doGet(targetURL)
-	if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return resp, nil
-	}
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-	if ctx.Err() != nil || proxyPath == "" {
-		if err == nil {
-			err = fmt.Errorf("upstream http %d", resp.StatusCode)
-		}
+func (p *remoteBridge) openUpstream(ctx context.Context, targetURL, rangeHeader string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
 		return nil, err
 	}
-	return doGet(p.client.PlayerProxyURL(proxyPath, targetURL))
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := p.directHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("upstream http %d", resp.StatusCode)
+	}
+	return resp, nil
 }
 
 func (p *remoteBridge) audio(w http.ResponseWriter, r *http.Request) {
@@ -444,12 +406,6 @@ func (p *remoteBridge) audio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := value.(client.PlayerResolveResponse)
-
-	// Local downloaded file on remote server: stream directly with Range support.
-	if res.Mode != "direct" {
-		p.streamRemoteLocal(w, r, res)
-		return
-	}
 
 	// Direct Apple CDN stream: fetch encrypted fMP4 directly on this desktop's
 	// network and decrypt locally in-process using the FairPlay Key/IV from the
@@ -469,12 +425,11 @@ func (p *remoteBridge) audio(w http.ResponseWriter, r *http.Request) {
 	keyOf := func(desc int, fresh bool) (ammp4.SampleDecrypter, error) {
 		if fresh {
 			refreshed, rerr := p.client.ResolvePlayer(r.Context(), client.PlayerResolveRequest{
-				SongID:       id,
-				Level:        stPref.Level,
-				Policy:       stPref.Policy,
-				Atmos:        stPref.Atmos,
-				PreferRemote: true,
-				Refresh:      true,
+				SongID:  id,
+				Level:   stPref.Level,
+				Policy:  stPref.Policy,
+				Atmos:   stPref.Atmos,
+				Refresh: true,
 			})
 			if rerr != nil {
 				return nil, rerr
@@ -538,19 +493,19 @@ func (p *remoteBridge) openDirectEncryptedReader(ctx context.Context, res client
 		}
 	}
 	if singleFile {
-		resp, err := p.openUpstream(ctx, res.MediaURL, "", res.ProxyURL)
+		resp, err := p.openUpstream(ctx, res.MediaURL, "")
 		if err != nil {
 			return nil, func() {}, err
 		}
 		return resp.Body, func() { _ = resp.Body.Close() }, nil
 	}
 
-	// Multi-URI HLS playlist fallback: concatenate init + each segment sequentially.
+	// Multi-URI HLS playlist: concatenate init + each segment sequentially.
 	pr, pw := io.Pipe()
 	go func() {
 		defer pw.Close()
 		fetchPart := func(u, rng string) error {
-			resp, err := p.openUpstream(ctx, u, rng, res.ProxyURL)
+			resp, err := p.openUpstream(ctx, u, rng)
 			if err != nil {
 				return err
 			}
@@ -584,35 +539,4 @@ func (p *remoteBridge) openDirectEncryptedReader(ctx context.Context, res client
 		}
 	}()
 	return pr, func() { _ = pr.Close() }, nil
-}
-
-func (p *remoteBridge) streamRemoteLocal(w http.ResponseWriter, r *http.Request, res client.PlayerResolveResponse) {
-	u := p.client.PlayerStreamURL(res.StreamURL)
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u, nil)
-	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
-		return
-	}
-	for _, k := range []string{"Range", "If-Range"} {
-		if v := r.Header.Get(k); v != "" {
-			req.Header.Set(k, v)
-		}
-	}
-	resp, err := p.directHTTP.Do(req)
-	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"} {
-		if v := resp.Header.Get(k); v != "" {
-			w.Header().Set(k, v)
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
-		if _, err := io.Copy(audioWriter{w}, resp.Body); err != nil {
-			panic(http.ErrAbortHandler)
-		}
-	}
 }

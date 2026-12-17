@@ -79,7 +79,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/capability` | the one table of client capabilities (CLI command, MCP tool, safety) and the operations parsed from the embedded spec | hold behaviour; a capability without an operation runs in its client |
 | `internal/demo` | a made-up backend held in memory behind an `http.RoundTripper`, for the products' browser demos | open a port or reach anything outside the process |
 | `internal/local` | the backend run inside a client's process (the desktop app, `amdl --server embedded`): its directories, its config, and the runtime file that lets a second client find it, and the lock that keeps one backend per data directory | |
-| `internal/webplayer` | thin playback control plane for remote desktop and browser WASM clients: local ALAC/FLAC/AAC probing & Range serving, Apple HLS manifest + FairPlay key resolution for direct client CDN playback, allowlisted fallback proxy, lyrics, credits, motion artwork, and opt-in listening history | relay online audio bytes on the normal path |
+| `internal/webplayer` | stateless playback control plane for remote desktop and browser WASM clients: Apple HLS manifest + FairPlay key resolution for direct client-to-CDN playback, lyrics, credits, motion artwork, and opt-in listening history | serve or relay audio bytes |
 
 ### 2.1 Native Apple Music engine and decryption
 

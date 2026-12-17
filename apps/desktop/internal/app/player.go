@@ -76,7 +76,6 @@ func (a *App) attachRemotePlayer(c *client.Client, showSourceChoice bool) {
 	}
 	lib := &listening.Library{Log: a.log}
 	a.player.detachRemote = lib.AttachRemote(c)
-	lib.SetPreferRemote(a.settings.PreferRemoteSource)
 	a.player.library = lib
 	a.view.Player.RemoteSource.Set(showSourceChoice)
 	a.view.Player.Available.Set(true)

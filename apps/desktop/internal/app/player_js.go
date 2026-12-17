@@ -5,8 +5,6 @@ package app
 import (
 	"context"
 	"errors"
-	"strings"
-	"syscall/js"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
@@ -33,7 +31,6 @@ type playerHost struct {
 	session           *webSession
 	off               func()
 	deviceUnavailable bool
-	blobURLs          [2]string
 	historyCancel     context.CancelFunc
 	historyCh         chan webActivityItem
 }
@@ -42,7 +39,6 @@ type prefetchedTrack struct {
 	displayIndex int
 	songID       string
 	stream       playeripc.Stream
-	preferRemote bool
 	res          client.PlayerResolveResponse
 }
 
@@ -56,6 +52,9 @@ type webSession struct {
 	activeSlot      int
 	activeGen       uint64
 	activeMeta      client.PlayerResolveResponse
+	loudnessGainDB  float64
+	loudnessPeak    float64
+	hasLoudness     bool
 	activeLoaded    bool
 	loading         bool
 	playing         bool
@@ -158,7 +157,6 @@ func (a *App) stopPlayback() {
 	if a.player.engine != nil {
 		a.player.engine.StopAll()
 	}
-	a.revokeAllPlayerBlobURLs()
 	if a.player.off != nil {
 		a.player.off()
 		a.player.off = nil
@@ -292,13 +290,6 @@ func (a *App) currentTrack(s *webSession) (listening.Track, bool) {
 	return s.queue[occ], true
 }
 
-func (a *App) usesPCMPipeline(res client.PlayerResolveResponse) bool {
-	if res.Mode == "direct" {
-		return true
-	}
-	return strings.EqualFold(res.Codec, "alac") && !a.player.engine.SupportsALAC()
-}
-
 func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh bool) {
 	if s == nil || a.player.session != s || a.quitting {
 		return
@@ -327,6 +318,9 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	s.displayIndex = displayIndex
 	s.activeLoaded = false
 	s.activeMeta = client.PlayerResolveResponse{}
+	s.loudnessGainDB = 0
+	s.loudnessPeak = 0
+	s.hasLoudness = false
 	s.loading = true
 	s.playing = false
 	s.ended = false
@@ -341,8 +335,7 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	if !refresh && s.prefetch != nil &&
 		s.prefetch.displayIndex == displayIndex &&
 		s.prefetch.songID == track.ID &&
-		s.prefetch.stream == streamPref &&
-		s.prefetch.preferRemote == prefs.PreferRemoteSource {
+		s.prefetch.stream == streamPref {
 		pre := s.prefetch
 		s.prefetch = nil
 		a.activateResolved(s, pre.res, 0, autoplay)
@@ -366,12 +359,11 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	tctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
 	s.trackCancel = cancel
 	req := client.PlayerResolveRequest{
-		SongID:       track.ID,
-		Level:        streamPref.Level,
-		Policy:       streamPref.Policy,
-		Atmos:        streamPref.Atmos,
-		PreferRemote: prefs.PreferRemoteSource,
-		Refresh:      refresh,
+		SongID:  track.ID,
+		Level:   streamPref.Level,
+		Policy:  streamPref.Policy,
+		Atmos:   streamPref.Atmos,
+		Refresh: refresh,
 	}
 	go func() {
 		defer cancel()
@@ -397,38 +389,6 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	}()
 }
 
-func isInProcClient(c *client.Client) bool {
-	return c != nil && strings.HasPrefix(c.BaseURL(), "http://amdl.browser")
-}
-
-func (a *App) setPlayerBlobURL(slot int, url string) {
-	if slot < 0 || slot >= len(a.player.blobURLs) {
-		return
-	}
-	if old := a.player.blobURLs[slot]; old != "" {
-		js.Global().Get("URL").Call("revokeObjectURL", old)
-	}
-	a.player.blobURLs[slot] = url
-}
-
-func (a *App) revokeAllPlayerBlobURLs() {
-	for i := range a.player.blobURLs {
-		a.setPlayerBlobURL(i, "")
-	}
-}
-
-func createBrowserBlobURL(data []byte, contentType string) string {
-	u8 := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(u8, data)
-	parts := js.Global().Get("Array").New(u8)
-	opts := js.Global().Get("Object").New()
-	if contentType != "" {
-		opts.Set("type", contentType)
-	}
-	blob := js.Global().Get("Blob").New(parts, opts)
-	return js.Global().Get("URL").Call("createObjectURL", blob).String()
-}
-
 func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, startSec float64, autoplay bool) {
 	c := a.store.Client()
 	if c == nil || a.player.engine == nil {
@@ -443,65 +403,14 @@ func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, 
 	s.loading = true
 	s.ended = false
 	s.failure = ""
-	gain := soundCheckLinearGain(res.LoudnessGainDB, res.LoudnessPeak, res.HasLoudness, a.settings.SoundCheck)
+	gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
 
-	if a.usesPCMPipeline(res) {
-		slot := s.activeSlot
-		gen := a.player.engine.BeginPCM(slot, startSec, a.playerVolume(), gain, autoplay)
-		s.activeGen = gen
-		streamCtx, cancel := context.WithCancel(s.ctx)
-		s.streamCancel = cancel
-		a.launchPCMStream(s, streamCtx, slot, gen, res, startSec)
-		a.pushWebPlayerStatus(false)
-		return
-	}
-
-	if isInProcClient(c) {
-		slot := s.activeSlot
-		streamCtx, cancel := context.WithCancel(s.ctx)
-		s.streamCancel = cancel
-		vol := a.playerVolume()
-		go func() {
-			data, _, ct, err := c.FetchPlayerBytes(streamCtx, res.StreamURL, "")
-			if err != nil {
-				if streamCtx.Err() == nil {
-					a.postNoSync(func() {
-						if a.player.session != s || s.activeSlot != slot || a.quitting {
-							return
-						}
-						s.loading = false
-						s.playing = false
-						s.failure = "play"
-						a.pushWebPlayerStatus(false)
-					})
-				}
-				return
-			}
-			if ct == "" {
-				ct = res.ContentType
-			}
-			a.postNoSync(func() {
-				if a.player.session != s || s.activeSlot != slot || streamCtx.Err() != nil || a.quitting {
-					return
-				}
-				blobURL := createBrowserBlobURL(data, ct)
-				a.setPlayerBlobURL(slot, blobURL)
-				s.activeGen = a.player.engine.Load(slot, blobURL, vol, gain, autoplay)
-				if startSec > 0 {
-					a.player.engine.SeekMedia(slot, startSec)
-				}
-				a.pushWebPlayerStatus(false)
-			})
-		}()
-		a.pushWebPlayerStatus(false)
-		return
-	}
-
-	u := c.PlayerStreamURL(res.StreamURL)
-	s.activeGen = a.player.engine.Load(s.activeSlot, u, a.playerVolume(), gain, autoplay)
-	if startSec > 0 {
-		a.player.engine.SeekMedia(s.activeSlot, startSec)
-	}
+	slot := s.activeSlot
+	gen := a.player.engine.BeginPCM(slot, startSec, a.playerVolume(), gain, autoplay)
+	s.activeGen = gen
+	streamCtx, cancel := context.WithCancel(s.ctx)
+	s.streamCancel = cancel
+	a.launchPCMStream(s, streamCtx, slot, gen, res, startSec)
 	a.pushWebPlayerStatus(false)
 }
 
@@ -517,57 +426,33 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 	}
 	prefs := a.settings.AudioPreferences.Normalized()
 	go func() {
-		var err error
-		if res.Mode == "direct" {
-			var fallbackFetch fallbackBytesFetcher
-			if res.ProxyURL != "" {
-				if isInProcClient(c) {
-					fallbackFetch = func(fctx context.Context, targetURL, rangeHeader string) ([]byte, error) {
-						data, _, _, ferr := c.FetchPlayerBytes(fctx, c.PlayerProxyURL(res.ProxyURL, targetURL), rangeHeader)
-						return data, ferr
+		err := streamDirectTrack(ctx, engine, slot, gen, res, startSec, directStreamCallbacks{
+			onLoudness: func(gainDB, peak float64) {
+				a.postNoSync(func() {
+					if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
+						return
 					}
-				} else {
-					fallbackFetch = func(fctx context.Context, targetURL, rangeHeader string) ([]byte, error) {
-						return doSingleFetch(fctx, c.PlayerProxyURL(res.ProxyURL, targetURL), rangeHeader, false)
-					}
+					s.loudnessGainDB = gainDB
+					s.loudnessPeak = peak
+					s.hasLoudness = true
+					g := soundCheckLinearGain(gainDB, peak, true, a.settings.SoundCheck)
+					engine.SetGain(slot, a.playerVolume(), g)
+				})
+			},
+			onRefreshKeys: func(rctx context.Context) ([]client.PlayerKeyMaterial, error) {
+				freshRes, rerr := c.ResolvePlayer(rctx, client.PlayerResolveRequest{
+					SongID:  songID,
+					Level:   prefs.Stream.Level,
+					Policy:  prefs.Stream.Policy,
+					Atmos:   prefs.Stream.Atmos,
+					Refresh: true,
+				})
+				if rerr != nil {
+					return nil, rerr
 				}
-			}
-			err = streamDirectTrack(ctx, engine, slot, gen, res, fallbackFetch, startSec, directStreamCallbacks{
-				onLoudness: func(gainDB, peak float64) {
-					a.postNoSync(func() {
-						if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
-							return
-						}
-						s.activeMeta.LoudnessGainDB = gainDB
-						s.activeMeta.LoudnessPeak = peak
-						s.activeMeta.HasLoudness = true
-						g := soundCheckLinearGain(gainDB, peak, true, a.settings.SoundCheck)
-						engine.SetGain(slot, a.playerVolume(), g)
-					})
-				},
-				onRefreshKeys: func(rctx context.Context) ([]client.PlayerKeyMaterial, error) {
-					freshRes, rerr := c.ResolvePlayer(rctx, client.PlayerResolveRequest{
-						SongID:       songID,
-						Level:        prefs.Stream.Level,
-						Policy:       prefs.Stream.Policy,
-						Atmos:        prefs.Stream.Atmos,
-						PreferRemote: true,
-						Refresh:      true,
-					})
-					if rerr != nil {
-						return nil, rerr
-					}
-					return freshRes.Keys, nil
-				},
-			})
-		} else {
-			if isInProcClient(c) {
-				err = streamLocalALACWithFetcher(ctx, engine, slot, gen, res.StreamURL, startSec, c.FetchPlayerBytes)
-			} else {
-				audioURL := c.PlayerStreamURL(res.StreamURL)
-				err = streamLocalALAC(ctx, engine, slot, gen, audioURL, startSec)
-			}
-		}
+				return freshRes.Keys, nil
+			},
+		})
 		if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			a.postNoSync(func() {
 				if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
@@ -633,8 +518,7 @@ func (a *App) schedulePrefetch(s *webSession) {
 	if s.prefetch != nil &&
 		s.prefetch.displayIndex == nextDisplay &&
 		s.prefetch.songID == nextTrack.ID &&
-		s.prefetch.stream == streamPref &&
-		s.prefetch.preferRemote == prefs.PreferRemoteSource {
+		s.prefetch.stream == streamPref {
 		return
 	}
 	c := a.store.Client()
@@ -646,12 +530,11 @@ func (a *App) schedulePrefetch(s *webSession) {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	s.prefetchCancel = cancel
 	req := client.PlayerResolveRequest{
-		SongID:       nextTrack.ID,
-		Level:        streamPref.Level,
-		Policy:       streamPref.Policy,
-		Atmos:        streamPref.Atmos,
-		PreferRemote: prefs.PreferRemoteSource,
-		Ahead:        true,
+		SongID: nextTrack.ID,
+		Level:  streamPref.Level,
+		Policy: streamPref.Policy,
+		Atmos:  streamPref.Atmos,
+		Ahead:  true,
 	}
 	go func() {
 		defer cancel()
@@ -667,7 +550,6 @@ func (a *App) schedulePrefetch(s *webSession) {
 				displayIndex: nextDisplay,
 				songID:       nextTrack.ID,
 				stream:       streamPref,
-				preferRemote: prefs.PreferRemoteSource,
 				res:          res,
 			}
 		})
@@ -706,21 +588,15 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 	s.prefetch = nil
 	s.crossfading = true
 
-	gain := soundCheckLinearGain(pre.res.LoudnessGainDB, pre.res.LoudnessPeak, pre.res.HasLoudness, a.settings.SoundCheck)
+	gain := soundCheckLinearGain(0, 0, false, a.settings.SoundCheck)
 	if s.streamCancel != nil {
 		s.streamCancel()
 		s.streamCancel = nil
 	}
-	var toGen uint64
-	if a.usesPCMPipeline(pre.res) {
-		toGen = a.player.engine.BeginPCM(toSlot, 0, 0, gain, false)
-		streamCtx, cancel := context.WithCancel(s.ctx)
-		s.streamCancel = cancel
-		a.launchPCMStream(s, streamCtx, toSlot, toGen, pre.res, 0)
-	} else {
-		u := c.PlayerStreamURL(pre.res.StreamURL)
-		toGen = a.player.engine.Load(toSlot, u, 0, gain, false)
-	}
+	toGen := a.player.engine.BeginPCM(toSlot, 0, 0, gain, false)
+	streamCtx, cancel := context.WithCancel(s.ctx)
+	s.streamCancel = cancel
+	a.launchPCMStream(s, streamCtx, toSlot, toGen, pre.res, 0)
 
 	fadeSec := remaining
 	a.player.engine.Crossfade(fromSlot, toSlot, fadeSec, a.playerVolume(), gain)
@@ -730,6 +606,9 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 	s.activeSlot = toSlot
 	s.activeGen = toGen
 	s.activeMeta = pre.res
+	s.loudnessGainDB = 0
+	s.loudnessPeak = 0
+	s.hasLoudness = false
 	s.activeLoaded = true
 	s.loading = false
 	s.playing = true
@@ -832,7 +711,7 @@ func (a *App) sendPlayer(action string, value float64) {
 		a.player.hasInitialVolume = true
 		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, v))
 		if s := a.player.session; s != nil && a.player.engine != nil {
-			gain := soundCheckLinearGain(s.activeMeta.LoudnessGainDB, s.activeMeta.LoudnessPeak, s.activeMeta.HasLoudness, a.settings.SoundCheck)
+			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, v, gain)
 			a.pushWebPlayerStatus(false)
 		}
@@ -908,10 +787,8 @@ func (a *App) seekSession(s *webSession, targetSec float64) {
 		targetSec = 0
 	}
 	fromPos := time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
-	if s.activeLoaded && a.usesPCMPipeline(s.activeMeta) {
+	if s.activeLoaded {
 		a.activateResolved(s, s.activeMeta, targetSec, s.wantPlaying)
-	} else {
-		a.player.engine.SeekMedia(s.activeSlot, targetSec)
 	}
 	if tr, ok := a.currentTrack(s); ok {
 		a.recordHistorySeek(s, tr, fromPos, time.Duration(targetSec*float64(time.Second)))
@@ -944,10 +821,10 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 	}
 	if s := a.player.session; s != nil {
 		if a.player.engine != nil && s.activeLoaded {
-			gain := soundCheckLinearGain(s.activeMeta.LoudnessGainDB, s.activeMeta.LoudnessPeak, s.activeMeta.HasLoudness, prefs.SoundCheck)
+			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, prefs.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, a.playerVolume(), gain)
 		}
-		if s.prefetch != nil && (s.prefetch.stream != prefs.Stream || s.prefetch.preferRemote != prefs.PreferRemoteSource) {
+		if s.prefetch != nil && s.prefetch.stream != prefs.Stream {
 			s.prefetch = nil
 			a.schedulePrefetch(s)
 		}
@@ -1060,7 +937,7 @@ func (a *App) pushWebPlayerStatus(includeOrder bool) {
 		Volume:            a.playerVolume(),
 		Shuffle:           s.order.Shuffle,
 		Repeat:            s.order.Repeat,
-		Local:             s.activeMeta.Local,
+		Local:             false,
 		Codec:             s.activeMeta.Codec,
 		DeviceUnavailable: a.player.deviceUnavailable,
 		Signal: playeripc.Signal{

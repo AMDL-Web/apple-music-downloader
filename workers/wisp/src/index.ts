@@ -20,7 +20,7 @@ const CLOSE_UNREACHABLE = 0x42;
 const CLOSE_TIMEOUT = 0x43;
 const CLOSE_BLOCKED = 0x47;
 
-const ALLOWED_SUFFIXES = [".apple.com", ".mzstatic.com"];
+const ALLOWED_SUFFIXES = [".apple.com"];
 const ALLOWED_PATHS = new Set(["/", "/wisp", "/wisp/"]);
 
 function isAllowed(host: string, port: number): boolean {

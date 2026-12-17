@@ -11,11 +11,10 @@ import (
 	"amdl/internal/webplayer"
 )
 
-// PlayerService backs the /api/v1/player/* control-plane routes for Wasm and remote desktop playback.
+// PlayerService backs the /api/v1/player/* stateless control-plane routes for
+// Wasm and remote desktop playback.
 type PlayerService interface {
 	Resolve(ctx context.Context, req webplayer.ResolveRequest) (webplayer.ResolveResult, error)
-	ServeAudio(w http.ResponseWriter, r *http.Request, token string)
-	ServeProxy(w http.ResponseWriter, r *http.Request, token string)
 	Lyrics(ctx context.Context, songID, language string) ([]lyrics.ResolvedLine, error)
 	SongCredits(ctx context.Context, storefront, songID string) (webplayer.SongCredits, error)
 	SongMotion(ctx context.Context, storefront, songID string) (string, error)
@@ -67,30 +66,6 @@ func (s *Server) resolvePlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) playerAudio(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	token := strings.TrimSpace(r.PathValue("token"))
-	if token == "" {
-		writeError(w, http.StatusNotFound, CodeResourceNotFound, "audio stream not found")
-		return
-	}
-	s.player.ServeAudio(w, r, token)
-}
-
-func (s *Server) playerProxy(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlayer(w) {
-		return
-	}
-	token := strings.TrimSpace(r.PathValue("token"))
-	if token == "" {
-		writeError(w, http.StatusNotFound, CodeResourceNotFound, "audio stream not found")
-		return
-	}
-	s.player.ServeProxy(w, r, token)
 }
 
 func (s *Server) playerLyrics(w http.ResponseWriter, r *http.Request) {

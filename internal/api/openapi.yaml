@@ -170,84 +170,6 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
-  /api/v1/player/audio/{token}:
-    get:
-      tags: [Player]
-      summary: Stream a previously resolved audio token with byte-range support
-      operationId: streamPlayerAudio
-      parameters:
-        - name: token
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Full or progressive audio stream.
-          content:
-            audio/mp4:
-              schema:
-                type: string
-                format: binary
-            audio/flac:
-              schema:
-                type: string
-                format: binary
-        '206':
-          description: Byte-range partial audio stream.
-          content:
-            audio/mp4:
-              schema:
-                type: string
-                format: binary
-            audio/flac:
-              schema:
-                type: string
-                format: binary
-        '404':
-          $ref: '#/components/responses/Error'
-  /api/v1/player/proxy/{token}:
-    get:
-      tags: [Player]
-      summary: Optional fallback proxy for an allowlisted Apple CDN media URL bound to token
-      operationId: proxyPlayerAudio
-      parameters:
-        - name: token
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: url
-          in: query
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Upstream media bytes.
-          content:
-            audio/mp4:
-              schema:
-                type: string
-                format: binary
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        '206':
-          description: Byte-range partial upstream media bytes.
-          content:
-            audio/mp4:
-              schema:
-                type: string
-                format: binary
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
   /api/v1/player/songs/{song_id}/lyrics:
     get:
       tags: [Player]
@@ -10063,8 +9985,6 @@ components:
           type: string
         atmos:
           type: string
-        prefer_remote:
-          type: boolean
         ahead:
           type: boolean
         refresh:
@@ -10108,21 +10028,10 @@ components:
           type: string
     PlayerResolveResponse:
       type: object
-      required: [mode, token, local, codec]
+      required: [codec]
       properties:
-        mode:
-          type: string
-          enum: [local, direct]
-        token:
-          type: string
-        stream_url:
-          type: string
-        proxy_url:
-          type: string
         content_type:
           type: string
-        local:
-          type: boolean
         codec:
           type: string
         bit_depth:
@@ -10140,12 +10049,6 @@ components:
           type: string
         fallback_reason:
           type: string
-        loudness_gain_db:
-          type: number
-        loudness_peak:
-          type: number
-        has_loudness:
-          type: boolean
         media_url:
           type: string
         init_range:
