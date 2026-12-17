@@ -1018,3 +1018,47 @@ func TestLibraryCapsuleSwitchUsesSharedStageMotion(t *testing.T) {
 		t.Errorf("StaticEffects diagnostics: %v", st)
 	}
 }
+
+// A screen of covers must be ready on the first frame. Tabs and the
+// screen reader should reach the rows just past it on the next one.
+func TestAppleGridShowsItsVisibleRowsBeforePreparingTheNext(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	_, tt, _ := bulkApp(t, 80, 1280)
+	first := builtAlbums(tt)
+	tt.Frame()
+	next := builtAlbums(tt)
+	if first < 10 || first >= next {
+		t.Errorf("grid built %d tiles to show the viewport and %d after preparing the following rows", first, next)
+	}
+}
+
+// A 160 DIP grid card fits a 256 px cover on an ordinary display. Asking
+// for the 384 px version there more than doubles the decoded working set.
+// Re-evaluate on both display changes and zoom without remounting the card.
+func TestBrowserTileTracksDisplayAndZoom(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := &App{BrowserConsole: true}
+	var bucket int
+	tt := stillTester(func() {
+		c := ui.Current()
+		ui.Effect(func() {
+			_, bucket = artKey("https://example.org/{w}x{h}.{f}", a.tileArtPixels(c, 160))
+		})
+	}, 320, 240)
+	check := func(want int) {
+		t.Helper()
+		if bucket != want {
+			t.Fatalf("cover request is %d px, want %d", bucket, want)
+		}
+	}
+	tt.SetScale(1)
+	check(256)
+	tt.SetScale(2)
+	check(384)
+	tt.SetZoom(.75)
+	check(256)
+	tt.SetZoom(1)
+	check(384)
+}

@@ -208,12 +208,25 @@ func (l *Library) AppleSyncing() bool {
 	return st != nil && st.Current != nil
 }
 
+// rememberApple retains the published slice for this account and kind.
+// A switch cancels pagination. The next visit can still mount the visible
+// covers before the replacement read returns.
+func (l *Library) rememberApple(key string, page client.AppleLibraryPage) {
+	if l.appleRead == nil {
+		l.appleRead = make(map[string]client.AppleLibraryPage)
+	}
+	l.appleRead[key] = page
+}
+
 // showApple shows the shown account's list of the shown kind as it was
 // last read, or nothing while it was never read.
 func (l *Library) showApple() {
 	l.AppleLoadingMore = false
 	if page, ok := l.appleRead[l.AppleAccount+"\x00"+l.AppleKind]; ok {
 		l.Apple, l.AppleStatus, l.AppleErr = page, SearchReady, ""
+		if n := len(page.Items); n > 0 && n < min(page.Total, applePage*applePages) {
+			l.AppleStatus = SearchLoading
+		}
 		return
 	}
 	l.Apple, l.AppleStatus = client.AppleLibraryPage{}, SearchIdle
@@ -732,9 +745,9 @@ func (l *Library) readApple(s *Store, gen int) {
 	l.cancelRead = cancel
 	l.appleReading = true
 	l.inFlightSongMarks = nil
-	l.AppleLoadingMore = false
 	l.AppleReadSince = s.now()
 	if l.AppleStatus != SearchReady {
+		l.AppleLoadingMore = len(l.Apple.Items) > 0 && len(l.Apple.Items) < l.Apple.Total
 		l.AppleStatus, l.AppleErr = SearchLoading, ""
 	}
 	s.markDirty(DirtyLibrary)
@@ -754,6 +767,7 @@ func (l *Library) readApple(s *Store, gen int) {
 					s.mergeInFlightSongMarks(part.Items)
 				}
 				l.Apple = part
+				l.rememberApple(id+"\x00"+kind, part)
 				l.AppleErr = ""
 				l.AppleLoadingMore = len(part.Items) < part.Total
 				if !l.AppleLoadingMore {
@@ -858,10 +872,7 @@ func (l *Library) readApple(s *Store, gen int) {
 			l.AppleStatus, l.AppleErr, l.Apple = SearchReady, "", page
 			s.markDirty(DirtyLibrary)
 			key := account + "\x00" + kind
-			if l.appleRead == nil {
-				l.appleRead = map[string]client.AppleLibraryPage{}
-			}
-			l.appleRead[key] = page
+			l.rememberApple(key, page)
 			if l.appleSyncedCount == nil {
 				l.appleSyncedCount = map[string]int{}
 			}

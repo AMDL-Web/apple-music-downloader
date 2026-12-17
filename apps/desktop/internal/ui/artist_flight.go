@@ -711,7 +711,12 @@ func (a *App) artistFlyDest(el ui.Element) {
 
 func (a *App) artistAvatarFallback(h client.SearchHit) ui.ImageSource {
 	if a.artistFly.srcPx > 0 {
-		return a.peekArt(h.ArtworkURL, a.artistFly.srcPx)
+		if src := a.peekArt(h.ArtworkURL, a.artistFly.srcPx); src != nil {
+			return src
+		}
+		// A zoom or display change can move the tile to another bucket
+		// while the artist is open.
+		return a.Art.Preview(h.ArtworkURL)
 	}
 	return nil
 }

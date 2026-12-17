@@ -902,7 +902,17 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
 					}
 				}
 			})
-		}).EstimatedRowHeight(appleGridEstimatedRowHeight(ui.Untrack(a.pageWidth)))
+		}).EstimatedRowHeight(appleGridEstimatedRowHeight(ui.Untrack(a.pageWidth))).Overscan(0)
+		// Two off-screen rows can be another ten covers and twenty
+		// labels. Prepare them for Tab and screen readers as soon as
+		// the first viewport has painted, even if nobody scrolls.
+		prepared := false
+		ui.AfterFrame(func() {
+			if !prepared {
+				prepared = true
+				list.Overscan(2)
+			}
+		})
 		list.OnWidth(func(w float32) {
 			list.EstimatedRowHeight(appleGridEstimatedRowHeight(w))
 		})
@@ -957,6 +967,7 @@ func appleTileMeta(kind string, it domain.AppleLibraryItem) (name, sub string) {
 // tracks, its title on up to two lines, its artist or curator, and its one
 // control in the cover's corner (appleControl).
 func (a *App) appleTile(kind string, it domain.AppleLibraryItem, size float32) {
+	c := ui.Current()
 	curItem := a.appleItemReader(it.ID, it)
 	hover := ui.NewSignal(false)
 	ui.Column().Key(it.ID).Style(style.Width(size), style.Gap(10)).Children(func() {
@@ -992,7 +1003,7 @@ func (a *App) appleTile(kind string, it domain.AppleLibraryItem, size float32) {
 					cur := curItem()
 					return widgets.Cover{
 						ArtTemplate: cur.ArtworkURL,
-						ArtPx:       int(2 * size),
+						ArtPx:       a.tileArtPixels(c, size),
 						HoldArt:     a.holdArt,
 						ArtKey:      artKey,
 						Placeholder: adaptiveInk.Track,

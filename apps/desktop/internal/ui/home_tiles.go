@@ -311,6 +311,8 @@ func (a *App) tileGrid(key string, hits func() []client.SearchHit, whole func() 
 func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, enterX float32, withCardMotion bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
+	c := ui.Current()
+	artPixels := func() int { return a.tileArtPixels(c, size()) }
 	radius := float32(radiusCover)
 	if round {
 		radius = radiusFull
@@ -371,7 +373,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 				switch cur.Type {
 				case "artist":
 					a.artistOpenedByKeys = open.FocusVisible()
-					a.openArtist(cur, open.Bounds(), int(2*ui.Untrack(size)))
+					a.openArtist(cur, open.Bounds(), ui.Untrack(artPixels))
 					a.Sync()
 				case "album", "playlist":
 					a.openingFrom("hit:" + hk)
@@ -393,7 +395,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 					sz := size()
 					return widgets.Cover{
 						ArtTemplate: h.ArtworkURL,
-						ArtPx:       int(2 * sz),
+						ArtPx:       a.tileArtPixels(c, sz),
 						HoldArt:     a.holdArt,
 						ArtKey:      artKey,
 						Placeholder: hitPalette(h).Bg,
@@ -404,7 +406,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 					}
 				})
 				if round {
-					a.artistFlySource(cover, from, int(2*ui.Untrack(size)))
+					a.artistFlySource(cover, from, ui.Untrack(artPixels))
 				} else {
 					a.flySourceCover(cover, from, radius, 1, 0, 0, coverBorder)
 				}

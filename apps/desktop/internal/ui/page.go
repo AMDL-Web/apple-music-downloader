@@ -344,6 +344,7 @@ func (a *App) albumScreen(_ float32) {
 					return widgets.Cover{
 						ArtTemplate:  artwork,
 						ArtPx:        512,
+						Image:        a.Art.Preview(artwork),
 						HoldArt:      a.holdArt,
 						ArtKey:       artKey,
 						Placeholder:  a.pagePalette().Bg,
