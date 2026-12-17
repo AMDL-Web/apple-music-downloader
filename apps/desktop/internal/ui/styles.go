@@ -161,7 +161,7 @@ var (
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0),
 	)
 	stTrackRow = style.Of(
-		style.Gap(16), style.Padding(trackPadY, 4), style.Align(style.Center),
+		style.Gap(16), style.Padding(trackPadY, trackPadX), style.Align(style.Center),
 		style.Radius(radiusControl),
 	)
 	stSongCardBase = style.Of(
