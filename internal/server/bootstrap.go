@@ -437,6 +437,16 @@ func bootstrapState(ctx context.Context, opts Options, bootLog *slog.Logger) (*b
 		}
 	}
 
+	// 8b. One-time backfill: existing installs whose saved quality_priority
+	// already includes HLS AAC ("aac") get "aac-classic" appended right after it.
+	backfilledClassicAAC, err := store.BackfillClassicAACQualityPriority(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("backfill aac-classic in runtime config: %w", err)
+	}
+	if backfilledClassicAAC {
+		res.migrationNotes = append(res.migrationNotes, "added aac-classic after aac in download.quality_priority")
+	}
+
 	// 9. Assemble effective Config (defaults <- amdl.db <- optional config.yaml <- env <- CLI).
 	dbEntries, err := store.LoadRuntimeConfig(ctx)
 	if err != nil {

@@ -145,9 +145,9 @@ download:
   # - he-downmix: Dolby downmix HE-AAC
   # - ec3: Dolby Digital Plus / Dolby Atmos
   # - ac3: Dolby Digital
-  # Default: ["alac", "aac"].
+  # Default: ["alac", "aac", "aac-classic"].
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
-  quality_priority: ["alac", "aac"]
+  quality_priority: ["alac", "aac", "aac-classic"]
   # bool: true walks quality_priority in order after a codec is unavailable or fails (never silently
   # appending unlisted codecs); false only tries the first codec.
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.

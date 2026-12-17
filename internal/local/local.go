@@ -249,6 +249,9 @@ func (b Backend) EnsureInitialized(ctx context.Context) (retErr error) {
 			return err
 		}
 	}
+	if _, err := store.BackfillClassicAACQualityPriority(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 

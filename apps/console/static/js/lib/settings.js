@@ -129,7 +129,7 @@ export const FIELDS = [
     group: 'codecs',
     type: 'list',
     label: 'Codec priority',
-    defaultValue: ['alac', 'aac'],
+    defaultValue: ['alac', 'aac', 'aac-classic'],
     minItems: 1,
     addNoun: 'codec',
     options: [

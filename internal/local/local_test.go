@@ -356,3 +356,34 @@ func TestInspectFindsMigratedCustomDatabasePath(t *testing.T) {
 		t.Fatalf("Inspect(custom DB) = %+v, want Configured=true DatabasePath=%s", st, customDB)
 	}
 }
+
+func TestEnsureInitializedBackfillsClassicAACOnExistingDB(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := tempDirs(t)
+	if err := os.MkdirAll(filepath.Dir(d.DBPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(d.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SeedInitialConfig(ctx, map[string]json.RawMessage{
+		"download.quality_priority": json.RawMessage(`["alac","aac"]`),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	if err := (Backend{Dirs: d}).EnsureInitialized(ctx); err != nil {
+		t.Fatalf("EnsureInitialized: %v", err)
+	}
+	_, entries, err := db.InspectRuntimeConfig(ctx, d.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(entries["download.quality_priority"]) != `["alac","aac","aac-classic"]` {
+		t.Fatalf("quality_priority after EnsureInitialized = %s, want [alac,aac,aac-classic]", entries["download.quality_priority"])
+	}
+}

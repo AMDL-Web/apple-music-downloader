@@ -147,6 +147,102 @@ func TestImportLegacyConfigIdempotent(t *testing.T) {
 	}
 }
 
+func TestBackfillClassicAACQualityPriority(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("inserts aac-classic right after aac once and respects later removal", func(t *testing.T) {
+		t.Parallel()
+		store, err := Open(filepath.Join(t.TempDir(), "amdl.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+
+		if err := store.SaveRuntimeConfig(ctx, map[string]json.RawMessage{
+			"download.quality_priority": json.RawMessage(`["ec3","alac","aac","he"]`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := store.BackfillClassicAACQualityPriority(ctx)
+		if err != nil || !changed {
+			t.Fatalf("first BackfillClassicAACQualityPriority = (%v, %v), want (true, nil)", changed, err)
+		}
+		got, err := store.LoadRuntimeConfig(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got["download.quality_priority"]) != `["ec3","alac","aac","aac-classic","he"]` {
+			t.Fatalf("quality_priority = %s, want [ec3,alac,aac,aac-classic,he]", got["download.quality_priority"])
+		}
+
+		// User removes aac-classic later; subsequent startups must not re-add it.
+		if err := store.SaveRuntimeConfig(ctx, map[string]json.RawMessage{
+			"download.quality_priority": json.RawMessage(`["alac","aac"]`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		changed, err = store.BackfillClassicAACQualityPriority(ctx)
+		if err != nil || changed {
+			t.Fatalf("second BackfillClassicAACQualityPriority = (%v, %v), want (false, nil)", changed, err)
+		}
+		got, err = store.LoadRuntimeConfig(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got["download.quality_priority"]) != `["alac","aac"]` {
+			t.Fatalf("manual removal undone: quality_priority = %s, want [alac,aac]", got["download.quality_priority"])
+		}
+	})
+
+	t.Run("skips lists without aac or already containing aac-classic and normalizes aac-lc", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			initial     string
+			wantChanged bool
+			wantJSON    string
+		}{
+			{name: "absent key", initial: "", wantChanged: false, wantJSON: ""},
+			{name: "alac only", initial: `["alac"]`, wantChanged: false, wantJSON: `["alac"]`},
+			{name: "already has classic", initial: `["alac","aac-classic","aac"]`, wantChanged: false, wantJSON: `["alac","aac-classic","aac"]`},
+			{name: "legacy aac-lc", initial: `["alac","aac-lc"]`, wantChanged: true, wantJSON: `["alac","aac","aac-classic"]`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				store, err := Open(filepath.Join(t.TempDir(), "amdl.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+
+				if tc.initial != "" {
+					if err := store.SaveRuntimeConfig(ctx, map[string]json.RawMessage{
+						"download.quality_priority": json.RawMessage(tc.initial),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				changed, err := store.BackfillClassicAACQualityPriority(ctx)
+				if err != nil || changed != tc.wantChanged {
+					t.Fatalf("BackfillClassicAACQualityPriority = (%v, %v), want (%v, nil)", changed, err, tc.wantChanged)
+				}
+				got, err := store.LoadRuntimeConfig(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got["download.quality_priority"]) != tc.wantJSON {
+					t.Fatalf("quality_priority = %q, want %q", got["download.quality_priority"], tc.wantJSON)
+				}
+				if _, ok, err := store.GetConfigMeta(ctx, MetaClassicAACBackfilled); err != nil || !ok {
+					t.Fatalf("GetConfigMeta(%s) = (%v, %v), want ok", MetaClassicAACBackfilled, ok, err)
+				}
+			})
+		}
+	})
+}
+
 func TestWebhookHooksCRUDAndOrdering(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

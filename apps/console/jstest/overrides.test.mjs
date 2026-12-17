@@ -23,7 +23,7 @@ const SERVER = {
   lyrics_files: [],
   lyrics_timing: 'line',
   max_attempts: 3,
-  quality_priority: ['alac', 'aac'],
+  quality_priority: ['alac', 'aac', 'aac-classic'],
   save_album_cover: true,
   save_artist_cover: true,
   save_playlist_cover: true,
@@ -67,10 +67,10 @@ test('each preset maps to its overrides; following Settings sends none', () => {
   assert.deepEqual(PRESETS.map((p) => p.id), ['follow', 'lossless', 'atmos', 'aac']);
   assert.deepEqual(presetOverrides(d, 'follow'), {});
   assert.deepEqual(presetOverrides(d, 'lossless'), {}, 'Settings already downloads ALAC with explicit AAC fallback');
-  assert.deepEqual(presetOverrides(d, 'atmos'), { quality_priority: ['ec3', 'alac', 'aac'] });
-  assert.deepEqual(presetOverrides(d, 'aac'), { quality_priority: ['aac', 'he'] });
+  assert.deepEqual(presetOverrides(d, 'atmos'), { quality_priority: ['ec3', 'alac', 'aac', 'aac-classic'] });
+  assert.deepEqual(presetOverrides(d, 'aac'), { quality_priority: ['aac', 'aac-classic', 'he'] });
   const strict = optionDefaults({ ...SERVER, quality_priority: ['ec3'], codec_alternative: false });
-  assert.deepEqual(presetOverrides(strict, 'lossless'), { quality_priority: ['alac', 'aac'], codec_alternative: true });
+  assert.deepEqual(presetOverrides(strict, 'lossless'), { quality_priority: ['alac', 'aac', 'aac-classic'], codec_alternative: true });
   assert.deepEqual(presetOverrides(strict, 'follow'), {});
 });
 

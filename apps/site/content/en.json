@@ -172,7 +172,7 @@
       "he": "Efficient low-bitrate AAC fallback; explicit and reorderable."
     },
     "also": "Also available",
-    "caption": "Order codecs in `quality_priority` (`[\"alac\", \"aac\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; fallbacks are persisted."
+    "caption": "Order codecs in `quality_priority` (`[\"alac\", \"aac\", \"aac-classic\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; fallbacks are persisted."
   },
   "apps": {
     "title": "Four ways to use one pure-Go engine",

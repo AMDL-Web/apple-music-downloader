@@ -771,3 +771,97 @@ func TestBootstrapRuleReadsLeaveStoredRowsIntact(t *testing.T) {
 		t.Fatalf("reading changed SQLite rows: %v %+v", err, saved)
 	}
 }
+
+func TestBootstrapBackfillsClassicAACForExistingUsers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("existing DB with alac+aac gets aac-classic after aac once and honors later removal", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		dbPath := filepath.Join(root, "amdl.db")
+		store, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SeedInitialConfig(t.Context(), map[string]json.RawMessage{
+			"download.quality_priority": json.RawMessage(`["alac","aac"]`),
+		}); err != nil {
+			store.Close()
+			t.Fatal(err)
+		}
+		store.Close()
+
+		opts := Options{DatabasePath: dbPath}
+		b, err := bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"alac", "aac", "aac-classic"}
+		if !slices.Equal(b.cfg.Download.QualityPriority, want) || !slices.Equal(b.dbBaseline.Download.QualityPriority, want) {
+			b.store.Close()
+			t.Fatalf("bootstrapped quality_priority = cfg:%v db:%v, want %v", b.cfg.Download.QualityPriority, b.dbBaseline.Download.QualityPriority, want)
+		}
+		if !slices.Contains(b.migrationNotes, "added aac-classic after aac in download.quality_priority") {
+			b.store.Close()
+			t.Fatalf("expected migration note, got %v", b.migrationNotes)
+		}
+
+		// User removes aac-classic; next bootstrap must keep ["alac", "aac"].
+		if err := b.store.SaveRuntimeConfig(t.Context(), map[string]json.RawMessage{
+			"download.quality_priority": json.RawMessage(`["alac","aac"]`),
+		}); err != nil {
+			b.store.Close()
+			t.Fatal(err)
+		}
+		b.store.Close()
+
+		b, err = bootstrapState(t.Context(), opts, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		if !slices.Equal(b.cfg.Download.QualityPriority, []string{"alac", "aac"}) {
+			t.Fatalf("manual removal of aac-classic was undone: got %v", b.cfg.Download.QualityPriority)
+		}
+	})
+
+	t.Run("legacy generated config.yaml imports and backfills aac-classic", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		cfgPath := filepath.Join(root, "config.yaml")
+		dbPath := filepath.Join(root, "amdl.db")
+		legacyYAML := "# Configuration example.\ndownload:\n  quality_priority: [alac, aac, he]\n"
+		if err := os.WriteFile(cfgPath, []byte(legacyYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := bootstrapState(t.Context(), Options{ConfigPath: cfgPath, DatabasePath: dbPath}, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		want := []string{"alac", "aac", "aac-classic", "he"}
+		if !slices.Equal(b.cfg.Download.QualityPriority, want) {
+			t.Fatalf("imported legacy quality_priority = %v, want %v", b.cfg.Download.QualityPriority, want)
+		}
+	})
+
+	t.Run("hand-written override config.yaml is honored literally", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		cfgPath := filepath.Join(root, "config.yaml")
+		dbPath := filepath.Join(root, "amdl.db")
+		if err := os.WriteFile(cfgPath, []byte("download:\n  quality_priority: [alac, aac]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := bootstrapState(t.Context(), Options{ConfigPath: cfgPath, DatabasePath: dbPath}, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.store.Close()
+		if !slices.Equal(b.cfg.Download.QualityPriority, []string{"alac", "aac"}) {
+			t.Fatalf("hand-written override quality_priority = %v, want [alac aac]", b.cfg.Download.QualityPriority)
+		}
+	})
+}

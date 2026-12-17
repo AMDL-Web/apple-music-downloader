@@ -50,7 +50,8 @@
       "progress_event_interval_ms": 500,
       "quality_priority": [
         "alac",
-        "aac"
+        "aac",
+        "aac-classic"
       ],
       "radio_duration_seconds": 30,
       "replaygain": "off",
