@@ -344,9 +344,6 @@ func TestBrowserPlaybackSettingsHideInstallAndUnsupportedOutput(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerStreamQuality()); !ok {
 		t.Fatal("browser playback settings missing stream quality")
 	}
-	if _, ok := tt.Find(locales.PlayerSource()); !ok {
-		t.Fatal("browser playback settings missing remote playback source selector")
-	}
 	if _, ok := tt.Find(locales.PlayerTransition()); !ok {
 		t.Fatal("browser playback settings missing track transitions")
 	}

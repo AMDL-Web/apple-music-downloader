@@ -10,9 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
-
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // ErrDuplicateActive is returned by CreateJob when the job's canonical_key
@@ -25,14 +22,6 @@ var ErrJobNotFound = errors.New("job not found")
 // ErrJobNotTerminal is returned by DeleteJob when the job is still queued or
 // running; active jobs must be cancelled before they can be deleted.
 var ErrJobNotTerminal = errors.New("job is not in a terminal status")
-
-func isUniqueConstraintErr(err error) bool {
-	var sqliteErr *sqlite.Error
-	if errors.As(err, &sqliteErr) {
-		return sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE || sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT
-	}
-	return false
-}
 
 // Store is the SQLite-backed persistence for records, their files, runs,
 // items, events, pending adds and the library-sync anchor. It is safe for
@@ -57,7 +46,7 @@ type Options struct {
 func Open(path string) (*Store, error) { return OpenWith(path, Options{}) }
 
 func writerDSN(path string) (dsn, backupPath string, err error) {
-	const baseParams = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)"
+	const baseParams = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)" + extraWriterDSNParams
 	if path == "" {
 		return "file:?" + baseParams, "", nil
 	}
@@ -69,11 +58,15 @@ func writerDSN(path string) (dsn, backupPath string, err error) {
 		return sqliteFileURI(filepath.ToSlash(abs), baseParams), path, nil
 	}
 	file, params, hasQuery := strings.Cut(path, "?")
+	backupPath = file
+	if !supportsWALReaders && !strings.HasPrefix(file, "file:") && file != ":memory:" {
+		file = "file:" + filepath.ToSlash(file)
+	}
 	dsn = file + "?" + baseParams
 	if hasQuery && params != "" {
 		dsn += "&" + params
 	}
-	return dsn, file, nil
+	return dsn, backupPath, nil
 }
 
 // OpenWith opens (creating if needed) the database at path and applies every
@@ -88,7 +81,7 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	writer, err := sql.Open("sqlite", dsn)
+	writer, err := sql.Open(DriverName, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -113,8 +106,14 @@ func (s *Store) initialize(path, backupPath string, opts Options) error {
 	}
 
 	var journal, lockingMode string
-	if err := s.db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&journal); err != nil {
-		return fmt.Errorf("enable WAL: %w", err)
+	if supportsWALReaders {
+		if err := s.db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&journal); err != nil {
+			return fmt.Errorf("enable WAL: %w", err)
+		}
+	} else {
+		if err := s.db.QueryRow(`PRAGMA journal_mode=DELETE`).Scan(&journal); err != nil {
+			return fmt.Errorf("set journal_mode: %w", err)
+		}
 	}
 	if err := s.db.QueryRow(`PRAGMA locking_mode`).Scan(&lockingMode); err != nil {
 		return fmt.Errorf("read locking_mode: %w", err)
@@ -137,7 +136,7 @@ func (s *Store) initialize(path, backupPath string, opts Options) error {
 	}
 	// Job rows written before overrides lost media_user_token may still hold
 	// one. SQLite derives future sidecar modes from the main file.
-	if filename == "" {
+	if filename == "" || !supportsWALReaders {
 		return nil
 	}
 	for _, databaseFile := range []string{filename, filename + "-wal", filename + "-shm"} {
@@ -153,7 +152,7 @@ func (s *Store) initialize(path, backupPath string, opts Options) error {
 	// locks, even for a file: URI that requested cache=shared on the writer.
 	// The readers together get at most the writer's ~8 MiB page budget.
 	dsn := sqliteFileURI(filepath.ToSlash(filename), "mode=ro&cache=private&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)")
-	readers, err := sql.Open("sqlite", dsn)
+	readers, err := sql.Open(DriverName, dsn)
 	if err != nil {
 		return err
 	}

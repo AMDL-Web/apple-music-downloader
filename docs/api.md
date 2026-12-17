@@ -1290,9 +1290,7 @@ enabled on a server instance, every route below returns
 
 | Method & path | Purpose |
 | --- | --- |
-| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into either a short-lived local download token (`mode: "local"`, ALAC / FLAC / AAC with ReplayGain or Sound Check loudness) or a direct Apple Music HLS manifest + FairPlay key material (`mode: "direct"`). Respects `level`, `policy`, `atmos`, `prefer_remote`, `ahead`, and `refresh` with automatic fallback between direct streaming and local downloads. |
-| `GET /api/v1/player/audio/{token}` | Stream a resolved local audio file (`audio/mp4` or `audio/flac`) with full HTTP `Range` (`206 Partial Content`) support. Tokens expire after 30 minutes and are capped per server instance. |
-| `GET /api/v1/player/proxy/{token}?url=…` | Optional fallback proxy strictly allowlisted to URLs from the resolved manifest, used only when direct client-to-CDN fetch fails. |
+| `POST /api/v1/player/resolve` | Resolve a catalog `song_id` into a direct Apple Music HLS manifest + FairPlay key material (`media_url`, `init_range`, `segments`, `keys`) for direct client-to-CDN fetching and local decryption. Respects `level`, `policy`, `atmos`, `ahead`, and `refresh`. The server acts strictly as a stateless control plane and never serves or relays audio bytes. |
 | `GET /api/v1/player/songs/{song_id}/lyrics` | Return parsed timed lyrics (`?lang=` optional), preferring adjacent local `.ttml` / `.lrc` files before falling back to the catalog. |
 | `GET /api/v1/player/songs/{song_id}/credits` | Resolve clickable catalog artist and album links for a song (`?storefront=` optional). |
 | `GET /api/v1/player/songs/{song_id}/motion` | Resolve the animated cover HLS master URL for a song (`?storefront=` optional). |

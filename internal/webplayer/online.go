@@ -16,6 +16,8 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+
+	"amdl/internal/browsernet"
 )
 
 const (
@@ -115,7 +117,9 @@ func (s *Service) selectAccount() (*playbackOwner, error) {
 	ctx, cancel := context.WithCancel(account.Lifetime())
 	var edge *cdnhttp.EdgeTransport
 	hc := &http.Client{Timeout: 30 * time.Second}
-	if s.cfg.NewPlaybackTransport != nil {
+	if ct := browsernet.ControlTransport(8); ct != nil {
+		hc.Transport = ct
+	} else if s.cfg.NewPlaybackTransport != nil {
 		edge = s.cfg.NewPlaybackTransport()
 		hc.Transport = edge
 	}
@@ -310,22 +314,8 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		initRange = &ByteRange{Offset: 0, Length: int64(chosen.Media.HeadLen)}
 	}
 
-	seenURLs := map[string]struct{}{}
-	var allowed []string
-	addAllowed := func(u string) {
-		if u == "" {
-			return
-		}
-		if _, ok := seenURLs[u]; ok {
-			return
-		}
-		seenURLs[u] = struct{}{}
-		allowed = append(allowed, u)
-	}
-	addAllowed(mediaURL)
 	segs := make([]Segment, 0, len(chosen.Media.Segments))
 	for _, seg := range chosen.Media.Segments {
-		addAllowed(seg.URI)
 		item := Segment{
 			DurationMS: int64(math.Round(seg.Duration * 1000)),
 			KeyURI:     seg.KeyURI,
@@ -355,18 +345,8 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		bitRate = br
 	}
 
-	tok := s.issueToken(&tokenEntry{
-		owner:       owner,
-		ownerCtx:    owner.ctx,
-		mediaURL:    mediaURL,
-		allowedURLs: allowed,
-	})
 	return ResolveResult{
-		Mode:             "direct",
-		Token:            tok,
-		ProxyURL:         "/api/v1/player/proxy/" + tok,
 		ContentType:      "audio/mp4",
-		Local:            false,
 		Codec:            codecLabel,
 		BitDepth:         chosen.Variant.BitDepth,
 		SampleRate:       chosen.Variant.SampleRate,

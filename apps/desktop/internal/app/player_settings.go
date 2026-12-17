@@ -17,7 +17,6 @@ import (
 func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 	if lib := a.player.library; lib != nil {
 		lib.SetListeningHistory(prefs.ListeningHistory)
-		lib.SetPreferRemote(prefs.PreferRemoteSource)
 	}
 	if s := a.player.session; s != nil {
 		select {

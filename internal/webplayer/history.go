@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
+
+	"amdl/internal/browsernet"
 )
 
 type playHistory struct {
@@ -183,7 +185,7 @@ func (t historyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(t.consent, cancel)
 	finish := func() { stop(); cancel() }
-	res, err := http.DefaultTransport.RoundTrip(r.WithContext(ctx))
+	res, err := browsernet.ControlOrDefaultRoundTripper().RoundTrip(r.WithContext(ctx))
 	if err != nil {
 		finish()
 		return nil, err

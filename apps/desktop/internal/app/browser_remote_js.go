@@ -3,6 +3,7 @@
 package app
 
 import (
+	"net/url"
 	"os"
 	"strings"
 	"syscall/js"
@@ -24,6 +25,23 @@ const (
 // under /wasm/ (AMDL_WASM_CONSOLE=1), it always locks to the same-origin
 // parent above /wasm/ (ignoring ?remote= overrides). In standalone dev/preview
 // builds, it honors ?remote= from window.location.search.
+func browserDemoRequested() bool {
+	loc := js.Global().Get("location")
+	if loc.IsUndefined() || loc.IsNull() {
+		return false
+	}
+	raw := strings.TrimPrefix(strings.TrimSpace(loc.Get("search").String()), "?")
+	if raw == "" {
+		return false
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(q.Get("demo")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 func browserRemoteURL() string {
 	loc := js.Global().Get("location")
 	if loc.IsUndefined() || loc.IsNull() {

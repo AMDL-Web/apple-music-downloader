@@ -10,15 +10,14 @@ import (
 )
 
 // PlayerResolveRequest asks the backend control plane to resolve a catalog song
-// for browser Wasm or remote desktop playback.
+// into a direct Apple CDN HLS manifest and FairPlay keys.
 type PlayerResolveRequest struct {
-	SongID       string `json:"song_id"`
-	Level        string `json:"level,omitempty"`
-	Policy       string `json:"policy,omitempty"`
-	Atmos        string `json:"atmos,omitempty"`
-	PreferRemote bool   `json:"prefer_remote,omitempty"`
-	Ahead        bool   `json:"ahead,omitempty"`
-	Refresh      bool   `json:"refresh,omitempty"`
+	SongID  string `json:"song_id"`
+	Level   string `json:"level,omitempty"`
+	Policy  string `json:"policy,omitempty"`
+	Atmos   string `json:"atmos,omitempty"`
+	Ahead   bool   `json:"ahead,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
 }
 
 // PlayerByteRange is an inclusive start offset and byte length within a media resource.
@@ -43,15 +42,10 @@ type PlayerKeyMaterial struct {
 	IV  string `json:"iv"`
 }
 
-// PlayerResolveResponse carries either a local file stream URL or a direct
-// Apple CDN manifest + FairPlay content keys.
+// PlayerResolveResponse carries a direct Apple CDN HLS manifest and FairPlay
+// content keys resolved by the stateless server control plane.
 type PlayerResolveResponse struct {
-	Mode             string              `json:"mode"`
-	Token            string              `json:"token"`
-	StreamURL        string              `json:"stream_url,omitempty"`
-	ProxyURL         string              `json:"proxy_url,omitempty"`
 	ContentType      string              `json:"content_type,omitempty"`
-	Local            bool                `json:"local"`
 	Codec            string              `json:"codec"`
 	BitDepth         int                 `json:"bit_depth,omitempty"`
 	SampleRate       int                 `json:"sample_rate,omitempty"`
@@ -60,9 +54,6 @@ type PlayerResolveResponse struct {
 	Quality          string              `json:"quality,omitempty"`
 	RequestedQuality string              `json:"requested_quality,omitempty"`
 	FallbackReason   string              `json:"fallback_reason,omitempty"`
-	LoudnessGainDB   float64             `json:"loudness_gain_db,omitempty"`
-	LoudnessPeak     float64             `json:"loudness_peak,omitempty"`
-	HasLoudness      bool                `json:"has_loudness,omitempty"`
 	MediaURL         string              `json:"media_url,omitempty"`
 	InitRange        *PlayerByteRange    `json:"init_range,omitempty"`
 	Segments         []PlayerSegment     `json:"segments,omitempty"`
@@ -107,26 +98,9 @@ func (c *Client) ResolvePlayer(ctx context.Context, req PlayerResolveRequest) (P
 	return out, err
 }
 
-// PlayerStreamURL turns a server-returned stream or proxy path into a full URL
-// against this client's base URL.
-func (c *Client) PlayerStreamURL(streamPath string) string {
-	if strings.HasPrefix(streamPath, "http://") || strings.HasPrefix(streamPath, "https://") {
-		return streamPath
-	}
-	return c.url(streamPath, nil)
-}
-
-// PlayerProxyURL builds the allowlisted fallback proxy URL for targetURL.
-func (c *Client) PlayerProxyURL(proxyPath, targetURL string) string {
-	base := c.PlayerStreamURL(proxyPath)
-	if targetURL == "" {
-		return base
-	}
-	sep := "?"
-	if strings.Contains(base, "?") {
-		sep = "&"
-	}
-	return base + sep + "url=" + url.QueryEscape(targetURL)
+// BaseURL returns the normalized base URL configured for this client.
+func (c *Client) BaseURL() string {
+	return c.base
 }
 
 // PlayerLyrics fetches resolved timed/plain lyrics for songID.

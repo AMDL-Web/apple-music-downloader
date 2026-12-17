@@ -2,14 +2,8 @@ package webplayer
 
 import "errors"
 
-var (
-	// ErrInvalidSongID reports an empty or malformed song identifier.
-	ErrInvalidSongID = errors.New("webplayer: invalid song id")
-	// ErrTokenNotFound reports an unknown or expired playback token.
-	ErrTokenNotFound = errors.New("webplayer: stream token not found")
-	// ErrProxyURLNotAllowed reports a fallback proxy URL outside the token allowlist.
-	ErrProxyURLNotAllowed = errors.New("webplayer: proxy url not allowed for token")
-)
+// ErrInvalidSongID reports an empty or malformed song identifier.
+var ErrInvalidSongID = errors.New("webplayer: invalid song id")
 
 // ResolveError wraps a playback resolution failure with an HTTP status and a
 // normalized category ("account", "quality", "network", "play") matching the
@@ -29,16 +23,15 @@ func (e *ResolveError) Error() string {
 
 func (e *ResolveError) Unwrap() error { return e.Err }
 
-// ResolveRequest asks the server control plane to resolve a song into either a
-// local file stream or a direct Apple CDN manifest with FairPlay content keys.
+// ResolveRequest asks the server control plane to resolve a catalog song into a
+// direct Apple CDN HLS manifest and FairPlay content keys.
 type ResolveRequest struct {
-	SongID       string `json:"song_id"`
-	Level        string `json:"level,omitempty"`
-	Policy       string `json:"policy,omitempty"`
-	Atmos        string `json:"atmos,omitempty"`
-	PreferRemote bool   `json:"prefer_remote,omitempty"`
-	Ahead        bool   `json:"ahead,omitempty"`
-	Refresh      bool   `json:"refresh,omitempty"`
+	SongID  string `json:"song_id"`
+	Level   string `json:"level,omitempty"`
+	Policy  string `json:"policy,omitempty"`
+	Atmos   string `json:"atmos,omitempty"`
+	Ahead   bool   `json:"ahead,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
 }
 
 // ByteRange is an inclusive start offset and byte length within a media resource.
@@ -47,7 +40,7 @@ type ByteRange struct {
 	Length int64 `json:"length"`
 }
 
-// Segment describes one HLS media segment for direct browser fetching.
+// Segment describes one HLS media segment for direct client CDN fetching.
 type Segment struct {
 	URI        string `json:"uri,omitempty"` // omitted when identical to ResolveResult.MediaURL
 	Offset     int64  `json:"offset,omitempty"`
@@ -64,14 +57,11 @@ type KeyMaterial struct {
 	IV  string `json:"iv"`
 }
 
-// ResolveResult describes a resolved playback target for the browser Wasm player.
+// ResolveResult describes a direct Apple CDN playback stream resolved by the
+// stateless control plane. Clients always fetch encrypted media bytes directly
+// from Apple CDN and decrypt locally.
 type ResolveResult struct {
-	Mode             string        `json:"mode"` // "local" or "direct"
-	Token            string        `json:"token"`
-	StreamURL        string        `json:"stream_url,omitempty"`
-	ProxyURL         string        `json:"proxy_url,omitempty"`
 	ContentType      string        `json:"content_type,omitempty"`
-	Local            bool          `json:"local"`
 	Codec            string        `json:"codec"`
 	BitDepth         int           `json:"bit_depth,omitempty"`
 	SampleRate       int           `json:"sample_rate,omitempty"`
@@ -80,9 +70,6 @@ type ResolveResult struct {
 	Quality          string        `json:"quality,omitempty"`
 	RequestedQuality string        `json:"requested_quality,omitempty"`
 	FallbackReason   string        `json:"fallback_reason,omitempty"`
-	LoudnessGainDB   float64       `json:"loudness_gain_db,omitempty"`
-	LoudnessPeak     float64       `json:"loudness_peak,omitempty"`
-	HasLoudness      bool          `json:"has_loudness,omitempty"`
 	MediaURL         string        `json:"media_url,omitempty"`
 	InitRange        *ByteRange    `json:"init_range,omitempty"`
 	Segments         []Segment     `json:"segments,omitempty"`

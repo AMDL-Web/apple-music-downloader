@@ -214,6 +214,55 @@ func TestRunOnHandlerEndsInProcessStreamsAtShutdown(t *testing.T) {
 	}
 }
 
+func TestRunInProcOnlyServesWithoutTCPListener(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	opts := Options{
+		LocalMode:         true,
+		InProcOnly:        true,
+		DatabasePath:      dir + "/amdl.db",
+		LocalDownloadsDir: dir + "/music",
+		LocalTempDir:      dir + "/temp",
+		LogOutput:         io.Discard,
+	}
+	handlerCh := make(chan http.Handler, 2)
+	opts.OnHandler = func(h http.Handler) {
+		if h != nil {
+			handlerCh <- h
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- Run(ctx, opts) }()
+
+	var h http.Handler
+	select {
+	case h = <-handlerCh:
+	case err := <-runDone:
+		t.Fatalf("Run exited early: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for InProcOnly handler")
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/system", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/system status = %d, want 200", rec.Code)
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Run() = %v, want nil", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run did not stop after cancel")
+	}
+}
+
 type pipeResponseWriter struct {
 	header http.Header
 	pw     *io.PipeWriter

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/playeripc"
 	"amdl/internal/client"
 )
@@ -106,29 +105,27 @@ func segmentByteRangeHeader(offset, length int64) string {
 }
 
 type browserPlayerPrefsPayload struct {
-	SoundCheck         bool             `json:"sound_check"`
-	ListeningHistory   bool             `json:"listening_history,omitempty"`
-	PreferRemoteSource bool             `json:"prefer_remote_source"`
-	Stream             playeripc.Stream `json:"stream,omitzero"`
-	CrossfadeSeconds   int              `json:"crossfade_seconds,omitempty"`
-	CacheMiB           int              `json:"cache_mib,omitempty"`
-	DeviceID           string           `json:"device_id,omitempty"`
-	LyricDetail        string           `json:"lyric_detail,omitempty"`
-	Volume             float64          `json:"volume"`
+	SoundCheck       bool             `json:"sound_check"`
+	ListeningHistory bool             `json:"listening_history,omitempty"`
+	Stream           playeripc.Stream `json:"stream,omitzero"`
+	CrossfadeSeconds int              `json:"crossfade_seconds,omitempty"`
+	CacheMiB         int              `json:"cache_mib,omitempty"`
+	DeviceID         string           `json:"device_id,omitempty"`
+	LyricDetail      string           `json:"lyric_detail,omitempty"`
+	Volume           float64          `json:"volume"`
 }
 
 func encodeBrowserPlayerPrefs(prefs playeripc.AudioPreferences, lyricDetail string, volume float64) string {
 	p := prefs.Normalized()
 	b, err := json.Marshal(browserPlayerPrefsPayload{
-		SoundCheck:         p.SoundCheck,
-		ListeningHistory:   p.ListeningHistory,
-		PreferRemoteSource: p.PreferRemoteSource,
-		Stream:             p.Stream,
-		CrossfadeSeconds:   p.CrossfadeSeconds,
-		CacheMiB:           p.CacheMiB,
-		DeviceID:           p.DeviceID,
-		LyricDetail:        lyricDetail,
-		Volume:             clampUnit(volume),
+		SoundCheck:       p.SoundCheck,
+		ListeningHistory: p.ListeningHistory,
+		Stream:           p.Stream,
+		CrossfadeSeconds: p.CrossfadeSeconds,
+		CacheMiB:         p.CacheMiB,
+		DeviceID:         p.DeviceID,
+		LyricDetail:      lyricDetail,
+		Volume:           clampUnit(volume),
 	})
 	if err != nil {
 		return ""
@@ -140,18 +137,17 @@ func decodeBrowserPlayerPrefs(raw string) (playeripc.AudioPreferences, string, f
 	if strings.TrimSpace(raw) == "" {
 		return playeripc.AudioPreferences{}, "", 0, false
 	}
-	p := browserPlayerPrefsPayload{PreferRemoteSource: mode.DefaultSettings().PreferRemoteSource}
+	var p browserPlayerPrefsPayload
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return playeripc.AudioPreferences{}, "", 0, false
 	}
 	prefs := playeripc.AudioPreferences{
-		SoundCheck:         p.SoundCheck,
-		ListeningHistory:   p.ListeningHistory,
-		PreferRemoteSource: p.PreferRemoteSource,
-		Stream:             p.Stream,
-		CrossfadeSeconds:   p.CrossfadeSeconds,
-		CacheMiB:           p.CacheMiB,
-		DeviceID:           p.DeviceID,
+		SoundCheck:       p.SoundCheck,
+		ListeningHistory: p.ListeningHistory,
+		Stream:           p.Stream,
+		CrossfadeSeconds: p.CrossfadeSeconds,
+		CacheMiB:         p.CacheMiB,
+		DeviceID:         p.DeviceID,
 	}.Normalized()
 	vol := p.Volume
 	if vol <= 0 || vol > 1 || math.IsNaN(vol) {

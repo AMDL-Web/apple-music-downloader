@@ -14,7 +14,7 @@ STATICCHECK_VERSION ?= v0.8.2
 # Package directories, which leaves out dot-directories such as nested
 # worktrees that `gofmt -l .` would descend into.
 GO_DIRS = $(shell $(GO) list -e -f '{{.Dir}}' ./... | sed 's|^$(CURDIR)/||')
-NODE_TESTS = $(wildcard .github/scripts/*.test.mjs .github/scripts/issue-intake/*.test.mjs .claude/hooks/*.test.mjs apps/desktop/*.test.mjs apps/console/jstest/*.test.mjs apps/site/*.test.mjs deploy/install/*.test.mjs deploy/packaging/*.test.mjs)
+NODE_TESTS = $(wildcard .github/scripts/*.test.mjs .github/scripts/issue-intake/*.test.mjs .claude/hooks/*.test.mjs apps/desktop/*.test.mjs apps/desktop/web/build/*.test.mjs apps/console/jstest/*.test.mjs apps/site/*.test.mjs deploy/install/*.test.mjs deploy/packaging/*.test.mjs)
 
 # Build identity stamped into internal/buildinfo (GET /api/v1/system). Each
 # falls back quietly when git or the .git directory is missing, such as in a
@@ -28,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint vuln node-test verify verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-player desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -289,6 +289,9 @@ desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web
 
 wasm-console: ## Build the production Beta WASM console bundle into build/wasm/ (no Node.js required)
 	$(GO) run ./apps/desktop/web/build -out build/wasm -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
+
+desktop-web-app: ## Build the standalone full browser AMDL app bundle (with Wisp + local FS) into build/browser-app/
+	$(GO) run ./apps/desktop/web/build -mode app -out build/browser-app -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
 
 # The website as GitHub Pages publishes it (.github/workflows/pages.yml): the
 # pages, and the Open Graph card, which needs Chrome (apps/site/og.mjs).

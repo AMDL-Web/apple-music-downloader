@@ -19,12 +19,11 @@ import (
 	"amdl/internal/client"
 )
 
-func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
+func TestRemoteBridgeResolvesDirectOnly(t *testing.T) {
 	t.Parallel()
 	var (
-		gotPreferRemote atomic.Bool
-		directHits      atomic.Int32
-		proxyHits       atomic.Int32
+		directHits atomic.Int32
+		proxyHits  atomic.Int32
 	)
 
 	// Mock Apple CDN serving a minimal fMP4 init box (loudness probe hits direct CDN).
@@ -36,7 +35,7 @@ func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
 	}))
 	defer cdn.Close()
 
-	// Mock remote amdl serve control plane.
+	// Mock remote amdl serve stateless control plane.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/player/resolve":
@@ -46,23 +45,18 @@ func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			gotPreferRemote.Store(req.PreferRemote)
 			_ = json.NewEncoder(w).Encode(client.PlayerResolveResponse{
-				Mode:       "direct",
-				Token:      "tok1",
-				ProxyURL:   "/api/v1/player/proxy/tok1",
-				Codec:      "alac",
-				BitDepth:   24,
-				SampleRate: 96000,
-				DurationMS: 252000,
-				Quality:    "hires",
-				MediaURL:   cdn.URL + "/track.m4a",
-				InitRange:  &client.PlayerByteRange{Offset: 0, Length: 8},
+				ContentType: "audio/mp4",
+				Codec:       "alac",
+				BitDepth:    24,
+				SampleRate:  96000,
+				DurationMS:  252000,
+				Quality:     "hires",
+				MediaURL:    cdn.URL + "/track.m4a",
+				InitRange:   &client.PlayerByteRange{Offset: 0, Length: 8},
 			})
-		case "/api/v1/player/proxy/tok1":
-			proxyHits.Add(1)
-			w.WriteHeader(http.StatusOK)
 		default:
+			proxyHits.Add(1)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -72,13 +66,10 @@ func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var prefer atomic.Bool
-	prefer.Store(true)
 	rb := &remoteBridge{
-		allowed:      map[string]bool{"1542953977": true},
-		client:       c,
-		directHTTP:   cdn.Client(),
-		preferRemote: &prefer,
+		allowed:    map[string]bool{"1542953977": true},
+		client:     c,
+		directHTTP: cdn.Client(),
 	}
 	base, stop, err := rb.listen(t.Context())
 	if err != nil {
@@ -99,95 +90,14 @@ func TestRemoteBridgeResolvesDirectAndForwardsPreferRemote(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		t.Fatal(err)
 	}
-	if st.Codec != "alac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Quality != "hires" {
+	if st.Type != "m4a" || st.Codec != "alac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Quality != "hires" {
 		t.Fatalf("unexpected playback.Stream: %+v", st)
-	}
-	if !gotPreferRemote.Load() {
-		t.Fatal("expected prefer_remote=true to be forwarded to control plane")
 	}
 	if directHits.Load() == 0 {
 		t.Fatal("expected loudness probe to hit Apple CDN directly")
 	}
 	if proxyHits.Load() != 0 {
-		t.Fatalf("expected 0 fallback proxy hits on direct CDN success, got %d", proxyHits.Load())
-	}
-}
-
-func TestRemoteBridgeNormalizesLocalFLACStreamType(t *testing.T) {
-	t.Parallel()
-	const fakeFLAC = "fLaCpayload"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/player/resolve":
-			_ = json.NewEncoder(w).Encode(client.PlayerResolveResponse{
-				Mode:           "local",
-				Token:          "flac1",
-				StreamURL:      "/api/v1/player/audio/flac1",
-				ContentType:    "audio/flac",
-				Local:          true,
-				Codec:          "flac",
-				BitDepth:       24,
-				SampleRate:     96000,
-				DurationMS:     180000,
-				Quality:        "hires",
-				LoudnessGainDB: -5.5,
-				LoudnessPeak:   0.95,
-				HasLoudness:    true,
-			})
-		case "/api/v1/player/audio/flac1":
-			w.Header().Set("Content-Type", "audio/flac")
-			_, _ = io.WriteString(w, fakeFLAC)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	c, err := client.NewWith(srv.URL, srv.Client().Transport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var prefer atomic.Bool
-	rb := &remoteBridge{
-		allowed:      map[string]bool{"1542953977": true},
-		client:       c,
-		directHTTP:   srv.Client(),
-		preferRemote: &prefer,
-	}
-	base, stop, err := rb.listen(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-
-	resp, err := http.Get(base + "/resolve/1542953977?level=hires")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("resolve status = %d", resp.StatusCode)
-	}
-	var st playback.Stream
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		t.Fatal(err)
-	}
-	if st.Type != "flac" || st.Codec != "flac" || st.SampleRate != 96000 || st.BitDepth != 24 || st.Loudness == nil {
-		t.Fatalf("unexpected remote FLAC playback.Stream: %+v", st)
-	}
-
-	audioResp, err := http.Get(base + "/audio/1542953977?level=hires")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audioResp.Body.Close()
-	body, err := io.ReadAll(audioResp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if audioResp.StatusCode != http.StatusOK || string(body) != fakeFLAC || audioResp.Header.Get("Content-Type") != "audio/flac" {
-		t.Fatalf("unexpected remote FLAC audio stream: status=%d ct=%q body=%q", audioResp.StatusCode, audioResp.Header.Get("Content-Type"), string(body))
+		t.Fatalf("expected 0 extra server hits, got %d", proxyHits.Load())
 	}
 }
 
