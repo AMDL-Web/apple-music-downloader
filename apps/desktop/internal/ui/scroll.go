@@ -6,6 +6,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
+
+	"amdl/apps/desktop/internal/widgets"
 )
 
 // Scroll bars, in DIPs. MyGo draws the thumbs over the content, in the
@@ -86,16 +88,16 @@ func (a *App) watchScroll(key string, st *ui.ScrollState) {
 	})
 }
 
-// edgeFade fades what an element draws to nothing towards its top over
+// edgeFadeSource fades what an element draws to nothing towards its top over
 // Top DIPs, and towards its bottom over Bottom, 0 for an edge that stays:
 // what goes under the edge thins out over whatever is behind, a backdrop
 // lit by an album or a plain ground.
-var edgeFade = shader.MustCompile(`package main
+const edgeFadeSource = `package main
 
 var Top float
 var Bottom float
 
-func ColorEffect(pos vec2, color vec4) vec4 {
+func faded(pos vec2, color vec4) vec4 {
 	k := 1.0
 	if Top > 0 {
 		k *= smoothstep(0, Top, pos.y)
@@ -104,6 +106,30 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 		k *= smoothstep(0, Bottom, rectSize().y-pos.y)
 	}
 	return color * k
+}
+`
+
+var edgeFade = shader.MustCompile(edgeFadeSource + `
+func ColorEffect(pos vec2, color vec4) vec4 {
+	return faded(pos, color)
+}
+`)
+
+// The scroll layer holds premultiplied controls and cards. A fixed-point
+// blend loses the wallpaper's dither behind translucent surfaces. Mix once
+// at the viewport, after the edge fades, and quantize the final colour.
+// Transpose the noise so it is not correlated with the wallpaper's own.
+var settingsGlass = widgets.MustCompileBackdrop(edgeFadeSource + `
+func ColorEffect(pos vec2, color vec4) vec4 {
+	fg := faded(pos, color)
+	if fg.a <= 0 || fg.a >= 1 {
+		return fg
+	}
+	bg := backdropAt(pos)
+	if bg.a < 1 {
+		return fg
+	}
+	return finishBackdrop(fg + bg * (1 - fg.a), pos.yx * pixelScale())
 }
 `)
 
@@ -123,7 +149,7 @@ func (a *App) scrollArea(key string, gutter float32, children func()) ui.Element
 		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
 		a.bindScrollbar(sc)
 		a.watchScroll(key, st)
-		a.fadeEdges(sc, st)
+		a.scrollEffect(sc, st, key == "settings")
 		if key != "album" && key != "activity" {
 			a.noteView(sc)
 		}
@@ -137,37 +163,58 @@ func (a *App) scrollArea(key string, gutter float32, children func()) ui.Element
 // fadeEdges fades the edges of sc, a scroll container scrolled by st, that
 // have more beyond them (edgeFade, with EdgeFades).
 func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
-	v := edgeFade.NewValues()
-	fx := edgeFade.Effect(shader.Options{Values: v})
-	active := false
+	a.scrollEffect(sc, st, false)
+}
+
+func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
+	var glass func() bool
+	if settings {
+		glass = ui.NewMemo(func() bool {
+			k := a.tokens()
+			return k.HasWallpaper && k.CardOpacity < 1
+		}).Get
+	}
+	var active *shader.Shader
+	var values *shader.Values
+	var topUniform, bottomUniform shader.Uniform
 	var lastTop, lastBottom float32
 	ui.Effect(func() {
-		enabled := a.sig.edgeFades.Get()
-		y, maxY := st.Y(), st.MaxY()
+		var fx *shader.Shader
 		var top, bottom float32
-		if y > 1 {
-			top = min(scrollFade, scrollFadeRamp*y)
-		}
-		if maxY-y > 1 {
-			bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
-		}
-		want := enabled && (top > 0 || bottom > 0)
-		if want {
-			changed := !active || top != lastTop || bottom != lastBottom
-			if changed {
-				lastTop, lastBottom = top, bottom
-				v.Float(edgeFadeTop, top).Float(edgeFadeBottom, bottom)
-				if !active {
-					active = true
-					sc.Effect(fx)
-				} else {
-					sc.Repaint()
-				}
+		if a.sig.edgeFades.Get() {
+			y, maxY := st.Y(), st.MaxY()
+			if y > 1 {
+				top = min(scrollFade, scrollFadeRamp*y)
 			}
-		} else if active {
-			active = false
-			lastTop, lastBottom = 0, 0
+			if maxY-y > 1 {
+				bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
+			}
+			if glass != nil && glass() {
+				fx = settingsGlass
+			} else if top > 0 || bottom > 0 {
+				fx = edgeFade
+			}
+		}
+		if fx == active && top == lastTop && bottom == lastBottom {
+			return
+		}
+		lastTop, lastBottom = top, bottom
+		if fx == nil {
+			active, values = nil, nil
 			sc.Effect(nil)
+			return
+		}
+		switched := fx != active
+		if switched {
+			active = fx
+			values = fx.NewValues()
+			topUniform, bottomUniform = fx.Uniform("Top"), fx.Uniform("Bottom")
+		}
+		values.Float(topUniform, top).Float(bottomUniform, bottom)
+		if switched {
+			sc.Effect(fx.Effect(shader.Options{Values: values}))
+		} else {
+			sc.Repaint()
 		}
 	})
 }

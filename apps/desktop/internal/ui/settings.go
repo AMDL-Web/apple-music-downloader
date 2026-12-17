@@ -360,6 +360,14 @@ func (a *App) settingsNavigation(available func() bool) {
 	// Isolate it from the scroll offset so users can still browse the index.
 	navExtent := ui.NewMemo(navSt.MaxY)
 	pageSel := ui.NewSelector(a.set.pageSig)
+	// These labels sit directly over the wallpaper. Strengthen just their
+	// ink instead of covering the page with a second dimming layer.
+	idle := ui.NewMemo(func() style.Color {
+		if a.tokens().HasWallpaper {
+			return adaptiveInk.Fg.Alpha(0.9)
+		}
+		return adaptiveInk.Muted
+	})
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
 		nav := ui.ScrollView().Key("settings-nav").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(navSt)
@@ -369,12 +377,12 @@ func (a *App) settingsNavigation(available func() bool) {
 				settingsGroups(available, func(group settingsNavGroup) {
 					if group.title != nil {
 						ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
-							style.FontSize(11.5), style.FontWeight(600), style.TextColor(adaptiveInk.Muted),
+							style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
 							style.SingleLine(true), style.Padding(12, 10, 3, 10))
 					}
 					for _, p := range group.pages {
 						if a.showSettingsPage(p) {
-							a.settingsNavItem(pageSel, navExtent, p)
+							a.settingsNavItem(pageSel, navExtent, idle.Get, p)
 						}
 					}
 				})
@@ -732,7 +740,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	}, nil)
 }
 
-func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[float32], p settingsPage) {
+func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
@@ -776,7 +784,7 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 		if active() {
 			return adaptiveInk.Fg
 		}
-		return adaptiveInk.Muted
+		return idle()
 	}
 	weight := func() style.Weight {
 		if active() {
@@ -785,7 +793,7 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 		return 500
 	}
 	it.Children(func() {
-		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(adaptiveInk.Muted), style.When(active, style.TextColor(adaptiveInk.Accent)))
+		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(idle), style.When(active, style.TextColor(adaptiveInk.Accent)))
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
 		type navMarkKey struct {
 			ic  *ui.SVG

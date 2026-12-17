@@ -1222,3 +1222,58 @@ func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
 		t.Fatalf("settled lower panel should be uniform, got top=%v body=%v", topSettled, bodySettled)
 	}
 }
+
+// The scroll view first renders into a transparent layer for the edge
+// fades. An ordinary 8-bit blend rounds away most of a wallpaper's dither.
+// Check that a one-level change behind glass still changes the mean colour,
+// without adding noise to opaque controls or to the gaps between cards.
+func TestSettingsWallpaperBlend(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.EdgeFades = true
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.SyncStore()
+	glass := CompileTokens(BuiltinThemeByID("album-glass"), true, s.Color{}).Raise
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#313842"))).Children(func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(64), s.Right(0), s.Top(0), s.Bottom(0), s.Background(s.Hex("#313843")))
+			a.scrollArea("settings", 0, func() {
+				ui.Box().Style(s.Height(12))
+				ui.Box().Style(s.Height(44), s.Background(glass))
+				ui.Box().Style(s.Height(12), s.Background(s.Hex("#827366")))
+				ui.Box().Style(s.Height(120))
+			}).Style(s.Width(s.Fill), s.Height(s.Fill))
+		})
+	}, 128, 112)
+	t.Cleanup(tt.Close)
+	for _, scale := range []float32{1, 2} {
+		tt.SetScale(scale)
+		for range 4 {
+			tt.Frame()
+		}
+		im := tt.Image()
+		k := int(scale)
+		blue := func(x, y int) float64 {
+			var sum int
+			for row := y * k; row < (y+28)*k; row++ {
+				for col := x * k; col < (x+44)*k; col++ {
+					sum += int(im.RGBAAt(col, row).B)
+				}
+			}
+			return float64(sum) / float64(28*44*k*k)
+		}
+		l, r := blue(10, 20), blue(74, 20)
+		want := 1 - float64(glass.A)/255
+		if d := r - l; d < want-.08 || d > want+.08 {
+			t.Errorf("scale %v: one wallpaper level behind glass became %.3f levels (%.3f -> %.3f), want %.3f", scale, d, l, r, want)
+		}
+		for y, want := range map[int]color.RGBA{5: {49, 56, 66, 255}, 60: {130, 115, 102, 255}} {
+			for x := 4 * k; x < 60*k; x++ {
+				if got := im.RGBAAt(x, y*k); got != want {
+					t.Fatalf("scale %v: %d,%d outside glass = %v, want %v", scale, x, y*k, got, want)
+				}
+			}
+		}
+	}
+}
