@@ -1,7 +1,7 @@
 # Release Notes Guide
 
 Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.2.0-rc.1.md`).
-When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body and appends the bilingual **Packages & Install** footer automatically.
+When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body and injects separate English (**Packages & Install**) and Simplified Chinese (**安装包与说明**) sections automatically (placed inside `## English` / `## 简体中文` when both headings exist, or appended cleanly separated at the bottom otherwise).
 
 ## Writing Style
 
