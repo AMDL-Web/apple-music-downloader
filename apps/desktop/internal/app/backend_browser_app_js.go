@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall/js"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/browsernet"
@@ -18,7 +21,44 @@ import (
 	"amdl/internal/server"
 )
 
-const browserInProcBaseURL = "http://amdl.browser"
+const (
+	browserInProcBaseURL = "http://amdl.browser"
+	browserWispURLKey    = "amdl:wasm:wispURL"
+)
+
+func browserWispURL() string {
+	loc := js.Global().Get("location")
+	if !loc.IsUndefined() && !loc.IsNull() {
+		raw := strings.TrimPrefix(strings.TrimSpace(loc.Get("search").String()), "?")
+		if raw != "" {
+			if q, err := url.ParseQuery(raw); err == nil {
+				if u := strings.TrimSpace(q.Get("wisp")); u != "" {
+					return u
+				}
+			}
+		}
+	}
+	if u := loadBrowserWispURL(); u != "" {
+		return u
+	}
+	if u := strings.TrimSpace(os.Getenv("BROWSER_WISP_URL")); u != "" {
+		return u
+	}
+	return ""
+}
+
+func loadBrowserWispURL() string {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return ""
+	}
+	v := storage.Call("getItem", browserWispURLKey)
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	return strings.TrimSpace(v.String())
+}
 
 type standaloneBackend struct {
 	backend *ownBackend

@@ -4,7 +4,6 @@ package app
 
 func browserRemoteURL() string              { return "" }
 func browserDemoRequested() bool            { return false }
-func browserWispURL() string                { return "" }
 func loadBrowserTheme() string              { return "" }
 func saveBrowserTheme(string)               {}
 func loadBrowserNotify() (bool, bool)       { return false, false }
