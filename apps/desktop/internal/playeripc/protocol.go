@@ -7,6 +7,15 @@ import "time"
 // Protocol is exchanged before sending any library paths or stream access.
 const Protocol = 3
 
+// Origin identifies the Apple Music container a queue or track is played from.
+// It remains in the desktop host and is never serialized to amdl-player.
+type Origin struct {
+	Kind      string
+	ID        string
+	CatalogID string
+	Version   string
+}
+
 type Start struct {
 	IDs          []string
 	Index        int
@@ -20,6 +29,7 @@ type Start struct {
 	Inspect string `json:",omitempty"` // one-shot settings request, no queue or library access
 	Shuffle bool
 	Repeat  int
+	Origin  Origin `json:"-"`
 }
 
 type Command struct {
@@ -52,6 +62,7 @@ type Activity struct {
 	Position, From, Duration time.Duration
 	Reason, Repeat           int
 	Shuffle, Resumed         bool
+	Origin                   Origin `json:"-"`
 }
 
 type Status struct {

@@ -17,6 +17,7 @@ import (
 // Keep one worker across queues so a stop cannot overtake the next start.
 type playHistory struct {
 	owner    *playbackOwner
+	remote   *remoteBinding
 	cancel   context.CancelFunc
 	events   chan playeripc.Activity
 	done     chan struct{}
@@ -62,7 +63,7 @@ func (l *Library) FinishHistory(ctx context.Context, playerDone <-chan struct{})
 	}
 	l.mu.Lock()
 	h := l.history
-	if h == nil || h.owner == nil {
+	if h == nil || (h.owner == nil && h.remote == nil) {
 		l.mu.Unlock()
 		return
 	}
@@ -162,7 +163,12 @@ func runHistory(ctx context.Context, events <-chan playeripc.Activity, r *activi
 			}
 			switch e.Kind {
 			case "start":
-				song := activity.Song{ID: e.ID, Duration: e.Duration, Mode: activity.Mode{Shuffle: e.Shuffle, Repeat: e.Repeat}}
+				song := activity.Song{
+					ID:        e.ID,
+					Duration:  e.Duration,
+					Container: activityContainer(e.Origin),
+					Mode:      activity.Mode{Shuffle: e.Shuffle, Repeat: e.Repeat},
+				}
 				r.Start(song, e.Position, e.Resumed)
 			case "end":
 				r.End(e.ID, e.Position, e.Reason, e.Duration)
@@ -170,6 +176,30 @@ func runHistory(ctx context.Context, events <-chan playeripc.Activity, r *activi
 				r.Seek(e.ID, e.From, e.Position, e.Duration)
 			}
 		}
+	}
+}
+
+func activityContainer(o Origin) activity.Container {
+	switch o.Kind {
+	case OriginAlbum:
+		if o.ID == "" {
+			return activity.Container{}
+		}
+		return activity.AlbumContainer(o.ID)
+	case OriginPlaylist:
+		if o.ID == "" && o.CatalogID == "" {
+			return activity.Container{}
+		}
+		return activity.PlaylistContainer(o.ID, o.CatalogID, o.Version)
+	case OriginStation:
+		if o.ID == "" {
+			return activity.Container{}
+		}
+		return activity.StationContainer(o.ID)
+	case OriginArtist:
+		return activity.Container{Type: activity.ContainerArtist}
+	default:
+		return activity.Container{}
 	}
 }
 

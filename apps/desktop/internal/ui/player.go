@@ -140,17 +140,17 @@ func (p *Playback) Previous() {
 }
 
 func (p *Playback) play(q []listening.Track, index int) {
-	if index >= 0 {
+	if index >= 0 && index < len(q) {
 		st := p.State.Peek()
-		p.Play(q, listening.Start{Index: index, Shuffle: st.Shuffle, Repeat: st.Repeat})
+		p.Play(q, listening.Start{Index: index, Shuffle: st.Shuffle, Repeat: st.Repeat, Origin: q[index].Origin})
 	}
 }
 
 // Play All starts in display order, even after shuffling or looping one
 // song in a different queue. Repeat All still applies to the new list.
 func (p *Playback) playAll(q []listening.Track, index int) {
-	if index >= 0 {
-		start := listening.Start{Index: index}
+	if index >= 0 && index < len(q) {
+		start := listening.Start{Index: index, Origin: q[index].Origin}
 		if p.State.Peek().Repeat == 2 {
 			start.Repeat = 2
 		}
@@ -253,6 +253,59 @@ func (a *App) playerCollection(live bool) {
 func (a *App) playAlbum(index int) { a.Player.play(a.albumQueue(index)) }
 func (a *App) playJob(item string) { a.Player.play(a.jobQueue(item)) }
 
+func albumPageOrigin(page *store.AlbumPage) listening.Origin {
+	if page == nil {
+		return listening.Origin{}
+	}
+	if page.Kind() == domain.ResourcePlaylist {
+		if page.From.Playlist != "" {
+			catalogID := ""
+			if page.ID != "" && page.ID != page.From.Playlist {
+				catalogID = page.ID
+			}
+			return listening.Origin{
+				Kind:      listening.OriginPlaylist,
+				ID:        page.From.Playlist,
+				CatalogID: catalogID,
+				Version:   page.From.Version,
+			}
+		}
+		if id := firstNonEmptyStr(page.Album.ID, page.ID); id != "" {
+			return listening.Origin{Kind: listening.OriginPlaylist, ID: id}
+		}
+		return listening.Origin{}
+	}
+	if id := firstNonEmptyStr(page.Album.ID, page.ID); id != "" {
+		return listening.Origin{Kind: listening.OriginAlbum, ID: id}
+	}
+	return listening.Origin{}
+}
+
+func jobOrigin(j *store.Job) listening.Origin {
+	if j == nil || j.Type == "song" {
+		return listening.Origin{}
+	}
+	switch j.ResourceKind {
+	case domain.ResourceAlbum:
+		if j.ResourceID != "" {
+			return listening.Origin{Kind: listening.OriginAlbum, ID: j.ResourceID}
+		}
+	case domain.ResourcePlaylist:
+		if j.ResourceID != "" {
+			return listening.Origin{Kind: listening.OriginPlaylist, ID: j.ResourceID}
+		}
+	}
+	switch j.Type {
+	case "station":
+		if u, err := ampapi.ParseURL(j.Input, "album"); err == nil && u.Type == ampapi.TypeStation && u.ID != "" {
+			return listening.Origin{Kind: listening.OriginStation, ID: u.ID}
+		}
+	case "artist":
+		return listening.Origin{Kind: listening.OriginArtist}
+	}
+	return listening.Origin{}
+}
+
 func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	page := &a.Store.Search.Album
 	tracks := page.Album.Tracks
@@ -262,6 +315,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 	album := albumOf(page)
 	bg := firstNonEmptyStr(page.Album.ArtworkBgColor, page.Hit.ArtworkBgColor)
 	sf := firstNonEmptyStr(page.Album.Storefront, page.Storefront, a.Store.SearchRegion())
+	origin := albumPageOrigin(page)
 	albumID := firstNonEmptyStr(page.Album.ID, page.ID)
 	// A playlist's title and curator are not a song's album and artist.
 	if page.Kind() == domain.ResourcePlaylist {
@@ -287,7 +341,7 @@ func (a *App) albumQueue(index int) ([]listening.Track, int) {
 				Entry: albumEntry(page.ID, i), ID: t.ID, Title: t.Name, Artist: firstNonEmptyStr(t.ArtistName, album.artist),
 				Album: firstNonEmptyStr(t.AlbumName, album.title), Cover: art, Background: color, Motion: album.motion,
 				Storefront: firstNonEmptyStr(store.LinkStorefront(t.URL), sf), AlbumID: songAlbumID(albumID, t.ID, t.URL), ArtistID: artistID,
-				Duration: time.Duration(t.DurationMS) * time.Millisecond,
+				Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin,
 			})
 		}
 	}
@@ -304,6 +358,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	if j.ResourceKind == domain.ResourceAlbum {
 		master, albumID = j.MotionArtworkURL, j.ResourceID
 	}
+	origin := jobOrigin(j)
 	start := -1
 	for _, t := range a.Store.JobItems(j.ID) {
 		if !ampapi.IsCatalogID(t.AdamID) {
@@ -318,7 +373,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 			bg = j.ArtworkBgColor
 		}
 		q = append(q, listening.Track{Entry: t.ID, ID: t.AdamID, Title: t.Title, Artist: t.Artist, Album: t.Album, Cover: art, Background: bg, Motion: master,
-			Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()), AlbumID: albumID, Duration: time.Duration(t.DurationMS) * time.Millisecond})
+			Storefront: firstNonEmptyStr(j.Storefront, a.Store.SearchRegion()), AlbumID: albumID, Duration: time.Duration(t.DurationMS) * time.Millisecond, Origin: origin})
 	}
 	return q, start
 }

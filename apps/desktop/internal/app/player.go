@@ -231,6 +231,9 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	a.player.lastDone = s.done
 	start.Cache, start.Volume = filepath.Join(a.dirs.Cache, "player"), a.player.volume
 	start.AudioPreferences = a.settings.AudioPreferences.Normalized()
+	if start.Origin == (listening.Origin{}) {
+		start.Origin = queue[index].Origin
+	}
 	lib.SetListeningHistory(start.ListeningHistory)
 	for _, t := range queue {
 		start.IDs = append(start.IDs, t.ID)

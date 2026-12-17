@@ -348,7 +348,9 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 	return execute(ctx, path, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
 			if owner != nil && allowed[e.ID] {
-				l.record(b, owner, *e)
+				ev := *e
+				ev.Origin = start.Origin
+				l.record(b, owner, ev)
 			}
 			return
 		}
