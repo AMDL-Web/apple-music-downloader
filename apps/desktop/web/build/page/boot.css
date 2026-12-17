@@ -35,6 +35,12 @@ body {
   text-align: center;
 }
 
+/* Retire the loader and its animation when the first frame is on
+   screen. An attached canvas can still be waiting on the GPU. */
+body:has(> .mygo-window:not([data-mygo-pending])) .boot {
+  display: none;
+}
+
 .spinner {
   width: 24px;
   height: 24px;
@@ -69,11 +75,13 @@ body {
 }
 
 .boot-fill {
-  width: 0%;
+  width: 100%;
   height: 100%;
   border-radius: 999px;
   background: #fa2d48;
-  transition: width 120ms linear;
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform 120ms linear;
 }
 
 .boot-detail {

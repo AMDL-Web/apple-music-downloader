@@ -389,3 +389,38 @@ func TestStatusReportsBundleBytesWhenReady(t *testing.T) {
 		t.Fatalf("not_installed BundleBytes = %d, want 0", got)
 	}
 }
+
+// A worker loaded from a blob URL is blocked by the console's script
+// policy. Only the worker referenced by this bundle should be served.
+func TestArtworkWorkerFollowsInstalledBundle(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	m := writeFakeBundle(t, dir, "v2.6.0", []byte("wasm"))
+	const filename = "artwork.aaaabbbbcccc.js"
+	m.ArtworkWorkerFile = filename
+	if err := os.WriteFile(filepath.Join(dir, ManifestName), mustMarshalJSON(t, m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadManifest(dir); err == nil {
+		t.Error("accepted bundle without its worker")
+	}
+	if err := os.WriteFile(filepath.Join(dir, filename), []byte("self.onmessage = () => {}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOwnedCurrentDir(dir); err != nil {
+		t.Error(err)
+	}
+	mgr := NewManager(Options{Version: m.Version, CustomDir: dir})
+	defer mgr.Close()
+	for _, name := range []string{filename, "artwork.000000000000.js"} {
+		rec := httptest.NewRecorder()
+		mgr.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+name, nil))
+		if name == filename {
+			if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {
+				t.Errorf("worker: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+			}
+		} else if rec.Code != http.StatusNotFound {
+			t.Errorf("unknown worker returned %d", rec.Code)
+		}
+	}
+}

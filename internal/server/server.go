@@ -26,6 +26,7 @@ import (
 	"amdl/internal/api"
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
+	"amdl/internal/browserturn"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 	"amdl/internal/db"
@@ -161,6 +162,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	store := boot.store
 	cfg := boot.cfg
 
+	// In a standalone browser the server shares the UI thread. Yield
+	// between startup phases, outside transactions and before serving.
+	browserturn.Yield(ctx)
 	logSystem, err := logging.NewWithOptions(cfg.Logging, logging.Options{
 		Console:  logOut,
 		DiskPath: logging.DiagnosticLogPath(cfg.Database.Path),
@@ -258,6 +262,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	})
 	store.SetDownloadsDir(cfg.Download.DownloadsDir)
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
+	browserturn.Yield(ctx)
 	// Resume checkpoints of records deleted or runs gone while the server was
 	// down: nothing resumes them.
 	if owners, err := store.ResumeOwners(context.Background()); err != nil {
@@ -265,6 +270,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	} else {
 		media.CleanupStaleResume(cfg.Download.TempDir, owners, logSystem.Logger.With("component", "media"))
 	}
+	browserturn.Yield(ctx)
 	accountsDir := strings.TrimSpace(opts.AccountsDir)
 	if accountsDir == "" {
 		accountsDir = filepath.Join(filepath.Dir(cfg.Database.Path), "accounts")

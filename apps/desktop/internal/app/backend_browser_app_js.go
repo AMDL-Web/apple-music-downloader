@@ -16,6 +16,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/browsernet"
+	"amdl/internal/browserturn"
 	"amdl/internal/client"
 	"amdl/internal/local"
 	"amdl/internal/server"
@@ -72,6 +73,21 @@ type ownBackend struct {
 	stopOnce  sync.Once
 }
 
+// browserTransport lets a browser task finish before a local JSON
+// read runs SQLite and encodes its result. Starting a Go goroutine alone
+// would run all that work inside the same input or animation callback.
+// Writes, streams and the remote client keep their normal scheduling.
+type browserTransport struct{ *local.InProcTransport }
+
+func (b browserTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.Header.Get("Accept") == "application/json" {
+		browserturn.Yield(r.Context())
+	}
+	// InProcTransport checks cancellation and closes the body before
+	// it starts the handler, including when cancelled during the wait.
+	return b.InProcTransport.RoundTrip(r)
+}
+
 func (b *ownBackend) stop() {
 	if b == nil {
 		return
@@ -108,6 +124,9 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 		if old != nil {
 			old.stop()
 		}
+		// Don't open SQLite in the same browser task that mounted
+		// the window and started compiling its WebGL programs.
+		browserturn.Yield(context.Background())
 		own, err := startBrowserBackend(dirs.Data, dirs.Music, tempDir)
 		posted := a.tryPost(func() {
 			if gen != a.gen || a.quitting {
@@ -123,7 +142,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 				return
 			}
 			a.backend, a.startErr = own, ""
-			c, cerr := client.NewWith(own.base, own.transport)
+			c, cerr := client.NewWith(own.base, browserTransport{own.transport})
 			if cerr != nil {
 				a.startErr = cerr.Error()
 				return

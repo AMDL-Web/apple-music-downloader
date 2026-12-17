@@ -23,22 +23,23 @@ const ManifestName = "manifest.json"
 
 // Manifest describes a built WASM console bundle on disk.
 type Manifest struct {
-	SchemaVersion int    `json:"schema_version"`
-	Version       string `json:"version"`
-	Commit        string `json:"commit,omitempty"`
-	BuildDate     string `json:"build_date,omitempty"`
-	WASMFile      string `json:"wasm_file"`
-	WASMGzipFile  string `json:"wasm_gzip_file"`
-	WASMBrotli    string `json:"wasm_brotli_file,omitempty"`
-	WASMSha256    string `json:"wasm_sha256,omitempty"`
-	WASMRawBytes  int64  `json:"wasm_raw_bytes,omitempty"`
-	WASMGzipBytes int64  `json:"wasm_gzip_bytes,omitempty"`
-	LoaderFile    string `json:"loader_file"`
-	BootJSFile    string `json:"boot_js_file"`
-	BootCSSFile   string `json:"boot_css_file"`
-	BrowserFSFile string `json:"browser_fs_file,omitempty"`
-	WorkletJSFile string `json:"worklet_js_file,omitempty"`
-	IconFile      string `json:"icon_file,omitempty"`
+	SchemaVersion     int    `json:"schema_version"`
+	Version           string `json:"version"`
+	Commit            string `json:"commit,omitempty"`
+	BuildDate         string `json:"build_date,omitempty"`
+	WASMFile          string `json:"wasm_file"`
+	WASMGzipFile      string `json:"wasm_gzip_file"`
+	WASMBrotli        string `json:"wasm_brotli_file,omitempty"`
+	WASMSha256        string `json:"wasm_sha256,omitempty"`
+	WASMRawBytes      int64  `json:"wasm_raw_bytes,omitempty"`
+	WASMGzipBytes     int64  `json:"wasm_gzip_bytes,omitempty"`
+	LoaderFile        string `json:"loader_file"`
+	BootJSFile        string `json:"boot_js_file"`
+	BootCSSFile       string `json:"boot_css_file"`
+	BrowserFSFile     string `json:"browser_fs_file,omitempty"`
+	ArtworkWorkerFile string `json:"artwork_worker_file,omitempty"`
+	WorkletJSFile     string `json:"worklet_js_file,omitempty"`
+	IconFile          string `json:"icon_file,omitempty"`
 }
 
 // LoadManifest reads and validates manifest.json from dir, confirming that
@@ -84,6 +85,9 @@ func (m Manifest) Validate(dir string) error {
 	if m.BrowserFSFile != "" && !isSafeAssetName(m.BrowserFSFile) {
 		return fmt.Errorf("invalid browser_fs_file %q", m.BrowserFSFile)
 	}
+	if m.ArtworkWorkerFile != "" && !isSafeAssetName(m.ArtworkWorkerFile) {
+		return fmt.Errorf("invalid artwork_worker_file %q", m.ArtworkWorkerFile)
+	}
 	if m.WorkletJSFile != "" && !isSafeAssetName(m.WorkletJSFile) {
 		return fmt.Errorf("invalid worklet_js_file %q", m.WorkletJSFile)
 	}
@@ -96,6 +100,9 @@ func (m Manifest) Validate(dir string) error {
 	files := []string{"index.html", m.WASMGzipFile, m.LoaderFile, m.BootJSFile, m.BootCSSFile}
 	if m.BrowserFSFile != "" {
 		files = append(files, m.BrowserFSFile)
+	}
+	if m.ArtworkWorkerFile != "" {
+		files = append(files, m.ArtworkWorkerFile)
 	}
 	if m.WorkletJSFile != "" {
 		files = append(files, m.WorkletJSFile)
