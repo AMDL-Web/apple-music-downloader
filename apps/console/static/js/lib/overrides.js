@@ -41,7 +41,7 @@ export const BIT_DEPTHS = settingsOptions('alac_max_bit_depth').map((o) => o.val
 
 /** The documented defaults (configs/config.example.yaml), used for a key the server leaves out. */
 export const OPTION_DEFAULTS = Object.freeze({
-  quality_priority: ['alac', 'aac'],
+  quality_priority: ['alac', 'aac', 'aac-classic'],
   codec_alternative: true,
   alac_max_sample_rate: 192000,
   alac_max_bit_depth: 24,
@@ -141,9 +141,9 @@ export const QUALITY_KEYS = ['quality_priority', 'codec_alternative', 'alac_max_
  */
 export const PRESETS = [
   { id: 'follow', label: 'Quality: Settings', values: {} },
-  { id: 'lossless', label: 'ALAC (lossless)', values: { quality_priority: ['alac', 'aac'], codec_alternative: true } },
-  { id: 'atmos', label: 'Dolby Atmos, then ALAC', values: { quality_priority: ['ec3', 'alac', 'aac'], codec_alternative: true } },
-  { id: 'aac', label: 'AAC', values: { quality_priority: ['aac', 'he'], codec_alternative: true } },
+  { id: 'lossless', label: 'ALAC (lossless)', values: { quality_priority: ['alac', 'aac', 'aac-classic'], codec_alternative: true } },
+  { id: 'atmos', label: 'Dolby Atmos, then ALAC', values: { quality_priority: ['ec3', 'alac', 'aac', 'aac-classic'], codec_alternative: true } },
+  { id: 'aac', label: 'AAC', values: { quality_priority: ['aac', 'aac-classic', 'he'], codec_alternative: true } },
 ];
 
 const pickQuality = (obj) => {

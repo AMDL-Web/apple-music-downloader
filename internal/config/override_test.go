@@ -134,6 +134,40 @@ func TestLoadBytesMigratesLegacyAACLC(t *testing.T) {
 	}
 }
 
+func TestBackfillClassicAAC(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		in          []string
+		want        []string
+		wantChanged bool
+	}{
+		{name: "empty", in: nil, want: nil, wantChanged: false},
+		{name: "alac only", in: []string{"alac"}, want: []string{"alac"}, wantChanged: false},
+		{name: "alac then he", in: []string{"alac", "he"}, want: []string{"alac", "he"}, wantChanged: false},
+		{name: "alac then aac", in: []string{"alac", "aac"}, want: []string{"alac", "aac", "aac-classic"}, wantChanged: true},
+		{name: "aac only", in: []string{"aac"}, want: []string{"aac", "aac-classic"}, wantChanged: true},
+		{name: "aac in middle", in: []string{"ec3", "alac", "aac", "he"}, want: []string{"ec3", "alac", "aac", "aac-classic", "he"}, wantChanged: true},
+		{name: "legacy aac-lc", in: []string{"alac", "aac-lc", "he"}, want: []string{"alac", "aac", "aac-classic", "he"}, wantChanged: true},
+		{name: "already has classic after aac", in: []string{"alac", "aac", "aac-classic"}, want: []string{"alac", "aac", "aac-classic"}, wantChanged: false},
+		{name: "already has classic before aac", in: []string{"alac", "aac-classic", "aac"}, want: []string{"alac", "aac-classic", "aac"}, wantChanged: false},
+		{name: "classic only", in: []string{"alac", "aac-classic"}, want: []string{"alac", "aac-classic"}, wantChanged: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			inCopy := append([]string(nil), tt.in...)
+			got, changed := BackfillClassicAAC(tt.in)
+			if changed != tt.wantChanged || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("BackfillClassicAAC(%v) = (%v, %v), want (%v, %v)", tt.in, got, changed, tt.want, tt.wantChanged)
+			}
+			if !reflect.DeepEqual(tt.in, inCopy) {
+				t.Fatalf("BackfillClassicAAC mutated caller slice: got %v, want %v", tt.in, inCopy)
+			}
+		})
+	}
+}
+
 func TestOverridesEmptyListSurvivesJSONRoundTrip(t *testing.T) {
 	t.Parallel()
 	empty := []string{}

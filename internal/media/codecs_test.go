@@ -21,7 +21,7 @@ func TestConfiguredCodecs(t *testing.T) {
 		{"fallback walks configured list without implicit codecs", []string{"alac", "aac"}, true, []string{"alac", "aac"}},
 		{"single alac with fallback on does not append unlisted codecs", []string{"alac"}, true, []string{"alac"}},
 		{"explicit he in priority is honored in order", []string{"alac", "aac", "he"}, true, []string{"alac", "aac", "he"}},
-		{"default alac then aac", config.Default().Download.QualityPriority, true, []string{"alac", "aac"}},
+		{"default alac then aac then aac-classic", config.Default().Download.QualityPriority, true, []string{"alac", "aac", "aac-classic"}},
 		{"no fallback keeps the first", []string{"alac", "aac"}, false, []string{"alac"}},
 		{"deduplicates repeated entries", []string{"alac", "aac", "alac"}, true, []string{"alac", "aac"}},
 	}

@@ -370,7 +370,7 @@ func Default() Config {
 			Proxy:                "",
 		},
 		Download: DownloadConfig{
-			QualityPriority: []string{"alac", "aac"}, CodecAlternative: true,
+			QualityPriority: []string{"alac", "aac", "aac-classic"}, CodecAlternative: true,
 			MaxRunningJobs: 16, MaxParallelDownloads: 16, MaxAttempts: 3, GiveUpAfterRuns: 3,
 			ProgressEventIntervalMS: 500,
 			DownloadsDir:            "data/downloads",

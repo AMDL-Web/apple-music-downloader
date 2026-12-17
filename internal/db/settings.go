@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"amdl/internal/config"
 )
 
 // Well-known config_meta keys persisted in amdl.db.
@@ -19,6 +21,7 @@ const (
 	MetaConfigInitialized       = "config_initialized"
 	MetaLegacyConfigImport      = "legacy_config_imported"
 	MetaArtistSeparatorImported = "artist_separator_imported"
+	MetaClassicAACBackfilled    = "classic_aac_backfilled"
 	MetaLegacyHooksImport       = "legacy_hooks_imported"
 	MetaHooksEnabled            = "hooks_enabled"
 	metaBoolTrue                = "1"
@@ -621,4 +624,68 @@ func (s *Store) ImportArtistSeparator(ctx context.Context, id string, ruleJSON j
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// BackfillClassicAACQualityPriority runs once per database (guarded by
+// MetaClassicAACBackfilled): if runtime_config persists a
+// download.quality_priority containing "aac" (or legacy "aac-lc") without
+// "aac-classic", it inserts "aac-classic" immediately after "aac". The marker
+// is always recorded in the same transaction so a later manual removal of
+// "aac-classic" is never undone on subsequent startups.
+func (s *Store) BackfillClassicAACQualityPriority(ctx context.Context) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin classic aac backfill: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existing string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, MetaClassicAACBackfilled).Scan(&existing)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("check %s: %w", MetaClassicAACBackfilled, err)
+	}
+
+	ts := formatTime(now())
+	changed := false
+	var rawJSON string
+	err = tx.QueryRowContext(ctx, `SELECT value_json FROM runtime_config WHERE key = ?`, "download.quality_priority").Scan(&rawJSON)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Absent key falls back to config.Default(), which already includes aac-classic.
+	case err != nil:
+		return false, fmt.Errorf("read download.quality_priority: %w", err)
+	default:
+		var priority []string
+		if err := json.Unmarshal([]byte(rawJSON), &priority); err != nil {
+			return false, fmt.Errorf("decode runtime_config key download.quality_priority: %w", err)
+		}
+		if next, ok := config.BackfillClassicAAC(priority); ok {
+			encoded, err := json.Marshal(next)
+			if err != nil {
+				return false, fmt.Errorf("encode download.quality_priority: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE runtime_config SET value_json = ?, updated_at = ? WHERE key = ?`,
+				string(encoded), ts, "download.quality_priority",
+			); err != nil {
+				return false, fmt.Errorf("update download.quality_priority: %w", err)
+			}
+			changed = true
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO config_meta (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		MetaClassicAACBackfilled, metaBoolTrue, ts,
+	); err != nil {
+		return false, fmt.Errorf("mark %s: %w", MetaClassicAACBackfilled, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit classic aac backfill: %w", err)
+	}
+	return changed, nil
 }

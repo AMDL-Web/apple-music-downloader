@@ -172,7 +172,7 @@
       "he": "高效低码率有损回退档位，显式可控且可自由排序或移除。"
     },
     "also": "其他可选编码",
-    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\", \"aac\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，回退与降级均持久化可见。"
+    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\", \"aac\", \"aac-classic\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，回退与降级均持久化可见。"
   },
   "apps": {
     "title": "同一个纯 Go 引擎，四种使用方式",

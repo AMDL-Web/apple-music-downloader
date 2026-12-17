@@ -342,6 +342,29 @@ func normalizeLegacyQualityPriority(in []string) []string {
 	return out
 }
 
+// BackfillClassicAAC inserts "aac-classic" immediately after "aac" when an
+// existing quality_priority list already includes Enhanced HLS AAC (or its
+// retired "aac-lc" alias) and does not already list "aac-classic". Lists
+// without "aac" or already containing "aac-classic" are returned unchanged.
+func BackfillClassicAAC(in []string) ([]string, bool) {
+	if len(in) == 0 {
+		return in, false
+	}
+	norm := normalizeLegacyQualityPriority(in)
+	if slices.Contains(norm, "aac-classic") {
+		return in, false
+	}
+	idx := slices.Index(norm, "aac")
+	if idx < 0 {
+		return in, false
+	}
+	out := make([]string, 0, len(norm)+1)
+	out = append(out, norm[:idx+1]...)
+	out = append(out, "aac-classic")
+	out = append(out, norm[idx+1:]...)
+	return out, true
+}
+
 // unknownKeys returns the dotted keys (or whole sections) in a YAML document
 // that Config does not have, sorted. A document that does not parse as a map
 // of sections yields nil, leaving the error to the typed decoder.
