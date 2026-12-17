@@ -97,16 +97,27 @@ type SongCredits struct {
 	AlbumName  string `json:"album_name,omitempty"`
 }
 
+// ActivityContainer identifies the Apple Music container a song is played from
+// (album, playlist, station, or artist), aligned with MusicKit / Ringo
+// play-activity reporting.
+type ActivityContainer struct {
+	Kind      string `json:"kind"`                 // "album", "playlist", "station", "artist"
+	ID        string `json:"id,omitempty"`         // catalog ID or library ID (l.…, p.…)
+	CatalogID string `json:"catalog_id,omitempty"` // paired catalog playlist ID for library playlists
+	Version   string `json:"version,omitempty"`    // optional playlist versionHash
+}
+
 // ActivityEvent reports a discrete playback lifecycle event for Apple Music
 // Listening History (only sent when the user has enabled it).
 type ActivityEvent struct {
-	Kind       string `json:"kind"` // "start", "end", "seek"
-	SongID     string `json:"song_id"`
-	PositionMS int64  `json:"position_ms"`
-	FromMS     int64  `json:"from_ms,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitempty"`
-	Resumed    bool   `json:"resumed,omitempty"`
-	Reason     int    `json:"reason,omitempty"`
-	Shuffle    bool   `json:"shuffle,omitempty"`
-	Repeat     int    `json:"repeat,omitempty"`
+	Kind       string             `json:"kind"` // "start", "end", "seek"
+	SongID     string             `json:"song_id"`
+	PositionMS int64              `json:"position_ms"`
+	FromMS     int64              `json:"from_ms,omitempty"`
+	DurationMS int64              `json:"duration_ms,omitempty"`
+	Resumed    bool               `json:"resumed,omitempty"`
+	Reason     int                `json:"reason,omitempty"`
+	Shuffle    bool               `json:"shuffle,omitempty"`
+	Repeat     int                `json:"repeat,omitempty"`
+	Container  *ActivityContainer `json:"container,omitempty"`
 }

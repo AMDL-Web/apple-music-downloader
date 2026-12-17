@@ -177,6 +177,20 @@ func (s *Server) recordPlayerActivity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be start, end, or seek")
 		return
 	}
+	if ev.Container != nil {
+		ev.Container.Kind = strings.TrimSpace(ev.Container.Kind)
+		ev.Container.ID = strings.TrimSpace(ev.Container.ID)
+		ev.Container.CatalogID = strings.TrimSpace(ev.Container.CatalogID)
+		ev.Container.Version = strings.TrimSpace(ev.Container.Version)
+		switch ev.Container.Kind {
+		case "":
+			ev.Container = nil
+		case "album", "playlist", "station", "artist":
+		default:
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "container.kind must be album, playlist, station, or artist")
+			return
+		}
+	}
 	s.player.RecordActivity(ev)
 	w.WriteHeader(http.StatusNoContent)
 }

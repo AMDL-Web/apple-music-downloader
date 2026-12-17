@@ -70,8 +70,9 @@ func newAlbumPage() AlbumPage {
 // PageSource is where the album screen reads its songs: the catalog, the
 // zero value, or Playlist, a playlist of Account's Apple library copy (""
 // is the default account's), whose own songs, name and cover the page
-// shows, whether or not the catalog has it.
-type PageSource struct{ Playlist, Account string }
+// shows, whether or not the catalog has it. Version is Apple's optional
+// playParams.versionHash when present.
+type PageSource struct{ Playlist, Account, Version string }
 
 // OpenAlbum shows h, an album or playlist hit, on the album screen and
 // reads its songs from the catalog, from the cache when they were read

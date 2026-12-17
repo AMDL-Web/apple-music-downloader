@@ -170,7 +170,9 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	return execute(ctx, path, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
 			if allowed[e.ID] {
-				l.recordRemoteActivity(rb, *e)
+				ev := *e
+				ev.Origin = start.Origin
+				l.recordRemoteActivity(rb, ev)
 			}
 			return
 		}
@@ -183,27 +185,72 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 
 func (l *Library) recordRemoteActivity(rb *remoteBinding, e playeripc.Activity) {
 	l.mu.Lock()
-	enabled := l.history != nil && !l.history.draining && l.remote == rb
-	l.mu.Unlock()
-	if !enabled || rb.client == nil || rb.ctx.Err() != nil {
+	defer l.mu.Unlock()
+	if l.history == nil || l.history.draining || l.remote != rb || rb.client == nil || rb.ctx.Err() != nil {
 		return
 	}
-	ev := client.PlayerActivityEvent{
-		Kind:       e.Kind,
-		SongID:     e.ID,
-		PositionMS: e.Position.Milliseconds(),
-		FromMS:     e.From.Milliseconds(),
-		DurationMS: e.Duration.Milliseconds(),
-		Resumed:    e.Resumed,
-		Reason:     int(e.Reason),
-		Shuffle:    e.Shuffle,
-		Repeat:     e.Repeat,
+	if l.history.remote != rb {
+		if e.Kind != "start" {
+			return
+		}
+		l.stopHistoryLocked()
+		l.startRemoteHistoryLocked(rb)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(rb.ctx, 5*time.Second)
+	select {
+	case l.history.events <- e:
+	default:
+		l.stopHistoryLocked()
+		l.history = &playHistory{}
+		if l.Log != nil {
+			l.Log.Warn("player history unavailable", "stage", "busy")
+		}
+	}
+}
+
+func (l *Library) startRemoteHistoryLocked(rb *remoteBinding) {
+	ctx, cancel := context.WithCancel(rb.ctx)
+	h := &playHistory{remote: rb, cancel: cancel, events: make(chan playeripc.Activity, 32), done: make(chan struct{})}
+	l.history = h
+	rb.users.Go(func() {
+		defer close(h.done)
 		defer cancel()
-		_ = rb.client.RecordPlayerActivity(ctx, ev)
-	}()
+		runRemoteHistory(ctx, h.events, rb.client)
+		l.mu.Lock()
+		if l.history == h && !h.draining {
+			l.history = &playHistory{}
+		}
+		l.mu.Unlock()
+	})
+}
+
+func runRemoteHistory(ctx context.Context, events <-chan playeripc.Activity, c *client.Client) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e, ok := <-events:
+			if ctx.Err() != nil || !ok {
+				return
+			}
+			ev := client.PlayerActivityEvent{
+				Kind:       e.Kind,
+				SongID:     e.ID,
+				PositionMS: e.Position.Milliseconds(),
+				FromMS:     e.From.Milliseconds(),
+				DurationMS: e.Duration.Milliseconds(),
+				Resumed:    e.Resumed,
+				Reason:     e.Reason,
+				Shuffle:    e.Shuffle,
+				Repeat:     e.Repeat,
+			}
+			if e.Kind == "start" {
+				ev.Container = RemoteContainer(e.Origin)
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = c.RecordPlayerActivity(reqCtx, ev)
+			cancel()
+		}
+	}
 }
 
 func followRemoteLyrics(ctx context.Context, workers *sync.WaitGroup, c *client.Client, language string, lines func(string, []Line)) func(Status) {

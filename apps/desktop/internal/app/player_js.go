@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo"
 
@@ -18,6 +19,11 @@ import (
 	"amdl/internal/client"
 )
 
+type webActivityItem struct {
+	client *client.Client
+	ev     client.PlayerActivityEvent
+}
+
 type playerHost struct {
 	sequence          uint64
 	volume            float64
@@ -26,6 +32,8 @@ type playerHost struct {
 	session           *webSession
 	off               func()
 	deviceUnavailable bool
+	historyCancel     context.CancelFunc
+	historyCh         chan webActivityItem
 }
 
 type prefetchedTrack struct {
@@ -64,6 +72,7 @@ type webSession struct {
 	prefetchCancel  context.CancelFunc
 	prefetch        *prefetchedTrack
 	historyActiveID string
+	historyPausedID string
 	lastReportedPos time.Duration
 	tickStop        chan struct{}
 }
@@ -131,6 +140,7 @@ func (a *App) disconnectPlayer() {
 	}
 	a.view.Player.Available.Set(false)
 	a.stopPlayback()
+	a.stopWebHistory()
 	if a.quitting && a.player.engine != nil {
 		a.player.engine.Close()
 		a.player.engine = nil
@@ -139,7 +149,7 @@ func (a *App) disconnectPlayer() {
 
 func (a *App) stopPlayback() {
 	if s := a.player.session; s != nil {
-		a.finishHistoryOnStop(s, 3)
+		a.finishHistoryOnStop(s, activity.EndExited)
 		s.close()
 		a.player.session = nil
 	}
@@ -199,7 +209,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	a.player.engine.Unlock()
 
 	if old := a.player.session; old != nil {
-		a.finishHistoryOnStop(old, 1)
+		a.finishHistoryOnStop(old, activity.EndChangedItem)
 		old.close()
 		a.player.session = nil
 	}
@@ -628,7 +638,7 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 	fadeSec := remaining
 	a.player.engine.Crossfade(fromSlot, toSlot, fadeSec, a.playerVolume(), gain)
 
-	a.finishHistoryOnStop(s, 0)
+	a.finishHistoryOnStop(s, activity.EndNaturalEnd)
 	s.displayIndex = nextDisplay
 	s.activeSlot = toSlot
 	s.activeGen = toGen
@@ -676,16 +686,15 @@ func (a *App) handleAudioEvent(ev audioEvent) {
 	case audioEvtLoadedMeta:
 		a.pushWebPlayerStatus(false)
 	case audioEvtPlaying:
-		wasPlaying := s.playing
 		s.loading = false
 		s.playing = true
 		s.ended = false
 		s.failure = ""
-		if !wasPlaying {
-			if tr, ok := a.currentTrack(s); ok {
-				pos := time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
-				a.recordHistoryStart(s, tr, pos, s.historyActiveID == tr.ID)
-			}
+		if tr, ok := a.currentTrack(s); ok && s.historyActiveID != tr.ID {
+			pos := time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
+			resumed := s.historyPausedID == tr.ID
+			s.historyPausedID = ""
+			a.recordHistoryStart(s, tr, pos, resumed)
 		}
 		a.pushWebPlayerStatus(false)
 	case audioEvtPause:
@@ -703,7 +712,7 @@ func (a *App) handleAudioEvent(ev audioEvent) {
 		a.maybeStartCrossfade(s)
 		a.pushWebPlayerStatus(false)
 	case audioEvtEnded:
-		a.finishHistoryOnStop(s, 0)
+		a.finishHistoryOnStop(s, activity.EndNaturalEnd)
 		nextDisplay := s.order.AutoNext(s.displayIndex)
 		if nextDisplay < 0 {
 			s.playing = false
@@ -751,6 +760,7 @@ func (a *App) sendPlayer(action string, value float64) {
 		s.wantPlaying = false
 		s.playing = false
 		a.player.engine.Pause(s.activeSlot)
+		a.finishHistoryOnStop(s, activity.EndPaused)
 		a.pushWebPlayerStatus(false)
 	case "resume":
 		s.wantPlaying = true
@@ -770,13 +780,15 @@ func (a *App) sendPlayer(action string, value float64) {
 	case "playAt":
 		i := int(value)
 		if i >= 0 && i < len(s.order.Order) {
-			a.finishHistoryOnStop(s, 1)
+			a.finishHistoryOnStop(s, activity.EndChangedItem)
 			a.startTrack(s, i, true, false)
 		}
 	case "next", "previous":
 		delta := 1
+		reason := activity.EndSkippedForward
 		if action == "previous" {
 			delta = -1
+			reason = activity.EndSkippedBackward
 		}
 		target := s.order.Step(s.displayIndex, delta)
 		if target < 0 {
@@ -785,7 +797,7 @@ func (a *App) sendPlayer(action string, value float64) {
 			}
 			return
 		}
-		a.finishHistoryOnStop(s, 1)
+		a.finishHistoryOnStop(s, reason)
 		a.startTrack(s, target, true, false)
 	case "shuffle":
 		occ := s.order.Occurrence(s.displayIndex)
@@ -826,7 +838,9 @@ func (a *App) configurePlayer(prefs playeripc.AudioPreferences) {
 	if !prefs.ListeningHistory && c != nil {
 		if s := a.player.session; s != nil {
 			s.historyActiveID = ""
+			s.historyPausedID = ""
 		}
+		a.stopWebHistory()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -980,8 +994,61 @@ func (a *App) pushWebPlayerStatus(includeOrder bool) {
 	}
 }
 
+func webActivityRepeat(mode int) int {
+	switch mode {
+	case playeripc.RepeatAll:
+		return 1
+	case playeripc.RepeatOne:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func (a *App) stopWebHistory() {
+	if a.player.historyCancel != nil {
+		a.player.historyCancel()
+		a.player.historyCancel = nil
+	}
+	a.player.historyCh = nil
+}
+
+func (a *App) enqueueWebActivity(c *client.Client, ev client.PlayerActivityEvent) {
+	if c == nil {
+		return
+	}
+	if a.player.historyCh == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		ch := make(chan webActivityItem, 32)
+		a.player.historyCancel = cancel
+		a.player.historyCh = ch
+		go runWebHistory(ctx, ch)
+	}
+	select {
+	case a.player.historyCh <- webActivityItem{client: c, ev: ev}:
+	default:
+		a.stopWebHistory()
+	}
+}
+
+func runWebHistory(ctx context.Context, events <-chan webActivityItem) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case item, ok := <-events:
+			if !ok || ctx.Err() != nil {
+				return
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = item.client.RecordPlayerActivity(reqCtx, item.ev)
+			cancel()
+		}
+	}
+}
+
 func (a *App) recordHistoryStart(s *webSession, tr listening.Track, pos time.Duration, resumed bool) {
-	if !a.settings.ListeningHistory || s == nil || s.activeMeta.Local || !ampapi.IsCatalogID(tr.ID) {
+	if !a.settings.ListeningHistory || s == nil || !ampapi.IsCatalogID(tr.ID) {
 		return
 	}
 	c := a.store.Client()
@@ -989,6 +1056,7 @@ func (a *App) recordHistoryStart(s *webSession, tr listening.Track, pos time.Dur
 		return
 	}
 	s.historyActiveID = tr.ID
+	s.historyPausedID = ""
 	ev := client.PlayerActivityEvent{
 		Kind:       "start",
 		SongID:     tr.ID,
@@ -996,17 +1064,14 @@ func (a *App) recordHistoryStart(s *webSession, tr listening.Track, pos time.Dur
 		DurationMS: int64(a.effectiveDurationSec(s) * 1000),
 		Resumed:    resumed,
 		Shuffle:    s.order.Shuffle,
-		Repeat:     s.order.Repeat,
+		Repeat:     webActivityRepeat(s.order.Repeat),
+		Container:  listening.RemoteContainer(tr.Origin),
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.RecordPlayerActivity(ctx, ev)
-	}()
+	a.enqueueWebActivity(c, ev)
 }
 
 func (a *App) recordHistorySeek(s *webSession, tr listening.Track, from, to time.Duration) {
-	if !a.settings.ListeningHistory || s == nil || s.activeMeta.Local || s.historyActiveID != tr.ID {
+	if !a.settings.ListeningHistory || s == nil || s.historyActiveID != tr.ID {
 		return
 	}
 	c := a.store.Client()
@@ -1020,11 +1085,7 @@ func (a *App) recordHistorySeek(s *webSession, tr listening.Track, from, to time
 		PositionMS: to.Milliseconds(),
 		DurationMS: int64(a.effectiveDurationSec(s) * 1000),
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.RecordPlayerActivity(ctx, ev)
-	}()
+	a.enqueueWebActivity(c, ev)
 }
 
 func (a *App) finishHistoryOnStop(s *webSession, reason int) {
@@ -1034,6 +1095,11 @@ func (a *App) finishHistoryOnStop(s *webSession, reason int) {
 	c := a.store.Client()
 	songID := s.historyActiveID
 	s.historyActiveID = ""
+	if reason == activity.EndPaused {
+		s.historyPausedID = songID
+	} else {
+		s.historyPausedID = ""
+	}
 	if c == nil {
 		return
 	}
@@ -1048,9 +1114,5 @@ func (a *App) finishHistoryOnStop(s *webSession, reason int) {
 		DurationMS: int64(a.effectiveDurationSec(s) * 1000),
 		Reason:     reason,
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.RecordPlayerActivity(ctx, ev)
-	}()
+	a.enqueueWebActivity(c, ev)
 }

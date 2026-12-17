@@ -111,8 +111,29 @@ func TestPlayerRoutes(t *testing.T) {
 	}
 
 	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity", `{"kind":"start","song_id":"12345"}`)
-	if rec.Code != http.StatusNoContent || len(fake.activities) != 1 {
-		t.Fatalf("activity post status=%d count=%d", rec.Code, len(fake.activities))
+	if rec.Code != http.StatusNoContent || len(fake.activities) != 1 || fake.activities[0].Container != nil {
+		t.Fatalf("activity post status=%d activities=%+v", rec.Code, fake.activities)
+	}
+
+	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity",
+		`{"kind":"start","song_id":"12345","container":{"kind":"playlist","id":"p.1","catalog_id":"pl.2","version":"v1"}}`)
+	if rec.Code != http.StatusNoContent || len(fake.activities) != 2 || fake.activities[1].Container == nil {
+		t.Fatalf("activity container post status=%d activities=%+v", rec.Code, fake.activities)
+	}
+	if got := *fake.activities[1].Container; got != (webplayer.ActivityContainer{Kind: "playlist", ID: "p.1", CatalogID: "pl.2", Version: "v1"}) {
+		t.Fatalf("activity container = %+v", got)
+	}
+
+	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity",
+		`{"kind":"start","song_id":"12345","container":{"kind":""}}`)
+	if rec.Code != http.StatusNoContent || len(fake.activities) != 3 || fake.activities[2].Container != nil {
+		t.Fatalf("empty container kind status=%d activities=%+v", rec.Code, fake.activities)
+	}
+
+	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/player/activity",
+		`{"kind":"start","song_id":"12345","container":{"kind":"bogus"}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid container kind status=%d, want 400", rec.Code)
 	}
 
 	rec = requestJSON(t, routes, http.MethodDelete, "/api/v1/player/activity", "")
