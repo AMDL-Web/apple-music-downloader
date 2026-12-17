@@ -8,9 +8,12 @@ to pick regression cases. AMDL itself needs none of the tools below.
 
 ## Quick check
 
-Use a development machine with Go, Make, Python 3, FFmpeg including ffprobe, and
-the FLAC command-line tools including metaflac. A disposable virtual environment
-keeps the two editor bindings out of the system installation.
+Use a development machine with Go, Make, Python 3 (or `uv`), FFmpeg including ffprobe, and
+the FLAC command-line tools including metaflac. If `python3` does not already
+have `mutagen` and `pytaglib` installed, `make media-interop` automatically
+runs them in an isolated `uv` environment when `uv` is on `PATH`; otherwise a
+disposable virtual environment keeps the two editor bindings out of the system
+installation.
 
 ```sh
 envdir="$(mktemp -d)"
