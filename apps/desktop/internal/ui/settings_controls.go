@@ -11,9 +11,27 @@ func settingsCard() ui.Element {
 	return card().Style(style.Radius(radiusTile))
 }
 
+func settingsGroupCard(key string) ui.Element {
+	return settingsCard().Key(key).Style(style.Padding(4, padCard), style.Gap(0))
+}
+
 func settingsGroup(key string, rows func()) {
-	settingsCard().Key(key).Style(style.Padding(4, padCard)).Children(func() {
+	settingsGroupCard(key).Children(func() {
 		settingsRows(rows)
+	})
+}
+
+// MyGo skips partially collapsed children when drawing a parent's dividers.
+// Keep the last rule inside the detail so both enter and leave together.
+func (a *App) settingsDetailGroup(key string, rows func(), visible func() bool, detail func()) {
+	settingsGroupCard(key).Children(func() {
+		settingsRows(rows)
+		ui.Show(visible, func() {
+			ui.Column().Style(a.settingsReveal()).Children(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+				detail()
+			})
+		})
 	})
 }
 

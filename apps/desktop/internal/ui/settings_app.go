@@ -266,7 +266,7 @@ func (a *App) appearanceSettings() {
 		f.theme = idx
 		f.themeSig.Set(idx)
 	})
-	settingsGroup("themes", func() {
+	a.settingsDetailGroup("themes", func() {
 		settingsRow(locales.SettingsThemeLabel(), nil, func() {
 			track := settingsSegments("theme", f.themeSig, []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()})
 			track.OnChange(func() {
@@ -280,7 +280,7 @@ func (a *App) appearanceSettings() {
 			})
 		})
 		a.themeSettingsBlock()
-	})
+	}, a.showThemePairing, a.themePairingRow)
 	a.themeEditorSection()
 	// Animated artwork lookups belong to the connected server.
 	ui.Show(a.settingsBackendAvailable, func() { a.sectionFields("appearance") })

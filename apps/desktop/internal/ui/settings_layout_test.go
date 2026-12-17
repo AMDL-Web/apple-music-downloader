@@ -397,3 +397,48 @@ func TestSettingsFLACNotesSettleWithVerification(t *testing.T) {
 		t.Fatal("verification card did not move and settle")
 	}
 }
+
+// MyGo excludes partially collapsed children from the parent's dividers.
+// The rule above an unfolding row should fade with the controls instead
+// of appearing at full opacity only when the row has stopped moving.
+func TestSettingsDependentDividerFadesWithRows(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	download := map[string]any{"embed_cover": false}
+	a.Store.Config.Values = map[string]any{"download": download}
+	a.PageMotion = true
+	a.GoSettings("lyrics_artwork")
+	tt := ui.NewTester(a.View, 1280, 960)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.FieldEmbedCoverLabel())
+	if !ok || sw.Offscreen {
+		t.Fatal("embed switch not visible")
+	}
+	y := sw.Bounds.Center().Y
+	strip := ui.Rect{X: sw.Bounds.X - 100, Y: y + settingsRowHeight/2 - 1, W: 64, H: 3}
+	closed := cloneRGBAForTest(tt.Image())
+	download["embed_cover"] = true
+	a.Sync()
+	tt.Frame()
+	tt.Advance(revealInDuration / 2)
+	mid := cloneRGBAForTest(tt.Image())
+	tt.Advance(revealInDuration)
+	open := cloneRGBAForTest(tt.Image())
+	if regionDiffPixels(closed, open, strip) == 0 {
+		t.Fatal("no divider above expanded settings")
+	}
+	if regionDiffPixels(mid, open, strip) == 0 || regionDiffPixels(mid, closed, strip) == 0 {
+		t.Fatal("divider did not fade in with the controls")
+	}
+	download["embed_cover"] = false
+	a.Sync()
+	tt.Frame()
+	tt.Advance(revealOutDuration / 3)
+	if cur := tt.Image(); regionDiffPixels(cur, closed, strip) == 0 || regionDiffPixels(cur, open, strip) == 0 {
+		t.Fatal("divider did not fade out with the controls")
+	}
+}

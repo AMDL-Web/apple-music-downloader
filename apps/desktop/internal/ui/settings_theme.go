@@ -437,14 +437,13 @@ func (a *App) themeSettingsBlock() {
 		})
 
 	})
-	// Optional Day/Night pairing when Appearance == System.
-	ui.Show(func() bool {
-		_ = a.sig.revSettingsForm.Get()
-		_ = a.sig.appRuntime.Get()
-		return a.effectiveTheme() == "" || a.effectiveTheme() == "system"
-	}, func() {
-		ui.Column().Style(a.revealMotion()).Children(a.themePairingRow)
-	})
+}
+
+func (a *App) showThemePairing() bool {
+	_ = a.sig.revSettingsForm.Get()
+	_ = a.sig.appRuntime.Get()
+	mode := a.effectiveTheme()
+	return mode == "" || mode == "system"
 }
 
 func (a *App) themeEditorSection() {

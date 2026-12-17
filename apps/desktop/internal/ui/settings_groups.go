@@ -36,27 +36,27 @@ func (a *App) groupHeading(title string, fields []*configField) {
 // reset its saved value, or hide the defaults when embedding is disabled.
 func (a *App) coverSettings(group string, fields []*configField) {
 	byKey := fieldsByKey(fields)
-	settingsGroup("fields-"+group, func() {
-		if group == "Motion" {
+	if group == "Motion" {
+		quality := byKey["download.motion_cover_quality"]
+		a.settingsDetailGroup("fields-"+group, func() {
 			a.fieldRow(byKey["download.motion_cover_files"])
-			quality := byKey["download.motion_cover_quality"]
-			ui.Show(func() bool { return !a.fieldOff(quality) }, func() {
-				a.fieldRow(quality).Style(a.settingsReveal())
-			})
-			return
-		}
+		}, func() bool { return !a.fieldOff(quality) }, func() {
+			a.fieldRow(quality)
+		})
+		return
+	}
+	size, format := byKey["download.embed_cover_size"], byKey["download.embed_cover_format"]
+	a.settingsDetailGroup("fields-"+group, func() {
 		a.fieldRow(byKey["download.cover_size"]).Style(style.Padding(8, 0))
 		a.fieldRow(byKey["download.cover_format"]).Style(style.Padding(8, 0))
 		a.fieldRow(byKey["download.embed_cover"])
-		size, format := byKey["download.embed_cover_size"], byKey["download.embed_cover_format"]
-		ui.Show(func() bool { return !a.fieldOff(size) }, func() {
-			ui.Column().Key("embedded-cover").Style(style.Padding(0, 0, 0, 22), a.settingsReveal()).Children(func() {
-				ui.Box().Style(style.Position(style.Absolute), style.Left(4), style.Top(12), style.Bottom(18), style.Width(10),
-					style.BorderWidth(0, 0, 1, 1), style.BorderColor(adaptiveInk.Line2), style.Radius(0, 0, 0, 4))
-				settingsRows(func() {
-					a.fieldRow(size).Style(style.Padding(8, 0))
-					a.fieldRow(format).Style(style.Padding(8, 0))
-				})
+	}, func() bool { return !a.fieldOff(size) }, func() {
+		ui.Column().Key("embedded-cover").Style(style.Padding(0, 0, 0, 22)).Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(4), style.Top(12), style.Bottom(18), style.Width(10),
+				style.BorderWidth(0, 0, 1, 1), style.BorderColor(adaptiveInk.Line2), style.Radius(0, 0, 0, 4))
+			settingsRows(func() {
+				a.fieldRow(size).Style(style.Padding(8, 0))
+				a.fieldRow(format).Style(style.Padding(8, 0))
 			})
 		})
 	})
