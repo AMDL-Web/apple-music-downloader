@@ -27,11 +27,24 @@ func (e *ResolveError) Unwrap() error { return e.Err }
 // direct Apple CDN HLS manifest and FairPlay content keys.
 type ResolveRequest struct {
 	SongID  string `json:"song_id"`
+	Slot    string `json:"slot,omitempty"`
 	Level   string `json:"level,omitempty"`
 	Policy  string `json:"policy,omitempty"`
 	Atmos   string `json:"atmos,omitempty"`
 	Ahead   bool   `json:"ahead,omitempty"`
 	Refresh bool   `json:"refresh,omitempty"`
+}
+
+// StreamOption describes one concrete playable online audio rendition advertised
+// by Apple Music for a song. Signed URLs are never exposed.
+type StreamOption struct {
+	Slot       string `json:"slot"`
+	Codec      string `json:"codec"`
+	BitDepth   int    `json:"bit_depth,omitempty"`
+	SampleRate int    `json:"sample_rate,omitempty"`
+	BitRate    int    `json:"bitrate,omitempty"`
+	Quality    string `json:"quality,omitempty"`
+	AudioGroup string `json:"audio_group,omitempty"`
 }
 
 // ByteRange is an inclusive start offset and byte length within a media resource.

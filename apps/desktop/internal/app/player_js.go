@@ -18,6 +18,19 @@ import (
 	"amdl/internal/client"
 )
 
+const (
+	// seamlessSwapFadeSec is the short linear crossfade window for in-track
+	// codec switches. Correlated renditions of the same song sum linearly to
+	// unity gain without a 3 dB bump, while masking codec phase/loudness steps.
+	seamlessSwapFadeSec = 0.035
+	// seamlessSwapLeadSec gives the AudioWorklet render thread generous
+	// headroom to receive the cue message strictly before AudioContext tSwap,
+	// even under main-thread UI/GC activity.
+	seamlessSwapLeadSec   = 0.080
+	atmosStageLookbackSec = 0.25
+	atmosStageHeadroomSec = 0.55
+)
+
 type webActivityItem struct {
 	client *client.Client
 	ev     client.PlayerActivityEvent
@@ -42,40 +55,64 @@ type prefetchedTrack struct {
 	res          client.PlayerResolveResponse
 }
 
+type stagedStreamSwitch struct {
+	seq          uint64
+	songID       string
+	slot         int
+	gen          uint64
+	targetSlot   string
+	meta         client.PlayerResolveResponse
+	baseSec      float64
+	alignMaster  bool
+	loudnessGain float64
+	loudnessPeak float64
+	hasLoudness  bool
+	streamCancel context.CancelFunc
+	committing   bool
+}
+
 type webSession struct {
-	id              uint64
-	ctx             context.Context
-	cancel          context.CancelFunc
-	queue           []listening.Track
-	order           playeripc.QueueOrder
-	displayIndex    int
-	activeSlot      int
-	activeGen       uint64
-	activeMeta      client.PlayerResolveResponse
-	loudnessGainDB  float64
-	loudnessPeak    float64
-	hasLoudness     bool
-	activeLoaded    bool
-	loading         bool
-	playing         bool
-	ended           bool
-	failure         string
-	wantPlaying     bool
-	crossfadeSec    int
-	crossfading     bool
-	crossfadeCancel context.CancelFunc
-	trackSeq        uint64
-	trackCancel     context.CancelFunc
-	streamCancel    context.CancelFunc
-	lyricsSeq       uint64
-	lyricsCancel    context.CancelFunc
-	prefetchSeq     uint64
-	prefetchCancel  context.CancelFunc
-	prefetch        *prefetchedTrack
-	historyActiveID string
-	historyPausedID string
-	lastReportedPos time.Duration
-	tickStop        chan struct{}
+	id                 uint64
+	ctx                context.Context
+	cancel             context.CancelFunc
+	queue              []listening.Track
+	order              playeripc.QueueOrder
+	displayIndex       int
+	activeSlot         int
+	activeGen          uint64
+	activeMeta         client.PlayerResolveResponse
+	activeOverride     string
+	loudnessGainDB     float64
+	loudnessPeak       float64
+	hasLoudness        bool
+	activeLoaded       bool
+	loading            bool
+	playing            bool
+	ended              bool
+	failure            string
+	wantPlaying        bool
+	crossfadeSec       int
+	crossfading        bool
+	crossfadeCancel    context.CancelFunc
+	trackSeq           uint64
+	trackCancel        context.CancelFunc
+	switchSeq          uint64
+	switchCancel       context.CancelFunc
+	stagedSwitch       *stagedStreamSwitch
+	hasRetiring        bool
+	retireSlot         int
+	retireStreamCancel context.CancelFunc
+	retireTimerCancel  context.CancelFunc
+	streamCancel       context.CancelFunc
+	lyricsSeq          uint64
+	lyricsCancel       context.CancelFunc
+	prefetchSeq        uint64
+	prefetchCancel     context.CancelFunc
+	prefetch           *prefetchedTrack
+	historyActiveID    string
+	historyPausedID    string
+	lastReportedPos    time.Duration
+	tickStop           chan struct{}
 }
 
 func (a *App) playerVolume() float64 {
@@ -116,6 +153,8 @@ func (a *App) initPlayer() {
 	p.Send = a.sendPlayer
 	p.SongCredits = a.webSongCredits
 	p.SongMotion = a.webSongMotion
+	p.TrackStreams = a.webTrackStreams
+	p.SwitchStream = a.switchWebStream
 	a.view.Player = p
 }
 
@@ -176,6 +215,25 @@ func (s *webSession) close() {
 		s.trackCancel()
 		s.trackCancel = nil
 	}
+	if s.switchCancel != nil {
+		s.switchCancel()
+		s.switchCancel = nil
+	}
+	if s.stagedSwitch != nil {
+		if s.stagedSwitch.streamCancel != nil {
+			s.stagedSwitch.streamCancel()
+		}
+		s.stagedSwitch = nil
+	}
+	if s.retireTimerCancel != nil {
+		s.retireTimerCancel()
+		s.retireTimerCancel = nil
+	}
+	if s.retireStreamCancel != nil {
+		s.retireStreamCancel()
+		s.retireStreamCancel = nil
+	}
+	s.hasRetiring = false
 	if s.streamCancel != nil {
 		s.streamCancel()
 		s.streamCancel = nil
@@ -304,6 +362,8 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 		s.trackCancel()
 		s.trackCancel = nil
 	}
+	a.cancelPendingSwitch(s)
+	a.finishRetiringSlot(s)
 	if s.streamCancel != nil {
 		s.streamCancel()
 		s.streamCancel = nil
@@ -318,6 +378,7 @@ func (a *App) startTrack(s *webSession, displayIndex int, autoplay bool, refresh
 	s.displayIndex = displayIndex
 	s.activeLoaded = false
 	s.activeMeta = client.PlayerResolveResponse{}
+	s.activeOverride = ""
 	s.loudnessGainDB = 0
 	s.loudnessPeak = 0
 	s.hasLoudness = false
@@ -410,11 +471,11 @@ func (a *App) activateResolved(s *webSession, res client.PlayerResolveResponse, 
 	s.activeGen = gen
 	streamCtx, cancel := context.WithCancel(s.ctx)
 	s.streamCancel = cancel
-	a.launchPCMStream(s, streamCtx, slot, gen, res, startSec)
+	a.launchPCMStream(s, streamCtx, slot, gen, s.activeOverride, res, startSec)
 	a.pushWebPlayerStatus(false)
 }
 
-func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen uint64, res client.PlayerResolveResponse, startSec float64) {
+func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen uint64, slotOverride string, res client.PlayerResolveResponse, startSec float64) {
 	c := a.store.Client()
 	engine := a.player.engine
 	if c == nil || engine == nil {
@@ -429,7 +490,16 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 		err := streamDirectTrack(ctx, engine, slot, gen, res, startSec, directStreamCallbacks{
 			onLoudness: func(gainDB, peak float64) {
 				a.postNoSync(func() {
-					if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
+					if a.player.session != s || a.quitting {
+						return
+					}
+					if st := s.stagedSwitch; st != nil && st.slot == slot && st.gen == gen {
+						st.loudnessGain = gainDB
+						st.loudnessPeak = peak
+						st.hasLoudness = true
+						return
+					}
+					if s.activeSlot != slot || s.activeGen != gen {
 						return
 					}
 					s.loudnessGainDB = gainDB
@@ -442,6 +512,7 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 			onRefreshKeys: func(rctx context.Context) ([]client.PlayerKeyMaterial, error) {
 				freshRes, rerr := c.ResolvePlayer(rctx, client.PlayerResolveRequest{
 					SongID:  songID,
+					Slot:    slotOverride,
 					Level:   prefs.Stream.Level,
 					Policy:  prefs.Stream.Policy,
 					Atmos:   prefs.Stream.Atmos,
@@ -455,7 +526,14 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 		})
 		if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			a.postNoSync(func() {
-				if a.player.session != s || s.activeSlot != slot || s.activeGen != gen || a.quitting {
+				if a.player.session != s || a.quitting {
+					return
+				}
+				if st := s.stagedSwitch; st != nil && st.slot == slot && st.gen == gen {
+					a.cancelPendingSwitch(s)
+					return
+				}
+				if s.activeSlot != slot || s.activeGen != gen {
 					return
 				}
 				s.loading = false
@@ -557,7 +635,7 @@ func (a *App) schedulePrefetch(s *webSession) {
 }
 
 func (a *App) maybeStartCrossfade(s *webSession) {
-	if s == nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil {
+	if s == nil || !s.playing || s.loading || s.crossfading || s.crossfadeSec <= 0 || s.prefetch == nil || a.player.engine == nil || s.switchCancel != nil || s.stagedSwitch != nil || s.hasRetiring {
 		return
 	}
 	dur := a.effectiveDurationSec(s)
@@ -596,7 +674,7 @@ func (a *App) maybeStartCrossfade(s *webSession) {
 	toGen := a.player.engine.BeginPCM(toSlot, 0, 0, gain, false)
 	streamCtx, cancel := context.WithCancel(s.ctx)
 	s.streamCancel = cancel
-	a.launchPCMStream(s, streamCtx, toSlot, toGen, pre.res, 0)
+	a.launchPCMStream(s, streamCtx, toSlot, toGen, "", pre.res, 0)
 
 	fadeSec := remaining
 	a.player.engine.Crossfade(fromSlot, toSlot, fadeSec, a.playerVolume(), gain)
@@ -709,7 +787,7 @@ func (a *App) sendPlayer(action string, value float64) {
 		v := clampUnit(value)
 		a.player.volume = v
 		a.player.hasInitialVolume = true
-		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, v))
+		saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(a.settings.AudioPreferences, a.settings.LyricDetail, a.settings.QualityMenu, v))
 		if s := a.player.session; s != nil && a.player.engine != nil {
 			gain := soundCheckLinearGain(s.loudnessGainDB, s.loudnessPeak, s.hasLoudness, a.settings.SoundCheck)
 			a.player.engine.SetGain(s.activeSlot, v, gain)
@@ -786,6 +864,8 @@ func (a *App) seekSession(s *webSession, targetSec float64) {
 	if targetSec < 0 {
 		targetSec = 0
 	}
+	a.cancelPendingSwitch(s)
+	a.finishRetiringSlot(s)
 	fromPos := time.Duration(a.player.engine.Position(s.activeSlot) * float64(time.Second))
 	if s.activeLoaded {
 		a.activateResolved(s, s.activeMeta, targetSec, s.wantPlaying)
@@ -886,6 +966,304 @@ func (a *App) webSongMotion(ctx context.Context, storefront, songID string) stri
 		return ""
 	}
 	return master
+}
+
+func (a *App) webTrackStreams(ctx context.Context, songID string) ([]playeripc.TrackStream, error) {
+	c := a.store.Client()
+	if c == nil || !ampapi.IsCatalogID(songID) {
+		return nil, nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	opts, err := c.PlayerStreams(tctx, songID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]playeripc.TrackStream, 0, len(opts))
+	for _, o := range opts {
+		out = append(out, playeripc.TrackStream{
+			Slot:       o.Slot,
+			Codec:      o.Codec,
+			BitDepth:   o.BitDepth,
+			SampleRate: o.SampleRate,
+			BitRate:    o.BitRate,
+			Quality:    o.Quality,
+			AudioGroup: o.AudioGroup,
+		})
+	}
+	return out, nil
+}
+
+func (a *App) cancelPendingSwitch(s *webSession) {
+	if s == nil {
+		return
+	}
+	if s.switchCancel != nil {
+		s.switchCancel()
+		s.switchCancel = nil
+	}
+	if st := s.stagedSwitch; st != nil {
+		s.stagedSwitch = nil
+		if st.streamCancel != nil {
+			st.streamCancel()
+		}
+		if a.player.engine != nil && st.slot != s.activeSlot {
+			a.player.engine.StopSlot(st.slot)
+		}
+	}
+	if a.view != nil && a.view.Player != nil {
+		a.view.Player.SwitchingStream.Set("")
+	}
+}
+
+func (a *App) finishRetiringSlot(s *webSession) {
+	if s == nil || !s.hasRetiring {
+		return
+	}
+	slot := s.retireSlot
+	s.hasRetiring = false
+	if s.retireTimerCancel != nil {
+		s.retireTimerCancel()
+		s.retireTimerCancel = nil
+	}
+	if s.retireStreamCancel != nil {
+		s.retireStreamCancel()
+		s.retireStreamCancel = nil
+	}
+	if a.player.engine != nil && slot != s.activeSlot && (s.stagedSwitch == nil || s.stagedSwitch.slot != slot) {
+		a.player.engine.StopSlot(slot)
+	}
+}
+
+func (a *App) switchWebStream(target playeripc.StreamSwitch) {
+	s := a.player.session
+	c := a.store.Client()
+	p := a.view.Player
+	if s == nil || c == nil || p == nil || a.player.engine == nil || a.quitting {
+		return
+	}
+	if !playeripc.IsPlayableOnlineSlot(target.Slot) {
+		return
+	}
+	cur, ok := a.currentTrack(s)
+	if !ok {
+		return
+	}
+	a.cancelPendingSwitch(s)
+	s.switchSeq++
+	seq := s.switchSeq
+	p.SwitchingStream.Set(target.Slot)
+	tctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	s.switchCancel = cancel
+	req := client.PlayerResolveRequest{
+		SongID: cur.ID,
+		Slot:   target.Slot,
+	}
+	go func() {
+		defer cancel()
+		res, err := c.ResolvePlayer(tctx, req)
+		a.postNoSync(func() {
+			if a.player.session != s || s.switchSeq != seq || a.quitting {
+				return
+			}
+			s.switchCancel = nil
+			nowTrack, ok := a.currentTrack(s)
+			if !ok || nowTrack.ID != cur.ID {
+				p.SwitchingStream.Set("")
+				return
+			}
+			if err != nil {
+				p.SwitchingStream.Set("")
+				if !s.activeLoaded {
+					s.loading = false
+					s.playing = false
+					s.failure = webPlayerFailureCategory(err)
+					a.pushWebPlayerStatus(false)
+				}
+				return
+			}
+
+			// Not actively playing: switch directly without needing dual-slot crossfade.
+			if !s.activeLoaded || !s.playing || !s.wantPlaying {
+				p.SwitchingStream.Set("")
+				var posSec float64
+				if s.activeLoaded {
+					posSec = a.player.engine.Position(s.activeSlot)
+				}
+				autoplay := s.wantPlaying || !s.activeLoaded
+				s.activeOverride = target.Slot
+				s.loudnessGainDB = 0
+				s.loudnessPeak = 0
+				s.hasLoudness = false
+				s.wantPlaying = autoplay
+				a.activateResolved(s, res, posSec, autoplay)
+				return
+			}
+
+			// Actively playing: pre-decode the new stream onto the spare slot
+			// and execute a sample-quantum-aligned micro-crossfade once buffered.
+			if s.crossfading {
+				if s.crossfadeCancel != nil {
+					s.crossfadeCancel()
+					s.crossfadeCancel = nil
+				}
+				s.crossfading = false
+				a.player.engine.StopSlot(1 - s.activeSlot)
+			}
+			a.finishRetiringSlot(s)
+
+			engine := a.player.engine
+			fromSlot := s.activeSlot
+			toSlot := 1 - fromSlot
+			curSlot := playeripc.SlotOfStatus(playeripc.Status{
+				Codec: s.activeMeta.Codec,
+				Signal: playeripc.Signal{
+					Quality:    s.activeMeta.Quality,
+					BitDepth:   s.activeMeta.BitDepth,
+					SampleRate: s.activeMeta.SampleRate,
+					Bitrate:    s.activeMeta.Bitrate,
+				},
+			})
+			alignMaster := isAtmosQualitySlot(curSlot) != isAtmosQualitySlot(target.Slot)
+			livePos := engine.ExactPositionAt(fromSlot, engine.AudioTime())
+			baseSec := livePos
+			headroomSec := seamlessMinHeadroomSec
+			if alignMaster {
+				baseSec = max(0, livePos-atmosStageLookbackSec)
+				headroomSec = atmosStageHeadroomSec
+			}
+			toGen := engine.BeginPCM(toSlot, baseSec, 0, 1.0, false)
+			streamCtx, streamCancel := context.WithCancel(s.ctx)
+			st := &stagedStreamSwitch{
+				seq:          seq,
+				songID:       cur.ID,
+				slot:         toSlot,
+				gen:          toGen,
+				targetSlot:   target.Slot,
+				meta:         res,
+				baseSec:      baseSec,
+				alignMaster:  alignMaster,
+				streamCancel: streamCancel,
+			}
+			s.stagedSwitch = st
+
+			engine.WatchPCMBuffer(toSlot, toGen, func(bufferedSec float64, eos bool) {
+				tSwap := engine.AudioTime() + seamlessSwapLeadSec
+				swapTarget := engine.ExactPositionAt(fromSlot, tSwap)
+				state := seamlessReadyState(baseSec, bufferedSec, swapTarget, pcmBackpressureMaxSec, headroomSec, eos)
+				if state == 0 {
+					return
+				}
+				engine.WatchPCMBuffer(toSlot, toGen, nil)
+				a.postNoSync(func() {
+					a.completeStagedSwitch(s, st, state > 0)
+				})
+			})
+			a.launchPCMStream(s, streamCtx, toSlot, toGen, target.Slot, res, baseSec)
+		})
+	}()
+}
+
+func (a *App) completeStagedSwitch(s *webSession, st *stagedStreamSwitch, seamless bool) {
+	p := a.view.Player
+	engine := a.player.engine
+	if a.player.session != s || s.stagedSwitch != st || st.committing || engine == nil || p == nil || a.quitting {
+		return
+	}
+	st.committing = true
+	nowTrack, ok := a.currentTrack(s)
+	if !ok || nowTrack.ID != st.songID {
+		a.cancelPendingSwitch(s)
+		return
+	}
+
+	toLoudness := soundCheckLinearGain(st.loudnessGain, st.loudnessPeak, st.hasLoudness, a.settings.SoundCheck)
+
+	// User paused while the spare slot was pre-decoding: cue cleanly while paused.
+	if !s.wantPlaying {
+		curPos := engine.Position(s.activeSlot)
+		if engine.CuePausedPCM(st.slot, st.gen, curPos, a.playerVolume(), toLoudness) {
+			oldSlot := s.activeSlot
+			if s.streamCancel != nil {
+				s.streamCancel()
+			}
+			engine.StopSlot(oldSlot)
+			s.activeSlot = st.slot
+			s.activeGen = st.gen
+			s.activeMeta = st.meta
+			s.activeOverride = st.targetSlot
+			s.streamCancel = st.streamCancel
+			s.loudnessGainDB = st.loudnessGain
+			s.loudnessPeak = st.loudnessPeak
+			s.hasLoudness = st.hasLoudness
+			s.activeLoaded = true
+			s.loading = false
+			s.playing = false
+			s.ended = false
+			s.failure = ""
+			s.stagedSwitch = nil
+			p.SwitchingStream.Set("")
+			a.pushWebPlayerStatus(false)
+			return
+		}
+	}
+
+	// Execute sample-quantum-aligned micro-crossfade while old slot stays live.
+	if seamless {
+		if _, swapped := engine.SeamlessSwapPCM(s.activeSlot, st.slot, st.gen, seamlessSwapFadeSec, seamlessSwapLeadSec, a.playerVolume(), toLoudness, st.alignMaster); swapped {
+			oldSlot := s.activeSlot
+			oldStreamCancel := s.streamCancel
+			s.activeSlot = st.slot
+			s.activeGen = st.gen
+			s.activeMeta = st.meta
+			s.activeOverride = st.targetSlot
+			s.streamCancel = st.streamCancel
+			s.loudnessGainDB = st.loudnessGain
+			s.loudnessPeak = st.loudnessPeak
+			s.hasLoudness = st.hasLoudness
+			s.activeLoaded = true
+			s.loading = false
+			s.playing = true
+			s.ended = false
+			s.failure = ""
+			s.stagedSwitch = nil
+			p.SwitchingStream.Set("")
+			a.pushWebPlayerStatus(false)
+
+			retireCtx, retireCancel := context.WithCancel(s.ctx)
+			s.hasRetiring = true
+			s.retireSlot = oldSlot
+			s.retireStreamCancel = oldStreamCancel
+			s.retireTimerCancel = retireCancel
+			waitDur := time.Duration((seamlessSwapLeadSec+seamlessSwapFadeSec)*float64(time.Second)) + 80*time.Millisecond
+			go func() {
+				defer retireCancel()
+				timer := time.NewTimer(waitDur)
+				defer timer.Stop()
+				select {
+				case <-retireCtx.Done():
+					return
+				case <-timer.C:
+					a.postNoSync(func() {
+						if a.player.session != s || a.quitting || !s.hasRetiring || s.retireSlot != oldSlot {
+							return
+						}
+						a.finishRetiringSlot(s)
+					})
+				}
+			}()
+			return
+		}
+	}
+
+	// Fallback if extreme network stall caused live playback to outrun staged PCM.
+	posSec := engine.Position(s.activeSlot)
+	a.cancelPendingSwitch(s)
+	s.activeOverride = st.targetSlot
+	s.loudnessGainDB = 0
+	s.loudnessPeak = 0
+	s.hasLoudness = false
+	a.activateResolved(s, st.meta, posSec, s.wantPlaying)
 }
 
 func (a *App) effectiveDurationSec(s *webSession) float64 {

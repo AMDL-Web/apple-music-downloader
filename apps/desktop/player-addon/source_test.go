@@ -211,3 +211,40 @@ func TestResolveRetriesOnlyTheStaleRendition(t *testing.T) {
 		t.Fatalf("strict tier failure was not reported: %v", err)
 	}
 }
+
+func TestStreamOverrideBypassesLocalAndSelectsExactCopy(t *testing.T) {
+	t.Parallel()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg required to generate local M4A copies")
+	}
+	dir := t.TempDir()
+	alacPath := filepath.Join(dir, "alac.m4a")
+	aacPath := filepath.Join(dir, "aac.m4a")
+	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi",
+		"-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-c:a", "alac", alacPath,
+		"-t", "1", "-c:a", "aac", "-b:a", "256k", aacPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate M4A: %v: %s", err, out)
+	}
+	src := newSource(t.Context(), playeripc.Start{
+		Cache:        t.TempDir(),
+		Files:        map[string][]string{"123": {alacPath, aacPath}},
+		FileBitrates: map[string]int{aacPath: 256000},
+	})
+	// Explicit online override must bypass local files.
+	src.override.Store(&streamOverride{song: "123", sw: playeripc.StreamSwitch{Slot: playeripc.SlotHigh}})
+	if _, _, ok := src.Lookup("123", "high"); ok {
+		t.Fatal("online override still returned local downloaded copy")
+	}
+	// Explicit local copy #1 must open copy #1 and report LocalIndex=1.
+	src.override.Store(&streamOverride{song: "123", sw: playeripc.StreamSwitch{Slot: playeripc.SlotLocal, LocalIndex: 1}})
+	dl, info, ok := src.Lookup("123", "high")
+	if !ok {
+		t.Fatal("local copy #1 not opened")
+	}
+	defer dl.Close()
+	sig := src.signal(player.SignalPath{TrackID: "123", Quality: info.Quality, Decoded: player.Format{Codec: "aac"}})
+	if sig.Quality != localQuality || sig.LocalIndex != 1 || sig.Bitrate != 256000 {
+		t.Fatalf("local copy #1 signal = %+v, want local index 1 @ 256kbps", sig)
+	}
+}

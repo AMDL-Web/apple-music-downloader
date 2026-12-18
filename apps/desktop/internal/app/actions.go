@@ -54,8 +54,8 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if shouldPersistBrowserNotify(prev.Notify, s.Notify, shell.BrowserNotificationPermission()) {
 			saveBrowserNotify(s.Notify)
 		}
-		if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail {
-			saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(s.AudioPreferences, s.LyricDetail, a.playerVolume()))
+		if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail || s.QualityMenu != prev.QualityMenu {
+			saveBrowserPlayerPrefs(encodeBrowserPlayerPrefs(s.AudioPreferences, s.LyricDetail, s.QualityMenu, a.playerVolume()))
 		}
 		if s.ReleaseDateFull != prev.ReleaseDateFull {
 			saveBrowserReleaseDateFull(s.ReleaseDateFull)

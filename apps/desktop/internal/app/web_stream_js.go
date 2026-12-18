@@ -211,8 +211,9 @@ func streamDirectTrack(
 		cb.onLoudness(l.SoundCheckGain(), peak)
 	}
 
-	// 2. Locate starting segment and sub-segment sample skip for instant seek.
-	startSegIdx, skipSec := findSegmentForTime(res.Segments, startSec)
+	// 2. Parse edit-list priming trim (elst) and locate starting segment.
+	elstSec := initBytesEditMediaTimeSec(initBytes)
+	startSegIdx, skipSec := findSegmentForTimeWithEdit(res.Segments, startSec, elstSec)
 
 	// 3. Build FairPlay key source from resolved 16-byte Key/IV list.
 	var keyMu sync.Mutex
@@ -255,14 +256,19 @@ func streamDirectTrack(
 
 	// 4. Stream through amcore-hiro-go/mp4.DecryptFragments.
 	var (
-		alacDec        *ammp4.ALACDecoder
-		alacScale      float32
-		aacDec         *webCodecsAACDecoder
-		sampleRate     int = res.SampleRate
-		timescale      uint32
-		skipRemaining  int64
-		aacTimestampUs int64
-		pcmScratch     [][]float32
+		alacDec          *ammp4.ALACDecoder
+		alacScale        float32
+		aacDec           *webCodecsAACDecoder
+		sampleRate       int = res.SampleRate
+		timescale        uint32
+		skipRemaining    int64
+		fragSkipApplied  bool
+		aacSkipMu        sync.Mutex
+		aacSkipSec       float64 = skipSec
+		aacSkipInit      bool
+		aacSkipRemaining int64
+		aacTimestampUs   int64
+		pcmScratch       [][]float32
 	)
 	defer func() {
 		if aacDec != nil {
@@ -281,6 +287,15 @@ func streamDirectTrack(
 		return ctx.Err()
 	}
 
+	yieldMain := func(fctx context.Context) error {
+		select {
+		case <-fctx.Done():
+			return fctx.Err()
+		case <-time.After(time.Millisecond):
+			return nil
+		}
+	}
+
 	segReader := &directSegmentReader{
 		ctx:       ctx,
 		res:       res,
@@ -292,6 +307,9 @@ func streamDirectTrack(
 	err = ammp4.DecryptFragments(ctx, segReader, keyOf, ammp4.FragmentOptions{
 		Workers: 1,
 		OnInit: func(init *mp4ff.InitSegment, _ ammp4.InitEncryption) (ammp4.InitDecision, error) {
+			if es := extractAudioEditMediaTimeSec(init); es > 0 {
+				elstSec = es
+			}
 			entry, ts, err := findAudioSampleEntry(init)
 			if err != nil {
 				return ammp4.InitDecision{}, err
@@ -324,20 +342,28 @@ func streamDirectTrack(
 					return ammp4.InitDecision{}, errors.New("browser lacks WebCodecs AudioDecoder for AAC")
 				}
 				descBytes, codecStr, channels := aacCodecInfoFromEntry(entry)
-				skipRemaining = int64(math.Round(skipSec * float64(sampleRate)))
-				var skipMu sync.Mutex
 				dec, err := newWebCodecsAACDecoder(codecStr, sampleRate, channels, descBytes, func(jsPlanes []js.Value, frames, outRate int) {
-					skipMu.Lock()
-					rem := skipRemaining
+					aacSkipMu.Lock()
+					if !aacSkipInit {
+						aacSkipInit = true
+						// Use decoded output sample rate (e.g. 44100/48000 for SBR HE-AAC
+						// whose stsd box reports half-rate core 22050/24000).
+						rate := outRate
+						if rate <= 0 {
+							rate = sampleRate
+						}
+						aacSkipRemaining = int64(math.Round(aacSkipSec*float64(rate))) + aacDecoderOutputDelaySamples(codecStr, sampleRate, outRate)
+					}
+					rem := aacSkipRemaining
 					if rem > 0 {
 						if int64(frames) <= rem {
-							skipRemaining -= int64(frames)
-							skipMu.Unlock()
+							aacSkipRemaining -= int64(frames)
+							aacSkipMu.Unlock()
 							return
 						}
 						// Trim leading frames within this AudioData buffer.
 						trim := int(rem)
-						skipRemaining = 0
+						aacSkipRemaining = 0
 						trimmed := make([]js.Value, len(jsPlanes))
 						for ch, arr := range jsPlanes {
 							trimmed[ch] = arr.Call("slice", trim)
@@ -345,7 +371,7 @@ func streamDirectTrack(
 						jsPlanes = trimmed
 						frames -= trim
 					}
-					skipMu.Unlock()
+					aacSkipMu.Unlock()
 					engine.PushPCMJS(slot, gen, jsPlanes, frames, outRate)
 				})
 				if err != nil {
@@ -359,6 +385,25 @@ func streamDirectTrack(
 			return ammp4.InitDecision{Check: ammp4.PlausibilityChecker(res.Codec)}, nil
 		},
 		OnFragment: func(fctx context.Context, frag *ammp4.FragmentInput) error {
+			if !fragSkipApplied {
+				fragSkipApplied = true
+				var bmdt uint64
+				hasTfdt := frag.Traf != nil && frag.Traf.Tfdt != nil
+				if hasTfdt {
+					bmdt = frag.Traf.Tfdt.BaseMediaDecodeTime()
+				}
+				exactSkip := skipSec
+				if hasTfdt && timescale > 0 {
+					exactSkip = exactFragmentSkipSec(startSec, elstSec, bmdt, timescale, skipSec)
+				}
+				if alacDec != nil {
+					skipRemaining = int64(math.Round(exactSkip * float64(sampleRate)))
+				} else if aacDec != nil {
+					aacSkipMu.Lock()
+					aacSkipSec = exactSkip
+					aacSkipMu.Unlock()
+				}
+			}
 			if frag.Encrypted && frag.DecryptFrom < len(frag.Samples) {
 				var tailEncs []ammp4.SampleEncryption
 				if len(frag.Encs) >= len(frag.Samples) {
@@ -368,6 +413,9 @@ func streamDirectTrack(
 					return err
 				}
 			}
+			pushedInBurst := 0
+			skippedInBurst := 0
+			aacQueuedInBurst := 0
 			for i, sample := range frag.Samples {
 				if fctx.Err() != nil {
 					return fctx.Err()
@@ -387,6 +435,13 @@ func streamDirectTrack(
 					if skipRemaining > 0 {
 						if int64(n) <= skipRemaining {
 							skipRemaining -= int64(n)
+							skippedInBurst++
+							if skippedInBurst >= 64 {
+								skippedInBurst = 0
+								if err := yieldMain(fctx); err != nil {
+									return err
+								}
+							}
 							continue
 						}
 						start = int(skipRemaining)
@@ -414,6 +469,16 @@ func streamDirectTrack(
 					if !engine.PushPCMPlanar(slot, gen, pcmScratch, sampleRate) {
 						return context.Canceled
 					}
+					pushedInBurst++
+					if pushedInBurst >= 8 {
+						pushedInBurst = 0
+						if err := yieldMain(fctx); err != nil {
+							return err
+						}
+						if err := waitBackpressure(); err != nil {
+							return err
+						}
+					}
 				} else if aacDec != nil {
 					var durUs int64 = 23220
 					if i < len(frag.Metas) && frag.Metas[i].Duration > 0 && timescale > 0 {
@@ -423,6 +488,16 @@ func streamDirectTrack(
 						return err
 					}
 					aacTimestampUs += durUs
+					aacQueuedInBurst++
+					if aacQueuedInBurst >= 16 {
+						aacQueuedInBurst = 0
+						if err := yieldMain(fctx); err != nil {
+							return err
+						}
+						if err := waitBackpressure(); err != nil {
+							return err
+						}
+					}
 				}
 			}
 			return waitBackpressure()

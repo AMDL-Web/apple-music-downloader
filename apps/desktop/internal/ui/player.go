@@ -38,6 +38,16 @@ type Playback struct {
 	Play                                               func([]listening.Track, listening.Start)
 	SongCredits                                        func(context.Context, listening.Track) listening.Track
 	SongMotion                                         func(ctx context.Context, storefront, songID string) string
+	TrackStreams                                       func(ctx context.Context, songID string) ([]playeripc.TrackStream, error)
+	SwitchStream                                       func(playeripc.StreamSwitch)
+	SwitchingStream                                    *ui.Signal[string]
+	qualityMenu                                        *ui.Signal[string]
+	streamsCache                                       map[string][]playeripc.TrackStream
+	streamsSig                                         *ui.Signal[[]playeripc.TrackStream]
+	streamsLoading                                     *ui.Signal[bool]
+	streamsSong                                        string
+	streamsCancel                                      context.CancelFunc
+	qualityOrder                                       qualityOrderDrag
 	Send                                               func(string, float64)
 	Manage                                             func(remove bool)
 	HideInstall                                        bool
@@ -53,7 +63,10 @@ func NewPlayback(installed bool) *Playback {
 		State: ui.NewSignalFunc(listening.Status{}, nil), current: ui.NewSignal(listening.Track{}),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane),
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), slices.Equal),
-		RemoteSource: ui.NewSignal(false),
+		RemoteSource: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
+		qualityMenu: ui.NewSignal(""), streamsCache: map[string][]playeripc.TrackStream{},
+		streamsSig:     ui.NewSignalFunc([]playeripc.TrackStream(nil), nil),
+		streamsLoading: ui.NewSignal(false),
 	}
 }
 
@@ -127,6 +140,15 @@ func (p *Playback) Clear() {
 	p.order.Set(nil)
 	p.expanded.Set(false)
 	p.pane.Set(lyricsPane)
+	p.SwitchingStream.Set("")
+	if p.streamsCancel != nil {
+		p.streamsCancel()
+		p.streamsCancel = nil
+	}
+	p.streamsSong = ""
+	clear(p.streamsCache)
+	p.streamsSig.Set(nil)
+	p.streamsLoading.Set(false)
 	p.Update(listening.Status{})
 }
 
