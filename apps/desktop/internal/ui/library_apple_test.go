@@ -1137,3 +1137,81 @@ func TestAppleItemReaderTracksReorder(t *testing.T) {
 		t.Fatalf("after refresh: %+v", got)
 	}
 }
+
+// Reflow after a sidebar or window width change rebuilds all the affected
+// rows. Put the visible ones first again, including after a second resize.
+func TestAppleGridReflowsVisibleRowsBeforeOverscan(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := bulkApp(t, 120, 1280)
+	a.BrowserConsole = true
+	tt.Frame()
+	for _, width := range []float32{1920, 1280} {
+		tt.Resize(width, 800)
+		first := builtAlbums(tt)
+		tt.Frame()
+		next := builtAlbums(tt)
+		if first < 10 || first >= next {
+			t.Errorf("width %.0f: built %d tiles in the resize frame and %d after preparing the following rows", width, first, next)
+		}
+	}
+}
+
+// A viewport or query change supersedes preparation of the old results.
+func TestColdBrowserGridAbandonsStalePreparation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	a.PageMotion = true
+	for i := range 200 {
+		a.Store.Library.Apple.Items = append(a.Store.Library.Apple.Items, domain.AppleLibraryItem{
+			ID: strconv.Itoa(i), Name: fmt.Sprintf("作品 %03d", i),
+		})
+	}
+	reading := appleStageKey{account: "one", kind: "albums", state: "reading"}
+	grid := appleStageKey{account: "one", kind: "albums", state: "list"}
+	filter := ui.NewSignal("")
+	stage := ui.NewSignal(reading)
+	var shown func() appleStageKey
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		shown = a.appleGridStage(stage.Get, filter.Get)
+	}, 2560, 1440)
+	defer tt.Close()
+	begin := func() {
+		stage.Set(reading)
+		tt.Frame()
+		filter.Set("")
+		stage.Set(grid)
+		tt.Frame()
+	}
+	begin()
+	filter.Set("no such album")
+	tt.Frame()
+	if shown() != grid {
+		t.Fatal("a filter change waited for the old page")
+	}
+	begin()
+	tt.Resize(1920, 1080)
+	tt.Frame()
+	if shown() != grid {
+		t.Fatal("a resize waited for the old viewport")
+	}
+	stage.Set(reading)
+	tt.Frame()
+	tt.SetWindowHidden(true)
+	stage.Set(grid)
+	tt.Frame()
+	tt.SetWindowHidden(false)
+	if shown() != grid {
+		t.Fatal("a hidden window queued viewport preparation")
+	}
+	begin()
+	offline := appleStageKey{account: "one", kind: "albums", state: "failed"}
+	stage.Set(offline)
+	tt.Advance(time.Second)
+	if shown() != offline {
+		t.Fatal("an old grid obscured an offline error")
+	}
+}

@@ -111,30 +111,52 @@ func (cv Cover) Show() ui.Element {
 	if cv.Place != nil {
 		return ShowCover(func() Cover { return cv })
 	}
-	return showStaticCover(cv)
-}
-
-func showStaticCover(cv Cover) ui.Element {
-	c := ui.Current()
-	var heldSig *ui.Signal[ui.ImageSource]
+	var resolvedImage func() ui.ImageSource
 	if cv.ArtTemplate != "" && cv.HoldArt != nil {
 		sig, rel := cv.HoldArt(cv.ArtTemplate, cv.ArtPx)
-		heldSig = sig
 		if rel != nil {
 			ui.OnCleanup(rel)
 		}
-	}
-	resolvedImage := func() ui.ImageSource {
-		if heldSig != nil {
-			if img := heldSig.Get(); img != nil {
-				return img
+		if sig != nil {
+			resolvedImage = func() ui.ImageSource {
+				if img := sig.Get(); img != nil {
+					return img
+				}
+				return cv.Image
 			}
 		}
-		return cv.Image
 	}
+	return showStaticCover(cv, resolvedImage)
+}
 
+// ShowArtwork keeps the style fixed but follows the artwork URL and
+// requested resolution as a library item or the display changes. source
+// supplies ArtTemplate and ArtPx. HoldArt and ArtKey work as in ShowCover.
+func (cv Cover) ShowArtwork(source func() (template string, px int)) ui.Element {
+	if cv.HoldArt == nil {
+		return cv.Show()
+	}
+	read := func() Cover {
+		v := cv
+		v.ArtTemplate, v.ArtPx = source()
+		return v
+	}
+	if cv.Place != nil {
+		return ShowCover(read)
+	}
+	return showStaticCover(cv, coverImage(read, ui.Untrack(read)))
+}
+
+// Keep watching playback while paused, when neither Err nor Ready is read.
+// The same player can resume without a change to the cover itself.
+func videoAlive(p *ui.VideoPlayer) bool {
+	return p != nil && p.IsPlaying() && p.Err() == nil
+}
+
+func showStaticCover(cv Cover, resolvedImage func() ui.ImageSource) ui.Element {
+	c := ui.Current()
 	var revealAnim *ui.Animated
-	if heldSig != nil {
+	if resolvedImage != nil {
 		hasImg := func() bool { return resolvedImage() != nil }
 		initReveal := float32(0)
 		if ui.Untrack(hasImg) {
@@ -155,9 +177,6 @@ func showStaticCover(cv Cover) ui.Element {
 		})
 	}
 
-	videoAlive := func(p *ui.VideoPlayer) bool {
-		return p != nil && p.Playing() && p.Err() == nil
-	}
 	initColor := min(max(cv.Color, 0), 1)
 
 	var videoAnim *ui.Animated
@@ -265,7 +284,7 @@ func showStaticCover(cv Cover) ui.Element {
 			} else {
 				imgAttrs = append(imgAttrs, s.Radius(cv.Radius))
 			}
-			if heldSig != nil {
+			if resolvedImage != nil {
 				op := opacity
 				imgAttrs = append(imgAttrs, ui.LiveOpacity(func() float32 {
 					return op * revealAnim.Get()
@@ -392,31 +411,10 @@ type artIdentity struct {
 	hasArt bool
 }
 
-// Stills round their own corners to avoid an extra mask. Only the video,
-// whose frames are square, needs a clip. MyGo can fold a uniform scale
-// into the clip's rectangle and corner radii.
-func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Element {
-	c := ui.Current()
-	videoAlive := func(p *ui.VideoPlayer) bool {
-		return p != nil && p.Playing() && p.Err() == nil
-	}
-	cv0 := ui.Untrack(read)
-	active0 := ui.Untrack(func() bool { return videoAlive(cv0.Video) })
-	ready0 := active0 && ui.Untrack(func() bool { return cv0.Video.Ready() })
-	initVideo := float32(0)
-	if ready0 {
-		initVideo = 1
-	}
-	var initPlayer *ui.VideoPlayer
-	if active0 {
-		initPlayer = cv0.Video
-	}
-	initColor := min(max(cv0.Color, 0), 1)
-
-	videoAnim := ui.NewAnimated(initVideo, ui.Animation{Duration: coverSwap, Ease: ui.EaseInOut, NonMotion: true})
-	colorAnim := ui.NewAnimated(initColor, ui.Smooth)
-	shownPlayer := ui.NewSignal(initPlayer)
-
+// coverImage holds a changing artwork source for either a fixed or a
+// reactive cover. A larger bucket of the same artwork can use the last
+// picture while it decodes. Another item must never inherit that picture.
+func coverImage(read func() Cover, cv0 Cover) func() ui.ImageSource {
 	artIDOf := func(cv Cover) artIdentity {
 		if cv.ArtTemplate == "" || cv.HoldArt == nil {
 			return artIdentity{}
@@ -496,7 +494,7 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		})
 	}
 
-	resolvedImage := func() ui.ImageSource {
+	return func() ui.ImageSource {
 		if heldSig != nil {
 			if sig := heldSig.Get(); sig != nil {
 				if img := sig.Get(); img != nil {
@@ -509,6 +507,31 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		}
 		return read().Image
 	}
+}
+
+// Stills round their own corners to avoid an extra mask. Only the video,
+// whose frames are square, needs a clip. MyGo can fold a uniform scale
+// into the clip's rectangle and corner radii.
+func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Element {
+	c := ui.Current()
+	cv0 := ui.Untrack(read)
+	active0 := ui.Untrack(func() bool { return videoAlive(cv0.Video) })
+	ready0 := active0 && ui.Untrack(func() bool { return cv0.Video.Ready() })
+	initVideo := float32(0)
+	if ready0 {
+		initVideo = 1
+	}
+	var initPlayer *ui.VideoPlayer
+	if active0 {
+		initPlayer = cv0.Video
+	}
+	initColor := min(max(cv0.Color, 0), 1)
+
+	videoAnim := ui.NewAnimated(initVideo, ui.Animation{Duration: coverSwap, Ease: ui.EaseInOut, NonMotion: true})
+	colorAnim := ui.NewAnimated(initColor, ui.Smooth)
+	shownPlayer := ui.NewSignal(initPlayer)
+
+	resolvedImage := coverImage(read, cv0)
 
 	hasImg := func() bool { return resolvedImage() != nil }
 	initReveal := float32(0)
