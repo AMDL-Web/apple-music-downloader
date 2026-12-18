@@ -65,8 +65,6 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		"wrapper.timeout_seconds",
 		"catalog.token_cache_ttl_hours",
 		"download.flac_compression_level",
-		"download.music_video_path_format",
-		"download.music_video_quality",
 		"download.progress_event_interval_ms",
 		"logging.access_log",
 		"logging.console",

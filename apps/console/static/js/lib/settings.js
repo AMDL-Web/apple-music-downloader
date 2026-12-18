@@ -229,6 +229,21 @@ export const FIELDS = [
       { value: 'album', label: 'Album + track gain', hint: 'Writes album and track gain for stereo albums (skips Atmos).' },
     ],
   },
+  {
+    key: 'download.music_video_quality',
+    section: 'quality',
+    group: 'music_videos',
+    type: 'select',
+    label: 'Music video quality',
+    defaultValue: 'best',
+    options: [
+      { value: 'best', label: 'Best available' },
+      { value: '1080p', label: '1080p HD' },
+      { value: '720p', label: '720p HD' },
+      { value: '480p', label: '480p SD' },
+      { value: 'sd', label: 'SD' },
+    ],
+  },
   // Storage & files
   {
     key: 'download.downloads_dir',
@@ -259,6 +274,7 @@ export const FIELDS = [
   { key: 'download.library_path_format', section: 'files', group: 'names', type: 'template', label: 'Library', help: 'Songs, albums and artists; {SongNumber} counts across discs and {TrackNumber} restarts at 1 per disc.', defaultValue: 'library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.playlist_path_format', section: 'files', group: 'names', type: 'template', label: 'Playlists', help: '{SongNumber} is the position in the playlist.', defaultValue: 'playlists/{PlaylistName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.station_path_format', section: 'files', group: 'names', type: 'template', label: 'Stations', help: '{SongNumber} is the position in the station’s track list.', defaultValue: 'stations/{StationName}/{SongNumber:02d}. {SongName}' },
+  { key: 'download.music_video_path_format', section: 'files', group: 'names', type: 'template', label: 'Music videos', defaultValue: 'music-videos/{ArtistName}/{SongName}' },
   {
     key: 'download.disc_folder_format',
     section: 'files',
@@ -618,8 +634,6 @@ export const NOT_EDITED = {
   'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
   'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',
-  'download.music_video_path_format': 'music video output path template (set in config.yaml or API)',
-  'download.music_video_quality': 'preferred Classic music video quality tier (set in config.yaml or API)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
   'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',
   'logging.console': 'server ops stdout log toggle (set in config.yaml)',
@@ -637,6 +651,7 @@ export const FIELD_GROUP_LABELS = {
   lossless: 'Lossless audio',
   integrity: 'File verification',
   loudness: 'Loudness',
+  music_videos: 'Music videos',
   folders: 'Folders',
   names: 'File names',
   defaults: 'Static covers',

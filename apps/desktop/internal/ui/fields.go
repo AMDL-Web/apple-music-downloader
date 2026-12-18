@@ -120,6 +120,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupIntegrity()
 	case "Loudness":
 		return locales.FieldGroupLoudness()
+	case "Music videos":
+		return locales.FieldGroupMusicVideos()
 	case "Appearance":
 		return locales.FieldGroupAppearance()
 	case "Artwork":
@@ -268,6 +270,14 @@ var configFields = []configField{
 			{value: "track", labelFn: locales.FieldOptReplayGainTrack},
 			{value: "album", labelFn: locales.FieldOptReplayGainAlbum},
 		}},
+	{key: "download.music_video_quality", section: "quality", group: "Music videos", kind: fieldSelect, labelFn: locales.FieldMusicVideoQualityLabel,
+		options: []option{
+			{value: "best", labelFn: locales.FieldOptVideoQualityBest},
+			{value: "1080p", label: "1080p HD"},
+			{value: "720p", label: "720p HD"},
+			{value: "480p", label: "480p SD"},
+			{value: "sd", label: "SD"},
+		}},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},
@@ -278,6 +288,7 @@ var configFields = []configField{
 		helpFn: locales.FieldPlaylistPathHelp},
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldStationPathLabel,
 		helpFn: locales.FieldStationPathHelp},
+	{key: "download.music_video_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, labelFn: locales.FieldDiscFolderLabel,
 		options: []option{
 			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},
