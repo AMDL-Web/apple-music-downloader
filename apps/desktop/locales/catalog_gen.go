@@ -17401,18 +17401,6 @@ func (msgs Messages) FieldMVQualityHelpH264Cap() string {
 	return Catalog.Format(msgs.locale, "fieldMVQualityHelpH264Cap", nil)
 }
 
-// FieldOptMVBest says "Best available"
-// in the language the app shows.
-func FieldOptMVBest() string {
-	return Catalog.Say("fieldOptMVBest", nil)
-}
-
-// FieldOptMVBest says "Best available"
-// in the language of msgs.
-func (msgs Messages) FieldOptMVBest() string {
-	return Catalog.Format(msgs.locale, "fieldOptMVBest", nil)
-}
-
 // FieldOptMV2160p says "4K (2160p)"
 // in the language the app shows.
 func FieldOptMV2160p() string {
@@ -17785,13 +17773,13 @@ func (msgs Messages) DrmStatusLocalOnly() string {
 	return Catalog.Format(msgs.locale, "drmStatusLocalOnly", nil)
 }
 
-// DrmStatusRejected says "Rejected"
+// DrmStatusRejected says "Apple rejected"
 // in the language the app shows.
 func DrmStatusRejected() string {
 	return Catalog.Say("drmStatusRejected", nil)
 }
 
-// DrmStatusRejected says "Rejected"
+// DrmStatusRejected says "Apple rejected"
 // in the language of msgs.
 func (msgs Messages) DrmStatusRejected() string {
 	return Catalog.Format(msgs.locale, "drmStatusRejected", nil)
@@ -17833,13 +17821,13 @@ func (msgs Messages) DrmDetailWVDKeyPair() string {
 	return Catalog.Format(msgs.locale, "drmDetailWVDKeyPair", nil)
 }
 
-// DrmDetailAppleOK says "Apple license verified"
+// DrmDetailAppleOK says "Verified"
 // in the language the app shows.
 func DrmDetailAppleOK() string {
 	return Catalog.Say("drmDetailAppleOK", nil)
 }
 
-// DrmDetailAppleOK says "Apple license verified"
+// DrmDetailAppleOK says "Verified"
 // in the language of msgs.
 func (msgs Messages) DrmDetailAppleOK() string {
 	return Catalog.Format(msgs.locale, "drmDetailAppleOK", nil)

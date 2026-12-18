@@ -427,7 +427,7 @@ func Default() Config {
 			ReplayGain:             ReplayGainOff,
 			MediaCDNIP:             "",
 			RadioDurationSeconds:   30,
-			MusicVideoQuality:      MusicVideoQualityBest,
+			MusicVideoQuality:      MusicVideoQuality2160p,
 			MusicVideoCodec:        MusicVideoCodecHEVC,
 			MusicVideoDynamicRange: MusicVideoRangeHDR,
 			MusicVideoAudio:        MusicVideoAudioAAC,

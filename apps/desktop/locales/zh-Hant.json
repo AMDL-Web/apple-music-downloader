@@ -1448,7 +1448,6 @@
   "fieldMVQualityHelpNoKey": "未匯入金鑰時最高 1080p H.264，匯入金鑰可解鎖 4K 與 HEVC。",
   "fieldMVQualityHelpNo4K": "目前金鑰最高 1080p，匯入 SL3000 或 L1 金鑰可解鎖 4K。",
   "fieldMVQualityHelpH264Cap": "H.264 最高提供 1080p，切換 HEVC 優先可取得 4K。",
-  "fieldOptMVBest": "最佳可用",
   "fieldOptMV2160p": "4K (2160p)",
   "fieldMVNeeds4KKey": "需 4K 金鑰",
   "fieldMVCodecLabel": "視訊編碼",
@@ -1484,7 +1483,7 @@
   "drmStatusError": "驗證失敗",
   "drmDetailPRChain": "微軟根憑證鏈有效",
   "drmDetailWVDKeyPair": "WVD v2 金鑰配對有效",
-  "drmDetailAppleOK": "Apple 授權簽發有效",
+  "drmDetailAppleOK": "已驗證",
   "drmDetailCapped1080p": "4K 檔位被拒，已驗通最高 1080p",
   "drmActionVerify": "驗證 {name}",
   "drmActionRemove": "移除 {name}"

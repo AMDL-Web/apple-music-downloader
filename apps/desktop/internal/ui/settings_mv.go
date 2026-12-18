@@ -250,12 +250,12 @@ func (a *App) mvQualityHelp() (string, bool) {
 	if !caps.HasEnabled {
 		return locales.FieldMVQualityHelpNoKey(), false
 	}
-	res := strings.ToLower(valueText(a.configVal("download.music_video_quality")))
-	codec := strings.ToLower(valueText(a.configVal("download.music_video_codec")))
+	res := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_quality"))))
+	codec := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_codec"))))
 	if !caps.Can4K {
-		return locales.FieldMVQualityHelpNo4K(), res == "2160p"
+		return locales.FieldMVQualityHelpNo4K(), false
 	}
-	if res == "2160p" && codec == "h264" {
+	if (res == "" || res == "best" || res == "4k" || res == "2160p") && codec == "h264" {
 		return locales.FieldMVQualityHelpH264Cap(), true
 	}
 	return locales.FieldMVQualityHelp(), false
@@ -771,13 +771,9 @@ func (a *App) drmCredRow(
 				return 1
 			}),
 			ui.LiveOpacity(func() float32 {
-				_ = a.sig.revDRM.Get()
 				_ = a.sig.revDRMDrag.Get()
 				if d.item == id {
 					return 0
-				}
-				if cr := credOf(); cr.Status == drm.StatusRejected {
-					return 0.68
 				}
 				return 1
 			}),
@@ -868,7 +864,7 @@ func (a *App) drmCredRow(
 			s.TextColor(adaptiveInk.Accent), s.Width(14),
 		)
 
-		// Center 2-line body: device name + protocol/level + status badge, and detail subtitle.
+		// Center 2-line body: device name + protocol/level on line 1, verification status + tier + latency on line 2.
 		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Row().Style(s.Gap(7), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 				ui.Box().Style(
@@ -880,7 +876,7 @@ func (a *App) drmCredRow(
 				ui.Text(func() string { return credOf().Name }).TooltipTruncated().Style(
 					s.FontSize(12.5), s.FontWeight(550),
 					s.TextColor(func() s.Color {
-						if use, _, _, _ := pos(); use {
+						if use, _, _, _ := pos(); use && credOf().Status != drm.StatusRejected {
 							return adaptiveInk.Fg
 						}
 						return adaptiveInk.Muted
@@ -892,14 +888,6 @@ func (a *App) drmCredRow(
 				}).Style(
 					s.Font(MonoFont), s.FontSize(10.5), s.FontFeatures("tnum"),
 					s.TextColor(adaptiveInk.Faint), s.NoShrink(true), s.SingleLine(true),
-				)
-				ui.Text(func() string {
-					return drmStatusBadge(credOf(), a.isDRMVerifying(id))
-				}).Style(
-					s.FontSize(11.5), s.FontWeight(550), s.NoShrink(true), s.SingleLine(true),
-					s.TextColor(func() s.Color {
-						return drmStatusColor(credOf(), a.isDRMVerifying(id))
-					}),
 				)
 			})
 			ui.Text(func() string {
@@ -1146,25 +1134,6 @@ func drmKindTag(c drm.Credential) string {
 	return kind
 }
 
-func drmStatusBadge(c drm.Credential, verifying bool) string {
-	if verifying {
-		return locales.DrmPoolVerifying()
-	}
-	switch c.Status {
-	case drm.StatusVerified:
-		if c.MaxQuality == drm.Quality2160p {
-			return locales.DrmStatus4K()
-		}
-		return locales.DrmStatus1080p()
-	case drm.StatusRejected:
-		return locales.DrmStatusRejected()
-	case drm.StatusError:
-		return locales.DrmStatusError()
-	default:
-		return locales.DrmStatusLocalOnly()
-	}
-}
-
 func drmStatusColor(c drm.Credential, verifying bool) s.Color {
 	if verifying {
 		return adaptiveInk.Muted
@@ -1185,16 +1154,38 @@ func drmSubtitle(c drm.Credential, verifying bool) string {
 	if verifying {
 		return locales.DrmPoolVerifying()
 	}
-	if c.Status == drm.StatusRejected || c.Status == drm.StatusError {
-		if c.VerifyError != "" {
-			return c.VerifyError
+	withLatency := func(text string) string {
+		if c.VerifyLatencyMS > 0 {
+			return fmt.Sprintf("%s · %d ms", text, c.VerifyLatencyMS)
 		}
+		return text
 	}
-	detail := localizeDRMDetail(c.VerifyDetail, c.Kind)
-	if c.VerifyLatencyMS > 0 {
-		return fmt.Sprintf("%s · %d ms", detail, c.VerifyLatencyMS)
+	switch c.Status {
+	case drm.StatusVerified:
+		if c.VerifyDetail == "4K tier rejected; verified up to 1080p" {
+			return withLatency(locales.DrmDetailCapped1080p())
+		}
+		tier := locales.DrmStatus1080p()
+		if c.MaxQuality == drm.Quality2160p {
+			tier = locales.DrmStatus4K()
+		}
+		return withLatency(locales.DrmDetailAppleOK() + " · " + tier)
+	case drm.StatusRejected:
+		if code := strings.TrimSpace(c.VerifyErrorCode); code != "" {
+			return fmt.Sprintf("%s (%s)", locales.DrmStatusRejected(), code)
+		}
+		if errMsg := strings.TrimSpace(c.VerifyError); errMsg != "" {
+			return errMsg
+		}
+		return locales.DrmStatusRejected()
+	case drm.StatusError:
+		if errMsg := strings.TrimSpace(c.VerifyError); errMsg != "" {
+			return locales.DrmStatusError() + " · " + errMsg
+		}
+		return locales.DrmStatusError()
+	default:
+		return locales.DrmStatusLocalOnly() + " · " + localizeDRMDetail(c.VerifyDetail, c.Kind)
 	}
-	return detail
 }
 
 func localizeDRMDetail(raw string, kind drm.Kind) string {

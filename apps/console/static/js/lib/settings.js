@@ -237,9 +237,8 @@ export const FIELDS = [
     type: 'select',
     label: 'Max resolution',
     help: 'Picks the highest tier up to this cap.',
-    defaultValue: 'best',
+    defaultValue: '2160p',
     options: [
-      { value: 'best', label: 'Best available' },
       { value: '2160p', label: '4K (2160p)' },
       { value: '1080p', label: '1080p HD' },
       { value: '720p', label: '720p HD' },

@@ -273,7 +273,6 @@ var configFields = []configField{
 
 	{key: "download.music_video_quality", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVQualityLabel,
 		options: []option{
-			{value: "best", labelFn: locales.FieldOptMVBest},
 			{value: "2160p", labelFn: locales.FieldOptMV2160p},
 			{value: "1080p", label: "1080p HD"},
 			{value: "720p", label: "720p HD"},

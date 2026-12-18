@@ -6709,7 +6709,7 @@ components:
           maximum: 8
         music_video_quality:
           type: string
-          enum: [best, 2160p, 1080p, 720p, 480p, sd]
+          enum: [2160p, 1080p, 720p, 480p, sd]
         music_video_codec:
           type: string
           enum: [hevc, h264]
@@ -7068,7 +7068,7 @@ components:
                 station. 0 defaults to 30 seconds; maximum is 3600 seconds.
             music_video_quality:
               type: string
-              enum: [best, 2160p, 1080p, 720p, 480p, sd]
+              enum: [2160p, 1080p, 720p, 480p, sd]
               description: >-
                 Maximum resolution tier for music video downloads. 2160p (4K) requires
                 an enabled PlayReady SL3000 or Widevine L1 credential.

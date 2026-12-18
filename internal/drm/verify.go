@@ -191,7 +191,7 @@ func probeVariantLicense(ctx context.Context, live LiveProvider, adamID string, 
 		return verifyOutcome{
 			status:    StatusVerified,
 			latencyMS: latency,
-			detail:    "Microsoft root chain verified",
+			detail:    "Apple license verified",
 		}
 	case KindWidevine:
 		key, ok := pl.KeyFor(hls.WidevineKeyFormat)

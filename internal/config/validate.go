@@ -59,9 +59,7 @@ func normalizeCoverSizes(d *DownloadConfig) {
 func normalizeMusicVideoOptions(d *DownloadConfig) {
 	q := strings.ToLower(strings.TrimSpace(d.MusicVideoQuality))
 	switch q {
-	case "":
-		d.MusicVideoQuality = MusicVideoQualityBest
-	case "4k":
+	case "", MusicVideoQualityBest, "4k":
 		d.MusicVideoQuality = MusicVideoQuality2160p
 	default:
 		d.MusicVideoQuality = q
@@ -332,7 +330,7 @@ func (c Config) Validate() error {
 	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoQuality)) {
 	case "", MusicVideoQualityBest, MusicVideoQuality2160p, "4k", MusicVideoQuality1080p, MusicVideoQuality720p, MusicVideoQuality480p, MusicVideoQualitySD:
 	default:
-		return fmt.Errorf("download.music_video_quality must be best, 2160p, 1080p, 720p, 480p, or sd")
+		return fmt.Errorf("download.music_video_quality must be 2160p, 1080p, 720p, 480p, or sd")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Download.MusicVideoCodec)) {
 	case "", MusicVideoCodecHEVC, MusicVideoCodecH264:

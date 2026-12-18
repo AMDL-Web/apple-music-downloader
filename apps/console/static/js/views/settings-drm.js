@@ -233,12 +233,20 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
   };
 
   const effectiveDisplayValue = (f) => {
+    const raw = form.valueOf(f.key);
+    if (f.key === 'download.music_video_quality') {
+      const q = String(raw || '').trim().toLowerCase();
+      if (!q || q === 'best' || q === '4k' || q === '2160p') {
+        return can4K ? '2160p' : '1080p';
+      }
+      return q;
+    }
     if (!hasKey) {
       if (f.key === 'download.music_video_codec') return 'h264';
       if (f.key === 'download.music_video_dynamic_range') return 'sdr';
       if (f.key === 'download.music_video_audio') return 'aac';
     }
-    return form.valueOf(f.key);
+    return raw;
   };
 
   const isFieldOff = (f) => {
@@ -303,6 +311,10 @@ export function MusicVideoPanel({ fields, cfg, form, failed, offline }) {
           ? html`<${SkeletonRows} n=${4} kind="line" />`
           : html`<div class="field-list">
               ${fields.map((raw) => {
+                if (raw.key === 'download.music_video_dynamic_range') {
+                  const effCodec = hasKey ? String(form.valueOf('download.music_video_codec') || 'hevc').toLowerCase() : 'h264';
+                  if (!hasKey || effCodec === 'h264') return null;
+                }
                 const f = decorateField(raw);
                 const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
                 return html`<${SettingsField}

@@ -674,7 +674,17 @@ func (a *App) selectField(f *configField, off func() bool) {
 		v := a.configVal(f.key)
 		if f.section == "music_video" {
 			_ = a.sig.revDRM.Get()
-			if !a.Store.DRM.Capabilities.HasEnabled {
+			caps := a.Store.DRM.Capabilities
+			if f.key == "download.music_video_quality" {
+				raw := strings.ToLower(strings.TrimSpace(valueText(v)))
+				if raw == "" || raw == "best" || raw == "4k" || raw == "2160p" {
+					if caps.Can4K {
+						return "2160p"
+					}
+					return "1080p"
+				}
+			}
+			if !caps.HasEnabled {
 				switch f.key {
 				case "download.music_video_codec":
 					return "h264"

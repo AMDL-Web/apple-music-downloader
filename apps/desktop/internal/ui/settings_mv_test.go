@@ -15,7 +15,7 @@ func TestMusicVideoFieldOffTracksDRMCapabilities(t *testing.T) {
 	a := settingsWindowApp()
 	a.Store.Config.Values["download"] = map[string]any{
 		"quality_priority":          []any{"alac", "aac"},
-		"music_video_quality":       "best",
+		"music_video_quality":       "2160p",
 		"music_video_codec":         "hevc",
 		"music_video_dynamic_range": "hdr",
 		"music_video_audio":         "aac",
@@ -96,7 +96,7 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			a := settingsWindowApp()
 			a.Store.Config.Values["download"] = map[string]any{
 				"quality_priority":          []any{"alac", "aac"},
-				"music_video_quality":       "best",
+				"music_video_quality":       "2160p",
 				"music_video_codec":         "hevc",
 				"music_video_dynamic_range": "hdr",
 				"music_video_audio":         "aac",
@@ -119,16 +119,22 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			if _, ok := tt.Find(locales.FieldMVQualityLabel()); !ok {
 				t.Fatalf("locale %s: missing Max resolution label", tag)
 			}
+			if _, ok := tt.Find(locales.FieldOptMV2160p()); !ok {
+				t.Fatalf("locale %s: expected 4K resolution displayed while SL3000 key is active", tag)
+			}
 			if _, ok := tt.Find("EXPRESSLUCK M53"); !ok {
 				t.Fatalf("locale %s: missing imported credential row", tag)
 			}
-			// Disabling all keys updates capabilities, keeps saved config intact,
-			// shows effective H.264 fallback, and collapses Dynamic Range.
+			// Disabling/removing the active 4K key snaps Max resolution back to
+			// 1080p HD, displays H.264 fallback, and collapses Dynamic Range.
 			a.Store.SetDRMOrder(nil)
 			a.Sync()
 			tt.Frame()
-			if a.Store.DRM.Capabilities.HasEnabled {
-				t.Fatalf("expected HasEnabled=false after disabling all keys")
+			if a.Store.DRM.Capabilities.HasEnabled || a.Store.DRM.Capabilities.Can4K {
+				t.Fatalf("expected HasEnabled=false and Can4K=false after disabling all keys")
+			}
+			if _, ok := tt.Find("1080p HD"); !ok {
+				t.Fatalf("locale %s: expected Max resolution to snap back to 1080p HD without a 4K key", tag)
 			}
 			if _, ok := tt.Find(locales.FieldOptMVH264()); !ok {
 				t.Fatalf("locale %s: expected disabled codec control to display H.264 fallback", tag)
