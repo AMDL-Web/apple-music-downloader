@@ -56,6 +56,17 @@ func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 		tt.Frame()
 		peak = max(peak, tt.Stats().Layers-before.Layers)
 	}
+	// On slow or coverage-instrumented runners, prepareLyricFaces' per-frame
+	// shaping budget can need extra OnFrame turns after travel reaches 1 to
+	// finish shaping all 160 lines before the lyric pane mounts.
+	for range 120 {
+		if _, ok := tt.Find(lines[83].Text); ok {
+			break
+		}
+		before := tt.Stats()
+		tt.Frame()
+		peak = max(peak, tt.Stats().Layers-before.Layers)
+	}
 	// A 660 DIP pane fits at most eleven single-line rows. Even allowing
 	// for overscan and effects, faraway stanzas must not allocate layers.
 	if peak > 32 {
