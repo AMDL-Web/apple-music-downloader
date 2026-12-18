@@ -277,39 +277,45 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 			_ = a.sig.revJobStatus.Get()
 			return kickerFn()
 		}).Style(s.TextColor(hc.label.Get))
-		a.flySourceLabelFn(el, from, partKicker, kickerFn, hc.label.Get)
+		a.inScreen(ScreenQueue, func() {
+			a.flySourceLabelFn(el, from, partKicker, kickerFn, hc.label.Get)
+		})
 	})
 	size, lines := float32(heroTitle), 2
 	if compact {
 		size, lines = heroTitleCompact, 1
 	}
-	a.flySourceTextFn(func() ui.Element {
-		return ui.Text(func() string {
-			_ = a.sig.revJobStatus.Get()
-			name := curJob().Name()
-			if compact {
-				return name
-			}
-			return titleBreakWith(a.uiCtx(), name, heroTitle, widthSig.Get())
-		}).Style(
-			s.Dynamic(func() s.Attr {
-				_ = a.sig.revJobStatus.Get()
-				return displayStyleFor(curJob().Name(), size)
-			}),
-			s.TextColor(hc.title.Get), s.MaxLines(lines), s.Ellipsis("…"),
-		)
-	}, func() ui.Span {
-		return displaySpan(curJob().Name(), size)
-	}, from, partTitle, hc.title.Get, lines)
-	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+	a.inScreen(ScreenQueue, func() {
 		a.flySourceTextFn(func() ui.Element {
 			return ui.Text(func() string {
 				_ = a.sig.revJobStatus.Get()
-				return curJob().By()
-			}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+				name := curJob().Name()
+				if compact {
+					return name
+				}
+				return titleBreakWith(a.uiCtx(), name, heroTitle, widthSig.Get())
+			}).Style(
+				s.Dynamic(func() s.Attr {
+					_ = a.sig.revJobStatus.Get()
+					return displayStyleFor(curJob().Name(), size)
+				}),
+				s.TextColor(hc.title.Get), s.MaxLines(lines), s.Ellipsis("…"),
+			)
 		}, func() ui.Span {
-			return ui.Span{Text: curJob().By(), Style: s.FontSize(heroBy)}
-		}, from, partArtist, hc.meta.Get, 1)
+			return displaySpan(curJob().Name(), size)
+		}, from, partTitle, hc.title.Get, lines)
+	})
+	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+		a.inScreen(ScreenQueue, func() {
+			a.flySourceTextFn(func() ui.Element {
+				return ui.Text(func() string {
+					_ = a.sig.revJobStatus.Get()
+					return curJob().By()
+				}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+			}, func() ui.Span {
+				return ui.Span{Text: curJob().By(), Style: s.FontSize(heroBy)}
+			}, from, partArtist, hc.meta.Get, 1)
+		})
 		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			type heroTagsKey struct {
 				quality, tracks, alac, fb string
@@ -331,11 +337,15 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 				j := curJob()
 				if q := vals.quality; q != "" {
 					hi := isHiRes(q)
-					a.flySourceTagFn(tagFn(q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
+					a.inScreen(ScreenQueue, func() {
+						a.flySourceTagFn(tagFn(q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
+					})
 				}
 				if badge := vals.alac; badge != "" {
 					el := warnTag(badge)
-					a.flySourcePillFn(el, from, partALAC, func() string { return badge }, func() bool { return true }, hc.meta.Get)
+					a.inScreen(ScreenQueue, func() {
+						a.flySourcePillFn(el, from, partALAC, func() string { return badge }, func() bool { return true }, hc.meta.Get)
+					})
 					a.flyHeroUnpairedPill(el, from, partALAC)
 				}
 				if badge := vals.fb; badge != "" {
@@ -346,7 +356,9 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 						el = tagFn(badge, false, hc.meta.Get)
 					}
 					fbWarn := vals.fbWarn
-					a.flySourcePillFn(el, from, partFallback, func() string { return badge }, func() bool { return fbWarn }, hc.meta.Get)
+					a.inScreen(ScreenQueue, func() {
+						a.flySourcePillFn(el, from, partFallback, func() string { return badge }, func() bool { return fbWarn }, hc.meta.Get)
+					})
 					a.flyHeroUnpairedPill(el, from, partFallback)
 				}
 				n := a.heroTrackCount(j)
@@ -470,8 +482,10 @@ func (a *App) heroCover(curJob func() *store.Job, compact bool, show func() ui.E
 		a.OpenJob(jobID)
 	})
 	b.Children(func() {
-		a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
-			return !compact && a.motionActive(curJob().MotionArtworkURL)
+		a.inScreen(ScreenQueue, func() {
+			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
+				return !compact && a.motionActive(curJob().MotionArtworkURL)
+			})
 		})
 	})
 }

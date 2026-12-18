@@ -851,6 +851,18 @@ func (a *App) queueScreen(_ bool) {
 		a.clearQueueDepartGhost()
 		a.stopQueueGlide()
 	})
+	ui.Watch(func() bool {
+		_ = a.sig.fly.Get()
+		sc := a.sig.screen.Get()
+		return sc == ScreenQueue || (sc == ScreenAlbum && a.fly.under == ScreenQueue)
+	}, func(active, _ bool) {
+		if !active {
+			a.clearQueueDepartGhost()
+			a.stopQueueGlide()
+		} else if s.Loaded {
+			s.OpenQueue(store.Tab(a.Tab))
+		}
+	})
 	winSize := c.Size()
 	isCompact := func() bool {
 		w := winSize.Get().Width
@@ -1095,7 +1107,7 @@ func (a *App) queueScreen(_ bool) {
 						style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center),
 					)
 					// The list's top, which the album page's lower panel flies from.
-					a.flyEdge(top)
+					a.inScreen(ScreenQueue, func() { a.flyEdge(top) })
 					a.flyQueueToolbar(top)
 					top.Children(func() {
 						display(locales.NavQueue(), 22).Style(style.SingleLine(true))
@@ -1609,7 +1621,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		a.bindScrollbar(listEl)
 		a.watchScroll(key, st)
 		a.fadeEdges(listEl, st)
-		a.noteView(listEl)
+		a.inScreen(ScreenQueue, func() { a.noteView(listEl) })
 		a.bindQueueDrop(listEl)
 		// The next page is read as the end of the list comes near.
 		ui.Effect(func() {
@@ -1706,7 +1718,9 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 			j := curJob()
 			return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 1, dim: 0}
 		})
-		a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{})
+		a.inScreen(ScreenQueue, func() {
+			a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{})
+		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revJobStatus.Get()

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"math"
-	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -78,15 +77,14 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 	if !ok {
 		return nil
 	}
-	size := c.Size().Peek()
 	initial := settingsSpan{end: len(order)}
 	if stage {
 		if anchor.atStart() {
-			// Batch a few sections on tall displays. The marker handles
-			// shorter loading and error states using their real heights.
-			room := max(0, size.Height-max(52, c.TitleBar().Peek().Height)-settingsHeadingHeight-settingsBodyGap)
-			board := settingsPinRoom + settingsBoardHeight(ui.Untrack(a.settingsWidth)) + settingsSectionGap
-			initial.end = min(3, 1+int(room/board))
+			// Start with just the Status board on frame 1 so the initial mount
+			// fits comfortably inside a 120Hz budget; Place extends only if the
+			// board does not already fill the viewport.
+			_ = c
+			initial.end = min(1, len(order))
 		} else {
 			// Start with just the requested viewport. Place adds any
 			// earlier sections that are visible above a short last page.
@@ -202,14 +200,11 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 	return m.crossing
 }
 
-// On the web a whole section's editors and text measurements can take
-// longer than one frame. Split only the section being appended beyond
+// A whole section's editors and text measurements can exceed a 120Hz frame
+// budget on both Native and Web. Split only the section being appended beyond
 // an already filled viewport. Never defer a deep link or a scroll.
 func (m *settingsWindow) canStageGroup(id string) bool {
 	if m == nil || !m.landed || m.touched || m.app.set.gliding {
-		return false
-	}
-	if runtime.GOOS != "js" && !m.app.BrowserConsole {
 		return false
 	}
 	r := m.span.Peek()
@@ -257,6 +252,9 @@ func (m *settingsWindow) extend() bool {
 		// Restore the bar after Place's last anchor correction has
 		// committed. Otherwise a finished glide flashes a stationary thumb.
 		m.setBarHidden(false)
+		if f.opening == m {
+			f.opening = nil
+		}
 		return false
 	}
 	// OnFrame runs before MyGo advances animations. A new position

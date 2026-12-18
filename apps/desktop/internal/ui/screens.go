@@ -12,7 +12,10 @@ import (
 type screenLayer Screen
 
 // screens builds the screen shown, and while the album page moves, the
-// page over the screen it came from.
+// page over the screen it came from. While on ScreenAlbum, the underlying
+// screen stays mounted (Hidden(true) at rest) so entering/leaving Album never
+// tears down and rebuilds the entire underlying screen on Back/Esc, while
+// top-level tab switches still unmount inactive tabs cleanly.
 func (a *App) screens(page func() float32) {
 	f := &a.fly
 	layer := func(s Screen) ui.Element {
@@ -34,9 +37,10 @@ func (a *App) screens(page func() float32) {
 		return u != ScreenAlbum && (sc != ScreenAlbum || f.moving)
 	}
 
-	ui.Show(showUnder, func() {
+	ui.Show(func() bool { return underScreen() != ScreenAlbum }, func() {
 		ui.DynamicOn(underScreen, func(u Screen) {
 			l := layer(u)
+			l.Hidden(func() bool { return !showUnder() })
 			l.Style(ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
 				_ = a.sig.revThemes.Get()
@@ -70,7 +74,9 @@ func (a *App) screens(page func() float32) {
 				}
 				return 0
 			})
-			l.Children(func() { a.screen(u, page) })
+			l.Children(func() {
+				a.inScreen(u, func() { a.screen(u, page) })
+			})
 		})
 	})
 

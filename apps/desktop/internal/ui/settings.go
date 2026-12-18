@@ -687,6 +687,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	areaSize := area.Size()
 	contentSize := contentEl.Size()
 	ui.WatchFunc(func() struct{} {
+		_ = a.sig.screen.Get()
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
 		_ = st.Y()
@@ -700,6 +701,9 @@ func (a *App) followSections(area, contentEl ui.Element) {
 		_ = f.followTick.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
+		if a.sig.screen.Peek() != ScreenSettings {
+			return
+		}
 		f.refreshBounds(area, contentEl)
 		yNow, maxY, scrolling := st.Y(), st.MaxY(), st.Scrolling()
 		down := a.Store.Server.Read.IsZero() && a.isUnreachable()

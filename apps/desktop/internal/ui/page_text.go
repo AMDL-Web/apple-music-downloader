@@ -25,6 +25,9 @@ type pageLabel struct {
 }
 
 func (a *App) primePageText(c *ui.Context) {
+	if runtime.GOOS == "linux" {
+		a.primeQueueOnShow(c)
+	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		// Early navigation can interrupt the first batch on Pango and
 		// Core Text, leaving the next page to shape all its labels at once.
@@ -32,9 +35,6 @@ func (a *App) primePageText(c *ui.Context) {
 		prepared := false
 		ui.Effect(func() {
 			if runtime.GOOS == "linux" && c.PreparingGPU() {
-				if a.Screen == ScreenHome {
-					a.primeQueueOnShow(c)
-				}
 				return
 			}
 			if !prepared && !c.WindowHidden().Get() && !a.scrolling() && a.sig.screen.Get() != ScreenSetup {
@@ -54,8 +54,7 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 	var stop atomic.Bool
 	ui.OnCleanup(func() { stop.Store(true) })
 	ui.Effect(func() {
-		interrupted := a.sig.screen.Get() != ScreenHome || c.WindowHidden().Get() || a.scrolling()
-		if started && interrupted {
+		if c.WindowHidden().Get() {
 			stop.Store(true)
 		}
 	})
@@ -64,10 +63,13 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			return
 		}
 		started = true
-		if a.Screen != ScreenHome || c.WindowHidden().Peek() || a.scrolling() {
+		if c.WindowHidden().Peek() {
 			return
 		}
 		family := c.Theme().Font
+		// Cover all distinct font size/weight/family faces used across Queue,
+		// Album Detail, Library, Settings, and Player so cold Pango/fontconfig
+		// resolution finishes in the background before the user navigates.
 		attrs := [...]s.Attr{
 			s.Of(s.FontSize(12.5), s.FontWeight(650)),
 			stPillText,
@@ -78,6 +80,28 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 			s.FontSize(12),
 			s.Of(s.FontSize(12.5), s.FontWeight(500)),
 			displayStyle(22),
+			// Album detail hero & track rows
+			displayStyle(52),
+			displayStyle(36),
+			displayStyle(34),
+			displayStyle(26),
+			s.Of(s.FontSize(17), s.FontWeight(600)),
+			s.Of(s.FontSize(14), s.FontWeight(600)),
+			s.Of(s.FontSize(13), s.FontWeight(600)),
+			s.Of(s.FontSize(13), s.FontWeight(500)),
+			stRowTitle,
+			stRowSub,
+			monoStyle(11),
+			// Settings headings & cards
+			s.Of(s.FontSize(16), s.FontWeight(650)),
+			displayStyle(20),
+			displayStyle(30),
+			s.Of(s.FontSize(11.5), s.FontWeight(600)),
+			metaStyle(11),
+			// Player queue
+			s.Of(s.FontSize(17*1.35), s.FontWeight(700)),
+			s.Of(s.FontSize(17*.84)),
+			monoStyle(17 * .8),
 		}
 		var fonts [len(attrs)]ui.Font
 		for i, attr := range attrs {
@@ -93,13 +117,13 @@ func (a *App) primeQueueOnShow(c *ui.Context) {
 		}
 		// Keep the worker independent of the window. Shape serializes one
 		// short sample at a time with foreground text work.
-		text := locales.NavQueue()
+		sample := locales.NavQueue() + " A0"
 		go func() {
 			for _, font := range fonts {
 				if stop.Load() {
 					return
 				}
-				ui.Shape(text, font)
+				ui.Shape(sample, font)
 				runtime.Gosched()
 			}
 		}()
@@ -151,7 +175,7 @@ func (a *App) preparePageLabels(c *ui.Context, done func()) {
 			c.PrepareText(l, hint.ink)
 			// A cold platform font match can take the whole allowance by
 			// itself. Leave the rest of this frame for the current page.
-			if count >= 8 || time.Since(t) >= 2*time.Millisecond {
+			if count >= 4 || time.Since(t) >= 1200*time.Microsecond {
 				return true
 			}
 		}

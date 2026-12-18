@@ -471,9 +471,22 @@ func (a *App) homeField(width func() float32) {
 
 			ui.Effect(func() {
 				_ = a.sig.focusFieldReq.Get()
+				if a.sig.screen.Get() != ScreenHome {
+					return
+				}
 				if a.focusField && a.field != nil && a.field.Valid() {
-					a.focusField = false
-					a.field.Focus()
+					f := a.field
+					f.Focus()
+					if f.Focused() {
+						a.focusField = false
+						return
+					}
+					ui.AfterFrame(func() {
+						if a.focusField && a.Screen == ScreenHome && f.Valid() {
+							a.focusField = false
+							f.Focus()
+						}
+					})
 				}
 			})
 

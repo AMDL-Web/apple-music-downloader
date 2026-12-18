@@ -12,15 +12,16 @@ import (
 // which the page's lower panel flies from and back to.
 func (a *App) flyEdge(el ui.Element) {
 	f := &a.fly
-	f.edges = append(f.edges, el)
-	if f.moving && !f.still && el.Valid() {
+	se := screenEl{el: el, screen: f.mountScreen, hasScreen: f.hasMountScreen}
+	f.edges = append(f.edges, se)
+	if f.onScreenLayer(se.hasScreen, se.screen, a.activeUnderScreen()) && f.moving && !f.still && el.Valid() {
 		if r := el.Bounds(); r.H > 0 {
 			f.edge, f.edgeOK = r.Y, true
 		}
 	}
 	ui.OnCleanup(func() {
 		for i, x := range f.edges {
-			if x == el {
+			if x.el == el {
 				f.edges = append(f.edges[:i], f.edges[i+1:]...)
 				break
 			}

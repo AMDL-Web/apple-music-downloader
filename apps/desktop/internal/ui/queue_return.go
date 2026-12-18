@@ -23,6 +23,9 @@ func (f *flight) awaitingQueueReturn() bool {
 
 func (f *flight) visibleQueueCover(key string) bool {
 	for _, reg := range f.sources {
+		if !f.onScreenLayer(reg.hasScreen, reg.screen, f.under) {
+			continue
+		}
 		if reg.part != partCover || reg.from != key || !reg.el.Valid() {
 			continue
 		}
@@ -39,8 +42,11 @@ func (f *flight) visibleQueueCover(key string) bool {
 		// Virtualized rows may still be mounted behind the queue header.
 		if strings.HasPrefix(key, "row:") {
 			for _, edge := range f.edges {
-				if edge.Valid() {
-					r := edge.Bounds()
+				if !f.onScreenLayer(edge.hasScreen, edge.screen, f.under) {
+					continue
+				}
+				if edge.el.Valid() {
+					r := edge.el.Bounds()
 					if box.Y+box.H <= r.Y+r.H {
 						return false
 					}
@@ -85,10 +91,16 @@ func (a *App) queueReturnTarget() string {
 	return ""
 }
 
-// Wait at most two frames for list layout. If no cover survived, the
-// unpaired page fades out instead of shrinking into an obsolete rectangle.
+// Wait one frame for the newly unhidden queue to refresh its layout bounds
+// (in case the window resized or rows changed while hidden), and at most two
+// frames if list rows are still laying out. If no cover survived, the unpaired
+// page fades out instead of shrinking into an obsolete rectangle.
 func (a *App) prepareQueueReturn() bool {
 	f := &a.fly
+	if f.under == ScreenQueue && f.closeWait == 0 {
+		f.closeWait = 1
+		return false
+	}
 	key := a.queueReturnTarget()
 	if key == "" && f.closeWait < 2 {
 		f.closeWait++

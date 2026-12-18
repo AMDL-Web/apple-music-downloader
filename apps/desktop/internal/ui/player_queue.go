@@ -101,7 +101,9 @@ func (a *App) playerQueue() {
 						mono(format.Duration(e.track.Duration), font*.8).Style(s.TextColor(deckMuted))
 					}
 				})
-			}).EstimatedRowHeight(pitch).Style(s.Grow(1), s.MinHeight(0))
+			}).EstimatedRowHeight(pitch)
+			prepareAppleRows(rows)
+			rows.Style(s.Grow(1), s.MinHeight(0))
 			ui.Watch(index.Get, func(i, _ int) { rows.ScrollTo(i, s.Center) })
 		})
 	})

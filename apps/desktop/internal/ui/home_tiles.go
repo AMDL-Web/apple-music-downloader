@@ -404,7 +404,9 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 				if round {
 					a.artistFlySource(cover, from, ui.Untrack(artPixels))
 				} else {
-					a.flySourceCover(cover, from, radius, 1, 0, 0, coverBorder)
+					a.inScreen(ScreenHome, func() {
+						a.flySourceCover(cover, from, radius, 1, 0, 0, coverBorder)
+					})
 				}
 			})
 
@@ -421,7 +423,9 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 					mygostyle.Position(mygostyle.Absolute),
 					mygostyle.Left(8), mygostyle.Bottom(8),
 				).PassThrough(true)
-				a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
+				a.inScreen(ScreenHome, func() {
+					a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
+				})
 			})
 			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() })
 		})
@@ -656,16 +660,18 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 		ui.OnCleanup(func() { pointed.Set(false) })
 		look.style(b)
 
-		a.flySourceBadge(b, from, partMark, func() ui.Element {
-			snap := look
-			snap.op = shownOp.Peek()
-			if ck.mark == store.MarkDone {
-				snap.check = checkAnim.Peek()
-			}
-			if ck.mark == store.MarkPartial {
-				snap.text = ui.Untrack(partialText)
-			}
-			return snap.copy()
+		a.inScreen(ScreenHome, func() {
+			a.flySourceBadge(b, from, partMark, func() ui.Element {
+				snap := look
+				snap.op = shownOp.Peek()
+				if ck.mark == store.MarkDone {
+					snap.check = checkAnim.Peek()
+				}
+				if ck.mark == store.MarkPartial {
+					snap.text = ui.Untrack(partialText)
+				}
+				return snap.copy()
+			})
 		})
 
 		b.OnClick(func() {
@@ -1026,7 +1032,9 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 				Color:       1,
 				Border:      coverBorder,
 			}.Show()
-			a.flySourceCover(cover, "song:"+hk, radiusControl, 1, 0, 0, coverBorder)
+			a.inScreen(ScreenHome, func() {
+				a.flySourceCover(cover, "song:"+hk, radiusControl, 1, 0, 0, coverBorder)
+			})
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
 				ui.Row().Style(mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
 					ui.Text(h.Name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true), mygostyle.Shrink(1))
