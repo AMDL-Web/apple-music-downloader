@@ -16,6 +16,66 @@ import (
 	"amdl/apps/desktop/locales"
 )
 
+func TestLyricWaitFadesAtTheRowAnchorAndHandsOff(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	p := NewPlayback(true)
+	a.Player, a.PageMotion = p, true
+	p.pane.Set(lyricsPane)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#101218"))).Children(func() {
+			a.syncedLyrics(ui.NewAnimated(1, ui.Animation{}), func() string { return "" })
+		})
+	}, 490, 660)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+	// Sample beyond the short lyric, on its first baseline and far from
+	// the old spinner. The wait must neither flash nor jump to full opacity.
+	ink := func() uint8 { return tt.Image().RGBAAt(180, 272).R }
+	blank := ink()
+	tt.Advance(statusDelay / 2)
+	if ink() != blank {
+		t.Fatal("loading indicator flashed during a short wait")
+	}
+	tt.Advance(statusDelay / 2)
+	tt.Advance(55 * time.Millisecond)
+	enter := ink()
+	tt.Advance(time.Second)
+	shown := ink()
+	if enter <= blank || enter >= shown {
+		t.Fatalf("expected a fading lyric row, got %d → %d → %d", blank, enter, shown)
+	}
+	p.Lines.Set([]listening.Line{{Text: "One", At: time.Second}})
+	tt.Frame()
+	tt.Advance(55 * time.Millisecond)
+	if v := ink(); v <= blank || v >= shown {
+		t.Fatalf("waiting row did not fade out over the lyric: %d", v)
+	}
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("One"); !ok || ink() != blank {
+		t.Fatal("the real lyric did not replace the waiting rows")
+	}
+	p.Lines.Set(nil)
+	tt.Frame()
+	p.Lines.Set([]listening.Line{})
+	tt.Advance(time.Second)
+	if !tt.HasText(locales.PlayerNoLyrics()) || ink() != blank {
+		t.Fatal("a late waiting row obscured the empty result")
+	}
+	// A warm selection already has its lyrics, but the first sung word
+	// can still be seconds away. No frame should wait for viewport tracking.
+	p.Update(listening.Status{ID: "next"})
+	p.Lines.Set([]listening.Line{{Text: "Intro", At: 5 * time.Second}})
+	tt.Frame()
+	row, ok := tt.Find("Intro")
+	im := tt.Image()
+	if !ok || regionDistinctPixels(im, row, im.RGBAAt(0, 0), 40) == 0 {
+		t.Fatal("warm track painted a blank frame before the first timed line")
+	}
+}
+
 func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

@@ -321,7 +321,6 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 		return err
 	}
 	start.Files, start.FileBitrates = files, rates
-	var workers sync.WaitGroup
 	var catalog func(context.Context, string) (string, error)
 	owner, err := b.selectAccount(start)
 	if err != nil {
@@ -343,8 +342,11 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 			return b.Pool.Manager().Lyrics(amcore.WithAccount(ctx, owner.scope.AccountID), song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
 	}
-	defer func() { cancel(); workers.Wait() }()
-	follow := followLyrics(ctx, &workers, files, commands.LyricLanguage, catalog, lines)
+	queue := NewLyricQueue(ctx, func(ctx context.Context, id, language string) ([]Line, error) {
+		return readLyrics(ctx, id, files[id], language, catalog), nil
+	})
+	defer func() { cancel(); queue.Wait() }()
+	follow := followLyrics(queue, start.IDs, commands.LyricLanguage, lines)
 	return execute(ctx, path, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
 			if owner != nil && allowed[e.ID] {
@@ -361,31 +363,35 @@ func (l *Library) Play(parent context.Context, path string, start Start, command
 	})
 }
 
-func followLyrics(ctx context.Context, workers *sync.WaitGroup, files map[string][]string, language string, catalog func(context.Context, string) (string, error), lines func(string, []Line)) func(Status) {
+func followLyrics(q *LyricQueue, ids []string, language string, lines func(string, []Line)) func(Status) {
+	var order playeripc.QueueOrder
 	var current string
-	var stopLyrics context.CancelFunc
 	return func(st Status) {
-		// The UI clears the previous lyrics on selection, not on success.
-		// Retire the old request even if the next song never finishes loading.
-		if current != st.ID && stopLyrics != nil {
-			stopLyrics()
-			stopLyrics = nil
+		if st.Order != nil {
+			order.Order = st.Order
 		}
-		current = st.ID
-		if stopLyrics != nil || st.Loading || st.Failure != "" {
+		order.Repeat = st.Repeat
+		if current != st.ID {
+			// A predicted track can show its lyrics with the first loading
+			// status. For a cold selection, give audio resolution priority.
+			if st.Failure != "" || st.Loading && (q.ahead == nil || q.ahead.id != st.ID) {
+				q.Select("", language, nil)
+				current = ""
+				return
+			}
+			current = st.ID
+			emit := func(got []Line) { lines(st.ID, got) }
+			if hit := q.Select(st.ID, language, emit); hit != nil {
+				emit(hit)
+			}
+		}
+		if st.Loading || st.Failure != "" {
 			return
 		}
-		lyricsCtx, stop := context.WithTimeout(ctx, 15*time.Second)
-		stopLyrics = stop
-		workers.Go(func() {
-			defer stop()
-			lyrics := readLyrics(lyricsCtx, st.ID, files[st.ID], language, catalog)
-			if !errors.Is(lyricsCtx.Err(), context.Canceled) {
-				if lyrics == nil {
-					lyrics = []Line{}
-				}
-				lines(st.ID, lyrics)
-			}
-		})
+		var next string
+		if i := order.Occurrence(order.AutoNext(st.Index)); i >= 0 && i < len(ids) && ids[i] != st.ID {
+			next = ids[i]
+		}
+		q.Prefetch(next, language)
 	}
 }

@@ -105,7 +105,7 @@ type webSession struct {
 	retireTimerCancel  context.CancelFunc
 	streamCancel       context.CancelFunc
 	lyricsSeq          uint64
-	lyricsCancel       context.CancelFunc
+	lyrics             *listening.LyricQueue
 	prefetchSeq        uint64
 	prefetchCancel     context.CancelFunc
 	prefetch           *prefetchedTrack
@@ -238,10 +238,6 @@ func (s *webSession) close() {
 		s.streamCancel()
 		s.streamCancel = nil
 	}
-	if s.lyricsCancel != nil {
-		s.lyricsCancel()
-		s.lyricsCancel = nil
-	}
 	if s.prefetchCancel != nil {
 		s.prefetchCancel()
 		s.prefetchCancel = nil
@@ -287,6 +283,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 		id:           a.player.sequence,
 		ctx:          ctx,
 		cancel:       cancel,
+		lyrics:       listening.NewLyricQueue(ctx, a.store.Client().PlayerLyrics),
 		queue:        append([]listening.Track(nil), queue...),
 		order:        playeripc.QueueOrder{Repeat: start.Repeat},
 		crossfadeSec: prefs.CrossfadeSeconds,
@@ -546,35 +543,21 @@ func (a *App) launchPCMStream(s *webSession, ctx context.Context, slot int, gen 
 }
 
 func (a *App) fetchLyrics(s *webSession, songID string) {
-	if s.lyricsCancel != nil {
-		s.lyricsCancel()
-		s.lyricsCancel = nil
-	}
-	c := a.store.Client()
-	if c == nil {
-		return
-	}
 	s.lyricsSeq++
 	seq := s.lyricsSeq
-	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
-	s.lyricsCancel = cancel
-	lang := locales.Current()
-	go func() {
-		defer cancel()
-		lines, err := c.PlayerLyrics(ctx, songID, lang)
+	hit := s.lyrics.Select(songID, locales.Current(), func(lines []listening.Line) {
 		a.postNoSync(func() {
 			if a.player.session != s || s.lyricsSeq != seq || a.quitting {
 				return
 			}
-			if a.view.Player.State.Peek().ID != songID {
-				return
+			if a.view.Player.State.Peek().ID == songID {
+				a.view.Player.Lines.Set(lines)
 			}
-			if err != nil || lines == nil {
-				lines = []listening.Line{}
-			}
-			a.view.Player.Lines.Set(lines)
 		})
-	}()
+	})
+	if hit != nil {
+		a.view.Player.Lines.Set(hit)
+	}
 }
 
 func (a *App) schedulePrefetch(s *webSession) {
@@ -583,14 +566,17 @@ func (a *App) schedulePrefetch(s *webSession) {
 		s.prefetchCancel = nil
 	}
 	nextDisplay := s.order.AutoNext(s.displayIndex)
-	if nextDisplay < 0 || nextDisplay == s.displayIndex {
-		return
-	}
 	occ := s.order.Occurrence(nextDisplay)
-	if occ < 0 || occ >= len(s.queue) {
+	if nextDisplay == s.displayIndex || occ < 0 || occ >= len(s.queue) {
+		s.lyrics.Prefetch("", "")
 		return
 	}
 	nextTrack := s.queue[occ]
+	id := nextTrack.ID
+	if current, ok := a.currentTrack(s); ok && current.ID == id {
+		id = ""
+	}
+	s.lyrics.Prefetch(id, locales.Current())
 	prefs := a.settings.AudioPreferences.Normalized()
 	streamPref := prefs.Stream
 	if s.prefetch != nil &&

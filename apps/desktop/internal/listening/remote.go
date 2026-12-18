@@ -144,9 +144,9 @@ func (l *Library) playRemote(parent context.Context, rb *remoteBinding, path str
 	start.Files = nil
 	start.FileBitrates = nil
 
-	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
-	follow := followRemoteLyrics(ctx, &workers, rb.client, commands.LyricLanguage, lines)
+	queue := NewLyricQueue(ctx, rb.client.PlayerLyrics)
+	defer func() { cancel(); queue.Wait() }()
+	follow := followLyrics(queue, start.IDs, commands.LyricLanguage, lines)
 
 	return execute(ctx, path, start, commands, func(st Status) {
 		if e := st.Activity; e != nil {
@@ -231,33 +231,6 @@ func runRemoteHistory(ctx context.Context, events <-chan playeripc.Activity, c *
 			_ = c.RecordPlayerActivity(reqCtx, ev)
 			cancel()
 		}
-	}
-}
-
-func followRemoteLyrics(ctx context.Context, workers *sync.WaitGroup, c *client.Client, language string, lines func(string, []Line)) func(Status) {
-	var current string
-	var stopLyrics context.CancelFunc
-	return func(st Status) {
-		if current != st.ID && stopLyrics != nil {
-			stopLyrics()
-			stopLyrics = nil
-		}
-		current = st.ID
-		if stopLyrics != nil || st.Loading || st.Failure != "" {
-			return
-		}
-		lyricsCtx, stop := context.WithTimeout(ctx, 15*time.Second)
-		stopLyrics = stop
-		workers.Go(func() {
-			defer stop()
-			got, err := c.PlayerLyrics(lyricsCtx, st.ID, language)
-			if !errors.Is(lyricsCtx.Err(), context.Canceled) {
-				if err != nil || got == nil {
-					got = []Line{}
-				}
-				lines(st.ID, got)
-			}
-		})
 	}
 }
 

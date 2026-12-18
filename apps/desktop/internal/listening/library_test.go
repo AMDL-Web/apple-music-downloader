@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,21 +27,60 @@ import (
 
 func TestLyricsResumeAfterFailedSkip(t *testing.T) {
 	t.Parallel()
-	var workers sync.WaitGroup
 	var seen []string
-	follow := followLyrics(t.Context(), &workers, nil, "", func(context.Context, string) (string, error) {
-		return "[00:01.00]line", nil
-	}, func(id string, lines []Line) {
+	queue := NewLyricQueue(t.Context(), func(context.Context, string, string) ([]Line, error) {
+		return []Line{{Text: "line"}}, nil
+	})
+	follow := followLyrics(queue, nil, "", func(id string, lines []Line) {
 		if len(lines) > 0 {
 			seen = append(seen, id)
 		}
 	})
 	for _, st := range []Status{{ID: "1"}, {ID: "1", Playing: true}, {ID: "2", Loading: true}, {ID: "2", Failure: "play"}, {ID: "1"}} {
 		follow(st)
-		workers.Wait()
+		queue.Wait()
 	}
 	if !reflect.DeepEqual(seen, []string{"1", "1"}) {
 		t.Fatalf("expected lyrics again after failed skip, got %v", seen)
+	}
+}
+
+func TestLyricLookaheadFollowsDisplayOrder(t *testing.T) {
+	t.Parallel()
+	var reads [3]atomic.Int32
+	queue := NewLyricQueue(t.Context(), func(_ context.Context, id, _ string) ([]Line, error) {
+		reads[id[0]-'1'].Add(1)
+		return []Line{{Text: id}}, nil
+	})
+	var seen []string
+	follow := followLyrics(queue, []string{"1", "2", "3"}, "ja", func(id string, got []Line) {
+		seen = append(seen, id+":"+got[0].Text)
+	})
+	follow(Status{ID: "1", Order: []int{0, 2, 1}})
+	follow(Status{ID: "1", Playing: true})
+	queue.Wait()
+	counts := func() [3]int32 { return [3]int32{reads[0].Load(), reads[1].Load(), reads[2].Load()} }
+	if counts() != [3]int32{1, 0, 1} || !reflect.DeepEqual(seen, []string{"1:1"}) {
+		t.Fatalf("wrong prediction or early publication: %v %v", counts(), seen)
+	}
+	follow(Status{ID: "3", Index: 1, Loading: true})
+	if !reflect.DeepEqual(seen, []string{"1:1", "3:3"}) {
+		t.Fatalf("warm lyrics missing at selection: %v", seen)
+	}
+	follow(Status{ID: "3", Index: 1, Repeat: playeripc.RepeatOne})
+	queue.Wait()
+	if counts() != [3]int32{1, 0, 1} {
+		t.Fatalf("repeat-one fetched another song: %v", counts())
+	}
+	follow(Status{ID: "2", Index: 2})
+	queue.Wait()
+	if counts() != [3]int32{1, 1, 1} {
+		t.Fatalf("read past the end: %v", counts())
+	}
+	follow(Status{ID: "2", Index: 2, Repeat: playeripc.RepeatAll})
+	queue.Wait()
+	if counts() != [3]int32{2, 1, 1} {
+		t.Fatalf("repeat-all did not wrap: %v", counts())
 	}
 }
 

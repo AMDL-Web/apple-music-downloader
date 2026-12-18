@@ -44,6 +44,7 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 		size   ui.Size
 	}
 	pane.Children(func() {
+		wait := a.lyricWait(c)
 		ui.DynamicOn(func() page {
 			lines := p.Lines.Get()
 			view := page{loaded: lines != nil, size: size.Get()}
@@ -52,26 +53,82 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 			}
 			return view
 		}, func(view page) {
+			if !view.loaded || view.size.Width < 50 || view.size.Height < 50 {
+				return
+			}
+			// Let the waiting rows lose their edges before bringing in text.
+			reveal := ui.LiveOpacity(func() float32 { return unit(1 - wait()/.6) })
 			if view.first == nil {
-				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
-					if view.loaded {
-						ui.Icon(icNote).Style(s.FontSize(32), s.TextColor(deckWhite.Alpha(.52)))
-						ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(16), s.TextColor(deckMuted))
-						return
-					}
-					since := c.Now()
-					ui.Show(func() bool { return a.waited(!p.failed(), since) }, func() {
-						ui.Spinner().Style(s.FontSize(24), s.TextColor(deckMuted))
-					})
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), reveal).Children(func() {
+					ui.Icon(icNote).Style(s.FontSize(32), s.TextColor(deckWhite.Alpha(.52)))
+					ui.Text(locales.PlayerNoLyrics()).Style(s.FontSize(16), s.TextColor(deckMuted))
 				})
 				return
 			}
-			if view.size.Width < 50 || view.size.Height < 50 {
-				return
-			}
-			a.lyricPage(c, p.Lines.Peek(), view.size, detail, travel)
+			a.lyricPage(c, p.Lines.Peek(), view.size, detail, travel, reveal)
 		})
 	})
+}
+
+// Keep the wait outside the measured page: resizing must not restart its
+// delay. A fast answer cancels the timer; a slower one takes over from
+// whatever opacity the placeholder has reached, even halfway through entry.
+func (a *App) lyricWait(c *ui.Context) func() float32 {
+	p := a.Player
+	const dur = 200 * time.Millisecond
+	wait := ui.NewAnimated(0, ui.Animation{})
+	soft := ui.NewAnimated(0, ui.Animation{})
+	fade := func(to float32) {
+		if !a.PageMotion || a.NoMotion || c.Preferences().ReduceMotion {
+			wait.Jump(to)
+			soft.Jump(0)
+			return
+		}
+		if wait.Peek() != to && p.pane.Peek() == lyricsPane {
+			a.beginMotionCapture("Lyrics loading", dur)
+		}
+		motion := a.tune.slowed(ui.Animation{Duration: dur, Ease: revealEase})
+		if to == 1 {
+			soft.Jump(0)
+		} else if wait.Peek() > 0 {
+			// Start from sharp even if the answer interrupts the fade-in.
+			soft.Animate(12, motion)
+		}
+		wait.Animate(to, motion)
+	}
+	ui.Watch(func() bool { return p.Lines.Get() == nil && !p.failed() }, func(pending, _ bool) {
+		if pending {
+			ui.OnCleanup(c.After(statusDelay, func() { fade(1) }))
+		} else {
+			fade(0)
+		}
+	})
+	ui.Show(func() bool { return wait.Get() > 0 }, func() {
+		blur := func() float64 { return float64(soft.Get()) }
+		ui.Box().PassThrough(true).Blur(blur).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+			ui.LiveOpacity(wait.Get)).Draw(func(paint *ui.Painter, r ui.Rect) {
+			if r.W < 50 || r.H < 50 {
+				return
+			}
+			font, pad, anchor := lyricMetrics(ui.Size{Width: r.W, Height: r.H})
+			pitch := font*1.32 + 2*pad
+			h := font * .56
+			for i, fraction := range [...]float32{.63, .81, .48, .71, .55} {
+				y := anchor + (float32(i)+.5)*pitch - h/2
+				if y+h > r.H {
+					break
+				}
+				bar := ui.Rect{X: r.X + pad, Y: r.Y + y, W: (r.W - 2*pad) * fraction, H: h}
+				paint.Fill(bar, deckWhite.Alpha(.20-.035*float32(i)), h/2)
+			}
+		})
+	})
+	return wait.Get
+}
+
+func lyricMetrics(size ui.Size) (font, pad, anchor float32) {
+	font = min(40, max(21, min(size.Width*.055, size.Height*.045)))
+	return font, font * .4, size.Height * .37
 }
 
 // Wrap between the first layout of the cover and the reveal of the pane.
@@ -138,15 +195,13 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 	return faces, ready.Get
 }
 
-func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, detail func() string, travel *ui.Animated) {
+func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, detail func() string, travel *ui.Animated, reveal s.Attr) {
 	p := a.Player
 	still := lyrics.IsStill(lines)
-	font := min(40, max(21, min(size.Width*.055, size.Height*.045)))
-	pad := font * .4
+	font, pad, anchor := lyricMetrics(size)
 	width := size.Width - 2*pad
-	anchor := size.Height * .37
 	scroll := ui.NewScrollState()
-	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(scroll)
+	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill), reveal).TrackScroll(scroll)
 	mask := edgeFade.NewValues()
 	mask.Float(edgeFadeTop, size.Height*.16).Float(edgeFadeBottom, size.Height*.21)
 	list.Effect(edgeFade.Effect(shader.Options{Values: mask}))
@@ -205,6 +260,16 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 	lag := make([]*ui.Animated, len(lines))
 	rows := func() {
 		ui.Box().Style(s.Height(anchor))
+		// InView first reports after paint. On a warm track change before
+		// the first word, no active line would otherwise paint that frame.
+		// Seed just the opening viewport, then let InView take over.
+		viewport := list.Size()
+		firstPaintEnd := 0
+		if initial <= 0 && travel.Peek() >= 1 {
+			for y := anchor; firstPaintEnd < len(faces) && y < size.Height; firstPaintEnd++ {
+				y += pitch(faces[firstPaintEnd].layout.Height)
+			}
+		}
 		buildRow := func(i int) {
 			l := lines[i]
 			face := faces[i]
@@ -242,7 +307,9 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, det
 			// springs/memos on every active/browse transition.
 			near := b.InView(ui.InViewOptions{Margin: s.Edges{Top: 2 * font, Bottom: 2 * font}})
 			b.Children(func() {
-				ui.Show(func() bool { return near.Get() || on() }, func() {
+				ui.Show(func() bool {
+					return near.Get() || on() || i < firstPaintEnd && viewport.Get().Height == 0
+				}, func() {
 					rowLag := ui.NewAnimated(0, ui.Smooth)
 					lag[i] = rowLag
 					ui.OnCleanup(func() {
