@@ -1,0 +1,341 @@
+package ui
+
+import (
+	"math"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// A settingsViewport survives a trip away from Settings. A section and
+// the offset into it locate the view even before all earlier editors exist.
+type settingsViewport struct {
+	first, last string
+	offset      float32
+}
+
+// The section at end has only its heading until its body reaches the fold.
+type settingsSpan struct{ start, end int }
+
+// A settingsWindow mounts the viewport first and extends it on both sides
+// without replacing any of its editors. Its absolute marker covers the
+// content column so Place sees the measured heights before the frame paints.
+type settingsWindow struct {
+	app              *App
+	sc               scrollViewport
+	marker           ui.Element
+	st               *ui.ScrollState
+	order            map[string]int
+	span             *ui.Signal[settingsSpan]
+	anchor           settingsViewport
+	top              float32
+	passes           int
+	landed, aligning bool
+	wheel, touched   bool
+	lastWheel, goal  float32
+	crossing         bool
+}
+
+func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *settingsWindow {
+	c, f, st := ui.Current(), &a.set, a.scrollState("settings")
+	if f.gliding {
+		// The old scroll view took its animation with it. Resume the
+		// location it had reached when the page was left.
+		f.pin, f.pinSet, f.gliding, f.glidePending = "", false, false, false
+	}
+	var anchor settingsViewport
+	if f.pinSet {
+		anchor = settingsViewport{first: f.pin, offset: f.pinOff}
+		if anchor.atStart() && ui.Untrack(st.Y) > 0 {
+			// An explicit Status link supersedes TrackScroll's saved Y.
+			a.scrollSeen["settings"] = 0
+			st.ScrollTo(0, 0)
+		}
+	} else if ui.Untrack(st.Y) > 0 {
+		anchor = f.resume
+	}
+	// A permanently visible thumb needs the true extent on the first frame.
+	stage := a.PageMotion && !a.ScrollbarsAlways && ui.Untrack(available)
+	order := make(map[string]int)
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if a.showSettingsPage(p) {
+				order[p.id] = len(order)
+			}
+		}
+	}
+	start, ok := order[anchor.first]
+	if !ok {
+		return nil
+	}
+	size := c.Size().Peek()
+	initial := settingsSpan{end: len(order)}
+	if stage {
+		if anchor.atStart() {
+			// Batch a few sections on tall displays. The marker handles
+			// shorter loading and error states using their real heights.
+			room := max(0, size.Height-max(52, c.TitleBar().Peek().Height)-settingsHeadingHeight-settingsBodyGap)
+			board := settingsPinRoom + settingsBoardHeight(ui.Untrack(a.settingsWidth)) + settingsSectionGap
+			initial.end = min(3, 1+int(room/board))
+		} else {
+			// Start with just the requested viewport. Place adds any
+			// earlier sections that are visible above a short last page.
+			initial = settingsSpan{start: start, end: max(start, order[anchor.last]) + 1}
+		}
+	}
+	m := &settingsWindow{app: a, sc: sc, st: st, anchor: anchor, order: order, span: ui.NewSignal(initial)}
+	if m.complete(initial) {
+		return m
+	}
+	f.opening = m
+	ui.OnCleanup(func() {
+		if f.opening == m {
+			f.opening = nil
+		}
+	})
+	if !anchor.atStart() {
+		// Offset and content changes must cancel before snapping to pixels.
+		// Don't flash a moving thumb when the index reveals a deep link.
+		sc.FractionalScroll().Scrollbars(false)
+	}
+	sc.OnScroll(m.scroll)
+	first := true
+	ui.OnFrame(func(ui.Frame) bool {
+		// OnFrame also runs on the frame that builds the page.
+		if first {
+			first = false
+			return true
+		}
+		if !available() {
+			m.span.Set(settingsSpan{end: len(order)})
+			return false
+		}
+		return m.extend()
+	})
+	return m
+}
+
+func (v settingsViewport) atStart() bool               { return v.first == "" && v.offset == 0 }
+func (m *settingsWindow) complete(r settingsSpan) bool { return r.start == 0 && r.end == len(m.order) }
+
+// Pass regular input to MyGo. For a gesture that would hit an artificial
+// edge, retain its destination until Place measures enough of the form.
+// Consecutive wheel notches accumulate. Reversing cancels their momentum.
+func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
+	f := &m.app.set
+	if f.opening != m || ev.DY == 0 || ev.Mods&ui.Shift != 0 && ev.DX == 0 {
+		return false
+	}
+	f.pinSet, f.gliding, f.glidePending = false, false, false
+	m.touched = true
+	m.sc.Scrollbars(true)
+	r, y := m.span.Peek(), m.st.Y()
+	next := y + ev.DY
+	if !ev.Precise && m.wheel && (m.goal-y)*ev.DY > 0 {
+		next = m.goal + ev.DY
+	}
+	active := m.wheel && m.st.Scrolling()
+	turning := m.wheel && (m.goal-y)*ev.DY < 0
+	m.wheel, m.lastWheel, m.goal = !ev.Precise, -1, next
+	m.crossing = next < 0 && r.start > 0 || next > m.st.MaxY() && r.end < len(m.order)
+	if turning && (m.crossing || active) {
+		// Stop the previous notch now, since ScrollState applies the
+		// new target after the engine has advanced its animations.
+		m.sc.ScrollTo(0, y)
+	}
+	if active && m.wheel && !m.crossing {
+		m.st.ScrollTo(0, next, settingsWheel)
+		return true
+	}
+	return m.crossing
+}
+
+func (m *settingsWindow) extend() bool {
+	f, r := &m.app.set, m.span.Peek()
+	if m.complete(r) {
+		return false
+	}
+	if f.pinSet {
+		m.crossing = false
+		m.wheel = false
+	}
+	if f.gliding {
+		m.touched = true
+		m.sc.Scrollbars(true)
+	}
+	// ScrollTo would cancel a wheel notch, so keep the origin still
+	// during a glide within the measured span. The far end may grow.
+	m.wheel = m.wheel && (m.crossing || m.st.Scrolling() || r.start > 0 && m.lastWheel != m.st.Y())
+	m.lastWheel = m.st.Y()
+	switch {
+	case m.crossing:
+		if m.goal < 0 {
+			r.start--
+		} else {
+			r.end++
+		}
+	case m.wheel || f.gliding && r.start > 0 && m.order[f.pin] >= r.start:
+		if r.end == len(m.order) {
+			return true
+		}
+		r.end++
+	case r.start > 0 && (!f.pinSet || m.order[f.pin] < r.end):
+		r.start--
+	default:
+		r.end++
+		if f.gliding {
+			r.end = min(r.end+1, len(m.order))
+		}
+	}
+	m.span.Set(r)
+	return !m.complete(r)
+}
+
+// Match the duration of a MyGo wheel notch across an unmeasured edge.
+var settingsWheel = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}
+
+// The skeleton and live board share the same fixed rows.
+func settingsBoardHeight(w float32) float32 {
+	cols := statusColumns(w)
+	cells := 0
+	for _, id := range statusBoardOrder {
+		cells += statusBoardSpan(id, cols, w < 780)
+	}
+	rows := (cells + cols - 1) / cols
+	return settingsHeadingHeight + settingsBodyGap + float32(rows)*(statusCardHeight+statusCardGap) - statusCardGap
+}
+
+func (m *settingsWindow) mount(p settingsPage, body func()) {
+	i := m.order[p.id]
+	if m.complete(m.span.Peek()) || i == 0 && m.anchor.first == "" {
+		m.app.settingsSection(p, body)
+		return
+	}
+	in := func() bool { r := m.span.Get(); return i >= r.start && i <= r.end }
+	ui.Show(in, func() {
+		m.app.settingsSection(p, func() {
+			ui.Show(func() bool { return i < m.span.Get().end }, body, func() { ui.Box().Style(style.Height(1)) })
+		})
+	})
+}
+
+func (*settingsWindow) ContentSize() (float32, float32) { return 1, 1 }
+
+func (m *settingsWindow) Place(_, h float32) {
+	f := &m.app.set
+	if m.passes > 0 && f.opening != m {
+		return
+	}
+	target := f.secEls[m.anchor.first]
+	if !target.Valid() {
+		f.opening = nil
+		m.sc.Scrollbars(true)
+		return
+	}
+	area, here := m.sc.LayoutBounds(), m.marker.LayoutBounds()
+	top := target.LayoutBounds().Y - here.Y
+	y := area.Y + settingsPinRoom - here.Y + top - m.top
+	pinned := f.pinSet && f.pin == m.anchor.first && !f.gliding
+	if pinned {
+		y = top + f.pinOff
+	} else if !m.landed {
+		y = top + m.anchor.offset
+	}
+	maxY := max(0, h+settingsPinRoom+settingsBottomRoom-area.H)
+	r := m.span.Peek()
+	dest := y
+	if m.crossing {
+		dest = m.goal + (top - m.top)
+	}
+	m.passes++
+	// If many short sections fit, measure them in pairs. Leave room
+	// for a final positioning pass even on a very tall display.
+	bulk := !m.landed && m.passes >= 6
+	short := h+settingsPinRoom+settingsBottomRoom < area.H
+	switch {
+	case r.end < len(m.order) && h-1-max(y, dest)+settingsPinRoom < area.H:
+		r.end++
+		if !m.landed && m.passes >= 3 {
+			r.end = min(len(m.order), r.end+1)
+		}
+		if bulk {
+			r.end = len(m.order)
+			if short && !m.anchor.atStart() {
+				r.start = 0
+			}
+		}
+		m.span.Set(r)
+		return
+	case r.start > 0 && (short || m.crossing && dest < 0):
+		r.start--
+		if short && (m.landed || m.passes >= 3) && r.start > 0 {
+			r.start--
+		}
+		if bulk {
+			r.start = 0
+		}
+		m.span.Set(r)
+		return
+	}
+
+	// Inserting at both ends can require two layouts in one frame.
+	// Compensate just once, after the final layout, and ignore fractional
+	// rounding noise so it cannot cancel a live scroll.
+	if m.crossing || !m.anchor.atStart() && (!m.landed || math.Abs(float64(top-m.top)) > .01) {
+		// MyGo applies deferred ScrollState requests after the first
+		// four layout passes. Beyond that, position the view directly.
+		late := !m.landed && m.passes > 4
+		if f.gliding || m.crossing && m.wheel || late {
+			if !m.aligning {
+				// The parent adopts the new extent at the end of this
+				// pass. Relayout only runs this marker again.
+				m.aligning = true
+				m.marker.Relayout()
+				return
+			}
+			m.aligning = false
+			m.sc.ScrollTo(0, y)
+			if m.crossing {
+				m.goal = dest
+				m.st.ScrollTo(0, dest, settingsWheel)
+			} else if f.gliding {
+				m.retarget(maxY, here.Y)
+			}
+		} else {
+			m.st.ScrollTo(0, dest)
+		}
+		if !m.touched {
+			m.app.scrollSeen["settings"] = max(0, min(y, maxY))
+		}
+	}
+	if !m.landed {
+		y = max(0, min(y, maxY))
+		if r.start > 0 {
+			// A missing section above is taller than the entire top
+			// fade. Preserve the measured distance to the bottom.
+			y += scrollFade
+			maxY += scrollFade
+		}
+		m.sc.edges(y, maxY)
+	}
+	m.top, m.landed, m.crossing = top, true, false
+	if m.complete(r) {
+		f.opening = nil
+		m.sc.Scrollbars(true)
+	}
+}
+
+// A click above the mounted span can arrive on the very next frame.
+// Compensate for the inserted height now, then glide from there.
+func (m *settingsWindow) retarget(maxY, contentY float32) {
+	f := &m.app.set
+	var dest float32
+	if el := f.secEls[f.pin]; el.Valid() {
+		dest = min(maxY, el.LayoutBounds().Y-contentY)
+	} else if m.order[f.pin] >= m.span.Peek().end {
+		dest = maxY
+	}
+	f.glidePending, f.glideTo = true, dest
+	m.st.ScrollTo(0, dest, m.app.tune.slowed(settingsGlide))
+}

@@ -143,18 +143,31 @@ var (
 // for content with room of its own), and an edge with more beyond it fades
 // out (edgeFade, with EdgeFades). Size the area it returns, as by Grow.
 func (a *App) scrollArea(key string, gutter float32, children func()) ui.Element {
+	return a.scrollPane(key, gutter, func(scrollViewport) { children() })
+}
+
+type scrollViewport struct {
+	ui.Element
+	// ScrollState reports the position after presentation. A view that
+	// anchors during layout can also set the edges for this first paint.
+	edges func(y, maxY float32)
+}
+
+// scrollPane also gives children the scroll view itself, for anchoring
+// content as it changes size before the frame is presented.
+func (a *App) scrollPane(key string, gutter float32, children func(scrollViewport)) ui.Element {
 	st := a.scrollState(key)
 	area := ui.Box().Key(key + "-area").Style(s.MinHeight(0))
 	area.Children(func() {
 		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
 		a.bindScrollbar(sc)
 		a.watchScroll(key, st)
-		a.scrollEffect(sc, st, key == "settings")
+		edges := a.scrollEffect(sc, st, key == "settings")
 		if key != "album" && key != "activity" {
 			a.noteView(sc)
 		}
 		sc.Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(0, gutter, 0, 0)).Children(children)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, gutter, 0, 0)).Children(func() { children(scrollViewport{sc, edges}) })
 		})
 	})
 	return area
@@ -166,7 +179,7 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 	a.scrollEffect(sc, st, false)
 }
 
-func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
+func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) func(float32, float32) {
 	c := ui.Current()
 	var masked bool
 	var glass func() bool
@@ -180,11 +193,10 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
 	var values *shader.Values
 	var topUniform, bottomUniform shader.Uniform
 	var lastTop, lastBottom float32
-	ui.Effect(func() {
+	paint := func(y, maxY float32) {
 		var fx *shader.Shader
 		var top, bottom float32
-		if a.sig.edgeFades.Get() {
-			y, maxY := st.Y(), st.MaxY()
+		if a.sig.edgeFades.Peek() {
 			if y > 1 {
 				top = min(scrollFade, scrollFadeRamp*y)
 			}
@@ -201,7 +213,13 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
 		// across the entire viewport. Fade only the edges with a vertical
 		// mask, then restore the usual compositing on the first GPU frame.
 		if fx != nil && c.PreparingGPU() {
-			if h := sc.Size().Get().Height; h > 0 && (top > 0 || bottom > 0) {
+			h := sc.Size().Get().Height
+			if settings && h == 0 {
+				// The first layout can place the scroll edges before
+				// Size has published its first height.
+				h = sc.LayoutBounds().H
+			}
+			if h > 0 && (top > 0 || bottom > 0) {
 				sc.Mask(scrollEdgeMask(h, top, bottom))
 				masked = true
 				return
@@ -233,7 +251,15 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) {
 		} else {
 			sc.Repaint()
 		}
+	}
+	ui.Effect(func() {
+		if a.sig.edgeFades.Get() {
+			paint(st.Y(), st.MaxY())
+		} else {
+			paint(0, 0)
+		}
 	})
+	return paint
 }
 
 // scrollEdgeMask samples the same smoothstep as faded in edgeFadeSource.

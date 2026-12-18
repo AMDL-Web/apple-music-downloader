@@ -527,15 +527,7 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !pillReady.Peek() {
-			sel := selected.Peek()
-			if sel >= 0 && sel < len(segs) {
-				at := track.LayoutBounds()
-				chosen := segs[sel].LayoutBounds()
-				if chosen.W > 0 && at.W > 0 {
-					pillY, pillH = chosen.Y-at.Y, chosen.H
-					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, adaptiveInk.Pill, radiusFull)
-				}
-			}
+			// The selected segment owns the background until its size is known.
 			return
 		}
 		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)

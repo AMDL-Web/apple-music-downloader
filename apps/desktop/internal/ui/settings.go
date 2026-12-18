@@ -96,6 +96,11 @@ type settingsForm struct {
 	warming    bool
 	warmCancel func()
 
+	// The opening layout grows around the first visible section. Remember
+	// that section, the offset into it and the last one in view for Back.
+	opening *settingsWindow
+	resume  settingsViewport
+
 	// Reactive signals and mounted element references.
 	pageSig       *ui.Signal[string]
 	themeSig      *ui.Signal[int]
@@ -227,6 +232,14 @@ func (a *App) showSection(id string) {
 	}
 	f := &a.set
 	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = id, id, true, -1, false, 0, false, false
+	if m := f.opening; m != nil && a.Screen == ScreenSettings {
+		r := m.span.Peek()
+		if i, ok := m.order[id]; ok && (i < r.start || i >= r.end) {
+			// A status card can be pressed before its destination has
+			// mounted. Advance as it fills in, just like an index click.
+			f.gliding, f.glidePending, f.glideTo = true, true, -1
+		}
+	}
 	if f.pageSig != nil {
 		f.pageSig.Set(id)
 	}
@@ -314,13 +327,13 @@ func (a *App) settings() {
 	var area, contentEl ui.Element
 	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 		a.settingsNavigation(available.Get)
-		area = a.scrollArea("settings", 0, func() {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, 64, settingsPad)).Children(func() {
+		area = a.scrollPane("settings", 0, func(sc scrollViewport) {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, settingsBottomRoom, settingsPad)).Children(func() {
 				contentEl = ui.Column().Style(
 					style.Width(func() style.Length { return style.Px(width()) }),
 					style.Gap(settingsSectionGap),
 				)
-				contentEl.Children(func() { a.settingsSections(width, available.Get) })
+				contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
 			})
 		}).Style(style.Grow(1))
 		a.restartBar(width)
@@ -399,7 +412,7 @@ const settingsNavWidth, settingsPad, settingsMaxWidth = 196, 28, 1160
 // settingsPinRoom is how far below the page's top a section the navigation
 // brings up stops, and where the first one sits: clear of the band the top
 // edge fades in (scrollFade), so its title shows whole.
-const settingsPinRoom = scrollFade
+const settingsPinRoom, settingsBottomRoom = scrollFade, 64
 
 const settingsHeadingHeight, settingsBodyGap, settingsSectionGap = 28, 14, 34
 
@@ -457,7 +470,7 @@ func (a *App) restartBar(width func() float32) {
 // settingsSections are Settings' sections, one after another in the
 // navigation's order: the status board, the backend's, then the app's. A
 // backend that cannot be read says so once, in place of its sections.
-func (a *App) settingsSections(width func() float32, available func() bool) {
+func (a *App) settingsSections(width func() float32, available func() bool, sc scrollViewport) {
 	c := ui.Current()
 	s := a.Store
 	hidden := c.WindowHidden()
@@ -531,7 +544,11 @@ func (a *App) settingsSections(width func() float32, available func() bool) {
 		}
 	})
 
-	mount := a.settingsMount(available)
+	mount := a.settingsSection
+	window := a.openSettingsWindow(sc, available)
+	if window != nil {
+		mount = window.mount
+	}
 	settingsGroups(available, func(group settingsNavGroup) {
 		for _, page := range group.pages {
 			if !a.showSettingsPage(page) {
@@ -559,100 +576,10 @@ func (a *App) settingsSections(width func() float32, available func() bool) {
 			})
 		}
 	})
-}
-
-// A settingsFold stands at the start of the next unbuilt body. MyGo
-// places it with the real viewport and the measured sections above it.
-// If visible, extend the form during layout, before this frame paints.
-type settingsFold struct {
-	el        ui.Element
-	count     *ui.Signal[int]
-	at, total int
-}
-
-func (*settingsFold) ContentSize() (float32, float32) { return 1, 1 }
-
-func (m *settingsFold) Place(_, _ float32) {
-	if m.count.Peek() == m.at && !m.el.Shown().Empty() {
-		// A tall window full of short loading or error rows can
-		// exhaust the layout passes for this frame. Finish in bulk
-		// once this many sections fit on screen.
-		n := m.at + 1
-		if m.at >= 7 {
-			n = m.total
-		}
-		m.count.Set(n)
-	}
-}
-
-// settingsMount keeps the first frame of Status from shaping hundreds of
-// offscreen labels. Keep a stable order across reconnects and only extend
-// the mounted prefix: returning to Status must not tear down any editors.
-func (a *App) settingsMount(available func() bool) func(settingsPage, func()) {
-	c, f, st := ui.Current(), &a.set, a.scrollState("settings")
-	if !a.PageMotion || f.page != "" || ui.Untrack(st.Y) != 0 || !ui.Untrack(available) || a.ScrollbarsAlways {
-		return a.settingsSection
-	}
-	order := make(map[string]int)
-	for _, group := range settingsNav {
-		for _, p := range group.pages {
-			if a.showSettingsPage(p) {
-				order[p.id] = len(order)
-			}
-		}
-	}
-	// Building every visible section in its own layout pass is expensive
-	// on a tall display. Use the board's row count to start with the first
-	// two or three sections together. The marker below still measures the
-	// actual fold, including accounts, errors and shorter loading states.
-	size := c.Size().Peek()
-	w := ui.Untrack(a.settingsWidth)
-	cols := statusColumns(w)
-	cells := 0
-	for _, id := range statusBoardOrder {
-		cells += statusBoardSpan(id, cols, w < 780)
-	}
-	rows := (cells + cols - 1) / cols
-	const heading = settingsHeadingHeight + settingsBodyGap
-	cards := float32(rows)*(statusCardHeight+statusCardGap) - statusCardGap
-	board := settingsPinRoom + heading + cards + settingsSectionGap
-	// Exclude the title bar and the next heading. Even a couple of
-	// visible pixels of that heading need no editors beneath it.
-	room := max(0, size.Height-max(52, c.TitleBar().Peek().Height)-heading)
-	count := ui.NewSignal(min(3, 1+int(room/board)))
-
-	firstFrame := true
-	ui.OnFrame(func(ui.Frame) bool {
-		// OnFrame also runs on the frame that builds the board.
-		if firstFrame {
-			firstFrame = false
-			return true
-		}
-		n := count.Peek() + 1
-		if f.gliding {
-			// Stay ahead of a long trip through the index.
-			n++
-		}
-		if !available() || c.Size().Peek() != size {
-			n = len(order)
-		}
-		count.Set(n)
-		return n < len(order)
-	})
-	return func(p settingsPage, body func()) {
-		i := order[p.id]
-		if i == 0 {
-			a.settingsSection(p, body)
-			return
-		}
-		ui.Show(func() bool { return i <= count.Get() }, func() {
-			a.settingsSection(p, func() {
-				ui.Show(func() bool { return i < count.Get() }, body, func() {
-					m := &settingsFold{at: i, total: len(order), count: count}
-					m.el = ui.Box().Placer(m)
-				})
-			})
-		})
+	if window != nil {
+		window.marker = ui.Box().PassThrough(true).Style(
+			style.Position(style.Absolute), style.Left(0), style.Width(1), style.Top(0), style.Bottom(0),
+		).Placer(window)
 	}
 }
 
@@ -717,13 +644,15 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 }
 
 func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
-	if area.Valid() {
-		f.areaTop = area.Bounds().Y
-	}
-	if !contentEl.Valid() {
+	if !area.Valid() || !contentEl.Valid() {
 		return
 	}
+	view := area.Bounds()
+	f.areaTop = view.Y
 	contentTop := contentEl.Bounds().Y
+	top := f.areaTop + settingsPinRoom - contentTop
+	nearest, furthest := float32(-1), float32(-math.MaxFloat32)
+	bottom := view.Y + view.H
 	for id, el := range f.secEls {
 		if !el.Valid() {
 			delete(f.tops, id)
@@ -734,6 +663,14 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 			// settingsPinRoom below area's top), so f.tops[id] is directly the
 			// scroll Y that pins section id at settingsPinRoom.
 			f.tops[id] = b.Y - contentTop
+			if b.Y+b.H > view.Y && b.Y < bottom && b.Y > furthest {
+				furthest = b.Y
+				f.resume.last = id
+			}
+			if start := f.tops[id]; start <= top && start > nearest {
+				nearest = start
+				f.resume.first, f.resume.offset = id, top-start
+			}
 		}
 	}
 }
@@ -780,9 +717,12 @@ func (a *App) followSections(area, contentEl ui.Element) {
 		if f.pinSet {
 			top, ok := f.tops[f.pin]
 			if !ok && f.gliding && !down && maxY > 0 {
-				// The requested section is below the mounted prefix. Start moving
-				// now and extend the glide as each new section is measured.
+				// Move towards the requested section even while it's outside
+				// the mounted span. Retarget as more of the form is measured.
 				top, ok = maxY, true
+				if opening := f.opening; opening != nil && opening.order[f.pin] < opening.span.Peek().start {
+					top = 0
+				}
 			}
 			if f.pinPending && math.Abs(float64(yNow-f.pinY)) < 0.5 {
 				f.pinPending = false
@@ -809,7 +749,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 					}
 					if scrolling || f.glidePending && math.Abs(float64(y-yNow)) > 0.5 {
 						// Retarget when sections above the destination grow.
-						if math.Abs(float64(y-f.glideTo)) > 1 {
+						if f.glideTo < 0 || math.Abs(float64(y-f.glideTo)) > 1 {
 							st.ScrollTo(0, y, a.tune.slowed(settingsGlide))
 							f.glideTo = y
 						}
@@ -877,7 +817,7 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 		if st := a.scrolls["settings"]; st != nil {
 			if top, ok := f.tops[p.id]; ok {
 				target := max(0, min(top, st.MaxY()))
-				if a.PageMotion {
+				if a.PageMotion && (st.Scrolling() || math.Abs(float64(target-st.Y())) > .5) {
 					f.gliding, f.glidePending, f.glideTo = true, true, target
 					st.ScrollTo(0, target, a.tune.slowed(settingsGlide))
 				} else {

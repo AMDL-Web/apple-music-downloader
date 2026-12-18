@@ -1534,15 +1534,7 @@ func (a *App) groupPills(q *store.Search) {
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !pillReady.Peek() {
-			idx := sel.Peek()
-			if idx >= 0 && idx < len(segs) {
-				at := track.LayoutBounds()
-				chosen := segs[idx].LayoutBounds()
-				if chosen.W > 0 && at.W > 0 {
-					pillY, pillH = chosen.Y-at.Y, chosen.H
-					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, adaptiveInk.Pill, radiusFull)
-				}
-			}
+			// The selected segment owns the background until its size is known.
 			return
 		}
 		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, adaptiveInk.Pill, radiusFull)
