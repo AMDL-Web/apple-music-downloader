@@ -332,14 +332,25 @@ func testBuildSyntheticFMP4(handler, codec string, timescale, width, height uint
 
 	moov := box("moov", bytes.Join([][]byte{box("mvhd", mvhd), trak, mvex}, nil))
 	initSeg = bytes.Join([][]byte{ftyp, moov}, nil)
+	fragSeg = testBuildSyntheticFMP4Fragment(1, 0, timescale, sampleData)
+	return initSeg, fragSeg
+}
 
-	// Single moof + mdat with 1 sample.
+func testBuildSyntheticFMP4Fragment(seqNum, baseDecodeTime, sampleDuration uint32, sampleData []byte) []byte {
+	box := func(typ string, body []byte) []byte {
+		out := make([]byte, 8+len(body))
+		binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+		copy(out[4:8], typ)
+		copy(out[8:], body)
+		return out
+	}
 	mfhd := make([]byte, 8)
-	binary.BigEndian.PutUint32(mfhd[4:8], 1)
+	binary.BigEndian.PutUint32(mfhd[4:8], seqNum)
 	tfhd := make([]byte, 8)
 	tfhd[1] = 0x02 // default-base-is-moof (0x020000)
 	binary.BigEndian.PutUint32(tfhd[4:8], 1)
-	tfdt := make([]byte, 8) // version 0, baseMediaDecodeTime = 0
+	tfdt := make([]byte, 8) // version 0
+	binary.BigEndian.PutUint32(tfdt[4:8], baseDecodeTime)
 
 	buildTrun := func(dataOffset int32) []byte {
 		trun := make([]byte, 20)
@@ -348,7 +359,7 @@ func testBuildSyntheticFMP4(handler, codec string, timescale, width, height uint
 		trun[3] = 0x01
 		binary.BigEndian.PutUint32(trun[4:8], 1) // sample_count = 1
 		binary.BigEndian.PutUint32(trun[8:12], uint32(dataOffset))
-		binary.BigEndian.PutUint32(trun[12:16], timescale)
+		binary.BigEndian.PutUint32(trun[12:16], sampleDuration)
 		binary.BigEndian.PutUint32(trun[16:20], uint32(len(sampleData)))
 		return box("trun", trun)
 	}
@@ -361,8 +372,7 @@ func testBuildSyntheticFMP4(handler, codec string, timescale, width, height uint
 		box("traf", bytes.Join([][]byte{box("tfhd", tfhd), box("tfdt", tfdt), buildTrun(int32(len(probeMoof) + 8))}, nil)),
 	}, nil))
 	mdat := box("mdat", sampleData)
-	fragSeg = bytes.Join([][]byte{moof, mdat}, nil)
-	return initSeg, fragSeg
+	return bytes.Join([][]byte{moof, mdat}, nil)
 }
 
 type fakeDRMLiveProvider struct {
@@ -403,6 +413,7 @@ func TestProcessMusicVideoHLSMultiDRM4KAndKeyFailover(t *testing.T) {
 	wvdBackup, backupPriv := testBuildWVD(t, widevine.SecurityLevelL1, 22585, "VendorB", "BackupL1")
 
 	videoInit, videoFrag := testBuildSyntheticFMP4("vide", "hvc1", 24000, 3840, 2160, bytes.Repeat([]byte("HEVC4K-FRAME-DATA"), 4))
+	videoFrag2 := testBuildSyntheticFMP4Fragment(2, 24000, 24000, bytes.Repeat([]byte("HEVC4K-SEG2-DATA"), 4))
 	audioInit, audioFrag := testBuildSyntheticFMP4("soun", "ec-3", 48000, 0, 0, bytes.Repeat([]byte("ATMOS-FRAME-DATA"), 4))
 
 	videoPSSH := testWidevinePSSHBase64(videoKID)
@@ -428,6 +439,8 @@ func TestProcessMusicVideoHLSMultiDRM4KAndKeyFailover(t *testing.T) {
 #EXT-X-MAP:URI="video-init.mp4"
 #EXTINF:1.0,
 video-seg1.m4s
+#EXTINF:1.0,
+video-seg2.m4s
 #EXT-X-ENDLIST
 `, videoPSSH)
 		case "/audio-atmos.m3u8":
@@ -448,6 +461,12 @@ audio-seg1.m4s
 				return
 			}
 			_, _ = w.Write(videoFrag)
+		case "/video-seg2.m4s":
+			if r.URL.Query().Get("accessKey") != "cdn-token" {
+				http.Error(w, "missing accessKey", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write(videoFrag2)
 		case "/audio-init.mp4":
 			_, _ = w.Write(audioInit)
 		case "/audio-seg1.m4s":
