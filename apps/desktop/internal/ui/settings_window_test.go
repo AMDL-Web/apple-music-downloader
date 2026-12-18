@@ -707,3 +707,110 @@ func settingsThumbVisible(a *App, tt *ui.Tester) bool {
 	}
 	return false
 }
+
+// A Recorder can dispatch two events before the next layout. Tester.Wheel
+// presents a frame after each event and would hide lost trackpad deltas.
+func TestSettingsScrollBurstDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const dt = time.Second / 60
+	at := ui.Point{X: 950, Y: 405}
+	touch := func(dy float32) ui.ScrollEvent { return ui.ScrollEvent{DY: dy, Precise: true} }
+	for _, tc := range []struct {
+		page        string
+		first, last ui.ScrollEvent
+	}{
+		{"", touch(300), touch(50)}, {"", touch(50), touch(300)},
+		{"", touch(300), touch(-250)}, {"", touch(300), touch(-300)},
+		{"quality", touch(-300), touch(-50)}, {"quality", touch(-300), touch(350)},
+		{"", touch(10000), touch(-100)}, {"updates", touch(-10000), touch(100)},
+		{"", touch(300), ui.ScrollEvent{Precise: true, Phase: ui.ScrollCanceled}},
+		{"quality", touch(-300), ui.ScrollEvent{DY: 350}},
+		{"quality", ui.ScrollEvent{DY: -300}, touch(48)},
+	} {
+		a := settingsWindowApp()
+		rec := ui.NewRecorder(a.View, ui.RecorderOptions{Width: 1280, Height: 800})
+		rec.Frame(0, nil)
+		rec.Frame(dt, func() { a.GoSettings(tc.page) })
+		target := a.set.secEls[tc.page]
+		before := target.LayoutBounds().Y
+		rec.AdvanceTo(2 * dt)
+		rec.SendScroll(at, tc.first)
+		rec.SendScroll(at, tc.last)
+		rec.Frame(2*dt, nil)
+		first := before - target.LayoutBounds().Y
+		last := first
+		for i := 3; i < 24; i++ {
+			rec.Frame(time.Duration(i)*dt, nil)
+			y := before - target.LayoutBounds().Y
+			if tc.last.Precise && math.Abs(float64(y-first)) > .5 || !tc.last.Precise && y < last-.5 {
+				t.Errorf("%q %v then %v: changed direction or resumed on frame %d (%g to %g)", tc.page, tc.first, tc.last, i, last, y)
+				break
+			}
+			last = y
+		}
+		// Clamp each input against the real ends of the completed form.
+		limit := a.scrollState("settings").MaxY()
+		start := min(a.set.tops[tc.page], limit)
+		want := start
+		if tc.first.Precise {
+			want = max(0, min(want+tc.first.DY, limit))
+		}
+		end := max(0, min(want+tc.last.DY, limit))
+		if tc.last.Precise {
+			want = end
+		}
+		if math.Abs(float64(first-(want-start))) > .5 || math.Abs(float64(last-(end-start))) > .5 {
+			t.Errorf("%q %v then %v: moved %g then %g, want %g then %g", tc.page, tc.first, tc.last, first, last, want-start, end-start)
+		}
+		rec.Close()
+	}
+}
+
+// A thumb drag takes over before the next frame. A touchpad also
+// interrupts a native wheel notch, which ScrollState.Scrolling omits.
+func TestSettingsInputTakesOverDuringOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const dt = time.Second / 120
+	at := ui.Point{X: 950, Y: 405}
+	for _, input := range []string{"wheel", "touchpad", "reverse"} {
+		a := settingsWindowApp()
+		rec := ui.NewRecorder(a.View, ui.RecorderOptions{Width: 1280, Height: 800, FrameRate: 120})
+		rec.Frame(0, nil)
+		rec.Frame(dt, func() { a.GoSettings("") })
+		target := a.set.secEls[""]
+		before := target.LayoutBounds().Y
+		rec.Scroll(at, 0, 50)
+		rec.Frame(2*dt, nil)
+		rec.Frame(3*dt, nil)
+		m := a.set.opening
+		if m == nil {
+			t.Fatal("settings finished opening before the drag")
+		}
+		next := 4
+		if input == "reverse" {
+			rec.SendScroll(at, ui.ScrollEvent{DY: 48})
+			rec.Frame(4*dt, nil)
+			rec.Frame(5*dt, nil)
+			rec.Scroll(at, 0, -10)
+			next = 6
+		} else {
+			rec.SendScroll(at, ui.ScrollEvent{DY: m.st.MaxY(), Precise: input == "touchpad"})
+			from := ui.Point{X: 1280 - scrollGutter/2, Y: 125}
+			rec.Drag(from, ui.Point{X: from.X, Y: from.Y + 45})
+		}
+		y := before - target.LayoutBounds().Y
+		if y == m.st.Y() {
+			t.Fatalf("%s: input did not move the view", input)
+		}
+		for i := next; i < 28; i++ {
+			rec.Frame(time.Duration(i)*dt, nil)
+			if math.Abs(float64(m.st.Y()-y)) > .5 {
+				t.Errorf("%s: on frame %d input to %g gave way to %g", input, i, y, m.st.Y())
+				break
+			}
+		}
+		rec.Close()
+	}
+}

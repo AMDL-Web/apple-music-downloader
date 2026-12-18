@@ -19,6 +19,10 @@ type settingsViewport struct {
 // The section at end has only its heading until its body reaches the fold.
 type settingsSpan struct{ start, end int }
 
+// A burst of trackpad events before Place can pass a real edge and
+// turn back. Keep the furthest points as well as the final position.
+type settingsBurst struct{ y, low, high float32 }
+
 // A settingsWindow mounts the viewport first and extends it on both sides
 // without replacing any of its editors. Its absolute marker covers the
 // content column so Place sees the measured heights before the frame paints.
@@ -36,7 +40,8 @@ type settingsWindow struct {
 	missingAnchor    bool
 	wheel, touched   bool
 	barHidden        bool
-	lastWheel, goal  float32
+	lastY, goal      float32
+	held             settingsBurst
 	crossing         bool
 	pending          []*pendingGroup
 }
@@ -135,6 +140,16 @@ func (m *settingsWindow) setBarHidden(hidden bool) {
 	}
 }
 
+// ScrollState still reports the last frame. Read the live offset to
+// include earlier input in this one, including a scroll bar drag.
+func (m *settingsWindow) liveY() float32 {
+	return m.sc.LayoutBounds().Y + settingsPinRoom - m.marker.LayoutBounds().Y
+}
+
+func (m *settingsWindow) clearInput() {
+	m.held, m.crossing, m.wheel = settingsBurst{}, false, false
+}
+
 // Pass regular input to MyGo. For a gesture that would hit an artificial
 // edge, retain its destination until Place measures enough of the form.
 // Consecutive wheel notches accumulate. Reversing cancels their momentum.
@@ -151,19 +166,34 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 		return false
 	}
 	m.touched = true
-	r, y := m.span.Peek(), m.st.Y()
+	r := m.span.Peek()
+	live := m.liveY()
+	if m.crossing && live != m.lastY {
+		m.clearInput()
+	}
+	y := live
+	held := m.held != (settingsBurst{})
+	if held {
+		y = m.held.y
+	}
 	next := y + ev.DY
 	if !ev.Precise && m.wheel && (m.goal-y)*ev.DY > 0 {
 		next = m.goal + ev.DY
 	}
 	active := m.wheel && m.st.Scrolling()
 	turning := m.wheel && (m.goal-y)*ev.DY < 0
-	m.wheel, m.lastWheel, m.goal = !ev.Precise, -1, next
-	m.crossing = next < 0 && r.start > 0 || next > m.st.MaxY() && r.end < len(m.order)
-	if turning && (m.crossing || active) {
-		// Stop the previous notch now, since ScrollState applies the
-		// new target after the engine has advanced its animations.
-		m.sc.ScrollTo(0, y)
+	m.wheel, m.lastY, m.goal = !ev.Precise, -1, next
+	m.crossing = held || next < 0 && r.start > 0 || next > m.st.MaxY() && r.end < len(m.order)
+	if m.crossing {
+		m.lastY = live
+		if ev.Precise {
+			m.held = settingsBurst{next, min(m.held.low, next), max(m.held.high, next)}
+		}
+	}
+	if ev.Precise || turning && (m.crossing || active) {
+		// Stop the old notch before MyGo advances it. A native wheel
+		// glide does not appear in ScrollState.Scrolling.
+		m.sc.ScrollTo(0, live)
 	}
 	if active && m.wheel && !m.crossing {
 		m.st.ScrollTo(0, next, settingsWheel)
@@ -229,9 +259,10 @@ func (m *settingsWindow) extend() bool {
 		m.setBarHidden(false)
 		return false
 	}
-	if f.pinSet {
-		m.crossing = false
-		m.wheel = false
+	// OnFrame runs before MyGo advances animations. A new position
+	// means a direct input (e.g. a thumb drag) took over the scroll.
+	if f.pinSet || m.crossing && m.lastY != m.liveY() {
+		m.clearInput()
 	}
 	if f.gliding {
 		m.touched = true
@@ -241,11 +272,11 @@ func (m *settingsWindow) extend() bool {
 	}
 	// ScrollTo would cancel a wheel notch, so keep the origin still
 	// during a glide within the measured span. The far end may grow.
-	m.wheel = m.wheel && (m.crossing || m.st.Scrolling() || r.start > 0 && m.lastWheel != m.st.Y())
-	m.lastWheel = m.st.Y()
+	m.wheel = m.wheel && (m.crossing || m.st.Scrolling() || r.start > 0 && m.lastY != m.st.Y())
+	m.lastY = m.st.Y()
 	switch {
 	case m.crossing:
-		if m.goal < 0 {
+		if r.start > 0 && (m.held.low < 0 || m.goal < 0) {
 			r.start--
 		} else {
 			r.end++
@@ -351,9 +382,21 @@ func (m *settingsWindow) Place(_, h float32) {
 	}
 	maxY := max(0, h+settingsPinRoom+settingsBottomRoom-area.H)
 	r := m.span.Peek()
-	dest := y
+	dest, low, high := y, y, y
 	if m.crossing {
-		dest = m.goal + (top - m.top)
+		offset := top - m.top
+		if m.held != (settingsBurst{}) {
+			low, high = m.held.low+offset, m.held.high+offset
+			// Discard only the overshoot at a real edge. A following
+			// wheel notch starts at the fingers' clamped position.
+			if r.start == 0 && low < 0 {
+				offset -= low
+			} else if r.end == len(m.order) && high > maxY {
+				offset -= high - maxY
+			}
+			y = m.held.y + offset
+		}
+		dest = m.goal + offset
 	}
 	// Replacing a field group can remove its marker. Revealing a dead
 	// group would not schedule the next layout to fill a short page.
@@ -375,7 +418,7 @@ func (m *settingsWindow) Place(_, h float32) {
 	bulk := (!m.landed || m.crossing) && m.passes >= 6
 	short := h+settingsPinRoom+settingsBottomRoom < area.H
 	switch {
-	case r.end < len(m.order) && h-1-max(y, dest)+settingsPinRoom < area.H:
+	case r.end < len(m.order) && h-1-max(high, dest)+settingsPinRoom < area.H:
 		r.end++
 		if (!m.landed || pinned && !m.anchor.atStart()) && m.passes >= 3 {
 			r.end = min(len(m.order), r.end+1)
@@ -388,7 +431,7 @@ func (m *settingsWindow) Place(_, h float32) {
 		}
 		m.span.Set(r)
 		return
-	case r.start > 0 && (short || m.crossing && dest < 0):
+	case r.start > 0 && (short || m.crossing && min(low, dest) < 0):
 		r.start--
 		if short && (m.landed || m.passes >= 3) && r.start > 0 {
 			r.start--
@@ -450,6 +493,7 @@ func (m *settingsWindow) Place(_, h float32) {
 		m.sc.edges(y, maxY)
 	}
 	m.top, m.landed, m.crossing = top, true, false
+	m.held = settingsBurst{}
 	if m.complete(r) {
 		f.opening = nil
 	}
