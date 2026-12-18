@@ -120,6 +120,7 @@ type appSignals struct {
 	revNotice    *ui.Signal[uint64]
 	revActivity  *ui.Signal[uint64]
 	revThemes    *ui.Signal[uint64]
+	revDRM       *ui.Signal[uint64]
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
 	// form/drag revisions (each read only by its own feature subtree).
@@ -127,6 +128,7 @@ type appSignals struct {
 	revUpdater      *ui.Signal[uint64]
 	revSettingsForm *ui.Signal[uint64]
 	revOrderDrag    *ui.Signal[uint64]
+	revDRMDrag      *ui.Signal[uint64]
 	revQueueDrag    *ui.Signal[uint64]
 	revHookForm     *ui.Signal[uint64]
 	revRuleForm     *ui.Signal[uint64]
@@ -243,10 +245,12 @@ func (a *App) ensureSignals() {
 	a.sig.revNotice = ui.NewSignal(uint64(1))
 	a.sig.revActivity = ui.NewSignal(uint64(1))
 	a.sig.revThemes = ui.NewSignal(uint64(1))
+	a.sig.revDRM = ui.NewSignal(uint64(1))
 	a.sig.revSetup = ui.NewSignal(uint64(1))
 	a.sig.revUpdater = ui.NewSignal(uint64(1))
 	a.sig.revSettingsForm = ui.NewSignal(uint64(1))
 	a.sig.revOrderDrag = ui.NewSignal(uint64(1))
+	a.sig.revDRMDrag = ui.NewSignal(uint64(1))
 	a.sig.revQueueDrag = ui.NewSignal(uint64(1))
 	a.sig.revHookForm = ui.NewSignal(uint64(1))
 	a.sig.revRuleForm = ui.NewSignal(uint64(1))
@@ -466,6 +470,7 @@ func (a *App) Sync() {
 		bumpSignal(a.sig.revUpdater)
 		bumpSignal(a.sig.revSettingsForm)
 		bumpSignal(a.sig.revOrderDrag)
+		bumpSignal(a.sig.revDRMDrag)
 		bumpSignal(a.sig.revQueueDrag)
 		bumpSignal(a.sig.revHookForm)
 		bumpSignal(a.sig.revRuleForm)
@@ -662,6 +667,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyThemes != 0 {
 			bumpSignal(a.sig.revThemes)
+		}
+		if mask&store.DirtyDRM != 0 {
+			bumpSignal(a.sig.revDRM)
 		}
 
 		// Entity-level signals: wake only actively subscribed mutated jobs,

@@ -120,6 +120,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupIntegrity()
 	case "Loudness":
 		return locales.FieldGroupLoudness()
+	case "VideoQuality":
+		return locales.FieldGroupMusicVideoQuality()
 	case "Appearance":
 		return locales.FieldGroupAppearance()
 	case "Artwork":
@@ -267,6 +269,33 @@ var configFields = []configField{
 			{value: "off", labelFn: locales.FieldOptReplayGainOff},
 			{value: "track", labelFn: locales.FieldOptReplayGainTrack},
 			{value: "album", labelFn: locales.FieldOptReplayGainAlbum},
+		}},
+
+	{key: "download.music_video_quality", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVQualityLabel,
+		options: []option{
+			{value: "best", labelFn: locales.FieldOptMVBest},
+			{value: "2160p", labelFn: locales.FieldOptMV2160p},
+			{value: "1080p", label: "1080p HD"},
+			{value: "720p", label: "720p HD"},
+			{value: "480p", label: "480p SD"},
+			{value: "sd", label: "SD"},
+		}},
+	{key: "download.music_video_codec", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVCodecLabel,
+		options: []option{
+			{value: "hevc", labelFn: locales.FieldOptMVHEVC},
+			{value: "h264", labelFn: locales.FieldOptMVH264},
+		}},
+	{key: "download.music_video_dynamic_range", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVRangeLabel,
+		options: []option{
+			{value: "hdr", labelFn: locales.FieldOptMVRangeHDR},
+			{value: "dv", labelFn: locales.FieldOptMVRangeDV},
+			{value: "sdr", labelFn: locales.FieldOptMVRangeSDR},
+		}},
+	{key: "download.music_video_audio", section: "music_video", group: "VideoQuality", kind: fieldSelect, labelFn: locales.FieldMVAudioLabel,
+		options: []option{
+			{value: "aac", labelFn: locales.FieldOptMVAudioAAC},
+			{value: "atmos", labelFn: locales.FieldOptMVAudioAtmos},
+			{value: "ac3", labelFn: locales.FieldOptMVAudioAC3},
 		}},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},

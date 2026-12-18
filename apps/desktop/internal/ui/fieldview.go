@@ -150,6 +150,13 @@ func (a *App) fieldOff(f *configField) bool {
 	case "library_sync.interval_minutes":
 		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on
+	case "download.music_video_codec", "download.music_video_audio":
+		return !a.Store.DRM.Capabilities.HasEnabled
+	case "download.music_video_dynamic_range":
+		if !a.Store.DRM.Capabilities.HasEnabled {
+			return true
+		}
+		return strings.EqualFold(valueText(a.configVal("download.music_video_codec")), "h264")
 	}
 	return false
 }
@@ -661,7 +668,7 @@ func (a *App) selectField(f *configField, off func() bool) {
 	}
 	choices := make([]settingsChoice, 0, len(f.options))
 	for _, o := range f.options {
-		choices = append(choices, settingsChoice{valueText(o.value), o.Label()})
+		choices = append(choices, settingsChoice{value: valueText(o.value), label: o.Label()})
 	}
 	computeCur := func() string {
 		v := a.configVal(f.key)
@@ -680,7 +687,27 @@ func (a *App) selectField(f *configField, off func() bool) {
 	curSig := ui.NewSignal(ui.Untrack(computeCur))
 	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
 	ui.Column().Style(style.Align(style.End)).Children(func() {
-		trigger := settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
+		var trigger ui.Element
+		if f.key == "download.music_video_quality" {
+			sel := ui.SelectBase(curSig)
+			trigger = settingsSelectRichOptions(f.key, f.Label(), width, curSig, sel, func() []settingsRichChoice {
+				_ = a.sig.revDRM.Get()
+				can4K := a.Store.DRM.Capabilities.Can4K
+				out := make([]settingsRichChoice, 0, len(f.options))
+				for _, o := range f.options {
+					v := valueText(o.value)
+					ch := settingsRichChoice{value: v, label: o.Label()}
+					if v == "2160p" && !can4K {
+						ch.disabled = true
+						ch.badge = locales.FieldMVNeeds4KKey()
+					}
+					out = append(out, ch)
+				}
+				return out
+			}).Disabled(off)
+		} else {
+			trigger = settingsSelect(f.key, f.Label(), width, curSig, choices).Disabled(off)
+		}
 		trigger.OnChange(func() {
 			chosen := curSig.Peek()
 			prevVal := valueText(a.Store.Config.Value(f.key))

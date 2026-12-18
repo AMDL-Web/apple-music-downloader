@@ -144,6 +144,9 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 	case domain.StateThemes:
 		s.Themes.dirty = true
 		s.LoadThemes()
+	case domain.StateDRM:
+		s.DRM.dirty = true
+		s.LoadDRM()
 	}
 }
 

@@ -72,7 +72,7 @@ var liveShotNames = []string{
 	"09-panel",
 	"01-queue", "02-detail", "04-light", "05-compact", "16-compact-light", "17-files-compact",
 	"03-settings", "06-new", "08-status",
-	"14-settings-account", "14-settings-quality", "14-settings-files", "14-settings-lyrics_artwork",
+	"14-settings-account", "14-settings-quality", "14-settings-music_video", "14-settings-files", "14-settings-lyrics_artwork",
 	"14-settings-rules", "14-settings-rules-sheet", "14-settings-rules-picker", "14-settings-rules-import", "14-settings-rules-json",
 	"14-settings-rules-separator", "14-settings-rules-custom", "14-settings-jobs", "14-settings-library_sync", "14-settings-hooks", "14-settings-logging",
 	"14-settings-server", "14-settings-appearance",
