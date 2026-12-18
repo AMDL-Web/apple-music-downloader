@@ -271,6 +271,15 @@ func TestProcessMusicVideoDownloadsDecryptsTagsAndSkipsExisting(t *testing.T) {
 	if final.Codec != "h264" {
 		t.Fatalf("Codec = %q, want h264", final.Codec)
 	}
+	var progressEvents int
+	for _, ev := range reporter.events {
+		if ev.Type == domain.EventItemProgress {
+			progressEvents++
+		}
+	}
+	if progressEvents == 0 {
+		t.Fatalf("expected item_progress SSE events during MV download, got 0")
+	}
 	outBytes, err := os.ReadFile(outPath)
 	if err != nil {
 		t.Fatalf("read output file: %v", err)

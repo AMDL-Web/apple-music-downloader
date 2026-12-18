@@ -304,6 +304,17 @@ func (d *Downloader) resolveMusicVideo(
 	return song, nil
 }
 
+func publishItemProgress(ctx context.Context, reporter jobs.Reporter, jobID string, item *domain.JobItem) {
+	if pub, ok := reporter.(itemProgressPublisher); ok {
+		_ = pub.PublishItemProgress(ctx, item, func() domain.Event {
+			return itemProgressEvent(jobID, *item)
+		})
+		return
+	}
+	_ = reporter.UpdateItem(ctx, item)
+	_ = reporter.Event(ctx, itemProgressEvent(jobID, *item))
+}
+
 func (d *Downloader) downloadAndDecryptMusicVideo(
 	ctx context.Context,
 	backend mediaBackend,
@@ -323,7 +334,7 @@ func (d *Downloader) downloadAndDecryptMusicVideo(
 	item.OutputPath = domain.AbsolutePath(outPath)
 	item.Status = domain.ItemDownloading
 	item.StatusMessage = fmt.Sprintf("Downloading music video (%s)", qualityLabel)
-	_ = reporter.UpdateItem(ctx, item)
+	publishItemProgress(ctx, reporter, job.ID, item)
 
 	interval := progressEventInterval(d.cfg)
 	var lastDownloadEmit time.Time
@@ -354,7 +365,7 @@ func (d *Downloader) downloadAndDecryptMusicVideo(
 			now := time.Now()
 			if interval <= 0 || lastDownloadEmit.IsZero() || now.Sub(lastDownloadEmit) >= interval {
 				lastDownloadEmit = now
-				_ = reporter.UpdateItem(ctx, item)
+				publishItemProgress(ctx, reporter, job.ID, item)
 			}
 		})
 	}, func(failure retryFailure) {
@@ -368,7 +379,7 @@ func (d *Downloader) downloadAndDecryptMusicVideo(
 	item.Progress.Download = 1
 	item.Status = domain.ItemDecrypting
 	item.StatusMessage = fmt.Sprintf("Decrypting music video (%s)", qualityLabel)
-	_ = reporter.UpdateItem(ctx, item)
+	publishItemProgress(ctx, reporter, job.ID, item)
 
 	encFile, err := os.Open(enc.rawPath)
 	if err != nil {
@@ -412,7 +423,7 @@ func (d *Downloader) downloadAndDecryptMusicVideo(
 			now := time.Now()
 			if interval <= 0 || lastDecryptEmit.IsZero() || now.Sub(lastDecryptEmit) >= interval {
 				lastDecryptEmit = now
-				_ = reporter.UpdateItem(ctx, item)
+				publishItemProgress(ctx, reporter, job.ID, item)
 			}
 		}
 	}
@@ -431,7 +442,7 @@ func (d *Downloader) downloadAndDecryptMusicVideo(
 	item.Progress.Decrypt = 1
 	item.Status = domain.ItemTagging
 	item.StatusMessage = "Writing music video metadata"
-	_ = reporter.UpdateItem(ctx, item)
+	publishItemProgress(ctx, reporter, job.ID, item)
 
 	// Recompute output path when the template references {Codec} so it carries
 	// the detected video codec ("h264"/"hevc") rather than the initial "m4v".

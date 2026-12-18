@@ -100,7 +100,7 @@ func (d *Downloader) processLiveStation(
 
 	item.Status = domain.ItemDownloading
 	item.StatusMessage = fmt.Sprintf("Recording live radio (%ds)", int(captureDur.Seconds()))
-	_ = reporter.UpdateItem(ctx, item)
+	publishItemProgress(ctx, reporter, job.ID, item)
 
 	if d.cfg.Simulate.Enabled {
 		size := estimatedMediaBytes(song.DurationInMillis, defaultEstimatedBitrate)
@@ -156,7 +156,7 @@ func (d *Downloader) processLiveStation(
 
 	item.Status = domain.ItemRemuxing
 	item.StatusMessage = "Flattening live radio recording"
-	_ = reporter.UpdateItem(ctx, item)
+	publishItemProgress(ctx, reporter, job.ID, item)
 
 	var coverBytes int
 	embedFormat, embedSize := d.cfg.Download.EffectiveEmbedCoverFormat(), d.cfg.Download.EffectiveEmbedCoverSize()
