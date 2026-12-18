@@ -58,6 +58,7 @@ type hookSheet struct {
 	types         map[string]bool
 	skipEmpty     bool
 	debounce      string
+	savedDebounce string
 	busy          bool
 	since         time.Time
 	err           string
@@ -540,8 +541,12 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 			if d.debounceSig != nil {
 				d.debounceSig.Set("")
 			}
-		} else if d.debounce == "" && p.DebounceSeconds > 0 {
-			d.debounce = strconv.Itoa(p.DebounceSeconds)
+		} else if d.debounce == "" {
+			if d.savedDebounce != "" {
+				d.debounce = d.savedDebounce
+			} else if p.DebounceSeconds > 0 {
+				d.debounce = strconv.Itoa(p.DebounceSeconds)
+			}
 			if d.debounceSig != nil {
 				d.debounceSig.Set(d.debounce)
 			}
@@ -645,6 +650,10 @@ func (a *App) hookDialog() {
 				b.OnClick(func() {
 					if d.preset == "" && (d.editing == "" || d.replace) {
 						d.replace = false
+						d.debounce = d.savedDebounce
+						if d.debounceSig != nil {
+							d.debounceSig.Set(d.debounce)
+						}
 					}
 					d.preset, d.err = "", ""
 					a.Sync()
@@ -739,6 +748,7 @@ func (a *App) hookForm(d *hookSheet) {
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
+					d.savedDebounce = d.debounce
 					d.replace, d.preset = true, ""
 					a.Sync()
 				})

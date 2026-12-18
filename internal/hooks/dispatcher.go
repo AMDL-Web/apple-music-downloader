@@ -41,6 +41,7 @@ var debounceUnit = time.Second
 type debounceBatch struct {
 	entry          Entry
 	version        uint64
+	gen            uint64
 	sourceEvent    string
 	firstAt        time.Time
 	coalescedCount int
@@ -136,8 +137,8 @@ func (d *Dispatcher) poolFor(entry Entry) *hookPool {
 // cancels any pending debounced batches whose entry was removed, disabled, or
 // retargeted so stale batches never deliver to a replaced destination.
 func (d *Dispatcher) SetConfig(cfg Config) {
-	d.cfg.Store(&cfg)
 	d.mu.Lock()
+	d.cfg.Store(&cfg)
 	d.cfgVersion++
 	for name, b := range d.batches {
 		if !cfg.Enabled {
@@ -155,7 +156,12 @@ func (d *Dispatcher) SetConfig(cfg Config) {
 			}
 			delete(d.batches, name)
 			d.wg.Done()
+			continue
 		}
+		// Keep surviving batches aligned with the new config version so later
+		// events within the debounce window coalesce into this batch instead
+		// of replacing the map slot and leaking its WaitGroup entry.
+		b.version = d.cfgVersion
 	}
 	d.mu.Unlock()
 }
@@ -172,6 +178,7 @@ func sameDebounceEntry(a, b Entry) bool {
 		a.MaxAttempts == b.MaxAttempts &&
 		a.SkipEmpty == b.SkipEmpty &&
 		slices.Equal(a.Events, b.Events) &&
+		slices.Equal(a.JobTypes, b.JobTypes) &&
 		maps.Equal(a.Headers, b.Headers)
 }
 
@@ -314,20 +321,26 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 	}
 	willRetry := run.WillRetry && event == string(domain.EventJobFailed)
 	emptyFinished := event == string(domain.EventJobFinished) && job.CompletedItems == 0
-	var matched []Entry
-	for _, e := range cfg.Entries {
-		if !e.IsEnabled() || !e.MatchesEvent(event) || !slices.ContainsFunc(jobTypes, e.MatchesJobType) {
-			continue
+	matchEntries := func(c *Config) []Entry {
+		if c == nil || !c.Enabled {
+			return nil
 		}
-		if willRetry && e.skipsRetries() {
-			continue
+		var out []Entry
+		for _, e := range c.Entries {
+			if !e.IsEnabled() || !e.MatchesEvent(event) || !slices.ContainsFunc(jobTypes, e.MatchesJobType) {
+				continue
+			}
+			if willRetry && e.skipsRetries() {
+				continue
+			}
+			if emptyFinished && e.SkipEmpty {
+				continue
+			}
+			out = append(out, e)
 		}
-		if emptyFinished && e.SkipEmpty {
-			continue
-		}
-		matched = append(matched, e)
+		return out
 	}
-	if len(matched) == 0 {
+	if len(matchEntries(cfg)) == 0 {
 		return
 	}
 
@@ -352,7 +365,15 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 		d.mu.Unlock()
 		// Only a worker that outlived its shutdown step gets here; the store
 		// may already be closed, so the log is the only record.
-		d.logger.Warn("hooks not run: the dispatcher has shut down", "job_id", job.ID, "hook_event", event, "hooks", len(matched))
+		d.logger.Warn("hooks not run: the dispatcher has shut down", "job_id", job.ID, "hook_event", event)
+		return
+	}
+	// Re-match under d.mu against the authoritative config snapshot so a
+	// concurrent SetConfig cannot race a deleted or disabled hook into the
+	// execution pools or debounce map.
+	matched := matchEntries(d.cfg.Load())
+	if len(matched) == 0 {
+		d.mu.Unlock()
 		return
 	}
 	for _, entry := range matched {
@@ -405,13 +426,19 @@ func (d *Dispatcher) DispatchSystem(event string, sys SystemPayload) {
 	if !cfg.Enabled {
 		return
 	}
-	var matched []Entry
-	for _, e := range cfg.Entries {
-		if e.IsEnabled() && e.MatchesEvent(event) {
-			matched = append(matched, e)
+	matchSystem := func(c *Config) []Entry {
+		if c == nil || !c.Enabled {
+			return nil
 		}
+		var out []Entry
+		for _, e := range c.Entries {
+			if e.IsEnabled() && e.MatchesEvent(event) {
+				out = append(out, e)
+			}
+		}
+		return out
 	}
-	if len(matched) == 0 {
+	if len(matchSystem(cfg)) == 0 {
 		return
 	}
 
@@ -429,7 +456,12 @@ func (d *Dispatcher) DispatchSystem(event string, sys SystemPayload) {
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
-		d.logger.Warn("system hooks not run: the dispatcher has shut down", "hook_event", event, "hooks", len(matched))
+		d.logger.Warn("system hooks not run: the dispatcher has shut down", "hook_event", event)
+		return
+	}
+	matched := matchSystem(d.cfg.Load())
+	if len(matched) == 0 {
+		d.mu.Unlock()
 		return
 	}
 	for _, entry := range matched {
@@ -477,12 +509,23 @@ func (d *Dispatcher) enqueueDebounceLocked(entry Entry, payload Payload, now tim
 		if delay < 0 {
 			delay = 0
 		}
-		b.timer.Reset(delay)
+		// Stop the old timer and bump the generation with a fresh AfterFunc
+		// callback so an already-fired callback waiting for d.mu cannot flush
+		// the rescheduled batch early.
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		b.gen++
+		gen := b.gen
+		b.timer = time.AfterFunc(delay, func() {
+			d.fireBatch(entry.Name, b, gen)
+		})
 		return
 	}
 	b := &debounceBatch{
 		entry:          entry,
 		version:        d.cfgVersion,
+		gen:            1,
 		sourceEvent:    payload.Event,
 		firstAt:        now,
 		coalescedCount: 1,
@@ -492,13 +535,13 @@ func (d *Dispatcher) enqueueDebounceLocked(entry Entry, payload Payload, now tim
 	d.wg.Add(1)
 	d.batches[entry.Name] = b
 	b.timer = time.AfterFunc(debounce, func() {
-		d.fireBatch(entry.Name, b)
+		d.fireBatch(entry.Name, b, 1)
 	})
 }
 
-func (d *Dispatcher) fireBatch(name string, batch *debounceBatch) {
+func (d *Dispatcher) fireBatch(name string, batch *debounceBatch, gen uint64) {
 	d.mu.Lock()
-	if d.batches[name] != batch {
+	if d.batches[name] != batch || batch.gen != gen {
 		d.mu.Unlock()
 		return
 	}
@@ -524,10 +567,14 @@ func (d *Dispatcher) executeBatch(batch *debounceBatch) {
 	pool := d.poolFor(batch.entry)
 	d.mu.Lock()
 	if pool.inFlight >= cap(pool.sem)+pool.maxWaiting {
+		if d.satRecording < maxSatRecordActive {
+			d.satRecording++
+			d.mu.Unlock()
+			d.recordSaturated(batch.entry, payload, "", extra)
+			return
+		}
 		d.mu.Unlock()
-		logger := d.logger.With("hook", batch.entry.Name, "hook_event", batch.sourceEvent, "coalesced_count", batch.coalescedCount)
-		logger.Warn("debounced hook not run: execution queue saturated")
-		d.record(logger, batch.entry, "", domain.EventHookFailed, "not run: hook queue saturated", mergeExtra(extra, map[string]any{"attempts": 0}))
+		d.logger.Warn("debounced hook dropped: hook queue saturated", "hook", batch.entry.Name, "hook_event", batch.sourceEvent, "coalesced_count", batch.coalescedCount)
 		d.wg.Done()
 		return
 	}

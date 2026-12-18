@@ -445,6 +445,18 @@ func TestLoginWaitMatchesTheGoClient(t *testing.T) {
 	}
 }
 
+func TestHookTestWaitMatchesTheGoClient(t *testing.T) {
+	t.Parallel()
+	m := regexp.MustCompile(`const HOOK_TEST_TIMEOUT_MS = (\d+);`).FindStringSubmatch(readStatic(t, "js/api.js"))
+	if m == nil {
+		t.Fatal("HOOK_TEST_TIMEOUT_MS not found in api.js")
+	}
+	ms, _ := strconv.Atoi(m[1])
+	if got := time.Duration(ms) * time.Millisecond; got != client.HookActionWait {
+		t.Fatalf("HOOK_TEST_TIMEOUT_MS is %v, client.HookActionWait %v: a slow webhook test outlasts the shorter one", got, client.HookActionWait)
+	}
+}
+
 func TestVersionedImmutableAssetsAndModulepreload(t *testing.T) {
 	t.Parallel()
 	rec := get(t, mounted(), http.MethodGet, "/console/", nil)

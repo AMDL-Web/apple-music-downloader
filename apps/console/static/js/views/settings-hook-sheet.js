@@ -115,7 +115,7 @@ function choose(d, preset, entries, editing) {
   const next = { ...d, preset, values: presetValues(preset) };
   if (editing) {
     if (preset.kind !== 'library') next.debounce = '';
-    else if (!next.debounce && preset.debounce_seconds) next.debounce = String(preset.debounce_seconds);
+    else if (!next.debounce) next.debounce = d.savedDebounce || (preset.debounce_seconds ? String(preset.debounce_seconds) : '');
     return next;
   }
   return {
@@ -135,7 +135,7 @@ function choose(d, preset, entries, editing) {
 export function HookSheet({ entries, editing, preset: startPreset, presets, onSaved, onClose }) {
   const phone = useMedia('(max-width: 639px)');
   const [d, setD] = useState(() => {
-    const base = { name: '', preset: null, values: {}, replace: false, events: [], types: [], skipEmpty: false, debounce: '' };
+    const base = { name: '', preset: null, values: {}, replace: false, events: [], types: [], skipEmpty: false, debounce: '', savedDebounce: undefined };
     if (editing) {
       return {
         ...base,
@@ -173,7 +173,12 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
     setErr('');
     setD((x) => choose(x, p, entries, Boolean(editing)));
   };
-  const back = () => set(picking ? { replace: false } : { preset: null });
+  const back = () =>
+    set(
+      picking
+        ? { replace: false, debounce: d.savedDebounce !== undefined ? d.savedDebounce : d.debounce, savedDebounce: undefined }
+        : { preset: null },
+    );
   const close = busy ? undefined : onClose;
   const p = d.preset;
   const known = editing && presets.presets ? presets.presets.find((x) => x.id === entryPreset(editing)) : null;
@@ -217,7 +222,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
             ${editing && !d.replace
               ? html`<div class="hook-target">
                   <span class="hook-target-text mono">${known && known.id !== 'custom' ? `${known.name} · ${host}` : host}</span>
-                  <${Button} variant="ghost" size="sm" className="hook-replace" onClick=${() => set({ replace: true, preset: null })}>Replace…</${Button}>
+                  <${Button} variant="ghost" size="sm" className="hook-replace" onClick=${() => set({ replace: true, preset: null, savedDebounce: d.debounce })}>Replace…</${Button}>
                 </div>`
               : (p.fields || []).map(
                   (f) => html`<${PresetField} key=${`${p.id}-${f.key}`} preset=${p} field=${f} value=${d.values[f.key]} onChange=${(v) => set({ values: { ...d.values, [f.key]: v } })} />`,

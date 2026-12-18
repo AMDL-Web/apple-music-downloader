@@ -300,10 +300,9 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	started := m.started
 	cancel := m.workerCancel
 	m.lifecycleMu.Unlock()
-	if !started {
-		return nil
+	if started {
+		cancel(ErrShutdown)
 	}
-	cancel(ErrShutdown)
 	return m.Wait(ctx)
 }
 

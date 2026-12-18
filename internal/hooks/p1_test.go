@@ -291,3 +291,47 @@ func TestWebhookHeaderTemplateAndHMACSignature(t *testing.T) {
 		t.Fatalf("header injection error = %v, want redacted CR/LF rejection", err)
 	}
 }
+
+func TestDebounceRetainsBatchAcrossUnrelatedConfigUpdateAndShutsDownCleanly(t *testing.T) {
+	origUnit := debounceUnit
+	debounceUnit = 20 * time.Millisecond
+	t.Cleanup(func() { debounceUnit = origUnit })
+
+	var mu sync.Mutex
+	var got []Payload
+	plex := Entry{
+		Name:            "plex",
+		Type:            "webhook",
+		Preset:          "plex",
+		Events:          []string{"job_finished"},
+		URL:             "https://plex.example/library/sections/all/refresh",
+		DebounceSeconds: 5,
+	}
+	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{plex}}, nil, discardLogger())
+	d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
+		mu.Lock()
+		got = append(got, p)
+		mu.Unlock()
+		return nil
+	})
+
+	d.DispatchRun("job_finished", domain.Job{ID: "j1", Type: "album", Status: domain.JobCompleted, CompletedItems: 1}, nil, RunContext{})
+
+	// Update an unrelated hook: plex batch must keep version sync and NOT leak WaitGroup.
+	other := Entry{Name: "notify", Type: "webhook", Events: []string{"job_failed"}, URL: "https://ntfy.example/a"}
+	d.SetConfig(Config{Enabled: true, Entries: []Entry{plex, other}})
+
+	d.DispatchRun("job_finished", domain.Job{ID: "j2", Type: "album", Status: domain.JobCompleted, CompletedItems: 1}, nil, RunContext{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := d.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown timed out (WaitGroup leak): %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].CoalescedCount != 2 || got[0].Job.ID != "j2" {
+		t.Fatalf("deliveries = %+v, want 1 coalesced batch with count=2 and last job j2", got)
+	}
+}
