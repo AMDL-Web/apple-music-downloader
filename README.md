@@ -15,7 +15,7 @@
 
 Measured live: **0.99 s** for a Dolby Atmos track, **1.3 s** for Lossless ALAC, and **4.49 s** for a **24-bit/192 kHz Hi-Res** track.
 
-Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 68 capabilities.
+Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups directly to local disk (up to 24-bit/192 kHz Lossless ALAC, optional pure-Go lossless FLAC conversion, and Dolby Atmos). One pure-Go engine powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 71 capabilities.
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon (.dmg)"></a>
@@ -63,7 +63,7 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 - **Full-fidelity audio, optional FLAC, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), built-in pure-Go lossless ALAC → FLAC conversion (`download.lossless_format: "flac"` + opt-in library migration wizard, zero `ffmpeg`), Dolby Atmos (`ec3` / `ac3`), Classic AAC (`aac-classic`) & AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
 - **Optional lossless player, AI-assisted processing rules & custom themes:** Opt-in playback across native desktop (`amdl-player` core, not downloaded by default), desktop remote mode, and optional `/wasm/` console (not downloaded by default; pure-Go direct Apple CDN streaming with synced lyrics); visual/JSON processing rules with presets, real-library preview, localized AI prompt/error-fix export, pre-save CLI/HTTP/MCP validation, and rule bundles; custom themes, 16-bit blurred wallpapers, and one-click `amdl` CLI installation from Desktop.
 - **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
-- **Hands-free automation & diagnostics:** Automated Apple Music library sync, 7 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **Telegram**, **Bark**, **ntfy**) plus custom exec hooks, and an always-on Flight Recorder with one-click sanitized diagnostic ZIP export.
+- **Hands-free automation & diagnostics:** Automated Apple Music library sync, 10 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **ntfy**, **Bark**, **Telegram**, **Discord**, **Slack**, **Gotify**) with debouncing, system alerts, and custom exec hooks, plus an always-on Flight Recorder with one-click sanitized diagnostic ZIP export.
 
 <a id="web-console"></a>
 
@@ -76,7 +76,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), macOS Developer ID signed & notarized, optional lossless player, custom themes & wallpapers, one-click CLI install, standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
 | **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`476 KiB` pre-compressed gzip), plus optional on-demand Beta WASM UI at `/wasm/` with pure-Go playback | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
-| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 68 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 71 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## Quick start
 
@@ -156,7 +156,7 @@ downloads/
 └── stations/{StationName}/
 ```
 
-Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial overrides in `configs/config.yaml` (full reference in [`configs/config.example.yaml`](configs/config.example.yaml), [docs/configuration.md](docs/configuration.md), and [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)). Trigger media-server refreshes or notifications on job events with 7 built-in webhook presets or optional exec hooks ([`configs/hooks.example.yaml`](configs/hooks.example.yaml)), or auto-download newly added Apple Music library songs via **Library sync** ([docs/automation.md](docs/automation.md)).
+Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial overrides in `configs/config.yaml` (full reference in [`configs/config.example.yaml`](configs/config.example.yaml), [docs/configuration.md](docs/configuration.md), and [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)). Trigger media-server refreshes or notifications on job and system events with 10 built-in webhook presets or optional exec hooks ([`configs/hooks.example.yaml`](configs/hooks.example.yaml)), or auto-download newly added Apple Music library songs via **Library sync** ([docs/automation.md](docs/automation.md)).
 
 ## Documentation
 
@@ -169,7 +169,7 @@ Runtime settings and webhooks live in SQLite (`amdl.db`) with optional partial o
 | [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |
 | [docs/architecture.md](docs/architecture.md) | Process lifecycle, package boundaries, storage, [repository layout](docs/architecture.md#repository-layout), and [reading map](docs/architecture.md#reading-map) |
 | [docs/download-pipeline.md](docs/download-pipeline.md) | Track statechart, pure-Go mux & verify, adaptive Range, concurrency pools, lyrics, output paths |
-| [docs/automation.md](docs/automation.md) | Job hooks (7 built-in presets + exec) and Apple Music library sync |
+| [docs/automation.md](docs/automation.md) | Job & system hooks (10 built-in presets + exec) and Apple Music library sync |
 | [docs/benchmarks.md](docs/benchmarks.md) | Verified performance benchmarks and historical v2.0 / v1.x snapshots |
 | [docs/README.md](docs/README.md) | Complete index of all documentation pages |
 

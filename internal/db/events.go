@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"amdl/internal/domain"
 )
@@ -149,6 +150,19 @@ func (s *Store) ListMilestoneEventsAfterLimit(ctx context.Context, afterID int64
 func (s *Store) ListHookEvents(ctx context.Context, jobID string) ([]domain.Event, error) {
 	args := append([]any{jobID}, hookTypeArgs...)
 	return s.queryEvents(ctx, `SELECT `+eventColumns+` FROM run_events WHERE job_id=? AND type IN (`+hookTypePlaceholders+`) ORDER BY id ASC`, args...)
+}
+
+// PruneDetachedHookEvents deletes non-job hook lifecycle rows (job_id = ”)
+// older than before, leaving record_changed and job-scoped events untouched.
+func (s *Store) PruneDetachedHookEvents(ctx context.Context, before time.Time) (int64, error) {
+	args := make([]any, 0, len(hookTypeArgs)+1)
+	args = append(args, hookTypeArgs...)
+	args = append(args, formatTime(before))
+	res, err := s.db.ExecContext(ctx, `DELETE FROM run_events WHERE job_id = '' AND type IN (`+hookTypePlaceholders+`) AND created_at < ?`, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // sqlLimit maps "no limit" (limit <= 0) to SQLite's LIMIT -1.

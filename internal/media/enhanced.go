@@ -122,7 +122,9 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 		opts.InvalidateDeviceManifest = func(ictx context.Context) {
 			d.wrapper.InvalidateM3U8(amcore.WithRegion(ictx, storefront), song.ID)
 		}
-		if codec == "" || codec == amhls.CodecAAC || codec == amhls.CodecHE {
+		// Only HE-AAC can use legacy WebPlayback. An empty codec inventories
+		// all qualities; querySongQualities applies the same restriction.
+		if codec == "" || codec == amhls.CodecHE {
 			if wp, ok := d.wrapper.(webPlaybackVariantResolver); ok {
 				opts.WebPlaybackFallback = func(wctx context.Context) ([]amhls.AudioVariant, error) {
 					return wp.WebPlaybackVariants(amcore.WithRegion(wctx, storefront), song.ID)

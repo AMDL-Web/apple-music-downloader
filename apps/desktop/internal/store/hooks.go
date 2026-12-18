@@ -160,8 +160,8 @@ func (s *Store) TestHook(name string) {
 	s.HookTests[name] = HookTest{seq: seq, Running: true, At: s.now()}
 	s.markDirty(DirtyHooks)
 	go func() {
-		// The backend bounds the send itself; this bounds the answer.
-		wait, cancel := context.WithTimeout(ctx, 40*time.Second)
+		// The backend bounds the send itself (up to 120 s); leave headroom for the answer.
+		wait, cancel := context.WithTimeout(ctx, client.HookActionWait)
 		defer cancel()
 		r, err := c.TestHook(wait, name)
 		if err != nil {

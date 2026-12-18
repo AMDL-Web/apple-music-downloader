@@ -2639,13 +2639,12 @@ func (a *App) artistConfirmDialog() {
 			a.artistConfirmOpen = open
 		}
 	})
-	ui.DialogBase(a.sig.artistConfirmOpen, func(back, panel ui.Element) {
+	a.dialogBase(a.sig.artistConfirmOpen, func(_, panel ui.Element) {
 		d := a.artistConfirm
 		if d.artist.ID == "" {
 			return
 		}
 		title, body, confirmBtn := artistConfirmCopy(d)
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("artist-confirm").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),

@@ -443,7 +443,7 @@ func TestFLACLosslessQualityBadge(t *testing.T) {
 	if got := qualityTitle(qualityKey{codec: "flac", depth: 16, rate: 44100}, "local"); got != locales.PlayerLossless() {
 		t.Fatalf("16/44.1 FLAC title = %q, want %q", got, locales.PlayerLossless())
 	}
-	label, gold := qualitySpec("flac", 24, 96000)
+	label, gold := qualitySpec("flac", 24, 96000, 0)
 	if label != "FLAC 24-bit · 96 kHz" || !gold {
 		t.Fatalf("qualitySpec(flac 24/96) = (%q, %v)", label, gold)
 	}

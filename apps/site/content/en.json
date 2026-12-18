@@ -143,7 +143,7 @@
     },
     "file": {
       "title": "Files on your disk",
-      "text": "Configurable `library/` tree, processing rules, early `skip_existing`, and 7 hook presets (Plex, Jellyfin, Emby, Navidrome, Telegram, Bark, ntfy).",
+      "text": "Configurable `library/` tree, rules, early `skip_existing`, and 10 hook presets (Plex, Jellyfin, Emby, Navidrome + 6 notify services) plus exec.",
       "note": "Early skip_existing checks disk with zero upstream calls."
     },
     "label": "Folder tree under library/ where artist folder Mira Solenne contains artist.jpg and album folder Glass Weather with numbered .m4a tracks and cover.jpg.",
@@ -199,7 +199,7 @@
     },
     "agents": {
       "tab": "Agents (MCP)",
-      "caption": "`amdl mcp` exposes 4 progressive-disclosure tools over stdio covering all 70 capabilities alongside OpenAPI REST/SSE. No tool signs in, so passwords never pass through a model.",
+      "caption": "`amdl mcp` exposes 4 progressive-disclosure tools over stdio covering all 71 capabilities alongside OpenAPI REST/SSE. No tool signs in, so passwords never pass through a model.",
       "doc": "Read MCP docs",
       "label": "Chat session where you ask for the new Nightjar Coast album in Dolby Atmos, and the agent invokes search_catalog, start_download, and wait_for_job via call_read and call_write before reporting the saved path.",
       "chat": {
@@ -208,7 +208,7 @@
         "ask": "Download the new Nightjar Coast album in Dolby Atmos.",
         "reply": "Downloaded Low Tide Signals (2026) — all 11 tracks in Dolby Atmos saved to `/volume1/music/library/Nightjar Coast/Low Tide Signals/`."
       },
-      "tools": "All 70 MCP capabilities",
+      "tools": "All 71 MCP capabilities",
       "groups": {
         "catalog": "Catalog and quality",
         "jobs": "Download jobs",

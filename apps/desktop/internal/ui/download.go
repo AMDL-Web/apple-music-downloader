@@ -155,8 +155,7 @@ func (a *App) downloadSheet() {
 			a.asking = nil
 		}
 	})
-	ui.DialogBase(a.sig.downloadOpen, func(back, panel ui.Element) {
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+	a.dialogBase(a.sig.downloadOpen, func(_, panel ui.Element) {
 		panel.Key("download").Style(
 			style.Width(420), style.Padding(padCard), style.Gap(16), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),

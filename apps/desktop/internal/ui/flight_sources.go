@@ -11,6 +11,7 @@ import (
 func (a *App) registerSource(reg *flightSourceReg) bool {
 	a.ensureSignals()
 	f := &a.fly
+	reg.screen, reg.hasScreen = f.mountScreen, f.hasMountScreen
 	f.sources = append(f.sources, reg)
 	ui.OnCleanup(func() {
 		for i, x := range f.sources {
@@ -36,6 +37,9 @@ func (a *App) registerSource(reg *flightSourceReg) bool {
 // the active flight.
 func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 	f := &a.fly
+	if !f.onScreenLayer(reg.hasScreen, reg.screen, a.activeUnderScreen()) {
+		return false
+	}
 	if !reg.el.Valid() || reg.from == "" || reg.from != f.from {
 		return false
 	}
@@ -170,7 +174,7 @@ func (a *App) fliesFrom(from string) bool {
 func (a *App) flySourceBadge(el ui.Element, from string, part flightPart, build func() ui.Element) {
 	a.ensureSignals()
 	f := &a.fly
-	reg := &flightBadgeReg{el: el, from: from, part: part, build: build}
+	reg := &flightBadgeReg{el: el, screen: f.mountScreen, hasScreen: f.hasMountScreen, from: from, part: part, build: build}
 	f.badges = append(f.badges, reg)
 	ui.OnCleanup(func() {
 		for i, x := range f.badges {
@@ -188,6 +192,9 @@ func (a *App) flySourceBadge(el ui.Element, from string, part flightPart, build 
 }
 
 func (a *App) evalBadgeReg(reg *flightBadgeReg) {
+	if !a.fly.onScreenLayer(reg.hasScreen, reg.screen, a.activeUnderScreen()) {
+		return
+	}
 	if !a.fliesFrom(reg.from) || !reg.el.Valid() {
 		return
 	}
@@ -331,7 +338,7 @@ func (a *App) flySourceCoverShown(el ui.Element, from string, radius float32) {
 // from.
 func (a *App) flySourceCard(el ui.Element, from string, radius float32) {
 	f := &a.fly
-	reg := &flightCardReg{el: el, from: from, radius: radius}
+	reg := &flightCardReg{el: el, screen: f.mountScreen, hasScreen: f.hasMountScreen, from: from, radius: radius}
 	f.cards = append(f.cards, reg)
 	ui.OnCleanup(func() {
 		for i, x := range f.cards {
@@ -341,7 +348,7 @@ func (a *App) flySourceCard(el ui.Element, from string, radius float32) {
 			}
 		}
 	})
-	if f.moving && !f.still && from != "" && from == f.from && el.Valid() {
+	if f.onScreenLayer(reg.hasScreen, reg.screen, a.activeUnderScreen()) && f.moving && !f.still && from != "" && from == f.from && el.Valid() {
 		if box := el.Bounds(); box.W > 0 && box.H > 0 {
 			f.card = flightSrc{box: box, size: radius, ok: true}
 		}

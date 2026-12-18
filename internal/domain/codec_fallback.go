@@ -22,8 +22,8 @@ type CodecFallback struct {
 	// Reason is a concise single-line explanation of why the fallback happened.
 	Reason string `json:"reason,omitempty"`
 	// IsDowngrade reports whether moving from RequestedCodec to ActualCodec is
-	// a lossy quality downgrade (for example alac or ec3 to aac or aac-lc, or
-	// any fallback to web aac-lc), as opposed to a lateral / non-lossy fallback
+	// a lossy quality downgrade (for example alac to aac or aac-classic),
+	// as opposed to a lateral / non-lossy fallback
 	// such as ec3 to alac.
 	IsDowngrade bool `json:"is_downgrade"`
 }

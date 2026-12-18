@@ -75,13 +75,28 @@ func Duration(d time.Duration) string {
 // Quality writes a track's codec and resolution as the app labels it:
 // "ALAC 24/48", "ALAC 16/44.1", "Atmos", "AAC 256".
 func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
+	return quality(codec, bitDepth, sampleRate, bitrate, false)
+}
+
+// LongQuality expands the queue label with units, e.g. "ALAC 24-bit · 48 kHz"
+// or "AAC 256 kbps". Unknown measurements stay absent in both forms.
+func LongQuality(codec string, bitDepth, sampleRate, bitrate int) string {
+	return quality(codec, bitDepth, sampleRate, bitrate, true)
+}
+
+func quality(codec string, bitDepth, sampleRate, bitrate int, long bool) string {
+	var label string
 	switch strings.ToLower(codec) {
 	case "":
 		return ""
 	case "alac", "flac":
 		name := strings.ToUpper(codec)
 		if bitDepth > 0 && sampleRate > 0 {
-			return fmt.Sprintf("%s %d/%s", name, bitDepth, Number(float64(sampleRate)/1000, 1))
+			rate := Number(float64(sampleRate)/1000, 1)
+			if long {
+				return fmt.Sprintf("%s %d-bit · %s kHz", name, bitDepth, rate)
+			}
+			return fmt.Sprintf("%s %d/%s", name, bitDepth, rate)
 		}
 		return name
 	case "ec3":
@@ -89,20 +104,11 @@ func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
 	case "ac3":
 		return "Dolby Digital"
 	case "aac-classic":
-		if bitrate > 0 {
-			return fmt.Sprintf("AAC Classic %d", bitrate/1000)
-		}
-		return "AAC Classic"
+		label = "AAC Classic"
 	case "he":
-		if bitrate > 0 {
-			return fmt.Sprintf("HE-AAC %d", bitrate/1000)
-		}
-		return "HE-AAC"
+		label = "HE-AAC"
 	case "xhe":
-		if bitrate > 0 {
-			return fmt.Sprintf("xHE-AAC %d", bitrate/1000)
-		}
-		return "xHE-AAC"
+		label = "xHE-AAC"
 	case "aac-binaural":
 		return "AAC Binaural"
 	case "aac-downmix":
@@ -129,20 +135,16 @@ func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
 		return "HEVC"
 	case "m4v":
 		return "M4V"
+	default:
+		label = strings.ToUpper(codec)
 	}
-	label := strings.ToUpper(codec)
 	if bitrate > 0 {
 		label += " " + strconv.Itoa(bitrate/1000)
+		if long {
+			label += " kbps"
+		}
 	}
 	return label
-}
-
-// LongQuality writes the detail screen's longer label: "ALAC 24-bit · 48 kHz".
-func LongQuality(codec string, bitDepth, sampleRate int) string {
-	if (strings.EqualFold(codec, "alac") || strings.EqualFold(codec, "flac")) && bitDepth > 0 && sampleRate > 0 {
-		return fmt.Sprintf("%s %d-bit · %s kHz", strings.ToUpper(codec), bitDepth, Number(float64(sampleRate)/1000, 1))
-	}
-	return Quality(codec, bitDepth, sampleRate, 0)
 }
 
 // Clock writes a time of day in 24-hour form: "10:41".

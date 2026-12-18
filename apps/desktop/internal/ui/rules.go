@@ -896,7 +896,8 @@ func (a *App) ruleDialog() {
 			a.ruleAsk.open = false
 		}
 	})
-	ui.Dialog(a.sig.ruleOpen, func(panel ui.Element) {
+	a.dialogBase(a.sig.ruleOpen, func(back, panel ui.Element) {
+		back.Style(style.Padding(24))
 		c := ui.Current()
 		d := a.ruleAsk
 		if d == nil {

@@ -115,6 +115,10 @@ Migrations** or `amdl migrate run alac-to-flac-v1`).
   `ec3`, `ac3`. Default: `["alac", "aac", "aac-classic"]`. (Legacy `"aac-lc"` entries in older
   `config.yaml` files are automatically migrated to `"aac"` on load, and existing databases with `"aac"`
   in `quality_priority` receive a one-time `"aac-classic"` backfill right after `"aac"`.)
+- `aac` requires Enhanced HLS from the catalog or device. Without it, the default
+  chain moves to `aac-classic` without downloading an intermediate WebPlayback
+  stream. Classic is never implied by `aac`. Only `he` can use legacy WebPlayback
+  for downloads. Quality queries apply the same source restrictions.
 - `download.codec_alternative` — whether to walk the remaining codecs in
   `download.quality_priority` in order after a codec is unavailable or exhausts retries
   (never appending unlisted codecs). Off means only the first codec is tried.

@@ -8,6 +8,24 @@ import (
 	"amdl/internal/domain"
 )
 
+// System operational hook event names (emitted outside download jobs with
+// Payload.System populated and empty job_id on hook_* audit rows).
+const (
+	EventAccountAuthFailed = "account_auth_failed"
+	EventLibrarySyncFailed = "library_sync_failed"
+	EventDiskCheckIssues   = "disk_check_issues"
+)
+
+// IsSystemEvent reports whether event is a non-job operational alert event.
+func IsSystemEvent(event string) bool {
+	switch event {
+	case EventAccountAuthFailed, EventLibrarySyncFailed, EventDiskCheckIssues:
+		return true
+	default:
+		return false
+	}
+}
+
 type Payload struct {
 	Event     string     `json:"event"`
 	Timestamp string     `json:"timestamp"`
@@ -20,6 +38,47 @@ type Payload struct {
 	// with a path (including job_queued).
 	OutputDirs []string      `json:"output_dirs,omitempty"`
 	Items      []ItemPayload `json:"items,omitempty"`
+	// CoalescedCount is set on debounced library-refresh batches to indicate
+	// how many finished jobs were merged into this single delivery.
+	CoalescedCount int `json:"coalesced_count,omitempty"`
+	// System carries structured details for non-job operational events
+	// (account_auth_failed, library_sync_failed, disk_check_issues).
+	System *SystemPayload `json:"system,omitempty"`
+}
+
+// SystemPayload holds details for one non-job operational hook event.
+type SystemPayload struct {
+	Account     *AccountAlertPayload     `json:"account,omitempty"`
+	LibrarySync *LibrarySyncAlertPayload `json:"library_sync,omitempty"`
+	DiskCheck   *DiskCheckAlertPayload   `json:"disk_check,omitempty"`
+}
+
+// AccountAlertPayload describes an account session expiry or 10-device limit.
+type AccountAlertPayload struct {
+	AccountID          string `json:"account_id"`
+	AccountName        string `json:"account_name,omitempty"`
+	Region             string `json:"region,omitempty"`
+	Reason             string `json:"reason"`
+	NeedsLogin         bool   `json:"needs_login,omitempty"`
+	DeviceLimitReached bool   `json:"device_limit_reached,omitempty"`
+}
+
+// LibrarySyncAlertPayload describes a failed library sync pass for one account.
+type LibrarySyncAlertPayload struct {
+	AccountID   string `json:"account_id"`
+	AccountName string `json:"account_name,omitempty"`
+	Region      string `json:"region,omitempty"`
+	Error       string `json:"error"`
+}
+
+// DiskCheckAlertPayload describes missing files or an aborted disk check.
+type DiskCheckAlertPayload struct {
+	CheckID       string `json:"check_id,omitempty"`
+	Trigger       string `json:"trigger,omitempty"`
+	Scope         string `json:"scope,omitempty"`
+	Checked       int    `json:"checked"`
+	Missing       int    `json:"missing"`
+	AbortedReason string `json:"aborted_reason,omitempty"`
 }
 
 // ResourcePayload is the run's record as hooks see it, read when the hook
@@ -134,6 +193,23 @@ func cloneCodecFallback(cf *domain.CodecFallback) *domain.CodecFallback {
 	}
 	cp := *cf
 	return &cp
+}
+
+// BuildPayload constructs a job hook Payload from a job, its items, and its
+// run context. Shared by live dispatch and reconstructed payload inspection /
+// webhook replay.
+func BuildPayload(event string, job domain.Job, items []domain.JobItem, run RunContext) Payload {
+	itemList, outputDirs := itemPayloads(items, run.TrackMeta)
+	p := Payload{
+		Event:      event,
+		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+		Job:        jobPayload(job),
+		Resource:   run.Resource,
+		OutputDirs: outputDirs,
+		Items:      itemList,
+	}
+	p.Job.WillRetry = run.WillRetry && event == string(domain.EventJobFailed)
+	return p
 }
 
 func itemPayloads(items []domain.JobItem, trackMeta map[string]TrackMeta) ([]ItemPayload, []string) {

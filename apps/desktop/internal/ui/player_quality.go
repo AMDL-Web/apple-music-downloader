@@ -193,11 +193,17 @@ func formatTrackStreamSpec(st playeripc.TrackStream) string {
 		}
 		return "HE-AAC"
 	}
-	text, _ := qualitySpec(st.Codec, st.BitDepth, st.SampleRate)
-	if st.Codec == "aac" && st.BitRate > 0 {
-		text += " " + format.Number(float64(st.BitRate)/1000, 0) + " kbps"
-	}
+	text, _ := playbackQualitySpec(st.Codec, st.BitDepth, st.SampleRate, st.BitRate)
 	return text
+}
+
+// Live playback reports measured rates, rounded rather than truncated.
+func playbackQualitySpec(codec string, depth, rate, bitrate int) (string, bool) {
+	text, gold := qualitySpec(codec, depth, rate, 0)
+	if codec == "aac" && bitrate > 0 {
+		text += " " + format.Number(float64(bitrate)/1000, 0) + " kbps"
+	}
+	return text, gold
 }
 
 func currentStatusStream(st listening.Status) (playeripc.TrackStream, bool) {
@@ -439,10 +445,7 @@ func (a *App) qualityBadge() {
 			if b.codec == "" {
 				return locales.PlayerAudioQuality()
 			}
-			text, _ := qualitySpec(b.codec, b.depth, b.rate)
-			if b.codec == "aac" && b.bitrate > 0 {
-				text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
-			}
+			text, _ := playbackQualitySpec(b.codec, b.depth, b.rate, b.bitrate)
 			return text
 		}
 		trigger := ui.ButtonBase().Key("player-quality").Label(badgeLabel).OnClick(func() { open.Set(!open.Peek()) }).
@@ -453,10 +456,7 @@ func (a *App) qualityBadge() {
 					tag(locales.PlayerAudioQuality(), false, deckWhite)
 					return
 				}
-				text, gold := qualitySpec(b.codec, b.depth, b.rate)
-				if b.codec == "aac" && b.bitrate > 0 {
-					text += " " + format.Number(float64(b.bitrate)/1000, 0) + " kbps"
-				}
+				text, gold := playbackQualitySpec(b.codec, b.depth, b.rate, b.bitrate)
 				tag(text, gold, deckWhite)
 			})
 		})

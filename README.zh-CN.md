@@ -15,7 +15,7 @@
 
 实测下载一首 Dolby Atmos 单曲仅 **0.99 秒**，无损 ALAC **仅 1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 4.49 秒**。
 
-将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 68 项能力的 4 工具渐进式 MCP 服务。
+将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC、可选纯 Go 无损转 FLAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 71 项能力的 4 工具渐进式 MCP 服务。
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon (.dmg)"></a>
@@ -63,7 +63,7 @@
 - **全规格音频、内置 FLAC、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、零 `ffmpeg` 的内置纯 Go 无损 ALAC → FLAC 转换（`download.lossless_format: "flac"` 与按需存量曲库迁移向导）、Dolby Atmos（`ec3` / `ac3`）、Classic AAC（`aac-classic`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
 - **可选无损播放器、AI 辅助处理规则引擎与自定义主题：** 播放核心（`amdl-player`）与 `/wasm/` 控制台均为可选按需组件、默认不下载，按需开启后支持桌面、远程与 Wasm 纯 Go 直连 CDN 无损播放；内置可视/JSON 双模处理规则引擎、预设、真实曲库预览、多语言 AI 起草/修错提示词、CLI/HTTP/MCP 保存前校验与规则包导入导出；支持自定义主题、16-bit 封面氛围模糊壁纸及桌面端一键安装 `amdl` CLI。
 - **纯 Go 进程内多账号引擎：** 基于 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在 macOS、Windows 与 Linux（`amd64` / `arm64`）全平台原生运行，直接用 Apple ID + 双重认证登录，无需外部 wrapper 进程、QEMU、Docker 或 Linux user namespaces。
-- **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、7 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**Telegram**、**Bark**、**ntfy**）与自定义命令钩子，以及常驻飞行记录仪与一键脱敏诊断 ZIP 包导出。
+- **全自动资料库同步、钩子与诊断导出：** 支持 Apple Music 资料库自动同步、10 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**ntfy**、**Bark**、**Telegram**、**Discord**、**Slack**、**Gotify**，含防抖与系统告警）及自定义命令钩子，以及常驻飞行记录仪与一键脱敏诊断 ZIP 包导出。
 
 <a id="web-console"></a>
 
@@ -76,7 +76,7 @@
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），macOS 已获 Apple Developer ID 签名与公证，支持可选无损播放器、自定义主题与壁纸、一键安装 CLI、单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
 | **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `476 KiB`），另提供按需安装的桌面级 Beta WASM 控制台（`/wasm/`，含纯 Go 播放器） | [部署指南](docs/deployment.md) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
-| **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 68 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 71 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## 快速开始
 
@@ -156,7 +156,7 @@ downloads/
 └── stations/{StationName}/
 ```
 
-运行时配置与 Webhook 统一存放在 SQLite（`amdl.db`）中，并支持以 `configs/config.yaml` 作为可选局部覆写文件（全量键位说明见 [`configs/config.example.yaml`](configs/config.example.yaml)、[docs/configuration.md](docs/configuration.md) 与 [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)）。作业事件通知内置 7 套 Webhook 预设，并支持在 [`configs/hooks.example.yaml`](configs/hooks.example.yaml) 中配置自定义命令钩子，配合**资料库同步**可自动下载新加入 Apple Music 资料库的专辑（[docs/automation.md](docs/automation.md)）。
+运行时配置与 Webhook 统一存放在 SQLite（`amdl.db`）中，并支持以 `configs/config.yaml` 作为可选局部覆写文件（全量键位说明见 [`configs/config.example.yaml`](configs/config.example.yaml)、[docs/configuration.md](docs/configuration.md) 与 [docs/download-pipeline.md#output-paths](docs/download-pipeline.md#output-paths)）。作业与系统事件通知内置 10 套 Webhook 预设，并支持在 [`configs/hooks.example.yaml`](configs/hooks.example.yaml) 中配置自定义命令钩子，配合**资料库同步**可自动下载新加入 Apple Music 资料库的专辑（[docs/automation.md](docs/automation.md)）。
 
 ## 文档（英文）
 
@@ -169,7 +169,7 @@ downloads/
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |
 | [docs/architecture.md](docs/architecture.md) | 进程生命周期、包边界、存储、[仓库结构](docs/architecture.md#repository-layout)与[阅读地图](docs/architecture.md#reading-map) |
 | [docs/download-pipeline.md](docs/download-pipeline.md) | 单曲状态图、纯 Go 封装与校验、并发 Range、并发池、歌词与输出路径 |
-| [docs/automation.md](docs/automation.md) | 作业钩子（7 套内置预设 + 命令执行）与 Apple Music 资料库同步 |
+| [docs/automation.md](docs/automation.md) | 作业与系统钩子（10 套内置预设 + 命令执行）与 Apple Music 资料库同步 |
 | [docs/benchmarks.md](docs/benchmarks.md) | 实测性能基准与 v2.0 / v1.x 历史基线记录 |
 | [docs/README.md](docs/README.md) | `docs/` 全量文档索引 |
 

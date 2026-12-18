@@ -27,8 +27,9 @@ const QUALITY_TIMEOUT_MS = 180000;
 // The server bounds a lookup at 15 s and a search at 10 s and answers 504;
 // wait a little longer.
 const LOOKUP_TIMEOUT_MS = 20000;
-// The server cuts a hook test off after 30 s and then answers.
-const HOOK_TEST_TIMEOUT_MS = 40000;
+// Synchronous hook test/replay can run up to the backend's 120 s webhook timeout;
+// keep in sync with client.HookActionWait (135 s), which console_test.go checks.
+const HOOK_TEST_TIMEOUT_MS = 135000;
 
 /** Resolves an "/api/..." path against the server root above /console/. */
 export function resolveUrl(path, query, base = globalThis.document ? globalThis.document.baseURI : 'http://localhost/console/') {

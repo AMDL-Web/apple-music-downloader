@@ -192,9 +192,20 @@ func (c *Client) url(path string, query url.Values) string {
 // Call sends one request and returns the body of a 2xx answer as is, nil for an
 // empty one, for callers that pass the backend's JSON through unchanged.
 func (c *Client) Call(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, error) {
+	cl := c
+	if isLongHookAction(method, path) && cl.api.Timeout > 0 && cl.api.Timeout < HookActionWait {
+		cl = cl.WithTimeout(HookActionWait)
+	}
 	var raw json.RawMessage
-	err := c.do(ctx, method, path, query, body, &raw)
+	err := cl.do(ctx, method, path, query, body, &raw)
 	return raw, err
+}
+
+func isLongHookAction(method, path string) bool {
+	if method != http.MethodPost || !strings.HasPrefix(path, "/api/v1/hooks/") {
+		return false
+	}
+	return strings.HasSuffix(path, "/test") || strings.HasSuffix(path, "/replay")
 }
 
 // LoginWait bounds a wrapper login or two-step request: longer than a wrapper
@@ -429,6 +440,32 @@ func (c *Client) TestHook(ctx context.Context, name string) (HookTest, error) {
 	}
 	err := cl.do(ctx, http.MethodPost, "/api/v1/hooks/"+url.PathEscape(name)+"/test", nil, nil, &t)
 	return t, err
+}
+
+// JobHookPayload reads GET /api/v1/downloads/{id}/hook-payload.
+func (c *Client) JobHookPayload(ctx context.Context, jobID string) (HookPayload, error) {
+	var p HookPayload
+	err := c.do(ctx, http.MethodGet, "/api/v1/downloads/"+url.PathEscape(jobID)+"/hook-payload", nil, nil, &p)
+	return p, err
+}
+
+// ReplayHook sends the webhook hook name once using the reconstructed terminal
+// payload of jobID (POST /api/v1/hooks/{name}/replay).
+func (c *Client) ReplayHook(ctx context.Context, name, jobID string) (HookTest, error) {
+	var t HookTest
+	cl := c
+	if cl.api.Timeout > 0 && cl.api.Timeout < HookActionWait {
+		cl = cl.WithTimeout(HookActionWait)
+	}
+	err := cl.do(ctx, http.MethodPost, "/api/v1/hooks/"+url.PathEscape(name)+"/replay", nil, map[string]string{"job_id": jobID}, &t)
+	return t, err
+}
+
+// ReloadHooks reloads read-only exec hooks from hooks.yaml (POST /api/v1/hooks/reload).
+func (c *Client) ReloadHooks(ctx context.Context) (Hooks, error) {
+	var h Hooks
+	err := c.do(ctx, http.MethodPost, "/api/v1/hooks/reload", nil, nil, &h)
+	return h, err
 }
 
 // Rules reads GET /api/v1/rules.

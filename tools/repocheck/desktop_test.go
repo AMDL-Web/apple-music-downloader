@@ -140,3 +140,55 @@ func collectFlightPrefixes(node ast.Node, file string, out map[string]string) {
 		return true
 	})
 }
+
+// TestDesktopDialogsAndBlurBandingGate is a lightweight zero-render CI gate
+// preventing two recurring 8-bit wallpaper banding regressions:
+//  1. Opening modal dialogs directly via ui.Dialog / ui.DialogBase / ui.DialogFor
+//     / ui.Sheet instead of App.dialogBase (which attaches float wallpaperGlass
+//     compositing to the 45% scrim and translucent panel).
+//  2. Calling BackdropBlur in desktop UI code (runs on an 8-bit intermediate FBO
+//     and collapses slow dark wallpaper gradients into visible Mach bands).
+func TestDesktopDialogsAndBlurBandingGate(t *testing.T) {
+	t.Parallel()
+	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", uiDir, err)
+	}
+
+	fset := token.NewFileSet()
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		path := filepath.Join(uiDir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			if sel.Sel.Name == "BackdropBlur" {
+				t.Errorf("%s:%d calls BackdropBlur (8-bit FBO causes wallpaper Mach banding; use wallpaperBlur16Shader or wallpaperGlass)", name, pos.Line)
+			}
+			if name != "scroll.go" {
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" {
+					switch sel.Sel.Name {
+					case "Dialog", "DialogBase", "DialogFor", "Sheet":
+						t.Errorf("%s:%d calls ui.%s directly; use a.dialogBase so modal scrims and panels composite in float over wallpaper themes", name, pos.Line, sel.Sel.Name)
+					}
+				}
+			}
+			return true
+		})
+	}
+}

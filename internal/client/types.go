@@ -378,46 +378,51 @@ type Hooks struct {
 // HookEntry is the HookEntry schema. Method, Origin, HeaderNames and
 // MaxAttempts are a webhook's; a command hook has none.
 type HookEntry struct {
-	Name           string   `json:"name"`
-	Enabled        bool     `json:"enabled"`
-	Type           string   `json:"type"`
-	Events         []string `json:"events"`
-	JobTypes       []string `json:"job_types"`
-	SkipEmpty      bool     `json:"skip_empty,omitempty"`
-	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
-	Preset         string   `json:"preset,omitempty"`
-	Method         string   `json:"method,omitempty"`
-	Origin         string   `json:"origin,omitempty"`
-	HeaderNames    []string `json:"header_names,omitempty"`
-	MaxAttempts    int      `json:"max_attempts,omitempty"`
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	Type            string   `json:"type"`
+	Events          []string `json:"events"`
+	JobTypes        []string `json:"job_types"`
+	SkipEmpty       bool     `json:"skip_empty,omitempty"`
+	DebounceSeconds int      `json:"debounce_seconds,omitempty"`
+	TimeoutSeconds  int      `json:"timeout_seconds,omitempty"`
+	HasSecret       bool     `json:"has_secret,omitempty"`
+	Preset          string   `json:"preset,omitempty"`
+	Method          string   `json:"method,omitempty"`
+	Origin          string   `json:"origin,omitempty"`
+	HeaderNames     []string `json:"header_names,omitempty"`
+	MaxAttempts     int      `json:"max_attempts,omitempty"`
 }
 
 // HookWrite is the WebhookWrite schema: a field left nil, or empty where it
 // is not a pointer, keeps the entry's value. Preset and Values build the
 // request in place of Method, URL, Headers and Body.
 type HookWrite struct {
-	Preset         string             `json:"preset,omitempty"`
-	Values         map[string]string  `json:"values,omitempty"`
-	Enabled        *bool              `json:"enabled,omitempty"`
-	Events         []string           `json:"events,omitempty"`
-	JobTypes       *[]string          `json:"job_types,omitempty"`
-	SkipEmpty      *bool              `json:"skip_empty,omitempty"`
-	TimeoutSeconds *int               `json:"timeout_seconds,omitempty"`
-	MaxAttempts    *int               `json:"max_attempts,omitempty"`
-	Method         string             `json:"method,omitempty"`
-	URL            string             `json:"url,omitempty"`
-	Headers        *map[string]string `json:"headers,omitempty"`
-	Body           *string            `json:"body,omitempty"`
+	Preset          string             `json:"preset,omitempty"`
+	Values          map[string]string  `json:"values,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	Events          []string           `json:"events,omitempty"`
+	JobTypes        *[]string          `json:"job_types,omitempty"`
+	SkipEmpty       *bool              `json:"skip_empty,omitempty"`
+	DebounceSeconds *int               `json:"debounce_seconds,omitempty"`
+	TimeoutSeconds  *int               `json:"timeout_seconds,omitempty"`
+	MaxAttempts     *int               `json:"max_attempts,omitempty"`
+	Method          string             `json:"method,omitempty"`
+	URL             string             `json:"url,omitempty"`
+	Headers         *map[string]string `json:"headers,omitempty"`
+	Body            *string            `json:"body,omitempty"`
+	Secret          *string            `json:"secret,omitempty"`
 }
 
 // HookPreset is the HookPreset schema: a service a webhook can be built for.
 type HookPreset struct {
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	Kind      string      `json:"kind"`
-	Events    []string    `json:"events"`
-	SkipEmpty bool        `json:"skip_empty,omitempty"`
-	Fields    []HookField `json:"fields"`
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	Kind            string      `json:"kind"`
+	Events          []string    `json:"events"`
+	SkipEmpty       bool        `json:"skip_empty,omitempty"`
+	DebounceSeconds int         `json:"debounce_seconds,omitempty"`
+	Fields          []HookField `json:"fields"`
 }
 
 // HookField is the HookPresetField schema.
@@ -436,6 +441,79 @@ type HookField struct {
 type HookTest struct {
 	Succeeded bool   `json:"succeeded"`
 	Error     string `json:"error,omitempty"`
+}
+
+// HookPayload is the HookPayload schema reconstructed for a terminal job.
+type HookPayload struct {
+	Event      string               `json:"event"`
+	Timestamp  string               `json:"timestamp"`
+	Job        HookJobPayload       `json:"job"`
+	Resource   *HookResourcePayload `json:"resource,omitempty"`
+	OutputDirs []string             `json:"output_dirs,omitempty"`
+	Items      []HookItemPayload    `json:"items,omitempty"`
+}
+
+// HookResourcePayload is the catalog record summary inside HookPayload.
+type HookResourcePayload struct {
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	ArtistID      string `json:"artist_id,omitempty"`
+	ReleaseDate   string `json:"release_date,omitempty"`
+	Genre         string `json:"genre,omitempty"`
+	UPC           string `json:"upc,omitempty"`
+	ContentRating string `json:"content_rating,omitempty"`
+	ArtworkURL    string `json:"artwork_url,omitempty"`
+	State         string `json:"state"`
+	TracksDone    int    `json:"tracks_done"`
+	TracksWanted  int    `json:"tracks_wanted"`
+}
+
+// HookJobPayload is the job summary inside HookPayload.
+type HookJobPayload struct {
+	ID             string     `json:"id"`
+	Input          string     `json:"input"`
+	Type           string     `json:"type"`
+	Storefront     string     `json:"storefront,omitempty"`
+	Title          string     `json:"title,omitempty"`
+	ArtistName     string     `json:"artist_name,omitempty"`
+	Status         string     `json:"status"`
+	TotalItems     int        `json:"total_items"`
+	CompletedItems int        `json:"completed_items"`
+	SkippedItems   int        `json:"skipped_items"`
+	FailedItems    int        `json:"failed_items"`
+	CancelledItems int        `json:"cancelled_items"`
+	Error          string     `json:"error,omitempty"`
+	Trigger        string     `json:"trigger,omitempty"`
+	WillRetry      bool       `json:"will_retry"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+}
+
+// HookItemPayload is one item entry inside HookPayload.
+type HookItemPayload struct {
+	ID            string                `json:"id"`
+	AdamID        string                `json:"adam_id,omitempty"`
+	ISRC          string                `json:"isrc,omitempty"`
+	DiscNumber    int                   `json:"disc_number,omitempty"`
+	TrackNumber   int                   `json:"track_number,omitempty"`
+	DurationMS    int                   `json:"duration_ms,omitempty"`
+	Title         string                `json:"title,omitempty"`
+	Artist        string                `json:"artist,omitempty"`
+	Album         string                `json:"album,omitempty"`
+	Status        string                `json:"status"`
+	Codec         string                `json:"codec,omitempty"`
+	BitDepth      int                   `json:"bit_depth,omitempty"`
+	SampleRate    int                   `json:"sample_rate,omitempty"`
+	Bitrate       int                   `json:"bitrate,omitempty"`
+	FileSize      int64                 `json:"file_size,omitempty"`
+	LyricsStatus  string                `json:"lyrics_status,omitempty"`
+	Slot          string                `json:"slot,omitempty"`
+	OutputPath    string                `json:"output_path,omitempty"`
+	ALACDamage    *domain.ALACDamage    `json:"alac_damage,omitempty"`
+	CodecFallback *domain.CodecFallback `json:"codec_fallback,omitempty"`
+	Error         string                `json:"error,omitempty"`
 }
 
 // Rules is the RulesResponse schema.

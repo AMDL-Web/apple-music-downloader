@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"amdl/internal/domain"
+	"amdl/internal/hookpreset"
 )
 
 // StoredWebhook is one persisted webhook row in amdl.db.
@@ -34,9 +36,17 @@ type Store interface {
 // removing or testing one through the API is refused with ErrReadOnly.
 type Editor struct {
 	store       Store
+	hooksPath   string
 	execEntries []Entry
 	d           *Dispatcher
 	mu          sync.Mutex
+}
+
+// SetHooksPath sets the fixed startup hooks.yaml path used by ReloadExec.
+func (ed *Editor) SetHooksPath(path string) {
+	ed.mu.Lock()
+	ed.hooksPath = path
+	ed.mu.Unlock()
 }
 
 // NewEditor returns an Editor backed by store, preserving execEntries as
@@ -75,19 +85,23 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 // entry's value; a new entry starts from none, and from NewEvents when Events
 // is nil.
 type WebhookPatch struct {
-	Enabled        *bool
-	Events         *[]string
-	NewEvents      []string
-	Preset         *string
-	JobTypes       *[]string
-	SkipEmpty      *bool
-	NewSkipEmpty   bool
-	TimeoutSeconds *int
-	MaxAttempts    *int
-	Method         *string
-	URL            *string
-	Headers        *map[string]string
-	Body           *string
+	Enabled            *bool
+	Events             *[]string
+	NewEvents          []string
+	Preset             *string
+	JobTypes           *[]string
+	SkipEmpty          *bool
+	NewSkipEmpty       bool
+	DebounceSeconds    *int
+	NewDebounceSeconds int
+	TimeoutSeconds     *int
+	MaxAttempts        *int
+	Method             *string
+	URL                *string
+	Headers            *map[string]string
+	Body               *string
+	Secret             *string
+	ClearSecret        bool
 }
 
 func (p WebhookPatch) apply(e *Entry) {
@@ -103,6 +117,9 @@ func (p WebhookPatch) apply(e *Entry) {
 	}
 	if p.SkipEmpty != nil {
 		e.SkipEmpty = *p.SkipEmpty
+	}
+	if p.DebounceSeconds != nil {
+		e.DebounceSeconds = *p.DebounceSeconds
 	}
 	if p.TimeoutSeconds != nil {
 		e.TimeoutSeconds = *p.TimeoutSeconds
@@ -124,6 +141,12 @@ func (p WebhookPatch) apply(e *Entry) {
 	}
 	if p.Body != nil {
 		e.Body = *p.Body
+	}
+	if p.ClearSecret {
+		e.Secret = ""
+	}
+	if p.Secret != nil {
+		e.Secret = *p.Secret
 	}
 	if p.Preset != nil {
 		e.Preset = *p.Preset
@@ -196,12 +219,24 @@ func (ed *Editor) PutWebhook(name string, p WebhookPatch) (ListedEntry, error) {
 		if p.SkipEmpty == nil {
 			entry.SkipEmpty = p.NewSkipEmpty
 		}
+		if p.DebounceSeconds == nil {
+			entry.DebounceSeconds = p.NewDebounceSeconds
+		}
 	}
 	p.apply(&entry)
+	// When replacing a library preset with a non-library target without an
+	// explicit debounce_seconds, drop the stale debounce setting cleanly.
+	if p.DebounceSeconds == nil && !entry.isLibraryPreset() && entry.DebounceSeconds > 0 {
+		entry.DebounceSeconds = 0
+	}
 	entry.Name = name
 	entry.Type = typeWebhook
 	entry.Command = ""
 	entry.Workdir = ""
+
+	if err := upgradeLegacyNotifyTemplate(&entry); err != nil {
+		return ListedEntry{}, &InvalidError{Err: err}
+	}
 
 	nextWebhooks := slices.Clone(webhooks)
 	if idx >= 0 {
@@ -252,6 +287,17 @@ func (ed *Editor) Delete(name string) error {
 // Test sends the webhook entry name once with a sample payload of its first
 // event, returning any delivery error. Command entries are refused.
 func (ed *Editor) Test(ctx context.Context, name string) error {
+	return ed.sendOnce(ctx, name, nil)
+}
+
+// Replay sends the webhook entry name once with payload (typically
+// reconstructed from a terminal job's current database records). Command
+// entries are refused with ErrReadOnly, matching Test.
+func (ed *Editor) Replay(ctx context.Context, name string, payload Payload) error {
+	return ed.sendOnce(ctx, name, &payload)
+}
+
+func (ed *Editor) sendOnce(ctx context.Context, name string, custom *Payload) error {
 	ed.mu.Lock()
 	if ed.isExec(name) {
 		ed.mu.Unlock()
@@ -267,18 +313,103 @@ func (ed *Editor) Test(ctx context.Context, name string) error {
 		return ErrNotFound
 	}
 	entry := webhooks[idx]
+	payload := samplePayload(entry)
+	if custom != nil {
+		payload = *custom
+	}
 	ctx, cancel := context.WithTimeout(ctx, entry.Timeout())
 	defer cancel()
-	return ed.d.runnerFor(entry).Run(ctx, entry, samplePayload(entry))
+	return ed.d.runnerFor(entry).Run(ctx, entry, payload)
+}
+
+// ReloadExec reloads read-only exec entries from the startup hooks.yaml path
+// atomically under the editor lock. Missing/invalid files or new name
+// collisions with existing SQLite webhooks are refused while keeping the
+// previous configuration active.
+func (ed *Editor) ReloadExec(ctx context.Context) (Listing, error) {
+	ed.mu.Lock()
+	defer ed.mu.Unlock()
+	execEntries, err := ReloadExecFile(ed.hooksPath)
+	if err != nil {
+		return Listing{}, err
+	}
+	enabled, webhooks, err := ed.loadLocked(ctx)
+	if err != nil {
+		return Listing{}, err
+	}
+	cfg, collisions := MergeConfig(enabled, execEntries, webhooks)
+	if len(collisions) > 0 {
+		return Listing{}, &InvalidError{Err: fmt.Errorf("reload refused: exec hook name(s) collide with existing webhook(s): %s", strings.Join(collisions, ", "))}
+	}
+	if err := cfg.validate(); err != nil {
+		return Listing{}, &InvalidError{Err: err}
+	}
+	ed.execEntries = execEntries
+	ed.d.SetConfig(cfg)
+	return listingOf(cfg), nil
+}
+
+// upgradeLegacyNotifyTemplate ensures an existing notification preset entry
+// persisted before system events existed can render system alerts cleanly when
+// the user adds a system event subscription without replacing the service.
+func upgradeLegacyNotifyTemplate(entry *Entry) error {
+	if !slices.ContainsFunc(entry.Events, IsSystemEvent) {
+		return nil
+	}
+	if entry.Preset == "" || entry.Preset == "custom" {
+		return nil
+	}
+	p, ok := hookpreset.Find(entry.Preset)
+	if !ok || p.Kind != hookpreset.Notify {
+		return nil
+	}
+	if strings.Contains(entry.Body, hookpreset.Message) {
+		return nil
+	}
+	if strings.Contains(entry.Body, hookpreset.LegacyMessage) {
+		entry.Body = strings.Replace(entry.Body, hookpreset.LegacyMessage, hookpreset.Message, 1)
+		return nil
+	}
+	return fmt.Errorf("hooks.entries[%q]: replace this notification hook to subscribe to system events", entry.Name)
 }
 
 // samplePayload is what a test of entry sends: a finished one-track album
-// named as a test, under entry's first event.
+// named as a test, or a sample system alert when entry's first event is a
+// system event.
 func samplePayload(entry Entry) Payload {
 	now := time.Now().UTC()
 	event := string(domain.EventJobFinished)
 	if len(entry.Events) > 0 {
 		event = entry.Events[0]
+	}
+	switch event {
+	case EventAccountAuthFailed:
+		return Payload{
+			Event:     event,
+			Timestamp: now.Format(time.RFC3339),
+			System: &SystemPayload{Account: &AccountAlertPayload{
+				AccountID: "test-account", AccountName: "amdl", Region: "us",
+				Reason: "session_expired", NeedsLogin: true,
+			}},
+		}
+	case EventLibrarySyncFailed:
+		return Payload{
+			Event:     event,
+			Timestamp: now.Format(time.RFC3339),
+			System: &SystemPayload{LibrarySync: &LibrarySyncAlertPayload{
+				AccountID: "test-account", AccountName: "amdl", Region: "us",
+				Error: "test library sync error",
+			}},
+		}
+	case EventDiskCheckIssues:
+		return Payload{
+			Event:     event,
+			Timestamp: now.Format(time.RFC3339),
+			System: &SystemPayload{DiskCheck: &DiskCheckAlertPayload{
+				CheckID: "check_test", Trigger: "manual", Scope: "all",
+				Checked: 10, Missing: 1,
+			}},
+		}
 	}
 	payload := Payload{Event: event, Timestamp: now.Format(time.RFC3339), Job: JobPayload{
 		ID: "job_test", Input: "https://music.apple.com/", Type: "album",

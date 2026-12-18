@@ -2,7 +2,6 @@ package ui
 
 import (
 	"math"
-	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -78,15 +77,14 @@ func (a *App) openSettingsWindow(sc scrollViewport, available func() bool) *sett
 	if !ok {
 		return nil
 	}
-	size := c.Size().Peek()
 	initial := settingsSpan{end: len(order)}
 	if stage {
 		if anchor.atStart() {
-			// Batch a few sections on tall displays. The marker handles
-			// shorter loading and error states using their real heights.
-			room := max(0, size.Height-max(52, c.TitleBar().Peek().Height)-settingsHeadingHeight-settingsBodyGap)
-			board := settingsPinRoom + settingsBoardHeight(ui.Untrack(a.settingsWidth)) + settingsSectionGap
-			initial.end = min(3, 1+int(room/board))
+			// Start with just the Status board on frame 1 so the initial mount
+			// fits comfortably inside a 120Hz budget; Place extends only if the
+			// board does not already fill the viewport.
+			_ = c
+			initial.end = min(1, len(order))
 		} else {
 			// Start with just the requested viewport. Place adds any
 			// earlier sections that are visible above a short last page.
@@ -202,18 +200,24 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 	return m.crossing
 }
 
-// On the web a whole section's editors and text measurements can take
-// longer than one frame. Split only the section being appended beyond
+// A whole section's editors and text measurements can exceed a 120Hz frame
+// budget on both Native and Web. Split only the section being appended beyond
 // an already filled viewport. Never defer a deep link or a scroll.
 func (m *settingsWindow) canStageGroup(id string) bool {
-	if m == nil || !m.landed || m.touched || m.app.set.gliding {
-		return false
-	}
-	if runtime.GOOS != "js" && !m.app.BrowserConsole {
+	if m == nil || m.touched || m.app.set.gliding {
 		return false
 	}
 	r := m.span.Peek()
-	return !m.complete(r) && r.end == m.order[id]+1
+	if m.complete(r) || r.end != m.order[id]+1 {
+		return false
+	}
+	// During initial landing from Status, allow below-the-fold secondary groups
+	// in appended sections to defer; Place (lines 395-400) synchronously reveals
+	// any group whose placeholder lands inside the viewport.
+	if !m.landed && (!m.anchor.atStart() || m.order[id] == 0) {
+		return false
+	}
+	return true
 }
 
 type pendingGroup struct {
@@ -257,6 +261,9 @@ func (m *settingsWindow) extend() bool {
 		// Restore the bar after Place's last anchor correction has
 		// committed. Otherwise a finished glide flashes a stationary thumb.
 		m.setBarHidden(false)
+		if f.opening == m {
+			f.opening = nil
+		}
 		return false
 	}
 	// OnFrame runs before MyGo advances animations. A new position
@@ -303,17 +310,6 @@ func (m *settingsWindow) extend() bool {
 
 // Match the duration of a MyGo wheel notch across an unmeasured edge.
 var settingsWheel = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}
-
-// The skeleton and live board share the same fixed rows.
-func settingsBoardHeight(w float32) float32 {
-	cols := statusColumns(w)
-	cells := 0
-	for _, id := range statusBoardOrder {
-		cells += statusBoardSpan(id, cols, w < 780)
-	}
-	rows := (cells + cols - 1) / cols
-	return settingsHeadingHeight + settingsBodyGap + float32(rows)*(statusCardHeight+statusCardGap) - statusCardGap
-}
 
 func (m *settingsWindow) mount(p settingsPage, body func()) {
 	i := m.order[p.id]
@@ -404,10 +400,12 @@ func (m *settingsWindow) Place(_, h float32) {
 		m.pending = m.pending[1:]
 	}
 	// Replacing a skeleton may append new editors above older markers.
-	// Check their position after restoring the scroll, in any order.
-	for _, g := range m.pending {
+	// Reveal only the visible group so later groups pushed below the fold
+	// stay deferred until the following frame.
+	for i, g := range m.pending {
 		if g.slot.Valid() && g.slot.LayoutBounds().Y < area.Y+area.H+1+max(0, dest-viewY) {
-			m.revealGroups(true)
+			g.ready.Set(true)
+			m.pending = append(m.pending[:i], m.pending[i+1:]...)
 			return
 		}
 	}

@@ -29,14 +29,15 @@ const (
 // Field is one value a preset asks for. A field with Choices is picked from
 // them; Multiline takes a body; Secret is shown masked.
 type Field struct {
-	Key         string   `json:"key"`
-	Label       string   `json:"label"`
-	Placeholder string   `json:"placeholder,omitempty"`
-	Default     string   `json:"default,omitempty"`
-	Secret      bool     `json:"secret,omitempty"`
-	Optional    bool     `json:"optional,omitempty"`
-	Multiline   bool     `json:"multiline,omitempty"`
-	Choices     []string `json:"choices,omitempty"`
+	Key           string   `json:"key"`
+	Label         string   `json:"label"`
+	Placeholder   string   `json:"placeholder,omitempty"`
+	Default       string   `json:"default,omitempty"`
+	Secret        bool     `json:"secret,omitempty"`
+	Optional      bool     `json:"optional,omitempty"`
+	Multiline     bool     `json:"multiline,omitempty"`
+	Choices       []string `json:"choices,omitempty"`
+	allowTemplate bool
 }
 
 // Preset is one service.
@@ -48,17 +49,22 @@ type Preset struct {
 	Events []string `json:"events"`
 	// SkipEmpty is the default skip_empty flag for a new hook of the preset
 	// (library refresh presets default true so all-skipped jobs do not scan).
-	SkipEmpty bool    `json:"skip_empty,omitempty"`
-	Fields    []Field `json:"fields"`
-	build     func(v map[string]string) (Request, error)
+	SkipEmpty bool `json:"skip_empty,omitempty"`
+	// DebounceSeconds is the default debounce window for a new hook of the
+	// preset (library refresh presets default 15s to coalesce batch scans).
+	DebounceSeconds int     `json:"debounce_seconds,omitempty"`
+	Fields          []Field `json:"fields"`
+	build           func(v map[string]string) (Request, error)
 }
 
 // Request is the webhook request a preset builds; Body empty sends the JSON
-// payload, or nothing for a GET.
+// payload, or nothing for a GET. Secret, when non-empty, enables HMAC-SHA256
+// body signing (X-AMDL-Signature-256).
 type Request struct {
 	Method, URL string
 	Headers     map[string]string
 	Body        string
+	Secret      string
 }
 
 // Build is the request that calls the service with values, keyed by field.
@@ -86,7 +92,7 @@ func (p Preset) Build(values map[string]string) (Request, error) {
 		if len(f.Choices) > 0 && s != "" && !slices.Contains(f.Choices, s) {
 			return Request{}, fmt.Errorf("%s is one of %s", f.Label, strings.Join(f.Choices, ", "))
 		}
-		if !f.Multiline && (strings.Contains(s, "{{") || strings.Contains(s, "}}")) {
+		if !f.Multiline && !f.allowTemplate && (strings.Contains(s, "{{") || strings.Contains(s, "}}")) {
 			return Request{}, fmt.Errorf("%s cannot hold {{ or }}", f.Label)
 		}
 		v[f.Key] = s
@@ -94,13 +100,31 @@ func (p Preset) Build(values map[string]string) (Request, error) {
 	return p.build(v)
 }
 
-// message sets $m to a notification's line, what happened to which
-// download, from the payload as the backend renders a body over it.
-const message = `{{$t := or .job.title .job.input}}{{with .job.artist_name}}{{$t = printf "%s — %s" $t .}}{{end}}` +
+// LegacyMessage is the pre-system-events notification message template prefix
+// persisted in older SQLite webhook entries. Editor recognizes it when a user
+// adds system event subscriptions to an existing preset hook and upgrades it
+// to Message in place without touching stored credentials.
+const LegacyMessage = `{{$t := or .job.title .job.input}}{{with .job.artist_name}}{{$t = printf "%s — %s" $t .}}{{end}}` +
 	`{{$m := printf "Downloaded %s · %v tracks" $t .job.total_items}}{{if eq .job.type "song"}}{{$m = printf "Downloaded %s" $t}}{{end}}` +
 	`{{if eq .event "job_failed"}}{{if .job.failed_items}}{{$m = printf "Failed %s · %v of %v tracks failed" $t .job.failed_items .job.total_items}}` +
 	`{{else}}{{$m = printf "Failed %s" $t}}{{with .job.error}}{{$m = printf "%s: %s" $m .}}{{end}}{{end}}` +
 	`{{else if eq .event "job_cancelled"}}{{$m = printf "Cancelled %s" $t}}{{else if eq .event "job_queued"}}{{$m = printf "Queued %s" $t}}{{end}}`
+
+// Message sets $m to a notification's line for both download lifecycle events
+// and system operational alerts (account auth, library sync, disk check).
+const Message = `{{$m := ""}}` +
+	`{{if .system}}` +
+	`{{if .system.account}}{{$a := or .system.account.account_name .system.account.account_id}}{{if .system.account.region}}{{$a = printf "%s (%s)" $a .system.account.region}}{{end}}{{if and .system.account.needs_login .system.account.device_limit_reached}}{{$m = printf "Account %s needs sign-in and hit device limit" $a}}{{else if .system.account.device_limit_reached}}{{$m = printf "Account %s hit Apple 10-device limit" $a}}{{else}}{{$m = printf "Account %s session expired; sign in again" $a}}{{end}}` +
+	`{{else if .system.library_sync}}{{$a := or .system.library_sync.account_name .system.library_sync.account_id}}{{if .system.library_sync.region}}{{$a = printf "%s (%s)" $a .system.library_sync.region}}{{end}}{{$m = printf "Library sync failed for %s" $a}}{{with .system.library_sync.error}}{{$m = printf "%s: %s" $m .}}{{end}}` +
+	`{{else if .system.disk_check}}{{if .system.disk_check.aborted_reason}}{{$m = printf "Disk check aborted: %s" .system.disk_check.aborted_reason}}{{else}}{{$m = printf "Disk check found %v missing of %v files" .system.disk_check.missing .system.disk_check.checked}}{{end}}` +
+	`{{else}}{{$m = printf "System event: %s" .event}}{{end}}` +
+	`{{else}}` +
+	`{{$t := or .job.title .job.input}}{{with .job.artist_name}}{{$t = printf "%s — %s" $t .}}{{end}}` +
+	`{{$m = printf "Downloaded %s · %v tracks" $t .job.total_items}}{{if eq .job.type "song"}}{{$m = printf "Downloaded %s" $t}}{{end}}` +
+	`{{if eq .event "job_failed"}}{{if .job.failed_items}}{{$m = printf "Failed %s · %v of %v tracks failed" $t .job.failed_items .job.total_items}}` +
+	`{{else}}{{$m = printf "Failed %s" $t}}{{with .job.error}}{{$m = printf "%s: %s" $m .}}{{end}}{{end}}` +
+	`{{else if eq .event "job_cancelled"}}{{$m = printf "Cancelled %s" $t}}{{else if eq .event "job_queued"}}{{$m = printf "Queued %s" $t}}{{end}}` +
+	`{{end}}`
 
 // title is what notifications are titled.
 const title = "AMDL"
@@ -117,11 +141,33 @@ func server(placeholder, def string) Field {
 // joinURL is base with path after it, base's trailing slashes dropped.
 func joinURL(base, path string) string { return strings.TrimRight(base, "/") + path }
 
-// jsonLiteral is s as a JSON string, to write into a body template; Build
-// has kept {{ and }} out of it.
-func jsonLiteral(s string) string {
-	raw, _ := json.Marshal(s) // a string always marshals
-	return string(raw)
+type jsonField struct {
+	key string
+	val any // nil emits {{json $m}}
+}
+
+// jsonTemplateBody builds a Message-prefixed JSON object template whose static
+// values are JSON-encoded via json.Marshal and whose nil field emits {{json $m}}.
+func jsonTemplateBody(fields ...jsonField) string {
+	var b strings.Builder
+	b.WriteString(Message)
+	b.WriteByte('{')
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		k, _ := json.Marshal(f.key)
+		b.Write(k)
+		b.WriteByte(':')
+		if f.val == nil {
+			b.WriteString("{{json $m}}")
+		} else {
+			v, _ := json.Marshal(f.val)
+			b.Write(v)
+		}
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func subsonicSalt() (string, error) {
@@ -148,7 +194,7 @@ var All = []Preset{
 				h["Authorization"] = "Bearer " + v["token"]
 			}
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/"+url.PathEscape(v["topic"])),
-				Headers: h, Body: message + "{{$m}}"}, nil
+				Headers: h, Body: Message + "{{$m}}"}, nil
 		}},
 	{ID: "bark", Name: "Bark", Kind: Notify, Events: finishedOrFailed,
 		Fields: []Field{
@@ -157,8 +203,12 @@ var All = []Preset{
 		},
 		// Bark's POST /push takes a JSON body with the device's key.
 		build: func(v map[string]string) (Request, error) {
-			body := fmt.Sprintf(`%s{"device_key": %s, "title": %s, "body": {{json $m}}, "group": %s}`,
-				message, jsonLiteral(v["key"]), jsonLiteral(title), jsonLiteral(title))
+			body := jsonTemplateBody(
+				jsonField{"device_key", v["key"]},
+				jsonField{"title", title},
+				jsonField{"body", nil},
+				jsonField{"group", title},
+			)
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/push"), Headers: map[string]string{}, Body: body}, nil
 		}},
 	{ID: "telegram", Name: "Telegram", Kind: Notify, Events: finishedOrFailed,
@@ -171,21 +221,69 @@ var All = []Preset{
 			if strings.ContainsAny(v["token"], "/ ?#") {
 				return Request{}, fmt.Errorf("Bot token is the one BotFather gave, as 123456:ABC…")
 			}
-			body := fmt.Sprintf(`%s{"chat_id": %s, "text": {{json $m}}}`, message, jsonLiteral(v["chat"]))
+			body := jsonTemplateBody(
+				jsonField{"chat_id", v["chat"]},
+				jsonField{"text", nil},
+			)
 			return Request{Method: http.MethodPost, URL: "https://api.telegram.org/bot" + v["token"] + "/sendMessage",
 				Headers: map[string]string{}, Body: body}, nil
 		}},
-	{ID: "plex", Name: "Plex", Kind: Library, Events: finished, SkipEmpty: true,
+	{ID: "discord", Name: "Discord", Kind: Notify, Events: finishedOrFailed,
+		Fields: []Field{
+			{Key: "url", Label: "Webhook URL", Placeholder: "https://discord.com/api/webhooks/…", Secret: true},
+		},
+		// Discord Execute Webhook accepts JSON {"content": "..."} and replies 204.
+		build: func(v map[string]string) (Request, error) {
+			body := jsonTemplateBody(jsonField{"content", nil})
+			return Request{Method: http.MethodPost, URL: v["url"], Headers: map[string]string{}, Body: body}, nil
+		}},
+	{ID: "slack", Name: "Slack", Kind: Notify, Events: finishedOrFailed,
+		Fields: []Field{
+			{Key: "url", Label: "Webhook URL", Placeholder: "https://hooks.slack.com/services/…", Secret: true},
+		},
+		// Slack Incoming Webhooks accept JSON {"text": "..."} and reply 200.
+		build: func(v map[string]string) (Request, error) {
+			body := jsonTemplateBody(jsonField{"text", nil})
+			return Request{Method: http.MethodPost, URL: v["url"], Headers: map[string]string{}, Body: body}, nil
+		}},
+	{ID: "gotify", Name: "Gotify", Kind: Notify, Events: finishedOrFailed,
+		Fields: []Field{
+			server("http://192.168.1.10:80", ""),
+			{Key: "token", Label: "App token", Secret: true},
+		},
+		// Gotify POST /message accepts X-Gotify-Key header (keeping the token
+		// out of the URL) and JSON {title, message, priority}.
+		build: func(v map[string]string) (Request, error) {
+			body := jsonTemplateBody(
+				jsonField{"title", title},
+				jsonField{"message", nil},
+				jsonField{"priority", 5},
+			)
+			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/message"),
+				Headers: map[string]string{"X-Gotify-Key": v["token"]}, Body: body}, nil
+		}},
+	{ID: "plex", Name: "Plex", Kind: Library, Events: finished, SkipEmpty: true, DebounceSeconds: 15,
 		Fields: []Field{
 			server("http://192.168.1.10:32400", ""),
 			{Key: "token", Label: "Plex token", Secret: true},
+			{Key: "section", Label: "Library section ID", Placeholder: "All libraries", Optional: true},
 		},
-		// Plex scans every library on a GET of sections/all/refresh.
+		// Plex scans all libraries on GET /library/sections/all/refresh, or one
+		// section on GET /library/sections/{id}/refresh when section is set.
 		build: func(v map[string]string) (Request, error) {
-			return Request{Method: http.MethodGet, URL: joinURL(v["server"], "/library/sections/all/refresh"),
+			path := "/library/sections/all/refresh"
+			if sec := v["section"]; sec != "" {
+				for i := 0; i < len(sec); i++ {
+					if sec[i] < '0' || sec[i] > '9' {
+						return Request{}, fmt.Errorf("Library section ID must be digits only")
+					}
+				}
+				path = "/library/sections/" + sec + "/refresh"
+			}
+			return Request{Method: http.MethodGet, URL: joinURL(v["server"], path),
 				Headers: map[string]string{"X-Plex-Token": v["token"]}}, nil
 		}},
-	{ID: "jellyfin", Name: "Jellyfin", Kind: Library, Events: finished, SkipEmpty: true,
+	{ID: "jellyfin", Name: "Jellyfin", Kind: Library, Events: finished, SkipEmpty: true, DebounceSeconds: 15,
 		Fields: []Field{
 			server("http://192.168.1.10:8096", ""),
 			{Key: "key", Label: "API key", Secret: true},
@@ -199,7 +297,7 @@ var All = []Preset{
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/Library/Refresh"),
 				Headers: map[string]string{"Authorization": `MediaBrowser Token="` + v["key"] + `"`}}, nil
 		}},
-	{ID: "emby", Name: "Emby", Kind: Library, Events: finished, SkipEmpty: true,
+	{ID: "emby", Name: "Emby", Kind: Library, Events: finished, SkipEmpty: true, DebounceSeconds: 15,
 		Fields: []Field{
 			server("http://192.168.1.10:8096", ""),
 			{Key: "key", Label: "API key", Secret: true},
@@ -209,7 +307,7 @@ var All = []Preset{
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/emby/Library/Refresh"),
 				Headers: map[string]string{"X-Emby-Token": v["key"]}}, nil
 		}},
-	{ID: "navidrome", Name: "Navidrome", Kind: Library, Events: finished, SkipEmpty: true,
+	{ID: "navidrome", Name: "Navidrome", Kind: Library, Events: finished, SkipEmpty: true, DebounceSeconds: 15,
 		Fields: []Field{
 			server("http://192.168.1.10:4533", ""),
 			{Key: "username", Label: "Admin username", Placeholder: "admin"},
@@ -239,7 +337,8 @@ var All = []Preset{
 		Fields: []Field{
 			{Key: "url", Label: "Address", Placeholder: "https://example.com/hook"},
 			{Key: "method", Label: "Method", Choices: []string{http.MethodPost, http.MethodPut, http.MethodGet}, Default: http.MethodPost},
-			{Key: "header", Label: "Header", Placeholder: "Authorization: Bearer …", Secret: true, Optional: true},
+			{Key: "header", Label: "Header", Placeholder: "Authorization: Bearer …", Secret: true, Optional: true, allowTemplate: true},
+			{Key: "secret", Label: "Signing secret", Placeholder: "Optional HMAC-SHA256 secret", Secret: true, Optional: true},
 			{Key: "body", Label: "Body", Placeholder: "The JSON payload", Optional: true, Multiline: true},
 		},
 		build: func(v map[string]string) (Request, error) {
@@ -252,10 +351,14 @@ var All = []Preset{
 				h[strings.TrimSpace(name)] = strings.TrimSpace(value)
 			}
 			body := v["body"]
+			secret := v["secret"]
 			if v["method"] == http.MethodGet {
 				body = ""
+				if secret != "" {
+					return Request{}, fmt.Errorf("Signing secret cannot be used with GET requests")
+				}
 			}
-			return Request{Method: v["method"], URL: v["url"], Headers: h, Body: body}, nil
+			return Request{Method: v["method"], URL: v["url"], Headers: h, Body: body, Secret: secret}, nil
 		}},
 }
 

@@ -1,0 +1,189 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"amdl/internal/domain"
+	"amdl/internal/hooks"
+)
+
+func TestJobHookPayloadAndWebhookReplayRoutes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	deps := fillDeps(t, Deps{})
+
+	var received hooks.Payload
+	var hitCount int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount++
+		_ = json.NewDecoder(r.Body).Decode(&received)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	execEntries := []hooks.Entry{testExecHook}
+	cfg, _ := hooks.MergeConfig(true, execEntries, nil)
+	d := hooks.NewDispatcher(cfg, nil, quietLogger)
+	ed := hooks.NewEditor(testDBHooksStore{s: deps.Store}, execEntries, d)
+	deps.Hooks = ed
+	deps.Manager.SetHooks(d)
+	h := newServer(t, deps).Routes()
+
+	// Seed a completed album job and an active queued job.
+	now := time.Now().UTC().Truncate(time.Second)
+	finishedJob := domain.Job{
+		ID:             "job_done_1",
+		Input:          "https://music.apple.com/us/album/100",
+		Type:           "album",
+		Storefront:     "us",
+		Title:          "Test Album",
+		ArtistName:     "Test Artist",
+		Status:         domain.JobCompleted,
+		TotalItems:     1,
+		CompletedItems: 1,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		FinishedAt:     &now,
+	}
+	if err := deps.Store.CreateJob(ctx, finishedJob); err != nil {
+		t.Fatalf("CreateJob finished: %v", err)
+	}
+	if err := deps.Store.CreateItems(ctx, []domain.JobItem{{
+		ID:         "item_1",
+		JobID:      finishedJob.ID,
+		Index:      1,
+		AdamID:     "9001",
+		Title:      "Track One",
+		Artist:     "Test Artist",
+		Album:      "Test Album",
+		Status:     domain.ItemCompleted,
+		Codec:      "alac",
+		OutputPath: "/music/Test Artist/Test Album/01 Track One.m4a",
+	}}); err != nil {
+		t.Fatalf("CreateItems: %v", err)
+	}
+
+	queuedJob := domain.Job{
+		ID:        "job_queued_1",
+		Input:     "https://music.apple.com/us/album/101",
+		Type:      "album",
+		Status:    domain.JobQueued,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := deps.Store.CreateJob(ctx, queuedJob); err != nil {
+		t.Fatalf("CreateJob queued: %v", err)
+	}
+
+	// Register a webhook hook pointing at the test receiver.
+	putResp := requestJSON(t, h, http.MethodPut, "/api/v1/hooks/notify", `{"events":["job_finished"],"url":"`+target.URL+`"}`)
+	if putResp.Code != http.StatusOK {
+		t.Fatalf("PUT hook status = %d, body = %s", putResp.Code, putResp.Body.String())
+	}
+
+	// 1. GET /downloads/{id}/hook-payload on completed job -> 200 with full reconstructed payload.
+	rec := requestJSON(t, h, http.MethodGet, "/api/v1/downloads/job_done_1/hook-payload", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET hook-payload status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var payload hooks.Payload
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if payload.Event != "job_finished" || payload.Job.ID != "job_done_1" || len(payload.OutputDirs) != 1 || payload.OutputDirs[0] != "/music/Test Artist/Test Album" {
+		t.Fatalf("unexpected payload: %+v", payload)
+	}
+
+	// 2. GET /downloads/{id}/hook-payload on queued job -> 409 job_active.
+	assertErrorCode(t, requestJSON(t, h, http.MethodGet, "/api/v1/downloads/job_queued_1/hook-payload", ""), http.StatusConflict, CodeJobActive)
+
+	// 3. GET /downloads/{id}/hook-payload on missing job -> 404 job_not_found.
+	assertErrorCode(t, requestJSON(t, h, http.MethodGet, "/api/v1/downloads/job_missing/hook-payload", ""), http.StatusNotFound, CodeJobNotFound)
+
+	// 4. POST /hooks/{name}/replay on webhook -> 200 succeeded:true and receiver gets payload.
+	rep := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/notify/replay", `{"job_id":"job_done_1"}`)
+	if rep.Code != http.StatusOK {
+		t.Fatalf("replay status = %d, body = %s", rep.Code, rep.Body.String())
+	}
+	var res struct {
+		Succeeded bool   `json:"succeeded"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal(rep.Body.Bytes(), &res); err != nil || !res.Succeeded || hitCount != 1 || received.Job.ID != "job_done_1" {
+		t.Fatalf("replay result = %+v, hits = %d, received = %+v", res, hitCount, received)
+	}
+
+	// 5. POST /hooks/{name}/replay on exec hook -> 409 hook_read_only.
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/hooks/cleanup/replay", `{"job_id":"job_done_1"}`), http.StatusConflict, CodeHookReadOnly)
+
+	// 6. POST /hooks/{name}/replay on queued job -> 409 job_active.
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/hooks/notify/replay", `{"job_id":"job_queued_1"}`), http.StatusConflict, CodeJobActive)
+
+	// 7. POST /hooks/{name}/replay with missing job_id -> 400 invalid_request.
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/hooks/notify/replay", `{}`), http.StatusBadRequest, CodeInvalidRequest)
+}
+
+func TestReloadHooksRouteAtomicity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	hooksFile := filepath.Join(dir, "hooks.yaml")
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-one\n    type: exec\n    events: [job_finished]\n    command: echo one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := fillDeps(t, Deps{})
+	initialExec, err := hooks.ReloadExecFile(hooksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := hooks.MergeConfig(true, initialExec, nil)
+	d := hooks.NewDispatcher(cfg, nil, quietLogger)
+	ed := hooks.NewEditor(testDBHooksStore{s: deps.Store}, initialExec, d)
+	ed.SetHooksPath(hooksFile)
+	deps.Hooks = ed
+	deps.Manager.SetHooks(d)
+	h := newServer(t, deps).Routes()
+
+	// Update hooks.yaml and reload -> 200 with new exec entry.
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-two\n    type: exec\n    events: [job_finished]\n    command: echo two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reload status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var listing hooks.Listing
+	if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Entries) != 1 || listing.Entries[0].Name != "cmd-two" {
+		t.Fatalf("reloaded entries = %+v, want [cmd-two]", listing.Entries)
+	}
+
+	// Corrupt hooks.yaml and reload -> 422 invalid_hooks_file, and GET /hooks still shows cmd-two.
+	if err := os.WriteFile(hooksFile, []byte("entries: [invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", ""), http.StatusUnprocessableEntity, CodeInvalidHooksFile)
+
+	getRec := requestJSON(t, h, http.MethodGet, "/api/v1/hooks", "")
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET hooks after failed reload status = %d", getRec.Code)
+	}
+	var after hooks.Listing
+	if err := json.Unmarshal(getRec.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Entries) != 1 || after.Entries[0].Name != "cmd-two" {
+		t.Fatalf("entries after failed reload = %+v, want preserved [cmd-two]", after.Entries)
+	}
+}

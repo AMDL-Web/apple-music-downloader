@@ -26,7 +26,7 @@ type hookSnap struct {
 	PresetFound   bool
 	PresetKind    string
 	PresetName    string
-	EventsMask    uint8
+	EventsMask    uint16
 	JobTypesMask  uint8
 	StatsOK       int
 	StatsFail     int
@@ -199,8 +199,8 @@ func (a *App) snapshotHooks() []hookSnap {
 	h := a.Store.Server.Hooks
 	out := make([]hookSnap, len(h.Entries))
 	for i, e := range h.Entries {
-		var evMask uint8
-		for idx, ev := range hookEvents {
+		var evMask uint16
+		for idx, ev := range allHookEvents {
 			if slices.Contains(e.Events, ev.id) {
 				evMask |= 1 << idx
 			}

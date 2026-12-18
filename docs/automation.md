@@ -13,9 +13,10 @@ the hooks API ([api.md](api.md#config-and-hooks)) and the Hooks settings of the 
 changes take effect on the next job event with no YAML file required.
 
 **Command (`exec`) entries stay file-only in `hooks.yaml`** (`--hooks` / `AMDL_HOOKS_CONFIG`, default
-`configs/hooks.yaml`), read once at startup — a hand edit to an `exec` hook needs a restart, and the API
-never creates, modifies, deletes, or tests `exec` entries (though the master `enabled` switch in SQLite
-controls whether both webhooks and `exec` hooks fire). A missing `hooks.yaml` is not an error. If a legacy
+`configs/hooks.yaml`), read at startup and reloadable on demand via `POST /api/v1/hooks/reload` (`amdl hooks reload`)
+without restarting — the API never creates, modifies, deletes, tests, or replays `exec` entries (though the master `enabled` switch in SQLite
+controls whether both webhooks and `exec` hooks fire). A missing `hooks.yaml` is not an error at startup; an explicit reload
+returns `422` if the file is missing, invalid, or collides with a webhook name, leaving the previously loaded `exec` entries active. If a legacy
 `hooks.yaml` also holds webhook entries or an `enabled` flag after migration, AMDL logs a startup warning
 and ignores them (SQLite is authoritative); if an `exec` entry in `hooks.yaml` shares a name with a webhook
 in SQLite, the `exec` entry wins and the duplicate webhook is skipped with an error log.
@@ -29,11 +30,16 @@ and can be overridden per entry with `timeout_seconds` (`1..120` for webhooks, `
 ordered steps in one script (see [hook-recipes.md](hook-recipes.md)).
 
 Each entry in `entries` needs a unique `name`, a `type` (`webhook` or `exec`), and at least
-one event from `job_queued`, `job_finished`, `job_failed`, `job_cancelled`. `job_types`
-filters by `song`, `album`, `playlist`, `artist`, `station`; empty or omitted matches all.
+one event from `job_queued`, `job_finished`, `job_failed`, `job_cancelled`,
+`account_auth_failed`, `library_sync_failed`, or `disk_check_issues`. `job_types`
+filters download job events by `song`, `album`, `playlist`, `artist`, `station`; empty or
+omitted matches all (system alert events are not filtered by `job_types`).
 Set `skip_empty: true` to ignore `job_finished` runs that have zero completed items (every
 track skipped); library refresh presets default `skip_empty` to `true`, while notify, custom,
-and `exec` entries default to `false`.
+and `exec` entries default to `false`. Library refresh presets (`plex`, `jellyfin`, `emby`,
+`navidrome`) also support `debounce_seconds` (`0..120`, default `15` on newly created presets,
+`0` = immediate) to coalesce bursts of `job_finished` events into a single library scan
+(flushed once on shutdown).
 A job is one run of a record, so its type is the record's kind, `album` or `playlist`, or
 `station`; `song` also matches the runs of an album whose tracks were added one by one,
 and `artist` the runs an artist link started.
@@ -42,23 +48,30 @@ Every entry whose `enabled`, `events` and `job_types` all match runs, within its
 - `job_queued` fires right after creation, before any track is resolved — the payload has
   no `items`, and `total_items` is 0. Every download of a record is a new job, so it fires
   for a retry, an automatic retry (`job.trigger` `retry`) and a reset too, and an artist
-  link fires it once per album. It **cannot** share an entry with a terminal event;
+  link fires it once per album. It **cannot** share an entry with a terminal download event;
   put creation and terminal hooks in separate entries, which may point at the same URL or
   command.
 - `job_finished` means zero failed items; `job_failed` means at least one failed item or an
   aborted job, with `job.will_retry` true when every failed track waits for an automatic
   retry (`download.give_up_after_runs`). Hooks built from a notification preset (ntfy,
-  Bark, Telegram) skip those, so a phone hears about a failure once it is given up; a hook
-  written by hand gets every one and can filter on `will_retry`. `job_cancelled` means
-  cancelled through the API, or a record paused. A job that was running
+  Bark, Telegram, Discord, Slack, Gotify) skip those, so a phone hears about a failure once it
+  is given up; a hook written by hand gets every one and can filter on `will_retry`.
+  `job_cancelled` means cancelled through the API, or a record paused. A job that was running
   when the backend stopped fires none of them then: it resumes on the next start and fires
   its terminal hook when it finishes.
+- **System operational events** (`account_auth_failed`, `library_sync_failed`,
+  `disk_check_issues`) are opt-in and can be combined freely with download events. They fire
+  with `payload.system` populated (edge-triggered on healthy-to-failed transitions for account
+  auth / library sync, and when a disk check finds missing files or aborts).
 
 **Webhook entries** send a request to `url`, which must be an absolute `http` or `https`
-URL (an invalid one fails startup and names the entry), with optional `headers`. `method`
-is `POST` (the default), `PUT` or `GET`; a `GET` has no body. The body is the JSON payload
-below, unless `body` sets one: a Go `text/template` rendered over the payload as its JSON
-reads (`.event`, `.job.title`, `.items`), where `json` writes a value as a JSON literal.
+URL (an invalid one fails startup and names the entry), with optional `headers`. Header values
+may also use Go `text/template` expressions over the payload (newlines in rendered header values
+are rejected). `method` is `POST` (the default), `PUT` or `GET`; a `GET` has no body. The body
+is the JSON payload below, unless `body` sets one: a Go `text/template` rendered over the payload
+as its JSON reads (`.event`, `.job.title`, `.items`, `.system`), where `json` writes a value as a
+JSON literal. Setting `secret` (disallowed on `GET`) signs the exact rendered body bytes with
+HMAC-SHA256 and sends `X-AMDL-Signature-256: sha256=<hex>` without following HTTP redirects.
 The `Content-Type` is `application/json` unless `headers` names another. For example, a
 Telegram message:
 
@@ -178,6 +191,22 @@ Every enabled entry whose `events` and `job_types` match runs for every job; a s
 cannot choose among them. On shutdown, hooks get a short drain: retries stop at once,
 and an attempt still running when the drain ends is cancelled and recorded as
 `hook_failed`.
+
+### Debugging, payload export, and replay
+
+To develop webhook templates or test local `exec` scripts without re-downloading an album:
+
+- **Export a terminal job's reconstructed payload**: `amdl hooks payload <job_id>` (`GET /api/v1/downloads/{job_id}/hook-payload`)
+  reconstructs the terminal JSON payload (`job_finished`, `job_failed`, or `job_cancelled`) from persisted job, item, and
+  catalog records. Because it is reconstructed on demand rather than stored as a frozen historical snapshot, `resource` rollups
+  reflect current database state and `timestamp` is the current UTC time. You can pipe it directly into a local `exec` script
+  (`amdl hooks payload job_01abc | python3 scripts/hooks/replaygain-rsgain.py`).
+- **Replay a webhook hook**: `amdl hooks replay <name> --job-id <job_id>` (`POST /api/v1/hooks/{name}/replay`) sends a saved
+  webhook once with that reconstructed payload (even if disabled, with no retries and no recorded audit events). Command (`exec`)
+  hooks are never triggered over HTTP and return `409 hook_read_only`.
+- **Reload `hooks.yaml` without restarting**: after editing `exec` hooks on disk, run `amdl hooks reload` (`POST /api/v1/hooks/reload`)
+  to re-read the server's configured `--hooks` path atomically. Any missing file, syntax error, validation failure, or name
+  collision with a SQLite webhook returns `422` and keeps the previous `exec` entries active.
 
 ## Library sync
 

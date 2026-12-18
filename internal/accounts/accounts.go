@@ -68,6 +68,17 @@ var errNotReady = errors.New("the Apple Music engine is not ready; accounts will
 // logged out via the API: the implicit account of a backend without the login API.
 var ErrLogoutUnsupported = errors.New("this server cannot log this account out remotely; log it out on the host, then delete it")
 
+// Alert describes an edge-triggered account authentication or device-limit
+// transition discovered for an active Apple Music account.
+type Alert struct {
+	AccountID          string
+	AccountName        string
+	Region             string
+	Reason             string
+	NeedsLogin         bool
+	DeviceLimitReached bool
+}
+
 // Service is the accounts table and its discovery. It is safe for concurrent
 // use.
 type Service struct {
@@ -82,8 +93,9 @@ type Service struct {
 	// discovery that re-adds the account it is deleting.
 	mu sync.Mutex
 	// listeners hear about every change to the table.
-	lmu       sync.Mutex
-	listeners []func()
+	lmu            sync.Mutex
+	listeners      []func()
+	alertListeners []func(Alert)
 	// lastErr is the last discovery's failure, logged once per change.
 	lastErr string
 	// signedOut are the accounts the last discovery found listed but not
@@ -112,6 +124,28 @@ func (s *Service) OnChange(f func()) {
 	s.lmu.Lock()
 	s.listeners = append(s.listeners, f)
 	s.lmu.Unlock()
+}
+
+// OnAlert registers f to run once when an account transitions into a
+// needs-login or 10-device-limit state (merged per account per discovery).
+func (s *Service) OnAlert(f func(Alert)) {
+	s.lmu.Lock()
+	s.alertListeners = append(s.alertListeners, f)
+	s.lmu.Unlock()
+}
+
+func (s *Service) emitAlerts(alerts []Alert) {
+	if len(alerts) == 0 {
+		return
+	}
+	s.lmu.Lock()
+	listeners := append([]func(Alert){}, s.alertListeners...)
+	s.lmu.Unlock()
+	for _, a := range alerts {
+		for _, f := range listeners {
+			f(a)
+		}
+	}
 }
 
 func (s *Service) changed() {
@@ -254,19 +288,48 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	s.extraRegions = slices.Clone(extraRegions)
 	s.remoteReady = remoteReady
 	s.lmu.Unlock()
+	accountByID := make(map[string]domain.Account, len(after))
+	for _, a := range after {
+		accountByID[a.ID] = a
+	}
+	alertIDs := map[string]bool{}
 	for id := range signedOut {
 		if !was[id] {
 			s.logger.Warn("account needs to log in again: its Apple session expired", "account", id)
+			alertIDs[id] = true
 		}
 	}
 	for id := range deviceLimited {
 		if !wasLimited[id] {
 			s.logger.Warn("account hit Apple's 10-device authorization limit (3058); unbind an unused device to recover", "account", id)
+			alertIDs[id] = true
 		}
+	}
+	var alerts []Alert
+	for id := range alertIDs {
+		needLogin := signedOut[id]
+		devLimit := deviceLimited[id]
+		reason := "session_expired"
+		switch {
+		case needLogin && devLimit:
+			reason = "session_expired_and_device_limit"
+		case devLimit:
+			reason = "device_limit_reached"
+		}
+		acc := accountByID[id]
+		alerts = append(alerts, Alert{
+			AccountID:          id,
+			AccountName:        acc.Name,
+			Region:             acc.Region,
+			Reason:             reason,
+			NeedsLogin:         needLogin,
+			DeviceLimitReached: devLimit,
+		})
 	}
 	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) || wasRemoteReady != remoteReady || !slices.Equal(wasRegions, extraRegions) {
 		s.changed()
 	}
+	s.emitAlerts(alerts)
 	return nil
 }
 

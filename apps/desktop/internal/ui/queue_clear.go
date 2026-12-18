@@ -107,7 +107,7 @@ func (a *App) clearDialog() {
 			a.clearAsk = nil
 		}
 	})
-	ui.DialogBase(a.sig.clearOpen, func(back, panel ui.Element) {
+	a.dialogBase(a.sig.clearOpen, func(_, panel ui.Element) {
 		ask := a.clearAsk
 		if ask == nil {
 			return
@@ -115,7 +115,6 @@ func (a *App) clearDialog() {
 		includeSig := ui.NewSignal(ask.includeRunning)
 		ui.Watch(includeSig.Get, func(v, _ bool) { ask.includeRunning = v })
 
-		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
 		panelAttrs := []s.Attr{
 			s.Width(440), s.Padding(padCard), s.Gap(12), s.Radius(radiusCard),
 			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),

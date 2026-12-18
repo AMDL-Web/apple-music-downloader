@@ -1455,10 +1455,8 @@ paths:
       tags: [System]
       summary: Turn every hook on or off
       description: >-
-        Sets the global enabled switch of hooks.yaml. The file is edited in place,
-        keeping its comments and entries, and the change applies to the next job
-        event. When hooks.yaml no longer loads, nothing is written: fix the file
-        first.
+        Sets the global hooks enabled switch in amdl.db; the change applies to
+        the next job or system event without modifying hooks.yaml.
       operationId: setHooksEnabled
       requestBody:
         required: true
@@ -1492,10 +1490,10 @@ paths:
       summary: List the services a webhook can be built for
       description: >-
         Returns the presets PUT /hooks/{name} builds a webhook from with preset
-        and values: notifications (ntfy, Bark, Telegram), library refreshes (Plex,
-        Jellyfin, Emby, Navidrome) and a custom request, each with the fields it asks for and
-        the events a new hook of it runs on. Each builds the request its service
-        documents.
+        and values: notifications (ntfy, Bark, Telegram, Discord, Slack, Gotify),
+        library refreshes (Plex, Jellyfin, Emby, Navidrome) and a custom request,
+        each with the fields it asks for and the events a new hook of it runs on.
+        Each builds the request its service documents.
       operationId: listHookPresets
       responses:
         '200':
@@ -1516,12 +1514,11 @@ paths:
       tags: [System]
       summary: Create or change a webhook hook
       description: >-
-        Writes the webhook entry named name in hooks.yaml, appended when no entry has
+        Writes the webhook entry named name in amdl.db, appended when no entry has
         the name. Omitted fields keep the entry's current values, so a client can
         change a hook's events or switch without sending its address and tokens
-        again; a new entry needs events and url. The result must pass the same
-        validation as at startup and applies to the next job event; hooks.yaml keeps
-        its comments and other entries.
+        again; a new entry needs events and url. The result must pass validation
+        and applies to the next job or system event without modifying hooks.yaml.
 
         preset and values build url, method, headers and body from a preset of GET
         /hooks/presets and replace all four; a new entry of a preset runs on the
@@ -1596,17 +1593,49 @@ paths:
           $ref: '#/components/responses/InvalidHooksFile'
         '503':
           $ref: '#/components/responses/HooksNotEditable'
+  /api/v1/hooks/reload:
+    post:
+      tags: [System]
+      summary: Reload exec hooks from hooks.yaml
+      description: >-
+        Re-reads the server's configured read-only hooks.yaml path and atomically
+        replaces the active command (exec) hook entries without restarting. Webhook
+        entries and the global switch remain managed in amdl.db. If hooks.yaml is
+        missing, malformed, invalid, or collides with an existing webhook name,
+        the request fails with 422 and the previously loaded exec entries stay
+        active unchanged.
+      operationId: reloadHooks
+      responses:
+        '200':
+          description: Exec hooks reloaded; returns the updated hook listing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HooksResponse'
+        '422':
+          description: >-
+            invalid_hook or invalid_hooks_file: hooks.yaml is missing, unreadable,
+            invalid, or collides with a stored webhook name; previous exec hooks
+            remain active.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/HooksNotEditable'
   /api/v1/hooks/{name}/test:
     post:
       tags: [System]
       summary: Send a webhook hook once
       description: >-
-        Sends the webhook entry named name once, as a job event would but with a
-        sample payload: a finished one-track album titled "Test from amdl" under the
-        entry's first event. It is sent whether or not the hook or the global switch
-        is on, without retries, cut off after 30 seconds, and records no event. The
-        answer is 200 either way; succeeded says whether the endpoint took it. A
-        command (exec) entry is not run: 409 hook_read_only.
+        Sends the webhook entry named name once, as an event would but with a
+        sample payload (a finished one-track album titled "Test from amdl", or a
+        sample system alert payload when the entry subscribes only to system
+        events) under the entry's first event. It is sent whether or not the hook
+        or the global switch is on, without retries, bounded by the entry's
+        timeout (default 30 seconds, up to 120 seconds), and records no event.
+        The answer is 200 either way; succeeded says whether the endpoint took
+        it. A command (exec) entry is not run: 409 hook_read_only.
       operationId: testHook
       parameters:
         - $ref: '#/components/parameters/HookName'
@@ -1621,6 +1650,53 @@ paths:
           $ref: '#/components/responses/HookNotFound'
         '409':
           $ref: '#/components/responses/HookReadOnly'
+        '422':
+          $ref: '#/components/responses/InvalidHooksFile'
+        '503':
+          $ref: '#/components/responses/HooksNotEditable'
+  /api/v1/hooks/{name}/replay:
+    post:
+      tags: [System]
+      summary: Replay a webhook hook for a terminal download job
+      description: >-
+        Sends the saved webhook entry named name once using the reconstructed
+        terminal payload of job_id. It runs whether or not the hook or global
+        switch is enabled, without retries, bounded by the entry's timeout, and
+        records no event. The response is 200 either way; succeeded reports
+        whether the endpoint accepted the request. Command (exec) hooks are never
+        executed over HTTP and always return 409 hook_read_only.
+      operationId: replayHook
+      parameters:
+        - $ref: '#/components/parameters/HookName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HookReplayRequest'
+      responses:
+        '200':
+          description: The replay ran.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HookTestResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: hook_not_found or job_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            hook_read_only (the hook is a command hook in hooks.yaml) or
+            job_active (the target job has not reached a terminal state).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           $ref: '#/components/responses/InvalidHooksFile'
         '503':
@@ -2715,7 +2791,7 @@ paths:
       description: |
         Resolves an Apple Music song, album, playlist, artist or station URL that the
         backend supports and returns, for each song, a summary of the codecs,
-        bitrates, sample rates and bit depths its master playlist currently declares;
+        bitrates, sample rates and bit depths available from its audio sources;
         no download job is created.
         Every link type returns a tracks array: a song has one element, and
         collections keep Apple Music's original order and repeated track occurrences.
@@ -2723,16 +2799,17 @@ paths:
         catalog.album_track_url_mode; station resolution uses the signed-in
         account's media-user-token. Internally this reuses the download jobs' region
         check, collection resolution, track metadata refresh, retries, concurrency
-        scheduling, HLS source selection and codec/ALAC filtering rules. On the
-        normal success path, each track occurrence reads its master playlist once
-        and all qualities are summarized from it; on failure the source is fetched
-        again and the master re-read, up to download.max_attempts. The query does
+        scheduling, HLS source selection and codec/ALAC filtering rules.
+        AAC and HE-AAC may come from different masters. A track occurrence
+        shares one device manifest lookup and reads each distinct master at
+        most once per attempt, up to download.max_attempts. Classic assets
+        are probed separately. The query does
         not read individual media playlists, does not verify media segments, and
         never enters the encrypted media transfer. The region check requires an
         active Apple Music account (or configured remote wrapper) to be ready
-        and the URL's storefront to be among the served regions. A song for which the
-        catalog lists no Enhanced HLS master reports every quality with
-        available=false. Apple answering 404 for the link's id, or for a track's,
+        and the URL's storefront to be among the served regions. Without Enhanced
+        HLS, aac is unavailable for songs, while he and aac-classic may still be
+        offered. Apple answering 404 for the link's id, or for a track's,
         is 404 catalog_not_found; any other failure after the url field is
         present, including a URL the backend cannot parse, is 502 upstream_error.
       operationId: queryQuality
@@ -4475,6 +4552,37 @@ paths:
           $ref: '#/components/responses/JobNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
+  /api/v1/downloads/{job_id}/hook-payload:
+    get:
+      tags: [Downloads]
+      summary: Reconstruct the terminal hook payload for a download job
+      description: >-
+        Reconstructs the terminal hook JSON payload for a completed, failed, or
+        cancelled download job from the persisted job, item, and catalog records.
+        This is a reconstructed payload rather than a frozen historical snapshot:
+        record rollups reflect current store state and timestamp is the current
+        UTC time. Useful for debugging webhook templates or testing local exec
+        scripts via stdin without triggering side effects.
+      operationId: getJobHookPayload
+      parameters:
+        - $ref: '#/components/parameters/JobID'
+      responses:
+        '200':
+          description: Reconstructed terminal hook payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HookPayload'
+        '404':
+          $ref: '#/components/responses/JobNotFound'
+        '409':
+          description: job_active; the job has not reached a terminal state yet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/StoreError'
 components:
   parameters:
     HookName:
@@ -5590,7 +5698,7 @@ components:
           type: array
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
           description: An empty array means the entry matches every job type.
@@ -5600,11 +5708,19 @@ components:
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items (all tracks skipped) do not trigger this hook.
+        debounce_seconds:
+          type: integer
+          minimum: 1
+          maximum: 120
+          description: Library refresh presets only; coalesces bursts of job_finished events into a single refresh after this many quiet seconds (absent when immediate).
         timeout_seconds:
           type: integer
           minimum: 1
           maximum: 3600
           description: Per-attempt timeout in seconds; absent means the default 30 seconds (1-120 for webhook, 1-3600 for exec).
+        has_secret:
+          type: boolean
+          description: Webhook entries only; true when an HMAC-SHA256 signing secret is stored (the secret itself is never returned).
         preset:
           type: string
           description: Webhook entries only, absent when its request was written by hand; the id of the preset (GET /hooks/presets) it was built from.
@@ -5651,10 +5767,10 @@ components:
         events:
           type: array
           minItems: 1
-          description: job_queued cannot be combined with the terminal events in one entry.
+          description: job_queued cannot be combined with terminal job events in one entry; system events may combine freely.
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
           description: An empty array matches every job type.
@@ -5664,6 +5780,11 @@ components:
         skip_empty:
           type: boolean
           description: When true, job_finished runs with zero completed items do not trigger this hook.
+        debounce_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Library refresh presets only; coalesce burst job_finished refreshes (0 disables debouncing, max 120).
         timeout_seconds:
           type: integer
           minimum: 0
@@ -5682,15 +5803,18 @@ components:
           description: An absolute http or https URL with a host.
         headers:
           type: object
-          description: Extra request headers; replaces all of them. A Content-Type here replaces application/json.
+          description: Extra request headers; replaces all of them. Values may use Go text/template syntax over the payload. A Content-Type here replaces application/json.
           additionalProperties:
             type: string
         body:
           type: string
           description: >-
             A Go text/template rendered over the payload as its JSON reads (.event,
-            .job.title, .items) into the request body; json writes a value as a
+            .job.title, .items, .system) into the request body; json writes a value as a
             JSON literal. Empty sends the JSON payload itself.
+        secret:
+          type: string
+          description: Optional HMAC-SHA256 signing secret sent as X-AMDL-Signature-256 (empty string clears an existing secret; disallowed on GET).
     HookPreset:
       type: object
       additionalProperties: false
@@ -5711,10 +5835,15 @@ components:
           description: The events a new hook of the preset runs on unless the write sends its own.
           items:
             type: string
-            enum: [job_queued, job_finished, job_failed, job_cancelled]
+            enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         skip_empty:
           type: boolean
           description: Default skip_empty value for a new hook of this preset when the write omits skip_empty.
+        debounce_seconds:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: Default debounce window in seconds for a new hook of this preset when the write omits debounce_seconds.
         fields:
           type: array
           items:
@@ -5758,6 +5887,159 @@ components:
         error:
           type: string
           description: Present when succeeded is false; what a dispatched run would record in its hook_failed event.
+    HookReplayRequest:
+      type: object
+      additionalProperties: false
+      required: [job_id]
+      properties:
+        job_id:
+          type: string
+          description: ID of a completed, failed, or cancelled download job whose reconstructed payload will be sent.
+    HookPayload:
+      type: object
+      additionalProperties: false
+      required: [event, timestamp, job]
+      properties:
+        event:
+          type: string
+          description: Terminal hook event name (job_finished, job_failed, or job_cancelled).
+        timestamp:
+          type: string
+          format: date-time
+          description: UTC RFC3339 timestamp when this payload was reconstructed.
+        job:
+          $ref: '#/components/schemas/HookJobPayload'
+        resource:
+          $ref: '#/components/schemas/HookResourcePayload'
+        output_dirs:
+          type: array
+          items:
+            type: string
+          description: Sorted unique absolute parent directories of completed items with output paths.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/HookItemPayload'
+    HookJobPayload:
+      type: object
+      additionalProperties: false
+      required: [id, input, type, status, total_items, completed_items, skipped_items, failed_items, cancelled_items, will_retry]
+      properties:
+        id:
+          type: string
+        input:
+          type: string
+        type:
+          type: string
+        storefront:
+          type: string
+        title:
+          type: string
+        artist_name:
+          type: string
+        status:
+          type: string
+        total_items:
+          type: integer
+        completed_items:
+          type: integer
+        skipped_items:
+          type: integer
+        failed_items:
+          type: integer
+        cancelled_items:
+          type: integer
+        error:
+          type: string
+        trigger:
+          type: string
+        will_retry:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    HookResourcePayload:
+      type: object
+      additionalProperties: false
+      required: [kind, id, state, tracks_done, tracks_wanted]
+      properties:
+        kind:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        artist_name:
+          type: string
+        artist_id:
+          type: string
+        release_date:
+          type: string
+        genre:
+          type: string
+        upc:
+          type: string
+        content_rating:
+          type: string
+        artwork_url:
+          type: string
+        state:
+          type: string
+        tracks_done:
+          type: integer
+        tracks_wanted:
+          type: integer
+    HookItemPayload:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        adam_id:
+          type: string
+        isrc:
+          type: string
+        disc_number:
+          type: integer
+        track_number:
+          type: integer
+        duration_ms:
+          type: integer
+        title:
+          type: string
+        artist:
+          type: string
+        album:
+          type: string
+        status:
+          type: string
+        codec:
+          type: string
+        bit_depth:
+          type: integer
+        sample_rate:
+          type: integer
+        bitrate:
+          type: integer
+        file_size:
+          type: integer
+          format: int64
+        lyrics_status:
+          type: string
+        slot:
+          type: string
+        output_path:
+          type: string
+        alac_damage:
+          $ref: '#/components/schemas/ALACDamage'
+        codec_fallback:
+          $ref: '#/components/schemas/CodecFallback'
+        error:
+          type: string
     RulesResponse:
       type: object
       additionalProperties: false
@@ -6776,6 +7058,7 @@ components:
       properties:
         quality_priority:
           type: array
+          description: Ordered codec choices. Use aac for Enhanced HLS only and list aac-classic separately for Classic AAC.
           items:
             type: string
             enum: [alac, aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
@@ -6907,6 +7190,7 @@ components:
               description: Media transfers in flight across all jobs; values <= 0 behave as 1.
             quality_priority:
               type: array
+              description: Ordered codec choices. Use aac for Enhanced HLS only and list aac-classic separately for Classic AAC.
               minItems: 1
               items:
                 type: string
@@ -8003,7 +8287,11 @@ components:
         label: {type: string}
         available:
           type: boolean
-          description: Whether the master playlist declares a variant that fits the current codec and ALAC limits; it does not mean a specific media playlist or the media segments have been verified.
+          description: >-
+            Whether a matching source was found within the configured limits.
+            aac requires Enhanced HLS, aac-classic requires a Classic asset,
+            and only he can also use legacy WebPlayback. Media is not downloaded
+            or verified by this probe.
         codec: {type: string}
         codec_id: {type: string}
         channels: {type: integer}
@@ -9557,9 +9845,7 @@ components:
           format: double
           description: >-
             Fraction in [0,1] of the encrypted bytes fed through the decryptor.
-            The aac-lc path decrypts in one opaque pass with no intermediate
-            count, so there it jumps 0 → 1 at the remux boundary instead of
-            sweeping. Pinned to 1 when the item completes.
+            Pinned to 1 when the item completes.
         resolved:
           type: boolean
           description: Catalog metadata for the track was fetched.
@@ -9675,17 +9961,16 @@ components:
           description: >-
             Sample rate in Hz of the codec currently being attempted (e.g.
             96000). Taken from the HLS manifest; when the manifest names none
-            (AAC variants, aac-lc) it is read from the finished file just
+            (some AAC variants) it is read from the finished file just
             before the track is tagged, so it stays 0/absent until then, and
             for good if the file declares none.
         bitrate:
           type: integer
           description: >-
             Bitrate in bits per second of the codec currently being
-            attempted: the HLS variant's advertised average bandwidth, not a
-            true constant bitrate, and 256000 for aac-lc, whose media
-            playlist declares none. 0/absent before the codec's quality has
-            been resolved.
+            attempted: the HLS variant's advertised bandwidth or the Classic
+            asset's bitrate, not a guarantee of constant bitrate. 0/absent
+            before the codec's quality has been resolved.
         file_size:
           type: integer
           format: int64
@@ -10051,8 +10336,8 @@ components:
         is_downgrade:
           type: boolean
           description: >-
-            True for lossy quality downgrades (for example alac or ec3 to aac
-            or aac-lc, or any fallback to web aac-lc); false for non-lossy /
+            True for lossy quality downgrades (for example alac to aac
+            or aac-classic); false for non-lossy /
             lateral fallbacks such as ec3 to alac.
     WaitNotice:
       type: object

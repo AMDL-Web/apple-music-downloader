@@ -118,7 +118,9 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 			return rowCoverState{url: r.Artwork.URL, pal: pal, color: 1, dim: 0}
 		})
-		a.flySourceCover(cover, from, radiusInner, 1, 0, 0, style.Color{})
+		a.inScreen(ScreenQueue, func() {
+			a.flySourceCover(cover, from, radiusInner, 1, 0, 0, style.Color{})
+		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.recordRev(ref)
@@ -615,12 +617,11 @@ func (a *App) removeDialog() {
 			a.removing = nil
 		}
 	})
-	ui.DialogBase(a.sig.removeOpen, func(back, panel ui.Element) {
+	a.dialogBase(a.sig.removeOpen, func(_, panel ui.Element) {
 		r := a.removing
 		if r == nil {
 			return
 		}
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("remove").Style(
 			style.Width(440), style.Padding(padCard), style.Gap(12), style.Radius(radiusCard),
 			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),

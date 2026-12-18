@@ -1,11 +1,31 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/domain"
 )
+
+func TestDetailQualityKeepsQueueBitrate(t *testing.T) {
+	t.Parallel()
+	for _, codec := range []string{"aac", "aac-classic", "he", "xhe"} {
+		for _, bitrate := range []int{0, 64000, 224000, 256000, 320000} {
+			it := domain.JobItem{Codec: codec, SampleRate: 44100, Bitrate: bitrate}
+			j := &store.Job{Items: []domain.JobItem{it}}
+			compact := jobQuality(j)
+			head := (&App{}).pageHead(heroLayout{}, &store.AlbumPage{}, j, Palette{}, heroColors{}, nil)
+			if bitrate == 0 {
+				if head.quality != compact || strings.Contains(head.quality, "kbps") {
+					t.Errorf("%s without bitrate: queue %q, detail %q", codec, compact, head.quality)
+				}
+			} else if head.quality != compact+" kbps" || head.hi {
+				t.Errorf("%s at %d: queue %q, detail %q, hi-res %v", codec, bitrate, compact, head.quality, head.hi)
+			}
+		}
+	}
+}
 
 // A run's first ALAC track learns its codec before its depth and rate; until
 // it has all three, neither the page's head nor the queue's hero says a bare

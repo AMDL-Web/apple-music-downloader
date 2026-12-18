@@ -995,16 +995,18 @@ curl -X POST http://localhost:18080/api/v1/quality \
   -d '{"url":"https://music.apple.com/cn/album/1580904295"}'
 ```
 
-Reports the codecs and audio quality a song, album, playlist, artist or station URL
-currently declares in its master playlist, without creating a job. It reuses the download
+Reports the available codecs and audio quality for a song, album, playlist, artist
+or station URL without creating a job. It reuses the download
 path's region validation, collection resolution, metadata refresh, retries, concurrency
-scheduling, HLS source selection and codec/ALAC filtering rules. A song the catalog lists
-no Enhanced HLS master for reports every quality with `available: false`. Apple's 404 for
+scheduling, HLS source selection and codec/ALAC filtering rules. Only Enhanced HLS
+can supply `aac`. Without it, `he` may still be available through WebPlayback and
+`aac-classic` through a separate Classic asset lookup. Apple's 404 for
 the link's id or a track's is `404 catalog_not_found`; any other failure of the lookup,
 including a URL it cannot parse, is `502 upstream_error`.
 
-The success path reads one master playlist per track occurrence and summarises every
-quality from it; on failure it re-acquires the source per `download.max_attempts`. It does
+The probe checks the catalog and device masters for split AAC and HE-AAC
+offerings, sharing one device lookup and reading each distinct master at most
+once per track occurrence per attempt. Retries follow `download.max_attempts`. It does
 not read individual media playlists, verify media segments or enter encrypted media
 transfer. Region validation requires a signed-in account serving the URL's storefront.
 
@@ -1150,6 +1152,9 @@ curl -X PUT http://localhost:18080/api/v1/hooks/jellyfin \
   -d '{"events": ["job_finished"], "url": "http://jellyfin.local:8096/Library/Refresh",
        "headers": {"Authorization": "MediaBrowser Token=\"KEY\""}}'
 curl -X POST http://localhost:18080/api/v1/hooks/jellyfin/test
+curl http://localhost:18080/api/v1/downloads/job_01abc/hook-payload
+curl -X POST http://localhost:18080/api/v1/hooks/jellyfin/replay -d '{"job_id":"job_01abc"}'
+curl -X POST http://localhost:18080/api/v1/hooks/reload
 curl -X DELETE http://localhost:18080/api/v1/hooks/jellyfin
 ```
 
@@ -1157,7 +1162,7 @@ The write routes update SQLite (`amdl.db`) directly and apply to the next job ev
 /api/v1/hooks/{name}` creates or changes a webhook entry with the keys of
 [automation.md](automation.md#job-hooks); an omitted field keeps its value, so a client can
 change a hook's events without sending its URL and tokens again. `GET /api/v1/hooks/presets`
-lists the services a webhook can be built for — ntfy, Bark and Telegram notifications, Plex,
+lists the services a webhook can be built for — ntfy, Bark, Telegram, Discord, Slack and Gotify notifications, Plex,
 Jellyfin, Emby and Navidrome library refreshes, a custom request — with the fields each asks for and
 the events a new hook of it runs on. A write with `preset` and `values` has the backend
 build `url`, `method`, `headers` and `body` from them, as each service documents, and
@@ -1166,7 +1171,12 @@ of those four is `400`, and values that do not build (a required field left empt
 `422 invalid_hook`. A write of a raw request clears the preset. `POST
 /api/v1/hooks/{name}/test` sends it once with a sample payload (a finished album titled
 "Test from amdl") and answers `200` with `succeeded` and, when it failed, `error`.
-Command (`exec`) hooks live in `hooks.yaml` and are read-only via the API: writing, deleting or testing one is `409 hook_read_only`, and
+`GET /api/v1/downloads/{job_id}/hook-payload` reconstructs the terminal hook JSON payload for a completed,
+failed, or cancelled job (`409 job_active` while queued/running); `POST /api/v1/hooks/{name}/replay`
+(`{"job_id":"..."}`) sends a saved webhook once with that reconstructed payload and answers `200` with
+`succeeded` / `error`. `POST /api/v1/hooks/reload` atomically re-reads `exec` entries from the server's
+configured `hooks.yaml` path without restarting (`422` leaves previous `exec` entries active).
+Command (`exec`) hooks live in `hooks.yaml` and are read-only via the API: writing, deleting, testing or replaying one is `409 hook_read_only`, and
 a body with a `type` other than `webhook` is `400 invalid_request`. A result that would not
 load is `422 invalid_hook`.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
@@ -60,7 +61,7 @@ type QualityTrack struct {
 	Qualities []QualityOption `json:"qualities"`
 }
 
-// QualityService answers quality queries from the master playlists, without
+// QualityService answers quality queries from HLS and Classic assets, without
 // downloading media.
 type QualityService struct {
 	downloader *Downloader
@@ -143,28 +144,91 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 	return tracks, nil
 }
 
-func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
-	opts := d.enhancedOptions(storefront, song, "")
-	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]hls.AudioVariant, error) {
-		set, err := playback.ResolveEnhancedVariants(ctx, opts)
-		if errors.Is(err, playback.ErrNoEnhancedHLS) {
-			return nil, nil // No source is an empty inventory, not a failed probe.
+// Share I/O across sequential SDK selections for one track, not across
+// attempts: a retry must re-resolve even a previously failed master URL.
+func cachedProbeOptions(ctx context.Context, opts playback.EnhancedSelectOptions) playback.EnhancedSelectOptions {
+	if device := opts.DeviceManifest; device != nil {
+		once := sync.OnceValues(func() (string, error) { return device(ctx) })
+		opts.DeviceManifest = func(context.Context) (string, error) { return once() }
+	}
+	fetch := opts.FetchText
+	masters := make(map[string]func() (string, error), 2)
+	opts.FetchText = func(ctx context.Context, url string) (string, error) {
+		if masters[url] == nil {
+			masters[url] = sync.OnceValues(func() (string, error) { return fetch(ctx, url) })
+		}
+		return masters[url]()
+	}
+	return opts
+}
+
+func probeVariants(ctx context.Context, opts playback.EnhancedSelectOptions) (map[string]hls.AudioVariant, error) {
+	opts = cachedProbeOptions(ctx, opts)
+	set, err := playback.ResolveEnhancedVariants(ctx, opts)
+	if errors.Is(err, playback.ErrNoEnhancedHLS) {
+		return nil, nil // Still probe Classic.
+	}
+	if err != nil {
+		return nil, err
+	}
+	found := make(map[string]hls.AudioVariant)
+	limits := hls.SelectOptions{MaxSampleRate: opts.MaxSampleRate, MaxBitDepth: opts.MaxBitDepth, MaxBitRate: opts.MaxBitRate}
+	for _, spec := range qualitySpecs {
+		if spec.id == "aac-classic" {
+			continue
+		}
+		selected, err := probeVariant(ctx, opts, set, spec.id, limits)
+		if errors.Is(err, hls.ErrCodecNotFound) || errors.Is(err, playback.ErrNoEnhancedHLS) {
+			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		return set.Variants, nil
+		found[spec.id] = selected
+	}
+	return found, nil
+}
+
+func probeVariant(ctx context.Context, opts playback.EnhancedSelectOptions, set *playback.EnhancedVariants, codec string, limits hls.SelectOptions) (hls.AudioVariant, error) {
+	v, err := hls.SelectAudioVariant(set.Variants, codec, limits)
+	if set.Source == "webplayback" {
+		// Legacy HE can succeed after a catalog failure. Resolve AAC against
+		// the cached native sources so that failure still reaches retryValue.
+		if codec == hls.CodecHE {
+			return v, err
+		}
+		if codec != hls.CodecAAC || opts.EnhancedHLS == "" {
+			return hls.AudioVariant{}, hls.ErrCodecNotFound
+		}
+	} else if codec != hls.CodecAAC && codec != hls.CodecHE {
+		return v, err
+	}
+	// A device inventory chosen for Hi-Res ALAC is not necessarily the
+	// preferred AAC source. Ask the download resolver for that codec, or
+	// for a missing AAC/HE rendition, without fetching media playlists.
+	if err == nil && (set.Source == "catalog" || opts.EnhancedHLS == "") {
+		return v, nil
+	}
+	opts.Codec = codec
+	if codec == hls.CodecAAC {
+		opts.WebPlaybackFallback = nil
+	}
+	source, err := playback.ResolveEnhancedVariants(ctx, opts)
+	if err != nil {
+		return hls.AudioVariant{}, err
+	}
+	return hls.SelectAudioVariant(source.Variants, codec, limits)
+}
+
+func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
+	opts := d.enhancedOptions(storefront, song, "")
+	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (map[string]hls.AudioVariant, error) {
+		return probeVariants(ctx, opts)
 	}, nil)
 	if err != nil {
 		return nil, err
 	}
-
 	qualities := make([]QualityOption, 0, len(qualitySpecs))
-	// The endpoint reports every supported enhanced codec, not only the
-	// configured download fallback subset. It inventories the one fetched
-	// master playlist with the same selector downloads use, but intentionally
-	// stops before fetching any concrete media playlist.
-	limits := hls.SelectOptions{MaxSampleRate: opts.MaxSampleRate, MaxBitDepth: opts.MaxBitDepth, MaxBitRate: opts.MaxBitRate}
 	for _, spec := range qualitySpecs {
 		option := QualityOption{ID: spec.id, Label: spec.label, Codec: spec.codec}
 		if spec.id == "aac-classic" {
@@ -175,13 +239,10 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 			qualities = append(qualities, classicOpt)
 			continue
 		}
-		selected, err := hls.SelectAudioVariant(variants, spec.id, limits)
-		if err != nil {
-			if errors.Is(err, hls.ErrCodecNotFound) {
-				qualities = append(qualities, option)
-				continue
-			}
-			return nil, err
+		selected, ok := variants[spec.id]
+		if !ok {
+			qualities = append(qualities, option)
+			continue
 		}
 		option.Available = true
 		option.CodecID = selected.Audio

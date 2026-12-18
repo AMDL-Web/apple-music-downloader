@@ -147,8 +147,7 @@ func (a *App) syncGuideDialog() {
 			a.Sync()
 		}
 	})
-	ui.DialogBase(f.syncGuideOpen, func(back, panel ui.Element) {
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+	a.dialogBase(f.syncGuideOpen, func(_, panel ui.Element) {
 		panel.Key("sync-guide").Style(
 			style.Width(460), style.Padding(padCard), style.Gap(16),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),

@@ -56,6 +56,17 @@ func TestNowPlayingLyricsBoundLayersAndKeepSeekTargets(t *testing.T) {
 		tt.Frame()
 		peak = max(peak, tt.Stats().Layers-before.Layers)
 	}
+	// On slow or coverage-instrumented runners, prepareLyricFaces' per-frame
+	// shaping budget can need extra OnFrame turns after travel reaches 1 to
+	// finish shaping all 160 lines before the lyric pane mounts.
+	for range 120 {
+		if _, ok := tt.Find(lines[83].Text); ok {
+			break
+		}
+		before := tt.Stats()
+		tt.Frame()
+		peak = max(peak, tt.Stats().Layers-before.Layers)
+	}
 	// A 660 DIP pane fits at most eleven single-line rows. Even allowing
 	// for overscan and effects, faraway stanzas must not allocate layers.
 	if peak > 32 {
@@ -425,5 +436,46 @@ func TestNowPlayingLyricTranslationHasStableAnchor(t *testing.T) {
 				t.Fatalf("choice %q frame %d: focus drifted from %.6f to %.6f DIP", choice, frame, top, y)
 			}
 		}
+	}
+}
+
+// Regression test: when prepareLyricFaces hits its per-frame shaping budget on
+// multiple consecutive travel updates, re-running ui.Watch must not orphan or
+// stall the OnFrame pump before all lines finish shaping.
+func TestPrepareLyricFacesResumesPumpAcrossProgressUpdates(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	lines := make([]listening.Line, 20)
+	for i := range lines {
+		lines[i] = listening.Line{Text: fmt.Sprintf("Line %d", i), At: time.Duration(i+1) * time.Second}
+	}
+	var travel *ui.Animated
+	var ready func() bool
+	var faces []lyricFace
+	tt := ui.NewTester(func() {
+		travel = ui.NewAnimated(0, ui.Animation{})
+		faces, ready = prepareLyricFacesWithBudget(ui.Current(), lines, 24, 400, 0, travel, 0)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	}, 440, 440)
+	defer tt.Close()
+
+	for _, progress := range []float32{0, .2, .1, .35, .65, 1} {
+		travel.Jump(progress)
+		tt.Frame()
+	}
+	for range 30 {
+		if ready() {
+			break
+		}
+		tt.Frame()
+	}
+	if !ready() {
+		shaped := 0
+		for _, f := range faces {
+			if f.layout != nil {
+				shaped++
+			}
+		}
+		t.Fatalf("prepareLyricFaces stalled with ready=false (%d/%d lines shaped)", shaped, len(lines))
 	}
 }

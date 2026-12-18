@@ -143,7 +143,7 @@
     },
     "file": {
       "title": "磁盘上的文件",
-      "text": "可配置 `library/` 目录与内置规则，支持 `skip_existing` 及 Plex、Jellyfin、Emby、Navidrome、Telegram、Bark、ntfy。",
+      "text": "可配置 `library/` 目录与内置规则，支持 `skip_existing`、10 套钩子预设（4 大媒体库 + 6 类通知服务）与命令钩子。",
       "note": "已有文件直接校验本地路径，零上游请求跳过。"
     },
     "label": "library/ 下的目录树：艺人文件夹 Mira Solenne 内含 artist.jpg 与专辑文件夹 Glass Weather，专辑文件夹内含按曲目编号的 .m4a 文件与 cover.jpg。",
@@ -199,7 +199,7 @@
     },
     "agents": {
       "tab": "智能体（MCP）",
-      "caption": "`amdl mcp` 通过 stdio 暴露 4 个渐进式工具覆盖全部 70 项能力，并与 OpenAPI REST/SSE 对齐；不含任何登录工具，Apple ID 密码绝不会经过模型。",
+      "caption": "`amdl mcp` 通过 stdio 暴露 4 个渐进式工具覆盖全部 71 项能力，并与 OpenAPI REST/SSE 对齐；不含任何登录工具，Apple ID 密码绝不会经过模型。",
       "doc": "阅读 MCP 文档",
       "label": "对话记录：用户请求以杜比全景声格式下载 Nightjar Coast 的新专辑，代理通过 call_read 与 call_write 依次调用 search_catalog、start_download 与 wait_for_job，随后告知 11 首曲目的保存路径。",
       "chat": {
@@ -208,7 +208,7 @@
         "ask": "帮我下载 Nightjar Coast 的新专辑，要杜比全景声版本。",
         "reply": "已完成下载 Low Tide Signals（2026），全部 11 首杜比全景声曲目已保存至 `/volume1/music/library/Nightjar Coast/Low Tide Signals/`。"
       },
-      "tools": "全部 70 项 MCP 能力",
+      "tools": "全部 71 项 MCP 能力",
       "groups": {
         "catalog": "曲库与音质",
         "jobs": "下载任务",

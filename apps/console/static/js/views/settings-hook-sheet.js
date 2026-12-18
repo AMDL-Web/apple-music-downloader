@@ -6,7 +6,7 @@
 // address and keys again; Replace… points the hook at a service anew.
 
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
-import { HOOK_EVENTS, HOOK_TYPES, entryPreset, freeName, hookWrite, presetGridCols, presetGroups, presetValues, toggleEvent, toggleType } from '../lib/hook-presets.js';
+import { HOOK_EVENTS, HOOK_SYSTEM_EVENTS, HOOK_TYPES, entryPreset, freeName, hookWrite, presetGridCols, presetGroups, presetValues, toggleEvent, toggleType } from '../lib/hook-presets.js';
 import { getHookPresets, putHook } from '../api.js';
 import { Button, ErrorNote, Segmented } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
@@ -57,6 +57,7 @@ export function PresetGrid({ presets, error, onRetry, onPick, disabled, scope = 
 function PresetField({ preset, field, value, onChange }) {
   const id = `hook-${preset.id}-${field.key}`;
   const placeholder = field.placeholder || field.default || '';
+  const [shown, setShown] = useState(false);
   if (Array.isArray(field.choices) && field.choices.length) {
     return html`<div class="form-row">
       <span class="field-label" id=${`${id}-label`}>${field.label}</span>
@@ -75,14 +76,30 @@ function PresetField({ preset, field, value, onChange }) {
   };
   return html`<div class="form-row">
     <label class="field-label" for=${id}>${field.label}</label>
-    ${field.multiline ? html`<textarea ...${common} rows="4"></textarea>` : html`<input ...${common} type=${field.secret ? 'password' : 'text'} />`}
+    ${field.multiline
+      ? html`<textarea ...${common} rows="4"></textarea>`
+      : field.secret
+        ? html`<span class="field-secret">
+            <input ...${common} type=${shown ? 'text' : 'password'} />
+            <${Button}
+              variant="ghost"
+              size="sm"
+              icon=${shown ? 'eye-off' : 'eye'}
+              className="field-secret-toggle"
+              aria-label=${shown ? `Hide ${field.label}` : `Show ${field.label}`}
+              aria-pressed=${String(shown)}
+              aria-controls=${id}
+              onClick=${() => setShown((v) => !v)}
+            />
+          </span>`
+        : html`<input ...${common} type="text" />`}
   </div>`;
 }
 
-function CheckSet({ id, label, options, isOn, onToggle }) {
+function CheckSet({ id, label, options, isOn, onToggle, groupClass }) {
   return html`<div class="form-row">
     <span class="field-label" id=${id}>${label}</span>
-    <div class="check-group" role="group" aria-labelledby=${id}>
+    <div class=${groupClass ? `check-group ${groupClass}` : 'check-group'} role="group" aria-labelledby=${id}>
       ${options.map(
         (o) => html`<label key=${o.id} class="check" data-choice=${o.id}>
           <input type="checkbox" checked=${isOn(o.id)} onChange=${() => onToggle(o.id)} />
@@ -96,8 +113,18 @@ function CheckSet({ id, label, options, isOn, onToggle }) {
 /** `d` showing `preset`'s fields; a new hook also takes its name and events. */
 function choose(d, preset, entries, editing) {
   const next = { ...d, preset, values: presetValues(preset) };
-  if (editing) return next;
-  return { ...next, name: freeName(preset.id, entries), events: [...(preset.events || [])] };
+  if (editing) {
+    if (preset.kind !== 'library') next.debounce = '';
+    else if (!next.debounce) next.debounce = d.savedDebounce || (preset.debounce_seconds ? String(preset.debounce_seconds) : '');
+    return next;
+  }
+  return {
+    ...next,
+    name: freeName(preset.id, entries),
+    events: [...(preset.events || [])],
+    skipEmpty: Boolean(preset.skip_empty),
+    debounce: preset.debounce_seconds ? String(preset.debounce_seconds) : '',
+  };
 }
 
 /**
@@ -108,8 +135,16 @@ function choose(d, preset, entries, editing) {
 export function HookSheet({ entries, editing, preset: startPreset, presets, onSaved, onClose }) {
   const phone = useMedia('(max-width: 639px)');
   const [d, setD] = useState(() => {
-    const base = { name: '', preset: null, values: {}, replace: false, events: [], types: [] };
-    if (editing) return { ...base, events: editing.events || [], types: editing.job_types || [] };
+    const base = { name: '', preset: null, values: {}, replace: false, events: [], types: [], skipEmpty: false, debounce: '', savedDebounce: undefined };
+    if (editing) {
+      return {
+        ...base,
+        events: editing.events || [],
+        types: editing.job_types || [],
+        skipEmpty: Boolean(editing.skip_empty),
+        debounce: editing.debounce_seconds ? String(editing.debounce_seconds) : '',
+      };
+    }
     return startPreset ? choose(base, startPreset, entries, false) : base;
   });
   const [busy, setBusy] = useState(false);
@@ -138,11 +173,19 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
     setErr('');
     setD((x) => choose(x, p, entries, Boolean(editing)));
   };
-  const back = () => set(picking ? { replace: false } : { preset: null });
+  const back = () =>
+    set(
+      picking
+        ? { replace: false, debounce: d.savedDebounce !== undefined ? d.savedDebounce : d.debounce, savedDebounce: undefined }
+        : { preset: null },
+    );
   const close = busy ? undefined : onClose;
+  const p = d.preset;
+  const known = editing && presets.presets ? presets.presets.find((x) => x.id === entryPreset(editing)) : null;
+  const isLibrary = Boolean((p && p.kind === 'library') || (editing && !d.replace && known && known.kind === 'library'));
   const save = async () => {
     if (busy) return;
-    const w = hookWrite({ ...d, editing: editing ? editing.name : '' }, entries);
+    const w = hookWrite({ ...d, editing: editing ? editing.name : '', isLibrary }, entries);
     if (w.error) {
       setErr(w.error);
       return;
@@ -157,10 +200,8 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
     }
   };
 
-  const p = d.preset;
   const title = editing ? editing.name : p ? p.name : 'Add hook';
   const showBack = (p && (!editing || d.replace)) || (picking && d.replace);
-  const known = editing && presets.presets ? presets.presets.find((x) => x.id === entryPreset(editing)) : null;
   const host = editing ? String(editing.origin || '').replace(/^https?:\/\//, '') : '';
   return html`<${Dialog} name="hook" className="sheet sheet-hook" placement=${phone ? 'bottom' : 'center'} labelledBy="hook-sheet-title" onClose=${close}>
     <div class="sheet-head hook-sheet-head">
@@ -181,19 +222,44 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
             ${editing && !d.replace
               ? html`<div class="hook-target">
                   <span class="hook-target-text mono">${known && known.id !== 'custom' ? `${known.name} · ${host}` : host}</span>
-                  <${Button} variant="ghost" size="sm" className="hook-replace" onClick=${() => set({ replace: true, preset: null })}>Replace…</${Button}>
+                  <${Button} variant="ghost" size="sm" className="hook-replace" onClick=${() => set({ replace: true, preset: null, savedDebounce: d.debounce })}>Replace…</${Button}>
                 </div>`
               : (p.fields || []).map(
                   (f) => html`<${PresetField} key=${`${p.id}-${f.key}`} preset=${p} field=${f} value=${d.values[f.key]} onChange=${(v) => set({ values: { ...d.values, [f.key]: v } })} />`,
                 )}
             <${CheckSet} id="hook-events-label" label="Runs when a download" options=${HOOK_EVENTS} isOn=${(id) => d.events.includes(id)} onToggle=${(id) => set({ events: toggleEvent(d.events, id) })} />
+            <${CheckSet} id="hook-system-events-label" label="System alerts" options=${HOOK_SYSTEM_EVENTS} isOn=${(id) => d.events.includes(id)} onToggle=${(id) => set({ events: toggleEvent(d.events, id) })} />
             <${CheckSet}
               id="hook-types-label"
               label="For"
+              groupClass="hook-types-grid"
               options=${[{ id: 'all', label: 'All' }, ...HOOK_TYPES]}
               isOn=${(id) => (id === 'all' ? d.types.length === 0 : d.types.includes(id))}
               onToggle=${(id) => set({ types: toggleType(d.types, id) })}
             />
+            <div class="form-row">
+              <div class="check-group">
+                <label class="check" data-choice="skip-empty">
+                  <input type="checkbox" checked=${Boolean(d.skipEmpty)} onChange=${() => set({ skipEmpty: !d.skipEmpty })} />
+                  <span>Skip empty runs</span>
+                </label>
+              </div>
+            </div>
+            ${isLibrary
+              ? html`<div class="form-row">
+                  <label class="field-label" for="hook-debounce">Debounce (seconds)</label>
+                  <input
+                    id="hook-debounce"
+                    class="field-input mono"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0 (immediate)"
+                    autocomplete="off"
+                    value=${d.debounce}
+                    onInput=${(e) => set({ debounce: e.currentTarget.value })}
+                  />
+                </div>`
+              : null}
             <button type="submit" hidden></button>
           </form>`}
     </div>

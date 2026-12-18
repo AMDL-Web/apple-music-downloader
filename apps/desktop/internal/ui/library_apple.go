@@ -168,10 +168,16 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 		}
 		if !web {
 			// The native list can mount immediately. Fill the atlas a few
-			// labels at a time during the existing transparent part of entry.
+			// labels at a time during the existing transparent part of entry,
+			// starting on the next frame so it never stacks on the mount frame.
 			shown.Set(next)
 			until := c.Now().Add(a.tune.scaleDuration(stageSwitchEnterTransition.Animation.Delay))
+			first := true
 			ui.OnFrame(func(f ui.Frame) bool {
+				if first {
+					first = false
+					return !changed()
+				}
 				if !f.Now.Before(until) || changed() {
 					visible = nil
 					return false
@@ -226,9 +232,13 @@ func (a *App) appleGridStage(stage func() appleStageKey, filter func() string) f
 				return false
 			}
 			if len(pending) > 0 {
-				pending = grid.warm(c, pending, false)
+				// On Wasm, rasterize glyphs alongside shaping in small 1.5ms
+				// slices before revealing large grids (e.g. 4K wide screens) so
+				// first paint never stalls on a burst of Canvas2D getImageData
+				// readbacks and atlas uploads.
+				pending = grid.warm(c, pending, runtime.GOOS == "js")
 				// A small grid can finish in layout on the next frame.
-				if n <= 30 {
+				if n <= 30 && runtime.GOOS != "js" {
 					pending = nil
 				}
 				return true
@@ -263,12 +273,14 @@ type appleLabelGrid struct {
 // Keep the same text, wrapping width and colours as the mounted tile.
 // Limiting work by both time and count also bounds bursts of cache hits.
 func (g appleLabelGrid) warm(c *ui.Context, items []domain.AppleLibraryItem, raster bool) []domain.AppleLibraryItem {
-	budget := 6 * time.Millisecond
+	budget := 1500 * time.Microsecond
+	limit := 8
 	if runtime.GOOS != "js" && raster {
-		budget = 2500 * time.Microsecond
+		budget = 1000 * time.Microsecond
+		limit = 4
 	}
 	start := time.Now()
-	for range min(20, len(items)) {
+	for range min(limit, len(items)) {
 		column := (g.count - len(items)) % g.columns
 		x := g.left + float32(column)*(g.size+tileGap)
 		it := items[0]
@@ -403,7 +415,11 @@ func (a *App) appleList() {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if hidden.Get() || localVideos.Get() {
+		if hidden.Get() || localVideos.Get() || a.sig.screen.Get() != ScreenLibrary {
+			if a.sig.screen.Peek() != ScreenLibrary {
+				f.slideDir = 0
+				f.slideAt = time.Time{}
+			}
 			return
 		}
 		every := store.AppleSyncIdlePollEvery
@@ -745,10 +761,12 @@ func (a *App) appleSyncProgressBanner() {
 		}
 		return lastSnap
 	}
-	ui.Box().Key("apple-sync-banner-wrap").Style(
+	syncWrap := ui.Box().Key("apple-sync-banner-wrap").Style(
 		style.Padding(0, libraryPadX, 10, libraryPadX),
 		a.revealMotion(),
-	).Children(func() {
+	)
+	a.glassSurface(syncWrap)
+	syncWrap.Children(func() {
 		ui.Row().Key("apple-sync-banner").Style(
 			style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
 			style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
@@ -921,49 +939,53 @@ func (a *App) appleFilterField() {
 		}
 	}
 	focused := false
-	box := ui.Row().Key("apple-filter-box").Style(
-		style.Width(210), style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(6),
-		style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
-	)
-	box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+	wrap := ui.Box().Key("apple-filter-wrap").Style(style.Width(210), style.Height(30), style.Radius(radiusControl))
+	wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if focused {
 			p.FocusRing(r, radiusControl)
 		}
 	})
-	box.Children(func() {
-		ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
-		in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
-			Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
-			Label(phFn).FocusRing(false)
-		in.OnChange(func() {
-			f.filter = f.filterSig.Peek()
-		})
-		in.OnFocus(func(on bool) {
-			if focused != on {
-				focused = on
-				box.Repaint()
-			}
-		})
-		ui.Show(func() bool {
-			_ = a.sig.revLibrary.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			_ = a.sig.revLibraryUI.Get()
-			return f.filterSig.Get() != ""
-		}, func() {
-			clr := ui.ButtonBase().Key("apple-filter-clear").Style(
-				style.Width(18), style.Height(18), style.Radius(radiusFull),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)),
-			).Label(locales.LibraryClearFilter())
-			clr.OnClick(func() {
-				f.filter = ""
-				f.filterSig.Set("")
-				a.Sync()
+	wrap.Children(func() {
+		box := ui.Row().Key("apple-filter-box").Style(
+			style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 10, 0, 10), style.Gap(6),
+			style.Radius(radiusControl), style.Background(adaptiveInk.Raise),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line), style.Align(style.Center),
+		)
+		a.glassSurface(box)
+		box.Children(func() {
+			ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
+			in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
+				Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
+				Label(phFn).FocusRing(false)
+			in.OnChange(func() {
+				f.filter = f.filterSig.Peek()
 			})
-			clr.Children(func() {
-				ui.Icon(icCross).Style(style.FontSize(10), style.TextColor(adaptiveInk.Muted))
+			in.OnFocus(func(on bool) {
+				if focused != on {
+					focused = on
+					wrap.Repaint()
+				}
+			})
+			ui.Show(func() bool {
+				_ = a.sig.revLibrary.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revLibraryUI.Get()
+				return f.filterSig.Get() != ""
+			}, func() {
+				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
+					style.Width(18), style.Height(18), style.Radius(radiusFull),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)),
+				).Label(locales.LibraryClearFilter())
+				clr.OnClick(func() {
+					f.filter = ""
+					f.filterSig.Set("")
+					a.Sync()
+				})
+				clr.Children(func() {
+					ui.Icon(icCross).Style(style.FontSize(10), style.TextColor(adaptiveInk.Muted))
+				})
 			})
 		})
 	})
@@ -1023,14 +1045,12 @@ func (a *App) appleSongsFor(acct string, curFilter func() string) {
 				a.appleRow(read)
 			}
 		}).EstimatedRowHeight(appleSongRowHeight)
-		if a.BrowserConsole || runtime.GOOS == "js" {
-			prepareAppleRows(list)
-		}
+		prepareAppleRows(list)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
-		a.noteView(listEl)
+		a.inScreen(ScreenLibrary, func() { a.noteView(listEl) })
 	})
 }
 
@@ -1040,6 +1060,7 @@ const appleSongRowHeight = 58
 // When the width changes, the rows reflow and need the same treatment.
 func prepareAppleRows[T any, K comparable](list *ui.ListElement[T, K]) {
 	prepared := false
+	list.Overscan(0)
 	list.OnWidth(func(float32) {
 		prepared = false
 		list.Overscan(0)
@@ -1075,7 +1096,6 @@ type appleGridRow struct {
 	key   string
 	count int
 	ids   [maxAppleGridCols]string
-	size  float32
 }
 
 // appleGridFor lays the Apple library's albums or playlists for acct and kind
@@ -1085,29 +1105,35 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
 	key := appleListKey(acct, kind)
 	st := a.appleListState(acct, kind)
 
+	colsMemo := ui.NewMemo(func() int {
+		cols := tileColumns(a.pageWidth() - 2*libraryPadX)
+		if cols <= 0 {
+			return 1
+		}
+		if cols > maxAppleGridCols {
+			return maxAppleGridCols
+		}
+		return cols
+	})
+	tileSz := ui.NewMemo(func() float32 {
+		return tileSize(a.pageWidth()-2*libraryPadX, 0)
+	})
+
 	rows := ui.NewMemoFunc(func() []appleGridRow {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revLibraryUI.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
-		width := a.pageWidth() - 2*libraryPadX
-		cols, size := tileColumns(width), tileSize(width, 0)
-		if cols <= 0 {
-			cols = 1
-		}
-		if cols > maxAppleGridCols {
-			cols = maxAppleGridCols
-		}
+		cols := colsMemo.Get()
 		nRows := (len(items) + cols - 1) / cols
 		rows := make([]appleGridRow, 0, nRows)
 		for r := range nRows {
 			slice := items[r*cols : min(len(items), (r+1)*cols)]
 			var row appleGridRow
 			row.count = len(slice)
-			row.size = size
 			var sb strings.Builder
-			fmt.Fprintf(&sb, "%d:%.0f:", cols, size)
+			fmt.Fprintf(&sb, "%d:", cols)
 			for i, it := range slice {
 				row.ids[i] = it.ID
 				sb.WriteString(it.ID)
@@ -1126,7 +1152,7 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
 			ui.Row().Style(style.Padding(0, libraryPadX, appleGridGapY, libraryPadX), style.Gap(tileGap), style.Align(style.Start)).Children(func() {
 				for _, id := range r.ids[:r.count] {
 					if read := a.appleItemReader(id); read != nil {
-						a.appleTile(kind, read, r.size)
+						a.appleTile(kind, read, tileSz.Get)
 					}
 				}
 			})
@@ -1139,7 +1165,7 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string) {
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
-		a.noteView(listEl)
+		a.inScreen(ScreenLibrary, func() { a.noteView(listEl) })
 	})
 }
 
@@ -1194,16 +1220,18 @@ func appleTileMeta(kind string, it domain.AppleLibraryItem) (name, sub string) {
 // cover large, which opens an album's page or a library-only playlist's
 // tracks, its title on up to two lines, its artist or curator, and its one
 // control in the cover's corner (appleControl).
-func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, size float32) {
+func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, size func() float32) {
 	c := ui.Current()
 	it := ui.Untrack(curItem)
 	hover := ui.NewSignal(false)
-	ui.Column().Key(it.ID).Style(style.Width(size), style.Gap(10)).Children(func() {
-		art := ui.Box().Key("art").Style(style.Width(size), style.Height(size))
+	initSize := ui.Untrack(size)
+	sizePx := func() style.Length { return style.Px(size()) }
+	ui.Column().Key(it.ID).Style(style.Width(sizePx), style.Gap(10)).Children(func() {
+		art := ui.Box().Key("art").Style(style.Width(sizePx), style.Height(sizePx))
 		art.OnHover(func(in bool) { hover.Set(in) })
 		art.Children(func() {
 			open := ui.ButtonBase().Key("open").Style(
-				style.Width(size), style.Height(size),
+				style.Width(style.Fill), style.Height(style.Fill),
 				style.Radius(radiusCover),
 				style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -14, Color: style.RGBA(0, 0, 0, 0.5)}),
 				style.Cursor(func() style.CursorShape {
@@ -1231,18 +1259,22 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 					HoldArt:     a.holdArt,
 					ArtKey:      artKey,
 					Placeholder: adaptiveInk.Track,
-					Size:        size,
+					Size:        initSize,
 					Radius:      radiusCover,
 					Color:       1,
 					Border:      coverBorder,
-				}.ShowArtwork(func() (string, int) { return curItem().ArtworkURL, a.tileArtPixels(c, size) })
-				a.flySourceCover(cover, a.appleFrom(kind, it), radiusCover, 1, 0, 0, coverBorder)
+				}.ShowArtwork(func() (string, int) { return curItem().ArtworkURL, a.tileArtPixels(c, size()) }).Style(
+					style.Width(style.Fill), style.Height(style.Fill),
+				)
+				a.inScreen(ScreenLibrary, func() {
+					a.flySourceCover(cover, a.appleFrom(kind, it), radiusCover, 1, 0, 0, coverBorder)
+				})
 				ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 					ui.Box().Style(
 						style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 						style.Align(style.Center), style.Justify(style.Center),
 					).PassThrough(true).Children(func() {
-						ui.Icon(icNote).Style(style.FontSize(size/4), style.TextColor(adaptiveInk.Faint))
+						ui.Icon(icNote).Style(style.FontSize(initSize/4), style.TextColor(adaptiveInk.Faint))
 					})
 				})
 			})
@@ -1252,7 +1284,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 			ui.Text(func() string {
 				name, _ := appleTileMeta(kind, curItem())
 				return name
-			}).Style(appleTileTitle, style.MaxWidth(size))
+			}).Style(appleTileTitle, style.MaxWidth(sizePx))
 			ui.Show(func() bool {
 				_, sub := appleTileMeta(kind, curItem())
 				return sub != ""
@@ -1260,7 +1292,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 				ui.Text(func() string {
 					_, sub := appleTileMeta(kind, curItem())
 					return sub
-				}).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted), style.MaxWidth(size))
+				}).Style(appleTileSubtitle, style.TextColor(adaptiveInk.Muted), style.MaxWidth(sizePx))
 			})
 		})
 	})

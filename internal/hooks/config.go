@@ -34,6 +34,7 @@ const (
 	hookTimeout        = 30 * time.Second
 	maxWebhookTimeout  = 120 * time.Second
 	maxExecTimeout     = 3600 * time.Second
+	maxDebounceSeconds = 120
 	maxAttemptsLimit   = 10
 	maxConcurrent      = 2
 	maxWebhookQueued   = 64
@@ -54,21 +55,29 @@ const (
 // service a webhook was built for, for clients to show; the request is in the
 // other keys. omitempty keeps the entries Editor writes to the keys they set.
 type Entry struct {
-	Name           string            `yaml:"name" json:"name"`
-	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Type           string            `yaml:"type" json:"type"`
-	Preset         string            `yaml:"preset,omitempty" json:"preset,omitempty"`
-	Events         []string          `yaml:"events,flow" json:"events"`
-	JobTypes       []string          `yaml:"job_types,omitempty,flow" json:"job_types,omitempty"`
-	SkipEmpty      bool              `yaml:"skip_empty,omitempty" json:"skip_empty,omitempty"`
-	TimeoutSeconds int               `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
-	URL            string            `yaml:"url,omitempty" json:"url,omitempty"`
-	Method         string            `yaml:"method,omitempty" json:"method,omitempty"`
-	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
-	Body           string            `yaml:"body,omitempty" json:"body,omitempty"`
-	MaxAttempts    int               `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
-	Command        string            `yaml:"command,omitempty" json:"command,omitempty"`
-	Workdir        string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+	Name            string            `yaml:"name" json:"name"`
+	Enabled         *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Type            string            `yaml:"type" json:"type"`
+	Preset          string            `yaml:"preset,omitempty" json:"preset,omitempty"`
+	Events          []string          `yaml:"events,flow" json:"events"`
+	JobTypes        []string          `yaml:"job_types,omitempty,flow" json:"job_types,omitempty"`
+	SkipEmpty       bool              `yaml:"skip_empty,omitempty" json:"skip_empty,omitempty"`
+	DebounceSeconds int               `yaml:"debounce_seconds,omitempty" json:"debounce_seconds,omitempty"`
+	TimeoutSeconds  int               `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	URL             string            `yaml:"url,omitempty" json:"url,omitempty"`
+	Method          string            `yaml:"method,omitempty" json:"method,omitempty"`
+	Headers         map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Body            string            `yaml:"body,omitempty" json:"body,omitempty"`
+	Secret          string            `yaml:"secret,omitempty" json:"secret,omitempty"`
+	MaxAttempts     int               `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
+	Command         string            `yaml:"command,omitempty" json:"command,omitempty"`
+	Workdir         string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+}
+
+// isLibraryPreset reports whether e was built from a library-refresh preset.
+func (e Entry) isLibraryPreset() bool {
+	p, ok := hookpreset.Find(e.Preset)
+	return ok && p.Kind == hookpreset.Library
 }
 
 // Timeout returns the per-attempt timeout for e, defaulting to 30s when unset.
@@ -182,6 +191,52 @@ func LoadConfig(path string) (Config, error) {
 	return ParseConfig(raw)
 }
 
+// ReloadExecFile reads path strictly for live reloading read-only exec hooks.
+// Unlike LoadConfig, a missing or unreadable file is an error so an atomic
+// editor save or temporary path glitch never silently clears active exec hooks.
+// Only exec entries are returned; webhooks and the top-level enabled switch
+// remain authoritative in SQLite.
+func ReloadExecFile(path string) ([]Entry, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, &FileError{Err: fmt.Errorf("no hooks.yaml path configured")}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, &FileError{Err: fmt.Errorf("hooks file not found")}
+		}
+		return nil, &FileError{Err: fmt.Errorf("could not read hooks file")}
+	}
+	cfg, err := ParseConfig(raw)
+	if err != nil {
+		// Avoid echoing raw command lines or header secrets from YAML parse
+		// errors over the HTTP API.
+		return nil, &FileError{Err: sanitizeReloadError(err)}
+	}
+	execEntries, _ := SplitEntries(cfg)
+	return execEntries, nil
+}
+
+func sanitizeReloadError(err error) error {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "removed hooks key(s)") {
+		return err
+	}
+	if strings.HasPrefix(msg, "hooks.entries[") {
+		// Keep only the entry prefix and field name so raw URLs, templates,
+		// or secret values from hooks.yaml are never echoed over HTTP.
+		if idx := strings.Index(msg, "]: "); idx > 0 {
+			prefix := msg[:idx+3]
+			rest := msg[idx+3:]
+			if colon := strings.Index(rest, ":"); colon > 0 && colon < 32 {
+				return fmt.Errorf("%s%s is invalid (check server logs or hooks.yaml)", prefix, strings.TrimSpace(rest[:colon]))
+			}
+			return fmt.Errorf("%sinvalid entry configuration (check server logs or hooks.yaml)", prefix)
+		}
+	}
+	return fmt.Errorf("invalid YAML syntax or unknown field in hooks.yaml")
+}
+
 // ParseConfig decodes and validates the contents of a hooks.yaml.
 func ParseConfig(raw []byte) (Config, error) {
 	cfg := Default()
@@ -231,13 +286,16 @@ func removedKeys(raw []byte) []string {
 	return removed
 }
 
-// allowedEvents are the hook event names, which are the event types of the
-// job lifecycle events that trigger them.
+// allowedEvents are the hook event names: download job lifecycle events plus
+// non-job operational alert events.
 var allowedEvents = map[string]struct{}{
 	string(domain.EventJobQueued):    {},
 	string(domain.EventJobFinished):  {},
 	string(domain.EventJobFailed):    {},
 	string(domain.EventJobCancelled): {},
+	EventAccountAuthFailed:           {},
+	EventLibrarySyncFailed:           {},
+	EventDiskCheckIssues:             {},
 }
 
 var allowedJobTypes = map[string]struct{}{
@@ -270,16 +328,15 @@ func (c Config) validate() error {
 			}
 			if ev == string(domain.EventJobQueued) {
 				hasCreation = true
-			} else {
+			} else if !IsSystemEvent(ev) {
 				hasTerminal = true
 			}
 		}
-		// A single entry firing on both creation and a terminal event would run
-		// twice for the same job, but the hook lifecycle events (and the
+		// A single entry firing on both creation and a terminal job event would
+		// run twice for the same job, but the hook lifecycle events (and the
 		// GET /downloads/{id} snapshot's SummarizeHooks) are keyed by hook name
-		// alone, so the second run's result would overwrite the first's. Keep
-		// one execution per entry per job: split creation and terminal hooks
-		// into separate entries (they may share a URL/command).
+		// alone, so the second run's result would overwrite the first's. System
+		// events are not tied to a job and may combine freely.
 		if hasCreation && hasTerminal {
 			return fmt.Errorf("%s: job_queued (creation) cannot be combined with terminal events in one hook; define a separate entry for each", label)
 		}
@@ -290,6 +347,9 @@ func (c Config) validate() error {
 		}
 		if e.TimeoutSeconds < 0 {
 			return fmt.Errorf("%s: timeout_seconds must be >= 0", label)
+		}
+		if e.DebounceSeconds < 0 || e.DebounceSeconds > maxDebounceSeconds {
+			return fmt.Errorf("%s: debounce_seconds must be between 0 and %d", label, maxDebounceSeconds)
 		}
 		if e.MaxAttempts > maxAttemptsLimit {
 			return fmt.Errorf("%s: max_attempts must be at most %d", label, maxAttemptsLimit)
@@ -313,15 +373,37 @@ func (c Config) validate() error {
 			if e.Method == http.MethodGet && e.Body != "" {
 				return fmt.Errorf("%s: a GET request has no body", label)
 			}
+			if e.Method == http.MethodGet && e.Secret != "" {
+				return fmt.Errorf("%s: secret cannot be used with GET requests", label)
+			}
 			if _, err := bodyTemplate(e.Body); err != nil {
 				return fmt.Errorf("%s: body: %w", label, err)
+			}
+			for hk, hv := range e.Headers {
+				if e.Secret != "" && strings.EqualFold(hk, SignatureHeader) {
+					return fmt.Errorf("%s: header %q is reserved for HMAC signing when secret is set", label, hk)
+				}
+				if hasTemplateBraces(hv) {
+					if _, err := bodyTemplate(hv); err != nil {
+						return fmt.Errorf("%s: header %q has an invalid template", label, hk)
+					}
+				}
 			}
 			if _, ok := hookpreset.Find(e.Preset); e.Preset != "" && !ok {
 				return fmt.Errorf("%s: unknown preset %q", label, e.Preset)
 			}
+			if e.DebounceSeconds > 0 && !e.isLibraryPreset() {
+				return fmt.Errorf("%s: debounce_seconds is supported only for library refresh presets", label)
+			}
 		case typeExec:
 			if time.Duration(e.TimeoutSeconds)*time.Second > maxExecTimeout {
 				return fmt.Errorf("%s: timeout_seconds for exec must be at most %d", label, int(maxExecTimeout/time.Second))
+			}
+			if e.DebounceSeconds > 0 {
+				return fmt.Errorf("%s: debounce_seconds is supported only for library refresh presets", label)
+			}
+			if e.Secret != "" {
+				return fmt.Errorf("%s: secret is for type webhook", label)
 			}
 			if strings.TrimSpace(e.Command) == "" {
 				return fmt.Errorf("%s: command is required for type exec", label)

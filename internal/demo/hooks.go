@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"amdl/internal/client"
@@ -58,7 +59,8 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	preset, newEvents, newSkipEmpty := "", []string(nil), false
+	preset, newEvents, newSkipEmpty, newDebounce := "", []string(nil), false, 0
+	builtSecret := ""
 	if req.Preset != "" {
 		p, ok := hookpreset.Find(req.Preset)
 		if !ok {
@@ -71,7 +73,7 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Method, req.URL, req.Headers = built.Method, built.URL, &built.Headers
-		preset, newEvents, newSkipEmpty = p.ID, p.Events, p.SkipEmpty
+		preset, newEvents, newSkipEmpty, newDebounce, builtSecret = p.ID, p.Events, p.SkipEmpty, p.DebounceSeconds, built.Secret
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -86,12 +88,17 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 	} else {
 		e.Events = newEvents
 		e.SkipEmpty = newSkipEmpty
+		e.DebounceSeconds = newDebounce
 	}
 	switch {
 	case preset != "":
 		e.Preset = preset
+		e.HasSecret = builtSecret != ""
 	case req.URL != "" || req.Method != "" || req.Headers != nil || req.Body != nil:
 		e.Preset = ""
+		if req.URL != "" && req.Secret == nil {
+			e.HasSecret = false
+		}
 	}
 	if req.Enabled != nil {
 		e.Enabled = *req.Enabled
@@ -105,8 +112,14 @@ func (b *Backend) putHook(w http.ResponseWriter, r *http.Request) {
 	if req.SkipEmpty != nil {
 		e.SkipEmpty = *req.SkipEmpty
 	}
+	if req.DebounceSeconds != nil {
+		e.DebounceSeconds = *req.DebounceSeconds
+	}
 	if req.TimeoutSeconds != nil {
 		e.TimeoutSeconds = *req.TimeoutSeconds
+	}
+	if req.Secret != nil {
+		e.HasSecret = *req.Secret != ""
 	}
 	if req.MaxAttempts != nil {
 		e.MaxAttempts = max(1, *req.MaxAttempts)
@@ -184,4 +197,127 @@ func (b *Backend) testHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, client.HookTest{Succeeded: true})
+}
+
+func (b *Backend) reloadHooks(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.invalidate(domain.StateHooks)
+	writeJSON(w, http.StatusOK, b.hooks)
+}
+
+func (b *Backend) jobHookPayload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	b.mu.Lock()
+	j := b.job(id)
+	if j == nil {
+		b.mu.Unlock()
+		writeError(w, http.StatusNotFound, "job_not_found", "no such job")
+		return
+	}
+	snap := j.snapshot()
+	items := append([]domain.JobItem(nil), j.items...)
+	b.mu.Unlock()
+	event := demoHookEvent(snap.Status)
+	if event == "" {
+		writeError(w, http.StatusConflict, "job_active", "job "+id+" has not reached a terminal state")
+		return
+	}
+	outItems := make([]client.HookItemPayload, 0, len(items))
+	for _, it := range items {
+		outItems = append(outItems, client.HookItemPayload{
+			ID:           it.ID,
+			AdamID:       it.AdamID,
+			DurationMS:   it.DurationMS,
+			Title:        it.Title,
+			Artist:       it.Artist,
+			Album:        it.Album,
+			Status:       string(it.Status),
+			Codec:        it.Codec,
+			BitDepth:     it.BitDepth,
+			SampleRate:   it.SampleRate,
+			Bitrate:      it.Bitrate,
+			FileSize:     it.FileSize,
+			LyricsStatus: string(it.LyricsStatus),
+			Slot:         it.Slot,
+			OutputPath:   it.OutputPath,
+			Error:        it.Error,
+		})
+	}
+	writeJSON(w, http.StatusOK, client.HookPayload{
+		Event:     event,
+		Timestamp: b.now().UTC().Format(time.RFC3339),
+		Job: client.HookJobPayload{
+			ID:             snap.ID,
+			Input:          snap.Input,
+			Type:           snap.Type,
+			Storefront:     snap.Storefront,
+			Title:          snap.Title,
+			ArtistName:     snap.ArtistName,
+			Status:         string(snap.Status),
+			TotalItems:     snap.TotalItems,
+			CompletedItems: snap.CompletedItems,
+			SkippedItems:   snap.SkippedItems,
+			FailedItems:    snap.FailedItems,
+			CancelledItems: snap.CancelledItems,
+			Error:          snap.Error,
+			Trigger:        string(snap.Trigger),
+			StartedAt:      snap.StartedAt,
+			FinishedAt:     snap.FinishedAt,
+		},
+		Items: outItems,
+	})
+}
+
+func (b *Backend) replayHook(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var req struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.JobID) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "job_id is required")
+		return
+	}
+	b.mu.Lock()
+	j := b.job(strings.TrimSpace(req.JobID))
+	var status domain.JobStatus
+	if j != nil {
+		status = j.Status
+	}
+	i := slices.IndexFunc(b.hooks.Entries, func(e client.HookEntry) bool { return e.Name == name })
+	var e client.HookEntry
+	if i >= 0 {
+		e = b.hooks.Entries[i]
+	}
+	b.mu.Unlock()
+	if j == nil {
+		writeError(w, http.StatusNotFound, "job_not_found", "no such job")
+		return
+	}
+	if demoHookEvent(status) == "" {
+		writeError(w, http.StatusConflict, "job_active", "job "+req.JobID+" has not reached a terminal state")
+		return
+	}
+	switch {
+	case i < 0:
+		writeError(w, http.StatusNotFound, "hook_not_found", "no hook is named "+name)
+		return
+	case e.Type != "webhook":
+		writeError(w, http.StatusConflict, "hook_read_only", name+" is a command hook; command hooks are edited in hooks.yaml")
+		return
+	}
+	writeJSON(w, http.StatusOK, client.HookTest{Succeeded: true})
+}
+
+func demoHookEvent(s domain.JobStatus) string {
+	switch s {
+	case domain.JobCompleted:
+		return string(domain.EventJobFinished)
+	case domain.JobFailed:
+		return string(domain.EventJobFailed)
+	case domain.JobCancelled:
+		return string(domain.EventJobCancelled)
+	default:
+		return ""
+	}
 }

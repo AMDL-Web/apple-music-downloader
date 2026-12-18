@@ -391,6 +391,7 @@ func (a *App) homeField(width func() float32) {
 			}),
 		)
 		// A click in the field's room around its text puts the caret in.
+		a.glassSurface(box)
 		box.OnClick(func() {
 			a.searchKeyed = false
 			a.syncSearchSel()
@@ -471,9 +472,22 @@ func (a *App) homeField(width func() float32) {
 
 			ui.Effect(func() {
 				_ = a.sig.focusFieldReq.Get()
+				if a.sig.screen.Get() != ScreenHome {
+					return
+				}
 				if a.focusField && a.field != nil && a.field.Valid() {
-					a.focusField = false
-					a.field.Focus()
+					f := a.field
+					f.Focus()
+					if f.Focused() {
+						a.focusField = false
+						return
+					}
+					ui.AfterFrame(func() {
+						if a.focusField && a.Screen == ScreenHome && f.Valid() {
+							a.focusField = false
+							f.Focus()
+						}
+					})
 				}
 			})
 
@@ -520,7 +534,7 @@ func (a *App) homeField(width func() float32) {
 			heightAnim.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 		})
 
-		focusRingWhen(box, radiusCard, func() bool {
+		focusRingWhen(lift, radiusCard, func() bool {
 			return in.Focused()
 		})
 

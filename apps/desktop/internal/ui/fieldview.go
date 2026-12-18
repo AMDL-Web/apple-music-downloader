@@ -1059,12 +1059,11 @@ func (a *App) confirmDialog() {
 			a.Sync()
 		}
 	})
-	ui.DialogBase(e.confirmSig, func(back, panel ui.Element) {
+	a.dialogBase(e.confirmSig, func(_, panel ui.Element) {
 		pc := e.confirm
 		if pc == nil {
 			return
 		}
-		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("confirm").Style(
 			style.Width(460), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),

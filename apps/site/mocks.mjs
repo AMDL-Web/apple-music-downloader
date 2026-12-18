@@ -44,7 +44,7 @@ export const MCP_TOOLS = {
   jobs: ['start_download', 'list_jobs', 'get_job', 'wait_for_job', 'cancel_job', 'retry_job', 'move_job', 'delete_job', 'clear_queue', 'clear_downloads'],
   library: ['list_library', 'list_library_playlists', 'list_library_music_videos', 'get_resource', 'get_library_playlist', 'get_library_music_video', 'get_library_summary', 'download_resource', 'reset_resource', 'pause_resource', 'resume_resource', 'delete_resource', 'check_library', 'get_library_check', 'list_library_pending', 'retry_library_pending', 'delete_library_pending', 'get_library_sync', 'reset_library_sync'],
   apple: ['list_apple_library', 'list_apple_library_playlist_tracks', 'sync_apple_library', 'download_apple_library', 'get_apple_library_status'],
-  system: ['get_status', 'get_stats', 'get_logs', 'list_hooks', 'set_hooks_enabled', 'list_hook_presets', 'set_hook', 'test_hook', 'delete_hook', 'list_rules', 'list_rule_catalog', 'list_rule_samples', 'check_rule', 'import_rules', 'export_rules', 'set_rule', 'delete_rule', 'reorder_rules', 'preview_rules', 'preview_rules_library', 'get_config', 'set_config', 'list_accounts', 'update_account', 'delete_account', 'list_migrations', 'scan_migration', 'run_migration', 'cancel_migration', 'dismiss_migration'],
+  system: ['get_status', 'get_stats', 'get_logs', 'list_hooks', 'set_hooks_enabled', 'list_hook_presets', 'set_hook', 'test_hook', 'get_job_hook_payload', 'replay_hook', 'reload_hooks', 'delete_hook', 'list_rules', 'list_rule_catalog', 'list_rule_samples', 'check_rule', 'import_rules', 'export_rules', 'set_rule', 'delete_rule', 'reorder_rules', 'preview_rules', 'preview_rules_library', 'get_config', 'set_config', 'list_accounts', 'update_account', 'delete_account', 'list_migrations', 'scan_migration', 'run_migration', 'cancel_migration', 'dismiss_migration'],
 };
 
 // The mcpServers entry `amdl cli setup` prints, over eight lines.
@@ -211,7 +211,7 @@ function run([cls, s]) {
 }
 const tline = (runs, sel = false) => (sel ? `<span class="t-sel">${runs.map(run).join('')}</span>` : runs.map(run).join(''));
 
-const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.6.1']];
+const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.6.2']];
 const LOGO3 = [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', '/volume1/music · 1.2 TB free']];
 const logo2 = (tail) => [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '▄▄'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', tail]];
 const COUNTS = [['dim', '  128 saved · '], ['bad', '2 failed']];

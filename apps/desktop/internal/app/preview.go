@@ -124,15 +124,17 @@ type previewTriggerResult struct {
 }
 
 type previewScene struct {
-	ID           string
-	Label        string
-	Description  string
-	WarmupFrames int
-	NeedsSearch  bool
-	NeedsAlbum   bool
-	Init         func(a *App) error
-	WarmupStep   func(a *App, frame int, rec *ui.Recorder) error
-	Trigger      func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
+	ID            string
+	Label         string
+	Description   string
+	WarmupFrames  int
+	NeedsSearch   bool
+	NeedsAlbum    bool
+	ThemeOverride string
+	PresetDefault string
+	Init          func(a *App) error
+	WarmupStep    func(a *App, frame int, rec *ui.Recorder) error
+	Trigger       func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
 }
 
 var previewSceneRegistry = []previewScene{
@@ -320,6 +322,59 @@ var previewSceneRegistry = []previewScene{
 			return previewTriggerResult{Click: pt, HasClick: true}, nil
 		},
 	},
+	{
+		ID:            "banding-home",
+		Label:         "8. 色带门禁 · 首页与搜索栏（壁纸暗态）",
+		Description:   "Static wallpaper-dark Home render auditing sidebar, blurred wallpaper, and translucent search bar",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenHome)
+			return nil
+		},
+	},
+	{
+		ID:            "banding-settings",
+		Label:         "9. 色带门禁 · 设置页玻璃卡片（壁纸暗态）",
+		Description:   "Static wallpaper-dark Settings render auditing translucent settings cards and scroll glass compositing",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenSettings)
+			return nil
+		},
+	},
+	{
+		ID:            "banding-modal",
+		Label:         "10. 色带门禁 · 弹窗黑幕与面板（壁纸暗态）",
+		Description:   "Static wallpaper-dark modal dialog render auditing full-window 45% scrim and translucent dialog card",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenHome)
+			a.view.OpenHookSheet("")
+			return nil
+		},
+	},
+	{
+		ID:            "banding-light",
+		Label:         "11. 色带门禁 · 设置页玻璃卡片（壁纸亮态）",
+		Description:   "Static wallpaper-light Settings render auditing bright translucent cards over blurred artwork",
+		WarmupFrames:  3,
+		ThemeOverride: "light",
+		PresetDefault: "album-glass",
+		Init: func(a *App) error {
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenSettings)
+			return nil
+		},
+	},
 }
 
 func parsePreviewScenes(raw string) ([]previewScene, bool, error) {
@@ -333,6 +388,18 @@ func parsePreviewScenes(raw string) ([]previewScene, bool, error) {
 	if strings.EqualFold(s, "all") {
 		out := make([]previewScene, len(previewSceneRegistry))
 		copy(out, previewSceneRegistry)
+		return out, false, nil
+	}
+	if strings.EqualFold(s, "banding") {
+		var out []previewScene
+		for _, sc := range previewSceneRegistry {
+			if strings.HasPrefix(sc.ID, "banding-") {
+				out = append(out, sc)
+			}
+		}
+		if len(out) == 0 {
+			return nil, false, errors.New("banding scene group resolved to zero scenes")
+		}
 		return out, false, nil
 	}
 	byID := make(map[string]previewScene, len(previewSceneRegistry))
@@ -462,8 +529,8 @@ func (a *App) runPreview() error {
 	if frames == 0 {
 		frames = defaultPreviewFrames
 	}
-	if frames < 2 || frames > 600 {
-		return fmt.Errorf("invalid -preview-frames %d: must be in [2, 600]", frames)
+	if frames < 1 || frames > 600 {
+		return fmt.Errorf("invalid -preview-frames %d: must be in [1, 600]", frames)
 	}
 	trigger := a.opts.PreviewTrigger
 	if trigger < 0 || trigger >= frames {
@@ -528,8 +595,20 @@ func (a *App) runPreview() error {
 	}
 
 	baseTheme := a.view.Theme
+	baseSelection := a.store.Themes.Active
 	for _, sc := range scenes {
+		a.view.CloseHookSheet()
 		a.view.Theme = baseTheme
+		if sc.ThemeOverride != "" {
+			a.view.Theme = sc.ThemeOverride
+		}
+		if strings.TrimSpace(a.opts.PreviewThemePreset) == "" && sc.PresetDefault != "" && (baseSelection.ThemeID == "" || baseSelection.ThemeID == "default") {
+			a.store.SetActiveTheme(themes.Selection{ThemeID: sc.PresetDefault})
+			a.view.SyncStore()
+		} else {
+			a.store.SetActiveTheme(baseSelection)
+			a.view.SyncStore()
+		}
 		a.view.Sync()
 		meta, sceneDir, err := a.recordPreviewScene(sc, outDir, pxW, pxH, fps, frames, trigger, format, renderer)
 		if err != nil {

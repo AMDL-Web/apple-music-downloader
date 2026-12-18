@@ -3,21 +3,26 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
+	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/hookpreset"
 	"amdl/internal/hooks"
 )
 
-// HooksService writes hooks.yaml (hooks.Editor): the master switch and the
-// webhook entries. Command entries are never written or run through it.
+// HooksService manages the hooks master switch, SQLite webhook entries, and
+// explicit reloads of read-only exec entries from hooks.yaml. Command entries
+// are never written or executed through it.
 type HooksService interface {
 	SetEnabled(on bool) (hooks.Listing, error)
 	PutWebhook(name string, p hooks.WebhookPatch) (hooks.ListedEntry, error)
 	Delete(name string) error
 	Test(ctx context.Context, name string) error
+	Replay(ctx context.Context, name string, payload hooks.Payload) error
+	ReloadExec(ctx context.Context) (hooks.Listing, error)
 }
 
 func (s *Server) listHooks(w http.ResponseWriter, r *http.Request) {
@@ -70,19 +75,21 @@ func (s *Server) setHooksEnabled(w http.ResponseWriter, r *http.Request) {
 // the request from internal/hookpreset in place of URL, Method, Headers and
 // Body.
 type hookWrite struct {
-	Preset         *string            `json:"preset"`
-	Values         map[string]string  `json:"values"`
-	Type           *string            `json:"type"`
-	Enabled        *bool              `json:"enabled"`
-	Events         *[]string          `json:"events"`
-	JobTypes       *[]string          `json:"job_types"`
-	SkipEmpty      *bool              `json:"skip_empty"`
-	TimeoutSeconds *int               `json:"timeout_seconds"`
-	MaxAttempts    *int               `json:"max_attempts"`
-	Method         *string            `json:"method"`
-	URL            *string            `json:"url"`
-	Headers        *map[string]string `json:"headers"`
-	Body           *string            `json:"body"`
+	Preset          *string            `json:"preset"`
+	Values          map[string]string  `json:"values"`
+	Type            *string            `json:"type"`
+	Enabled         *bool              `json:"enabled"`
+	Events          *[]string          `json:"events"`
+	JobTypes        *[]string          `json:"job_types"`
+	SkipEmpty       *bool              `json:"skip_empty"`
+	DebounceSeconds *int               `json:"debounce_seconds"`
+	TimeoutSeconds  *int               `json:"timeout_seconds"`
+	MaxAttempts     *int               `json:"max_attempts"`
+	Method          *string            `json:"method"`
+	URL             *string            `json:"url"`
+	Headers         *map[string]string `json:"headers"`
+	Body            *string            `json:"body"`
+	Secret          *string            `json:"secret"`
 }
 
 func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +111,9 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 	}
 	patch := hooks.WebhookPatch{
 		Enabled: req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
-		SkipEmpty: req.SkipEmpty, TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
-		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body,
+		SkipEmpty: req.SkipEmpty, DebounceSeconds: req.DebounceSeconds,
+		TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
+		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body, Secret: req.Secret,
 	}
 	raw := req.Method != nil || req.URL != nil || req.Headers != nil || req.Body != nil
 	switch {
@@ -124,7 +132,12 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.Method, patch.URL, patch.Headers, patch.Body = &built.Method, &built.URL, &built.Headers, &built.Body
-		patch.Preset, patch.NewEvents, patch.NewSkipEmpty = &p.ID, p.Events, p.SkipEmpty
+		patch.Preset, patch.NewEvents, patch.NewSkipEmpty, patch.NewDebounceSeconds = &p.ID, p.Events, p.SkipEmpty, p.DebounceSeconds
+		patch.ClearSecret = true
+		if req.Secret == nil && built.Secret != "" {
+			s := built.Secret
+			patch.Secret = &s
+		}
 	case req.Values != nil:
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "values need a preset")
 		return
@@ -132,6 +145,9 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		// A request written by hand is no preset's any more.
 		none := ""
 		patch.Preset = &none
+		if req.URL != nil && req.Secret == nil {
+			patch.ClearSecret = true
+		}
 	}
 	entry, err := ed.PutWebhook(name, patch)
 	if err != nil {
@@ -180,6 +196,82 @@ func (s *Server) testHook(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": true})
 	}
+}
+
+// getJobHookPayload reconstructs the terminal hook JSON payload for a finished,
+// failed, or cancelled download job.
+func (s *Server) getJobHookPayload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	payload, err := s.manager.BuildHookPayload(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, db.ErrJobNotTerminal) {
+			writeError(w, http.StatusConflict, CodeJobActive, fmt.Sprintf("job %s has not reached a terminal state", id))
+			return
+		}
+		writeJobLookupError(w, id, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+// replayHook sends a saved webhook once using the reconstructed terminal
+// payload of job_id. Command (exec) hooks are refused with 409 hook_read_only.
+func (s *Server) replayHook(w http.ResponseWriter, r *http.Request) {
+	ed, ok := s.hooksEditor(w)
+	if !ok {
+		return
+	}
+	name, ok := hookName(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		JobID string `json:"job_id"`
+	}
+	if !decodeJSONBody(w, r, &req, true) {
+		return
+	}
+	req.JobID = strings.TrimSpace(req.JobID)
+	if req.JobID == "" {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "job_id is required")
+		return
+	}
+	payload, err := s.manager.BuildHookPayload(r.Context(), req.JobID)
+	if err != nil {
+		if errors.Is(err, db.ErrJobNotTerminal) {
+			writeError(w, http.StatusConflict, CodeJobActive, fmt.Sprintf("job %s has not reached a terminal state", req.JobID))
+			return
+		}
+		writeJobLookupError(w, req.JobID, err)
+		return
+	}
+	err = ed.Replay(r.Context(), name, payload)
+	var fileErr *hooks.FileError
+	switch {
+	case errors.Is(err, hooks.ErrNotFound), errors.Is(err, hooks.ErrReadOnly), errors.As(err, &fileErr):
+		writeHookError(w, name, err)
+	case err != nil:
+		writeJSON(w, http.StatusOK, map[string]any{"succeeded": false, "error": err.Error()})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"succeeded": true})
+	}
+}
+
+// reloadHooks reloads read-only exec entries from the server's configured
+// hooks.yaml path without restarting. On validation or I/O error the previous
+// exec hooks remain active.
+func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
+	ed, ok := s.hooksEditor(w)
+	if !ok {
+		return
+	}
+	listing, err := ed.ReloadExec(r.Context())
+	if err != nil {
+		writeHookError(w, "", err)
+		return
+	}
+	s.invalidate(domain.StateHooks)
+	writeJSON(w, http.StatusOK, listing)
 }
 
 func hookName(w http.ResponseWriter, r *http.Request) (string, bool) {

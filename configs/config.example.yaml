@@ -135,9 +135,9 @@ download:
   # they appear first to match the DownloadConfig field order.
   # list enum: alac, aac, aac-classic, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3.
   # - alac: Apple Lossless Audio Codec
-  # - aac: standard Enhanced HLS AAC (falls back to WebPlayback when Enhanced HLS is absent)
+  # - aac: Enhanced HLS AAC only; list aac-classic separately for older releases
   # - aac-classic: Classic non-fragmented AAC (.m4p, up to 256 kbps)
-  # - he: High-Efficiency AAC (HE-AAC)
+  # - he: High-Efficiency AAC (HE-AAC), including legacy WebPlayback variants
   # - xhe: Extended High-Efficiency AAC (xHE-AAC / USAC)
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC

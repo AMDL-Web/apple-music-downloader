@@ -245,6 +245,19 @@ func (a *App) captureScreens(dir string) error {
 			a.view.GoSettings(p)
 		}, 1500*time.Millisecond)
 	}
+	for _, entry := range []struct{ kind, preset string }{{"picker", ""}, {"sheet", "plex"}} {
+		name := "14-settings-hooks-" + entry.kind
+		if !a.shotOnly.match(name) {
+			continue
+		}
+		shot(name, func() {
+			a.view.Theme = a.opts.Theme
+			a.setShotSize(a.shotW, a.shotH)
+			a.view.GoSettings("hooks")
+			a.view.OpenHookSheet(entry.preset)
+		}, 1500*time.Millisecond)
+		a.runShotSetup(a.view.CloseHookSheet)
+	}
 	for _, entry := range []struct{ kind, preset string }{{"sheet", "strip_album_suffix"}, {"picker", ""}, {"import", "_import"}} {
 		name := "14-settings-rules-" + entry.kind
 		if !a.shotOnly.match(name) {
