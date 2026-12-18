@@ -2718,13 +2718,13 @@ paths:
           in: query
           description: >-
             The groups to search; repeat the parameter or separate values with
-            commas. Default all four. Groups are returned in the order songs,
-            albums, playlists, artists whatever the order given.
+            commas. Default all five. Groups are returned in the order songs,
+            albums, playlists, artists, music_videos whatever the order given.
           schema:
             type: array
             items:
               type: string
-              enum: [songs, albums, playlists, artists]
+              enum: [songs, albums, playlists, artists, music-videos]
           style: form
           explode: true
         - $ref: '#/components/parameters/BrowseStorefront'
@@ -3164,6 +3164,58 @@ paths:
       responses:
         '200':
           description: The record, its songs by position (removed ones included) and each one's slots.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordDetail'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/library/music-videos:
+    get:
+      tags: [Library]
+      summary: List music-video records
+      description: As GET /api/v1/library/albums, for catalog music videos.
+      operationId: listLibraryMusicVideos
+      parameters:
+        - $ref: '#/components/parameters/RecordState'
+        - $ref: '#/components/parameters/RecordFlag'
+        - $ref: '#/components/parameters/RecordSource'
+        - $ref: '#/components/parameters/RecordQuery'
+        - $ref: '#/components/parameters/RecordSort'
+        - $ref: '#/components/parameters/RecordLimit'
+        - $ref: '#/components/parameters/BrowseOffset'
+      responses:
+        '200':
+          description: One page of music-video records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MusicVideoResource'
+                  total: {type: integer, description: Records that match the filters.}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/library/music-videos/{id}:
+    get:
+      tags: [Library]
+      summary: Get a music-video record with its file slot
+      operationId: getLibraryMusicVideo
+      parameters:
+        - $ref: '#/components/parameters/RecordID'
+      responses:
+        '200':
+          description: The music-video record and its file slot.
           content:
             application/json:
               schema:
@@ -3614,12 +3666,12 @@ paths:
           in: query
           description: >-
             Filter by job type; repeat the parameter or separate values with commas.
-            Allowed values: song, album, playlist, artist, station.
+            Allowed values: song, album, playlist, artist, station, music-video.
           schema:
             type: array
             items:
               type: string
-              enum: [song, album, playlist, artist, station]
+              enum: [song, album, playlist, artist, station, music-video]
           style: form
           explode: true
         - name: resource_kind
@@ -3631,7 +3683,7 @@ paths:
             them beside the records.
           schema:
             type: string
-            enum: [album, playlist, none]
+            enum: [album, playlist, music-video, none]
         - name: resource_id
           in: query
           description: Only runs of the record with this catalog id.
@@ -4318,10 +4370,10 @@ components:
       name: kind
       in: path
       required: true
-      description: albums or playlists; another value answers 404 resource_not_found.
+      description: albums, playlists or music-videos; another value answers 404 resource_not_found.
       schema:
         type: string
-        enum: [albums, playlists]
+        enum: [albums, playlists, music-videos]
     RecordID:
       name: id
       in: path
@@ -8342,7 +8394,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [album, playlist]
+          enum: [album, playlist, music-video]
         id:
           type: string
           description: The catalog id, without a storefront.
@@ -8379,7 +8431,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [album, playlist]
+          enum: [album, playlist, music-video]
         id: {type: string}
         state:
           $ref: '#/components/schemas/RecordState'
@@ -8541,6 +8593,48 @@ components:
               type: string
               format: date-time
               description: As the album record's.
+    MusicVideoResource:
+      description: A catalog music-video record.
+      allOf:
+        - $ref: '#/components/schemas/RecordRollup'
+        - type: object
+          required: [id, name, artist_name, artwork, catalog_state, paused, priority, added_at, updated_at, activity_at]
+          properties:
+            id: {type: string}
+            name: {type: string}
+            artist_name: {type: string}
+            artist_id: {type: string}
+            artist_url: {type: string}
+            album_name: {type: string}
+            album_id: {type: string}
+            release_date: {type: string}
+            genre: {type: string}
+            duration_ms: {type: integer}
+            isrc: {type: string}
+            content_rating: {type: string}
+            artwork:
+              $ref: '#/components/schemas/Artwork'
+            resolved_at: {type: string, format: date-time}
+            storefront_read: {type: string}
+            pinned_storefront:
+              type: string
+              description: As the album record's.
+            catalog_state:
+              type: string
+              enum: [ok, not_in_storefront, gone]
+            paused: {type: boolean}
+            priority: {type: integer, enum: [1, 2]}
+            overrides:
+              $ref: '#/components/schemas/DownloadOverrides'
+            added_at: {type: string, format: date-time}
+            refreshed_at: {type: string, format: date-time}
+            completed_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
+            active_job_id: {type: string}
+            activity_at:
+              type: string
+              format: date-time
+              description: As the album record's.
     FileSlot:
       type: object
       required: [slot, audio_state, failures]
@@ -8576,9 +8670,12 @@ components:
     RecordTrack:
       type: object
       required: [song_id, name, has_lyrics, wanted, availability, files]
-      description: A track of an album record, or a song of a playlist record (position, album_name, removed_at).
+      description: A track of an album record, a song of a playlist record (position, album_name, removed_at), or the single item of a music-video record.
       properties:
         song_id: {type: string}
+        kind:
+          type: string
+          enum: [song, music-video]
         disc_number: {type: integer}
         track_number: {type: integer}
         song_number: {type: integer, description: "The {SongNumber} its file is named with."}
@@ -8599,13 +8696,14 @@ components:
             $ref: '#/components/schemas/FileSlot'
     RecordDetail:
       description: >-
-        A record (AlbumResource or PlaylistResource fields) with why it exists,
-        whether it is in the Apple library, when a check last covered it, and
-        its tracks.
+        A record (AlbumResource, PlaylistResource or MusicVideoResource fields)
+        with why it exists, whether it is in the Apple library, when a check
+        last covered it, and its tracks.
       allOf:
         - oneOf:
             - $ref: '#/components/schemas/AlbumResource'
             - $ref: '#/components/schemas/PlaylistResource'
+            - $ref: '#/components/schemas/MusicVideoResource'
         - type: object
           required: [sources, tracks]
           properties:
@@ -8684,11 +8782,13 @@ components:
             store error).
     LibrarySummary:
       type: object
-      required: [albums, playlists, pending, check]
+      required: [albums, playlists, music_videos, pending, check]
       properties:
         albums:
           $ref: '#/components/schemas/RecordCounts'
         playlists:
+          $ref: '#/components/schemas/RecordCounts'
+        music_videos:
           $ref: '#/components/schemas/RecordCounts'
         pending:
           type: object
@@ -8819,8 +8919,8 @@ components:
           description: With audio, only slots in these states; by default the states the filter's flags name.
         kind:
           type: string
-          enum: [albums, playlists]
-          description: Only records of this kind; both when absent.
+          enum: [albums, playlists, music-videos]
+          description: Only records of this kind; all when absent.
         filter:
           type: object
           additionalProperties: false
@@ -8846,7 +8946,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [albums, playlists]
+          enum: [albums, playlists, music-videos]
           description: With id, check one record.
         id:
           type: string
@@ -9416,7 +9516,7 @@ components:
           description: Present only for download_deleted; the id of the deleted job.
         resource_kind:
           type: string
-          enum: [album, playlist]
+          enum: [album, playlist, music-video]
           description: Present only for resource_updated and resource_deleted.
         resource_id:
           type: string
@@ -9426,6 +9526,7 @@ components:
           oneOf:
             - $ref: '#/components/schemas/AlbumResource'
             - $ref: '#/components/schemas/PlaylistResource'
+            - $ref: '#/components/schemas/MusicVideoResource'
         check:
           $ref: '#/components/schemas/CheckRun'
           description: Present only for check_updated.

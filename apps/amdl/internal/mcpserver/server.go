@@ -654,19 +654,20 @@ var (
 
 var customSchemas = map[string]map[string]any{
 	"start_download": obj(map[string]any{
-		"urls":            withDescription(strs, "Apple Music links: songs, albums, playlists, stations, artists or music videos, such as the url of a search hit."),
-		"include":         withDescription(map[string]any{"type": "string", "enum": []string{"all", "albums", "singles", "live", "compilations", "appears_on", "raw"}}, "For an artist link, which Apple Music shelf to download: all (default, the four primary shelves excluding appears_on), albums, singles, live, compilations, appears_on, or raw (Apple's unfiltered /artists/{id}/albums list including alternate editions and guest credits)."),
-		"codec_priority":  withDescription(strs, "Codec order for this download, such as [\"alac\",\"aac\"]; omit for the server's setting."),
-		"codec_fallback":  withDescription(toggle, "Fall back to the next codec when one is unavailable; omit for the server's setting."),
-		"max_sample_rate": map[string]any{"type": "integer", "description": "Highest ALAC sample rate in Hz."},
-		"max_bit_depth":   map[string]any{"type": "integer", "description": "Highest ALAC bit depth."},
+		"urls":                withDescription(strs, "Apple Music links: songs, albums, playlists, stations, artists or music videos, such as the url of a search hit."),
+		"include":             withDescription(map[string]any{"type": "string", "enum": []string{"all", "albums", "singles", "live", "compilations", "appears_on", "raw"}}, "For an artist link, which Apple Music shelf to download: all (default, the four primary shelves excluding appears_on), albums, singles, live, compilations, appears_on, or raw (Apple's unfiltered /artists/{id}/albums list including alternate editions and guest credits)."),
+		"codec_priority":      withDescription(strs, "Codec order for this download, such as [\"alac\",\"aac\"]; omit for the server's setting."),
+		"codec_fallback":      withDescription(toggle, "Fall back to the next codec when one is unavailable; omit for the server's setting."),
+		"max_sample_rate":     map[string]any{"type": "integer", "description": "Highest ALAC sample rate in Hz."},
+		"max_bit_depth":       map[string]any{"type": "integer", "description": "Highest ALAC bit depth."},
+		"music_video_quality": withDescription(map[string]any{"type": "string", "enum": []string{"best", "1080p", "720p", "480p", "sd"}}, "Preferred music video quality tier (best, 1080p, 720p, 480p, sd); omit for the server's setting."),
 	}, "urls"),
 	"delete_job": obj(map[string]any{
 		"job_id": withDescription(str, "The finished job to delete; a record's run deletes its record."),
 	}, "job_id"),
 	"list_jobs": obj(map[string]any{
 		"status": withDescription(strs, "Job statuses to keep: queued, running, completed, failed, cancelled."),
-		"type":   withDescription(strs, "Job types to keep: song, album, playlist, artist, station."),
+		"type":   withDescription(strs, "Job types to keep: song, album, playlist, artist, station, music-video."),
 		"q":      withDescription(str, "Text to find in the title, artist name or link."),
 		"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Jobs per page, default 50."},
 		"offset": map[string]any{"type": "integer", "minimum": 0, "description": "Jobs to skip, default 0; pass offset plus the rows returned to read the next page."},
@@ -833,6 +834,9 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 	}
 	if v := intArg(args, "max_bit_depth", 0); v > 0 {
 		overrides["alac_max_bit_depth"] = v
+	}
+	if v, _ := args["music_video_quality"].(string); v != "" {
+		overrides["music_video_quality"] = v
 	}
 	body := map[string]any{"urls": urls}
 	if len(overrides) > 0 {

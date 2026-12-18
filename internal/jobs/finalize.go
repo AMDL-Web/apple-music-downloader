@@ -494,6 +494,12 @@ func (m *Manager) hookRun(ctx context.Context, job domain.Job, items []domain.Jo
 			return run
 		}
 		res.Name, rollup, run.WantedAll = p.Name, p.Rollup, true
+	case domain.ResourceMusicVideo:
+		mv, err := m.store.GetMusicVideo(ctx, job.ResourceID)
+		if err != nil {
+			return run
+		}
+		res.Name, rollup, run.WantedAll = mv.Name, mv.Rollup, true
 	default:
 		return run
 	}

@@ -583,6 +583,33 @@ func (m *Manager) recordStatus(ctx context.Context, kind domain.ResourceKind, id
 			}
 		}
 		return st, nil
+	case domain.ResourceMusicVideo:
+		mv, err := m.store.GetMusicVideo(ctx, id)
+		if err != nil {
+			return recordStatus{}, err
+		}
+		st := recordStatus{
+			paused: mv.Paused, state: mv.State, wantedAll: true, resolved: mv.ResolvedAt != nil,
+			catalog: mv.CatalogState, priority: mv.Priority, overrides: mv.Overrides, pin: mv.PinnedStorefront,
+			storefrontRead: mv.StorefrontRead,
+		}
+		if mv.Name != "" || mv.Artwork.URL != "" {
+			st.preview = &db.JobPreviewMetadata{
+				Storefront:    mv.StorefrontRead,
+				Title:         mv.Name,
+				ArtworkURL:    mv.Artwork.URL,
+				ArtistName:    mv.ArtistName,
+				ArtistID:      mv.ArtistID,
+				ArtistURL:     mv.ArtistURL,
+				AlbumName:     mv.AlbumName,
+				ReleaseDate:   mv.ReleaseDate,
+				Genre:         mv.Genre,
+				DurationMS:    mv.DurationMS,
+				ContentRating: mv.ContentRating,
+				ArtworkColors: mv.Artwork.Colors,
+			}
+		}
+		return st, nil
 	}
 	return recordStatus{}, fmt.Errorf("unknown record kind %q", kind)
 }

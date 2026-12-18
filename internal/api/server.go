@@ -308,6 +308,8 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/library/albums/{id}", s.getLibraryRecord(domain.ResourceAlbum)},
 		{http.MethodGet, "/api/v1/library/playlists", s.listLibrary(domain.ResourcePlaylist)},
 		{http.MethodGet, "/api/v1/library/playlists/{id}", s.getLibraryRecord(domain.ResourcePlaylist)},
+		{http.MethodGet, "/api/v1/library/music-videos", s.listLibrary(domain.ResourceMusicVideo)},
+		{http.MethodGet, "/api/v1/library/music-videos/{id}", s.getLibraryRecord(domain.ResourceMusicVideo)},
 		{http.MethodPost, "/api/v1/library/add", h(s.addToLibrary)},
 		{http.MethodPost, "/api/v1/library/reset", h(s.resetLibrary)},
 		{http.MethodGet, "/api/v1/library/check", h(s.getCheck)},
