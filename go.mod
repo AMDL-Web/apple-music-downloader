@@ -15,7 +15,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/egoist/mygo v1.0.0-beta.14.0.20261217210912-aed1cf3389ab
+	github.com/egoist/mygo v1.0.0-beta.14.0.20261218044726-72fcc91dc7ce
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/ncruces/go-sqlite3 v0.39.0
@@ -74,4 +74,4 @@ require (
 
 tool github.com/egoist/mygo/cmd/mygo
 
-replace github.com/egoist/mygo => github.com/LYJW131/mygo v0.0.0-20261217225754-7ea5f7e130a3
+replace github.com/egoist/mygo => github.com/LYJW131/mygo v0.0.0-20261218054222-c349204c670f
