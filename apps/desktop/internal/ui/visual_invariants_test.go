@@ -492,21 +492,17 @@ func TestVisualInvariantsScreensGeometryAndPixelVisibility(t *testing.T) {
 			tt.SetReduceMotion(true)
 			tt.SetDark(theme == "dark")
 			tt.Frame()
-			select {
-			case fn := <-artPost:
-				fn()
-			case <-time.After(2 * time.Second):
-				t.Fatalf("%s: fake artwork did not load", theme)
-			}
-			for {
+			// The same template is requested at more than one size. A
+			// thumbnail finishing first says nothing about the hero yet.
+			deadline := time.After(2 * time.Second)
+			for a.Art.Peek(job.ArtworkURL, 2*heroCover) == nil {
 				select {
 				case fn := <-artPost:
 					fn()
-				default:
-					goto drained
+				case <-deadline:
+					t.Fatalf("%s: hero artwork did not load", theme)
 				}
 			}
-		drained:
 			// Trigger cover repaint through the production non-Sync frame path.
 			tt.Advance(250 * time.Millisecond)
 			tt.Frame()
