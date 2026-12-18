@@ -56,6 +56,7 @@ func (b browserRangeSource) ReadRange(ctx context.Context, offset, length int64)
 }
 
 type webVideoPlayer struct {
+	seq        uint64
 	ctx        context.Context
 	cancel     context.CancelFunc
 	track      listening.Track
@@ -681,7 +682,29 @@ func (a *App) closeWebVideo(s *webSession) {
 }
 
 func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality string, resumePos time.Duration, autoplay bool) {
-	a.closeWebVideo(s)
+	sameTrack := s.video != nil && s.video.track.ID == track.ID && quality != ""
+	var prevQuality string
+	if sameTrack {
+		if s.trackCancel != nil {
+			s.trackCancel()
+			s.trackCancel = nil
+		}
+		if s.video.mse != nil {
+			s.video.mse.close()
+			s.video.mse = nil
+		}
+		if s.video.vp != nil {
+			s.video.vp.Pause()
+		}
+		s.video.pendingPos = resumePos
+		s.video.seekDone = false
+		if a.view != nil && a.view.Player != nil {
+			prevQuality = a.view.Player.VideoQuality.Peek()
+			a.view.Player.VideoQuality.Set(quality)
+		}
+	} else {
+		a.closeWebVideo(s)
+	}
 	c := a.store.Client()
 	if c == nil {
 		s.loading = false
@@ -714,6 +737,9 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 			a.postNoSync(func() {
 				if a.player.session != s || s.trackSeq != seq || a.quitting {
 					return
+				}
+				if sameTrack && prevQuality != "" && a.view != nil && a.view.Player != nil {
+					a.view.Player.VideoQuality.Set(prevQuality)
 				}
 				s.loading = false
 				s.playing = false
@@ -777,6 +803,7 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 				return
 			}
 			wvp := &webVideoPlayer{
+				seq:        seq,
 				ctx:        vctx,
 				cancel:     vcancel,
 				track:      track,
@@ -835,17 +862,21 @@ func (a *App) startWebVideoTrack(s *webSession, track listening.Track, quality s
 				vp.Pause()
 			}
 			wvp.vp = vp
+			oldVideo := s.video
 			s.video = wvp
 			a.view.Player.Video.Set(vp)
 			a.view.Player.VideoQuality.Set(res.Quality)
 			a.view.Player.VideoQualities.Set(res.Available)
+			if oldVideo != nil {
+				oldVideo.close()
+			}
 			a.pollWebVideo(s)
 		})
 	}()
 }
 
 func (a *App) pollWebVideo(s *webSession) {
-	if s == nil || s.video == nil || s.video.vp == nil {
+	if s == nil || s.video == nil || s.video.vp == nil || s.video.seq != s.trackSeq {
 		return
 	}
 	wvp := s.video

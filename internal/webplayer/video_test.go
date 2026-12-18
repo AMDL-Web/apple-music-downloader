@@ -53,3 +53,26 @@ func TestResolveVideoValidationAndPreviewFallback(t *testing.T) {
 		t.Fatalf("explicit 1080p missing classic err = %v (status=%d), want 406", err, StatusCode(err))
 	}
 }
+
+func TestClassicVideoQualityTierDeduplicatesSDTo480p(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		flavor string
+		want   string
+	}{
+		{"1080p", "1080p"},
+		{"hdmv", "720p"},
+		{"720p", "720p"},
+		{"480p", "480p"},
+		{"sdmv", "480p"},
+		{"sd", "480p"},
+	} {
+		if got := classicVideoQualityTier(tc.flavor); got != tc.want {
+			t.Errorf("classicVideoQualityTier(%q) = %q, want %q", tc.flavor, got, tc.want)
+		}
+	}
+	if got := normalizeVideoQuality("sd"); got != "480p" {
+		t.Errorf("normalizeVideoQuality(sd) = %q, want 480p", got)
+	}
+}

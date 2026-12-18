@@ -22,10 +22,8 @@ func videoQualityBadgeLabel(q string) string {
 		return "1080p"
 	case "720p", "hdmv":
 		return "720p"
-	case "480p":
+	case "480p", "sd", "sdmv":
 		return "480p"
-	case "sd", "sdmv":
-		return "SD"
 	case "local":
 		return locales.PlayerLocal()
 	case "preview":
@@ -230,7 +228,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 							}
 							qualityOpen.Set(!qualityOpen.Peek())
 						}).Style(
-							s.Height(28), s.Padding(0, 9, 0, 9), s.Radius(14),
+							s.MinWidth(54), s.Height(28), s.Padding(0, 9, 0, 9), s.Radius(14),
 							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 							s.Background(deckWhite.Alpha(0.08)),
 							s.Hover(s.Background(deckWhite.Alpha(0.16))),
@@ -248,17 +246,16 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 						p.togglePane(queuePane)
 					})
 
-					ui.Show(func() bool { return p.Video.Get() != nil }, func() {
-						pipActive := func() bool {
-							vp := p.Video.Get()
-							return vp != nil && vp.IsPictureInPictureActive().Get()
+					pipActive := func() bool {
+						vp := p.Video.Get()
+						return vp != nil && vp.IsPictureInPictureActive().Get()
+					}
+					pipDisabled := func() bool { return p.Video.Get() == nil }
+					deckTool("pip", locales.PlayerPiP(), icPiP, pipActive, func() {
+						if vp := p.Video.Peek(); vp != nil {
+							vp.TogglePictureInPicture()
 						}
-						deckTool("pip", locales.PlayerPiP(), icPiP, pipActive, func() {
-							if vp := p.Video.Peek(); vp != nil {
-								vp.TogglePictureInPicture()
-							}
-						})
-					})
+					}).Disabled(pipDisabled).Style(s.When(pipDisabled, s.Opacity(.35)))
 
 					fsActive := func() bool { return p.Fullscreen != nil && p.Fullscreen.Get() }
 					fsLabel := func() string {

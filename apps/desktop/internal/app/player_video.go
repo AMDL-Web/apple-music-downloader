@@ -176,7 +176,17 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 }
 
 func (a *App) startVideoTrack(mq *mixedQueue, track listening.Track, displayIndex int, quality string, resumePos time.Duration) {
-	a.stopVideoSessionOnly()
+	sameTrack := a.player.video != nil && a.player.video.track.ID == track.ID && quality != ""
+	if sameTrack {
+		a.player.video.close()
+		a.player.video = nil
+		if a.view != nil && a.view.Player != nil {
+			a.view.Player.Video.Set(nil)
+			a.view.Player.VideoQuality.Set(quality)
+		}
+	} else {
+		a.stopVideoSessionOnly()
+	}
 	lib := a.player.library
 	if lib == nil || a.view == nil || a.view.Player == nil {
 		return

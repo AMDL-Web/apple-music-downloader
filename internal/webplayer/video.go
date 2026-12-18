@@ -20,10 +20,8 @@ func normalizeVideoQuality(raw string) string {
 		return "1080p"
 	case "720p", "720", "hdmv", "hd":
 		return "720p"
-	case "480p", "480":
+	case "480p", "480", "sd", "sdmv":
 		return "480p"
-	case "sd", "sdmv":
-		return "sd"
 	default:
 		return "best"
 	}
@@ -35,10 +33,8 @@ func classicVideoQualityTier(flavor string) string {
 		return "1080p"
 	case "hdmv", "720p":
 		return "720p"
-	case "480p":
+	case "480p", "sdmv", "sd":
 		return "480p"
-	case "sdmv", "sd":
-		return "sd"
 	default:
 		return strings.ToLower(strings.TrimSpace(flavor))
 	}
