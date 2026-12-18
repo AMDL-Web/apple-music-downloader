@@ -150,35 +150,14 @@ func (d *Downloader) recordMVDownload(ctx context.Context, adamID string, cred d
 }
 
 func compatibleDevicesForVariant(devs []drm.LoadedDevice, v hls.VideoVariant, pl hls.EncryptedMediaPlaylist) []drm.LoadedDevice {
-	needHW := v.RequiresHardwareDRM()
 	out := make([]drm.LoadedDevice, 0, len(devs))
 	for _, dev := range devs {
-		switch dev.Credential.Kind {
-		case drm.KindPlayReady:
-			if _, ok := pl.KeyFor(hls.PlayReadyKeyFormat); !ok {
-				continue
-			}
-			if needHW {
-				if dev.Credential.MaxQuality != drm.Quality2160p {
-					continue
-				}
-				if !v.AllowsPlayReadySL3000() && v.AllowsWidevineHardware() {
-					continue
-				}
-			}
-			out = append(out, dev)
-		case drm.KindWidevine:
-			if _, ok := pl.KeyFor(hls.WidevineKeyFormat); !ok {
-				continue
-			}
-			if needHW {
-				if dev.Credential.MaxQuality != drm.Quality2160p {
-					continue
-				}
-				if !v.AllowsWidevineHardware() && v.AllowsPlayReadySL3000() {
-					continue
-				}
-			}
+		format := dev.Credential.Kind.KeyFormat()
+		can4K := dev.Credential.MaxQuality == drm.Quality2160p
+		if !can4K && v.EffectiveHeight() > 1080 {
+			continue
+		}
+		if _, ok := pl.KeyFor(format); ok && v.AllowsDRM(format, can4K) {
 			out = append(out, dev)
 		}
 	}
@@ -505,297 +484,262 @@ func (d *Downloader) activeDRMDevices() ([]drm.LoadedDevice, drm.Capabilities) {
 	return devs, drm.ComputeCapabilities(creds)
 }
 
-// tryHLSMusicVideo attempts to resolve, decrypt, interleave-mux, tag, and
-// atomically commit a music video via HLS + Multi-DRM (PlayReady / Widevine)
-// inside the unified trackRun pipeline.
-//
-// Returns (true, "", nil) when the track completed or adopted an existing file,
-// (true, "", err) on a hard/terminal error (context cancel, account fatal, path
-// collision), or (false, requestedTier, err) when HLS could not satisfy the
-// track and the caller should gracefully fall back to built-in Classic .m4v.
-func (r *trackRun) tryHLSMusicVideo(ctx context.Context, set publishStage) (handled bool, requestedTier string, fallbackErr error) {
-	d, item := r.d, &r.item
+type hlsVideoSource struct {
+	master  *hls.MasterPlaylist
+	devices []drm.LoadedDevice
+}
+
+func (r *trackRun) hlsVideoCandidates(ctx context.Context, set publishStage) (hlsVideoSource, []musicVideoCandidate, error) {
+	d := r.d
 	devs, caps := d.activeDRMDevices()
 	if !caps.HasEnabled {
-		return false, "", nil
+		return hlsVideoSource{}, nil, nil
 	}
-
 	set(domain.ItemResolving, "Selecting HLS music video stream", nil)
-	selectStart := time.Now()
+	start := time.Now()
+	master, ordered, err := d.mvMaster(amcore.WithRegion(ctx, r.target.storefront), r.song.ID, d.cfg.Download, caps)
+	r.timings.selectStream += time.Since(start)
+	if err != nil {
+		return hlsVideoSource{}, nil, err
+	}
+	candidates := make([]musicVideoCandidate, 0, len(ordered))
+	for i := range ordered {
+		v := &ordered[i]
+		candidates = append(candidates, musicVideoCandidate{variant: v, qualityLabel: hlsVideoTierLabel(v.EffectiveHeight())})
+	}
+	return hlsVideoSource{master, devs}, candidates, nil
+}
+
+// tryHLSVariant returns handled on completion, adoption or a terminal error.
+// Otherwise the caller continues with the next candidate across both sources.
+func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source hlsVideoSource, variant hls.VideoVariant, requestedTier, prevTier string, lastErr error) (handled bool, err error) {
+	d, item := r.d, &r.item
 	liveCtx := amcore.WithRegion(ctx, r.target.storefront)
 	hc := d.hlsHTTPClient()
-	master, ordered, err := d.mvMaster(liveCtx, r.song.ID, d.cfg.Download, caps)
-	r.timings.selectStream += time.Since(selectStart)
+	tier := hlsVideoTierLabel(variant.EffectiveHeight())
+	outCodec := hlsVideoCodecLabel(variant.Codecs)
+
+	pair, err := d.mvRenditions(liveCtx, r.song.ID, source.master, variant, source.devices, d.cfg.Download.MusicVideoAudio)
 	if err != nil {
-		return ctx.Err() != nil || isAccountFatalError(err), "", err
+		if ctx.Err() != nil || isAccountFatalError(err) {
+			return true, err
+		}
+		return false, err
 	}
-	requestedTier = hlsVideoTierLabel(ordered[0].EffectiveHeight())
-	var lastErr error
-	var prevTier string
+	videoPL, videoKey, usedDev := pair.video, pair.videoKey, pair.device
+	audioRend, audioPL, audioKey := pair.rendition, pair.audio, pair.audioKey
+	qualityLabel := hlsMusicVideoQualityLabel(variant, audioRend)
+	item.Codec = outCodec
+	item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, variant.Bandwidth
+	item.ALACDamage = nil
+	item.CodecFallback = nil
+	item.Progress.ResetForAttempt()
 
-	for i, variant := range ordered {
-		if err := ctx.Err(); err != nil {
-			return true, requestedTier, err
-		}
-		tier := hlsVideoTierLabel(variant.EffectiveHeight())
-		outCodec := hlsVideoCodecLabel(variant.Codecs)
+	pendingFallback := r.videoFallback(ctx, requestedTier, prevTier, tier, lastErr)
 
-		pair, err := d.mvRenditions(liveCtx, r.song.ID, master, variant, devs, d.cfg.Download.MusicVideoAudio)
-		if err != nil {
-			if ctx.Err() != nil || isAccountFatalError(err) {
-				return true, requestedTier, err
-			}
-			lastErr = err
-			prevTier = tier
-			continue
-		}
-		videoPL, videoKey, usedDev := pair.video, pair.videoKey, pair.device
-		audioRend, audioPL, audioKey := pair.rendition, pair.audio, pair.audioKey
-		qualityLabel := hlsMusicVideoQualityLabel(variant, audioRend)
-		item.Codec = outCodec
-		item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, variant.Bandwidth
-		item.ALACDamage = nil
-		item.CodecFallback = nil
-		item.Progress.ResetForAttempt()
+	d.setItemQuality(ctx, r.reporter, item, 0, 0, variant.Bandwidth)
+	_ = r.reporter.Event(ctx, domain.Event{
+		JobID:  r.job.ID,
+		ItemID: item.ID,
+		Type:   domain.EventCodecSelected,
+		Phase:  tier,
+		Payload: domain.MarshalEventPayload(*item, map[string]any{
+			"codec_id": variant.Codecs, "bitrate": variant.Bandwidth,
+			"quality": qualityLabel, "drm": string(usedDev.Credential.Kind),
+		}),
+	})
 
-		var pendingFallback *domain.CodecFallback
-		if i > 0 && tier != requestedTier {
-			reason := codecFailureReason(lastErr)
-			pendingFallback = domain.NewCodecFallback(requestedTier, tier, reason)
-			fromLabel := firstNonEmpty(prevTier, requestedTier)
-			logging.FromContext(ctx, d.logger).Debug("hls music video quality fallback",
-				"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
-				"from_quality", fromLabel, "to_quality", tier, "reason", reason)
-			item.StatusMessage = fmt.Sprintf("Video quality %s failed; falling back to %s", fromLabel, tier)
-			_ = r.reporter.UpdateItem(ctx, item)
-			_ = r.reporter.Event(ctx, domain.Event{
-				JobID:   r.job.ID,
-				ItemID:  item.ID,
-				Type:    domain.EventCodecFallback,
-				Phase:   tier,
-				Message: item.StatusMessage,
-				Payload: domain.MarshalEventPayload(*item, map[string]any{
-					"from_codec": fromLabel, "to_codec": tier, "requested_codec": requestedTier,
-					"reason": reason, "is_downgrade": pendingFallback != nil && pendingFallback.IsDowngrade,
-				}),
-			})
+	outPath, perr := r.resolveVideoOutputPathWithExt(ctx, outCodec, tier, ".mp4")
+	if perr != nil {
+		return true, perr
+	}
+	skipped, cerr := r.claimOutput(ctx, outPath, qualityLabel)
+	if cerr != nil {
+		r.output.release()
+		if ctx.Err() != nil || errors.Is(cerr, db.ErrPathTaken) {
+			return true, cerr
 		}
+		return false, cerr
+	}
+	if skipped {
+		r.output.release()
+		return true, nil
+	}
+	r.startEnrich(ctx)
 
-		d.setItemQuality(ctx, r.reporter, item, 0, 0, variant.Bandwidth)
-		_ = r.reporter.Event(ctx, domain.Event{
-			JobID:  r.job.ID,
-			ItemID: item.ID,
-			Type:   domain.EventCodecSelected,
-			Phase:  tier,
-			Payload: domain.MarshalEventPayload(*item, map[string]any{
-				"codec_id": variant.Codecs, "bitrate": variant.Bandwidth,
-				"quality": qualityLabel, "drm": string(usedDev.Credential.Kind),
-			}),
-		})
+	replaceOldPath := ""
+	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
+		replaceOldPath = r.target.fixedPath
+	}
 
-		outPath, perr := r.resolveVideoOutputPathWithExt(ctx, outCodec, tier, ".mp4")
-		if perr != nil {
-			return true, requestedTier, perr
-		}
-		skipped, cerr := r.claimOutput(ctx, outPath, qualityLabel)
-		if cerr != nil {
-			r.output.release()
-			if ctx.Err() != nil || errors.Is(cerr, db.ErrPathTaken) {
-				return true, requestedTier, cerr
-			}
-			lastErr = cerr
-			prevTier = tier
-			continue
-		}
-		if skipped {
-			r.output.release()
-			return true, requestedTier, nil
-		}
-		r.startEnrich(ctx)
+	releaseDL, err := d.downloadLimit.Acquire(ctx)
+	if err != nil {
+		r.output.release()
+		return true, err
+	}
+	dlStart := time.Now()
+	tmpBase := d.cfg.Download.TempDir
+	if strings.TrimSpace(tmpBase) == "" {
+		tmpBase = filepath.Dir(outPath)
+	}
+	if err := os.MkdirAll(tmpBase, 0o755); err != nil {
+		releaseDL()
+		r.output.release()
+		return true, fmt.Errorf("create mv temp root: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp(tmpBase, "amdl-mv-hls-*")
+	if err != nil {
+		releaseDL()
+		r.output.release()
+		return true, fmt.Errorf("create mv temp dir: %w", err)
+	}
 
-		replaceOldPath := ""
-		if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
-			replaceOldPath = r.target.fixedPath
-		}
+	videoDecPath := filepath.Join(tmpDir, "video.mp4")
+	audioDecPath := filepath.Join(tmpDir, "audio.mp4")
+	stagedMP4 := filepath.Join(tmpDir, "muxed.mp4")
 
-		releaseDL, err := d.downloadLimit.Acquire(ctx)
-		if err != nil {
-			r.output.release()
-			return true, requestedTier, err
+	set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
+		markResolved(p)
+		startDownload(p)
+	})
+	var videoBytes int64
+	streamErr := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
+		videoBytes = totalBytes
+		frac := 0.0
+		if totalSegs > 0 {
+			frac = 0.90 * float64(doneSegs) / float64(totalSegs)
 		}
-		dlStart := time.Now()
-		tmpBase := d.cfg.Download.TempDir
-		if strings.TrimSpace(tmpBase) == "" {
-			tmpBase = filepath.Dir(outPath)
-		}
-		if err := os.MkdirAll(tmpBase, 0o755); err != nil {
-			releaseDL()
-			r.output.release()
-			return true, requestedTier, fmt.Errorf("create mv temp root: %w", err)
-		}
-		tmpDir, err := os.MkdirTemp(tmpBase, "amdl-mv-hls-*")
-		if err != nil {
-			releaseDL()
-			r.output.release()
-			return true, requestedTier, fmt.Errorf("create mv temp dir: %w", err)
-		}
-
-		videoDecPath := filepath.Join(tmpDir, "video.mp4")
-		audioDecPath := filepath.Join(tmpDir, "audio.mp4")
-		stagedMP4 := filepath.Join(tmpDir, "muxed.mp4")
-
 		set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-			markResolved(p)
-			startDownload(p)
+			p.Download = frac
+			p.DownloadBytes = totalBytes
 		})
-		var videoBytes int64
-		streamErr := downloadAndDecryptHLSStream(ctx, hc, variant.URI, videoPL, videoKey, videoDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
-			videoBytes = totalBytes
-			frac := 0.0
+	})
+	if streamErr == nil {
+		streamErr = downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
+			frac := 0.90
 			if totalSegs > 0 {
-				frac = 0.90 * float64(doneSegs) / float64(totalSegs)
+				frac = 0.90 + 0.10*float64(doneSegs)/float64(totalSegs)
 			}
 			set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
 				p.Download = frac
-				p.DownloadBytes = totalBytes
+				p.DownloadBytes = videoBytes + totalBytes
 			})
 		})
-		if streamErr == nil {
-			streamErr = downloadAndDecryptHLSStream(ctx, hc, audioRend.URI, audioPL, audioKey, audioDecPath, func(doneSegs, totalSegs int, totalBytes int64) {
-				frac := 0.90
-				if totalSegs > 0 {
-					frac = 0.90 + 0.10*float64(doneSegs)/float64(totalSegs)
-				}
-				set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-					p.Download = frac
-					p.DownloadBytes = videoBytes + totalBytes
-				})
-			})
-		}
-		r.timings.download += time.Since(dlStart)
-		releaseDL()
-		if streamErr != nil {
-			_ = os.RemoveAll(tmpDir)
-			r.output.release()
-			if ctx.Err() != nil {
-				return true, requestedTier, streamErr
-			}
-			lastErr = streamErr
-			prevTier = tier
-			continue
-		}
-
-		set(domain.ItemDecrypting, fmt.Sprintf("Muxing HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
-			p.Download = 1
-			startDecrypt(p)
-		})
-		muxStart := time.Now()
-		muxOpts := ammp4.InterleavedMuxOptions{
-			MajorBrand:  "mp42",
-			HeadPadding: 32 << 10,
-		}
-		if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			r.output.release()
-			if ctx.Err() != nil {
-				return true, requestedTier, err
-			}
-			lastErr = fmt.Errorf("mux interleaved mv: %w", err)
-			prevTier = tier
-			continue
-		}
-		r.timings.decrypt += time.Since(muxStart)
-
-		_, cover, enrichErr := r.awaitEnrich(ctx)
-		if enrichErr != nil {
-			_ = os.RemoveAll(tmpDir)
-			r.output.release()
-			return true, requestedTier, enrichErr
-		}
-
-		set(domain.ItemTagging, "Writing music video metadata", func(p *domain.ItemProgress) {
-			p.Decrypt = 1
-			markRemuxed(p)
-		})
-		tagStart := time.Now()
-		staged := stagedFile{
-			path:       stagedMP4,
-			codec:      outCodec,
-			quality:    qualityLabel,
-			tagCodec:   outCodec,
-			tagQuality: qualityLabel,
-			isVideo:    true,
-		}
-		if err := r.media.tag(ctx, staged, r.song, "", cover); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			r.output.release()
-			return true, requestedTier, fmt.Errorf("tag hls mv: %w", err)
-		}
-		r.timings.tag += time.Since(tagStart)
-
-		commitStart := time.Now()
-		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			r.output.release()
-			return true, requestedTier, fmt.Errorf("create output directory: %w", err)
-		}
-		writtenSize, commitErr := r.media.commit(ctx, staged, outPath)
-		r.timings.commit += time.Since(commitStart)
+	}
+	r.timings.download += time.Since(dlStart)
+	releaseDL()
+	if streamErr != nil {
 		_ = os.RemoveAll(tmpDir)
-		if commitErr != nil {
-			r.output.release()
-			return true, requestedTier, fmt.Errorf("commit hls mv: %w", commitErr)
-		}
-
-		if ainfo, aerr := probeMP4AudioInfo(outPath); aerr == nil && ainfo.SampleRate > 0 {
-			item.SampleRate = ainfo.SampleRate
-		}
-		if replaceOldPath != "" {
-			if r.slot != nil {
-				r.replaceOldPath = replaceOldPath
-			} else {
-				_ = os.Remove(replaceOldPath)
-				removeStagedFileParts(replaceOldPath)
-			}
-		}
-
-		item.OutputPath = domain.AbsolutePath(outPath)
-		item.FileSize = writtenSize
-		item.Codec = outCodec
-		item.CodecFallback = pendingFallback
-		item.Status = domain.ItemCompleted
-		item.Progress.DownloadBytes = writtenSize
-		markTagged(&item.Progress)
-		markSaved(&item.Progress)
-		r.quality = qualityLabel
-		r.lastOutPath = outPath
-		if pendingFallback != nil {
-			item.StatusMessage = fmt.Sprintf("Music video completed after fallback to %s (%s)", qualityLabel, strings.ToUpper(outCodec))
-		} else {
-			item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s)", strings.ToUpper(outCodec), qualityLabel)
-		}
-		d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
-			return domain.Event{
-				JobID:   r.job.ID,
-				ItemID:  item.ID,
-				Type:    domain.EventItemCompleted,
-				Message: item.StatusMessage,
-				Payload: domain.MarshalEventPayload(*item, map[string]any{
-					"codec": outCodec, "quality": qualityLabel,
-					"drm": string(usedDev.Credential.Kind),
-				}),
-			}
-		})
-		d.recordMVDownload(liveCtx, r.song.ID, usedDev.Credential, variant)
-		r.cover = nil
 		r.output.release()
-		return true, requestedTier, nil
+		if ctx.Err() != nil {
+			return true, streamErr
+		}
+		return false, streamErr
 	}
 
-	if lastErr == nil {
-		lastErr = errors.New("no playable HLS music video variant succeeded")
+	set(domain.ItemDecrypting, fmt.Sprintf("Muxing HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
+		p.Download = 1
+		startDecrypt(p)
+	})
+	muxStart := time.Now()
+	muxOpts := ammp4.InterleavedMuxOptions{
+		MajorBrand:  "mp42",
+		HeadPadding: 32 << 10,
 	}
-	return false, requestedTier, lastErr
+	if _, err := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		r.output.release()
+		if ctx.Err() != nil {
+			return true, err
+		}
+		return false, fmt.Errorf("mux interleaved mv: %w", err)
+	}
+	r.timings.decrypt += time.Since(muxStart)
+
+	_, cover, enrichErr := r.awaitEnrich(ctx)
+	if enrichErr != nil {
+		_ = os.RemoveAll(tmpDir)
+		r.output.release()
+		return true, enrichErr
+	}
+
+	set(domain.ItemTagging, "Writing music video metadata", func(p *domain.ItemProgress) {
+		p.Decrypt = 1
+		markRemuxed(p)
+	})
+	tagStart := time.Now()
+	staged := stagedFile{
+		path:       stagedMP4,
+		codec:      outCodec,
+		quality:    qualityLabel,
+		tagCodec:   outCodec,
+		tagQuality: qualityLabel,
+		isVideo:    true,
+	}
+	if err := r.media.tag(ctx, staged, r.song, "", cover); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		r.output.release()
+		return true, fmt.Errorf("tag hls mv: %w", err)
+	}
+	r.timings.tag += time.Since(tagStart)
+
+	commitStart := time.Now()
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		r.output.release()
+		return true, fmt.Errorf("create output directory: %w", err)
+	}
+	writtenSize, commitErr := r.media.commit(ctx, staged, outPath)
+	r.timings.commit += time.Since(commitStart)
+	_ = os.RemoveAll(tmpDir)
+	if commitErr != nil {
+		r.output.release()
+		return true, fmt.Errorf("commit hls mv: %w", commitErr)
+	}
+
+	if ainfo, aerr := probeMP4AudioInfo(outPath); aerr == nil && ainfo.SampleRate > 0 {
+		item.SampleRate = ainfo.SampleRate
+	}
+	if replaceOldPath != "" {
+		if r.slot != nil {
+			r.replaceOldPath = replaceOldPath
+		} else {
+			_ = os.Remove(replaceOldPath)
+			removeStagedFileParts(replaceOldPath)
+		}
+	}
+
+	item.OutputPath = domain.AbsolutePath(outPath)
+	item.FileSize = writtenSize
+	item.Codec = outCodec
+	item.CodecFallback = pendingFallback
+	item.Status = domain.ItemCompleted
+	item.Progress.DownloadBytes = writtenSize
+	markTagged(&item.Progress)
+	markSaved(&item.Progress)
+	r.quality = qualityLabel
+	r.lastOutPath = outPath
+	if pendingFallback != nil {
+		item.StatusMessage = fmt.Sprintf("Music video completed after fallback to %s (%s)", qualityLabel, strings.ToUpper(outCodec))
+	} else {
+		item.StatusMessage = fmt.Sprintf("Music video completed (%s, %s)", strings.ToUpper(outCodec), qualityLabel)
+	}
+	d.persistTerminal(ctx, r.reporter, item, func() domain.Event {
+		return domain.Event{
+			JobID:   r.job.ID,
+			ItemID:  item.ID,
+			Type:    domain.EventItemCompleted,
+			Message: item.StatusMessage,
+			Payload: domain.MarshalEventPayload(*item, map[string]any{
+				"codec": outCodec, "quality": qualityLabel,
+				"drm": string(usedDev.Credential.Kind),
+			}),
+		}
+	})
+	d.recordMVDownload(liveCtx, r.song.ID, usedDev.Credential, variant)
+	r.cover = nil
+	r.output.release()
+	return true, nil
 }
 
 func fetchHLSText(ctx context.Context, hc *http.Client, rawURL string) (string, error) {
@@ -821,6 +765,8 @@ func selectMVVideoVariants(variants []hls.VideoVariant, cfg config.DownloadConfi
 		Codec:                codecPolicy,
 		DynamicRange:         hls.VideoDynamicRange(cfg.MusicVideoDynamicRange),
 		Allow4K:              caps.Can4K,
+		AllowPlayReadySL2000: caps.HasPlayReady,
+		AllowWidevineL3:      caps.HasWidevine,
 		AllowPlayReadySL3000: caps.CanPlayReady4K,
 		AllowWidevineL1:      caps.CanWidevine4K,
 	})

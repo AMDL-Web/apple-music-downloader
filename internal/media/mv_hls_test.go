@@ -657,7 +657,12 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 %s/video-4k.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio-stereo-256"
 %s/video-1080p.m3u8
-`, srv.URL, srv.URL, srv.URL)
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=862x362,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio-stereo-256"
+%s/video-sd.m3u8
+`, srv.URL, srv.URL, srv.URL, srv.URL)
+		case "/video-sd.m3u8":
+			t.Error("tried HLS SD before the working Classic 1080p asset")
+			http.NotFound(w, r)
 		case "/video-4k.m3u8", "/video-1080p.m3u8":
 			fmt.Fprintf(w, `#EXTM3U
 #EXT-X-VERSION:7
@@ -736,6 +741,9 @@ func TestProcessMusicVideoHLSAllKeysFailFallsBackToClassic(t *testing.T) {
 	}
 	if err := d.ProcessJob(t.Context(), job, reporter); err != nil {
 		t.Fatalf("ProcessJob(hls fallback to classic): %v", err)
+	}
+	if got := len(live.licenseCalls); got != 2 {
+		t.Fatalf("got %d device attempts, want 4K and 1080p before Classic 1080p", got)
 	}
 	final := reporter.items[len(reporter.items)-1]
 	if final.Status != domain.ItemCompleted {
@@ -951,6 +959,32 @@ audio-seg1.m4s
 				t.Fatalf("%s: incomplete output file %q was committed (statErr=%v)", tc.name, outPath, statErr)
 			}
 		})
+	}
+}
+
+func TestMixedCPCDeviceSelection(t *testing.T) {
+	t.Parallel()
+	pr := drm.Credential{Kind: drm.KindPlayReady, Enabled: true, MaxQuality: drm.Quality1080p}
+	wv := drm.Credential{Kind: drm.KindWidevine, Enabled: true, MaxQuality: drm.Quality1080p}
+	hd := hls.VideoVariant{URI: "hd", Width: 1912, Height: 804, AllowedCPC: hls.PlayReadyKeyFormat + ":SL2000," + hls.WidevineKeyFormat + ":WIDEVINE_HARDWARE"}
+	variants := []hls.VideoVariant{{URI: "sd", Width: 862, Height: 362}, hd}
+	for _, tc := range []struct {
+		dev  drm.Credential
+		want string
+	}{{pr, "hd"}, {wv, "sd"}} {
+		got, err := selectMVVideoVariants(variants, config.Default().Download, drm.ComputeCapabilities([]drm.Credential{tc.dev}))
+		if err != nil || len(got) == 0 || got[0].URI != tc.want {
+			t.Errorf("first variant for %s: %+v, %v", tc.dev.Kind, got, err)
+		}
+	}
+	devs := []drm.LoadedDevice{{Credential: wv}, {Credential: pr}}
+	pl := hls.EncryptedMediaPlaylist{Keys: []hls.DRMKey{{Format: hls.WidevineKeyFormat}, {Format: hls.PlayReadyKeyFormat}}}
+	if got := compatibleDevicesForVariant(devs, hd, pl); len(got) != 1 || got[0].Credential.Kind != drm.KindPlayReady {
+		t.Fatal("expected only PlayReady on mixed HD")
+	}
+	pl.Keys = pl.Keys[:1]
+	if len(compatibleDevicesForVariant(devs, hd, pl)) != 0 {
+		t.Fatal("device selected without a matching media key")
 	}
 }
 

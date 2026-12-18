@@ -193,14 +193,7 @@ func pickProbeVariant(variants []hls.VideoVariant, kind Kind, want4K bool) (hls.
 		if want4K != is4K || v.EffectiveHeight() < 1080 {
 			continue
 		}
-		if want4K {
-			if kind == KindPlayReady && !v.AllowsPlayReadySL3000() && v.AllowsWidevineHardware() {
-				continue
-			}
-			if kind == KindWidevine && !v.AllowsWidevineHardware() && v.AllowsPlayReadySL3000() {
-				continue
-			}
-		} else if v.RequiresHardwareDRM() {
+		if !v.AllowsDRM(kind.KeyFormat(), want4K) {
 			continue
 		}
 		if !found || v.EffectiveHeight() > best.EffectiveHeight() || (v.EffectiveHeight() == best.EffectiveHeight() && v.Bandwidth > best.Bandwidth) {
