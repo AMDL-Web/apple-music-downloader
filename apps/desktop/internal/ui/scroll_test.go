@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -41,5 +42,41 @@ func TestScrollFadeDuringGPUPreparation(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The hold can sleep. Once the thumb is fading, every display frame
+// must be requested, including on displays faster than a 16 ms timer.
+func TestScrollbarFadeFollowsFrames(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.ScrollbarsAlways = false
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		a.scrollbars()
+	}, 240, 100)
+	defer tt.Close()
+	for range 2 {
+		a.noteScrolled(c)
+		tt.Frame()
+		tt.Advance(scrollHold / 2)
+		if tt.FrameRequested() || a.sig.scrollAlpha.Peek() == 0 {
+			t.Fatal("a scroll should cancel any fade and hold a visible thumb without polling")
+		}
+		tt.Advance(scrollHold/2 + time.Millisecond)
+		if !tt.FrameRequested() || a.sig.scrolling.Peek() {
+			t.Fatal("the hold ended without handing the fade to the display clock")
+		}
+		before := a.sig.scrollAlpha.Peek()
+		tt.Frame()
+		if v := a.sig.scrollAlpha.Peek(); v <= 0 || v >= before {
+			t.Fatalf("thumb did not fade on the next display frame, %g to %g", before, v)
+		}
+	}
+	tt.Advance(scrollFadeOut)
+	if tt.FrameRequested() || a.sig.scrollAlpha.Peek() != 0 {
+		t.Fatal("thumb did not settle at the end of the fade")
 	}
 }

@@ -345,7 +345,16 @@ func (a *App) scrollbars() {
 		a.sig.scrolling.Set(false)
 		a.bumpScrolled()
 	}
+	// Sleep through the hold, then let the display pace the fade. A
+	// 16 ms timer skips every other refresh on high-rate displays.
+	fade := ui.OnFrame(func(ui.Frame) bool {
+		alpha := a.scrollbarAlpha(c)
+		a.sig.scrollAlpha.Set(alpha)
+		return alpha > 0 && !a.ScrollbarsAlways && !a.sig.scrolling.Peek()
+	})
+	fade.Stop()
 	ui.Watch(a.sig.scrolled.Get, func(_, _ uint64) {
+		fade.Stop()
 		if cancel != nil {
 			cancel()
 			cancel = nil
@@ -356,7 +365,7 @@ func (a *App) scrollbars() {
 			case since < scrollHold:
 				cancel = c.After(scrollHold-since, onTimer)
 			case !a.ScrollbarsAlways && since < scrollHold+scrollFadeOut:
-				cancel = c.After(16*time.Millisecond, onTimer)
+				fade.Start()
 			case a.sig.scrolling.Peek():
 				cancel = c.After(0, onTimer)
 			}
