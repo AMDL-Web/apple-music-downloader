@@ -230,11 +230,8 @@ func (a *App) mvQualityGroup() {
 			a.settingsChildren(func() bool {
 				_ = a.sig.revConfig.Get()
 				_ = a.sig.revDRM.Get()
-				// Keep Dynamic Range visible (and dimmed) when no key is enabled
-				// so users see what keys unlock; collapse only when a key is
-				// enabled and H.264 is explicitly chosen.
 				if !a.Store.DRM.Capabilities.HasEnabled {
-					return true
+					return false
 				}
 				return !strings.EqualFold(valueText(a.configVal("download.music_video_codec")), "h264")
 			}, func() {

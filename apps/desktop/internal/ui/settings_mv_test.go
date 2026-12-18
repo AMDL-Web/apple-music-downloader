@@ -123,7 +123,7 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 				t.Fatalf("locale %s: missing imported credential row", tag)
 			}
 			// Disabling all keys updates capabilities, keeps saved config intact,
-			// and shows effective Classic fallbacks (H.264 / SDR / AAC) in disabled controls.
+			// shows effective H.264 fallback, and collapses Dynamic Range.
 			a.Store.SetDRMOrder(nil)
 			a.Sync()
 			tt.Frame()
@@ -133,8 +133,8 @@ func TestMusicVideoSettingsRenderAndLocaleSingleLine(t *testing.T) {
 			if _, ok := tt.Find(locales.FieldOptMVH264()); !ok {
 				t.Fatalf("locale %s: expected disabled codec control to display H.264 fallback", tag)
 			}
-			if _, ok := tt.Find(locales.FieldOptMVRangeSDR()); !ok {
-				t.Fatalf("locale %s: expected disabled dynamic range control to display SDR fallback", tag)
+			if _, ok := tt.Find(locales.FieldMVRangeLabel()); ok {
+				t.Fatalf("locale %s: expected Dynamic Range child to stay collapsed when codec falls back to H.264", tag)
 			}
 		})
 	}
