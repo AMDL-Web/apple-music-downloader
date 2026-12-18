@@ -5,7 +5,7 @@ package playeripc
 import "time"
 
 // Protocol is exchanged before sending any library paths or stream access.
-const Protocol = 3
+const Protocol = 4
 
 // Origin identifies the Apple Music container a queue or track is played from.
 // It remains in the desktop host and is never serialized to amdl-player.
@@ -37,6 +37,7 @@ type Command struct {
 	Value        float64
 	Preferences  *AudioPreferences `json:",omitempty"`
 	StreamSwitch *StreamSwitch     `json:",omitempty"`
+	SwitchID     uint64            `json:",omitempty"`
 }
 
 type Device struct {
@@ -77,6 +78,9 @@ type Status struct {
 	Loading           bool
 	Ended             bool
 	Failure           string
+	SwitchID          uint64 `json:",omitempty"`
+	Switching         bool   `json:",omitempty"`
+	SwitchFailure     string `json:",omitempty"` // non-fatal; the original stream is still active
 	Local             bool
 	Codec             string
 	Signal            Signal   `json:",omitzero"`
