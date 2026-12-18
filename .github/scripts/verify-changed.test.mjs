@@ -90,6 +90,7 @@ test('desktop UI, theme, and locale edits execute heavy UI/golden tests and skip
   ]) {
     const plan = planVerification([file], SAMPLE_GRAPH, { resolveGlob });
     assert.equal(plan.mode, 'scoped', file);
+    assert.equal(plan.gpuBanding, true, file);
     assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/ui'), file);
     assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/golden'), file);
     assert.deepEqual(plan.testCompileOnlyPkgs, [], file);
