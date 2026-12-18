@@ -237,7 +237,7 @@ func (a *App) captureScreens(dir string) error {
 		a.store.SetOmniText("")
 		a.view.GoSettings("")
 	}, 3*time.Second)
-	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "rules", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
+	for _, page := range []string{"account", "quality", "music_video", "files", "lyrics_artwork", "rules", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
 		p := page
 		shot("14-settings-"+p, func() {
 			a.view.Theme = a.opts.Theme

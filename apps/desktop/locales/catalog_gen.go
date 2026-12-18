@@ -17809,6 +17809,54 @@ func (msgs Messages) DrmStatusError() string {
 	return Catalog.Format(msgs.locale, "drmStatusError", nil)
 }
 
+// DrmDetailPRChain says "Microsoft root chain verified"
+// in the language the app shows.
+func DrmDetailPRChain() string {
+	return Catalog.Say("drmDetailPRChain", nil)
+}
+
+// DrmDetailPRChain says "Microsoft root chain verified"
+// in the language of msgs.
+func (msgs Messages) DrmDetailPRChain() string {
+	return Catalog.Format(msgs.locale, "drmDetailPRChain", nil)
+}
+
+// DrmDetailWVDKeyPair says "WVD v2 key pair verified"
+// in the language the app shows.
+func DrmDetailWVDKeyPair() string {
+	return Catalog.Say("drmDetailWVDKeyPair", nil)
+}
+
+// DrmDetailWVDKeyPair says "WVD v2 key pair verified"
+// in the language of msgs.
+func (msgs Messages) DrmDetailWVDKeyPair() string {
+	return Catalog.Format(msgs.locale, "drmDetailWVDKeyPair", nil)
+}
+
+// DrmDetailAppleOK says "Apple license verified"
+// in the language the app shows.
+func DrmDetailAppleOK() string {
+	return Catalog.Say("drmDetailAppleOK", nil)
+}
+
+// DrmDetailAppleOK says "Apple license verified"
+// in the language of msgs.
+func (msgs Messages) DrmDetailAppleOK() string {
+	return Catalog.Format(msgs.locale, "drmDetailAppleOK", nil)
+}
+
+// DrmDetailCapped1080p says "4K rejected; verified up to 1080p"
+// in the language the app shows.
+func DrmDetailCapped1080p() string {
+	return Catalog.Say("drmDetailCapped1080p", nil)
+}
+
+// DrmDetailCapped1080p says "4K rejected; verified up to 1080p"
+// in the language of msgs.
+func (msgs Messages) DrmDetailCapped1080p() string {
+	return Catalog.Format(msgs.locale, "drmDetailCapped1080p", nil)
+}
+
 // DrmActionVerify says "Verify {name}"
 // in the language the app shows.
 func DrmActionVerify(name string) string {

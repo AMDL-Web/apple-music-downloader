@@ -1482,6 +1482,10 @@
   "drmStatusLocalOnly": "ローカル検証済",
   "drmStatusRejected": "拒否",
   "drmStatusError": "検証エラー",
+  "drmDetailPRChain": "Microsoft ルート証明書チェーン確認済",
+  "drmDetailWVDKeyPair": "WVD v2 鍵ペア確認済",
+  "drmDetailAppleOK": "Apple ライセンス検証済",
+  "drmDetailCapped1080p": "4K は拒否、1080p まで検証済",
   "drmActionVerify": "{name} を検証",
   "drmActionRemove": "{name} を削除"
 }

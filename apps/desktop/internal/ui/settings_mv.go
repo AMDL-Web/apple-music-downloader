@@ -337,19 +337,24 @@ func (a *App) mvFieldRow(f *configField, child bool, helpFn func() (string, bool
 						ui.Text(locales.FieldSaving()).Style(s.FontSize(11.5), s.TextColor(adaptiveInk.Faint), s.NoShrink(true))
 					})
 				})
-				ui.Text(func() string {
+				ui.Show(func() bool {
 					txt, _ := helpFn()
-					return txt
-				}).TooltipTruncated().Style(
-					s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"),
-					s.TextColor(func() s.Color {
-						_, warn := helpFn()
-						if warn {
-							return adaptiveInk.Warn
-						}
-						return adaptiveInk.Muted
-					}),
-				)
+					return txt != ""
+				}, func() {
+					ui.Text(func() string {
+						txt, _ := helpFn()
+						return txt
+					}).TooltipTruncated().Style(
+						s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"),
+						s.TextColor(func() s.Color {
+							_, warn := helpFn()
+							if warn {
+								return adaptiveInk.Warn
+							}
+							return adaptiveInk.Muted
+						}),
+					)
+				})
 			})
 			a.fieldControl(f, off)
 		})
@@ -383,24 +388,33 @@ func (a *App) drmKeyPoolGroup() {
 		})
 
 		settingsGroupCard("fields-drm-pool").Style(s.Padding(12, padCard, 14, padCard), s.Gap(10)).Children(func() {
-			a.drmPoolHeaderRow()
-			ui.Show(func() bool {
-				_ = a.sig.revDRM.Get()
-				return a.Store.DRM.Err != ""
-			}, func() {
-				ui.Text(func() string {
-					_ = a.sig.revDRM.Get()
-					return a.Store.DRM.Err
-				}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Bad), s.LineHeight(1.45), a.revealMotion())
-			})
 			ui.DynamicOn(func() bool {
 				_ = a.sig.revDRM.Get()
 				return len(a.Store.DRM.Credentials) > 0
 			}, func(hasAny bool) {
 				if !hasAny {
 					a.drmPoolEmptyRow()
+					ui.Show(func() bool {
+						_ = a.sig.revDRM.Get()
+						return a.Store.DRM.Err != ""
+					}, func() {
+						ui.Text(func() string {
+							_ = a.sig.revDRM.Get()
+							return a.Store.DRM.Err
+						}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Bad), s.LineHeight(1.45), a.revealMotion())
+					})
 					return
 				}
+				a.drmPoolHeaderRow()
+				ui.Show(func() bool {
+					_ = a.sig.revDRM.Get()
+					return a.Store.DRM.Err != ""
+				}, func() {
+					ui.Text(func() string {
+						_ = a.sig.revDRM.Get()
+						return a.Store.DRM.Err
+					}).Style(s.FontSize(12), s.TextColor(adaptiveInk.Bad), s.LineHeight(1.45), a.revealMotion())
+				})
 				a.drmOrderField()
 			})
 		})
@@ -468,11 +482,37 @@ func (a *App) drmPoolHeaderRow() {
 }
 
 func (a *App) drmPoolEmptyRow() {
-	ui.Column().Key("drm-pool-empty").Style(s.Gap(2), s.Padding(4, 0, 2, 0)).Children(func() {
-		ui.Text(locales.DrmPoolEmptyTitle()).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
-		ui.Text(locales.DrmPoolEmptyHelp()).TooltipTruncated().Style(
-			s.FontSize(12), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"),
-		)
+	type emptyKey struct {
+		importing bool
+		canPick   bool
+	}
+	ui.Row().Key("drm-pool-empty").Style(s.Gap(12), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(locales.DrmPoolEmptyTitle()).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
+			ui.Text(locales.DrmPoolEmptyHelp()).TooltipTruncated().Style(
+				s.FontSize(12), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"),
+			)
+		})
+		ui.DynamicOn(func() emptyKey {
+			_ = a.sig.revDRM.Get()
+			return emptyKey{
+				importing: a.Store.DRM.Importing,
+				canPick:   a.PickDRMFile != nil,
+			}
+		}, func(ek emptyKey) {
+			lbl := locales.DrmPoolImport()
+			if ek.importing {
+				lbl = locales.DrmPoolImporting()
+			}
+			off := ek.importing || !ek.canPick
+			buttonRooms(buttonPlain, lbl, icPlus, off,
+				locales.DrmPoolImport(), locales.DrmPoolImporting(),
+			).Key("drm-import-empty-btn").Style(s.Height(30), s.NoShrink(true)).OnClick(func() {
+				if !off {
+					a.pickAndImportDRM()
+				}
+			})
+		})
 	})
 }
 
@@ -1153,16 +1193,27 @@ func drmSubtitle(c drm.Credential, verifying bool) string {
 			return c.VerifyError
 		}
 	}
-	detail := c.VerifyDetail
-	if detail == "" {
-		if c.Kind == drm.KindPlayReady {
-			detail = "Microsoft root chain verified"
-		} else {
-			detail = "WVD v2 key pair verified"
-		}
-	}
+	detail := localizeDRMDetail(c.VerifyDetail, c.Kind)
 	if c.VerifyLatencyMS > 0 {
 		return fmt.Sprintf("%s · %d ms", detail, c.VerifyLatencyMS)
 	}
 	return detail
+}
+
+func localizeDRMDetail(raw string, kind drm.Kind) string {
+	switch raw {
+	case "", "Microsoft root chain verified":
+		if raw == "" && kind == drm.KindWidevine {
+			return locales.DrmDetailWVDKeyPair()
+		}
+		return locales.DrmDetailPRChain()
+	case "WVD v2 key pair verified":
+		return locales.DrmDetailWVDKeyPair()
+	case "Apple license verified":
+		return locales.DrmDetailAppleOK()
+	case "4K tier rejected; verified up to 1080p":
+		return locales.DrmDetailCapped1080p()
+	default:
+		return raw
+	}
 }

@@ -4073,6 +4073,10 @@
   "drmStatusLocalOnly": "Local check",
   "drmStatusRejected": "Rejected",
   "drmStatusError": "Check failed",
+  "drmDetailPRChain": "Microsoft root chain verified",
+  "drmDetailWVDKeyPair": "WVD v2 key pair verified",
+  "drmDetailAppleOK": "Apple license verified",
+  "drmDetailCapped1080p": "4K rejected; verified up to 1080p",
   "drmActionVerify": "Verify {name}",
   "@drmActionVerify": {
     "placeholders": {

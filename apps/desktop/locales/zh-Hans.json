@@ -1482,6 +1482,10 @@
   "drmStatusLocalOnly": "仅本地校验",
   "drmStatusRejected": "Apple 拒签",
   "drmStatusError": "验证失败",
+  "drmDetailPRChain": "微软根证书链有效",
+  "drmDetailWVDKeyPair": "WVD v2 密钥配对有效",
+  "drmDetailAppleOK": "Apple 授权签发有效",
+  "drmDetailCapped1080p": "4K 档位被拒，已验通最高 1080p",
   "drmActionVerify": "验证 {name}",
   "drmActionRemove": "移除 {name}"
 }
