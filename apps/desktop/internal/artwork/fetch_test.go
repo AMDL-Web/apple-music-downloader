@@ -325,7 +325,7 @@ func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
 	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1203, 802))); err != nil {
 		t.Fatal(err)
 	}
-	pic, err := decodePicture(buf.Bytes(), maxSide)
+	pic, err := (coverLoad{}).decodePicture(buf.Bytes(), maxSide)
 	img, resized := pic.img, pic.resized
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +362,7 @@ func TestOversizedPhotoStaysUpright(t *testing.T) {
 	}
 	// A single big-endian TIFF Orientation entry, 6 (90 degrees clockwise).
 	data := append([]byte("\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"), buf.Bytes()[2:]...)
-	pic, err := decodePicture(data, maxSide)
+	pic, err := (coverLoad{}).decodePicture(data, maxSide)
 	img := pic.img
 	if err != nil {
 		t.Fatal(err)

@@ -11,7 +11,7 @@ import (
 // Decode uploads for the view that is asking. Keeping the 1200px version
 // of each 40 DIP row displaces whole pages of album covers. The browser
 // doesn't need a re-encoded JPEG for the native disk cache.
-func decodePicture(data []byte, limit int) (picture, error) {
+func (c coverLoad) decodePicture(data []byte, limit int) (picture, error) {
 	ib, err := browserimage.Decode(data, limit)
 	if err == nil {
 		defer ib.Close()
@@ -20,6 +20,8 @@ func decodePicture(data []byte, limit int) (picture, error) {
 			pic := picture{img: full}
 			if max(img.Rect.Dx(), img.Rect.Dy()) <= previewSide {
 				pic.thumb = full
+			} else if c.thumb != nil {
+				pic.thumb = c.thumb
 			} else if small, err := ib.Fit(previewSide); err == nil {
 				pic.thumb = ui.NewBitmap(small)
 			}

@@ -36,7 +36,7 @@ func TestBrowserCoverDecode(t *testing.T) {
 	})
 	g.Set("createImageBitmap", spy)
 	defer func() { g.Set("createImageBitmap", create); spy.Release() }()
-	pic, err := decodePicture(photo(t, maxSide+1), maxSide)
+	pic, err := (coverLoad{}).decodePicture(photo(t, maxSide+1), maxSide)
 	img := pic.img
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestBrowserCoverRevisitWhileStillDecoded(t *testing.T) {
 		t.Fatal("revisiting a decoded tile should require no work")
 	}
 	release()
-	thumb := c.previews.images[first]
+	thumb := c.previews.images[first].thumb
 	for i := range max(rawMaxEntries, previewCount) - 1 {
 		key := cdnURL + "/" + strconv.Itoa(i)
 		if i < rawMaxEntries-1 {
@@ -242,5 +242,39 @@ func TestBrowserCoverRevisitWhileStillDecoded(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Errorf("downloaded %d times for two covers", calls.Load())
+	}
+}
+
+// Reading an already cached original can use the matching thumbnail.
+// A replacement response must make a thumbnail of its own.
+func TestBrowserCoverReadsEachThumbnailOnce(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	if js.Global().Get("document").IsUndefined() {
+		t.Skip("needs a browser")
+	}
+	data := photo(t, 256)
+	c := NewWith(nil, memLink{http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Write(data)
+	})})
+	const tpl = cdnURL + "/art/{w}x{h}.jpg"
+	load := coverLoad{Cache: c}
+	read := func() picture {
+		t.Helper()
+		pic, _, err := load.loadSized(t.Context(), tpl, 256)
+		if err != nil || pic.thumb == nil {
+			t.Fatalf("no thumbnail after decoding the cover: %v", err)
+		}
+		return pic
+	}
+	first := read()
+	c.previews.put(tpl, first.thumb)
+	load.thumb = c.previews.reusable(tpl)
+	if cached := read(); cached.thumb != first.thumb {
+		t.Fatal("decoded a second thumbnail from the same original")
+	}
+	c.ReleaseDecoded()
+	if replacement := read(); replacement.thumb == first.thumb {
+		t.Fatal("reused a stale preview for a fresh response")
 	}
 }

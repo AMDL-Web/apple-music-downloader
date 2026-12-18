@@ -326,15 +326,10 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 	if e == nil {
 		e = &entry{}
 		c.entries[key] = e
-		// The preview of a grid tile can already be full resolution
-		// for a song row. No second decode or request is needed.
-		if thumb := c.previews.images[key.template]; thumb != nil {
-			w, h := thumb.Size()
-			if side := max(w, h); side >= bucket(px) {
-				touchCover(c.previews.order, key.template)
-				e.img, e.bytes, e.loaded = thumb, decodedBytes(thumb), side
-				c.retainCover(thumb)
-			}
+		if img, loaded := c.previews.ready(key.template, px); img != nil {
+			e.img, e.bytes, e.loaded = img, decodedBytes(img), loaded
+			c.retainCover(img)
+			c.PeekBytes(key.template)
 		}
 	} else if runtime.GOOS == "js" && e.img != nil && e.holders == 0 && now.Sub(e.lastGet) > lastFrame {
 		// Returning to a decoded tile bypasses both smaller caches. Keep
@@ -417,11 +412,16 @@ func (c *Cache) Get(template string, px int) ui.ImageSource {
 	key := coverKey{k, b}
 	now := c.now()
 	e := c.request(key, px, now)
+	first := e.lastGet.IsZero()
 	e.used, e.lastGet, e.src, e.pixelsReleased, c.lastGet = now, now, template, false, now
 	if !c.paused {
 		c.ensureLoaded(key, e, now)
 	}
-	c.maybeScheduleSweep(now)
+	// Polling a large visible set on every frame must not itself trigger
+	// another frame. Recheck the budget when a cover joins it.
+	if first || now.Sub(c.swept) > sweepEvery {
+		c.maybeScheduleSweep(now)
+	}
 	if e.img == nil {
 		return c.previews.get(k)
 	}
@@ -483,11 +483,11 @@ func (c *Cache) scheduleRetry(key coverKey, e *entry, d time.Duration) {
 
 func (c *Cache) maybeScheduleSweep(now time.Time) {
 	if c.swept.IsZero() {
-		// Nothing to sweep yet: the first sweep falls due a while on.
 		c.swept = now
-		return
 	}
-	if now.Sub(c.swept) > sweepEvery && !c.sweepQueued {
+	// Reusing a live bitmap bypasses fetch's budget check. Coalesce those
+	// hits, and trim again when a held set larger than the budget unmounts.
+	if (c.bytes > c.keep || now.Sub(c.swept) > sweepEvery) && !c.sweepQueued {
 		c.sweepQueued = true
 		c.post(func() {
 			c.sweepQueued = false
@@ -521,6 +521,13 @@ func (c *Cache) shown(e *entry) bool {
 	return !e.lastGet.IsZero() && !e.lastGet.Before(c.lastGet.Add(-lastFrame))
 }
 
+// coverLoad snapshots the preview on the UI thread. A worker decoding the same
+// original can skip a second canvas readback without touching the LRU.
+type coverLoad struct {
+	*Cache
+	thumb *ui.Bitmap
+}
+
 // start loads the cover of e in a slot.
 func (c *Cache) start(key coverKey, e *entry) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -528,7 +535,8 @@ func (c *Cache) start(key coverKey, e *entry) {
 	e.gen++
 	gen := e.gen
 	e.running, e.cancel = true, cancel
-	go c.fetch(ctx, cancel, key, e, e.src, gen, max(key.px, e.want))
+	load := coverLoad{Cache: c, thumb: c.previews.reusable(key.template)}
+	go load.fetch(ctx, cancel, key, e, e.src, gen, max(key.px, e.want))
 }
 
 // pump runs after covers are queued or released: unshown covers leave the
@@ -616,7 +624,7 @@ func (c *Cache) next() {
 	}
 }
 
-func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, origin *entry, template string, gen uint64, want int) {
+func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, origin *entry, template string, gen uint64, want int) {
 	url := URL(template, want)
 	pic, status, err := c.loadSized(ctx, template, want)
 	cancel()
@@ -824,7 +832,7 @@ func (c *Cache) FetchBytes(ctx context.Context, template string, px int) ([]byte
 
 // loadSized loads the cover at its size, or, when the CDN refuses that size,
 // at the next smaller one that it serves.
-func (c *Cache) loadSized(ctx context.Context, template string, want int) (picture, int, error) {
+func (c coverLoad) loadSized(ctx context.Context, template string, want int) (picture, int, error) {
 	pic, status, err := c.load(ctx, template, want, URL(template, want))
 	if err == nil || !refused(status) || !strings.Contains(template, "{w}") {
 		return pic, status, err
@@ -875,7 +883,7 @@ func (c *Cache) cachedOriginal(template string, px int) []byte {
 
 // load tries the encoded bytes already in this session before opening
 // a file or a new HTTP request. Invalid cached bytes fall through.
-func (c *Cache) load(ctx context.Context, template string, px int, url string) (picture, int, error) {
+func (c coverLoad) load(ctx context.Context, template string, px int, url string) (picture, int, error) {
 	if data := c.cachedOriginal(template, px); data != nil {
 		if pic, err := c.decodeCover(ctx, url, data, px); err == nil {
 			return pic, http.StatusOK, nil
@@ -892,6 +900,8 @@ func (c *Cache) load(ctx context.Context, template string, px int, url string) (
 		}
 		c.rawMu.Unlock()
 	}
+	// A newly fetched body can differ from the one behind the old preview.
+	c.thumb = nil
 	if data, ok := c.disk.get(keyOf(url)); ok {
 		if pic, err := c.decodeCover(ctx, url, data, px); err == nil {
 			c.putRaw(template, px, data)
@@ -1083,7 +1093,7 @@ func (c *Cache) sweep(now time.Time) {
 			// period. Under memory pressure, a thumbnail can cover the
 			// first frame back while the full bitmap is decoded again.
 			if now.Sub(e.used) <= shownLately {
-				if c.bytes > c.keep && c.previews.images[k.template] != nil {
+				if c.bytes > c.keep && c.previews.images[k.template].thumb != nil {
 					old = append(old, k)
 				}
 				continue
@@ -1108,6 +1118,7 @@ func (c *Cache) sweep(now time.Time) {
 			break
 		}
 		e := c.entries[k]
+		c.previews.remember(k.template, e)
 		c.forgetCover(e)
 		e.clearRetry()
 		delete(c.entries, k)

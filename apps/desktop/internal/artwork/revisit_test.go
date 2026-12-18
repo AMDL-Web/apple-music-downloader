@@ -30,7 +30,7 @@ func TestRevisitRemembersOnlyTheRefusedSize(t *testing.T) {
 	})})
 	const tpl = cdnURL + "/{w}x{h}.jpg"
 	for _, size := range []int{512, 512, 384, 512} {
-		if _, _, err := c.loadSized(t.Context(), tpl, size); err != nil {
+		if _, _, err := (coverLoad{Cache: c}).loadSized(t.Context(), tpl, size); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,7 +58,7 @@ func TestRevisitReplacesInvalidCachedBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, _, err := c.loadSized(t.Context(), tpl, 256); err != nil {
+		if _, _, err := (coverLoad{Cache: c}).loadSized(t.Context(), tpl, 256); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,5 +165,83 @@ func TestLargeUploadsShareEncodedStorageAcrossEviction(t *testing.T) {
 	}
 	if got, ok := c.PeekBytes(b); !ok || got[0] != 0 {
 		t.Fatal("shared by size instead of by content")
+	}
+}
+
+// An outgoing page or flight can still have the original when the LRU
+// must make room. Reuse that exact bitmap, never across a size change.
+func TestRevisitCanReuseALiveEvictedBitmap(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	data := photo(t, 256)
+	w := newWindow(t, memLink{http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.Write(data) })})
+	c := w.c
+	const tpl = cdnURL + "/held/{w}x{h}.jpg"
+	first, drop := c.Hold(tpl, 256)
+	for c.running != 0 {
+		(<-w.posted)()
+	}
+	full := first.Peek()
+	if full == nil {
+		t.Fatal("no initial cover")
+	}
+	// The native decoder does not make the browser's eviction preview.
+	if c.previews.get(tpl) == nil {
+		c.previews.put(tpl, ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 128, 128))))
+	}
+	drop()
+	c.keep = 1
+	c.sweep(w.clock)
+	if c.Peek(tpl, 256) != nil || c.bytes != 0 {
+		t.Fatal("evicted tile still in the decoded cache")
+	}
+	c.Pause()
+	larger, release := c.Hold(tpl, 512)
+	if c.Peek(tpl, 512) != nil || larger.Peek() == full {
+		t.Fatal("an old size was used as a larger bitmap")
+	}
+	release()
+	back, done := c.Hold(tpl, 256)
+	if back.Peek() != full || c.bytes != decodedBytes(full) {
+		t.Fatal("discarded a still-live bitmap on the first frame back")
+	}
+	drainPosted(w.posted)
+	if c.Peek(tpl, 256) != full {
+		t.Fatal("a held cover was evicted")
+	}
+	done()
+	drainPosted(w.posted)
+	if c.bytes != 0 {
+		t.Fatal("a restored cover stayed over budget after unmount")
+	}
+	c.ReleaseDecoded()
+	empty, cleanup := c.Hold(tpl, 256)
+	defer cleanup()
+	if empty.Peek() != nil || c.bytes != 0 {
+		t.Fatal("reused a bitmap after the window released its caches")
+	}
+}
+
+func TestRevisitCannotOutliveTheThumbnailLRU(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var p previews
+	thumb := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 128, 128)))
+	live := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 256, 256)))
+	for i := range 2 * previewCount {
+		key := fmt.Sprint(i)
+		p.put(key, thumb)
+		p.remember(key, &entry{img: live, loaded: 256})
+	}
+	if old, _ := p.ready("0", 256); old != nil {
+		t.Fatal("bitmap outlived its eviction record")
+	}
+	key := fmt.Sprint(2*previewCount - 1)
+	if got, _ := p.ready(key, 256); got != live {
+		t.Fatal("recent live cover was lost")
+	}
+	p.remember(key, &entry{img: live, loaded: 256, pixelsReleased: true})
+	if got, _ := p.ready(key, 256); got != nil {
+		t.Fatal("reused a cover requiring synchronous pixel restoration")
 	}
 }

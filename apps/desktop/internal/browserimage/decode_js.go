@@ -103,16 +103,10 @@ func (b *Bitmap) Fit(maxSide int) (_ *image.RGBA, err error) {
 	if side := max(w, h); side > maxSide {
 		w, h = max(1, w*maxSide/side), max(1, h*maxSide/side)
 	}
-	canvas := js.Global().Get("document").Call("createElement", "canvas")
-	canvas.Set("width", w)
-	canvas.Set("height", h)
-	ctx := canvas.Call("getContext", "2d", map[string]any{"willReadFrequently": true})
-	if !ctx.Truthy() {
-		return nil, errors.New("canvas 2d unavailable")
+	data, err := b.readPixels(w, h)
+	if err != nil {
+		return nil, err
 	}
-	ctx.Set("imageSmoothingQuality", "high")
-	ctx.Call("drawImage", b.value, 0, 0, w, h)
-	data := ctx.Call("getImageData", 0, 0, w, h).Get("data")
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	js.CopyBytesToGo(img.Pix, data)
 	if !b.opaque {
@@ -126,4 +120,56 @@ func (b *Bitmap) Fit(maxSide int) (_ *image.RGBA, err error) {
 		}
 	}
 	return img, nil
+}
+
+// Keep a canvas for a grid tile and another for its preview. These two
+// sizes alternate for almost every cover. Taking the slot gives one
+// decoder exclusive use, without blocking another decoder on a JS call.
+// Larger detail art is read once and never retained here.
+type readback struct {
+	w, h int
+	ctx  js.Value
+}
+
+var (
+	previewCanvas = make(chan readback, 1)
+	tileCanvas    = make(chan readback, 1)
+)
+
+func (b *Bitmap) readPixels(w, h int) (js.Value, error) {
+	var slot chan readback
+	switch {
+	case max(w, h) <= 128:
+		slot = previewCanvas
+	case max(w, h) <= 512:
+		slot = tileCanvas
+	}
+	var r readback
+	select {
+	case r = <-slot:
+	default:
+	}
+	if r.w < w || r.h < h {
+		canvas := js.Global().Get("document").Call("createElement", "canvas")
+		canvas.Set("width", w)
+		canvas.Set("height", h)
+		ctx := canvas.Call("getContext", "2d", map[string]any{"willReadFrequently": true})
+		if !ctx.Truthy() {
+			return js.Value{}, errors.New("canvas 2d unavailable")
+		}
+		ctx.Set("imageSmoothingQuality", "high")
+		r = readback{w, h, ctx}
+	} else if !b.opaque {
+		// drawImage uses source-over, so transparent pixels would otherwise
+		// show part of the previous cover.
+		r.ctx.Call("clearRect", 0, 0, w, h)
+	}
+	r.ctx.Call("drawImage", b.value, 0, 0, w, h)
+	data := r.ctx.Call("getImageData", 0, 0, w, h).Get("data")
+	// ImageData owns a copy. A failed readback must discard its context.
+	select {
+	case slot <- r:
+	default:
+	}
+	return data, nil
 }

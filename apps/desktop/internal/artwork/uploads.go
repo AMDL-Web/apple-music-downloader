@@ -68,13 +68,13 @@ func (u *uploads) find(data []byte, limit int) (*upload, bool) {
 	return r, false
 }
 
-func (c *Cache) decodeCover(ctx context.Context, url string, data []byte, px int) (picture, error) {
+func (c coverLoad) decodeCover(ctx context.Context, url string, data []byte, px int) (picture, error) {
 	limit := maxSide
 	if runtime.GOOS == "js" && px > 0 {
 		limit = min(maxSide, px)
 	}
 	if keyOf(url) == url || cap(data) > rawKeepBytes/2 {
-		return decodePicture(data, limit)
+		return c.decodePicture(data, limit)
 	}
 	r, join := c.uploads.find(data, limit)
 	if join {
@@ -85,11 +85,11 @@ func (c *Cache) decodeCover(ctx context.Context, url string, data []byte, px int
 			if bm := r.bitmap.Value(); bm != nil {
 				return picture{img: bm, thumb: r.thumb.Value(), resized: r.resized}, nil
 			}
-			return decodePicture(data, limit)
+			return c.decodePicture(data, limit)
 		}
 	}
 	defer close(r.ready)
-	pic, err := decodePicture(data, limit)
+	pic, err := c.decodePicture(data, limit)
 	if bm, ok := pic.img.(*ui.Bitmap); ok && err == nil {
 		r.bitmap = weak.Make(bm)
 		r.thumb = weak.Make(pic.thumb)

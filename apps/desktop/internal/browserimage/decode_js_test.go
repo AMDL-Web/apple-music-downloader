@@ -88,3 +88,57 @@ func TestOffThreadResize(t *testing.T) {
 		t.Fatalf("worker returned %dx%d, want 600x900", w, h)
 	}
 }
+
+// A page of covers alternates a grid tile and its smaller preview. Reuse
+// the readback canvases without compositing a new cover over the last one.
+func TestRepeatedReadbackIsBoundedAndClearsTransparency(t *testing.T) {
+	doc := js.Global().Get("document")
+	if doc.IsUndefined() || js.Global().Get("createImageBitmap").Type() != js.TypeFunction {
+		t.Skip("requires a browser")
+	}
+	create := doc.Get("createElement")
+	count := 0
+	wrapped := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if args[0].String() == "canvas" {
+			count++
+		}
+		return create.Call("call", doc, args[0])
+	})
+	defer wrapped.Release()
+	if doc.Call("hasOwnProperty", "createElement").Bool() {
+		defer doc.Set("createElement", create)
+	} else {
+		defer doc.Delete("createElement")
+	}
+	doc.Set("createElement", wrapped)
+	for _, pixel := range []color.NRGBA{{R: 255, A: 255}, {}, {B: 255, A: 128}} {
+		img := image.NewNRGBA(image.Rect(0, 0, 192, 192))
+		for y := range 192 {
+			for x := range 192 {
+				img.SetNRGBA(x, y, pixel)
+			}
+		}
+		var raw bytes.Buffer
+		if err := png.Encode(&raw, img); err != nil {
+			t.Fatal(err)
+		}
+		b, err := Decode(raw.Bytes(), 192)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		for _, size := range []int{192, 128} {
+			got, err := b.Fit(size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := color.RGBAModel.Convert(pixel).(color.RGBA)
+			if c := got.RGBAAt(size/2, size/2); c != want {
+				t.Fatalf("Fit(%d) pixel %v, want %v", size, c, want)
+			}
+		}
+	}
+	if count > 2 {
+		t.Fatalf("made %d canvases for two alternating readback sizes", count)
+	}
+}
