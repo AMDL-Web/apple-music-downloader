@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -121,13 +122,15 @@ func TestStoreImportOrderDedupLimitAndReload(t *testing.T) {
 		t.Fatalf("unexpected L1 meta: %+v", c2)
 	}
 
-	// Check 0600 permissions on private blob.
+	// Check 0600 permissions on private blob on POSIX platforms.
 	info, err := os.Stat(filepath.Join(dir, c1.ID+".wvd"))
 	if err != nil {
 		t.Fatalf("stat blob: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("blob perm = %o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("blob perm = %o, want 0600", perm)
+		}
 	}
 
 	// Reorder and disable c2 -> Can4K must become false while HasEnabled stays true.
@@ -262,9 +265,6 @@ func TestStoreLiveVerifyRejectionDisablesCapability(t *testing.T) {
 
 func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("chmod read-only test requires non-root user")
-	}
 
 	psshPayload := pbFieldBytes(2, bytes.Repeat([]byte{0x22}, 16))
 	psshBox := make([]byte, 32+len(psshPayload))
@@ -298,7 +298,7 @@ func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 	}
 
 	dir := filepath.Join(t.TempDir(), "drm")
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	indexPath := filepath.Join(dir, indexFileName)
 
 	st, err := NewStore(dir, live)
 	if err != nil {
@@ -313,32 +313,36 @@ func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 		t.Fatalf("initial status = %s, want local_ok", cred.Status)
 	}
 
-	// Make directory read-only so atomic index write fails.
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod 0500: %v", err)
+	// Replace index.json with a directory so atomic rename fails deterministically
+	// across POSIX (including root) and Windows NTFS.
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatalf("remove index.json: %v", err)
+	}
+	if err := os.Mkdir(indexPath, 0o700); err != nil {
+		t.Fatalf("mkdir blocking index.json: %v", err)
 	}
 
 	if _, err := st.Verify(context.Background(), cred.ID); err == nil {
-		t.Fatal("Verify succeeded despite read-only DRM directory, want persistence error")
+		t.Fatal("Verify succeeded despite blocked index path, want persistence error")
 	}
 	if got := st.Snapshot().Credentials[0].Status; got != StatusLocalOK {
 		t.Fatalf("in-memory status mutated to %s on failed Verify write, want local_ok", got)
 	}
 
 	if _, err := st.VerifyAll(context.Background()); err == nil {
-		t.Fatal("VerifyAll returned nil error despite read-only DRM directory")
+		t.Fatal("VerifyAll returned nil error despite blocked index path")
 	}
 	if got := st.Snapshot().Credentials[0].Status; got != StatusLocalOK {
 		t.Fatalf("in-memory status mutated to %s on failed VerifyAll write, want local_ok", got)
 	}
 
-	// Restore permissions and verify VerifyAll now succeeds and persists.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatalf("chmod 0700: %v", err)
+	// Remove the blocking directory and verify VerifyAll now succeeds and persists.
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatalf("remove blocking index.json dir: %v", err)
 	}
 	snap, err := st.VerifyAll(context.Background())
 	if err != nil {
-		t.Fatalf("VerifyAll after chmod 0700: %v", err)
+		t.Fatalf("VerifyAll after unblocking index path: %v", err)
 	}
 	if snap.Credentials[0].Status != StatusRejected {
 		t.Fatalf("status after writable VerifyAll = %s, want rejected", snap.Credentials[0].Status)
