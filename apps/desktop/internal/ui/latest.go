@@ -83,13 +83,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 			}
 		})
 		names.Children(func() {
-			kickerFn := func() string {
-				j := curJob()
-				if j.FinishedAt != nil {
-					return locales.LatestDownloadFinished(dayClock(*j.FinishedAt, time.Now()))
-				}
-				return locales.LatestDownload()
-			}
+			kickerFn := func() string { return latestKicker(curJob()) }
 			a.heroNames(curJob, kickerFn, hcLive, compact, namesW)
 		})
 		if compact {
@@ -389,4 +383,11 @@ func dayClock(t, now time.Time) string {
 		return locales.FormatDateShortUS(t)
 	}
 	return locales.FormatDateMedium(t)
+}
+
+func latestKicker(j *store.Job) string {
+	if j.FinishedAt != nil {
+		return locales.LatestDownloadFinished(dayClock(*j.FinishedAt, time.Now()))
+	}
+	return locales.LatestDownload()
 }

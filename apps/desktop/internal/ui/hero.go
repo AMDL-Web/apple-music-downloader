@@ -59,16 +59,19 @@ func (l heroLayout) titleFor(title string) float32 {
 	return l.title
 }
 
+func (l heroLayout) artistHeight(c *ui.Context, artist string) float32 {
+	if artist == "" {
+		artist = "A"
+	}
+	return max(float32(24), c.ShapeText(artist, style.Of(style.FontSize(heroArtist), style.SingleLine(true)), 0).Height)
+}
+
 // titleHeightBudget returns the vertical room available for the title inside
 // l.cover after accounting for the platform's actual shaped heights of the
 // kicker, artist/tag row, stats band, and album progress bar.
 func (l heroLayout) titleHeightBudget(c *ui.Context, artist string) float32 {
 	kickerH := c.ShapeText("ALBUM", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Height
-	artistSample := artist
-	if artistSample == "" {
-		artistSample = "A"
-	}
-	artistH := max(float32(24), c.ShapeText(artistSample, style.Of(style.FontSize(heroArtist), style.SingleLine(true)), 0).Height)
+	artistH := l.artistHeight(c, artist)
 	statSize := float32(22)
 	if l.compact {
 		statSize = 18
@@ -80,14 +83,19 @@ func (l heroLayout) titleHeightBudget(c *ui.Context, artist string) float32 {
 	return l.cover - fixedH
 }
 
-// titleSize measures in the same window and font as the painted title.
-// Reuse the final wrap instead of shaping it again on the click that
-// opens this page. Only shrink to fit the actual two-line height budget.
-func (l heroLayout) titleSize(c *ui.Context, title, artist string) (float32, string) {
+func (l heroLayout) titleSizeForWidth(c *ui.Context, title string) float32 {
 	size := l.titleFor(title)
 	if c.ShapeText(title, displayStyleFor(title, size), 0).Width > l.width {
 		size = min(size, l.title2)
 	}
+	return size
+}
+
+// titleSize measures in the same window and font as the painted title.
+// Reuse the final wrap instead of shaping it again on the click that
+// opens this page. Only shrink to fit the actual two-line height budget.
+func (l heroLayout) titleSize(c *ui.Context, title, artist string) (float32, string) {
+	size := l.titleSizeForWidth(c, title)
 	budget := l.titleHeightBudget(c, artist)
 	minSize := float32(20)
 	if l.compact {

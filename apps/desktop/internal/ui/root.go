@@ -2,7 +2,6 @@ package ui
 
 import (
 	"runtime"
-	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -641,105 +640,4 @@ func jobPalette(j *store.Job, motion bool) Palette {
 		return ParsePalette(j.MotionArtworkBgColor, j.MotionArtworkTextColor1, j.MotionArtworkTextColor2, j.MotionArtworkTextColor3, j.MotionArtworkTextColor4)
 	}
 	return ParsePalette(j.ArtworkBgColor, j.ArtworkTextColor1, j.ArtworkTextColor2, j.ArtworkTextColor3, j.ArtworkTextColor4)
-}
-
-// primePageText resolves the common localized heading and navigation faces
-// after first paint, one per frame on desktop and in short batches on
-// Canvas. A cold font match can cost more than a whole layout. Stop if a page
-// switch starts: the destination needs that frame's budget for itself.
-func (a *App) primePageText(c *ui.Context) {
-	face := func(size float32, weight s.Weight) s.Attr { return s.Of(s.FontSize(size), s.FontWeight(weight)) }
-	type sample struct {
-		text  string
-		attrs s.Attr
-	}
-	samples := []sample{
-		{locales.NavLibrary(), displayStyle(22)},
-		{locales.SettingsNavAccount(), face(13, 500)},
-		{locales.SettingsNavStatus(), face(13, 600)},
-		{locales.QueueNewestFirst(), face(12, 400)},
-		{locales.NavLibrary(), face(11.5, 500)},
-		{locales.NavSettings(), face(16, 650)},
-		{locales.SettingsNavThisApp(), face(11.5, 600)},
-		{locales.SettingsNavStatus(), displayStyle(20)},
-		{locales.StatusAllGood(), displayStyle(30)},
-		{locales.StatusOff(), displayStyle(26)},
-		{locales.ActionDetails(), face(12.5, 650)},
-		{locales.NavQueue(), displayStyle(heroTitle)},
-		{locales.NavQueue(), face(10, 600)},
-		{locales.QueueNewestFirst(), face(13.5, 600)},
-	}
-	// Linux font fallback and the first glyph of each numeric face can
-	// otherwise land together on the frame opening the status board.
-	const digits = "0123456789"
-	if runtime.GOOS == "linux" {
-		samples = append(samples,
-			sample{locales.SettingsTracksUnit(0), face(30*0.44, 600)},
-			sample{digits, displayStyle(30)},
-			sample{digits, s.Of(face(12, 400), s.FontFeatures("tnum"))},
-			sample{locales.QueueNewestFirst(), face(11, 600)},
-			sample{digits, displayStyle(heroTitle)},
-			sample{digits, face(15, 400)},
-		)
-	}
-	// Canvas rasterizes a separate mask for each shade. Prepare the
-	// navigation and the first fields in the same ink they will use.
-	var muted []sample
-	if runtime.GOOS == "js" {
-		samples = append(samples, sample{digits, displayStyle(30)}, sample{digits, displayStyle(26)})
-		muted = append(muted, sample{digits, s.Of(face(12, 400), s.FontFeatures("tnum"))})
-		for _, group := range settingsNav {
-			if group.title != nil {
-				muted = append(muted, sample{group.title(), face(11.5, 600)})
-			}
-			for _, p := range group.pages {
-				if p.id == "" || !a.showSettingsPage(p) {
-					continue
-				}
-				muted = append(muted, sample{p.label(), face(13, 500)})
-				if slices.Contains(statusBoardOrder, p.id) {
-					samples = append(samples, sample{p.label(), face(13, 600)})
-				}
-				switch p.id {
-				case "account", "library_sync", "quality":
-					samples = append(samples, sample{p.label(), displayStyle(20)})
-					for _, field := range fieldsOf(p.id) {
-						samples = append(samples, sample{field.Label(), face(13, 600)})
-						if msg := field.Help(); msg != "" {
-							muted = append(muted, sample{msg, face(12, 400)})
-						}
-					}
-				}
-			}
-		}
-	}
-	foreground := len(samples)
-	samples = append(samples, muted...)
-	start, i := a.Screen, -1
-	ui.OnFrame(func(ui.Frame) bool {
-		if a.Screen != start || c.WindowHidden().Peek() {
-			return false
-		}
-		if i < 0 {
-			i++
-			return true
-		}
-		t := time.Now()
-		for i < len(samples) {
-			q := samples[i]
-			l := c.ShapeText(q.text, q.attrs, 0)
-			if runtime.GOOS == "js" || runtime.GOOS == "linux" && q.text == digits {
-				ink := adaptiveInk.Fg
-				if i >= foreground {
-					ink = adaptiveInk.Muted
-				}
-				c.PrepareText(l, ink)
-			}
-			i++
-			if runtime.GOOS != "js" || time.Since(t) >= 2*time.Millisecond {
-				break
-			}
-		}
-		return i < len(samples)
-	})
 }

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -1098,15 +1099,6 @@ func (a *App) queueScreen(_ bool) {
 					a.flyQueueToolbar(top)
 					top.Children(func() {
 						display(locales.NavQueue(), 22).Style(style.SingleLine(true))
-						// Each count keeps the room of two digits, so a count going from 9 to 10
-						// moves no tab; reactive labels keep the sliding pill mounted across
-						// live count changes.
-						roomCount := func(n int) string {
-							if n >= 100 {
-								return fmt.Sprint(n)
-							}
-							return "00"
-						}
 						segmentedRoomFn("tabs", a.sig.tab,
 							[]func() string{
 								func() string { return locales.QueueTabAll() },
@@ -1127,15 +1119,15 @@ func (a *App) queueScreen(_ bool) {
 								nil,
 								func() string {
 									_ = a.sig.revJobStatus.Get()
-									return locales.QueueTabActive(roomCount(s.QueueCount(store.TabActive)))
+									return locales.QueueTabActive(queueTabRoom(s.QueueCount(store.TabActive)))
 								},
 								func() string {
 									_ = a.sig.revQueue.Get()
-									return locales.QueueTabDone(roomCount(s.QueueCount(store.TabDone)))
+									return locales.QueueTabDone(queueTabRoom(s.QueueCount(store.TabDone)))
 								},
 								func() string {
 									_ = a.sig.revQueue.Get()
-									return locales.QueueTabFailed(roomCount(s.QueueCount(store.TabFailed)))
+									return locales.QueueTabFailed(queueTabRoom(s.QueueCount(store.TabFailed)))
 								},
 							},
 							func(idx int) style.Color {
@@ -1637,6 +1629,20 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 // zero top shelf or bottom seam.
 const queueGroundFeatherH = float32(160)
 
+// The feed omits the tracks that supply the quality tag. In a browser
+// starting every row's fetch shares the main thread with the first paint.
+// Let that paint finish and cancel the work if the row leaves in the meantime.
+func wantRowTracks(s *store.Store, j *store.Job) {
+	if len(j.Items) != 0 {
+		return
+	}
+	if runtime.GOOS == "js" {
+		ui.OnCleanup(ui.Current().After(0, func() { s.WantTracks(j) }))
+		return
+	}
+	s.WantTracks(j)
+}
+
 // jobRow is one job of the queue: cover, names, stage bar with counts,
 // status pill, and a menu.
 func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, place func(row ui.Element)) {
@@ -1650,21 +1656,15 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 		}
 		return initial
 	}
-	j0 := curJob()
-	if j0 == nil {
+	if curJob() == nil {
 		return
-	}
-	if j0.Status == domain.JobCompleted {
-		// The feed lists jobs without their tracks, which the quality is
-		// read from.
-		s.WantTracks(j0)
 	}
 	ui.Watch(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		return curJob().Status == domain.JobCompleted
 	}, func(done, _ bool) {
 		if done {
-			s.WantTracks(curJob())
+			wantRowTracks(s, curJob())
 		}
 	})
 	c := ui.Current()
@@ -1934,4 +1934,14 @@ func retryWord(j *store.Job) string {
 		return locales.ActionResume()
 	}
 	return locales.ActionRetry()
+}
+
+// Each count keeps the room of two digits, so a count going from 9 to 10
+// moves no tab; reactive labels keep the sliding pill mounted across
+// live count changes.
+func queueTabRoom(n int) string {
+	if n >= 100 {
+		return fmt.Sprint(n)
+	}
+	return "00"
 }

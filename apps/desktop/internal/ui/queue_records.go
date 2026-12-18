@@ -78,9 +78,6 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		return initial
 	}
 	from := a.recordFrom(ref)
-	if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
-		s.WantTracks(last)
-	}
 	ui.Watch(func() string {
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
@@ -92,7 +89,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 	}, func(id, _ string) {
 		if id != "" {
 			if last := s.LastRun(ref); last != nil {
-				s.WantTracks(last)
+				wantRowTracks(s, last)
 			}
 		}
 	})
@@ -339,7 +336,7 @@ func (a *App) rowSubFn(sub, region func() string) {
 				regionTag(reg)
 			}
 		})
-		ui.Text(sub).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
+		ui.Text(sub).Style(stRowSub, style.TextColor(adaptiveInk.Muted), style.Shrink(1))
 	})
 }
 

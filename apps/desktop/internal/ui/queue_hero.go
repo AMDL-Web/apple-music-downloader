@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -238,16 +237,37 @@ func (a *App) heroSideOpacity(from string) s.Attr {
 func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
 	from := heroFrom(curJob())
 	if a.PageMotion {
-		// The same title usually opens in a different size. Warm just
-		// that layout once the queue has painted, off the click path.
-		// A quick navigation cancels this with the hero's lifetime.
+		// A cold title can need several font matches. Space those out
+		// after the queue paints, stopping when the user moves on.
 		c := a.uiCtx()
-		ui.OnCleanup(c.After(175*time.Millisecond, func() {
-			if a.Screen == ScreenQueue && !a.fly.moving && !c.WindowHidden().Peek() {
-				j := curJob()
-				pageHero(a.pageWidth(), compact).titleSize(c, j.Name(), j.By())
+		step := 0
+		ui.OnFrame(func(ui.Frame) bool {
+			if a.Screen != ScreenQueue || c.WindowHidden().Peek() || a.scrolling() {
+				return false
 			}
-		}))
+			step++
+			if step <= 2 {
+				return true
+			}
+			j := curJob()
+			head := pageHero(a.pageWidth(), compact)
+			title := j.Name()
+			switch step {
+			case 3:
+				c.ShapeText(title, displayStyleFor(title, head.titleFor(title)), 0)
+			case 4:
+				head.artistHeight(c, j.By())
+			case 5:
+				head.titleHeightBudget(c, j.By())
+			case 6:
+				size := head.titleSizeForWidth(c, title)
+				c.ShapeText(title, displayStyleFor(title, size), 0)
+			default:
+				head.titleSize(c, title, j.By())
+				return false
+			}
+			return true
+		})
 	}
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()

@@ -424,6 +424,8 @@ func segmentedWithMotion(key string, selected *ui.Signal[int], labels, room []st
 	return segmentedTipsFn(key, selected, labelFns, roomFns, colorFn, tips, motion)
 }
 
+var segmentLabel = style.Of(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true))
+
 // segmentedRoomFn is segmentedRoom whose segment labels, room sizers, and tint
 // colors update reactively in place without remounting the track or
 // interrupting its pill slide animation.
@@ -483,13 +485,13 @@ func segmentedTipsFn(key string, selected *ui.Signal[int], labels, room []func()
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
 				if idx >= len(room) || room[idx] == nil {
-					ui.Text(labelFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true))
+					ui.Text(labelFn).Style(segmentLabel, style.TextColor(ink.Get))
 					return
 				}
 				roomFn := room[idx]
 				ui.Box().Children(func() {
-					ui.Text(roomFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true), style.Invisible(true))
-					ui.Text(labelFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
+					ui.Text(roomFn).Style(segmentLabel, style.Invisible(true))
+					ui.Text(labelFn).Style(segmentLabel, style.TextColor(ink.Get), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
 				})
 			})
 		}

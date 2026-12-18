@@ -49,6 +49,7 @@ var (
 		style.FontSize(12), style.FontWeight(500),
 		style.FontFeatures("tnum"), style.SingleLine(true),
 	)
+	stRowSub   = style.Of(style.FontSize(12), style.Ellipsis("…"), style.SingleLine(true))
 	stRowTitle = style.Of(
 		style.FontSize(13.5), style.FontWeight(600),
 		style.Ellipsis("…"), style.SingleLine(true),
