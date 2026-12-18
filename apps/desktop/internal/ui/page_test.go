@@ -279,4 +279,98 @@ func TestDesktopETATickClearsStalledRemaining(t *testing.T) {
 	}
 }
 
+func TestQueueFailedWholeAlbumKeepsRunDetailAndStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	s := a.Store
+	now := time.Now()
+	failedJob := domain.Job{
+		ID:             "job-jp-failed",
+		Type:           "album",
+		Status:         domain.JobFailed,
+		Input:          "https://music.apple.com/jp/album/1802004324",
+		Storefront:     "jp",
+		ResourceKind:   domain.ResourceAlbum,
+		ResourceID:     "1802004324",
+		Title:          "Heaven's Feel Concert",
+		ArtistName:     "Yuki Kajiura",
+		TotalItems:     25,
+		CompletedItems: 22,
+		FailedItems:    3,
+		StartedAt:      &now,
+		FinishedAt:     &now,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{failedJob}})
+	rec := store.Record{
+		Ref:               domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "1802004324"},
+		Name:              "Heaven's Feel Concert",
+		By:                "Yuki Kajiura",
+		Storefront:        "jp",
+		ResolvedAt:        true,
+		WantedAll:         true,
+		ReleaseTrackCount: 25,
+		Rollup: domain.Rollup{
+			State:        domain.RecordPartial,
+			TracksWanted: 25,
+			TracksDone:   22,
+			TracksFailed: 3,
+		},
+	}
+
+	a.Go(ScreenQueue)
+	a.showDetails(&rec, nil, "row:jp-failed")
+
+	if s.DetailID != failedJob.ID {
+		t.Fatalf("showDetails on failed whole-album record bound DetailID = %q, want %q", s.DetailID, failedJob.ID)
+	}
+	if s.Search.Album.Storefront != "jp" {
+		t.Fatalf("Album.Storefront = %q, want jp", s.Search.Album.Storefront)
+	}
+	if s.Search.Album.Hit.URL != "https://music.apple.com/jp/album/1802004324" {
+		t.Fatalf("Album.Hit.URL = %q, want JP link", s.Search.Album.Hit.URL)
+	}
+	tt := stillTester(a.View, 1280, 800)
+	for _, want := range []string{"Retry", "Remove", "ACTIVITY", "REGION"} {
+		if !tt.HasText(want) {
+			t.Errorf("failed whole-album detail missing %q: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("RELEASED") {
+		t.Errorf("failed whole-album detail regressed to catalog search layout: %q", tt.Texts())
+	}
+}
+
+func TestRightsRestrictedAlbumTracksShowNonErrorReason(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	now := time.Now()
+	j := &store.Job{
+		Job: domain.Job{
+			ID: "job-rights", Type: "album", Status: domain.JobCompleted,
+			Input: "https://music.apple.com/jp/album/1802004324", Storefront: "jp",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "1802004324",
+			Title: "Heaven's Feel Concert", ArtistName: "Yuki Kajiura",
+			TotalItems: 2, CompletedItems: 1, SkippedItems: 1,
+			StartedAt: &now, FinishedAt: &now,
+		},
+		Items: []domain.JobItem{
+			{ID: "i1", Index: 1, AdamID: "1802004325", Title: "overture", Status: domain.ItemCompleted, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: 20 << 20},
+			{ID: "i2", Index: 2, AdamID: "1802004514", Title: "I beg you[Live]", Artist: "Aimer", Status: domain.ItemUnavailable, StatusMessage: domain.RightsUnavailableMessage},
+		},
+	}
+	openFixture(a, j)
+	tt := stillTester(detailView(a), 1280, 800)
+	for _, want := range []string{"1 / 2 finished · 1 rights restricted", "Rights restricted", "Rights or regional restriction"} {
+		if !tt.HasText(want) {
+			t.Errorf("rights-restricted album page missing %q: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Failed") {
+		t.Errorf("rights-restricted album page must not render Failed: %q", tt.Texts())
+	}
+}
+
 func ptrFloat(v float64) *float64 { return &v }

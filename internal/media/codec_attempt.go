@@ -2,11 +2,14 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/domain"
 	"amdl/internal/logging"
@@ -80,6 +83,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		return struct{}{}, r.fetch(ctx, attempt, n, fetchCap, set)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
+		if errors.Is(failure.Err, amcore.ErrRegionalUnavailable) {
+			return
+		}
 		operation := codecName
 		if isNonRetryableError(failure.Err) {
 			operation = "select " + operation
@@ -95,7 +101,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	if fetchErr != nil {
 		r.output.release()
 		if ctx.Err() == nil {
-			d.reportCodecFailed(ctx, r.reporter, r.job, *item, codec, "download", fetchCap, fetchAttempts, fetchErr)
+			if !errors.Is(fetchErr, amcore.ErrRegionalUnavailable) {
+				d.reportCodecFailed(ctx, r.reporter, r.job, *item, codec, "download", fetchCap, fetchAttempts, fetchErr)
+			}
 			return false, attempt.checkpointKey, fetchErr
 		}
 		return false, "", fetchErr

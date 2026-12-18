@@ -621,9 +621,14 @@ func (r *trackRun) slotCodecs() ([]string, error) {
 	return configuredCodecs(cfg)
 }
 
-// slotUnavailableError is a slot whose every codec attempt found the codec
-// missing from the track's manifest: the track does not offer that quality.
-type slotUnavailableError struct{ err error }
+// slotUnavailableError is a slot that cannot be fulfilled without counting as
+// a download failure: either every codec attempt found the codec missing from
+// the track's manifest, or Apple Music does not offer the track for streaming
+// in this storefront due to rights/regional restrictions (rightsRestricted).
+type slotUnavailableError struct {
+	err              error
+	rightsRestricted bool
+}
 
 func (e slotUnavailableError) Error() string { return e.err.Error() }
 
