@@ -1203,6 +1203,36 @@ func regionMAD(aImg, bImg *image.RGBA, x0, x1, y0, y1 int) (mad float64, maxDiff
 	return float64(sum) / float64(count), maxDiff
 }
 
+// Wait for the mounted tile and the detail cover. Get can return a
+// smaller preview while the requested bucket is still being decoded.
+func waitSearchCover(t *testing.T, a *App, tt *ui.Tester, hit client.SearchHit, posts <-chan func()) {
+	t.Helper()
+	from := "hit:" + a.hitKey(hit)
+	var tile int
+	for _, reg := range a.fly.sources {
+		if reg.part == partCover && reg.from == from && reg.el.Valid() {
+			tile = a.tileArtPixels(a.uiCtx(), reg.el.Bounds().W)
+			break
+		}
+	}
+	if tile <= 0 {
+		t.Fatalf("no mounted source cover for %q", from)
+	}
+	const detail = 2 * pageCover
+	a.Art.Get(hit.ArtworkURL, detail)
+	deadline := time.After(2 * time.Second)
+	for a.Art.Peek(hit.ArtworkURL, tile) == nil || a.Art.Peek(hit.ArtworkURL, detail) == nil {
+		select {
+		case fn := <-posts:
+			fn()
+			a.Sync()
+			tt.Frame()
+		case <-deadline:
+			t.Fatalf("timed out waiting for tile (%d) and detail (%d) covers", tile, detail)
+		}
+	}
+}
+
 // TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail reproduces the
 // light-mode search-tile close landing jump and stall:
 //  1. Applying BorderWidth(1) to the outer cover box shrank the inner artwork
@@ -1256,28 +1286,9 @@ func TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail(t *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.SetScale(1)
 	tt.SetDark(false)
-	// Kick off artwork decode and drain posted callbacks on the UI goroutine.
+	// Mount the source tile before waiting for its cover.
 	tt.Frame()
-	deadline := time.After(2 * time.Second)
-	for a.Art.Get(artURL, 512) == nil {
-		select {
-		case fn := <-artPost:
-			fn()
-			a.Sync()
-			tt.Frame()
-		case <-deadline:
-			t.Fatal("timed out waiting for in-memory test artwork")
-		}
-	}
-	for {
-		select {
-		case fn := <-artPost:
-			fn()
-		default:
-			goto artLoaded
-		}
-	}
-artLoaded:
+	waitSearchCover(t, a, tt, alb, artPost)
 	a.Sync()
 	for range 6 {
 		tt.Advance(25 * time.Millisecond)
