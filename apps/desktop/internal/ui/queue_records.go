@@ -416,7 +416,11 @@ func recordHit(r store.Record) client.SearchHit {
 	if r.Ref.Kind == domain.ResourcePlaylist {
 		typ = "playlist"
 	}
-	return client.SearchHit{Type: typ, ID: r.Ref.ID, Name: r.Name, ArtistName: r.By,
+	var link string
+	if r.Storefront != "" {
+		link = r.Link()
+	}
+	return client.SearchHit{Type: typ, ID: r.Ref.ID, URL: link, Name: r.Name, ArtistName: r.By,
 		ArtistID: cmp.Or(r.ArtistID, ampapi.ArtistIDFromURL(r.ArtistURL)), ArtworkURL: r.Artwork.URL,
 		ArtworkBgColor: c.Bg, ArtworkTextColor1: c.Text1, ArtworkTextColor2: c.Text2, ArtworkTextColor3: c.Text3, ArtworkTextColor4: c.Text4,
 		TrackCount: r.TrackCount(), Resource: r.Mark()}
@@ -426,8 +430,16 @@ func recordHit(r store.Record) client.SearchHit {
 // else a station's run. from names the cover the page flies from.
 func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
 	if r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist) {
+		hit := recordHit(*r)
+		if hit.URL == "" {
+			if run := a.Store.LiveRun(r); run != nil && strings.HasPrefix(run.Input, "http") {
+				hit.URL = run.Input
+			} else if last := a.Store.LastRun(r.Ref); last != nil && strings.HasPrefix(last.Input, "http") {
+				hit.URL = last.Input
+			}
+		}
 		a.openingFrom(from)
-		a.OpenAlbum(recordHit(*r))
+		a.OpenAlbum(hit)
 		return
 	}
 	if j == nil && r != nil {

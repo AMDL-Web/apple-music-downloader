@@ -279,4 +279,66 @@ func TestDesktopETATickClearsStalledRemaining(t *testing.T) {
 	}
 }
 
+func TestQueueFailedWholeAlbumKeepsRunDetailAndStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	s := a.Store
+	now := time.Now()
+	failedJob := domain.Job{
+		ID:             "job-jp-failed",
+		Type:           "album",
+		Status:         domain.JobFailed,
+		Input:          "https://music.apple.com/jp/album/1802004324",
+		Storefront:     "jp",
+		ResourceKind:   domain.ResourceAlbum,
+		ResourceID:     "1802004324",
+		Title:          "Heaven's Feel Concert",
+		ArtistName:     "Yuki Kajiura",
+		TotalItems:     25,
+		CompletedItems: 22,
+		FailedItems:    3,
+		StartedAt:      &now,
+		FinishedAt:     &now,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{failedJob}})
+	rec := store.Record{
+		Ref:               domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "1802004324"},
+		Name:              "Heaven's Feel Concert",
+		By:                "Yuki Kajiura",
+		Storefront:        "jp",
+		ResolvedAt:        true,
+		WantedAll:         true,
+		ReleaseTrackCount: 25,
+		Rollup: domain.Rollup{
+			State:        domain.RecordPartial,
+			TracksWanted: 25,
+			TracksDone:   22,
+			TracksFailed: 3,
+		},
+	}
+
+	a.Go(ScreenQueue)
+	a.showDetails(&rec, nil, "row:jp-failed")
+
+	if s.DetailID != failedJob.ID {
+		t.Fatalf("showDetails on failed whole-album record bound DetailID = %q, want %q", s.DetailID, failedJob.ID)
+	}
+	if s.Search.Album.Storefront != "jp" {
+		t.Fatalf("Album.Storefront = %q, want jp", s.Search.Album.Storefront)
+	}
+	if s.Search.Album.Hit.URL != "https://music.apple.com/jp/album/1802004324" {
+		t.Fatalf("Album.Hit.URL = %q, want JP link", s.Search.Album.Hit.URL)
+	}
+	tt := stillTester(a.View, 1280, 800)
+	for _, want := range []string{"Retry", "Remove", "ACTIVITY", "REGION"} {
+		if !tt.HasText(want) {
+			t.Errorf("failed whole-album detail missing %q: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("RELEASED") {
+		t.Errorf("failed whole-album detail regressed to catalog search layout: %q", tt.Texts())
+	}
+}
+
 func ptrFloat(v float64) *float64 { return &v }

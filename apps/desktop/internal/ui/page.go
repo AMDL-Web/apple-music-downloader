@@ -37,12 +37,17 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	s.OpenAlbumFrom(h, from)
 	job := s.AlbumJob(ref.Kind, ref.ID)
 	// A run is the page only of an album whose record wants it whole: of one
-	// downloaded in part, the run holds just the songs added by hand, queued
-	// or finished (1 of 1), so the page shows the album and its record's
-	// share, with the rest to add.
+	// downloaded in part (!WantedAll), the run holds just the songs added by
+	// hand, queued or finished (1 of 1), so the page shows the album and its
+	// record's share, with the rest to add. A whole-album record whose run
+	// partially failed keeps its run so failed tracks, progress, activity, and
+	// Retry/Remove remain visible.
 	if s.Job(job) != nil {
-		if mark, _ := s.HitMark(a.albumPageHit(&s.Search.Album)); mark == store.MarkPartial {
-			job = ""
+		hit := a.albumPageHit(&s.Search.Album)
+		if r := s.HitRecord(hit); r != nil && !r.WantedAll {
+			if mark, _ := s.HitMark(hit); mark == store.MarkPartial {
+				job = ""
+			}
 		}
 	}
 	a.openPage(ref, job)
@@ -1309,6 +1314,9 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 	}
 	if j != nil && strings.HasPrefix(j.Input, "http") {
 		return j.Input
+	}
+	if p != nil && p.Status == store.SearchReady && p.Album.URL != "" {
+		return p.Album.URL
 	}
 	return ""
 }

@@ -654,6 +654,9 @@ type albumFacts struct {
 func (a *App) albumPageHit(p *store.AlbumPage) client.SearchHit {
 	h := p.Hit
 	if p.Status == store.SearchReady {
+		if h.URL == "" && p.Album.URL != "" {
+			h.URL = p.Album.URL
+		}
 		if len(p.Album.Tracks) > 0 {
 			tracks := len(p.Album.Tracks)
 			if r := a.Store.HitRecord(h); r != nil && r.WithheldCount > 0 {
