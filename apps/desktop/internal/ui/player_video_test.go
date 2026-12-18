@@ -164,6 +164,9 @@ func TestStandaloneVideoDetailHeroHasBottomLeftPlayButton(t *testing.T) {
 
 	poster := videoBounds(t, tt, locales.AlbumArtworkLabel())
 	playBtn := videoBounds(t, tt, locales.PlayerPlay())
+	if _, ok := tt.Find(locales.PlayerPlayAll()); ok {
+		t.Fatalf("standalone MV detail should not show redundant Play all button in title bar")
+	}
 	if playBtn.X < poster.X || playBtn.X > poster.X+poster.W/3 ||
 		playBtn.Y < poster.Y+poster.H/2 || playBtn.Y+playBtn.H > poster.Y+poster.H {
 		t.Fatalf("expected play button anchored at bottom-left of 16:9 poster: poster=%+v play=%+v", poster, playBtn)

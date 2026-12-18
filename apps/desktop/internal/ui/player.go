@@ -314,6 +314,10 @@ func (a *App) playerCollection(live bool) {
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
+		// Standalone music videos provide an independent play button on the 16:9 poster.
+		if a.Store.Search.Album.ID == "" && a.Store.Detail().IsMusicVideo() {
+			return false
+		}
 		index, id := a.firstPlayable()
 		return index >= 0 || id != ""
 	}, func() {
