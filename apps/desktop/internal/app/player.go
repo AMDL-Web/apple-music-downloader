@@ -43,6 +43,7 @@ type session struct {
 	volume        chan float64
 	preferences   chan playeripc.AudioPreferences
 	lastVolumeLog time.Time
+	switchID      uint64
 	clearResolver atomic.Bool
 }
 
@@ -230,7 +231,8 @@ func (a *App) switchPlayerStream(target playeripc.StreamSwitch) {
 		return
 	}
 	select {
-	case s.commands <- listening.Command{Action: "switchStream", StreamSwitch: &target}:
+	case s.commands <- listening.Command{Action: "switchStream", StreamSwitch: &target, SwitchID: s.switchID + 1}:
+		s.switchID++
 		a.log.Debug("player switch stream", "queue", a.player.sequence, "slot", target.Slot, "local_index", target.LocalIndex)
 		if a.view != nil && a.view.Player != nil {
 			a.view.Player.SwitchingStream.Set(target.Slot)
@@ -325,7 +327,12 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 			post(func() {
 				before := p.State.Peek()
 				a.logPlayback(before, st)
-				if !st.Loading && p.SwitchingStream.Peek() != "" {
+				if st.SwitchID == s.switchID && !st.Switching && p.SwitchingStream.Peek() != "" {
+					if st.SwitchFailure != "" {
+						a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
+					} else {
+						a.log.Debug("player switch complete", "slot", playeripc.SlotOfStatus(st), "position_ms", st.Position.Milliseconds())
+					}
 					p.SwitchingStream.Set("")
 				}
 				p.Update(st)
