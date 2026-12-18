@@ -47,8 +47,7 @@ var (
 	// expansion, which is affine-linear across hi and lo), prev -> curr
 	// crossfade, and dim veil blending in float32, then applies half-level
 	// Interleaved Gradient Noise dithering anchored to physical pixels. This
-	// bypasses 8-bit intermediate blur surfaces entirely and eliminates
-	// concentric Mach banding across all displays and GPUs.
+	// avoids rounding the intermediate blur to 8 bits.
 	wallpaperBlur16Shader = widgets.MustPrepareShader(`package main
 
 var Veil vec4
@@ -77,6 +76,22 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	wallpaperBlur16HasPrev = wallpaperBlur16Shader.Uniform("HasPrev")
 	wallpaperBlur16PrevMap = wallpaperBlur16Shader.Uniform("PrevMap")
 	wallpaperBlur16CurrMap = wallpaperBlur16Shader.Uniform("CurrMap")
+
+	// Sharp images keep their native cover fit and alpha handling. Blend
+	// their dim veil in float too, before glass samples the background.
+	wallpaperDim = widgets.MustCompileBackdrop(`package main
+
+var Veil vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	bg := backdropAt(pos)
+	if bg.a < 1 {
+		return vec4(Veil.rgb * Veil.a, Veil.a)
+	}
+	return finishBackdrop(vec4(mix(bg.rgb, Veil.rgb, Veil.a), 1), dst.xy)
+}
+`)
+	wallpaperDimVeil = wallpaperDim.Uniform("Veil")
 )
 
 type blur16Pair struct {
@@ -674,9 +689,8 @@ func (a *App) currentWallpaperCoverTpl() string {
 
 // wallpaperLayer paints the optional full-window custom wallpaper (or album
 // artwork backdrop) beneath sidebar + main. Blurred wallpapers use a true
-// 16-bit-per-channel float Gaussian blur + single-pass dithered shader so dark
-// slow gradients never exhibit 8-bit Mach banding; sharp wallpapers (blur == 0)
-// render directly as full-resolution ui.Images.
+// 16-bit-per-channel float Gaussian blur + single-pass dithered shader. Sharp
+// wallpapers keep full-resolution ui.Images and a separate dithered veil.
 func (a *App) wallpaperLayer() {
 	c := ui.Current()
 	if a.wallpapers == nil {
@@ -1076,11 +1090,26 @@ func (a *App) wallpaperLayer() {
 					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 					ui.LiveOpacity(fadeAnim),
 				)
-				ui.Box().Key("wallpaper-veil-flat").Style(
+				veil := ui.Box().Key("wallpaper-veil-flat").Style(
 					style.Position(style.Absolute),
 					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-					style.Background(veilMemo.Get),
 				)
+				values := wallpaperDim.NewValues()
+				ui.Effect(func() {
+					tint := veilMemo.Get()
+					if tint.A == 0 || currImgSig.Get() == nil {
+						veil.Draw(nil)
+						return
+					}
+					if c.PreparingGPU() {
+						veil.Draw(func(p *ui.Painter, r ui.Rect) { p.Fill(r, tint, 0) })
+						return
+					}
+					values.Color(wallpaperDimVeil, tint)
+					veil.Draw(func(p *ui.Painter, r ui.Rect) {
+						wallpaperDim.Draw(p, r, shader.Options{Values: values})
+					})
+				})
 			}, func() {
 				// True 16-bit blurred wallpaper + float32 crossfade + veil + IGN dither.
 				// Cached so static frames pay zero shader cost while repainting on every

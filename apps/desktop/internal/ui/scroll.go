@@ -115,11 +115,11 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 }
 `)
 
-// The scroll layer holds premultiplied controls and cards. A fixed-point
-// blend loses the wallpaper's dither behind translucent surfaces. Mix once
-// at the viewport, after the edge fades, and quantize the final colour.
+// A fixed-point blend loses the wallpaper's dither behind translucent
+// surfaces. Mix the premultiplied layer with the live wallpaper in float,
+// after any edge fades, and quantize only the final colour.
 // Transpose the noise so it is not correlated with the wallpaper's own.
-var settingsGlass = widgets.MustCompileBackdrop(edgeFadeSource + `
+var wallpaperGlass = widgets.MustCompileBackdrop(edgeFadeSource + `
 func ColorEffect(pos vec2, color vec4) vec4 {
 	fg := faded(pos, color)
 	if fg.a <= 0 || fg.a >= 1 {
@@ -132,6 +132,28 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 	return finishBackdrop(fg + bg * (1 - fg.a), pos.yx * pixelScale())
 }
 `)
+
+// Use the same composite for broad glass surfaces without scroll fades.
+// Leave the ordinary paint path intact for opaque themes and GPU startup.
+func (a *App) glassSurface(el ui.Element) {
+	c := ui.Current()
+	ui.Watch(func() bool {
+		return a.wallpaperCards() && !c.PreparingGPU()
+	}, func(enabled, prev bool) {
+		if enabled {
+			el.Effect(wallpaperGlass.Effect(shader.Options{}))
+		} else if prev {
+			el.Effect(nil)
+		}
+	})
+}
+
+func (a *App) wallpaperCards() bool {
+	_ = a.sig.revThemes.Get()
+	_ = a.sig.revThemeDraft.Get()
+	th := a.activeThemeDef()
+	return ThemeHasWallpaper(th) && ThemeBackgroundCardOpacity(th) < 1
+}
 
 var (
 	edgeFadeTop    = edgeFade.Uniform("Top")
@@ -162,8 +184,10 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
 		a.bindScrollbar(sc)
 		a.watchScroll(key, st)
-		edges := a.scrollEffect(sc, st, key == "settings")
-		if key != "album" && key != "activity" {
+		// The album and activity lists already sit inside one glass panel.
+		cards := key != "album" && key != "activity"
+		edges := a.scrollEffect(sc, st, cards)
+		if cards {
 			a.noteView(sc)
 		}
 		sc.Children(func() {
@@ -179,15 +203,12 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 	a.scrollEffect(sc, st, false)
 }
 
-func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) func(float32, float32) {
+func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards bool) func(float32, float32) {
 	c := ui.Current()
 	var masked bool
 	var glass func() bool
-	if settings {
-		glass = ui.NewMemo(func() bool {
-			k := a.tokens()
-			return k.HasWallpaper && k.CardOpacity < 1
-		}).Get
+	if cards {
+		glass = ui.NewMemo(a.wallpaperCards).Get
 	}
 	var active *shader.Shader
 	var values *shader.Values
@@ -203,18 +224,19 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, settings bool) fun
 			if maxY-y > 1 {
 				bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
 			}
-			if glass != nil && glass() {
-				fx = settingsGlass
-			} else if top > 0 || bottom > 0 {
+			if top > 0 || bottom > 0 {
 				fx = edgeFade
 			}
+		}
+		if glass != nil && glass() {
+			fx = wallpaperGlass
 		}
 		// During device preparation the CPU would interpret ColorEffect
 		// across the entire viewport. Fade only the edges with a vertical
 		// mask, then restore the usual compositing on the first GPU frame.
 		if fx != nil && c.PreparingGPU() {
 			h := sc.Size().Get().Height
-			if settings && h == 0 {
+			if cards && h == 0 {
 				// The first layout can place the scroll edges before
 				// Size has published its first height.
 				h = sc.LayoutBounds().H
