@@ -747,12 +747,13 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 		stateModeDownload
 	)
 	type trackLineMeta struct {
-		bgKind    uint8 // 0 none, 1 lit, 2 wait
-		hoverable bool
-		doneNum   bool
-		subCol    uint8 // 0 muted, 1 warn, 2 bad
-		stateMode uint8
-		stateDisp trackStateDisp
+		bgKind     uint8 // 0 none, 1 lit, 2 wait
+		hoverable  bool
+		doneNum    bool
+		restricted bool
+		subCol     uint8 // 0 muted, 1 warn, 2 bad
+		stateMode  uint8
+		stateDisp  trackStateDisp
 	}
 
 	borderHidden := ui.NewMemo(func() bool {
@@ -827,17 +828,19 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 			mode = stateModeDownload
 		}
 		return trackLineMeta{
-			bgKind:    bg,
-			hoverable: !lit && m.mark == store.MarkNone && m.item == nil && t.State != domain.AudioUnavailable && !wait && !queued,
-			doneNum:   m.mark == store.MarkDone,
-			subCol:    subCol,
-			stateMode: mode,
-			stateDisp: disp,
+			bgKind:     bg,
+			hoverable:  !lit && m.mark == store.MarkNone && m.item == nil && t.State != domain.AudioUnavailable && !wait && !queued,
+			doneNum:    m.mark == store.MarkDone,
+			restricted: albumTrackRightsRestricted(t, m.item),
+			subCol:     subCol,
+			stateMode:  mode,
+			stateDisp:  disp,
 		}
 	})
 	bgMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().bgKind })
 	hoverableMemo := ui.NewMemo(func() bool { return metaMemo.Get().hoverable })
 	doneNumMemo := ui.NewMemo(func() bool { return metaMemo.Get().doneNum })
+	restrictedMemo := ui.NewMemo(func() bool { return metaMemo.Get().restricted })
 	subColMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().subCol })
 	stateModeMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().stateMode })
 	stateIcMemo := ui.NewMemo(func() *ui.SVG { return metaMemo.Get().stateDisp.ic })
@@ -931,8 +934,13 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				}),
 				style.Width(trackNumber), style.TextAlign(style.Center),
 			)
-			a.playerNumber(n, initial.ID, trackIdx, "")
-			trackNamesColoredFn(titleMemo.Get, initial.ContentRating == "explicit", subTextMemo.Get, func() style.Color {
+			a.playerNumber(n, initial.ID, trackIdx, "", func() bool { return !restrictedMemo.Get() })
+			trackNamesStyledFn(titleMemo.Get, initial.ContentRating == "explicit", func() style.Color {
+				if restrictedMemo.Get() {
+					return adaptiveInk.Muted
+				}
+				return adaptiveInk.Fg
+			}, subTextMemo.Get, func() style.Color {
 				switch subColMemo.Get() {
 				case 1:
 					return adaptiveInk.Warn
@@ -971,10 +979,14 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 // trackNamesFn is a row's title and reactive subtitle; a row without one
 // centers its title in the same height, which lines it up with its number
 // and keeps the rows' rhythm.
-func trackNamesColoredFn(title func() string, explicit bool, sub func() string, subCol func() style.Color) {
+func trackNamesStyledFn(title func() string, explicit bool, titleCol func() style.Color, sub func() string, subCol func() style.Color) {
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(2), style.Justify(style.Center)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Text(title).Style(style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+			attrs := []style.Attr{style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1)}
+			if titleCol != nil {
+				attrs = append(attrs, style.TextColor(titleCol))
+			}
+			ui.Text(title).Style(attrs...)
 			if explicit {
 				explicitBadge()
 			}

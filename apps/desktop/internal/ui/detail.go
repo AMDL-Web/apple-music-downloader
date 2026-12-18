@@ -483,13 +483,14 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 		return trackLit(&it) || nextLit
 	})
 	type trackRowMeta struct {
-		bgKind   uint8 // 0 none, 1 lit, 2 wait
-		tooltip  string
-		index    int
-		title    string
-		duration string
-		subCol   uint8 // 0 muted, 1 warn, 2 bad
-		state    trackStateDisp
+		bgKind     uint8 // 0 none, 1 lit, 2 wait
+		tooltip    string
+		index      int
+		title      string
+		duration   string
+		restricted bool
+		subCol     uint8 // 0 muted, 1 warn, 2 bad
+		state      trackStateDisp
 	}
 	metaMemo := ui.NewMemo(func() trackRowMeta {
 		it := subSelf()
@@ -510,13 +511,14 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			subCol = 2
 		}
 		return trackRowMeta{
-			bgKind:   bg,
-			tooltip:  tip,
-			index:    it.Index,
-			title:    it.Title,
-			duration: a.songLength(it.DurationMS),
-			subCol:   subCol,
-			state:    trackStateDisplay(&it),
+			bgKind:     bg,
+			tooltip:    tip,
+			index:      it.Index,
+			title:      it.Title,
+			duration:   a.songLength(it.DurationMS),
+			restricted: jobItemRightsRestricted(&it),
+			subCol:     subCol,
+			state:      trackStateDisplay(&it),
 		}
 	})
 	subTextMemo := ui.NewMemo(func() string {
@@ -540,6 +542,7 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 	idxMemo := ui.NewMemo(func() int { return metaMemo.Get().index })
 	titleMemo := ui.NewMemo(func() string { return metaMemo.Get().title })
 	durMemo := ui.NewMemo(func() string { return metaMemo.Get().duration })
+	restrictedMemo := ui.NewMemo(func() bool { return metaMemo.Get().restricted })
 	subColMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().subCol })
 	stateMemo := ui.NewMemo(func() trackStateDisp { return metaMemo.Get().state })
 	stateIcMemo := ui.NewMemo(func() *ui.SVG { return stateMemo.Get().ic })
@@ -573,8 +576,13 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 			n := monoFn(func() string {
 				return fmt.Sprint(idxMemo.Get())
 			}, 12).Style(s.TextColor(adaptiveInk.Faint), s.Width(trackNumber), s.TextAlign(s.Center))
-			a.playerNumber(n, initial.AdamID, -1, itemID)
-			trackNamesColoredFn(titleMemo.Get, false, subTextMemo.Get, func() s.Color {
+			a.playerNumber(n, initial.AdamID, -1, itemID, func() bool { return !restrictedMemo.Get() })
+			trackNamesStyledFn(titleMemo.Get, false, func() s.Color {
+				if restrictedMemo.Get() {
+					return adaptiveInk.Muted
+				}
+				return adaptiveInk.Fg
+			}, subTextMemo.Get, func() s.Color {
 				switch subColMemo.Get() {
 				case 1:
 					return adaptiveInk.Warn
