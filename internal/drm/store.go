@@ -184,8 +184,12 @@ func (s *Store) Import(ctx context.Context, fileName string, raw []byte, autoVer
 
 	if autoVerify && live != nil && live.HasReadyAccount() {
 		outcome := probeCredentialLive(ctx, live, parsed, adamIDs)
-		updated, ok := s.applyOutcome(id, outcome)
-		if ok {
+		updated, aerr := s.applyOutcome(id, outcome)
+		if aerr != nil {
+			if !errors.Is(aerr, ErrNotFound) {
+				return meta, aerr
+			}
+		} else {
 			meta = updated
 		}
 	}
@@ -245,11 +249,7 @@ func (s *Store) Verify(ctx context.Context, id string) (Credential, error) {
 		return Credential{}, err
 	}
 	outcome := probeCredentialLive(ctx, live, parsed, adamIDs)
-	updated, ok := s.applyOutcome(id, outcome)
-	if !ok {
-		return Credential{}, ErrNotFound
-	}
-	return updated, nil
+	return s.applyOutcome(id, outcome)
 }
 
 // VerifyAll probes every stored credential with bounded concurrency (2).
@@ -259,7 +259,11 @@ func (s *Store) VerifyAll(ctx context.Context) (Snapshot, error) {
 		return snap, nil
 	}
 	sem := make(chan struct{}, 2)
-	var wg sync.WaitGroup
+	var (
+		wg    sync.WaitGroup
+		errMu sync.Mutex
+		errs  []error
+	)
 	for _, c := range snap.Credentials {
 		id := c.ID
 		wg.Add(1)
@@ -271,11 +275,18 @@ func (s *Store) VerifyAll(ctx context.Context) (Snapshot, error) {
 			case <-ctx.Done():
 				return
 			}
-			_, _ = s.Verify(ctx, id)
+			if _, err := s.Verify(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
+				errMu.Lock()
+				errs = append(errs, fmt.Errorf("verify %s: %w", id, err))
+				errMu.Unlock()
+			}
 		}()
 	}
 	wg.Wait()
-	return s.Snapshot(), ctx.Err()
+	if cerr := ctx.Err(); cerr != nil {
+		errs = append(errs, cerr)
+	}
+	return s.Snapshot(), errors.Join(errs...)
 }
 
 // Delete removes credential id from the pool and deletes its private key file.
@@ -349,12 +360,12 @@ func (s *Store) loadParsed(id string) (*parsedCredential, LiveProvider, []string
 	return parsed, live, adamIDs, nil
 }
 
-func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, bool) {
+func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := slices.IndexFunc(s.creds, func(c Credential) bool { return c.ID == id })
 	if idx < 0 {
-		return Credential{}, false
+		return Credential{}, ErrNotFound
 	}
 	c := s.creds[idx]
 	c.Status = out.status
@@ -368,9 +379,11 @@ func (s *Store) applyOutcome(id string, out verifyOutcome) (Credential, bool) {
 	}
 	next := slices.Clone(s.creds)
 	next[idx] = c
-	_ = s.writeIndexLocked(next)
+	if err := s.writeIndexLocked(next); err != nil {
+		return Credential{}, err
+	}
 	s.creds = next
-	return c, true
+	return c, nil
 }
 
 func (s *Store) readBlob(id string, kind Kind) ([]byte, error) {
