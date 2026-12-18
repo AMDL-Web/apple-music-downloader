@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/player"
@@ -23,6 +24,11 @@ import (
 const localQuality = "local"
 
 var errNoAccount = errors.New("no active subscription account")
+
+type streamOverride struct {
+	song string
+	sw   playeripc.StreamSwitch
+}
 
 // source implements the SDK's Session and AudioStore seams. Even a prepared
 // successor probes the completed library before the online-only cache.
@@ -35,6 +41,7 @@ type source struct {
 	bitrates     sync.Map // streamKey -> encoded bits/s, scoped to this queue
 	base         string
 	refresh      sync.Map
+	override     atomic.Pointer[streamOverride]
 }
 
 func newSource(ctx context.Context, start playeripc.Start) *source {
@@ -109,16 +116,36 @@ func (s *source) Download(ctx context.Context, id, ask string, info *player.Stre
 
 func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
 	// Only streaming caches are quality- and policy-specific. A download
-	// from this queue's library takes precedence under every online policy.
+	// from this queue's library takes precedence under every online policy,
+	// unless the listener explicitly chose an online stream (or a specific
+	// local copy) for the current song.
 	song := id[strings.LastIndexByte(id, '/')+1:]
-	for i, path := range s.files[song] {
-		if dl, info := openLocal(path); dl != nil {
-			// SignalPath retains the quality key of this specific handle.
-			// Keep a repeated song opening a different file independent.
-			info.Quality = localQuality + "/" + strconv.Itoa(i)
-			info.BitRate = s.fileBitrates[path]
-			s.bitrates.Store(streamKey{song, info.Quality}, info.BitRate)
-			return dl, info, true
+	skipLocal := false
+	if ov := s.override.Load(); ov != nil && ov.song == song {
+		if ov.sw.Slot == playeripc.SlotLocal {
+			if files := s.files[song]; ov.sw.LocalIndex >= 0 && ov.sw.LocalIndex < len(files) {
+				path := files[ov.sw.LocalIndex]
+				if dl, info := openLocal(path); dl != nil {
+					info.Quality = localQuality + "/" + strconv.Itoa(ov.sw.LocalIndex)
+					info.BitRate = s.fileBitrates[path]
+					s.bitrates.Store(streamKey{song, info.Quality}, info.BitRate)
+					return dl, info, true
+				}
+			}
+		} else if playeripc.IsPlayableOnlineSlot(ov.sw.Slot) {
+			skipLocal = true
+		}
+	}
+	if !skipLocal {
+		for i, path := range s.files[song] {
+			if dl, info := openLocal(path); dl != nil {
+				// SignalPath retains the quality key of this specific handle.
+				// Keep a repeated song opening a different file independent.
+				info.Quality = localQuality + "/" + strconv.Itoa(i)
+				info.BitRate = s.fileBitrates[path]
+				s.bitrates.Store(streamKey{song, info.Quality}, info.BitRate)
+				return dl, info, true
+			}
 		}
 	}
 	dl, info, ok := s.Cache.Lookup(id, ask)

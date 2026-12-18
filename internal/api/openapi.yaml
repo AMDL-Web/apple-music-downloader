@@ -170,6 +170,40 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/player/songs/{song_id}/streams:
+    get:
+      tags: [Player]
+      summary: List concrete playable online audio streams for a catalog song
+      operationId: getPlayerStreams
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Playable online audio renditions advertised for the song.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [streams]
+                properties:
+                  streams:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlayerStreamOption'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Error'
+        '406':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/player/songs/{song_id}/lyrics:
     get:
       tags: [Player]
@@ -9979,6 +10013,8 @@ components:
       properties:
         song_id:
           type: string
+        slot:
+          type: string
         level:
           type: string
         policy:
@@ -9989,6 +10025,24 @@ components:
           type: boolean
         refresh:
           type: boolean
+    PlayerStreamOption:
+      type: object
+      required: [slot, codec]
+      properties:
+        slot:
+          type: string
+        codec:
+          type: string
+        bit_depth:
+          type: integer
+        sample_rate:
+          type: integer
+        bitrate:
+          type: integer
+        quality:
+          type: string
+        audio_group:
+          type: string
     PlayerByteRange:
       type: object
       required: [offset, length]

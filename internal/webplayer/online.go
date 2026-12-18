@@ -218,10 +218,30 @@ func qualityCandidates(level, atmos, policy string, hints playback.AudioHints, h
 	return out, wanted
 }
 
+func exactSlotCandidate(raw string) (qualityCandidate, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "hires":
+		return qualityCandidate{quality: "hires", codec: "alac", maxRate: hiResMaxRate, maxBits: hiResMaxBits}, true
+	case "lossless":
+		return qualityCandidate{quality: "lossless", codec: "alac", maxRate: losslessMaxRate, maxBits: hiResMaxBits}, true
+	case "atmos-binaural":
+		return qualityCandidate{quality: "atmos-binaural", codec: "aac-binaural"}, true
+	case "atmos-downmix":
+		return qualityCandidate{quality: "atmos-downmix", codec: "aac-downmix"}, true
+	case "high":
+		return qualityCandidate{quality: "high", codec: "aac"}, true
+	case "efficient":
+		return qualityCandidate{quality: "efficient", codec: "he"}, true
+	default:
+		return qualityCandidate{}, false
+	}
+}
+
 func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songID string, req ResolveRequest) (ResolveResult, error) {
 	level := normalizeLevel(req.Level)
 	atmos := normalizeAtmos(req.Atmos)
 	policy := normalizePolicyMode(req.Policy)
+	explicitSlot := strings.TrimSpace(req.Slot) != ""
 
 	var hints playback.AudioHints
 	var hasHints bool
@@ -232,7 +252,19 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		owner.account.InvalidateM3U8(ctx, songID)
 	}
 
-	candidates, wanted := qualityCandidates(level, atmos, policy, hints, hasHints)
+	var candidates []qualityCandidate
+	var wanted string
+	if explicitSlot {
+		c, ok := exactSlotCandidate(req.Slot)
+		if !ok {
+			return ResolveResult{}, &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: playback.ErrQualityUnavailable}
+		}
+		candidates = []qualityCandidate{c}
+		wanted = c.quality
+		policy = "strict"
+	} else {
+		candidates, wanted = qualityCandidates(level, atmos, policy, hints, hasHints)
+	}
 	var (
 		chosen    *playback.EnhancedSelection
 		chosenC   qualityCandidate
@@ -245,7 +277,12 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, songI
 		}
 		enhancedHLS := ""
 		hiRes := false
-		if policy != "strict" && hasHints {
+		if explicitSlot {
+			if hasHints && hints.MasterKnown {
+				enhancedHLS = hints.MasterURL
+			}
+			hiRes = c.quality == "hires"
+		} else if policy != "strict" && hasHints {
 			if hints.MasterKnown {
 				enhancedHLS = hints.MasterURL
 			}

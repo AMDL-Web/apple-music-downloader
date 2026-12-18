@@ -62,7 +62,10 @@ func run(in io.Reader, out io.Writer) error {
 	}
 	p, err := player.New(src,
 		player.WithActivity(sink),
-		player.WithQualityFor(func(amsdk.Song) (string, playback.QualityPolicy) {
+		player.WithQualityFor(func(song amsdk.Song) (string, playback.QualityPolicy) {
+			if ov := src.override.Load(); ov != nil && ov.song == song.CatalogID && playeripc.IsPlayableOnlineSlot(ov.sw.Slot) {
+				return ov.sw.Slot, playback.QualityPolicy{Mode: playback.Strict}
+			}
 			return stream.Load().(playeripc.Stream).Rendition()
 		}),
 		player.WithCrossfade(time.Duration(prefs.CrossfadeSeconds)*time.Second),
@@ -160,11 +163,27 @@ func run(in io.Reader, out io.Writer) error {
 				stream.Store(next.Stream)
 				return p.SetRepeat(q.repeat) // replace the prefetch, keep current audio
 			}
+		case "switchStream":
+			if c.StreamSwitch == nil || !playeripc.IsKnownStreamSlot(c.StreamSwitch.Slot) {
+				return nil
+			}
+			pos := s.Position
+			wasPaused := !s.Playing && !s.Loading && !s.Failed
+			src.override.Store(&streamOverride{song: s.Song.CatalogID, sw: *c.StreamSwitch})
+			playAt(index)
+			if pos > 0 {
+				_ = p.Seek(pos)
+			}
+			if wasPaused {
+				_ = p.Pause()
+			}
 		case "playAt":
 			if i := int(c.Value); i >= 0 && i < len(q.order) {
+				src.override.Store(nil)
 				playAt(i)
 			}
 		case "next", "previous":
+			src.override.Store(nil)
 			delta, skip := 1, p.Next
 			if c.Action == "previous" {
 				delta, skip = -1, p.Previous
@@ -199,11 +218,16 @@ func run(in io.Reader, out io.Writer) error {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	var failure error
+	lastSongID := ""
 	for {
 		s := p.State()
 		if s.Index < 0 {
 			return nil
 		}
+		if lastSongID != "" && s.Song.CatalogID != lastSongID {
+			src.override.Store(nil)
+		}
+		lastSongID = s.Song.CatalogID
 		st := playeripc.Status{
 			ID: s.Song.CatalogID, Index: q.index(s.Index), Playing: s.Playing, Loading: s.Loading || s.Starved,
 			Ended: s.Ended, Position: s.Position, Duration: s.Duration, Volume: s.Volume,

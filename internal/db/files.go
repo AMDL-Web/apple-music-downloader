@@ -99,6 +99,29 @@ func (s *Store) CompletedPaths(ctx context.Context, ids []string) (map[string][]
 	return out, rates, nil
 }
 
+// CompletedSongFiles returns every finished file row for songID in the exact
+// same order as CompletedPaths, with resolved filesystem paths.
+func (s *Store) CompletedSongFiles(ctx context.Context, songID string) ([]domain.File, error) {
+	dir := s.DownloadsDir()
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+fileColumns+` FROM files
+		WHERE audio_state = 'done' AND path <> '' AND song_id = ?
+		ORDER BY slot <> 'main', completed_at DESC, path`, songID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.File
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		f.Path = domain.ResolveStoredPath(dir, f.Path)
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // ListFiles returns a record's slots by song, main slot first.
 func (s *Store) ListFiles(ctx context.Context, kind domain.ResourceKind, ownerID string) ([]domain.File, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT `+fileColumns+` FROM files WHERE owner_kind = ? AND owner_id = ?
