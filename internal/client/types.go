@@ -443,6 +443,79 @@ type HookTest struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// HookPayload is the HookPayload schema reconstructed for a terminal job.
+type HookPayload struct {
+	Event      string               `json:"event"`
+	Timestamp  string               `json:"timestamp"`
+	Job        HookJobPayload       `json:"job"`
+	Resource   *HookResourcePayload `json:"resource,omitempty"`
+	OutputDirs []string             `json:"output_dirs,omitempty"`
+	Items      []HookItemPayload    `json:"items,omitempty"`
+}
+
+// HookResourcePayload is the catalog record summary inside HookPayload.
+type HookResourcePayload struct {
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	ArtistID      string `json:"artist_id,omitempty"`
+	ReleaseDate   string `json:"release_date,omitempty"`
+	Genre         string `json:"genre,omitempty"`
+	UPC           string `json:"upc,omitempty"`
+	ContentRating string `json:"content_rating,omitempty"`
+	ArtworkURL    string `json:"artwork_url,omitempty"`
+	State         string `json:"state"`
+	TracksDone    int    `json:"tracks_done"`
+	TracksWanted  int    `json:"tracks_wanted"`
+}
+
+// HookJobPayload is the job summary inside HookPayload.
+type HookJobPayload struct {
+	ID             string     `json:"id"`
+	Input          string     `json:"input"`
+	Type           string     `json:"type"`
+	Storefront     string     `json:"storefront,omitempty"`
+	Title          string     `json:"title,omitempty"`
+	ArtistName     string     `json:"artist_name,omitempty"`
+	Status         string     `json:"status"`
+	TotalItems     int        `json:"total_items"`
+	CompletedItems int        `json:"completed_items"`
+	SkippedItems   int        `json:"skipped_items"`
+	FailedItems    int        `json:"failed_items"`
+	CancelledItems int        `json:"cancelled_items"`
+	Error          string     `json:"error,omitempty"`
+	Trigger        string     `json:"trigger,omitempty"`
+	WillRetry      bool       `json:"will_retry"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+}
+
+// HookItemPayload is one item entry inside HookPayload.
+type HookItemPayload struct {
+	ID            string                `json:"id"`
+	AdamID        string                `json:"adam_id,omitempty"`
+	ISRC          string                `json:"isrc,omitempty"`
+	DiscNumber    int                   `json:"disc_number,omitempty"`
+	TrackNumber   int                   `json:"track_number,omitempty"`
+	DurationMS    int                   `json:"duration_ms,omitempty"`
+	Title         string                `json:"title,omitempty"`
+	Artist        string                `json:"artist,omitempty"`
+	Album         string                `json:"album,omitempty"`
+	Status        string                `json:"status"`
+	Codec         string                `json:"codec,omitempty"`
+	BitDepth      int                   `json:"bit_depth,omitempty"`
+	SampleRate    int                   `json:"sample_rate,omitempty"`
+	Bitrate       int                   `json:"bitrate,omitempty"`
+	FileSize      int64                 `json:"file_size,omitempty"`
+	LyricsStatus  string                `json:"lyrics_status,omitempty"`
+	Slot          string                `json:"slot,omitempty"`
+	OutputPath    string                `json:"output_path,omitempty"`
+	ALACDamage    *domain.ALACDamage    `json:"alac_damage,omitempty"`
+	CodecFallback *domain.CodecFallback `json:"codec_fallback,omitempty"`
+	Error         string                `json:"error,omitempty"`
+}
+
 // Rules is the RulesResponse schema.
 type Rules struct {
 	Rules []Rule `json:"rules"`

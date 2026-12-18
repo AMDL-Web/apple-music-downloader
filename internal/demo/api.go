@@ -132,9 +132,11 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("GET /api/v1/hooks", b.listHooks)
 	m.HandleFunc("PUT /api/v1/hooks", b.setHooksEnabled)
 	m.HandleFunc("GET /api/v1/hooks/presets", b.hookPresets)
+	m.HandleFunc("POST /api/v1/hooks/reload", b.reloadHooks)
 	m.HandleFunc("PUT /api/v1/hooks/{name}", b.putHook)
 	m.HandleFunc("DELETE /api/v1/hooks/{name}", b.deleteHook)
 	m.HandleFunc("POST /api/v1/hooks/{name}/test", b.testHook)
+	m.HandleFunc("POST /api/v1/hooks/{name}/replay", b.replayHook)
 	m.HandleFunc("GET /api/v1/rules", b.listRules)
 	m.HandleFunc("GET /api/v1/rules/catalog", b.ruleCatalog)
 	m.HandleFunc("PUT /api/v1/rules/order", b.reorderRules)
@@ -193,6 +195,7 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("GET /api/v1/downloads/events", b.feedStream)
 	m.HandleFunc("GET /api/v1/downloads/{id}", b.detail)
 	m.HandleFunc("GET /api/v1/downloads/{id}/events", b.jobStream)
+	m.HandleFunc("GET /api/v1/downloads/{id}/hook-payload", b.jobHookPayload)
 	m.HandleFunc("POST /api/v1/downloads/{id}/cancel", b.act(func(j *job, now time.Time) error {
 		if j.Status.IsTerminal() {
 			return errNotCancellable

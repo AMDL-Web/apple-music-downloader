@@ -191,6 +191,52 @@ func LoadConfig(path string) (Config, error) {
 	return ParseConfig(raw)
 }
 
+// ReloadExecFile reads path strictly for live reloading read-only exec hooks.
+// Unlike LoadConfig, a missing or unreadable file is an error so an atomic
+// editor save or temporary path glitch never silently clears active exec hooks.
+// Only exec entries are returned; webhooks and the top-level enabled switch
+// remain authoritative in SQLite.
+func ReloadExecFile(path string) ([]Entry, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, &FileError{Err: fmt.Errorf("no hooks.yaml path configured")}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, &FileError{Err: fmt.Errorf("hooks file not found")}
+		}
+		return nil, &FileError{Err: fmt.Errorf("could not read hooks file")}
+	}
+	cfg, err := ParseConfig(raw)
+	if err != nil {
+		// Avoid echoing raw command lines or header secrets from YAML parse
+		// errors over the HTTP API.
+		return nil, &FileError{Err: sanitizeReloadError(err)}
+	}
+	execEntries, _ := SplitEntries(cfg)
+	return execEntries, nil
+}
+
+func sanitizeReloadError(err error) error {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "removed hooks key(s)") {
+		return err
+	}
+	if strings.HasPrefix(msg, "hooks.entries[") {
+		// Keep only the entry prefix and field name so raw URLs, templates,
+		// or secret values from hooks.yaml are never echoed over HTTP.
+		if idx := strings.Index(msg, "]: "); idx > 0 {
+			prefix := msg[:idx+3]
+			rest := msg[idx+3:]
+			if colon := strings.Index(rest, ":"); colon > 0 && colon < 32 {
+				return fmt.Errorf("%s%s is invalid (check server logs or hooks.yaml)", prefix, strings.TrimSpace(rest[:colon]))
+			}
+			return fmt.Errorf("%sinvalid entry configuration (check server logs or hooks.yaml)", prefix)
+		}
+	}
+	return fmt.Errorf("invalid YAML syntax or unknown field in hooks.yaml")
+}
+
 // ParseConfig decodes and validates the contents of a hooks.yaml.
 func ParseConfig(raw []byte) (Config, error) {
 	cfg := Default()

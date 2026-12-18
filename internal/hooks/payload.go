@@ -195,6 +195,23 @@ func cloneCodecFallback(cf *domain.CodecFallback) *domain.CodecFallback {
 	return &cp
 }
 
+// BuildPayload constructs a job hook Payload from a job, its items, and its
+// run context. Shared by live dispatch and reconstructed payload inspection /
+// webhook replay.
+func BuildPayload(event string, job domain.Job, items []domain.JobItem, run RunContext) Payload {
+	itemList, outputDirs := itemPayloads(items, run.TrackMeta)
+	p := Payload{
+		Event:      event,
+		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+		Job:        jobPayload(job),
+		Resource:   run.Resource,
+		OutputDirs: outputDirs,
+		Items:      itemList,
+	}
+	p.Job.WillRetry = run.WillRetry && event == string(domain.EventJobFailed)
+	return p
+}
+
 func itemPayloads(items []domain.JobItem, trackMeta map[string]TrackMeta) ([]ItemPayload, []string) {
 	out := make([]ItemPayload, 0, len(items))
 	dirSet := map[string]struct{}{}

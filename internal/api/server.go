@@ -254,9 +254,11 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/hooks", h(s.listHooks)},
 		{http.MethodPut, "/api/v1/hooks", h(s.setHooksEnabled)},
 		{http.MethodGet, "/api/v1/hooks/presets", h(s.listHookPresets)},
+		{http.MethodPost, "/api/v1/hooks/reload", h(s.reloadHooks)},
 		{http.MethodPut, "/api/v1/hooks/{name}", h(s.updateHook)},
 		{http.MethodDelete, "/api/v1/hooks/{name}", h(s.deleteHook)},
 		{http.MethodPost, "/api/v1/hooks/{name}/test", h(s.testHook)},
+		{http.MethodPost, "/api/v1/hooks/{name}/replay", h(s.replayHook)},
 		{http.MethodGet, "/api/v1/rules", h(s.listRules)},
 		{http.MethodGet, "/api/v1/rules/catalog", h(s.listRuleCatalog)},
 		{http.MethodPut, "/api/v1/rules/order", h(s.reorderRules)},
@@ -335,6 +337,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/downloads/{id}/retry", h(s.retryDownload)},
 		{http.MethodPost, "/api/v1/downloads/{id}/move", h(s.moveDownload)},
 		{http.MethodGet, "/api/v1/downloads/{id}/events", h(s.jobEvents)},
+		{http.MethodGet, "/api/v1/downloads/{id}/hook-payload", h(s.getJobHookPayload)},
 	}
 	if s.console == nil {
 		return table

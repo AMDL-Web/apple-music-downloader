@@ -63,7 +63,7 @@ by meaning.
 | `logs list [filters]`, `logs tail [filters]` | `GET /logs`, `/logs/stream` | read |
 | `system get`, `system health`, `system stats [--days]`, `hooks list` | `/system`, `/health`, `/stats`, `/hooks` | read |
 | `system restart` | `POST /system/restart` | write |
-| `hooks presets`, `hooks switch --enabled`, `hooks set <name> [--preset <id> --values <json>] [--url] [--events] [--headers <json>] [--body] ...`, `hooks test <name>`, `hooks delete <name>` | `GET /hooks/presets`, `PUT /hooks`, `PUT`/`DELETE /hooks/{name}`, `POST …/test` | read, write, write, write, destructive |
+| `hooks presets`, `hooks switch --enabled`, `hooks set <name> [--preset <id> --values <json>] [--url] [--events] [--headers <json>] [--body] ...`, `hooks test <name>`, `hooks payload <job_id>`, `hooks replay <name> --job-id <job_id>`, `hooks reload`, `hooks delete <name>` | `GET /hooks/presets`, `PUT /hooks`, `PUT`/`DELETE /hooks/{name}`, `POST …/test`, `GET /downloads/{job_id}/hook-payload`, `POST …/replay`, `POST /hooks/reload` | read, write, write, write, read, write, write, destructive |
 | `rules list`, `rules catalog`, `rules preview` | `GET /rules`, `GET /rules/catalog`, `POST /rules/preview` | read |
 | `rules guide` | offline Markdown guide | read |
 | `rules samples`, `rules preview-library` | `GET /rules/samples`, `POST /rules/preview/library` | read |
@@ -311,20 +311,20 @@ nor `--fields`.
 
 To keep upfront context compact (~3.1 KB for the MCP tool listing instead of dozens of flat schemas),
 `amdl mcp` exposes **4 static progressive-disclosure tools** partitioned by safety tier over
-all 68 capabilities in `internal/capability#All`:
+all 71 capabilities in `internal/capability#All`:
 
 - **`search_tools`** (`readOnlyHint: true`): searches capabilities offline by keyword, tool
   name, domain `group` (`catalog`, `jobs`, `library`, `apple`, `system`), or effective
   `safety` (`read`, `write`, `destructive`), returning each match's exact name, caller,
   description, annotations, and OpenAPI-derived `input_schema` (`include_schema` defaults to
   `true` with a `query` and `false` when browsing).
-- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 36
+- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 37
   read-only capabilities (`{tool, arguments?}`).
-- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 19
+- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 21
   non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
   `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
   `retry_library_pending`, `sync_apple_library`, `download_apple_library`, `update_account`,
-  `set_hooks_enabled`, `set_hook`, `test_hook`, `set_rule`, `import_rules`, `reorder_rules`, `cancel_migration`, `dismiss_migration`).
+  `set_hooks_enabled`, `set_hook`, `test_hook`, `replay_hook`, `reload_hooks`, `set_rule`, `import_rules`, `reorder_rules`, `cancel_migration`, `dismiss_migration`).
 - **`call_destructive`** (`readOnlyHint: false`, `destructiveHint: true`): invokes any of
   the 13 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
   `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,

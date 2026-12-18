@@ -404,6 +404,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer cancelHTTPHandlers()
 	var activeHTTPHandlers sync.WaitGroup
 	hooksEditor := hooks.NewEditor(dbHooksStore{s: store}, boot.execHooks, hookDispatcher)
+	hooksEditor.SetHooksPath(opts.HooksPath)
 	rulesManager, err := outputrule.NewManager(dbRulesStore{s: store}, boot.outputRules)
 	if err != nil {
 		return fmt.Errorf("initialize processing rules: %w", err)

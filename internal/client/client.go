@@ -442,6 +442,32 @@ func (c *Client) TestHook(ctx context.Context, name string) (HookTest, error) {
 	return t, err
 }
 
+// JobHookPayload reads GET /api/v1/downloads/{id}/hook-payload.
+func (c *Client) JobHookPayload(ctx context.Context, jobID string) (HookPayload, error) {
+	var p HookPayload
+	err := c.do(ctx, http.MethodGet, "/api/v1/downloads/"+url.PathEscape(jobID)+"/hook-payload", nil, nil, &p)
+	return p, err
+}
+
+// ReplayHook sends the webhook hook name once using the reconstructed terminal
+// payload of jobID (POST /api/v1/hooks/{name}/replay).
+func (c *Client) ReplayHook(ctx context.Context, name, jobID string) (HookTest, error) {
+	var t HookTest
+	cl := c
+	if cl.api.Timeout > 0 && cl.api.Timeout < HookActionWait {
+		cl = cl.WithTimeout(HookActionWait)
+	}
+	err := cl.do(ctx, http.MethodPost, "/api/v1/hooks/"+url.PathEscape(name)+"/replay", nil, map[string]string{"job_id": jobID}, &t)
+	return t, err
+}
+
+// ReloadHooks reloads read-only exec hooks from hooks.yaml (POST /api/v1/hooks/reload).
+func (c *Client) ReloadHooks(ctx context.Context) (Hooks, error) {
+	var h Hooks
+	err := c.do(ctx, http.MethodPost, "/api/v1/hooks/reload", nil, nil, &h)
+	return h, err
+}
+
 // Rules reads GET /api/v1/rules.
 func (c *Client) Rules(ctx context.Context) (Rules, error) {
 	var r Rules
