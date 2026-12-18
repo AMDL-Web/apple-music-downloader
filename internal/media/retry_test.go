@@ -11,6 +11,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
@@ -136,7 +137,6 @@ func TestTrackFetchRetryBudget(t *testing.T) {
 	}{
 		{"missing codec", codecNotFoundError{Codec: "aac"}, fullFallback},
 		{"missing song", &ampapi.RequestError{StatusCode: 404}, fullFallback},
-		{"regional refusal", amcore.ErrRegionalUnavailable, fullFallback},
 		{"service unavailable", &ampapi.RequestError{StatusCode: 503}, fastFallback},
 		{"timeout", context.DeadlineExceeded, fastFallback},
 	} {
@@ -157,6 +157,91 @@ func TestTrackFetchRetryBudget(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestRegionalUnavailableStopsCodecFallbackAndMarksRightsRestricted(t *testing.T) {
+	t.Parallel()
+	cfg := simulateConfig(t)
+	cfg.Download.MaxAttempts = 3
+	cfg.Download.EmbedCover = false
+	d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+	rep := newStoreReporter()
+	run := newOutputRun(d, rep, false)
+	run.song = applemusic.Song{ID: "1802004514", Name: "I beg you[Live]", DurationInMillis: 240000}
+	backend := &retryProbeBackend{mediaBackend: run.media, firstErr: amcore.ErrRegionalUnavailable}
+	run.media = backend
+
+	err := run.finish(t.Context(), run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context())))
+	var unavail slotUnavailableError
+	if !errors.As(err, &unavail) || !unavail.rightsRestricted {
+		t.Fatalf("err = %v, want rights-restricted slotUnavailableError", err)
+	}
+	if !slices.Equal(backend.calls, []string{"aac"}) {
+		t.Fatalf("fetches = %v, want single attempt [aac] without codec fallback", backend.calls)
+	}
+	if run.item.Status != domain.ItemUnavailable {
+		t.Fatalf("item status = %q, want %q", run.item.Status, domain.ItemUnavailable)
+	}
+	if run.item.StatusMessage != domain.RightsUnavailableMessage {
+		t.Fatalf("item status_message = %q, want %q", run.item.StatusMessage, domain.RightsUnavailableMessage)
+	}
+	if run.item.Error != "" {
+		t.Fatalf("item error = %q, want empty", run.item.Error)
+	}
+	var gotUnavailable bool
+	for _, ev := range rep.events {
+		if ev.Type == domain.EventCodecFailed || ev.Type == domain.EventOperationExhausted || ev.Type == domain.EventItemFailed {
+			t.Fatalf("unexpected failure event emitted for rights-restricted track: %+v", ev)
+		}
+		if ev.Type == domain.EventItemUnavailable {
+			gotUnavailable = true
+			if ev.Phase != domain.EventPhaseRightsUnavailable {
+				t.Fatalf("event phase = %q, want %q", ev.Phase, domain.EventPhaseRightsUnavailable)
+			}
+		}
+	}
+	if !gotUnavailable {
+		t.Fatal("expected EventItemUnavailable event")
+	}
+}
+
+func TestCatalogStreamingPlaceholderSkipsPlaybackAndMarksRightsRestricted(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.EmbedCover = false
+	cfg.Download.SaveAlbumCover = false
+	cfg.Download.SaveArtistCover = false
+	d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+	rep := newStoreReporter()
+	run := newOutputRun(d, rep, false)
+	run.initial = applemusic.Song{
+		ID:                        "1802004863",
+		Name:                      "春はゆく[Live]",
+		ArtistName:                "Aimer",
+		AlbumID:                   "1802004324",
+		AlbumName:                 "Fate/stay night [Heaven's Feel] Concert",
+		DurationInMillis:          0,
+		EnhancedHLS:               "",
+		ExtendedAssetURLsResolved: true,
+	}
+	run.target.collectionType = applemusic.TypeAlbum
+	run.metadata = newTrackMetadataResolver(d, "jp")
+	backend := &retryProbeBackend{mediaBackend: run.media, firstErr: errors.New("playback should not be called")}
+	run.media = backend
+
+	err := run.run(t.Context())
+	var unavail slotUnavailableError
+	if !errors.As(err, &unavail) || !unavail.rightsRestricted {
+		t.Fatalf("run() err = %v, want rights-restricted slotUnavailableError", err)
+	}
+	if len(backend.calls) != 0 {
+		t.Fatalf("expected zero playback fetch calls for confirmed placeholder, got %v", backend.calls)
+	}
+	if run.item.Status != domain.ItemUnavailable || run.item.StatusMessage != domain.RightsUnavailableMessage {
+		t.Fatalf("item = (%q, %q), want (%q, %q)", run.item.Status, run.item.StatusMessage, domain.ItemUnavailable, domain.RightsUnavailableMessage)
 	}
 }
 

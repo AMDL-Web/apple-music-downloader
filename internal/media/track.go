@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
+
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/db"
@@ -431,6 +433,9 @@ func (r *trackRun) process(ctx context.Context) error {
 		}
 	}
 	r.timings.resolve += time.Since(resolveStart)
+	if !r.d.cfg.Simulate.Enabled && isCatalogStreamingPlaceholder(r.song) {
+		return slotUnavailableError{err: amcore.ErrRegionalUnavailable, rightsRestricted: true}
+	}
 	// Record runs already fetch standalone album/artist/motion covers in a
 	// background goroutine (record_run.go#runRecord); calling saveStandaloneCovers
 	// here would contend on processOutputLocks and stall track downloads until
@@ -619,6 +624,9 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 		if ctx.Err() != nil || errors.Is(err, db.ErrPathTaken) || isAccountFatalError(err) {
 			return err
 		}
+		if errors.Is(err, amcore.ErrRegionalUnavailable) {
+			return slotUnavailableError{err: err, rightsRestricted: true}
+		}
 		if !errors.As(err, new(codecNotFoundError)) {
 			notOffered = false
 		}
@@ -631,7 +639,7 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 		return fmt.Errorf("no configured codec succeeded")
 	}
 	if notOffered && r.slot != nil {
-		return slotUnavailableError{lastErr}
+		return slotUnavailableError{err: lastErr}
 	}
 	if retryableErr != nil && isNonRetryableError(lastErr) {
 		return retryableErr
@@ -639,13 +647,41 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 	return lastErr
 }
 
-// finishUnavailable ends the item of a slot the track does not offer:
-// unavailable, not a failure.
+// isCatalogStreamingPlaceholder reports whether a resolved Apple Music catalog
+// song is a confirmed unstreamable placeholder (no playable duration and no
+// enhanced HLS manifest, matching amcore's isConfirmedPlaceholderCatalog).
+func isCatalogStreamingPlaceholder(song applemusic.Song) bool {
+	return song.ExtendedAssetURLsResolved && song.DurationInMillis <= 0 && strings.TrimSpace(song.EnhancedHLS) == ""
+}
+
+// finishUnavailable ends the item of a slot the track does not offer or that
+// is restricted from streaming in this storefront: unavailable, not a failure.
 func (r *trackRun) finishUnavailable(ctx context.Context, err error) {
 	r.item.Status = domain.ItemUnavailable
 	r.item.CodecFallback = nil
 	r.item.OutputPath = ""
 	r.item.Error = ""
+	var unavail slotUnavailableError
+	if errors.As(err, &unavail) && unavail.rightsRestricted {
+		r.item.StatusMessage = domain.RightsUnavailableMessage
+		logging.FromContext(ctx, r.d.logger).Info("track unavailable for streaming",
+			"job_id", r.job.ID, "item_id", r.item.ID, "adam_id", r.item.AdamID,
+			"title", r.item.Title, "reason", domain.EventPhaseRightsUnavailable, "detail", err.Error())
+		r.d.persistTerminal(ctx, r.reporter, &r.item, func() domain.Event {
+			return domain.Event{
+				JobID:   r.job.ID,
+				ItemID:  r.item.ID,
+				Type:    domain.EventItemUnavailable,
+				Phase:   domain.EventPhaseRightsUnavailable,
+				Message: domain.RightsUnavailableMessage,
+				Payload: domain.MarshalEventPayload(r.item, map[string]any{
+					"message": domain.RightsUnavailableMessage,
+					"reason":  domain.EventPhaseRightsUnavailable,
+				}),
+			}
+		})
+		return
+	}
 	r.item.StatusMessage = "Not offered for this track: " + err.Error()
 	r.d.persistTerminal(ctx, r.reporter, &r.item, func() domain.Event {
 		return domain.Event{JobID: r.job.ID, ItemID: r.item.ID, Type: domain.EventItemUnavailable, Message: "unavailable", Payload: domain.MarshalEventPayload(r.item, map[string]any{"message": "unavailable"})}
