@@ -161,6 +161,11 @@ func FriendlyDownloadError(raw string) string {
 	if m := reStorefrontExpired.FindStringSubmatch(trimmed); len(m) == 3 {
 		return locales.DownloadErrStorefrontExpired(strings.ToUpper(m[1]), m[2])
 	}
+	// A WebPlayback license refusal isn't the account-wide 3058 slot error.
+	const playbackLimit = "acquirewebplaybacklicense rejected request (failuretype 3062"
+	if strings.Contains(lower, playbackLimit+":") || strings.Contains(lower, playbackLimit+")") {
+		return locales.DownloadErrPlaybackDeviceLimit()
+	}
 	if kind, account := ClassifyDownloadError(trimmed); kind != AccountIssueNone {
 		switch kind {
 		case AccountIssueDeviceLimit:

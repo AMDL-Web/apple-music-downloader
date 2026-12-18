@@ -2,11 +2,42 @@ package store
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	"amdl/internal/domain"
 )
+
+func TestCodecAttemptsReportOnlyFallbackOrTerminalOutcome(t *testing.T) {
+	t.Parallel()
+	const reason = "decrypt and flatten media: amcore: Apple Music acquireWebPlaybackLicense rejected request (failureType 3062: You’ve Reached Your Device Limit)"
+	item := domain.JobItem{ID: "track", Index: 124}
+	var kinds []ActivityKind
+	for _, e := range []domain.Event{
+		{Type: domain.EventOperationExhausted, ItemID: item.ID, Phase: "aac", Payload: domain.MarshalEventPayload(item, map[string]any{"operation": "decrypt", "codec": "aac"})},
+		{Type: domain.EventCodecFailed, ItemID: item.ID, Phase: "aac", Message: reason},
+		{Type: domain.EventCodecFallback, ItemID: item.ID, Payload: domain.MarshalEventPayload(item, map[string]any{
+			"requested_codec": "alac", "from_codec": "aac", "to_codec": "aac-classic", "reason": reason,
+		})},
+		{Type: domain.EventItemCompleted, ItemID: item.ID},
+		{Type: domain.EventOperationExhausted, ItemID: "other", Phase: "alac", Payload: json.RawMessage(`{"operation":"download","codec":"alac"}`)},
+		{Type: domain.EventCodecFailed, ItemID: "other", Phase: "alac"},
+		{Type: domain.EventItemFailed, ItemID: "other"},
+		{Type: domain.EventOperationExhausted, Phase: "resolve_tracks"},
+	} {
+		text, kind, ok := describe(&Job{}, e)
+		if ok {
+			kinds = append(kinds, kind)
+		}
+		if e.Type == domain.EventCodecFallback && (!strings.Contains(text, "3062") || !strings.Contains(text, "AAC Classic")) {
+			t.Errorf("fallback lost license failure or target codec: %q", text)
+		}
+	}
+	if !slices.Equal(kinds, []ActivityKind{ActivityWarn, ActivityDone, ActivityFailed, ActivityFailed}) {
+		t.Fatalf("unexpected activity kinds: %v", kinds)
+	}
+}
 
 func TestDescribeALACRepairedEmitsWarningWithTrackAndTimestamps(t *testing.T) {
 	t.Parallel()

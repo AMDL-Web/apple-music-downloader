@@ -119,6 +119,11 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		}
 		return locales.ActivityTrackCodecFallback(track) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventCodecFailed:
+		// A codec attempt isn't a track outcome. The fallback or terminal
+		// item event carries the reason, even when other tracks interleave.
+		if e.ItemID != "" {
+			return "", 0, false
+		}
 		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventALACRepaired:
 		dmg := &domain.ALACDamage{
@@ -161,6 +166,10 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		raw := firstNonEmpty(it.Error, stripAttemptPrefix(e.Message))
 		return locales.ActivityRetryingAttempt(target, it.Attempt, it.MaxAttempts) + detail(FriendlyDownloadError(raw)), ActivityWarn, true
 	case domain.EventOperationExhausted:
+		// Download/decrypt exhaust only the current codec's retry budget.
+		if e.ItemID != "" && (it.Operation == "download" || it.Operation == "decrypt") {
+			return "", 0, false
+		}
 		raw := firstNonEmpty(it.Error, stripAttemptPrefix(e.Message))
 		if e.ItemID == "" {
 			return locales.ActivityGaveUpJob() + detail(FriendlyDownloadError(raw)), ActivityFailed, true

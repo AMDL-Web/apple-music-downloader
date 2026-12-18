@@ -340,6 +340,15 @@ func DownloadErrTLSFailed() string {
 	)
 }
 
+func DownloadErrPlaybackDeviceLimit() string {
+	return pickLang(
+		"Playback device limit reached (3062)",
+		"播放设备已达上限（3062）",
+		"播放裝置已達上限（3062）",
+		"再生デバイス数の上限に達しました（3062）",
+	)
+}
+
 func DownloadErrDecryptFailed() string {
 	return pickLang(
 		"Audio decryption failed (FairPlay key error)",

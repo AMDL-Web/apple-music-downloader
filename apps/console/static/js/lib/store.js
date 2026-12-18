@@ -184,13 +184,24 @@ export function applyJobEvents(state, events) {
   const addedActivity = [];
   const collectActivity = (ev) => {
     if (QUIET_EVENTS.has(ev.type)) return;
+    // These describe a single codec attempt, not a track outcome. The
+    // fallback or terminal item event reports the result and its reason.
+    if (ev.item_id && ev.type === 'codec_failed') return;
+    if (ev.item_id && ev.type === 'operation_exhausted' &&
+        (ev.payload?.operation === 'download' || ev.payload?.operation === 'decrypt')) return;
     if (!activityIds) {
       activityIds = new Set();
       for (const a of s.activity) activityIds.add(a.id);
     }
     if (activityIds.has(ev.id)) return;
     activityIds.add(ev.id);
-    addedActivity.push({ id: ev.id, type: ev.type, phase: ev.phase, message: ev.message, item_id: ev.item_id, created_at: ev.created_at });
+    const entry = { id: ev.id, type: ev.type, phase: ev.phase, message: ev.message, item_id: ev.item_id, created_at: ev.created_at };
+    if (ev.type === 'codec_fallback' && ev.payload) {
+      // Keep the downgrade context without retaining the entire track.
+      const { requested_codec, from_codec, to_codec, is_downgrade, reason } = ev.payload;
+      entry.payload = { requested_codec, from_codec, to_codec, is_downgrade, reason };
+    }
+    addedActivity.push(entry);
   };
   for (const ev of events) {
     if (!ev) continue;

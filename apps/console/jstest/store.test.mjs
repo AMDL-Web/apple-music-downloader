@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { activityRows } from '../static/js/lib/jobview.js';
 import {
   FEED_TYPES,
   applyFeedMessage,
@@ -16,6 +17,27 @@ import {
 } from '../static/js/lib/store.js';
 
 const counts = (o) => ({ queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, total: 0, ...o });
+
+test('codec attempts yield one downgrade warning, not a track failure, live and on replay', () => {
+  const reason = 'decrypt and flatten media: amcore: Apple Music acquireWebPlaybackLicense rejected request (failureType 3062: You’ve Reached Your Device Limit)';
+  const events = [
+    { id: 1, type: 'operation_exhausted', item_id: 'a', phase: 'aac', payload: { operation: 'decrypt', codec: 'aac' } },
+    { id: 2, type: 'codec_failed', item_id: 'a', phase: 'aac', message: reason },
+    { id: 3, type: 'codec_fallback', item_id: 'a', payload: { id: 'a', requested_codec: 'alac', from_codec: 'aac', to_codec: 'aac-classic', reason } },
+    { id: 4, type: 'operation_exhausted', item_id: 'b', phase: 'alac', payload: { operation: 'download', codec: 'alac' } },
+    { id: 5, type: 'codec_failed', item_id: 'b', phase: 'alac' },
+    { id: 6, type: 'item_failed', item_id: 'b' },
+    { id: 7, type: 'operation_exhausted', phase: 'resolve_tracks' },
+    { id: 8, type: 'codec_fallback', item_id: 'c', payload: { from_codec: 'ec3', to_codec: 'alac' } },
+  ];
+  for (const cursor of [0, 8]) {
+    const initial = detailFromSnapshot({ job: {}, items: [{ id: 'a' }], event_cursor: cursor });
+    const state = applyJobEvents(initial, events);
+    const rows = activityRows(state.activity);
+    assert.deepEqual(rows.map(({ entry, view }) => [entry.id, view.role]), [[3, 'warning'], [6, 'danger'], [7, 'danger'], [8, 'info']]);
+    assert.match(rows[0].view.text, /ALAC.*AAC Classic.*3062/);
+  }
+});
 
 test('feed messages replace counts and only move the cursor forward', () => {
   let s = { counts: null, cursor: 10 };
